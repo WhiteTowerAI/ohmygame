@@ -1,9 +1,36 @@
 // The little Markdown agents write in chat replies: paragraphs, lists, headings, code blocks, `code`, **bold**
-// and links: http(s) ones open in a tab, a project file's (`[ship](assets/ship.png)`) opens the file, as OhMyGame's
-// replies open workspace files. Built as React elements, never as HTML, so a reply can't put markup in the page.
+// and links: http(s) ones open in a tab (right-click: in the project's Browser panel, or copy it), a project file's
+// (`[ship](assets/ship.png)`) opens the file, as OhMyGame's replies open workspace files, and a project picture
+// (`![hero](assets/hero.png)`) shows. Built as React elements, never as HTML, so a reply can't put markup in the page.
 // Anything else stays as the text it is. Half-written replies (streaming) render as far as they go.
-import { Fragment, type ReactNode } from "react";
+import { createContext, Fragment, type ReactNode, useContext } from "react";
+import { copyText } from "./clipboard.ts";
+import { t } from "./i18n.ts";
+import { Copy, ExternalLink, Globe2 } from "./icons.ts";
+import { fileUrl } from "./engine.ts";
 import { within } from "./paths.ts";
+import { ContextMenu } from "./ui/index.ts";
+
+/** In a project: opens a web address in its Browser panel. */
+export const Browse = createContext<((url: string) => void) | undefined>(undefined);
+
+function WebLink({ href, children }: { href: string; children: ReactNode }) {
+  const browse = useContext(Browse);
+  return (
+    <ContextMenu
+      inline
+      items={[
+        ...(browse ? [{ label: t("browser.openHere"), icon: <Globe2 size="sm" />, onSelect: () => browse(href) }] : []),
+        { label: t("browser.openOutside"), icon: <ExternalLink size="sm" />, onSelect: () => void window.open(href, "_blank", "noreferrer") },
+        { label: t("browser.copyAddress"), icon: <Copy size="sm" />, onSelect: () => void copyText(href) },
+      ]}
+    >
+      <a href={href} target="_blank" rel="noreferrer">
+        {children}
+      </a>
+    </ContextMenu>
+  );
+}
 
 type Block = { kind: "p"; lines: string[] } | { kind: "h"; lines: string[]; level: number } | { kind: "ul" | "ol"; items: string[] } | { kind: "code"; lines: string[] };
 
@@ -55,10 +82,10 @@ export function projectFile(target: string, root?: string): string | undefined {
 
 type Files = { root?: string; open?: (file: string) => void };
 
-/** `code`, **bold** and [text](https://… or a project file) in one line. */
+/** `code`, **bold**, [text](https://… or a project file) and ![a project picture](its path) in one line. */
 function inline(text: string, files: Files): ReactNode[] {
   const parts: ReactNode[] = [];
-  const pattern = /`([^`]+)`|\*\*([^*]+)\*\*|\[([^\]]+)\]\((<[^>]+>|[^\s)]+)\)/g;
+  const pattern = /`([^`]+)`|\*\*([^*]+)\*\*|(!?)\[([^\]]*)\]\((<[^>]+>|[^\s)]+)\)/g;
   let at = 0;
   for (const match of text.matchAll(pattern)) {
     if (match.index > at) parts.push(text.slice(at, match.index));
@@ -75,14 +102,19 @@ function inline(text: string, files: Files): ReactNode[] {
           {match[2]}
         </strong>,
       );
-    else if (/^https?:\/\//.test(match[4]!))
+    else if (match[3]) {
+      // Only the project's own pictures: one from the web would tell its site the page was read.
+      const file = files.root ? projectFile(match[5]!, files.root) : undefined;
+      parts.push(file ? <img key={key} src={fileUrl(files.root!, file)} alt={match[4]} loading="lazy" /> : match[0]);
+    } else if (!match[4]) parts.push(match[0]);
+    else if (/^https?:\/\//.test(match[5]!))
       parts.push(
-        <a key={key} href={match[4]} target="_blank" rel="noreferrer">
-          {match[3]}
-        </a>,
+        <WebLink key={key} href={match[5]!}>
+          {match[4]}
+        </WebLink>,
       );
     else {
-      const file = files.open ? projectFile(match[4]!, files.root) : undefined;
+      const file = files.open ? projectFile(match[5]!, files.root) : undefined;
       parts.push(
         file ? (
           <a
@@ -94,7 +126,7 @@ function inline(text: string, files: Files): ReactNode[] {
               files.open!(file);
             }}
           >
-            {match[3]}
+            {match[4]}
           </a>
         ) : (
           match[0]

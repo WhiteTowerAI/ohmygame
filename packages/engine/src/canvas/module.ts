@@ -256,7 +256,7 @@ const EDITS_HELP = [
   "- update: title, description, position, width/height (text, document, table and group only), parentId, or data as a JSON Merge Patch (objects merge, null removes a key, lists are replaced).",
   "- remove: a node, with what other nodes read from it; what was in a removed group stays.",
   "- document: id (a document node), title and/or markdown: renames the document or replaces its Markdown (.ohmygame/canvas/documents/<id>.md).",
-  "- table: id (a table node) and any of title, columns, rows (.ohmygame/canvas/tables/<id>.json). columns: titles, or {id, title, type: text|number|boolean} (an id keeps that column and its cells). rows: lists of cells in column order, or {id, cells by column id}; they replace all the rows. `omg canvas read --nodes <id>` shows a table's cells; `--json` on canvas board gives its ids.",
+  "- table: id (a table node) and any of title, columns, rows (.ohmygame/canvas/tables/<id>.json). columns: titles, or {id, title, type: text|number|boolean} (an id keeps that column and its cells). rows: lists of cells in column order, or {id, cells by column id}; they replace all the rows. csv: a CSV's or TSV's text in their place, its first row the column titles. `omg canvas read --nodes <id>` shows a table's cells; `--json` on canvas board gives its ids.",
   "- group: ids and a name; a new group sized around them. connect / disconnect: from and to: node `to` reads node `from`, as its prompt text, a reference picture or a source model.",
   "- restore: what data.undo holds (whole nodes, ids to remove, the nodes' order, lines, documents and tables as they were); send it back as it came.",
 ].join("\n");
@@ -540,7 +540,7 @@ export function canvasModule(): EngineModule {
         command: ["canvas", "document"],
         summary: "Change a canvas document: its title, its Markdown, or make it the game's main design",
         description:
-          "Changes the document --document names (see `omg canvas documents`): --title renames it, --markdown replaces its text, --main makes it the main design document agents read as the game's design. To add a document, add a document node with `omg canvas edit`.",
+          "Changes the document --document names (see `omg canvas documents`): --title renames it, --markdown replaces its text, --main makes it the main design document agents read as the game's design. With --base (the text the change was made from), a document changed since is left as it is and the call fails with conflict. To add a document, add a document node with `omg canvas edit`.",
         risk: "write",
         scope: "project",
         positional: ["document"],
@@ -548,6 +548,7 @@ export function canvasModule(): EngineModule {
           document: Type.String({ minLength: 1, maxLength: 100, description: "Which document" }),
           title: Type.Optional(Type.String({ minLength: 1, maxLength: 200, description: "Its new title" })),
           markdown: Type.Optional(Type.String({ maxLength: 1024 * 1024, description: "Its new text, Markdown" })),
+          base: Type.Optional(Type.String({ maxLength: 1024 * 1024, description: "The text --markdown was made from: the change is refused if the document is no longer that" })),
           main: Type.Optional(Type.Literal(true, { description: "Make it the main design document" })),
         }),
         async run(input, call) {
@@ -559,6 +560,8 @@ export function canvasModule(): EngineModule {
             const index = await ensureIndex(root);
             const found = index.documents.find((document) => document.id === input.document);
             if (!found) throw new EngineError("not_found", `There is no document ${input.document}.`, { next: "omg canvas documents" });
+            if (input.base !== undefined && input.markdown !== undefined && ((await readDocument(root, found.id)) ?? "") !== input.base)
+              throw new EngineError("conflict", `Document ${input.document} changed since this edit began; read it again (omg canvas documents ${input.document}) and change that.`);
             if (title !== undefined || input.markdown !== undefined) await writeDocuments(root, index, [{ id: found.id, ...(title !== undefined ? { title } : {}), ...(input.markdown !== undefined ? { markdown: input.markdown } : {}) }]);
             if (input.main) await setMainDocument(root, found.id);
             return title ?? found.title;

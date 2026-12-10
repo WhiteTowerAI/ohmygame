@@ -93,10 +93,10 @@ export class McpServers {
     return this.#values();
   }
 
-  /** The connections that are on, with their values, then those others bring that no connection's name takes. */
+  /** The connections that are on, with their values. */
   forAgents(): McpForAgent[] {
     const values = this.#values();
-    const own: McpForAgent[] = this.list()
+    return this.list()
       .filter((server) => server.enabled)
       .map((server) => ({
         name: server.name,
@@ -104,16 +104,6 @@ export class McpServers {
         env: Object.fromEntries(server.env.map((key) => [key, values[server.name]?.env?.[key] ?? ""])),
         headers: Object.fromEntries(server.headers.map((key) => [key, values[server.name]?.headers?.[key] ?? ""])),
       }));
-    const all = [...own];
-    for (const server of [...this.#brought.values()].flatMap((source) => source())) if (!all.some((each) => sameName(each.name, server.name))) all.push(server);
-    return all;
-  }
-
-  readonly #brought = new Map<string, () => McpForAgent[]>();
-
-  /** Servers `key` brings for every chat's agent (the installed plugins'), asked each time an agent starts. */
-  bring(key: string, source: () => McpForAgent[]): void {
-    this.#brought.set(key, source);
   }
 
   onChange(listener: () => void): () => void {

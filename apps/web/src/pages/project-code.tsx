@@ -281,7 +281,6 @@ export function CodePanel({ root, files, folders, git, actions, selected, onSele
           <Empty fill icon={<FolderOpen size="md" />} title={files.length ? t("files.pick") : t("files.none")} />
         )}
       </div>
-      {actions.dialogs}
     </div>
   );
 }

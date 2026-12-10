@@ -1,97 +1,39 @@
-// Plugins hearing what happens in a project: on each of PLUGIN_EVENTS, the entry a manifest's "on" names for it runs
-// in the project it happened in, as a job the pages list. job.finished is for entries that change something: those that
-// only read are many (the pages call them all the time) and leave nothing to hear about. It only hears: OhMyGame doesn't wait for it, and nothing it
-// returns changes what happened. One run at a time for each plugin, project and event; those that come meanwhile run
-// once after it. Its own job finishing wakes no plugin's "on", and a chat turn that ends while its chat.finished entry
-// runs (one it may have sent) doesn't wake it again. An entry that `omg plugin check` says can't hear (it spends,
-// publishes or isn't a project's) doesn't run.
-import type { ChatFinishedEvent, EngineEvent, JobFinishedEvent, PluginEvent } from "@omg/protocol";
-import { PLUGIN_EVENTS } from "@omg/protocol";
-import path from "node:path";
+// What plugin pages hear (`{ omg: "subscribe", events }`): each of PLUGIN_EVENTS in the project it happened in, with
+// its files relative to the project, put on the stream once as `plugin.event` for the web UI to pass on to the pages
+// that asked. Of jobs, only those of entries that change something count: the pages call those that only read all
+// the time, and they leave nothing to hear about.
+import { type ChatFinishedEvent, type EngineEvent, type JobFinishedEvent, PLUGIN_EVENTS, type PluginEvent, type PluginEventData } from "@omg/protocol";
 import type { EntryCatalog } from "../core/catalog.ts";
 import type { ModuleContext } from "../core/module.ts";
+import { relativePath } from "../core/relative.ts";
 import { findProject } from "../project/paths.ts";
-import { withDefaults } from "./host.ts";
-import { entryPrefix, type Manifest } from "./manifest.ts";
-
-/** What an event's entry gets as input: which event, and what about it. Files are relative to the project. */
-export interface PluginEventInput {
-  event: PluginEvent;
-  data: Record<string, unknown>;
-}
 
 const isPluginEvent = (type: string): type is PluginEvent => (PLUGIN_EVENTS as readonly string[]).includes(type);
 
-/** Hears the engine's events and runs the plugins' entries for them; `plugins` are the loaded ones' manifests. */
-export function pluginEvents(options: { home: string; catalog: EntryCatalog; plugins: () => Iterable<[string, Manifest]>; job: ModuleContext["job"]; log(message: string): void }): (event: EngineEvent) => void {
-  const running = new Set<string>();
-  const again = new Map<string, () => void>();
-
-  const run = (key: string, entryName: string, project: string, input: PluginEventInput) => {
-    const entry = options.catalog.get(entryName);
-    if (!entry || (entry.descriptor.risk !== "read" && entry.descriptor.risk !== "write") || entry.descriptor.scope !== "project") return;
-    const given = withDefaults(entry.schema as unknown as Record<string, unknown>, input);
-    try {
-      options.catalog.validate(entry, given);
-    } catch (cause) {
-      options.log(`${entryName} can't take ${input.event}: ${cause instanceof Error ? cause.message : String(cause)}`);
-      return;
-    }
-    running.add(key);
-    const finish = () => {
-      running.delete(key);
-      const next = again.get(key);
-      again.delete(key);
-      next?.();
-    };
-    try {
-      options.job(entryName, { cwd: project, subject: input.event }, async (signal) => {
-        try {
-          return await entry.run(given as never, { home: options.home, cwd: project, signal, progress: () => {} });
-        } finally {
-          finish();
-        }
-      });
-    } catch (cause) {
-      // The engine takes no new work now (an update is going in).
-      options.log(`${entryName} didn't run on ${input.event}: ${cause instanceof Error ? cause.message : String(cause)}`);
-      finish();
-    }
-  };
-
+/** Hears the engine's events and publishes those plugin pages may subscribe to. */
+export function pluginEvents(options: { catalog: EntryCatalog; publish: ModuleContext["publish"] }): (event: EngineEvent) => void {
   return (event) => {
     if (!isPluginEvent(event.type)) return;
     const type = event.type;
-    const plugins = [...options.plugins()].filter(([, manifest]) => manifest.on?.[type]);
-    if (!plugins.length) return;
     let folder: string | undefined;
-    let about: Record<string, unknown>;
+    let data: Record<string, unknown>;
+    let files: string[] = [];
     if (type === "job.finished") {
-      const data = event.data as JobFinishedEvent;
-      // The job an event's entry ran isn't heard again, or two plugins could wake each other forever. (What it calls
-      // with host.call runs inside it, as no job of its own.)
-      const handlers = new Set([...options.plugins()].flatMap(([name, manifest]) => Object.values(manifest.on ?? {}).map((entry) => `${entryPrefix(name)}_${entry}`)));
-      if (handlers.has(data.entry)) return;
-      // What only read changed nothing: the pages read the project all the time.
-      if (options.catalog.get(data.entry)?.descriptor.risk === "read") return;
-      folder = data.cwd;
-      about = { entry: data.entry, status: data.status, ...(data.subject ? { subject: data.subject } : {}), files: data.files ?? [] };
+      const job = event.data as JobFinishedEvent;
+      if (options.catalog.get(job.entry)?.descriptor.risk === "read") return;
+      folder = job.cwd;
+      files = job.files ?? [];
+      data = { entry: job.entry, status: job.status, ...(job.subject ? { subject: job.subject } : {}) };
     } else {
-      const data = event.data as ChatFinishedEvent;
-      folder = data.project;
-      about = { chat: data.chat };
+      const chat = event.data as ChatFinishedEvent;
+      folder = chat.project;
+      data = { chat: chat.chat };
     }
     if (!folder) return;
     void findProject(folder).then((project) => {
       if (!project) return;
-      const data = Array.isArray(about.files) ? { ...about, files: (about.files as string[]).map((file) => path.relative(project, file).split(path.sep).join("/")) } : about;
-      for (const [name, manifest] of plugins) {
-        const entryName = `${entryPrefix(name)}_${manifest.on![type]!}`;
-        const key = `${name}\0${type}\0${project}`;
-        const start = () => run(key, entryName, project, { event: type, data });
-        if (!running.has(key)) start();
-        else if (type !== "chat.finished") again.set(key, start);
-      }
+      if (type === "job.finished") data.files = files.map((file) => relativePath(project, file)).filter((file) => file && !file.startsWith(".."));
+      options.publish("plugin.event", { event: type, project, data } satisfies PluginEventData);
     }, () => {});
   };
 }

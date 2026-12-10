@@ -9,7 +9,6 @@ import path from "node:path";
 import { Type } from "typebox";
 import { type CallContext, defineEntry, type Entry } from "../core/entry.ts";
 import { EngineError } from "../core/errors.ts";
-import { programAt } from "../core/process.ts";
 import type { Check, EngineModule } from "../core/module.ts";
 import { chosenPlugin, findProject, projectRoot } from "../project/paths.ts";
 import { pluginTemplates, templatesOf } from "../project/templates.ts";
@@ -19,9 +18,8 @@ import { Secret } from "../core/secrets.ts";
 import { parseStored, readText, refuseUnreadable, stringMapsOf, type Stored, writeStoredAsync } from "../core/stored.ts";
 import { BUNDLED_NAME, bundledPlugins } from "./bundled.ts";
 import { checkEntry, entryPrefix, iconOf, type Manifest, PLUGIN_NAME, readManifest, tooNew, wordsIn } from "./manifest.ts";
-import { DATA, findProgram, programOf } from "./programs.ts";
+import { DATA } from "./programs.ts";
 import { pluginProgram, setProgram } from "../chat/agents.ts";
-import { mcpServers } from "../mcp/module.ts";
 import { PluginProcesses } from "./runner.ts";
 import { newer } from "../update/module.ts";
 import { downloadPlugin, indexUrl, keptIndex, type MarketPlugin, readIndex } from "./market.ts";
@@ -77,11 +75,9 @@ const comesInstalled = (manifest: Manifest) => Boolean(manifest.agents?.length) 
 const pagesOf = (manifest: Manifest) => (manifest.pages ?? []).map(({ file: _file, ...page }) => page);
 /** The asset sources it adds to the Assets panel, by id and title. */
 const sourcesOf = (manifest: Manifest | undefined) => (manifest?.sources?.length ? { sources: manifest.sources.map(({ id, title }) => ({ id, title })) } : {});
-/** The MCP servers it gives agents, by name. */
-const mcpOf = (manifest: Manifest | undefined) => (manifest?.mcp?.length ? { mcp: manifest.mcp.map((server) => server.name) } : {});
 
 export function pluginsModule(): EngineModule {
-  return ({ home, release, catalog, config, log, loading, check, ask, publish, subscribe, job, files }) => {
+  return ({ home, release, catalog, config, log, loading, check, ask, publish, subscribe, files, pageCalls }) => {
     const folder = path.join(home, "plugins");
     const stateFile = path.join(home, "plugins.json");
     const keys = new Secret(home, "plugin-keys.json", "plugin keys");
@@ -128,7 +124,17 @@ export function pluginsModule(): EngineModule {
     };
 
     const allowsAi = (name: string) => loadState().value.ai?.includes(name) ?? false;
-    const { dataOf, toEntries } = pluginHost({ home, catalog, ask, readKeys, allowsAi });
+    /** Lets the plugin use the person's AI (`plugin_ai`), or stops it; inside `exclusive`. */
+    const letUseAi = async (name: string, allow: boolean) => {
+      const stored = loadState();
+      refuseUnreadable(stored, stateFile);
+      const state = stored.value;
+      const others = (state.ai ?? []).filter((each) => each !== name);
+      state.ai = allow ? [...others, name] : others;
+      if (!state.ai.length) delete state.ai;
+      await writeState(state);
+    };
+    const { dataOf, programAt, toEntries, pageCall } = pluginHost({ home, catalog, ask, readKeys, allowsAi, ownEntries: (name) => loaded.get(name)?.entries ?? [] });
 
     /** The entries a plugin calls, with their commands where this engine has them. */
     const usesOf = (manifest: { uses?: string[] } | undefined) =>
@@ -138,21 +144,12 @@ export function pluginsModule(): EngineModule {
       });
 
 
-    /**
-     * What doesn't fit between its manifest and the entries it loaded: an entry "web", a source or "on" names that it
-     * hasn't, or an event's entry that spends or publishes (no one is there to ask) or works outside a project.
-     */
+    /** What doesn't fit between its manifest and the entries it loaded: an entry "web" or a source names that it hasn't. */
     const wiringProblems = (manifest: Manifest, entries: Entry[]): string[] => {
-      const find = (entry: string) => entries.find((each) => each.descriptor.name === `${entryPrefix(manifest.name)}_${entry}`)?.descriptor;
+      const has = (entry: string) => entries.some((each) => each.descriptor.name === `${entryPrefix(manifest.name)}_${entry}`);
       const problems: string[] = [];
-      if (manifest.web && !find(manifest.web.build)) problems.push(`"web" builds with ${manifest.web.build}, which isn't one of its entries`);
-      for (const source of manifest.sources ?? []) for (const entry of [source.search, source.fetch]) if (!find(entry)) problems.push(`Source ${source.id} uses ${entry}, which isn't one of its entries`);
-      for (const [event, entry] of Object.entries(manifest.on ?? {})) {
-        const found = find(entry);
-        if (!found) problems.push(`"on" runs ${entry} on ${event}, which isn't one of its entries`);
-        else if (found.risk !== "read" && found.risk !== "write") problems.push(`"on" runs ${entry} on ${event}, but it ${found.risk === "paid" ? "spends" : "publishes"}, and no one is there to say yes`);
-        else if (found.scope !== "project") problems.push(`"on" runs ${entry} on ${event}, which happens in a project: give ${entry} scope "project"`);
-      }
+      if (manifest.web && !has(manifest.web.build)) problems.push(`"web" builds with ${manifest.web.build}, which isn't one of its entries`);
+      for (const source of manifest.sources ?? []) for (const entry of [source.search, source.fetch]) if (!has(entry)) problems.push(`Source ${source.id} uses ${entry}, which isn't one of its entries`);
       return problems;
     };
 
@@ -398,7 +395,7 @@ export function pluginsModule(): EngineModule {
 
     /** Why a plugin can't be called `name`: the engine has a command of that word. */
     const nameTaken = (name: string) => {
-      const taken = catalog.document().entries.find((entry) => entry.command[0] === name && !entry.name.startsWith(`${entryPrefix(name)}_`));
+      const taken = catalog.document().entries.find((entry) => entry.command[0] === name && !loaded.get(name)?.entries.includes(entry.name));
       return taken || name === "plugin" ? `"${name}" is already a command of the engine; the plugin needs another name` : undefined;
     };
 
@@ -462,8 +459,6 @@ export function pluginsModule(): EngineModule {
       const taken = nameTaken(manifest.name);
       if (taken) problems.unshift(taken);
       const missing = (file: string) => !existsSync(path.join(root, file));
-      const own = (wanted: string) => wanted.startsWith(`${entryPrefix(manifest.name)}_`);
-      for (const wanted of manifest.uses ?? []) if (!own(wanted) && !catalog.get(wanted)) problems.push(`"uses" lists ${wanted}, which this engine doesn't have`);
       let entries: Entry[] = [];
       if (manifest.entries && !missing(manifest.entries)) {
         const data = await mkdtemp(path.join(os.tmpdir(), "omg-plugin-check-"));
@@ -526,7 +521,9 @@ export function pluginsModule(): EngineModule {
           await rm(data, { recursive: true, force: true, maxRetries: 10 });
         }
       }
-      return { manifest, problems, examples, entries: entries.map((entry) => entry.descriptor.name), files, bytes };
+      const own = entries.map((entry) => entry.descriptor.name);
+      for (const wanted of manifest.uses ?? []) if (!own.includes(wanted) && !catalog.get(wanted)) problems.push(`"uses" lists ${wanted}, which this engine doesn't have`);
+      return { manifest, problems, examples, entries: own, files, bytes };
     };
 
     /** A plugin's folder, checked: what `checkFolder` found, or an error listing every problem. */
@@ -565,19 +562,22 @@ export function pluginsModule(): EngineModule {
     };
 
     catalog.register(...sourceEntries({ catalog, loaded: () => [...loaded].map(([plugin, { manifest }]) => ({ plugin, manifest })), dataOf }));
-    const pageFiles = pluginPages({ home, plugin: (name) => { const current = loaded.get(name); return current && { manifest: current.manifest, folder: path.join(folder, name) }; }, dataOf, files });
+    const pageFiles = pluginPages({ plugin: (name) => { const current = loaded.get(name); return current && { manifest: current.manifest, folder: path.join(folder, name) }; }, dataOf, files });
     catalog.register(...pageFiles.entries);
-    // Its MCP servers, for every chat's agent: a program it can't find is left out.
-    mcpServers(home).bring("plugins", () =>
-      [...loaded].flatMap(([name, { manifest }]) =>
-        (manifest.mcp ?? []).flatMap((server) => {
-          const command = findProgram(programOf(home, name, server.program, manifest.programs[server.program]!), dataOf(name));
-          const args = server.args.map((arg) => (arg.startsWith("./") ? path.join(folder, name, arg) : arg));
-          return command ? [{ name: server.name, command, args, env: {}, headers: {} }] : [];
-        }),
-      ),
-    );
-    subscribe(pluginEvents({ home, catalog, plugins: () => [...loaded].map(([name, { manifest }]) => [name, manifest] as [string, Manifest]), job, log }));
+    subscribe(pluginEvents({ catalog, publish }));
+    // A page's calls: what its plugin may call (host.ts), and its chats its own.
+    pageCalls(async (page, entry, input) => {
+      const [name = "", pageId] = page.split("/");
+      const current = loaded.get(name);
+      if (!current?.manifest.pages?.some((each) => each.id === pageId)) throw new EngineError("not_found", `No plugin page ${page}`);
+      const { ask: why } = pageCall(name, current.manifest, entry.descriptor.name);
+      const given = (entry.descriptor.name === "chat_start" || entry.descriptor.name === "chats") && input && typeof input === "object" ? { ...input, panel: page } : input;
+      if (!why) return { input: given };
+      const title = current.manifest.displayName ? wordsIn(current.manifest.displayName) : name;
+      const command = `omg ${entry.descriptor.command.join(" ")}`;
+      const text = why === "ai" ? `${title} wants to use your AI (${command}): your agent answers or works for it, with your subscription or credits. You can stop it on its page in Plugins.` : `${title} wants to ${why === "paid" ? "spend credits" : "make something public"}: ${command}`;
+      return { input: given, confirm: { text, data: { plugin: name, why, command } }, ...(why === "ai" ? { confirmed: () => exclusive(() => letUseAi(name, true)) } : {}) };
+    });
 
     catalog.register(
       defineEntry({
@@ -910,7 +910,6 @@ export function pluginsModule(): EngineModule {
               templates: templates.filter((template) => template.plugin === name).map(({ name, title }) => ({ name, title })),
               skills: skillsOf(path.join(folder, name), current?.manifest.skills),
               ...sourcesOf(current?.manifest),
-              ...mcpOf(current?.manifest),
               keys: Object.fromEntries(secrets.map((key) => [key, Boolean(setKeys[name]?.[key])])),
               ...keyFacts(current?.manifest),
               uses: usesOf(current?.manifest),
@@ -945,7 +944,6 @@ export function pluginsModule(): EngineModule {
                 templates: (await templatesOf(shippedFolder, manifest)).map(({ name, title }) => ({ name, title })),
                 skills: skillsOf(shippedFolder, manifest.skills),
                 ...sourcesOf(manifest),
-                ...mcpOf(manifest),
                 keys: Object.fromEntries(Object.keys(manifest.secrets).map((key) => [key, Boolean(setKeys[manifest.name]?.[key] || providerSet[sharedProvider(manifest.name, key)?.id ?? ""])])),
                 ...keyFacts(manifest),
                 uses: usesOf(manifest),
@@ -966,12 +964,11 @@ export function pluginsModule(): EngineModule {
                   description: manifest.description,
                   ...keyFacts(manifest),
                   uses: usesOf(manifest),
-                  programs: Object.entries(manifest.programs).map(([program, about]) => ({ name: program, about: about.about, found: Boolean(findProgram(programOf(home, manifest.name, program, about), dataOf(manifest.name))) })),
+                  programs: Object.entries(manifest.programs).map(([program, about]) => ({ name: program, about: about.about, found: Boolean(programAt(manifest.name, program, about)) })),
                   templates: (await templatesOf(folder, manifest)).map(({ name, title }) => ({ name, title })),
                   skills: skillsOf(folder, manifest.skills),
                   ...(manifest.pages ? { pages: pagesOf(manifest) } : {}),
                   ...sourcesOf(manifest),
-                  ...mcpOf(manifest),
                   ...(manifest.categories ? { categories: manifest.categories } : {}),
                   ...(manifest.try ? { try: manifest.try } : {}),
                   ...(await iconOf(folder, manifest).then((icon) => (icon ? { icon } : {}))),
@@ -1052,7 +1049,7 @@ export function pluginsModule(): EngineModule {
           const page = input.page === undefined ? pages[0] : pages.find((each) => each.id === input.page);
           if (!page) throw new EngineError("not_found", input.page === undefined || !pages.length ? `${input.plugin} has no pages` : `${input.plugin} has no page ${input.page}; it has ${pages.map((each) => each.id).join(", ")}`, { next: "omg plugin list" });
           const html = await readFile(path.join(folder, input.plugin, page.file), "utf8");
-          return { text: `${input.plugin}'s ${page.id} page (${page.place}), ${html.length} characters of HTML`, data: { html, base: pageFiles.base(input.plugin, page.file), entries: current!.entries, uses: current!.manifest.uses ?? [], page: page.id, place: page.place } };
+          return { text: `${input.plugin}'s ${page.id} page (${page.place}), ${html.length} characters of HTML`, data: { html, base: pageFiles.base(input.plugin, page.file), page: page.id, place: page.place } };
         },
       }),
       defineEntry({
@@ -1102,13 +1099,7 @@ export function pluginsModule(): EngineModule {
             const allowed = allowsAi(input.plugin);
             return { text: allowed ? `${title} may use your AI.` : `${title} asks before it uses your AI.`, data: { plugin: input.plugin, allowed } };
           }
-          const stored = loadState();
-          refuseUnreadable(stored, stateFile);
-          const state = stored.value;
-          const others = (state.ai ?? []).filter((name) => name !== input.plugin);
-          state.ai = input.allow ? [...others, input.plugin] : others;
-          if (!state.ai.length) delete state.ai;
-          await writeState(state);
+          await letUseAi(input.plugin, input.allow);
           return { text: input.allow ? `${title} may use your AI now.` : `${title} asks again before it uses your AI.`, data: { plugin: input.plugin, allowed: input.allow } };
         }),
       }),
@@ -1129,7 +1120,7 @@ export function pluginsModule(): EngineModule {
         run: async (input) => {
           const current = loaded.get(input.plugin);
           if (!current) throw new EngineError("not_found", `No plugin ${input.plugin}`, { next: "omg plugin list" });
-          const where = (name: string) => findProgram(programOf(home, input.plugin, name, current.manifest.programs[name]!), dataOf(input.plugin));
+          const where = (name: string) => programAt(input.plugin, name, current.manifest.programs[name]!);
           const set = (name: string) => pluginProgram(home, input.plugin, name);
           if (input.program === undefined) {
             const programs = Object.entries(current.manifest.programs).map(([name, spec]) => ({ name, about: spec.about, found: where(name) ?? null, set: set(name) ?? null }));
@@ -1137,10 +1128,7 @@ export function pluginsModule(): EngineModule {
             return { text: text || `${input.plugin} starts no programs.`, data: { programs } };
           }
           if (!(input.program in current.manifest.programs)) throw new EngineError("invalid_input", `${input.plugin} starts no program ${input.program}; it has ${Object.keys(current.manifest.programs).join(", ") || "none"}`);
-          const typed = input.path?.trim().replace(/^~(?=$|[\\/])/, os.homedir());
-          // As the engine will start it: a file that runs, not a folder or anything else that merely exists.
-          if (typed !== undefined && !(path.isAbsolute(typed) && programAt(typed))) throw new EngineError("invalid_input", `${input.path} isn't a program on this computer: give the absolute path of its file.`);
-          setProgram(home, `${input.plugin}/${input.program}`, typed);
+          const typed = setProgram(home, `${input.plugin}/${input.program}`, input.path);
           const found = where(input.program);
           return { text: typed ? `${input.plugin} runs ${input.program} at ${typed}.` : `${input.program} is looked for again: ${found ?? "not found"}.`, data: { program: input.program, found: found ?? null, set: typed ?? null } };
         },
@@ -1201,7 +1189,7 @@ export function pluginsModule(): EngineModule {
         // A program the plugin downloads into its own folder is its business until then.
         const programs = Object.entries(current.manifest.programs)
           .filter(([, spec]) => !spec.find.every((place) => place.startsWith(DATA)))
-          .map(([program, spec]) => ({ program, spec, found: findProgram(programOf(home, name, program, spec), dataOf(name)) }));
+          .map(([program, spec]) => ({ program, spec, found: programAt(name, program, spec) }));
         const missing = programs.filter((each) => !each.found);
         // The fix is the plugin's own words for each program, so a page shows it as written.
         if (missing.length)

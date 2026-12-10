@@ -15,7 +15,8 @@ import { navigate } from "../app.tsx";
 import { engine, isLocal, onNewEvents } from "../engine.ts";
 import { t, type Words, wordsIn } from "../i18n.ts";
 import { within } from "../paths.ts";
-import { ChevronLeft, ChevronRight, CirclePlus, Code, FolderPlus, Globe2, MoreHorizontal, Package, Play, RefreshCw, Sparkles, Spinner, Terminal, Trash2, TriangleAlert, X } from "../icons.ts";
+import { ChevronLeft, ChevronRight, CirclePlus, Code, FolderPlus, Globe2, MoreHorizontal, Package, Play, RefreshCw, Search, Sparkles, Spinner, Terminal, Trash2, TriangleAlert, X } from "../icons.ts";
+import { GameIcon } from "../game-icon.tsx";
 import { PageFrame, PageHeader, ProjectCover, projectPath, useProjects, useSidebarLayout } from "../shell.tsx";
 import type { Project } from "../engine.ts";
 import { startProject } from "./new-game.tsx";
@@ -59,8 +60,6 @@ interface Installed {
   pages?: PageFact[];
   skills?: string[];
   sources?: SourceFact[];
-  /** The MCP servers it gives every chat's agent, by name. */
-  mcp?: string[];
   /** The person let it use their AI (`plugin_ai`). */
   ai?: true;
   /** Entry names; their commands come from the catalog. */
@@ -133,7 +132,6 @@ interface Available {
   pages?: PageFact[];
   skills?: string[];
   sources?: SourceFact[];
-  mcp?: string[];
   try?: Words[];
 }
 
@@ -418,7 +416,7 @@ export function Plugins({ selected }: { selected?: string }) {
               );
             })
           ) : (
-            <Empty fill title={t("plugins.noMatch")} />
+            <Empty fill icon={<Search size="md" />} title={t("plugins.noMatch")} />
           )}
         </div>
       </div>
@@ -429,8 +427,8 @@ export function Plugins({ selected }: { selected?: string }) {
   const installed = () => {
     const shown = (plugins ?? []).filter(matches).sort((left, right) => titleOf(left).localeCompare(titleOf(right)));
     const open = plugins?.find((plugin) => plugin.name === selected) ?? (narrow ? undefined : shown[0]);
-    if (!plugins?.length) return <Empty fill title={t("plugins.noneInstalled")} action={<Button onClick={() => setTab("discover")}>{t("plugins.discoverTab")}</Button>} />;
-    if (!shown.length) return <Empty fill title={t("plugins.noMatch")} />;
+    if (!plugins?.length) return <Empty fill art={<GameIcon name="puzzle-01" tone="neutral" size={40} />} title={t("plugins.noneInstalled")} action={<Button onClick={() => setTab("discover")}>{t("plugins.discoverTab")}</Button>} />;
+    if (!shown.length) return <Empty fill icon={<Search size="md" />} title={t("plugins.noMatch")} />;
     const groups = [
       { id: "updates", title: t("plugins.groupUpdates"), plugins: shown.filter((plugin) => plugin.update) },
       ...GROUPS.map((group) => ({
@@ -521,7 +519,7 @@ export function Plugins({ selected }: { selected?: string }) {
         {t("plugins.createWithAi")}
       </Button>
     );
-    if (!rows.length) return words ? <Empty fill title={t("plugins.noMatch")} /> : <Empty fill title={t("plugins.noneMine")} action={local ? createButton : undefined} />;
+    if (!rows.length) return words ? <Empty fill icon={<Search size="md" />} title={t("plugins.noMatch")} /> : <Empty fill art={<GameIcon name="puzzle-01" tone="neutral" size={40} />} title={t("plugins.noneMine")} action={local ? createButton : undefined} />;
     return (
       <div className="plugins-browse-main plugins-mine">
         <section className="plugins-section" aria-label={t("plugins.mineTab")}>
@@ -646,7 +644,7 @@ export function Plugins({ selected }: { selected?: string }) {
 }
 
 /** What a plugin adds, as OhMyGame's PluginAddsList: its commands, templates and panel. */
-function AddsList({ entries, templates, pages, skills, sources, mcp, agents, name }: { entries: Entry[]; templates?: { name: string; title: Words }[]; pages?: PageFact[]; skills?: string[]; sources?: SourceFact[]; mcp?: string[]; agents?: string; name: string }) {
+function AddsList({ entries, templates, pages, skills, sources, agents, name }: { entries: Entry[]; templates?: { name: string; title: Words }[]; pages?: PageFact[]; skills?: string[]; sources?: SourceFact[]; agents?: string; name: string }) {
   const allPaid = entries.length > 1 && entries.every((entry) => entry.risk === "paid");
   const rows: [string, ReactNode][] = [
     ...(entries.length
@@ -700,18 +698,6 @@ function AddsList({ entries, templates, pages, skills, sources, mcp, agents, nam
             <span key="skills" className="plugin-capability-items">
               {skills.map((skill) => (
                 <code key={skill}>{skill}</code>
-              ))}
-            </span>,
-          ] as [string, ReactNode],
-        ]
-      : []),
-    ...(mcp?.length
-      ? [
-          [
-            t("plugins.addsMcp"),
-            <span key="mcp" className="plugin-capability-items">
-              {mcp.map((server) => (
-                <code key={server}>{server}</code>
               ))}
             </span>,
           ] as [string, ReactNode],
@@ -948,7 +934,7 @@ function PluginPage({ plugin, entries, local, onChanged }: { plugin: Installed; 
           ) : null}
           <div className="plugin-tab" role="tabpanel" aria-label={t("plugins.about")} hidden={tab !== "about"}>
             <TryList tries={tries} onTry={plugin.problems.length ? undefined : setTrying} />
-            <AddsList entries={entries} templates={plugin.templates} pages={plugin.pages} skills={plugin.skills} sources={plugin.sources} mcp={plugin.mcp} name={titleOf(plugin)} agents={plugin.agents?.length ? titleOf(plugin) : undefined} />
+            <AddsList entries={entries} templates={plugin.templates} pages={plugin.pages} skills={plugin.skills} sources={plugin.sources} name={titleOf(plugin)} agents={plugin.agents?.length ? titleOf(plugin) : undefined} />
             <AsksList code={plugin.entries.length > 0} programs={plugin.programs ?? []} uses={usedCommands(plugin.uses)} ai={usesAi(plugin.uses)} />
           </div>
           {settings ? (
@@ -1143,7 +1129,7 @@ function AvailableDialog({ plugin, local, onClose, onAdded }: { plugin: Availabl
                 <p className="plugins-note">{t("plugins.enableToTry")}</p>
               </>
             ) : null}
-            <AddsList entries={[]} templates={plugin.templates} pages={plugin.pages} skills={plugin.skills} sources={plugin.sources} mcp={plugin.mcp} name={titleOf(plugin)} />
+            <AddsList entries={[]} templates={plugin.templates} pages={plugin.pages} skills={plugin.skills} sources={plugin.sources} name={titleOf(plugin)} />
             <AsksList code={plugin.code ?? true} programs={plugin.programs.map((program) => program.name)} uses={usedCommands(plugin.uses)} ai={usesAi(plugin.uses)} />
             {Object.keys(plugin.keyNotes).length ? (
               <section className="plugins-section" aria-label={t("plugins.keys")}>

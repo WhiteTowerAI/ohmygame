@@ -3,7 +3,7 @@ import type { CallResult, EngineEvent, EntryDescriptor, EventType } from "@omg/p
 import type { Config } from "./config.ts";
 import type { AccountAccess } from "../account/module.ts";
 import type { LanAccess } from "../lan/module.ts";
-import type { AskInChat } from "./consent.ts";
+import type { AskInChat, PageCalls } from "./consent.ts";
 import type { RouteHandler } from "./server.ts";
 
 /** One line of `omg doctor`: something this computer has or lacks, and how to fix it. */
@@ -53,6 +53,8 @@ export interface ModuleContext {
   files(name: string, handler: RouteHandler): void;
   /** Answers paid and public calls made from a chat (the chat module). */
   askInChat(handler: AskInChat): void;
+  /** Keeps the rules for calls from plugin pages (the plugins module). */
+  pageCalls(rules: PageCalls): void;
   /** Asks the person in a chat, as for an agent's paid call there (`consent.ts`); false when no chat module answers. */
   ask: AskInChat;
   /** The local network listener, for serving paired devices too. */

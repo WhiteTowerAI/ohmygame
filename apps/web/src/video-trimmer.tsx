@@ -1,7 +1,7 @@
 // Trimming a video and saving the kept part as a new one, as OhMyGame's (video-trimmer.tsx): the editor with a
 // footer saying what is kept, Reset and Save, which encodes in the page (video-trim.ts) and hands the file to its
 // caller. Without WebCodecs (a browser without them, or plain http on the network) it says so in place of Save.
-import { useCallback, useEffect, useRef, useState } from "react";
+import { type ReactNode, useCallback, useEffect, useRef, useState } from "react";
 import { fileUrl, projectClient, upload } from "./engine.ts";
 import { Spinner, Scissors } from "./icons.ts";
 import { t } from "./i18n.ts";
@@ -208,13 +208,14 @@ export async function videoFile(url: string, path: string): Promise<Blob> {
 }
 
 /** A project's video in a dialog, to watch and trim; `onSaved` gets the new video's path. */
-export function VideoDialog({ root, path, onClose, onSaved }: { root: string; path: string; onClose: () => void; onSaved: (path: string) => void }) {
+export function VideoDialog({ root, path, details, onClose, onSaved }: { root: string; path: string; details?: ReactNode; onClose: () => void; onSaved: (path: string) => void }) {
   const url = fileUrl(root, path);
   const name = path.slice(path.lastIndexOf("/") + 1);
   const load = useCallback(() => videoFile(url, path), [url, path]);
   return (
     <Dialog open size="lg" title={name} onClose={onClose}>
       <VideoTrimmer url={url} label={name} loadSource={load} onSave={async (video) => onSaved(await saveTrimmed(root, path, video))} />
+      {details}
     </Dialog>
   );
 }

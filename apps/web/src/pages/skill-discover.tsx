@@ -6,7 +6,7 @@ import { useState } from "react";
 import { ConfirmRequired, type EngineClient } from "@omg/client";
 import { engine, type Project, projectClient } from "../engine.ts";
 import { language, t } from "../i18n.ts";
-import { Check, ChevronDown, ChevronLeft, ChevronRight, Skill as SkillMark, Spinner } from "../icons.ts";
+import { Check, ChevronDown, ChevronLeft, ChevronRight, Search, Skill as SkillMark, Spinner } from "../icons.ts";
 import { Alert, Button, Dialog, DropdownMenu, Empty, Field, Input, type MenuEntry, Select, Skeleton } from "../ui/index.ts";
 import { ModalPanel } from "./plugins.tsx";
 
@@ -138,7 +138,7 @@ export function SkillDiscover({ market, failed, query, projects, onRetry, onInst
           ))}
         </ul>
       ) : (
-        <Empty fill title={t("skills.noMatch")} />
+        <Empty fill icon={<Search size="md" />} title={t("skills.noMatch")} />
       )}
       {openCollection ? (
         <ModalPanel label={openCollection.title} onClose={() => setOpen(undefined)}>

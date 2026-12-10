@@ -50,6 +50,9 @@ export function fileUrl(root: string, file: string): string {
   return `/v1/files?${new URLSearchParams({ root, path: relative })}`;
 }
 
+/** The project path a `fileUrl` address is for. */
+export const fileOfUrl = (url: string) => new URL(url, location.href).searchParams.get("path") ?? undefined;
+
 const pageLoaded = new Promise<void>((resolve) => {
   if (document.readyState === "complete") resolve();
   else addEventListener("load", () => resolve(), { once: true });

@@ -3,7 +3,7 @@ import { CategoryMark } from "./chip.js";
 import type { Category } from "./display.js";
 import "./media.css";
 
-/** A project or library asset: a preview, its kind, its name and a short note. */
+/** A project or library asset: a preview, its kind, its name and a short note; `action` is a button over the preview. */
 export function MediaTile({
   ref,
   src,
@@ -14,6 +14,7 @@ export function MediaTile({
   selected = false,
   onClick,
   badge,
+  action,
   ratio = "4 / 3",
 }: {
   ref?: Ref<HTMLButtonElement>;
@@ -26,9 +27,10 @@ export function MediaTile({
   selected?: boolean;
   onClick?: () => void;
   badge?: ReactNode;
+  action?: ReactNode;
   ratio?: string;
 }) {
-  return (
+  const tile = (
     <button
       ref={ref}
       type="button"
@@ -52,5 +54,14 @@ export function MediaTile({
         {meta ? <span className="ui-media-meta">{meta}</span> : null}
       </span>
     </button>
+  );
+  // Beside the tile, not in it: a button can't hold another.
+  return action ? (
+    <div className="ui-media-holder">
+      {tile}
+      <span className="ui-media-action">{action}</span>
+    </div>
+  ) : (
+    tile
   );
 }

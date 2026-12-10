@@ -1,14 +1,66 @@
 // A .glb or .gltf to turn and play, as OhMyGame's model preview: drag to turn, the wheel to zoom, and under it Play
 // and the clip when the model has animations. three.js loads only when a model is on screen (model-scene.ts).
-import { useEffect, useRef, useState } from "react";
+import { type ReactNode, useEffect, useRef, useState } from "react";
 import { fileUrl } from "../engine.ts";
 import { t } from "../i18n.ts";
 import { Box, Pause, Play, TriangleAlert } from "../icons.ts";
-import { Button, Dialog, Select, Spinner } from "../ui/index.ts";
+import { Button, CategoryMark, Dialog, Select, Spinner } from "../ui/index.ts";
+import { onceSeen } from "../seen.ts";
 import type { ModelScene } from "./model-scene.ts";
 
 /** Whether the viewer can show this file. */
 export const viewable = (path: string) => /\.(glb|gltf)$/i.test(path);
+
+/** The file at `url` (`fileUrl`), the folder it is in and how its own files (a .gltf's) are found. */
+async function source(url: string) {
+  const response = await fetch(url);
+  if (!response.ok) throw new Error(`${response.status}`);
+  const query = new URL(url, location.href).searchParams;
+  const root = query.get("root") ?? "";
+  const path = query.get("path") ?? "";
+  return { bytes: await response.arrayBuffer(), folder: path.includes("/") ? path.slice(0, path.lastIndexOf("/")) : "", resolve: (relative: string) => fileUrl(root, relative) };
+}
+
+/** Stills drawn this session, by address and version; drawn one at a time, each in a WebGL context of its own. */
+const stills = new Map<string, Promise<string>>();
+let drawing: Promise<unknown> = Promise.resolve();
+
+/** A model as a picture for a tile, drawn once it's on screen; `version` changes when the file does, and draws it anew. */
+export const ModelStill = ({ url, version }: { url: string; version: string }) => <Still key={`${url}#${version}`} url={url} version={version} />;
+
+function Still({ url, version }: { url: string; version: string }) {
+  const mark = useRef<HTMLSpanElement>(null);
+  const [src, setSrc] = useState<string>();
+  useEffect(() => {
+    const element = mark.current;
+    if (!element) return;
+    let live = true;
+    const stop = onceSeen(element, () => {
+      const key = `${url}#${version}`;
+      let still = stills.get(key);
+      if (!still) {
+        still = drawing.then(async () => {
+          const [{ modelStill }, { bytes, folder, resolve }] = await Promise.all([import("./model-scene.ts"), source(url)]);
+          return URL.createObjectURL(await modelStill(bytes, folder, resolve, 320));
+        });
+        drawing = still.catch(() => undefined);
+        stills.set(key, still);
+      }
+      still.then((drawn) => live && setSrc(drawn), (cause: unknown) => console.error("3D still failed", cause));
+    });
+    return () => {
+      live = false;
+      stop();
+    };
+  }, [url, version]);
+  return src ? (
+    <img className="model-still" src={src} alt="" draggable={false} />
+  ) : (
+    <span ref={mark} className="model-still-mark">
+      <CategoryMark category="model" size={20} />
+    </span>
+  );
+}
 
 /**
  * `url` is the file's address (`fileUrl`); a .gltf's own files are fetched next to it. `interactive` off leaves the
@@ -34,19 +86,9 @@ export function ModelView({ url, label, interactive = true, controls = true, aut
     const load = async () => {
       setState("loading");
       try {
-        const [{ showModel }, bytes] = await Promise.all([
-          import("./model-scene.ts"),
-          fetch(url).then((response) => {
-            if (!response.ok) throw new Error(`${response.status}`);
-            return response.arrayBuffer();
-          }),
-        ]);
+        const [{ showModel }, { bytes, folder, resolve }] = await Promise.all([import("./model-scene.ts"), source(url)]);
         if (done) return;
-        const query = new URL(url, location.href).searchParams;
-        const root = query.get("root") ?? "";
-        const path = query.get("path") ?? "";
-        const folder = path.includes("/") ? path.slice(0, path.lastIndexOf("/")) : "";
-        scene = await showModel(element, bytes, folder, (relative) => fileUrl(root, relative), interactive);
+        scene = await showModel(element, bytes, folder, resolve, interactive);
         if (done) return scene.dispose();
         shown.current = scene;
         setClips(scene.clips);
@@ -56,16 +98,10 @@ export function ModelView({ url, label, interactive = true, controls = true, aut
         if (!done) setState("failed");
       }
     };
-    const watcher = new IntersectionObserver((entries) => {
-      if (entries.some((entry) => entry.isIntersecting)) {
-        watcher.disconnect();
-        void load();
-      }
-    });
-    watcher.observe(element);
+    const stop = onceSeen(element, () => void load());
     return () => {
       done = true;
-      watcher.disconnect();
+      stop();
       scene?.dispose();
       shown.current = undefined;
     };
@@ -99,11 +135,12 @@ export function ModelView({ url, label, interactive = true, controls = true, aut
   );
 }
 
-/** A model opened from the assets or the files: as big as the window allows, its first clip playing. */
-export function ModelDialog({ url, name, onClose }: { url: string; name: string; onClose: () => void }) {
+/** A model opened from the assets or the files: as big as the window allows, its first clip playing; `details` under it. */
+export function ModelDialog({ url, name, details, onClose }: { url: string; name: string; details?: ReactNode; onClose: () => void }) {
   return (
     <Dialog open onClose={onClose} size="lg" title={name} className="model-dialog">
       <ModelView url={url} label={name} autoPlay />
+      {details}
     </Dialog>
   );
 }

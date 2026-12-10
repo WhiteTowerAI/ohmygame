@@ -31,7 +31,9 @@ import { framelessWindow, macWindow, windowsWindow } from "../appearance.ts";
 import { follow, PageFrame, ProjectCover, projectPath, publishProjects, useProjects, useSidebarLayout } from "../shell.tsx";
 import { useProjectMenu } from "./project-menu.tsx";
 import { useFileActions } from "./code-actions.tsx";
-import { Button, DropdownMenu, Empty, IconButton, Loading, Tooltip, useToast } from "../ui/index.ts";
+import { Button, Dialog, DropdownMenu, Empty, IconButton, Loading, Tooltip, useToast } from "../ui/index.ts";
+import { ImageDialog } from "../image-viewer.tsx";
+import { useMediaTools } from "../media-tools.ts";
 import { openCommandMenu } from "../command-menu.tsx";
 import { AccountMenu } from "./account.tsx";
 import { ChatActions, ChatInput, ChatPane, chatTitle, MAX_PICKS, type PickedElement, useChat } from "./chat.tsx";
@@ -46,7 +48,10 @@ import { isKind, kindPlaceholder, openNewGame } from "./new-game.tsx";
 import { PluginBuilder } from "./plugin-builder.tsx";
 import { VideoDialog } from "../video-trimmer.tsx";
 import { type GitState, CodePanel, MEDIA, extensionOf } from "./project-code.tsx";
-import { GamePanel, PlaytestPanel, AssetsPanel } from "./project-panels.tsx";
+import { GAME_SIZES, type GameSize, GamePanel, PlaytestPanel, AssetsPanel } from "./project-panels.tsx";
+import { BrowserPanel } from "./browser-panel.tsx";
+import { Browse } from "../markdown.tsx";
+import type { BrowserChangedEvent } from "@omg/protocol";
 import { keepChoice } from "../choices.ts";
 
 // With its dialog and QR code, after the first screen, as the account is (H3), or at once when clicked before.
@@ -77,7 +82,13 @@ export interface Asset {
   path: string;
   kind: "image" | "audio" | "video" | "model";
   size: number;
+  modifiedAt: string;
   inGame: boolean;
+  origin?: "generated" | "uploaded" | "source";
+  prompt?: string;
+  /** The model that made it, `<provider>/<id>`. */
+  model?: string;
+  credit?: { source: string; author?: string; license?: string; url?: string };
 }
 
 export interface ProjectFile {
@@ -284,6 +295,23 @@ function Workspace({ project, projects, paid }: { project: ProjectInfo; projects
     setMaximized(undefined);
     if (narrow) setPhoneActive(id);
   };
+  // The project's browser tab opening, whoever opened it: the Browser panel comes in beside the game, so the person
+  // sees it. Only then, so a panel the person closed stays closed while the tab browses on.
+  useEffect(() => {
+    let open = false;
+    return onEvents((event) => {
+      const data = event.data as BrowserChangedEvent;
+      if (event.type !== "browser.changed" || data.project !== project.root) return;
+      const opened = data.open && !open;
+      open = data.open;
+      if (opened)
+        setLayout((current) => {
+          const next = addPanel(current, "browser");
+          if (next !== current) saveLayout(project.root, next);
+          return next;
+        });
+    });
+  }, [project.root]);
   // Something generating lands in Assets: open it, without taking the place of what is shown.
   useEffect(() => {
     if (jobs.length)
@@ -336,7 +364,7 @@ function Workspace({ project, projects, paid }: { project: ProjectInfo; projects
 
   const [shareWanted, setShareWanted] = useState(false);
   // A project file a chat reply links to.
-  const [openFile, fileDialog] = useOpenFile(project.root);
+  const [openFile, fileDialog] = useOpenFile(project.root, loadContents);
   const toggleRail = () =>
     setRailHidden((hidden) => {
       if (!narrow) {
@@ -371,7 +399,15 @@ function Workspace({ project, projects, paid }: { project: ProjectInfo; projects
     game.listen((said) => {
       const data = said as { ohmygame?: string; pick?: unknown } | null;
       if (!data || typeof data !== "object") return;
-      if (data.ohmygame === "bridge") setPickable(true);
+      // Every document the game loads says so first, a reload from inside the game too: its errors start clean.
+      if (data.ohmygame === "bridge") {
+        setPickable(true);
+        setGameError(undefined);
+      }
+      if (data.ohmygame === "game-error" && typeof (data as { message?: unknown }).message === "string" && (data as { message: string }).message.trim()) {
+        const { message, where } = data as { message: string; where?: unknown };
+        setGameError((shown) => shown ?? `${message}${typeof where === "string" && !message.includes(where) ? `\n    at ${where}` : ""}`);
+      }
       if (data.ohmygame !== "picked" || !pickingNow.current) return;
       setPicking(false);
       const pick = pickedElement(data.pick);
@@ -387,11 +423,21 @@ function Workspace({ project, projects, paid }: { project: ProjectInfo; projects
     window.addEventListener("keydown", escape);
     return () => window.removeEventListener("keydown", escape);
   }, [picking]);
+  // The size the game is tried at (More › Size), while the page is open.
+  const [gameSize, setGameSize] = useState<GameSize>("fit");
+  // The game's first error since it loaded, under the game; a page loading anew starts clean.
+  const [gameError, setGameError] = useState<string>();
   // A page loading anew says again whether it can pick.
   useEffect(() => {
     setPickable(false);
     setPicking(false);
+    setGameError(undefined);
   }, [preview, reloads]);
+  // Fix it: the error goes to the chat's agent, in English as what OhMyGame tells agents is.
+  const askToFix = (what: "start" | "crash", error: string) => {
+    void chat.send(`${what === "start" ? "The game didn't start in the preview:" : "The game threw this error while I played it:"}\n\n\`\`\`\n${error}\n\`\`\`\n\nFind the cause and fix it.`).catch(() => {});
+    if (narrow) show("chat");
+  };
 
   // The Design panel, as OhMyGame's: a document the next message carries whole, text picked in it quoted into the box,
   // and "Save style as Skill" asked from the canvas, which the box puts on the next message.
@@ -435,7 +481,7 @@ function Workspace({ project, projects, paid }: { project: ProjectInfo; projects
     plugin: () => <PluginBuilder client={client} root={project.root} />,
     chat: () => <ChatPane state={chat} input={chatInput} floating={floating} onOpenFile={openFile} />,
     game: () => (
-      <GamePanel title={project.name} preview={noPage ? undefined : preview} empty={noPage} reloads={reloads} error={previewError} onRetry={() => void loadPreview()} frame={gameFrame} picking={picking} {...(makerPage ? { onMaker: () => show(`plugin:${makerPage.plugin}:${makerPage.id}`) } : {})} />
+      <GamePanel title={project.name} preview={noPage ? undefined : preview} empty={noPage} reloads={reloads} size={gameSize} error={previewError} onRetry={() => void loadPreview()} crash={gameError} onCrashClose={() => setGameError(undefined)} onFix={askToFix} frame={gameFrame} picking={picking} {...(makerPage ? { onMaker: () => show(`plugin:${makerPage.plugin}:${makerPage.id}`) } : {})} />
     ),
     canvas: () => (
       <Suspense fallback={<Loading />}>
@@ -453,7 +499,8 @@ function Workspace({ project, projects, paid }: { project: ProjectInfo; projects
     ),
     design: () => design.content,
     playtest: () => <PlaytestPanel root={project.root} playtest={playtest} error={playError} playing={playing} onPlaytest={(record) => void playtestNow(record)} />,
-    assets: () => <AssetsPanel root={project.root} cover={project.cover} icon={project.icon} assets={assets} jobs={jobs.map((job) => ({ id: job.id, subject: job.subject ?? job.progress?.message ?? t("assets.generating"), startedAt: job.startedAt }))} />,
+    assets: () => <AssetsPanel root={project.root} cover={project.cover} icon={project.icon} assets={assets} jobs={jobs.map((job) => ({ id: job.id, subject: job.subject ?? job.progress?.message ?? t("assets.generating"), startedAt: job.startedAt }))} actions={fileActions} onChanged={loadContents} />,
+    browser: () => <BrowserPanel root={project.root} client={client} />,
     files: () => <CodePanel root={project.root} files={files} folders={folders} git={git} actions={fileActions} selected={codeFile} onSelect={setCodeFile} onRefresh={loadContents} narrow={narrow} />,
   };
   const toolbars: Partial<Record<PanelId, ReactNode>> = {
@@ -498,6 +545,9 @@ function Workspace({ project, projects, paid }: { project: ProjectInfo; projects
             // As OhMyGame's: recording in the More menu, once the game's page can record (its bridge said so).
             ...(pickable && preview && !noPage && recording.status === "idle" ? [{ label: t("gameRecording.start"), icon: <Circle size="md" />, onSelect: recording.start }] : []),
             ...(preview && !noPage ? [{ label: t("game.openInBrowser"), icon: <ExternalLink size="md" />, onSelect: () => void open(preview, "_blank", "noreferrer") }] : []),
+            "separator",
+            { heading: t("game.size") },
+            ...(Object.keys(GAME_SIZES) as GameSize[]).map((id) => ({ label: t(`game.sizes.${id}`), checked: gameSize === id, radio: true, onSelect: () => setGameSize(id) })),
           ]}
           trigger={(props) => (
             <IconButton {...props} size="sm" label={t("game.more")} disabled={!preview || !!noPage}>
@@ -522,7 +572,15 @@ function Workspace({ project, projects, paid }: { project: ProjectInfo; projects
     ...(pluginPages ?? Object.values(layout).flatMap((area) => area.panels.filter(isPluginPanel).flatMap((id) => pageOfPanel(id) ?? []))).map((page) => pluginPanel(page, () => <PluginPanel client={client} root={project.root} plugin={page.plugin} page={page.id} />)),
   ];
   homes.current = new Map(registry.flatMap((panel) => (panel.home ? [[panel.id, panel.home] as const] : [])));
+  // A link's "Open in the Browser panel": the panel comes to the front, showing the page.
+  const browse = useRef((_url: string) => {});
+  browse.current = (url) => {
+    show("browser");
+    client.run("browser_open", { url }).catch((cause: unknown) => toast({ title: t("browser.openFailed"), description: cause instanceof Error ? cause.message : String(cause), tone: "danger" }));
+  };
+  const openInBrowser = useCallback((url: string) => browse.current(url), []);
   return (
+    <Browse.Provider value={openInBrowser}>
     <div className={`project-frame is-sidebar-collapsed${railHidden ? " is-rail-hidden" : ""}`}>
       <Rail current={project} projects={projects} />
       {/* In the desktop shell the title bar: it drags the window, except where it can be pressed. */}
@@ -577,6 +635,7 @@ function Workspace({ project, projects, paid }: { project: ProjectInfo; projects
         </div>
       </header>
       {projectMenu.dialogs}
+      {fileActions.dialogs}
       {fileDialog}
       <div className="project-body">
         <Dock
@@ -603,6 +662,7 @@ function Workspace({ project, projects, paid }: { project: ProjectInfo; projects
         )}
       </div>
     </div>
+    </Browse.Provider>
   );
 }
 
@@ -673,17 +733,42 @@ function pickedElement(value: unknown): PickedElement | undefined {
   return { tag, ...(typeof text === "string" && text.trim() ? { text: text.replace(/\s+/g, " ").trim().slice(0, 120) } : {}), selector: selector.slice(0, 500), box: { x: x!, y: y!, width: width!, height: height! }, page: page.slice(0, 2000) };
 }
 
-/** Opens a file: a model in the viewer, a video where it can be trimmed, the rest in a tab of their own. */
-export function useOpenFile(root: string): [(path: string) => void, ReactNode] {
-  const [model, setModel] = useState<string>();
-  const [video, setVideo] = useState<string>();
+/**
+ * Opens a file: a picture, a sound, a model or a video in its viewer (a video where it can be trimmed, a picture where
+ * it can be cropped), `details` under it; the rest in a tab of their own. `onMade`: the viewer saved new files.
+ */
+export function useOpenFile(root: string, onMade?: () => void): [(path: string, details?: ReactNode) => void, ReactNode] {
+  const [shown, setShown] = useState<{ path: string; details?: ReactNode }>();
   const toast = useToast();
-  const openFile = (path: string) => (viewable(path) ? setModel(path) : MEDIA[extensionOf(path)] === "video" ? setVideo(path) : open(fileUrl(root, path), "_blank"));
-  const dialog = model ? (
-    <ModelDialog url={fileUrl(root, model)} name={model.slice(model.lastIndexOf("/") + 1)} onClose={() => setModel(undefined)} />
-  ) : video ? (
-    <VideoDialog root={root} path={video} onClose={() => setVideo(undefined)} onSaved={(saved) => (setVideo(undefined), toast({ title: t("videoTrim.saved", { path: saved }) }))} />
-  ) : null;
+  const openFile = (path: string, details?: ReactNode) => (viewable(path) || MEDIA[extensionOf(path)] ? setShown({ path, details }) : open(fileUrl(root, path), "_blank"));
+  if (!shown) return [openFile, null];
+  const { path, details } = shown;
+  const name = path.slice(path.lastIndexOf("/") + 1);
+  const close = () => setShown(undefined);
+  const made = (paths: string[]) => {
+    close();
+    onMade?.();
+    toast({ title: paths.length === 1 ? t("assets.saved", { path: paths[0]! }) : t("assets.made", { count: paths.length }) });
+  };
+  const kind = MEDIA[extensionOf(path)];
+  const dialog = viewable(path) ? (
+    <ModelDialog url={fileUrl(root, path)} name={name} details={details} onClose={close} />
+  ) : kind === "video" ? (
+    <VideoDialog root={root} path={path} details={details} onClose={close} onSaved={(saved) => made([saved])} />
+  ) : kind === "image" ? (
+    <PictureDialog root={root} path={path} details={details} onClose={close} onSaved={made} />
+  ) : (
+    <Dialog open size="sm" title={name} onClose={close}>
+      <audio className="audio-dialog-player" src={fileUrl(root, path)} controls autoPlay />
+      {details}
+    </Dialog>
+  );
   return [openFile, dialog];
+}
+
+/** A project picture in the viewer, with the tools there are for pictures. */
+function PictureDialog(props: { root: string; path: string; details: ReactNode; onClose: () => void; onSaved: (paths: string[]) => void }) {
+  const tools = useMediaTools(props.root);
+  return <ImageDialog {...props} tools={tools.filter((tool) => tool.media.includes("image"))} />;
 }
 

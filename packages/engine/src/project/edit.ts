@@ -11,6 +11,7 @@ import { Type } from "typebox";
 import { defineEntry, type Entry } from "../core/entry.ts";
 import { EngineError } from "../core/errors.ts";
 import { PROJECT_FILE, projectRoot } from "./paths.ts";
+import { moveAssets } from "../canvas/store.ts";
 import { UPLOADS } from "../core/server.ts";
 
 const TRASH = path.join(".ohmygame", "trash");
@@ -31,7 +32,7 @@ const relativeOf = (root: string, file: string) => path.relative(root, file).spl
 
 /**
  * `given` (relative to the project, forward or back slashes) as a full path inside `root`: not the project itself,
- * not outside it, not in .ohmygame or .git, not ohmygame.json, and the folder it is in really inside (no symlink out).
+ * not outside it, not in .ohmygame or .git (but for generated media, when `media`), not ohmygame.json, and the folder it is in really inside (no symlink out).
  */
 async function inside(root: string, given: string, media = false): Promise<string> {
   const cleaned = given.trim().replace(/\\/g, "/").replace(/^\.\/+/, "").replace(/\/+$/, "");
@@ -39,15 +40,17 @@ async function inside(root: string, given: string, media = false): Promise<strin
   const relative = path.relative(root, full);
   if (!cleaned || !relative || relative.startsWith("..") || path.isAbsolute(relative)) throw new EngineError("invalid_input", `${given} isn't in the project.`);
   const top = relative.split(path.sep)[0]!;
-  // A copy may go among the generated media, as a trimmed video beside the one it came from.
+  // Generated media may be copied (a trimmed video beside the one it came from), renamed, deleted and brought back.
   const inMedia = media && relative.split(path.sep).slice(0, 2).join("/") === ".ohmygame/media" && relative.split(path.sep).length > 2;
   if (OWN.has(top) && !inMedia) throw new EngineError("invalid_input", `${top} is kept by OhMyGame and Git; its files aren't changed from here.`);
   if (relative === PROJECT_FILE) throw new EngineError("invalid_input", `${PROJECT_FILE} makes the folder a project; it isn't renamed or deleted from here.`);
-  // The nearest folder that is there must really be in the project.
+  // The nearest folder that is there must really be in the project, and not, through a link, in what it keeps.
   let folder = path.dirname(full);
   while (!existsSync(folder)) folder = path.dirname(folder);
-  const real = await realpath(folder);
-  if (real !== root && !real.startsWith(`${root}${path.sep}`)) throw new EngineError("invalid_input", `${given} isn't in the project.`);
+  const real = path.relative(root, await realpath(folder));
+  if (real.startsWith("..") || path.isAbsolute(real)) throw new EngineError("invalid_input", `${given} isn't in the project.`);
+  const [realTop = "", second] = real.split(path.sep);
+  if (OWN.has(realTop) && !(inMedia && realTop === ".ohmygame" && second === "media")) throw new EngineError("invalid_input", `${realTop} is kept by OhMyGame and Git; its files aren't changed from here.`);
   return full;
 }
 
@@ -176,15 +179,17 @@ export function fileEntries(): Entry[] {
       }),
       async run(input, context) {
         const root = await projectRoot(context.cwd ?? process.cwd());
-        const from = await inside(root, input.path);
+        const from = await inside(root, input.path, true);
         const relative = relativeOf(root, from);
         if (!(await lstat(from).catch(() => undefined))) throw new EngineError("not_found", `There is no ${relative} in the project.`);
-        const to = await inside(root, path.join(path.dirname(relative), checkName(input.name)));
+        const to = await inside(root, path.join(path.dirname(relative), checkName(input.name)), true);
         const renamed = relativeOf(root, to);
         if (to === from) return { text: `${relative} is already called that.`, data: { root, from: relative, path: renamed } };
         // Not over anything, not even a name that differs only in case on a case-insensitive disk.
         if (existsSync(to) && (await realpath(to)) !== (await realpath(from))) throw new EngineError("conflict", `${renamed} is already there; give another name.`);
         await rename(from, to);
+        // A picture on the canvas keeps showing under its new name.
+        await moveAssets(root, relative, renamed);
         return { text: `Renamed ${relative} to ${renamed}.`, data: { root, from: relative, path: renamed } };
       },
     }),
@@ -200,7 +205,7 @@ export function fileEntries(): Entry[] {
       input: Type.Object({ path: Type.String({ minLength: 1, description: "The file or folder, relative to the project" }) }),
       async run(input, context) {
         const root = await projectRoot(context.cwd ?? process.cwd());
-        const full = await inside(root, input.path);
+        const full = await inside(root, input.path, true);
         const relative = relativeOf(root, full);
         const info = await lstat(full).catch(() => undefined);
         if (!info) throw new EngineError("not_found", `There is no ${relative} in the project.`);
@@ -234,7 +239,7 @@ export function fileEntries(): Entry[] {
         }
         const item = items.find((each) => each.id === input.id);
         if (!item) throw new EngineError("not_found", `Nothing deleted in the last 7 days is ${input.id}; \`omg file restore\` lists them.`);
-        const to = await inside(root, item.path);
+        const to = await inside(root, item.path, true);
         if (await lstat(to).catch(() => undefined)) throw new EngineError("conflict", `${item.path} is there again; rename or delete it first.`);
         const folder = path.join(root, TRASH);
         await mkdir(path.dirname(to), { recursive: true });

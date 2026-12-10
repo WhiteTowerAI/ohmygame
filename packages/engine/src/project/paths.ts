@@ -1,6 +1,6 @@
 // Where projects are: a folder with ohmygame.json, found from any folder inside it.
 import { existsSync } from "node:fs";
-import { readFile, realpath } from "node:fs/promises";
+import { lstat, mkdir, readFile, realpath, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { PROJECT_SYMBOLS, PROJECT_TONES } from "@omg/protocol";
 import { EngineError } from "../core/errors.ts";
@@ -109,4 +109,19 @@ async function writeSettings(root: string, change: (settings: Record<string, unk
   change(settings);
   // Written beside and renamed into place: a read meanwhile (choosing a model) sees the whole file, old or new.
   writeStored(file, settings);
+}
+
+/** Writes `relative` under `root`, refusing a path that a link leads out of it. */
+export async function writeInside(root: string, relative: string, body: Uint8Array): Promise<string> {
+  const target = path.join(root, relative);
+  // Check the deepest folder that exists before making any.
+  let existing = path.dirname(target);
+  while (!existsSync(existing)) existing = path.dirname(existing);
+  const real = await realpath(existing);
+  const rootReal = await realpath(root);
+  if (real !== rootReal && !real.startsWith(`${rootReal}${path.sep}`)) throw new Error(`${relative} is outside the project`);
+  if (existsSync(target) && (await lstat(target)).isSymbolicLink()) throw new Error(`${relative} is a link`);
+  await mkdir(path.dirname(target), { recursive: true });
+  await writeFile(target, body);
+  return target;
 }
