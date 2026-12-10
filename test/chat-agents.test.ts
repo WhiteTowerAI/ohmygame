@@ -620,6 +620,7 @@ describe.each(AGENTS)("$title", (agent) => {
   });
 
   test.runIf(agent.name === "codex")("a message sent now goes into Codex's turn running (turn/steer)", async () => {
+    await client.run("chat_start", { agent: "codex" });
     const turn = await client.call("chat_send", { text: "slow please" }, { wait: 0 });
     for (let tries = 0; tries < 500; tries++) {
       if (texts(((await client.run("chat_show")).data as { items: ChatItem[] }).items).some((text) => text.startsWith("agent:"))) break;
@@ -1181,8 +1182,9 @@ describe("ACP agent", () => {
     const session = sessionOf(first.chat.id);
     expect(session).toBeTruthy();
 
-    const edited = texts((await send("edit the notes")).items);
-    expect(edited.slice(0, 3)).toEqual(["user:edit the notes", "tool:Write notes.txt", "agent:Wrote it."]);
+    const edited = await send("edit the notes");
+    expect(texts(edited.items).slice(0, 3)).toEqual(["user:edit the notes", "tool:Write notes.txt", "agent:Wrote it."]);
+    expect(edited.items.find((item) => item.kind === "tool")).toMatchObject({ step: { action: "edit", target: "notes.txt" } });
     expect(existsSync(path.join(project, "notes.txt"))).toBe(true);
 
     const others = (await send("other tools")).items.filter((item): item is Extract<ChatItem, { kind: "tool" }> => item.kind === "tool");
@@ -1190,6 +1192,7 @@ describe("ACP agent", () => {
       { action: "other", name: "update_steps" },
       { action: "other", name: "Analyze script" },
       { action: "other" },
+      { action: "command", target: "printf hello" },
     ]);
 
     await engine.close();

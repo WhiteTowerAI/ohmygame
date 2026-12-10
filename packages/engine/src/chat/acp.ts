@@ -80,6 +80,14 @@ interface ConfigOption {
   options: { value: string; name: string; description?: string }[];
 }
 
+interface ToolDetails {
+  title?: string;
+  name?: string;
+  kind?: string;
+  command?: string;
+  path?: string;
+}
+
 class AcpSession {
   readonly #process: AgentProcess;
   readonly #spec: AgentSpec;
@@ -112,7 +120,7 @@ class AcpSession {
   #segment = 0;
   /** Messages sent, for the to-do list's item: one a turn. */
   #sends = 0;
-  #tools = new Map<string, { title: string; step: ChatStep; name?: unknown; kind?: unknown }>();
+  #tools = new Map<string, ToolDetails>();
   /** The process quit or never ran: the chat is told by `exited`. */
   #gone = false;
 
@@ -349,7 +357,7 @@ class AcpSession {
     const allow = pick("allow_once", "allow_always");
     if (!this.#busy || this.#stopped) return reply({ outcome: { outcome: "cancelled" } });
     const call: Message = params.toolCall ?? {};
-    const { title, step } = describe(call, this.#start.cwd);
+    const { title, step } = describe({ title: call.title, name: call.name, kind: call.kind, command: toolCommand(call.rawInput), path: toolPath(call.locations) }, this.#start.cwd);
     // A plan changes nothing.
     if (this.#planning && CHANGES.has(String(call.kind))) return select(pick("reject_once", "reject_always"));
     // OhMyGame's own tools ask the person themselves about anything that spends or publishes.
@@ -398,13 +406,15 @@ class AcpSession {
         if (typeof update.toolCallId !== "string") return;
         const id = `${this.#prefix}-tool-${update.toolCallId}`;
         const known = this.#tools.get(id);
-        const name = update.name ?? known?.name;
-        const kind = update.kind ?? known?.kind;
-        const described =
-          update.title || update.name || update.kind || !known
-            ? { ...describe({ ...update, title: update.title ?? known?.title, name, kind }, this.#start.cwd), name, kind }
-            : known;
-        this.#tools.set(id, described);
+        const details: ToolDetails = {
+          title: typeof update.title === "string" ? update.title.trim().slice(0, 200) : known?.title,
+          name: typeof update.name === "string" ? update.name : known?.name,
+          kind: typeof update.kind === "string" ? update.kind : known?.kind,
+          command: update.rawInput == null ? known?.command : toolCommand(update.rawInput),
+          path: update.locations == null ? known?.path : toolPath(update.locations),
+        };
+        this.#tools.set(id, details);
+        const described = describe(details, this.#start.cwd);
         // The reply goes on in an item of its own after the tool.
         if (!known) this.#segment++;
         const status = update.status === "completed" ? "done" : update.status === "failed" ? "failed" : "running";
@@ -415,17 +425,26 @@ class AcpSession {
   }
 }
 
+function toolCommand(rawInput: unknown): string | undefined {
+  const command = (rawInput as Message | undefined)?.command;
+  return typeof command === "string" ? command : Array.isArray(command) ? command.join(" ") : undefined;
+}
+
+function toolPath(locations: unknown): string | undefined {
+  return Array.isArray(locations) && typeof locations[0]?.path === "string" ? locations[0].path : undefined;
+}
+
 /** A tool call as a chat shows it: the agent's own title, and what kind of step it is. */
-function describe(call: Message, cwd: string): { title: string; step: ChatStep } {
+function describe(call: ToolDetails, cwd: string): { title: string; step: ChatStep } {
   const suppliedTitle = typeof call.title === "string" && call.title.trim() ? call.title.trim().slice(0, 200) : undefined;
   const title = suppliedTitle ?? "Used a tool";
-  const where = Array.isArray(call.locations) && typeof call.locations[0]?.path === "string" ? relativePath(cwd, call.locations[0].path) || "." : undefined;
+  const where = call.path !== undefined ? relativePath(cwd, call.path) || "." : undefined;
   const mcp = /^(?:mcp__|mcp_)?ohmygame(?:__|_|\.|\/|:)/.test(title) || /\(ohmygame/.test(title) || (typeof call.name === "string" && /ohmygame/.test(call.name));
   if (mcp) return { title, step: { action: "mcp", server: "ohmygame", name: title.replace(/^.*?ohmygame(?:__|_|\.|\/|:)/, "").split(/[\s(]/)[0] } };
   const action: ChatStep["action"] = ({ read: "read", edit: "edit", delete: "edit", move: "edit", search: "search", execute: "command", fetch: "web_fetch", think: "other" } as Record<string, ChatStep["action"]>)[String(call.kind)] ?? "other";
-  const command = typeof call.rawInput?.command === "string" ? call.rawInput.command : Array.isArray(call.rawInput?.command) ? call.rawInput.command.join(" ") : undefined;
   const name = action === "other" ? (typeof call.name === "string" && call.name.trim() ? call.name.trim().slice(0, 200) : suppliedTitle) : undefined;
-  return { title, step: { action, ...(name ? { name } : {}), ...(action === "command" && command ? { target: command } : where ? { target: where } : {}) } };
+  const target = (action === "command" && call.command) || where;
+  return { title, step: { action, ...(name ? { name } : {}), ...(target ? { target } : {}) } };
 }
 
 /** A finished tool call's text output, for its detail. */

@@ -117,12 +117,14 @@ async function prompt(session: Session, blocks: Message[]): Promise<Message> {
     update(id, { sessionUpdate: "tool_call_update", toolCallId: "o2", status: "completed" });
     update(id, { sessionUpdate: "tool_call", toolCallId: "o3", kind: "other", status: "in_progress" });
     update(id, { sessionUpdate: "tool_call_update", toolCallId: "o3", status: "completed" });
+    update(id, { sessionUpdate: "tool_call", toolCallId: "o4", title: "Print hello", kind: "execute", status: "in_progress", rawInput: { command: "printf hello" } });
+    update(id, { sessionUpdate: "tool_call_update", toolCallId: "o4", name: "run_command", status: "completed" });
     say(id, "Done.");
   } else if (/edit/.test(asked)) {
     const file = path.join(session.cwd, "notes.txt");
     update(id, { sessionUpdate: "tool_call", toolCallId: "t1", title: "Write notes.txt", kind: "edit", status: "in_progress", locations: [{ path: file }] });
     writeFileSync(file, "notes\n");
-    update(id, { sessionUpdate: "tool_call_update", toolCallId: "t1", status: "completed", content: [{ type: "diff", path: file, oldText: null, newText: "notes\n" }] });
+    update(id, { sessionUpdate: "tool_call_update", toolCallId: "t1", name: "write_file", status: "completed", content: [{ type: "diff", path: file, oldText: null, newText: "notes\n" }] });
     say(id, "Wrote it.");
   } else if (/run/.test(asked)) {
     const toolCall = { toolCallId: `run-${session.messages.length}`, title: "Run rm -rf build", kind: "execute", status: "pending", rawInput: { command: "rm -rf build" } };
