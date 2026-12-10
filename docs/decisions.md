@@ -312,7 +312,7 @@ Codex、Claude 的应用都有自己的浏览器面板，但 Claude Code、Codex
 
 ### Skill 的说明每一步都算 token，正文用到才算（2026-12-05）
 
-量过：Agent 每一步都带着所有 Skill 的名字和说明（短说明一个约 50 token，写满 1,000 字符的约 300）；正文只在用到时读。所以说明写一两句、300 字符内；细节放旁边的文件；只对一个游戏有用的装到项目（`.agents/skills`）。自带的 `ohmygame` 一直带着（不到 150 token）。写法见 [Skill](skills.zh-CN.md)。
+量过：Agent 每一步都带着所有 Skill 的名字和说明（短说明一个约 50 token，写满 1,000 字符的约 300）；正文只在用到时读。所以说明写一两句、300 字符内；细节放旁边的文件；只对一个游戏有用的装到项目（`.agents/skills`）。自带的 `ohmygame` 一直带着（不到 150 token）。`omg skill enable <name> --enabled/--no-enabled` 读写项目的 `ohmygame.json` 开关共享 Skill；`omg skill update` 按安装时记下的内容摘要提醒本地改动后再更新市场 Skill；`omg skill open`（`localOnly`）打开本地目录；`skill_show --file` 直接内联返回 5 MB 内的图片预览（不另开私有路由）。不做同名安装自动改名（「保留两者」），避免文件夹名与 `SKILL.md` 的 `name` 不一致。写法见 [Skill](skills.zh-CN.md)。
 
 ## 网页
 

@@ -9,9 +9,10 @@ import { copyText } from "../clipboard.ts";
 import { t } from "../i18n.ts";
 import { isComposing } from "../keys.ts";
 import { pathName, pathParent } from "../paths.ts";
-import { Copy, Download, Duplicate, FolderOpen, History, Image, Pencil, Play, Sparkles, Trash2 } from "../icons.ts";
+import { Copy, Download, Duplicate, FolderOpen, History, Image, Pencil, Play, Skill as SkillMark, Sparkles, Trash2 } from "../icons.ts";
 import { FileHistoryDialog } from "./file-history.tsx";
 import { intoProject, MediaPicker } from "./media-picker.tsx";
+import { ProjectSkillsDialog } from "./project-skills-dialog.tsx";
 import { projectPath, publishProjects, SYMBOL_ICONS } from "../shell.tsx";
 import { PROJECT_SYMBOLS, PROJECT_TONES, projectSymbol } from "@omg/protocol";
 import { Alert, Button, Checkbox, Dialog, Input, type MenuEntry, Select, useConfirm, useToast } from "../ui/index.ts";
@@ -29,6 +30,7 @@ export function useProjectMenu(project: Project, open?: () => void): { menu: Men
   const [history, setHistory] = useState(false);
   const [choosingIcon, setChoosingIcon] = useState(false);
   const [choosingModels, setChoosingModels] = useState(false);
+  const [managingSkills, setManagingSkills] = useState(false);
   const [exporting, setExporting] = useState(false);
   const [confirm, confirmDialog] = useConfirm();
   const toast = useToast();
@@ -91,6 +93,7 @@ export function useProjectMenu(project: Project, open?: () => void): { menu: Men
           { label: t("mediaPicker.changeIcon"), icon: <Image size="sm" />, onSelect: () => setChoosingIcon(true) },
           { label: t("projectMenu.models"), icon: <Sparkles size="sm" />, onSelect: () => setChoosingModels(true) },
         ]),
+    { label: t("projectSkills.title"), icon: <SkillMark size="sm" />, onSelect: () => setManagingSkills(true) },
     { label: t("fileHistory.title"), icon: <History size="sm" />, onSelect: () => setHistory(true) },
     "separator",
     forgetItem,
@@ -112,6 +115,7 @@ export function useProjectMenu(project: Project, open?: () => void): { menu: Men
       {history ? <FileHistoryDialog project={project} onClose={() => setHistory(false)} /> : null}
       {choosingIcon ? <IconDialog project={project} onClose={() => setChoosingIcon(false)} /> : null}
       {choosingModels ? <ModelsDialog project={project} onClose={() => setChoosingModels(false)} /> : null}
+      {managingSkills ? <ProjectSkillsDialog project={project} onClose={() => setManagingSkills(false)} /> : null}
       {exporting ? <ExportDialog project={project} onClose={() => setExporting(false)} /> : null}
       {confirmDialog}
     </>

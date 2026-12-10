@@ -2,12 +2,13 @@
 // over `omg skill add`. The market's Skills and collections are one grid of cover cards, by category; a card opens over
 // the grid with Install, for every project or one of them. A collection installs all its Skills; a Skill brings the
 // ones it links to. One of the same name there already is replaced only after asking.
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { ConfirmRequired, type EngineClient } from "@omg/client";
-import { engine, type Project, projectClient } from "../engine.ts";
+import { inShell, shellInvoke } from "../appearance.ts";
+import { engine, type Project, projectClient, upload } from "../engine.ts";
 import { language, t } from "../i18n.ts";
-import { Check, ChevronDown, ChevronLeft, ChevronRight, Search, Skill as SkillMark, Spinner } from "../icons.ts";
-import { Alert, Button, Dialog, DropdownMenu, Empty, Field, Input, type MenuEntry, Select, Skeleton } from "../ui/index.ts";
+import { Check, ChevronDown, ChevronLeft, ChevronRight, FolderOpen, Search, Skill as SkillMark, Spinner } from "../icons.ts";
+import { Alert, Button, Checkbox, Dialog, DropdownMenu, Empty, Field, Input, type MenuEntry, Select, Skeleton } from "../ui/index.ts";
 import { ModalPanel } from "./plugins.tsx";
 
 export interface MarketSkill {
@@ -44,15 +45,24 @@ const clientFor = (target: Target): EngineClient => (target.scope === "project" 
 const size = (bytes: number) => (bytes < 1024 * 1024 ? `${Math.max(1, Math.round(bytes / 1024))} KB` : `${(bytes / 1024 / 1024).toFixed(1)} MB`);
 
 /** Installs `sources` (market ids, a folder, a GitHub address) at `target`; returns the names installed. */
-async function install(sources: string[], target: Target, replace: boolean): Promise<string[]> {
-  const names: string[] = [];
+async function install(sources: string[], target: Target, replace: boolean, names?: string[]): Promise<string[]> {
+  const installed: string[] = [];
   for (const source of sources) {
     // A Skill brings the ones it links to: a collection's later ones may be in already.
-    if (names.includes(source.slice(source.indexOf("/") + 1))) continue;
-    const result = await clientFor(target).run("skill_add", { source, ...(target.scope === "project" ? { project: true } : {}), ...(replace ? { replace: true } : {}) }, { yes: true });
-    names.push(...(result.data as { skills: { name: string }[] }).skills.map((skill) => skill.name));
+    if (!names && installed.includes(source.slice(source.indexOf("/") + 1))) continue;
+    const result = await clientFor(target).run(
+      "skill_add",
+      {
+        source,
+        ...(target.scope === "project" ? { project: true } : {}),
+        ...(names?.length ? { names } : {}),
+        ...(replace ? { replace: true } : {}),
+      },
+      { yes: true },
+    );
+    installed.push(...(result.data as { skills: { name: string }[] }).skills.map((skill) => skill.name));
   }
-  return names;
+  return installed;
 }
 
 export function SkillDiscover({ market, failed, query, projects, onRetry, onInstalled }: { market?: Market; failed?: string; query: string; projects: Project[]; onRetry: () => void; onInstalled: (name: string, target: Target) => void }) {
@@ -115,7 +125,17 @@ export function SkillDiscover({ market, failed, query, projects, onRetry, onInst
 
   return (
     <div className="skills-discover">
-      {market.saved ? <Alert tone="info" title={t("skillDiscover.stale")} /> : null}
+      {market.saved ? (
+        <Alert
+          tone="info"
+          title={t("skillDiscover.stale")}
+          action={
+            <Button size="sm" variant="secondary" onClick={onRetry}>
+              {t("common.retry")}
+            </Button>
+          }
+        />
+      ) : null}
       {categories.length ? (
         <div className="skills-chips" role="group" aria-label={t("skillDiscover.categories")}>
           <button type="button" className="skills-chip" aria-pressed={!category} onClick={() => setCategory(undefined)}>
@@ -383,56 +403,93 @@ function MarketCover({ cover, motion, large = false }: { cover?: string; motion?
 }
 
 /** Add: Skills from a GitHub address, or a folder or ZIP on this computer, shown before they install. */
-/** `from`: a GitHub repository's address, or a folder or ZIP on this computer by its path. */
+/** `from`: a GitHub repository's address, or a folder or ZIP on this computer by its path or file picker. */
 export function AddSkill({ from, projects, onClose, onInstalled }: { from: "github" | "computer"; projects: Project[]; onClose: () => void; onInstalled: (name: string, target: Target) => void }) {
   const [source, setSource] = useState("");
+  const [zipFile, setZipFile] = useState<File>();
+  const zipInput = useRef<HTMLInputElement>(null);
   const [place, setPlace] = useState("global");
   const [preview, setPreview] = useState<{ source: string; folder: string; skills: { name: string; description: string; scripts: boolean; replaces: boolean }[] }>();
+  const [reviewed, setReviewed] = useState<{ source: string; target: Target }>();
+  const [selectedNames, setSelectedNames] = useState<Set<string>>(new Set());
   const [busy, setBusy] = useState(false);
   const [failed, setFailed] = useState<string>();
+  const desktop = inShell();
+  const choices = projects.filter((project) => !project.plugin);
   const target: Target = place === "global" ? { scope: "global" } : { scope: "project", root: place };
   const typed = source.trim();
+  const canContinue = Boolean(typed || (from === "computer" && zipFile));
+
+  const pickFolder = async () => {
+    try {
+      const picked = (await shellInvoke("pick_folder", { initial: typed || null })) as string | null;
+      if (picked) {
+        setSource(picked);
+        setZipFile(undefined);
+        setFailed(undefined);
+      }
+    } catch (cause) {
+      setFailed(failure(cause));
+    }
+  };
 
   const review = async () => {
     setBusy(true);
     setFailed(undefined);
+    let resolvedSource = typed;
     try {
-      await clientFor(target).run("skill_add", { source: typed, ...(target.scope === "project" ? { project: true } : {}) });
+      if (from === "computer" && zipFile && !typed) resolvedSource = await upload(zipFile, zipFile.name);
+      await clientFor(target).run("skill_add", { source: resolvedSource, ...(target.scope === "project" ? { project: true } : {}) });
     } catch (cause) {
-      if (cause instanceof ConfirmRequired) setPreview(cause.confirm.data as NonNullable<typeof preview>);
-      else setFailed(failure(cause));
+      if (cause instanceof ConfirmRequired) {
+        const data = cause.confirm.data as NonNullable<typeof preview>;
+        setPreview(data);
+        setReviewed({ source: resolvedSource, target });
+        setSelectedNames(new Set(data.skills.map((skill) => skill.name)));
+      } else setFailed(failure(cause));
     }
     setBusy(false);
   };
+  const selectable = Boolean(preview && preview.skills.length > 1 && !preview.source.startsWith("market:"));
   const add = async () => {
+    if (!preview || !reviewed) return;
+    const chosen = selectable ? preview.skills.filter((skill) => selectedNames.has(skill.name)) : preview.skills;
+    if (!chosen.length) return;
     setBusy(true);
     setFailed(undefined);
     try {
-      const names = await install([typed], target, preview?.skills.some((skill) => skill.replaces) ?? false);
-      onInstalled(names[0]!, target);
+      const names = await install(
+        [reviewed.source],
+        reviewed.target,
+        chosen.some((skill) => skill.replaces),
+        selectable ? chosen.map((skill) => skill.name) : undefined,
+      );
+      onInstalled(names[0]!, reviewed.target);
     } catch (cause) {
       setFailed(failure(cause));
       setBusy(false);
     }
   };
-  const replacing = preview?.skills.filter((skill) => skill.replaces) ?? [];
+  const chosenSkills = preview ? (selectable ? preview.skills.filter((skill) => selectedNames.has(skill.name)) : preview.skills) : [];
+  const replacing = chosenSkills.filter((skill) => skill.replaces);
+  const reviewTarget = reviewed?.target ?? target;
   return (
     <Dialog
       open
-      onClose={onClose}
+      onClose={() => !busy && onClose()}
       size="sm"
       title={t(from === "github" ? "skills.addFromGitHub" : "skills.addFromComputer")}
       footer={
         <>
-          <Button variant="ghost" onClick={preview ? () => (setPreview(undefined), setFailed(undefined)) : onClose}>
+          <Button variant="ghost" disabled={busy} onClick={preview ? () => (setPreview(undefined), setReviewed(undefined), setFailed(undefined)) : onClose}>
             {preview ? t("skillAdd.back") : t("common.cancel")}
           </Button>
           {preview ? (
-            <Button variant="primary" disabled={busy} icon={busy ? <Spinner size="sm" /> : undefined} onClick={() => void add()}>
-              {replacing.length ? t("skillAdd.replace") : t("skillDiscover.install")}
+            <Button variant="primary" disabled={busy || !chosenSkills.length} icon={busy ? <Spinner size="sm" /> : undefined} onClick={() => void add()}>
+              {replacing.length ? t("skillAdd.replace") : chosenSkills.length > 1 ? t("skillAdd.installCount", { count: chosenSkills.length }) : t("skillDiscover.install")}
             </Button>
           ) : (
-            <Button variant="primary" type="submit" form="add-skill" disabled={busy || !typed} icon={busy ? <Spinner size="sm" /> : undefined}>
+            <Button variant="primary" type="submit" form="add-skill" disabled={busy || !canContinue} icon={busy ? <Spinner size="sm" /> : undefined}>
               {t("skillAdd.review")}
             </Button>
           )}
@@ -442,28 +499,49 @@ export function AddSkill({ from, projects, onClose, onInstalled }: { from: "gith
       {preview ? (
         <div className="plugin-add-review">
           <ul className="skills-open-list">
-            {preview.skills.map((skill) => (
-              <li key={skill.name}>
+            {preview.skills.map((skill) => {
+              const row = (
                 <span className="skills-open-row">
                   <span className="skills-open-row-mark" aria-hidden="true">
                     <SkillMark size="md" />
                   </span>
                   <span className="skills-open-row-text">
                     <strong>{skill.name}</strong>
-                    <small>{skill.description}</small>
+                    <small>{skill.description || t("skills.noDescription")}</small>
                   </span>
                 </span>
-              </li>
-            ))}
+              );
+              return (
+                <li key={skill.name} className={selectable ? "skill-add-check-item" : undefined}>
+                  {selectable ? (
+                    <Checkbox
+                      checked={selectedNames.has(skill.name)}
+                      disabled={busy}
+                      label={row}
+                      onChange={(on) =>
+                        setSelectedNames((current) => {
+                          const next = new Set(current);
+                          if (on) next.add(skill.name);
+                          else next.delete(skill.name);
+                          return next;
+                        })
+                      }
+                    />
+                  ) : (
+                    row
+                  )}
+                </li>
+              );
+            })}
           </ul>
           <dl className="plugin-props">
             <dt>{t("skills.source")}</dt>
-            <dd>{preview.source}</dd>
+            <dd>{zipFile && !typed ? zipFile.name : preview.source}</dd>
             <dt>{t("skillAdd.to")}</dt>
-            <dd>{target.scope === "global" ? t("skills.everyProject") : (projects.find((project) => project.root === target.root)?.name ?? target.root)}</dd>
+            <dd>{reviewTarget.scope === "global" ? t("skills.everyProject") : (choices.find((project) => project.root === reviewTarget.root)?.name ?? reviewTarget.root)}</dd>
           </dl>
           {replacing.length ? <p className="plugins-note">{t("skillAdd.replaces", { names: replacing.map((skill) => skill.name).join(", ") })}</p> : null}
-          {preview.skills.some((skill) => skill.scripts) ? <p className="plugins-note">{t("skillDiscover.scriptsHint")}</p> : null}
+          {chosenSkills.some((skill) => skill.scripts) ? <p className="plugins-note">{t("skillDiscover.scriptsHint")}</p> : null}
           {failed ? <Alert tone="danger" title={failed} /> : null}
         </div>
       ) : (
@@ -472,14 +550,64 @@ export function AddSkill({ from, projects, onClose, onInstalled }: { from: "gith
           className="skill-add-form"
           onSubmit={(event) => {
             event.preventDefault();
-            if (typed) void review();
+            if (canContinue) void review();
           }}
         >
           <Field label={t(from === "github" ? "skillAdd.github" : "skillAdd.path")} error={failed}>
-            {(field) => <Input {...field} value={source} onChange={(event) => setSource(event.target.value)} placeholder={from === "github" ? "https://github.com/owner/repo" : t("skillAdd.pathPlaceholder")} spellCheck={false} />}
+            {(field) => (
+              <div className="plugin-add-source-row">
+                <Input
+                  {...field}
+                  value={source}
+                  disabled={busy}
+                  onChange={(event) => {
+                    setSource(event.target.value);
+                    if (event.target.value.trim()) setZipFile(undefined);
+                  }}
+                  placeholder={from === "github" ? "https://github.com/owner/repo" : t("skillAdd.pathPlaceholder")}
+                  spellCheck={false}
+                />
+                {from === "computer" && desktop ? (
+                  <Button variant="secondary" icon={<FolderOpen size="sm" />} disabled={busy} onClick={() => void pickFolder()}>
+                    {t("plugins.chooseFolder")}
+                  </Button>
+                ) : null}
+              </div>
+            )}
           </Field>
+          {from === "computer" ? (
+            <div className="plugin-file-picker">
+              <span className="plugin-file-picker-label">{t("skillAdd.zip")}</span>
+              <div className="plugin-file-picker-control">
+                <button className="plugin-file-picker-button" type="button" disabled={busy} onClick={() => zipInput.current?.click()}>
+                  {t("skillAdd.chooseZip")}
+                </button>
+                <span className={`plugin-file-picker-name${zipFile ? "" : " is-empty"}`}>{zipFile?.name ?? t("skillAdd.noZip")}</span>
+                {zipFile ? (
+                  <Button size="sm" variant="ghost" disabled={busy} onClick={() => setZipFile(undefined)}>
+                    {t("plugins.clearKey")}
+                  </Button>
+                ) : null}
+              </div>
+              <input
+                ref={zipInput}
+                type="file"
+                accept=".zip,application/zip"
+                hidden
+                onChange={(event) => {
+                  const picked = event.target.files?.[0];
+                  if (picked) {
+                    setZipFile(picked);
+                    setSource("");
+                    setFailed(undefined);
+                  }
+                  event.target.value = "";
+                }}
+              />
+            </div>
+          ) : null}
           <Field label={t("skillAdd.to")}>
-            {({ id }) => <Select id={id} label={t("skillAdd.to")} value={place} onChange={setPlace} options={[{ value: "global", label: t("skills.everyProject") }, ...projects.map((project) => ({ value: project.root, label: project.name }))]} />}
+            {({ id }) => <Select id={id} label={t("skillAdd.to")} value={place} disabled={busy} onChange={setPlace} options={[{ value: "global", label: t("skills.everyProject") }, ...choices.map((project) => ({ value: project.root, label: project.name }))]} />}
           </Field>
         </form>
       )}
