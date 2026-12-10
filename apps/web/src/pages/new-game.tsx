@@ -7,6 +7,7 @@
 import { type DragEvent, type FormEvent, type KeyboardEvent, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { ChatSummary } from "@omg/protocol";
 import { navigate } from "../app.tsx";
+import { handlePasteFiles } from "../clipboard.ts";
 import { engine, onNewEvents, projectClient, type Project } from "../engine.ts";
 import { language, t, type Words, wordsIn } from "../i18n.ts";
 import { ArrowUp, FilePlus, FolderOpen, GalleryWide, Gamepad2, Globe2, Lightbulb, Plug, Plus, Spinner, X } from "../icons.ts";
@@ -567,10 +568,7 @@ function NewGameDialog({
         className={`prompt-box prompt-box-home${dropping ? " prompt-box-drop-active" : ""}`}
         onSubmit={(event) => void submit(event)}
         onPaste={(event) => {
-          const files = [...event.clipboardData.files];
-          if (!files.length) return;
-          event.preventDefault();
-          void add(files);
+          handlePasteFiles(event, (files) => void add(files), setError);
         }}
         onDragEnter={(event) => {
           if (busy || ![...event.dataTransfer.types].includes("Files")) return;

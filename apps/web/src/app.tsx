@@ -87,8 +87,16 @@ export function App() {
     const sync = (event: StorageEvent) => {
       if (event.key === ONBOARDING_KEY || event.key === null) setOnboardingDone(readOnboardingDone());
     };
+    const onShellNavigate = (event: Event) => {
+      const to = (event as CustomEvent<unknown>).detail;
+      if (typeof to === "string" && to.startsWith("/")) navigate(to);
+    };
     addEventListener("storage", sync);
-    return () => removeEventListener("storage", sync);
+    addEventListener("omg-navigate", onShellNavigate);
+    return () => {
+      removeEventListener("storage", sync);
+      removeEventListener("omg-navigate", onShellNavigate);
+    };
   }, []);
 
   const finishOnboarding = () => {

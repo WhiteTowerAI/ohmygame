@@ -137,6 +137,21 @@ export function followAppearance(): void {
       keepChoice(ZOOM_KEY, percent === 100 ? null : String(percent));
     }
   });
+  // Windows: match shifted Ctrl++ / Ctrl+_ and numpad +/-/0 alongside the hidden View menu accelerators.
+  addEventListener("keydown", (event) => {
+    if (!windowsWindow() || !event.ctrlKey || event.metaKey || event.altKey) return;
+    const now = zoomChoice();
+    if (event.key === "+" || event.code === "NumpadAdd") {
+      event.preventDefault();
+      setZoom(ZOOMS.find((step) => step > now) ?? now);
+    } else if (event.key === "_" || event.code === "NumpadSubtract") {
+      event.preventDefault();
+      setZoom([...ZOOMS].reverse().find((step) => step < now) ?? now);
+    } else if (event.code === "Numpad0") {
+      event.preventDefault();
+      setZoom(100);
+    }
+  });
   // Another tab of the page changed it.
   addEventListener("storage", (event) => {
     if (event.key === KEY) apply();
