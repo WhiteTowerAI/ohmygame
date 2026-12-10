@@ -774,6 +774,11 @@ describe("with the engine", () => {
       const withAccount = await Promise.all(["https://me:secret@example.test/", "https://\\me:secret@example.test/", "https://\t/me:secret@example.test/", "https://x.test\n/me:secret@example.test/"].map((address) => runAsync({ home }, ["network", "check", address])));
       expect(withAccount.map((answer) => answer.code)).toEqual([2, 2, 2, 2]);
       expect(withAccount.map((answer) => answer.stderr + answer.stdout).join("") + (await runAsync({ home }, ["jobs", "--json"])).stdout).not.toContain("secret");
+      // network.bypass & update.auto round-trip through omg config.
+      expect(omg("config", "set", "network.bypass", "localhost, .local")).toMatchObject({ code: 0, stdout: "network.bypass = localhost, .local" });
+      expect(omg("config", "set", "update.auto", "on")).toMatchObject({ code: 0, stdout: "update.auto = on" });
+      expect(omg("config", "unset", "network.bypass").code).toBe(0);
+      expect(omg("config", "unset", "update.auto").code).toBe(0);
     } finally {
       omg("config", "unset", "network.proxy");
       omg("config", "unset", "update.url");
@@ -830,7 +835,7 @@ describe("with the engine", () => {
     expect(omg("plugin", "add", pics, "--yes")).toMatchObject({ code: 0, stdout: expect.stringContaining("Entry turn is a tool, so it takes the file as a string \"file\" and needs nothing else") });
     expect(JSON.parse(omg("schema", "pics", "flip").stdout)).toMatchObject({ tool: { media: ["image"], title: { en: "Flip", "zh-CN": "翻转" } } });
     expect(JSON.parse(omg("schema", "image", "cutout").stdout)).toMatchObject({ tool: { media: ["image"], title: { en: "Remove background" } } });
-    expect(providers().find((provider) => provider.id === "pics")).toEqual({ id: "pics", title: "Pics", displayName: { en: "Pics", "zh-CN": "图片" }, kinds: ["image"], set: false, plugin: "pics", pluginKey: "token" });
+    expect(providers().find((provider) => provider.id === "pics")).toEqual({ id: "pics", title: "Pics", displayName: { en: "Pics", "zh-CN": "图片" }, kinds: ["image"], set: false, enabled: true, plugin: "pics", pluginKey: "token" });
     expect(omg("provider", "list").stdout).toMatch(/pics +not set +Pics: image/);
     expect(omg("provider", "key", "pics", "pics-secret")).toMatchObject({ code: 0, stdout: expect.stringContaining("Set pics token") });
     expect(omg("plugin", "config", "pics").stdout).toMatch(/token +set/);
@@ -843,6 +848,16 @@ describe("with the engine", () => {
     expect(providers().filter((provider) => provider.id === "pics")).toEqual([expect.objectContaining({ custom: expect.anything() })]);
     expect(omg("provider", "key", "pics", "custom-secret")).toMatchObject({ code: 0, stdout: expect.stringContaining("Set Pics's key") });
     expect(omg("plugin", "config", "pics").stdout).toMatch(/token +not set/);
+    // Edit, enable/disable, hide/show models, and built-in Base URL override through the CLI.
+    expect(omg("provider", "update", "pics", "--name", "Pics Studio", "--models", "pic-1", "--models", "pic-2")).toMatchObject({ code: 0, stdout: expect.stringContaining("Updated Pics Studio (pics): 2 models.") });
+    expect(omg("provider", "enable", "pics", "--no-enabled")).toMatchObject({ code: 0, stdout: expect.stringContaining("Disabled") });
+    expect(providers().find((provider) => provider.id === "pics")).toMatchObject({ enabled: false });
+    expect(omg("provider", "enable", "pics", "--enabled").code).toBe(0);
+    expect(omg("provider", "models", "--hide", "pics/pic-2")).toMatchObject({ code: 0 });
+    expect((JSON.parse(omg("provider", "list", "--json").stdout) as { result: { data: { hiddenModels: string[] } } }).result.data.hiddenModels).toContain("pics/pic-2");
+    expect(omg("provider", "models", "--show", "pics/pic-2").code).toBe(0);
+    expect(omg("provider", "url", "openai", "https://relay.example.test/v1")).toMatchObject({ code: 0, stdout: expect.stringContaining("https://relay.example.test/v1") });
+    expect(omg("provider", "url", "openai", "")).toMatchObject({ code: 0, stdout: expect.stringContaining("default") });
     expect(omg("provider", "remove", "pics").code).toBe(0);
     expect(omg("plugin", "remove", "pics", "--yes").code).toBe(0);
     rmSync(pics, { recursive: true });
@@ -1186,19 +1201,88 @@ describe("with the engine", () => {
     }
   }, 60_000);
 
-  test("omg mcp-server adds, lists, changes and removes MCP servers for agents, keeping their values as secrets", () => {
+  test("omg mcp-server adds, lists, changes, tests, authorizes and removes MCP servers for agents, keeping their values as secrets", async () => {
     const mcpHome = path.join(home, "mcp-home");
     mkdirSync(mcpHome);
     const there = (...args: string[]) => run({ home: mcpHome, cwd: mcpHome }, args);
+    const thereAsync = (...args: string[]) => runAsync({ home: mcpHome, cwd: mcpHome }, args);
+    // Tiny HTTP MCP server with OAuth 2.1 metadata, PKCE token exchange, and JSON-RPC initialize + tools/list.
+    let tokenIssued = false;
+    let origin = "";
+    const server = createServer((req, res) => {
+      const url = new URL(req.url ?? "/", origin);
+      if (url.pathname === "/.well-known/oauth-protected-resource") {
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(JSON.stringify({ resource: `${origin}/mcp`, authorization_servers: [origin] }));
+        return;
+      }
+      if (url.pathname === "/.well-known/oauth-authorization-server") {
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(JSON.stringify({ issuer: origin, authorization_endpoint: `${origin}/authorize`, token_endpoint: `${origin}/token`, registration_endpoint: `${origin}/register` }));
+        return;
+      }
+      if (url.pathname === "/register" && req.method === "POST") {
+        res.writeHead(201, { "content-type": "application/json" });
+        res.end(JSON.stringify({ client_id: "fake-client" }));
+        return;
+      }
+      if (url.pathname === "/token" && req.method === "POST") {
+        tokenIssued = true;
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(JSON.stringify({ access_token: "oauth-secret-99", token_type: "Bearer" }));
+        return;
+      }
+      if (url.pathname === "/mcp" && req.method === "POST") {
+        if (req.headers.authorization !== "Bearer oauth-secret-99") {
+          res.writeHead(401, { "www-authenticate": `Bearer resource_metadata="${origin}/.well-known/oauth-protected-resource"` });
+          res.end("unauthorized");
+          return;
+        }
+        let body = "";
+        req.on("data", (chunk) => (body += chunk));
+        req.on("end", () => {
+          const msg = JSON.parse(body) as { id?: number; method?: string };
+          res.writeHead(200, { "content-type": "application/json" });
+          if (msg.method === "initialize") {
+            res.end(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: { protocolVersion: "2024-11-05", capabilities: {}, serverInfo: { name: "fake", version: "1" } } }));
+          } else if (msg.method === "tools/list") {
+            res.end(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: { tools: [{ name: "ping" }, { name: "pong" }] } }));
+          } else {
+            res.end(JSON.stringify({ jsonrpc: "2.0", id: msg.id ?? null, result: {} }));
+          }
+        });
+        return;
+      }
+      res.writeHead(404);
+      res.end();
+    });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const addr = server.address() as { port: number };
+    origin = `http://127.0.0.1:${addr.port}`;
     try {
       expect(there("mcp-server", "list").stdout).toBe("No MCP connections yet. `omg mcp-server add <name> -- <command>` adds one.");
       expect(there("mcp-server", "add", "files", "--env", "FILES_TOKEN=secret-1", "--", "npx", "-y", "files-server", "--root", ".")).toMatchObject({ code: 0, stdout: "Added files  on  npx -y files-server --root .  (FILES_TOKEN set). Agents get it when they next start." });
-      expect(there("mcp-server", "add", "docs", "--url", "https://docs.example/mcp", "--header", "Authorization: Bearer secret-2")).toMatchObject({ code: 0 });
-      expect(there("mcp-server", "list").stdout).toBe("files  on  npx -y files-server --root .  (FILES_TOKEN set)\ndocs  on  https://docs.example/mcp  (Authorization header set)");
+      expect(there("mcp-server", "add", "docs", "--url", `${origin}/mcp`, "--header", "Authorization: Bearer secret-2")).toMatchObject({ code: 0 });
+      expect(there("mcp-server", "list").stdout).toBe(`files  on  npx -y files-server --root .  (FILES_TOKEN set)\ndocs  on  ${origin}/mcp  (Authorization header set)`);
       // Values are secrets: not in the list, its JSON or the connections' file.
       const listed = there("mcp-server", "list", "--json").stdout;
       expect(listed).not.toMatch(/secret-1|secret-2/);
       expect(readFileSync(path.join(mcpHome, "mcp-servers.json"), "utf8")).not.toMatch(/secret-1|secret-2/);
+      // Testing an unauthorized HTTP MCP server reports needs_auth; OAuth start + complete stores Bearer token and makes test pass.
+      const unauth = JSON.parse((await thereAsync("mcp-server", "test", "docs", "--json")).stdout).result.data;
+      expect(unauth).toMatchObject({ status: "needs_auth" });
+      const authStart = JSON.parse((await thereAsync("mcp-server", "auth", "docs", "--json")).stdout).result.data as { authorizationUrl: string; redirectUri: string };
+      const authUrl = new URL(authStart.authorizationUrl);
+      const state = authUrl.searchParams.get("state");
+      expect(state).toBeTruthy();
+      const callbackUrl = `${authStart.redirectUri}?code=fake-code&state=${encodeURIComponent(state!)}`;
+      const completed = await thereAsync("mcp-server", "auth-complete", "docs", callbackUrl);
+      expect(completed).toMatchObject({ code: 0, stdout: expect.stringContaining("Authorized docs") });
+      expect(completed.stdout).not.toContain("oauth-secret-99");
+      expect(tokenIssued).toBe(true);
+      expect(readFileSync(path.join(mcpHome, "mcp-servers.json"), "utf8")).not.toContain("oauth-secret-99");
+      const connected = JSON.parse((await thereAsync("mcp-server", "test", "docs", "--json")).stdout).result.data;
+      expect(connected).toMatchObject({ status: "connected", toolCount: 2 });
       // Names: not OhMyGame's own, not one taken (in any case, - or _), letters, digits, - and _ only.
       expect(there("mcp-server", "add", "OhMyGame", "--", "x")).toMatchObject({ code: 2, stderr: expect.stringContaining("ohmygame is OhMyGame's own MCP server") });
       expect(there("mcp-server", "add", "Files", "--", "x")).toMatchObject({ code: 1, stderr: expect.stringContaining("There is already an MCP connection called files.") });
@@ -1209,7 +1293,7 @@ describe("with the engine", () => {
       // Changing keeps what isn't given: a variable named alone keeps its value; off and on again.
       expect(there("mcp-server", "update", "files", "--env", "FILES_TOKEN", "--env", "MORE=2")).toMatchObject({ code: 0, stdout: "Changed files  on  npx -y files-server --root .  (FILES_TOKEN, MORE set)." });
       expect(there("mcp-server", "update", "files", "--env", "NEW")).toMatchObject({ code: 2, stderr: expect.stringContaining("NEW has no value yet") });
-      expect(there("mcp-server", "update", "docs", "--no-enabled").stdout).toBe("Changed docs  off  https://docs.example/mcp  (Authorization header set).");
+      expect(there("mcp-server", "update", "docs", "--no-enabled").stdout).toBe(`Changed docs  off  ${origin}/mcp  (Authorization header set).`);
       expect(there("mcp-server", "update", "missing", "--enabled")).toMatchObject({ code: 1, stderr: expect.stringContaining("There is no MCP connection called missing.") });
       expect(there("mcp-server", "remove", "docs")).toMatchObject({ code: 0, stdout: "Removed docs." });
       expect(there("mcp-server", "list").stdout).toBe("files  on  npx -y files-server --root .  (FILES_TOKEN, MORE set)");
@@ -1218,6 +1302,7 @@ describe("with the engine", () => {
       expect(there("mcp-server", "add", "later", "--", "x")).toMatchObject({ code: 1, stderr: expect.stringContaining("is from another version of OhMyGame") });
       expect(JSON.parse(readFileSync(path.join(mcpHome, "mcp-servers.json"), "utf8")).version).toBe(9);
     } finally {
+      server.close();
       run({ home: mcpHome }, ["stop", "--no-start"]);
     }
   }, 60_000);

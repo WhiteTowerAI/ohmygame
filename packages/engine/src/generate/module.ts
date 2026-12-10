@@ -18,6 +18,8 @@ import { changeSettings, findProject, PROJECT_FILE, projectRoot, projectSetting 
 import { CANVAS_FOLDER, chooseBoard, finishRun, NODE_TYPE, readAssets, readBoard, readIndex, startRun, type Asset, type NodeRun } from "../canvas/store.ts";
 import type { Board, Json } from "../canvas/edit.ts";
 import { relativePath } from "../core/relative.ts";
+import { disabledProviderOwners } from "../providers/module.ts";
+import { readHiddenModels } from "../providers/custom.ts";
 
 export const GEN_MEDIA = ["image", "video", "3d", "audio"] as const;
 export type GenMedia = (typeof GEN_MEDIA)[number];
@@ -370,18 +372,32 @@ export interface GenerateOptions {
 }
 
 export function generateModule(options: GenerateOptions = {}): EngineModule {
-  return ({ catalog, config, publish }) => {
+  return ({ home, catalog, config, publish }) => {
     // Looked for each time: Codex installed while the engine runs counts at once.
     const codex = () => codexFound(options.codex ?? {});
     const codexOn = () => codex() && config.get("gen.codex-image").value !== "off";
     // A default or the Codex Image switch changed on this computer: pages listing models mark them anew.
     config.onChange((key) => key.startsWith("gen.") && publish("providers.changed", { setting: key }));
     /** The models there are for `media`, in the order the default is taken from. */
-    const listed = (media: GenMedia) =>
-      entryModels(catalog, media)
-        .filter((model) => model.name !== CODEX_IMAGE || codexOn())
+    const listed = (media: GenMedia, includeHidden = false) => {
+      const disabledOwners = disabledProviderOwners(home, "plugin");
+      const hidden = includeHidden ? undefined : readHiddenModels(home);
+      return entryModels(catalog, media)
+        .filter((model) => {
+          if (model.name === CODEX_IMAGE && !codexOn()) return false;
+          const owner = model.name.slice(0, model.name.indexOf("/"));
+          if (owner && disabledOwners.has(owner)) return false;
+          if (hidden?.has(model.name)) return false;
+          return true;
+        })
         .sort((one, other) => rank(one) - rank(other));
-    const chooseFor = async (media: GenMedia, model: string | undefined, cwd: string | undefined) => choose(catalog, listed(media), media, model, model ? undefined : await chosenDefault(config, media, cwd));
+    };
+    const chooseFor = async (media: GenMedia, model: string | undefined, cwd: string | undefined) => {
+      const saved = model ? undefined : await chosenDefault(config, media, cwd);
+      // Explicit models and saved defaults still resolve even when hidden from pickers; automatic fallback uses visible models.
+      const pool = model || saved ? listed(media, true) : listed(media, false);
+      return choose(catalog, pool, media, model, saved);
+    };
     // Runs on the canvas still writing their records; stopping waits for them, so a cancelled run says so on disk.
     const running = new Set<Promise<unknown>>();
     const onCanvas: typeof runOnCanvas = (...args) => {
@@ -532,13 +548,15 @@ export function generateModule(options: GenerateOptions = {}): EngineModule {
         positional: ["media"],
         input: Type.Object({
           media: Type.Optional(Type.Union(GEN_MEDIA.map((media) => Type.Literal(media)), { description: "Only this kind; all when left out" })),
+          all: Type.Optional(Type.Boolean({ default: false, description: "Include models hidden in Settings" })),
         }),
         async run(value, context) {
           const lists = [];
+          const hidden = value.all ? readHiddenModels(home) : undefined;
           for (const media of value.media ? [value.media] : GEN_MEDIA) {
             const set = await chosenDefault(config, media, context.cwd);
-            const models = listed(media).map((model) => ({ ...model, node: nodeModel(model.name), default: !!set && model.name === own(set.name) }));
-            if (!set && models[0]) models[0].default = true;
+            const models = listed(media, Boolean(value.all)).map((model) => ({ ...model, node: nodeModel(model.name), default: !!set && model.name === own(set.name), ...(hidden?.has(model.name) ? { hidden: true } : {}) }));
+            if (!set && models.find((model) => !("hidden" in model))) models.find((model) => !("hidden" in model))!.default = true;
             // What it would be without the project's: for "this computer's" in a project's settings.
             const computer = set?.project ? (config.get(`gen.${media}` as ConfigKey).value ?? models[0]?.name) : models.find((model) => model.default)?.name;
             lists.push({ media, models, ...(set?.project ? { project: set.name } : {}), ...(computer ? { computer: own(computer) } : {}) });

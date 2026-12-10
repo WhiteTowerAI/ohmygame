@@ -168,6 +168,7 @@ export function createEngineServer(options: ServerOptions): Server {
       entry = options.catalog.get(name);
     }
     if (!entry) return fail(response, new EngineError("not_found", `No entry ${name}`, { next: "omg help" }));
+    if (options.lan && entry.localOnly) return fail(response, new EngineError("invalid_input", "This action is only available on this computer."));
     const raw = await readBody(request);
     let input: unknown;
     try {

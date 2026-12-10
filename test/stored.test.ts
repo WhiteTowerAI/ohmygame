@@ -7,7 +7,7 @@ import path from "node:path";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import { Later } from "../packages/engine/src/chat/later.ts";
 import { Config } from "../packages/engine/src/core/config.ts";
-import { readCustom, saveCustom } from "../packages/engine/src/providers/custom.ts";
+import { readCustom, saveProvidersState } from "../packages/engine/src/providers/custom.ts";
 import { Devices } from "../packages/engine/src/lan/module.ts";
 import { McpClients } from "../packages/engine/src/mcp/clients.ts";
 import { McpServers } from "../packages/engine/src/mcp/module.ts";
@@ -30,7 +30,7 @@ const stores: [string, string, () => unknown][] = [
   ["settings", "config.json", () => new Config(home).set("mcp.server", "off")],
   ["provider keys", "provider-keys.json", () => new ProviderKeys(home).set("openai", "sk-test")],
   ["search keys", "search-keys.json", () => new WebSearch(home, new Config(home)).setKey("exa", "exa-test")],
-  ["custom providers", "providers.json", () => saveCustom(home, [])],
+  ["custom providers", "providers.json", () => saveProvidersState(home, { custom: [], urls: {}, disabled: [], hiddenModels: [] })],
   ["MCP servers", "mcp-servers.json", () => new McpServers(home).save([], {})],
   ["MCP servers' values", "mcp-secrets.json", () => new McpServers(home).save([], {})],
   ["scheduled messages", "chat-later.json", () => {

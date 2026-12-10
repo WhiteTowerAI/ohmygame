@@ -10,7 +10,22 @@ import { bundledPlugins } from "../plugins/bundled.ts";
 import { type Words, wordsIn } from "../plugins/manifest.ts";
 import { Secret } from "../core/secrets.ts";
 import { parseStored, refuseUnreadable, stringsOf } from "../core/stored.ts";
-import { CUSTOM_APIS, type CustomProvider, customId, imageEntry, isImageApi, keyVariable, listModels, OHMYGAME_PROVIDER, piProvider, readCustom, readPiModels, saveCustom } from "./custom.ts";
+import {
+  CUSTOM_APIS,
+  type CustomProvider,
+  customId,
+  imageEntry,
+  isImageApi,
+  keyVariable,
+  listModels,
+  OHMYGAME_PROVIDER,
+  piProvider,
+  readCustom,
+  readDisabledProviders,
+  readPiModels,
+  readProvidersState,
+  saveProvidersState,
+} from "./custom.ts";
 
 export const PROVIDER_KINDS = ["language", "image", "video", "audio", "3d"] as const;
 export type ProviderKind = (typeof PROVIDER_KINDS)[number];
@@ -98,12 +113,15 @@ export class ProviderKeys {
     return () => this.#listeners.delete(listener);
   }
 
-  /** The variables Pi reads its keys from, for the language model providers that have one; custom ones without a key get a stand-in, which Pi needs to offer their models. */
+  /** The variables Pi reads its keys from, for the enabled language model providers that have one; disabled built-in providers clear any inherited key; custom ones without a key get a stand-in, which Pi needs to offer their models. */
   env(): Record<string, string> {
     const keys = this.read();
+    const disabled = readDisabledProviders(this.#home);
     return Object.fromEntries([
-      ...PROVIDERS.flatMap((provider) => (provider.pi && keys[provider.id] ? [[provider.pi.env, keys[provider.id]!]] : [])),
-      ...readCustom(this.#home).flatMap((provider) => (isImageApi(provider.api) ? [] : [[keyVariable(provider.id), keys[provider.id] ?? "none"]])),
+      ...PROVIDERS.flatMap((provider) =>
+        provider.pi ? (disabled.has(provider.id) ? [[provider.pi.env, ""]] : keys[provider.id] ? [[provider.pi.env, keys[provider.id]!]] : []) : [],
+      ),
+      ...readCustom(this.#home).flatMap((provider) => (isImageApi(provider.api) || disabled.has(provider.id) ? [] : [[keyVariable(provider.id), keys[provider.id] ?? "none"]])),
     ]);
   }
 }
@@ -118,10 +136,16 @@ export function providerKeys(home: string): ProviderKeys {
   return keys;
 }
 
-/** Whether Pi has a key for some language model: one given here, one in the engine's own environment, a custom provider, or OhMyGame's models for the account signed in. */
+/** Whether Pi has a key for some enabled language model: one given here, one in the engine's own environment, a custom provider, or OhMyGame's models for the account signed in. */
 export function piHasKey(home: string): boolean {
   const keys = providerKeys(home).read();
-  return PROVIDERS.some((provider) => provider.pi && (keys[provider.id] || process.env[provider.pi.env])) || readCustom(home).some((provider) => !isImageApi(provider.api)) || Boolean(piProvider(home, OHMYGAME_PROVIDER)) || piHasOwnModels(home);
+  const disabled = readDisabledProviders(home);
+  return (
+    PROVIDERS.some((provider) => provider.pi && !disabled.has(provider.id) && (keys[provider.id] || process.env[provider.pi.env])) ||
+    readCustom(home).some((provider) => !isImageApi(provider.api) && !disabled.has(provider.id)) ||
+    Boolean(piProvider(home, OHMYGAME_PROVIDER)) ||
+    piHasOwnModels(home)
+  );
 }
 
 /** Whether Pi's models.json has a provider with models of its own (written there by hand): a model Pi can chat with. */
@@ -140,6 +164,12 @@ interface Listed {
   kinds: ProviderKind[];
   keyUrl?: string;
   set: boolean;
+  /** False when the person temporarily disabled this provider while keeping its key and models. */
+  enabled: boolean;
+  /** Custom Base URL override for a built-in Pi language provider. */
+  baseUrl?: string;
+  /** True when a built-in provider supports a custom Base URL override. */
+  canBaseUrl?: boolean;
   /** Pi's provider, whose models (`<pi>/<model>`) are this one's language models. */
   pi?: string;
   plugin?: string;
@@ -157,32 +187,124 @@ interface InstalledPlugin {
   keys: Record<string, boolean>;
 }
 
+/** Model owner prefixes (provider ids plus mapped Pi or plugin names) for all currently disabled providers. */
+export function disabledProviderOwners(home: string, map: "pi" | "plugin"): Set<string> {
+  const disabled = readDisabledProviders(home);
+  return new Set([
+    ...disabled,
+    ...PROVIDERS.flatMap((provider) => {
+      if (!disabled.has(provider.id)) return [];
+      const mapped = map === "pi" ? provider.pi?.provider : provider.plugin?.name;
+      return mapped ? [mapped] : [];
+    }),
+  ]);
+}
+
+function sameOrigin(a: string, b: string): boolean {
+  try {
+    return new URL(a).origin === new URL(b).origin;
+  } catch {
+    return false;
+  }
+}
+
+/** Maps only built-in Pi providers that have an active OhMyGame-managed Base URL override. */
+function piUrlMap(urls: Record<string, string>, disabled: Set<string>): Record<string, string> {
+  const mapped: Record<string, string> = {};
+  for (const provider of PROVIDERS) {
+    if (!provider.pi) continue;
+    const url = urls[provider.id];
+    if (url && !disabled.has(provider.id)) mapped[provider.pi.provider] = url;
+  }
+  return mapped;
+}
+
+/** Validates an http(s) Base URL and refuses embedded credentials so secrets are never stored or echoed in URLs. */
+function cleanBaseUrl(raw: string): string {
+  const trimmed = raw.trim().replace(/\/+$/, "");
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    throw new EngineError("invalid_input", "Base URL must be a valid http:// or https:// address.");
+  }
+  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") throw new EngineError("invalid_input", "Base URL must start with http:// or https://.");
+  if (parsed.username || parsed.password) throw new EngineError("invalid_input", "Base URL must not include a username or password.");
+  return trimmed;
+}
+
 export function providersModule(): EngineModule {
-  return ({ home, catalog, log, account }) => {
+  return ({ home, catalog, log, account, publish }) => {
     const keys = providerKeys(home);
+    const saveState = (next: ReturnType<typeof readProvidersState>, dropped: string[] = [], droppedPiUrls: string[] = []) => {
+      const disabled = new Set(next.disabled);
+      saveProvidersState(home, next, { dropped, piUrls: piUrlMap(next.urls, disabled), droppedPiUrls });
+    };
+    const notify = (provider: string) => {
+      keys.changed(provider);
+      publish("providers.changed", { provider });
+    };
     const listed = async (context: CallContext): Promise<Listed[]> => {
       const bundled = new Set((await bundledPlugins()).map((plugin) => plugin.manifest.name));
       const set = keys.read();
+      const state = readProvidersState(home);
+      const disabled = new Set(state.disabled);
       const installed = ((await catalog.get("plugin_list")?.run({}, context))?.data as { plugins?: InstalledPlugin[] } | undefined)?.plugins ?? [];
       // A provider's id is its address (`omg provider key <id>`, its page): a plugin named as another provider isn't one.
-      const taken = new Set([...PROVIDERS.map((provider) => provider.id), ...PROVIDERS.flatMap((provider) => (provider.plugin ? [provider.plugin.name] : [])), ...readCustom(home).map((provider) => provider.id)]);
+      const taken = new Set([...PROVIDERS.map((provider) => provider.id), ...PROVIDERS.flatMap((provider) => (provider.plugin ? [provider.plugin.name] : [])), ...state.custom.map((provider) => provider.id)]);
       // Installed plugins that make media, besides OhMyGame's own: each is a provider of its own, its key the plugin's.
       const added = installed.flatMap((plugin): Listed[] => {
         if (!plugin.provides?.length || taken.has(plugin.name)) return [];
         const secrets = Object.keys(plugin.keys);
-        return [{ id: plugin.name, title: plugin.displayName ? wordsIn(plugin.displayName) : plugin.name, ...(plugin.displayName ? { displayName: plugin.displayName } : {}), kinds: PROVIDER_KINDS.filter((kind) => plugin.provides!.includes(kind)), set: secrets.every((key) => plugin.keys[key]), plugin: plugin.name, ...(secrets.length === 1 ? { pluginKey: secrets[0] } : {}) }];
+        return [
+          {
+            id: plugin.name,
+            title: plugin.displayName ? wordsIn(plugin.displayName) : plugin.name,
+            ...(plugin.displayName ? { displayName: plugin.displayName } : {}),
+            kinds: PROVIDER_KINDS.filter((kind) => plugin.provides!.includes(kind)),
+            set: secrets.every((key) => plugin.keys[key]),
+            enabled: !disabled.has(plugin.name),
+            plugin: plugin.name,
+            ...(secrets.length === 1 ? { pluginKey: secrets[0] } : {}),
+          },
+        ];
       });
       // A media part whose plugin doesn't come with this Next is left out.
       return PROVIDERS.flatMap((provider): Listed[] => {
         const plugin = provider.plugin && bundled.has(provider.plugin.name) ? provider.plugin : undefined;
         const kinds = provider.kinds.filter((kind) => (kind === "language" ? provider.pi : plugin?.kinds.includes(kind)));
         if (!kinds.length) return [];
-        return [{ id: provider.id, title: provider.title, kinds, keyUrl: provider.keyUrl, set: Boolean(set[provider.id]), ...(provider.pi ? { pi: provider.pi.provider } : {}), ...(plugin ? { plugin: plugin.name, pluginKey: plugin.secret } : {}) }];
-      }).concat(added, readCustom(home).map((provider) => ({ id: provider.id, title: provider.name, kinds: [isImageApi(provider.api) ? "image" : "language"], set: Boolean(set[provider.id]), custom: { url: provider.url, api: provider.api, models: provider.models } })));
+        const baseUrl = state.urls[provider.id];
+        return [
+          {
+            id: provider.id,
+            title: provider.title,
+            kinds,
+            keyUrl: provider.keyUrl,
+            set: Boolean(set[provider.id]),
+            enabled: !disabled.has(provider.id),
+            ...(baseUrl ? { baseUrl } : {}),
+            ...(provider.pi ? { canBaseUrl: true, pi: provider.pi.provider } : {}),
+            ...(plugin ? { plugin: plugin.name, pluginKey: plugin.secret } : {}),
+          },
+        ];
+      }).concat(
+        added,
+        state.custom.map((provider) => ({
+          id: provider.id,
+          title: provider.name,
+          kinds: [isImageApi(provider.api) ? "image" : "language"],
+          set: Boolean(set[provider.id]),
+          enabled: !disabled.has(provider.id),
+          custom: { url: provider.url, api: provider.api, models: provider.models },
+        })),
+      );
     };
-    // Each custom image provider is an entry of its own (`<id> image`).
+    // Each enabled custom image provider is an entry of its own (`<id> image`).
     const images = () => {
-      for (const problem of catalog.replaceGroup("custom-providers", readCustom(home).filter((provider) => isImageApi(provider.api)).map((provider) => imageEntry(provider, () => keys.get(provider.id)))))
+      const state = readProvidersState(home);
+      const disabled = new Set(state.disabled);
+      for (const problem of catalog.replaceGroup("custom-providers", state.custom.filter((provider) => isImageApi(provider.api) && !disabled.has(provider.id)).map((provider) => imageEntry(provider, () => keys.get(provider.id)))))
         log(`custom provider: ${problem}`);
     };
     images();
@@ -198,13 +320,16 @@ export function providersModule(): EngineModule {
         input: Type.Object({}),
         run: async (_input, context) => {
           const providers = await listed(context);
+          const state = readProvidersState(home);
           const width = Math.max(...providers.map((provider) => provider.id.length));
-          const text = providers.map((provider) => `${provider.id.padEnd(width)}  ${provider.set ? "set    " : "not set"}  ${provider.title}${provider.custom ? ` (added: ${provider.custom.url})` : ""}: ${provider.kinds.join(", ")}`).join("\n");
+          const text = providers
+            .map((provider) => `${provider.id.padEnd(width)}  ${!provider.enabled ? "disabled" : provider.set ? "set     " : "not set "}  ${provider.title}${provider.custom ? ` (added: ${provider.custom.url})` : provider.baseUrl ? ` (${provider.baseUrl})` : ""}: ${provider.kinds.join(", ")}`)
+            .join("\n");
           // OhMyGame's own models, paid from the account: no key, only signing in (gateway.ts keeps Pi's provider).
           const models = piProvider(home, OHMYGAME_PROVIDER)?.models;
           const ohmygame = { signedIn: Boolean(account.user()), models: Array.isArray(models) ? models.map((model: { id: string }) => model.id) : [] };
           const own = ohmygame.signedIn ? `OhMyGame's models from your account: ${ohmygame.models.length ? ohmygame.models.join(", ") : "none yet"}` : "OhMyGame's models: sign in to OhMyGame to use them (omg account login), no key needed";
-          return { text: `${own}\n${text}`, data: { providers, keptIn: keys.keptIn, ohmygame } };
+          return { text: `${own}\n${text}`, data: { providers, hiddenModels: state.hiddenModels, keptIn: keys.keptIn, ohmygame } };
         },
       }),
       defineEntry({
@@ -228,6 +353,7 @@ export function providersModule(): EngineModule {
           if (provider.plugin && !PROVIDERS.some((each) => each.id === provider.id)) {
             if (!provider.pluginKey) throw new EngineError("invalid_input", `${provider.title} keeps more than one key; set each with omg plugin config ${provider.plugin} <key> <value>`, { next: `omg plugin config ${provider.plugin}` });
             const result = await catalog.get("plugin_config")!.run({ plugin: provider.plugin, key: provider.pluginKey, value }, context);
+            publish("providers.changed", { provider: provider.id });
             return { text: result.text, data: { set: Boolean(value) } };
           }
           keys.set(provider.id, value);
@@ -242,6 +368,7 @@ export function providersModule(): EngineModule {
               lines.push(`Installed the ${provider.plugin} plugin for ${provider.kinds.filter((kind) => kind !== "language").join(", ")}`);
             }
           }
+          publish("providers.changed", { provider: provider.id });
           return { text: lines.join("\n"), data: { set: Boolean(value), keptIn: keys.keptIn, ...(installed ? { installed } : {}) } };
         },
       }),
@@ -250,7 +377,7 @@ export function providersModule(): EngineModule {
         command: ["provider", "add"],
         summary: "Add a provider the list doesn't have, by its address and the API it speaks",
         description:
-          "A language model one (openai-completions, openai-responses, anthropic-messages) goes into Pi's models for chats; an image one (openai-images, an OpenAI-compatible Images API) becomes `omg <id> image` and one of `omg gen image`'s models. Without --models, a language model one takes the models the service lists at <url>/models. Adding one with the same name again changes it.",
+          "A language model one (openai-completions, openai-responses, anthropic-messages, google-generative-ai) goes into Pi's models for chats; an image one (openai-images, an OpenAI-compatible Images API) becomes `omg <id> image` and one of `omg gen image`'s models. Without --models, a language model one takes the models the service lists at <url>/models. Adding one with the same name again changes it.",
         risk: "secret",
         scope: "global",
         positional: ["name", "url", "models"],
@@ -262,14 +389,11 @@ export function providersModule(): EngineModule {
           key: Type.Optional(Type.String({ description: "Its key; leave it out for one that needs none (a model on this computer)" })),
         }),
         run: async (input, context) => {
-          const custom = readCustom(home);
+          const before = readProvidersState(home);
           const api = input.api ?? "openai-completions";
-          const url = input.url.trim().replace(/\/+$/, "");
-          const same = custom.find((provider) => provider.name.toLowerCase() === input.name.trim().toLowerCase());
-          // A command another entry has (a plugin's) can't be an image provider's.
-          const commands = new Set(catalog.document().entries.filter((entry) => !readCustom(home).some((provider) => entry.command[0] === provider.id)).map((entry) => entry.command[0]));
-          const id = same?.id ?? customId(input.name, (taken) => PROVIDERS.some((provider) => provider.id === taken) || custom.some((provider) => provider.id === taken) || commands.has(taken));
-          const key = input.key?.trim() || (same ? keys.get(id) : undefined);
+          const url = cleanBaseUrl(input.url);
+          const sameBefore = before.custom.find((provider) => provider.name.toLowerCase() === input.name.trim().toLowerCase());
+          const key = input.key?.trim() || (sameBefore && sameOrigin(sameBefore.url, url) ? keys.get(sameBefore.id) : undefined);
           let models = input.models?.map((model) => model.trim()).filter(Boolean);
           if (!models?.length) {
             if (isImageApi(api)) throw new EngineError("invalid_input", "Name the image models to use: omg provider add <name> <url> <model>... --api openai-images");
@@ -279,13 +403,191 @@ export function providersModule(): EngineModule {
               throw new EngineError("failed", `Couldn't list ${input.name}'s models (${cause instanceof Error ? cause.message : String(cause)}); name them: omg provider add "${input.name}" ${url} <model>...`);
             }
           }
+          // Reload state after network I/O so concurrent edits to other settings aren't lost.
+          const state = readProvidersState(home);
+          const custom = state.custom;
+          const same = custom.find((provider) => provider.name.toLowerCase() === input.name.trim().toLowerCase());
+          // A command another entry has (a plugin's) can't be an image provider's.
+          const commands = new Set(catalog.document().entries.filter((entry) => !custom.some((provider) => entry.command[0] === provider.id)).map((entry) => entry.command[0]));
+          const id = same?.id ?? customId(input.name, (taken) => PROVIDERS.some((provider) => provider.id === taken) || custom.some((provider) => provider.id === taken) || commands.has(taken));
           const provider: CustomProvider = { id, name: input.name.trim(), url, api, models: [...new Set(models)] };
-          saveCustom(home, [...custom.filter((each) => each.id !== id), provider], same && isImageApi(api) && !isImageApi(same.api) ? [id] : []);
+          saveState({ ...state, custom: [...custom.filter((each) => each.id !== id), provider] }, same && isImageApi(api) && !isImageApi(same.api) ? [id] : []);
           if (input.key?.trim()) keys.set(id, input.key.trim());
           else keys.changed(id);
+          publish("providers.changed", { provider: id });
           images();
           const use = isImageApi(api) ? `omg gen image --model ${id}/${provider.models[0]}` : `chats with Pi offer ${id}/${provider.models[0]}`;
           return { text: `${same ? "Changed" : "Added"} ${provider.name} (${id}): ${provider.models.length} model${provider.models.length === 1 ? "" : "s"}, ${provider.models.slice(0, 5).join(", ")}${provider.models.length > 5 ? ", …" : ""}\nUse it: ${use}`, data: { id, models: provider.models } };
+        },
+      }),
+      defineEntry({
+        name: "provider_update",
+        command: ["provider", "update"],
+        agents: false,
+        summary: "Edit a custom provider's name, address, API, key or models",
+        risk: "secret",
+        scope: "global",
+        positional: ["provider"],
+        input: Type.Object({
+          provider: Type.String({ minLength: 1, description: "Its id (see `omg provider list`)" }),
+          name: Type.Optional(Type.String({ minLength: 1, maxLength: 60, description: "New display name" })),
+          url: Type.Optional(Type.String({ pattern: "^https?://", description: "New Base URL" })),
+          api: Type.Optional(Type.Union(CUSTOM_APIS.map((api) => Type.Literal(api)), { description: "New API protocol" })),
+          models: Type.Optional(Type.Array(Type.String({ minLength: 1 }), { minItems: 1, description: "Model ids to use" })),
+          key: Type.Optional(Type.String({ description: "New key (omit to keep current; empty string clears)" })),
+        }),
+        run: async (input) => {
+          const state = readProvidersState(home);
+          const found = state.custom.find((each) => each.id === input.provider);
+          if (!found) throw new EngineError("not_found", `No custom provider ${input.provider}.`, { next: "omg provider list" });
+          const nextApi = input.api ?? found.api;
+          const nextName = input.name?.trim() || found.name;
+          const nextUrl = input.url ? cleanBaseUrl(input.url) : found.url;
+          const nextModels = input.models ? [...new Set(input.models.map((each) => each.trim()).filter(Boolean))] : found.models;
+          if (!nextModels.length) throw new EngineError("invalid_input", "Keep at least one model id.");
+          const updated: CustomProvider = { id: found.id, name: nextName, url: nextUrl, api: nextApi, models: nextModels };
+          saveState(
+            { ...state, custom: state.custom.map((each) => (each.id === found.id ? updated : each)) },
+            isImageApi(nextApi) && !isImageApi(found.api) ? [found.id] : [],
+          );
+          if (input.key !== undefined) keys.set(found.id, input.key.trim());
+          else keys.changed(found.id);
+          publish("providers.changed", { provider: found.id });
+          images();
+          return { text: `Updated ${updated.name} (${updated.id}): ${updated.models.length} model${updated.models.length === 1 ? "" : "s"}.`, data: { provider: updated } };
+        },
+      }),
+      defineEntry({
+        name: "provider_fetch_models",
+        command: ["provider", "fetch-models"],
+        agents: false,
+        summary: "Fetch models listed by an endpoint, or refresh a custom provider's models",
+        risk: "secret",
+        scope: "global",
+        input: Type.Object({
+          provider: Type.Optional(Type.String({ minLength: 1, description: "Existing custom provider id to fetch from" })),
+          url: Type.Optional(Type.String({ pattern: "^https?://", description: "Endpoint Base URL (when not naming an existing provider)" })),
+          api: Type.Optional(Type.Union(CUSTOM_APIS.map((api) => Type.Literal(api)), { description: "API protocol (defaults to the existing provider's API, or openai-completions)" })),
+          key: Type.Optional(Type.String({ description: "Optional API key for the endpoint" })),
+          refresh: Type.Optional(Type.Boolean({ default: false, description: "When true with --provider, merge newly discovered models into that provider" })),
+        }),
+        run: async (input, context) => {
+          const before = readProvidersState(home);
+          const existing = input.provider ? before.custom.find((each) => each.id === input.provider) : undefined;
+          if (input.provider && !existing) throw new EngineError("not_found", `No custom provider ${input.provider}.`, { next: "omg provider list" });
+          const rawUrl = input.url ?? existing?.url;
+          if (!rawUrl) throw new EngineError("invalid_input", "Give --provider or --url.");
+          const url = cleanBaseUrl(rawUrl);
+          const api = input.api ?? existing?.api ?? "openai-completions";
+          // Only reuse a provider's saved key when fetching from that provider's own origin.
+          const key = input.key?.trim() || (existing && sameOrigin(url, existing.url) ? keys.get(existing.id) : undefined);
+          let fetched: string[];
+          try {
+            fetched = await listModels(url, api, key, context.signal);
+          } catch (cause) {
+            throw new EngineError("failed", `Couldn't fetch models from ${url}: ${cause instanceof Error ? cause.message : String(cause)}`);
+          }
+          if (existing && input.refresh) {
+            // Reload state after network I/O and verify the provider still exists at the same URL before merging.
+            const latest = readProvidersState(home);
+            const current = latest.custom.find((each) => each.id === existing.id);
+            if (!current || current.url !== existing.url) {
+              throw new EngineError("conflict", `${existing.name} changed while refreshing models; try again.`);
+            }
+            const known = new Set(current.models);
+            const added = fetched.filter((id) => !known.has(id));
+            if (added.length) {
+              const updated: CustomProvider = { ...current, models: [...current.models, ...added] };
+              saveState({ ...latest, custom: latest.custom.map((each) => (each.id === current.id ? updated : each)) });
+              notify(current.id);
+              images();
+            }
+            return {
+              text: added.length ? `Found ${added.length} new model${added.length === 1 ? "" : "s"} for ${current.name}.` : `No new models found for ${current.name}.`,
+              data: { models: fetched, added },
+            };
+          }
+          return { text: `Found ${fetched.length} model${fetched.length === 1 ? "" : "s"}.`, data: { models: fetched } };
+        },
+      }),
+      defineEntry({
+        name: "provider_url",
+        command: ["provider", "url"],
+        agents: false,
+        summary: "Set or clear a custom Base URL for a built-in language provider",
+        risk: "write",
+        scope: "global",
+        positional: ["provider", "url"],
+        input: Type.Object({
+          provider: Type.String({ minLength: 1, description: "Built-in provider id (see `omg provider list`)" }),
+          url: Type.Optional(Type.String({ description: "Custom Base URL (http(s)://...); empty string restores the default" })),
+        }),
+        run: async (input) => {
+          const spec = PROVIDERS.find((each) => each.id === input.provider && each.pi);
+          if (!spec) throw new EngineError("invalid_input", `${input.provider} is not a built-in language provider that supports a custom Base URL.`, { next: "omg provider list" });
+          const state = readProvidersState(home);
+          if (input.url === undefined) {
+            const current = state.urls[spec.id];
+            return { text: current ? `${spec.title} Base URL: ${current}` : `${spec.title} uses its default Base URL.`, data: { provider: spec.id, ...(current ? { url: current } : {}) } };
+          }
+          const trimmed = input.url.trim();
+          const cleaned = trimmed ? cleanBaseUrl(trimmed) : "";
+          const urls = { ...state.urls };
+          const hadUrl = Boolean(urls[spec.id]);
+          if (cleaned) urls[spec.id] = cleaned;
+          else delete urls[spec.id];
+          saveState({ ...state, urls }, [], !cleaned && hadUrl ? [spec.pi!.provider] : []);
+          notify(spec.id);
+          return { text: cleaned ? `Set ${spec.title} Base URL to ${cleaned}.` : `Restored ${spec.title}'s default Base URL.`, data: { provider: spec.id, ...(cleaned ? { url: cleaned } : {}) } };
+        },
+      }),
+      defineEntry({
+        name: "provider_enable",
+        command: ["provider", "enable"],
+        agents: false,
+        summary: "Enable or disable a provider while keeping its key and models",
+        risk: "write",
+        scope: "global",
+        positional: ["provider"],
+        input: Type.Object({
+          provider: Type.String({ minLength: 1, description: "Provider id (see `omg provider list`)" }),
+          enabled: Type.Boolean({ default: true, description: "Use --no-enabled to disable" }),
+        }),
+        run: async (input, context) => {
+          const found = (await listed(context)).find((each) => each.id === input.provider);
+          if (!found) throw new EngineError("not_found", `No provider ${input.provider}.`, { next: "omg provider list" });
+          const state = readProvidersState(home);
+          const disabled = new Set(state.disabled);
+          if (input.enabled) disabled.delete(found.id);
+          else disabled.add(found.id);
+          const spec = PROVIDERS.find((each) => each.id === found.id && each.pi);
+          const droppedPiUrls = !input.enabled && spec && state.urls[spec.id] ? [spec.pi!.provider] : [];
+          saveState({ ...state, disabled: [...disabled] }, [], droppedPiUrls);
+          notify(found.id);
+          images();
+          return { text: `${input.enabled ? "Enabled" : "Disabled"} ${found.title}.`, data: { provider: found.id, enabled: input.enabled } };
+        },
+      }),
+      defineEntry({
+        name: "provider_models",
+        command: ["provider", "models"],
+        agents: false,
+        summary: "Show or hide individual models in pickers",
+        risk: "write",
+        scope: "global",
+        input: Type.Object({
+          hide: Type.Optional(Type.Array(Type.String({ minLength: 1 }), { description: "Model ids (`<provider>/<model>`) to hide" })),
+          show: Type.Optional(Type.Array(Type.String({ minLength: 1 }), { description: "Model ids (`<provider>/<model>`) to show again" })),
+        }),
+        run: async (input) => {
+          const state = readProvidersState(home);
+          const hidden = new Set(state.hiddenModels);
+          for (const id of input.hide ?? []) hidden.add(id.trim());
+          for (const id of input.show ?? []) hidden.delete(id.trim());
+          const nextHidden = [...hidden].filter(Boolean);
+          saveState({ ...state, hiddenModels: nextHidden });
+          publish("providers.changed", { hiddenModels: nextHidden.length });
+          return { text: `${nextHidden.length} hidden model${nextHidden.length === 1 ? "" : "s"}.`, data: { hiddenModels: nextHidden } };
         },
       }),
       defineEntry({
@@ -298,11 +600,20 @@ export function providersModule(): EngineModule {
         positional: ["provider"],
         input: Type.Object({ provider: Type.String({ minLength: 1, description: "Its id (see `omg provider list`)" }) }),
         run: async (input) => {
-          const custom = readCustom(home);
-          const found = custom.find((provider) => provider.id === input.provider);
+          const state = readProvidersState(home);
+          const found = state.custom.find((provider) => provider.id === input.provider);
           if (!found) throw new EngineError("not_found", PROVIDERS.some((provider) => provider.id === input.provider) ? `${input.provider} comes with OhMyGame; clear its key instead: omg provider key ${input.provider} ""` : `No provider ${input.provider} was added`, { next: "omg provider list" });
-          saveCustom(home, custom.filter((provider) => provider.id !== found.id), [found.id]);
+          saveState(
+            {
+              ...state,
+              custom: state.custom.filter((provider) => provider.id !== found.id),
+              disabled: state.disabled.filter((id) => id !== found.id),
+              hiddenModels: state.hiddenModels.filter((model) => !model.startsWith(`${found.id}/`)),
+            },
+            [found.id],
+          );
           keys.set(found.id, "");
+          publish("providers.changed", { provider: found.id });
           images();
           return { text: `Removed ${found.name} with its key` };
         },

@@ -335,6 +335,13 @@ export function Diagnostics() {
   const [checks, setChecks] = useState<Check[]>();
   const [failed, setFailed] = useState<string>();
   const [checking, setChecking] = useState(false);
+  const openLogs = async () => {
+    try {
+      await engine.run("doctor_logs", {});
+    } catch (cause) {
+      setFailed(failure(cause));
+    }
+  };
   const check = useCallback(async () => {
     setChecking(true);
     setFailed(undefined);
@@ -358,9 +365,14 @@ export function Diagnostics() {
               {t("settings.checkAgain")}
             </Button>
             {local ? (
-              <Button size="sm" variant="ghost" onClick={() => (location.href = "/v1/doctor-bundle")}>
-                {t("settings.diagnostics")}
-              </Button>
+              <>
+                <Button size="sm" variant="ghost" onClick={() => void openLogs()}>
+                  {t("settings.openLogs")}
+                </Button>
+                <Button size="sm" variant="ghost" onClick={() => (location.href = "/v1/doctor-bundle")}>
+                  {t("settings.diagnostics")}
+                </Button>
+              </>
             ) : null}
           </>
         }

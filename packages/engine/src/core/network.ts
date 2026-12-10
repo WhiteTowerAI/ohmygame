@@ -26,6 +26,7 @@ const NO_PROXY = "localhost,127.0.0.1,::1";
 const VARIABLES = ["HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy", "NO_PROXY", "no_proxy"] as const;
 
 let proxy: string | undefined;
+let bypass: string[] = [];
 let agent: Agent | undefined;
 // What the engine was started with, put back when the setting is cleared.
 const started: Partial<Record<(typeof VARIABLES)[number], string>> = Object.fromEntries(VARIABLES.filter((name) => process.env[name] !== undefined).map((name) => [name, process.env[name]!]));
@@ -57,12 +58,69 @@ export function shownProxy(value: string): string {
   }
 }
 
+/** Why `value` can't be a bypass list, or undefined when it can: comma-separated hosts or suffixes. */
+export function bypassProblem(value: string): string | undefined {
+  if (value.length > 2000) return "network.bypass is at most 2,000 characters";
+  const entries = parseBypass(value);
+  if (!entries.length) return "network.bypass lists comma-separated hosts, e.g. *.local, internal.example.com";
+  if (entries.some((entry) => /[\s/\\?#]/.test(entry))) return "Each bypass entry is a host or suffix like *.local or internal.example.com";
+  return undefined;
+}
+
+function parseBypass(value: string | undefined): string[] {
+  return (value ?? "").split(",").map((entry) => entry.trim().toLowerCase()).filter(Boolean);
+}
+
+function parseHostPort(raw: string): { host: string; port?: string } {
+  const trimmed = raw.trim().toLowerCase();
+  if (trimmed.startsWith("[")) {
+    const close = trimmed.indexOf("]");
+    if (close !== -1) {
+      const host = trimmed.slice(1, close);
+      const rest = trimmed.slice(close + 1);
+      const port = /^:\d+$/.test(rest) ? rest.slice(1) : undefined;
+      return { host, ...(port ? { port } : {}) };
+    }
+  }
+  // Only split `:port` when there is a single colon (otherwise it's an unbracketed IPv6 literal).
+  const first = trimmed.indexOf(":");
+  const last = trimmed.lastIndexOf(":");
+  if (first !== -1 && first === last && /^\d+$/.test(trimmed.slice(last + 1))) {
+    return { host: trimmed.slice(0, last), port: trimmed.slice(last + 1) };
+  }
+  return { host: trimmed.replace(/^\[|\]$/g, "") };
+}
+
+function defaultPort(protocol: string): string {
+  return protocol === "https:" ? "443" : protocol === "http:" ? "80" : "";
+}
+
+/** Whether `url` matches a bypass entry: exact host, `.suffix`, `*.suffix`, or `*`, honoring optional `:port`. */
+function shouldBypass(url: URL, entries: readonly string[]): boolean {
+  const rawHost = url.hostname.toLowerCase();
+  const host = rawHost.replace(/^\[|\]$/g, "");
+  const port = url.port || defaultPort(url.protocol);
+  if (LOOPBACK.has(rawHost) || LOOPBACK.has(host)) return true;
+  for (const raw of entries) {
+    const parsed = parseHostPort(raw);
+    if (!parsed.host) continue;
+    if (parsed.port && parsed.port !== port) continue;
+    if (parsed.host === "*" || host === parsed.host) return true;
+    const suffix = parsed.host.startsWith("*.") ? parsed.host.slice(1) : parsed.host.startsWith(".") ? parsed.host : `.${parsed.host}`;
+    if (host.endsWith(suffix)) return true;
+  }
+  return false;
+}
+
 /** Uses `value` from now on (undefined: none), for the engine's requests and the programs it starts. */
-export function useProxy(value: string | undefined): void {
-  if (value === proxy) return;
+export function useProxy(value: string | undefined, bypassValue?: string): void {
+  const nextProxy = value || undefined;
+  const nextBypass = parseBypass(bypassValue);
+  if (nextProxy === proxy && nextBypass.join(",") === bypass.join(",")) return;
   void agent?.close().catch(() => {});
   agent = undefined;
-  proxy = value || undefined;
+  proxy = nextProxy;
+  bypass = nextBypass;
   for (const name of VARIABLES) {
     const earlier = started[name];
     if (earlier === undefined) delete process.env[name];
@@ -71,19 +129,54 @@ export function useProxy(value: string | undefined): void {
   if (!proxy) return;
   for (const name of ["HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy"] as const) process.env[name] = proxy;
   const others = (started.NO_PROXY ?? started.no_proxy ?? "").split(",").map((host) => host.trim()).filter(Boolean);
-  process.env.NO_PROXY = process.env.no_proxy = [...new Set([...NO_PROXY.split(","), ...others])].join(",");
+  process.env.NO_PROXY = process.env.no_proxy = [...new Set([...NO_PROXY.split(","), ...bypass, ...others])].join(",");
 }
 
-/** `fetch`, through the proxy when one is set and the address isn't this computer. */
-export const netFetch: typeof fetch = (input, init) => {
-  if (!proxy) return fetch(input, init);
-  const url = new URL(input instanceof Request ? input.url : String(input));
-  if (LOOPBACK.has(url.hostname)) return fetch(input, init);
+function sendWithProxy(url: URL, init: RequestInit | undefined, bypassList: readonly string[], activeProxy: string): Promise<Response> {
+  if (shouldBypass(url, bypassList)) return fetch(url, init);
   // Bun's fetch takes the proxy itself (the engine runs on Bun in development); Node's is undici, given an agent.
-  if (process.versions.bun) return fetch(input, { ...init, proxy } as RequestInit);
+  if (process.versions.bun) return fetch(url, { ...init, proxy: activeProxy } as RequestInit);
   // Plain http is forwarded as most proxies expect; https goes through a tunnel (CONNECT).
-  agent ??= new ProxyAgent({ uri: proxy, proxyTunnel: false });
-  return fetch(input, { ...init, dispatcher: agent } as RequestInit);
+  agent ??= new ProxyAgent({ uri: activeProxy, proxyTunnel: false });
+  return fetch(url, { ...init, dispatcher: agent } as RequestInit);
+}
+
+/** `fetch`, through the proxy when one is set and the address isn't bypassed, re-evaluating bypass on every redirect hop. */
+export const netFetch: typeof fetch = async (input, init) => {
+  const activeProxy = proxy;
+  if (!activeProxy) return fetch(input, init);
+  const bypassList = bypass;
+  const mode = init?.redirect ?? (input instanceof Request ? input.redirect : "follow");
+  let currentUrl = new URL(input instanceof Request ? input.url : String(input));
+  if (mode !== "follow") return sendWithProxy(currentUrl, init, bypassList, activeProxy);
+
+  const baseHeaders = new Headers(input instanceof Request ? input.headers : undefined);
+  if (init?.headers) new Headers(init.headers).forEach((v, k) => baseHeaders.set(k, v));
+  let method = (init?.method ?? (input instanceof Request ? input.method : "GET")).toUpperCase();
+  let body: RequestInit["body"] = init?.body ?? (input instanceof Request && method !== "GET" && method !== "HEAD" ? input.body : undefined);
+  const headers = new Headers(baseHeaders);
+  for (let hops = 0; hops < 10; hops++) {
+    const hopInit: RequestInit = { ...init, method, headers, body, redirect: "manual" };
+    const response = await sendWithProxy(currentUrl, hopInit, bypassList, activeProxy);
+    if (![301, 302, 303, 307, 308].includes(response.status)) return response;
+    const location = response.headers.get("location");
+    if (!location) return response;
+    const nextUrl = new URL(location, currentUrl);
+    if (nextUrl.origin !== currentUrl.origin) {
+      headers.delete("authorization");
+      headers.delete("cookie");
+      headers.delete("proxy-authorization");
+    }
+    if (response.status === 303 || ((response.status === 301 || response.status === 302) && method === "POST")) {
+      method = "GET";
+      body = undefined;
+      headers.delete("content-length");
+      headers.delete("content-type");
+    }
+    await response.body?.cancel().catch(() => {});
+    currentUrl = nextUrl;
+  }
+  throw new TypeError("Too many redirects");
 };
 
 /** Where `omg network check` knocks: a model provider's API, which answers anyone (401 without a key). */
