@@ -14,7 +14,17 @@ engine runs and packages: [docs/engine.md](docs/engine.md); contributing:
 - What stays compatible across versions, where compat code goes and when it
   is removed: [docs/compatibility.zh-CN.md](docs/compatibility.zh-CN.md).
   Internal code never keeps a wrapper or an old name. Stores go through
-  `packages/engine/src/core/stored.ts`.
+  `packages/engine/src/core/stored.ts`. Workarounds for an external agent or
+  platform quirk stay off hot paths and out of compliant peers' way: handle
+  the specific failure or miss, and mark temporary external-bug workarounds
+  `compat:`.
+- Fix the root cause, not the symptom: confirm the problem is real and worth
+  the complexity, fix it where the invariant breaks without detours, and check
+  sibling drivers, routes, stores and platforms (`git grep`) for the same
+  defect.
+- Restraint first: use the runtime, OS and workspace primitives before adding
+  a package, crate, config knob or subsystem; discuss new dependencies and
+  large designs before building them.
 - No redundant code: before adding a helper, look for one that does it
   (`git grep`); change every caller instead of adding a variant; delete what
   a change leaves unused in the same commit.
@@ -45,9 +55,11 @@ engine runs and packages: [docs/engine.md](docs/engine.md); contributing:
 
 - Extend an existing test or guide before adding one. Merge tests only when
   they share setup and inputs at the same boundary, and keep every assertion.
-- Test a behavior once, at the layer that proves it best. A capability change
-  in the engine needs an end-to-end case in `test/cli.test.ts`: the Rust CLI
-  and the TS engine only meet there.
+- Test a behavior once, at the layer that proves it best, against the real
+  code rather than mock markup or source text. A capability change in the
+  engine needs an end-to-end case in `test/cli.test.ts`: the Rust CLI and the
+  TS engine only meet there. Pure style and layout fixes are checked with
+  `scripts/web-shots.ts`, not synthetic browser tests.
 - Before removing a test, name the remaining test that guards its behavior or
   say the behavior is gone. A passing suite is not proof. Diagnose slow and
   flaky tests instead of deleting them or adding retries.
@@ -87,6 +99,8 @@ engine runs and packages: [docs/engine.md](docs/engine.md); contributing:
   Release and sync pull requests use a temporary `chore/` branch.
 - One feature, fix, docs change, chore or refactor per pull request, with a
   Conventional Commit title such as `fix(chat): keep the queue after a stop`.
+  Stage explicit paths and check `git diff --stat` against `dev` before
+  pushing so unrelated edits never ride along.
   The description says what changed, why, and how it was checked.
 - While iterating fast, commit related work on one branch and push it without
   a pull request (CI runs only on pull requests); open one pull request when

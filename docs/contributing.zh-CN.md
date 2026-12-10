@@ -35,7 +35,7 @@ bun run build:web && node scripts/web-shots.ts <输出目录>   # 改了网页�
 cd sdk && bun install && bun run check            # 改了 sdk/
 ```
 
-前端做的每件事都经过引擎的命令目录：新能力是 `packages/engine` 里的一个条目，命令行、网页、MCP 和 Agent 都从那里拿到；引擎的能力变了要在 `test/cli.test.ts` 里加端到端的用例。优先扩展已有的测试和文档，删除测试前说明由哪个测试继续覆盖（规则见 [AGENTS.md](../AGENTS.md#tests-and-documentation)）。
+前端做的每件事都经过引擎的命令目录：新能力是 `packages/engine` 里的一个条目，命令行、网页、MCP 和 Agent 都从那里拿到；引擎的能力变了要在 `test/cli.test.ts` 里加端到端的用例。从根因直修并排查同类路径，优先用运行时与系统自带能力；优先扩展已有的测试和文档，删除测试前说明由哪个测试继续覆盖（代码与测试规则见 [AGENTS.md](../AGENTS.md)）。
 
 每个 PR 只做一件事。分支前缀用 `feat/`、`fix/`、`docs/`、`chore/` 或 `refactor/`；PR 标题用 Conventional Commits，比如 `docs(contributing): clarify local setup`。代码、注释和提交信息用英文。
 
