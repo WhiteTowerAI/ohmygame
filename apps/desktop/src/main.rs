@@ -964,14 +964,65 @@ fn on_app_menu(app: &AppHandle, event: MenuEvent) {
     }
 }
 
-fn main() {
-    let mut builder = tauri::Builder::default();
-    // Opening it again brings back the shell already running on ~/.ohmygame (from the tray too), not a second window
-    // and tray icon. One given its own OMG_HOME (`bun run dev`, the smoke check) runs beside it.
-    if std::env::var_os("OMG_HOME").is_none_or(|home| home.is_empty()) {
-        builder = builder.plugin(tauri_plugin_single_instance::init(|app, _, _| show(app)));
+/// Resolves the existing part of a home before its first engine launch creates the rest.
+fn resolved_home(path: &Path) -> PathBuf {
+    if let Ok(real) = path.canonicalize() {
+        return real;
     }
-    let app = builder
+    let absolute = std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
+    for parent in absolute.ancestors().skip(1) {
+        if let Ok(real) = parent.canonicalize() {
+            if let Ok(tail) = absolute.strip_prefix(parent) {
+                return real.join(tail);
+            }
+        }
+    }
+    absolute
+}
+
+/// Normalizes a path string for stable per-home single-instance hashing (preserving UNC shares, unifying separators).
+fn spell_home_text(text: &str, windows: bool) -> String {
+    let plain = if let Some(rest) = text.strip_prefix(r"\\?\UNC\") {
+        format!(r"\\{rest}")
+    } else if let Some(rest) = text.strip_prefix(r"\\?\") {
+        rest.to_owned()
+    } else {
+        text.to_owned()
+    };
+    let unified = if windows { plain.replace('/', r"\") } else { plain };
+    let trimmed = unified.trim_end_matches(['/', '\\']);
+    if windows { trimmed.to_lowercase() } else { trimmed.to_owned() }
+}
+
+fn spell_home(path: &Path) -> String {
+    let resolved = resolved_home(path);
+    spell_home_text(&resolved.to_string_lossy(), cfg!(windows))
+}
+
+/// The engine home this shell runs on, when it isn't ~/.ohmygame: `OMG_HOME`, spelled one way however it was given.
+fn own_home() -> Option<String> {
+    let home = std::env::var_os("OMG_HOME").filter(|home| !home.is_empty()).map(PathBuf::from)?;
+    let spelled = spell_home(&home);
+    (window_state::default_home().map(|default| spell_home(&default)) != Some(spelled.clone())).then_some(spelled)
+}
+
+/// One shell per home, told apart by the app's id: `<identifier>.home<FNV-1a of the home>`, a name D-Bus takes too.
+fn instance_id(identifier: &str, home: &str) -> String {
+    let hash = home.bytes().fold(0xcbf2_9ce4_8422_2325u64, |hash, byte| (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3));
+    format!("{identifier}.home{hash:016x}")
+}
+
+fn main() {
+    let mut context = tauri::generate_context!();
+    // Opening it again brings back the shell already running on the same home (from the tray too), not a second
+    // window and tray icon, however close together the two starts. One on another OMG_HOME (`bun run dev`, the smoke
+    // check) is another instance and runs beside it.
+    if let Some(home) = own_home() {
+        let id = instance_id(&context.config().identifier, &home);
+        context.config_mut().identifier = id;
+    }
+    let app = tauri::Builder::default()
+        .plugin(tauri_plugin_single_instance::init(|app, _, _| show(app)))
         .plugin(webkit::plugin())
         .menu(app_menu)
         .on_menu_event(on_app_menu)
@@ -1000,7 +1051,7 @@ fn main() {
             show(app.handle());
             Ok(())
         })
-        .build(tauri::generate_context!())
+        .build(context)
         .expect("the desktop shell could not start");
     app.run(|_app, _event| {
         // Clicking the Dock icon brings the window back.
@@ -1009,4 +1060,27 @@ fn main() {
             show(_app);
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn spell_home_text_normalizes_verbatim_unc_separators_and_case() {
+        assert_eq!(spell_home_text(r"\\?\C:\Users\Pat\.ohmygame\", true), r"c:\users\pat\.ohmygame");
+        assert_eq!(spell_home_text("C:/Users/Pat/.ohmygame/", true), r"c:\users\pat\.ohmygame");
+        assert_eq!(spell_home_text(r"\\?\UNC\server\share\home\", true), r"\\server\share\home");
+        assert_eq!(spell_home_text("/tmp/omg-home/", false), "/tmp/omg-home");
+    }
+
+    #[test]
+    fn instance_id_is_deterministic_and_dbus_safe() {
+        let a = instance_id("ai.ohmygame.desktop", "/tmp/home-a");
+        let b = instance_id("ai.ohmygame.desktop", "/tmp/home-b");
+        assert_eq!(a, instance_id("ai.ohmygame.desktop", "/tmp/home-a"));
+        assert_ne!(a, b);
+        assert!(a.starts_with("ai.ohmygame.desktop.home"));
+        assert_eq!(a.len(), "ai.ohmygame.desktop.home".len() + 16);
+    }
 }
