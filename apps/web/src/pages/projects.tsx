@@ -19,7 +19,7 @@ import { Generating } from "./parts.tsx";
 
 import type { Check as DoctorCheck } from "./settings-agents.tsx";
 import { GameIcon } from "../game-icon.tsx";
-import { keepChoice } from "../choices.ts";
+import { keepChoice, useChoice } from "../choices.ts";
 
 export interface ProjectSelection {
   selecting: boolean;
@@ -39,8 +39,8 @@ export function Projects({ paid }: { paid: Set<string> }) {
   const [error, setError] = useState<string>();
   const checks = useChecks();
 
-  const [sort, chooseSort] = useState<Sort>(() => (localStorage.getItem(SORT_KEY) === "name" ? "name" : "updated"));
-  const [layout, chooseLayout] = useState<Layout>(() => (localStorage.getItem(LAYOUT_KEY) === "list" ? "list" : "grid"));
+  const sort: Sort = useChoice(SORT_KEY) === "name" ? "name" : "updated";
+  const layout: Layout = useChoice(LAYOUT_KEY) === "list" ? "list" : "grid";
   // Plugin projects are listed in Plugins › Mine.
   const shown = projects
     ?.filter((project) => !project.plugin && project.name.toLowerCase().includes(query.trim().toLowerCase()))
@@ -87,10 +87,7 @@ export function Projects({ paid }: { paid: Set<string> }) {
               <Select<Sort>
                 label={t("projects.sort")}
                 value={sort}
-                onChange={(next) => {
-                  chooseSort(next);
-                  keepChoice(SORT_KEY, next);
-                }}
+                onChange={(next) => keepChoice(SORT_KEY, next)}
                 options={[
                   { value: "updated", label: t("projects.recentlyUpdated") },
                   { value: "name", label: t("projects.byName") },
@@ -99,10 +96,7 @@ export function Projects({ paid }: { paid: Set<string> }) {
               <SegmentedControl<Layout>
                 label={t("projects.layout")}
                 value={layout}
-                onChange={(next) => {
-                  chooseLayout(next);
-                  keepChoice(LAYOUT_KEY, next);
-                }}
+                onChange={(next) => keepChoice(LAYOUT_KEY, next)}
                 options={[
                   { value: "grid", label: <LayoutIcon label={t("projects.grid")}><LayoutGrid size="sm" /></LayoutIcon> },
                   { value: "list", label: <LayoutIcon label={t("projects.list")}><List size="sm" /></LayoutIcon> },

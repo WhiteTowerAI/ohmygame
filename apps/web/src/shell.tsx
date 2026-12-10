@@ -47,7 +47,7 @@ import {
 import { AccountMenu } from "./pages/account.tsx";
 import { UpdatePill } from "./update.tsx";
 import { DropdownMenu, IconButton, MenuAtPoint, type MenuEntry, useToast } from "./ui/index.ts";
-import { keepChoice } from "./choices.ts";
+import { keepChoice, readChoice, subscribeChoice, useChoice } from "./choices.ts";
 
 const NARROW = "(max-width: 720px)";
 const COLLAPSED_KEY = "ohmygame:sidebar-collapsed";
@@ -63,48 +63,40 @@ const DEFAULT_WIDTH = 232;
 const clampWidth = (width: number) => Math.min(MAX_WIDTH, Math.max(MIN_WIDTH, Math.round(width)));
 // While dragging, the width changes here only; it is kept when the drag ends.
 let dragged: number | undefined;
-const preferenceListeners = new Set<() => void>();
+const dragListeners = new Set<() => void>();
 
 function subscribeLayout(changed: () => void): () => void {
   const query = matchMedia(NARROW);
   query.addEventListener("change", changed);
-  preferenceListeners.add(changed);
-  // Changed in another window or tab, or by the engine (choices.ts).
-  addEventListener("storage", changed);
+  dragListeners.add(changed);
+  const stopChoices = subscribeChoice(changed);
   return () => {
     query.removeEventListener("change", changed);
-    preferenceListeners.delete(changed);
-    removeEventListener("storage", changed);
+    dragListeners.delete(changed);
+    stopChoices();
   };
 }
 
 /** Collapsed by choice, or because the window is narrow; expanded, as wide as it was dragged (as OhMyGame's). */
 export function useSidebarLayout(): { collapsed: boolean; narrow: boolean; width: number } {
   const narrow = useSyncExternalStore(subscribeLayout, () => matchMedia(NARROW).matches);
-  const chosen = useSyncExternalStore(subscribeLayout, () => localStorage.getItem(COLLAPSED_KEY) === "1");
-  const width = useSyncExternalStore(subscribeLayout, () => dragged ?? clampWidth(Number(localStorage.getItem(WIDTH_KEY)) || DEFAULT_WIDTH));
+  const chosen = useChoice(COLLAPSED_KEY) === "1";
+  const width = useSyncExternalStore(subscribeLayout, () => dragged ?? clampWidth(Number(readChoice(WIDTH_KEY)) || DEFAULT_WIDTH));
   return { collapsed: chosen || narrow, narrow, width };
 }
 
 /** Whether Quick access is folded, and how many projects it lists (0: all). */
 function useQuickAccess(): { folded: boolean; count: number } {
-  const folded = useSyncExternalStore(subscribeLayout, () => localStorage.getItem(QUICK_FOLDED_KEY) === "1");
-  const count = useSyncExternalStore(subscribeLayout, () => {
-    const kept = Number(localStorage.getItem(QUICK_COUNT_KEY) ?? DEFAULT_QUICK_COUNT);
-    return kept === 0 || QUICK_COUNTS.includes(kept as (typeof QUICK_COUNTS)[number]) ? kept : DEFAULT_QUICK_COUNT;
-  });
+  const folded = useChoice(QUICK_FOLDED_KEY) === "1";
+  const kept = Number(useChoice(QUICK_COUNT_KEY) ?? DEFAULT_QUICK_COUNT);
+  const count = kept === 0 || QUICK_COUNTS.includes(kept as (typeof QUICK_COUNTS)[number]) ? kept : DEFAULT_QUICK_COUNT;
   return { folded, count };
-}
-
-function keepQuickAccess(key: string, value: string): void {
-  keepChoice(key, value);
-  for (const listener of preferenceListeners) listener();
 }
 
 function setWidth(width: number, keep = true): void {
   dragged = keep ? undefined : clampWidth(width);
   if (keep) keepChoice(WIDTH_KEY, String(clampWidth(width)));
-  for (const listener of preferenceListeners) listener();
+  for (const listener of dragListeners) listener();
 }
 
 /** The expanded sidebar's right edge, as OhMyGame's: drag or use the arrow keys to resize, double-click to go back. */
@@ -150,7 +142,6 @@ function SidebarResizer({ width }: { width: number }) {
 
 function setCollapsed(collapsed: boolean): void {
   keepChoice(COLLAPSED_KEY, collapsed ? "1" : null);
-  for (const listener of preferenceListeners) listener();
 }
 
 // The projects, shared by the sidebar and the page that lists them, so one request serves both.
@@ -215,14 +206,14 @@ export function PageFrame({ active, bare = false, children }: { active: "home" |
   const quick = list?.filter((project) => !project.missing && !project.plugin) ?? [];
   const mac = macWindow();
   const { folded, count } = useQuickAccess();
-  const fold = () => keepQuickAccess(QUICK_FOLDED_KEY, folded ? "0" : "1");
+  const fold = () => keepChoice(QUICK_FOLDED_KEY, folded ? "0" : "1");
   const countMenu: MenuEntry[] = [
     { heading: t("sidebar.quickAccessShown") },
     ...[...QUICK_COUNTS, 0].map((each): MenuEntry => ({
       label: each ? t("sidebar.quickAccessCount", { count: each }) : t("sidebar.quickAccessAll", { count: quick.length }),
       checked: count === each,
       radio: true,
-      onSelect: () => keepQuickAccess(QUICK_COUNT_KEY, String(each)),
+      onSelect: () => keepChoice(QUICK_COUNT_KEY, String(each)),
     })),
   ];
   return (

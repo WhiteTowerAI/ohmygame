@@ -3,6 +3,7 @@
 // port, a cleared browser or another window lost them. localStorage holds a copy, read as the page starts, before the
 // engine answers. Caches stay in localStorage only. A phone's page keeps its own, in its browser.
 import { type EngineEvent, WEB_HEADER } from "@omg/protocol";
+import { useSyncExternalStore } from "react";
 
 const NAMES = new Set([
   "omg.language",
@@ -34,15 +35,54 @@ const PREFIXES = ["ohmygame:layout:", "design-document:"];
 const MOVED = "omg.choicesMoved";
 
 const isChoice = (key: string) => NAMES.has(key) || PREFIXES.some((prefix) => key.startsWith(prefix));
+/** In-memory fallback for pages where localStorage is blocked (private windows). */
+const unstored = new Map<string, string | null>();
+const watchers = new Set<() => void>();
+const notify = () => {
+  for (const watcher of watchers) watcher();
+};
+
+/** Reads a kept choice, falling back to this page's memory when localStorage is unavailable. */
+export function readChoice(key: string): string | null {
+  try {
+    return localStorage.getItem(key);
+  } catch {
+    return unstored.get(key) ?? null;
+  }
+}
+
+/** Subscribes to choice updates from this page (`keepChoice`), another tab (`storage`), or the engine (`take`). */
+export function subscribeChoice(changed: () => void): () => void {
+  watchers.add(changed);
+  addEventListener("storage", changed);
+  return () => {
+    watchers.delete(changed);
+    removeEventListener("storage", changed);
+  };
+}
+
+/** A kept choice as it is now, following changes here, in another window, or from the engine. */
+export function useChoice(key: string): string | null {
+  return useSyncExternalStore(subscribeChoice, () => readChoice(key));
+}
+
+/** A parsed choice value derived from `read`, following changes here, in another window, or from the engine. */
+export function useChoiceValue<T>(read: () => T): T {
+  return useSyncExternalStore(subscribeChoice, read);
+}
 
 /** Changes a choice here and, on this computer, for every page: null removes it. */
 export function keepChoice(key: string, value: string | null): void {
   try {
     if (value === null) localStorage.removeItem(key);
     else localStorage.setItem(key, value);
+    unstored.delete(key);
   } catch {
-    // A private window may refuse storage; the engine still keeps it.
+    // A private window may refuse storage; keep in memory while open, and the engine still keeps it.
+    if (value === null) unstored.delete(key);
+    else unstored.set(key, value);
   }
+  notify();
   if (!isChoice(key) || here) return;
   pending.set(key, value);
   unsent();
@@ -109,7 +149,13 @@ function take(key: string, value: string | null): void {
     if (old === value) return;
     if (value === null) localStorage.removeItem(key);
     else localStorage.setItem(key, value);
+    unstored.delete(key);
   } catch {
+    const prev = unstored.get(key) ?? null;
+    if (prev === value) return;
+    if (value === null) unstored.delete(key);
+    else unstored.set(key, value);
+    notify();
     return;
   }
   dispatchEvent(new StorageEvent("storage", { key, oldValue: old, newValue: value, storageArea: localStorage }));
