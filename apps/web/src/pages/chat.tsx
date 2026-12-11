@@ -13,6 +13,7 @@ import { ArrowDown, DangerCircle, ExternalLink, MessageSquarePlus } from "../ico
 import { CopyCommand } from "./parts.tsx";
 import { openSignIn } from "./account.tsx";
 import { Alert, Button, Empty, IconButton } from "../ui/index.ts";
+import { scrollMotion } from "../ui/motion.ts";
 import type { CanvasFocus } from "./canvas.tsx";
 import { ChatHistory } from "./chat-history.tsx";
 import { lastModel, pickerModels, useAgentModels, type PickerModel } from "./model-picker.tsx";
@@ -118,6 +119,7 @@ export function useChat(client: EngineClient, root: string, { fresh = false, ini
   /** Messages set to go later (`/later`). */
   const [later, setLater] = useState<ChatLater[]>([]);
   const [failed, setFailed] = useState<string>();
+  const [stopping, setStopping] = useState(false);
   /** Plan mode, as OhMyGame's composer: on until turned off, for an agent that has one. */
   const [planning, setPlanning] = useState(false);
   const [defaultPermission, setDefaultPermission] = useState<ChatPermissionMode>("accept-edits");
@@ -207,6 +209,7 @@ export function useChat(client: EngineClient, root: string, { fresh = false, ini
   useEffect(() => {
     setItems([]);
     setStatus("off");
+    setStopping(false);
     setQueued([]);
     setLater([]);
     if (!current) return;
@@ -227,6 +230,10 @@ export function useChat(client: EngineClient, root: string, { fresh = false, ini
       stopped = true;
     };
   }, [client, current, fail]);
+
+  useEffect(() => {
+    if (status !== "working" && status !== "waiting") setStopping(false);
+  }, [status]);
 
   useEffect(() => {
     // `onEvents` replays `seen` synchronously first; only live events trigger `loadList()` RPCs.
@@ -543,10 +550,18 @@ export function useChat(client: EngineClient, root: string, { fresh = false, ini
     quote,
     quoteText: (text: string) => setQuote({ text, at: Date.now() }),
     status,
+    stopping,
     failed,
     sentCount,
     send,
-    stop: () => void client.run("chat_stop", { chat: current }).catch(fail),
+    stop: () => {
+      if (stopping) return;
+      setStopping(true);
+      void client.run("chat_stop", { chat: current }).catch((cause: unknown) => {
+        setStopping(false);
+        fail(cause);
+      });
+    },
     queued,
     later,
     /** Sets a message to go later (`omg chat later`): `when` is 30m, 2h, 1d, 02:30 or limit. Rejects when it can't. */
@@ -640,21 +655,28 @@ export function ChatPane({ state, input, onOpenFile }: { state: ChatState; input
   const body = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLDivElement>(null);
   const following = useRef(true);
+  const prevScrollTop = useRef(0);
   // Scrolled up from the end: Back to latest shows, `lift` above the question and composer at the bottom.
   const [behind, setBehind] = useState(false);
   const [lift, setLift] = useState(0);
-  const measure = useRef(() => {});
   const timeline = useRef<HTMLDivElement>(null);
   const pick = useTextPick(timeline, t("chat.quote"), state.quoteText);
   // Switching chats or sending a message from this composer follows the bottom again.
   useLayoutEffect(() => {
     following.current = true;
     setBehind(false);
-    if (body.current) body.current.scrollTop = body.current.scrollHeight;
+    if (body.current) {
+      body.current.scrollTop = body.current.scrollHeight;
+      prevScrollTop.current = body.current.scrollTop;
+    }
   }, [state.current, state.sentCount]);
+  // Follow the bottom only when thread content changes, never on unrelated composer keystrokes or timer ticks.
   useLayoutEffect(() => {
-    if (following.current && body.current) body.current.scrollTop = body.current.scrollHeight;
-  });
+    if (following.current && body.current) {
+      body.current.scrollTop = body.current.scrollHeight;
+      prevScrollTop.current = body.current.scrollTop;
+    }
+  }, [items, failed]);
   // The input under the chat or the timeline itself grows (the queue, the to-do list, loaded images): a chat at its
   // end stays there without falsely showing "Back to latest", and its question card is never left under the composer.
   useEffect(() => {
@@ -662,21 +684,25 @@ export function ChatPane({ state, input, onOpenFile }: { state: ChatState; input
     const slot = inputRef.current;
     const list = timeline.current;
     if (!element || !slot) return;
-    measure.current = () => {
+    const updateLift = () => {
       setLift(Math.max(0, element.getBoundingClientRect().bottom - slot.getBoundingClientRect().top));
     };
     const sizes = new ResizeObserver(() => {
-      if (following.current) element.scrollTop = element.scrollHeight;
-      measure.current();
+      if (following.current) {
+        element.scrollTop = element.scrollHeight;
+        prevScrollTop.current = element.scrollTop;
+      }
+      updateLift();
     });
     sizes.observe(slot);
     if (list) sizes.observe(list);
-    measure.current();
+    updateLift();
     return () => sizes.disconnect();
   }, [Boolean(chats)]);
 
   if (chats === undefined) return failed ? <Empty fill tone="error" title={t("chat.loadFailed")} description={failed} /> : null;
   if (!state.ready.length && !chats.length) return <NoAgent agents={agents} onCheck={state.checkAgain} />;
+  const showLatest = behind && items.length > 0;
   return (
     <section className="agent-pane" aria-label={t("panels.chat")}>
       <div
@@ -684,9 +710,18 @@ export function ChatPane({ state, input, onOpenFile }: { state: ChatState; input
         className="agent-body scroll-on-hover"
         onScroll={(event) => {
           const element = event.currentTarget;
-          following.current = element.scrollHeight - element.scrollTop - element.clientHeight < 96;
-          setBehind(!following.current);
-          if (!following.current) measure.current();
+          const gap = element.scrollHeight - element.scrollTop - element.clientHeight;
+          const scrollingUp = element.scrollTop < prevScrollTop.current - 2;
+          prevScrollTop.current = element.scrollTop;
+          // Any deliberate upward scroll immediately disengages auto-follow so streaming tokens never snap the reader back.
+          if (scrollingUp && gap > 8) {
+            following.current = false;
+            setBehind(true);
+            return;
+          }
+          const atBottom = gap < 36;
+          following.current = atBottom;
+          setBehind(!atBottom);
         }}
       >
         <div ref={timeline} className="timeline" aria-live="polite" onMouseUp={pick.onMouseUp}>
@@ -698,21 +733,21 @@ export function ChatPane({ state, input, onOpenFile }: { state: ChatState; input
           {input}
         </div>
       </div>
-      {behind && items.length ? (
-        <Button
-          size="sm"
-          className="chat-latest"
-          style={{ bottom: lift + 12 }}
-          icon={<ArrowDown size="sm" />}
-          onClick={() => {
-            following.current = true;
-            setBehind(false);
-            if (body.current) body.current.scrollTop = body.current.scrollHeight;
-          }}
-        >
-          {t("chat.latest")}
-        </Button>
-      ) : null}
+      <Button
+        size="sm"
+        className={`chat-latest${showLatest ? " is-shown" : ""}`}
+        style={{ bottom: lift + 12 }}
+        icon={<ArrowDown size="sm" />}
+        aria-hidden={!showLatest}
+        tabIndex={showLatest ? 0 : -1}
+        onClick={() => {
+          following.current = true;
+          setBehind(false);
+          body.current?.scrollTo({ top: body.current.scrollHeight, behavior: scrollMotion() });
+        }}
+      >
+        {t("chat.latest")}
+      </Button>
     </section>
   );
 }

@@ -1,7 +1,7 @@
 // Copying text and pasting native files from Finder / File Explorer in the desktop shell. A phone reaches the
 // engine over the network by plain http, where browsers give a page no navigator.clipboard, so there it copies
 // through a selected text area.
-import type { ClipboardEvent } from "react";
+import { type ClipboardEvent, useCallback, useEffect, useRef, useState } from "react";
 import { inShell, shellInvoke } from "./appearance.ts";
 
 interface DesktopClipboardPayload {
@@ -120,4 +120,22 @@ export async function copyText(text: string): Promise<boolean> {
   area.remove();
   focused?.focus();
   return copied;
+}
+
+/** Tracks copy confirmation state with a single cancelable timer (clears on re-copy or unmount). */
+export function useCopied<K = boolean>(delay = 1500) {
+  const [copied, setCopied] = useState<K | undefined>(undefined);
+  const timer = useRef<number | undefined>(undefined);
+  useEffect(() => () => clearTimeout(timer.current), []);
+  const copy = useCallback(
+    async (text: string, key: K = true as K): Promise<boolean> => {
+      if (!(await copyText(text))) return false;
+      clearTimeout(timer.current);
+      setCopied(key);
+      timer.current = window.setTimeout(() => setCopied(undefined), delay);
+      return true;
+    },
+    [delay],
+  );
+  return { copied, copy };
 }

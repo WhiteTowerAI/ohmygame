@@ -3,7 +3,7 @@
 // agent is told (conversation-instructions-dialog.tsx).
 import type { ChatSummary } from "@omg/protocol";
 import { type FormEvent, useEffect, useRef, useState } from "react";
-import { copyText } from "../clipboard.ts";
+import { useCopied } from "../clipboard.ts";
 import { ago } from "../engine.ts";
 import { t } from "../i18n.ts";
 import { isComposing } from "../keys.ts";
@@ -183,7 +183,16 @@ export function ChatHistory({ state }: { state: ChatState }) {
                         }}
                       >
                         <span className="conversation-option-title">{titleOf(chat)}</span>
-                        <span className="conversation-option-meta">{chat.status === "working" ? t("chat.historyRunning") : ago(chat.updatedAt)}</span>
+                        <span className="conversation-option-meta">
+                          {chat.status === "working" ? (
+                            <span className="conversation-option-live">
+                              <span className="conversation-status-dot" aria-hidden="true" />
+                              {t("chat.historyRunning")}
+                            </span>
+                          ) : (
+                            ago(chat.updatedAt)
+                          )}
+                        </span>
                         <span className="conversation-option-mark" aria-hidden="true">
                           {chat.id === state.current ? <Check size="sm" /> : null}
                         </span>
@@ -236,7 +245,7 @@ export function ChatHistory({ state }: { state: ChatState }) {
 function InstructionsDialog({ load, onClose }: { load: () => Promise<ChatInstructions>; onClose: () => void }) {
   const [shown, setShown] = useState<ChatInstructions>();
   const [error, setError] = useState<string>();
-  const [copied, setCopied] = useState(false);
+  const { copied, copy } = useCopied();
   useEffect(() => {
     let active = true;
     load().then(
@@ -259,16 +268,7 @@ function InstructionsDialog({ load, onClose }: { load: () => Promise<ChatInstruc
       footer={
         <>
           {all ? (
-            <Button
-              variant="secondary"
-              onClick={() =>
-                void copyText(all).then((ok) => {
-                  if (!ok) return;
-                  setCopied(true);
-                  setTimeout(() => setCopied(false), 1500);
-                })
-              }
-            >
+            <Button variant="secondary" className={copied ? "is-copied" : undefined} onClick={() => void copy(all)}>
               {copied ? t("common.copied") : t("chat.instructionsCopy")}
             </Button>
           ) : null}
