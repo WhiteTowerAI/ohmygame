@@ -627,26 +627,15 @@ export function ChatPane({ state, input, onOpenFile }: { state: ChatState; input
     const slot = inputRef.current;
     if (!element || !slot) return;
     measure.current = () => {
-      // What stays at the bottom as the chat scrolls: the question card and the composer, not a notice above them.
-      const stuck = [...slot.children].filter((child) => getComputedStyle(child).position === "sticky");
-      const top = Math.min(...stuck.map((child) => child.getBoundingClientRect().top));
-      setLift(stuck.length ? Math.max(0, element.getBoundingClientRect().bottom - top) : 0);
+      setLift(Math.max(0, element.getBoundingClientRect().bottom - slot.getBoundingClientRect().top));
     };
     const sizes = new ResizeObserver(() => {
       if (following.current) element.scrollTop = element.scrollHeight;
       measure.current();
     });
-    const watch = () => {
-      sizes.disconnect();
-      for (const child of slot.children) sizes.observe(child);
-    };
-    const children = new MutationObserver(watch);
-    children.observe(slot, { childList: true });
-    watch();
-    return () => {
-      sizes.disconnect();
-      children.disconnect();
-    };
+    sizes.observe(slot);
+    measure.current();
+    return () => sizes.disconnect();
   }, [Boolean(chats)]);
 
   if (chats === undefined) return failed ? <Empty fill tone="error" title={t("chat.loadFailed")} description={failed} /> : null;

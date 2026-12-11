@@ -247,7 +247,21 @@ export function PublishDialog({
     >
       <form id="publish-form" className="publish-form" onSubmit={(event) => void publish(event)}>
         <CoverField client={client} root={root} preview={preview} disabled={!!busy} onChanged={() => void look()} onFailed={(cause) => setFailed(message(cause))} />
-        <Field label={t("share.name")}>{(props) => <Input {...props} value={title} maxLength={200} disabled={!!busy} required onChange={(event) => setTitle(event.target.value)} />}</Field>
+        <Field label={t("share.name")}>
+          {(props) => (
+            <Input
+              {...props}
+              value={title}
+              maxLength={200}
+              disabled={!!busy}
+              required
+              onChange={(event) => setTitle(event.target.value)}
+              onKeyDown={(event) => {
+                if (event.key === "Enter" && isComposing(event)) event.preventDefault();
+              }}
+            />
+          )}
+        </Field>
         <Field label={t("share.description")}>
           {(props) => <Textarea {...props} value={description} maxLength={2000} disabled={!!busy} rows={4} placeholder={t("share.descriptionPlaceholder")} onChange={(event) => setDescription(event.target.value)} />}
         </Field>
@@ -605,6 +619,10 @@ function PageName({ client, url, name: current, onCancel, onRenamed }: { client:
             setFailed(undefined);
           }}
           onKeyDown={(event) => {
+            if (event.key === "Enter" && isComposing(event)) {
+              event.preventDefault();
+              return;
+            }
             if (event.key !== "Escape" || isComposing(event)) return;
             event.preventDefault();
             event.stopPropagation();

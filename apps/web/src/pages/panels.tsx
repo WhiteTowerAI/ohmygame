@@ -616,7 +616,29 @@ export function Dock({
     return (
       <section key={area} className={`${AREA_CLASS[area]}${target?.area === area && !target.before ? " is-drop" : ""}`} style={{ gridArea: area, display: has(area) || phone ? undefined : "none" }}>
         <div className={`dock-tabs${ids.length === 1 ? " is-single" : ""}`} data-tips-above onDragOver={(event) => over(event, area)} onDrop={(event) => drop(event, area)}>
-          <div className="dock-tab-list" role="tablist" aria-label={phone ? undefined : t("panels.areaPanels", { area: areaLabel(area) })}>
+          <div
+            className="dock-tab-list"
+            role="tablist"
+            aria-label={phone ? undefined : t("panels.areaPanels", { area: areaLabel(area) })}
+            onKeyDown={(event) => {
+              if (ids.length < 2) return;
+              const current = active ? ids.indexOf(active) : 0;
+              const next =
+                event.key === "ArrowRight"
+                  ? (current + 1) % ids.length
+                  : event.key === "ArrowLeft"
+                    ? (current - 1 + ids.length) % ids.length
+                    : event.key === "Home"
+                      ? 0
+                      : event.key === "End"
+                        ? ids.length - 1
+                        : -1;
+              if (next < 0) return;
+              event.preventDefault();
+              select(ids[next]!);
+              event.currentTarget.querySelectorAll<HTMLButtonElement>(".dock-tab-button")[next]?.focus();
+            }}
+          >
             {ids.map((id) => {
               const panel = byId.get(id)!;
               const { icon: Icon } = panel;
@@ -716,13 +738,16 @@ export function Dock({
             }}
             onPointerUp={finishResize}
             onPointerCancel={finishResize}
+            onLostPointerCapture={finishResize}
             onDoubleClick={() => onChange({ ...layout, [area]: { ...layout[area], size: SIZES[area] } })}
             onKeyDown={(event) => {
               const grow = area === "left" ? "ArrowRight" : area === "right" ? "ArrowLeft" : "ArrowUp";
               const shrink = area === "left" ? "ArrowLeft" : area === "right" ? "ArrowRight" : "ArrowDown";
               if (event.key !== grow && event.key !== shrink) return;
               event.preventDefault();
-              onChange({ ...layout, [area]: { ...layout[area], size: Math.max(MIN_SIZE, sizeOf(area) + (event.key === grow ? 16 : -16)) } });
+              const bounds = root.current?.getBoundingClientRect();
+              const limit = bounds ? (area === "bottom" ? Math.max(MIN_SIZE, bounds.height - 160) : Math.max(MIN_SIZE, bounds.width - CENTER_MIN)) : 960;
+              onChange({ ...layout, [area]: { ...layout[area], size: Math.min(limit, Math.max(MIN_SIZE, sizeOf(area) + (event.key === grow ? 16 : -16))) } });
             }}
           />
         )}

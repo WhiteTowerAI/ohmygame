@@ -3,8 +3,10 @@
 // agent is told (conversation-instructions-dialog.tsx).
 import type { ChatSummary } from "@omg/protocol";
 import { type FormEvent, useEffect, useRef, useState } from "react";
+import { copyText } from "../clipboard.ts";
 import { ago } from "../engine.ts";
 import { t } from "../i18n.ts";
+import { isComposing } from "../keys.ts";
 import { Archive, Check, ChevronLeft, FileText, History, Pencil, RotateCcw, Search, Spinner, Trash2, X } from "../icons.ts";
 import { Button, CodeBlock, Collapsible, Dialog, Empty, IconButton, Loading, Popover } from "../ui/index.ts";
 import type { ChatInstructions, ChatState } from "./chat.tsx";
@@ -145,7 +147,23 @@ export function ChatHistory({ state }: { state: ChatState }) {
                 {shown.map((chat) =>
                   editing === chat.id ? (
                     <form className="conversation-rename" key={chat.id} onSubmit={submitRename}>
-                      <input ref={editInput} aria-label={t("chat.renameLabel")} disabled={!!busy} maxLength={60} value={title} onChange={(event) => setTitle(event.target.value)} />
+                      <input
+                        ref={editInput}
+                        aria-label={t("chat.renameLabel")}
+                        disabled={!!busy}
+                        maxLength={60}
+                        value={title}
+                        onChange={(event) => setTitle(event.target.value)}
+                        onKeyDown={(event) => {
+                          if (event.key === "Enter" && isComposing(event)) {
+                            event.preventDefault();
+                          } else if (event.key === "Escape" && !isComposing(event)) {
+                            event.preventDefault();
+                            event.stopPropagation();
+                            setEditing(undefined);
+                          }
+                        }}
+                      />
                       <button type="submit" disabled={!title.trim() || !!busy} title={t("common.save")} aria-label={t("common.save")}>
                         {busy ? <Spinner size="sm" /> : <Check size="sm" />}
                       </button>
@@ -241,7 +259,16 @@ function InstructionsDialog({ load, onClose }: { load: () => Promise<ChatInstruc
       footer={
         <>
           {all ? (
-            <Button variant="secondary" onClick={() => void navigator.clipboard?.writeText(all).then(() => setCopied(true), () => undefined)}>
+            <Button
+              variant="secondary"
+              onClick={() =>
+                void copyText(all).then((ok) => {
+                  if (!ok) return;
+                  setCopied(true);
+                  setTimeout(() => setCopied(false), 1500);
+                })
+              }
+            >
               {copied ? t("common.copied") : t("chat.instructionsCopy")}
             </Button>
           ) : null}
