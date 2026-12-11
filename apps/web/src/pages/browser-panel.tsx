@@ -154,16 +154,22 @@ export function BrowserPanel({ root, client }: { root: string; client: EngineCli
       wheel.current = { dx: 0, dy: 0, x: 0, y: 0 };
     }, 60);
   };
+  const scrollRef = useRef(scroll);
+  scrollRef.current = scroll;
   useEffect(() => {
     const element = view.current;
     if (!element) return;
     const onWheel = (event: WheelEvent) => {
       event.preventDefault();
-      scroll(event, event.deltaX, event.deltaY);
+      scrollRef.current(event, event.deltaX, event.deltaY);
     };
     element.addEventListener("wheel", onWheel, { passive: false });
-    return () => element.removeEventListener("wheel", onWheel);
-  });
+    return () => {
+      element.removeEventListener("wheel", onWheel);
+      clearTimeout(wheel.current.timer);
+      wheel.current = { dx: 0, dy: 0, x: 0, y: 0 };
+    };
+  }, [state?.open]);
   const onKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
     if (isComposing(event)) return;
     const modifiers = [event.ctrlKey && "Control", event.altKey && "Alt", event.metaKey && "Meta", event.shiftKey && "Shift"].filter(Boolean) as string[];

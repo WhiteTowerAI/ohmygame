@@ -148,7 +148,7 @@ export const fakeDriver: AgentDriver = {
       }
       const remove = /\bdelete (\S+)/.exec(text);
       if (remove) rmSync(path.join(options.cwd, remove[1]!), { force: true });
-      const move = /\bmove (\S+) (\S+)/.exec(text);
+      const move = /^move (\S+) (\S+)$/.exec(text.split("\n")[0] ?? "");
       if (move) {
         const dest = path.join(options.cwd, move[2]!);
         mkdirSync(path.dirname(dest), { recursive: true });

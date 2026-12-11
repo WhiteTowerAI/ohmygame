@@ -69,8 +69,18 @@ export function PluginBuilder({ client, root, onPrompt }: { client: Client; root
     }
   }, [client]);
   useEffect(() => void load(), [load]);
-  // Saved files load again (a linked plugin), and the agent's turns change the folder: read it again after each.
-  useEffect(() => onNewEvents((event) => (event.type === "plugin.changed" || event.type === "catalog.changed" || (event.type === "chat.status" && (event.data as { status?: string }).status === "idle")) && void load()), [load]);
+  // Saved files load again (a linked plugin), and this project's agent turns change the folder: read it again after each.
+  useEffect(
+    () =>
+      onNewEvents((event) => {
+        if (event.type === "plugin.changed" || event.type === "catalog.changed") void load();
+        else if (event.type === "chat.status") {
+          const data = event.data as { project?: string; status?: string };
+          if (data.project === root && data.status === "idle") void load();
+        }
+      }),
+    [load, root],
+  );
 
   if (plugin === undefined) return failed ? <Empty fill tone="error" title={t("pluginBuilder.noPlugin")} description={failed} /> : <Loading />;
   if (plugin === null)

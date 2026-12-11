@@ -8,7 +8,7 @@ import { navigate } from "../app.tsx";
 import { BrandLogo } from "../brand/brand-logo.tsx";
 import { GameRecordStatus, useGameRecording } from "../game-recording.tsx";
 import { gameLink } from "../native-game.tsx";
-import { engine, fileUrl, isLocal, listProjects, onEvents, pageSettled, type Project as ProjectInfo, projectClient, useGenerating } from "../engine.ts";
+import { engine, fileUrl, isHistoricalEvent, isLocal, listProjects, onEvents, onNewEvents, pageSettled, type Project as ProjectInfo, projectClient, useGenerating } from "../engine.ts";
 import { t } from "../i18n.ts";
 import {
   ArrowLeft,
@@ -44,7 +44,7 @@ import { type DesignReference, useDesign } from "./design.tsx";
 import { ModelDialog, viewable } from "./model-view.tsx";
 import { PluginPanel } from "./plugin-panel.tsx";
 import type { ChatDropItem } from "./chat-drop.ts";
-import { addPanel, type AreaId, BUILT_INS, builtInPanel, defaultLayout, Dock, hasOwnLayout, isPluginPanel, type Layout, loadLayout, pageOfPanel, type PanelDef, type PanelId, pluginPanel, saveLayout, showPanel, visiblePanels } from "./panels.tsx";
+import { addPanel, type AreaId, areaOf, BUILT_INS, builtInPanel, defaultLayout, Dock, hasOwnLayout, isPluginPanel, type Layout, loadLayout, pageOfPanel, type PanelDef, type PanelId, pluginPanel, saveLayout, showPanel, visiblePanels } from "./panels.tsx";
 import { usePluginPages } from "../plugin-pages.tsx";
 import { isKind, kindPlaceholder, openNewGame, startProject } from "./new-game.tsx";
 import { PluginBuilder } from "./plugin-builder.tsx";
@@ -308,18 +308,21 @@ function Workspace({ project, projects, paid }: { project: ProjectInfo; projects
   // sees it. Only then, so a panel the person closed stays closed while the tab browses on.
   useEffect(() => {
     let open = false;
-    return onEvents((event) => {
+    let live = false;
+    const stop = onEvents((event) => {
       const data = event.data as BrowserChangedEvent;
       if (event.type !== "browser.changed" || data.project !== project.root) return;
       const opened = data.open && !open;
       open = data.open;
-      if (opened)
+      if (live && !isHistoricalEvent(event) && opened)
         setLayout((current) => {
           const next = addPanel(current, "browser");
           if (next !== current) saveLayout(project.root, next);
           return next;
         });
     });
+    live = true;
+    return stop;
   }, [project.root]);
   // Something generating lands in Assets: open it, without taking the place of what is shown.
   useEffect(() => {
@@ -354,8 +357,6 @@ function Workspace({ project, projects, paid }: { project: ProjectInfo; projects
   // The game follows its files: reloaded a moment after they change, or, while an agent is at work, once its turn
   // ends. Every `omg play` run (from an agent mid-turn, quick check, or CLI) refreshes the Playtest panel at once.
   useEffect(() => {
-    // onEvents first replays what the page has seen; only what comes after counts.
-    let live = false;
     let working = false;
     let pending = false;
     const refresh = () => {
@@ -363,8 +364,7 @@ function Workspace({ project, projects, paid }: { project: ProjectInfo; projects
       loadContents();
       void loadPreview();
     };
-    const stop = onEvents((event) => {
-      if (!live) return;
+    return onNewEvents((event) => {
       if (event.type === "plugin.event") {
         const plugin = event.data as { event?: string; project?: string; data?: { entry?: string } };
         if (plugin.event === "job.finished" && plugin.project === project.root && plugin.data?.entry === "play") void loadPlaytest();
@@ -380,8 +380,6 @@ function Workspace({ project, projects, paid }: { project: ProjectInfo; projects
         else refresh();
       }
     });
-    live = true;
-    return stop;
   }, [project.root, loadContents, loadPreview, loadPlaytest]);
 
   const [shareWanted, setShareWanted] = useState(false);
@@ -414,27 +412,40 @@ function Workspace({ project, projects, paid }: { project: ProjectInfo; projects
   const [picks, setPicks] = useState<PickedElement[]>([]);
   const pickingNow = useRef(picking);
   pickingNow.current = picking;
-  useEffect(() =>
-    game.listen((said) => {
-      const data = said as { ohmygame?: string; pick?: unknown } | null;
-      if (!data || typeof data !== "object") return;
-      // Every document the game loads says so first, a reload from inside the game too: its errors start clean.
-      if (data.ohmygame === "bridge") {
-        setPickable(true);
-        setGameError(undefined);
-      }
-      if (data.ohmygame === "game-error" && typeof (data as { message?: unknown }).message === "string" && (data as { message: string }).message.trim()) {
-        const { message, where } = data as { message: string; where?: unknown };
-        setGameError((shown) => shown ?? `${message}${typeof where === "string" && !message.includes(where) ? `\n    at ${where}` : ""}`);
-      }
-      if (data.ohmygame !== "picked" || !pickingNow.current) return;
-      setPicking(false);
-      const pick = pickedElement(data.pick);
-      if (!pick) return;
-      setPicks((list) => (list.some((each) => each.page === pick.page && each.selector === pick.selector) ? list : [...list, pick].slice(-MAX_PICKS)));
-      if (narrow) show("chat");
-    }),
+  const narrowRef = useRef(narrow);
+  narrowRef.current = narrow;
+  const showRef = useRef(show);
+  showRef.current = show;
+  useEffect(
+    () =>
+      game.listen((said) => {
+        const data = said as { ohmygame?: string; pick?: unknown } | null;
+        if (!data || typeof data !== "object") return;
+        // Every document the game loads says so first, a reload from inside the game too: its errors start clean.
+        if (data.ohmygame === "bridge") {
+          setPickable(true);
+          setGameError(undefined);
+        }
+        if (data.ohmygame === "game-error" && typeof (data as { message?: unknown }).message === "string" && (data as { message: string }).message.trim()) {
+          const { message, where } = data as { message: string; where?: unknown };
+          setGameError((shown) => shown ?? `${message}${typeof where === "string" && !message.includes(where) ? `\n    at ${where}` : ""}`);
+        }
+        if (data.ohmygame !== "picked" || !pickingNow.current) return;
+        setPicking(false);
+        const pick = pickedElement(data.pick);
+        if (!pick) return;
+        setPicks((list) => (list.some((each) => each.page === pick.page && each.selector === pick.selector) ? list : [...list, pick].slice(-MAX_PICKS)));
+        if (narrowRef.current) showRef.current("chat");
+      }),
+    [game],
   );
+  const gameMounted = Boolean(areaOf(layout, "game")) || recording.status !== "idle";
+  useEffect(() => {
+    if (gameMounted) return;
+    setPickable(false);
+    setPicking(false);
+    setGameError(undefined);
+  }, [gameMounted]);
   useEffect(() => {
     game.post({ ohmygame: "pick", active: picking });
     if (!picking) return;
@@ -474,6 +485,7 @@ function Workspace({ project, projects, paid }: { project: ProjectInfo; projects
   const design = useDesign({
     client,
     root: project.root,
+    active: !pluginProject && Boolean(areaOf(layout, "design")),
     referenced: designReference?.id,
     onReference: (document) => {
       setDesignReference(document);
@@ -618,6 +630,8 @@ function Workspace({ project, projects, paid }: { project: ProjectInfo; projects
     ...BUILT_INS.filter((id) => (pluginProject ? PLUGIN_PANELS.has(id) : id !== "plugin")).map((id) =>
       builtInPanel(id, views[id], {
         toolbar: toolbars[id],
+        // Keep Chat (unsent attachments), Canvas (board/undo state), and an actively recording Game alive across close/reopen.
+        keepMounted: id === "chat" || id === "canvas" || (id === "game" && recording.status !== "idle"),
         // Beside the other panels on a phone, the chat is named by what it is, not by its first message.
         ...(id === "chat" && !narrow ? { heading: chatTitle(chat) } : {}),
         ...(id === "assets" && jobs.length ? { badge: jobs.length } : {}),
@@ -825,7 +839,7 @@ function pickedElement(value: unknown): PickedElement | undefined {
 export function useOpenFile(root: string, onMade?: () => void): [(path: string, details?: ReactNode) => void, ReactNode] {
   const [shown, setShown] = useState<{ path: string; details?: ReactNode }>();
   const toast = useToast();
-  const openFile = (path: string, details?: ReactNode) => (viewable(path) || MEDIA[extensionOf(path)] ? setShown({ path, details }) : open(fileUrl(root, path), "_blank"));
+  const openFile = useCallback((path: string, details?: ReactNode) => (viewable(path) || MEDIA[extensionOf(path)] ? setShown({ path, details }) : open(fileUrl(root, path), "_blank")), [root]);
   if (!shown) return [openFile, null];
   const { path, details } = shown;
   const name = path.slice(path.lastIndexOf("/") + 1);

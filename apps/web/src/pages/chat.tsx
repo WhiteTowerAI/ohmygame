@@ -5,7 +5,7 @@ import { EngineCallError, type EngineClient } from "@omg/client";
 import type { AgentLimit, ChatAnswer, ChatQuestionAnswers, ChatChangedEvent, ChatCommand, ChatDeltaEvent, ChatItem, ChatItemEvent, ChatLater, ChatLaterEvent, ChatQueued, ChatQueueEvent, ChatStatus, ChatStatusEvent, ChatSummary } from "@omg/protocol";
 import { type ReactNode, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { navigate } from "../app.tsx";
-import { onEvents } from "../engine.ts";
+import { isHistoricalEvent, onEvents } from "../engine.ts";
 import { type FileDiff } from "../diff-view.tsx";
 import { t, type Words, wordsIn } from "../i18n.ts";
 import { ArrowDown, DangerCircle, ExternalLink, MessageSquarePlus } from "../icons.ts";
@@ -112,6 +112,8 @@ export function useChat(client: EngineClient, root: string, { fresh = false }: {
   const fail = useCallback((cause: unknown) => setFailed(cause instanceof Error ? cause.message : String(cause)), []);
   const currentRef = useRef(current);
   currentRef.current = current;
+  const chatsRef = useRef(chats);
+  chatsRef.current = chats;
 
   const loadList = useCallback(
     () =>
@@ -165,58 +167,58 @@ export function useChat(client: EngineClient, root: string, { fresh = false }: {
     };
   }, [client, current, fail]);
 
-  useEffect(
-    () =>
-      onEvents((event) => {
-        if (!event.type.startsWith("chat.")) return;
-        const data = event.data as ChatStatusEvent | ChatItemEvent | ChatDeltaEvent | ChatQueueEvent | ChatLaterEvent;
-        if (data.project !== root) return;
-        if (event.type === "chat.changed") {
-          const { summary } = data as ChatChangedEvent;
-          // Renamed or brought back: in the list as it is now; archived or deleted: out of it, and no longer shown.
-          // A plugin page's own chat isn't the project's.
-          if (summary?.panel) return;
-          if (summary && !summary.archivedAt) setChats((list) => (list?.some((chat) => chat.id === summary.id) ? list.map((chat) => (chat.id === summary.id ? { ...chat, title: summary.title, auto: summary.auto } : chat)) : [summary, ...(list ?? [])].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))));
-          else {
-            setChats((list) => list?.filter((chat) => chat.id !== data.chat));
-            if (data.chat === currentRef.current) setCurrent(undefined);
-          }
-          return;
+  useEffect(() => {
+    // `onEvents` replays `seen` synchronously first; only live events trigger `loadList()` RPCs.
+    let live = false;
+    const stop = onEvents((event) => {
+      if (!event.type.startsWith("chat.")) return;
+      const data = event.data as ChatStatusEvent | ChatItemEvent | ChatDeltaEvent | ChatQueueEvent | ChatLaterEvent;
+      if (data.project !== root) return;
+      if (event.type === "chat.changed") {
+        const { summary } = data as ChatChangedEvent;
+        // Renamed or brought back: in the list as it is now; archived or deleted: out of it, and no longer shown.
+        // A plugin page's own chat isn't the project's.
+        if (summary?.panel) return;
+        if (summary && !summary.archivedAt) setChats((list) => (list?.some((chat) => chat.id === summary.id) ? list.map((chat) => (chat.id === summary.id ? { ...chat, title: summary.title, auto: summary.auto } : chat)) : [summary, ...(list ?? [])].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))));
+        else {
+          setChats((list) => list?.filter((chat) => chat.id !== data.chat));
+          if (data.chat === currentRef.current) setCurrent(undefined);
         }
-        if (event.type === "chat.later") {
-          if (data.chat === currentRef.current) setLater((data as ChatLaterEvent).later);
-          return;
-        }
-        if (event.type === "chat.queue") {
-          if (data.chat === currentRef.current) setQueued((data as ChatQueueEvent).queued);
-          return;
-        }
-        if (event.type === "chat.status") {
-          const { status: next } = data as ChatStatusEvent;
-          setChats((list) => list?.map((chat) => (chat.id === data.chat ? { ...chat, status: next } : chat)));
-          if (data.chat === currentRef.current) setStatus(next);
-          // A turn that ended may have found the agent signed out: what it needs is asked again.
-          if (next === "idle") void loadList().catch(() => {});
-          return;
-        }
-        if (event.type === "chat.item") {
-          const { item } = data as ChatItemEvent;
-          setChats((list) => {
-            // A chat started elsewhere (the CLI, another device) joins the list.
-            if (list && !list.some((chat) => chat.id === data.chat)) void loadList().catch(() => {});
-            return list?.map((chat) => (chat.id === data.chat ? { ...chat, updatedAt: item.at, title: chat.title || (item.kind === "user" ? item.text : "") } : chat));
-          });
-          if (data.chat === currentRef.current) setItems((list) => upsert(list, item));
-          return;
-        }
-        if (data.chat !== currentRef.current) return;
-        const delta = data as ChatDeltaEvent;
-        setItems((list) =>
-          list.map((item) => (item.id === delta.item && item.kind === "agent" && item.text.length >= delta.offset ? { ...item, text: item.text.slice(0, delta.offset) + delta.text } : item)),
-        );
-      }),
-    [root, loadList],
-  );
+        return;
+      }
+      if (event.type === "chat.later") {
+        if (data.chat === currentRef.current) setLater((data as ChatLaterEvent).later);
+        return;
+      }
+      if (event.type === "chat.queue") {
+        if (data.chat === currentRef.current) setQueued((data as ChatQueueEvent).queued);
+        return;
+      }
+      if (event.type === "chat.status") {
+        const { status: next } = data as ChatStatusEvent;
+        setChats((list) => list?.map((chat) => (chat.id === data.chat ? { ...chat, status: next } : chat)));
+        if (data.chat === currentRef.current) setStatus(next);
+        // A turn that ended may have found the agent signed out: what it needs is asked again.
+        if (live && !isHistoricalEvent(event) && next === "idle") void loadList().catch(() => {});
+        return;
+      }
+      if (event.type === "chat.item") {
+        const { item } = data as ChatItemEvent;
+        // A chat started elsewhere (the CLI, another device) joins the list.
+        if (live && !isHistoricalEvent(event) && chatsRef.current && !chatsRef.current.some((chat) => chat.id === data.chat)) void loadList().catch(() => {});
+        setChats((list) => list?.map((chat) => (chat.id === data.chat ? { ...chat, updatedAt: item.at, title: chat.title || (item.kind === "user" ? item.text : "") } : chat)));
+        if (data.chat === currentRef.current) setItems((list) => upsert(list, item));
+        return;
+      }
+      if (data.chat !== currentRef.current) return;
+      const delta = data as ChatDeltaEvent;
+      setItems((list) =>
+        list.map((item) => (item.id === delta.item && item.kind === "agent" && item.text.length >= delta.offset ? { ...item, text: item.text.slice(0, delta.offset) + delta.text } : item)),
+      );
+    });
+    live = true;
+    return stop;
+  }, [root, loadList]);
 
   const chat = chats?.find((candidate) => candidate.id === current);
   // A new chat's agent is the one set for new chats; it starts on that agent's model chosen last, as the old app's did.

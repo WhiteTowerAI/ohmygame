@@ -2,7 +2,7 @@
 // the sidebar, a section of Settings, a panel of the project page, a card on Home. Listed once for every page that
 // shows them, and again when the catalog changes (a plugin added or removed) or the plugins page asks.
 import { useEffect, useState } from "react";
-import { engine, onEvents, onResync } from "./engine.ts";
+import { engine, onNewEvents, onResync } from "./engine.ts";
 import { Plug } from "./icons.ts";
 import { onLanguage, type Words, wordsIn } from "./i18n.ts";
 
@@ -32,6 +32,7 @@ let listed: Listed[] | undefined;
 let pages: PluginPageInfo[] | undefined;
 let refreshSeq = 0;
 let appliedSeq = 0;
+let initialRefresh: Promise<void> | undefined;
 const listeners = new Set<(pages: PluginPageInfo[]) => void>();
 let watching = false;
 
@@ -72,10 +73,14 @@ export function usePluginPages(place: PagePlace): PluginPageInfo[] | undefined {
   const [all, setAll] = useState(pages);
   useEffect(() => {
     listeners.add(setAll);
-    if (!pages) void refreshPluginPages();
+    if (!pages) {
+      initialRefresh ??= refreshPluginPages().finally(() => {
+        initialRefresh = undefined;
+      });
+    } else setAll(pages);
     if (!watching) {
       watching = true;
-      onEvents((event) => {
+      onNewEvents((event) => {
         if (event.type === "catalog.changed" || event.type === "plugin.changed") void refreshPluginPages();
       });
       onResync(() => void refreshPluginPages());

@@ -129,6 +129,10 @@ export function createEngineServer(options: ServerOptions): Server {
           : new EngineError("unauthorized", "Missing or wrong engine token. The engine may have restarted; read its endpoint again.", { retryable: true }),
       );
 
+    // Stamp every authenticated response with this boot's pre-request event watermark so browsers skip prior history on
+    // their first SSE open without missing events emitted between initial reads and `pageSettled` (even on paired phones).
+    response.setHeader(EVENTS_BOOT_HEADER, options.events.boot);
+    response.setHeader(EVENTS_LATEST_HEADER, String(options.events.latest));
     const route = `${request.method} ${parts.slice(1, 2).join("/")}`;
     if (route === "GET catalog" && parts.length === 2) {
       const settle = Math.min(Number(url.searchParams.get("settle") ?? 0) || 0, MAX_WAIT_MS);

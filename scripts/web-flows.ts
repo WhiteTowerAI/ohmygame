@@ -859,7 +859,7 @@ try {
   await page.locator(".agent-turn").nth(turnsBeforeWrite).waitFor();
   const writeTurn = page.locator(".agent-turn").nth(turnsBeforeWrite);
   await writeTurn.locator(".turn-changes-toggle:has-text('1 file changed')").click();
-  await writeTurn.locator(".turn-change-row:has-text('notes/todo.txt'):has-text('Added')").waitFor();
+  await writeTurn.locator(".turn-change-row:has-text('notes/todo.txt'):has(.turn-change-icon-added):has-text('+1')").waitFor();
   writeFileSync(todo, "buy bread");
   await writeTurn.locator(".turn-changes-undo:has-text('Undo')").click();
   await writeTurn.locator(".turn-changes-panel:has-text('This file was changed after the turn: notes/todo.txt')").waitFor();

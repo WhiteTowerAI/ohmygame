@@ -21,9 +21,20 @@ async function source(url: string) {
   return { bytes: await response.arrayBuffer(), folder: path.includes("/") ? path.slice(0, path.lastIndexOf("/")) : "", resolve: (relative: string) => fileUrl(root, relative) };
 }
 
-/** Stills drawn this session, by address and version; drawn one at a time, each in a WebGL context of its own. */
-const stills = new Map<string, Promise<string>>();
+/** Stills drawn this session as PNG blobs, by address and version; each mounted tile owns its own object URL. */
+const MAX_STILLS = 64;
+const stills = new Map<string, Promise<Blob>>();
 let drawing: Promise<unknown> = Promise.resolve();
+
+function rememberStill(key: string, promise: Promise<Blob>): void {
+  stills.delete(key);
+  stills.set(key, promise);
+  while (stills.size > MAX_STILLS) {
+    const oldest = stills.keys().next().value;
+    if (oldest === undefined) break;
+    stills.delete(oldest);
+  }
+}
 
 /** A model as a picture for a tile, drawn once it's on screen; `version` changes when the file does, and draws it anew. */
 export const ModelStill = ({ url, version }: { url: string; version: string }) => <Still key={`${url}#${version}`} url={url} version={version} />;
@@ -35,22 +46,38 @@ function Still({ url, version }: { url: string; version: string }) {
     const element = mark.current;
     if (!element) return;
     let live = true;
+    let ownedUrl: string | undefined;
     const stop = onceSeen(element, () => {
       const key = `${url}#${version}`;
       let still = stills.get(key);
-      if (!still) {
+      if (still) {
+        stills.delete(key);
+        stills.set(key, still);
+      } else {
         still = drawing.then(async () => {
           const [{ modelStill }, { bytes, folder, resolve }] = await Promise.all([import("./model-scene.ts"), source(url)]);
-          return URL.createObjectURL(await modelStill(bytes, folder, resolve, 320));
+          return modelStill(bytes, folder, resolve, 320);
         });
-        drawing = still.catch(() => undefined);
-        stills.set(key, still);
+        const pending = still;
+        drawing = pending.catch(() => undefined);
+        rememberStill(key, pending);
+        void pending.catch(() => {
+          if (stills.get(key) === pending) stills.delete(key);
+        });
       }
-      still.then((drawn) => live && setSrc(drawn), (cause: unknown) => console.error("3D still failed", cause));
+      still.then(
+        (blob) => {
+          if (!live) return;
+          ownedUrl = URL.createObjectURL(blob);
+          setSrc(ownedUrl);
+        },
+        (cause: unknown) => console.error("3D still failed", cause),
+      );
     });
     return () => {
       live = false;
       stop();
+      if (ownedUrl) URL.revokeObjectURL(ownedUrl);
     };
   }, [url, version]);
   return src ? (
