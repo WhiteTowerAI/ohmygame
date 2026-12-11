@@ -3,8 +3,8 @@
 // (`[ship](assets/ship.png)`) opens the file, as OhMyGame's replies open workspace files, and a project picture
 // (`![hero](assets/hero.png)`) shows. Built as React elements, never as HTML, so a reply can't put markup in the page.
 // Anything else stays as the text it is. Half-written replies (streaming) render as far as they go.
-import { createContext, Fragment, memo, type ReactNode, useContext, useState } from "react";
-import { copyText } from "./clipboard.ts";
+import { createContext, Fragment, memo, type ReactNode, useContext } from "react";
+import { copyText, useCopied } from "./clipboard.ts";
 import { t } from "./i18n.ts";
 import { Check, Copy, ExternalLink, Globe2 } from "./icons.ts";
 import { fileUrl } from "./engine.ts";
@@ -167,7 +167,7 @@ function inline(text: string, files: Files, inStrong = false): ReactNode[] {
 }
 
 function CodeBlock({ text }: { text: string }) {
-  const [copied, setCopied] = useState(false);
+  const { copied, copy } = useCopied();
   return (
     <div className="markdown-code-block">
       <pre>
@@ -175,16 +175,10 @@ function CodeBlock({ text }: { text: string }) {
       </pre>
       <button
         type="button"
-        className="markdown-code-copy"
+        className={`markdown-code-copy${copied ? " is-copied" : ""}`}
         aria-label={t(copied ? "common.copied" : "common.copy")}
         title={t(copied ? "common.copied" : "common.copy")}
-        onClick={() =>
-          void copyText(text).then((done) => {
-            if (!done) return;
-            setCopied(true);
-            setTimeout(() => setCopied(false), 1500);
-          })
-        }
+        onClick={() => void copy(text)}
       >
         {copied ? <Check size="xs" /> : <Copy size="xs" />}
       </button>

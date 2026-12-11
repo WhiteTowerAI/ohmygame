@@ -9,7 +9,7 @@ import { createPortal } from "react-dom";
 import { handlePasteFiles } from "../clipboard.ts";
 import { fileUrl, upload } from "../engine.ts";
 import { language, t } from "../i18n.ts";
-import { ArrowUp, Bolt, Check, ChevronDown, ChevronUp, Circle, CircleDot, ClipboardList, Clock, CornerDownRight, FileText, Hand, Layers3, Skill as SkillMark, MousePointer2, Pencil, Plus, ShieldCheck, ShieldWarning, Spinner, Stop, Trash2, Upload, WandSparkles, X } from "../icons.ts";
+import { ArrowUp, Bolt, Check, ChevronDown, Circle, CircleDot, ClipboardList, Clock, CornerDownRight, FileText, Hand, Layers3, Skill as SkillMark, MousePointer2, Pencil, Plus, ShieldCheck, ShieldWarning, Spinner, Stop, Trash2, Upload, WandSparkles, X } from "../icons.ts";
 import { DropdownMenu, Kbd } from "../ui/index.ts";
 import type { CanvasFocus } from "./canvas.tsx";
 import type { Mention } from "./chat.tsx";
@@ -574,8 +574,8 @@ export function Composer({ state, busy, blocked, placeholder, focus, picks, asks
           <div className="prompt-box-actions">
             <ModelSelector state={state} />
             {busy && !(text.trim() || (savingSkill && savingSkill !== "make")) ? (
-              <button className="icon-button stop-button" type="button" onClick={state.stop} title={t("chat.stop")} aria-label={t("chat.stop")}>
-                <Stop size="sm" />
+              <button className="icon-button stop-button" type="button" disabled={state.stopping} onClick={state.stop} title={t("chat.stop")} aria-label={t("chat.stop")}>
+                {state.stopping ? <Spinner size="sm" /> : <Stop size="sm" />}
               </button>
             ) : (
               <button className="icon-button send-button" type="submit" disabled={!(text.trim() || (savingSkill && savingSkill !== "make")) || sending || blocked} title={t(busy ? "chat.sendQueued" : "chat.send")} aria-label={t(busy ? "chat.sendQueued" : "chat.send")}>
@@ -998,7 +998,7 @@ function TodoProgress({ todos }: { todos: ChatTodo[] | undefined }) {
         <ClipboardList className="message-queue-marker" size="xs" aria-hidden="true" />
         <span className="todo-progress-count">{t("chat.todoCount", { done, count: todos.length })}</span>
         <span className="message-queue-text">{open ? "" : current?.text}</span>
-        {open ? <ChevronUp size="xs" aria-hidden="true" /> : <ChevronDown size="xs" aria-hidden="true" />}
+        <ChevronDown className={`todo-progress-chevron${open ? " is-open" : ""}`} size="xs" aria-hidden="true" />
       </button>
       {open ? (
         <ol className="todo-progress-list">

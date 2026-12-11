@@ -6453,7 +6453,8 @@ button {
   transition: opacity var(--duration-reveal) ease;
 }
 .user-input:hover > .user-message-actions,
-.user-message-actions:focus-within {
+.user-message-actions:focus-within,
+.user-message-actions:has(.is-copied) {
   opacity: 1;
 }
 .user-message-actions button {
@@ -6642,6 +6643,7 @@ button {
 .assistant-response-latest .assistant-response-footer button,
 .assistant-response:hover .assistant-response-footer button,
 .assistant-response:focus-within .assistant-response-footer button,
+.assistant-response-footer:has(.is-copied) button,
 .assistant-response:hover .assistant-response-footer time,
 .assistant-response:focus-within .assistant-response-footer time {
   opacity: 1;
@@ -6678,7 +6680,7 @@ button {
 .change-count-added { color: var(--diff-added); }
 .change-count-removed { color: var(--diff-removed); }
 .change-counts .is-zero { color: var(--color-text-tertiary); }
-.turn-change-chevron { flex: 0 0 auto; color: var(--color-text-tertiary); }
+.turn-change-chevron { flex: 0 0 auto; color: var(--color-text-tertiary); transition: transform 140ms var(--ease-out); }
 .turn-change-chevron.is-open { transform: rotate(90deg); }
 .turn-changes {
   margin: 12px 0 6px;
@@ -7005,7 +7007,7 @@ summary.work-summary:hover {
   height: 14px;
   justify-self: start;
   color: var(--color-text-tertiary);
-  transition: transform 120ms ease;
+  transition: transform 140ms var(--ease-out);
 }
 .work-activity[open] > .work-summary .work-chevron {
   transform: rotate(90deg);
@@ -7016,6 +7018,9 @@ summary.work-summary:hover {
   gap: 10px;
   padding: 10px 0 2px;
 }
+.work-activity[open] > .work-items {
+  animation: tool-details-reveal 140ms var(--ease-out);
+}
 .active-work-items {
   display: flex;
   flex-direction: column;
@@ -7024,6 +7029,7 @@ summary.work-summary:hover {
 }
 .active-work-items > * {
   margin: 0;
+  animation: tool-details-reveal 160ms var(--ease-out);
 }
 .timeline-event {
   display: grid;
@@ -7120,7 +7126,7 @@ summary.work-summary:hover {
 }
 .tool-detail-chevron {
   color: var(--color-text-tertiary);
-  transition: transform 120ms ease;
+  transition: transform 140ms var(--ease-out);
 }
 
 .tool-activity-details > summary:hover .tool-label,
@@ -7405,6 +7411,13 @@ summary.work-summary:hover {
   place-items: center;
   color: var(--color-text-tertiary);
 }
+.tool-inProgress {
+  color: var(--color-text);
+}
+.tool-inProgress > svg:first-child,
+.tool-inProgress .tool-result {
+  color: var(--color-accent);
+}
 .tool-failed > svg:first-child,
 .tool-failed .tool-result {
   color: var(--color-danger);
@@ -7434,20 +7447,26 @@ summary.work-summary:hover {
   color: var(--color-text-tertiary);
   opacity: 0;
   transition:
-    color 120ms ease,
-    opacity 120ms ease,
-    transform 120ms ease;
+    color 140ms var(--ease-out),
+    opacity 140ms var(--ease-out),
+    transform 140ms var(--ease-out);
 }
 .tool-group-summary:hover .tool-label,
 .tool-group-summary:focus-visible .tool-label {
   color: var(--color-text);
 }
 .tool-group-summary:hover .tool-group-chevron,
-.tool-group-summary:focus-visible .tool-group-chevron {
+.tool-group-summary:focus-visible .tool-group-chevron,
+.tool-activity-group[open] > .tool-group-summary .tool-group-chevron {
   opacity: 1;
 }
 .tool-activity-group[open] > .tool-group-summary .tool-group-chevron {
   transform: rotate(90deg);
+}
+@media (hover: none), (pointer: coarse) {
+  .tool-group-chevron {
+    opacity: 0.85;
+  }
 }
 .tool-group-items {
   display: flex;
@@ -7475,45 +7494,55 @@ summary.work-summary:hover {
   line-height: 1.5;
 }
 .activity-shimmer {
-  position: relative;
   display: inline-block;
   width: fit-content;
   max-width: 100%;
-  color: var(--color-text-tertiary);
-}
-.activity-shimmer-highlight {
-  position: absolute;
-  inset: 0;
   color: transparent;
-  opacity: 0;
-  pointer-events: none;
-  user-select: none;
-  background: linear-gradient(90deg, transparent 40%, var(--color-text) 50%, transparent 60%);
+  background: linear-gradient(
+    90deg,
+    var(--color-text-tertiary) 0%,
+    var(--color-text-tertiary) 38%,
+    var(--color-text) 50%,
+    var(--color-text-tertiary) 62%,
+    var(--color-text-tertiary) 100%
+  );
   background-repeat: no-repeat;
-  background-size: 220% 100%;
+  background-size: 260% 100%;
+  background-position: 100% 0;
   -webkit-background-clip: text;
   background-clip: text;
-  animation: activity-shimmer 4s linear infinite;
+  animation: activity-shimmer 1.9s linear infinite;
 }
-.tool-activity-details[open] > .tool-details {
-  animation: tool-details-reveal 140ms cubic-bezier(0.16, 1, 0.3, 1);
+.tool-activity-details[open] > .tool-details,
+.questionnaire-outcome[open] > .questionnaire-answers,
+.turn-changes-list,
+.agent-error-rows {
+  animation: tool-details-reveal 140ms var(--ease-out);
 }
 @keyframes activity-shimmer {
-  0% {
-    background-position: 200% 0;
-    opacity: 1;
+  from {
+    background-position: 100% 0;
   }
-  44% {
-    background-position: -200% 0;
-    opacity: 1;
+  to {
+    background-position: 0% 0;
   }
-  44.01% {
-    background-position: -200% 0;
-    opacity: 0;
+}
+@media (prefers-reduced-motion: reduce) {
+  .activity-shimmer {
+    animation: none;
+    background: none;
+    -webkit-background-clip: border-box;
+    background-clip: border-box;
+    color: var(--color-text-secondary);
   }
-  100% {
-    background-position: 200% 0;
-    opacity: 0;
+  .work-activity[open] > .work-items,
+  .active-work-items > *,
+  .tool-activity-group[open] > .tool-group-items,
+  .tool-activity-details[open] > .tool-details,
+  .questionnaire-outcome[open] > .questionnaire-answers,
+  .turn-changes-list,
+  .agent-error-rows {
+    animation: none;
   }
 }
 @keyframes tool-details-reveal {
@@ -7612,7 +7641,8 @@ summary.work-summary:hover {
     background var(--duration-fast) var(--ease-out);
 }
 .markdown-code-block:hover .markdown-code-copy,
-.markdown-code-block:focus-within .markdown-code-copy {
+.markdown-code-block:focus-within .markdown-code-copy,
+.markdown-code-copy.is-copied {
   opacity: 1;
 }
 @media (hover: none), (pointer: coarse) {
@@ -8071,6 +8101,7 @@ summary.work-summary:hover {
   border-radius: var(--radius-lg);
   background: var(--color-surface-raised);
   box-shadow: var(--shadow-float);
+  animation: ui-pop-in var(--duration-fast) var(--ease-out);
 }
 .composer-context-menu-list {
   display: flex;
@@ -8159,10 +8190,10 @@ summary.work-summary:hover {
   min-height: 148px;
   padding: 15px 15px 12px 17px;
   background: var(--composer-surface);
-  backdrop-filter: blur(20px);
 }
 .prompt-box-home {
   z-index: 9;
+  backdrop-filter: blur(20px);
 }
 .prompt-box-project {
   border-color: transparent;

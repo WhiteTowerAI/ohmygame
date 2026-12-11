@@ -1,8 +1,8 @@
 // Pieces the pages share.
-import { type ReactNode, useState } from "react";
+import { type ReactNode } from "react";
 import { BrandLogo } from "../brand/brand-logo.tsx";
 import { useGenerating } from "../engine.ts";
-import { copyText } from "../clipboard.ts";
+import { useCopied } from "../clipboard.ts";
 import { t } from "../i18n.ts";
 import { Check, Copy } from "../icons.ts";
 import { Empty, IconButton, Spinner } from "../ui/index.ts";
@@ -42,16 +42,11 @@ export function Gate({ title, description, action }: { title: string; descriptio
 
 /** A command to copy, in a line of its own. */
 export function CopyCommand({ command }: { command: string }) {
-  const [copied, setCopied] = useState(false);
-  const copy = async () => {
-    if (!(await copyText(command))) return;
-    setCopied(true);
-    setTimeout(() => setCopied(false), 1500);
-  };
+  const { copied, copy } = useCopied();
   return (
     <div className="copy-command">
       <code>{command}</code>
-      <IconButton size="sm" label={copied ? t("common.copied") : t("common.copy")} onClick={() => void copy()}>
+      <IconButton size="sm" className={copied ? "is-copied" : undefined} label={copied ? t("common.copied") : t("common.copy")} onClick={() => void copy(command)}>
         {copied ? <Check size="md" /> : <Copy size="md" />}
       </IconButton>
     </div>

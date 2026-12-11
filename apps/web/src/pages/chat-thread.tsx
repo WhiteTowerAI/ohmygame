@@ -7,10 +7,10 @@ import type { ChatAnswer, ChatQuestionAnswers, ChatItem } from "@omg/protocol";
 import { type ReactNode, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { navigate } from "../app.tsx";
 import { fileUrl, isLocal, projectClient, useNow } from "../engine.ts";
-import { copyText } from "../clipboard.ts";
+import { useCopied } from "../clipboard.ts";
 import { ChangeCounts, DiffHunks, type FileDiff } from "../diff-view.tsx";
 import { language, t } from "../i18n.ts";
-import { ArrowLeft, ArrowLeftRight, ArrowRight, Box, ChatSquare, Check, ChevronRight, ClipboardList, Copy, DangerCircle, FilePlus, FileText, Film, GitBranch, type IconComponent, InfoCircle, Layers3, Music2, Skill as SkillMark, MousePointer2, Pencil, RefreshCw, RotateCcw, Terminal, Trash2, X } from "../icons.ts";
+import { ArrowLeft, ArrowLeftRight, ArrowRight, Box, ChatSquare, Check, ChevronRight, ClipboardList, Copy, DangerCircle, FilePlus, FileText, Film, GitBranch, type IconComponent, InfoCircle, Layers3, Music2, Skill as SkillMark, MousePointer2, Pencil, RefreshCw, RotateCcw, Spinner, Terminal, Trash2, X } from "../icons.ts";
 import { coalesceSteps, stepLine, type StepParts, stepsSummary, type Tool, words } from "./steps.ts";
 import { Markdown } from "../markdown.tsx";
 import { Button, Input } from "../ui/index.ts";
@@ -91,7 +91,7 @@ export function Thread({ state, onOpenFile }: { state: ChatState; onOpenFile?: (
   const [retrying, setRetrying] = useState<string>();
   /** Going back stopped at files edited since: the person chooses to keep or overwrite them. */
   const [conflict, setConflict] = useState<{ id: string; text?: string; message: string }>();
-  const [copied, setCopied] = useState<string>();
+  const { copied, copy } = useCopied<string>();
   useEffect(() => {
     if (busy) setRetrying(undefined);
   }, [busy]);
@@ -209,15 +209,10 @@ export function Thread({ state, onOpenFile }: { state: ChatState; onOpenFile?: (
         <div className="user-message-actions">
           <button
             type="button"
-            aria-label={t("chat.copyMessage")}
-            title={t("common.copy")}
-            onClick={() =>
-              void copyText(item.text).then((done) => {
-                if (!done) return;
-                setCopied(item.id);
-                setTimeout(() => setCopied(undefined), 1500);
-              })
-            }
+            className={copied === item.id ? "is-copied" : undefined}
+            aria-label={copied === item.id ? t("common.copied") : t("chat.copyMessage")}
+            title={copied === item.id ? t("common.copied") : t("common.copy")}
+            onClick={() => void copy(item.text, item.id)}
           >
             {copied === item.id ? <Check size="sm" /> : <Copy size="sm" />}
           </button>
@@ -451,7 +446,7 @@ function turnUsage(entries: Entry[]): string | undefined {
 /** The answer a turn ended with, its changes, and OhMyGame's footer: copy it, branch from it, and when it came. */
 /** `other` draws what isn't a reply: the plan a turn proposed. The chat's latest answer keeps its buttons in sight. */
 function FinalResponse({ items, latest, usage, other, root, onFile, onBranch, children }: { items: (ChatItem & { kind: "agent" | "plan" })[]; latest: boolean; usage?: string; other: (item: ChatItem) => ReactNode; root: string; onFile?: (file: string) => void; onBranch?: () => void; children: ReactNode }) {
-  const [copied, setCopied] = useState(false);
+  const { copied, copy } = useCopied();
   const text = items.map((item) => item.text).join("\n\n");
   const at = items.at(-1)!.at;
   return (
@@ -469,15 +464,10 @@ function FinalResponse({ items, latest, usage, other, root, onFile, onBranch, ch
       <div className="assistant-response-footer">
         <button
           type="button"
-          aria-label={t("chat.copyResponse")}
-          title={t("common.copy")}
-          onClick={() =>
-            void copyText(text).then((copied) => {
-              if (!copied) return;
-              setCopied(true);
-              setTimeout(() => setCopied(false), 1500);
-            })
-          }
+          className={copied ? "is-copied" : undefined}
+          aria-label={copied ? t("common.copied") : t("chat.copyResponse")}
+          title={copied ? t("common.copied") : t("common.copy")}
+          onClick={() => void copy(text)}
         >
           {copied ? <Check size="sm" /> : <Copy size="sm" />}
         </button>
@@ -874,7 +864,7 @@ function Steps({ steps, made: showMade, flat = false, root, onOpenFile }: { step
         <StepLabel label={line} parts={parts} count={count} />
         {opens ? <ChevronRight className="tool-detail-chevron" size="xs" aria-hidden="true" /> : null}
         <span className="tool-result" aria-label={step.status}>
-          {step.status === "failed" ? <X size="xs" /> : null}
+          {step.status === "failed" ? <X size="xs" /> : step.status === "running" ? <Spinner size="xs" /> : null}
         </span>
       </div>
     );
@@ -992,7 +982,7 @@ const ENDED = {
  */
 function TurnError({ item, retry, state }: { item: ChatItem & { kind: "note" }; retry?: () => void; state: ChatState }) {
   const [open, setOpen] = useState(false);
-  const [copied, setCopied] = useState(false);
+  const { copied, copy } = useCopied();
   const kind = item.about === "limit" ? "limit" : item.about === "signedOut" ? "signedOut" : "failed";
   const [title, hint] = ENDED[kind];
   const resets = item.resets ? new Intl.DateTimeFormat(language(), { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" }).format(Date.parse(item.resets)) : "";
@@ -1035,17 +1025,7 @@ function TurnError({ item, retry, state }: { item: ChatItem & { kind: "note" }; 
             </Button>
           ) : null}
           {open ? (
-            <Button
-              size="sm"
-              variant="ghost"
-              onClick={() =>
-                void copyText(item.text).then((done) => {
-                  if (!done) return;
-                  setCopied(true);
-                  setTimeout(() => setCopied(false), 1500);
-                })
-              }
-            >
+            <Button size="sm" variant="ghost" className={copied ? "is-copied" : undefined} onClick={() => void copy(item.text)}>
               {t(copied ? "common.copied" : "chat.copyDetails")}
             </Button>
           ) : null}
@@ -1324,11 +1304,6 @@ function Shimmer({ text, active = true, className, title, role }: { text: string
   return (
     <span className={[className, active ? "activity-shimmer" : undefined].filter(Boolean).join(" ") || undefined} title={title} role={role}>
       {text}
-      {active ? (
-        <span className="activity-shimmer-highlight" aria-hidden="true">
-          {text}
-        </span>
-      ) : null}
     </span>
   );
 }
