@@ -152,6 +152,8 @@ const zhCN: typeof en = {
   },
   projectCard: {
     working: "工作中",
+    waiting: "等待回复",
+    unread: "已完成",
     editedJustNow: "刚刚",
     editedMinutes: "{{count}} 分钟前",
     editedHours: "{{count}} 小时前",
@@ -756,6 +758,7 @@ const zhCN: typeof en = {
     settingsTitle: "项目设置",
     general: "常规",
     icon: "图标",
+    cover: "封面图",
     pin: "固定到顶部",
     unpin: "取消固定",
     rename: "重命名",
@@ -1772,6 +1775,10 @@ const zhCN: typeof en = {
   projectIcon: {
     reset: "恢复默认",
     picture: "选择图片",
+    custom: "自定义图片",
+    defaultHint: "图标与背景色",
+    more: "展开全部图标",
+    fewer: "收起图标",
     library: "默认图标",
     tone: "背景色",
     toneOption: "背景色 {{number}}",
@@ -1802,6 +1809,12 @@ const zhCN: typeof en = {
       fire: "火焰",
     },
   },
+  projectCover: {
+    custom: "自定义图片",
+    autoPlaytest: "最近一次试玩截图",
+    none: "默认使用试玩截图",
+    auto: "恢复自动",
+  },
   mediaPicker: {
     upload: "上传",
     project: "项目",
@@ -1814,6 +1827,8 @@ const zhCN: typeof en = {
     chooseIcon: "选择图标",
     changeIcon: "更换图标",
     iconFailed: "无法更换图标",
+    chooseCover: "选择封面图",
+    coverFailed: "无法更换封面图",
     fromComputer: "从电脑上传",
   },
   files: {
@@ -2091,6 +2106,7 @@ const zhCN: typeof en = {
     versionOf: "第 {{index}} 版，共 {{count}} 版",
     model: "模型",
     defaultModel: "默认模型",
+    projectDefaultModels: "项目默认模型…",
     loadingModels: "正在加载模型…",
     modelsFailed: "没能列出模型",
     noModels: "还没有设置模型",

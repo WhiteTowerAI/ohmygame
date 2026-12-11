@@ -16,12 +16,14 @@ import { Missing, ProjectCard, readProjectsFolder, suggestFolder, useChecks } fr
 import { usePluginPages } from "../plugin-pages.tsx";
 import { PluginPanel } from "./plugin-panel.tsx";
 import { KINDS, kindHint, kindName, openNewGame, PLUGIN_ART, usePluginTemplates } from "./new-game.tsx";
+import { useProjectAlerts } from "../run-alerts.ts";
 import { failure } from "./settings.tsx";
 
 export function Home() {
   const projects = useProjects();
   const checks = useChecks();
   const working = useWorkingProjects();
+  const alerts = useProjectAlerts();
   const pluginTemplates = usePluginTemplates();
   // Plugin projects are listed in Plugins › Mine.
   const live = projects?.filter((project) => !project.missing && !project.plugin) ?? [];
@@ -95,7 +97,7 @@ export function Home() {
               </header>
               <div className="home-continue-body">
                 {live.slice(0, 4).map((project) => (
-                  <ProjectCard key={project.root} project={project} working={isProjectWorking(working, project.root)} />
+                  <ProjectCard key={project.root} project={project} working={isProjectWorking(working, project.root)} waiting={alerts.waiting.has(project.root)} />
                 ))}
               </div>
             </section>

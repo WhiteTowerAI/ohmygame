@@ -10,6 +10,7 @@ import { ago, isLocal, isProjectWorking, onNewEvents, onResync, type Project, pr
 import { t } from "./i18n.ts";
 import { Check, Copy, FolderOpen, MessageSquarePlus, Pencil, Pin, Plug, Plus, Spinner, Trash2 } from "./icons.ts";
 import { finishProjectRename, forgetProjectWithConfirm, RenameProjectDialog } from "./pages/project-menu.tsx";
+import { useProjectAlerts } from "./run-alerts.ts";
 import { ProjectCover, follow, projectPath } from "./shell.tsx";
 import { IconButton, MenuAtPoint, type MenuEntry, useAnchoredPosition, useConfirm, useToast } from "./ui/index.ts";
 
@@ -263,6 +264,7 @@ export function ProjectNavList({
   const pinnedRoots = usePinnedProjects();
   const orderRoots = useProjectOrder();
   const working = useWorkingProjects();
+  const alerts = useProjectAlerts();
   const toast = useToast();
 
   const { pinned, recent } = useMemo(() => splitOrderedProjects(items, pinnedRoots, orderRoots), [items, pinnedRoots, orderRoots]);
@@ -598,6 +600,10 @@ export function ProjectNavList({
     const dragged = dragging === project.root;
     const dropClass = drop?.root === project.root && dragging !== project.root ? (drop.edge === "before" ? " is-drop-before" : " is-drop-after") : "";
     const busy = isProjectWorking(working, project.root);
+    const waiting = alerts.waiting.has(project.root);
+    const unread = !here && alerts.unread.has(project.root);
+    const status = waiting ? "waiting" : busy ? "working" : unread ? "unread" : undefined;
+    const statusLabel = status ? t(`projectCard.${status}`) : undefined;
 
     if (variant === "rail") {
       return (
@@ -609,8 +615,8 @@ export function ProjectNavList({
           data-project-root={project.root}
           data-pinned={pinnedHere ? "true" : undefined}
           data-dragged={dragged ? "" : undefined}
-          className={`sidebar-app${here ? " is-active" : ""}${busy ? " is-working" : ""}${dropClass}`}
-          aria-label={project.name}
+          className={`sidebar-app${here ? " is-active" : ""}${status ? ` has-status is-${status}` : ""}${dropClass}`}
+          aria-label={statusLabel ? `${project.name} (${statusLabel})` : project.name}
           aria-current={here ? "page" : undefined}
           aria-haspopup="dialog"
           aria-expanded={hovered?.root === project.root}
@@ -627,6 +633,11 @@ export function ProjectNavList({
           }}
         >
           {isPlugin ? <Plug size="md" /> : <ProjectCover project={project} className="sidebar-app-cover" iconSize={18} mark />}
+          {status ? (
+            <span className={`sidebar-app-status is-${status}`} title={statusLabel} aria-hidden="true">
+              {status === "working" ? <Spinner size={10} /> : null}
+            </span>
+          ) : null}
         </a>
       );
     }
@@ -655,9 +666,17 @@ export function ProjectNavList({
           <ProjectCover project={project} className="sidebar-cover" iconSize={12} mark />
         </span>
         <span className="sidebar-item-label">{project.name}</span>
-        {busy ? (
-          <span className="sidebar-project-status" aria-hidden="true">
+        {status === "waiting" ? (
+          <span className="sidebar-project-status is-waiting" title={statusLabel} aria-hidden="true">
+            <span className="project-status-dot is-waiting" />
+          </span>
+        ) : status === "working" ? (
+          <span className="sidebar-project-status" title={statusLabel} aria-hidden="true">
             <Spinner size="xs" />
+          </span>
+        ) : status === "unread" ? (
+          <span className="sidebar-project-status is-unread" title={statusLabel} aria-hidden="true">
+            <span className="project-status-dot is-unread" />
           </span>
         ) : pinnedHere ? (
           <span className="sidebar-project-pin" aria-hidden="true">
@@ -859,13 +878,14 @@ function ProjectHoverPopover({
         <div className="conversation-list rail-popover-chats">
           {shown.map((chat) => {
             const active = isCurrent && chat.id === chatContext.currentChatId;
+            const waitingChat = chat.status === "waiting";
             const running = chat.status === "working";
             return (
               <button key={chat.id} type="button" className={`rail-popover-chat${active ? " is-active" : ""}`} onClick={() => onSelectChat(chat.id)}>
                 <span className="conversation-option-title">{chat.title || t("chat.newConversation")}</span>
-                {running || active ? (
-                  <span className="rail-popover-chat-mark" aria-hidden="true">
-                    {running ? <Spinner size="xs" /> : <Check size="xs" />}
+                {waitingChat || running || active ? (
+                  <span className="rail-popover-chat-mark" title={waitingChat ? t("projectCard.waiting") : running ? t("projectCard.working") : undefined} aria-hidden="true">
+                    {waitingChat ? <span className="project-status-dot is-waiting" /> : running ? <Spinner size="xs" /> : <Check size="xs" />}
                   </span>
                 ) : null}
                 <span className="conversation-option-meta">{ago(chat.updatedAt)}</span>

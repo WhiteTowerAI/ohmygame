@@ -20,6 +20,7 @@ import { Generating } from "./parts.tsx";
 import type { Check as DoctorCheck } from "./settings-agents.tsx";
 import { GameIcon } from "../game-icon.tsx";
 import { keepChoice, useChoice } from "../choices.ts";
+import { useProjectAlerts } from "../run-alerts.ts";
 
 export interface ProjectSelection {
   selecting: boolean;
@@ -31,6 +32,7 @@ export function Projects({ paid }: { paid: Set<string> }) {
   const projects = useProjects();
   const projectsFolder = useProjectsFolder();
   const working = useWorkingProjects();
+  const alerts = useProjectAlerts();
   const [query, setQuery] = useState("");
   // The from-file dialog, open with what was dropped on the page when that is how it opened.
   const [importing, setImporting] = useState<{ source?: Source } | false>(false);
@@ -132,7 +134,7 @@ export function Projects({ paid }: { paid: Set<string> }) {
         ) : layout === "grid" ? (
           <div className={`projects-grid${selection.selecting ? " is-selecting" : ""}`}>
             {shown!.map((project) => (
-              <ProjectCard key={project.root} project={project} working={isProjectWorking(working, project.root)} selection={selection.selectionFor(project)} />
+              <ProjectCard key={project.root} project={project} working={isProjectWorking(working, project.root)} waiting={alerts.waiting.has(project.root)} selection={selection.selectionFor(project)} />
             ))}
           </div>
         ) : (
@@ -144,7 +146,7 @@ export function Projects({ paid }: { paid: Set<string> }) {
             </div>
             {shown!.map((project) => (
               <div key={project.root} role="listitem">
-                <ProjectRow project={project} working={isProjectWorking(working, project.root)} selection={selection.selectionFor(project)} />
+                <ProjectRow project={project} working={isProjectWorking(working, project.root)} waiting={alerts.waiting.has(project.root)} selection={selection.selectionFor(project)} />
               </div>
             ))}
           </div>
@@ -356,7 +358,7 @@ function SelectMark({ name, selection }: { name: string; selection: ProjectSelec
   );
 }
 
-export function ProjectCard({ project, working = false, selection }: { project: Project; working?: boolean; selection?: ProjectSelection }) {
+export function ProjectCard({ project, working = false, waiting = false, selection }: { project: Project; working?: boolean; waiting?: boolean; selection?: ProjectSelection }) {
   const body = (
     <>
       <span className="project-card-preview" aria-hidden="true">
@@ -370,7 +372,12 @@ export function ProjectCard({ project, working = false, selection }: { project: 
             </span>
           </span>
           <span className="project-card-details">
-            {working ? (
+            {waiting ? (
+              <span className="project-card-activity is-waiting">
+                <span className="project-status-dot is-waiting" aria-hidden="true" />
+                {t("projectCard.waiting")}
+              </span>
+            ) : working ? (
               <span className="project-card-activity">
                 <Spinner size="xs" />
                 {t("projectCard.working")}
@@ -446,7 +453,7 @@ function LayoutIcon({ label, children }: { label: string; children: ReactNode })
 }
 
 /** A project as a row of the list layout (OhMyGame's ProjectRow), without the type column. */
-function ProjectRow({ project, working = false, selection }: { project: Project; working?: boolean; selection?: ProjectSelection }) {
+function ProjectRow({ project, working = false, waiting = false, selection }: { project: Project; working?: boolean; waiting?: boolean; selection?: ProjectSelection }) {
   const { menu, dialogs } = useProjectMenu(project, () => navigate(projectPath(project)));
   const inside = (
     <>
@@ -459,7 +466,12 @@ function ProjectRow({ project, working = false, selection }: { project: Project;
         </span>
       </span>
       <span className="project-row-time">
-        {working ? (
+        {waiting ? (
+          <span className="project-card-activity is-waiting">
+            <span className="project-status-dot is-waiting" aria-hidden="true" />
+            {t("projectCard.waiting")}
+          </span>
+        ) : working ? (
           <span className="project-card-activity">
             <Spinner size="xs" />
             {t("projectCard.working")}

@@ -151,6 +151,8 @@ export default {
   },
   projectCard: {
     working: "Working",
+    waiting: "Waiting",
+    unread: "Finished",
     editedJustNow: "Just now",
     editedMinutes: "{{count}}m ago",
     editedHours: "{{count}}h ago",
@@ -755,6 +757,7 @@ export default {
     settingsTitle: "Project settings",
     general: "General",
     icon: "Icon",
+    cover: "Cover",
     pin: "Pin to top",
     unpin: "Unpin",
     rename: "Rename",
@@ -1771,6 +1774,10 @@ export default {
   projectIcon: {
     reset: "Reset",
     picture: "Choose a picture",
+    custom: "Custom image",
+    defaultHint: "Symbol and color",
+    more: "More icons",
+    fewer: "Fewer icons",
     library: "Default icons",
     tone: "Background",
     toneOption: "Background {{number}}",
@@ -1801,6 +1808,12 @@ export default {
       fire: "Fire",
     },
   },
+  projectCover: {
+    custom: "Custom image",
+    autoPlaytest: "Latest playtest screenshot",
+    none: "Automatic from playtest",
+    auto: "Use automatic",
+  },
   mediaPicker: {
     upload: "Upload",
     project: "Project",
@@ -1813,6 +1826,8 @@ export default {
     chooseIcon: "Choose an icon",
     changeIcon: "Change icon",
     iconFailed: "Couldn't change the icon",
+    chooseCover: "Choose a cover",
+    coverFailed: "Couldn't change the cover",
     fromComputer: "From this computer",
   },
   files: {
@@ -2090,6 +2105,7 @@ export default {
     versionOf: "Version {{index}} of {{count}}",
     model: "Model",
     defaultModel: "Default model",
+    projectDefaultModels: "Project default models…",
     loadingModels: "Loading models…",
     modelsFailed: "Couldn't list the models",
     noModels: "No models set up",

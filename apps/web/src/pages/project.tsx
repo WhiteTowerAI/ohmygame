@@ -644,6 +644,7 @@ function Workspace({ project, projects, paid }: { project: ProjectInfo; projects
           root={project.root}
           phone={narrow}
           onFocus={setCanvasFocus}
+          onOpenProjectModels={projectMenu.openModels}
           onSaveStyle={() => {
             setStyleAsked((count) => count + 1);
             if (!chatVisible) show("chat");

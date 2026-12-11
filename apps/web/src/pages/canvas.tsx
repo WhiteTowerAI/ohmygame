@@ -155,15 +155,15 @@ function toFlow(data: CanvasBoardData, root: string, before: Shown[]): Shown[] {
 export type CanvasFocus = { board: string; name: string; nodes: string[] } | undefined;
 
 /** `onSaveStyle`: "Save style as Skill" was picked for the selected pictures, which the chat then carries. */
-export function Canvas({ client, root, phone, onFocus, onSaveStyle }: { client: EngineClient; root: string; phone: boolean; onFocus?: (focus: CanvasFocus) => void; onSaveStyle?: () => void }) {
+export function Canvas({ client, root, phone, onFocus, onSaveStyle, onOpenProjectModels }: { client: EngineClient; root: string; phone: boolean; onFocus?: (focus: CanvasFocus) => void; onSaveStyle?: () => void; onOpenProjectModels?: () => void }) {
   return (
     <ReactFlowProvider>
-      <Board client={client} root={root} phone={phone} onFocus={onFocus} onSaveStyle={onSaveStyle} />
+      <Board client={client} root={root} phone={phone} onFocus={onFocus} onSaveStyle={onSaveStyle} onOpenProjectModels={onOpenProjectModels} />
     </ReactFlowProvider>
   );
 }
 
-function Board({ client, root, phone, onFocus, onSaveStyle }: { client: EngineClient; root: string; phone: boolean; onFocus?: (focus: CanvasFocus) => void; onSaveStyle?: () => void }) {
+function Board({ client, root, phone, onFocus, onSaveStyle, onOpenProjectModels }: { client: EngineClient; root: string; phone: boolean; onFocus?: (focus: CanvasFocus) => void; onSaveStyle?: () => void; onOpenProjectModels?: () => void }) {
   const [data, setData] = useState<CanvasBoardData>();
   const [boardId, setBoardId] = useState<string>();
   const [failed, setFailed] = useState<string>();
@@ -512,7 +512,7 @@ function Board({ client, root, phone, onFocus, onSaveStyle }: { client: EngineCl
     },
     [root, placeBeside, say],
   );
-  const actions = useMemo(() => ({ boardId: current ?? "", root, readOnly: phone, change, run, models, loadModels, placeBeside, openPort, tools, applyTool, mainDocument, setMain }), [current, root, phone, change, run, models, loadModels, placeBeside, openPort, tools, applyTool, mainDocument, setMain]);
+  const actions = useMemo(() => ({ boardId: current ?? "", root, readOnly: phone, change, run, models, loadModels, placeBeside, openPort, tools, applyTool, mainDocument, setMain, openProjectModels: onOpenProjectModels }), [current, root, phone, change, run, models, loadModels, placeBeside, openPort, tools, applyTool, mainDocument, setMain, onOpenProjectModels]);
   // As OhMyGame's: right-click on the board offers what Add does and Undo; on a node, what can be done with the selected
   // ones (a picture's style saved as a Skill among them).
   const [contextMenu, setContextMenu] = useState<{ x: number; y: number; at?: { x: number; y: number }; node?: Shown }>();
