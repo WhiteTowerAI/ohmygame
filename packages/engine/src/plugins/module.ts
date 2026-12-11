@@ -1393,7 +1393,13 @@ export function pluginsModule(): EngineModule {
               return made ? [made] : [];
             });
             if (manifest && (!isProjectTool(manifest, provides) || comesInstalled(manifest))) {
-              throw new EngineError("invalid_input", `${input.name} is an AI model or coding agent plugin available across all projects; choose project models with omg project models instead.`);
+              const isAgent = Boolean(manifest.agents?.length || manifest.categories?.includes("agent"));
+              throw new EngineError(
+                "invalid_input",
+                isAgent
+                  ? `${input.name} is a coding agent plugin available across all projects; pick it in chat or with omg chat start --agent.`
+                  : `${input.name} is an AI model plugin available across all projects; choose project models with omg project models instead.`,
+              );
             }
           }
           let next: string[] = [];

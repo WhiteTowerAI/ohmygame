@@ -204,15 +204,24 @@ export class Chats {
     // Installed plugin changes reach agents as they start: restart only when the summary actually changed.
     this.#lastPlugins = this.#pluginInstructions();
     context.subscribe?.((event) => {
-      if (event.type === "project.plugins") {
+      if (event.type === "project.plugins" || event.type === "skills.changed") {
         const { project } = event.data as { project?: string };
-        if (project) this.#restartAgents((_agent, chatProject) => chatProject === project);
+        this.#clearCommands(project);
+        this.#restartAgents(project ? (_agent, chatProject) => chatProject === project : undefined);
+        return;
+      }
+      if (event.type === "plugin.changed") {
+        if ((event.data as { startup?: boolean }).startup) return;
+        this.#lastPlugins = this.#pluginInstructions();
+        this.#clearCommands();
+        this.#restartAgents();
         return;
       }
       if (event.type !== "catalog.changed") return;
       const next = this.#pluginInstructions();
       if (next === this.#lastPlugins) return;
       this.#lastPlugins = next;
+      this.#clearCommands();
       this.#restartAgents();
     });
     // The person's own instructions reach agents as they start: each starts over, now or after its turn.
@@ -224,6 +233,17 @@ export class Chats {
       unwatchKeys();
       unwatchMcp();
     };
+  }
+
+  /** Evicts cached `/` command lists for `project`, or all projects when omitted. */
+  #clearCommands(project?: string): void {
+    if (!project) {
+      this.#commands.clear();
+      return;
+    }
+    for (const cachedKey of this.#commands.keys()) {
+      if (cachedKey.startsWith(`${project}\0`)) this.#commands.delete(cachedKey);
+    }
   }
 
   /** Affected agents start over: idle ones now (the next message starts them), working ones after their turn. */

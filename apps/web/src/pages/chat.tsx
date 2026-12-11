@@ -291,21 +291,33 @@ export function useChat(client: EngineClient, root: string, { fresh = false, ini
   // Asked when "/" is typed, once for each agent while the page is open: Skills added later need a reload.
   /** The installed plugins with commands, and the Skills on here, for the @ menu: read when it first opens. */
   const [mentions, setMentions] = useState<Mention[] | "loading" | "failed">();
+  const mentionsSeq = useRef(0);
   useEffect(
     () =>
       onNewEvents((event) => {
-        if (event.type === "plugin.changed" || (event.type === "project.plugins" && (event.data as { project?: string }).project === root)) {
-          setMentions(undefined);
-        }
+        const target = (event.data as { project?: string }).project;
+        const hitsProject =
+          event.type === "plugin.changed" ||
+          (event.type === "project.plugins" && target === root) ||
+          (event.type === "skills.changed" && (!target || target === root));
+        if (!hitsProject) return;
+        mentionsSeq.current += 1;
+        setMentions(undefined);
+        setCommands({});
       }),
     [root],
   );
   const loadMentions = useCallback(() => {
     if (mentions) return;
+    const seq = ++mentionsSeq.current;
     setMentions("loading");
     fetchMentions(client).then(
-      (list) => setMentions(list),
-      () => setMentions("failed"),
+      (list) => {
+        if (mentionsSeq.current === seq) setMentions(list);
+      },
+      () => {
+        if (mentionsSeq.current === seq) setMentions("failed");
+      },
     );
   }, [client, mentions]);
   const loadCommands = useCallback(() => {

@@ -824,6 +824,7 @@ export default {
     manage: "Manage Plugins",
     noticeMissing: "This project uses plugins not installed here: {{names}}",
     noticeDisabled: "This project uses disabled plugins: {{names}}",
+    noticeBoth: "This project needs plugins: {{names}}",
     review: "Review",
   },
   skillDiscover: {

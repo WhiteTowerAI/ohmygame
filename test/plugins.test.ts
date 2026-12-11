@@ -290,13 +290,19 @@ describe("installing", () => {
     expect(((await client(home).run("skill_list", {})).data as { skills: { name: string; on: boolean }[] }).skills).toEqual(
       expect.arrayContaining([expect.objectContaining({ name: "level-design", on: true })]),
     );
-    // Opening the plugin's panel in this project activates its Skills until the panel closes.
+    // Opening the plugin's panel in this project activates its Skills until the panel closes (including when both opened and closed are passed).
     await client().run("panel_state", { plugin: "kit", page: "board", instance: "tab-1", opened: true });
     expect((await skills())[0]).toMatchObject({ name: "level-design", on: true });
-    await client().run("panel_state", { plugin: "kit", page: "board", instance: "tab-1", closed: true });
+    await client().run("panel_state", { plugin: "kit", page: "board", instance: "tab-1", opened: true, closed: true });
     expect((await skills())[0]).toMatchObject({ name: "level-design", on: false, off: "unstarred" });
+    // Disabling a winning global Skill still works when an unstarred plugin bundles a shadowed Skill of the same name.
+    await client().run("skill_enable", { name: "pixel", enabled: false });
+    expect((await skills()).find((each) => each.name === "pixel" && each.scope === "global")).toMatchObject({ on: false, off: "turned-off" });
+    await client().run("skill_enable", { name: "pixel", enabled: true });
+    await expect(client().run("skill_enable", { name: "no-such-skill", enabled: true })).rejects.toMatchObject({ body: { code: "not_found" } });
     // Starring the plugin for this project activates its Skills and records it in ohmygame.json; AI model / agent plugins are refused.
-    await expect(client().run("plugin_star", { name: "openai" })).rejects.toMatchObject({ body: { code: "invalid_input" } });
+    await expect(client().run("plugin_star", { name: "openai" })).rejects.toMatchObject({ body: { code: "invalid_input", message: expect.stringContaining("omg project models") } });
+    await expect(client().run("plugin_star", { name: "opencode" })).rejects.toMatchObject({ body: { code: "invalid_input", message: expect.stringContaining("coding agent") } });
     await client().run("plugin_star", { name: "kit" });
     expect((await client().run("plugin_list", {})).data).toMatchObject({ starred: ["kit"], plugins: [{ name: "kit", starred: true }] });
     expect(await skills()).toEqual([

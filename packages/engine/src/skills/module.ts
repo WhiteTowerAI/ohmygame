@@ -74,7 +74,8 @@ const pictureType = (bytes: Buffer) => {
 const SCOPE_WORDS: Record<Skill["scope"], string> = { builtin: "comes with OhMyGame", plugin: "comes with a plugin", global: "every project", project: "this project" };
 
 export function skillsModule(): EngineModule {
-  return ({ home, catalog, config }) => {
+  return ({ home, catalog, config, publish: emit }) => {
+    const notifyChanged = (project?: string) => emit("skills.changed", project ? { project } : {});
     /** Every project's Skills, or with `project`, the project's own; a project needs a folder inside one. */
     const placeOf = async (project: boolean | undefined, cwd: string | undefined): Promise<Place> => {
       if (!project) return { scope: "global" };
@@ -227,6 +228,7 @@ export function skillsModule(): EngineModule {
           const project = await placeOf(true, context.cwd);
           const [from, to] = input.to === "global" ? [project, { scope: "global" } as Place] : [{ scope: "global" } as Place, project];
           const folder = move(home, from, to, input.name, input.replace ?? false);
+          notifyChanged();
           return { text: input.to === "global" ? `${input.name} is a Skill for every project now` : `${input.name} is only this project's now`, data: { name: input.name, to: input.to, folder } };
         },
       }),
@@ -377,6 +379,7 @@ export function skillsModule(): EngineModule {
           try {
             const { skills } = choose(staged, input.names, home, place);
             const folders = install(home, place, staged, skills, input.replace ?? false);
+            notifyChanged(place.scope === "project" ? place.root : undefined);
             return { text: `Installed ${skills.map((skill) => skill.name).join(", ")} ${where(place)}`, data: { place: place.scope, skills: skills.map((skill, at) => ({ name: skill.name, folder: folders[at] })) } };
           } finally {
             staged.done();
@@ -427,6 +430,7 @@ export function skillsModule(): EngineModule {
             }
           }
           if (!updated.length) return { text: input.name ? `${input.name} is already up to date.` : `All market Skills ${where(place)} are up to date.`, data: { updated } };
+          notifyChanged(place.scope === "project" ? place.root : undefined);
           return { text: updated.map((each) => `Updated ${each.name} (${each.from} → ${each.to})`).join("\n"), data: { updated } };
         },
       }),
@@ -470,15 +474,17 @@ export function skillsModule(): EngineModule {
           if (!root) throw new EngineError("not_found", "Not inside a project.", { next: "cd into a project folder" });
           const skills = listSkills(home, root);
           const own = skills.find((skill) => skill.name === input.name && skill.scope === "project");
-          const shared = skills.find((skill) => skill.name === input.name && skill.scope !== "project");
+          const shared =
+            skills.find((skill) => skill.name === input.name && skill.scope !== "project" && skill.off !== "shadowed") ??
+            skills.find((skill) => skill.name === input.name && skill.scope !== "project");
           if (!input.enabled && own && !shared) {
             throw new EngineError("invalid_input", `${input.name} is this project's own Skill; remove or move it instead of turning it off in ohmygame.json`, { next: `omg skill remove ${input.name} --project` });
           }
-          if (!input.enabled && !shared) {
-            throw new EngineError("not_found", `No shared Skill ${input.name} to turn off here`, { next: "omg skill list" });
+          if (!shared) {
+            throw new EngineError("not_found", `No shared Skill ${input.name} to ${input.enabled ? "enable" : "turn off"} here`, { next: "omg skill list" });
           }
           const activePlugins = activeProjectPlugins(home, root);
-          const unstarredPlugin = shared?.scope === "plugin" && Boolean(shared.plugin) && !activePlugins.has(shared.plugin!);
+          const unstarredPlugin = shared.scope === "plugin" && Boolean(shared.plugin) && !activePlugins.has(shared.plugin!);
           await changeSettings(root, (settings) => {
             const current = settings.skills && typeof settings.skills === "object" && !Array.isArray(settings.skills) ? { ...(settings.skills as Record<string, unknown>) } : {};
             if (input.enabled) {
@@ -491,6 +497,7 @@ export function skillsModule(): EngineModule {
             if (Object.keys(current).length) settings.skills = current;
             else delete settings.skills;
           });
+          notifyChanged(root);
           return {
             text: input.enabled ? `Enabled ${input.name} in ${path.basename(root)}.` : `Disabled ${input.name} in ${path.basename(root)}.`,
             data: { name: input.name, enabled: input.enabled, root },
@@ -512,6 +519,7 @@ export function skillsModule(): EngineModule {
         run: async (input, context) => {
           const place = await placeOf(input.project, context.cwd);
           const folder = remove(home, place, input.name);
+          notifyChanged(place.scope === "project" ? place.root : undefined);
           return { text: `Removed ${input.name} ${where(place)}`, data: { name: input.name, folder } };
         },
       }),
