@@ -67,16 +67,26 @@ describe("before the engine runs", () => {
   test("setup installs the Skill and registers omg mcp for Codex", () => {
     const user = path.join(home, "user");
     const env = { HOME: user, CODEX_HOME: path.join(user, ".codex") };
+    const skill = readFileSync(path.join(root, "skills/ohmygame/SKILL.md"), "utf8");
+    expect(run({ home, env }, ["setup", "agy"])).toMatchObject({ code: 0, stderr: expect.stringContaining("Antigravity CLI isn't on this computer yet") });
+    expect(readFileSync(path.join(user, ".agents/skills/ohmygame/SKILL.md"), "utf8")).toBe(skill);
+    expect(existsSync(path.join(user, ".codex/config.toml"))).toBe(false);
+    expect(run({ home, env }, ["setup", "antigravity"])).toMatchObject({ code: 0, stderr: expect.stringContaining("agy acp --login") });
+    expect(run({ home, env }, ["setup", "opencode"])).toMatchObject({ code: 0, stderr: expect.stringContaining("opencode auth login") });
+    expect(existsSync(path.join(user, ".codex/config.toml"))).toBe(false);
     expect(run({ home, env }, ["setup", "claude"]).code).toBe(0);
     expect(run({ home, env }, ["setup", "codex"]).code).toBe(0);
-    const skill = readFileSync(path.join(root, "skills/ohmygame/SKILL.md"), "utf8");
     expect(readFileSync(path.join(user, ".claude/skills/ohmygame/SKILL.md"), "utf8")).toBe(skill);
     expect(readFileSync(path.join(user, ".agents/skills/ohmygame/SKILL.md"), "utf8")).toBe(skill);
     expect(readFileSync(path.join(user, ".codex/config.toml"), "utf8")).toContain(`command = ${JSON.stringify(realpathSync(binary))}\nargs = ["mcp"]`);
     expect(run({ home, env }, ["setup", "cursor"]).code).toBe(2);
-    // Pi comes with OhMyGame: nothing to install, and without Claude Code or Codex plain `setup` means it.
+    // Plain `setup` picks an installed CLI agent (Claude Code, Codex, Antigravity CLI, OpenCode), else Pi.
     const bare = { ...env, OMG_CLAUDE: path.join(user, "no-claude"), OMG_CODEX: path.join(user, "no-codex") };
     expect(run({ home, env: bare }, ["setup"])).toMatchObject({ code: 0, stdout: expect.stringContaining("Pi comes with OhMyGame and already has the ohmygame Skill"), stderr: expect.stringContaining("add one in OhMyGame's Settings") });
+    const fakeAgy = writeProgram(path.join(user, "bin/agy"), "");
+    const agyUser = path.join(home, "agy-user");
+    expect(run({ home, env: { ...bare, HOME: agyUser, OMG_ANTIGRAVITY: fakeAgy } }, ["setup"])).toMatchObject({ code: 0, stdout: expect.stringContaining("Installed the ohmygame Skill") });
+    expect(readFileSync(path.join(agyUser, ".agents/skills/ohmygame/SKILL.md"), "utf8")).toBe(skill);
     expect(run({ home, env }, ["setup", "pi"]).stdout).toContain("Pi comes with OhMyGame");
   });
 
