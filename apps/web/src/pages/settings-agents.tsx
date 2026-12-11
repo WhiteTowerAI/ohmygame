@@ -249,6 +249,7 @@ function AgentPage({ agent, limits, hiddenNames, state }: { agent: AgentRow; lim
         <Group title={t("settings.agentSignIn")}>
           <Row title={t("settings.agentSignedOutTitle")} description={inShell() ? t("settings.agentSignInShell") : t("settings.agentSignInCopy")}>
             {inShell() ? <Button size="sm" variant="primary" onClick={() => void shellInvoke("open_terminal", { command: signIn }).catch(() => {})}>{t("settings.agentSignInOpen")}</Button> : null}
+            <Button size="sm" onClick={() => void state.load()}>{t("settings.checkAgain")}</Button>
           </Row>
           <div className="settings-agent-command">
             <CopyCommand command={signIn} />

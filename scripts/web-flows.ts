@@ -598,17 +598,18 @@ try {
   step("Chat: the agent's questions with choices wait as a card, one at a time with an own answer and several picks; submitted or skipped, they fold into the turn (dark, light, phone)");
 
   {
-    // Plan mode from the + menu: a chip beside +, the plan shown as its own card, carried out from its button.
-    const chip = page.locator(".composer-plan-mode");
-    await page.click(".composer-attach-button");
-    await page.getByRole("menuitemcheckbox", { name: "Plan mode" }).click();
-    await chip.waitFor();
+    // Plan mode from the Mode pill: pill shows Plan, the plan shown as its own card, carried out from its button.
+    const mode = page.locator(".composer-mode-pill");
+    const planPill = page.locator(".composer-mode-pill:has-text('Plan')");
+    await mode.click();
+    await page.getByRole("menuitemradio", { name: /^Plan\b/ }).click();
+    await planPill.waitFor();
     await page.fill(field, "a double jump");
     await page.press(field, "Enter");
     const plan = page.locator(".proposed-plan").last();
     await plan.locator("h3:has-text('Plan for: a double jump')").waitFor();
     await plan.getByRole("button", { name: "Carry out the plan" }).waitFor();
-    if (!(await chip.isVisible())) throw new Error("Plan mode went off after one message");
+    if (!(await planPill.isVisible())) throw new Error("Plan mode went off after one message");
     for (const scheme of ["dark", "light"] as const) {
       await page.emulateMedia({ colorScheme: scheme });
       await page.waitForTimeout(300);
@@ -621,24 +622,26 @@ try {
     await page.setViewportSize(wide);
     await plan.getByRole("button", { name: "Carry out the plan" }).click();
     await page.waitForSelector("text=You said: Go ahead with the plan.");
-    await chip.waitFor({ state: "detached" });
+    await planPill.waitFor({ state: "detached" });
     if (await plan.getByRole("button", { name: "Carry out the plan" }).count()) throw new Error("The plan carried out still offers to carry it out");
-    // /plan turns it on, the chip's × off.
+    // /plan turns it on, clicking Plan in the Mode pill turns it off.
     await page.fill(field, "/pla");
     await page.locator(".composer-context-menu [role=option]:has-text('Turn plan mode on')").click();
-    await chip.waitFor();
-    await chip.getByRole("button", { name: "Exit plan mode" }).click();
-    await chip.waitFor({ state: "detached" });
+    await planPill.waitFor();
+    await mode.click();
+    await page.getByRole("menuitemradio", { name: /^Plan\b/ }).click();
+    await planPill.waitFor({ state: "detached" });
   }
-  step("Chat: plan mode from + or /plan shows beside +; the plan is a card of its own, and its button carries it out out of plan mode (dark, light, phone)");
+  step("Chat: plan mode from the Mode pill or /plan shows on the pill; the plan is a card of its own, and its button carries it out out of plan mode (dark, light, phone)");
 
   {
-    // Auto from the + menu: a chip beside +, and the agent's question is answered without a card; × asks again.
+    // Auto from the Mode pill: the agent's question is answered without a card; switching back to Accept edits asks again.
     // About draft.txt: this chat allowed notes.txt "always", which holds for the rest of it.
-    const chip = page.locator(".composer-plan-mode:has-text('Auto')");
-    await page.click(".composer-attach-button");
-    await page.getByRole("menuitemcheckbox", { name: "Auto" }).click();
-    await chip.waitFor();
+    const mode = page.locator(".composer-mode-pill");
+    const autoPill = page.locator(".composer-mode-pill:has-text('Auto')");
+    await mode.click();
+    await page.getByRole("menuitemradio", { name: /^Auto\b/ }).click();
+    await autoPill.waitFor();
     await page.fill(field, "ask before writing draft.txt");
     await page.press(field, "Enter");
     await page.waitForSelector("text=Got yes.");
@@ -653,14 +656,15 @@ try {
     await page.waitForTimeout(300);
     await page.screenshot({ path: path.join(out, "chat-auto-phone.png") });
     await page.setViewportSize(wide);
-    await chip.getByRole("button", { name: "Turn auto off" }).click();
-    await chip.waitFor({ state: "detached" });
+    await mode.click();
+    await page.getByRole("menuitemradio", { name: /^Accept edits\b/ }).click();
+    await autoPill.waitFor({ state: "detached" });
     await page.fill(field, "ask once more about draft.txt");
     await page.press(field, "Enter");
     await page.locator(".approval-card").getByRole("button", { name: "Allow", exact: true }).click();
     await page.waitForFunction('document.body.innerText.split("Got yes.").length > 2');
   }
-  step("Chat: auto from + shows beside +; the agent's question goes without a card, and × asks again (dark, light, phone)");
+  step("Chat: auto from the Mode pill answers questions without a card, and switching back to Accept edits asks again (dark, light, phone)");
 
   {
     // The model menu's thinking section, for a model with levels (Fake Large): the level shows by the model's name

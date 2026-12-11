@@ -4,7 +4,7 @@ import { isComposing } from "../keys.ts";
 import { sendsMessage } from "../preferences.ts";
 import { EngineCallError } from "@omg/client";
 import type { ChatAnswer, ChatQuestionAnswers, ChatItem } from "@omg/protocol";
-import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
+import { type ReactNode, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { navigate } from "../app.tsx";
 import { fileUrl, isLocal, projectClient, useNow } from "../engine.ts";
 import { copyText } from "../clipboard.ts";
@@ -62,6 +62,14 @@ export function Thread({ state, onOpenFile }: { state: ChatState; onOpenFile?: (
   const [shown, setShown] = useState({ chat: state.current, turns: TURNS_SHOWN });
   const showing = shown.chat === state.current ? shown.turns : TURNS_SHOWN;
   const from = Math.max(0, turns.length - showing);
+  const earlierRef = useRef<HTMLDivElement>(null);
+  const scrollBeforeEarlier = useRef<{ body: Element; top: number; height: number } | undefined>(undefined);
+  useLayoutEffect(() => {
+    const saved = scrollBeforeEarlier.current;
+    if (!saved) return;
+    scrollBeforeEarlier.current = undefined;
+    saved.body.scrollTop = saved.top + (saved.body.scrollHeight - saved.height);
+  }, [showing]);
   const waiting = items.some(waitsForAnswer);
   // The latest message the person sent: a turn after it that ended on an error can send it again.
   const latestUser = turns.at(-1)?.user?.id;
@@ -79,9 +87,14 @@ export function Thread({ state, onOpenFile }: { state: ChatState; onOpenFile?: (
   const lastPlan = latest?.kind === "plan" ? latest.id : undefined;
   /** The message being changed, and what it says so far. */
   const [editing, setEditing] = useState<{ id: string; draft: string }>();
+  /** A retry that would roll back files from later turns waits for confirmation first. */
+  const [retrying, setRetrying] = useState<string>();
   /** Going back stopped at files edited since: the person chooses to keep or overwrite them. */
   const [conflict, setConflict] = useState<{ id: string; text?: string; message: string }>();
   const [copied, setCopied] = useState<string>();
+  useEffect(() => {
+    if (busy) setRetrying(undefined);
+  }, [busy]);
   const goBack = (id: string, text?: string, conflicts?: "keep" | "overwrite") => {
     setConflict(undefined);
     state.edit(id, text, conflicts).then(
@@ -208,12 +221,46 @@ export function Thread({ state, onOpenFile }: { state: ChatState; onOpenFile?: (
           >
             {copied === item.id ? <Check size="sm" /> : <Copy size="sm" />}
           </button>
-          <button type="button" aria-label={t("chat.editMessage")} title={t("chat.edit")} disabled={busy} onClick={() => setEditing({ id: item.id, draft: item.text })}>
+          <button
+            type="button"
+            aria-label={t("chat.editMessage")}
+            title={t("chat.edit")}
+            disabled={busy}
+            onClick={() => {
+              setRetrying(undefined);
+              setEditing({ id: item.id, draft: item.text });
+            }}
+          >
             <Pencil size="sm" />
           </button>
-          <button type="button" aria-label={t("chat.retryHere")} title={t("chat.retryHere")} disabled={busy} onClick={() => goBack(item.id)}>
+          <button
+            type="button"
+            aria-label={t("chat.retryHere")}
+            title={t("chat.retryHere")}
+            disabled={busy}
+            onClick={() => (changedAfter(item.id) ? setRetrying(item.id) : goBack(item.id))}
+          >
             <RotateCcw size="sm" />
           </button>
+        </div>
+      )}
+      {retrying === item.id && (
+        <div className="chat-edit-conflict" role="alert">
+          <span>{t("chat.editUndoes")}</span>
+          <Button
+            size="sm"
+            variant="primary"
+            disabled={busy}
+            onClick={() => {
+              setRetrying(undefined);
+              goBack(item.id);
+            }}
+          >
+            {t("chat.retryHere")}
+          </Button>
+          <Button size="sm" variant="ghost" onClick={() => setRetrying(undefined)}>
+            {t("common.cancel")}
+          </Button>
         </div>
       )}
     </div>
@@ -227,7 +274,7 @@ export function Thread({ state, onOpenFile }: { state: ChatState; onOpenFile?: (
         <Markdown text={item.text} root={state.root} onFile={onOpenFile} />
       </div>
     ) : item.kind === "confirm" ? (
-      <Event key={item.id} icon={Terminal} muted={item.answer === "no"} text={t(item.answer === "no" ? "chat.denied" : item.answer === "always" ? "chat.allowedAlways" : "chat.allowed", { subject: item.step?.target ?? item.title })} />
+      <Event key={item.id} icon={confirmIcon(item)} muted={item.answer === "no"} text={t(item.answer === "no" ? "chat.denied" : item.answer === "always" ? "chat.allowedAlways" : "chat.allowed", { subject: item.step?.target ?? item.title })} />
     ) : item.kind === "questions" ? (
       <QuestionsOutcome key={item.id} item={item} />
     ) : item.kind === "plan" ? (
@@ -253,7 +300,7 @@ export function Thread({ state, onOpenFile }: { state: ChatState; onOpenFile?: (
       item.about === "stopped" ? null : item.about === "retrying" ? (
         <Event key={item.id} icon={RefreshCw} wrap text={t("chat.modelRetrying", { detail: item.text })} />
       ) : item.about ? (
-        <TurnError key={item.id} item={item} retry={latestUser && Number(item.id) > Number(latestUser) && !busy ? () => goBack(latestUser) : undefined} state={state} />
+        <TurnError key={item.id} item={item} retry={latestUser && Number(item.id) > Number(latestUser) && !busy ? () => (changedAfter(latestUser) ? setRetrying(latestUser) : goBack(latestUser)) : undefined} state={state} />
       ) : (
         <Event key={item.id} icon={InfoCircle} wrap text={item.text} />
       )
@@ -268,8 +315,16 @@ export function Thread({ state, onOpenFile }: { state: ChatState; onOpenFile?: (
   return (
     <>
       {from > 0 && (
-        <div className="chat-show-earlier">
-          <Button size="sm" variant="ghost" onClick={() => setShown({ chat: state.current, turns: showing + TURNS_SHOWN })}>
+        <div ref={earlierRef} className="chat-show-earlier">
+          <Button
+            size="sm"
+            variant="ghost"
+            onClick={() => {
+              const body = earlierRef.current?.closest(".agent-body");
+              if (body) scrollBeforeEarlier.current = { body, top: body.scrollTop, height: body.scrollHeight };
+              setShown({ chat: state.current, turns: showing + TURNS_SHOWN });
+            }}
+          >
             {t("chat.showEarlier", { count: from })}
           </Button>
         </div>
@@ -965,12 +1020,21 @@ function TurnError({ item, retry, state }: { item: ChatItem & { kind: "note" }; 
 }
 
 /** `more`: how many other questions wait after this one. */
-export function Question({ item, agentTitle, more = 0, onAnswer }: { item: ChatItem & { kind: "confirm" }; agentTitle: string; more?: number; onAnswer: (question: string, answer: ChatAnswer) => void }) {
+export function Question({ item, agentTitle, more = 0, onAnswer }: { item: ChatItem & { kind: "confirm" }; agentTitle: string; more?: number; onAnswer: (question: string, answer: ChatAnswer) => Promise<boolean> }) {
   const asking = approvalOf(item, agentTitle);
+  const Icon = confirmIcon(item);
+  const [sending, setSending] = useState(false);
+  useEffect(() => setSending(false), [item.id]);
+  const reply = async (answer: ChatAnswer) => {
+    if (sending) return;
+    setSending(true);
+    const ok = await onAnswer(item.id, answer);
+    if (!ok) setSending(false);
+  };
   return (
     <section className="questionnaire-card approval-card" aria-label={t("chat.approval")}>
       <header>
-        <Terminal size="sm" aria-hidden="true" />
+        <Icon size="sm" aria-hidden="true" />
         <strong>{asking.title}</strong>
         {more ? <small>{t("chat.approvalMore", { count: more })}</small> : null}
       </header>
@@ -985,15 +1049,15 @@ export function Question({ item, agentTitle, more = 0, onAnswer }: { item: ChatI
       ) : null}
       {item.detail && <p className="approval-card-reason">{item.detail}</p>}
       <footer>
-        <Button size="sm" variant="primary" onClick={() => onAnswer(item.id, "yes")}>
+        <Button size="sm" variant="primary" disabled={sending} onClick={() => void reply("yes")}>
           {t("chat.allow")}
         </Button>
         {item.always && (
-          <Button size="sm" onClick={() => onAnswer(item.id, "always")}>
+          <Button size="sm" disabled={sending} onClick={() => void reply("always")}>
             {t("chat.alwaysAllow")}
           </Button>
         )}
-        <Button size="sm" variant="ghost" className="approval-card-deny" onClick={() => onAnswer(item.id, "no")}>
+        <Button size="sm" variant="ghost" className="approval-card-deny" disabled={sending} onClick={() => void reply("no")}>
           {t("chat.deny")}
         </Button>
       </footer>
@@ -1186,6 +1250,10 @@ function QuestionsOutcome({ item }: { item: ChatItem & { kind: "questions" } }) 
   );
 }
 
+function confirmIcon(item: ChatItem & { kind: "confirm" }): IconComponent {
+  return item.step ? stepLine({ ...item, kind: "tool", status: "done", step: item.step }).icon : Terminal;
+}
+
 /** What OhMyGame's approval card says for a question: a command, files or a tool, from its step; the engine's own words otherwise. */
 function approvalOf(item: ChatItem & { kind: "confirm" }, agent: string): { title: string; code?: string; path?: string } {
   const step = item.step;
@@ -1193,7 +1261,7 @@ function approvalOf(item: ChatItem & { kind: "confirm" }, agent: string): { titl
   if (step && ["edit", "write", "read", "list"].includes(step.action)) return { title: t("chat.asksFiles", { agent }), ...(step.target ? { path: step.target } : {}) };
   if (step && step.action !== "todo") {
     const tool = step.action === "search" || step.action === "web_search" || step.action === "web_fetch" || step.action === "helper" ? stepLine({ ...item, kind: "tool", status: "running", step }).label : words(step.name ?? "");
-    if (tool) return { title: t("chat.asksTool", { agent, tool }) };
+    if (tool) return { title: t("chat.asksTool", { agent, tool }), ...(step.target ? { code: step.target } : {}) };
   }
   return { title: t("chat.asks", { agent }), code: item.title };
 }
@@ -1232,10 +1300,17 @@ function useSettled(key: string, ms: number): boolean {
   return settled === key;
 }
 
-/** Items in order; tool calls in a row become one group. */
+/** Items in order; tool calls in a row become one group, and duplicate "always allowed" rows in one turn collapse. */
 function group(items: ChatItem[]): (ChatItem | Tool[])[] {
   const out: (ChatItem | Tool[])[] = [];
+  const seenAlways = new Set<string>();
   for (const item of items) {
+    if (item.kind === "user" || item.kind === "rewound") seenAlways.clear();
+    if (item.kind === "confirm" && item.answer === "always") {
+      const key = item.step ? `${item.step.action}:${item.step.server ?? ""}:${item.step.name ?? ""}:${item.step.target ?? item.title}` : item.title;
+      if (seenAlways.has(key)) continue;
+      seenAlways.add(key);
+    }
     const last = out.at(-1);
     if (item.kind === "tool" && Array.isArray(last)) last.push(item);
     else out.push(item.kind === "tool" ? [item] : item);

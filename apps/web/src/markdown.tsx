@@ -3,10 +3,10 @@
 // (`[ship](assets/ship.png)`) opens the file, as OhMyGame's replies open workspace files, and a project picture
 // (`![hero](assets/hero.png)`) shows. Built as React elements, never as HTML, so a reply can't put markup in the page.
 // Anything else stays as the text it is. Half-written replies (streaming) render as far as they go.
-import { createContext, Fragment, memo, type ReactNode, useContext } from "react";
+import { createContext, Fragment, memo, type ReactNode, useContext, useState } from "react";
 import { copyText } from "./clipboard.ts";
 import { t } from "./i18n.ts";
-import { Copy, ExternalLink, Globe2 } from "./icons.ts";
+import { Check, Copy, ExternalLink, Globe2 } from "./icons.ts";
 import { fileUrl } from "./engine.ts";
 import { within } from "./paths.ts";
 import { ContextMenu } from "./ui/index.ts";
@@ -82,39 +82,66 @@ export function projectFile(target: string, root?: string): string | undefined {
 
 type Files = { root?: string; open?: (file: string) => void };
 
+/** Finds the closing `**` for a bold span starting at `from`, skipping inline `code` spans. */
+function findBoldEnd(text: string, from: number): number {
+  for (let i = from; i < text.length; i++) {
+    if (text[i] === "`") {
+      const close = text.indexOf("`", i + 1);
+      if (close > i + 1) {
+        i = close;
+        continue;
+      }
+    }
+    if (text[i] === "*" && text[i + 1] === "*" && i > from) return i;
+  }
+  return -1;
+}
+
 /** `code`, **bold**, [text](https://… or a project file) and ![a project picture](its path) in one line. */
-function inline(text: string, files: Files): ReactNode[] {
+function inline(text: string, files: Files, inStrong = false): ReactNode[] {
   const parts: ReactNode[] = [];
-  const pattern = /`([^`]+)`|\*\*([^*]+)\*\*|(!?)\[([^\]]*)\]\((<[^>]+>|[^\s)]+)\)/g;
+  const pattern = inStrong ? /`([^`]+)`|(!?)\[([^\]]*)\]\((<[^>]+>|[^\s)]+)\)/g : /`([^`]+)`|\*\*|(!?)\[([^\]]*)\]\((<[^>]+>|[^\s)]+)\)/g;
   let at = 0;
-  for (const match of text.matchAll(pattern)) {
-    if (match.index > at) parts.push(text.slice(at, match.index));
+  let match: RegExpExecArray | null;
+  while ((match = pattern.exec(text)) !== null) {
     const key = match.index;
-    if (match[1] !== undefined)
-      parts.push(
-        <code key={key}>
-          {match[1]}
-        </code>,
-      );
-    else if (match[2] !== undefined)
+    if (!inStrong && match[0] === "**") {
+      const end = findBoldEnd(text, key + 2);
+      if (end < 0) continue;
+      if (key > at) parts.push(text.slice(at, key));
       parts.push(
         <strong key={key}>
-          {match[2]}
+          {inline(text.slice(key + 2, end), files, true)}
         </strong>,
       );
-    else if (match[3]) {
-      // Only the project's own pictures: one from the web would tell its site the page was read.
-      const file = files.root ? projectFile(match[5]!, files.root) : undefined;
-      parts.push(file ? <img key={key} src={fileUrl(files.root!, file)} alt={match[4]} loading="lazy" /> : match[0]);
-    } else if (!match[4]) parts.push(match[0]);
-    else if (/^https?:\/\//.test(match[5]!))
+      at = end + 2;
+      pattern.lastIndex = at;
+      continue;
+    }
+    if (key > at) parts.push(text.slice(at, key));
+    const code = match[1];
+    const bang = match[2];
+    const label = match[3];
+    const href = match[4];
+    if (code !== undefined)
       parts.push(
-        <WebLink key={key} href={match[5]!}>
-          {match[4]}
+        <code key={key}>
+          {code}
+        </code>,
+      );
+    else if (bang) {
+      // Only the project's own pictures: one from the web would tell its site the page was read.
+      const file = files.root ? projectFile(href!, files.root) : undefined;
+      parts.push(file ? <img key={key} src={fileUrl(files.root!, file)} alt={label} loading="lazy" /> : match[0]);
+    } else if (!label) parts.push(match[0]);
+    else if (/^https?:\/\//.test(href!))
+      parts.push(
+        <WebLink key={key} href={href!}>
+          {label}
         </WebLink>,
       );
     else {
-      const file = files.open ? projectFile(match[5]!, files.root) : undefined;
+      const file = files.open ? projectFile(href!, files.root) : undefined;
       parts.push(
         file ? (
           <a
@@ -126,17 +153,43 @@ function inline(text: string, files: Files): ReactNode[] {
               files.open!(file);
             }}
           >
-            {match[4]}
+            {label}
           </a>
         ) : (
           match[0]
         ),
       );
     }
-    at = match.index + match[0].length;
+    at = key + match[0].length;
   }
   if (at < text.length) parts.push(text.slice(at));
   return parts;
+}
+
+function CodeBlock({ text }: { text: string }) {
+  const [copied, setCopied] = useState(false);
+  return (
+    <div className="markdown-code-block">
+      <pre>
+        <code>{text}</code>
+      </pre>
+      <button
+        type="button"
+        className="markdown-code-copy"
+        aria-label={t(copied ? "common.copied" : "common.copy")}
+        title={t(copied ? "common.copied" : "common.copy")}
+        onClick={() =>
+          void copyText(text).then((done) => {
+            if (!done) return;
+            setCopied(true);
+            setTimeout(() => setCopied(false), 1500);
+          })
+        }
+      >
+        {copied ? <Check size="xs" /> : <Copy size="xs" />}
+      </button>
+    </div>
+  );
 }
 
 const lines = (list: string[], files: Files) =>
@@ -158,9 +211,7 @@ export const Markdown = memo(function Markdown({ text, root, onFile, levels }: {
     <div className="markdown-content">
       {blocks(text).map((block, index) =>
         block.kind === "code" ? (
-          <pre key={index}>
-            <code>{block.lines.join("\n")}</code>
-          </pre>
+          <CodeBlock key={index} text={block.lines.join("\n")} />
         ) : block.kind === "ul" || block.kind === "ol" ? (
           (() => {
             const List = block.kind;
