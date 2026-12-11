@@ -645,12 +645,13 @@ export function PromptMentionMirror({ text, mentions, textarea }: { text: string
 /** Matches `query` (prefix matches first) and builds the `@` menu rows for plugins and Skills. */
 export function mentionMenuRows(mentions: Mention[], query: string, onPick: (name: string) => void): MenuRow[] {
   const lowered = query.toLowerCase();
+  const startsWith = (mention: Mention) => mention.name.toLowerCase().startsWith(lowered) || (mention.title?.toLowerCase().startsWith(lowered) ?? false);
   const sort = (list: Mention[]) =>
     list
       .filter((each) => `${each.name} ${each.title ?? ""}`.toLowerCase().includes(lowered))
       .sort((a, b) => {
         if (lowered) {
-          const prefixDiff = Number(!`${a.name} ${a.title ?? ""}`.toLowerCase().startsWith(lowered)) - Number(!`${b.name} ${b.title ?? ""}`.toLowerCase().startsWith(lowered));
+          const prefixDiff = Number(!startsWith(a)) - Number(!startsWith(b));
           if (prefixDiff !== 0) return prefixDiff;
         }
         return Number(Boolean(b.starred)) - Number(Boolean(a.starred));

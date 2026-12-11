@@ -19,7 +19,7 @@
 import { ConfirmRequired, type EngineClient } from "@omg/client";
 import { type JobState, PLUGIN_EVENTS, type PluginEvent, type PluginEventData } from "@omg/protocol";
 import { useEffect, useRef, useState } from "react";
-import { fileUrl, onNewEvents } from "../engine.ts";
+import { fileUrl, onNewEvents, onResync } from "../engine.ts";
 import { language, t } from "../i18n.ts";
 import { Button, Empty, Loading, useConfirm } from "../ui/index.ts";
 import { type ChatDropItem, copyFromPlugin, endPointerDrag, movePointerDrag, parsePluginDropItem, startPointerDrag } from "./chat-drop.ts";
@@ -272,12 +272,17 @@ export function PluginPanel({ client, root, plugin, page: pageId, reloadKey = 0,
     };
   }, [client, root, page, plugin, confirm, instance]);
 
-  // Register open presence for `omg panels` and active project Skills, and clear it when the panel unmounts.
+  // Register open presence for `omg panels` and active project Skills (and re-register after engine restarts), clearing on unmount.
   const shown = page?.page;
   useEffect(() => {
     if (!shown) return;
-    void client.run("panel_state", { plugin, page: shown, instance, opened: true }).catch(() => {});
-    return () => void client.run("panel_state", { plugin, page: shown, instance, closed: true }).catch(() => {});
+    const register = () => void client.run("panel_state", { plugin, page: shown, instance, opened: true }).catch(() => {});
+    register();
+    const stopResync = onResync(register);
+    return () => {
+      stopResync();
+      void client.run("panel_state", { plugin, page: shown, instance, closed: true }).catch(() => {});
+    };
   }, [client, plugin, shown, instance]);
 
   // The events it asked for, in its project (any, for a page outside one).

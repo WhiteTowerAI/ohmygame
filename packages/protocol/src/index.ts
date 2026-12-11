@@ -153,6 +153,7 @@ export const EVENT_TYPES = [
   "browser.changed",
   "project.renamed",
   "project.plugins",
+  "skills.changed",
   "plugin.changed",
   "plugin.event",
   "providers.changed",
@@ -182,6 +183,11 @@ export interface ProjectRenamedEvent {
 export interface ProjectPluginsEvent {
   project: string;
   plugins: string[];
+}
+
+/** `skills.changed`: installed or project-toggled Skills changed (`project` omitted for global changes). */
+export interface SkillsChangedEvent {
+  project?: string;
 }
 
 /** `job.finished`'s data: a job ended (succeeded, failed or cancelled), with the files it wrote when it succeeded. */

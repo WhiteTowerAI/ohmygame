@@ -191,6 +191,11 @@ describe("chats", () => {
     expect(said).toContain("\n- @level-tips is the Skill level-tips: use it");
     expect(said).toContain("\n- @kit is the plugin kit (bundled Skill: `omg skill show kit-maps --plugin kit`)");
     expect(said).toContain("\n- @kit-maps is the Skill kit-maps (from plugin kit; read it with `omg skill show kit-maps --plugin kit`): use it)");
+    // Starring a skills-only plugin still tells the agent which bundled Skill to use when `@kit` is mentioned.
+    writeFileSync(path.join(project, "ohmygame.json"), JSON.stringify({ plugins: ["kit"] }));
+    const starredSaid = texts((await send("try @kit")).items)[1]!;
+    expect(starredSaid).toContain("- @kit is the plugin kit (use Skill: kit-maps)");
+    writeFileSync(path.join(project, "ohmygame.json"), "{}");
     expect(said.split("(The person names")[1]).not.toMatch(/nobody|example/);
     // Quoted or in code, it's what was said, not asked for.
     expect(texts((await send("> try @level-tips\nwhat does `@preview` do?")).items)[1]).not.toContain("(The person names");

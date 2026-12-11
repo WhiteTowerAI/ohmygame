@@ -145,11 +145,16 @@ function mentionContext(text: string, home: string, project: string, entries: En
   const lines = [...named].flatMap((name) => {
     // The page's plugin is told below.
     const commands = plugins.has(name) && name !== beside ? commandsOf(name, entries) : "";
-    const bundled = plugins.has(name) && name !== beside ? allSkills.filter((skill) => skill.plugin === name && skill.off === "unstarred") : [];
-    const skillNote = bundled.length ? ` (bundled Skill${bundled.length > 1 ? "s" : ""}: ${bundled.map((skill) => `\`omg skill show ${skill.name} --plugin ${name}\``).join(", ")})` : "";
+    const dormantBundled = plugins.has(name) && name !== beside ? allSkills.filter((skill) => skill.plugin === name && skill.off === "unstarred") : [];
+    const activeBundled = !commands && plugins.has(name) && name !== beside ? allSkills.filter((skill) => skill.plugin === name && skill.on) : [];
+    const skillNote = dormantBundled.length
+      ? ` (bundled Skill${dormantBundled.length > 1 ? "s" : ""}: ${dormantBundled.map((skill) => `\`omg skill show ${skill.name} --plugin ${name}\``).join(", ")})`
+      : activeBundled.length
+        ? ` (use Skill${activeBundled.length > 1 ? "s" : ""}: ${activeBundled.map((skill) => skill.name).join(", ")})`
+        : "";
     const dormantPlugin = dormantSkills.get(name);
     return [
-      ...(commands || bundled.length ? [`- @${name} is the plugin ${name}${commands ? `; its commands: ${commands}` : ""}${skillNote}`] : []),
+      ...(commands || dormantBundled.length || activeBundled.length ? [`- @${name} is the plugin ${name}${commands ? `; its commands: ${commands}` : ""}${skillNote}`] : []),
       ...(activeSkills.has(name) ? [`- @${name} is the Skill ${name}: use it`] : dormantPlugin ? [`- @${name} is the Skill ${name} (from plugin ${dormantPlugin}; read it with \`omg skill show ${name} --plugin ${dormantPlugin}\`): use it`] : []),
     ];
   });

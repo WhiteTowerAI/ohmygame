@@ -1,7 +1,7 @@
 // Project Plugins dialog and workspace hook: star plugins used in a project (`ohmygame.json` `plugins`,
 // `omg plugin star <name> [--no-starred]`), and one-click install or enable any missing/disabled starred plugins.
 import { ConfirmRequired } from "@omg/client";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { navigate } from "../app.tsx";
 import { engine, isLocal, onNewEvents, onResync, type Project, projectClient } from "../engine.ts";
 import { t, type Words, wordsIn } from "../i18n.ts";
@@ -45,12 +45,15 @@ const EMPTY_SET: ReadonlySet<string> = new Set();
 /** Live starred-plugin state for `root`, shared by the workspace `+` panel picker and missing-plugin banner. */
 export function useProjectPlugins(root: string, active = true) {
   const [state, setState] = useState<{ starred: string[]; missing: string[]; disabled: string[] }>({ starred: [], missing: [], disabled: [] });
+  const loadSeq = useRef(0);
   const toast = useToast();
 
   const load = useCallback(async () => {
     if (!active) return;
+    const seq = ++loadSeq.current;
     try {
       const result = await projectClient(root).run("plugin_list", {});
+      if (loadSeq.current !== seq) return;
       const data = result.data as { plugins: ListedPlugin[]; starred?: string[] };
       const starred = data.starred ?? [];
       const byName = new Map(data.plugins.map((plugin) => [plugin.name, plugin]));
@@ -107,15 +110,20 @@ export function ProjectPluginsDialog({ project, onClose }: { project: Project; o
   const [plugins, setPlugins] = useState<ListedPlugin[]>();
   const [available, setAvailable] = useState<AvailablePlugin[]>([]);
   const [market, setMarket] = useState<MarketPlugin[]>([]);
+  const [marketLoading, setMarketLoading] = useState(false);
   const [starred, setStarred] = useState<string[]>([]);
   const [query, setQuery] = useState("");
   const [pending, setPending] = useState<string>();
   const [failed, setFailed] = useState<string>();
+  const loadSeq = useRef(0);
+  const marketSeq = useRef(0);
   const [confirm, confirmDialog] = useConfirm();
 
   const load = useCallback(async () => {
+    const seq = ++loadSeq.current;
     try {
       const result = await projectClient(project.root).run("plugin_list", { all: true });
+      if (loadSeq.current !== seq) return;
       const data = result.data as { plugins: ListedPlugin[]; available?: AvailablePlugin[]; starred?: string[] };
       const nextStarred = data.starred ?? [];
       const installedNames = new Set(data.plugins.map((plugin) => plugin.name));
@@ -125,13 +133,20 @@ export function ProjectPluginsDialog({ project, onClose }: { project: Project; o
       setStarred(nextStarred);
       setFailed(undefined);
       if (nextStarred.some((name) => !installedNames.has(name) && !bundledNames.has(name))) {
+        const mseq = ++marketSeq.current;
+        setMarketLoading(true);
         engine
           .run("plugin_market", {})
-          .then((res) => setMarket((res.data as { plugins?: MarketPlugin[] }).plugins ?? []))
-          .catch(() => {});
+          .then((res) => {
+            if (marketSeq.current === mseq) setMarket((res.data as { plugins?: MarketPlugin[] }).plugins ?? []);
+          })
+          .catch(() => {})
+          .finally(() => {
+            if (marketSeq.current === mseq) setMarketLoading(false);
+          });
       }
     } catch (cause) {
-      setFailed(failure(cause));
+      if (loadSeq.current === seq) setFailed(failure(cause));
     }
   }, [project.root]);
 
@@ -315,7 +330,10 @@ export function ProjectPluginsDialog({ project, onClose }: { project: Project; o
           ) : null}
           {needed.length ? (
             <section className="project-skills-section" aria-label={t("projectPlugins.needed")}>
-              <h3>{t("projectPlugins.needed")}</h3>
+              <div className="project-plugins-head">
+                <h3>{t("projectPlugins.needed")}</h3>
+                {!isLocal() ? <span className="project-plugins-note">{t("plugins.onComputer")}</span> : null}
+              </div>
               <div className="project-skills-list">
                 {needed.map((item) => (
                   <div key={item.name} className="project-skill-row">
@@ -328,11 +346,13 @@ export function ProjectPluginsDialog({ project, onClose }: { project: Project; o
                     </div>
                     <div className="project-plugin-actions">
                       {item.kind === "disabled" ? (
-                        <Button size="sm" disabled={pending !== undefined} onClick={() => void enablePlugin(item.name)}>
-                          {t("projectPlugins.enable")}
-                        </Button>
-                      ) : isLocal() ? (
-                        <Button size="sm" variant="primary" disabled={pending !== undefined} onClick={() => void installPlugin(item.name, item.source ?? item.name, item.title)}>
+                        isLocal() ? (
+                          <Button size="sm" disabled={pending !== undefined} onClick={() => void enablePlugin(item.name)}>
+                            {t("projectPlugins.enable")}
+                          </Button>
+                        ) : null
+                      ) : isLocal() && item.source ? (
+                        <Button size="sm" variant="primary" disabled={pending !== undefined || marketLoading} onClick={() => void installPlugin(item.name, item.source!, item.title)}>
                           {t("projectPlugins.install")}
                         </Button>
                       ) : null}
@@ -363,7 +383,7 @@ export function ProjectPluginsDialog({ project, onClose }: { project: Project; o
               {filteredUnstarred.length ? (
                 <div className="project-skills-list">{filteredUnstarred.map((plugin) => pluginRow(plugin, false))}</div>
               ) : (
-                <div className="dock-picker-empty">{t("plugins.noMatches")}</div>
+                <div className="dock-picker-empty">{t("plugins.noMatch")}</div>
               )}
             </section>
           ) : null}

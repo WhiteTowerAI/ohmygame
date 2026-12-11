@@ -2,7 +2,7 @@
 // on or off in ohmygame.json (`omg skill enable <name> --enabled/--no-enabled`).
 import { useCallback, useEffect, useState } from "react";
 import { navigate } from "../app.tsx";
-import { type Project, projectClient } from "../engine.ts";
+import { onNewEvents, type Project, projectClient } from "../engine.ts";
 import { t } from "../i18n.ts";
 import { Skill as SkillMark } from "../icons.ts";
 import { Alert, Button, Dialog, Empty, Loading, Switch } from "../ui/index.ts";
@@ -36,6 +36,19 @@ export function ProjectSkillsDialog({ project, onClose }: { project: Project; on
   useEffect(() => {
     void load();
   }, [load]);
+
+  useEffect(
+    () =>
+      onNewEvents((event) => {
+        if (event.type === "plugin.changed") void load();
+        if (event.type === "project.plugins" && (event.data as { project?: string }).project === project.root) void load();
+        if (event.type === "skills.changed") {
+          const target = (event.data as { project?: string }).project;
+          if (!target || target === project.root) void load();
+        }
+      }),
+    [project.root, load],
+  );
 
   const toggle = async (name: string, enabled: boolean) => {
     setPending(name);

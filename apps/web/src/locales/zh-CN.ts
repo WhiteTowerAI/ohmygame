@@ -825,6 +825,7 @@ const zhCN: typeof en = {
     manage: "管理插件",
     noticeMissing: "此项目使用了未安装的插件：{{names}}",
     noticeDisabled: "此项目使用的插件已停用：{{names}}",
+    noticeBoth: "此项目需要安装或启用插件：{{names}}",
     review: "查看",
   },
   skillDiscover: {

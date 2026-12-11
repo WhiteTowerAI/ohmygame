@@ -193,10 +193,9 @@ export function pluginPages(options: {
           const found = installed(input.plugin);
           if (!found.manifest.pages?.some((page) => page.id === input.page)) throw new EngineError("not_found", `${input.plugin} has no page ${input.page}`);
           const key = keyOf(input);
-          if (input.opened && states.has(key)) return { text: `${input.plugin}'s ${input.page} page is already open.` };
-          const turn = ++saying;
-          said.set(key, turn);
           if (input.closed) {
+            const turn = ++saying;
+            said.set(key, turn);
             const previous = states.get(key)?.project;
             const before = previous ? openProjectPlugins(options.home, previous) : [];
             states.delete(key);
@@ -204,21 +203,31 @@ export function pluginPages(options: {
             notifyIfChanged(previous, before);
             return { text: `${input.plugin}'s ${input.page} page is closed.` };
           }
+          if (input.opened && states.has(key)) return { text: `${input.plugin}'s ${input.page} page is already open.` };
+          const turn = ++saying;
+          said.set(key, turn);
           if (byteLength(input.state) > STATE_BYTES) throw new EngineError("invalid_input", `The state is larger than ${STATE_BYTES / 1024} KB of JSON: say less, or say where it is (a file in the project).`);
           const project = context.cwd ? await findProject(context.cwd) : undefined;
           if (said.get(key) !== turn) return { text: `${input.plugin}'s ${input.page} page said something newer.` };
           if (input.opened && states.has(key)) return { text: `${input.plugin}'s ${input.page} page is already open.` };
+          const previousProject = states.get(key)?.project;
+          const beforePrev = previousProject && previousProject !== project ? openProjectPlugins(options.home, previousProject) : undefined;
           const before = project ? openProjectPlugins(options.home, project) : [];
           // Refresh insertion order so LRU eviction drops the stalest abandoned tab first.
           states.delete(key);
           states.set(key, { plugin: input.plugin, page: input.page, instance: input.instance, ...(project ? { project } : {}), ...(input.summary ? { summary: input.summary } : {}), ...(input.state === undefined ? {} : { state: input.state }) });
+          const evictedProjects = new Map<string, string[]>();
           while (states.size > MAX_PANEL_STATES) {
             const oldest = states.keys().next().value;
             if (!oldest) break;
+            const evicted = states.get(oldest);
+            if (evicted?.project && !evictedProjects.has(evicted.project)) evictedProjects.set(evicted.project, openProjectPlugins(options.home, evicted.project));
             states.delete(oldest);
             said.delete(oldest);
           }
+          if (beforePrev) notifyIfChanged(previousProject, beforePrev);
           notifyIfChanged(project, before);
+          for (const [evictedProject, prevOpen] of evictedProjects) notifyIfChanged(evictedProject, prevOpen);
           return { text: `Noted what ${input.plugin}'s ${input.page} page shows.` };
         },
       }),

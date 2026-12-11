@@ -273,14 +273,31 @@ function DockAddPicker({
   const [expanded, setExpanded] = useState(false);
   const [query, setQuery] = useState("");
   const triggerRef = useRef<HTMLButtonElement>(null);
+  const menuRef = useRef<HTMLDivElement>(null);
+  const listRef = useRef<HTMLDivElement>(null);
   const searchRef = useRef<HTMLInputElement>(null);
 
   const builtInClosed = closed.filter((panel) => !panel.plugin);
   const pluginClosed = closed.filter((panel) => Boolean(panel.plugin));
 
   useEffect(() => {
-    if (expanded) searchRef.current?.focus();
-  }, [expanded]);
+    if (!pluginClosed.length && open) {
+      setOpen(false);
+      setExpanded(false);
+      setQuery("");
+    }
+  }, [pluginClosed.length, open]);
+
+  useEffect(() => {
+    if (!open) return;
+    menuRef.current?.querySelector<HTMLButtonElement>("button.ui-menu-item")?.focus();
+  }, [open]);
+
+  useEffect(() => {
+    if (!open || !expanded) return;
+    if (searchRef.current) searchRef.current.focus();
+    else listRef.current?.querySelector<HTMLButtonElement>("button.ui-menu-item")?.focus();
+  }, [open, expanded]);
 
   if (!pluginClosed.length) {
     return (
@@ -315,6 +332,31 @@ function DockAddPicker({
   const shownMore = searching
     ? pluginClosed.filter((panel) => `${panel.title} ${panel.plugin ?? ""}`.toLowerCase().includes(searching))
     : otherClosed;
+
+  const onMenuKeyDown = (event: React.KeyboardEvent<HTMLDivElement>) => {
+    const inSearch = event.target === searchRef.current;
+    if (inSearch && event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
+    if (event.key !== "ArrowDown" && event.key !== "ArrowUp" && event.key !== "Home" && event.key !== "End") return;
+    const items = [...(menuRef.current?.querySelectorAll<HTMLButtonElement>("button.ui-menu-item") ?? [])];
+    if (!items.length) return;
+    event.preventDefault();
+    if (inSearch) {
+      const targetList = listRef.current?.querySelectorAll<HTMLButtonElement>("button.ui-menu-item");
+      const target = event.key === "ArrowDown" ? targetList?.[0] ?? items[0] : items[items.length - 1];
+      target?.focus();
+      return;
+    }
+    const index = items.indexOf(document.activeElement as HTMLButtonElement);
+    const next =
+      event.key === "Home"
+        ? 0
+        : event.key === "End"
+          ? items.length - 1
+          : event.key === "ArrowDown"
+            ? (index + 1 + items.length) % items.length
+            : (index - 1 + items.length) % items.length;
+    items[next]?.focus();
+  };
 
   const pluginRow = (panel: PanelDef) => {
     const { id, title, icon: Icon, plugin } = panel;
@@ -360,7 +402,7 @@ function DockAddPicker({
         <Plus size="md" />
       </IconButton>
       <Popover open={open} onClose={closePicker} anchor={triggerRef} placement="bottom-end" className="ui-popover-menu dock-picker" label={t("panels.add")}>
-        <div className="ui-menu">
+        <div ref={menuRef} className="ui-menu" onKeyDown={onMenuKeyDown}>
           {!searching &&
             builtInClosed.map(({ id, title, icon: Icon }) => (
               <button key={id} type="button" className="ui-menu-item" onClick={() => select(id)}>
@@ -381,10 +423,17 @@ function DockAddPicker({
               <span className="dock-picker-count">{otherClosed.length}</span>
               <ChevronRight size="xs" aria-hidden="true" />
             </button>
-          ) : (
+          ) : otherClosed.length > 0 || Boolean(searching) ? (
             <>
-              {shouldCollapse && expanded && !showSearch ? (
-                <button type="button" className="ui-menu-item dock-picker-more is-open" onClick={() => setExpanded(false)}>
+              {shouldCollapse && expanded && !searching ? (
+                <button
+                  type="button"
+                  className="ui-menu-item dock-picker-more is-open"
+                  onClick={() => {
+                    setExpanded(false);
+                    setQuery("");
+                  }}
+                >
                   <span className="ui-menu-icon" aria-hidden="true">
                     <Plug size="md" />
                   </span>
@@ -405,11 +454,11 @@ function DockAddPicker({
                   />
                 </div>
               ) : null}
-              <div className="dock-picker-list">
-                {shownMore.length ? shownMore.map(pluginRow) : <div className="dock-picker-empty">{t("plugins.noMatches")}</div>}
+              <div ref={listRef} className="dock-picker-list">
+                {shownMore.length ? shownMore.map(pluginRow) : searching ? <div className="dock-picker-empty">{t("plugins.noMatch")}</div> : null}
               </div>
             </>
-          )}
+          ) : null}
         </div>
       </Popover>
     </>
