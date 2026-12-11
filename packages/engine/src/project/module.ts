@@ -50,7 +50,7 @@ export const STARTS: Record<string, { summary: string; template?: string; notes?
   plugin: {
     summary: "an OhMyGame plugin to make, in plugin/",
     notes:
-      "This project makes an OhMyGame plugin: it is the folder plugin/, made by `omg plugin new`. Change it into what the person asks for, naming it for what it does, and follow the ohmygame-plugin Skill: `omg plugin check plugin` after each change, `omg plugin dev plugin --yes` once to use it as it is (every save loads it again; the Plugin panel shows its commands and pages), `omg plugin shot <name>` whenever it has a page so you inspect both the light and dark 480px PNGs and fix any visual or console issues, and `omg plugin publish plugin` only when the person asks. Keep the plugin's files inside plugin/.",
+      "This project makes an OhMyGame plugin: it is the folder plugin/, made by `omg plugin new`. Change it into what the person asks for, naming it for what it does, author a clean `plugin/assets/icon.svg` (`viewBox=\"0 0 24 24\"` on a rounded filled tile, referenced as `\"icon\": \"assets/icon.svg\"`), and follow the ohmygame-plugin Skill: `omg plugin check plugin` after each change, `omg plugin dev plugin --yes` once if not yet linked (every save loads it again; open pages live in the Dock), `omg plugin shot <name>` whenever it has a page so you inspect both the light and dark 480px PNGs and fix any visual or console issues, and `omg plugin publish plugin` only when the person asks. Keep the plugin's files inside plugin/.",
     plugin: true,
   },
 };
@@ -332,18 +332,33 @@ export function projectModule(): EngineModule {
             await writeFile(path.join(root, PROJECT_FILE), start.plugin ? `${JSON.stringify({ plugin: PLUGIN_FOLDER }, null, 2)}\n` : PROJECT_FILE_TEXT);
             await writeNotes(root, start.notes);
             if (start.plugin) {
-              // Named after the folder when that can be a plugin's name; the agent names it for what it does.
+              // Named after an explicit folder when that can be a free plugin slug; auto-placed plugin projects take a unique my-plugin(-N) placeholder that the agent renames for what it does.
+              const autoPlaced = !input.folder && Boolean(defaultPluginFolder);
               const word = path.basename(root).toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").replace(/^[0-9-]+/, "");
-              const name = PLUGIN_NAME.test(word) && word.length <= 40 && !catalog.document().entries.some((entry) => entry.command[0] === word) ? word : "my-plugin";
+              const takenCommands = new Set(catalog.document().entries.map((entry) => entry.command[0]));
+              const listEntry = catalog.get("plugin_list");
+              const takenPlugins = listEntry
+                ? new Set((((await listEntry.run({ all: true }, context)).data as { plugins?: { name: string }[] }).plugins ?? []).map((each) => each.name))
+                : new Set<string>();
+              const freeSlug = (candidate: string) => PLUGIN_NAME.test(candidate) && candidate.length <= 40 && candidate !== "plugin" && !takenCommands.has(candidate) && !takenPlugins.has(candidate);
+              const baseSlug = !autoPlaced && freeSlug(word) ? word : "my-plugin";
+              let name = baseSlug;
+              for (let number = 2; !freeSlug(name); number++) name = `${baseSlug.slice(0, 36)}-${number}`;
               for (const [file, text] of Object.entries({ ...prefixed(scaffold(name, { page: true, skill: false }), PLUGIN_FOLDER), [path.join(PROJECT_SKILLS, "ohmygame-plugin", "SKILL.md")]: pluginSkill(), ".gitignore": ".ohmygame/\n" })) {
                 await mkdir(path.dirname(path.join(root, file)), { recursive: true });
                 await writeFile(path.join(root, file), text);
               }
             }
-            if (input.autoName) await markUnnamed(root);
+            if (input.autoName || (!input.folder && Boolean(defaultPluginFolder))) await markUnnamed(root);
             const files = (await readdir(root)).filter((name) => name !== ".DS_Store").sort();
-            await remember(await realpath(root), true);
-            return { text: `Made ${shown}, ${start.summary}: ${files.join(", ")}.`, data: { root: await realpath(root), kind: input.kind, files } };
+            const realRoot = await realpath(root);
+            await remember(realRoot, true);
+            if (start.plugin) {
+              // The freshly generated scaffold has zero secrets, programs, or external `uses`: link it at once so its Dock preview and commands work out of the box.
+              const dev = catalog.get("plugin_dev");
+              if (dev) await dev.run({ folder: path.join(realRoot, PLUGIN_FOLDER) }, { ...context, cwd: realRoot }).catch((cause: unknown) => log(`plugin dev ${realRoot}: ${cause instanceof Error ? cause.message : String(cause)}`));
+            }
+            return { text: `Made ${shown}, ${start.summary}: ${files.join(", ")}.`, data: { root: realRoot, kind: input.kind, files } };
           }
           await copyTemplate(template!, root);
           // Named after its folder: the title is what a shared game is called.

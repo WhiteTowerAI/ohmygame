@@ -2,9 +2,10 @@
 // with a project command. Kept in <home>/projects.json; a project's own files
 // stay in its folder, so a folder moved away is only marked missing.
 import { existsSync } from "node:fs";
-import { mkdir, readdir, readFile, writeFile } from "node:fs/promises";
+import { mkdir, readdir, readFile, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { parseStored, replaceFile } from "../core/stored.ts";
+import { iconOf, MANIFEST, words, type Words } from "../plugins/manifest.ts";
 import { chosenCover, chosenIcon, chosenPlugin, chosenSymbol, PROJECT_FILE, readProjectSettings } from "./paths.ts";
 
 export interface ProjectRecord {
@@ -13,6 +14,13 @@ export interface ProjectRecord {
   lastUsedAt: string;
   /** Remembered from ohmygame.json so a moved or missing plugin project stays classified as a plugin project. */
   plugin?: true;
+}
+
+export interface ProjectPluginInfo {
+  name: string;
+  displayName?: Words;
+  description?: Words;
+  icon?: string;
 }
 
 export interface ProjectListing extends ProjectRecord {
@@ -27,6 +35,69 @@ export interface ProjectListing extends ProjectRecord {
   symbol?: { icon?: string; tone?: number };
   /** It makes a plugin: its ohmygame.json names the plugin's folder (a plugin project, `omg new --kind plugin`). */
   plugin?: true;
+  /** Metadata read from the plugin project's `omg-plugin.json` so rails and Plugins › Mine show its name and icon even when unlinked. */
+  pluginInfo?: ProjectPluginInfo;
+}
+
+interface CachedPluginInfo {
+  manifestMtimeMs: number;
+  iconPath?: string;
+  iconMtimeMs?: number;
+  value?: ProjectPluginInfo;
+}
+
+const MAX_PLUGIN_INFO_CACHE = 200;
+const pluginInfoCache = new Map<string, CachedPluginInfo>();
+
+async function readPluginInfo(pluginFolder: string): Promise<ProjectPluginInfo | undefined> {
+  const key = path.resolve(pluginFolder);
+  const manifestFile = path.join(key, MANIFEST);
+  const manifestStat = await stat(manifestFile).catch(() => undefined);
+  if (!manifestStat?.isFile()) {
+    pluginInfoCache.delete(key);
+    return undefined;
+  }
+  const cached = pluginInfoCache.get(key);
+  if (cached && cached.manifestMtimeMs === manifestStat.mtimeMs) {
+    if (!cached.iconPath) return cached.value;
+    const iconStat = await stat(path.resolve(key, cached.iconPath)).catch(() => undefined);
+    if ((iconStat?.isFile() ? iconStat.mtimeMs : undefined) === cached.iconMtimeMs) return cached.value;
+  }
+  let raw: Record<string, unknown> | undefined;
+  try {
+    const parsed = JSON.parse(await readFile(manifestFile, "utf8"));
+    if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) raw = parsed as Record<string, unknown>;
+  } catch {
+    // Broken JSON mid-edit simply omits pluginInfo until valid again.
+  }
+  if (!raw) {
+    pluginInfoCache.set(key, { manifestMtimeMs: manifestStat.mtimeMs });
+    return undefined;
+  }
+  const name = typeof raw.name === "string" && raw.name.trim() ? raw.name.trim().slice(0, 60) : path.basename(key);
+  const displayName = words(raw.displayName, 60);
+  const description = words(raw.description, 500);
+  const iconPath = typeof raw.icon === "string" && raw.icon.trim() ? raw.icon.trim() : undefined;
+  const iconStat = iconPath ? await stat(path.resolve(key, iconPath)).catch(() => undefined) : undefined;
+  const icon = iconPath ? await iconOf(key, { icon: iconPath }) : undefined;
+  const value: ProjectPluginInfo = {
+    name,
+    ...(displayName ? { displayName } : {}),
+    ...(description ? { description } : {}),
+    ...(icon ? { icon } : {}),
+  };
+  pluginInfoCache.delete(key);
+  pluginInfoCache.set(key, {
+    manifestMtimeMs: manifestStat.mtimeMs,
+    ...(iconPath ? { iconPath, iconMtimeMs: iconStat?.isFile() ? iconStat.mtimeMs : undefined } : {}),
+    value,
+  });
+  while (pluginInfoCache.size > MAX_PLUGIN_INFO_CACHE) {
+    const oldest = pluginInfoCache.keys().next().value;
+    if (oldest === undefined) break;
+    pluginInfoCache.delete(oldest);
+  }
+  return value;
 }
 
 const FILE = "projects.json";
@@ -112,11 +183,22 @@ export class ProjectRegistry {
       records.map(async (record) => {
         const missing = !existsSync(path.join(record.root, PROJECT_FILE));
         const settings = missing ? undefined : await readProjectSettings(record.root);
-        const cover = missing ? undefined : ((await chosenCover(record.root, settings)) ?? (await latestShot(record.root)));
+        const pluginFolder = missing ? undefined : await chosenPlugin(record.root, settings);
+        const plugin = missing ? Boolean(record.plugin) : Boolean(pluginFolder);
+        const cover = missing ? undefined : ((await chosenCover(record.root, settings)) ?? (plugin ? undefined : await latestShot(record.root)));
         const icon = missing ? undefined : await chosenIcon(record.root, settings);
         const symbol = missing ? undefined : await chosenSymbol(record.root, settings);
-        const plugin = missing ? Boolean(record.plugin) : await chosenPlugin(record.root, settings);
-        return { ...record, name: path.basename(record.root), missing, ...(cover ? { cover } : {}), ...(icon ? { icon } : {}), ...(symbol ? { symbol } : {}), ...(plugin ? { plugin: true as const } : {}) };
+        const pluginInfo = pluginFolder ? await readPluginInfo(pluginFolder) : undefined;
+        return {
+          ...record,
+          name: path.basename(record.root),
+          missing,
+          ...(cover ? { cover } : {}),
+          ...(icon ? { icon } : {}),
+          ...(symbol ? { symbol } : {}),
+          ...(plugin ? { plugin: true as const } : {}),
+          ...(pluginInfo ? { pluginInfo } : {}),
+        };
       }),
     );
   }

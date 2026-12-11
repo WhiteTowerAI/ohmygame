@@ -158,7 +158,7 @@ A plugin is a folder with \`omg-plugin.json\` at its top. Installed, its entries
 
 - \`name\`: lowercase words joined by \`-\`; the first word of its commands. Name it for what it does.
 - \`minAppVersion\`: the oldest OhMyGame it runs on, such as \`"0.1.0"\`; raise it when relying on newer capabilities.
-- \`displayName\`, \`version\`, \`description\` (one sentence), \`icon\` (an .svg, .png or .webp in the folder, up to 64 KB),
+- \`displayName\`, \`version\`, \`description\` (one sentence), \`icon\` (\`"assets/icon.svg"\` — always craft a crisp self-contained SVG \`viewBox="0 0 24 24"\` under 4 KB on a filled rounded tile \`<rect x="2" y="2" width="20" height="20" rx="5" fill="..."/>\` with a high-contrast geometric mark legible in both light and dark themes, no external URLs or \`<text>\` fonts),
   \`categories\` (engine, gateway, art, 3d, audio, video, design, story, templates, testing, publishing, online,
   workflow, integration, agent, theme, learning).
 - Text people read (\`displayName\`, \`description\`, \`about\`, page \`title\`, \`try\` — up to 3 example chat requests) is English, or language → text
@@ -250,7 +250,7 @@ All components honour \`[hidden]\`, and boolean states (\`disabled\`, \`busy\`, 
   - Text & status: \`--color-text\`, \`--color-text-secondary\`, \`--color-text-tertiary\`, \`--color-ink\` & \`--color-on-ink\`, \`--color-link\`, \`--color-accent\` & \`--color-on-accent\`, \`--color-success\`, \`--color-warning\`, \`--color-danger\`.
   - Type, radius & space: \`--font-sans\`, \`--font-mono\`, \`--text-xs\` (11px), \`--text-sm\` (12px), \`--text-md\` (13px), \`--text-lg\` (15px), \`--radius-sm\` (6px), \`--radius-md\` (8px), \`--radius-lg\` (12px), \`--space-1..4,6\` (4, 8, 12, 16, 24px).
 
-A page's own chat with the person's agent: \`chat_start\` and \`chats\` (in \`uses\`) give it chats of its own; \`chat_send\` (\`{ chat, text, images? }\`) waits for the turn and \`chat_show\` reads it. This Skill and the files in \`plugin/\` are all a plugin needs: don't look for OhMyGame's own source or its \`node_modules\`.
+A page's own chat with the person's agent: \`chat_start\` and \`chats\` (in \`uses\`) give it chats of its own; \`chat_send\` (\`{ chat, text, images? }\`) waits for the turn and \`chat_show\` reads it. \`node_modules/\` is excluded when publishing—bundle any third-party runtime code into \`plugin/\` (and instantiate Workers from \`Blob\` URLs since pages run in originless iframes). This Skill and the files in \`plugin/\` are all a plugin needs: don't look for OhMyGame's own source or its \`node_modules\`.
 
 ## Starter files (\`omg plugin new --page\`)
 
