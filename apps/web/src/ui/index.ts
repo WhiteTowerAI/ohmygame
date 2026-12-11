@@ -22,7 +22,7 @@ export {
   Textarea,
 } from "./form.js";
 export type { InputProps, SelectOption } from "./form.js";
-export { MediaTile } from "./media.js";
+export { MediaTile, PIXEL_ART } from "./media.js";
 export {
   CommandMenu,
   ContextMenu,

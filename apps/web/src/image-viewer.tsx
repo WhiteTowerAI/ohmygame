@@ -10,7 +10,7 @@ import { fileUrl, projectClient } from "./engine.ts";
 import { type MediaTool, runTool } from "./media-tools.ts";
 import { Copy, Download, Spinner } from "./icons.ts";
 import { t } from "./i18n.ts";
-import { Button, Dialog, IconButton, Input, Select, useToast } from "./ui/index.ts";
+import { Button, Dialog, IconButton, Input, PIXEL_ART, Select, useToast } from "./ui/index.ts";
 
 type Area = { left: number; top: number; width: number; height: number };
 type Point = { x: number; y: number };
@@ -31,8 +31,6 @@ const GRIDS = [
   [4, 4],
   [4, 1],
 ] as const;
-/** A picture this small (its longer side) is drawn with sharp pixels when made larger: sprites are usually pixel art. */
-const PIXEL_ART = 256;
 /** The engine cuts at most this many pieces (image/crop.ts). */
 const MAX_PIECES = 50;
 
