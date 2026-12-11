@@ -672,7 +672,7 @@ function Workspace({ project, projects, paid }: { project: ProjectInfo; projects
     ),
     chat: () => <ChatPane state={chat} input={chatInputNode} onOpenFile={openFile} />,
     game: () => (
-      <GamePanel title={project.name} preview={noPage ? undefined : preview} empty={noPage} reloads={reloads} size={gameSize} error={previewError} onRetry={() => void loadPreview()} crash={gameError} onCrashClose={() => setGameError(undefined)} onFix={askToFix} frame={gameFrame} picking={picking} {...(makerPage ? { onMaker: () => show(`plugin:${makerPage.plugin}:${makerPage.id}`) } : {})} />
+      <GamePanel title={projectDisplayName(project)} preview={noPage ? undefined : preview} empty={noPage} reloads={reloads} size={gameSize} error={previewError} onRetry={() => void loadPreview()} crash={gameError} onCrashClose={() => setGameError(undefined)} onFix={askToFix} frame={gameFrame} picking={picking} {...(makerPage ? { onMaker: () => show(`plugin:${makerPage.plugin}:${makerPage.id}`) } : {})} />
     ),
     canvas: () => (
       <Suspense fallback={<Loading />}>
@@ -926,7 +926,7 @@ function Workspace({ project, projects, paid }: { project: ProjectInfo; projects
                 items={projectMenu.menu}
                 trigger={(props) => (
                   <button {...props} type="button" className="project-name" title={project.root}>
-                    <span>{pluginProject ? ownPluginTitle : project.name}</span>
+                    <span>{pluginProject ? ownPluginTitle : projectDisplayName(project)}</span>
                     <ChevronDown size="xs" aria-hidden="true" />
                   </button>
                 )}

@@ -1702,27 +1702,23 @@ describe("with the engine", () => {
     }
   });
 
-  test("a project made with --auto-name takes the name its first chat message gives", () => {
+  test("a project made with --auto-name decouples its display title in ohmygame.json from its folder name", () => {
     expect(run({ home, cwd: home }, ["new", "to-name", "--auto-name"]).code).toBe(0);
     const game = path.join(home, "to-name");
-    expect(existsSync(path.join(game, ".ohmygame/unnamed"))).toBe(true);
+    expect(JSON.parse(readFileSync(path.join(game, "ohmygame.json"), "utf8"))).toMatchObject({ title: "Untitled Project" });
     expect(run({ home, cwd: game }, ["chat", "send", "a space game, call it Star Dodge"]).stdout).toContain("You said:");
-    // Renamed once the turn has ended: the folder, index.html's title, and the project's place on the list.
-    const named = path.join(home, "Star Dodge");
-    for (let tries = 0; tries < 100 && !existsSync(named); tries++) pause(50);
-    expect(existsSync(game)).toBe(false);
-    expect(readFileSync(path.join(named, "index.html"), "utf8")).toContain("<title>Star Dodge</title>");
-    expect(existsSync(path.join(named, ".ohmygame/unnamed"))).toBe(false);
-    expect(run({ home }, ["project", "list"]).stdout).toContain(`Star Dodge  ${named}`);
-    expect(run({ home, cwd: named }, ["chat", "show"]).stdout).toMatch(/You \[\d+\]: a space game, call it Star Dodge/);
-    // Only the first message names it, and a message without a goal leaves the name as it is.
-    expect(run({ home, cwd: home }, ["new", "name-kept", "--kind", "assets", "--auto-name"]).code).toBe(0);
-    const kept = path.join(home, "name-kept");
-    expect(run({ home, cwd: kept }, ["chat", "send", "hello"]).code).toBe(0);
-    expect(run({ home, cwd: kept }, ["chat", "send", "now call it Other"]).code).toBe(0);
-    pause(300);
-    expect(existsSync(kept)).toBe(true);
-    expect(existsSync(path.join(kept, ".ohmygame/unnamed"))).toBe(false);
+    // Folder stays stable (never moved); ohmygame.json carries the display title shown on the projects list.
+    expect(existsSync(game)).toBe(true);
+    expect(JSON.parse(readFileSync(path.join(game, "ohmygame.json"), "utf8"))).toMatchObject({ title: "Star Dodge" });
+    expect(run({ home }, ["project", "list"]).stdout).toContain(`Star Dodge  ${game}`);
+    expect(run({ home, cwd: game }, ["chat", "show"]).stdout).toMatch(/You \[\d+\]: a space game, call it Star Dodge/);
+    // Once a real title is set, a later message leaves it untouched; `omg project title` updates or clears it in place.
+    expect(run({ home, cwd: game }, ["chat", "send", "now call it Other"]).code).toBe(0);
+    expect(JSON.parse(readFileSync(path.join(game, "ohmygame.json"), "utf8"))).toMatchObject({ title: "Star Dodge" });
+    expect(run({ home, cwd: game }, ["project", "title", "Orbit Drift"]).stdout).toContain("Title set to Orbit Drift.");
+    expect(run({ home, cwd: game }, ["project", "title"]).stdout).toContain("Title: Orbit Drift");
+    expect(run({ home, cwd: game }, ["project", "title", "--clear"]).stdout).toContain("showing folder name to-name");
+    expect(JSON.parse(readFileSync(path.join(game, "ohmygame.json"), "utf8")).title).toBeUndefined();
   });
 
   test("the Blender plugin's template plays its model without Blender", () => {

@@ -133,6 +133,7 @@ const zhCN: typeof en = {
     noMatch: "没有和“{{query}}”匹配的项目",
     empty: "还没有项目。在首页选一种开始。",
     missing: "文件夹不见了",
+    untitled: "未命名项目",
     generating: "{{count}} 个正在生成",
     selectProject: "选择 {{name}}",
     selectionActions: "已选项目",

@@ -5,7 +5,7 @@
 import { useRef, useState } from "react";
 import { ConfirmRequired, type EngineClient } from "@omg/client";
 import { inShell, shellInvoke } from "../appearance.ts";
-import { engine, type Project, projectClient, upload } from "../engine.ts";
+import { engine, type Project, projectClient, projectDisplayName, upload } from "../engine.ts";
 import { language, t } from "../i18n.ts";
 import { Check, ChevronDown, ChevronLeft, ChevronRight, FolderOpen, Search, Skill as SkillMark, Spinner } from "../icons.ts";
 import { Alert, Button, Checkbox, Dialog, DropdownMenu, Empty, Field, Input, type MenuEntry, Select, Skeleton } from "../ui/index.ts";
@@ -324,7 +324,7 @@ function InstallMenu({ sources, label, title, installed, projects, onInstalled }
   };
   const where: MenuEntry[] = [
     { label: t("skills.everyProject"), onSelect: () => void run({ scope: "global" }) },
-    ...(projects.length ? ["separator" as const, ...projects.map((project) => ({ label: project.name, onSelect: () => void run({ scope: "project", root: project.root }) }))] : []),
+    ...(projects.length ? ["separator" as const, ...projects.map((project) => ({ label: projectDisplayName(project), onSelect: () => void run({ scope: "project", root: project.root }) }))] : []),
   ];
   return (
     <div className="skills-open-install">
@@ -607,7 +607,7 @@ export function AddSkill({ from, projects, onClose, onInstalled }: { from: "gith
             </div>
           ) : null}
           <Field label={t("skillAdd.to")}>
-            {({ id }) => <Select id={id} label={t("skillAdd.to")} value={place} disabled={busy} onChange={setPlace} options={[{ value: "global", label: t("skills.everyProject") }, ...choices.map((project) => ({ value: project.root, label: project.name }))]} />}
+            {({ id }) => <Select id={id} label={t("skillAdd.to")} value={place} disabled={busy} onChange={setPlace} options={[{ value: "global", label: t("skills.everyProject") }, ...choices.map((project) => ({ value: project.root, label: projectDisplayName(project) }))]} />}
           </Field>
         </form>
       )}

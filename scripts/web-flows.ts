@@ -172,16 +172,16 @@ try {
   if (path.dirname(realpathSync(path.join(work, "my-game"))) !== realpathSync(work)) throw new Error("The project isn't beside the others");
   await page.screenshot({ path: path.join(out, "new-web-game.png") });
   step("A kind's card opens the new project dialog; Blank project makes that kind beside the others and opens it, the chat asking for that kind of game (dark, light)");
-  // From the dialog with a message (the rail's + opens it on the kind used last): the next free name, then the first
-  // message names it (the fake agent takes what follows "call it"), and the page opens in the new folder.
+  // From the dialog with a message (the rail's + opens it on the kind used last): keeps its stable folder (`my-game-2`)
+  // and updates its display title in `ohmygame.json` live when the agent sets it.
   await page.click(".project-rail .sidebar-app-new");
   await page.fill(".new-game-dialog textarea", "a little racing game, call it second");
   await page.keyboard.press("Enter");
-  await page.waitForURL(/\/p\/second$/);
+  await page.waitForURL(/\/p\/my-game-2$/);
   if (!existsSync(path.join(work, "my-game"))) throw new Error("The dialog's project took my-game's folder");
   await page.waitForSelector(".project-name:has-text('second')");
-  if (!readFileSync(path.join(work, "second/index.html"), "utf8").includes("<title>second</title>")) throw new Error("The game's title didn't take the name");
-  step("The first message names the project: its folder and title, and the page follows");
+  if (JSON.parse(readFileSync(path.join(work, "my-game-2/ohmygame.json"), "utf8")).title !== "second") throw new Error("ohmygame.json didn't take the project title");
+  step("The project keeps its stable folder while its ohmygame.json display title updates live");
   await page.click(".dock-area-left button[aria-label=Maximize]");
   await page.locator(".dock-area-center").waitFor({ state: "hidden" });
   await page.click(".dock-area-left button[aria-label=Restore]");
@@ -189,7 +189,7 @@ try {
   step("Maximize fills the page with the chat; Restore brings the game back");
   // Panels drag between four areas, as OhMyGame's: the Game tab to the right side, which a drag shows; the game
   // keeps running, the page remembers it, and the tab's menu puts the default back.
-  const secondPreview = omg(["preview"], path.join(work, "second"));
+  const secondPreview = omg(["preview"], path.join(work, "my-game-2"));
   const secondFrame = () => page.frames().find((frame) => frame.url().startsWith(secondPreview));
   for (let tries = 0; !secondFrame() && tries < 50; tries++) await page.waitForTimeout(100);
   await secondFrame()!.evaluate("window.notMoved = true");
@@ -235,7 +235,7 @@ try {
   await page.click(".dock-area-center button[aria-label=Maximize]");
   await page.locator(".dock-area-left").waitFor({ state: "hidden" });
   if (await page.locator(".floating-chat").count()) throw new Error("Maximized game still shows a floating chat overlay");
-  omg(["chat", "send", "ask before writing", "--wait", "0"], path.join(work, "second"));
+  omg(["chat", "send", "ask before writing", "--wait", "0"], path.join(work, "my-game-2"));
   await page.locator(".project-chat-pill:has-text('Needs input')").waitFor();
   await page.click(".project-chat-pill");
   await page.locator(".dock-area-left").waitFor();
@@ -393,7 +393,7 @@ try {
   {
     // The Browser panel shows the project's tab of the engine's browser. The tab opening (an agent's call here) brings
     // the panel in beside the game; the person then opens a page from the address bar.
-    const project = realpathSync(path.join(work, "second"));
+    const project = realpathSync(path.join(work, "my-game-2"));
     const game = omg(["preview"], project);
     execFileSync(omgBinary, ["browser", "open", game], { cwd: project, env, encoding: "utf8" });
     await page.waitForSelector(".dock-area-center [role=tab]:has-text('Browser')");
@@ -416,7 +416,7 @@ try {
 
   // A recorded run, as the agent's AI playtest makes one (`omg play --record`): the Playtest panel updates live without
   // reloading, shows the recording above all its screenshots, and lets the person switch between kept runs.
-  omg(["play", "--record", "--step", "wait 1500", "--step", "shot", "--step", "wait 500", "--step", "shot"], path.join(work, "second"));
+  omg(["play", "--record", "--step", "wait 1500", "--step", "shot", "--step", "wait 500", "--step", "shot"], path.join(work, "my-game-2"));
   await page.waitForSelector(".playtest-video", { timeout: 60_000 });
   await page.waitForFunction(`(() => { const video = document.querySelector(".playtest-video"); return video && video.readyState >= 1 && Number.isFinite(video.duration) && video.duration > 1; })()`, undefined, { timeout: 10_000 });
   if (await page.locator(".playtest-head button:has-text('Record')").count()) throw new Error("The Playtest panel still has Record");
@@ -856,7 +856,7 @@ try {
   }
   step("Chat: a turn that ends on an error is a card with Try again and the agent's words behind Details; at a usage limit it offers to continue when it resets (dark, light); stopped before work it says so");
 
-  const todo = path.join(work, "second", "notes", "todo.txt");
+  const todo = path.join(work, "my-game-2", "notes", "todo.txt");
   const turnsBeforeWrite = await page.locator(".agent-turn").count();
   await page.fill(field, "write notes/todo.txt buy milk");
   await page.press(field, "Enter");
@@ -908,7 +908,7 @@ try {
   await page.emulateMedia({ colorScheme: "light" });
   step("Chat: a changed file opens to what the turn did to it, line by line (light, dark, phone)");
 
-  omg(["chat", "send", "from the terminal"], path.join(work, "second"));
+  omg(["chat", "send", "from the terminal"], path.join(work, "my-game-2"));
   await page.waitForSelector("text=You said: from the terminal");
   step("Chat: a message sent with omg chat shows up live");
 
@@ -934,12 +934,12 @@ try {
   // The network drops: the engine ends the streams (Playwright's offline mode leaves a local one open), and a message
   // goes before the tabs are back.
   omg(["test", "drop-events"]);
-  omg(["chat", "send", "while offline"], path.join(work, "second"));
+  omg(["chat", "send", "while offline"], path.join(work, "my-game-2"));
   await once("You said: while offline");
   for (const [tab, urls] of streams) if (!urls.some((url) => !url.endsWith("since=0"))) throw new Error(`${tab === page ? "The first" : "The second"} tab didn't come back from where it was`);
   await page.fill(field, "half written");
   omg(["stop"]);
-  omg(["chat", "send", "after the restart"], path.join(work, "second"));
+  omg(["chat", "send", "after the restart"], path.join(work, "my-game-2"));
   await once("You said: after the restart");
   await once("You said: while offline");
   if ((await page.inputValue(field)) !== "half written") throw new Error("What was typed went when the engine restarted");
@@ -1050,7 +1050,7 @@ try {
   await deleteButton.click();
   await archivedRow.waitFor({ state: "detached" });
   await history.locator("text=No archived conversations").waitFor();
-  if (omg(["chat", "list", "--archived"], path.join(work, "second")) !== "No archived chats.") throw new Error("Delete for good left the chat");
+  if (omg(["chat", "list", "--archived"], path.join(work, "my-game-2")) !== "No archived chats.") throw new Error("Delete for good left the chat");
   await history.locator("button[aria-label='Back to conversations']").click();
   // What the agent is told: OhMyGame's instructions, the person's own (none yet), its Skills and MCP servers.
   await history.locator("button:has-text(\"This conversation's instructions\")").click();
@@ -1075,7 +1075,7 @@ try {
 
   {
     // Eight chats or more: the history has a search, by title. Made here from the terminal and gone again after.
-    const project = path.join(work, "second");
+    const project = path.join(work, "my-game-2");
     const titles = ["Level 1 layout", "Level 2 layout", "Level 3 layout", "Boss fight", "Title screen", "Sound pass", "Save slots", "Pause menu"];
     const made = titles.map((title) => {
       const id = JSON.parse(omg(["chat", "start", "--json"], project)).result.data.id as string;
@@ -1136,7 +1136,7 @@ try {
   }
 
   // The file history: every turn kept; an old one (made 40 days old here) cleared after seeing what it takes.
-  const checkpoints = path.join(work, "second", ".ohmygame", "checkpoints");
+  const checkpoints = path.join(work, "my-game-2", ".ohmygame", "checkpoints");
   const turnFiles = readdirSync(checkpoints).filter((name) => name.endsWith(".json")).sort();
   const oldest = path.join(checkpoints, turnFiles[0]!);
   writeFileSync(oldest, JSON.stringify({ ...JSON.parse(readFileSync(oldest, "utf8")), createdAt: new Date(Date.now() - 40 * 86_400_000).toISOString() }));
@@ -1199,11 +1199,11 @@ try {
   await scheduled.hover();
   await scheduled.locator("button[aria-label='Remove scheduled message']").click();
   await scheduled.waitFor({ state: "detached" });
-  if (omg(["chat", "show"], path.join(work, "second")).includes("Later [")) throw new Error("A removed scheduled message is still set");
+  if (omg(["chat", "show"], path.join(work, "my-game-2")).includes("Later [")) throw new Error("A removed scheduled message is still set");
   step("Chat: /later sets a message to go later, listed above the box (light, dark, phone); a time it can't read is said; Edit puts the command back, Remove takes it out");
 
   // The canvas: Next writes it and runs its nodes (Codex Image through test/fixtures/fake-codex.ts).
-  const second = path.join(work, "second");
+  const second = path.join(work, "my-game-2");
   const boardOf = () => JSON.parse(omg(["canvas", "board", "--json"], second)).result.data as { board?: { nodes: { id: string; type: string; title?: string; position: { x: number; y: number }; data: Record<string, unknown> }[]; edges: unknown[] } };
   const until = async (done: () => boolean, message: string) => {
     for (let tries = 0; tries < 50 && !done(); tries++) await page.waitForTimeout(100);
@@ -1589,7 +1589,7 @@ try {
   await (await chooser).setFiles(path.join(work, "crate.png"));
   await page.locator(".react-flow__node:has-text('crate')").waitFor();
   if (boardOf().board!.nodes.length !== nodesBefore + 2) throw new Error("The files didn't become two nodes");
-  if (!existsSync(path.join(work, "second/.ohmygame/media/imported/crate.png"))) throw new Error("The picture wasn't copied into the project");
+  if (!existsSync(path.join(work, "my-game-2/.ohmygame/media/imported/crate.png"))) throw new Error("The picture wasn't copied into the project");
   await page.screenshot({ path: path.join(out, "canvas-import.png") });
   await page.locator(".canvas-toolbar button[aria-label=Undo]").click();
   await page.locator(".react-flow__node:has-text('crate')").waitFor({ state: "detached" });
@@ -1682,7 +1682,7 @@ try {
   step("Chat: the open canvas board and its selected nodes go with a message as a chip; × takes it off until the selection changes or a node is clicked; closing the canvas drops it");
 
   // A sound beside the generated pictures, so there are kinds to pick between.
-  writeFileSync(path.join(work, "second/jump.wav"), "RIFF");
+  writeFileSync(path.join(work, "my-game-2/jump.wav"), "RIFF");
   await openPanel(page, "Assets");
   await page.waitForSelector(".assets-toolbar [role=tab]:has-text('Audio')");
   await page.click(".assets-toolbar [role=tab]:has-text('Audio')");
@@ -1694,7 +1694,7 @@ try {
   await page.click("text=jump.wav", { button: "right" });
   await page.click(`[role=menuitem]:has-text('${process.platform === "darwin" ? "Show in Finder" : "Show in folder"}')`);
   for (let wait = 0; !existsSync(path.join(work, "revealed.txt")) && wait < 50; wait++) await page.waitForTimeout(100);
-  if (!readFileSync(path.join(work, "revealed.txt"), "utf8").includes("second")) throw new Error("Show in Finder didn't show the file");
+  if (!readFileSync(path.join(work, "revealed.txt"), "utf8").includes("my-game-2")) throw new Error("Show in Finder didn't show the file");
   await page.screenshot({ path: path.join(out, "assets-filtered.png") });
   step("Assets: the kinds and the search narrow the list; Show in Finder shows the file");
 
@@ -1702,7 +1702,7 @@ try {
   await page.click("text=crate.png", { button: "right" });
   await page.click("[role=menuitem]:has-text('Set as icon')");
   await page.waitForSelector(".project-rail img[src*='crate.png']");
-  if (JSON.parse(readFileSync(path.join(work, "second/ohmygame.json"), "utf8")).icon !== ".ohmygame/media/imported/crate.png") throw new Error("The icon isn't in ohmygame.json");
+  if (JSON.parse(readFileSync(path.join(work, "my-game-2/ohmygame.json"), "utf8")).icon !== ".ohmygame/media/imported/crate.png") throw new Error("The icon isn't in ohmygame.json");
   await page.waitForSelector(".assets .ui-media-badge:has-text('Icon')");
   await page.click("text=crate.png", { button: "right" });
   await page.click("[role=menuitem]:has-text('Remove icon')");
@@ -1731,7 +1731,7 @@ try {
   await page.keyboard.press("Enter");
   await page.fill(".assets-search input", "box");
   await page.waitForSelector(".assets .ui-media:has-text('box.png')");
-  if (!existsSync(path.join(work, "second/.ohmygame/media/imported/box.png"))) throw new Error("Rename didn't rename the file");
+  if (!existsSync(path.join(work, "my-game-2/.ohmygame/media/imported/box.png"))) throw new Error("Rename didn't rename the file");
   await page.click("text=box.png", { button: "right" });
   await page.click("[role=menuitem]:has-text('Delete')");
   await page.click(".ui-dialog button:has-text('Delete')");
@@ -1781,14 +1781,14 @@ try {
   await stockFrame.locator("#done:has-text('Added moss-gem.png')").waitFor();
   await openPanel(page, "Assets");
   await page.waitForSelector(".assets .ui-media:has-text('moss-gem.png')");
-  if (!readFileSync(path.join(work, "second/CREDITS.md"), "utf8").includes("`.ohmygame/media/plugins/stock/moss-gem.png`: moss-gem.png by Ada, CC BY 4.0")) throw new Error("The credit isn't in CREDITS.md");
+  if (!readFileSync(path.join(work, "my-game-2/CREDITS.md"), "utf8").includes("`.ohmygame/media/plugins/stock/moss-gem.png`: moss-gem.png by Ada, CC BY 4.0")) throw new Error("The credit isn't in CREDITS.md");
   omg(["plugin", "remove", "stock", "--yes"]);
   step("Assets: stays project-only (no source tabs); a plugin panel saves a credited asset into project media and CREDITS.md");
 
   // A video to trim: the playtest's recording (WebM), copied into the game.
   const recordings = execFileSync("find", [work, "-name", "recording.webm", "-path", "*/.ohmygame/*"], { encoding: "utf8" }).trim().split("\n").filter(Boolean);
   if (!recordings.length) throw new Error("No playtest recording to trim");
-  copyFileSync(recordings[0]!, path.join(work, "second/clip.webm"));
+  copyFileSync(recordings[0]!, path.join(work, "my-game-2/clip.webm"));
   // Its tile shows its first frame.
   await page.waitForSelector(".assets .ui-media:has-text('clip.webm') video");
   await page.waitForTimeout(300);
@@ -1806,7 +1806,7 @@ try {
   await page.emulateMedia({ colorScheme: "light" });
   await page.getByRole("button", { name: "Save as new video" }).click();
   await page.waitForSelector("text=Saved clip (trimmed).webm", { timeout: 60_000 });
-  const trimmed = readFileSync(path.join(work, "second/clip (trimmed).webm"));
+  const trimmed = readFileSync(path.join(work, "my-game-2/clip (trimmed).webm"));
   if (trimmed.readUInt32BE(0) !== 0x1a45dfa3) throw new Error("The trimmed video isn't WebM");
   if (existsSync(path.join(work, "home", "uploads")) && readdirSync(path.join(work, "home", "uploads")).length) throw new Error("The trimmed video's upload was left behind");
   step("Assets: a video opens where it can be trimmed; the kept part is encoded in the page and saved beside it as WebM (light, dark)");
@@ -1820,7 +1820,7 @@ try {
   await page.screenshot({ path: path.join(out, "video-trim-code.png") });
   await page.fill(".file-filter input", "");
   // A video node on the canvas: its trim button, and the kept part as a node beside it.
-  omg(["canvas", "import", "clip.webm"], path.join(work, "second"));
+  omg(["canvas", "import", "clip.webm"], path.join(work, "my-game-2"));
   await openPanel(page, "Canvas");
   await page.waitForSelector(".canvas-node-trim");
   const videos = await page.locator(".canvas-media-node video").count();
@@ -1830,7 +1830,7 @@ try {
   await page.keyboard.press("ArrowLeft");
   await page.getByRole("button", { name: "Save as new video" }).click();
   await page.waitForFunction(`document.querySelectorAll(".canvas-media-node video").length === ${videos + 1}`, undefined, { timeout: 60_000 });
-  if (!existsSync(path.join(work, "second/clip (trimmed) 2.webm"))) throw new Error("The canvas's trim wasn't saved beside the video");
+  if (!existsSync(path.join(work, "my-game-2/clip (trimmed) 2.webm"))) throw new Error("The canvas's trim wasn't saved beside the video");
   await page.waitForTimeout(600);
   await page.screenshot({ path: path.join(out, "video-trim-canvas.png") });
   // A phone has no WebCodecs over the network, but here it does: the dialog fits.
@@ -1851,8 +1851,8 @@ try {
     const data = new Uint8Array(96 * 64 * 4);
     const colors = [[230, 80, 70], [80, 200, 120], [70, 120, 230], [240, 200, 60]];
     for (let y = 0; y < 64; y++) for (let x = 0; x < 96; x++) data.set([...colors[(y < 32 ? 0 : 2) + (x < 48 ? 0 : 1)]!, 255], (y * 96 + x) * 4);
-    await writePicture(path.join(work, "second/sheet.png"), { width: 96, height: 64, data });
-    omg(["canvas", "import", "sheet.png"], path.join(work, "second"));
+    await writePicture(path.join(work, "my-game-2/sheet.png"), { width: 96, height: 64, data });
+    omg(["canvas", "import", "sheet.png"], path.join(work, "my-game-2"));
     await openPanel(page, "Canvas");
     const sheetNode = page.locator(".canvas-media-node", { has: page.locator("img[src*='sheet.png']") });
     await sheetNode.waitFor();
@@ -1879,7 +1879,7 @@ try {
     await page.emulateMedia({ colorScheme: "light" });
     await page.getByRole("button", { name: "Apply crop" }).click();
     await page.waitForFunction(`document.querySelectorAll(".canvas-media-node img").length === ${before + 1}`, undefined, { timeout: 30_000 });
-    const crop = readFileSync(path.join(work, "second/sheet-crop.png"));
+    const crop = readFileSync(path.join(work, "my-game-2/sheet-crop.png"));
     if (crop.readUInt32BE(16) !== 48 || crop.readUInt32BE(20) !== 32) throw new Error(`The crop is ${crop.readUInt32BE(16)}×${crop.readUInt32BE(20)}, not 48×32`);
 
     await openSheet();
@@ -1889,7 +1889,7 @@ try {
     await page.screenshot({ path: path.join(out, "image-grid.png") });
     await page.getByRole("button", { name: "Split into 4" }).click();
     await page.waitForFunction(`document.querySelectorAll(".canvas-media-node img").length === ${before + 5}`, undefined, { timeout: 30_000 });
-    for (const piece of [1, 2, 3, 4]) if (readFileSync(path.join(work, `second/sheet-${piece}.png`)).readUInt32BE(16) !== 48) throw new Error(`Piece ${piece} isn't 48 wide`);
+    for (const piece of [1, 2, 3, 4]) if (readFileSync(path.join(work, `my-game-2/sheet-${piece}.png`)).readUInt32BE(16) !== 48) throw new Error(`Piece ${piece} isn't 48 wide`);
     await page.waitForTimeout(600);
     await page.screenshot({ path: path.join(out, "image-grid-canvas.png") });
 
@@ -1904,14 +1904,14 @@ try {
     // Tools for a picture, in the viewer and on the node's menu: a blue sprite on magenta loses the magenta.
     const sprite = new Uint8Array(32 * 32 * 4);
     for (let pixel = 0; pixel < 32 * 32; pixel++) sprite.set(pixel % 32 >= 8 && pixel % 32 < 24 && pixel >= 256 && pixel < 768 ? [30, 60, 220, 255] : [255, 0, 255, 255], pixel * 4);
-    await writePicture(path.join(work, "second/sprite.png"), { width: 32, height: 32, data: sprite });
-    omg(["canvas", "import", "sprite.png"], path.join(work, "second"));
+    await writePicture(path.join(work, "my-game-2/sprite.png"), { width: 32, height: 32, data: sprite });
+    omg(["canvas", "import", "sprite.png"], path.join(work, "my-game-2"));
     const spriteNode = page.locator(".canvas-media-node", { has: page.locator("img[src*='sprite.png']") }).first();
     await spriteNode.waitFor();
     await spriteNode.locator("button[aria-label^='Open']").click();
     await page.getByRole("button", { name: "Remove background" }).click();
     await page.waitForFunction(`document.querySelectorAll(".canvas-media-node img").length === ${before + 7}`, undefined, { timeout: 30_000 });
-    if (!existsSync(path.join(work, "second/sprite-cutout.png"))) throw new Error("Remove background wrote no sprite-cutout.png");
+    if (!existsSync(path.join(work, "my-game-2/sprite-cutout.png"))) throw new Error("Remove background wrote no sprite-cutout.png");
     await spriteNode.click({ button: "right" });
     await page.click("[role=menuitem]:has-text('Remove background')");
     await page.waitForFunction(`document.querySelectorAll(".canvas-media-node img").length === ${before + 8}`, undefined, { timeout: 30_000 });
@@ -1920,7 +1920,7 @@ try {
 
   {
     // The Design panel: the canvas's documents, read with an outline, made the main design, quoted, sent and edited.
-    const second = path.join(work, "second");
+    const second = path.join(work, "my-game-2");
     const waitUntil = async (done: () => boolean | Promise<boolean>, message: string) => {
       for (let tries = 0; tries < 50; tries++) {
         if (await done()) return;
@@ -2308,11 +2308,11 @@ try {
   await page.goto(back);
   await openPanel(page, "Notes");
   const panel = page.frameLocator("iframe.plugin-panel");
-  await panel.locator("#own:has-text('Hello from second')").waitFor();
+  await panel.locator("#own:has-text('Hello from my-game-2')").waitFor();
   await panel.locator("#lib:has-text('lib.js loaded')").waitFor();
   await panel.locator("#kept:has-text('kept a note')").waitFor();
   await panel.locator("#heard:has-text('heard notes/dot.png')").waitFor();
-  if (omg(["panels"], path.join(work, "second")) !== "Notes (notes/panel): Writing a note\n  state: {\"lines\":1}") throw new Error(`omg panels says ${omg(["panels"], path.join(work, "second"))}`);
+  if (omg(["panels"], path.join(work, "my-game-2")) !== "Notes (notes/panel): Writing a note\n  state: {\"lines\":1}") throw new Error(`omg panels says ${omg(["panels"], path.join(work, "my-game-2"))}`);
   await panel.locator(`#other:has-text("The notes page: project_files isn't in the plugin's")`).waitFor();
   await panel.locator("#used:has-text('used:')").waitFor();
   // A request a later OhMyGame may answer gets an error here, so the page doesn't wait for good.
@@ -2380,7 +2380,7 @@ try {
   const tinterScript = path.join(work, "tinter", "pages", "panel.js");
   writeFileSync(tinterScript, `${readFileSync(tinterScript, "utf8")}document.body.dataset.saved = "again";\n`);
   await tinter.locator("body[data-saved=again] #said:has-text('Hello, Ada!')").waitFor();
-  if (!omg(["panels"], path.join(work, "second")).includes("Tinter (tinter/panel): Hello, Ada!")) throw new Error(`omg panels says ${omg(["panels"], path.join(work, "second"))}`);
+  if (!omg(["panels"], path.join(work, "my-game-2")).includes("Tinter (tinter/panel): Hello, Ada!")) throw new Error(`omg panels says ${omg(["panels"], path.join(work, "my-game-2"))}`);
   const tinterPage = path.join(work, "tinter", "pages", "panel.html");
   // `omg plugin shot`: the page drawn as OhMyGame shows it, light and dark, with what went wrong on it. Run in a
   // project, the pictures go in the project and its calls run there.
@@ -2467,7 +2467,7 @@ try {
       await page.screenshot({ path: path.join(out, `plugin-try-${scheme}.png`) });
     }
     await page.click(".ui-dialog .plugin-try-project:has-text('second')");
-    await page.waitForURL(/\/p\/second$/);
+    await page.waitForURL(/\/p\/my-game-2$/);
     const box = page.locator(".dock-area-left textarea[aria-label=Message]");
     for (let tries = 0; tries < 50 && (await box.inputValue()) !== tried; tries++) await page.waitForTimeout(100);
     if ((await box.inputValue()) !== tried) throw new Error(`The box has "${await box.inputValue()}", not the plugin's request`);
@@ -2482,7 +2482,7 @@ try {
       await page.click(".ui-dialog button:has-text('New project')");
       await page.waitForURL(/\/p\/[^/?]+\?/);
       const made = decodeURIComponent(new URL(page.url()).pathname.split("/").pop()!);
-      if (made === "second") throw new Error("New project opened an existing project");
+      if (made === "my-game-2") throw new Error("New project opened an existing project");
       const fresh = page.locator(".dock-area-left textarea[aria-label=Message]");
       for (let tries = 0; tries < 50 && (await fresh.inputValue()) !== tried; tries++) await page.waitForTimeout(100);
       if ((await fresh.inputValue()) !== tried) throw new Error(`The new project's box has "${await fresh.inputValue()}", not the plugin's request`);
@@ -2623,7 +2623,7 @@ try {
     if (problems.length) throw new Error(`Keyboard: ${problems.join("; ")}`);
     // From a card's menu by keyboard: Rename opens with its name selected; Escape gives focus back to the card's button.
     await page.goto(new URL("/projects", page.url()).href);
-    const actions = page.locator(".project-card:has-text('my-game') .project-card-actions button").first();
+    const actions = page.locator(".project-card:has-text('Untitled Project') .project-card-actions button").first();
     await actions.focus();
     await page.keyboard.press("Enter");
     await page.locator("[role=menuitem]:has-text('Project settings')").focus();
@@ -2633,7 +2633,7 @@ try {
     await page.waitForSelector(".ui-dialog", { state: "detached" });
     // Given back as the dialog's effects end, just after it leaves the page.
     await page
-      .waitForFunction("document.activeElement?.matches('.project-card-actions button') && document.activeElement.closest('.project-card')?.innerText.includes('my-game')", undefined, { timeout: 2000 })
+      .waitForFunction("document.activeElement?.matches('.project-card-actions button') && document.activeElement.closest('.project-card')?.innerText.includes('Untitled Project')", undefined, { timeout: 2000 })
       .catch(async () => {
         throw new Error(`Closing Rename didn't give focus back to the card's menu button, but to ${String(await page.evaluate("document.activeElement?.outerHTML.slice(0, 200)"))}`);
       });
@@ -2836,6 +2836,7 @@ try {
   // row makes one for every project and opens on the Skills page, where Remove takes it out.
   const here = decodeURIComponent(new URL(back).pathname.split("/").pop()!);
   const hereRoot = realpathSync(path.join(work, here));
+  const hereTitle = (JSON.parse(readFileSync(path.join(hereRoot, "ohmygame.json"), "utf8")).title as string | undefined) ?? here;
   const shoot = async (name: string) => {
     for (const scheme of ["light", "dark"] as const) {
       await page.emulateMedia({ colorScheme: scheme });
@@ -2867,7 +2868,7 @@ try {
   await page.click("[role=tab]:has-text('Discover')");
   await page.click(".skills-card:has-text('Arcade kit')");
   await page.click("[role=dialog] button:has-text('Install collection')");
-  await page.click(`.ui-popover-menu >> text=${here}`);
+  await page.click(`.ui-popover-menu >> text=${hereTitle}`);
   await page.locator(".skill-page h1:has-text('juice')").waitFor();
   for (const name of ["juice", "feel"]) if (!existsSync(path.join(hereRoot, ".agents/skills", name, "SKILL.md"))) throw new Error(`The collection didn't put ${name} in ${here}`);
   await page.locator(`.installed-plugin-name:has-text('feel')`).first().waitFor();
@@ -2879,7 +2880,7 @@ try {
   await page.keyboard.press("Escape");
   await page.click(".skills-toolbar button:has-text('Add')");
   await page.click("[role=menuitem]:has-text('Make with AI')");
-  await page.click(`.plugin-try-project:has-text('${here}')`);
+  await page.click(`.plugin-try-project:has-text('${hereTitle}')`);
   await page.locator(".composer-context:has-text('Make a Skill')").waitFor();
   await page.locator("textarea[aria-label=Message][placeholder='What should the Skill teach the agent?']").waitFor();
   // A new chat starts on its agent's model chosen last, named before its menu opens.
@@ -3263,7 +3264,7 @@ try {
     const notifySwitch = page.locator("button[role=switch][aria-label='Notify when a run ends']");
     if ((await notifySwitch.getAttribute("aria-checked")) !== "true") await notifySwitch.click();
     await page.click("button[role=switch][aria-label='Sound']");
-    omg(["chat", "send", "a run while you're away"], path.join(work, "second"));
+    omg(["chat", "send", "a run while you're away"], path.join(work, "my-game-2"));
     await page.waitForFunction("window.__notes.length > 0", undefined, { timeout: 10_000 });
     const alerts = (await page.evaluate("window.__notes")) as { title: string; body: string }[];
     if (alerts[0]!.title !== "second" || alerts[0]!.body !== "Finished") throw new Error(`The run's notification says ${JSON.stringify(alerts)}`);
@@ -3300,7 +3301,7 @@ try {
       await page.waitForTimeout(300);
       await page.screenshot({ path: path.join(out, `zh-settings-${scheme}.png`) });
     }
-    await page.goto(new URL("/p/second", page.url()).href);
+    await page.goto(new URL("/p/my-game-2", page.url()).href);
     await page.waitForSelector("[role=tab]:has-text('画布')");
     for (const scheme of ["dark", "light"] as const) {
       await page.emulateMedia({ colorScheme: scheme });
@@ -3347,32 +3348,32 @@ try {
     await page.fill(".ui-dialog input", "renamed");
     await page.click(".ui-dialog button:has-text('Save')");
     await page.waitForSelector(".project-card-name:text-is('renamed')");
-    if (existsSync(path.join(work, "third")) || !existsSync(path.join(work, "renamed", "ohmygame.json"))) throw new Error("Rename didn't move the folder");
+    if (!existsSync(path.join(work, "third", "ohmygame.json")) || JSON.parse(readFileSync(path.join(work, "third", "ohmygame.json"), "utf8")).title !== "renamed") throw new Error("Rename didn't update ohmygame.json in place");
     // Open folder opens the project's folder itself, on the computer running the engine.
     rmSync(path.join(work, "revealed.txt"), { force: true });
     await menuOf("renamed");
     await page.click("[role=menuitem]:has-text('Open folder')");
     for (let wait = 0; !existsSync(path.join(work, "revealed.txt")) && wait < 50; wait++) await page.waitForTimeout(100);
-    if (readFileSync(path.join(work, "revealed.txt"), "utf8").trim().split(/\s+/).at(-1) !== realpathSync(path.join(work, "renamed"))) throw new Error(`Open folder opened ${readFileSync(path.join(work, "revealed.txt"), "utf8")}`);
+    if (readFileSync(path.join(work, "revealed.txt"), "utf8").trim().split(/\s+/).at(-1) !== realpathSync(path.join(work, "third"))) throw new Error(`Open folder opened ${readFileSync(path.join(work, "revealed.txt"), "utf8")}`);
     await menuOf("renamed");
     await page.click("[role=menuitem]:has-text('Duplicate')");
-    await page.waitForURL(/\/p\/renamed%20copy$/);
-    if (!existsSync(path.join(work, "renamed copy", "index.html"))) throw new Error("Duplicate made no copy");
+    await page.waitForURL(/\/p\/third%20copy$/);
+    if (!existsSync(path.join(work, "third copy", "index.html"))) throw new Error("Duplicate made no copy");
     await page.goto(new URL("/", page.url()).href);
     await menuOf("renamed copy");
     await page.click("[role=menuitem]:has-text('Remove from OhMyGame')");
     await page.click(".ui-dialog button:has-text('Remove')");
     await page.waitForSelector(".project-card-name:text-is('renamed copy')", { state: "detached" });
-    if (!existsSync(path.join(work, "renamed copy", "index.html"))) throw new Error("Removing from the list touched the folder");
+    if (!existsSync(path.join(work, "third copy", "index.html"))) throw new Error("Removing from the list touched the folder");
     step("Projects: rename, open the folder, duplicate and remove from OhMyGame from a card's menu");
   }
 
   {
     // Publish is a menu, as OhMyGame's: the web build downloads as a ZIP that plays from its index.html; to the
     // community says it needs signing in, and its dialog asks right there.
-    mkdirSync(path.join(work, "second", "assets"), { recursive: true });
-    await writePicture(path.join(work, "second", "assets", "title.png"), { width: 64, height: 36, data: new Uint8Array(64 * 36 * 4).map((_, index) => [213, 120, 79, 255][index % 4]!) });
-    await page.goto(new URL("/p/second", page.url()).href);
+    mkdirSync(path.join(work, "my-game-2", "assets"), { recursive: true });
+    await writePicture(path.join(work, "my-game-2", "assets", "title.png"), { width: 64, height: 36, data: new Uint8Array(64 * 36 * 4).map((_, index) => [213, 120, 79, 255][index % 4]!) });
+    await page.goto(new URL("/p/my-game-2", page.url()).href);
     await page.click("header button:has-text('Publish')");
     await page.waitForSelector("[role=menuitem]:has-text('Publish to the OhMyGame community'):has-text('Sign in to publish')");
     for (const scheme of ["dark", "light"] as const) {

@@ -1,6 +1,6 @@
 // The page the engine served talks to that engine, signed in by its cookie.
 import { EngineClient } from "@omg/client";
-import { type EngineEvent, EVENTS_BOOT_HEADER, EVENTS_LATEST_HEADER, type JobState, WEB_HEADER } from "@omg/protocol";
+import { type EngineEvent, EVENTS_BOOT_HEADER, EVENTS_LATEST_HEADER, type JobState, UNTITLED_PROJECT, WEB_HEADER } from "@omg/protocol";
 import { useEffect, useRef, useState } from "react";
 import { language, t, type Words, wordsIn } from "./i18n.ts";
 import { within } from "./paths.ts";
@@ -65,6 +65,8 @@ export interface ProjectPluginInfo {
 
 export interface Project {
   name: string;
+  /** Human-facing display title stored in ohmygame.json (`omg project title`), decoupled from the folder name. */
+  title?: string;
   root: string;
   missing: boolean;
   lastUsedAt: string;
@@ -83,9 +85,11 @@ export interface Project {
 export const pluginTitle = (plugin: { name: string; displayName?: Words }): string =>
   plugin.displayName ? wordsIn(plugin.displayName) : plugin.name;
 
-/** Human-facing label for a project: a plugin project's manifest displayName when known, else the folder name. */
-export const projectDisplayName = (project: Pick<Project, "name" | "plugin" | "pluginInfo">): string =>
-  project.plugin && project.pluginInfo ? pluginTitle(project.pluginInfo) : project.name;
+/** Human-facing label for a project: ohmygame.json `title` (localized when still untitled), else plugin manifest displayName, else folder name. */
+export const projectDisplayName = (project: Pick<Project, "name" | "title" | "plugin" | "pluginInfo">): string => {
+  if (project.title) return project.title === UNTITLED_PROJECT ? t("projects.untitled") : project.title;
+  return project.plugin && project.pluginInfo ? pluginTitle(project.pluginInfo) : project.name;
+};
 
 /** Sends a file to the engine (PUT /v1/uploads) and returns where it keeps it, for an entry such as `project_new --from`. */
 export async function upload(body: Blob, name?: string): Promise<string> {

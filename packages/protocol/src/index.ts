@@ -657,6 +657,8 @@ export const PROJECT_SYMBOLS = [
 export type ProjectSymbol = (typeof PROJECT_SYMBOLS)[number];
 /** How many backgrounds the library has. */
 export const PROJECT_TONES = 4;
+/** Default placeholder display title seeded into ohmygame.json on auto-named new projects. */
+export const UNTITLED_PROJECT = "Untitled Project";
 
 /** The symbol and tone a project shows: what it chose, else one picked from its name (FNV-1a, as OhMyGame's from its id). */
 export function projectSymbol(name: string, chosen?: { icon?: string; tone?: number }): { icon: ProjectSymbol; tone: number } {

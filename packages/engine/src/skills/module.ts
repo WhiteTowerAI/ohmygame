@@ -186,10 +186,10 @@ export function skillsModule(): EngineModule {
           const skills = listSkills(home, project).map(withRecords(project, versions));
           // The Skills page: every known project's own, beside the ones for all of them.
           const projects = input.everywhere
-            ? (await ProjectRegistry.for(home).list()).flatMap(({ name, root, missing }) => {
+            ? (await ProjectRegistry.for(home).list()).flatMap(({ name, title, root, missing }) => {
                 if (missing) return [];
                 const own = listSkills(home, root).filter((skill) => skill.scope === "project").map(withRecords(root, versions));
-                return own.length ? [{ name, root, skills: own }] : [];
+                return own.length ? [{ name, ...(title ? { title } : {}), root, skills: own }] : [];
               })
             : undefined;
           const text = skills.length

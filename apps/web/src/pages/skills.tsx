@@ -8,7 +8,7 @@ import { type CSSProperties, type ReactNode, useCallback, useEffect, useId, useM
 import { ConfirmRequired } from "@omg/client";
 import { keep, kept } from "../kept.ts";
 import { navigate } from "../app.tsx";
-import { engine, isLocal, listProjects, type Project, projectClient } from "../engine.ts";
+import { engine, isLocal, listProjects, type Project, projectClient, projectDisplayName } from "../engine.ts";
 import { language, t, type Words, wordsIn } from "../i18n.ts";
 import { ChevronLeft, ChevronRight, CirclePlus, ExternalLink, FileText, FolderOpen, Globe2, Monitor, MoreHorizontal, Play, RefreshCw, Search, Skill as SkillMark, Sparkles, Spinner, Trash2 } from "../icons.ts";
 import { GameIcon } from "../game-icon.tsx";
@@ -39,7 +39,7 @@ interface Skill {
 
 interface Listed {
   skills: Skill[];
-  projects: { name: string; root: string; skills: Skill[] }[];
+  projects: { name: string; title?: string; root: string; skills: Skill[] }[];
 }
 
 /** The open Skill: by name and where it comes from, its plugin for a plugin's, and its project for a project's own. */
@@ -171,7 +171,7 @@ export function Skills() {
       <div className="installed-plugins" data-compact={narrow || undefined}>
         <aside className="installed-plugin-inventory scroll-on-hover" aria-label={t("skills.installedTab")} hidden={narrow && !!open}>
           {global.length ? group("global", t("skills.everyProject"), global.map((skill) => row(skill))) : null}
-          {projects.map((project) => group(project.root, project.name, project.skills.map((skill) => row(skill, project.root))))}
+          {projects.map((project) => group(project.root, projectDisplayName(project), project.skills.map((skill) => row(skill, project.root))))}
           {bundled.length ? (
             <section className="installed-plugin-group" aria-labelledby={`${bundledId}-title`}>
               <div className="installed-plugin-group-head">
@@ -612,7 +612,7 @@ function MoveToProjectDialog({ name, projects, onClose, onMoved }: { name: strin
       >
         <div className="skill-add-form">
           <Field label={t("skills.project")}>
-            {({ id }) => <Select id={id} label={t("skills.project")} value={target} disabled={busy} onChange={setTarget} options={projects.map((project) => ({ value: project.root, label: project.name }))} />}
+            {({ id }) => <Select id={id} label={t("skills.project")} value={target} disabled={busy} onChange={setTarget} options={projects.map((project) => ({ value: project.root, label: projectDisplayName(project) }))} />}
           </Field>
           {failed ? <Alert tone="danger" title={failed} /> : null}
         </div>

@@ -6,7 +6,7 @@ import { mkdir, readdir, readFile, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { parseStored, replaceFile } from "../core/stored.ts";
 import { iconOf, MANIFEST, words, type Words } from "../plugins/manifest.ts";
-import { chosenCover, chosenIcon, chosenPlugin, chosenSymbol, PROJECT_FILE, readProjectSettings } from "./paths.ts";
+import { chosenCover, chosenIcon, chosenPlugin, chosenSymbol, chosenTitle, PROJECT_FILE, readProjectSettings } from "./paths.ts";
 
 export interface ProjectRecord {
   root: string;
@@ -25,6 +25,8 @@ export interface ProjectPluginInfo {
 
 export interface ProjectListing extends ProjectRecord {
   name: string;
+  /** Human-facing display title stored in ohmygame.json (`omg project title`), decoupled from the folder name. */
+  title?: string;
   /** The folder or its ohmygame.json is gone. */
   missing: boolean;
   /** The picture ohmygame.json names (`omg project cover`), else the last screenshot of the latest playtest. */
@@ -187,6 +189,7 @@ export class ProjectRegistry {
       records.map(async (record) => {
         const missing = !existsSync(path.join(record.root, PROJECT_FILE));
         const settings = missing ? undefined : await readProjectSettings(record.root);
+        const title = missing ? undefined : await chosenTitle(record.root, settings);
         const pluginFolder = missing ? undefined : await chosenPlugin(record.root, settings);
         const plugin = missing ? Boolean(record.plugin) : Boolean(pluginFolder);
         const cover = missing ? undefined : ((await chosenCover(record.root, settings)) ?? (plugin ? undefined : await latestShot(record.root)));
@@ -196,6 +199,7 @@ export class ProjectRegistry {
         return {
           ...record,
           name: path.basename(record.root),
+          ...(title ? { title } : {}),
           missing,
           ...(cover ? { cover } : {}),
           ...(icon ? { icon } : {}),

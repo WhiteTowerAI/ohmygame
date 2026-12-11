@@ -9,14 +9,6 @@ const titleCase = (name: string) =>
     .map((word) => word[0]!.toUpperCase() + word.slice(1))
     .join(" ");
 
-/** True while a plugin project's manifest still carries the untouched `my-plugin(-N)` scaffold name and placeholder description. */
-export function isDefaultScaffold(info: { name: string; displayName?: unknown; description?: unknown }): boolean {
-  if (!/^my-plugin(?:-\d+)?$/.test(info.name)) return false;
-  const expectedTitle = titleCase(info.name);
-  if (info.displayName !== undefined && info.displayName !== expectedTitle) return false;
-  return info.description === `What ${expectedTitle} does, in one sentence`;
-}
-
 /** The files of a new plugin called `name`, by path. */
 export function scaffold(name: string, options: { page: boolean; skill: boolean }): Record<string, string> {
   const prefix = name.replaceAll("-", "_");

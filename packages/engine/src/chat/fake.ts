@@ -19,10 +19,13 @@
 //   your instructions  says the instructions it was started with
 // Anything else: it replies "You said: <message>", how many pictures came with it and where the other files are. A resumed session says so
 // in its first reply. Its models: Fake Small (the default) and Fake Large, which thinks at low, medium or high; its `/` commands: /wave and /compact
-// (said back like any message). Asked for a project's name, it gives
-// what follows "call it" in the request, or none. Its sessions go back "through" a turn, as Claude Code's do.
-import { mkdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
+// (said back like any message). When a message includes "call it <name>" and ohmygame.json still carries the
+// "Untitled Project" placeholder title, it updates ohmygame.json's title in place (mirroring real agents).
+// Its sessions go back "through" a turn, as Claude Code's do.
+import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
+import { UNTITLED_PROJECT } from "@omg/protocol";
+import { PROJECT_FILE } from "../project/paths.ts";
 import { type AgentDriver, withInstructions } from "./driver.ts";
 import { relativePath } from "../core/relative.ts";
 
@@ -52,12 +55,7 @@ export const fakeDriver: AgentDriver = {
     { name: "wave", description: "Waves back" },
     { name: "compact", description: "Free up context by summarizing the conversation so far", argument: "[instructions]" },
   ],
-  // A project's name for a naming request (`call it …`), else the prompt said back.
-  answer: async ({ prompt }) => {
-    if (!prompt.includes("<request>")) return `Fake answer: ${prompt}`;
-    const named = /call it ([^\n.]+)/.exec(prompt.slice(prompt.indexOf("<request>")));
-    return JSON.stringify({ name: named ? named[1]!.trim() : null });
-  },
+  answer: async ({ prompt }) => `Fake answer: ${prompt}`,
   start(options, sink) {
     let model = options.model ?? "fake-small";
     let effort: string | undefined;
@@ -94,6 +92,19 @@ export const fakeDriver: AgentDriver = {
         closed = true;
         sink.exited("The fake agent crashed.");
         return;
+      }
+      const named = /call it ([^\n.]+)/.exec(text);
+      if (named) {
+        const metaPath = path.join(options.cwd, PROJECT_FILE);
+        try {
+          const parsed = JSON.parse(readFileSync(metaPath, "utf8")) as Record<string, unknown>;
+          if (parsed.title === UNTITLED_PROJECT) {
+            parsed.title = named[1]!.trim();
+            writeFileSync(metaPath, `${JSON.stringify(parsed, null, 2)}\n`);
+          }
+        } catch {
+          // Ignore when the test directory has no ohmygame.json.
+        }
       }
       if (text.includes("tool")) {
         sink.tool(`${id}-tool`, "Ran omg status", "running", undefined, { action: "command", target: "omg status" });

@@ -4,7 +4,7 @@
 import { type DragEvent, type FormEvent, type MouseEvent, type ReactNode, useEffect, useRef, useState } from "react";
 import { navigate } from "../app.tsx";
 import { inShell, shellInvoke } from "../appearance.ts";
-import { ago, engine, isProjectWorking, listProjects, onNewEvents, type Project, projectClient, upload, useWorkingProjects } from "../engine.ts";
+import { ago, engine, isProjectWorking, listProjects, onNewEvents, type Project, projectClient, projectDisplayName, upload, useWorkingProjects } from "../engine.ts";
 import { language, t } from "../i18n.ts";
 import { Archive, Check, Download, FilePlus, FolderOpen, Import, LayoutGrid, List, MoreHorizontal, Plus, Search, Spinner, Trash2, X } from "../icons.ts";
 import { follow, PageFrame, PageHeader, ProjectCover, projectPath, publishProjects, useProjects } from "../shell.tsx";
@@ -44,9 +44,10 @@ export function Projects({ paid }: { paid: Set<string> }) {
   const sort: Sort = useChoice(SORT_KEY) === "name" ? "name" : "updated";
   const layout: Layout = useChoice(LAYOUT_KEY) === "list" ? "list" : "grid";
   // Plugin projects are listed in Plugins › Mine.
+  const needle = query.trim().toLowerCase();
   const shown = projects
-    ?.filter((project) => !project.plugin && project.name.toLowerCase().includes(query.trim().toLowerCase()))
-    .sort((left, right) => (sort === "name" ? left.name.localeCompare(right.name, language()) : right.lastUsedAt.localeCompare(left.lastUsedAt)));
+    ?.filter((project) => !project.plugin && (!needle || projectDisplayName(project).toLowerCase().includes(needle) || project.name.toLowerCase().includes(needle)))
+    .sort((left, right) => (sort === "name" ? projectDisplayName(left).localeCompare(projectDisplayName(right), language()) : right.lastUsedAt.localeCompare(left.lastUsedAt)));
   const selection = useProjectsSelection(shown ?? []);
   return (
     <PageFrame active="projects">
@@ -245,13 +246,13 @@ function useProjectsSelection(visible: Project[]) {
         const url = URL.createObjectURL(blob);
         const link = document.createElement("a");
         link.href = url;
-        link.download = `${project.name}.zip`;
+        link.download = `${projectDisplayName(project)}.zip`;
         link.click();
         setTimeout(() => URL.revokeObjectURL(url), 10_000);
         exported += 1;
         if (index + 1 < targets.length) await new Promise((resolve) => setTimeout(resolve, 150));
       } catch {
-        failed.push(project.name);
+        failed.push(projectDisplayName(project));
       }
       setWork({ kind: "export", done: index + 1, total: targets.length });
     }
@@ -279,7 +280,7 @@ function useProjectsSelection(visible: Project[]) {
     if (removed) toast({ title: t("projects.removedMany", { count: removed }) });
     if (failed.length) {
       setSelected(new Set(failed.map((project) => project.root)));
-      toast({ title: t("projects.removeFailed", { names: failed.map((project) => project.name).join(", ") }), tone: "danger" });
+      toast({ title: t("projects.removeFailed", { names: failed.map((project) => projectDisplayName(project)).join(", ") }), tone: "danger" });
     } else exit();
   };
 
@@ -359,6 +360,7 @@ function SelectMark({ name, selection }: { name: string; selection: ProjectSelec
 }
 
 export function ProjectCard({ project, working = false, waiting = false, selection }: { project: Project; working?: boolean; waiting?: boolean; selection?: ProjectSelection }) {
+  const display = projectDisplayName(project);
   const body = (
     <>
       <span className="project-card-preview" aria-hidden="true">
@@ -367,8 +369,8 @@ export function ProjectCard({ project, working = false, waiting = false, selecti
       <span className="project-card-meta">
         <span className="project-card-copy">
           <span className="project-card-title">
-            <span className="project-card-name" title={project.name}>
-              {project.name}
+            <span className="project-card-name" title={display}>
+              {display}
             </span>
           </span>
           <span className="project-card-details">
@@ -410,18 +412,18 @@ export function ProjectCard({ project, working = false, waiting = false, selecti
                 {body}
               </div>
             ) : (
-              <a className="project-card-open" href={projectPath(project)} aria-label={t("projects.open", { name: project.name })} onClick={onOpenClick}>
+              <a className="project-card-open" href={projectPath(project)} aria-label={t("projects.open", { name: display })} onClick={onOpenClick}>
                 {body}
               </a>
             )}
-            {selection ? <SelectMark name={project.name} selection={selection} /> : null}
+            {selection ? <SelectMark name={display} selection={selection} /> : null}
             {selection?.selecting ? null : (
               <span className="project-card-actions">
                 <DropdownMenu
                   placement="bottom-end"
                   items={menu}
                   trigger={(props) => (
-                    <IconButton {...props} size="sm" label={t("projectMenu.actions", { name: project.name })}>
+                    <IconButton {...props} size="sm" label={t("projectMenu.actions", { name: display })}>
                       <MoreHorizontal size="md" />
                     </IconButton>
                   )}
@@ -454,6 +456,7 @@ function LayoutIcon({ label, children }: { label: string; children: ReactNode })
 
 /** A project as a row of the list layout (OhMyGame's ProjectRow), without the type column. */
 function ProjectRow({ project, working = false, waiting = false, selection }: { project: Project; working?: boolean; waiting?: boolean; selection?: ProjectSelection }) {
+  const display = projectDisplayName(project);
   const { menu, dialogs } = useProjectMenu(project, () => navigate(projectPath(project)));
   const inside = (
     <>
@@ -461,8 +464,8 @@ function ProjectRow({ project, working = false, waiting = false, selection }: { 
         <ProjectCover project={project} className="project-card-cover" iconSize={18} />
       </span>
       <span className="project-card-title">
-        <span className="project-card-name" title={project.name}>
-          {project.name}
+        <span className="project-card-name" title={display}>
+          {display}
         </span>
       </span>
       <span className="project-row-time">
@@ -501,18 +504,18 @@ function ProjectRow({ project, working = false, waiting = false, selection }: { 
               {inside}
             </div>
           ) : (
-            <a className="project-row-open" href={projectPath(project)} aria-label={t("projects.open", { name: project.name })} onClick={onOpenClick}>
+            <a className="project-row-open" href={projectPath(project)} aria-label={t("projects.open", { name: display })} onClick={onOpenClick}>
               {inside}
             </a>
           )}
-          {selection ? <SelectMark name={project.name} selection={selection} /> : null}
+          {selection ? <SelectMark name={display} selection={selection} /> : null}
           {selection?.selecting ? null : (
             <span className="project-row-actions">
               <DropdownMenu
                 placement="bottom-end"
                 items={menu}
                 trigger={(props) => (
-                  <IconButton {...props} size="sm" label={t("projectMenu.actions", { name: project.name })}>
+                  <IconButton {...props} size="sm" label={t("projectMenu.actions", { name: display })}>
                     <MoreHorizontal size="md" />
                   </IconButton>
                 )}
