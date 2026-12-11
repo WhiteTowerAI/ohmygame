@@ -491,7 +491,7 @@ export function useModal(open: boolean, onClose: () => void) {
     }
     const onKey = (event: KeyboardEvent) => {
       if (modalFor(event.target) !== panel) return;
-      if (event.key === "Escape" && !isComposing(event)) {
+      if (event.key === "Escape" && !event.defaultPrevented && !isComposing(event)) {
         // Handled here, so a page's own Escape listener doesn't close it too.
         event.stopPropagation();
         close.current();

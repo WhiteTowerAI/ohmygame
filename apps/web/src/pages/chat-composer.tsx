@@ -4,7 +4,8 @@ import { isComposing } from "../keys.ts";
 import { sendsMessage } from "../preferences.ts";
 import { EngineCallError } from "@omg/client";
 import type { ChatCommand, ChatItem, ChatLater, ChatQueued, ChatTodo } from "@omg/protocol";
-import { type ClipboardEvent, type DragEvent, type FormEvent, type KeyboardEvent, type ReactNode, type RefObject, Fragment, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { type ClipboardEvent, type CSSProperties, type DragEvent, type FormEvent, type KeyboardEvent, type ReactNode, type RefObject, Fragment, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { handlePasteFiles } from "../clipboard.ts";
 import { fileUrl, upload } from "../engine.ts";
 import { language, t } from "../i18n.ts";
@@ -428,7 +429,7 @@ export function Composer({ state, busy, blocked, placeholder, focus, picks, asks
             ))}
           </div>
         ) : null}
-        {menu.open ? <ComposerMenu {...menu} /> : null}
+        {menu.open ? <ComposerMenu {...menu} anchor={formRef} /> : null}
         <div className="prompt-box-input">
           <div className="prompt-box-editor">
             <PromptMentionMirror text={text} mentions={state.mentions} textarea={field} />
@@ -732,9 +733,55 @@ function useComposerMenu(text: string, caret: number, state: ChatState, picks: {
   return { open, rows, loading, selected: index, onHover: setSelected, onKeyDown };
 }
 
-export function ComposerMenu({ rows, loading, selected, onHover }: { rows: MenuRow[]; loading: boolean; selected: number; onHover: (index: number) => void }) {
+export function ComposerMenu({
+  rows,
+  loading,
+  selected,
+  onHover,
+  anchor,
+  placement = "top",
+}: {
+  rows: MenuRow[];
+  loading: boolean;
+  selected: number;
+  onHover: (index: number) => void;
+  anchor: RefObject<HTMLElement | null>;
+  placement?: "top" | "bottom";
+}) {
   const root = useRef<HTMLDivElement>(null);
   const list = useRef<HTMLDivElement>(null);
+  const [style, setStyle] = useState<CSSProperties>({ opacity: 0 });
+  // Portal into document.body anchored to the prompt box so overflow-clipping ancestors (like Dialog bodies) never
+  // cut off the menu, flipping to whichever side has room without ever overlapping the box being typed in.
+  useLayoutEffect(() => {
+    const target = anchor.current;
+    if (!target) return;
+    const place = (event?: Event) => {
+      if (event?.target instanceof Node && root.current?.contains(event.target)) return;
+      const rect = target.getBoundingClientRect();
+      const gap = 6;
+      const margin = 8;
+      const above = Math.max(0, rect.top - gap - margin);
+      const below = Math.max(0, innerHeight - rect.bottom - gap - margin);
+      const openBelow = placement === "bottom" ? below >= 180 || below >= above : above < 180 && below > above;
+      const width = Math.min(rect.width, innerWidth - margin * 2);
+      const left = Math.min(Math.max(margin, rect.left), innerWidth - width - margin);
+      const maxHeight = Math.min(400, openBelow ? below : above);
+      const next: CSSProperties = openBelow ? { top: rect.bottom + gap, left, width, maxHeight } : { bottom: innerHeight - rect.top + gap, left, width, maxHeight };
+      setStyle((prev) => (prev.top === next.top && prev.bottom === next.bottom && prev.left === next.left && prev.width === next.width && prev.maxHeight === next.maxHeight ? prev : next));
+    };
+    const onResize = () => place();
+    place();
+    addEventListener("resize", onResize);
+    addEventListener("scroll", place, true);
+    const observer = new ResizeObserver(onResize);
+    observer.observe(target);
+    return () => {
+      removeEventListener("resize", onResize);
+      removeEventListener("scroll", place, true);
+      observer.disconnect();
+    };
+  }, [anchor, placement]);
   // The chosen row stays in view as the arrow keys move through a long list.
   useEffect(() => {
     list.current?.querySelector<HTMLElement>(`#chat-command-${selected}`)?.scrollIntoView({ block: "nearest" });
@@ -757,8 +804,8 @@ export function ComposerMenu({ rows, loading, selected, onHover }: { rows: MenuR
     menu.addEventListener("wheel", onWheel, { passive: false });
     return () => menu.removeEventListener("wheel", onWheel);
   }, []);
-  return (
-    <div ref={root} id="chat-commands" className="composer-command-menu composer-context-menu" role="listbox" aria-label={rows[0]?.section ?? t("chat.commands")} onMouseDown={(event) => event.preventDefault()}>
+  return createPortal(
+    <div ref={root} id="chat-commands" className="composer-command-menu composer-context-menu" role="listbox" aria-label={rows[0]?.section ?? t("chat.commands")} style={style} onMouseDown={(event) => event.preventDefault()}>
       <div ref={list} className="composer-context-menu-list" role="presentation">
         {rows.length ? (
           rows.map((row, index) => (
@@ -789,7 +836,8 @@ export function ComposerMenu({ rows, loading, selected, onHover }: { rows: MenuR
         <Kbd>Esc</Kbd>
         {t("chat.commandKeys.close")}
       </div>
-    </div>
+    </div>,
+    document.body,
   );
 }
 

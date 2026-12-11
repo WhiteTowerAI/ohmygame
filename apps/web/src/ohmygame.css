@@ -7871,11 +7871,8 @@ summary.work-summary:hover {
   color: var(--color-text);
 }
 .composer-command-menu {
-  position: absolute;
-  right: 0;
-  bottom: calc(100% + 6px);
-  left: 0;
-  z-index: 20;
+  position: fixed;
+  z-index: var(--z-popover);
   box-sizing: border-box;
   display: flex;
   max-height: 400px;
@@ -7896,10 +7893,6 @@ summary.work-summary:hover {
   overscroll-behavior: contain;
   scrollbar-color: var(--scrollbar-thumb) transparent;
   scrollbar-width: thin;
-}
-.composer-command-menu.is-below {
-  top: calc(100% + 6px);
-  bottom: auto;
 }
 .composer-context-menu-section {
   padding: 6px 8px 4px;
