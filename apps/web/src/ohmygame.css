@@ -5542,6 +5542,14 @@ body {
   pointer-events: auto;
   touch-action: none;
 }
+.video-trimmer-handle.is-start {
+  left: -10px;
+  border-radius: var(--radius-sm) 0 0 var(--radius-sm);
+}
+.video-trimmer-handle.is-end {
+  right: -10px;
+  border-radius: 0 var(--radius-sm) var(--radius-sm) 0;
+}
 .video-trimmer-handle::after {
   position: absolute;
   top: 50%;
@@ -5829,6 +5837,10 @@ button {
 .canvas-node-label.is-document > svg { color: var(--category-document); }
 .canvas-node-label.is-text > svg { color: var(--category-text); }
 .canvas-node-label.is-code > svg { color: var(--category-code); }
+.canvas-node-label.is-image > svg { color: var(--category-image); }
+.canvas-node-label.is-video > svg { color: var(--category-video); }
+.canvas-node-label.is-audio > svg { color: var(--category-audio); }
+.canvas-node-label.is-model > svg { color: var(--category-model); }
 .canvas-media-node-label small {
   margin-left: auto;
   flex: 0 0 auto;
@@ -5860,17 +5872,12 @@ button {
 .canvas-media-stage > video {
   width: 100%;
   height: 100%;
+  object-fit: contain;
 }
 
 .canvas-media-audio {
-  position: relative;
-  padding: 0;
-  width: 100%;
-  height: 100%;
-  color: var(--color-text-secondary);
-}
-.canvas-media-audio > audio {
-  display: none;
+  width: calc(100% - 24px);
+  height: auto;
 }
 
 .canvas-media-empty {
@@ -5897,7 +5904,12 @@ button {
   z-index: 2;
   justify-content: center;
   padding: 20px;
-  background: color-mix(in srgb, var(--canvas-editor-stage) 55%, transparent);
+  background: color-mix(in srgb, var(--canvas-editor-stage) 82%, transparent);
+  backdrop-filter: blur(6px);
+  color: var(--color-text-secondary);
+}
+.canvas-media-generation strong {
+  color: var(--color-text);
 }
 .canvas-media-composer {
   margin-top: 10px;
@@ -8630,6 +8642,9 @@ summary.work-summary:hover {
   color: var(--color-text-tertiary);
   font-size: var(--text-xs);
 }
+.git-change-kind-added { color: var(--diff-added); }
+.git-change-kind-modified { color: var(--color-warning); }
+.git-change-kind-removed { color: var(--diff-removed); }
 .git-change-unknown { color: var(--color-text-tertiary); }
 .git-changes-note {
   margin: 0;
@@ -8792,7 +8807,7 @@ summary.work-summary:hover {
   min-height: 0;
   place-items: center;
   overflow: auto;
-  background: #0c0d10;
+  background: var(--color-stage);
 }
 .workspace-media-preview > img,
 .workspace-media-preview > video {
@@ -9086,19 +9101,6 @@ summary.work-summary:hover {
 .canvas-text-node > .canvas-node-resize-handle.right:not(.top, .bottom),
 .canvas-text-node > .react-flow__handle { top: calc(50% + var(--canvas-card-title-height, 28px) / 2); }
 .canvas-node-resize-line { border-color: transparent !important; }
-.canvas-table-empty { margin: 0; padding: 12px; color: var(--color-text-secondary); }
-.canvas-table-scroll { flex: 1; min-height: 0; overflow: auto; border-bottom: 1px solid var(--color-border); }
-.canvas-table-scroll table { table-layout: fixed; border-spacing: 0; font-size: var(--text-sm); }
-.canvas-table-scroll th, .canvas-table-scroll td { position: relative; padding: 0; border-right: 1px solid var(--color-border); border-bottom: 1px solid var(--color-border); vertical-align: top; text-align: left; font-weight: normal; }
-.canvas-table-scroll thead th { position: sticky; top: 0; z-index: 2; background: var(--color-surface); }
-.canvas-table-scroll tbody th { color: var(--color-text-secondary); text-align: center; padding-top: 7px; font-size: var(--text-xs); }
-.canvas-table-scroll input, .canvas-table-scroll textarea { display: block; width: 100%; min-width: 0; margin: 0; border: 0; border-radius: 0; padding: 7px 8px; color: var(--color-text); background: transparent; font: inherit; }
-.canvas-table-scroll textarea { field-sizing: content; min-height: 32px; resize: none; overflow: hidden; white-space: pre-wrap; overflow-wrap: anywhere; }
-.canvas-table-scroll textarea[aria-invalid=true] { outline: 1px solid var(--color-danger); outline-offset: -1px; }
-.canvas-table-scroll button { border: 0; border-radius: var(--radius-sm); background: transparent; color: var(--color-text-secondary); cursor: pointer; padding: 3px; }
-.canvas-table-scroll tbody th button { display: block; margin: 2px auto; opacity: 0; }
-.canvas-table-scroll tbody tr:hover th button, .canvas-table-scroll tbody th button:focus-visible { opacity: 1; }
-.canvas-table-scroll small { color: color-mix(in srgb, var(--color-danger) 85%, var(--color-text)); }
 .canvas-table-scroll small { display: block; padding: 3px 8px; font-size: var(--text-xs); }
 .canvas-node .canvas-port::before { content: ""; position: absolute; left: calc(50% + var(--canvas-port-offset)); top: 50%; width: var(--canvas-port-size); height: var(--canvas-port-size); transform: translate(-50%, -50%); border-radius: 50%; }
 .canvas-port-icon { position: absolute; left: calc(50% + var(--canvas-port-offset)); top: 50%; display: grid; place-items: center; width: calc(var(--canvas-port-size) / 2); height: calc(var(--canvas-port-size) / 2); translate: -50% -50%; scale: 0.6; border: 1px solid var(--color-border); border-radius: 50%; background: var(--color-surface-raised); color: var(--color-text-secondary); box-shadow: var(--shadow-float); opacity: 0; pointer-events: none; transition: opacity var(--duration-fast), scale var(--duration-fast), background-color var(--duration-fast), color var(--duration-fast); }

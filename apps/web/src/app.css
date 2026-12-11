@@ -32,10 +32,16 @@
   margin-bottom: var(--space-3);
 }
 
-/* In a narrow panel the buttons go to the next line; no word breaks in two. */
+/* In a narrow panel the buttons stay together on the next line; long run pickers shrink cleanly. */
 .playtest-head > * {
   flex-shrink: 0;
   white-space: nowrap;
+}
+
+.playtest-head > .ui-select {
+  flex-shrink: 1;
+  min-width: 0;
+  max-width: 100%;
 }
 
 .playtest-status,
@@ -43,7 +49,10 @@
   color: var(--color-text-secondary);
 }
 
-.playtest-time {
+.playtest-actions {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
   margin-inline-start: auto;
 }
 
@@ -57,7 +66,7 @@
 
 .playtest-shots {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(200px, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(min(200px, 100%), 1fr));
   gap: var(--space-2);
 }
 
@@ -82,12 +91,11 @@
   font-family: var(--font-mono);
   font-size: var(--text-xs);
   color: var(--color-text-secondary);
+  overflow-wrap: anywhere;
 }
 
 .playtest-problems li {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  line-height: 1.5;
 }
 
 .asset-group + .asset-group {
@@ -415,9 +423,9 @@ textarea.prompt-editor {
 .canvas-text-body {
   flex: 1;
   min-height: 0;
-  margin: 10px;
-  padding: 2px 2px 0;
-  overflow: hidden;
+  margin: 0;
+  padding: 8px 10px;
+  overflow-y: auto;
   color: var(--color-text);
   font-size: var(--text-md);
   line-height: 1.5;
@@ -1579,8 +1587,8 @@ button.project-name > svg {
   flex: 1;
   width: auto;
   min-height: 0;
-  margin: 10px;
-  padding: 2px 2px 0;
+  margin: 0;
+  padding: 8px 10px;
   font-size: var(--text-md);
   line-height: 1.5;
 }
@@ -1862,11 +1870,14 @@ button.project-name > svg {
   gap: 2px;
   margin: 0;
   padding: 0 6px;
+  overflow-x: auto;
+  scrollbar-width: none;
   border-top: 1px solid var(--color-border);
 }
 
 .canvas-table-footer button {
   display: inline-flex;
+  flex: none;
   align-items: center;
   gap: 4px;
   height: 24px;
@@ -1877,6 +1888,7 @@ button.project-name > svg {
   color: var(--color-text-secondary);
   font: inherit;
   font-size: var(--text-xs);
+  white-space: nowrap;
   cursor: pointer;
 }
 
@@ -2247,6 +2259,8 @@ a.project-row-open {
   grid-template-columns: repeat(auto-fill, minmax(140px, 1fr));
   gap: var(--space-3);
   max-height: 56vh;
+  margin: -2px;
+  padding: 2px;
   overflow: auto;
   overscroll-behavior: contain;
 }
@@ -2421,6 +2435,7 @@ a.project-row-open {
   touch-action: none;
 }
 .image-crop {
+  overflow: visible;
   cursor: crosshair;
 }
 .image-crop-shade {
@@ -2477,6 +2492,13 @@ a.project-row-open {
   font-size: var(--text-sm);
   font-variant-numeric: tabular-nums;
 }
+.image-viewer-note {
+  color: var(--color-text-secondary);
+  font-size: var(--text-sm);
+}
+.image-viewer-spacer {
+  flex: 1;
+}
 .image-viewer-count {
   width: 64px;
 }
@@ -2511,6 +2533,10 @@ a.project-row-open {
 .design-doc { display: flex; flex: 1; min-width: 0; min-height: 0; }
 /* Above the document, while the person picks which text to keep. */
 .design-doc-notice { flex: none; padding: var(--space-2) var(--space-3) 0; }
+.design-doc-notice .ui-alert { flex-wrap: wrap; }
+.design-doc-notice .ui-alert-action { display: flex; gap: var(--space-2); }
+.git-diff-content .turn-change-diff { font-size: var(--text-sm); line-height: 1.6; }
+.git-diff-content .turn-change-line-text { padding-right: var(--space-2); }
 .design-doc-outline {
   display: flex;
   flex: 0 0 220px;

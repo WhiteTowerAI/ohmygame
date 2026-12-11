@@ -233,7 +233,7 @@ export function ImageDialog({ root, path, editable = true, tools = [], details, 
                   </Button>
                 </>
               ) : (
-                <span className="image-viewer-size">{t("imageViewer.onlyPngJpeg")}</span>
+                <span className="image-viewer-note">{t("imageViewer.onlyPngJpeg")}</span>
               )}
               {editable &&
                 tools.map((tool) => (
@@ -288,6 +288,7 @@ export function ImageDialog({ root, path, editable = true, tools = [], details, 
                   <Input className="image-viewer-count" type="number" min={1} max={MAX_PIECES} aria-label={t("imageViewer.rows")} value={grid.rows} disabled={busy} onChange={(event) => setGrid({ ...grid, rows: count(event.target.value) })} />
                 </>
               )}
+              <span className="image-viewer-spacer" />
               <Button disabled={busy} onClick={() => setMode("view")}>
                 {t("common.cancel")}
               </Button>

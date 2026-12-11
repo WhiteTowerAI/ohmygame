@@ -137,7 +137,7 @@ export function MediaPicker({
               tabs={[{ value: "all" as const, label: t("assets.kind.all") }, ...present.map((each) => ({ value: each, label: t(`assets.kind.${each}`), icon: <CategoryMark category={each} /> }))]}
             />
           ) : null}
-          <span className="library-filter-spacer" />
+          {present.length > 1 ? <span className="library-filter-spacer" /> : null}
           {others.length > 1 ? (
             <Select size="sm" label={t("mediaPicker.project")} value={shown} onChange={setShown} options={others.map((project) => ({ value: project.root, label: project.root === root ? t("mediaPicker.thisProject", { name: project.name }) : project.name }))} />
           ) : null}

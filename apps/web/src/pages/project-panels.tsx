@@ -187,9 +187,11 @@ export function PlaytestPanel({ root, playtests, error, playing, onPlaytest, onA
         )}
         <span className={`playtest-status ${tone}`}>{text}</span>
         {/* The menu of runs says when each was; one alone says it here. */}
-        {playing || playtests.length === 1 ? <span className="playtest-time">{playing ? t("playtest.playing") : ago(playtest.at)}</span> : <span className="playtest-time" />}
-        {button}
-        {ask}
+        {playing || playtests.length === 1 ? <span className="playtest-time">{playing ? t("playtest.playing") : ago(playtest.at)}</span> : null}
+        <div className="playtest-actions">
+          {button}
+          {ask}
+        </div>
       </div>
       {error && <p className="playtest-problems is-danger">{error}</p>}
       {playtest.video && (
