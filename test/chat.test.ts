@@ -1,4 +1,5 @@
 // Chats (M6): entries, events and the record in .ohmygame/chats/, driven by the scripted fake agent.
+import { execFileSync } from "node:child_process";
 import { appendFileSync, chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -520,6 +521,27 @@ describe("chats", () => {
     for (let index = 0; index <= MAX_FILES; index++) writeFileSync(path.join(project, "assets", `${index}.txt`), "");
     expect((await send("write src/game.js one")).items.at(-1)).toMatchObject({ kind: "changes", files: [{ path: "src/game.js", change: "added" }] });
   }, 60_000);
+
+  test("in a Git repository, turn checkpoints skip untracked .gitignore entries while keeping tracked files, negations, canvas files and project_files browsing", async () => {
+    execFileSync("git", ["init", "-q"], { cwd: project });
+    writeFileSync(path.join(project, ".gitignore"), "scratch/\n*.log\nmixed/*\n!mixed/keep.txt\n.ohmygame/\n");
+    writeFileSync(path.join(project, "tracked.log"), "before");
+    execFileSync("git", ["add", "-f", "tracked.log"], { cwd: project });
+    mkdirSync(path.join(project, "scratch"), { recursive: true });
+    writeFileSync(path.join(project, "scratch/old.txt"), "temp");
+
+    // Untracked gitignored directories and files stay out of turn changes, while project_files still lists them for browsing.
+    expect((await send("write scratch/new.txt nope")).items.some((item) => item.kind === "changes")).toBe(false);
+    expect((await send("delete scratch/old.txt")).items.some((item) => item.kind === "changes")).toBe(false);
+    expect((await send("write debug.log noisy")).items.some((item) => item.kind === "changes")).toBe(false);
+    expect(((await client.run("project_files", {})).data as { files: { path: string }[] }).files.map((file) => file.path)).toContain("debug.log");
+    expect((await send("write mixed/drop.txt noisy")).items.some((item) => item.kind === "changes")).toBe(false);
+
+    // Negated paths, tracked files matching .gitignore, and OhMyGame's own canvas files stay checkpointed.
+    expect((await send("write mixed/keep.txt kept")).items.at(-1)).toMatchObject({ kind: "changes", files: [{ path: "mixed/keep.txt", change: "added" }] });
+    expect((await send("write tracked.log after")).items.at(-1)).toMatchObject({ kind: "changes", files: [{ path: "tracked.log", change: "modified" }] });
+    expect((await send("write .ohmygame/canvas/boards/b1.json {}")).items.at(-1)).toMatchObject({ kind: "changes", files: [{ path: ".ohmygame/canvas/boards/b1.json", change: "added" }] });
+  });
 
   test("the file history keeps every turn until cleared: cleared turns can't be undone, later ones can; files.historyDays clears it after a turn", async () => {
     const turn = async (text: string) => (await send(text)).items.at(-1) as ChatItem & { kind: "changes"; checkpoint: string };
