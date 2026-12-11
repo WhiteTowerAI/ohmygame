@@ -7,6 +7,7 @@ import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import { EngineClient } from "../packages/client/src/index.ts";
 import type { EngineEvent, PreviewChangedEvent } from "../packages/protocol/src/index.ts";
 import { findWebKit, previewModule, projectModule, startEngine, writeZip, type RunningEngine } from "../packages/engine/src/index.ts";
+import { projectArchiveFiles } from "../packages/engine/src/project/archive.ts";
 import { fakeExamples, linkIfAllowed } from "./fakes.ts";
 
 let home: string;
@@ -395,7 +396,7 @@ describe("projects", () => {
   test("files and assets: the game's, and generated media apart", async () => {
     const root = path.join(home, "stocked");
     await client(home).run("project_new", { folder: "stocked" });
-    for (const file of ["assets/hero.png", "sounds/jump.ogg", "node_modules/x/index.js", ".godot/imported/hero.ctex", ".ohmygame/media/generated/slime.png", ".ohmygame/playtest/run/1.png"]) {
+    for (const file of ["assets/hero.png", "sounds/jump.ogg", "node_modules/x/index.js", ".godot/imported/hero.ctex", ".tmp/qa/1.png", ".ohmygame/media/generated/slime.png", ".ohmygame/playtest/run/1.png"]) {
       mkdirSync(path.dirname(path.join(root, file)), { recursive: true });
       writeFileSync(path.join(root, file), "x");
     }
@@ -427,6 +428,24 @@ describe("projects", () => {
     await client(root).run("file_restore", { id: deleted.id });
     expect(Object.keys(await facts())).toContain(".ohmygame/media/generated/goo.png");
     await expect(client(root).run("file_delete", { path: ".ohmygame/assets.json" })).rejects.toMatchObject({ body: { code: "invalid_input" } });
+
+    // Editor caches (TapTap Maker preview/tooling caches, Unity Library) stay out of file lists, assets, and exports.
+    const maker = path.join(home, "maker");
+    for (const file of ["ohmygame.json", ".maker-mcp/config.json", "scripts/main.lua", "assets/hero.png", ".maker-preview/source/assets/hero.png", ".emmylua/types.lua", ".tmp/qa/shot.png"]) {
+      mkdirSync(path.dirname(path.join(maker, file)), { recursive: true });
+      writeFileSync(path.join(maker, file), "x");
+    }
+    const makerFiles = (await client(maker).run("project_files", {})).data as { files: { path: string }[] };
+    expect(makerFiles.files.map((file) => file.path).sort()).toEqual([".maker-mcp/config.json", "assets/hero.png", "ohmygame.json", "scripts/main.lua"]);
+    expect(((await client(maker).run("project_assets", {})).data as { assets: { path: string }[] }).assets.map((asset) => asset.path)).toEqual(["assets/hero.png"]);
+    expect((await projectArchiveFiles(maker)).files.map((file) => file.path)).toEqual([".maker-mcp/config.json", "assets/hero.png", "ohmygame.json", "scripts/main.lua"]);
+
+    const unity = path.join(home, "unity-game");
+    for (const file of ["ohmygame.json", "ProjectSettings/ProjectVersion.txt", "Assets/Main.cs", "Library/Artifacts/blob.bin", "Temp/build.tmp"]) {
+      mkdirSync(path.dirname(path.join(unity, file)), { recursive: true });
+      writeFileSync(path.join(unity, file), "x");
+    }
+    expect((await projectArchiveFiles(unity)).files.map((file) => file.path)).toEqual(["Assets/Main.cs", "ProjectSettings/ProjectVersion.txt", "ohmygame.json"]);
   });
 });
 

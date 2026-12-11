@@ -597,7 +597,7 @@ describe("with the engine", () => {
     };
     // Travels: the game, its canvas and generated media; the chats when asked for. Stays: dependencies, history, keys, running state.
     for (const file of [".ohmygame/canvas/index.json", ".ohmygame/chats/c1.jsonl", ".ohmygame/media/generated/hero.png", ".ohmygame/assets.json", ".env.example"]) put(file);
-    for (const file of ["node_modules/lib/index.js", ".git/HEAD", ".env", ".env.local", ".ohmygame/jobs/j1.json", ".ohmygame/playtest/1/shot.png", ".ohmygame/share.json", "assets/.DS_Store"]) put(file);
+    for (const file of ["node_modules/lib/index.js", ".git/HEAD", ".tmp/cache.txt", ".env", ".env.local", ".ohmygame/jobs/j1.json", ".ohmygame/playtest/1/shot.png", ".ohmygame/share.json", "assets/.DS_Store"]) put(file);
     const exported = run({ home, cwd: game }, ["export", "--json"]);
     expect(exported.code).toBe(0);
     expect(JSON.parse(exported.stdout).result).toMatchObject({ text: expect.stringContaining("The chats aren't in it (--chats adds them)."), data: { file: path.join(home, "packed.zip"), files: 8 } });

@@ -5,7 +5,7 @@ import path from "node:path";
 import { readAssets, readJobs } from "../canvas/store.ts";
 
 /** Not the game's own files: tools, history, the engine's work and caches (`.godot` is Godot's import cache). */
-const SKIP = new Set([".git", "node_modules", ".ohmygame", ".DS_Store", "dist", ".vite", ".godot"]);
+const SKIP = new Set([".git", "node_modules", ".ohmygame", ".DS_Store", "dist", ".vite", ".godot", ".tmp"]);
 export const MAX_FILES = 5000;
 /** Media OhMyGame generated or brought in (canvas imports, asset sources), kept out of the game's folders. */
 export const MEDIA_FOLDER = ".ohmygame/media";
@@ -44,7 +44,8 @@ async function walk(root: string, folder: string, limit: number, skip: (name: st
 /**
  * What an editor keeps at the top of its projects for itself, made again from the project: Unity's Library and
  * Temp (tens of thousands of files), Unreal's Intermediate and DerivedDataCache, Cocos Creator's library, temp and
- * builds. Only in their projects, so a web game's own `Library` folder still counts.
+ * builds, and TapTap Maker's preview mirror and tooling caches. Only in their projects, so a web game's own
+ * `Library` folder still counts.
  */
 const EDITOR_CACHES: { marker: (names: string[], root: string) => boolean | Promise<boolean>; folders: string[] }[] = [
   { marker: (names) => names.includes("ProjectSettings") && names.includes("Assets"), folders: ["Library", "Temp", "Logs", "obj", "UserSettings", "MemoryCaptures"] },
@@ -61,7 +62,15 @@ const EDITOR_CACHES: { marker: (names: string[], root: string) => boolean | Prom
       ),
     folders: ["library", "temp", "local", "build"],
   },
+  { marker: (names) => names.includes(".maker-mcp") || names.includes(".maker-preview"), folders: [".maker-preview", ".build", ".cache", ".cli", ".emmylua", ".installer", ".maker"] },
 ];
+
+/** Top-level cache folders an editor keeps in `root`, made again from the project: left out of lists, checkpoints and exports. */
+export async function editorCaches(root: string): Promise<Set<string>> {
+  const top = await readdir(root).catch(() => [] as string[]);
+  const found = await Promise.all(EDITOR_CACHES.map((editor) => editor.marker(top, root)));
+  return new Set(EDITOR_CACHES.filter((_, index) => found[index]).flatMap((editor) => editor.folders));
+}
 
 /** The files under one of the project's folders that `projectFiles` leaves out, such as .ohmygame/canvas. */
 export async function filesUnder(root: string, folder: string): Promise<ProjectFile[]> {
@@ -70,9 +79,7 @@ export async function filesUnder(root: string, folder: string): Promise<ProjectF
 
 /** The project's files, and its folders (empty ones too) for a tree. */
 export async function projectFiles(root: string, limit = MAX_FILES): Promise<{ files: ProjectFile[]; folders: string[]; truncated: boolean }> {
-  const top = await readdir(root).catch(() => [] as string[]);
-  const found = await Promise.all(EDITOR_CACHES.map((editor) => editor.marker(top, root)));
-  const caches = new Set(EDITOR_CACHES.filter((_, index) => found[index]).flatMap((editor) => editor.folders));
+  const caches = await editorCaches(root);
   return walk(root, "", limit, (name, folder) => SKIP.has(name) || (folder === "" && caches.has(name)));
 }
 
