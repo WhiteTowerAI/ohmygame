@@ -1,5 +1,5 @@
 import { randomBytes } from "node:crypto";
-import { closeSync, mkdirSync, openSync, readFileSync, rmSync, writeFileSync, writeSync } from "node:fs";
+import { closeSync, mkdirSync, openSync, readFileSync, realpathSync, rmSync, writeFileSync, writeSync } from "node:fs";
 import path from "node:path";
 import { CATALOG_FILE, ENDPOINT_FILE, LOCK_FILE, PROTOCOL_VERSION, type Endpoint, type EntryDescriptor } from "@omg/protocol";
 import { McpClients, mcpClientEntries } from "./mcp/clients.ts";
@@ -9,7 +9,7 @@ import { builtInDefaults, Config, configEntries, type ConfigDefaults } from "./c
 import { coreEntries, othersRunning } from "./core/status.ts";
 import { type CheckSource, doctorBundleRoute, doctorEntry, doctorLogsEntry } from "./core/doctor.ts";
 import { testEntries } from "./core/testing.ts";
-import { installedVersion, installRoot, updateEntries } from "./update/module.ts";
+import { installedVersion, installRoot, isMacApp, updateEntries } from "./update/module.ts";
 import { ENGINE_VERSION } from "./core/version.ts";
 import type { Entry } from "./core/entry.ts";
 import { EventLog } from "./core/events.ts";
@@ -55,6 +55,8 @@ export interface EngineOptions {
   defaults?: ConfigDefaults;
   /** The installed package `omg update` replaces; by default found from where the engine runs. */
   installRoot?: string;
+  /** Test hook: skip `codesign --verify` when testing fake non-Mach-O `.app` bundles. */
+  verifyCodesign?: boolean;
 }
 
 export interface RunningEngine {
@@ -105,6 +107,15 @@ export async function startEngine(options: EngineOptions): Promise<RunningEngine
   const root = "installRoot" in options ? options.installRoot : installRoot();
   const log = (message: string) => console.error(`[${new Date().toISOString()}] ${message}`);
   let relaunch: string | undefined;
+  const desktopRuntime = isMacApp(root)
+    ? (() => {
+        try {
+          return realpathSync(process.execPath);
+        } catch {
+          return process.execPath;
+        }
+      })()
+    : undefined;
   const updates = updateEntries({
     config,
     root,
@@ -115,8 +126,9 @@ export async function startEngine(options: EngineOptions): Promise<RunningEngine
     relaunch: (omg) => (relaunch = omg),
     hold: (message) => jobs.refuse(message),
     changed: (event) => void events.publish("update.changed", event),
+    ...(options.verifyCodesign === false ? { verifyCodesign: false } : {}),
   });
-  catalog.register(...coreEntries({ version: installedVersion(root), startedAt, jobs, stop: () => void close(), update: updates.available, downloaded: updates.downloaded }));
+  catalog.register(...coreEntries({ version: installedVersion(root), startedAt, jobs, ...(desktopRuntime ? { desktopRuntime } : {}), stop: () => void close(), update: updates.available, downloaded: updates.downloaded }));
   catalog.register(...updates.entries);
   catalog.register(...configEntries(config));
   catalog.register(...networkEntries());

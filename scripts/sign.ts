@@ -1,21 +1,24 @@
-// Signs a macOS package with the team's Developer ID and notarizes it, when the build is given them (the release
-// workflow takes them from secrets; see docs/maintaining.md). Without them the package keeps the ad hoc signatures
-// `bun run package` gives: those run where they were built and after install.sh (curl doesn't mark downloads for
-// Gatekeeper), but a browser download of the app is refused as damaged.
-//
-//   OMG_CODESIGN_IDENTITY   the certificate's name, "Developer ID Application: <team> (<id>)", in a keychain
-//   OMG_CODESIGN_KEYCHAIN   that keychain, if it isn't on the search list
-//   OMG_NOTARY_PROFILE      a notarytool profile in that keychain (`xcrun notarytool store-credentials`, from an
-//                           Apple ID and app-specific password or an API key): notarizes the package and staples
-//                           the ticket to the app
-//
-// Signed: bin/omg and the app, with the hardened runtime and a timestamp, as notarization needs. The Node in
-// lib/omg/ keeps its own Developer ID signature (Node.js's); a Node without one is signed here with the
-// entitlements V8 needs to compile code.
+// Sign nested executables before the app and notarize each independently distributed macOS artifact (.app and .dmg).
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
+
+/** Converts a semver string into valid Apple `CFBundleShortVersionString` and monotonic 3-integer `CFBundleVersion`. */
+export function macBundleVersion(version: string): { shortVersion: string; bundleVersion: string } {
+  const clean = version.trim().replace(/^v/, "");
+  const match = /^(\d+)\.(\d+)\.(\d+)(?:-[a-z]+\.(\d+)(?:\.(\d+))?)?/i.exec(clean);
+  if (!match) {
+    const shortVersion = clean.split(/[-+]/, 1)[0] || "0.0.0";
+    return { shortVersion, bundleVersion: shortVersion };
+  }
+  const [, major, minor, patch, preA, preB] = match;
+  const shortVersion = `${major}.${minor}.${patch}`;
+  if (major === "0" && minor === "0" && patch === "0" && preA !== undefined) {
+    return { shortVersion, bundleVersion: `0.0.${Number(preA) * 1000 + Number(preB ?? 0)}` };
+  }
+  return { shortVersion, bundleVersion: shortVersion };
+}
 
 export interface Ran {
   status: number | null;
@@ -41,60 +44,62 @@ const NODE_ENTITLEMENTS = `<?xml version="1.0" encoding="UTF-8"?>
 </plist>
 `;
 
-/**
- * Signs (and notarizes, given a key) the package folder `root`; `app` is its app bundle, if it has one. Says what it
- * did, one line a step; nothing when no identity is given.
- */
-export function signMac(root: string, options: { app?: string; env?: NodeJS.ProcessEnv; run?: Run } = {}): string[] {
+/** Signs a macOS `.app` (nested code first, ad hoc when no Developer ID is given) or `.dmg`, notarizing when configured. */
+export function signMac(artifact: string, options: { env?: NodeJS.ProcessEnv; run?: Run; nativeModules?: string[] } = {}): string[] {
   const env = options.env ?? process.env;
   const run = options.run ?? defaultRun;
   const identity = env.OMG_CODESIGN_IDENTITY;
-  if (!identity) return [];
+  const app = artifact.endsWith(".app");
+  if (!app && !identity) return [];
   const must = (command: string, args: string[]) => {
     const result = run(command, args);
     if (result.status !== 0) throw new Error(`${command} ${args.join(" ")} failed (${result.status}):\n${`${result.stdout}${result.stderr}`.trim().slice(-2000)}`);
-    return result;
   };
-  const sign = ["--force", "--options", "runtime", "--timestamp", "--sign", identity, ...(env.OMG_CODESIGN_KEYCHAIN ? ["--keychain", env.OMG_CODESIGN_KEYCHAIN] : [])];
+  const sign = identity
+    ? ["--force", "--options", "runtime", "--timestamp", "--sign", identity, ...(env.OMG_CODESIGN_KEYCHAIN ? ["--keychain", env.OMG_CODESIGN_KEYCHAIN] : [])]
+    : ["--force", "--sign", "-"];
   const did: string[] = [];
   const temp = mkdtempSync(path.join(os.tmpdir(), "omg-sign-"));
   try {
-    const node = path.join(root, "lib/omg/node");
-    const nodeSigner = /^Authority=(Developer ID Application: .+)$/m.exec(run("codesign", ["-dvv", node]).stderr)?.[1];
-    if (nodeSigner) did.push(`lib/omg/node keeps its signature (${nodeSigner})`);
-    else {
-      const entitlements = path.join(temp, "node.entitlements");
-      writeFileSync(entitlements, NODE_ENTITLEMENTS);
-      must("codesign", [...sign, "--entitlements", entitlements, node]);
-      did.push("signed lib/omg/node");
+    if (app) {
+      const macos = path.join(artifact, "Contents/MacOS");
+      const node = path.join(macos, "node");
+      const signer = /^Authority=(Developer ID Application: .+)$/m.exec(run("codesign", ["-dvv", node]).stderr)?.[1];
+      if (signer) did.push(`Node keeps its signature (${signer})`);
+      else {
+        const entitlements = path.join(temp, "node.entitlements");
+        writeFileSync(entitlements, NODE_ENTITLEMENTS);
+        must("codesign", [...sign, "--entitlements", entitlements, node]);
+      }
+      const resources = path.join(artifact, "Contents/Resources/omg");
+      const modules =
+        options.nativeModules ??
+        readdirSync(resources, { recursive: true, withFileTypes: true })
+          .filter((entry) => entry.isFile() && /\.(node|dylib|so)$/.test(entry.name))
+          .map((entry) => path.join(entry.parentPath, entry.name));
+      for (const file of modules) must("codesign", [...sign, file]);
+      must("codesign", [...sign, path.join(macos, "omg")]);
     }
-    must("codesign", [...sign, path.join(root, "bin/omg")]);
-    did.push("signed bin/omg");
-    if (options.app) {
-      must("codesign", [...sign, options.app]);
-      did.push(`signed ${path.basename(options.app)}`);
-    }
-    for (const file of [path.join(root, "bin/omg"), ...(options.app ? [options.app] : [])]) must("codesign", ["--verify", "--strict", file]);
+    must("codesign", [...sign, artifact]);
+    must("codesign", ["--verify", "--strict", ...(app ? ["--deep"] : []), artifact]);
+    did.push(`signed ${path.basename(artifact)}`);
 
-    if (env.OMG_NOTARY_PROFILE) {
-      // Notarization takes a zip, not a .tar.gz; the ticket it issues covers what was in it.
-      const zip = path.join(temp, `${path.basename(root)}.zip`);
-      must("ditto", ["-c", "-k", "--keepParent", root, zip]);
+    if (identity && env.OMG_NOTARY_PROFILE) {
+      const submit = app ? path.join(temp, "OhMyGame.zip") : artifact;
+      if (app) must("ditto", ["-c", "-k", "--keepParent", artifact, submit]);
       const key = ["--keychain-profile", env.OMG_NOTARY_PROFILE, ...(env.OMG_CODESIGN_KEYCHAIN ? ["--keychain", env.OMG_CODESIGN_KEYCHAIN] : [])];
-      const submitted = run("xcrun", ["notarytool", "submit", zip, ...key, "--wait", "--output-format", "json"]);
+      const submitted = run("xcrun", ["notarytool", "submit", submit, ...key, "--wait", "--output-format", "json"]);
       let answer: { id?: string; status?: string } = {};
       try {
         answer = JSON.parse(submitted.stdout);
       } catch {}
       if (submitted.status !== 0 || answer.status !== "Accepted") {
         const log = answer.id ? run("xcrun", ["notarytool", "log", answer.id, ...key]).stdout.trim().slice(-3000) : "";
-        throw new Error(`Apple didn't notarize the package (${answer.status ?? `exit ${submitted.status}`}):\n${log || `${submitted.stdout}${submitted.stderr}`.trim().slice(-2000)}`);
+        throw new Error(`Apple didn't notarize ${path.basename(artifact)} (${answer.status ?? `exit ${submitted.status}`}):\n${log || `${submitted.stdout}${submitted.stderr}`.trim().slice(-2000)}`);
       }
-      did.push(`notarized (${answer.id})`);
-      if (options.app) {
-        must("xcrun", ["stapler", "staple", options.app]);
-        did.push(`stapled the ticket to ${path.basename(options.app)}`);
-      }
+      must("xcrun", ["stapler", "staple", artifact]);
+      must("xcrun", ["stapler", "validate", artifact]);
+      did.push(`notarized and stapled ${path.basename(artifact)} (${answer.id})`);
     }
   } finally {
     rmSync(temp, { recursive: true, force: true });

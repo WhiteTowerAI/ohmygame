@@ -1,6 +1,6 @@
 // `omg update`: comparing versions, checking and swapping in a downloaded package, and the entry on an installed engine.
 import { execFileSync, spawn } from "node:child_process";
-import { createHash } from "node:crypto";
+import { createHash, generateKeyPairSync, randomBytes, sign as edSign } from "node:crypto";
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
@@ -9,7 +9,8 @@ import path from "node:path";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import { EngineClient } from "../packages/client/src/index.ts";
 import { startEngine } from "../packages/engine/src/index.ts";
-import { applyUpdate, bySetup, findStaged, installStaged, newer, newest, packageName, setupName, setupUpdateArgs, stageUpdate } from "../packages/engine/src/update/module.ts";
+import { verifyMinisignFile } from "../packages/engine/src/update/minisign.ts";
+import { applyUpdate, bySetup, findStaged, installStaged, isMacApp, macPlatformKey, newer, newest, packageName, setupName, setupUpdateArgs, stageUpdate } from "../packages/engine/src/update/module.ts";
 import { TAR } from "../packages/engine/src/core/process.ts";
 
 let temp: string;
@@ -248,5 +249,174 @@ describe("omg update", () => {
     publish("9.0.0");
     await expect(new EngineClient({ url: source.url, token: source.token }).run("update", {})).rejects.toMatchObject({ body: { code: "invalid_input", message: expect.stringContaining("runs from the source repository") } });
     await source.close();
+  });
+});
+
+/** Builds a Tauri/minisign-compatible Ed25519 key pair and signer for unit tests. */
+function makeMinisignKey() {
+  const { publicKey, privateKey } = generateKeyPairSync("ed25519");
+  const keyId = randomBytes(8);
+  const rawPub = publicKey.export({ format: "der", type: "spki" }).subarray(-32);
+  const pubBlock = Buffer.concat([Buffer.from("Ed"), keyId, rawPub]).toString("base64");
+  const pubkey = Buffer.from(`untrusted comment: minisign public key\n${pubBlock}\n`).toString("base64");
+  const signFile = (file: string, trustedComment: string, prehashed = true) => {
+    const bytes = readFileSync(file);
+    const payload = prehashed ? createHash("blake2b512").update(bytes).digest() : bytes;
+    const sig = edSign(null, payload, privateKey);
+    const sigLine = Buffer.concat([Buffer.from(prehashed ? "ED" : "Ed"), keyId, sig]).toString("base64");
+    const globalSig = edSign(null, Buffer.concat([sig, Buffer.from(trustedComment, "utf8")]), privateKey).toString("base64");
+    return Buffer.from(`untrusted comment: signature from test key\n${sigLine}\ntrusted comment: ${trustedComment}\n${globalSig}\n`).toString("base64");
+  };
+  return { pubkey, signFile };
+}
+
+describe("minisign verification with signed version binding", () => {
+  test("accepts valid prehashed and legacy signatures and rejects tampering, wrong key, or version mismatch", async () => {
+    const { pubkey, signFile } = makeMinisignKey();
+    const other = makeMinisignKey();
+    const sample = path.join(temp, "sample.tar.gz");
+    writeFileSync(sample, "archive-payload");
+    const comment = "timestamp:1796919385\tfile:sample.tar.gz\tversion:0.2.0";
+
+    const sigPrehashed = signFile(sample, comment, true);
+    const sigLegacy = signFile(sample, comment, false);
+    await expect(verifyMinisignFile(sample, sigPrehashed, pubkey, "0.2.0")).resolves.toBeUndefined();
+    await expect(verifyMinisignFile(sample, sigLegacy, pubkey, "0.2.0")).resolves.toBeUndefined();
+
+    // Downgrade / version mismatch is rejected (requireSignedVersion).
+    await expect(verifyMinisignFile(sample, sigPrehashed, pubkey, "0.3.0")).rejects.toThrow("is for version 0.2.0, not 0.3.0");
+    const noVersion = signFile(sample, "timestamp:1796919385\tfile:sample.tar.gz", true);
+    await expect(verifyMinisignFile(sample, noVersion, pubkey, "0.2.0")).rejects.toThrow("does not bind a version");
+    // Wrong key is rejected.
+    await expect(verifyMinisignFile(sample, sigPrehashed, other.pubkey, "0.2.0")).rejects.toThrow("does not match");
+    // Tampered file bytes are rejected.
+    writeFileSync(sample, "tampered-payload");
+    await expect(verifyMinisignFile(sample, sigPrehashed, pubkey, "0.2.0")).rejects.toThrow("verification failed");
+
+    // Real vector produced by `@tauri-apps/cli@2.13.0 tauri signer generate` + `sign --app-version 0.0.0-beta.6.1`.
+    const realVector = path.join(temp, "payload.bin");
+    writeFileSync(realVector, "ohmygame-real-tauri-signer-vector\n");
+    const realPub = "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDQyOEZCNkQwQkU0RTQyQ0QKUldUTlFrNiswTGFQUWxFb2RwMU5DM296NXBoVU93U0g0WWthMGlzN2JvYjY2dTZVNkZNVjJCTTkK";
+    const realSig =
+      "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVUTlFrNiswTGFQUW45YjQwd2JtVUZYTUM0ZFFnb2lSdGtjZ09mVmtMM3krWGhTc3B0dTJGQmhFTVFhVVNjUlZmNkF1ZjVxcDNVbXo0T2F1VUJ4aWVrdHgvL1IxRVlvK1EwPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk2OTU5NTczCWZpbGU6cGF5bG9hZC5iaW4JdmVyc2lvbjowLjAuMC1iZXRhLjYuMQorenQvRlFWQkh4bG5vc1FqVjZnMHdlMm1vNHVadkhWeWNzejFYYmZIR2xPRHFLbGpFQkx0YzV1RE9WRnE0N04vZnUySG1jVmhwMGxjMHMzS3ZCTXVBUT09Cg==";
+    await expect(verifyMinisignFile(realVector, realSig, realPub, "0.0.0-beta.6.1")).resolves.toBeUndefined();
+    const singleLinePub = Buffer.from(realPub, "base64").toString("utf8").trim().split("\n")[1]!;
+    await expect(verifyMinisignFile(realVector, realSig, singleLinePub, "0.0.0-beta.6.1")).resolves.toBeUndefined();
+    await expect(verifyMinisignFile(realVector, realSig, realPub, "0.0.0-beta.6.2")).rejects.toThrow("is for version 0.0.0-beta.6.1, not 0.0.0-beta.6.2");
+  });
+});
+
+describe("self-contained macOS .app bundle updates", () => {
+  const previous = process.env.OMG_DOWNLOAD_URL;
+  afterEach(() => {
+    if (previous === undefined) delete process.env.OMG_DOWNLOAD_URL;
+    else process.env.OMG_DOWNLOAD_URL = previous;
+  });
+
+  function makeApp(appPath: string, version: string, pubkey?: string) {
+    mkdirSync(path.join(appPath, "Contents/MacOS"), { recursive: true });
+    mkdirSync(path.join(appPath, "Contents/Resources/omg/engine"), { recursive: true });
+    writeFileSync(path.join(appPath, "Contents/MacOS/omg"), `#!/bin/sh\necho ${version}\n`, { mode: 0o755 });
+    writeFileSync(path.join(appPath, "Contents/MacOS/ohmygame-desktop"), `#!/bin/sh\necho ${version}\n`, { mode: 0o755 });
+    writeFileSync(path.join(appPath, "Contents/Resources/omg/VERSION"), `${version}\n`);
+    if (pubkey) writeFileSync(path.join(appPath, "Contents/Resources/omg/update-pubkey"), `${pubkey}\n`);
+  }
+
+  function publishMac(version: string, options: { signer?: ReturnType<typeof makeMinisignKey>; signedVersion?: string; omitSig?: boolean; mirrorUrl?: string } = {}) {
+    const staging = path.join(temp, "mac-staging");
+    rmSync(staging, { recursive: true, force: true, maxRetries: 20 });
+    makeApp(path.join(staging, "OhMyGame.app"), version, options.signer?.pubkey);
+    const arch = process.arch === "arm64" ? "arm64" : "x64";
+    const file = `OhMyGame-${version}-${arch}.app.tar.gz`;
+    const archive = path.join(release, file);
+    execFileSync(TAR, ["-czf", archive, "-C", staging, "OhMyGame.app"], { env: { ...process.env, COPYFILE_DISABLE: "1" } });
+    const sha = createHash("sha256").update(readFileSync(archive)).digest("hex");
+    writeFileSync(`${archive}.sha256`, `${sha}  ${file}\n`);
+    const signature =
+      options.signer && !options.omitSig
+        ? options.signer.signFile(archive, `timestamp:1796919385\tfile:${file}\tversion:${options.signedVersion ?? version}`)
+        : undefined;
+    const manifest = {
+      version,
+      platforms: {
+        [macPlatformKey()]: {
+          file,
+          sha256: sha,
+          ...(options.mirrorUrl ? { url: `${options.mirrorUrl}/${file}` } : {}),
+          ...(signature ? { signature } : {}),
+        },
+      },
+    };
+    writeFileSync(path.join(release, "macos-update.json"), `${JSON.stringify(manifest, null, 2)}\n`);
+  }
+
+  test("verifies signed version, streams download progress, swaps OhMyGame.app in place, and relaunches its bundled CLI", async () => {
+    const signer = makeMinisignKey();
+    const appDir = path.join(temp, "external-volume");
+    const appPath = path.join(appDir, "OhMyGame.app");
+    makeApp(appPath, "0.1.0", signer.pubkey);
+    expect(isMacApp(appPath)).toBe(true);
+
+    // Reject a mismatched signed version (downgrade attempt) without modifying OhMyGame.app.
+    publishMac("0.2.0", { signer, signedVersion: "0.1.5" });
+    await expect(applyUpdate(appPath, release, undefined, { verifyCodesign: false })).rejects.toThrow("is for version 0.1.5, not 0.2.0");
+    expect(readFileSync(path.join(appPath, "Contents/Resources/omg/VERSION"), "utf8")).toBe("0.1.0\n");
+
+    // Reject an unsigned update when the app embeds a public key.
+    publishMac("0.2.0", { signer, omitSig: true });
+    await expect(applyUpdate(appPath, release, undefined, { verifyCodesign: false })).rejects.toThrow("missing its signature");
+    expect(readFileSync(path.join(appPath, "Contents/Resources/omg/VERSION"), "utf8")).toBe("0.1.0\n");
+
+    // Reject malformed manifests, invalid URLs, and path-traversal archive names without modifying OhMyGame.app.
+    writeFileSync(path.join(release, "macos-update.json"), "null\n");
+    await expect(applyUpdate(appPath, release, undefined, { verifyCodesign: false })).rejects.toThrow("manifest is invalid");
+    writeFileSync(path.join(release, "macos-update.json"), JSON.stringify({ version: "0.2.0", platforms: { [macPlatformKey()]: { url: "not-a-url" } } }));
+    await expect(applyUpdate(appPath, release, undefined, { verifyCodesign: false })).rejects.toThrow("invalid URL");
+    writeFileSync(path.join(release, "macos-update.json"), JSON.stringify({ version: "0.2.0", platforms: { [macPlatformKey()]: { file: "../evil.tar.gz" } } }));
+    await expect(applyUpdate(appPath, release, undefined, { verifyCodesign: false })).rejects.toThrow("invalid file name");
+
+    // Valid signed release served over HTTP (including mirror fallback via sources).
+    publishMac("0.2.0", { signer });
+    const server: Server = createServer((request, response) => {
+      const file = path.join(release, path.basename(request.url ?? ""));
+      if (!existsSync(file)) return void response.writeHead(404).end();
+      const bytes = readFileSync(file);
+      response.writeHead(200, { "content-length": bytes.length }).end(bytes);
+    });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    try {
+      const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+      // First source unreachable → falls back cleanly to second source.
+      expect(await newest(["http://127.0.0.1:1", url], undefined, { macApp: true })).toEqual({ version: "0.2.0", source: url });
+
+      process.env.OMG_DOWNLOAD_URL = url;
+      const engine = await startEngine({ home: path.join(temp, "mac-home"), installRoot: appPath, verifyCodesign: false });
+      const client = new EngineClient({ url: engine.url, token: engine.token });
+      expect((await client.run("status", {})).data).toMatchObject({ engineVersion: "0.1.0", desktopRuntime: expect.any(String) });
+
+      const fractions: number[] = [];
+      const downloading = (async () => {
+        for await (const event of client.events()) {
+          if (event.type === "job.progress") {
+            const data = event.data as { entry?: string; progress?: { fraction?: number } };
+            if (data.entry === "update" && data.progress?.fraction !== undefined) fractions.push(data.progress.fraction);
+          }
+        }
+      })().catch(() => {});
+
+      expect((await client.run("update", { download: true })).text).toContain("Downloaded omg 0.2.0");
+      expect(fractions.length).toBeGreaterThan(0);
+      expect(fractions.at(-1)).toBe(1);
+      expect((await client.run("status", {})).data).toMatchObject({ updateAvailable: "0.2.0", updateDownloaded: "0.2.0" });
+
+      expect((await client.run("update", {})).text).toContain("Updated omg 0.1.0 → 0.2.0");
+      await engine.closed;
+      void downloading;
+      expect(readFileSync(path.join(appPath, "Contents/Resources/omg/VERSION"), "utf8")).toBe("0.2.0\n");
+      expect(engine.relaunch).toBe(path.join(appPath, "Contents/MacOS/omg"));
+      expect(readdirSync(appDir)).toEqual(["OhMyGame.app"]);
+    } finally {
+      server.close();
+    }
   });
 });

@@ -24,6 +24,7 @@
     "allow-focus-window",
     "allow-set-badge",
     "allow-request-attention",
-    "allow-read-clipboard-files"
+    "allow-read-clipboard-files",
+    "allow-relaunch-desktop"
   ]
 }

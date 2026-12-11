@@ -35,17 +35,19 @@ instead of across five different apps.
 
 ## Download
 
-| Platform              | Download                                                   |
-| --------------------- | ---------------------------------------------------------- |
-| macOS (Apple silicon) | [OhMyGame for Mac](https://ohmygame.ai/download/mac)       |
-| Windows (x64)         | [OhMyGame for Windows](https://ohmygame.ai/download/windows) |
+| Platform                         | Download                                                   |
+| -------------------------------- | ---------------------------------------------------------- |
+| macOS (Apple silicon and Intel)  | [OhMyGame for Mac](https://ohmygame.ai/download/mac)       |
+| Windows (x64)                    | [OhMyGame for Windows](https://ohmygame.ai/download/windows) |
 
 Older builds and release notes are on [Releases](https://github.com/WhiteTowerAI/ohmygame/releases).
 The Windows build isn't code-signed yet, so SmartScreen may warn on first install.
 
-On an Intel Mac or Linux, or for the `omg` command line on its own, install
-from a terminal. On a Mac this also puts the app in `~/Applications`; Linux
-opens OhMyGame in the browser with `omg open`:
+On macOS, open the DMG and drag OhMyGame to Applications or a writable APFS
+external drive (choose **OhMyGame → Install omg Command…** to link `omg` and
+`ohmygame` for your terminal). On Linux—or from a terminal on macOS—you can also
+install with the script below (on macOS this puts the app in `~/Applications`;
+Linux opens OhMyGame in the browser with `omg open`):
 
 ```bash
 curl -fsSL https://github.com/WhiteTowerAI/ohmygame/releases/latest/download/install.sh | sh

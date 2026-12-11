@@ -32,6 +32,8 @@ jobs:
     outputs:
       code: ${{ steps.what.outputs.code }}
       install: ${{ steps.what.outputs.install }}
+      install-macos: ${{ steps.what.outputs.install-macos }}
+      install-macos-os: ${{ steps.what.outputs.install-macos-os }}
       desktop: ${{ steps.what.outputs.desktop }}
       bench: ${{ steps.what.outputs.bench }}
       os: ${{ steps.what.outputs.os }}
@@ -43,7 +45,8 @@ jobs:
         run: |
           if [ "$GITHUB_EVENT_NAME" = push ]; then
             main=$([ "$GITHUB_REF" = refs/heads/main ] && echo true || echo false)
-            printf 'code=true\ninstall=true\ndesktop=%s\nbench=%s\n' "$main" "$main" >> "$GITHUB_OUTPUT"
+            printf 'code=true\ninstall=true\ninstall-macos=%s\ndesktop=%s\nbench=%s\n' "$main" "$main" "$main" >> "$GITHUB_OUTPUT"
+            echo 'install-macos-os=["macos-15", "macos-15-intel"]' >> "$GITHUB_OUTPUT"
             if [ "$main" = true ]; then echo 'os=["ubuntu-latest", "macos-latest", "windows-latest"]'; else echo 'os=["ubuntu-latest", "macos-latest"]'; fi >> "$GITHUB_OUTPUT"
             exit 0
           fi
@@ -55,6 +58,8 @@ jobs:
           {
             echo "code=$(grep -qvE "$docs" <<<"$changed" && echo true || echo false)"
             echo "install=$(has "$shared|^apps/desktop/|^install\.ps1$|^scripts/(package|installed-shots|sign|setup)\.ts$|^packages/engine/package\.json$")"
+            echo "install-macos=$(has "$shared|^apps/desktop/|^crates/omg/|^packages/engine/src/update/|^scripts/(package|sign)\.ts$|^packages/engine/package\.json$")"
+            echo 'install-macos-os=["macos-15"]'
             echo "desktop=$(has "$shared|^apps/desktop/|^scripts/desktop\.ts$")"
             echo "bench=$(has "$shared|^crates/omg/|^packages/(protocol|client)/|^scripts/bench")"
             macos=$(has "$shared|^crates/omg/|^apps/desktop/|^install\.sh$|^scripts/(package|sign|desktop|release)\.ts$")
@@ -288,12 +293,62 @@ jobs:
           path: ${{ runner.temp }}/desktop
           if-no-files-found: ignore
 
+  # Mount and copy the DMG so the shell smoke proves OhMyGame.app is self-contained (arm64 on PRs, dual-arch on main).
+  install-macos:
+    needs: changes
+    if: needs.changes.outputs.install-macos == 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        os: ${{ fromJSON(needs.changes.outputs.install-macos-os) }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          toolchain: stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: |
+            crates/omg
+            apps/desktop
+      - run: bun install --frozen-lockfile
+      - run: bun run package --out "$RUNNER_TEMP/package"
+      - name: Launch a copy outside the mounted disk image
+        run: |
+          set -eu
+          image="$RUNNER_TEMP/image"
+          target="$RUNNER_TEMP/Mac Install Test"
+          mkdir -p "$image" "$target"
+          hdiutil attach "$RUNNER_TEMP"/package/*.dmg -readonly -nobrowse -mountpoint "$image"
+          trap 'hdiutil detach "$image"' EXIT
+          test "$(readlink "$image/Applications")" = "/Applications"
+          ditto "$image/OhMyGame.app" "$target/OhMyGame.app"
+          hdiutil detach "$image"
+          trap - EXIT
+          app="$target/OhMyGame.app"
+          codesign --verify --deep --strict "$app"
+          export OMG_HOME="$RUNNER_TEMP/mac-install-home" OMG_KEYCHAIN=file OMG_LAN_ADDRESS=127.0.0.1 OMG_NO_BROWSER=1
+          trap '"$app/Contents/MacOS/omg" stop --no-start >/dev/null || true' EXIT
+          output=$(OMG_DESKTOP_SMOKE=1 "$app/Contents/MacOS/ohmygame-desktop")
+          grep -q 'loaded http://127.0.0.1:' <<<"$output"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: dmg-${{ matrix.os }}
+          path: ${{ runner.temp }}/package/*.dmg
+          if-no-files-found: error
+
   # The one check to require: fails when a job it needs failed or was cancelled, passes when they passed or were
   # skipped (a docs-only pull request, a Windows job its change doesn't touch).
   result:
     name: CI result
     if: always()
-    needs: [changes, sdk, check, install-windows, desktop-windows]
+    needs: [changes, sdk, check, install-windows, desktop-windows, install-macos]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:

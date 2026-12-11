@@ -32,14 +32,14 @@
 
 ## 下载
 
-| 平台                  | 下载                                                    |
-| --------------------- | ------------------------------------------------------- |
-| macOS（Apple 芯片）   | [下载 Mac 版](https://ohmygame.ai/download/mac)         |
-| Windows（x64）        | [下载 Windows 版](https://ohmygame.ai/download/windows) |
+| 平台                      | 下载                                                    |
+| ------------------------- | ------------------------------------------------------- |
+| macOS（Apple 芯片和 Intel） | [下载 Mac 版](https://ohmygame.ai/download/mac)         |
+| Windows（x64）            | [下载 Windows 版](https://ohmygame.ai/download/windows) |
 
 历史版本和更新说明见 [Releases](https://github.com/WhiteTowerAI/ohmygame/releases)。Windows 版暂未做代码签名，首次安装时可能会弹出 SmartScreen 警告。
 
-Intel Mac、Linux，或者只要 `omg` 命令行，在终端里安装（Mac 上会同时把应用放进 `~/Applications`；Linux 上用 `omg open` 在浏览器里打开 OhMyGame）：
+Mac 用户可直接打开 DMG 将 OhMyGame 拖进「应用程序」或可写 APFS 外置盘（在菜单选择 **OhMyGame → 安装 omg 命令…** 即可在终端使用 `omg` 和 `ohmygame`）。Linux 用户或习惯终端安装的 Mac 用户也可以运行（Mac 上同样会把应用装进 `~/Applications`；Linux 上用 `omg open` 在浏览器里打开 OhMyGame）：
 
 ```bash
 curl -fsSL https://github.com/WhiteTowerAI/ohmygame/releases/latest/download/install.sh | sh

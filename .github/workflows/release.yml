@@ -12,6 +12,10 @@ name: Release
 #   CSC_LINK                     the Developer ID Application certificate and its key, a .p12, base64 (or an https URL)
 #   CSC_KEY_PASSWORD             the .p12's password
 #   APPLE_ID, APPLE_APP_SPECIFIC_PASSWORD, APPLE_TEAM_ID   the Apple ID notarytool signs in with
+# Optional minisign update signing for macOS `.app.tar.gz` (when provisioned, embeds the public key and enforces
+# signed version verification on update):
+#   OMG_MAC_UPDATE_PUBKEY        minisign public key, as a repository variable
+#   TAURI_SIGNING_PRIVATE_KEY, TAURI_SIGNING_PRIVATE_KEY_PASSWORD   minisign private key secrets
 # The mirror needs the variables R2_ACCOUNT_ID, R2_BUCKET, R2_DESKTOP_UPDATE_PREFIX and DESKTOP_UPDATE_URL and the
 # secrets R2_ACCESS_KEY_ID and R2_SECRET_ACCESS_KEY, the ones the old app's updates used.
 on:
@@ -95,13 +99,18 @@ jobs:
           OMG_DEFAULT_AUTH_KEY: ${{ vars.OMG_DEFAULT_AUTH_KEY || vars.VITE_SUPABASE_PUBLISHABLE_KEY }}
           OMG_DEFAULT_CLOUD_URL: ${{ vars.OMG_DEFAULT_CLOUD_URL || 'https://cloud.ohmygame.ai' }}
           OMG_DEFAULT_GAMES_URL: ${{ vars.OMG_DEFAULT_GAMES_URL }}
+          OMG_MAC_UPDATE_PUBKEY: ${{ runner.os == 'macOS' && vars.OMG_MAC_UPDATE_PUBKEY || '' }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ runner.os == 'macOS' && secrets.TAURI_SIGNING_PRIVATE_KEY || '' }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ runner.os == 'macOS' && secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD || '' }}
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: omg-${{ matrix.platform }}
           path: |
-            ${{ runner.temp }}/release/omg-${{ matrix.platform }}.tar.gz
-            ${{ runner.temp }}/release/omg-${{ matrix.platform }}.tar.gz.sha256
-            ${{ runner.temp }}/release/omg-${{ matrix.platform }}.version
+            ${{ runner.temp }}/release/*.tar.gz
+            ${{ runner.temp }}/release/*.sha256
+            ${{ runner.temp }}/release/*.version
+            ${{ runner.temp }}/release/*.dmg
+            ${{ runner.temp }}/release/*.sig
           if-no-files-found: error
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: matrix.platform == 'win32-x64'
@@ -137,7 +146,13 @@ jobs:
           path: ${{ runner.temp }}/release
           merge-multiple: true
       # scripts/release.ts imports only the engine's version, so no install is needed.
-      - run: node scripts/release.ts collect "$RUNNER_TEMP/release" --tag "$GITHUB_REF_NAME"
+      - run: |
+          set -eu
+          args=(scripts/release.ts collect "$RUNNER_TEMP/release" --tag "$GITHUB_REF_NAME")
+          if [ -n "${DESKTOP_UPDATE_URL:-}" ]; then
+            args+=(--mac-update-base "${DESKTOP_UPDATE_URL%/}/omg/$GITHUB_REF_NAME")
+          fi
+          node "${args[@]}"
       # This version's own folder on the mirror; latest/ changes only when the Release is published.
       - name: Copy to the mirror
         run: |
@@ -173,6 +188,6 @@ jobs:
           to="s3://$R2_BUCKET/$R2_DESKTOP_UPDATE_PREFIX/omg/latest/"
           r2() { aws s3 cp "$from" "$to" --recursive --cache-control "no-cache" --metadata-directive REPLACE \
             --endpoint-url "https://$R2_ACCOUNT_ID.r2.cloudflarestorage.com" --no-progress "$@"; }
-          r2 --exclude "*.version"
-          r2 --exclude "*" --include "*.version"
+          r2 --exclude "*.version" --exclude "macos-update.json"
+          r2 --exclude "*" --include "*.version" --include "macos-update.json"
           curl -fsS "${DESKTOP_UPDATE_URL%/}/omg/latest/SHA256SUMS?run=$GITHUB_RUN_ID" | cmp - <(curl -fsS "${DESKTOP_UPDATE_URL%/}/omg/$TAG/SHA256SUMS?run=$GITHUB_RUN_ID")

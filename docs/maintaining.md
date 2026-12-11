@@ -73,7 +73,7 @@ the package by hand.
 1. In a `chore/<short-name>` PR into `dev`, set the version in
    `packages/engine/src/core/version.ts`, `crates/omg/Cargo.toml`, and the desktop
    shell's `apps/desktop/Cargo.toml` and `tauri.conf.json` (`scripts/release.ts`
-   checks only the first two against the tag), and add the
+   checks all four against the tag), and add the
    release's section to [CHANGELOG.md](../CHANGELOG.md):
    `## [0.0.0-beta.6] - YYYY-MM-DD` with Added, Changed, and Fixed, each item
    linking its PRs. Ordinary PRs do not update the changelog. List compat code
@@ -88,13 +88,14 @@ the package by hand.
    `chore(release): prepare v0.0.0-beta.6`. Merge it with a merge commit.
 4. Tag the merged `main` commit `v<version>` and push the tag. The
    [release workflow](../.github/workflows/release.yml) checks that the tag
-   names the engine's and the CLI's version, packages macOS (arm64 and x64,
-   with the app), Linux (arm64 and x64), and Windows (x64, plus the NSIS
+   matches all four version files, packages macOS DMGs and update archives
+   (arm64 and x64), Linux (arm64 and x64), and Windows (x64, plus the NSIS
    installer `OhMyGame-<version>-win-x64-setup.exe`), and puts them,
-   `install.sh`, `install.ps1`, and `SHA256SUMS` on a draft release, and copies
-   them to the mirror's `desktop/omg/v<version>/` on R2. Publish the release
-   (not as a pre-release, and as the latest): the workflow then copies that
-   version to the mirror's `latest/`. `install.sh`, `install.ps1`, and
+   `macos-update.json`, `install.sh`, `install.ps1`, and `SHA256SUMS` on a draft
+   release, and copies them to the mirror's `desktop/omg/v<version>/` on R2.
+   Publish the release (not as a pre-release, and as the latest): the workflow
+   then copies that version to the mirror's `latest/` (archives first, then
+   `*.version` and `macos-update.json`). `install.sh`, `install.ps1`, and
    `omg update` read the mirror first and GitHub's latest release after it;
    `https://updates.ohmygame.ai/desktop/omg/latest/install.sh` installs from
    the mirror alone.
@@ -102,13 +103,18 @@ the package by hand.
    such as `chore/sync-main-v0.0.0-beta.6`, open a PR from it into `dev`, and
    merge it with a merge commit.
 
-The macOS packages are signed with the team's Developer ID and notarized when
-the repository has the secrets listed at the top of the release workflow
-(`scripts/sign.ts` does it, from `OMG_CODESIGN_IDENTITY` and a notarytool
-profile named by `OMG_NOTARY_PROFILE`);
-without them they are signed ad hoc, which `install.sh` accepts but a browser
-download of the app does not. `scripts/release.ts` is what the workflow runs.
-To try it locally:
+The macOS `.app` and `.dmg` artifacts are signed with the team's Developer ID
+and notarized when the repository has the secrets listed at the top of the
+release workflow (`scripts/sign.ts` signs nested `.node`/`.dylib`/`.so` modules,
+`omg`, `node` if unsigned, `OhMyGame.app`, and the `.dmg` from
+`OMG_CODESIGN_IDENTITY` and `OMG_NOTARY_PROFILE`); without them the app is
+signed ad hoc, which runs locally and after `install.sh` but a browser download
+of the DMG does not. When `OMG_MAC_UPDATE_PUBKEY` and
+`TAURI_SIGNING_PRIVATE_KEY` (with optional `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`)
+are configured, the build also embeds the minisign public key into the app and
+signs each `.app.tar.gz` with `--app-version`, enforcing cryptographic signature
+and version verification during updates. `scripts/release.ts` is what the
+workflow runs. To try it locally:
 
 ```sh
 bun run release package --tag v<version> --out <folder>

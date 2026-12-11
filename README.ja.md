@@ -32,14 +32,14 @@
 
 ## ダウンロード
 
-| プラットフォーム        | ダウンロード                                                 |
-| ----------------------- | ------------------------------------------------------------ |
-| macOS（Apple シリコン） | [OhMyGame for Mac](https://ohmygame.ai/download/mac)         |
-| Windows（x64）          | [OhMyGame for Windows](https://ohmygame.ai/download/windows) |
+| プラットフォーム               | ダウンロード                                                 |
+| ------------------------------ | ------------------------------------------------------------ |
+| macOS（Apple シリコンと Intel） | [OhMyGame for Mac](https://ohmygame.ai/download/mac)         |
+| Windows（x64）                 | [OhMyGame for Windows](https://ohmygame.ai/download/windows) |
 
 過去のビルドとリリースノートは [Releases](https://github.com/WhiteTowerAI/ohmygame/releases) にあります。Windows 版はまだコード署名されていないため、初回インストール時に SmartScreen の警告が出ることがあります。
 
-Intel Mac や Linux、または `omg` コマンドだけを使う場合は、ターミナルからインストールします（Mac ではアプリも `~/Applications` に入り、Linux では `omg open` でブラウザに OhMyGame を開きます）：
+macOS では DMG を開き、OhMyGame を「アプリケーション」または書き込み可能な APFS 外付けドライブにドラッグします（ターミナルで使うには **OhMyGame → omg コマンドをインストール…** を選びます）。Linux や macOS のターミナルからインストールすることもできます（macOS では `~/Applications` にアプリが入り、Linux では `omg open` でブラウザに OhMyGame を開きます）：
 
 ```bash
 curl -fsSL https://github.com/WhiteTowerAI/ohmygame/releases/latest/download/install.sh | sh

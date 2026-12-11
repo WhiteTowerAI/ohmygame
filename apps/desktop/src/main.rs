@@ -10,6 +10,8 @@
 
 mod clipboard;
 mod game_view;
+#[cfg(target_os = "macos")]
+mod mac_install;
 mod webkit;
 mod window_state;
 
@@ -49,15 +51,16 @@ fn smoke() -> bool {
     std::env::var("OMG_DESKTOP_SMOKE").is_ok_and(|value| value == "1")
 }
 
-/// The `omg` to run.
+/// The `omg` to run: `OMG_BIN` first (dev/test override), then beside this executable (including `Contents/MacOS/omg`
+/// inside a self-contained macOS `.app`), then the legacy package/install folder, else on `PATH`.
 fn omg() -> PathBuf {
     if let Some(path) = std::env::var_os("OMG_BIN").filter(|value| !value.is_empty()) {
         return PathBuf::from(path);
     }
     let folder = std::env::current_exe().ok().and_then(|exe| std::fs::canonicalize(exe).ok()).and_then(|exe| exe.parent().map(Path::to_path_buf));
     let name = format!("omg{}", std::env::consts::EXE_SUFFIX);
-    // Inside a package: <package>/OhMyGame.app/Contents/MacOS/<this>, <package>/bin/<this>, or <package>/<this> (Windows NSIS).
-    let beside = folder.iter().flat_map(|folder| [folder.join("../../../bin/omg"), folder.join(&name), folder.join("bin").join(&name)]);
+    // Beside this binary first (self-contained OhMyGame.app/Contents/MacOS/omg or bin/omg.exe), then Windows NSIS (<dir>/bin/omg.exe), then legacy layout.
+    let beside = folder.iter().flat_map(|folder| [folder.join(&name), folder.join("bin").join(&name), folder.join("../../../bin/omg")]);
     let installed = if cfg!(windows) {
         std::env::var_os("LOCALAPPDATA").map(|data| Path::new(&data).join("omg").join("bin").join(&name))
     } else {
@@ -97,6 +100,8 @@ fn run_omg(args: &[&str]) -> Result<serde_json::Value, String> {
 /// For working on the page, `OMG_DESKTOP_DEV_URL` (the web UI's `bun run dev`, which passes /v1 to the engine) takes
 /// the engine's place, so the window reloads as the page's files change; a path on it (`/p/<project>`) opens that page.
 fn sign_in_address() -> Result<Url, String> {
+    #[cfg(target_os = "macos")]
+    mac_install::check_engine()?;
     let data = run_omg(&["open", "--no-browser"])?;
     let mut url: Url = data["url"].as_str().and_then(|url| url.parse().ok()).ok_or_else(|| "The engine gave no address.".to_owned())?;
     if let Some(dev) = std::env::var("OMG_DESKTOP_DEV_URL").ok().filter(|value| !value.is_empty()) {
@@ -121,6 +126,16 @@ fn open_in_browser(url: &str) {
         "xdg-open"
     };
     let _ = Command::new(opener).arg(url).spawn();
+}
+
+/// Relaunches this macOS `.app` bundle after the engine has replaced it in place.
+#[tauri::command]
+fn relaunch_desktop(_app: AppHandle, webview: tauri::Webview) -> Result<(), String> {
+    require_page(&webview)?;
+    #[cfg(target_os = "macos")]
+    return mac_install::schedule_relaunch(&_app);
+    #[cfg(not(target_os = "macos"))]
+    Err("Desktop relaunch is only used on macOS.".to_owned())
 }
 
 /// A terminal window running `command`, such as an agent's sign-in (`claude auth login`), for the person to finish there.
@@ -832,6 +847,10 @@ fn app_menu(app: &AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
         true,
         &[
             &PredefinedMenuItem::about(app, Some(say("About OhMyGame", "关于 OhMyGame")), None)?,
+            #[cfg(target_os = "macos")]
+            &MenuItem::with_id(app, "check-updates", say("Check for Updates…", "检查更新…"), true, None::<&str>)?,
+            #[cfg(target_os = "macos")]
+            &MenuItem::with_id(app, "install-cli", say("Install omg Command…", "安装 omg 命令…"), mac_install::bundled_cli().is_some(), None::<&str>)?,
             &separator()?,
             &item("settings", "Settings…", "设置…", "CmdOrCtrl+,")?,
             &separator()?,
@@ -909,6 +928,12 @@ fn force_reload(webview: &tauri::Webview) {
 /// What the App, Edit and View menus' own items do, to the window in front (or the main one).
 /// Resolves via `app.windows()` + `app.get_webview(label)` so windows hosting a native game child webview are found too.
 fn on_app_menu(app: &AppHandle, event: MenuEvent) {
+    #[cfg(target_os = "macos")]
+    match event.id().as_ref() {
+        "install-cli" => return mac_install::install_cli(app),
+        "check-updates" => show(app),
+        _ => {}
+    }
     let windows = app.windows();
     let Some(window) = windows.values().find(|window| window.is_focused().unwrap_or(false)).or_else(|| windows.get(MAIN)) else {
         return;
@@ -919,6 +944,11 @@ fn on_app_menu(app: &AppHandle, event: MenuEvent) {
         "settings" => {
             if let Some(page) = page {
                 let _ = page.eval("dispatchEvent(new CustomEvent('omg-navigate', { detail: '/settings' }))");
+            }
+        }
+        "check-updates" => {
+            if let Some(page) = page {
+                let _ = page.eval("dispatchEvent(new CustomEvent('omg-navigate', { detail: '/settings/about?check=1' }))");
             }
         }
         "reload" => {
@@ -1043,6 +1073,7 @@ fn main() {
             set_badge,
             request_attention,
             clipboard::read_clipboard_files,
+            relaunch_desktop,
         ])
         .setup(|app| {
             game_view::keep_pointer();
@@ -1054,10 +1085,12 @@ fn main() {
         .build(context)
         .expect("the desktop shell could not start");
     app.run(|_app, _event| {
-        // Clicking the Dock icon brings the window back.
+        // Clicking the Dock icon brings the window back; after an in-place macOS bundle update, reopen the new app.
         #[cfg(target_os = "macos")]
-        if let tauri::RunEvent::Reopen { .. } = _event {
-            show(_app);
+        match _event {
+            tauri::RunEvent::Reopen { .. } => show(_app),
+            tauri::RunEvent::Exit => mac_install::restart_on_exit(_app),
+            _ => {}
         }
     });
 }

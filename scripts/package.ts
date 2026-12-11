@@ -1,5 +1,6 @@
-// `bun run package [--out dir] [--desktop] [--no-smoke] [--version x.y.z]`: OhMyGame as one folder and a .tar.gz
-// of it (with its SHA-256 and version, for install.sh and `omg update`), for this platform. --desktop adds the desktop shell (apps/desktop).
+// `bun run package [--out dir] [--desktop] [--no-smoke] [--version x.y.z]`: OhMyGame as a self-contained Mac app,
+// DMG, and update archive on macOS, or one folder and a .tar.gz elsewhere (with its SHA-256 and version, for install.sh,
+// install.ps1 and `omg update`), for this platform. --desktop adds the desktop shell on Windows.
 //
 //   omg-<os>-<arch>/
 //     bin/omg                    the CLI; finds everything below from its real location
@@ -19,7 +20,7 @@
 //     lib/omg/engine/node_modules/@silvia-odwyer/photon-node/  what Pi makes large pictures smaller with
 //     lib/omg/engine/node_modules/jiti/  what Pi loads extensions with (OhMyGame's confirmations are one)
 //     lib/omg/engine/skills/ohmygame/  OhMyGame's Skill, which the engine gives Pi
-//     OhMyGame.app          with --desktop, on macOS; bin/omg-desktop elsewhere. Finds bin/omg beside it
+//     bin/omg-desktop       with --desktop on Windows; on macOS, OhMyGame.app bundles omg, node and engine inside itself
 //
 // On macOS, OMG_CODESIGN_IDENTITY (and OMG_NOTARY_PROFILE) sign and notarize it: scripts/sign.ts.
 //
@@ -27,14 +28,15 @@
 // through a symlink to bin/omg as the installer makes, and deletes the temp folder.
 import { spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { chmodSync, copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
 import { ENGINE_VERSION } from "../packages/engine/src/core/version.ts";
 import { marketPlugins } from "../packages/engine/src/plugins/bundled.ts";
-import { signMac } from "./sign.ts";
+import { verifyMinisignFile } from "../packages/engine/src/update/minisign.ts";
+import { macBundleVersion, signMac } from "./sign.ts";
 
 const { values } = parseArgs({ options: { out: { type: "string" }, desktop: { type: "boolean" }, "no-smoke": { type: "boolean" }, version: { type: "string" } } });
 // What `omg update` compares: this package's version, in lib/omg/VERSION and beside the archive.
@@ -43,6 +45,12 @@ const repo = path.resolve(import.meta.dirname, "..");
 mkdirSync(path.resolve(values.out ?? path.join(repo, "dist")), { recursive: true });
 // Real paths: on macOS the temp folder is behind a symlink, and the CLI resolves its own.
 const out = realpathSync(path.resolve(values.out ?? path.join(repo, "dist")));
+const mac = process.platform === "darwin";
+const macPubkey = process.env.OMG_MAC_UPDATE_PUBKEY?.trim() || undefined;
+const hasMacPrivkey = Boolean(process.env.TAURI_SIGNING_PRIVATE_KEY || process.env.TAURI_SIGNING_PRIVATE_KEY_PATH);
+if (mac && Boolean(macPubkey) !== hasMacPrivkey) {
+  throw new Error("OMG_MAC_UPDATE_PUBKEY and TAURI_SIGNING_PRIVATE_KEY(_PATH) must be set together.");
+}
 const name = `omg-${process.platform}-${process.arch}`;
 const root = path.join(out, name);
 const engine = path.join(root, "lib/omg/engine");
@@ -123,30 +131,71 @@ const missing = ["auth.url", "auth.key", "cloud.url"].filter((key) => !(key in d
 if (missing.length) step(`No default for ${missing.join(", ")}, so this package can't sign in, show the community or share until they are set with omg config set. Give OMG_DEFAULT_AUTH_URL, OMG_DEFAULT_AUTH_KEY and OMG_DEFAULT_CLOUD_URL to build one that can.`);
 
 const app = path.join(root, "OhMyGame.app");
-if (values.desktop) desktop();
-// The team's Developer ID, when the build has one (scripts/sign.ts); ad hoc otherwise.
-if (process.platform === "darwin") for (const line of signMac(root, existsSync(app) ? { app } : {})) step(`  ${line}`);
+const macos = path.join(app, "Contents/MacOS");
+if (mac || values.desktop) desktop();
+if (mac) {
+  step("Signing the Mac application");
+  for (const line of signMac(app)) step(`  ${line}`);
+}
+if (!values["no-smoke"]) await smoke();
+
+const sha256 = (file: string) => createHash("sha256").update(readFileSync(file)).digest("hex");
 
 step("Packing");
-const archive = path.join(out, `${name}.tar.gz`);
-// No AppleDouble files from macOS's tar. On Windows its own tar, which install.ps1 unpacks with too.
-const tar = process.platform === "win32" ? path.join(process.env.SystemRoot ?? "C:\\Windows", "System32", "tar.exe") : "tar";
-run(tar, ["-czf", archive, "-C", out, name], { env: { ...process.env, COPYFILE_DISABLE: "1" } });
-// install.sh checks the download against this.
-writeFileSync(`${archive}.sha256`, `${createHash("sha256").update(readFileSync(archive)).digest("hex")}  ${name}.tar.gz\n`);
-writeFileSync(path.join(out, `${name}.version`), `${version}\n`);
+if (mac) {
+  const baseName = `OhMyGame-${version}-${process.arch}`;
+  const base = path.join(out, baseName);
+  const staging = mkdtempSync(path.join(out, ".dmg-"));
+  try {
+    run("ditto", [app, path.join(staging, "OhMyGame.app")]);
+    symlinkSync("/Applications", path.join(staging, "Applications"));
+    run("hdiutil", ["create", "-ov", "-format", "UDZO", "-volname", "OhMyGame", "-srcfolder", staging, `${base}.dmg`]);
+    for (const line of signMac(`${base}.dmg`)) step(`  ${line}`);
+  } finally {
+    rmSync(staging, { recursive: true, force: true });
+  }
 
-const sizeOf = (file: string): number => (statSync(file).isDirectory() ? readdirSync(file).reduce((sum, entry) => sum + sizeOf(path.join(file, entry)), 0) : statSync(file).size);
-// Before trying it: what was packed.
-const size = sizeOf(root);
-if (!values["no-smoke"]) await smoke();
-process.stdout.write(`${root}  ${mb(size)}\n${archive}  ${mb(statSync(archive).size)}\n`);
+  const archiveName = `${baseName}.app.tar.gz`;
+  const archive = path.join(out, archiveName);
+  run("tar", ["-czf", archive, "-C", root, "OhMyGame.app"], { env: { ...process.env, COPYFILE_DISABLE: "1" } });
+  const archiveSha = sha256(archive);
+  writeFileSync(`${archive}.sha256`, `${archiveSha}  ${archiveName}\n`);
+  writeFileSync(path.join(out, `${name}.version`), `${version}\n`);
 
-/** The desktop shell: an app bundle on macOS (ad-hoc signed; WebKit needs Info.plist to allow 127.0.0.1). */
+  let signature: string | undefined;
+  if (hasMacPrivkey) {
+    const tauriCli = path.join(repo, "node_modules/@tauri-apps/cli/tauri.js");
+    if (!existsSync(tauriCli)) throw new Error("Missing @tauri-apps/cli in node_modules; run `bun install` first.");
+    run(process.execPath, [tauriCli, "signer", "sign", "--app-version", version, archive]);
+    signature = readFileSync(`${archive}.sig`, "utf8").trim() || undefined;
+    if (!signature) throw new Error(`${archive}.sig is empty.`);
+    await verifyMinisignFile(archive, signature, macPubkey!, version);
+  }
+  // Local manifest so OMG_DOWNLOAD_URL=dist works directly for `omg update` trials.
+  const platformKey = process.arch === "arm64" ? "darwin-aarch64" : "darwin-x86_64";
+  writeFileSync(
+    path.join(out, "macos-update.json"),
+    `${JSON.stringify({ version, platforms: { [platformKey]: { file: archiveName, sha256: archiveSha, ...(signature ? { signature } : {}) } } }, null, 2)}\n`,
+  );
+  process.stdout.write(`${app}\n${base}.dmg  ${mb(statSync(`${base}.dmg`).size)}\n${archive}  ${mb(statSync(archive).size)}\n`);
+} else {
+  const archive = path.join(out, `${name}.tar.gz`);
+  // No AppleDouble files from macOS's tar. On Windows its own tar, which install.ps1 unpacks with too.
+  const tar = process.platform === "win32" ? path.join(process.env.SystemRoot ?? "C:\\Windows", "System32", "tar.exe") : "tar";
+  run(tar, ["-czf", archive, "-C", out, name], { env: { ...process.env, COPYFILE_DISABLE: "1" } });
+  // install.sh checks the download against this.
+  writeFileSync(`${archive}.sha256`, `${sha256(archive)}  ${name}.tar.gz\n`);
+  writeFileSync(path.join(out, `${name}.version`), `${version}\n`);
+  const sizeOf = (file: string): number => (statSync(file).isDirectory() ? readdirSync(file).reduce((sum, entry) => sum + sizeOf(path.join(file, entry)), 0) : statSync(file).size);
+  process.stdout.write(`${root}  ${mb(sizeOf(root))}\n${archive}  ${mb(statSync(archive).size)}\n`);
+}
+
+/** Build the desktop shell and assemble the self-contained macOS app (or Windows exe). */
 function desktop() {
   step("Building the desktop shell");
   const crate = path.join(repo, "apps/desktop");
-  run("cargo", ["build", "-q", "--release"], { cwd: crate });
+  const env = mac ? { ...process.env, TAURI_CONFIG: JSON.stringify({ version }) } : process.env;
+  run("cargo", ["build", "-q", "--locked", "--release"], { cwd: crate, env });
   const binary = path.join(crate, `target/release/ohmygame-desktop${exe}`);
   if (process.platform !== "darwin") {
     copyFileSync(binary, path.join(root, `bin/omg-desktop${exe}`));
@@ -156,7 +205,13 @@ function desktop() {
   mkdirSync(path.join(app, "Contents/MacOS"), { recursive: true });
   mkdirSync(path.join(app, "Contents/Resources"));
   copyFileSync(binary, path.join(app, "Contents/MacOS/ohmygame-desktop"));
-  const version = JSON.parse(readFileSync(path.join(crate, "tauri.conf.json"), "utf8")).version as string;
+  renameSync(path.join(root, "bin/omg"), path.join(macos, "omg"));
+  renameSync(path.join(root, "lib/omg/node"), path.join(macos, "node"));
+  renameSync(path.join(root, "lib/omg"), path.join(app, "Contents/Resources/omg"));
+  if (macPubkey) {
+    writeFileSync(path.join(app, "Contents/Resources/omg/update-pubkey"), `${macPubkey}\n`);
+  }
+  const { shortVersion, bundleVersion } = macBundleVersion(version);
   const plist = {
     CFBundleExecutable: "ohmygame-desktop",
     CFBundleIdentifier: "ai.ohmygame.desktop",
@@ -164,8 +219,8 @@ function desktop() {
     CFBundleDisplayName: "OhMyGame",
     CFBundleIconFile: "icon",
     CFBundlePackageType: "APPL",
-    CFBundleShortVersionString: version,
-    CFBundleVersion: version,
+    CFBundleShortVersionString: shortVersion,
+    CFBundleVersion: bundleVersion,
     LSMinimumSystemVersion: "11.0",
   };
   const entries = Object.entries(plist).map(([key, value]) => `  <key>${key}</key><string>${value}</string>`);
@@ -196,7 +251,6 @@ ${entries.join("\n")}
   } finally {
     rmSync(iconset, { recursive: true, force: true });
   }
-  run("codesign", ["--force", "--sign", "-", app]);
 }
 
 /** Uses the package as someone who just installed it would, without Node on the PATH. */
@@ -216,7 +270,9 @@ async function smoke() {
   const windows = process.platform === "win32";
   // As install.sh makes it, through a symlink; install.ps1 puts bin itself on the PATH.
   const omgPath = windows ? path.join(root, "bin/omg.exe") : path.join(temp, "bin/omg");
-  if (!windows) symlinkSync(path.join(root, "bin/omg"), omgPath);
+  if (!windows) symlinkSync(mac ? path.join(macos, "omg") : path.join(root, "bin/omg"), omgPath);
+  const packagedNode = mac ? path.join(macos, "node") : path.join(root, `lib/omg/node${exe}`);
+  const packagedEngine = mac ? path.join(app, "Contents/Resources/omg/engine") : engine;
   const system = process.env.SystemRoot ?? "C:\\Windows";
   const env: NodeJS.ProcessEnv = {
     HOME: home,
@@ -225,8 +281,10 @@ async function smoke() {
     // What Windows programs expect to find; Playwright's browsers are under LOCALAPPDATA.
     ...(windows ? { SystemRoot: system, TEMP: os.tmpdir(), TMP: os.tmpdir(), USERPROFILE: home, APPDATA: path.join(home, "AppData", "Roaming"), LOCALAPPDATA: process.env.LOCALAPPDATA } : {}),
     OMG_HOME: path.join(home, ".ohmygame"),
+    OMG_KEYCHAIN: "file",
     OMG_LAN_ADDRESS: "127.0.0.1",
     OMG_NO_BROWSER: "1",
+    ...(process.env.PLAYWRIGHT_BROWSERS_PATH ? { PLAYWRIGHT_BROWSERS_PATH: process.env.PLAYWRIGHT_BROWSERS_PATH } : {}),
     OMG_NO_UPDATE_CHECK: "1",
     FAKE_MODEL_KEY: "smoke-key",
   };
@@ -239,7 +297,7 @@ async function smoke() {
     const pid = String(status.result.data.pid);
     const runtime = windows ? run("powershell", ["-NoProfile", "-Command", `(Get-Process -Id ${pid}).Path`]) : run("ps", ["-o", "command=", "-p", pid]);
     // Windows may name the same folder by its short (8.3) name.
-    const ours = windows ? runtime.trim().toLowerCase().endsWith(path.join("lib", "omg", "node.exe")) : runtime.startsWith(path.join(root, "lib/omg/node"));
+    const ours = windows ? runtime.trim().toLowerCase().endsWith(path.join("lib", "omg", "node.exe")) : runtime.startsWith(packagedNode);
     if (!ours) throw new Error(`The engine runs on something else: ${runtime}`);
     const settings = omg(["config", "list"]);
     for (const key of Object.keys(defaults)) if (!settings.includes(`${key} = ${defaults[key]}  (default)`)) throw new Error(`${key}'s default is missing:\n${settings}`);
@@ -263,8 +321,8 @@ async function smoke() {
     if (!said.includes("Wrote it.") || !existsSync(path.join(temp, "games/smoke/notes.txt"))) throw new Error(`Pi didn't edit the notes:\n${said}`);
     const commands = omg(["chat", "commands", "--agent", "pi"], path.join(temp, "games/smoke"));
     if (!commands.includes("/skill:ohmygame")) throw new Error(`Pi hasn't OhMyGame's Skill:\n${commands}`);
-    const chunks = path.join(engine, "node_modules/@earendil-works/pi-coding-agent/dist/bundle/chunks/x.js");
-    run(path.join(root, `lib/omg/node${exe}`), ["--input-type=module", "-e", `import { createRequire } from "node:module"; import { pathToFileURL } from "node:url"; await import(pathToFileURL(createRequire(${JSON.stringify(chunks)}).resolve("@silvia-odwyer/photon-node")).href);`]);
+    const chunks = path.join(packagedEngine, "node_modules/@earendil-works/pi-coding-agent/dist/bundle/chunks/x.js");
+    run(packagedNode, ["--input-type=module", "-e", `import { createRequire } from "node:module"; import { pathToFileURL } from "node:url"; await import(pathToFileURL(createRequire(${JSON.stringify(chunks)}).resolve("@silvia-odwyer/photon-node")).href);`]);
     step("  Pi: ok");
     const desktopShell = existsSync(app) ? path.join(app, "Contents/MacOS/ohmygame-desktop") : path.join(root, `bin/omg-desktop${exe}`);
     if (existsSync(desktopShell)) {

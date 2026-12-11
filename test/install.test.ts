@@ -2,27 +2,28 @@
 // a damaged download, someone else's `omg`, and uninstalling.
 import { type ChildProcess, execFileSync, spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } from "vitest";
 import { TAR } from "../packages/engine/src/core/process.ts";
 import { ENGINE_VERSION } from "../packages/engine/src/core/version.ts";
-import { type Ran, signMac } from "../scripts/sign.ts";
+import { macBundleVersion, type Ran, signMac } from "../scripts/sign.ts";
 
 const script = path.resolve(import.meta.dirname, "../install.sh");
-const name = `omg-${process.platform}-${process.arch === "x64" ? "x64" : "arm64"}`;
+const arch = process.arch === "x64" ? "x64" : "arm64";
+const platform = process.platform === "win32" ? "win32" : "linux";
+const name = `omg-${platform}-${arch}`;
 let temp: string;
 let home: string;
 let downloads: string;
 let log: string;
 
-/** A package whose `omg` only writes down how it was called. */
-function makePackage(version: string, options: { app?: boolean } = {}) {
+/** A Linux/Windows stand-in package whose `omg` only writes down how it was called. */
+function makePackage(version: string) {
   const folder = path.join(temp, "build", name);
   rmSync(folder, { recursive: true, force: true, maxRetries: 20 });
   mkdirSync(path.join(folder, "bin"), { recursive: true });
-  if (options.app) mkdirSync(path.join(folder, "OhMyGame.app/Contents/MacOS"), { recursive: true });
   writeFileSync(path.join(folder, "bin/omg"), `#!/bin/sh\necho "${version} $*" >> "${log}"\n[ "$1" = --version ] && echo "omg ${version} (protocol 1)"\nexit 0\n`);
   chmodSync(path.join(folder, "bin/omg"), 0o755);
   const archive = path.join(downloads, `${name}.tar.gz`);
@@ -31,16 +32,41 @@ function makePackage(version: string, options: { app?: boolean } = {}) {
   writeFileSync(path.join(downloads, `${name}.version`), `${version}\n`);
 }
 
+/** A self-contained macOS `OhMyGame.app` tarball as `bun run package` builds it. */
+function makeMacPackage(version: string, options: { damage?: boolean; arch?: string } = {}) {
+  const targetArch = options.arch ?? arch;
+  const staging = path.join(temp, "mac-build");
+  rmSync(staging, { recursive: true, force: true, maxRetries: 20 });
+  const app = path.join(staging, "OhMyGame.app");
+  mkdirSync(path.join(app, "Contents/MacOS"), { recursive: true });
+  mkdirSync(path.join(app, "Contents/Resources/omg"), { recursive: true });
+  writeFileSync(path.join(app, "Contents/Info.plist"), "<dict><key>CFBundleIdentifier</key><string>ai.ohmygame.desktop</string></dict>\n");
+  writeFileSync(path.join(app, "Contents/MacOS/omg"), `#!/bin/sh\necho "${version} $*" >> "${log}"\n[ "$1" = --version ] && echo "omg ${version} (protocol 1)"\nexit 0\n`);
+  chmodSync(path.join(app, "Contents/MacOS/omg"), 0o755);
+  const archiveName = `OhMyGame-${version}-${targetArch}.app.tar.gz`;
+  const archive = path.join(downloads, archiveName);
+  spawnSync("tar", ["-czf", archive, "-C", staging, "OhMyGame.app"], { env: { ...process.env, COPYFILE_DISABLE: "1" } });
+  const hash = options.damage ? "0".repeat(64) : createHash("sha256").update(readFileSync(archive)).digest("hex");
+  writeFileSync(`${archive}.sha256`, `${hash}  ${archiveName}\n`);
+  writeFileSync(path.join(downloads, `omg-darwin-${targetArch}.version`), `${version}\n`);
+  return { archiveName, hash };
+}
+
 /** sh, and dash where there is one (Debian and Ubuntu's sh): the script must stay plain POSIX. */
 const shells = ["sh", ...(existsSync("/bin/dash") ? ["/bin/dash"] : [])];
 let shell = "sh";
 
-function install(...args: string[]) {
+function installOn(system: string, ...args: string[]) {
+  writeFileSync(path.join(temp, "uname"), `#!/bin/sh\ncase "$1" in -s) echo ${system} ;; *) /usr/bin/uname "$@" ;; esac\n`, { mode: 0o755 });
   const result = spawnSync(shell, [script, ...args], {
     encoding: "utf8",
-    env: { HOME: home, PATH: "/usr/bin:/bin", SHELL: "/bin/zsh", TMPDIR: temp, OMG_DOWNLOAD_URL: downloads },
+    env: { HOME: home, PATH: `${temp}:/usr/bin:/bin`, SHELL: "/bin/zsh", TMPDIR: temp, OMG_DOWNLOAD_URL: downloads },
   });
   return { code: result.status, stdout: result.stdout, stderr: result.stderr };
+}
+
+function install(...args: string[]) {
+  return installOn("Linux", ...args);
 }
 
 const data = () => path.join(home, ".local/share/omg");
@@ -73,7 +99,7 @@ describe.skipIf(process.platform === "win32").each(shells)("install.sh in %s", (
     for (const file of ["omg", "ohmygame"]) expect(readlinkSync(link(file))).toBe(path.join(data(), "bin/omg"));
     expect(spawnSync(link("ohmygame"), ["--version"], { encoding: "utf8" }).stdout.trim()).toBe("omg 1.0.0 (protocol 1)");
     // Nothing left behind in the temp folder but what the test made.
-    expect(spawnSync("ls", [temp], { encoding: "utf8" }).stdout.trim().split("\n").sort()).toEqual(["build", "calls.log", "downloads", "home"]);
+    expect(spawnSync("ls", [temp], { encoding: "utf8" }).stdout.trim().split("\n").sort()).toEqual(["build", "calls.log", "downloads", "home", "uname"]);
   });
 
   test("installing again stops the running engine first and replaces the old copy", () => {
@@ -121,19 +147,48 @@ describe.skipIf(process.platform === "win32").each(shells)("install.sh in %s", (
     expect(install("--uninstall")).toMatchObject({ code: 0, stdout: `omg is not installed in ${data()}.\n` });
   });
 
-  test("a package with the desktop app links it in ~/Applications, and only that link goes on uninstall", () => {
+  test("macOS installs self-contained OhMyGame.app into ~/Applications, migrates legacy installs, and supports --uninstall", () => {
     const apps = path.join(home, "Applications");
-    makePackage("1.0.0", { app: true });
-    expect(install()).toMatchObject({ code: 0, stdout: expect.stringContaining(`The desktop app is in ${apps}.`) });
-    expect(readlinkSync(path.join(apps, "OhMyGame.app"))).toBe(path.join(data(), "OhMyGame.app"));
-    expect(install()).toMatchObject({ code: 0, stdout: expect.stringContaining(`The desktop app is in ${apps}.`) });
-    expect(install("--uninstall")).toMatchObject({ code: 0 });
-    expect(existsSync(path.join(apps, "OhMyGame.app"))).toBe(false);
-    // Someone's own copy stays.
-    mkdirSync(path.join(apps, "OhMyGame.app"));
-    expect(install()).toMatchObject({ code: 0, stdout: expect.stringContaining("Left") });
-    install("--uninstall");
-    expect(existsSync(path.join(apps, "OhMyGame.app"))).toBe(true);
+    const appPath = path.join(apps, "OhMyGame.app");
+
+    // Simulate a legacy ~/.local/share/omg install with ~/Applications/OhMyGame.app symlink.
+    mkdirSync(path.join(data(), "bin"), { recursive: true });
+    mkdirSync(path.join(data(), "OhMyGame.app/Contents/MacOS"), { recursive: true });
+    writeFileSync(path.join(data(), "bin/omg"), `#!/bin/sh\necho "legacy $*" >> "${log}"\nexit 0\n`, { mode: 0o755 });
+    mkdirSync(apps, { recursive: true });
+    symlinkSync(path.join(data(), "OhMyGame.app"), appPath);
+    mkdirSync(path.dirname(link()), { recursive: true });
+    symlinkSync(path.join(data(), "bin/omg"), link("omg"));
+    symlinkSync(path.join(data(), "bin/omg"), link("ohmygame"));
+
+    makeMacPackage("1.0.0");
+    expect(installOn("Darwin")).toMatchObject({ code: 0, stdout: expect.stringContaining(`The desktop app is in ${apps}.`) });
+    expect(calls()).toContain("legacy stop --no-start");
+    expect(existsSync(data())).toBe(false);
+    expect(existsSync(path.join(appPath, "Contents/MacOS/omg"))).toBe(true);
+    for (const file of ["omg", "ohmygame"]) expect(readlinkSync(link(file))).toBe(path.join(appPath, "Contents/MacOS/omg"));
+
+    // A damaged update changes nothing.
+    makeMacPackage("2.0.0", { damage: true });
+    expect(installOn("Darwin")).toMatchObject({ code: 1, stderr: expect.stringContaining("SHA-256 doesn't match") });
+    expect(spawnSync(link("omg"), ["--version"], { encoding: "utf8" }).stdout).toContain("1.0.0");
+
+    // Reinstalling replaces the app cleanly and --uninstall removes it while keeping ~/.ohmygame.
+    makeMacPackage("1.1.0");
+    expect(installOn("Darwin")).toMatchObject({ code: 0, stdout: expect.stringContaining("Installed omg 1.1.0") });
+    expect(calls()).toContain("1.0.0 stop --no-start");
+    mkdirSync(path.join(home, ".ohmygame"), { recursive: true });
+    writeFileSync(path.join(home, ".ohmygame/config.json"), "{}");
+    expect(installOn("Darwin", "--uninstall")).toMatchObject({ code: 0, stdout: expect.stringContaining("Removed omg.") });
+    expect(existsSync(appPath)).toBe(false);
+    expect(existsSync(link("omg")) || existsSync(link("ohmygame"))).toBe(false);
+    expect(existsSync(path.join(home, ".ohmygame/config.json"))).toBe(true);
+
+    // Someone else's OhMyGame.app (without our bundle identifier) is never overwritten or deleted.
+    mkdirSync(appPath, { recursive: true });
+    expect(installOn("Darwin")).toMatchObject({ code: 1, stderr: expect.stringContaining("Left") });
+    expect(installOn("Darwin", "--uninstall")).toMatchObject({ code: 0 });
+    expect(existsSync(appPath)).toBe(true);
   });
 
   test("a missing package fails before touching anything", () => {
@@ -234,14 +289,52 @@ describe.skipIf(process.platform === "win32")("scripts/release.ts collect, what 
 
   test("refuses a tag that isn't this version, a package of another version or a damaged one, and a missing platform", () => {
     makePackage("0.0.1");
-    expect(release("--tag", "v0.0.1", "--platforms", platform)).toMatchObject({ status: 1, stderr: expect.stringContaining(`the tag v0.0.1 doesn't match this checkout: the engine is ${ENGINE_VERSION}`) });
+    expect(release("--tag", "v0.0.1", "--platforms", platform)).toMatchObject({ status: 1, stderr: expect.stringContaining(`the tag v0.0.1 doesn't match this checkout: engine ${ENGINE_VERSION}`) });
     expect(release("--tag", tag, "--platforms", platform)).toMatchObject({ status: 1, stderr: `release: ${name}.tar.gz is version 0.0.1, not ${ENGINE_VERSION}.\n` });
     makePackage(ENGINE_VERSION);
     writeFileSync(path.join(downloads, `${name}.tar.gz`), "damaged");
     expect(release("--tag", tag, "--platforms", platform)).toMatchObject({ status: 1, stderr: `release: ${name}.tar.gz doesn't match its .sha256.\n` });
     makePackage(ENGINE_VERSION);
-    expect(release("--tag", tag)).toMatchObject({ status: 1, stderr: expect.stringMatching(/has no omg-[a-z0-9-]+\.tar\.gz/) });
+    expect(release("--tag", tag)).toMatchObject({ status: 1, stderr: expect.stringContaining("darwin-arm64 has no OhMyGame-") });
     expect(existsSync(path.join(downloads, "SHA256SUMS"))).toBe(false);
+  });
+
+  test("generates macos-update.json for each native Mac build with optional mirror URL and optional signatures", () => {
+    const base = `https://example.test/${tag}`;
+    const hashes: Record<string, string> = {};
+    for (const targetArch of ["arm64", "x64"]) {
+      const { hash } = makeMacPackage(ENGINE_VERSION, { arch: targetArch });
+      hashes[targetArch] = hash;
+      writeFileSync(path.join(downloads, `OhMyGame-${ENGINE_VERSION}-${targetArch}.dmg`), `${targetArch} dmg`);
+    }
+    // Works without --mac-update-base or .sig (e.g. GitHub Releases fallback or unprovisioned signing keys).
+    const args = ["--tag", tag, "--platforms", "darwin-arm64,darwin-x64"];
+    expect(release(...args)).toMatchObject({ status: 0 });
+    expect(JSON.parse(readFileSync(path.join(downloads, "macos-update.json"), "utf8"))).toEqual({
+      version: ENGINE_VERSION,
+      platforms: {
+        "darwin-aarch64": { file: `OhMyGame-${ENGINE_VERSION}-arm64.app.tar.gz`, sha256: hashes.arm64 },
+        "darwin-x86_64": { file: `OhMyGame-${ENGINE_VERSION}-x64.app.tar.gz`, sha256: hashes.x64 },
+      },
+    });
+    // Rejects non-HTTPS --mac-update-base.
+    expect(release(...args, "--mac-update-base", "http://example.test").status).toBe(1);
+    // Rejects a mixed signed/unsigned macOS release.
+    writeFileSync(path.join(downloads, `OhMyGame-${ENGINE_VERSION}-arm64.app.tar.gz.sig`), "arm64 sig\n");
+    expect(release(...args, "--mac-update-base", base)).toMatchObject({ status: 1, stderr: expect.stringContaining("missing a .sig") });
+    // Includes versioned url and signature when provided.
+    for (const targetArch of ["arm64", "x64"]) {
+      writeFileSync(path.join(downloads, `OhMyGame-${ENGINE_VERSION}-${targetArch}.app.tar.gz.sig`), `${targetArch} sig\n`);
+    }
+    expect(release(...args, "--mac-update-base", base)).toMatchObject({ status: 0 });
+    expect(JSON.parse(readFileSync(path.join(downloads, "macos-update.json"), "utf8"))).toEqual({
+      version: ENGINE_VERSION,
+      platforms: {
+        "darwin-aarch64": { file: `OhMyGame-${ENGINE_VERSION}-arm64.app.tar.gz`, sha256: hashes.arm64, url: `${base}/OhMyGame-${ENGINE_VERSION}-arm64.app.tar.gz`, signature: "arm64 sig" },
+        "darwin-x86_64": { file: `OhMyGame-${ENGINE_VERSION}-x64.app.tar.gz`, sha256: hashes.x64, url: `${base}/OhMyGame-${ENGINE_VERSION}-x64.app.tar.gz`, signature: "x64 sig" },
+      },
+    });
+    expect(readFileSync(path.join(downloads, "SHA256SUMS"), "utf8")).toContain("  macos-update.json\n");
   });
 });
 
@@ -249,7 +342,7 @@ describe.skipIf(process.platform === "win32")("scripts/release.ts collect, what 
 describe.skipIf(process.platform === "win32")("scripts/sign.ts, the release's macOS signing", () => {
   const root = "/build/omg-darwin-arm64";
   const app = `${root}/OhMyGame.app`;
-  /** Answers as codesign, ditto and notarytool do; `node` is what codesign says about lib/omg/node. */
+  /** Answers as codesign, ditto and notarytool do; `node` is what codesign says about Contents/MacOS/node. */
   function tools(answers: { node: string; notarized: string }) {
     const calls: string[] = [];
     const run = (command: string, args: string[]): Ran => {
@@ -264,31 +357,51 @@ describe.skipIf(process.platform === "win32")("scripts/sign.ts, the release's ma
   const env = { OMG_CODESIGN_IDENTITY: "Developer ID Application: Example (TEAM1)", OMG_NOTARY_PROFILE: "omg-notary" };
   const sign = "--force --options runtime --timestamp --sign Developer ID Application: Example (TEAM1)";
 
-  test("without an identity it leaves the ad hoc signatures", () => {
+  test("a local build signs the inner CLI and the app ad hoc", () => {
     const { calls, run } = tools({ node: "", notarized: "Accepted" });
-    expect(signMac(root, { app, env: {}, run })).toEqual([]);
-    expect(calls).toEqual([]);
+    signMac(app, { env: {}, run, nativeModules: [] });
+    expect(calls).toContain(`codesign --force --sign - ${app}/Contents/MacOS/omg`);
+    expect(calls).toContain(`codesign --verify --strict --deep ${app}`);
+    expect(calls.join("\n")).not.toContain("notarytool");
   });
 
-  test("signs omg and the app with the hardened runtime, keeps Node's own signature, notarizes and staples", () => {
-    const { calls, run } = tools({ node: "Authority=Developer ID Application: Node.js Foundation (HX7739G8FX)\nAuthority=Apple Root CA", notarized: "Accepted" });
-    expect(signMac(root, { app, env, run })).toEqual(["lib/omg/node keeps its signature (Developer ID Application: Node.js Foundation (HX7739G8FX))", "signed bin/omg", "signed OhMyGame.app", "notarized (abc-123)", "stapled the ticket to OhMyGame.app"]);
+  test("signs inner code before the app, preserves Node's Developer ID, and notarizes both deliveries", () => {
+    const { calls, run } = tools({ node: "Authority=Developer ID Application: Node.js Foundation (HX7739G8FX)", notarized: "Accepted" });
+    const module = `${app}/Contents/Resources/omg/native.node`;
+    const dmg = `${root}/OhMyGame.dmg`;
+    signMac(app, { env, run, nativeModules: [module] });
+    signMac(dmg, { env, run });
     expect(calls).toEqual([
-      `codesign -dvv ${root}/lib/omg/node`,
-      `codesign ${sign} ${root}/bin/omg`,
+      `codesign -dvv ${app}/Contents/MacOS/node`,
+      `codesign ${sign} ${module}`,
+      `codesign ${sign} ${app}/Contents/MacOS/omg`,
       `codesign ${sign} ${app}`,
-      `codesign --verify --strict ${root}/bin/omg`,
-      `codesign --verify --strict ${app}`,
-      `ditto -c -k --keepParent ${root} omg-darwin-arm64.zip`,
-      "xcrun notarytool submit omg-darwin-arm64.zip --keychain-profile omg-notary --wait --output-format json",
+      `codesign --verify --strict --deep ${app}`,
+      `ditto -c -k --keepParent ${app} OhMyGame.zip`,
+      "xcrun notarytool submit OhMyGame.zip --keychain-profile omg-notary --wait --output-format json",
       `xcrun stapler staple ${app}`,
+      `xcrun stapler validate ${app}`,
+      `codesign ${sign} ${dmg}`,
+      `codesign --verify --strict ${dmg}`,
+      `xcrun notarytool submit ${dmg} --keychain-profile omg-notary --wait --output-format json`,
+      `xcrun stapler staple ${dmg}`,
+      `xcrun stapler validate ${dmg}`,
     ]);
   });
 
-  test("signs a Node that has no Developer ID with V8's entitlements, and says why Apple refused", () => {
+  test("signs a Node without Developer ID with V8's entitlements and reports Apple rejection", () => {
     const { calls, run } = tools({ node: "code object is not signed at all", notarized: "Invalid" });
-    expect(() => signMac(root, { env, run })).toThrow('Apple didn\'t notarize the package (Invalid):\n{"issues":[{"message":"The binary is not signed."}]}');
-    expect(calls[1]).toBe(`codesign ${sign} --entitlements node.entitlements ${root}/lib/omg/node`);
+    expect(() => signMac(app, { env, run, nativeModules: [] })).toThrow('Apple didn\'t notarize OhMyGame.app (Invalid):\n{"issues":[{"message":"The binary is not signed."}]}');
+    expect(calls[1]).toBe(`codesign ${sign} --entitlements node.entitlements ${app}/Contents/MacOS/node`);
     expect(calls.at(-1)).toBe("xcrun notarytool log abc-123 --keychain-profile omg-notary");
+  });
+
+  test("macBundleVersion produces valid monotonic 3-part CFBundleVersion for 3-part and 4-part betas", () => {
+    expect(macBundleVersion("0.0.0-beta.6")).toEqual({ shortVersion: "0.0.0", bundleVersion: "0.0.6000" });
+    expect(macBundleVersion("0.0.0-beta.6.1")).toEqual({ shortVersion: "0.0.0", bundleVersion: "0.0.6001" });
+    expect(macBundleVersion("0.0.0-beta.6.12")).toEqual({ shortVersion: "0.0.0", bundleVersion: "0.0.6012" });
+    expect(macBundleVersion("0.0.0-beta.10")).toEqual({ shortVersion: "0.0.0", bundleVersion: "0.0.10000" });
+    expect(macBundleVersion("0.1.0")).toEqual({ shortVersion: "0.1.0", bundleVersion: "0.1.0" });
+    expect(macBundleVersion("1.2.3")).toEqual({ shortVersion: "1.2.3", bundleVersion: "1.2.3" });
   });
 });
