@@ -2846,7 +2846,7 @@ try {
 
   await page.goto(back);
   await page.fill(field, "/");
-  await page.click("#chat-commands [role=option]:has-text('Save as Skill')");
+  await page.click("#chat-commands [role=option]:has-text('/save-skill')");
   await page.locator(`textarea[aria-label=Message][placeholder='Add what matters, or just send']`).waitFor();
   await page.press(field, "Enter");
   await page.locator(".chat-skill-saved:has-text('Saved the Skill level-tips')").waitFor();

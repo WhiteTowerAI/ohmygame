@@ -281,13 +281,52 @@
   }
 }
 
-/* The old app's prompt editor is a rich editor; this one is a textarea, which brings its own frame and handle. */
+/* The old app's prompt editor is a rich editor; this one is a textarea, which brings its own frame, margin and handle. */
 textarea.prompt-editor {
+  margin: 0;
   resize: none;
   border: 0;
   background: transparent;
   font: inherit;
   font-size: var(--text-md);
+  line-height: 1.55;
+}
+
+/* Backdrop under the prompt textarea that paints soft inline pills behind recognized @plugin and @skill mentions. */
+.prompt-editor-mirror {
+  position: absolute;
+  top: 0;
+  left: 0;
+  bottom: 0;
+  z-index: 0;
+  min-height: 0;
+  max-height: none;
+  margin: 0;
+  overflow: hidden;
+  color: transparent;
+  font: inherit;
+  font-size: var(--text-md);
+  line-height: 1.55;
+  pointer-events: none;
+  user-select: none;
+}
+
+.prompt-editor-mirror .prompt-mention {
+  border-radius: 4px;
+  background: color-mix(in srgb, var(--color-accent) 16%, transparent);
+  box-shadow: 0 0 0 1.5px color-mix(in srgb, var(--color-accent) 16%, transparent);
+  color: transparent;
+  -webkit-box-decoration-break: clone;
+  box-decoration-break: clone;
+}
+
+.user-message .prompt-mention {
+  padding: 1px 4px;
+  border-radius: 4px;
+  background: color-mix(in srgb, var(--color-accent) 14%, transparent);
+  color: var(--color-text);
+  -webkit-box-decoration-break: clone;
+  box-decoration-break: clone;
 }
 
 /* The old app's step summary takes the page's size; this page is 16px, so it is set to the rows'. A failure count
@@ -1959,11 +1998,6 @@ a.project-row-open {
   padding-inline: var(--space-2);
 }
 
-/* The app's own entries in the / menu are names, not commands. */
-.composer-context-menu-command.is-plain {
-  font-family: inherit;
-}
-
 /* The publish dialog's text, at the dialog's size: OhMyGame's page sets it on the body. */
 .skill-publish {
   font-size: var(--text-md);
@@ -2553,7 +2587,7 @@ a:not(:where(.markdown-content, .assistant-message, .user-message, .skill-markdo
    :where() keeps this under the rules that hide a bar (scrollbar-width: none); the copied rules that ask for a thin
    bar by class are named, or WebKit draws its own bar, track and all, beside the chat. */
 :where(.desktop-macos) *,
-.desktop-macos :is(.plugins-rail, .agent-body, .conversation-list, .tool-group-items, .composer-command-menu) {
+.desktop-macos :is(.plugins-rail, .agent-body, .conversation-list, .tool-group-items, .composer-context-menu-list) {
   scrollbar-width: auto;
 }
 .desktop-macos .scroll-on-hover::-webkit-scrollbar-thumb {
@@ -2819,14 +2853,14 @@ a:not(:where(.markdown-content, .assistant-message, .user-message, .skill-markdo
   place-items: center;
 }
 
-/* Back to latest, over the chat's end while it is scrolled up; `bottom` keeps it above the question and composer. */
+/* Back to latest, over the chat's end while it is scrolled up; stays above the timeline (<= 2) and under the sticky composer (5). */
 .agent-pane {
   position: relative;
 }
 .agent-pane > .chat-latest {
   position: absolute;
   left: 50%;
-  z-index: 6;
+  z-index: 4;
   transform: translateX(-50%);
   box-shadow: var(--shadow-float);
 }

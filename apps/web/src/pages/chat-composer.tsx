@@ -4,7 +4,7 @@ import { isComposing } from "../keys.ts";
 import { sendsMessage } from "../preferences.ts";
 import { EngineCallError } from "@omg/client";
 import type { ChatCommand, ChatItem, ChatLater, ChatQueued, ChatTodo } from "@omg/protocol";
-import { type ClipboardEvent, type DragEvent, type FormEvent, type KeyboardEvent, type ReactNode, Fragment, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { type ClipboardEvent, type DragEvent, type FormEvent, type KeyboardEvent, type ReactNode, type RefObject, Fragment, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { handlePasteFiles } from "../clipboard.ts";
 import { fileUrl, upload } from "../engine.ts";
 import { language, t } from "../i18n.ts";
@@ -244,12 +244,15 @@ export function Composer({ state, busy, blocked, placeholder, focus, picks, asks
     }
     // A style is read from the pictures selected on the open canvas.
     if (savingSkill === "style" && !carried?.nodes.length) return setNotice(t("chat.stylePictures"));
+    // `/save-skill [notes]`: works even if typed directly after dismissing the / menu.
+    const saveSkillCommand = !savingSkill ? /^\/save-skill(?:\s+([\s\S]*))?$/i.exec(message) : null;
+    const outgoing = saveSkillCommand ? saveSkillCommand[1]?.trim() || SAVE_SKILL_TEXT : message;
     setSending(true);
     try {
       const elements = picks?.list ?? [];
       // Files go up first (PUT /v1/uploads); the message takes them from there.
       const files = await Promise.all(attached.map(async (each) => ({ path: await upload(each.file, each.file.name), name: each.file.name })));
-      await state.send(message, await Promise.all(pictures.map((picture) => dataUrl(picture.file))), carried, elements, Boolean(savingSkill), state.planning, files, { ...(savingSkill === "style" ? { style: true } : {}), ...(asks?.document ? { document: asks.document.id } : {}) });
+      await state.send(outgoing, await Promise.all(pictures.map((picture) => dataUrl(picture.file))), carried, elements, Boolean(savingSkill || saveSkillCommand), state.planning, files, { ...(savingSkill === "style" ? { style: true } : {}), ...(asks?.document ? { document: asks.document.id } : {}) });
       picks?.sent(elements);
       if (asks?.document) asks.dropDocument();
       setSavingSkill(false);
@@ -428,6 +431,7 @@ export function Composer({ state, busy, blocked, placeholder, focus, picks, asks
         {menu.open ? <ComposerMenu {...menu} /> : null}
         <div className="prompt-box-input">
           <div className="prompt-box-editor">
+            <PromptMentionMirror text={text} mentions={state.mentions} textarea={field} />
             <textarea
               ref={field}
               rows={1}
@@ -562,6 +566,81 @@ export interface MenuRow {
   pick: () => void;
 }
 
+/** Same rule as the engine's `mentionContext`: skips fenced code, inline code and quote lines. */
+const MENTION_TOKEN = /(```[\s\S]*?(?:```|$)|`[^`\n]*`|^[ \t]*>.*$)|(^|\s)(@([a-z0-9][a-z0-9_-]*))/gim;
+
+/** Renders `text` with recognized `@plugin` and `@skill` mentions highlighted. */
+export function renderMentions(text: string, mentions: Mention[] | "loading" | "failed" | undefined, as: "mirror" | "message"): ReactNode {
+  if (!Array.isArray(mentions) || !mentions.length || !text.includes("@")) {
+    return as === "mirror" && text.endsWith("\n") ? `${text}\u200b` : text;
+  }
+  const byName = new Map<string, Mention>();
+  for (const each of mentions) byName.set(each.name.toLowerCase(), each);
+  const parts: ReactNode[] = [];
+  let last = 0;
+  MENTION_TOKEN.lastIndex = 0;
+  let match: RegExpExecArray | null;
+  while ((match = MENTION_TOKEN.exec(text))) {
+    const [whole, skip, lead, token, rawName] = match;
+    if (skip || !token || !rawName) continue;
+    const hit = byName.get(rawName.toLowerCase());
+    if (!hit) continue;
+    const start = match.index + (lead?.length ?? 0);
+    if (start > last) parts.push(text.slice(last, start));
+    parts.push(
+      as === "mirror" ? (
+        <mark key={start} className="prompt-mention">
+          {token}
+        </mark>
+      ) : (
+        <span key={start} className="prompt-mention" title={hit.title && hit.title !== hit.name ? hit.title : undefined}>
+          {token}
+        </span>
+      ),
+    );
+    last = match.index + whole.length;
+  }
+  if (!parts.length) return as === "mirror" && text.endsWith("\n") ? `${text}\u200b` : text;
+  if (last < text.length) parts.push(text.slice(last));
+  if (as === "mirror" && text.endsWith("\n")) parts.push("\u200b");
+  return parts;
+}
+
+/** Synchronized backdrop under a `.prompt-editor` textarea that paints soft pills behind recognized `@mentions`. */
+export function PromptMentionMirror({ text, mentions, textarea }: { text: string; mentions: Mention[] | "loading" | "failed" | undefined; textarea: RefObject<HTMLTextAreaElement | null> }) {
+  const mirror = useRef<HTMLDivElement>(null);
+  const shown = Array.isArray(mentions) && mentions.length > 0 && text.includes("@");
+  const sync = useCallback(() => {
+    const box = textarea.current;
+    const layer = mirror.current;
+    if (!box || !layer) return;
+    layer.style.width = `${box.clientWidth}px`;
+    layer.scrollTop = box.scrollTop;
+    layer.scrollLeft = box.scrollLeft;
+  }, [textarea]);
+  useLayoutEffect(() => {
+    const box = textarea.current;
+    if (!shown || !box) return;
+    sync();
+    box.addEventListener("scroll", sync, { passive: true });
+    const observer = new ResizeObserver(sync);
+    observer.observe(box);
+    return () => {
+      box.removeEventListener("scroll", sync);
+      observer.disconnect();
+    };
+  }, [shown, textarea, sync]);
+  useEffect(() => {
+    if (shown) sync();
+  }, [shown, text, sync]);
+  if (!shown) return null;
+  return (
+    <div ref={mirror} className="prompt-editor prompt-editor-mirror" aria-hidden="true">
+      {renderMentions(text, mentions, "mirror")}
+    </div>
+  );
+}
+
 /** Matches `query` (prefix matches first) and builds the `@` menu rows for plugins and Skills. */
 export function mentionMenuRows(mentions: Mention[], query: string, onPick: (name: string) => void): MenuRow[] {
   const lowered = query.toLowerCase();
@@ -594,9 +673,10 @@ function useComposerMenu(text: string, caret: number, state: ChatState, picks: {
   useEffect(() => {
     if (slash) loadCommands();
   }, [Boolean(slash), loadCommands]);
+  const hasAt = text.includes("@");
   useEffect(() => {
-    if (at) loadMentions();
-  }, [Boolean(at), loadMentions]);
+    if (hasAt) loadMentions();
+  }, [hasAt, loadMentions]);
   const query = (slash?.[1] ?? at?.[1] ?? "").toLowerCase();
   useEffect(() => setSelected(0), [query, Boolean(slash), Boolean(at)]);
   const first = <T,>(list: T[], name: (each: T) => string) => list.filter((each) => name(each).toLowerCase().includes(query)).sort((a, b) => Number(!name(a).toLowerCase().startsWith(query)) - Number(!name(b).toLowerCase().startsWith(query)));
@@ -604,7 +684,7 @@ function useComposerMenu(text: string, caret: number, state: ChatState, picks: {
   if (slash) {
     // OhMyGame's own first, found by their names in either language.
     const own: MenuCommand[] = [
-      { name: t("chat.saveSkill"), description: t("chat.saveSkillHint"), builtin: "skill" as const, words: "save skill" },
+      { name: "save-skill", description: t("chat.saveSkillHint"), builtin: "skill" as const, words: `save skill ${t("chat.saveSkill")}` },
       { name: "later", description: t("chat.laterCommand"), builtin: "later" as const, words: "later schedule" },
       ...(state.plans ? [{ name: "plan", description: t(state.planning ? "planMode.turnOff" : "planMode.turnOn"), builtin: "plan" as const, words: "plan" }] : []),
     ]
@@ -615,8 +695,8 @@ function useComposerMenu(text: string, caret: number, state: ChatState, picks: {
       key: `/${command.name}`,
       section: t("chat.commands"),
       icon: command.builtin === "skill" ? <SkillMark size="sm" /> : command.builtin === "later" ? <Clock size="sm" /> : command.builtin === "plan" ? <ClipboardList size="sm" /> : <WandSparkles size="sm" />,
-      label: command.builtin === "skill" ? command.name : `/${command.name}`,
-      code: command.builtin !== "skill",
+      label: `/${command.name}`,
+      code: true,
       ...(command.description ? { description: command.description } : {}),
       pick: () => picks.command(command),
     }));
@@ -653,33 +733,54 @@ function useComposerMenu(text: string, caret: number, state: ChatState, picks: {
 }
 
 export function ComposerMenu({ rows, loading, selected, onHover }: { rows: MenuRow[]; loading: boolean; selected: number; onHover: (index: number) => void }) {
+  const root = useRef<HTMLDivElement>(null);
   const list = useRef<HTMLDivElement>(null);
   // The chosen row stays in view as the arrow keys move through a long list.
   useEffect(() => {
     list.current?.querySelector<HTMLElement>(`#chat-command-${selected}`)?.scrollIntoView({ block: "nearest" });
   }, [selected]);
+  // Prevent wheel/trackpad scrolling over the popup from chaining into the chat pane behind it (needed in WebKit when
+  // the list doesn't overflow or hits its boundary inside a sticky ancestor).
+  useEffect(() => {
+    const menu = root.current;
+    if (!menu) return;
+    const onWheel = (event: WheelEvent) => {
+      const scroller = list.current;
+      if (!scroller || !scroller.contains(event.target as Node | null) || scroller.scrollHeight <= scroller.clientHeight) {
+        event.preventDefault();
+        return;
+      }
+      const atTop = scroller.scrollTop <= 0 && event.deltaY < 0;
+      const atBottom = scroller.scrollTop + scroller.clientHeight >= scroller.scrollHeight - 1 && event.deltaY > 0;
+      if (atTop || atBottom) event.preventDefault();
+    };
+    menu.addEventListener("wheel", onWheel, { passive: false });
+    return () => menu.removeEventListener("wheel", onWheel);
+  }, []);
   return (
-    <div ref={list} id="chat-commands" className="composer-command-menu composer-context-menu" role="listbox" aria-label={rows[0]?.section ?? t("chat.commands")} onMouseDown={(event) => event.preventDefault()}>
-      {rows.length ? (
-        rows.map((row, index) => (
-          <Fragment key={row.key}>
-            {row.section !== rows[index - 1]?.section ? (
-              <div className="composer-context-menu-section" role="presentation">
-                {row.section}
-              </div>
-            ) : null}
-            <button id={`chat-command-${index}`} type="button" tabIndex={-1} role="option" aria-selected={selected === index} className={selected === index ? "is-selected" : undefined} onMouseEnter={() => onHover(index)} onClick={row.pick}>
-              <span className="composer-context-menu-icon">{row.icon}</span>
-              <span className={row.code ? "composer-context-menu-command" : undefined}>{row.label}</span>
-              <small>{row.description}</small>
-            </button>
-          </Fragment>
-        ))
-      ) : (
-        <div className="composer-context-menu-empty" role="status">
-          {loading ? <Spinner size="sm" /> : t("chat.commandsNoMatch")}
-        </div>
-      )}
+    <div ref={root} id="chat-commands" className="composer-command-menu composer-context-menu" role="listbox" aria-label={rows[0]?.section ?? t("chat.commands")} onMouseDown={(event) => event.preventDefault()}>
+      <div ref={list} className="composer-context-menu-list" role="presentation">
+        {rows.length ? (
+          rows.map((row, index) => (
+            <Fragment key={row.key}>
+              {row.section !== rows[index - 1]?.section ? (
+                <div className="composer-context-menu-section" role="presentation">
+                  {row.section}
+                </div>
+              ) : null}
+              <button id={`chat-command-${index}`} type="button" tabIndex={-1} role="option" aria-selected={selected === index} className={selected === index ? "is-selected" : undefined} onMouseEnter={() => onHover(index)} onClick={row.pick}>
+                <span className="composer-context-menu-icon">{row.icon}</span>
+                <span className={row.code ? "composer-context-menu-command" : undefined}>{row.label}</span>
+                <small>{row.description}</small>
+              </button>
+            </Fragment>
+          ))
+        ) : (
+          <div className="composer-context-menu-empty" role="status">
+            {loading ? <Spinner size="sm" /> : t("chat.commandsNoMatch")}
+          </div>
+        )}
+      </div>
       <div className="composer-context-menu-foot" aria-hidden="true">
         <Kbd>↑↓</Kbd>
         {t("chat.commandKeys.select")}

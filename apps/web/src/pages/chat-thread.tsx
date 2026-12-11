@@ -16,7 +16,7 @@ import { Markdown } from "../markdown.tsx";
 import { Button, Input } from "../ui/index.ts";
 import { boardName } from "./canvas-boards.tsx";
 import { type ChatState } from "./chat.tsx";
-import { focusLabel, CARRY_OUT_PLAN } from "./chat-composer.tsx";
+import { focusLabel, CARRY_OUT_PLAN, renderMentions } from "./chat-composer.tsx";
 
 /** The chat's turns; what a chat went back from is left out, shown folded where it went back (`rewound`). */
 function chatTurns(items: ChatItem[]) {
@@ -78,6 +78,11 @@ export function Thread({ state, onOpenFile }: { state: ChatState; onOpenFile?: (
       },
     );
   };
+  const { loadMentions } = state;
+  const hasMention = items.some((item) => item.kind === "user" && item.text.includes("@"));
+  useEffect(() => {
+    if (hasMention) loadMentions();
+  }, [hasMention, loadMentions]);
   // Files later turns changed, which going back puts back.
   const changedAfter = (id: string) => items.some((item) => item.kind === "changes" && !item.undone && Number(item.id) > Number(id) && !foldedItems(items).has(item.id));
   const userMessage = (item: ChatItem & { kind: "user" }) => (
@@ -126,7 +131,7 @@ export function Thread({ state, onOpenFile }: { state: ChatState; onOpenFile?: (
           </div>
         </div>
       ) : (
-        <div className="user-message">{item.text}</div>
+        <div className="user-message">{renderMentions(item.text, state.mentions, "message")}</div>
       )}
       {conflict?.id === item.id && (
         <div className="chat-edit-conflict" role="alert">

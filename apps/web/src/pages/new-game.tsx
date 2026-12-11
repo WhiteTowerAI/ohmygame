@@ -18,7 +18,7 @@ import { pathName } from "../paths.ts";
 import { projectPath, useProjects } from "../shell.tsx";
 import { Button, Dialog } from "../ui/index.ts";
 import { fetchMentions, type Mention } from "./chat.tsx";
-import { ComposerMenu, mentionMenuRows } from "./chat-composer.tsx";
+import { ComposerMenu, PromptMentionMirror, mentionMenuRows } from "./chat-composer.tsx";
 import { lastModel, ModelPicker, pickerModels, useAgentModels, type PickerModel } from "./model-picker.tsx";
 import { NewProject, readProjectsFolder, suggestFolder, useProjectsFolder } from "./projects.tsx";
 import webGame from "../project-types/web-game.webp";
@@ -402,9 +402,10 @@ function NewGameDialog({
   }, [mentions]);
   const at = /(?:^|\s)@([\w-]*)$/.exec(text.slice(0, caret));
   const mentionQuery = (at?.[1] ?? "").toLowerCase();
+  const hasAt = text.includes("@");
   useEffect(() => {
-    if (at) loadMentions();
-  }, [Boolean(at), loadMentions]);
+    if (hasAt) loadMentions();
+  }, [hasAt, loadMentions]);
   useEffect(() => setMentionSelected(0), [mentionQuery, Boolean(at)]);
   const pickMention = (name: string) => {
     if (!at) return;
@@ -668,6 +669,7 @@ function NewGameDialog({
         ) : null}
         <div className="prompt-box-input">
           <div className="prompt-box-editor">
+            <PromptMentionMirror text={text} mentions={mentions} textarea={field} />
             <textarea
               ref={field}
               rows={3}
