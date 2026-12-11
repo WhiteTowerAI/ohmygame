@@ -226,7 +226,7 @@ Browser resolution order: `OMG_BROWSER`, downloaded Playwright headless shell, t
 
 ### Preview surfaces uncaught game errors inline, sizes viewports at true CSS pixels, and skips redundant import trust gates (2026-12-09)
 
-The injected preview bridge forwards uncaught `error` and `unhandledrejection` events (up to 5 per page load) below the game viewport with one-click Copy and **Ask Agent to fix** (also offered when a build/server fails to start). Tablet and mobile presets in the Game **More** menu size the frame at true 1:1 CSS pixels (shrinking only if the panel is smaller) without CSS transform scaling so games see accurate viewport dimensions and the desktop shell's native game WebView tracks the exact rectangle. Imported folders/ZIPs no longer show a second runtime trust gate since the user already chose to import them.
+The injected preview bridge forwards uncaught `error` and `unhandledrejection` events (up to 5 per page load) below the game viewport with one-click Copy and **Ask Agent to fix** (prefilling the chat composer rather than sending immediately; also offered when a build/server fails to start). Tablet and mobile presets in the Game **More** menu size the frame at true 1:1 CSS pixels (shrinking only if the panel is smaller) without CSS transform scaling so games see accurate viewport dimensions and the desktop shell's native game WebView tracks the exact rectangle. Imported folders/ZIPs no longer show a second runtime trust gate since the user already chose to import them.
 
 ### Primary design document uses `mainDocumentId` and notifies the agent with its path only when changed (2026-12-06)
 

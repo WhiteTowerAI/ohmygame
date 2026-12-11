@@ -166,8 +166,16 @@ export function Composer({ state, busy, blocked, placeholder, focus, picks, asks
   const drafted = asks?.draft;
   useEffect(() => {
     if (!drafted) return;
-    setText(typeof drafted === "string" ? drafted : drafted.text);
-    field.current?.focus();
+    const next = typeof drafted === "string" ? drafted : drafted.text;
+    setText(next);
+    // Focus after layout settles (e.g. when Chat was just unhidden) and move the caret to the end.
+    const frame = requestAnimationFrame(() => {
+      const el = field.current;
+      if (!el) return;
+      el.focus();
+      el.setSelectionRange(next.length, next.length);
+    });
+    return () => cancelAnimationFrame(frame);
   }, [drafted]);
   // Text picked in the Design panel or in the chat, quoted into the box.
   const quoteIn = (quoted: { text: string } | undefined) => {
