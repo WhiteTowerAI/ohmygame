@@ -2617,7 +2617,7 @@ try {
     const actions = page.locator(".project-card:has-text('my-game') .project-card-actions button").first();
     await actions.focus();
     await page.keyboard.press("Enter");
-    await page.locator("[role=menuitem]:has-text('Rename')").focus();
+    await page.locator("[role=menuitem]:has-text('Project settings')").focus();
     await page.keyboard.press("Enter");
     await page.waitForSelector(".ui-dialog input:focus");
     await page.keyboard.press("Escape");
@@ -3333,7 +3333,7 @@ try {
       await page.click(`[aria-label='Project actions for ${name}']`);
     };
     await menuOf("third");
-    await page.click("[role=menuitem]:has-text('Rename')");
+    await page.click("[role=menuitem]:has-text('Project settings')");
     await page.fill(".ui-dialog input", "renamed");
     await page.click(".ui-dialog button:has-text('Save')");
     await page.waitForSelector(".project-card-name:text-is('renamed')");
@@ -3442,7 +3442,7 @@ try {
     mkdirSync(path.join(work, "first", "art"), { recursive: true });
     await writePicture(path.join(work, "first", "art", "hero.png"), { width: 32, height: 32, data: new Uint8Array(32 * 32 * 4).map((_, index) => [79, 160, 120, 255][index % 4]!) });
     await page.click(".project-title-name button.project-name");
-    await page.click("[role=menuitem]:has-text('Change icon')");
+    await page.click("[role=menuitem]:has-text('Project settings')");
     await page.getByRole("button", { name: "Choose a picture" }).click();
     const picker = page.locator(".ui-dialog:has-text('Choose an icon')");
     await picker.locator("button:has-text('title.png')").waitFor();
@@ -3464,7 +3464,7 @@ try {
     }
     if (!existsSync(path.join(work, "first", "art", "hero.png"))) throw new Error("Copying moved the other project's picture");
     await page.keyboard.press("Escape");
-    await page.locator(".ui-dialog:has-text('Change icon')").waitFor({ state: "detached" });
+    await page.locator(".ui-dialog:has-text('Project settings')").waitFor({ state: "detached" });
     // Canvas → + → From assets: several at once, this project's files placed where they are.
     await page.click("[role=tab]:has-text('Canvas')");
     const pickedBefore = boardOf().board?.nodes.length ?? 0;
@@ -3522,8 +3522,8 @@ try {
       }
     };
     await page.click(".project-title-name button.project-name");
-    await page.click("[role=menuitem]:has-text('Change icon')");
-    const dialog = page.locator(".ui-dialog:has-text('Change icon')");
+    await page.click("[role=menuitem]:has-text('Project settings')");
+    const dialog = page.locator(".ui-dialog:has-text('Project settings')");
     const icons = dialog.getByRole("radiogroup", { name: "Default icons" });
     if ((await icons.getByRole("radio").count()) !== 24) throw new Error("The library hasn't 24 icons");
     if (await icons.locator("[aria-checked=true]").count()) throw new Error("A library icon is checked while the project has a picture");

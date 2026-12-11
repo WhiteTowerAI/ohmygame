@@ -2349,6 +2349,47 @@ a.project-row-open {
   }
 }
 
+/* Project settings and combined Plugins & Skills dialogs. */
+.project-settings-tabs {
+  margin-bottom: var(--space-3);
+}
+
+.project-settings-body {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+}
+
+.project-settings-name {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.project-settings-name > .ui-input {
+  flex: 1;
+  min-width: 0;
+}
+
+.project-settings-icon {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+}
+
+.project-settings-icon-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+}
+
+.project-settings-icon-actions {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+
 /* The project menu's Change icon: the default icons and their backgrounds, as OhMyGame's appearance settings. */
 .project-icon-picker {
   display: flex;

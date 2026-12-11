@@ -6,7 +6,7 @@ import { navigate } from "../app.tsx";
 import { engine, isLocal, onNewEvents, onResync, type Project, projectClient } from "../engine.ts";
 import { t, type Words, wordsIn } from "../i18n.ts";
 import { Search, Star, StarBold } from "../icons.ts";
-import { Alert, Button, Dialog, Empty, Loading, useConfirm, useToast } from "../ui/index.ts";
+import { Alert, Button, Empty, Loading, useConfirm, useToast } from "../ui/index.ts";
 import { PluginTile } from "./plugins.tsx";
 
 interface ListedPlugin {
@@ -106,7 +106,7 @@ export function useProjectPlugins(root: string, active = true) {
   return { starred: starredSet, missing: state.missing, disabled: state.disabled, toggleStar };
 }
 
-export function ProjectPluginsDialog({ project, onClose }: { project: Project; onClose: () => void }) {
+export function useProjectPluginsPanel(project: Project, onClose: () => void, active = true) {
   const [plugins, setPlugins] = useState<ListedPlugin[]>();
   const [available, setAvailable] = useState<AvailablePlugin[]>([]);
   const [market, setMarket] = useState<MarketPlugin[]>([]);
@@ -120,6 +120,7 @@ export function ProjectPluginsDialog({ project, onClose }: { project: Project; o
   const [confirm, confirmDialog] = useConfirm();
 
   const load = useCallback(async () => {
+    if (!active) return;
     const seq = ++loadSeq.current;
     try {
       const result = await projectClient(project.root).run("plugin_list", { all: true });
@@ -148,20 +149,19 @@ export function ProjectPluginsDialog({ project, onClose }: { project: Project; o
     } catch (cause) {
       if (loadSeq.current === seq) setFailed(failure(cause));
     }
-  }, [project.root]);
+  }, [project.root, active]);
 
   useEffect(() => {
     void load();
   }, [load]);
 
-  useEffect(
-    () =>
-      onNewEvents((event) => {
-        if (event.type === "plugin.changed") void load();
-        if (event.type === "project.plugins" && (event.data as { project?: string }).project === project.root) void load();
-      }),
-    [project.root, load],
-  );
+  useEffect(() => {
+    if (!active) return;
+    return onNewEvents((event) => {
+      if (event.type === "plugin.changed") void load();
+      if (event.type === "project.plugins" && (event.data as { project?: string }).project === project.root) void load();
+    });
+  }, [project.root, active, load]);
 
   const toggle = async (name: string, nextStarred: boolean) => {
     setPending(name);
@@ -284,112 +284,104 @@ export function ProjectPluginsDialog({ project, onClose }: { project: Project; o
     );
   };
 
-  return (
-    <>
-      <Dialog
-        open
-        size="md"
-        title={t("projectPlugins.title")}
-        description={t("projectPlugins.hint")}
-        onClose={onClose}
-        footer={
-          <div className="project-skills-footer">
-            <span className="project-skills-count">{plugins ? t("projectPlugins.count", { count: starred.length }) : ""}</span>
-            <div className="project-skills-actions">
-              <Button
-                variant="ghost"
-                onClick={() => {
-                  onClose();
-                  navigate("/plugins");
-                }}
-              >
-                {t("projectPlugins.manage")}
-              </Button>
-              <Button onClick={onClose}>{t("common.close")}</Button>
-            </div>
-          </div>
-        }
-      >
-        <div className="project-skills-body">
-          {failed ? <Alert tone="danger" title={failed} /> : null}
-          {!plugins && !failed ? <Loading /> : null}
-          {plugins && !needed.length && !toolPlugins.length ? (
-            <Empty
-              title={t("projectPlugins.empty")}
-              action={
-                <Button
-                  onClick={() => {
-                    onClose();
-                    navigate("/plugins");
-                  }}
-                >
-                  {t("projectPlugins.discover")}
-                </Button>
-              }
-            />
-          ) : null}
-          {needed.length ? (
-            <section className="project-skills-section" aria-label={t("projectPlugins.needed")}>
-              <div className="project-plugins-head">
-                <h3>{t("projectPlugins.needed")}</h3>
-                {!isLocal() ? <span className="project-plugins-note">{t("plugins.onComputer")}</span> : null}
-              </div>
-              <div className="project-skills-list">
-                {needed.map((item) => (
-                  <div key={item.name} className="project-skill-row">
-                    <div className="project-skill-open is-static">
-                      <PluginTile name={item.name} icon={item.icon} />
-                      <span className="project-skill-text">
-                        <strong>{item.title}</strong>
-                        <small>{t(item.kind === "disabled" ? "projectPlugins.disabledMeta" : "projectPlugins.missingMeta")}</small>
-                      </span>
-                    </div>
-                    <div className="project-plugin-actions">
-                      {item.kind === "disabled" ? (
-                        isLocal() ? (
-                          <Button size="sm" disabled={pending !== undefined} onClick={() => void enablePlugin(item.name)}>
-                            {t("projectPlugins.enable")}
-                          </Button>
-                        ) : null
-                      ) : isLocal() && item.source ? (
-                        <Button size="sm" variant="primary" disabled={pending !== undefined || marketLoading} onClick={() => void installPlugin(item.name, item.source!, item.title)}>
-                          {t("projectPlugins.install")}
-                        </Button>
-                      ) : null}
-                      {starButton(item.name, item.title, true)}
-                    </div>
-                  </div>
-                ))}
-              </div>
-            </section>
-          ) : null}
-          {starredRows.length ? (
-            <section className="project-skills-section" aria-label={t("projectPlugins.starred")}>
-              <h3>{t("projectPlugins.starred")}</h3>
-              <div className="project-skills-list">{starredRows.map((plugin) => pluginRow(plugin, true))}</div>
-            </section>
-          ) : null}
-          {unstarredRows.length ? (
-            <section className="project-skills-section" aria-label={t("projectPlugins.installed")}>
-              <div className="project-plugins-head">
-                <h3>{t("projectPlugins.installed")}</h3>
-                {unstarredRows.length > 5 ? (
-                  <label className="project-plugins-search">
-                    <Search size="xs" aria-hidden="true" />
-                    <input type="search" value={query} onChange={(event) => setQuery(event.target.value)} placeholder={t("projectPlugins.search")} />
-                  </label>
-                ) : null}
-              </div>
-              {filteredUnstarred.length ? (
-                <div className="project-skills-list">{filteredUnstarred.map((plugin) => pluginRow(plugin, false))}</div>
-              ) : (
-                <div className="dock-picker-empty">{t("plugins.noMatch")}</div>
-              )}
-            </section>
-          ) : null}
-        </div>
-      </Dialog>
-      {confirmDialog}
-    </>
+  const footer = (
+    <div className="project-skills-footer">
+      <span className="project-skills-count">{plugins ? t("projectPlugins.count", { count: starred.length }) : ""}</span>
+      <div className="project-skills-actions">
+        <Button
+          variant="ghost"
+          onClick={() => {
+            onClose();
+            navigate("/plugins");
+          }}
+        >
+          {t("projectPlugins.manage")}
+        </Button>
+        <Button onClick={onClose}>{t("common.close")}</Button>
+      </div>
+    </div>
   );
+
+  const body = (
+    <div className="project-skills-body">
+      {failed ? <Alert tone="danger" title={failed} /> : null}
+      {!plugins && !failed ? <Loading /> : null}
+      {plugins && !needed.length && !toolPlugins.length ? (
+        <Empty
+          title={t("projectPlugins.empty")}
+          action={
+            <Button
+              onClick={() => {
+                onClose();
+                navigate("/plugins");
+              }}
+            >
+              {t("projectPlugins.discover")}
+            </Button>
+          }
+        />
+      ) : null}
+      {needed.length ? (
+        <section className="project-skills-section" aria-label={t("projectPlugins.needed")}>
+          <div className="project-plugins-head">
+            <h3>{t("projectPlugins.needed")}</h3>
+            {!isLocal() ? <span className="project-plugins-note">{t("plugins.onComputer")}</span> : null}
+          </div>
+          <div className="project-skills-list">
+            {needed.map((item) => (
+              <div key={item.name} className="project-skill-row">
+                <div className="project-skill-open is-static">
+                  <PluginTile name={item.name} icon={item.icon} />
+                  <span className="project-skill-text">
+                    <strong>{item.title}</strong>
+                    <small>{t(item.kind === "disabled" ? "projectPlugins.disabledMeta" : "projectPlugins.missingMeta")}</small>
+                  </span>
+                </div>
+                <div className="project-plugin-actions">
+                  {item.kind === "disabled" ? (
+                    isLocal() ? (
+                      <Button size="sm" disabled={pending !== undefined} onClick={() => void enablePlugin(item.name)}>
+                        {t("projectPlugins.enable")}
+                      </Button>
+                    ) : null
+                  ) : isLocal() && item.source ? (
+                    <Button size="sm" variant="primary" disabled={pending !== undefined || marketLoading} onClick={() => void installPlugin(item.name, item.source!, item.title)}>
+                      {t("projectPlugins.install")}
+                    </Button>
+                  ) : null}
+                  {starButton(item.name, item.title, true)}
+                </div>
+              </div>
+            ))}
+          </div>
+        </section>
+      ) : null}
+      {starredRows.length ? (
+        <section className="project-skills-section" aria-label={t("projectPlugins.starred")}>
+          <h3>{t("projectPlugins.starred")}</h3>
+          <div className="project-skills-list">{starredRows.map((plugin) => pluginRow(plugin, true))}</div>
+        </section>
+      ) : null}
+      {unstarredRows.length ? (
+        <section className="project-skills-section" aria-label={t("projectPlugins.installed")}>
+          <div className="project-plugins-head">
+            <h3>{t("projectPlugins.installed")}</h3>
+            {unstarredRows.length > 5 ? (
+              <label className="project-plugins-search">
+                <Search size="xs" aria-hidden="true" />
+                <input type="search" value={query} onChange={(event) => setQuery(event.target.value)} placeholder={t("projectPlugins.search")} />
+              </label>
+            ) : null}
+          </div>
+          {filteredUnstarred.length ? (
+            <div className="project-skills-list">{filteredUnstarred.map((plugin) => pluginRow(plugin, false))}</div>
+          ) : (
+            <div className="dock-picker-empty">{t("plugins.noMatch")}</div>
+          )}
+        </section>
+      ) : null}
+    </div>
+  );
+
+  return { body, footer, count: plugins ? starred.length : undefined, description: t("projectPlugins.hint"), confirmDialog };
 }

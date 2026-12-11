@@ -5,7 +5,7 @@ import { navigate } from "../app.tsx";
 import { onNewEvents, type Project, projectClient } from "../engine.ts";
 import { t } from "../i18n.ts";
 import { Skill as SkillMark } from "../icons.ts";
-import { Alert, Button, Dialog, Empty, Loading, Switch } from "../ui/index.ts";
+import { Alert, Button, Empty, Loading, Switch } from "../ui/index.ts";
 
 interface ProjectSkill {
   name: string;
@@ -18,12 +18,13 @@ interface ProjectSkill {
 
 const failure = (cause: unknown) => (cause as { body?: { message?: string } }).body?.message ?? (cause instanceof Error ? cause.message : String(cause));
 
-export function ProjectSkillsDialog({ project, onClose }: { project: Project; onClose: () => void }) {
+export function useProjectSkillsPanel(project: Project, onClose: () => void, active = true) {
   const [skills, setSkills] = useState<ProjectSkill[]>();
   const [pending, setPending] = useState<string>();
   const [failed, setFailed] = useState<string>();
 
   const load = useCallback(async () => {
+    if (!active) return;
     try {
       const result = await projectClient(project.root).run("skill_list", {});
       setSkills((result.data as { skills: ProjectSkill[] }).skills);
@@ -31,24 +32,23 @@ export function ProjectSkillsDialog({ project, onClose }: { project: Project; on
     } catch (cause) {
       setFailed(failure(cause));
     }
-  }, [project.root]);
+  }, [project.root, active]);
 
   useEffect(() => {
     void load();
   }, [load]);
 
-  useEffect(
-    () =>
-      onNewEvents((event) => {
-        if (event.type === "plugin.changed") void load();
-        if (event.type === "project.plugins" && (event.data as { project?: string }).project === project.root) void load();
-        if (event.type === "skills.changed") {
-          const target = (event.data as { project?: string }).project;
-          if (!target || target === project.root) void load();
-        }
-      }),
-    [project.root, load],
-  );
+  useEffect(() => {
+    if (!active) return;
+    return onNewEvents((event) => {
+      if (event.type === "plugin.changed") void load();
+      if (event.type === "project.plugins" && (event.data as { project?: string }).project === project.root) void load();
+      if (event.type === "skills.changed") {
+        const target = (event.data as { project?: string }).project;
+        if (!target || target === project.root) void load();
+      }
+    });
+  }, [project.root, active, load]);
 
   const toggle = async (name: string, enabled: boolean) => {
     setPending(name);
@@ -109,66 +109,61 @@ export function ProjectSkillsDialog({ project, onClose }: { project: Project; on
     );
   };
 
-  return (
-    <Dialog
-      open
-      size="md"
-      title={t("projectSkills.title")}
-      description={t("projectSkills.hint")}
-      onClose={onClose}
-      footer={
-        <div className="project-skills-footer">
-          <span className="project-skills-count">{activeCount !== undefined ? t("projectSkills.count", { count: activeCount }) : ""}</span>
-          <div className="project-skills-actions">
-            <Button
-              variant="ghost"
-              onClick={() => {
-                onClose();
-                navigate("/skills");
-              }}
-            >
-              {t("projectSkills.manage")}
-            </Button>
-            <Button onClick={onClose}>{t("common.close")}</Button>
-          </div>
-        </div>
-      }
-    >
-      <div className="project-skills-body">
-        {failed ? <Alert tone="danger" title={failed} /> : null}
-        {!skills && !failed ? <Loading /> : null}
-        {skills && !own.length && !shared.length && !bundled.length ? <Empty title={t("skills.none")} /> : null}
-        {own.length ? (
-          <section className="project-skills-section" aria-label={t("projectSkills.here")}>
-            <h3>{t("projectSkills.here")}</h3>
-            <div className="project-skills-list">
-              {own.map((skill) => (
-                <button key={skill.name} type="button" className="project-skill-row project-skill-open" onClick={() => openSkill(skill)}>
-                  <span className="plugin-tile skill-icon" aria-hidden="true">
-                    <SkillMark size="sm" />
-                  </span>
-                  <span className="project-skill-text">
-                    <strong>{skill.name}</strong>
-                    <small>{skill.description || t("skills.noDescription")}</small>
-                  </span>
-                </button>
-              ))}
-            </div>
-          </section>
-        ) : null}
-        {shared.length ? (
-          <section className="project-skills-section" aria-label={t("skills.everyProject")}>
-            <h3>{t("skills.everyProject")}</h3>
-            <div className="project-skills-list">{shared.map(sharedRow)}</div>
-          </section>
-        ) : null}
-        {bundled.length ? (
-          <section className="project-skills-section" aria-label={t("skills.bundled")}>
-            <h3>{t("skills.bundled")}</h3>
-            <div className="project-skills-list">{bundled.map(sharedRow)}</div>
-          </section>
-        ) : null}
+  const footer = (
+    <div className="project-skills-footer">
+      <span className="project-skills-count">{activeCount !== undefined ? t("projectSkills.count", { count: activeCount }) : ""}</span>
+      <div className="project-skills-actions">
+        <Button
+          variant="ghost"
+          onClick={() => {
+            onClose();
+            navigate("/skills");
+          }}
+        >
+          {t("projectSkills.manage")}
+        </Button>
+        <Button onClick={onClose}>{t("common.close")}</Button>
       </div>
-    </Dialog>
+    </div>
   );
+
+  const body = (
+    <div className="project-skills-body">
+      {failed ? <Alert tone="danger" title={failed} /> : null}
+      {!skills && !failed ? <Loading /> : null}
+      {skills && !own.length && !shared.length && !bundled.length ? <Empty title={t("skills.none")} /> : null}
+      {own.length ? (
+        <section className="project-skills-section" aria-label={t("projectSkills.here")}>
+          <h3>{t("projectSkills.here")}</h3>
+          <div className="project-skills-list">
+            {own.map((skill) => (
+              <button key={skill.name} type="button" className="project-skill-row project-skill-open" onClick={() => openSkill(skill)}>
+                <span className="plugin-tile skill-icon" aria-hidden="true">
+                  <SkillMark size="sm" />
+                </span>
+                <span className="project-skill-text">
+                  <strong>{skill.name}</strong>
+                  <small>{skill.description || t("skills.noDescription")}</small>
+                </span>
+              </button>
+            ))}
+          </div>
+        </section>
+      ) : null}
+      {shared.length ? (
+        <section className="project-skills-section" aria-label={t("skills.everyProject")}>
+          <h3>{t("skills.everyProject")}</h3>
+          <div className="project-skills-list">{shared.map(sharedRow)}</div>
+        </section>
+      ) : null}
+      {bundled.length ? (
+        <section className="project-skills-section" aria-label={t("skills.bundled")}>
+          <h3>{t("skills.bundled")}</h3>
+          <div className="project-skills-list">{bundled.map(sharedRow)}</div>
+        </section>
+      ) : null}
+    </div>
+  );
+
+  return { body, footer, count: activeCount, description: t("projectSkills.hint") };
 }
