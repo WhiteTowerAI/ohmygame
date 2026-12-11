@@ -79,7 +79,27 @@ export function CodePanel({ root, files, folders, git, actions, selected, onSele
     setOpen((current) => new Set([...current, ...parts.map((_, index) => parts.slice(0, index + 1).join("/"))]));
   }, [selected]);
   const [width, setWidth] = useState(240);
+  const [compactPane, setCompactPane] = useState(false);
   const box = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const element = box.current;
+    if (!element) return;
+    let frame = 0;
+    const measure = () => {
+      cancelAnimationFrame(frame);
+      frame = requestAnimationFrame(() => {
+        const w = element.clientWidth;
+        if (w > 0) setCompactPane(w < 520);
+      });
+    };
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(element);
+    return () => {
+      cancelAnimationFrame(frame);
+      observer.disconnect();
+    };
+  }, [Boolean(files)]);
   const tree = useMemo(() => {
     const top: FolderNode = { path: "", folders: new Map(), files: [] };
     const folderOf = (parts: string[]) => {
@@ -105,7 +125,8 @@ export function CodePanel({ root, files, folders, git, actions, selected, onSele
       return next;
     });
   if (!files) return null;
-  const showFile = narrow && (changing ? !!changePath : !!file);
+  const compact = narrow || compactPane;
+  const showFile = compact && (changing ? !!changePath : !!file);
   const shownChanges = (changes ?? []).filter((item) => item.path.toLocaleLowerCase().includes(term));
   return (
     <div className="code-view" ref={box} style={{ "--file-explorer-width": `${width}px` } as CSSProperties}>
@@ -226,7 +247,7 @@ export function CodePanel({ root, files, folders, git, actions, selected, onSele
         </div>
         <MenuAtPoint point={menuAt} items={menuAt ? actions.menu(menuAt.target) : []} onClose={() => setMenuAt(undefined)} />
       </div>
-      {!narrow && (
+      {!compact && (
         <div
           className="file-explorer-resizer"
           role="separator"
@@ -237,7 +258,7 @@ export function CodePanel({ root, files, folders, git, actions, selected, onSele
             event.preventDefault();
             const target = event.currentTarget;
             target.setPointerCapture(event.pointerId);
-            const start = { x: event.clientX, width: target.previousElementSibling!.getBoundingClientRect().width, maximum: Math.min(480, box.current!.clientWidth - 241) };
+            const start = { x: event.clientX, width: target.previousElementSibling!.getBoundingClientRect().width, maximum: Math.max(140, Math.min(480, box.current!.clientWidth - 241)) };
             const move = (moved: PointerEvent) => setWidth(Math.round(Math.max(140, Math.min(start.maximum, start.width + moved.clientX - start.x))));
             const stop = () => {
               target.removeEventListener("pointermove", move);
@@ -248,16 +269,16 @@ export function CodePanel({ root, files, folders, git, actions, selected, onSele
           }}
         />
       )}
-      <div className="file-content" aria-label={changing ? changePath : file?.path} hidden={narrow && !showFile}>
+      <div className="file-content" aria-label={changing ? changePath : file?.path} hidden={compact && !showFile}>
         {changing ? (
           changePath && changes?.some((item) => item.path === changePath) ? (
-            <GitDiff key={changePath} root={root} path={changePath} first={!(git as { head?: string }).head} reload={git} narrow={narrow} onBack={() => setChangePath(undefined)} />
+            <GitDiff key={changePath} root={root} path={changePath} first={!(git as { head?: string }).head} reload={git} narrow={compact} onBack={() => setChangePath(undefined)} />
           ) : (
             <Empty fill icon={<CircleCheck size="md" />} title={changes?.length ? t("files.pick") : t("files.gitClean")} />
           )
         ) : file ? (
           <>
-            {narrow && (
+            {compact && (
               <div className="file-content-header">
                 <button type="button" className="file-content-back" onClick={() => onSelect(undefined)} aria-label={t("files.back")}>
                   <ChevronLeft size="sm" aria-hidden="true" />
