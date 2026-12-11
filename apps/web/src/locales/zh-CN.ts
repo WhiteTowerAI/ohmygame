@@ -1067,6 +1067,9 @@ const zhCN: typeof en = {
     devModeHint: "链接本地文件夹，保存修改时自动重新加载。",
     devModeNotice: "直接链接该文件夹而非复制：保存文件时会自动重新加载。",
     linkDev: "以开发模式链接",
+    saved: "已保存",
+    previous: "上一个",
+    next: "下一个",
   },
   browser: {
     back: "后退",
