@@ -899,27 +899,57 @@ describe("working on a plugin", () => {
     expect([...new Set(skill.match(/\bomg-[a-z-]+/g))].filter((tag) => !known.has(tag))).toEqual([]);
     expect(readFileSync(path.join(root, "AGENTS.md"), "utf8")).toContain("omg plugin check plugin");
 
-    const before = await client(root).run("project_plugin", {});
-    expect(before.text).toContain("lamp-maker 0.1.0 in plugin/, not linked: omg plugin dev plugin");
-    expect(before.data).toMatchObject({ plugin: { relative: "plugin", name: "lamp-maker", linked: false, entries: [], pages: [{ id: "panel", place: "project" }] } });
-    await client(root).run("plugin_check", { folder: "plugin" });
-    await client(root).run("plugin_dev", { folder: "plugin" }, { yes: true });
-    expect((await client(root).run("project_plugin", {})).data).toMatchObject({ plugin: { linked: true, entries: ["lamp_maker_hello"], problems: [] } });
+    // Newly created plugin projects auto-link their generated scaffold out of the box.
+    expect((await client(root).run("project_plugin", {})).data).toMatchObject({ plugin: { relative: "plugin", name: "lamp-maker", linked: true, entries: ["lamp_maker_hello"], problems: [], pages: [{ id: "panel", place: "project" }] } });
     expect((await client(root).run("plugin_ui", { plugin: "lamp-maker", page: "panel" })).data).toMatchObject({ page: "panel", place: "project" });
+    await client(root).run("plugin_check", { folder: "plugin" });
+
+    // Unlinking preserves the folder and reports not linked; `project_list --plugins` still exposes `pluginInfo` (including icon) from omg-plugin.json.
+    mkdirSync(path.join(root, "plugin", "assets"), { recursive: true });
+    writeFileSync(path.join(root, "plugin", "assets", "icon.svg"), '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><rect x="2" y="2" width="20" height="20" rx="5" fill="#d97706"/></svg>');
+    const withIcon = { ...JSON.parse(readFileSync(path.join(root, "plugin", "omg-plugin.json"), "utf8")), icon: "assets/icon.svg" };
+    writeFileSync(path.join(root, "plugin", "omg-plugin.json"), `${JSON.stringify(withIcon, null, 2)}\n`);
+    await client(root).run("plugin_remove", { name: "lamp-maker", keepData: true }, { yes: true });
+    const unlinked = await client(root).run("project_plugin", {});
+    expect(unlinked.text).toContain("lamp-maker 0.1.0 in plugin/, not linked: omg plugin dev plugin");
+    expect(unlinked.data).toMatchObject({ plugin: { relative: "plugin", name: "lamp-maker", linked: false, entries: [], pages: [{ id: "panel", place: "project" }] } });
+
     // Plugin projects are separate from game projects by default: `project_list {}` returns games only,
-    // `--plugins` lists plugin projects, and `--all` lists both; a plugin project without `folder` goes under `<home>/plugin-projects/`.
+    // `--plugins` lists plugin projects (with `pluginInfo`), and `--all` lists both; a plugin project without `folder` goes under `<home>/plugin-projects/`.
     const gamesOnly = ((await client(home).run("project_list", {})).data as { projects: { root: string; plugin?: true }[] }).projects;
     expect(gamesOnly.some((project) => project.plugin)).toBe(false);
-    const pluginsOnly = ((await client(home).run("project_list", { plugins: true })).data as { projects: { root: string; plugin?: true }[] }).projects;
-    expect(pluginsOnly.find((project) => project.root === realpathSync(root))).toMatchObject({ plugin: true });
+    const pluginsOnly = ((await client(home).run("project_list", { plugins: true })).data as { projects: { root: string; plugin?: true; pluginInfo?: { name: string; icon?: string } }[] }).projects;
+    expect(pluginsOnly.find((project) => project.root === realpathSync(root))).toMatchObject({
+      plugin: true,
+      pluginInfo: { name: "lamp-maker", displayName: "Lamp Maker", icon: expect.stringMatching(/^data:image\/svg\+xml;base64,/) },
+    });
     expect(pluginsOnly.every((project) => project.plugin)).toBe(true);
     const allListed = ((await client(home).run("project_list", { all: true })).data as { projects: { root: string; plugin?: true }[] }).projects;
     expect(allListed.filter((project) => project.plugin)).toHaveLength(1);
+
+    await client(root).run("plugin_dev", { folder: "plugin" }, { yes: true });
+    expect((await client(root).run("project_plugin", {})).data).toMatchObject({ plugin: { linked: true, entries: ["lamp_maker_hello"], problems: [] } });
+
     const autoPlugin = (await client(home).run("project_new", { kind: "plugin" })).data as { root: string };
     expect(realpathSync(path.dirname(autoPlugin.root))).toBe(realpathSync(path.join(home, "plugin-projects")));
+    const autoPlugin2 = (await client(home).run("project_new", { kind: "plugin" })).data as { root: string };
+    expect((await client(autoPlugin2.root).run("project_plugin", {})).data).toMatchObject({ plugin: { name: "my-plugin-2", linked: true } });
+
+    // `omg plugin check` ignores dev-only node_modules/ files, while catching unbundled runtime imports from node_modules/.
+    mkdirSync(path.join(root, "plugin", "node_modules", "@ohmygame", "plugin-ui"), { recursive: true });
+    writeFileSync(path.join(root, "plugin", "node_modules", "@ohmygame", "plugin-ui", "index.d.ts"), "export {};\n");
+    await client(root).run("plugin_check", { folder: "plugin" });
+    mkdirSync(path.join(root, "plugin", "node_modules", "unbundled-dep"), { recursive: true });
+    writeFileSync(path.join(root, "plugin", "node_modules", "unbundled-dep", "package.json"), JSON.stringify({ name: "unbundled-dep", type: "module", main: "index.js" }));
+    writeFileSync(path.join(root, "plugin", "node_modules", "unbundled-dep", "index.js"), "export const x = 1;\n");
+    const originalEntries = readFileSync(path.join(root, "plugin", "entries.mjs"), "utf8");
+    writeFileSync(path.join(root, "plugin", "entries.mjs"), `import "unbundled-dep";\n${originalEntries}`);
+    await expect(client(root).run("plugin_check", { folder: "plugin" })).rejects.toThrow("node_modules/ is excluded when publishing");
+    writeFileSync(path.join(root, "plugin", "entries.mjs"), originalEntries);
+
     // Text people read is English or language → text with "en", carried as it is; try it: up to three requests.
     // Anything else is said.
-    const manifestFile = path.join(root, "plugin", "omg-plugin.json");
+    let manifestFile = path.join(root, "plugin", "omg-plugin.json");
     const manifest = JSON.parse(readFileSync(manifestFile, "utf8"));
     const lamp = { en: "Lamp Maker", "zh-CN": "做灯" };
     const about = { en: "Makes lamps", "zh-CN": "做灯的插件" };
@@ -928,13 +958,28 @@ describe("working on a plugin", () => {
     await client(root).run("plugin_dev", { folder: "plugin" }, { yes: true });
     const plugins = ((await client(home).run("plugin_list", {})).data as { plugins: { name: string; dev?: true; try?: unknown }[] }).plugins;
     expect(plugins.find((plugin) => plugin.name === "lamp-maker")).toMatchObject({ dev: true, displayName: lamp, description: about, pages: [{ title: pages[0].title }], try: ["Light the hall", { en: "Dim it", "zh-CN": "调暗" }] });
+
+    // Renaming the project folder relocates the dev-linked plugin symlink automatically; editing manifest.name hot-migrates the linked plugin name.
+    const renamed = ((await client(root).run("project_rename", { name: "Lantern Workshop" })).data as { root: string }).root;
+    expect((await client(renamed).run("project_plugin", {})).data).toMatchObject({ plugin: { name: "lamp-maker", linked: true, entries: ["lamp_maker_hello"], problems: [] } });
+    expect((await client(renamed).run("lamp_maker_hello", { name: "Ada" })).text).toBe("Hello, Ada!");
+    manifestFile = path.join(renamed, "plugin", "omg-plugin.json");
+    writeFileSync(manifestFile, JSON.stringify({ ...manifest, name: "lantern-maker", displayName: lamp, description: about, pages }));
+    writeFileSync(path.join(renamed, "plugin", "pages", "panel.html"), readFileSync(path.join(renamed, "plugin", "pages", "panel.html"), "utf8").replaceAll("lamp_maker_hello", "lantern_maker_hello"));
+    await until(async () => {
+      const current = ((await client(renamed).run("project_plugin", {})).data as { plugin?: { name?: string; linked?: boolean; entries?: string[] } }).plugin;
+      return current?.name === "lantern-maker" && current.linked === true && current.entries?.includes("lantern_maker_hello") === true;
+    });
+    expect(existsSync(path.join(home, "plugins", "lamp-maker"))).toBe(false);
+    expect((await client(renamed).run("lantern_maker_hello", { name: "Ada" })).text).toBe("Hello, Ada!");
+
     for (const [wrong, said] of [[{ try: ["a", "b", "c", "d"] }, '"try" must list up to 3 requests'], [{ try: [{ "zh-CN": "只有中文" }] }, '"try" must list up to 3 requests'], [{ try: "Light it" }, '"try" must list up to 3 requests'], [{ description: { "zh-CN": "只有中文" } }, '"description"'], [{ displayName: { en: "" } }, '"displayName"']] as const) {
-      writeFileSync(manifestFile, JSON.stringify({ ...manifest, ...wrong }));
-      await expect(client(root).run("plugin_check", { folder: "plugin" })).rejects.toThrow(said);
+      writeFileSync(manifestFile, JSON.stringify({ ...manifest, name: "lantern-maker", ...wrong }));
+      await expect(client(renamed).run("plugin_check", { folder: "plugin" })).rejects.toThrow(said);
     }
     // A broken manifest says what is wrong; a project that isn't a plugin project says so.
-    writeFileSync(path.join(root, "plugin", "omg-plugin.json"), "{");
-    expect((await client(root).run("project_plugin", {})).data).toMatchObject({ plugin: { relative: "plugin", problem: expect.stringContaining("not valid JSON") } });
+    writeFileSync(path.join(renamed, "plugin", "omg-plugin.json"), "{");
+    expect((await client(renamed).run("project_plugin", {})).data).toMatchObject({ plugin: { relative: "plugin", problem: expect.stringContaining("not valid JSON") } });
     expect((await client(game).run("project_plugin", {})).data).toEqual({ plugin: null });
   });
 

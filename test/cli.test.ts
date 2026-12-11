@@ -1992,11 +1992,12 @@ describe("with the engine", () => {
     );
     const there = (...args: string[]) => run({ home: pluginHome }, args);
     try {
-      // Plugin projects default to `<home>/plugin-projects/` and stay out of default `omg project list`.
+      // Plugin projects default to `<home>/plugin-projects/`, auto-link their scaffolded plugin, expose `pluginInfo`, and stay out of default `omg project list`.
       const created = JSON.parse(there("new", "--kind", "plugin", "--json").stdout).result.data as { root: string };
       expect(realpathSync(path.dirname(created.root))).toBe(realpathSync(path.join(pluginHome, "plugin-projects")));
+      expect(JSON.parse(run({ home: pluginHome, cwd: created.root }, ["project", "plugin", "--json"]).stdout).result.data).toMatchObject({ plugin: { name: "my-plugin", linked: true } });
       expect(JSON.parse(there("project", "list", "--json").stdout).result.data.projects).toHaveLength(0);
-      expect(JSON.parse(there("project", "list", "--plugins", "--json").stdout).result.data.projects).toHaveLength(1);
+      expect(JSON.parse(there("project", "list", "--plugins", "--json").stdout).result.data.projects).toMatchObject([{ plugin: true, pluginInfo: { name: "my-plugin", displayName: "My Plugin" } }]);
       expect(JSON.parse(there("project", "list", "--all", "--json").stdout).result.data.projects).toHaveLength(1);
 
       expect(there("plugin", "add", src, "--yes").code).toBe(0);

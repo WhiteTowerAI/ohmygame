@@ -16,7 +16,7 @@ import type { ModuleContext } from "../core/module.ts";
 import { disabledProviderOwners, providerKeys } from "../providers/module.ts";
 import { KeepAwake } from "../core/keep-awake.ts";
 import { mcpServers } from "../mcp/module.ts";
-import { UNNAMED_FILE } from "../project/paths.ts";
+import { chosenPlugin, UNNAMED_FILE } from "../project/paths.ts";
 import { activeProjectPlugins, PROJECT_SKILLS, readSkill, sessionSkills } from "../skills/library.ts";
 import { stagingFolder } from "../skills/module.ts";
 import { folderFor, retitle, suggestName } from "./naming.ts";
@@ -839,10 +839,20 @@ export class Chats {
 
   /** Renames a project its first message named, unless an agent is still working in it (its turn's end comes back here). */
   async #renameWhenFree(project: string): Promise<void> {
-    const name = this.#names.get(project);
+    let name = this.#names.get(project);
     if (!name) return;
     if ([...this.#chats.values()].some((chat) => chat.project === project && (chat.turn || chat.settling || chat.handoff || chat.queue.length))) return;
     this.#names.delete(project);
+    const pluginFolder = await chosenPlugin(project);
+    if (pluginFolder) {
+      const raw = JSON.parse(await readFile(path.join(pluginFolder, MANIFEST), "utf8").catch(() => "null")) as Record<string, unknown> | null;
+      if (raw && typeof raw === "object") {
+        const desc = words(raw.description, 500);
+        const customized = Boolean(desc && (typeof desc !== "string" || !/^What .+ does, in one sentence$/.test(desc)));
+        const manifestTitle = words(raw.displayName, 60) ?? (typeof raw.name === "string" && raw.name.trim() ? raw.name.trim() : undefined);
+        if (customized && manifestTitle) name = wordsIn(manifestTitle);
+      }
+    }
     const folder = folderFor(name, project);
     const entry = this.#context.catalog.get("project_rename");
     if (!folder || folder === path.basename(project) || !entry) return;

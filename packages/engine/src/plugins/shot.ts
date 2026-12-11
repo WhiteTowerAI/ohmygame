@@ -60,8 +60,9 @@ export function pluginShotEntry(catalog: EntryCatalog, web: WebAccess, engineUrl
     async run(input, context) {
       const ui = catalog.get("plugin_ui");
       if (!ui) throw new EngineError("unavailable", "Plugins aren't loaded in this engine.");
-      const { page: pageId } = (await ui.run({ plugin: input.plugin, ...(input.page ? { page: input.page } : {}) }, context)).data as { page: string };
+      const { page: pageId, place } = (await ui.run({ plugin: input.plugin, ...(input.page ? { page: input.page } : {}) }, context)).data as { page: string; place?: string };
       const project = context.cwd ? await findProject(context.cwd).catch(() => undefined) : undefined;
+      const pageRoot = place === "project" ? project : undefined;
       const out = input.out ? path.resolve(context.cwd ?? context.home, input.out) : project ? path.join(project, ".ohmygame", "shots") : path.join(context.home, "shots");
       await mkdir(out, { recursive: true });
 
@@ -78,7 +79,7 @@ export function pluginShotEntry(catalog: EntryCatalog, web: WebAccess, engineUrl
         // Ephemeral session so repeated `omg plugin shot` runs never evict real browser sessions from web.json.
         await view.goto(`${engineUrl()}/login#${web.newCode({ ephemeral: true })}`);
         await view.waitForURL((url) => url.pathname === "/", { timeout: SETTLE_MS });
-        const address = `${engineUrl()}/shot/plugin/${encodeURIComponent(input.plugin)}/${encodeURIComponent(pageId)}${project ? `?${new URLSearchParams({ root: project })}` : ""}`;
+        const address = `${engineUrl()}/shot/plugin/${encodeURIComponent(input.plugin)}/${encodeURIComponent(pageId)}${pageRoot ? `?${new URLSearchParams({ root: pageRoot })}` : ""}`;
         context.progress("Opening the page");
         await view.goto(address);
         const files: string[] = [];

@@ -1,6 +1,6 @@
 // A plugin's omg-plugin.json and the entry definitions its module exports. See docs/plugins.md.
 import { existsSync } from "node:fs";
-import { readFile } from "node:fs/promises";
+import { readFile, realpath, stat } from "node:fs/promises";
 import path from "node:path";
 import { TOOL_MEDIA, type Tool } from "@omg/protocol";
 import { EngineError } from "../core/errors.ts";
@@ -114,12 +114,22 @@ export interface Page {
 export const ICON_TYPES: Record<string, string> = { ".svg": "image/svg+xml", ".png": "image/png", ".webp": "image/webp" };
 export const MAX_ICON_BYTES = 64 * 1024;
 
-/** A plugin's icon as a data: URL, for the web page; none when it has none, or one too large or missing. */
+/** A plugin's icon as a data: URL, for the web page; none when it has none, escapes the plugin folder, or is too large or missing. */
 export async function iconOf(folder: string, manifest: Pick<Manifest, "icon">): Promise<string | undefined> {
   if (!manifest.icon) return undefined;
-  const bytes = await readFile(path.join(folder, manifest.icon)).catch(() => undefined);
-  if (!bytes || bytes.length > MAX_ICON_BYTES) return undefined;
-  return `data:${ICON_TYPES[path.extname(manifest.icon).toLowerCase()]};base64,${bytes.toString("base64")}`;
+  const mime = ICON_TYPES[path.extname(manifest.icon).toLowerCase()];
+  if (!mime) return undefined;
+  try {
+    const [root, target] = await Promise.all([realpath(folder), realpath(path.resolve(folder, manifest.icon))]);
+    if (target !== root && !target.startsWith(`${root}${path.sep}`)) return undefined;
+    const info = await stat(target);
+    if (!info.isFile() || info.size > MAX_ICON_BYTES) return undefined;
+    const bytes = await readFile(target);
+    if (bytes.length > MAX_ICON_BYTES) return undefined;
+    return `data:${mime};base64,${bytes.toString("base64")}`;
+  } catch {
+    return undefined;
+  }
 }
 
 /** Text, or language → text with "en" among them; undefined when it isn't either. */
