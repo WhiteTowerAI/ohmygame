@@ -100,6 +100,8 @@ export interface StartOptions {
   cwd: string;
   /** The agent's session to resume, from an earlier `session()`. */
   resume?: string;
+  /** Conversation summary appended once if `resume` fails and the driver falls back to a fresh session. */
+  fallbackHandoff?: () => string;
   /**
    * Instead of `resume`: a new session made from `session`'s conversation, which then reports its own `session()`.
    * Kept through the turn marked `through` (a driver that `forks: "through"`), or up to before the turn marked

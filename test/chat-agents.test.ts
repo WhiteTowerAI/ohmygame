@@ -454,12 +454,15 @@ describe.each(AGENTS)("$title", (agent) => {
     expect(texts(((await client.run("chat_send", { text: "recall chat", chat: hello.chat.id })).data as Turn).items).at(-1)).toBe("agent:I remember: hello | recall now | recall chat");
   });
 
-  test.runIf(agent.name === "codex")("a thread Codex no longer has starts over", async () => {
+  test.runIf(agent.name === "codex")("a thread Codex no longer has starts over with a handoff", async () => {
     const first = await send("hello");
     await engine.close();
     appendFileSync(path.join(project, ".ohmygame/chats", `${first.chat.id}.jsonl`), `${JSON.stringify({ meta: { session: "gone-1" } })}\n`);
     await start();
-    expect(texts((await send("still there?")).items)).toEqual(["user:still there?", "agent:You said: still there?"]);
+    const reply = texts((await send("still there?")).items);
+    expect(reply[0]).toBe("user:still there?");
+    expect(reply[1]).toContain("You said: still there?");
+    expect(reply[1]).toContain("Person: hello");
     expect(sessionOf(first.chat.id)).not.toBe("gone-1");
   });
 
@@ -1366,6 +1369,24 @@ describe("ACP agent", () => {
     expect(texts((await send("recall")).items).at(-1)).toBe("agent:Messages: 5");
     expect(requests("session/resume").at(-1)!.params.sessionId).toBe(session);
     expect(sessionOf(first.chat.id)).toBe(session);
+
+    // Consecutive pure-text turns without tool calls must keep distinct agent reply items instead of overwriting the earlier one.
+    await send("first plain reply");
+    await send("second plain reply");
+    const shown = ((await client.run("chat_show")).data as { items: ChatItem[] }).items;
+    const plainReplies = shown.filter((item): item is Extract<ChatItem, { kind: "agent" }> => item.kind === "agent" && item.text.includes("plain reply"));
+    expect(plainReplies.map((item) => item.text)).toEqual(["You said: first plain reply", "You said: second plain reply"]);
+    expect(new Set(plainReplies.map((item) => item.id)).size).toBe(2);
+
+    // If the ACP server lost the resumed session, a fresh session opens and receives a handoff of the prior turns.
+    await engine.close();
+    appendFileSync(path.join(project, ".ohmygame/chats", `${first.chat.id}.jsonl`), `${JSON.stringify({ meta: { session: "gone-acp" } })}\n`);
+    await start();
+    const recovered = texts((await send("still there?")).items);
+    expect(recovered[0]).toBe("user:still there?");
+    expect(recovered[1]).toContain("You said: still there?");
+    expect(recovered[1]).toContain("Person: first plain reply");
+    expect(sessionOf(first.chat.id)).not.toBe("gone-acp");
   });
 
   test("its permission requests become questions in the chat; always lasts the chat", async () => {
