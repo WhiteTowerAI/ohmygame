@@ -14,11 +14,16 @@
 # OMG_KEEP_PATH     set to leave your PATH as it is (the tests do)
 # OMG_START_MENU    instead of your Start menu's Programs folder, for the desktop app's shortcut
 param([switch]$Uninstall)
+# `irm | iex` runs this in the person's own session: the child scope keeps $ErrorActionPreference, these variables and
+# functions from staying there after it ends, and `throw` and `return` stand in for exiting, which would close their
+# window before they could read why.
+& {
 $ErrorActionPreference = "Stop"
 
 # Run from a folder that has the package beside it (a downloaded build), that folder.
 $Mirror = "https://updates.ohmygame.ai/desktop/omg/latest"
-$Download = if ($env:OMG_DOWNLOAD_URL) { $env:OMG_DOWNLOAD_URL } elseif ($PSScriptRoot -and (Test-Path (Join-Path $PSScriptRoot "omg-win32-*.tar.gz"))) { $PSScriptRoot } else { $Mirror }
+$Source = @{ Url = $null }
+$Source.Url = if ($env:OMG_DOWNLOAD_URL) { $env:OMG_DOWNLOAD_URL } elseif ($PSScriptRoot -and (Test-Path (Join-Path $PSScriptRoot "omg-win32-*.tar.gz"))) { $PSScriptRoot } else { $Mirror }
 $Data = if ($env:OMG_INSTALL_DIR) { $env:OMG_INSTALL_DIR } else { Join-Path $env:LOCALAPPDATA "omg" }
 $Data = [IO.Path]::GetFullPath($ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Data))
 if ($Data -eq [IO.Path]::GetPathRoot($Data)) { throw "OMG_INSTALL_DIR must name a folder under the drive root." }
@@ -29,18 +34,17 @@ $Bin = Join-Path $Data "bin"
 $StartMenu = if ($env:OMG_START_MENU) { $env:OMG_START_MENU } else { [Environment]::GetFolderPath("Programs") }
 $Shortcut = Join-Path $StartMenu "OhMyGame.lnk"
 
-function Fail($message) {
-  Write-Error "omg install: $message" -ErrorAction Continue
-  exit 1
-}
+# Run with -File (install.cmd), a thrown error still makes PowerShell exit with 1.
+function Fail($message) { throw "omg install: $message" }
 
 function Fetch($name, $target) {
+  $Download = $Source.Url
   if ($Download -match "^https?://") {
     try { Invoke-WebRequest -UseBasicParsing -Uri "$Download/$name" -OutFile $target } catch {
       if ($Download -ne $Mirror) { Fail "Could not download $Download/$name." }
       # The latest GitHub release has the same files.
       Write-Host "Could not reach $Mirror; trying GitHub."
-      $script:Download = "https://github.com/WhiteTowerAI/ohmygame/releases/latest/download"
+      $Source.Url = "https://github.com/WhiteTowerAI/ohmygame/releases/latest/download"
       Fetch $name $target
     }
   } elseif (Test-Path (Join-Path $Download $name)) {
@@ -57,6 +61,9 @@ function Stop-Running {
   # What it says on stderr isn't an error here (Windows PowerShell would stop on it).
   $ErrorActionPreference = "Continue"
   if (Test-Path $omg) { & $omg stop --no-start 2>&1 | Out-Null }
+  # It exits 3 when no engine is running. That is fine here, and with no exit at the end that code would be the
+  # script's, and under irm | iex it would stay in the person's session.
+  $global:LASTEXITCODE = 0
   $running = @(Get-Process | Where-Object { $_.Path -and ($_.Path.StartsWith("$Data\", "OrdinalIgnoreCase") -or $_.Path.StartsWith("$Old\", "OrdinalIgnoreCase")) })
   $running | Stop-Process -Force -ErrorAction SilentlyContinue
   $running | Wait-Process -Timeout 10 -ErrorAction SilentlyContinue
@@ -70,7 +77,7 @@ $KeepPath = [bool]$env:OMG_KEEP_PATH
 function Get-ShortcutTarget { if (Test-Path $Shortcut) { (New-Object -ComObject WScript.Shell).CreateShortcut($Shortcut).TargetPath } }
 
 if ($Uninstall) {
-  if (-not (Test-Path $Data) -and -not (Test-Path $Old)) { Write-Output "omg is not installed in $Data."; exit 0 }
+  if (-not (Test-Path $Data) -and -not (Test-Path $Old)) { Write-Output "omg is not installed in $Data."; return }
   Stop-Running
   # The files first: when one can't go, the PATH and the shortcut still lead to what is left.
   if (Test-Path $Old) { Remove-Item -Recurse -Force $Old }
@@ -79,7 +86,7 @@ if ($Uninstall) {
   # Only ours: one the old app put back points at the old app.
   if ((Get-ShortcutTarget) -eq (Join-Path $Bin "omg-desktop.exe")) { Remove-Item -Force $Shortcut }
   Write-Output "Removed omg. Your games, and its settings and sign-in in ~\.ohmygame, are still there."
-  exit 0
+  return
 }
 
 $arch = if ($env:PROCESSOR_ARCHITECTURE -eq "ARM64") { "arm64" } else { "x64" }
@@ -96,7 +103,11 @@ try {
   $stream = [IO.File]::OpenRead($archive)
   try { $actual = -join ([Security.Cryptography.SHA256]::Create().ComputeHash($stream) | ForEach-Object { $_.ToString("x2") }) } finally { $stream.Dispose() }
   if ($actual -ne $expected) { Fail "The download is damaged (its SHA-256 doesn't match). Nothing was changed." }
-  & (Join-Path $env:SystemRoot "System32\tar.exe") -xzf $archive -C $work
+  # Windows' tar turns its arguments into the ANSI code page, so a temp folder under a Cyrillic user name on English
+  # Windows, or a Chinese one on Russian Windows, comes out as "????" and nothing unpacks. Names relative to its own
+  # working folder stay ASCII.
+  Push-Location $work
+  try { & (Join-Path $env:SystemRoot "System32\tar.exe") -xzf "$name.tar.gz" -C . } finally { Pop-Location }
   if ($LASTEXITCODE -ne 0 -or -not (Test-Path (Join-Path $work "$name\bin\omg.exe"))) { Fail "The download has no bin\omg.exe. Nothing was changed." }
 
   Stop-Running
@@ -126,4 +137,5 @@ try {
   Write-Output "Next: omg open"
 } finally {
   Remove-Item -Recurse -Force $work -ErrorAction SilentlyContinue
+}
 }
