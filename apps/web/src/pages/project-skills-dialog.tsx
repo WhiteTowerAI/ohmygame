@@ -13,7 +13,7 @@ interface ProjectSkill {
   scope: "builtin" | "plugin" | "global" | "project";
   plugin?: string;
   on: boolean;
-  off?: "turned-off" | "shadowed";
+  off?: "turned-off" | "shadowed" | "unstarred";
 }
 
 const failure = (cause: unknown) => (cause as { body?: { message?: string } }).body?.message ?? (cause instanceof Error ? cause.message : String(cause));
@@ -70,7 +70,7 @@ export function ProjectSkillsDialog({ project, onClose }: { project: Project; on
     const meta = shadowed
       ? t("projectSkills.shadowed")
       : skill.scope === "plugin"
-        ? `${skill.plugin}${skill.description ? ` · ${skill.description}` : ""}`
+        ? `${skill.plugin}${skill.off === "unstarred" ? ` · ${t("projectSkills.unstarredPlugin")}` : ""}${skill.description ? ` · ${skill.description}` : ""}`
         : skill.scope === "builtin"
           ? `OhMyGame${skill.description ? ` · ${skill.description}` : ""}`
           : skill.description || t("skills.noDescription");

@@ -251,16 +251,22 @@ describe("installing", () => {
     expect(listed.templates.map((template) => template.name)).toEqual(["canvas", "phaser", "three", "kit/godot-2d"]);
     const made = await client(home).run("project_new", { folder: "made", template: "kit/godot-2d" });
     expect(made.data).toMatchObject({ template: "kit/godot-2d", files: ["ohmygame.json", "project.godot"] });
+    expect(JSON.parse(readFileSync(path.join(home, "made", "ohmygame.json"), "utf8"))).toEqual({ plugins: ["kit"] });
     // One whose words don't read is said by the check, not dropped quietly.
     mkdirSync(path.join(folder, "starts/zh-only"));
     writeFileSync(path.join(folder, "starts/zh-only/template.json"), JSON.stringify({ title: "Only Chinese", description: { "zh-CN": "只有中文" } }));
     await expect(client(home).run("plugin_check", { folder })).rejects.toThrow('starts/zh-only/template.json needs "title"');
   });
 
-  test("a plugin's Skills show before it installs, reach every chat while it is installed, and go with it", async () => {
+  test("a plugin's Skills show before it installs, activate in projects that star or open it, and go with it", async () => {
     engine = await startEngine({ home, modules: [projectModule(), pluginsModule(), skillsModule()] });
     const folder = path.join(home, "kit");
-    writePlugin(folder, { name: "kit", version: "1.0.0", description: "Knows", skills: "./skills" }, "export default [];");
+    writePlugin(
+      folder,
+      { name: "kit", version: "1.0.0", description: "Knows", skills: "./skills", pages: [{ id: "board", place: "project", file: "board.html" }] },
+      "export default [];",
+    );
+    writeFileSync(path.join(folder, "board.html"), "<h1>Board</h1>");
     const skill = (root: string, name: string, description: string) => {
       mkdirSync(path.join(root, name), { recursive: true });
       writeFileSync(path.join(root, name, "SKILL.md"), `---\nname: ${name}\ndescription: ${description}\n---\nDo it.\n`);
@@ -270,11 +276,29 @@ describe("installing", () => {
     // One of the same name for every project wins over the plugin's.
     skill(path.join(home, "skills"), "pixel", "Pixels for every project");
     const preview = (await client().run("plugin_add", { source: folder }).catch((cause: unknown) => cause)) as ConfirmRequired;
-    expect(preview.confirm.text).toContain("Skills every chat's agent gets: level-design, pixel");
+    expect(preview.confirm.text).toContain("Skills for projects using it: level-design, pixel");
     expect(preview.confirm.data).toMatchObject({ skills: ["level-design", "pixel"] });
     await client().run("plugin_add", { source: folder }, { yes: true });
-    expect((await client().run("plugin_list", {})).data).toMatchObject({ plugins: [{ name: "kit", skills: ["level-design", "pixel"] }] });
+    expect((await client().run("plugin_list", {})).data).toMatchObject({ plugins: [{ name: "kit", skills: ["level-design", "pixel"], projectTool: true }] });
     const skills = async () => ((await client().run("skill_list", {})).data as { skills: { name: string; scope: string; plugin?: string; on: boolean; off?: string }[] }).skills.filter((each) => each.scope !== "builtin");
+    // Unstarred in this project and panel closed: listed with off: "unstarred", while global skill_list (outside a project) sees it on.
+    expect(await skills()).toEqual([
+      expect.objectContaining({ name: "level-design", scope: "plugin", plugin: "kit", on: false, off: "unstarred" }),
+      expect.objectContaining({ name: "pixel", scope: "plugin", plugin: "kit", on: false, off: "shadowed" }),
+      expect.objectContaining({ name: "pixel", scope: "global", on: true }),
+    ]);
+    expect(((await client(home).run("skill_list", {})).data as { skills: { name: string; on: boolean }[] }).skills).toEqual(
+      expect.arrayContaining([expect.objectContaining({ name: "level-design", on: true })]),
+    );
+    // Opening the plugin's panel in this project activates its Skills until the panel closes.
+    await client().run("panel_state", { plugin: "kit", page: "board", instance: "tab-1", opened: true });
+    expect((await skills())[0]).toMatchObject({ name: "level-design", on: true });
+    await client().run("panel_state", { plugin: "kit", page: "board", instance: "tab-1", closed: true });
+    expect((await skills())[0]).toMatchObject({ name: "level-design", on: false, off: "unstarred" });
+    // Starring the plugin for this project activates its Skills and records it in ohmygame.json; AI model / agent plugins are refused.
+    await expect(client().run("plugin_star", { name: "openai" })).rejects.toMatchObject({ body: { code: "invalid_input" } });
+    await client().run("plugin_star", { name: "kit" });
+    expect((await client().run("plugin_list", {})).data).toMatchObject({ starred: ["kit"], plugins: [{ name: "kit", starred: true }] });
     expect(await skills()).toEqual([
       expect.objectContaining({ name: "level-design", scope: "plugin", plugin: "kit", on: true }),
       expect.objectContaining({ name: "pixel", scope: "plugin", plugin: "kit", on: false, off: "shadowed" }),
@@ -282,10 +306,23 @@ describe("installing", () => {
     ]);
     expect((await client().run("skill_list", {})).text).toContain("level-design  comes with the plugin kit");
     // The project turns one off.
-    writeFileSync(path.join(game, "ohmygame.json"), JSON.stringify({ skills: { "level-design": false } }));
+    await client().run("skill_enable", { name: "level-design", enabled: false });
     expect((await skills())[0]).toMatchObject({ name: "level-design", on: false, off: "turned-off" });
+    // Unstarring cleans ohmygame.json, while skill_enable can still turn a single unstarred plugin Skill on and off cleanly.
+    await client().run("skill_enable", { name: "level-design", enabled: true });
+    await client().run("plugin_star", { name: "kit", starred: false });
+    expect(JSON.parse(readFileSync(path.join(game, "ohmygame.json"), "utf8"))).toEqual({});
+    expect((await skills())[0]).toMatchObject({ name: "level-design", on: false, off: "unstarred" });
+    await client().run("skill_enable", { name: "level-design", enabled: true });
+    expect((await skills())[0]).toMatchObject({ name: "level-design", on: true });
+    await client().run("skill_enable", { name: "level-design", enabled: false });
+    expect(JSON.parse(readFileSync(path.join(game, "ohmygame.json"), "utf8"))).toEqual({});
+    // A missing starred plugin in ohmygame.json is reported by plugin_list inside the project.
+    await client().run("plugin_star", { name: "kit" });
     await client().run("plugin_remove", { name: "kit" });
+    expect((await client().run("plugin_list", {})).text).toContain("not installed): kit");
     expect((await skills()).map((each) => `${each.scope}:${each.name}`)).toEqual(["global:pixel"]);
+    await client().run("plugin_star", { name: "kit", starred: false });
     writePlugin(folder, { name: "kit", version: "1.0.0", description: "Knows", skills: "../outside" }, "export default [];");
     await expect(client().run("plugin_add", { source: folder }, { yes: true })).rejects.toMatchObject({ body: { code: "invalid_input", message: expect.stringContaining('"skills"') } });
   });

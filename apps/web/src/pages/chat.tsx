@@ -5,7 +5,7 @@ import { EngineCallError, type EngineClient } from "@omg/client";
 import type { AgentLimit, ChatAnswer, ChatQuestionAnswers, ChatChangedEvent, ChatCommand, ChatDeltaEvent, ChatItem, ChatItemEvent, ChatLater, ChatLaterEvent, ChatQueued, ChatQueueEvent, ChatStatus, ChatStatusEvent, ChatSummary } from "@omg/protocol";
 import { type ReactNode, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { navigate } from "../app.tsx";
-import { isHistoricalEvent, onEvents } from "../engine.ts";
+import { isHistoricalEvent, onEvents, onNewEvents } from "../engine.ts";
 import { type FileDiff } from "../diff-view.tsx";
 import { t, type Words, wordsIn } from "../i18n.ts";
 import { ArrowDown, DangerCircle, ExternalLink, MessageSquarePlus } from "../icons.ts";
@@ -55,16 +55,26 @@ export interface Mention {
   title?: string;
   description?: string;
   icon?: string;
+  starred?: boolean;
 }
 
-/** Reads installed plugins with commands and enabled Skills, for the `@` menu in projects and New Game. */
+/** Reads installed plugins with commands and enabled (or unstarred plugin) Skills, for the `@` menu in projects and New Game. */
 export async function fetchMentions(client: EngineClient): Promise<Mention[]> {
   const [plugins, skills] = await Promise.all([client.run("plugin_list", {}), client.run("skill_list", {})]);
   return [
-    ...(plugins.data as { plugins: { name: string; displayName?: Words; description?: Words; icon?: string; entries: string[] }[] }).plugins
-      .filter((plugin) => plugin.entries.length)
-      .map((plugin): Mention => ({ kind: "plugin", name: plugin.name, ...(plugin.displayName ? { title: wordsIn(plugin.displayName) } : {}), ...(plugin.description ? { description: wordsIn(plugin.description) } : {}), ...(plugin.icon ? { icon: plugin.icon } : {}) })),
-    ...(skills.data as { skills: { name: string; description: string; on: boolean }[] }).skills.filter((skill) => skill.on).map((skill): Mention => ({ kind: "skill", name: skill.name, description: skill.description })),
+    ...(plugins.data as { plugins: { name: string; displayName?: Words; description?: Words; icon?: string; disabled?: boolean; starred?: boolean; entries: string[]; skills?: string[] }[] }).plugins
+      .filter((plugin) => !plugin.disabled && (plugin.entries.length > 0 || (plugin.skills?.length ?? 0) > 0))
+      .map((plugin): Mention => ({
+        kind: "plugin",
+        name: plugin.name,
+        ...(plugin.displayName ? { title: wordsIn(plugin.displayName) } : {}),
+        ...(plugin.description ? { description: wordsIn(plugin.description) } : {}),
+        ...(plugin.icon ? { icon: plugin.icon } : {}),
+        ...(plugin.starred ? { starred: true } : {}),
+      })),
+    ...(skills.data as { skills: { name: string; description: string; on: boolean; off?: string }[] }).skills
+      .filter((skill) => skill.on || skill.off === "unstarred")
+      .map((skill): Mention => ({ kind: "skill", name: skill.name, description: skill.description, ...(skill.on ? { starred: true } : {}) })),
   ];
 }
 
@@ -281,6 +291,15 @@ export function useChat(client: EngineClient, root: string, { fresh = false, ini
   // Asked when "/" is typed, once for each agent while the page is open: Skills added later need a reload.
   /** The installed plugins with commands, and the Skills on here, for the @ menu: read when it first opens. */
   const [mentions, setMentions] = useState<Mention[] | "loading" | "failed">();
+  useEffect(
+    () =>
+      onNewEvents((event) => {
+        if (event.type === "plugin.changed" || (event.type === "project.plugins" && (event.data as { project?: string }).project === root)) {
+          setMentions(undefined);
+        }
+      }),
+    [root],
+  );
   const loadMentions = useCallback(() => {
     if (mentions) return;
     setMentions("loading");

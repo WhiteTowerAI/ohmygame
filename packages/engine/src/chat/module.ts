@@ -138,12 +138,20 @@ function mentionContext(text: string, home: string, project: string, entries: En
   const beside = panel?.split("/")[0];
   const own = text.replace(/```[\s\S]*?(?:```|$)/g, "").replace(/`[^`\n]*`/g, "").replace(/^\s*>.*$/gm, "");
   const named = new Set([...own.matchAll(/(?:^|\s)@([a-z0-9][a-z0-9_-]*)/gi)].map((match) => match[1]!.toLowerCase()));
-  const plugins = named.size ? pluginFolders(home) : new Set<string>();
-  const skills = new Set(named.size ? listSkills(home, project).filter((skill) => skill.on).map((skill) => skill.name) : []);
+  const plugins = named.size ? pluginFolders(home) : new Map<string, string>();
+  const allSkills = named.size ? listSkills(home, project) : [];
+  const activeSkills = new Set(allSkills.filter((skill) => skill.on).map((skill) => skill.name));
+  const dormantSkills = new Map(allSkills.filter((skill) => skill.off === "unstarred" && skill.plugin).map((skill) => [skill.name, skill.plugin!]));
   const lines = [...named].flatMap((name) => {
     // The page's plugin is told below.
     const commands = plugins.has(name) && name !== beside ? commandsOf(name, entries) : "";
-    return [...(commands ? [`- @${name} is the plugin ${name}; its commands: ${commands}`] : []), ...(skills.has(name) ? [`- @${name} is the Skill ${name}: use it`] : [])];
+    const bundled = plugins.has(name) && name !== beside ? allSkills.filter((skill) => skill.plugin === name && skill.off === "unstarred") : [];
+    const skillNote = bundled.length ? ` (bundled Skill${bundled.length > 1 ? "s" : ""}: ${bundled.map((skill) => `\`omg skill show ${skill.name} --plugin ${name}\``).join(", ")})` : "";
+    const dormantPlugin = dormantSkills.get(name);
+    return [
+      ...(commands || bundled.length ? [`- @${name} is the plugin ${name}${commands ? `; its commands: ${commands}` : ""}${skillNote}`] : []),
+      ...(activeSkills.has(name) ? [`- @${name} is the Skill ${name}: use it`] : dormantPlugin ? [`- @${name} is the Skill ${name} (from plugin ${dormantPlugin}; read it with \`omg skill show ${name} --plugin ${dormantPlugin}\`): use it`] : []),
+    ];
   });
   const listed = beside ? commandsOf(beside, entries) : "";
   return (

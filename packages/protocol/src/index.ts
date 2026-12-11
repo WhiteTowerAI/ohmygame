@@ -152,6 +152,7 @@ export const EVENT_TYPES = [
   "preview.changed",
   "browser.changed",
   "project.renamed",
+  "project.plugins",
   "plugin.changed",
   "plugin.event",
   "providers.changed",
@@ -175,6 +176,12 @@ export interface UiChangedEvent {
 export interface ProjectRenamedEvent {
   from: string;
   to: string;
+}
+
+/** `project.plugins`: a project's starred plugins or open plugin panels changed. */
+export interface ProjectPluginsEvent {
+  project: string;
+  plugins: string[];
 }
 
 /** `job.finished`'s data: a job ended (succeeded, failed or cancelled), with the files it wrote when it succeeded. */

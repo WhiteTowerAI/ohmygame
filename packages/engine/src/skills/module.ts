@@ -12,7 +12,7 @@ import { ProjectRegistry } from "../project/registry.ts";
 import { EngineError } from "../core/errors.ts";
 import { GitHubAccount } from "../github/account.ts";
 import { choose, folderStats, install, installedIds, isSkillModified, move, type Place, placeFolder, recordOf, recordsAt, remove, stageMarketSkill, stageSource } from "./install.ts";
-import { listSkills, readSkill as readSkillFile, type Skill } from "./library.ts";
+import { activeProjectPlugins, listSkills, readSkill as readSkillFile, type Skill } from "./library.ts";
 import { cachedMarket, type MarketIndex, marketUrl, readMarket } from "./market.ts";
 import { type Collection, COVER_MAX_BYTES, prepare, publish, REPOSITORY_NAME, slug } from "./publish.ts";
 
@@ -195,7 +195,7 @@ export function skillsModule(): EngineModule {
             ? skills
                 .map((skill) => {
                   const where = (skill.plugin ? `comes with the plugin ${skill.plugin}` : SCOPE_WORDS[skill.scope]) + (skill.agents.length === 1 ? ", Claude Code only" : "");
-                  const off = skill.off === "turned-off" ? " (off here)" : skill.off === "shadowed" ? " (this project's own of the name instead)" : "";
+                  const off = skill.off === "turned-off" ? " (off here)" : skill.off === "unstarred" ? " (plugin not starred here)" : skill.off === "shadowed" ? " (this project's own of the name instead)" : "";
                   return `${skill.name}  ${where}${off}${skill.description ? `\n  ${skill.description}` : ""}`;
                 })
                 .join("\n")
@@ -477,16 +477,19 @@ export function skillsModule(): EngineModule {
           if (!input.enabled && !shared) {
             throw new EngineError("not_found", `No shared Skill ${input.name} to turn off here`, { next: "omg skill list" });
           }
+          const activePlugins = activeProjectPlugins(home, root);
+          const unstarredPlugin = shared?.scope === "plugin" && Boolean(shared.plugin) && !activePlugins.has(shared.plugin!);
           await changeSettings(root, (settings) => {
             const current = settings.skills && typeof settings.skills === "object" && !Array.isArray(settings.skills) ? { ...(settings.skills as Record<string, unknown>) } : {};
             if (input.enabled) {
-              delete current[input.name];
-              if (Object.keys(current).length) settings.skills = current;
-              else delete settings.skills;
+              if (unstarredPlugin) current[input.name] = true;
+              else delete current[input.name];
             } else {
-              current[input.name] = false;
-              settings.skills = current;
+              if (unstarredPlugin) delete current[input.name];
+              else current[input.name] = false;
             }
+            if (Object.keys(current).length) settings.skills = current;
+            else delete settings.skills;
           });
           return {
             text: input.enabled ? `Enabled ${input.name} in ${path.basename(root)}.` : `Disabled ${input.name} in ${path.basename(root)}.`,

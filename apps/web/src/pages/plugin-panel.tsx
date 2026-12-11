@@ -272,10 +272,11 @@ export function PluginPanel({ client, root, plugin, page: pageId, reloadKey = 0,
     };
   }, [client, root, page, plugin, confirm, instance]);
 
-  // What it showed is taken back when the page goes, or another page of the plugin takes its place.
+  // Register open presence for `omg panels` and active project Skills, and clear it when the panel unmounts.
   const shown = page?.page;
   useEffect(() => {
     if (!shown) return;
+    void client.run("panel_state", { plugin, page: shown, instance, opened: true }).catch(() => {});
     return () => void client.run("panel_state", { plugin, page: shown, instance, closed: true }).catch(() => {});
   }, [client, plugin, shown, instance]);
 

@@ -16,7 +16,7 @@ import { EngineError } from "../core/errors.ts";
 import { serveFile } from "../core/files.ts";
 import type { ModuleContext } from "../core/module.ts";
 import { keyedLock, readStored, refuseUnreadable, writeStoredAsync } from "../core/stored.ts";
-import { findProject } from "../project/paths.ts";
+import { findProject, projectPlugins } from "../project/paths.ts";
 import { type Manifest, wordsIn } from "./manifest.ts";
 
 const FILES_ROUTE = "plugin-files";
@@ -41,12 +41,26 @@ interface PanelState {
 
 const byteLength = (value: unknown) => Buffer.byteLength(JSON.stringify(value ?? null));
 
+/** Live panel states per engine home, so parallel test engines stay isolated while Skills and chats can inspect open project panels. */
+const statesByHome = new Map<string, Map<string, PanelState>>();
+
+/** Unique plugin names that currently have at least one open panel in `project` under `home`. */
+export function openProjectPlugins(home: string, project: string): string[] {
+  const states = statesByHome.get(path.resolve(home));
+  if (!states) return [];
+  const names = new Set<string>();
+  for (const state of states.values()) if (state.project === project) names.add(state.plugin);
+  return [...names].sort();
+}
+
 export function pluginPages(options: {
+  home: string;
   /** The loaded plugin's manifest and folder, or undefined. */
   plugin(name: string): { manifest: Manifest; folder: string } | undefined;
   dataOf(name: string): string;
   files: ModuleContext["files"];
-}): { base(plugin: string, file: string): string; clearPlugin(plugin: string): void; clearProject(project: string): void; entries: Entry[] } {
+  publish: ModuleContext["publish"];
+}): { base(plugin: string, file: string): string; clearPlugin(plugin: string): void; clearProject(project: string): void; stop(): void; entries: Entry[] } {
   const secret = randomBytes(16).toString("hex");
   options.files(FILES_ROUTE, async (url, response, request) => {
     const [, , given, plugin, ...rest] = url.pathname.split("/");
@@ -80,18 +94,31 @@ export function pluginPages(options: {
   // One write at a time for each plugin, so two pages saving at once both land.
   const inTurn = keyedLock();
 
+  const homeKey = path.resolve(options.home);
   const states = new Map<string, PanelState>();
+  statesByHome.set(homeKey, states);
   // The last thing each page said: one still finding its project when the page closes doesn't bring it back.
   const said = new Map<string, number>();
   let saying = 0;
   const keyOf = (state: Pick<PanelState, "plugin" | "page" | "instance">) => `${state.plugin}\0${state.page}\0${state.instance}`;
 
+  const notifyIfChanged = (project: string | undefined, before: string[]) => {
+    if (!project) return;
+    const after = openProjectPlugins(options.home, project);
+    if (before.length !== after.length || before.some((name, index) => name !== after[index])) {
+      options.publish("project.plugins", { project, plugins: projectPlugins(project) });
+    }
+  };
+
   const clearWhere = (match: (state: PanelState) => boolean) => {
+    const touched = new Map<string, string[]>();
     for (const [key, state] of states) {
       if (!match(state)) continue;
+      if (state.project && !touched.has(state.project)) touched.set(state.project, openProjectPlugins(options.home, state.project));
       states.delete(key);
       said.delete(key);
     }
+    for (const [project, before] of touched) notifyIfChanged(project, before);
   };
 
   return {
@@ -101,6 +128,11 @@ export function pluginPages(options: {
     },
     clearPlugin: (plugin) => clearWhere((state) => state.plugin === plugin),
     clearProject: (project) => clearWhere((state) => state.project === project),
+    stop: () => {
+      if (statesByHome.get(homeKey) === states) statesByHome.delete(homeKey);
+      states.clear();
+      said.clear();
+    },
     entries: [
       defineEntry({
         name: "plugin_store",
@@ -154,22 +186,29 @@ export function pluginPages(options: {
           instance: Type.String({ minLength: 1, maxLength: 100 }),
           summary: Type.Optional(Type.String({ maxLength: SUMMARY_LENGTH })),
           state: Type.Optional(Type.Unknown()),
+          opened: Type.Optional(Type.Boolean()),
           closed: Type.Optional(Type.Boolean()),
         }),
         run: async (input, context) => {
           const found = installed(input.plugin);
           if (!found.manifest.pages?.some((page) => page.id === input.page)) throw new EngineError("not_found", `${input.plugin} has no page ${input.page}`);
           const key = keyOf(input);
+          if (input.opened && states.has(key)) return { text: `${input.plugin}'s ${input.page} page is already open.` };
           const turn = ++saying;
           said.set(key, turn);
           if (input.closed) {
+            const previous = states.get(key)?.project;
+            const before = previous ? openProjectPlugins(options.home, previous) : [];
             states.delete(key);
             said.delete(key);
+            notifyIfChanged(previous, before);
             return { text: `${input.plugin}'s ${input.page} page is closed.` };
           }
           if (byteLength(input.state) > STATE_BYTES) throw new EngineError("invalid_input", `The state is larger than ${STATE_BYTES / 1024} KB of JSON: say less, or say where it is (a file in the project).`);
           const project = context.cwd ? await findProject(context.cwd) : undefined;
           if (said.get(key) !== turn) return { text: `${input.plugin}'s ${input.page} page said something newer.` };
+          if (input.opened && states.has(key)) return { text: `${input.plugin}'s ${input.page} page is already open.` };
+          const before = project ? openProjectPlugins(options.home, project) : [];
           // Refresh insertion order so LRU eviction drops the stalest abandoned tab first.
           states.delete(key);
           states.set(key, { plugin: input.plugin, page: input.page, instance: input.instance, ...(project ? { project } : {}), ...(input.summary ? { summary: input.summary } : {}), ...(input.state === undefined ? {} : { state: input.state }) });
@@ -179,6 +218,7 @@ export function pluginPages(options: {
             states.delete(oldest);
             said.delete(oldest);
           }
+          notifyIfChanged(project, before);
           return { text: `Noted what ${input.plugin}'s ${input.page} page shows.` };
         },
       }),
