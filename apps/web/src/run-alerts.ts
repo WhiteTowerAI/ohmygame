@@ -14,15 +14,18 @@ import { projectPath } from "./shell.tsx";
 /** Whether this browser/WebView can show Web Notifications (not plain HTTP on LAN, and not macOS WKWebView). */
 export const notificationsAvailable = () => "Notification" in window && isSecureContext;
 
+let permissionRequest: Promise<NotificationPermission> | undefined;
+
 /** In the desktop shell, silently obtains notification permission for this loopback port when notifications are enabled. */
 export async function ensureShellNotifications(): Promise<NotificationPermission> {
   if (!notificationsAvailable()) return "denied";
   if (inShell() && runNotifications() && Notification.permission === "default") {
-    try {
-      return await Notification.requestPermission();
-    } catch {
-      return Notification.permission;
-    }
+    permissionRequest ??= Notification.requestPermission()
+      .catch(() => Notification.permission)
+      .finally(() => {
+        permissionRequest = undefined;
+      });
+    return permissionRequest;
   }
   return Notification.permission;
 }
