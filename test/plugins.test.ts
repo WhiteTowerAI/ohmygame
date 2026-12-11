@@ -12,7 +12,9 @@ import { CHAT_HEADER, CWD_HEADER } from "../packages/protocol/src/index.ts";
 import { unzip } from "../packages/engine/src/core/zip.ts";
 import { fakePluginIndex, type FakePluginIndex, linkIfAllowed, programFile, writeProgram } from "./fakes.ts";
 import { startFakeGitHub } from "./fixtures/fake-github.ts";
-import { TAR } from "../packages/engine/src/core/process.ts";
+import { TAR, tarFailure } from "../packages/engine/src/core/process.ts";
+import { unpack } from "../packages/engine/src/plugins/archive.ts";
+import { packPlugin } from "../packages/engine/src/plugins/publish.ts";
 import { defineEntry, type EngineModule, githubModule, pluginsModule, previewModule, projectModule, providersModule, skillsModule, startEngine, Type, type RunningEngine } from "../packages/engine/src/index.ts";
 
 let home: string;
@@ -318,6 +320,44 @@ describe("installing", () => {
     expect(await commands()).not.toContain("demo echo");
     expect(existsSync(path.join(home, "plugins", "demo"))).toBe(false);
     expect(existsSync(path.join(home, "plugin-keys.json"))).toBe(false);
+  });
+});
+
+describe("archives", () => {
+  test("a plugin packs and unpacks in folders named outside the ANSI code page", async () => {
+    // Windows' tar takes its arguments in the ANSI code page: a Cyrillic user name on English Windows (or a Chinese one
+    // on Russian Windows) reached it as ???? and nothing unpacked. Both names are outside the English runner's page.
+    const base = realpathSync(mkdtempSync(path.join(os.tmpdir(), "omg-Тест 游戏-")));
+    // Packing works in the temp folder: put that under the same name, as on such a computer.
+    const saved = { TEMP: process.env.TEMP, TMP: process.env.TMP, TMPDIR: process.env.TMPDIR };
+    process.env.TEMP = process.env.TMP = process.env.TMPDIR = base;
+    try {
+      const root = path.join(base, "исходник");
+      mkdirSync(path.join(root, "pages"), { recursive: true });
+      writeFileSync(path.join(root, "omg-plugin.json"), JSON.stringify({ name: "demo", version: "1.0.0" }));
+      writeFileSync(path.join(root, "pages", "index.html"), "<p>hi</p>");
+      const bytes = await packPlugin(root, "demo", ["omg-plugin.json", "pages/index.html"]);
+      const dir = path.join(base, "распаковка");
+      mkdirSync(dir);
+      const folder = await unpack(bytes, dir, "demo");
+      expect(readFileSync(path.join(folder, "pages", "index.html"), "utf8")).toBe("<p>hi</p>");
+    } finally {
+      for (const [name, value] of Object.entries(saved)) {
+        if (value === undefined) delete process.env[name];
+        else process.env[name] = value;
+      }
+      rmSync(base, { recursive: true, force: true });
+    }
+  });
+  test("an archive that doesn't unpack says why: tar's words, or that tar didn't start, or how it ended", async () => {
+    const dir = realpathSync(mkdtempSync(path.join(os.tmpdir(), "omg-broken-")));
+    try {
+      await expect(unpack(Buffer.from("not a tarball"), dir, "demo")).rejects.toThrow(/didn't unpack: \S/);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+    expect(tarFailure({ error: new Error("spawn ENOENT"), status: null })).toMatch(/couldn't start \(spawn ENOENT\)/);
+    expect(tarFailure({ status: 2, stderr: "  \n" })).toBe("tar exited with code 2 and said nothing");
   });
 });
 

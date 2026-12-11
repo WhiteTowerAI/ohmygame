@@ -19,7 +19,7 @@ import { defineEntry, type Entry } from "../core/entry.ts";
 import { EngineError } from "../core/errors.ts";
 import { ENGINE_VERSION } from "../core/version.ts";
 import { netFetch } from "../core/network.ts";
-import { TAR } from "../core/process.ts";
+import { TAR, tarFailure, tarPath } from "../core/process.ts";
 import type { UpdateChangedEvent } from "@omg/protocol";
 
 /** Where packages come from without update.url: OhMyGame's mirror, then the latest GitHub release if it can't be reached. */
@@ -137,11 +137,12 @@ function sha256(file: string): Promise<string> {
 
 function untar(archive: string, folder: string): Promise<void> {
   return new Promise((resolve, reject) => {
-    const child = spawn(TAR, ["-xzf", archive, "-C", folder], { stdio: ["ignore", "ignore", "pipe"], windowsHide: true });
+    const child = spawn(TAR, ["-xzf", tarPath(folder, archive)], { cwd: folder, stdio: ["ignore", "ignore", "pipe"], windowsHide: true });
     let errors = "";
     child.stderr.on("data", (chunk: Buffer) => (errors += String(chunk)));
-    child.once("error", reject);
-    child.once("close", (code) => (code === 0 ? resolve() : reject(new EngineError("failed", `The download couldn't be unpacked: ${errors.trim() || `tar exited ${code}`}`))));
+    const fail = (why: string) => reject(new EngineError("failed", `The download couldn't be unpacked: ${why}`));
+    child.once("error", (error) => fail(tarFailure({ error, status: null })));
+    child.once("close", (code, signal) => (code === 0 ? resolve() : fail(tarFailure({ status: code, signal, stderr: errors }))));
   });
 }
 
