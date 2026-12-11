@@ -430,6 +430,7 @@ export function useChat(client: EngineClient, root: string, { fresh = false, ini
     setNewPermission(undefined);
     return started.id;
   };
+  const [sentCount, setSentCount] = useState(0);
   /** `files`: other files the page uploaded, where the engine keeps them and their own names. */
   /** `extra`: the Skill is the selected pictures' style; a canvas document the message carries whole. */
   const send = async (text: string, images: string[] = [], focus?: CanvasFocus, elements: PickedElement[] = [], skill = false, plan = false, files: { path: string; name: string }[] = [], extra: { style?: boolean; document?: string } = {}) => {
@@ -452,6 +453,7 @@ export function useChat(client: EngineClient, root: string, { fresh = false, ini
       }
       if (change || level || moving) setChats((list) => list?.map((candidate) => (candidate.id === id ? { ...candidate, ...(moving ? { agent: moving } : {}), ...(change ? { model: change } : {}), ...(effort ? { effort } : { effort: undefined }) } : candidate)));
       setPicked(undefined);
+      setSentCount((count) => count + 1);
     } catch (cause) {
       fail(cause);
       throw cause;
@@ -543,6 +545,7 @@ export function useChat(client: EngineClient, root: string, { fresh = false, ini
     quoteText: (text: string) => setQuote({ text, at: Date.now() }),
     status,
     failed,
+    sentCount,
     send,
     stop: () => void client.run("chat_stop", { chat: current }).catch(fail),
     queued,
@@ -557,7 +560,14 @@ export function useChat(client: EngineClient, root: string, { fresh = false, ini
     unqueue: (id: string) => client.run("chat_unqueue", { id, chat: current }).then(() => undefined, fail),
     /** Stops the turn; the message goes next. */
     sendNow: (id: string) => void client.run("chat_send_now", { id, chat: current }).catch(fail),
-    answer: (question: string, reply: ChatAnswer) => void client.run("chat_answer", { question, answer: reply, chat: current }).catch(fail),
+    answer: (question: string, reply: ChatAnswer) =>
+      client.run("chat_answer", { question, answer: reply, chat: current }).then(
+        () => true,
+        (cause: unknown) => {
+          fail(cause);
+          return false;
+        },
+      ),
     /** Answers the agent's questions with choices, or skips them (undefined); false when the engine refused. */
     answerQuestions: (item: string, answers: ChatQuestionAnswers | undefined) =>
       client.run("chat_answer", { question: item, chat: current, ...(answers ? { answers } : { skip: true }) }).then(
@@ -637,14 +647,21 @@ export function ChatPane({ state, input, onOpenFile }: { state: ChatState; input
   const measure = useRef(() => {});
   const timeline = useRef<HTMLDivElement>(null);
   const pick = useTextPick(timeline, t("chat.quote"), state.quoteText);
+  // Switching chats or sending a message from this composer follows the bottom again.
+  useLayoutEffect(() => {
+    following.current = true;
+    setBehind(false);
+    if (body.current) body.current.scrollTop = body.current.scrollHeight;
+  }, [state.current, state.sentCount]);
   useLayoutEffect(() => {
     if (following.current && body.current) body.current.scrollTop = body.current.scrollHeight;
   });
-  // The input under the chat grows (the queue, the to-do list opened): a chat at its end stays there, its question
-  // card not left under the composer.
+  // The input under the chat or the timeline itself grows (the queue, the to-do list, loaded images): a chat at its
+  // end stays there without falsely showing "Back to latest", and its question card is never left under the composer.
   useEffect(() => {
     const element = body.current;
     const slot = inputRef.current;
+    const list = timeline.current;
     if (!element || !slot) return;
     measure.current = () => {
       setLift(Math.max(0, element.getBoundingClientRect().bottom - slot.getBoundingClientRect().top));
@@ -654,6 +671,7 @@ export function ChatPane({ state, input, onOpenFile }: { state: ChatState; input
       measure.current();
     });
     sizes.observe(slot);
+    if (list) sizes.observe(list);
     measure.current();
     return () => sizes.disconnect();
   }, [Boolean(chats)]);
@@ -667,7 +685,7 @@ export function ChatPane({ state, input, onOpenFile }: { state: ChatState; input
         className="agent-body scroll-on-hover"
         onScroll={(event) => {
           const element = event.currentTarget;
-          following.current = element.scrollHeight - element.scrollTop - element.clientHeight < 40;
+          following.current = element.scrollHeight - element.scrollTop - element.clientHeight < 96;
           setBehind(!following.current);
           if (!following.current) measure.current();
         }}
@@ -687,7 +705,11 @@ export function ChatPane({ state, input, onOpenFile }: { state: ChatState; input
           className="chat-latest"
           style={{ bottom: lift + 12 }}
           icon={<ArrowDown size="sm" />}
-          onClick={() => body.current?.scrollTo({ top: body.current.scrollHeight, behavior: "smooth" })}
+          onClick={() => {
+            following.current = true;
+            setBehind(false);
+            if (body.current) body.current.scrollTop = body.current.scrollHeight;
+          }}
         >
           {t("chat.latest")}
         </Button>
@@ -710,7 +732,7 @@ export function ChatInput({ state, placeholder, focus, picks, asks }: { state: C
   return (
     <>
       {waiting ? <Question item={waiting} agentTitle={agentTitle} more={open.length - 1} onAnswer={state.answer} /> : asking ? <Questions key={`${state.current ?? ""}:${asking.id}`} chatId={state.current ?? ""} item={asking} onAnswer={state.answerQuestions} onHold={state.holdQuestions} /> : null}
-      {agent && needs ? <AgentSetup agent={agent} needs={needs} /> : null}
+      {agent && needs ? <AgentSetup agent={agent} needs={needs} onCheck={state.checkAgain} /> : null}
       <Composer state={state} busy={busy} blocked={Boolean(needs)} placeholder={items.length ? undefined : placeholder} focus={focus} picks={picks} asks={asks} />
     </>
   );
@@ -720,7 +742,7 @@ export function ChatInput({ state, placeholder, focus, picks, asks }: { state: C
  * Above the composer while the chat's agent can't answer yet: Pi without a language model (sign in or add a key), or
  * Claude Code or Codex signed out (their own command, run in a terminal). What was typed stays until it can go.
  */
-function AgentSetup({ agent, needs }: { agent: Agent; needs: "signIn" | "key" }) {
+function AgentSetup({ agent, needs, onCheck }: { agent: Agent; needs: "signIn" | "key"; onCheck: () => void }) {
   if (needs === "key")
     return (
       <div className="chat-agent-setup">
@@ -743,7 +765,14 @@ function AgentSetup({ agent, needs }: { agent: Agent; needs: "signIn" | "key" })
     );
   return (
     <div className="chat-agent-setup">
-      <Alert title={t("chat.signedOut", { agent: agent.title })}>
+      <Alert
+        title={t("chat.signedOut", { agent: agent.title })}
+        action={
+          <Button size="sm" onClick={onCheck}>
+            {t("chat.checkAgain")}
+          </Button>
+        }
+      >
         {agent.install ? <CopyCommand command={agent.install.signIn} /> : null}
         {t("chat.signedOutHint")}
       </Alert>

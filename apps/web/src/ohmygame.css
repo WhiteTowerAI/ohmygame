@@ -7315,6 +7315,10 @@ summary.work-summary:hover {
   place-items: center;
   color: var(--color-text-tertiary);
 }
+.tool-failed > svg:first-child,
+.tool-failed .tool-result {
+  color: var(--color-danger);
+}
 .tool-activity-group {
   width: 100%;
   max-width: 100%;
@@ -7404,9 +7408,6 @@ summary.work-summary:hover {
   background-clip: text;
   animation: activity-shimmer 4s linear infinite;
 }
-:root[data-appearance="light"] .activity-shimmer-highlight {
-  background-image: linear-gradient(90deg, transparent 40%, #fff 50%, transparent 60%);
-}
 .tool-activity-details[open] > .tool-details {
   animation: tool-details-reveal 140ms cubic-bezier(0.16, 1, 0.3, 1);
 }
@@ -7487,6 +7488,10 @@ summary.work-summary:hover {
     Consolas,
     monospace;
 }
+.markdown-code-block {
+  position: relative;
+  margin: 10px 0;
+}
 .markdown-content pre {
   margin: 10px 0;
   padding: var(--space-3);
@@ -7494,6 +7499,43 @@ summary.work-summary:hover {
   border: 1px solid var(--color-hairline);
   border-radius: var(--radius-md);
   background: var(--color-stage);
+}
+.markdown-code-block > pre {
+  margin: 0;
+  padding-right: 36px;
+}
+.markdown-code-copy {
+  position: absolute;
+  top: 6px;
+  right: 6px;
+  display: grid;
+  width: 24px;
+  height: 24px;
+  place-items: center;
+  padding: 0;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-sm);
+  background: var(--color-surface-raised);
+  color: var(--color-text-secondary);
+  cursor: pointer;
+  opacity: 0;
+  transition:
+    opacity var(--duration-fast) var(--ease-out),
+    color var(--duration-fast) var(--ease-out),
+    background var(--duration-fast) var(--ease-out);
+}
+.markdown-code-block:hover .markdown-code-copy,
+.markdown-code-block:focus-within .markdown-code-copy {
+  opacity: 1;
+}
+@media (hover: none), (pointer: coarse) {
+  .markdown-code-copy {
+    opacity: 1;
+  }
+}
+.markdown-code-copy:hover {
+  background: var(--color-hover);
+  color: var(--color-text);
 }
 .markdown-content pre code {
   display: block;
@@ -8374,8 +8416,7 @@ summary.work-summary:hover {
   color: var(--color-on-ink);
 }
 .prompt-box-home .send-button,
-.prompt-box-project .send-button,
-.prompt-box-project .stop-button {
+.prompt-box-project .send-button {
   width: 30px;
   height: 30px;
   border-radius: 50%;
@@ -8383,18 +8424,26 @@ summary.work-summary:hover {
   background: var(--composer-accent);
   color: var(--color-on-ink);
 }
+.prompt-box-project .stop-button {
+  width: 30px;
+  height: 30px;
+  border-radius: 50%;
+}
 .send-button:hover:not(:disabled) {
   background: var(--color-ink-hover);
 }
 .prompt-box-home .send-button:hover:not(:disabled),
-.prompt-box-project .send-button:hover:not(:disabled),
-.prompt-box-project .stop-button:hover:not(:disabled) {
+.prompt-box-project .send-button:hover:not(:disabled) {
   background: var(--composer-accent-hover);
 }
 .stop-button {
   border-color: color-mix(in srgb, var(--color-danger) 36%, var(--color-border));
   background: color-mix(in srgb, var(--color-danger) 10%, var(--color-surface-raised));
   color: var(--color-danger);
+}
+.stop-button:hover:not(:disabled) {
+  border-color: color-mix(in srgb, var(--color-danger) 54%, var(--color-border));
+  background: color-mix(in srgb, var(--color-danger) 18%, var(--color-surface-raised));
 }
 .model-selector {
   display: inline-flex;
@@ -8932,7 +8981,7 @@ summary.work-summary:hover {
 :root[data-appearance="light"] .markdown-content a {
   color: #2869b5;
 }
-:root[data-appearance="light"] .markdown-content code {
+:root[data-appearance="light"] .markdown-content :not(pre) > code {
   background: #eeeeee;
   color: #363636;
 }

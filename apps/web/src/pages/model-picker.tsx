@@ -140,6 +140,7 @@ export function useAgentModels(client: Pick<EngineClient, "run">) {
         client.run("chat_models", { agent }).then(
           (result) => {
             const list = (result.data as { models: ChatModel[] }).models;
+            if (!list.length) asked.current.delete(agent);
             setModels((known) => ({ ...known, [agent]: list }));
             try {
               localStorage.setItem(MODELS_KEY, JSON.stringify({ ...storedModels(), [agent]: list }));
@@ -147,7 +148,10 @@ export function useAgentModels(client: Pick<EngineClient, "run">) {
               // Only the names shown before the menu opens are lost.
             }
           },
-          () => setModels((known) => (Array.isArray(known[agent]) ? known : { ...known, [agent]: "failed" })),
+          () => {
+            asked.current.delete(agent);
+            setModels((known) => (Array.isArray(known[agent]) ? known : { ...known, [agent]: "failed" }));
+          },
         );
       }
     },

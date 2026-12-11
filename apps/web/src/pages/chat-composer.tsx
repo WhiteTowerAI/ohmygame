@@ -95,7 +95,8 @@ export interface Picks {
   sent: (sent: PickedElement[]) => void;
 }
 
-/** What each project's box says, unsent: it stays when the page is drawn again (a resync after the engine restarted). */
+/** What each chat's box says, unsent: it stays across chat switches and page resyncs. */
+const MAX_UNSENT = 50;
 const unsent = new Map<string, string>();
 
 export function Composer({ state, busy, blocked, placeholder, focus, picks, asks }: { state: ChatState; busy: boolean; blocked?: boolean; placeholder?: string; focus?: CanvasFocus; picks?: Picks; asks?: Asks }) {
@@ -103,20 +104,51 @@ export function Composer({ state, busy, blocked, placeholder, focus, picks, asks
   // says a new one for each board, selection or click on a node, so choosing the same nodes again brings it back.
   const [dismissed, setDismissed] = useState<CanvasFocus>();
   const carried = focus && focus !== dismissed ? focus : undefined;
-  const [text, setText] = useState(() => unsent.get(state.root) ?? "");
-  useEffect(() => {
-    if (text) unsent.set(state.root, text);
-    else unsent.delete(state.root);
-  }, [state.root, text]);
+  const draftKey = `${state.root}:${state.current ?? "new"}`;
+  const [text, setText] = useState(() => unsent.get(draftKey) ?? "");
   const [pictures, setPictures] = useState<Picture[]>([]);
   const [attached, setAttached] = useState<Attached[]>([]);
   const [notice, setNotice] = useState<string>();
   const [dropping, setDropping] = useState(false);
   const [sending, setSending] = useState(false);
-  // "Save as Skill" picked from the / menu: the next message asks for it.
   // "Save as Skill" picked from the / menu, or "Save style as Skill" from the canvas's pictures: the next message asks for it.
   // "make": Skills › Add › Make with AI opened this new chat; the message says what the Skill is for.
   const [savingSkill, setSavingSkill] = useState<false | "skill" | "style" | "make">(() => (asks?.skill ? "make" : false));
+  const draftKeyRef = useRef(draftKey);
+  draftKeyRef.current = draftKey;
+  const sendingKeyRef = useRef<string | undefined>(undefined);
+  const prevDraft = useRef({ root: state.root, chat: state.current, key: draftKey });
+  useEffect(() => {
+    const prev = prevDraft.current;
+    if (prev.key !== draftKey) {
+      prevDraft.current = { root: state.root, chat: state.current, key: draftKey };
+      if (sendingKeyRef.current === prev.key && prev.root === state.root && prev.chat === undefined && state.current !== undefined) {
+        sendingKeyRef.current = draftKey;
+        unsent.delete(prev.key);
+      } else {
+        setText(unsent.get(draftKey) ?? "");
+        setPictures((list) => {
+          list.forEach((picture) => URL.revokeObjectURL(picture.url));
+          return [];
+        });
+        setAttached([]);
+        setSavingSkill(false);
+        setNotice(undefined);
+        return;
+      }
+    }
+    if (text) {
+      unsent.delete(draftKey);
+      unsent.set(draftKey, text);
+      while (unsent.size > MAX_UNSENT) {
+        const oldest = unsent.keys().next().value;
+        if (oldest === undefined) break;
+        unsent.delete(oldest);
+      }
+    } else {
+      unsent.delete(draftKey);
+    }
+  }, [draftKey, state.root, state.current, text]);
   const field = useRef<HTMLTextAreaElement>(null);
   const formRef = useRef<HTMLFormElement>(null);
   const picker = useRef<HTMLInputElement>(null);
@@ -227,20 +259,31 @@ export function Composer({ state, busy, blocked, placeholder, focus, picks, asks
     const message = text.trim() || (savingSkill === "style" ? SAVE_STYLE_TEXT : savingSkill && savingSkill !== "make" ? SAVE_SKILL_TEXT : "");
     // While the agent works the message waits in the chat's queue, above the box.
     if (!message || sending || blocked) return;
+    const submittedKey = draftKey;
     // `/later <when> [message]`: set to go later, as OhMyGame's; text only.
     const later = /^\/later(?:\s+(\S+)(?:\s+([\s\S]*))?)?$/i.exec(message);
     if (later) {
       if (!later[1]) return setNotice(t("chat.laterInvalid"));
       if (pictures.length || attached.length || carried || picks?.list.length || savingSkill || asks?.document) return setNotice(t("chat.laterTextOnly"));
+      sendingKeyRef.current = submittedKey;
       setSending(true);
       try {
         await state.schedule(later[1], later[2]?.trim() || undefined);
-        setText("");
-        setNotice(undefined);
+        const targetKey = sendingKeyRef.current;
+        unsent.delete(submittedKey);
+        if (targetKey) unsent.delete(targetKey);
+        if (draftKeyRef.current === targetKey) {
+          setText("");
+          setNotice(undefined);
+        }
       } catch (cause) {
-        setNotice(cause instanceof EngineCallError && cause.body.code === "invalid_input" ? t(later[1].toLowerCase() === "limit" ? "chat.laterNoLimit" : "chat.laterInvalid") : cause instanceof Error ? cause.message : String(cause));
+        if (draftKeyRef.current === sendingKeyRef.current) {
+          setNotice(cause instanceof EngineCallError && cause.body.code === "invalid_input" ? t(later[1].toLowerCase() === "limit" ? "chat.laterNoLimit" : "chat.laterInvalid") : cause instanceof Error ? cause.message : String(cause));
+        }
+      } finally {
+        sendingKeyRef.current = undefined;
+        setSending(false);
       }
-      setSending(false);
       return;
     }
     // `/plan [prompt]`: toggles plan mode when bare, or sends the prompt as a plan-mode turn.
@@ -257,25 +300,35 @@ export function Composer({ state, busy, blocked, placeholder, focus, picks, asks
     const saveSkillCommand = !savingSkill && !planCommand ? /^\/save-skill(?:\s+([\s\S]*))?$/i.exec(message) : null;
     const outgoing = planCommand ? planCommand[1]!.trim() : saveSkillCommand ? saveSkillCommand[1]?.trim() || SAVE_SKILL_TEXT : message;
     const sendPlan = state.planning || Boolean(planCommand);
+    sendingKeyRef.current = submittedKey;
     setSending(true);
     try {
       const elements = picks?.list ?? [];
       // Files go up first (PUT /v1/uploads); the message takes them from there.
       const files = await Promise.all(attached.map(async (each) => ({ path: await upload(each.file, each.file.name), name: each.file.name })));
       await state.send(outgoing, await Promise.all(pictures.map((picture) => dataUrl(picture.file))), carried, elements, Boolean(savingSkill || saveSkillCommand), sendPlan, files, { ...(savingSkill === "style" ? { style: true } : {}), ...(asks?.document ? { document: asks.document.id } : {}) });
+      const targetKey = sendingKeyRef.current;
+      unsent.delete(submittedKey);
+      if (targetKey) unsent.delete(targetKey);
       picks?.sent(elements);
       if (asks?.document) asks.dropDocument();
-      setSavingSkill(false);
-      setText("");
-      pictures.forEach((picture) => URL.revokeObjectURL(picture.url));
-      setPictures([]);
-      setAttached([]);
-      setNotice(undefined);
+      if (draftKeyRef.current === targetKey) {
+        setSavingSkill(false);
+        setText("");
+        setPictures((list) => {
+          list.forEach((picture) => URL.revokeObjectURL(picture.url));
+          return [];
+        });
+        setAttached([]);
+        setNotice(undefined);
+      }
     } catch (cause) {
       // A message that went wrong is said in the timeline; an upload that did, here. The text and files stay to try again.
-      if (!(cause instanceof EngineCallError)) setNotice(cause instanceof Error ? cause.message : String(cause));
+      if (!(cause instanceof EngineCallError) && draftKeyRef.current === sendingKeyRef.current) setNotice(cause instanceof Error ? cause.message : String(cause));
+    } finally {
+      sendingKeyRef.current = undefined;
+      setSending(false);
     }
-    setSending(false);
   };
   const pick = (item: MenuCommand) => {
     if (item.builtin === "skill") {
@@ -512,15 +565,16 @@ export function Composer({ state, busy, blocked, placeholder, focus, picks, asks
           </div>
           <div className="prompt-box-actions">
             <ModelSelector state={state} />
-            {busy && !(text.trim() || (savingSkill && savingSkill !== "make")) ? (
+            {busy ? (
               <button className="icon-button stop-button" type="button" onClick={state.stop} title={t("chat.stop")} aria-label={t("chat.stop")}>
                 <Stop size="sm" />
               </button>
-            ) : (
+            ) : null}
+            {!busy || text.trim() || (savingSkill && savingSkill !== "make") ? (
               <button className="icon-button send-button" type="submit" disabled={!(text.trim() || (savingSkill && savingSkill !== "make")) || sending || blocked} title={t(busy ? "chat.sendQueued" : "chat.send")} aria-label={t(busy ? "chat.sendQueued" : "chat.send")}>
                 {sending ? <Spinner size="sm" /> : <ArrowUp size="sm" />}
               </button>
-            )}
+            ) : null}
           </div>
         </div>
       </form>
