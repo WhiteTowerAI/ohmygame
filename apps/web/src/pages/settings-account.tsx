@@ -6,7 +6,7 @@ import { copyText } from "../clipboard.ts";
 import { language, t } from "../i18n.ts";
 import { isComposing } from "../keys.ts";
 import { Check, Copy, ExternalLink, Pencil, RefreshCw, Spinner, User, X } from "../icons.ts";
-import { Avatar, Button, IconButton, Input } from "../ui/index.ts";
+import { Avatar, Button, IconButton, Input, Loading } from "../ui/index.ts";
 import { GitHubIcon, openSignIn, renameAccount, signOut, useUser } from "./account.tsx";
 import { failure, Group, Row } from "./settings.tsx";
 
@@ -206,6 +206,13 @@ function Credits() {
         }
       >
         {failed ? <Row title={t("settings.creditsFailed")} description={failed} /> : null}
+        {!usage && !failed ? (
+          <div className="settings-row">
+            <span className="settings-row-text">
+              <span>{t("common.loading")}</span>
+            </span>
+          </div>
+        ) : null}
         {usage ? (
           <>
             <Row title={t("settings.balance")}>
@@ -361,7 +368,7 @@ function GitHubPublishing() {
 /** Who is signed in, their display name, sign-in methods, credits, daily quotas, and GitHub publishing account. */
 export function Account() {
   const user = useUser();
-  if (user === undefined) return null;
+  if (user === undefined) return <Loading />;
   const name = user ? (user.name ?? user.email ?? t("account.you")) : undefined;
   return (
     <>

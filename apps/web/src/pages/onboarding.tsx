@@ -1,9 +1,9 @@
 // First-run 2-step setup (onboarding.tsx), as OhMyGame's: Step 1 picks language, theme and palette with the perched
 // Pixel Pup; Step 2 connects AI via OhMyGame account, an installed coding agent, or a model provider API key for Pi.
 // Reopening from Settings › About runs in replay mode and returns there without resetting the saved completion flag.
-import { type FormEvent, useCallback, useEffect, useRef, useState } from "react";
+import { type FormEvent, useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { navigate } from "../app.tsx";
-import { type AppearanceChoice, appearanceChoice, type Palette, paletteChoice, setAppearance, setPalette } from "../appearance.ts";
+import { type AppearanceChoice, appearanceChoice, onSystemAppearance, type Palette, paletteChoice, setAppearance, setPalette, systemAppearance } from "../appearance.ts";
 import { BrandLogo } from "../brand/brand-logo.tsx";
 import { engine, isLocal, onNewEvents } from "../engine.ts";
 import { type Language, language, setLanguage, t } from "../i18n.ts";
@@ -119,8 +119,8 @@ export function Onboarding({ replaying = false, onFinish, onClose }: { replaying
     }
   };
 
-  const systemDark = typeof window !== "undefined" && window.matchMedia?.("(prefers-color-scheme: dark)").matches;
-  const shownAppearance: "light" | "dark" = appearance === "system" ? (systemDark ? "dark" : "light") : appearance;
+  const system = useSyncExternalStore(onSystemAppearance, systemAppearance);
+  const shownAppearance: "light" | "dark" = appearance === "system" ? system : appearance;
 
   const trimmedQuery = query.trim().toLowerCase();
   const matchedProviders = languageProviders.filter((each) => !trimmedQuery || `${each.title} ${each.id}`.toLowerCase().includes(trimmedQuery));

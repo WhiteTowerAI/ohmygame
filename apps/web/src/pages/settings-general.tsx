@@ -1,6 +1,6 @@
 // Settings' General, Appearance, Network and About sections (settings.tsx holds the page and its rows).
 
-import { type ReactNode, useEffect, useState } from "react";
+import { type ReactNode, useEffect, useState, useSyncExternalStore } from "react";
 import { entries as CHANGELOG_ENTRIES } from "virtual:changelog";
 import { navigate } from "../app.tsx";
 import { BrandLogo } from "../brand/brand-logo.tsx";
@@ -10,12 +10,14 @@ import {
   appearanceChoice,
   chatFontChoice,
   inShell,
+  onSystemAppearance,
   paletteChoice,
   setAppearance,
   setChatFont,
   setPalette,
   setZoom,
   shellInvoke,
+  systemAppearance,
   ZOOMS,
   zoomChoice,
 } from "../appearance.ts";
@@ -84,7 +86,7 @@ export function General() {
             onChange={setLanguage}
           />
         </Row>
-        <Row title={t("settings.general.openTo")} description={!local ? t("settings.general.browserHint") : undefined}>
+        <Row title={t("settings.general.openTo")} compact={local} description={!local ? t("settings.general.browserHint") : undefined}>
           <Select
             size="sm"
             label={t("settings.general.openTo")}
@@ -186,7 +188,7 @@ export function Appearance() {
   const font = useChoiceValue(chatFontChoice);
   const zoom = useChoiceValue(zoomChoice);
   const desktop = inShell();
-  const system = matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
+  const system = useSyncExternalStore(onSystemAppearance, systemAppearance);
   const shown = appearance === "system" ? system : appearance;
   return (
     <>

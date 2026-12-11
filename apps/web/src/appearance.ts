@@ -16,6 +16,15 @@ const ZOOM_KEY = "omg.zoom";
 export const ZOOMS = [50, 67, 75, 80, 90, 100, 110, 125, 150, 175, 200, 250, 300] as const;
 const scheme = matchMedia("(prefers-color-scheme: dark)");
 
+export function systemAppearance(): "light" | "dark" {
+  return scheme.matches ? "dark" : "light";
+}
+
+export function onSystemAppearance(listener: () => void): () => void {
+  scheme.addEventListener("change", listener);
+  return () => scheme.removeEventListener("change", listener);
+}
+
 export function appearanceChoice(): AppearanceChoice {
   const kept = localStorage.getItem(KEY);
   return kept === "light" || kept === "dark" ? kept : "system";

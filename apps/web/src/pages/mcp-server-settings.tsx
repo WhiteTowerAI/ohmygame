@@ -4,7 +4,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { ago, engine, isLocal } from "../engine.ts";
 import { t } from "../i18n.ts";
-import { Alert, CodeBlock, Loading, Switch } from "../ui/index.ts";
+import { Alert, CodeBlock, Switch } from "../ui/index.ts";
 import { failure, Group, Row, useConfig } from "./settings.tsx";
 
 interface Clients {
@@ -42,12 +42,20 @@ export function McpServer() {
 
   return (
     <>
-      {!data && !error ? <Loading /> : null}
       <Group>
         <Row title={t("mcpServer.title")} description={t("mcpServer.description")}>
           <Switch label={t("mcpServer.title")} checked={enabled} onChange={(on) => void config.change("mcp.server", on ? "" : "off").then(load)} />
         </Row>
       </Group>
+      {enabled && !data && !error ? (
+        <Group title={t("mcpServer.connect")}>
+          <div className="settings-row">
+            <span className="settings-row-text">
+              <span>{t("common.loading")}</span>
+            </span>
+          </div>
+        </Group>
+      ) : null}
       {/* The commands run on the computer with OhMyGame; from a phone they are of no use. */}
       {enabled && data && !isLocal() ? (
         <Group title={t("mcpServer.connect")}>

@@ -115,7 +115,20 @@ export function McpConnections() {
           ) : null
         }
       >
-        {servers && !servers.length ? <Row title={t("settings.mcp.empty")} /> : null}
+        {!servers && !failed ? (
+          <div className="settings-row">
+            <span className="settings-row-text">
+              <span>{t("common.loading")}</span>
+            </span>
+          </div>
+        ) : null}
+        {servers && !servers.length ? (
+          <div className="settings-row">
+            <span className="settings-row-text">
+              <span>{t("settings.mcp.empty")}</span>
+            </span>
+          </div>
+        ) : null}
         {servers?.map((server) => {
           const test = tests[server.name];
           const auth = auths[server.name];

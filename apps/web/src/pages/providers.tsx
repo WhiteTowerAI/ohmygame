@@ -149,15 +149,16 @@ function ProviderList() {
   const hasModels = MEDIA.some((media) => models?.[media]?.length || config.value(`gen.${media}`));
   // A custom provider is added whether or not it has a key (a model on this computer needs none).
   const added = providers?.filter((provider) => provider.set || provider.custom) ?? [];
+  const addedCount = added.length + (own?.signedIn ? 1 : 0) + (codexImage ? 1 : 0);
   // Added goes with the last provider in it.
-  const shown = kind === "added" && !added.length ? "all" : kind;
+  const shown = kind === "added" && !addedCount ? "all" : kind;
   const words = query.trim().toLowerCase();
   const found = (text: string) => !words || text.toLowerCase().includes(words);
   const matches = (provider: ModelProvider) => (shown === "all" || shown === "added" || provider.kinds.includes(shown)) && found(`${nameOf(provider)} ${provider.id}`);
   const rest = (providers ?? []).filter((provider) => !added.includes(provider) && shown !== "added" && matches(provider));
   const tabs = [
     { value: "all" as const, label: t("settings.providerFilter.all") },
-    ...(added.length ? [{ value: "added" as const, label: `${t("settings.providerFilter.added")} ${added.length}` }] : []),
+    ...(addedCount ? [{ value: "added" as const, label: t("settings.providerFilter.added"), count: addedCount }] : []),
     ...KINDS.map((each) => ({ value: each, label: t(`settings.providerKinds.${each}`) })),
   ];
   // As OhMyGame's: the default for each kind first, each model with its provider's mark; Automatic names the one it takes.
@@ -240,7 +241,7 @@ function ProviderList() {
         <section className="settings-catalogue" aria-label={t("settings.providers")}>
           <header className="settings-catalogue-head">
             <div>
-              <h2>{added.length || own?.models.length ? t("settings.providers") : t("settings.providersStart")}</h2>
+              <h2>{addedCount || own?.models.length ? t("settings.providers") : t("settings.providersStart")}</h2>
             </div>
             {local ? (
               <Button size="sm" variant="ghost" icon={<CirclePlus size="sm" />} onClick={() => setAdding(true)}>
@@ -797,7 +798,7 @@ function ModelList({
             return (
               <Row key={model.name} compact className="provider-model" title={model.label ?? id} description={description}>
                 {editing ? (
-                  <Checkbox
+                  <Switch
                     checked={visible}
                     disabled={busy}
                     label={t("settings.providerShowModel", { name: model.label ?? id })}
@@ -994,7 +995,7 @@ function CustomDialog({ provider, onClose, onSaved }: { provider?: ModelProvider
               </div>
               <div className="provider-fetch-list" role="group" aria-label={t("settings.providerModels")}>
                 {shownDiscovered.map((modelId) => (
-                  <label key={modelId} className="provider-fetch-item">
+                  <div key={modelId} className="provider-fetch-item">
                     <Checkbox
                       checked={selected.has(modelId)}
                       label={modelId}
@@ -1007,7 +1008,7 @@ function CustomDialog({ provider, onClose, onSaved }: { provider?: ModelProvider
                         })
                       }
                     />
-                  </label>
+                  </div>
                 ))}
               </div>
               <div className="provider-fetch-extra">
