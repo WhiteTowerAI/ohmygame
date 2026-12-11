@@ -4,8 +4,8 @@
 import "@xyflow/react/dist/base.css";
 import type { EngineClient } from "@omg/client";
 import type { CanvasBoardData, CanvasChangedEvent, CanvasNode } from "@omg/protocol";
-import { Background, BackgroundVariant, type Connection, type Edge, MarkerType, NodeToolbar, Panel, Position, ReactFlow, ReactFlowProvider, useEdgesState, useNodesState, useNodesInitialized, useReactFlow, useNodesStore, useViewport, useViewportStore, type Viewport } from "@xyflow/react";
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { Background, BackgroundVariant, type Connection, type Edge, MarkerType, NodeToolbar, Panel, Position, ReactFlow, ReactFlowProvider, useNodesInitialized, useReactFlow, useNodesStore, useViewportStore, type Viewport } from "@xyflow/react";
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { fileOfUrl, fileUrl, onNewEvents, upload } from "../engine.ts";
 import { t } from "../i18n.ts";
 import { Box, ChevronDown, Clipboard, Columns2, Copy, Download, FileText, Film, Hand, type IconComponent, Image, Layers3, Maximize, Minus, MousePointer2, Music2, Play, Plus, Skill, Redo2, Trash2, Type, Undo2, Upload, WandSparkles, WindowFrame } from "../icons.ts";
@@ -131,24 +131,79 @@ let copied: { root: string; nodes: CanvasNode[] } | undefined;
 /** A document's, a table's or a group's copy would share what it holds; those aren't copied. */
 const copyable = (node: CanvasNode) => !["document", "table", "group"].includes(node.type);
 
-/** The board as React Flow draws it; what the person is dragging keeps the place they are giving it. */
-function toFlow(data: CanvasBoardData, root: string, before: Shown[]): Shown[] {
+/** Media nodes in `nodes` that are selected directly or belong to a selected group. */
+const batchable = (nodes: Shown[], picked: Set<string>) =>
+  nodes.filter((node) => GEN_MEDIA[node.data.node.type] && (picked.has(node.id) || (node.parentId !== undefined && picked.has(node.parentId))));
+
+/** Stable deep equality for JSON-serializable board records so unchanged nodes keep their object identity across reloads. */
+function sameJson(a: unknown, b: unknown): boolean {
+  if (Object.is(a, b)) return true;
+  if (!a || !b || typeof a !== "object" || typeof b !== "object") return false;
+  return JSON.stringify(a) === JSON.stringify(b);
+}
+
+/** Reuses the previous edge list when the board's lines haven't changed. */
+function syncEdges(board: CanvasBoardData["board"], before: Edge[]): Edge[] {
+  const next = lines(board);
+  if (next.length === before.length && next.every((edge, index) => edge.id === before[index]?.id && edge.source === before[index]?.source && edge.target === before[index]?.target)) return before;
+  return next;
+}
+
+/** The board as React Flow draws it; what the person is dragging keeps the place they are giving it, and unchanged nodes keep their identity for `React.memo`. */
+function toFlow(data: CanvasBoardData, root: string, before: Shown[], fresh = false): Shown[] {
   const kept = new Map(before.map((node) => [node.id, node]));
-  return (data.board?.nodes ?? []).map((node) => {
+  const next = (data.board?.nodes ?? []).map((node) => {
     const old = kept.get(node.id);
     const assetId = typeof node.data.assetId === "string" ? node.data.assetId : undefined;
     const asset = assetId ? data.assets[assetId] : undefined;
+    const type = kind(node.type);
+    const position = old?.dragging ? old.position : node.position;
+    const parentId = node.parentId || undefined;
+    const sized = SIZED[node.type];
+    const width = sized ? (node.width ?? sized.width) : undefined;
+    const height = sized ? (node.height ?? sized.height) : undefined;
+    const nextData: Shown["data"] = {
+      node,
+      ...(asset ? (asset.missing ? { missing: asset.path } : { file: fileUrl(root, asset.path) }) : {}),
+      ...(data.runs[node.id] ? { run: data.runs[node.id] } : {}),
+      ...(data.versions[node.id] ? { versions: data.versions[node.id] } : {}),
+      ...(typeof node.data.documentId === "string" && data.documents?.[node.data.documentId] ? { document: data.documents[node.data.documentId] } : {}),
+      ...(typeof node.data.tableId === "string" && data.tables?.[node.data.tableId] ? { table: data.tables[node.data.tableId] } : {}),
+      ...(typeof node.data.path === "string" && data.files?.[node.data.path] ? { stats: data.files[node.data.path] } : {}),
+    };
+    if (
+      !fresh &&
+      old &&
+      old.type === type &&
+      old.position.x === position.x &&
+      old.position.y === position.y &&
+      old.parentId === parentId &&
+      old.style?.width === width &&
+      old.style?.height === height &&
+      old.data.file === nextData.file &&
+      old.data.missing === nextData.missing &&
+      sameJson(old.data.node, nextData.node) &&
+      sameJson(old.data.run, nextData.run) &&
+      sameJson(old.data.versions, nextData.versions) &&
+      sameJson(old.data.document, nextData.document) &&
+      sameJson(old.data.table, nextData.table) &&
+      sameJson(old.data.stats, nextData.stats)
+    ) {
+      return old;
+    }
     return {
       id: node.id,
-      type: kind(node.type),
-      position: old?.dragging ? old.position : node.position,
-      ...(node.parentId ? { parentId: node.parentId } : {}),
-      ...(SIZED[node.type] ? { style: { width: node.width ?? SIZED[node.type]!.width, height: node.height ?? SIZED[node.type]!.height } } : {}),
+      type,
+      position,
+      ...(parentId ? { parentId } : {}),
+      ...(sized ? { style: { width, height } } : {}),
       selected: old?.selected ?? false,
       dragging: old?.dragging ?? false,
-      data: { node, ...(asset ? (asset.missing ? { missing: asset.path } : { file: fileUrl(root, asset.path) }) : {}), ...(data.runs[node.id] ? { run: data.runs[node.id] } : {}), ...(data.versions[node.id] ? { versions: data.versions[node.id] } : {}), ...(typeof node.data.documentId === "string" && data.documents?.[node.data.documentId] ? { document: data.documents[node.data.documentId] } : {}), ...(typeof node.data.tableId === "string" && data.tables?.[node.data.tableId] ? { table: data.tables[node.data.tableId] } : {}), ...(typeof node.data.path === "string" && data.files?.[node.data.path] ? { stats: data.files[node.data.path] } : {}) },
+      data: nextData,
     };
   });
+  if (next.length === before.length && next.every((node, index) => node === before[index])) return before;
+  return next;
 }
 
 /** The board shown and the nodes selected on it, for the chat to tell the agent; undefined once the canvas closes. */
@@ -167,24 +222,30 @@ function Board({ client, root, phone, onFocus, onSaveStyle }: { client: EngineCl
   const [data, setData] = useState<CanvasBoardData>();
   const [boardId, setBoardId] = useState<string>();
   const [failed, setFailed] = useState<string>();
-  const [nodes, setNodes, onNodesChange] = useNodesState<Shown>([]);
-  const [edges, setEdges, onEdgesChange] = useEdgesState<Edge>([]);
   const flow = useReactFlow<Shown, Edge>();
   const surface = useRef<HTMLDivElement>(null);
+  const moving = useRef(false);
   const say = useCallback((cause: unknown) => setFailed(cause instanceof Error ? cause.message : String(cause)), []);
+  const selectNodes = useCallback(
+    (ids: string[]) => {
+      const target = new Set(ids);
+      flow.setNodes((list) => list.map((node) => (node.selected === target.has(node.id) ? node : { ...node, selected: target.has(node.id) })));
+    },
+    [flow],
+  );
 
-  const load = useCallback(async () => {
+  const load = useCallback(async (fresh = false) => {
     try {
       const result = (await client.run("canvas_board", boardId ? { board: boardId } : {})).data as CanvasBoardData;
       setData(result);
-      setNodes((before) => toFlow(result, root, before));
-      setEdges(lines(result.board));
+      flow.setNodes((before) => toFlow(result, root, before, fresh));
+      flow.setEdges((before) => syncEdges(result.board, before));
     } catch (cause) {
       // The board shown was removed (here or elsewhere): show the first.
       if (boardId && (cause as { body?: { code?: string } }).body?.code === "not_found") setBoardId(undefined);
       else say(cause);
     }
-  }, [client, boardId, root, say, setNodes, setEdges]);
+  }, [client, boardId, root, say, flow]);
 
   useEffect(() => {
     void load();
@@ -212,7 +273,7 @@ function Board({ client, root, phone, onFocus, onSaveStyle }: { client: EngineCl
         return result.data as { added: string[]; undo: unknown[] };
       } catch (cause) {
         say(cause);
-        void load();
+        void load(true);
         return undefined;
       }
     },
@@ -263,9 +324,10 @@ function Board({ client, root, phone, onFocus, onSaveStyle }: { client: EngineCl
         const result = await edit(edits);
         if (result?.undo.length) log[from === "undo" ? "redo" : "undo"].push(result.undo);
         counted();
+        if (result) void load(true);
       });
     },
-    [serial, edit, counted],
+    [serial, edit, counted, load],
   );
   const undo = useCallback(() => step("undo"), [step]);
   const redo = useCallback(() => step("redo"), [step]);
@@ -364,23 +426,24 @@ function Board({ client, root, phone, onFocus, onSaveStyle }: { client: EngineCl
 
   // Several nodes selected, or a group: the ones in it that make something run together, each after what it reads.
   const [confirm, confirmDialog] = useConfirm();
-  const picked = new Set(nodes.filter((node) => node.selected).map((node) => node.id));
-  const batch = nodes.filter((node) => GEN_MEDIA[node.data.node.type] && (picked.has(node.id) || (node.parentId !== undefined && picked.has(node.parentId))));
-  const offerBatch = !phone && (batch.length > 1 || (batch.length === 1 && !picked.has(batch[0]!.id)));
-  const runBatch = async (list = batch) => {
-    if (!current || !(await confirm({ title: t("canvas.runSelectedTitle", { count: list.length }), description: t("canvas.runSelectedDescription"), confirmLabel: t("canvas.run") }))) return;
-    setFailed(undefined);
-    try {
-      await client.call("canvas_gen", { board: current, nodes: list.map((node) => node.id) }, { wait: 0, yes: true });
-    } catch (cause) {
-      say(cause);
-    }
-  };
+  const runBatch = useCallback(
+    async (list: Shown[]) => {
+      if (!current || !(await confirm({ title: t("canvas.runSelectedTitle", { count: list.length }), description: t("canvas.runSelectedDescription"), confirmLabel: t("canvas.run") }))) return;
+      setFailed(undefined);
+      try {
+        await client.call("canvas_gen", { board: current, nodes: list.map((node) => node.id) }, { wait: 0, yes: true });
+      } catch (cause) {
+        say(cause);
+      }
+    },
+    [client, current, confirm, say],
+  );
   /** A node and the ones that read it, and those that read them: what runs again when it changed. */
   const following = (id: string) => {
     const found = new Set([id]);
-    for (const at of found) for (const edge of edges) if (edge.source === at) found.add(edge.target);
-    return nodes.filter((node) => found.has(node.id) && GEN_MEDIA[node.data.node.type]);
+    const currentEdges = flow.getEdges();
+    for (const at of found) for (const edge of currentEdges) if (edge.source === at) found.add(edge.target);
+    return flow.getNodes().filter((node) => found.has(node.id) && GEN_MEDIA[node.data.node.type]);
   };
 
   // A new node: in the middle of the view, where the board was double-clicked, or beside a node and connected to it.
@@ -408,7 +471,7 @@ function Board({ client, root, phone, onFocus, onSaveStyle }: { client: EngineCl
     const edits: unknown[] = [{ op: "add", id, type, ...(title ? { title } : {}), position: { x: Math.round(position.x), y: Math.round(position.y) }, ...(anchor?.parentId ? { parentId: anchor.parentId } : {}) }];
     if (from) edits.push(from.port === "source" ? { op: "connect", from: from.node, to: id } : { op: "connect", from: id, to: from.node });
     const added = await change(edits);
-    if (added?.length) setNodes((list) => list.map((node) => ({ ...node, selected: node.id === id })));
+    if (added?.length) selectNodes([id]);
   };
   const addItems = (at?: { x: number; y: number }, from?: PortMenu): MenuEntry[] => {
     const anchor = from && saved(from.node);
@@ -450,7 +513,7 @@ function Board({ client, root, phone, onFocus, onSaveStyle }: { client: EngineCl
       const added = (result.data as { board: string; added: string[] }).added;
       if (!current) setBoardId((result.data as { board: string }).board);
       await load();
-      setNodes((list) => list.map((node) => ({ ...node, selected: added.includes(node.id) })));
+      selectNodes(added);
       // Open space may be out of sight: then the view moves to show them, no closer than it is.
       requestAnimationFrame(() => {
         const box = surface.current?.getBoundingClientRect();
@@ -481,11 +544,11 @@ function Board({ client, root, phone, onFocus, onSaveStyle }: { client: EngineCl
         return added;
       });
       await load();
-      setNodes((list) => list.map((each) => ({ ...each, selected: added.includes(each.id) })));
+      selectNodes(added);
       // Both in sight, the video and the part kept from it, no closer than the view is.
       requestAnimationFrame(() => void flow.fitView({ nodes: [{ id: from }, ...added.map((id) => ({ id }))], maxZoom: flow.getZoom(), padding: FIT_PADDING }));
     },
-    [flow, client, current, load, setNodes, serial, record],
+    [flow, client, current, load, selectNodes, serial, record],
   );
 
   const mainDocument = data?.mainDocument;
@@ -532,7 +595,7 @@ function Board({ client, root, phone, onFocus, onSaveStyle }: { client: EngineCl
       return { op: "add", id: ids.get(id), type, position: { x: Math.round(position.x + shift.x), y: Math.round(position.y + shift.y) }, data, ...(title ? { title } : {}), ...(description ? { description } : {}), ...(width ? { width } : {}), ...(height ? { height } : {}), ...(kept ? { parentId: kept } : {}) };
     });
     const added = await change(copies);
-    if (added?.length) setNodes((list) => list.map((node) => ({ ...node, selected: added.includes(node.id) })));
+    if (added?.length) selectNodes(added);
   };
   const copy = (ids: string[]) => {
     const chosen = ids.flatMap((id) => saved(id) ?? []).filter(copyable);
@@ -549,7 +612,7 @@ function Board({ client, root, phone, onFocus, onSaveStyle }: { client: EngineCl
   };
   clipboardKeys.current = {
     copy: () => {
-      const chosen = nodes.filter((node) => node.selected);
+      const chosen = flow.getNodes().filter((node) => node.selected);
       if (!chosen.length || document.getSelection()?.toString()) return false;
       copy(chosen.map((node) => node.id));
       return true;
@@ -575,11 +638,13 @@ function Board({ client, root, phone, onFocus, onSaveStyle }: { client: EngineCl
         { label: t("canvas.undo"), icon: <Undo2 size="sm" />, shortcut: shortcut("Z"), disabled: !steps.undo, onSelect: () => void undo() },
         { label: t("canvas.redo"), icon: <Redo2 size="sm" />, shortcut: shortcut("Z", true), disabled: !steps.redo, onSelect: () => void redo() },
       ];
-    const chosen = menu.node.selected ? nodes.filter((node) => node.selected) : [menu.node];
+    const currentNodes = flow.getNodes();
+    const chosen = menu.node.selected ? currentNodes.filter((node) => node.selected) : [menu.node];
+    const batch = batchable(currentNodes, new Set(chosen.map((node) => node.id)));
     const copies = chosen.every((node) => copyable(node.data.node));
     const one = chosen.length === 1 ? chosen[0] : undefined;
     const files = chosen.flatMap((node) => (node.data.file ? [node.data.file] : []));
-    const running: MenuEntry[] = batch.length > 1 ? [{ label: t("canvas.runSelected", { count: batch.length }), icon: <Play size="sm" />, onSelect: () => void runBatch() }] : one && GEN_MEDIA[one.data.node.type] ? [{ label: t("canvas.run"), icon: <Play size="sm" />, disabled: one.data.run?.status === "running", onSelect: () => void run(one.id) }] : [];
+    const running: MenuEntry[] = batch.length > 1 ? [{ label: t("canvas.runSelected", { count: batch.length }), icon: <Play size="sm" />, onSelect: () => void runBatch(batch) }] : one && GEN_MEDIA[one.data.node.type] ? [{ label: t("canvas.run"), icon: <Play size="sm" />, disabled: one.data.run?.status === "running", onSelect: () => void run(one.id) }] : [];
     const chain = one && batch.length <= 1 ? following(one.id) : [];
     if (chain.length > 1 || (chain.length === 1 && chain[0] !== one)) running.push({ label: t("canvas.runFromHere"), icon: <Play size="sm" />, disabled: chain.some((node) => node.data.run?.status === "running"), onSelect: () => void runBatch(chain) });
     const path = one?.data.file && fileOfUrl(one.data.file);
@@ -606,15 +671,46 @@ function Board({ client, root, phone, onFocus, onSaveStyle }: { client: EngineCl
   };
   const empty = data && !data.board?.nodes.length;
   const board = data?.boards.find((option) => option.id === current);
-  // What the chat tells the agent: the board and, as OhMyGame's, the nodes selected on it.
-  const selection = nodes.filter((node) => node.selected).map((node) => node.id).join("\n");
   const named = board ? boardName(board.name) : undefined;
-  // Clicking a node says the focus again, even when it was selected already: the chat may have taken it off.
-  const [clicks, setClicks] = useState(0);
-  useEffect(() => {
-    if (current && named) onFocus?.({ board: current, name: named, nodes: selection ? selection.split("\n") : [] });
-  }, [current, named, selection, clicks, onFocus]);
+  // Clicking a node reports the focus again even if it was already selected, without re-rendering Board.
+  const onNodeClick = useCallback(
+    (_event: unknown, clicked: Shown) => {
+      if (!current || !named) return;
+      const selected = flow.getNodes().filter((node) => node.selected).map((node) => node.id);
+      const ids = selected.includes(clicked.id) ? selected : [...selected, clicked.id];
+      onFocus?.({ board: current, name: named, nodes: ids });
+    },
+    [current, named, flow, onFocus],
+  );
   useEffect(() => () => onFocus?.(undefined), [onFocus]);
+
+  const onMoveStart = useCallback(() => {
+    moving.current = true;
+    surface.current?.classList.add("is-moving");
+    setAddMenu(undefined);
+    setPortMenu(undefined);
+    setContextMenu(undefined);
+  }, []);
+  const onMoveEnd = useCallback((_event: unknown, viewport: Viewport) => {
+    moving.current = false;
+    surface.current?.classList.remove("is-moving");
+    surface.current?.style.setProperty("--canvas-zoom", String(viewport.zoom));
+  }, []);
+  const onNodeDragStop = useCallback(
+    (_event: unknown, _node: Shown, moved: Shown[]) => void change(moved.map((node) => ({ op: "update", id: node.id, position: { x: Math.round(node.position.x), y: Math.round(node.position.y) } }))),
+    [change],
+  );
+  const onConnect = useCallback((connection: Connection) => void change([{ op: "connect", from: connection.source, to: connection.target }]), [change]);
+  const onNodesDelete = useCallback((gone: Shown[]) => void change(gone.map((node) => ({ op: "remove", id: node.id }))), [change]);
+  const onEdgesDelete = useCallback(
+    (gone: Edge[]) => {
+      // Removing a node takes its lines too; only lines removed alone are disconnects.
+      const currentNodes = flow.getNodes();
+      const left = gone.filter((line) => currentNodes.some((node) => node.id === line.source) && currentNodes.some((node) => node.id === line.target) && !currentNodes.some((node) => node.selected && (node.id === line.source || node.id === line.target)));
+      if (left.length) void change(left.map((line) => ({ op: "disconnect", from: line.source, to: line.target })));
+    },
+    [flow, change],
+  );
 
   return (
     <Actions.Provider value={actions}>
@@ -646,18 +742,17 @@ function Board({ client, root, phone, onFocus, onSaveStyle }: { client: EngineCl
       >
         <ReactFlow<Shown, Edge>
           className={`canvas-flow canvas-flow-${panning ? "pan" : "pointer"}`}
-          nodes={nodes}
-          edges={edges}
+          defaultNodes={EMPTY_NODES}
+          defaultEdges={EMPTY_EDGES}
           nodeTypes={NODE_TYPES}
-          onNodesChange={onNodesChange}
-          onEdgesChange={onEdgesChange}
-          onNodeClick={() => setClicks((count) => count + 1)}
-          onNodeDragStop={(_event, _node, moved) => void change(moved.map((node) => ({ op: "update", id: node.id, position: { x: Math.round(node.position.x), y: Math.round(node.position.y) } })))}
+          onlyRenderVisibleElements
+          onNodeClick={onNodeClick}
+          onNodeDragStop={onNodeDragStop}
           onNodeContextMenu={(event, node) => {
             // A field being written in keeps the browser's own menu (cut, copy, paste).
             if (phone || (event.target as Element).closest("input:not([readonly]), textarea:not([readonly]), [contenteditable=true]")) return;
             event.preventDefault();
-            if (!node.selected) setNodes((list) => list.map((each) => (each.selected === (each.id === node.id) ? each : { ...each, selected: each.id === node.id })));
+            if (!node.selected) selectNodes([node.id]);
             setContextMenu({ x: event.clientX, y: event.clientY, node });
           }}
           onPaneContextMenu={(event) => {
@@ -665,22 +760,17 @@ function Board({ client, root, phone, onFocus, onSaveStyle }: { client: EngineCl
             event.preventDefault();
             setContextMenu({ x: event.clientX, y: event.clientY, at: flow.screenToFlowPosition({ x: event.clientX, y: event.clientY }) });
           }}
-          onConnect={(connection: Connection) => void change([{ op: "connect", from: connection.source, to: connection.target }])}
-          onNodesDelete={(gone) => void change(gone.map((node) => ({ op: "remove", id: node.id })))}
-          onEdgesDelete={(gone) => {
-            // Removing a node takes its lines too; only lines removed alone are disconnects.
-            const left = gone.filter((line) => nodes.some((node) => node.id === line.source) && nodes.some((node) => node.id === line.target) && !nodes.some((node) => node.selected && (node.id === line.source || node.id === line.target)));
-            if (left.length)
-              void change(left.map((line) => ({ op: "disconnect", from: line.source, to: line.target })));
-          }}
+          onConnect={onConnect}
+          onNodesDelete={onNodesDelete}
+          onEdgesDelete={onEdgesDelete}
           nodesDraggable={!phone && !panning}
           nodesConnectable={!phone && !panning}
           elementsSelectable={!panning}
           selectionOnDrag={!phone && !panning}
           selectionKeyCode={null}
-          multiSelectionKeyCode={["Shift", "Meta", "Control"]}
+          multiSelectionKeyCode={MULTI_SELECTION_KEYS}
           panActivationKeyCode={null}
-          panOnDrag={phone || panning ? [0, 1] : [1]}
+          panOnDrag={phone || panning ? PAN_DRAG_ALL : PAN_DRAG_MIDDLE}
           panOnScroll={!phone}
           zoomOnScroll={phone}
           zoomOnPinch
@@ -690,29 +780,24 @@ function Board({ client, root, phone, onFocus, onSaveStyle }: { client: EngineCl
             if (phone || panning || !(event.target as Element).classList.contains("react-flow__pane")) return;
             setAddMenu({ x: event.clientX, y: event.clientY, at: flow.screenToFlowPosition({ x: event.clientX, y: event.clientY }) });
           }}
-          onMoveStart={() => (setAddMenu(undefined), setPortMenu(undefined), setContextMenu(undefined))}
-          deleteKeyCode={phone ? null : ["Backspace", "Delete"]}
+          onMoveStart={onMoveStart}
+          onMoveEnd={onMoveEnd}
+          deleteKeyCode={phone ? null : DELETE_KEYS}
           minZoom={0.1}
           maxZoom={2}
-          proOptions={{ hideAttribution: true }}
+          proOptions={PRO_OPTIONS}
           defaultEdgeOptions={EDGE_OPTIONS}
           connectionLineStyle={EDGE_OPTIONS.style}
         >
           <Background variant={BackgroundVariant.Dots} gap={24} size={1} color="var(--canvas-grid)" />
-          <ZoomVariable target={surface} />
+          <ZoomVariable target={surface} moving={moving} />
+          <FocusSync board={current} name={named} onFocus={onFocus} />
           {empty && (
             <div className="canvas-flow-empty" role="note">
               <strong>{t(data.boards.length ? "canvas.emptyBoard" : "canvas.noCanvas")}</strong>
             </div>
           )}
-          {offerBatch && (
-            <NodeToolbar nodeId={[...picked]} isVisible position={Position.Top} offset={10} className="canvas-batch-toolbar nodrag nopan nowheel">
-              <button type="button" className="canvas-batch-button" disabled={batch.some((node) => node.data.run?.status === "running")} onClick={() => void runBatch()}>
-                <Play size="md" aria-hidden="true" />
-                <span>{t("canvas.runSelected", { count: batch.length })}</span>
-              </button>
-            </NodeToolbar>
-          )}
+          {!phone && <BatchToolbar onRun={runBatch} />}
           <Panel className="canvas-toolbar" position="bottom-center">
             {!phone && (
               <>
@@ -814,20 +899,77 @@ function Board({ client, root, phone, onFocus, onSaveStyle }: { client: EngineCl
   );
 }
 
+// Stable React Flow option references so memoized internals never churn on unrelated renders.
+const EMPTY_NODES: Shown[] = [];
+const EMPTY_EDGES: Edge[] = [];
+const MULTI_SELECTION_KEYS = ["Shift", "Meta", "Control"];
+const DELETE_KEYS = ["Backspace", "Delete"];
+const PAN_DRAG_ALL = [0, 1];
+const PAN_DRAG_MIDDLE = [1];
+const PRO_OPTIONS = { hideAttribution: true };
+
 // OhMyGame's lines: the muted text colour with an arrow, darker when selected.
 const EDGE_OPTIONS = {
   style: { stroke: "var(--canvas-edge-color)", strokeWidth: 1.5 },
   markerEnd: { type: MarkerType.ArrowClosed, width: 12, height: 12, color: "var(--canvas-edge-color)" },
 };
 
-/** Tells the CSS the zoom, so a node's label, frame and handles keep their size on screen. */
-function ZoomVariable({ target }: { target: React.RefObject<HTMLDivElement | null> }) {
-  const { zoom } = useViewport();
+/**
+ * Tells the CSS the zoom so node frames and handles keep their screen thickness.
+ * Subscribes only to zoom (never pan x/y) and defers DOM writes while a wheel/pinch gesture is moving
+ * (flushed on `onMoveEnd`), avoiding per-frame full-board style/layout recalculations.
+ */
+const ZoomVariable = memo(function ZoomVariable({ target, moving }: { target: React.RefObject<HTMLDivElement | null>; moving: React.RefObject<boolean> }) {
+  const zoom = useViewportStore((state) => state.transform[2]);
   useLayoutEffect(() => {
-    target.current?.style.setProperty("--canvas-zoom", String(zoom));
-  }, [target, zoom]);
+    if (!moving.current) target.current?.style.setProperty("--canvas-zoom", String(zoom));
+  }, [target, moving, zoom]);
   return null;
-}
+});
+
+/** Reports the current board and selected node IDs to chat without re-rendering during node drags. */
+const FocusSync = memo(function FocusSync({ board, name, onFocus }: { board?: string; name?: string; onFocus?: (focus: CanvasFocus) => void }) {
+  const selection = useNodesStore((state) => {
+    let key = "";
+    for (const node of state.nodes) {
+      if (node.selected) key += key ? `\n${node.id}` : node.id;
+    }
+    return key;
+  });
+  useEffect(() => {
+    if (board && name) onFocus?.({ board, name, nodes: selection ? selection.split("\n") : [] });
+  }, [board, name, selection, onFocus]);
+  return null;
+});
+
+/** Selection toolbar for batch-running multiple media nodes or a group; ignores position updates during drags. */
+const BatchToolbar = memo(function BatchToolbar({ onRun }: { onRun: (list: Shown[]) => Promise<void> }) {
+  const flow = useReactFlow<Shown, Edge>();
+  const encoded = useNodesStore((state) => {
+    const picked = new Set<string>();
+    for (const node of state.nodes) if (node.selected) picked.add(node.id);
+    if (!picked.size) return "";
+    const batch = batchable(state.nodes as Shown[], picked);
+    if (!(batch.length > 1 || (batch.length === 1 && !picked.has(batch[0]!.id)))) return "";
+    const running = batch.some((node) => node.data.run?.status === "running");
+    return JSON.stringify([[...picked], batch.length, running]);
+  });
+  const parsed = useMemo(() => (encoded ? (JSON.parse(encoded) as [string[], number, boolean]) : undefined), [encoded]);
+  if (!parsed) return null;
+  const [pickedIds, count, running] = parsed;
+  const handleRun = () => {
+    const list = batchable(flow.getNodes(), new Set(pickedIds));
+    if (list.length) void onRun(list);
+  };
+  return (
+    <NodeToolbar nodeId={pickedIds} isVisible position={Position.Top} offset={10} className="canvas-batch-toolbar nodrag nopan nowheel">
+      <button type="button" className="canvas-batch-button" disabled={running} onClick={handleRun}>
+        <Play size="md" aria-hidden="true" />
+        <span>{t("canvas.runSelected", { count })}</span>
+      </button>
+    </NodeToolbar>
+  );
+});
 
 /** OhMyGame's fits leave a fifth of the view around the nodes (`padding: 0.2` in React Flow 12); 13 counts a number in pixels. */
 const FIT_PADDING = "10%";
@@ -836,11 +978,16 @@ const FIT_LIMIT_MS = 5000;
 const sameView = (a: Viewport, b: Viewport) => Math.abs(a.x - b.x) < 0.5 && Math.abs(a.y - b.y) < 0.5 && Math.abs(a.zoom - b.zoom) < 0.001;
 
 /**
- * As OhMyGame's InitialCanvasView: fits a board when it is shown. Pictures and text size their nodes as they load,
- * so it fits again each time a node's size changes, until the sizes settle, the person moves the view, or a few
- * seconds pass. Keyed by the board, so another board fits too.
+ * Fits a board once when first shown, then unmounts its store subscriptions so later drags/edits pay zero selector cost.
+ * Keyed by the board id so switching boards runs a fresh fit.
  */
 function FirstFit() {
+  const [active, setActive] = useState(true);
+  const finish = useCallback(() => setActive(false), []);
+  return active ? <FirstFitWatcher onDone={finish} /> : null;
+}
+
+function FirstFitWatcher({ onDone }: { onDone: () => void }) {
   const initialized = useNodesInitialized();
   const width = useViewportStore((state) => state.width);
   const height = useViewportStore((state) => state.height);
@@ -855,11 +1002,16 @@ function FirstFit() {
   const settle = useRef<ReturnType<typeof setTimeout>>(undefined);
   const limit = useRef<ReturnType<typeof setTimeout>>(undefined);
   const finish = useCallback(() => {
+    if (done.current) return;
     done.current = true;
     clearTimeout(settle.current);
     clearTimeout(limit.current);
+    onDone();
+  }, [onDone]);
+  useEffect(() => () => {
+    clearTimeout(settle.current);
+    clearTimeout(limit.current);
   }, []);
-  useEffect(() => finish, [finish]);
   useEffect(() => {
     if (done.current || !initialized || width <= 0 || height <= 0) return;
     if (fitted.current && !sameView(getViewport(), fitted.current)) return finish();
@@ -878,26 +1030,30 @@ function FirstFit() {
   return null;
 }
 
-function ZoomMenu() {
+const ZoomMenu = memo(function ZoomMenu() {
   const { zoomIn, zoomOut, zoomTo, fitView } = useReactFlow();
-  const { zoom } = useViewport();
+  const percent = useViewportStore((state) => Math.round(state.transform[2] * 100));
+  const items = useMemo<MenuEntry[]>(
+    () => [
+      { label: t("canvas.zoomIn"), icon: <Plus size="sm" />, onSelect: () => void zoomIn() },
+      { label: t("canvas.zoomOut"), icon: <Minus size="sm" />, onSelect: () => void zoomOut() },
+      "separator",
+      { label: t("canvas.actualSize"), onSelect: () => void zoomTo(1) },
+      { label: t("canvas.fit"), icon: <Maximize size="sm" />, onSelect: () => void fitView({ padding: FIT_PADDING, maxZoom: 1 }) },
+    ],
+    [zoomIn, zoomOut, zoomTo, fitView],
+  );
   return (
     <DropdownMenu
       placement="top"
-      items={[
-        { label: t("canvas.zoomIn"), icon: <Plus size="sm" />, onSelect: () => void zoomIn() },
-        { label: t("canvas.zoomOut"), icon: <Minus size="sm" />, onSelect: () => void zoomOut() },
-        "separator",
-        { label: t("canvas.actualSize"), onSelect: () => void zoomTo(1) },
-        { label: t("canvas.fit"), icon: <Maximize size="sm" />, onSelect: () => void fitView({ padding: FIT_PADDING, maxZoom: 1 }) },
-      ]}
+      items={items}
       trigger={(props) => (
         <button {...props} type="button" className="canvas-zoom-value" aria-label={t("canvas.zoom")}>
-          {Math.round(zoom * 100)}%<ChevronDown size="sm" />
+          {percent}%<ChevronDown size="sm" />
         </button>
       )}
     />
   );
-}
+});
 
 const NODE_TYPES = { media: MediaNode, text: TextNode, document: DocumentNode, table: TableNode, file: FileNode, group: GroupNode, other: OtherNode };

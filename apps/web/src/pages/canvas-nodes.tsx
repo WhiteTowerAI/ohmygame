@@ -8,7 +8,7 @@ import { isComposing } from "../keys.ts";
 import { ArrowUp, Box, ChevronDown, ChevronLeft, ChevronRight, Eye, FileText, Film, Folder, type IconComponent, Image, Maximize, Music2, Package, Pencil, Plus, Scissors, SlidersHorizontal, Star, Type } from "../icons.ts";
 import { Dialog, DropdownMenu, FilterChips, IconButton, Input, type MenuEntry, Popover, Spinner, Switch } from "../ui/index.ts";
 import { Markdown } from "../markdown.tsx";
-import { ModelView, viewable } from "./model-view.tsx";
+import { ModelStill, ModelView, viewable } from "./model-view.tsx";
 import { ImageDialog } from "../image-viewer.tsx";
 import type { MediaTool } from "../media-tools.ts";
 import { VideoDialog } from "../video-trimmer.tsx";
@@ -220,6 +220,97 @@ export const handles = (
 
 const MEDIA_ICON: Record<string, IconComponent> = { image: Image, video: Film, audio: Music2 };
 
+/**
+ * Bounded LRU thumbnail cache for canvas image nodes (2x Retina for 240px cards).
+ * Images at or below `THUMB_MAX` (including pixel art) and GIF/SVG files keep their original URL;
+ * larger rasters are downscaled once off the main thread so panning/zooming doesn't composite 2K/4K textures.
+ */
+const THUMB_MAX = 512;
+const MAX_THUMBS = 128;
+const thumbPending = new Map<string, Promise<string>>();
+const thumbResolved = new Map<string, string>();
+
+function rememberThumb(key: string, value: string): void {
+  const prev = thumbResolved.get(key);
+  if (prev && prev !== value && prev.startsWith("blob:")) URL.revokeObjectURL(prev);
+  thumbResolved.delete(key);
+  thumbResolved.set(key, value);
+  while (thumbResolved.size > MAX_THUMBS) {
+    const oldest = thumbResolved.keys().next().value;
+    if (oldest === undefined) break;
+    const stale = thumbResolved.get(oldest);
+    if (stale?.startsWith("blob:")) URL.revokeObjectURL(stale);
+    thumbResolved.delete(oldest);
+  }
+}
+
+async function makeThumb(url: string): Promise<string> {
+  if (typeof createImageBitmap !== "function") return url;
+  const response = await fetch(url);
+  if (!response.ok) return url;
+  const raw = await response.blob();
+  if (raw.type === "image/gif" || raw.type === "image/svg+xml") return url;
+  const bitmap = await createImageBitmap(raw);
+  try {
+    const longest = Math.max(bitmap.width, bitmap.height);
+    if (longest <= THUMB_MAX) return url;
+    const scale = THUMB_MAX / longest;
+    const width = Math.max(1, Math.round(bitmap.width * scale));
+    const height = Math.max(1, Math.round(bitmap.height * scale));
+    const canvas = typeof OffscreenCanvas !== "undefined" ? new OffscreenCanvas(width, height) : Object.assign(document.createElement("canvas"), { width, height });
+    const ctx = canvas.getContext("2d") as CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D | null;
+    if (!ctx) return url;
+    ctx.drawImage(bitmap, 0, 0, width, height);
+    const blob =
+      canvas instanceof OffscreenCanvas
+        ? await canvas.convertToBlob({ type: "image/webp", quality: 0.88 }).catch(() => canvas.convertToBlob({ type: "image/png" }))
+        : await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, "image/webp", 0.88));
+    return blob ? URL.createObjectURL(blob) : url;
+  } finally {
+    bitmap.close();
+  }
+}
+
+function requestThumb(key: string, url: string): Promise<string> {
+  const ready = thumbResolved.get(key);
+  if (ready !== undefined) {
+    rememberThumb(key, ready);
+    return Promise.resolve(ready);
+  }
+  const active = thumbPending.get(key);
+  if (active) return active;
+  const job = makeThumb(url)
+    .then((result) => {
+      rememberThumb(key, result);
+      return result;
+    })
+    .catch(() => url)
+    .finally(() => thumbPending.delete(key));
+  thumbPending.set(key, job);
+  return job;
+}
+
+function CanvasImage({ url, version, onDoubleClick }: { url: string; version: string; onDoubleClick?: () => void }) {
+  const key = `${url}#${version}`;
+  const [src, setSrc] = useState<string | undefined>(() => thumbResolved.get(key));
+  useEffect(() => {
+    const cached = thumbResolved.get(key);
+    if (cached !== undefined) {
+      rememberThumb(key, cached);
+      setSrc((prev) => (prev === cached ? prev : cached));
+      return;
+    }
+    let live = true;
+    void requestThumb(key, url).then((next) => {
+      if (live) setSrc(next);
+    });
+    return () => {
+      live = false;
+    };
+  }, [key, url]);
+  return src ? <img src={src} alt="" draggable={false} decoding="async" onDoubleClick={onDoubleClick} /> : null;
+}
+
 /** Image, video, audio and 3D nodes, as OhMyGame's: a label above the picture, and under a selected one its form. */
 export const MediaNode = memo(function MediaNode({ data: { node, file, missing, run, versions }, selected }: NodeProps<Shown>) {
   const { readOnly, change, root, placeBeside, tools } = useContext(Actions);
@@ -237,6 +328,7 @@ export const MediaNode = memo(function MediaNode({ data: { node, file, missing, 
   const running = run?.status === "running";
   // A model turns once its node is selected; before, a drag moves the node.
   const turnable = Boolean(filePath && viewable(filePath));
+  const assetVersion = typeof node.data.assetId === "string" ? node.data.assetId : (run?.at ?? file ?? "");
   return (
     <div className={`canvas-node canvas-media-node canvas-generation-media-node${selected ? " is-selected" : ""}`} style={{ "--canvas-media-width": `${WIDTH}px`, "--canvas-media-height": `${WIDTH}px` } as CSSProperties}>
       <header className={`canvas-media-node-label canvas-node-label is-${tone}`}>
@@ -274,10 +366,10 @@ export const MediaNode = memo(function MediaNode({ data: { node, file, missing, 
       {trimming && filePath && <VideoDialog root={root} path={filePath} onClose={() => setTrimming(false)} onSaved={(saved) => (setTrimming(false), void placeBeside(node.id, [saved]))} />}
       {viewing && filePath && <ImageDialog root={root} path={filePath} editable={!readOnly} tools={tools.filter((tool) => tool.media.includes("image"))} onClose={() => setViewing(false)} onSaved={(saved) => (setViewing(false), void placeBeside(node.id, saved))} />}
       <div className={`canvas-media-stage${running ? " is-generating" : ""}`}>
-        {file && node.type === "image" && <img src={file} alt="" draggable={false} onDoubleClick={filePath ? () => setViewing(true) : undefined} />}
+        {file && node.type === "image" && <CanvasImage url={file} version={assetVersion} onDoubleClick={filePath ? () => setViewing(true) : undefined} />}
         {file && node.type === "video" && <video className="nodrag" src={file} controls preload="metadata" />}
         {file && node.type === "audio" && <audio className="canvas-media-audio nodrag" src={file} controls preload="metadata" />}
-        {file && tone === "model" && turnable && <ModelView url={file} label={label} interactive={selected} controls={selected} />}
+        {file && tone === "model" && turnable && (selected ? <ModelView url={file} label={label} interactive controls /> : <ModelStill url={file} version={assetVersion} />)}
         {file && tone === "model" && !turnable && <span className="canvas-media-file">{decodeURIComponent(file.split("%2F").pop() ?? "")}</span>}
         {missing && !running && (
           <div className="canvas-media-empty" title={missing}>
