@@ -50,7 +50,7 @@ export const STARTS: Record<string, { summary: string; template?: string; notes?
   plugin: {
     summary: "an OhMyGame plugin to make, in plugin/",
     notes:
-      "This project makes an OhMyGame plugin: it is the folder plugin/, made by `omg plugin new`. Change it into what the person asks for, naming it for what it does, and follow the ohmygame-plugin Skill: `omg plugin check plugin` after each change, `omg plugin dev plugin` once to use it as it is (every save loads it again; the Plugin panel shows its commands and pages), and `omg plugin publish plugin` only when the person asks. Keep the plugin's files inside plugin/.",
+      "This project makes an OhMyGame plugin: it is the folder plugin/, made by `omg plugin new`. Change it into what the person asks for, naming it for what it does, and follow the ohmygame-plugin Skill: `omg plugin check plugin` after each change, `omg plugin dev plugin --yes` once to use it as it is (every save loads it again; the Plugin panel shows its commands and pages), `omg plugin shot <name>` whenever it has a page so you inspect both the light and dark 480px PNGs and fix any visual or console issues, and `omg plugin publish plugin` only when the person asks. Keep the plugin's files inside plugin/.",
     plugin: true,
   },
 };
