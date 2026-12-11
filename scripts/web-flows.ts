@@ -2963,7 +2963,7 @@ try {
   // Providers: one list; connecting one only takes its key, which never shows again; it moves to Added and back.
   // OhMyGame's own models lead it, waiting for a sign-in.
   await page.waitForSelector(".settings-catalogue .settings-provider-row:has-text('DeepSeek')");
-  await page.waitForSelector("section[aria-label=OhMyGame] .settings-provider-row:has-text('no key needed') button:has-text('Sign in')");
+  await page.waitForSelector("section[aria-label=OhMyGame] .settings-provider-row:has-text('no API key needed') button:has-text('Sign in')");
   for (const scheme of ["dark", "light"] as const) {
     await page.emulateMedia({ colorScheme: scheme });
     await page.waitForTimeout(300);
@@ -3549,13 +3549,21 @@ try {
   }
   step("Project menu → Change icon: a default icon and background replace the picture in the sidebar; Reset goes back (dark, light, phone)");
 
-  // Settings › Account: who is signed in and their credits; what they shared is on their community page.
+  // Settings › Account: who is signed in, their subscription and usage; what they shared is on their community page.
   await page.goto(new URL("/settings/account", page.url()).href);
-  // The credits: what's left, the last 30 days, the latest requests; adding more opens the account dashboard.
-  await page.waitForSelector("section[aria-label=Credits] .settings-row:has-text('Balance'):has-text('$4.50')");
-  await page.waitForSelector("section[aria-label=Credits] .settings-row:has-text('Spent in the last 30 days'):has-text('2 requests'):has-text('$0.04')");
-  await page.waitForSelector("section[aria-label=Credits] .settings-row:has-text('gpt-5.1'):has-text('1,200 in, 300 out'):has-text('$0.0042')");
-  if ((await page.getAttribute("section[aria-label=Credits] a:has-text('Add credits')", "href")) !== "https://account.ohmygame.ai") throw new Error("Add credits doesn't open the account dashboard");
+  // The subscription: current plan, included quota left, last 30 days, and latest requests; View plans lists monthly tiers.
+  await page.waitForSelector("section[aria-label=Subscription] .settings-row:has-text('Plus'):has-text('$20 / month')");
+  await page.waitForSelector("section[aria-label=Subscription] .settings-row:has-text('$25.50 of $30.00 left'):has-text('15%')");
+  await page.waitForSelector("section[aria-label='Usage (last 30 days)'] .settings-row:has-text('Last 30 days'):has-text('2 requests'):has-text('$0.04')");
+  await page.waitForSelector("section[aria-label='Usage (last 30 days)'] .settings-row:has-text('gpt-5.1'):has-text('1,200 in, 300 out'):has-text('$0.0042')");
+  await page.click("section[aria-label=Subscription] button:has-text('View plans')");
+  const plansDialog = page.locator(".ui-dialog:has-text('OhMyGame plans')");
+  await plansDialog.locator("text=Current plan").waitFor();
+  await plansDialog.locator("text=Pro").waitFor();
+  if ((await plansDialog.locator("a:has-text('Open full plans page')").getAttribute("href")) !== "https://account.ohmygame.ai/plans")
+    throw new Error("Plans dialog doesn't link to the account dashboard plans page");
+  await page.keyboard.press("Escape");
+  await plansDialog.waitFor({ state: "detached" });
   await page.locator("section[aria-label='Account']").scrollIntoViewIfNeeded();
   for (const scheme of ["dark", "light"] as const) {
     await page.emulateMedia({ colorScheme: scheme });
@@ -3567,7 +3575,7 @@ try {
   await page.waitForTimeout(300);
   await page.screenshot({ path: path.join(out, "settings-account-phone.png") });
   await page.setViewportSize({ width: 1440, height: 900 });
-  step("Settings: the account and its credits (dark, light, phone)");
+  step("Settings: the account, subscription, plans dialog, and usage (dark, light, phone)");
 
   {
     // Token usage: a turn now, and an older chat's turns over the year, added up in the browser's time zone.
@@ -3612,7 +3620,7 @@ try {
   }
   // Signed in, OhMyGame's models are there for Pi with no key: the relay's chat ones, through the engine's gateway.
   await page.click(".settings-nav-item:has-text('Providers')");
-  await page.waitForSelector("section[aria-label=OhMyGame] .settings-provider-row:has-text('2 models, paid from your account · $4.50 left'):has-text('Connected')");
+  await page.waitForSelector("section[aria-label=OhMyGame] .settings-provider-row:has-text('Plus · 2 models · $25.50 left'):has-text('Manage')");
   for (const scheme of ["dark", "light"] as const) {
     await page.emulateMedia({ colorScheme: scheme });
     await page.waitForTimeout(300);

@@ -47,6 +47,7 @@ export function Onboarding({ replaying = false, onFinish, onClose }: { replaying
   const user = useUser();
   const [agents, setAgents] = useState<AgentRow[]>();
   const [providers, setProviders] = useState<ProviderRow[]>();
+  const [ownModels, setOwnModels] = useState<string[]>([]);
   const [query, setQuery] = useState("");
   const [showAllProviders, setShowAllProviders] = useState(false);
   const [editingProvider, setEditingProvider] = useState<string>();
@@ -58,10 +59,11 @@ export function Onboarding({ replaying = false, onFinish, onClose }: { replaying
   const loadConnect = useCallback(() => {
     void Promise.all([
       engine.run("agents", {}).then((result) => (result.data as { agents: AgentRow[] }).agents, () => [] as AgentRow[]),
-      engine.run("providers", {}).then((result) => (result.data as { providers: ProviderRow[] }).providers, () => [] as ProviderRow[]),
+      engine.run("providers", {}).then((result) => result.data as { providers: ProviderRow[]; ohmygame?: { signedIn: boolean; models: string[] } }, () => ({ providers: [] as ProviderRow[], ohmygame: undefined })),
     ]).then(([loadedAgents, loadedProviders]) => {
       setAgents(loadedAgents);
-      setProviders(loadedProviders);
+      setProviders(loadedProviders.providers);
+      setOwnModels(loadedProviders.ohmygame?.models ?? []);
     });
   }, []);
 
@@ -82,8 +84,9 @@ export function Onboarding({ replaying = false, onFinish, onClose }: { replaying
 
   const installedAgents = (agents ?? []).filter((each) => each.installed && each.name !== "pi" && !each.hidden);
   const languageProviders = (providers ?? []).filter((each) => each.kinds.includes("language") && each.enabled !== false);
+  const hasOwnSubscription = Boolean(user && ownModels.length > 0);
   const ready =
-    Boolean(user) ||
+    hasOwnSubscription ||
     installedAgents.some((each) => each.needs !== "signIn") ||
     languageProviders.some((each) => each.set);
 
@@ -256,14 +259,25 @@ export function Onboarding({ replaying = false, onFinish, onClose }: { replaying
                       )}
                       <span className="onboarding-row-copy">
                         <strong>{user ? (user.name ?? user.email ?? t("account.you")) : t("onboarding.signInOhMyGame")}</strong>
-                        <small>{user ? t("onboarding.accountReady") : t("onboarding.signInOhMyGameHint")}</small>
+                        <small>{hasOwnSubscription ? t("onboarding.accountReady") : user ? t("onboarding.accountNoPlan") : t("onboarding.signInOhMyGameHint")}</small>
                       </span>
                     </div>
-                    {user ? (
+                    {hasOwnSubscription ? (
                       <span className="onboarding-ready-tag">
                         <Check size="xs" />
                         {t("onboarding.agentReady")}
                       </span>
+                    ) : user ? (
+                      <Button
+                        size="sm"
+                        variant="secondary"
+                        onClick={() => {
+                          onFinish();
+                          navigate("/settings/account");
+                        }}
+                      >
+                        {t("settings.account.viewPlans")}
+                      </Button>
                     ) : (
                       <Button size="sm" variant="primary" icon={<LogIn size="sm" />} onClick={openSignIn}>
                         {t("sidebar.signIn")}

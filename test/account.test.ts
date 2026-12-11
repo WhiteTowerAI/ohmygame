@@ -149,6 +149,50 @@ describe("account", () => {
     expect((await client().run("account_whoami", {})).data).toEqual({ signedIn: false });
   });
 
+  test("cancelling one caller does not abort a shared token refresh, and account.changed events stream on login, rename, and logout", async () => {
+    const cloud = await fakeCloud();
+    const prevCloud = process.env.OMG_CLOUD_URL;
+    process.env.OMG_CLOUD_URL = cloud.url;
+    try {
+      auth.expiresIn = 60;
+      const seen: { type: string; data: unknown }[] = [];
+      const streamAbort = new AbortController();
+      const reading = (async () => {
+        try {
+          for await (const event of client().events({ signal: streamAbort.signal })) {
+            if (event.type === "account.changed") seen.push({ type: event.type, data: event.data });
+          }
+        } catch {}
+      })();
+      await new Promise((resolve) => setTimeout(resolve, 40));
+
+      await client().run("account_login", { with: "pat@example.com", code: "123456" });
+      const callerA = new AbortController();
+      const first = account.accessToken(callerA.signal);
+      const second = account.accessToken();
+      callerA.abort();
+      await expect(first).rejects.toMatchObject({ code: "cancelled" });
+      expect(await second).toMatch(/^access-\d+$/);
+
+      await client().run("account_rename", { name: "Captain Pat" });
+      await client().run("account_logout", {});
+      await new Promise((resolve) => setTimeout(resolve, 40));
+      streamAbort.abort();
+      await reading;
+      expect(seen.map((event) => event.data)).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({ signedIn: true, user: expect.objectContaining({ id: "user-1" }) }),
+          expect.objectContaining({ signedIn: true, user: expect.objectContaining({ name: "Captain Pat" }) }),
+          { signedIn: false },
+        ]),
+      );
+    } finally {
+      if (prevCloud === undefined) delete process.env.OMG_CLOUD_URL;
+      else process.env.OMG_CLOUD_URL = prevCloud;
+      await cloud.close();
+    }
+  });
+
   test("signing out ends only this engine's session there and forgets it here", async () => {
     await client().run("account_login", { with: "pat@example.com", code: "123456" });
     expect((await client().run("account_logout", {})).text).toBe("Signed out.");

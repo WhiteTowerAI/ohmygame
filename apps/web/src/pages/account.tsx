@@ -3,7 +3,7 @@
 // to the computer's 127.0.0.1.
 import { type FormEvent, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import mark from "../brand/mark.svg";
-import { engine, isLocal } from "../engine.ts";
+import { engine, isLocal, onNewEvents } from "../engine.ts";
 import { navigate } from "../app.tsx";
 import { t } from "../i18n.ts";
 import { Gamepad2, InfoCircle, LogIn, Settings, Spinner, UserRound, X } from "../icons.ts";
@@ -59,6 +59,7 @@ function refreshUser(force = false): Promise<void> {
 }
 
 const onWindowFocus = () => void refreshUser();
+let stopAccountEvents: (() => void) | undefined;
 
 /** Renames the signed-in account's display name via `omg account rename` and broadcasts it everywhere. */
 export async function renameAccount(name: string): Promise<User> {
@@ -72,14 +73,26 @@ export function useUser(): User | null | undefined {
   const [user, setUser] = useState(known);
   useEffect(() => {
     listeners.add(setUser);
-    // Ref-count the shared focus listener so unmounting one consumer never drops it for the rest.
-    if (listeners.size === 1) addEventListener("focus", onWindowFocus);
+    // Ref-count the shared focus and SSE listeners so unmounting one consumer never drops them for the rest.
+    if (listeners.size === 1) {
+      addEventListener("focus", onWindowFocus);
+      stopAccountEvents = onNewEvents((event) => {
+        if (event.type !== "account.changed") return;
+        const data = event.data as { signedIn?: boolean; user?: User } | undefined;
+        if (data && "signedIn" in data) publishUser(data.user ?? null);
+        else void refreshUser(true);
+      });
+    }
     // Another component may have asked between this one's render and now.
     if (known === undefined) void refreshUser();
     else setUser(known);
     return () => {
       listeners.delete(setUser);
-      if (listeners.size === 0) removeEventListener("focus", onWindowFocus);
+      if (listeners.size === 0) {
+        removeEventListener("focus", onWindowFocus);
+        stopAccountEvents?.();
+        stopAccountEvents = undefined;
+      }
     };
   }, []);
   return user;
@@ -205,6 +218,7 @@ export function SignInForm() {
   const [resendSeconds, setResendSeconds] = useState(0);
   const [busy, setBusy] = useState<string>();
   const [failed, setFailed] = useState<string>();
+  const [fallbackUrl, setFallbackUrl] = useState<string>();
   const waiting = useRef<AbortController>(undefined);
   const job = useRef<string>(undefined);
 
@@ -221,11 +235,13 @@ export function SignInForm() {
     waiting.current = undefined;
     if (job.current) void engine.cancel(job.current).catch(() => {});
     job.current = undefined;
+    setFallbackUrl(undefined);
   };
 
   const attempt = async (what: string, work: () => Promise<unknown>) => {
     setBusy(what);
     setFailed(undefined);
+    setFallbackUrl(undefined);
     try {
       await work();
     } catch (cause) {
@@ -233,13 +249,26 @@ export function SignInForm() {
       if (!(cause instanceof DOMException && cause.name === "AbortError") && (cause as { body?: { code?: string } }).body?.code !== "cancelled") setFailed(message(cause));
     }
     setBusy(undefined);
+    setFallbackUrl(undefined);
   };
 
   const withBrowser = (provider: "github" | "google") =>
     attempt(provider, async () => {
       waiting.current = new AbortController();
-      // Answered at once with the running job, so it can be cancelled.
-      await engine.run("account_login", { with: provider }, { wait: 0, signal: waiting.current.signal, onProgress: (running) => (job.current = running.id) });
+      // Answered at once with the running job, so it can be cancelled; surface the authorize link if browser launch failed.
+      await engine.run(
+        "account_login",
+        { with: provider },
+        {
+          wait: 0,
+          signal: waiting.current.signal,
+          onProgress: (running) => {
+            job.current = running.id;
+            const match = /https?:\/\/\S+/.exec(running.progress?.message ?? "");
+            if (match) setFallbackUrl(match[0]);
+          },
+        },
+      );
       job.current = undefined;
       await refreshUser(true);
     });
@@ -327,6 +356,11 @@ export function SignInForm() {
       ) : pending ? (
         <p className="sign-in-status" role="status">
           {t("signIn.completeInBrowser", { provider: pending === "google" ? "Google" : "GitHub" })}{" "}
+          {fallbackUrl ? (
+            <a href={fallbackUrl} target="_blank" rel="noreferrer">
+              {fallbackUrl}
+            </a>
+          ) : null}{" "}
           <Button variant="ghost" size="sm" onClick={stopWaiting}>
             {t("common.cancel")}
           </Button>

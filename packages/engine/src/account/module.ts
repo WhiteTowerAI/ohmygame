@@ -38,6 +38,26 @@ function accountNameProblem(name: string): "empty" | "long" | "characters" | "re
   return undefined;
 }
 
+/** Races a shared promise against a caller's own AbortSignal so cancelling one caller doesn't abort the shared work. */
+export function withAbort<T>(work: Promise<T>, signal?: AbortSignal): Promise<T> {
+  if (!signal) return work;
+  if (signal.aborted) return Promise.reject(new EngineError("cancelled", "Cancelled."));
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = () => reject(new EngineError("cancelled", "Cancelled."));
+    signal.addEventListener("abort", onAbort, { once: true });
+    work.then(
+      (value) => {
+        signal.removeEventListener("abort", onAbort);
+        resolve(value);
+      },
+      (cause) => {
+        signal.removeEventListener("abort", onAbort);
+        reject(cause);
+      },
+    );
+  });
+}
+
 export interface AccountUser {
   id: string;
   email?: string;
@@ -68,8 +88,38 @@ interface AuthSession {
 /** What other parts of the engine may ask of the account. */
 export interface AccountAccess {
   user(): AccountUser | undefined;
-  /** A current access token for the cloud, refreshed if needed; never to be shown. */
-  accessToken(signal?: AbortSignal): Promise<string>;
+  /** A current access token for the cloud, refreshed if needed (or when `refresh` is set); never to be shown. */
+  accessToken(signal?: AbortSignal, options?: { refresh?: boolean }): Promise<string>;
+}
+
+/**
+ * Runs an authenticated HTTP request, retrying once with a freshly rotated access token if the upstream returns 401.
+ * If the refresh itself fails for a non-auth reason (e.g. sign-in service unreachable or unconfigured), keeps the
+ * original 401 response so callers report `auth_required` rather than masking it with a refresh transport error.
+ */
+export async function fetchWithTokenRetry(
+  account: AccountAccess,
+  send: (token: string) => Promise<Response>,
+  options?: { signal?: AbortSignal | undefined; retry?: boolean },
+): Promise<Response> {
+  const response = await send(await account.accessToken(options?.signal));
+  if (response.status !== 401 || options?.retry === false) return response;
+  let refreshed: string;
+  try {
+    refreshed = await account.accessToken(options?.signal, { refresh: true });
+  } catch (cause) {
+    if (cause instanceof EngineError && (cause.code === "auth_required" || cause.code === "cancelled")) throw cause;
+    return response;
+  }
+  await response.body?.cancel().catch(() => {});
+  return send(refreshed);
+}
+
+export interface AccountChange {
+  user: AccountUser | undefined;
+  previous: AccountUser | undefined;
+  /** True when the signed-in account ID changed (sign-in, sign-out, or account switch), false for profile-only updates. */
+  switched: boolean;
 }
 
 export class Account implements AccountAccess {
@@ -112,13 +162,16 @@ export class Account implements AccountAccess {
   }
 
   #write(stored: Stored | undefined): void {
-    const before = this.#loaded ? this.#session?.user.id : this.#read()?.user.id;
+    const before = this.#loaded ? this.#session?.user : this.#read()?.user;
     this.#session = stored;
     this.#loaded = true;
     if (!stored) this.#secret.delete();
     // Refresh tokens are used once: the new one must be kept before anything else happens.
     else this.#secret.write(JSON.stringify(stored));
-    if (before !== stored?.user.id) for (const listener of this.onChange) listener();
+    const after = stored?.user;
+    const switched = before?.id !== after?.id;
+    const changed = switched || before?.name !== after?.name || before?.avatarUrl !== after?.avatarUrl || before?.email !== after?.email;
+    if (changed) for (const listener of this.onChange) listener({ user: after, previous: before, switched });
   }
 
   /** The sign-in service, from `auth.url` and `auth.key`. */
@@ -144,18 +197,18 @@ export class Account implements AccountAccess {
     }
   }
 
-  async accessToken(_signal?: AbortSignal): Promise<string> {
+  async accessToken(signal?: AbortSignal, options?: { refresh?: boolean }): Promise<string> {
     if (!this.user()) throw new EngineError("auth_required", "Not signed in.", { next: "omg account login" });
     const stored = this.#stored!;
-    if (stored.expiresAt - Date.now() / 1000 > REFRESH_BEFORE_S) return stored.accessToken;
+    if (!options?.refresh && stored.expiresAt - Date.now() / 1000 > REFRESH_BEFORE_S) return stored.accessToken;
     // One refresh at a time: the refresh token works once, so don't let one caller's abort cancel a shared rotation.
     this.#refreshing ??= this.#refresh(stored).finally(() => (this.#refreshing = undefined));
-    return this.#refreshing;
+    return withAbort(this.#refreshing, signal);
   }
 
   async #refresh(stored: Stored): Promise<string> {
     try {
-      const session = await this.#ask("/auth/v1/token?grant_type=refresh_token", { refresh_token: stored.refreshToken });
+      const session = await this.#ask("/auth/v1/token?grant_type=refresh_token", { refresh_token: stored.refreshToken }, AbortSignal.timeout(20_000));
       const current = this.#stored;
       if (!current || current.user.id !== stored.user.id) {
         throw new EngineError("auth_required", "Your sign-in has ended. Sign in again.", { next: "omg account login" });
@@ -186,28 +239,33 @@ export class Account implements AccountAccess {
     return stored;
   }
 
-  /** Best-effort fetch of the Cloud profile (`GET /api/profile`) after sign-in so Cloud display name and avatar override auth metadata. */
-  async #syncProfile(stored: Stored, signal?: AbortSignal): Promise<AccountUser> {
+  /** Best-effort fetch of the Cloud profile (`GET /api/profile`) so Cloud display name and avatar stay in sync. */
+  async syncProfile(signal?: AbortSignal): Promise<AccountUser | undefined> {
+    const current = this.#stored;
+    if (!current || !this.user()) return undefined;
     const cloudUrl = this.#config.get("cloud.url").value?.replace(/\/+$/, "");
-    if (!cloudUrl) return stored.user;
+    if (!cloudUrl) return current.user;
     try {
       const timeout = AbortSignal.timeout(4000);
-      const response = await this.#fetch(`${cloudUrl}/api/profile`, {
-        headers: { authorization: `Bearer ${stored.accessToken}` },
-        signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
-      });
-      if (!response.ok) return stored.user;
+      const response = await fetchWithTokenRetry(
+        this,
+        (token) => this.#fetch(`${cloudUrl}/api/profile`, { headers: { authorization: `Bearer ${token}` }, signal: signal ? AbortSignal.any([signal, timeout]) : timeout }),
+        { signal },
+      );
+      if (!response.ok) return current.user;
       const body = (await response.json().catch(() => undefined)) as { data?: { displayName?: unknown; avatarUrl?: unknown } } | undefined;
       const cloudName = typeof body?.data?.displayName === "string" && body.data.displayName.trim() ? body.data.displayName.trim() : undefined;
       const cloudAvatar = safeAvatar(body?.data?.avatarUrl);
-      if (!cloudName && !cloudAvatar) return stored.user;
-      const current = this.#stored;
-      if (!current || current.user.id !== stored.user.id) return stored.user;
-      const nextUser: AccountUser = { ...current.user, ...(cloudName ? { name: cloudName } : {}), ...(cloudAvatar ? { avatarUrl: cloudAvatar } : {}) };
-      this.#write({ ...current, user: nextUser });
+      if (!cloudName && !cloudAvatar) return current.user;
+      const latest = this.#stored;
+      if (!latest || latest.user.id !== current.user.id) return current.user;
+      const nextUser: AccountUser = { ...latest.user, ...(cloudName ? { name: cloudName } : {}), ...(cloudAvatar ? { avatarUrl: cloudAvatar } : {}) };
+      if (nextUser.name !== latest.user.name || nextUser.avatarUrl !== latest.user.avatarUrl) {
+        this.#write({ ...latest, user: nextUser });
+      }
       return nextUser;
     } catch {
-      return stored.user;
+      return this.user() ?? current.user;
     }
   }
 
@@ -252,7 +310,7 @@ export class Account implements AccountAccess {
   async verifyCode(email: string, code: string, signal?: AbortSignal): Promise<AccountUser> {
     try {
       const stored = this.#keep(await this.#ask("/auth/v1/verify", { type: "email", email, token: code }, signal));
-      return await this.#syncProfile(stored, signal);
+      return (await this.syncProfile(signal)) ?? stored.user;
     } catch (cause) {
       if (cause instanceof AuthServiceError && (cause.status === 401 || cause.status === 403))
         throw new EngineError("unauthorized", "That code is wrong or has expired.", { next: `omg account login ${email}` });
@@ -291,7 +349,7 @@ export class Account implements AccountAccess {
           const code = answer.get("code");
           if (!code) throw new EngineError("failed", "The browser came back without a sign-in code.");
           const stored = this.#keep(await this.#ask("/auth/v1/token?grant_type=pkce", { auth_code: code, code_verifier: verifier }, options.signal));
-          const user = await this.#syncProfile(stored, options.signal);
+          const user = (await this.syncProfile(options.signal)) ?? stored.user;
           finish(user);
           return user;
         } catch (cause) {
@@ -332,8 +390,8 @@ export class Account implements AccountAccess {
     response.end(page);
   }
 
-  /** Called when another account (or none) is signed in here, for what is kept for the account (the relay key). */
-  readonly onChange: (() => void)[] = [];
+  /** Called when the signed-in account or its profile changes (sign-in, sign-out, switch, rename, profile sync). */
+  readonly onChange: ((change: AccountChange) => void)[] = [];
 
   /** Changes the account's display name on OhMyGame's cloud (`PATCH /api/profile`) and updates the local session. */
   async rename(rawName: string, signal?: AbortSignal): Promise<AccountUser> {
@@ -346,20 +404,22 @@ export class Account implements AccountAccess {
     const cloudUrl = this.#config.get("cloud.url").value?.replace(/\/+$/, "");
     if (!cloudUrl) throw new EngineError("unavailable", "OhMyGame's cloud isn't set up on this engine.", { next: "omg config set cloud.url <url>", retryable: false });
     const initiatingId = this.user()?.id;
-    const token = await this.accessToken(signal);
-    const ownerId = initiatingId ?? this.user()?.id;
-    let response: Response;
-    try {
-      response = await this.#fetch(`${cloudUrl}/api/profile`, {
+    const send = (token: string) =>
+      this.#fetch(`${cloudUrl}/api/profile`, {
         method: "PATCH",
         headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
         body: JSON.stringify({ displayName }),
         signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(20_000)]) : AbortSignal.timeout(20_000),
       });
+    let response: Response;
+    try {
+      response = await fetchWithTokenRetry(this, send, { signal });
     } catch (cause) {
+      if (cause instanceof EngineError) throw cause;
       if (signal?.aborted) throw new EngineError("cancelled", "Cancelled.");
       throw new EngineError("unavailable", `Couldn't reach OhMyGame's cloud (${cause instanceof Error ? cause.message : String(cause)}).`, { retryable: true });
     }
+    const ownerId = initiatingId ?? this.user()?.id;
     const body = (await response.json().catch(() => undefined)) as
       | { data?: { displayName?: unknown; avatarUrl?: unknown }; error?: { code?: string; message?: string } | string; message?: unknown }
       | undefined;
@@ -368,7 +428,7 @@ export class Account implements AccountAccess {
       const topMessage = typeof body?.message === "string" && body.message.trim() ? body.message.trim() : undefined;
       const msg = err?.message ?? topMessage ?? `The cloud answered ${response.status}${err?.code ? ` (${err.code})` : ""}.`;
       if (response.status === 401) throw new EngineError("auth_required", `OhMyGame's cloud didn't take the sign-in: ${msg}`, { next: "omg account login" });
-      if (response.status === 409 || err?.code === "name_taken") throw new EngineError("conflict", msg);
+      if (response.status === 409) throw new EngineError("conflict", msg);
       if (response.status === 400 || response.status === 422) throw new EngineError("invalid_input", msg);
       if (response.status === 429 || response.status >= 500) throw new EngineError("unavailable", msg, { retryable: true });
       throw new EngineError("failed", msg);
@@ -524,9 +584,11 @@ export function accountEntries(account: Account, engineUrl: () => string, openBr
       summary: "Show who is signed in",
       risk: "read",
       scope: "global",
-      input: Type.Object({}),
-      async run() {
-        const user = account.user();
+      input: Type.Object({
+        refresh: Type.Optional(Type.Boolean({ description: "Refresh display name and avatar from OhMyGame's cloud" })),
+      }),
+      async run(input, context) {
+        const user = input.refresh ? await account.syncProfile(context.signal) : account.user();
         return user ? { text: `Signed in as ${describe(user)}.`, data: { signedIn: true, user, keptIn: account.keptIn } } : { text: "Not signed in. `omg account login` signs in.", data: { signedIn: false } };
       },
     }),

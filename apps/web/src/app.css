@@ -4044,6 +4044,89 @@ a:not(:where(.markdown-content, .assistant-message, .user-message, .skill-markdo
   width: 104px;
 }
 
+.settings-quota-meter.is-warning > span {
+  background: var(--color-warning);
+}
+
+.settings-quota-meter.is-danger > span {
+  background: var(--color-danger);
+}
+
+.settings-plans-list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+}
+
+.settings-plan-card {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  padding: var(--space-3) var(--space-4);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
+  background: var(--color-surface);
+}
+
+.settings-plan-card.is-current {
+  border-color: var(--color-accent);
+}
+
+.settings-plan-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+}
+
+.settings-plan-title {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  font-size: var(--text-md);
+}
+
+.settings-plan-meta {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  color: var(--color-text-secondary);
+  font-size: var(--text-sm);
+}
+
+.settings-plan-models > summary {
+  cursor: pointer;
+  user-select: none;
+}
+
+.settings-plan-models > ul {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-1) var(--space-3);
+  margin: var(--space-2) 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.settings-plan-models li {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  font-size: var(--text-xs);
+}
+
+.settings-plan-models code {
+  font-family: var(--font-mono);
+  color: var(--color-text);
+}
+
+.settings-plan-action {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  padding-top: var(--space-1);
+}
+
 .settings-github-code {
   display: flex;
   flex-wrap: wrap;

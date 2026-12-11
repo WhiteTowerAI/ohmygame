@@ -176,7 +176,7 @@ export async function startEngine(options: EngineOptions): Promise<RunningEngine
   // Pi's OhMyGame provider follows the account; its address follows this engine's.
   // Chats with Pi that wait start again with them, and the pages that list models read them again.
   const syncPi = () =>
-    void gateway
+    gateway
       .syncPi(home, url)
       .then((changed) => {
         if (!changed) return;
@@ -185,14 +185,18 @@ export async function startEngine(options: EngineOptions): Promise<RunningEngine
       })
       .catch((cause: unknown) => log(`OhMyGame's models for Pi: ${cause instanceof Error ? cause.message : String(cause)}`));
   // `omg gen`'s OhMyGame models follow the account too.
-  const syncMedia = () => void syncOhMyGameMedia(catalog, gateway).catch((cause: unknown) => log(`OhMyGame's media models: ${cause instanceof Error ? cause.message : String(cause)}`));
-  account.onChange.push(() => {
-    // Signed out: the relay key goes. Another account's sign-in doesn't take the one kept for this one.
-    if (!account.user()) gateway.forget();
-    syncPi();
-    syncMedia();
+  const syncMedia = () => syncOhMyGameMedia(catalog, gateway).catch((cause: unknown) => log(`OhMyGame's media models: ${cause instanceof Error ? cause.message : String(cause)}`));
+  const refreshModels = async () => {
+    await Promise.all([syncPi(), syncMedia()]);
+  };
+  account.onChange.push(({ user, previous, switched }) => {
+    events.publish("account.changed", { signedIn: Boolean(user), ...(user ? { user } : {}) });
+    if (!switched) return;
+    // Signed out or switched away from another account: forget the previous account's relay key and models.
+    if (!user || previous) gateway.forget();
+    void refreshModels();
   });
-  catalog.register(...gatewayEntries(gateway, () => url));
+  catalog.register(...gatewayEntries(gateway, () => url, { openBrowser, refreshModels }));
   const server = createEngineServer({ ...shared, token, web, account, gateway, ui: new UiChoices(home) });
   const lan: Lan = new Lan({
     devices: new Devices(home),
@@ -217,8 +221,9 @@ export async function startEngine(options: EngineOptions): Promise<RunningEngine
     throw cause;
   }
   url = `http://127.0.0.1:${port}`;
-  syncPi();
-  syncMedia();
+  // Track initial model sync in `loading` (bounded so an unreachable cloud never delays `catalog?settle=`).
+  loading(Promise.race([refreshModels(), new Promise((resolve) => setTimeout(resolve, 3_000).unref())]));
+  if (account.user()) void account.syncProfile().catch(() => {});
   const writeCatalog = () => writePrivate(path.join(home, CATALOG_FILE), JSON.stringify(catalog.document()));
   // Before a project's folder is renamed or the project forgotten: check every blocker first, then let each module let go.
   const holders: { release: (root: string) => Promise<string | undefined> | string | undefined; check?: (root: string) => Promise<string | undefined> | string | undefined }[] = [];
