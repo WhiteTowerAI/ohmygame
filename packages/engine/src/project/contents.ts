@@ -5,10 +5,12 @@ import path from "node:path";
 import { readAssets, readJobs } from "../canvas/store.ts";
 
 /** Not the game's own files: tools, history, the engine's work and caches (`.godot` is Godot's import cache). */
-const SKIP = new Set([".git", "node_modules", ".ohmygame", ".DS_Store", "dist", ".vite", ".godot", ".tmp"]);
+export const SKIP = new Set([".git", "node_modules", ".ohmygame", ".DS_Store", "dist", ".vite", ".godot", ".tmp"]);
 export const MAX_FILES = 5000;
 /** Media OhMyGame generated or brought in (canvas imports, asset sources), kept out of the game's folders. */
 export const MEDIA_FOLDER = ".ohmygame/media";
+/** Imported user media (uploads, drag-and-drop, canvas imports) kept beside generated media. */
+export const IMPORTED_MEDIA = ".ohmygame/media/imported";
 
 export interface ProjectFile {
   /** Relative to the project, with forward slashes. */

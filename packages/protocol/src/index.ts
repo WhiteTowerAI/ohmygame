@@ -152,6 +152,7 @@ export const EVENT_TYPES = [
   "chat.changed",
   "canvas.changed",
   "preview.changed",
+  "project.changed",
   "browser.changed",
   "project.renamed",
   "project.plugins",
@@ -621,6 +622,13 @@ export interface PluginChangedEvent {
 
 /** `preview.changed`: files of a previewed game changed (the engine's own folders aside), a moment after the last. */
 export interface PreviewChangedEvent {
+  project: string;
+  /** Up to 20, relative to the project. */
+  files: string[];
+}
+
+/** `project.changed`: project files or media assets under `.ohmygame/media/` changed, a moment after the last write. */
+export interface ProjectChangedEvent {
   project: string;
   /** Up to 20, relative to the project. */
   files: string[];

@@ -11,8 +11,9 @@ import { Type } from "typebox";
 import { defineEntry, type Entry } from "../core/entry.ts";
 import { EngineError } from "../core/errors.ts";
 import { PROJECT_FILE, projectRoot } from "./paths.ts";
-import { moveAssets } from "../canvas/store.ts";
+import { moveAssets, registerAsset, withCanvasLock } from "../canvas/store.ts";
 import { UPLOADS } from "../core/server.ts";
+import { assetKind, IMPORTED_MEDIA } from "./contents.ts";
 
 const TRASH = path.join(".ohmygame", "trash");
 const KEEP_MS = 7 * 24 * 60 * 60 * 1000;
@@ -142,28 +143,35 @@ export function fileEntries(): Entry[] {
       async run(input, context) {
         const cwd = context.cwd ?? process.cwd();
         const root = await projectRoot(cwd);
-        if (input.from && input.folder) throw new EngineError("invalid_input", "--from copies a file; leave out --folder.");
-        let full = await inside(root, input.path, !!input.from);
-        checkName(path.basename(full));
         const source = input.from ? path.resolve(cwd, input.from) : undefined;
-        if (source && !(await stat(source).catch(() => undefined))?.isFile()) throw new EngineError("invalid_input", `There is no file ${input.from}.`);
-        if (input.free) {
-          const extension = input.folder ? "" : path.extname(full);
-          const stem = full.slice(0, full.length - extension.length);
-          for (let number = 2; existsSync(full); number++) full = `${stem} ${number}${extension}`;
+        const uploaded = Boolean(source && path.dirname(source) === path.join(context.home, UPLOADS));
+        try {
+          if (input.from && input.folder) throw new EngineError("invalid_input", "--from copies a file; leave out --folder.");
+          let full = await inside(root, input.path, !!input.from);
+          checkName(path.basename(full));
+          if (source && !(await stat(source).catch(() => undefined))?.isFile()) throw new EngineError("invalid_input", `There is no file ${input.from}.`);
+          if (input.free) {
+            const extension = input.folder ? "" : path.extname(full);
+            const stem = full.slice(0, full.length - extension.length);
+            for (let number = 2; existsSync(full); number++) full = `${stem} ${number}${extension}`;
+          }
+          const relative = relativeOf(root, full);
+          if (existsSync(full)) throw new EngineError("conflict", `${relative} is already there; give another name.`);
+          if (input.folder) await mkdir(full, { recursive: true });
+          else {
+            await mkdir(path.dirname(full), { recursive: true });
+            if (source) await copyFile(source, full, constants.COPYFILE_EXCL);
+            else await writeFile(full, "", { flag: "wx" });
+          }
+          // Record imported media so the Assets panel shows Source: Uploaded (matching canvas_import).
+          if (source && relative.startsWith(`${IMPORTED_MEDIA}/`) && assetKind(relative)) {
+            await withCanvasLock(root, () => registerAsset(root, { name: path.basename(full), path: relative, origin: "uploaded" })).catch(() => {});
+          }
+          return { text: `${source ? "Copied to" : "Made"} ${relative}${input.folder ? "/" : ""}.`, data: { root, path: relative, folder: input.folder } };
+        } finally {
+          // A page's upload is consumed once, even if validation or copying failed.
+          if (uploaded && source) await rm(source, { force: true }).catch(() => {});
         }
-        const relative = relativeOf(root, full);
-        if (existsSync(full)) throw new EngineError("conflict", `${relative} is already there; give another name.`);
-        if (input.folder) await mkdir(full, { recursive: true });
-        else {
-          await mkdir(path.dirname(full), { recursive: true });
-          if (source) {
-            await copyFile(source, full, constants.COPYFILE_EXCL);
-            // A page's upload is used once.
-            if (path.dirname(source) === path.join(context.home, UPLOADS)) await rm(source, { force: true });
-          } else await writeFile(full, "", { flag: "wx" });
-        }
-        return { text: `${source ? "Copied to" : "Made"} ${relative}${input.folder ? "/" : ""}.`, data: { root, path: relative, folder: input.folder } };
       },
     }),
     defineEntry({

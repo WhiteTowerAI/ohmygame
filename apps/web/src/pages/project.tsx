@@ -8,7 +8,7 @@ import { navigate } from "../app.tsx";
 import { BrandLogo } from "../brand/brand-logo.tsx";
 import { GameRecordStatus, useGameRecording } from "../game-recording.tsx";
 import { gameLink } from "../native-game.tsx";
-import { engine, fileUrl, isHistoricalEvent, isLocal, listProjects, onEvents, onNewEvents, pageSettled, type Project as ProjectInfo, projectClient, useGenerating } from "../engine.ts";
+import { engine, fileUrl, isHistoricalEvent, isLocal, listProjects, onEvents, onNewEvents, onResync, pageSettled, type Project as ProjectInfo, projectClient, useGenerating } from "../engine.ts";
 import { t } from "../i18n.ts";
 import {
   ArrowLeft,
@@ -27,6 +27,7 @@ import {
   Running,
   Share2,
   Spinner,
+  Upload,
   X,
 } from "../icons.ts";
 import { framelessWindow, macWindow, windowsWindow } from "../appearance.ts";
@@ -53,10 +54,10 @@ import { isKind, kindPlaceholder, openNewGame, startProject } from "./new-game.t
 import { PluginBuilder } from "./plugin-builder.tsx";
 import { VideoDialog } from "../video-trimmer.tsx";
 import { type GitState, CodePanel, MEDIA, extensionOf } from "./project-code.tsx";
-import { GAME_SIZES, type GameSize, GamePanel, PlaytestPanel, AssetsPanel } from "./project-panels.tsx";
+import { GAME_SIZES, type GameSize, GamePanel, PlaytestPanel, AssetsPanel, useAssetImport } from "./project-panels.tsx";
 import { BrowserPanel } from "./browser-panel.tsx";
 import { Browse } from "../markdown.tsx";
-import type { BrowserChangedEvent } from "@omg/protocol";
+import type { BrowserChangedEvent, ProjectChangedEvent } from "@omg/protocol";
 import { keepChoice, useChoice } from "../choices.ts";
 
 // With its dialog and QR code, after the first screen, as the account is (H3), or at once when clicked before.
@@ -186,10 +187,6 @@ function Workspace({ project, projects, paid }: { project: ProjectInfo; projects
     setFailed(cause instanceof Error ? cause.message : String(cause));
     recheckProjects();
   }, []);
-  useEffect(() => {
-    window.addEventListener("focus", recheckProjects);
-    return () => window.removeEventListener("focus", recheckProjects);
-  }, []);
   // Made just now from Home (`?kind=`): the asset kind opens on the canvas, and the chat's box asks for the kind's game.
   // "Try it" on the plugins page (`?try=`): a new chat, its words in the box, not sent.
   // Skills › Add › Make with AI (`?skill=1`): a new chat that asks for a Skill.
@@ -218,24 +215,42 @@ function Workspace({ project, projects, paid }: { project: ProjectInfo; projects
         .catch(fail),
     [client, fail],
   );
-  const loadContents = useCallback(() => {
+  // Request sequence guards so an older response finishing late never overwrites fresher assets/files.
+  const assetsSeq = useRef(0);
+  const filesSeq = useRef(0);
+  const loadAssets = useCallback(() => {
+    const seq = ++assetsSeq.current;
     void client
       .run("project_assets", {})
-      .then((result) => setAssets((result.data as { assets: Asset[] }).assets))
+      .then((result) => {
+        if (seq === assetsSeq.current) setAssets((result.data as { assets: Asset[] }).assets);
+      })
       .catch(fail);
+  }, [client, fail]);
+  const loadFiles = useCallback(() => {
+    const seq = ++filesSeq.current;
     void client
       .run("project_files", {})
       .then((result) => {
+        if (seq !== filesSeq.current) return;
         const data = result.data as { files: ProjectFile[]; folders?: string[] };
         setFiles(data.files);
         setFolders(data.folders ?? []);
       })
       .catch(fail);
     void client.run("file_changes", {}).then(
-      (result) => setGit(result.data as GitState),
-      (cause: unknown) => setGit({ failed: (cause as { body?: { message?: string } }).body?.message ?? String(cause) }),
+      (result) => {
+        if (seq === filesSeq.current) setGit(result.data as GitState);
+      },
+      (cause: unknown) => {
+        if (seq === filesSeq.current) setGit({ failed: (cause as { body?: { message?: string } }).body?.message ?? String(cause) });
+      },
     );
   }, [client, fail]);
+  const loadContents = useCallback(() => {
+    loadAssets();
+    loadFiles();
+  }, [loadAssets, loadFiles]);
   const jobs = useGenerating(paid, project.root, loadContents);
   const fileActions = useFileActions(project.root, { selected: codeFile, onSelect: setCodeFile, onChanged: loadContents });
 
@@ -392,34 +407,52 @@ function Workspace({ project, projects, paid }: { project: ProjectInfo; projects
     setPlaying(false);
   };
   // The game follows its files: reloaded a moment after they change, or, while an agent is at work, once its turn
-  // ends. Every `omg play` run (from an agent mid-turn, quick check, or CLI) refreshes the Playtest panel at once.
+  // ends. Assets and files refresh immediately on `project.changed` (including `.ohmygame/media/` and even while an
+  // agent is working or preview hasn't built). Every `omg play` run refreshes the Playtest panel at once.
   useEffect(() => {
     let working = false;
-    let pending = false;
-    const refresh = () => {
-      pending = false;
-      loadContents();
+    let pendingPreview = false;
+    const reloadPreview = () => {
+      pendingPreview = false;
       void loadPreview();
     };
-    return onNewEvents((event) => {
+    const stopEvents = onNewEvents((event) => {
       if (event.type === "plugin.event") {
         const plugin = event.data as { event?: string; project?: string; data?: { entry?: string } };
         if (plugin.event === "job.finished" && plugin.project === project.root && plugin.data?.entry === "play") void loadPlaytest();
+        return;
+      }
+      if (event.type === "project.changed") {
+        const changed = event.data as ProjectChangedEvent;
+        if (changed.project !== project.root) return;
+        const files = changed.files ?? [];
+        const touchedGame = !files.length || files.some((file) => !file.startsWith(".ohmygame/"));
+        if (touchedGame) loadContents();
+        else loadAssets();
         return;
       }
       const data = event.data as { project?: string; status?: string };
       if (data.project !== project.root) return;
       if (event.type === "chat.status") {
         working = data.status === "working" || data.status === "waiting";
-        if (!working && pending) refresh();
+        if (!working && pendingPreview) reloadPreview();
       } else if (event.type === "preview.changed") {
-        if (working) pending = true;
-        else refresh();
+        if (working) pendingPreview = true;
+        else reloadPreview();
       }
     });
-  }, [project.root, loadContents, loadPreview, loadPlaytest]);
+    const stopResync = onResync(() => {
+      loadContents();
+      void loadPlaytest();
+    });
+    return () => {
+      stopEvents();
+      stopResync();
+    };
+  }, [project.root, loadAssets, loadContents, loadPreview, loadPlaytest]);
 
   const [shareWanted, setShareWanted] = useState(false);
+  const assetImport = useAssetImport(project.root, loadAssets);
   // A project file a chat reply links to.
   const [openFile, fileDialog] = useOpenFile(project.root, loadContents);
   const toggleRail = () => {
@@ -433,6 +466,26 @@ function Workspace({ project, projects, paid }: { project: ProjectInfo; projects
   const phoneBeside = useRef<PanelId>(phoneActive);
   if (phoneActive !== "chat") phoneBeside.current = phoneActive;
   const canvasShown = narrow ? phoneBeside.current === "canvas" : visiblePanels(layout, maximized).includes("canvas");
+  const assetsShown = narrow ? phoneActive === "assets" : visiblePanels(layout, maximized).includes("assets");
+  const assetsShownRef = useRef(assetsShown);
+  assetsShownRef.current = assetsShown;
+  // Opening or switching back to Assets re-reads immediately so files added before the watcher/stream settled appear at once.
+  const assetsMounted = useRef(false);
+  useEffect(() => {
+    if (!assetsMounted.current) {
+      assetsMounted.current = true;
+      return;
+    }
+    if (assetsShown) loadAssets();
+  }, [assetsShown, loadAssets]);
+  useEffect(() => {
+    const onFocus = () => {
+      recheckProjects();
+      if (assetsShownRef.current) loadAssets();
+    };
+    window.addEventListener("focus", onFocus);
+    return () => window.removeEventListener("focus", onFocus);
+  }, [loadAssets]);
 
   // Plugins' project pages, for the + menu: each opens in the area its manifest names.
   const pluginPages = usePluginPages("project");
@@ -610,6 +663,7 @@ function Workspace({ project, projects, paid }: { project: ProjectInfo; projects
         actions={fileActions}
         onChanged={loadContents}
         onAttach={attachToChat}
+        importer={assetImport}
       />
     ),
     browser: () => <BrowserPanel root={project.root} client={client} />,
@@ -618,6 +672,16 @@ function Workspace({ project, projects, paid }: { project: ProjectInfo; projects
   const toolbars: Partial<Record<PanelId, ReactNode>> = {
     chat: <ChatActions state={chat} />,
     design: design.toolbar,
+    assets: (
+      <div className="preview-controls">
+        <IconButton size="sm" label={t(assetImport.importing ? "assets.importing" : "assets.upload")} disabled={assetImport.importing} onClick={assetImport.pick}>
+          {assetImport.importing ? <Spinner size="sm" /> : <Upload size="md" />}
+        </IconButton>
+        <IconButton size="sm" label={t("assets.refresh")} onClick={loadAssets}>
+          <RefreshCw size="md" />
+        </IconButton>
+      </div>
+    ),
     // As OhMyGame's code panel: the file opens in its default app, an editor or its folder on this computer; a page
     // anywhere can open it in a tab of its own.
     ...(codeFile && files?.some((file) => file.path === codeFile)

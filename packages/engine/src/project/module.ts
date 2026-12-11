@@ -6,7 +6,7 @@ import { pipeline } from "node:stream/promises";
 import { mkdir, mkdtemp, readdir, readFile, realpath, rename, rm, stat, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { PROJECT_SYMBOLS, PROJECT_TONES, projectSymbol, type ProjectRenamedEvent } from "@omg/protocol";
+import { PROJECT_SYMBOLS, PROJECT_TONES, projectSymbol, type ProjectChangedEvent, type ProjectRenamedEvent } from "@omg/protocol";
 import { Type } from "typebox";
 import { type CallContext, defineEntry } from "../core/entry.ts";
 import { EngineError } from "../core/errors.ts";
@@ -14,6 +14,7 @@ import { fileContentType, isSafeMedia, serveFile, streamFile } from "../core/fil
 import { checkpointObject } from "../chat/checkpoints.ts";
 import type { EngineModule } from "../core/module.ts";
 import { MAX_FILES, projectAssets, projectFiles } from "./contents.ts";
+import { ProjectWatch } from "./watch.ts";
 import { fileEntries } from "./edit.ts";
 import { gitEntries } from "./git.ts";
 import { UPLOADS } from "../core/server.ts";
@@ -88,8 +89,13 @@ async function renameFolder(from: string, to: string): Promise<void> {
 }
 
 export function projectModule(): EngineModule {
-  return ({ home, catalog, config, log, onCall, route, releaseProject, publish }) => {
+  return ({ home, catalog, config, log, onCall, onRelease, route, releaseProject, publish }) => {
     const registry = ProjectRegistry.for(home);
+    const watching = new ProjectWatch((data: ProjectChangedEvent) => publish("project.changed", data), log);
+    onRelease((root) => {
+      watching.forget(root);
+      return undefined;
+    });
     // Uploads a page left behind (a dialog closed before starting the project); swept periodically during long runs.
     const sweepUploads = () => void forgetUploads(path.join(home, UPLOADS), DAY_MS).catch(() => {});
     sweepUploads();
@@ -597,6 +603,7 @@ export function projectModule(): EngineModule {
         async run(_input, context) {
           const root = await projectRoot(context.cwd ?? process.cwd());
           const { files, folders, truncated } = await projectFiles(root);
+          watching.watch(root);
           const shown = files.slice(0, 300).map((file) => `${file.path}  ${size(file.size)}`);
           const more = files.length - shown.length;
           const text = files.length
@@ -619,6 +626,7 @@ export function projectModule(): EngineModule {
         async run(_input, context) {
           const root = await projectRoot(context.cwd ?? process.cwd());
           const assets = await projectAssets(root);
+          watching.watch(root);
           const group = (title: string, inGame: boolean) => {
             const lines = assets.filter((asset) => asset.inGame === inGame).map((asset) => `  ${asset.path}  ${asset.kind}  ${size(asset.size)}`);
             return lines.length ? [`${title} (${lines.length}):`, ...lines] : [];
@@ -663,6 +671,7 @@ export function projectModule(): EngineModule {
     return {
       stop: async () => {
         clearInterval(uploadSweep);
+        watching.close();
         await Promise.all(noting);
         await registry.flush();
         ProjectRegistry.release(home);
