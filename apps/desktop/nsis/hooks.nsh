@@ -44,28 +44,6 @@ Var OmgDesktopWasRunning
   ${If} $0 = 2
     StrCpy $OmgDesktopWasRunning "1"
   ${EndIf}
-
-  # compat: since 0.0.0-beta.6, remove from 0.1.0 and 2027-06-01. Uninstall legacy Electron OhMyGame before installing the new one.
-  ReadRegStr $0 HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\02bcc9af-3963-57aa-9c5c-41dea4f96551" "QuietUninstallString"
-  ${If} $0 == ""
-    ReadRegStr $0 HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\02bcc9af-3963-57aa-9c5c-41dea4f96551" "UninstallString"
-    ${If} $0 != ""
-      StrCpy $0 '$0 /S'
-    ${EndIf}
-  ${EndIf}
-  ${If} $0 != ""
-    nsExec::Exec '$0'
-    Pop $0
-    StrCpy $1 0
-    ${DoWhile} $1 < 60
-      ReadRegStr $2 HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\02bcc9af-3963-57aa-9c5c-41dea4f96551" "UninstallString"
-      ${If} $2 == ""
-        ${ExitDo}
-      ${EndIf}
-      Sleep 250
-      IntOp $1 $1 + 1
-    ${Loop}
-  ${EndIf}
 !macroend
 
 !macro NSIS_HOOK_POSTINSTALL
@@ -83,6 +61,10 @@ Var OmgDesktopWasRunning
     Pop $0
     RMDir /r "$LOCALAPPDATA\omg"
     !insertmacro OMG_EDIT_PATH "remove" "$LOCALAPPDATA\omg\bin"
+    System::Call 'kernel32::SetEnvironmentVariableW(w "OMG_LEGACY_SHORTCUT", w "$SMPROGRAMS\OhMyGame.lnk")'
+    System::Call 'kernel32::SetEnvironmentVariableW(w "OMG_LEGACY_TARGET", w "$LOCALAPPDATA\omg\bin\omg-desktop.exe")'
+    nsExec::Exec 'powershell.exe -NoProfile -NonInteractive -WindowStyle Hidden -Command "if (Test-Path -LiteralPath $$env:OMG_LEGACY_SHORTCUT) { $$t = (New-Object -ComObject WScript.Shell).CreateShortcut($$env:OMG_LEGACY_SHORTCUT).TargetPath; if ($$t -and $$t.Equals($$env:OMG_LEGACY_TARGET, \"OrdinalIgnoreCase\")) { Remove-Item -LiteralPath $$env:OMG_LEGACY_SHORTCUT -Force -ErrorAction SilentlyContinue } }"'
+    Pop $0
   ${EndIf}
 
   ; Silent update restart: reopen desktop app if it was running, else restart engine for CLI/browser users.

@@ -146,7 +146,7 @@ describe("applying an update", () => {
     ]);
   });
 
-  test.runIf(process.platform === "win32")("an install Windows' NSIS installer made downloads and verifies the setup .exe into temp", async () => {
+  test.runIf(process.platform === "win32")("an install Windows' NSIS installer made downloads and verifies the setup .exe beside the install", async () => {
     writeFileSync(path.join(root, "uninstall.exe"), "");
     expect(bySetup(root)).toBe(true);
     const offer = (bytes: string, damage = false) => {
@@ -159,16 +159,22 @@ describe("applying an update", () => {
     await expect(stageUpdate(root, release)).rejects.toMatchObject({ code: "failed", message: expect.stringContaining("SHA-256 doesn't match") });
     offer("the installer");
     const staged = await stageUpdate(root, release);
+    expect(staged.version).toBe("0.2.0");
+    expect(path.dirname(staged.folder)).toBe(path.dirname(root));
+    expect(readFileSync(path.join(staged.folder, "setup.exe"), "utf8")).toBe("the installer");
+    expect(findStaged(root)).toEqual(staged);
+    // Nothing in the install changed yet, and staging stayed beside `root` rather than in global temp.
+    expect(readFileSync(path.join(root, "lib", "omg", "VERSION"), "utf8")).toBe("0.1.0\n");
+    // Once the updated version starts, the already-applied staged folder is cleaned up automatically.
+    writeFileSync(path.join(root, "lib", "omg", "VERSION"), "0.2.0\n");
+    process.env.OMG_NO_UPDATE_CHECK = "1";
+    const engine = await startEngine({ home: path.join(temp, "home-setup"), installRoot: root });
     try {
-      expect(staged.version).toBe("0.2.0");
-      expect(path.dirname(staged.folder)).toBe(path.join(os.tmpdir(), "OhMyGame Update"));
-      expect(readFileSync(path.join(staged.folder, "setup.exe"), "utf8")).toBe("the installer");
-      expect(findStaged(root)).toEqual(staged);
-      // Nothing beside the install changed yet.
-      expect(readFileSync(path.join(root, "lib", "omg", "VERSION"), "utf8")).toBe("0.1.0\n");
-      expect(readdirSync(path.dirname(root))).toEqual(["omg"]);
+      for (let i = 0; i < 40 && existsSync(staged.folder); i++) await new Promise((resolve) => setTimeout(resolve, 25));
+      expect(existsSync(staged.folder)).toBe(false);
     } finally {
-      rmSync(staged.folder, { recursive: true, force: true });
+      await engine.close();
+      delete process.env.OMG_NO_UPDATE_CHECK;
     }
   });
 });

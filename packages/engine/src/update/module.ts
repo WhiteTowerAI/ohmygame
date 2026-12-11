@@ -10,7 +10,6 @@ import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { createReadStream, createWriteStream, existsSync, readdirSync, readFileSync } from "node:fs";
 import { copyFile, mkdir, mkdtemp, readdir, rename, rm, rmdir, stat, writeFile } from "node:fs/promises";
-import os from "node:os";
 import path from "node:path";
 import { Readable, Transform } from "node:stream";
 import { pipeline } from "node:stream/promises";
@@ -51,8 +50,6 @@ export const packageName = () => `omg-${process.platform}-${process.arch === "x6
 export const setupName = (version: string) => `OhMyGame-${version}-win-x64-setup.exe`;
 /** Whether `root` was installed by the Windows installer (has `uninstall.exe`), so updates go through it. */
 export const bySetup = (root: string): boolean => process.platform === "win32" && existsSync(path.join(root, "uninstall.exe"));
-
-const setupStagingRoot = () => path.join(os.tmpdir(), "OhMyGame Update");
 
 /** Arguments for running Tauri's Windows NSIS installer silently from `omg update` (`/D=` must be last and unquoted; `/OMG_RESTART` avoids prefix-matching Tauri's `/R`). */
 export function setupUpdateArgs(root: string, options: { afterPid?: number; restart?: boolean } = {}): string[] {
@@ -181,13 +178,12 @@ export interface Staged {
   source?: string;
 }
 
-/** Downloads and checks the package and unpacks it beside `root` (or downloads the Windows installer to temp); nothing in `root` changes. */
+/** Downloads and checks the package and stages it beside `root` (unpacked for archives, or `setup.exe` for Windows installer copies); nothing in `root` changes. */
 export async function stageUpdate(root: string, source: string, signal?: AbortSignal, onProgress?: (fraction: number) => void): Promise<Staged> {
   const name = packageName();
   const fromSetup = bySetup(root);
-  // Beside the install so the swap is a rename on the same disk; temp for Windows installer runs.
-  const parent = fromSetup ? setupStagingRoot() : path.dirname(root);
-  if (fromSetup) await mkdir(parent, { recursive: true });
+  // Beside `root` (outside `$INSTDIR` for NSIS too), so swaps stay on the same disk and each install/test stays isolated.
+  const parent = path.dirname(root);
   // What an earlier update left: on Windows what it couldn't remove while it ran, or a download not put in place.
   for (const entry of await readdir(parent)) if (entry.startsWith(UPDATE_PREFIX)) await rm(path.join(parent, entry), { recursive: true, force: true }).catch(() => {});
   const folder = await mkdtemp(path.join(parent, UPDATE_PREFIX));
@@ -216,10 +212,10 @@ export async function stageUpdate(root: string, source: string, signal?: AbortSi
   }
 }
 
-/** A whole download an earlier engine left beside `root` (or in temp for Windows installer installs), to put in place without downloading it again. */
+/** A whole download an earlier engine left beside `root`, to put in place without downloading it again. */
 export function findStaged(root: string): Staged | undefined {
   const fromSetup = bySetup(root);
-  const parent = fromSetup ? setupStagingRoot() : path.dirname(root);
+  const parent = path.dirname(root);
   if (!existsSync(parent)) return undefined;
   const name = packageName();
   for (const entry of readdirSync(parent)) {
@@ -243,13 +239,14 @@ export function findStaged(root: string): Staged | undefined {
 }
 
 /** Puts a staged package in `root`'s place (or launches the Windows installer for installer-managed copies). Returns the version installed. */
-export async function installStaged(root: string, staged: Staged, options: { afterPid?: number; restart?: boolean } = {}): Promise<string> {
+export async function installStaged(root: string, staged: Staged, options: { afterPid?: number; restart?: boolean; home?: string } = {}): Promise<string> {
   if (bySetup(root)) {
     const setup = path.join(staged.folder, "setup.exe");
     if (!existsSync(setup)) throw new EngineError("failed", "The downloaded update is gone; download it again.");
+    const env = options.home ? { ...process.env, OMG_HOME: options.home } : process.env;
     await new Promise<void>((resolve, reject) => {
       // `windowsVerbatimArguments` keeps NSIS's trailing `/D=<root>` unquoted even when `root` contains spaces.
-      const child = spawn(setup, setupUpdateArgs(root, options), { detached: true, stdio: "ignore", windowsHide: true, windowsVerbatimArguments: true });
+      const child = spawn(setup, setupUpdateArgs(root, options), { detached: true, stdio: "ignore", windowsHide: true, windowsVerbatimArguments: true, env });
       child.once("error", reject);
       child.once("spawn", () => {
         child.unref();
@@ -301,6 +298,7 @@ async function move(from: string, to: string): Promise<void> {
 export function updateEntries(options: {
   config: Config;
   root: string | undefined;
+  home?: string;
   stop: () => void;
   log: (message: string) => void;
   /** How many calls other than `self` are running: the update waits for them before it swaps the package. */
@@ -320,9 +318,12 @@ export function updateEntries(options: {
   };
   let available: string | undefined;
   let foundSource: string | undefined;
-  // A download an earlier run of the engine made and didn't put in place.
+  // A download an earlier run of the engine made and didn't put in place; once applied, reclaim it.
   let staged = root ? findStaged(root) : undefined;
-  if (staged && !newer(staged.version, current)) staged = undefined;
+  if (staged && !newer(staged.version, current)) {
+    void rm(staged.folder, { recursive: true, force: true }).catch(() => {});
+    staged = undefined;
+  }
   let installing = false;
   let autoDownload: AbortController | undefined;
   let autoPromise: Promise<void> | undefined;
@@ -455,7 +456,7 @@ export function updateEntries(options: {
         let version: string;
         const managedBySetup = bySetup(root);
         try {
-          version = await installStaged(root, staged!, managedBySetup ? { afterPid: process.pid, restart: true } : {});
+          version = await installStaged(root, staged!, managedBySetup ? { afterPid: process.pid, restart: true, ...(options.home ? { home: options.home } : {}) } : {});
         } catch (cause) {
           options.hold(undefined);
           throw cause;
@@ -483,7 +484,7 @@ export function updateEntries(options: {
       if (staged.source && !sources().includes(staged.source)) return;
       installing = true;
       try {
-        const version = await installStaged(root, staged, bySetup(root) ? { afterPid: process.pid, restart: false } : {});
+        const version = await installStaged(root, staged, bySetup(root) ? { afterPid: process.pid, restart: false, ...(options.home ? { home: options.home } : {}) } : {});
         staged = undefined;
         available = undefined;
         options.log(`auto-update installed omg ${version} on exit`);

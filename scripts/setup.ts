@@ -13,7 +13,7 @@ import { parseArgs } from "node:util";
 
 const repo = path.resolve(import.meta.dirname, "..");
 const desktopDir = path.join(repo, "apps", "desktop");
-const TAURI_CLI_SPEC = "@tauri-apps/cli@2.13.0";
+const tauriCli = path.join(repo, "node_modules", "@tauri-apps", "cli", "tauri.js");
 
 export const setupName = (version: string) => `OhMyGame-${version}-win-x64-setup.exe`;
 
@@ -59,8 +59,9 @@ export function buildSetup(options: { packageDir: string; outDir: string; versio
   rmSync(nsisOut, { recursive: true, force: true });
 
   try {
-    const args = ["x", TAURI_CLI_SPEC, "bundle", "--bundles", "nsis", "--ci", "--no-binary-patching", ...(signCmd ? [] : ["--no-sign"]), "--config", configPath];
-    const result = spawnSync("bun", args, { cwd: desktopDir, stdio: "inherit" });
+    if (!existsSync(tauriCli)) throw new Error(`Missing ${tauriCli}. Run \`bun install\` first.`);
+    const args = [tauriCli, "bundle", "--bundles", "nsis", "--ci", "--no-binary-patching", ...(signCmd ? [] : ["--no-sign"]), "--config", configPath];
+    const result = spawnSync(process.execPath, args, { cwd: desktopDir, stdio: "inherit" });
     if (result.status !== 0) throw new Error(`tauri bundle failed (${result.status ?? result.signal ?? "unknown"})`);
 
     const built = existsSync(nsisOut) ? readdirSync(nsisOut).find((file) => file.endsWith("-setup.exe")) : undefined;

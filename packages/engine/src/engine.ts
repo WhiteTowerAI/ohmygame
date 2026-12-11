@@ -108,6 +108,7 @@ export async function startEngine(options: EngineOptions): Promise<RunningEngine
   const updates = updateEntries({
     config,
     root,
+    home,
     stop: () => void close(),
     log,
     others: (self) => othersRunning(jobs, self),
