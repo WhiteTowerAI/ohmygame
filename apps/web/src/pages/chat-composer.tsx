@@ -243,17 +243,26 @@ export function Composer({ state, busy, blocked, placeholder, focus, picks, asks
       setSending(false);
       return;
     }
+    // `/plan [prompt]`: toggles plan mode when bare, or sends the prompt as a plan-mode turn.
+    const planCommand = state.plans ? /^\/plan(?:\s+([\s\S]*))?$/i.exec(message) : null;
+    if (planCommand && !planCommand[1]?.trim()) {
+      state.setPlanning(!state.planning);
+      setText("");
+      setNotice(undefined);
+      return;
+    }
     // A style is read from the pictures selected on the open canvas.
     if (savingSkill === "style" && !carried?.nodes.length) return setNotice(t("chat.stylePictures"));
     // `/save-skill [notes]`: works even if typed directly after dismissing the / menu.
-    const saveSkillCommand = !savingSkill ? /^\/save-skill(?:\s+([\s\S]*))?$/i.exec(message) : null;
-    const outgoing = saveSkillCommand ? saveSkillCommand[1]?.trim() || SAVE_SKILL_TEXT : message;
+    const saveSkillCommand = !savingSkill && !planCommand ? /^\/save-skill(?:\s+([\s\S]*))?$/i.exec(message) : null;
+    const outgoing = planCommand ? planCommand[1]!.trim() : saveSkillCommand ? saveSkillCommand[1]?.trim() || SAVE_SKILL_TEXT : message;
+    const sendPlan = state.planning || Boolean(planCommand);
     setSending(true);
     try {
       const elements = picks?.list ?? [];
       // Files go up first (PUT /v1/uploads); the message takes them from there.
       const files = await Promise.all(attached.map(async (each) => ({ path: await upload(each.file, each.file.name), name: each.file.name })));
-      await state.send(outgoing, await Promise.all(pictures.map((picture) => dataUrl(picture.file))), carried, elements, Boolean(savingSkill || saveSkillCommand), state.planning, files, { ...(savingSkill === "style" ? { style: true } : {}), ...(asks?.document ? { document: asks.document.id } : {}) });
+      await state.send(outgoing, await Promise.all(pictures.map((picture) => dataUrl(picture.file))), carried, elements, Boolean(savingSkill || saveSkillCommand), sendPlan, files, { ...(savingSkill === "style" ? { style: true } : {}), ...(asks?.document ? { document: asks.document.id } : {}) });
       picks?.sent(elements);
       if (asks?.document) asks.dropDocument();
       setSavingSkill(false);
@@ -337,7 +346,7 @@ export function Composer({ state, busy, blocked, placeholder, focus, picks, asks
 
   return (
     <div className="composer">
-      {busy ? <TodoProgress todos={turnTodos(state.items)} /> : <ContextFull items={state.items} onCompact={() => void state.send("/compact").catch(() => {})} />}
+      {busy ? <TodoProgress todos={turnTodos(state.items)} /> : <ContextFull items={state.items} canCompact={state.canCompact} onCompact={() => void state.send("/compact").catch(() => {})} />}
       <ScheduledMessages
         items={state.later}
         onEdit={(item) => {
@@ -894,8 +903,8 @@ function turnTodos(items: ChatItem[]): ChatTodo[] | undefined {
 /** How full the context is past which the box offers to compact it: agents compact by themselves later, mid-task. */
 const CONTEXT_FULL = 0.8;
 
-/** Only once the last turn left the context nearly full: how full, and Compact, at a moment the person picks. */
-function ContextFull({ items, onCompact }: { items: ChatItem[]; onCompact: () => void }) {
+/** Only once the last turn left the context nearly full: how full, and Compact when the agent supports it. */
+function ContextFull({ items, canCompact, onCompact }: { items: ChatItem[]; canCompact: boolean; onCompact: () => void }) {
   const last = items.findLast((item) => item.kind === "usage" || item.kind === "user");
   const context = last?.kind === "usage" ? last.usage.context : undefined;
   if (!context || context.used / context.window < CONTEXT_FULL) return null;
@@ -904,11 +913,13 @@ function ContextFull({ items, onCompact }: { items: ChatItem[]; onCompact: () =>
       <div className="message-queue-row">
         <Layers3 className="message-queue-marker" size="xs" aria-hidden="true" />
         <span className="message-queue-text">{t("chat.contextFull", { percent: Math.min(100, Math.round((context.used / context.window) * 100)) })}</span>
-        <div className="message-queue-actions is-shown">
-          <button type="button" onClick={onCompact} title={t("chat.compactHint")}>
-            <span>{t("chat.compact")}</span>
-          </button>
-        </div>
+        {canCompact ? (
+          <div className="message-queue-actions is-shown">
+            <button type="button" onClick={onCompact} title={t("chat.compactHint")}>
+              <span>{t("chat.compact")}</span>
+            </button>
+          </div>
+        ) : null}
       </div>
     </div>
   );

@@ -185,7 +185,7 @@ afterAll(() => {
 });
 
 type Turn = { chat: ChatSummary; items: ChatItem[] };
-const send = async (text: string) => (await client.run("chat_send", { text })).data as Turn;
+const send = async (text: string, extra?: Record<string, unknown>) => (await client.run("chat_send", { text, ...extra })).data as Turn;
 /** The items as "kind:text", without the usage line that ends each turn (the usage test reads those). */
 const texts = (items: ChatItem[]) => items.filter((item) => item.kind !== "usage").map((item) => `${item.kind}:${"text" in item ? item.text : "title" in item ? item.title : ""}`);
 /** What a call that fails says. */
@@ -891,10 +891,8 @@ describe("Pi", () => {
       { id: "fake/fake-1", title: "Fake One", description: "fake", default: true },
       { id: "fake/fake-2", title: "Fake Two", description: "fake", efforts: ["off", "minimal", "low", "medium", "high"], defaultEffort: "medium" },
     ]);
-    // The page offers to send a message into a turn only for agents that take one.
-    expect(((await client.run("chats")).data as { agents: unknown[] }).agents).toEqual([{ name: "pi", title: "Pi", installed: true, default: true, steers: true }]);
-    // Pi has no plan mode: a message in it is refused before a chat starts.
-    expect(await client.run("chat_send", { text: "plan it", plan: true }).catch((cause: EngineCallError) => cause.body)).toMatchObject({ code: "invalid_input", message: "Pi has no plan mode; Claude Code and Codex do." });
+    // The page offers to send a message into a turn and plan mode for Pi.
+    expect(((await client.run("chats")).data as { agents: unknown[] }).agents).toEqual([{ name: "pi", title: "Pi", installed: true, default: true, steers: true, plans: true }]);
     await client.run("chat_start", { agent: "pi", model: "fake/fake-2" });
     expect(texts((await send("which model")).items).at(-1)).toBe("agent:Model: fake-2");
     expect(texts(((await client.run("chat_send", { text: "which model now", model: "fake/fake-1" })).data as Turn).items).at(-1)).toBe("agent:Model: fake-1");
@@ -979,7 +977,7 @@ describe("Pi", () => {
   test("replies and steps stream in, a turn reports what it spent, and a new process resumes its session", async () => {
     const first = await send("hello");
     expect(texts(first.items)).toEqual(["user:hello", "agent:You said: hello"]);
-    expect(usages(first.items)).toEqual([{ input: 200, cacheRead: 800, cacheWrite: 0, output: 50 }]);
+    expect(usages(first.items)).toEqual([expect.objectContaining({ input: 200, cacheRead: 800, cacheWrite: 0, output: 50 })]);
     const session = sessionOf(first.chat.id);
     expect(session).toMatch(/^[0-9a-f-]{36}$/);
     // Its sessions are in the engine's folder, not the person's ~/.pi.
@@ -989,7 +987,7 @@ describe("Pi", () => {
     expect(readFileSync(path.join(project, "notes.txt"), "utf8")).toBe("hi\n");
     // Pi keeps nothing of its own in the project.
     expect(readdirSync(project).sort()).toEqual([".ohmygame", "notes.txt", "ohmygame.json"]);
-    expect(usages((await send("hello")).items)).toEqual([{ input: 200, cacheRead: 800, cacheWrite: 0, output: 50 }]);
+    expect(usages((await send("hello")).items)).toEqual([expect.objectContaining({ input: 200, cacheRead: 800, cacheWrite: 0, output: 50 })]);
 
     // A new engine starts a new Pi, which picks the conversation up where it was.
     await engine.close();
@@ -1072,12 +1070,15 @@ describe("Pi", () => {
     const { commands } = (await client.run("chat_commands", { agent: "pi" })).data as { commands: { name: string }[] };
     // With the person's own Skills (~/.agents/skills) too, which this computer may have.
     // OhMyGame's own Skill comes with it, with no setup step.
-    expect(commands).toEqual(expect.arrayContaining([{ name: "greet", description: "Greets someone" }, { name: "skill:wave", description: "Waves back" }, expect.objectContaining({ name: "skill:ohmygame" })]));
+    expect(commands).toEqual(expect.arrayContaining([expect.objectContaining({ name: "compact" }), { name: "greet", description: "Greets someone" }, { name: "skill:wave", description: "Waves back" }, expect.objectContaining({ name: "skill:ohmygame" })]));
     expect(commands.filter((command) => ["mcp", "llama"].includes(command.name))).toEqual([]);
     // Pi expands them before the model sees the message.
     expect(texts((await send("/greet Ada")).items).at(-1)).toBe("agent:You said: Say hello to Ada politely.");
     await send("/skill:wave");
     expect(JSON.stringify(model.requests.at(-1)!.messages.at(-1))).toContain("Wave back.");
+    // Plan mode on Pi produces a plan item and leaves workspace files unchanged.
+    const planned = (await client.run("chat_send", { text: "plan the boss", plan: true })).data as Turn;
+    expect(planned.items.find((item) => item.kind === "plan")).toMatchObject({ kind: "plan", text: expect.stringContaining("plan the boss") });
   });
 
   test("its extension asks about commands and edits outside the project; always lasts the chat", async () => {
@@ -1345,25 +1346,25 @@ describe("ACP agent", () => {
     await client.run("chat_models", { agent: "fake" });
     expect(requests("session/set_config_option")).toEqual([]);
 
-    await client.run("chat_start", { agent: "fake" });
-    expect(texts((await send("which model")).items).at(-1)).toBe("agent:Model: fake-fast");
+    const second = (await client.run("chat_start", { agent: "fake" })).data as ChatSummary;
+    expect(texts((await send("which model", { chat: second.id })).items).at(-1)).toBe("agent:Model: fake-fast");
     expect(requests("session/set_config_option")).toEqual([{ method: "session/set_config_option", params: { sessionId: expect.any(String), configId: "model", value: "fake-fast" } }]);
-    expect(texts((await send("which model again")).items).at(-1)).toBe("agent:Model: fake-fast");
+    expect(texts((await send("which model again", { chat: second.id })).items).at(-1)).toBe("agent:Model: fake-fast");
     expect(requests("session/set_config_option").length).toBe(1);
 
-    await client.run("chat_start", { agent: "fake", model: "fake-fast" });
-    expect(texts((await send("which model")).items).at(-1)).toBe("agent:Model: fake-fast");
+    const third = (await client.run("chat_start", { agent: "fake", model: "fake-fast" })).data as ChatSummary;
+    expect(texts((await send("which model", { chat: third.id })).items).at(-1)).toBe("agent:Model: fake-fast");
     expect(requests("session/set_config_option").length).toBe(2);
     const sessionId = requests("session/set_config_option").at(-1)!.params.sessionId;
 
     await engine.close();
     await start();
-    expect(texts((await send("which model")).items).at(-1)).toBe("agent:Model: fake-fast");
+    expect(texts((await send("which model", { chat: third.id })).items).at(-1)).toBe("agent:Model: fake-fast");
     expect(requests("session/resume")).toEqual([{ method: "session/resume", params: expect.objectContaining({ sessionId }) }]);
     const modelRequests = requests("session/set_config_option");
     expect(modelRequests).toHaveLength(3);
     expect(modelRequests.at(-1)?.params).toEqual({ sessionId, configId: "model", value: "fake-fast" });
-    expect(texts((await send("which model again")).items).at(-1)).toBe("agent:Model: fake-fast");
+    expect(texts((await send("which model again", { chat: third.id })).items).at(-1)).toBe("agent:Model: fake-fast");
     expect(requests("session/set_config_option").length).toBe(3);
   });
 
@@ -1465,10 +1466,23 @@ describe("ACP agent", () => {
     }
   });
 
-  test("a turn reports the tokens the agent says it used and its share of the session's cost", async () => {
+  test("a turn reports the tokens, context fullness, and cost; elicitation/create becomes a questions card", async () => {
     await client.run("chat_start", { agent: "fake" });
-    expect(usages((await send("hello")).items)).toEqual([{ input: 200, cacheRead: 800, cacheWrite: 0, output: 50, costUsd: 0.01 }]);
-    expect(usages((await send("hello again")).items)).toEqual([{ input: 200, cacheRead: 800, cacheWrite: 0, output: 50, costUsd: expect.closeTo(0.01, 5) }]);
+    expect(usages((await send("hello")).items)).toEqual([{ input: 200, cacheRead: 800, cacheWrite: 0, output: 50, costUsd: 0.01, context: { used: 1000, window: 200_000 } }]);
+    expect(usages((await send("hello again")).items)).toEqual([{ input: 200, cacheRead: 800, cacheWrite: 0, output: 50, costUsd: expect.closeTo(0.01, 5), context: { used: 2000, window: 200_000 } }]);
+
+    const asked = await sendAndAsk("ask questions", "questions");
+    expect(asked.question).toMatchObject({ kind: "questions", questions: [{ id: "q1", question: "Which art style?", other: true, options: [{ label: "(Recommended) Pixel art" }, { label: "Hand-drawn" }] }] });
+    await client.run("chat_answer", { question: asked.question.id, answers: { q1: ["Hand-drawn"] } });
+    expect(await asked.finish()).toContain('Elicited: {"action":"accept","content":{"q1":"2"}}');
+
+    const custom = await sendAndAsk("ask questions again", "questions");
+    await client.run("chat_answer", { question: custom.question.id, answers: { q1: ["Voxel"] } });
+    expect(await custom.finish()).toContain('Elicited: {"action":"accept","content":{"q1_other":"Voxel"}}');
+
+    const skipped = await sendAndAsk("ask questions once more", "questions");
+    await client.run("chat_answer", { question: skipped.question.id, skip: true });
+    expect(await skipped.finish()).toContain('Elicited: {"action":"cancel"}');
   });
 
   test("stopping cancels the turn; a crash is told in the chat and the next message starts it again", async () => {

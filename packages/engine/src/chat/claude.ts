@@ -7,7 +7,7 @@ import { killProgram, spawnProgram, type Message, readRecords } from "../core/pr
 import { type McpForAgent, mcpServersObject, mcpVariables } from "../mcp/module.ts";
 import { gatewayAccess, isOwnModel, ownModels, relayModel } from "../gateway/module.ts";
 import type { ChildProcess } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { stageSkills } from "../skills/library.ts";
@@ -394,6 +394,14 @@ class ClaudeSession {
   #sends = 0;
   /** The last request's prompt and reply, in tokens, and its model: how full the context is. */
   #request: { prompt: number; output: number; model?: string } = { prompt: 0, output: 0 };
+  /** Accumulated assistant text and verified written markdown plan path for `ExitPlanMode` calls that omit `input.plan`. */
+  #lastText = "";
+  #planFile: string | undefined;
+  readonly #pendingPlanWrites = new Map<string, string>();
+  /** Tasks created/updated via Claude Code's newer `TaskCreate`/`TaskUpdate` tools, committed once `tool_result` succeeds. */
+  readonly #tasks = new Map<string, { content: string; status: "pending" | "in_progress" | "completed" }>();
+  readonly #pendingTasks = new Map<string, { kind: "create" | "update"; input: Message }>();
+  #taskSeq = 0;
   /** This turn's API error was that it isn't signed in. */
   #signedOut = false;
   #requests = 0;
@@ -417,6 +425,11 @@ class ClaudeSession {
     this.#busy = true;
     this.#stopping = false;
     this.#sends++;
+    this.#request = { prompt: 0, output: 0 };
+    this.#lastText = "";
+    this.#planFile = undefined;
+    this.#pendingPlanWrites.clear();
+    this.#pendingTasks.clear();
     // Claude Code takes requests in order, so the turn runs on the new model.
     if (message.model && message.model !== this.#model) {
       this.#model = message.model;
@@ -466,6 +479,7 @@ class ClaudeSession {
     switch (message.type) {
       case "system":
         if (message.subtype === "init" && typeof message.session_id === "string") this.#sink.session(message.session_id);
+        if (message.subtype === "compact_boundary") this.#request = { prompt: 0, output: 0 };
         return;
       case "stream_event": {
         const event = message.event ?? {};
@@ -474,6 +488,7 @@ class ClaudeSession {
         if (event.type === "message_delta" && count(event.usage?.output_tokens)) this.#request.output = count(event.usage.output_tokens);
         if (event.type === "content_block_delta" && event.delta?.type === "text_delta") {
           this.#streamed.add(this.#message);
+          this.#lastText += String(event.delta.text ?? "");
           this.#sink.text(`${this.#message}:${event.index}`, event.delta.text);
         }
         return;
@@ -493,13 +508,32 @@ class ClaudeSession {
         const content: Message[] = Array.isArray(message.message?.content) ? message.message.content : [];
         content.forEach((block, index) => {
           // Without partial messages, the whole text arrives here only.
-          if (block.type === "text" && block.text && !this.#streamed.has(message.message?.id)) this.#sink.text(`${message.message?.id}:${index}`, block.text);
+          if (block.type === "text" && block.text && !this.#streamed.has(message.message?.id)) {
+            this.#lastText += String(block.text);
+            this.#sink.text(`${message.message?.id}:${index}`, block.text);
+          }
+          // Sync Claude Code's self-initiated `EnterPlanMode` so the next non-plan turn restores permission mode.
+          if (block.type === "tool_use" && block.name === "EnterPlanMode") {
+            this.#mode = "plan";
+            return;
+          }
           // The plan it proposes in plan mode is an item of its own; `#answer` refuses the switch out of plan mode.
-          if (block.type === "tool_use" && block.name === PLAN_TOOL && typeof block.input?.plan === "string") this.#sink.plan?.(block.id, block.input.plan);
-          // Its to-do list is the turn's progress, one item a turn.
-          else if (block.type === "tool_use" && block.name === "TodoWrite") this.#sink.todos?.(`todos-${this.#sends}`, todoList(block.input?.todos, "content"));
-          // Its questions show as their own card (`#answer`), not as a tool call.
-          else if (block.type === "tool_use" && block.name !== QUESTION_TOOL) {
+          if (block.type === "tool_use" && block.name === PLAN_TOOL) {
+            const inline = typeof block.input?.plan === "string" && block.input.plan.trim() ? block.input.plan : undefined;
+            const fromFile = !inline && this.#planFile ? readClaudePlanFile(this.#planFile, this.#cwd) : undefined;
+            const text = inline ?? fromFile ?? (this.#lastText.trim() || undefined);
+            if (text) this.#sink.plan?.(block.id, text);
+            return;
+          }
+          // Its to-do list is the turn's progress, one item a turn (TodoWrite or newer TaskCreate/TaskUpdate).
+          if (block.type === "tool_use" && block.name === "TodoWrite") {
+            this.#sink.todos?.(`todos-${this.#sends}`, todoList(block.input?.todos, "content"));
+          } else if (block.type === "tool_use" && (block.name === "TaskCreate" || block.name === "TaskUpdate")) {
+            this.#pendingTasks.set(block.id, { kind: block.name === "TaskCreate" ? "create" : "update", input: (block.input ?? {}) as Message });
+          } else if (block.type === "tool_use" && block.name !== QUESTION_TOOL) {
+            if (this.#mode === "plan" && block.name === "Write" && typeof block.input?.file_path === "string" && /\.md$/i.test(block.input.file_path)) {
+              this.#pendingPlanWrites.set(block.id, block.input.file_path);
+            }
             const title = describeTool(block.name, block.input ?? {}, this.#cwd);
             const step = toolStep(block.name, block.input ?? {}, this.#cwd);
             this.#tools.set(block.id, { title, step });
@@ -510,12 +544,24 @@ class ClaudeSession {
       }
       case "user": {
         const content: Message[] = Array.isArray(message.message?.content) ? message.message.content : [];
-        for (const block of content)
-          if (block.type === "tool_result" && this.#tools.has(block.tool_use_id)) {
+        for (const block of content) {
+          if (block.type !== "tool_result") continue;
+          const pendingPlan = this.#pendingPlanWrites.get(block.tool_use_id);
+          if (pendingPlan) {
+            this.#pendingPlanWrites.delete(block.tool_use_id);
+            if (!block.is_error) this.#planFile = pendingPlan;
+          }
+          const pendingTask = this.#pendingTasks.get(block.tool_use_id);
+          if (pendingTask) {
+            this.#pendingTasks.delete(block.tool_use_id);
+            if (!block.is_error) this.#commitTask(pendingTask.kind, pendingTask.input, resultText(block.content));
+          }
+          if (this.#tools.has(block.tool_use_id)) {
             const { title, step } = this.#tools.get(block.tool_use_id)!;
             this.#tools.delete(block.tool_use_id);
             this.#sink.tool(block.tool_use_id, title, block.is_error ? "failed" : "done", resultText(block.content) || undefined, step);
           }
+        }
         return;
       }
       case "rate_limit_event":
@@ -572,6 +618,26 @@ class ClaudeSession {
     }
   }
 
+  #commitTask(kind: "create" | "update", input: Message, result: string): void {
+    if (kind === "create") {
+      const fromResult = /Task\s+#?([a-z0-9_-]+)/i.exec(result)?.[1];
+      const taskId = fromResult ?? (typeof input.id === "string" && input.id ? input.id : String(++this.#taskSeq));
+      const label = typeof input.subject === "string" && input.subject.trim() ? input.subject.trim() : typeof input.description === "string" ? input.description.trim() : "";
+      if (label) this.#tasks.set(taskId, { content: label, status: "pending" });
+    } else {
+      const taskId = typeof input.taskId === "string" ? input.taskId : typeof input.id === "string" ? input.id : "";
+      if (!taskId) return;
+      if (input.status === "deleted") this.#tasks.delete(taskId);
+      else {
+        const existing = this.#tasks.get(taskId);
+        const nextStatus = input.status === "completed" || input.status === "in_progress" || input.status === "pending" ? input.status : (existing?.status ?? "pending");
+        const nextContent = typeof input.subject === "string" && input.subject.trim() ? input.subject.trim() : existing?.content;
+        if (nextContent) this.#tasks.set(taskId, { content: nextContent, status: nextStatus });
+      }
+    }
+    this.#sink.todos?.(`todos-${this.#sends}`, todoList([...this.#tasks.values()], "content"));
+  }
+
   async #answer(message: Message): Promise<void> {
     const request: Message = message.request ?? {};
     const reply = (response: Message) => this.#process.write({ type: "control_response", response: { subtype: "success", request_id: message.request_id, response } });
@@ -606,6 +672,30 @@ class ClaudeSession {
     if (answer === "no") return reply({ behavior: "deny", message: "The person said no." });
     const updatedPermissions = answer === "always" && Array.isArray(request.permission_suggestions) && request.permission_suggestions.length ? request.permission_suggestions : undefined;
     reply({ behavior: "allow", updatedInput: input, ...(updatedPermissions ? { updatedPermissions } : {}) });
+  }
+}
+
+/** Reads a verified non-symlink markdown plan file confined to `~/.claude/plans` or the project folder. */
+function readClaudePlanFile(filePath: string, cwd: string): string | undefined {
+  if (!/\.md$/i.test(filePath) || !existsSync(filePath)) return undefined;
+  try {
+    const info = lstatSync(filePath);
+    if (!info.isFile() || info.isSymbolicLink() || info.size === 0 || info.size > 65_536) return undefined;
+    const real = realpathSync(filePath);
+    const allowedRoots = [cwd, path.join(os.homedir(), ".claude", "plans")];
+    const allowed = allowedRoots.some((root) => {
+      try {
+        const resolved = realpathSync(root);
+        return real === resolved || real.startsWith(`${resolved}${path.sep}`);
+      } catch {
+        return false;
+      }
+    });
+    if (!allowed) return undefined;
+    const text = readFileSync(real, "utf8").trim();
+    return text || undefined;
+  } catch {
+    return undefined;
   }
 }
 

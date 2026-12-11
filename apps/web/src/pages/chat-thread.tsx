@@ -10,7 +10,7 @@ import { fileUrl, isLocal, projectClient, useNow } from "../engine.ts";
 import { copyText } from "../clipboard.ts";
 import { ChangeCounts, DiffHunks, type FileDiff } from "../diff-view.tsx";
 import { language, t } from "../i18n.ts";
-import { ArrowLeft, ArrowLeftRight, ArrowRight, Box, ChatSquare, Check, ChevronRight, Copy, DangerCircle, FilePlus, FileText, Film, GitBranch, type IconComponent, InfoCircle, Layers3, Music2, Skill as SkillMark, MousePointer2, Pencil, RefreshCw, RotateCcw, Terminal, Trash2, X } from "../icons.ts";
+import { ArrowLeft, ArrowLeftRight, ArrowRight, Box, ChatSquare, Check, ChevronRight, ClipboardList, Copy, DangerCircle, FilePlus, FileText, Film, GitBranch, type IconComponent, InfoCircle, Layers3, Music2, Skill as SkillMark, MousePointer2, Pencil, RefreshCw, RotateCcw, Terminal, Trash2, X } from "../icons.ts";
 import { runningLine, stepLine, stepsSummary, type Tool, words } from "./steps.ts";
 import { Markdown } from "../markdown.tsx";
 import { Button, Input } from "../ui/index.ts";
@@ -158,8 +158,14 @@ export function Thread({ state, onOpenFile }: { state: ChatState; onOpenFile?: (
           </Button>
         </div>
       )}
-      {item.canvas || item.elements?.length || item.skill || item.document ? (
+      {item.plan || item.canvas || item.elements?.length || item.skill || item.document ? (
         <div className="user-message-contexts" aria-label={t("chat.context")}>
+          {item.plan ? (
+            <div className="user-message-context">
+              <ClipboardList size={12} />
+              <span>{t("permissionMode.plan")}</span>
+            </div>
+          ) : null}
           {item.skill ? (
             <div className="user-message-context">
               <SkillMark size={12} />
@@ -1003,14 +1009,15 @@ const drafts = new Map<string, { index: number; picked: ChatQuestionAnswers; own
  * The agent's questions with choices, as OhMyGame's questionnaire card: one at a time with previous and next, options
  * to pick (several where it takes them), "Answer manually" where it takes the person's own words, Skip and Submit.
  */
-export function Questions({ item, onAnswer, onHold }: { item: ChatItem & { kind: "questions" }; onAnswer: (item: string, answers: ChatQuestionAnswers | undefined) => Promise<boolean>; onHold?: (item: string) => void }) {
-  const [draft, setDraft] = useState(() => drafts.get(item.id) ?? { index: 0, picked: {}, own: {}, writing: {} });
+export function Questions({ chatId, item, onAnswer, onHold }: { chatId: string; item: ChatItem & { kind: "questions" }; onAnswer: (item: string, answers: ChatQuestionAnswers | undefined) => Promise<boolean>; onHold?: (item: string) => void }) {
+  const draftKey = `${chatId}:${item.id}`;
+  const [draft, setDraft] = useState(() => drafts.get(draftKey) ?? { index: 0, picked: {}, own: {}, writing: {} });
   const [sending, setSending] = useState(false);
   const update = (next: typeof draft) => {
     // Touching the card stops the recommended answers going in by themselves (chat.answerAfter).
     if (item.answerAt) onHold?.(item.id);
-    drafts.delete(item.id);
-    drafts.set(item.id, next);
+    drafts.delete(draftKey);
+    drafts.set(draftKey, next);
     while (drafts.size > MAX_DRAFTS) {
       const oldest = drafts.keys().next().value;
       if (oldest === undefined) break;
@@ -1018,22 +1025,23 @@ export function Questions({ item, onAnswer, onHold }: { item: ChatItem & { kind:
     }
     setDraft(next);
   };
-  const question = item.questions[draft.index];
-  if (!question) return null;
+  if (!item.questions.length) return null;
+  const index = Math.max(0, Math.min(draft.index, item.questions.length - 1));
+  const question = item.questions[index]!;
   const writing = (id: string) => draft.writing[id] || !item.questions.find((each) => each.id === id)!.options.length;
   const answerOf = (id: string): string[] => {
     const multiple = item.questions.find((each) => each.id === id)!.multiple;
     const own = draft.own[id]?.trim();
     if (!writing(id)) return draft.picked[id] ?? [];
-    return [...(multiple ? (draft.picked[id] ?? []) : []), ...(own ? [own] : [])];
+    return [...new Set([...(multiple ? (draft.picked[id] ?? []) : []), ...(own ? [own] : [])])];
   };
   const answered = (id: string) => answerOf(id).length > 0 && (!draft.writing[id] || Boolean(draft.own[id]?.trim()));
-  const last = draft.index === item.questions.length - 1;
+  const last = index === item.questions.length - 1;
   const send = async (skip: boolean) => {
     if (sending || (!skip && item.questions.some((each) => !answered(each.id)))) return;
     setSending(true);
     const ok = await onAnswer(item.id, skip ? undefined : Object.fromEntries(item.questions.map((each) => [each.id, answerOf(each.id)])));
-    if (ok) drafts.delete(item.id);
+    if (ok) drafts.delete(draftKey);
     else setSending(false);
   };
   const picked = draft.picked[question.id] ?? [];
@@ -1042,15 +1050,16 @@ export function Questions({ item, onAnswer, onHold }: { item: ChatItem & { kind:
     <section className="questionnaire-card" aria-label={t("questionnaire.label")}>
       <header>
         <div className="questionnaire-title">
+          {question.header ? <span className="questionnaire-header">{question.header}</span> : null}
           <strong>{question.question}</strong>
         </div>
         {item.questions.length > 1 ? (
           <div className="questionnaire-navigation">
-            <button type="button" disabled={sending || draft.index === 0} aria-label={t("questionnaire.previous")} onClick={() => update({ ...draft, index: draft.index - 1 })}>
+            <button type="button" disabled={sending || index === 0} aria-label={t("questionnaire.previous")} onClick={() => update({ ...draft, index: index - 1 })}>
               <ArrowLeft size="sm" />
             </button>
-            <span>{t("questionnaire.position", { current: draft.index + 1, total: item.questions.length })}</span>
-            <button type="button" disabled={sending || last} aria-label={t("questionnaire.next")} onClick={() => update({ ...draft, index: draft.index + 1 })}>
+            <span>{t("questionnaire.position", { current: index + 1, total: item.questions.length })}</span>
+            <button type="button" disabled={sending || last} aria-label={t("questionnaire.next")} onClick={() => update({ ...draft, index: index + 1 })}>
               <ArrowRight size="sm" />
             </button>
           </div>
@@ -1114,6 +1123,15 @@ export function Questions({ item, onAnswer, onHold }: { item: ChatItem & { kind:
             maxLength={2000}
             value={draft.own[question.id] ?? ""}
             onChange={(event) => update({ ...draft, own: { ...draft.own, [question.id]: event.target.value } })}
+            onKeyDown={(event) => {
+              if (isComposing(event) || event.key !== "Enter" || event.shiftKey) return;
+              event.preventDefault();
+              if (last) {
+                if (!item.questions.some((each) => !answered(each.id))) void send(false);
+              } else if (answered(question.id)) {
+                update({ ...draft, index: index + 1 });
+              }
+            }}
           />
         ) : null}
       </div>
@@ -1126,7 +1144,7 @@ export function Questions({ item, onAnswer, onHold }: { item: ChatItem & { kind:
           <Button
             size="sm"
             disabled={sending || (last ? item.questions.some((each) => !answered(each.id)) : !answered(question.id))}
-            onClick={() => (last ? void send(false) : update({ ...draft, index: draft.index + 1 }))}
+            onClick={() => (last ? void send(false) : update({ ...draft, index: index + 1 }))}
           >
             {last ? t("questionnaire.submitAll") : t("questionnaire.next")}
           </Button>

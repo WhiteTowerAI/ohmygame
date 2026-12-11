@@ -7635,6 +7635,12 @@ summary.work-summary:hover {
   min-width: 0;
   gap: 4px;
 }
+.questionnaire-header {
+  color: var(--color-text-tertiary);
+  font-size: var(--text-xs);
+  font-weight: var(--weight-medium);
+  letter-spacing: 0.02em;
+}
 .questionnaire-title > strong {
   min-width: 0;
   color: var(--color-text);

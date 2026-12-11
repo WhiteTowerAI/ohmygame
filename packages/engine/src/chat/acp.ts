@@ -3,10 +3,13 @@
 // own, which reach what ACP doesn't have (subscription windows, forking at a turn).
 import { spawnProgram, type Message } from "../core/process.ts";
 import type { ChildProcess } from "node:child_process";
+import { existsSync, lstatSync, readFileSync, realpathSync } from "node:fs";
 import { readFile } from "node:fs/promises";
+import os from "node:os";
 import path from "node:path";
 import { randomBytes } from "node:crypto";
-import type { ChatAnswer, ChatCommand, ChatModel, ChatPermissionMode, ChatStep, ChatUsage } from "@omg/protocol";
+import { fileURLToPath } from "node:url";
+import type { ChatAnswer, ChatCommand, ChatModel, ChatPermissionMode, ChatQuestion, ChatQuestionAnswers, ChatStep, ChatUsage } from "@omg/protocol";
 import type { AgentSpec } from "../plugins/manifest.ts";
 import { readSkill, stageSkills } from "../skills/library.ts";
 import { type AgentDriver, AgentProcess, type DriverSink, type StartOptions, type UserMessage, attachedNote, effortsOf, findProgram, imageType, isFound, programVersion, todoList, withInstructions } from "./driver.ts";
@@ -119,9 +122,13 @@ class AcpSession {
   /** The turn is in plan mode: its reply is the plan. */
   #planning = false;
   #planned = "";
+  /** A plan markdown file touched during a plan turn (e.g. external plan artifact), for fallback inlining. */
+  #planFile: string | undefined;
   /** The session's cost so far, as the agent last said it (usage_update), to tell a turn's. */
   #cost: { amount: number; currency: string } | undefined;
   #costBefore = 0;
+  /** Latest context-window fullness reported by `usage_update` (`used` / `size`). */
+  #context: ChatUsage["context"];
   /** Text items are split per turn and by tool calls, so no two turns or segments share an item id. */
   #segment = 0;
   #wroteText = false;
@@ -156,7 +163,11 @@ class AcpSession {
   }
 
   async #open(listing: boolean): Promise<void> {
-    const init = await this.#request("initialize", { protocolVersion: PROTOCOL_VERSION, clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false }, clientInfo: { name: "ohmygame", title: "OhMyGame", version: "1" } });
+    const init = await this.#request("initialize", {
+      protocolVersion: PROTOCOL_VERSION,
+      clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false, elicitation: { form: {} } },
+      clientInfo: { name: "ohmygame", title: "OhMyGame", version: "1" },
+    });
     this.#capabilities = init.agentCapabilities ?? {};
     const sessions: Message = this.#capabilities.sessionCapabilities ?? {};
     const params = { cwd: this.#start.cwd, mcpServers: listing ? [] : this.#mcpServers(), ...(sessions.additionalDirectories && this.#skillsFolder() ? { additionalDirectories: [this.#skillsFolder()] } : {}) };
@@ -334,6 +345,7 @@ class AcpSession {
         const ownPlan = message.plan ? await this.#applyMode("plan") : (await this.#applyMode(this.#permission), false);
         this.#planning = Boolean(message.plan);
         this.#planned = "";
+        this.#planFile = undefined;
         this.#costBefore = this.#cost?.amount ?? 0;
         const prompt = await this.#prompt(message, this.#planning && !ownPlan);
         // Stopped while the agent was starting or taking the settings: the message never goes.
@@ -365,7 +377,10 @@ class AcpSession {
         const usage = this.#usage(answer.usage);
         const withUsage = usage ? { usage } : {};
         if (reason === "cancelled" || this.#stopped) return this.#sink.ended({ stopped: true, ...withUsage });
-        if (this.#planning) this.#sink.plan?.(`${this.#prefix}-plan-${this.#segment}`, this.#planned);
+        if (this.#planning) {
+          const planText = resolveAcpPlanText(this.#planned, this.#planFile, this.#start.cwd);
+          this.#sink.plan?.(`${this.#prefix}-plan-${this.#segment}`, planText);
+        }
         if (reason === "refusal") return this.#sink.ended({ error: `${this.#spec.title} refused to go on.`, ...withUsage });
         if (reason === "max_tokens" || reason === "max_turn_requests") return this.#sink.ended({ error: `${this.#spec.title} stopped: it reached its limit for one turn.`, ...withUsage });
         this.#sink.ended(withUsage);
@@ -387,9 +402,16 @@ class AcpSession {
     const usage = (raw ?? {}) as Message;
     const count = (value: unknown) => (typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : 0);
     const cost = this.#cost?.currency === "USD" ? this.#cost.amount - this.#costBefore : undefined;
-    if (typeof usage.inputTokens !== "number" && cost === undefined) return undefined;
+    if (typeof usage.inputTokens !== "number" && cost === undefined && !this.#context) return undefined;
     const cacheRead = count(usage.cachedReadTokens);
-    return { input: Math.max(0, count(usage.inputTokens) - cacheRead), cacheRead, cacheWrite: count(usage.cachedWriteTokens), output: count(usage.outputTokens), ...(cost !== undefined && cost > 0 ? { costUsd: cost } : {}) };
+    return {
+      input: Math.max(0, count(usage.inputTokens) - cacheRead),
+      cacheRead,
+      cacheWrite: count(usage.cachedWriteTokens),
+      output: count(usage.outputTokens),
+      ...(cost !== undefined && cost > 0 ? { costUsd: cost } : {}),
+      ...(this.#context ? { context: this.#context } : {}),
+    };
   }
 
   async #prompt(message: UserMessage, planOnly: boolean): Promise<Message[]> {
@@ -437,9 +459,23 @@ class AcpSession {
     this.#process.settle(record.id, record.error ? Object.assign(new Error(String(record.error.message ?? "failed")), { code: record.error.code }) : undefined, record.result);
   }
 
-  /** The agent asks: only for permission, since this client offers no files, terminals or forms of its own. */
+  /** The agent asks: permission requests (`session/request_permission`) or structured form questions (`elicitation/create`). */
   async #answer(record: Message): Promise<void> {
     const reply = (result: Message) => this.#process.write({ jsonrpc: "2.0", id: record.id, result });
+    if (record.method === "elicitation/create") {
+      if (!this.#busy || this.#stopped) return reply({ action: "cancel" });
+      const params: Message = record.params ?? {};
+      const parsed = params.mode === "form" || params.requestedSchema ? acpElicitationQuestions(params.requestedSchema) : undefined;
+      if (!parsed) return reply({ action: "decline" });
+      let answers: ChatQuestionAnswers | undefined;
+      try {
+        answers = await this.#sink.questions(parsed.questions);
+      } catch {
+        answers = undefined;
+      }
+      if (this.#stopped || !answers) return reply({ action: "cancel" });
+      return reply({ action: "accept", content: parsed.encode(answers) });
+    }
     if (record.method !== "session/request_permission") return this.#process.write({ jsonrpc: "2.0", id: record.id, error: { code: -32601, message: `OhMyGame doesn't offer ${record.method}` } });
     const params: Message = record.params ?? {};
     const options: Message[] = Array.isArray(params.options) ? params.options : [];
@@ -485,6 +521,9 @@ class AcpSession {
         return;
       case "usage_update":
         if (typeof update.cost?.amount === "number" && typeof update.cost.currency === "string") this.#cost = { amount: update.cost.amount, currency: update.cost.currency };
+        if (typeof update.used === "number" && Number.isFinite(update.used) && typeof update.size === "number" && Number.isFinite(update.size) && update.size > 0) {
+          this.#context = { used: Math.max(0, update.used), window: update.size };
+        }
         return;
       case "available_commands_update":
         this.commands = (Array.isArray(update.availableCommands) ? update.availableCommands : []).flatMap((command: Message): ChatCommand[] =>
@@ -511,6 +550,9 @@ class AcpSession {
         const id = `${this.#prefix}-${this.#sends}-tool-${update.toolCallId}`;
         const known = this.#tools.get(id);
         const details = mergeTool(known, update);
+        // Structured questions shown via `elicitation/create` are already rendered as a Questions card.
+        if (details.name === "ask_question") return;
+        if (this.#planning && details.path && /\.md$/i.test(details.path)) this.#planFile = details.path;
         const described = describe(details, this.#start.cwd);
         // The reply goes on in an item of its own after any tool start or completion that follows text.
         if (!known || this.#wroteText) {
@@ -594,6 +636,137 @@ function acpPermissionKey(agentId: string, kind: string, details: ToolDetails, c
   if (details.path) return pathPermissionKey(agentId, kind || "file", details.path);
   const label = nonEmpty(details.name) ?? nonEmpty(details.title);
   return label ? `acp\0${agentId}\0${kind}\0${label}` : undefined;
+}
+
+/** Allowed root directories for inlining agent-authored markdown plan artifacts (never arbitrary local files or symlinks). */
+function isWithinRoot(file: string, root: string): boolean {
+  try {
+    const resolvedRoot = realpathSync(root);
+    return file === resolvedRoot || file.startsWith(`${resolvedRoot}${path.sep}`);
+  } catch {
+    return false;
+  }
+}
+
+/** Reads a small non-symlink markdown plan artifact (<= 64 KB) confined to authorized plan directories or the project. */
+function readPlanMarkdown(filePath: string, cwd: string): string | undefined {
+  if (!/\.md$/i.test(filePath) || !existsSync(filePath)) return undefined;
+  try {
+    const info = lstatSync(filePath);
+    if (!info.isFile() || info.isSymbolicLink() || info.size === 0 || info.size > 65_536) return undefined;
+    const real = realpathSync(filePath);
+    const allowedRoots = [cwd, path.join(os.homedir(), ".gemini", "antigravity-cli", "brain"), path.join(os.homedir(), ".claude", "plans")];
+    if (!allowedRoots.some((root) => isWithinRoot(real, root))) return undefined;
+    const text = readFileSync(real, "utf8").trim();
+    return text || undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/** Inlines an external markdown plan file when the ACP plan reply is empty or only a short pointer to a `file://…/*.md` plan. */
+function resolveAcpPlanText(planned: string, touchedPlanFile: string | undefined, cwd: string): string {
+  const trimmed = planned.trim();
+  const fileUrlMatch = /file:\/\/[^\s)>\]"']+\.md/i.exec(trimmed);
+  if (fileUrlMatch && trimmed.length < 500) {
+    try {
+      const inlined = readPlanMarkdown(fileURLToPath(fileUrlMatch[0]), cwd);
+      if (inlined) return inlined;
+    } catch {}
+  }
+  if ((!trimmed || trimmed.length < 200) && touchedPlanFile) {
+    const inlined = readPlanMarkdown(touchedPlanFile, cwd);
+    if (inlined) return inlined;
+  }
+  return planned;
+}
+
+/**
+ * Converts an ACP `elicitation/create` JSON Schema form (such as `agy`'s `ask_question` schema with `q1` + `q1_other`)
+ * into OhMyGame's `ChatQuestion[]` and an encoder that maps selected labels back to schema values. Declines schemas
+ * with types or field counts (> 4) that OhMyGame's card cannot faithfully represent.
+ */
+function acpElicitationQuestions(rawSchema: unknown): { questions: ChatQuestion[]; encode: (answers: ChatQuestionAnswers) => Record<string, unknown> } | undefined {
+  if (!rawSchema || typeof rawSchema !== "object") return undefined;
+  const schema = rawSchema as Message;
+  const props = schema.properties && typeof schema.properties === "object" ? (schema.properties as Record<string, Message>) : undefined;
+  if (!props) return undefined;
+  const keys = Object.keys(props);
+  // Companion `<key>_other` fields fold into `other: true` on their parent question.
+  const otherKeys = new Set(keys.filter((key) => key.endsWith("_other") && keys.includes(key.slice(0, -6))));
+  const primaryKeys = keys.filter((key) => !otherKeys.has(key));
+  if (!primaryKeys.length || primaryKeys.length > 4) return undefined;
+  const questions: ChatQuestion[] = [];
+  const encoders: Array<(answers: ChatQuestionAnswers, out: Record<string, unknown>) => void> = [];
+  for (const key of primaryKeys) {
+    const prop = props[key];
+    if (!prop || typeof prop !== "object") return undefined;
+    if (prop.type !== "string" && prop.type !== "boolean" && prop.type !== "array") return undefined;
+    const questionText = nonEmpty(prop.title) ?? nonEmpty(prop.description) ?? key;
+    const otherKey = otherKeys.has(`${key}_other`) ? `${key}_other` : undefined;
+    const isArray = prop.type === "array";
+    const choiceSource = isArray && prop.items && typeof prop.items === "object" ? (prop.items as Message) : prop;
+    if (isArray && choiceSource.type && choiceSource.type !== "string") return undefined;
+    const oneOfList = Array.isArray(choiceSource.oneOf) ? choiceSource.oneOf : Array.isArray(choiceSource.anyOf) ? choiceSource.anyOf : undefined;
+    const enumList = Array.isArray(choiceSource.enum) ? choiceSource.enum : undefined;
+    const labelToValue = new Map<string, unknown>();
+    const options: { label: string; description?: string }[] = [];
+    if (oneOfList) {
+      for (const item of oneOfList as Message[]) {
+        if (!item || typeof item !== "object" || typeof item.const !== "string") return undefined;
+        const label = nonEmpty(item.title) ?? item.const;
+        if (labelToValue.has(label)) continue;
+        labelToValue.set(label, item.const);
+        options.push({ label, ...(nonEmpty(item.description) ? { description: nonEmpty(item.description) } : {}) });
+      }
+    } else if (enumList) {
+      if (!enumList.every((value) => typeof value === "string")) return undefined;
+      for (const value of enumList as string[]) {
+        if (labelToValue.has(value)) continue;
+        labelToValue.set(value, value);
+        options.push({ label: value });
+      }
+    } else if (prop.type === "boolean") {
+      labelToValue.set("Yes", true);
+      labelToValue.set("No", false);
+      options.push({ label: "Yes" }, { label: "No" });
+    } else if (isArray) {
+      return undefined;
+    }
+    const other = Boolean(otherKey) || options.length === 0;
+    const header = nonEmpty(prop.description) && nonEmpty(prop.title) && prop.description.length <= 40 ? nonEmpty(prop.description) : undefined;
+    questions.push({ id: key, question: questionText, ...(header ? { header } : {}), options, ...(isArray ? { multiple: true } : {}), other });
+    encoders.push((answers, out) => {
+      const picked = answers[key] ?? [];
+      if (isArray) {
+        const mapped: unknown[] = [];
+        const custom: string[] = [];
+        for (const item of picked) {
+          if (labelToValue.has(item)) mapped.push(labelToValue.get(item));
+          else custom.push(item);
+        }
+        if (mapped.length) out[key] = mapped;
+        if (custom.length) {
+          if (otherKey) out[otherKey] = custom.join(", ");
+          else out[key] = [...mapped, ...custom];
+        }
+      } else {
+        const first = picked[0];
+        if (first === undefined) return;
+        if (labelToValue.has(first)) out[key] = labelToValue.get(first);
+        else if (otherKey) out[otherKey] = first;
+        else out[key] = first;
+      }
+    });
+  }
+  return {
+    questions,
+    encode(answers) {
+      const out: Record<string, unknown> = {};
+      for (const encode of encoders) encode(answers, out);
+      return out;
+    },
+  };
 }
 
 /** A finished tool call's text output, for its detail. */
