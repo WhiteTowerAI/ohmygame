@@ -349,7 +349,7 @@
   width: 32px;
   height: 32px;
   padding: 0;
-  overflow: hidden;
+  overflow: visible;
   border: 0;
   border-radius: var(--radius-md);
   background: var(--color-surface-raised);
@@ -935,7 +935,6 @@
   position: relative;
 }
 .sidebar-app.is-active {
-  overflow: visible;
   opacity: 1;
 }
 .sidebar-app.is-active::before {

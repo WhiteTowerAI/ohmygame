@@ -37,6 +37,8 @@ export const Actions = createContext<{
   /** The game's main design document (OhMyGame's `mainDocumentId`), and making another one it. */
   mainDocument?: string;
   setMain(document: string): Promise<void>;
+  /** Opens the project's default media models settings dialog on the Models tab. */
+  openProjectModels?: () => void;
 }>(null!);
 
 /** A model as `models` lists it, with how a node names it; the canvas needs its name and sizes. */
@@ -315,7 +317,7 @@ function Generating({ at }: { at: string }) {
 
 /** Under a selected media node, as OhMyGame's: what to make, its model and shape, and Run. */
 function Form({ node, running, error }: { node: CanvasNode; running: boolean; error?: string }) {
-  const { change, run, models, loadModels } = useContext(Actions);
+  const { change, run, models, loadModels, openProjectModels } = useContext(Actions);
   const saved = typeof node.data.prompt === "string" ? node.data.prompt : "";
   const [prompt, setPrompt] = useState(saved);
   useEffect(() => setPrompt(saved), [saved]);
@@ -334,8 +336,8 @@ function Form({ node, running, error }: { node: CanvasNode; running: boolean; er
   const chosen = options.find((option) => option.provider === model?.provider && option.id === model?.id);
   // A node without a model of its own runs with the default: its settings are that one's.
   const shaped = chosen ?? (model ? undefined : options.find((option) => option.default));
-  const modelItems: MenuEntry[] =
-    list === "loading"
+  const modelItems: MenuEntry[] = [
+    ...(list === "loading"
       ? [{ label: t("canvas.loadingModels"), disabled: true }]
       : list === "failed"
         ? [{ label: t("canvas.modelsFailed"), disabled: true }]
@@ -346,7 +348,9 @@ function Form({ node, running, error }: { node: CanvasNode; running: boolean; er
               radio: true,
               onSelect: () => void change([{ op: "update", id: node.id, data: { model: { provider: option.provider, id: option.id } } }]),
             }))
-          : [{ label: t("canvas.noModels"), disabled: true }];
+          : [{ label: t("canvas.noModels"), disabled: true }]),
+    ...(openProjectModels ? ["separator" as const, { label: t("canvas.projectDefaultModels"), icon: <SlidersHorizontal size="sm" />, onSelect: openProjectModels }] : []),
+  ];
   const composer = (
     <div className={`canvas-media-composer nodrag nowheel${expanded ? " is-expanded" : ""}`}>
       {!expanded && (

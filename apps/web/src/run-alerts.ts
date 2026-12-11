@@ -3,13 +3,50 @@
 // that opens the project, and a short sound when Settings › General asks for one. Several tabs of the page hear the
 // same event; the first one to claim it alerts.
 import type { ChatItemEvent, ChatStatusEvent } from "@omg/protocol";
+import { useSyncExternalStore } from "react";
 import { navigate } from "./app.tsx";
 import { inShell, shellInvoke } from "./appearance.ts";
-import { onNewEvents } from "./engine.ts";
+import { isHistoricalEvent, onEvents, onResync } from "./engine.ts";
 import { t } from "./i18n.ts";
 import { pathName } from "./paths.ts";
 import { runNotifications, runSound } from "./preferences.ts";
 import { projectPath } from "./shell.tsx";
+
+export interface ProjectAlerts {
+  /** Project roots with a chat waiting for the user's answer or approval. */
+  waiting: ReadonlySet<string>;
+  /** Project roots whose chat finished while the user was looking elsewhere. */
+  unread: ReadonlySet<string>;
+}
+
+let alertsSnapshot: ProjectAlerts = { waiting: new Set(), unread: new Set() };
+const alertListeners = new Set<() => void>();
+
+function sameSet(a: ReadonlySet<string>, b: ReadonlySet<string>): boolean {
+  if (a.size !== b.size) return false;
+  for (const item of a) if (!b.has(item)) return false;
+  return true;
+}
+
+function publishAlerts(waiting: Map<string, string>, unread: Map<string, { where: string; project: string }>): void {
+  const nextWaiting = new Set(waiting.values());
+  const nextUnread = new Set<string>();
+  for (const entry of unread.values()) nextUnread.add(entry.project);
+  if (sameSet(alertsSnapshot.waiting, nextWaiting) && sameSet(alertsSnapshot.unread, nextUnread)) return;
+  alertsSnapshot = { waiting: nextWaiting, unread: nextUnread };
+  for (const listener of alertListeners) listener();
+}
+
+/** Reactive per-project waiting and unread states fed by the single `watchRuns` event subscription. */
+export function useProjectAlerts(): ProjectAlerts {
+  return useSyncExternalStore(
+    (listener) => {
+      alertListeners.add(listener);
+      return () => alertListeners.delete(listener);
+    },
+    () => alertsSnapshot,
+  );
+}
 
 /** Whether this browser/WebView can show Web Notifications (not plain HTTP on LAN, and not macOS WKWebView). */
 export const notificationsAvailable = () => "Notification" in window && isSecureContext;
@@ -73,11 +110,12 @@ export function watchRuns(): () => void {
   const last = new Map<string, string>();
   const planned = new Set<string>();
   const failed = new Set<string>();
-  const waiting = new Set<string>();
-  const unread = new Map<string, string>();
+  const waiting = new Map<string, string>();
+  const unread = new Map<string, { where: string; project: string }>();
   let lastBadge = -1;
 
-  const syncBadge = () => {
+  const sync = () => {
+    publishAlerts(waiting, unread);
     if (!inShell()) return;
     const count = waiting.size + unread.size;
     if (count === lastBadge) return;
@@ -88,13 +126,13 @@ export function watchRuns(): () => void {
   const clearHere = () => {
     if (document.visibilityState !== "visible" || !document.hasFocus()) return;
     let changed = false;
-    for (const [chat, where] of unread) {
-      if (location.pathname === where) {
+    for (const [chat, entry] of unread) {
+      if (location.pathname === entry.where) {
         unread.delete(chat);
         changed = true;
       }
     }
-    if (changed) syncBadge();
+    if (changed) sync();
   };
 
   addEventListener("focus", clearHere);
@@ -102,8 +140,18 @@ export function watchRuns(): () => void {
   document.addEventListener("visibilitychange", clearHere);
   void ensureShellNotifications();
 
-  const stop = onNewEvents((event) => {
+  const stopResync = onResync(() => {
+    last.clear();
+    planned.clear();
+    failed.clear();
+    waiting.clear();
+    sync();
+  });
+
+  const stop = onEvents((event) => {
+    const historical = isHistoricalEvent(event);
     if (event.type === "chat.item") {
+      if (historical) return;
       const { chat, item } = event.data as ChatItemEvent;
       // A turn that proposed a plan ends with "a plan is ready" rather than "finished".
       if (item.kind === "plan") planned.add(chat);
@@ -114,8 +162,12 @@ export function watchRuns(): () => void {
     const { chat, project, status } = event.data as ChatStatusEvent;
     const before = last.get(chat);
     last.set(chat, status);
-    if (status === "waiting") waiting.add(chat);
+    if (status === "waiting") waiting.set(chat, project);
     else waiting.delete(chat);
+    if (historical) {
+      sync();
+      return;
+    }
     const finished = status === "idle" && before === "working";
     const crashed = status === "off" && before === "working" && failed.has(chat);
     const kind = status === "waiting" ? "question" : (finished && failed.has(chat)) || crashed ? "failed" : finished && planned.has(chat) ? "plan" : finished ? "finished" : undefined;
@@ -124,7 +176,7 @@ export function watchRuns(): () => void {
       failed.delete(chat);
     }
     if (!kind) {
-      syncBadge();
+      sync();
       return;
     }
     const name = pathName(project);
@@ -132,11 +184,11 @@ export function watchRuns(): () => void {
     const lookingHere = document.visibilityState === "visible" && document.hasFocus() && location.pathname === where;
     if (lookingHere) {
       unread.delete(chat);
-      syncBadge();
+      sync();
       return;
     }
-    if (kind !== "question") unread.set(chat, where);
-    syncBadge();
+    if (kind !== "question") unread.set(chat, { where, project });
+    sync();
     const canWebNotify = notificationsAvailable() && (Notification.permission === "granted" || (inShell() && Notification.permission === "default"));
     const notify = runNotifications() && canWebNotify;
     const attention = inShell() && runNotifications();
@@ -160,9 +212,13 @@ export function watchRuns(): () => void {
 
   return () => {
     stop();
+    stopResync();
     removeEventListener("focus", clearHere);
     removeEventListener("popstate", clearHere);
     document.removeEventListener("visibilitychange", clearHere);
+    waiting.clear();
+    unread.clear();
+    publishAlerts(waiting, unread);
     if (inShell() && lastBadge > 0) void shellInvoke("set_badge", { count: 0 }).catch(() => {});
   };
 }
