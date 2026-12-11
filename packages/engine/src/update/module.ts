@@ -219,18 +219,32 @@ function verifyCodesign(app: string): Promise<void> {
 }
 
 async function readMacManifest(source: string, signal?: AbortSignal): Promise<{ version: string; entry: MacUpdatePlatform; file: string }> {
-  let manifest: MacUpdateManifest;
+  let parsed: unknown;
   try {
-    manifest = JSON.parse(await readText(source, "macos-update.json", signal)) as MacUpdateManifest;
+    parsed = JSON.parse(await readText(source, "macos-update.json", signal));
   } catch (cause) {
     if (cause instanceof EngineError) throw cause;
     throw new EngineError("failed", "The macOS update manifest is invalid.");
   }
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+    throw new EngineError("failed", "The macOS update manifest is invalid.");
+  }
+  const manifest = parsed as MacUpdateManifest;
   const version = typeof manifest.version === "string" ? manifest.version.trim() : "";
   const key = macPlatformKey();
   const entry = manifest.platforms?.[key];
-  const file = entry?.file || (entry?.url ? path.basename(new URL(entry.url).pathname) : "");
+  let file = typeof entry?.file === "string" ? entry.file.trim() : "";
+  if (!file && typeof entry?.url === "string") {
+    try {
+      file = path.posix.basename(new URL(entry.url).pathname);
+    } catch {
+      throw new EngineError("failed", "The macOS update manifest contains an invalid URL.");
+    }
+  }
   if (!version || !entry || !file) throw new EngineError("not_found", `No macOS update for ${key} in ${source}.`);
+  if (file === "." || file === ".." || /[\\/]/.test(file) || path.basename(file) !== file) {
+    throw new EngineError("failed", "The macOS update manifest contains an invalid file name.");
+  }
   return { version, entry, file };
 }
 
@@ -280,7 +294,7 @@ export async function stageUpdate(
     if (macApp) {
       const manifest = await readMacManifest(source, signal);
       version = manifest.version;
-      const archive = path.join(folder, manifest.file);
+      const archive = path.join(folder, "update.app.tar.gz");
       // Prefer an immutable same-origin versioned URL when the manifest gives one (R2), otherwise download from the
       // answering source directly (GitHub Releases fallback or local test server/folder).
       let downloaded = false;
@@ -299,7 +313,7 @@ export async function stageUpdate(
       if (!downloaded) await fetchFile(source, manifest.file, archive, signal, onProgress);
 
       const expectedSha =
-        manifest.entry.sha256?.trim().toLowerCase() ??
+        manifest.entry.sha256?.trim().toLowerCase() ||
         (await readText(source, `${manifest.file}.sha256`, signal)
           .then((text) => text.split(/\s+/)[0]?.toLowerCase())
           .catch(() => undefined));

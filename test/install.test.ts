@@ -319,6 +319,9 @@ describe.skipIf(process.platform === "win32")("scripts/release.ts collect, what 
     });
     // Rejects non-HTTPS --mac-update-base.
     expect(release(...args, "--mac-update-base", "http://example.test").status).toBe(1);
+    // Rejects a mixed signed/unsigned macOS release.
+    writeFileSync(path.join(downloads, `OhMyGame-${ENGINE_VERSION}-arm64.app.tar.gz.sig`), "arm64 sig\n");
+    expect(release(...args, "--mac-update-base", base)).toMatchObject({ status: 1, stderr: expect.stringContaining("missing a .sig") });
     // Includes versioned url and signature when provided.
     for (const targetArch of ["arm64", "x64"]) {
       writeFileSync(path.join(downloads, `OhMyGame-${ENGINE_VERSION}-${targetArch}.app.tar.gz.sig`), `${targetArch} sig\n`);

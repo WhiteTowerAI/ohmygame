@@ -2,6 +2,7 @@
 //! itself from its own volume after an engine-driven update replaces the bundle.
 use std::fs;
 use std::os::unix::fs::symlink;
+use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::Mutex;
@@ -15,10 +16,12 @@ pub fn restart_on_exit(app: &AppHandle) {
         return;
     };
     tauri_plugin_single_instance::destroy(app);
-    // Relaunch the exact bundle that changed, with the current environment (including an explicit OMG_HOME)
-    // and without inheriting the previous process's terminal or logs.
+    // Relaunch the exact bundle that changed, in its own process group, with the current environment
+    // (including an explicit OMG_HOME), dropping LaunchServices `-psn_*` args and inherited stdio.
+    let args = std::env::args_os().skip(1).filter(|arg| !arg.to_string_lossy().starts_with("-psn_"));
     if let Err(err) = Command::new(exe)
-        .args(std::env::args_os().skip(1))
+        .args(args)
+        .process_group(0)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
@@ -92,13 +95,8 @@ pub fn check_engine() -> Result<(), String> {
     .to_owned())
 }
 
-/// True when an existing symlink clearly belongs to an OhMyGame installation (and is therefore safe to repoint).
-fn is_ohmygame_link(bin_dir: &Path, target: &Path) -> bool {
-    let resolved = if target.is_absolute() {
-        target.to_path_buf()
-    } else {
-        bin_dir.join(target)
-    };
+/// True when a resolved symlink target clearly belongs to an OhMyGame installation (safe to repoint).
+fn is_ohmygame_link(resolved: &Path) -> bool {
     resolved.ends_with("OhMyGame.app/Contents/MacOS/omg") || resolved.ends_with("omg/bin/omg")
 }
 
@@ -118,11 +116,12 @@ pub fn install_cli_links(bin_dir: &Path, cli: &Path) -> Result<InstallCliOutcome
         match fs::symlink_metadata(&link) {
             Ok(meta) if meta.file_type().is_symlink() => {
                 let target = fs::read_link(&link)?;
-                if same_real_path(&target, cli) {
+                let resolved = if target.is_absolute() { target } else { bin_dir.join(&target) };
+                if same_real_path(&resolved, cli) {
                     outcome.linked.push(name);
                     continue;
                 }
-                if !is_ohmygame_link(bin_dir, &target) {
+                if !is_ohmygame_link(&resolved) {
                     outcome.skipped.push(name);
                     continue;
                 }
@@ -159,6 +158,14 @@ pub fn install_cli(app: &AppHandle) {
         Ok(outcome) if outcome.skipped.is_empty() => {
             "Installed omg and ohmygame in ~/.local/bin. Make sure this directory is on your terminal's PATH.".to_owned()
         }
+        Ok(outcome) if outcome.linked.is_empty() && zh => format!(
+            "未修改 ~/.local/bin：{} 已被其他程序占用。",
+            outcome.skipped.join("、")
+        ),
+        Ok(outcome) if outcome.linked.is_empty() => format!(
+            "No links were changed in ~/.local/bin; existing command(s) belong to another tool: {}.",
+            outcome.skipped.join(", ")
+        ),
         Ok(outcome) if zh => format!(
             "已在 ~/.local/bin 更新命令行链接，保留了其他程序占用的：{}。",
             outcome.skipped.join("、")
@@ -199,9 +206,14 @@ mod tests {
         assert_eq!(fs::read_link(bin.join("omg")).unwrap(), app_cli);
         assert_eq!(fs::read_link(bin.join("ohmygame")).unwrap(), app_cli);
 
-        // Re-running is idempotent.
+        // Re-running is idempotent, including through a relative symlink to the same CLI.
         let again = install_cli_links(&bin, &app_cli).unwrap();
         assert_eq!(again, InstallCliOutcome { linked: vec!["omg", "ohmygame"], skipped: vec![] });
+        fs::remove_file(bin.join("omg")).unwrap();
+        symlink(Path::new("../OhMyGame.app/Contents/MacOS/omg"), bin.join("omg")).unwrap();
+        let relative = install_cli_links(&bin, &app_cli).unwrap();
+        assert_eq!(relative, InstallCliOutcome { linked: vec!["omg", "ohmygame"], skipped: vec![] });
+        assert_eq!(fs::read_link(bin.join("omg")).unwrap(), Path::new("../OhMyGame.app/Contents/MacOS/omg"));
 
         // Older install.sh symlink or previous OhMyGame.app symlink is replaced cleanly without EEXIST.
         let old_cli = root.join("share/omg/bin/omg");

@@ -931,19 +931,7 @@ fn on_app_menu(app: &AppHandle, event: MenuEvent) {
     #[cfg(target_os = "macos")]
     match event.id().as_ref() {
         "install-cli" => return mac_install::install_cli(app),
-        "check-updates" => {
-            show(app);
-            let windows = app.windows();
-            let page = windows
-                .values()
-                .find(|window| window.is_focused().unwrap_or(false))
-                .or_else(|| windows.get(MAIN))
-                .and_then(|window| app.get_webview(window.label()));
-            if let Some(page) = page {
-                let _ = page.eval("dispatchEvent(new CustomEvent('omg-navigate', { detail: '/settings/about?check=1' }))");
-            }
-            return;
-        }
+        "check-updates" => show(app),
         _ => {}
     }
     let windows = app.windows();
@@ -956,6 +944,11 @@ fn on_app_menu(app: &AppHandle, event: MenuEvent) {
         "settings" => {
             if let Some(page) = page {
                 let _ = page.eval("dispatchEvent(new CustomEvent('omg-navigate', { detail: '/settings' }))");
+            }
+        }
+        "check-updates" => {
+            if let Some(page) = page {
+                let _ = page.eval("dispatchEvent(new CustomEvent('omg-navigate', { detail: '/settings/about?check=1' }))");
             }
         }
         "reload" => {

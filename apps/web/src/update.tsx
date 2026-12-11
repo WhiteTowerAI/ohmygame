@@ -40,15 +40,15 @@ function set(next: Update): void {
   for (const listener of Array.from(listeners)) listener();
 }
 
-async function read(): Promise<string | undefined> {
+async function read(force = false): Promise<string | undefined> {
   const status = (await engine.run("status", {}).catch(() => undefined))?.data as
     | { engineVersion?: string; updateAvailable?: string; updateDownloaded?: string }
     | undefined;
   if (!status?.engineVersion) return undefined;
   known ||= status.engineVersion;
   if (status.engineVersion !== known) reloadUpdatedApp();
-  // A failure stays until tried again from Settings › About.
-  else if (running || update.state === "error") return status.engineVersion;
+  // A failure stays until tried again or re-checked from Settings › About.
+  else if (running || (!force && update.state === "error")) return status.engineVersion;
   else if (status.updateDownloaded) set({ state: "ready", version: status.updateDownloaded });
   else if (status.updateAvailable) set({ state: "available", version: status.updateAvailable });
   else set({ state: "none" });
@@ -103,7 +103,7 @@ async function run(download: boolean): Promise<void> {
 /** Asks now instead of waiting for the daily check; the state then says what it found. */
 export async function checkUpdate(): Promise<void> {
   await engine.run("update", { check: true });
-  await read();
+  await read(true);
 }
 
 export const downloadUpdate = () => void run(true);

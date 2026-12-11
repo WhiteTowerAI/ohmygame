@@ -510,14 +510,14 @@ export function About() {
   };
   useEffect(() => {
     const consume = () => {
-      if (new URLSearchParams(location.search).get("check") !== "1") return;
+      if (!local || new URLSearchParams(location.search).get("check") !== "1") return;
       history.replaceState(null, "", location.pathname);
       void checkNow();
     };
     consume();
     addEventListener("popstate", consume);
     return () => removeEventListener("popstate", consume);
-  }, []);
+  }, [local]);
   // The engine looks for a newer version once a day; Check asks now.
   const description =
     update.state === "available"

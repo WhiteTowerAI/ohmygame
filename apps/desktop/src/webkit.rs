@@ -198,9 +198,7 @@ mod mac {
     /// Shows a simple informational NSAlert with one OK button.
     pub fn alert_message(title: &str, message: &str) {
         unsafe {
-            let panel: *mut AnyObject = msg_send![class!(NSAlert), new];
-            let _: *mut AnyObject = msg_send![panel, autorelease];
-            let _: () = msg_send![panel, setMessageText: text(title)];
+            let panel = panel(text(title));
             let _: () = msg_send![panel, setInformativeText: text(message)];
             let _: *mut AnyObject = msg_send![panel, addButtonWithTitle: text(say("OK", "好"))];
             let _: isize = msg_send![panel, runModal];

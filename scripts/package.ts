@@ -35,6 +35,7 @@ import { pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
 import { ENGINE_VERSION } from "../packages/engine/src/core/version.ts";
 import { marketPlugins } from "../packages/engine/src/plugins/bundled.ts";
+import { verifyMinisignFile } from "../packages/engine/src/update/minisign.ts";
 import { macBundleVersion, signMac } from "./sign.ts";
 
 const { values } = parseArgs({ options: { out: { type: "string" }, desktop: { type: "boolean" }, "no-smoke": { type: "boolean" }, version: { type: "string" } } });
@@ -45,6 +46,11 @@ mkdirSync(path.resolve(values.out ?? path.join(repo, "dist")), { recursive: true
 // Real paths: on macOS the temp folder is behind a symlink, and the CLI resolves its own.
 const out = realpathSync(path.resolve(values.out ?? path.join(repo, "dist")));
 const mac = process.platform === "darwin";
+const macPubkey = process.env.OMG_MAC_UPDATE_PUBKEY?.trim() || undefined;
+const hasMacPrivkey = Boolean(process.env.TAURI_SIGNING_PRIVATE_KEY || process.env.TAURI_SIGNING_PRIVATE_KEY_PATH);
+if (mac && Boolean(macPubkey) !== hasMacPrivkey) {
+  throw new Error("OMG_MAC_UPDATE_PUBKEY and TAURI_SIGNING_PRIVATE_KEY(_PATH) must be set together.");
+}
 const name = `omg-${process.platform}-${process.arch}`;
 const root = path.join(out, name);
 const engine = path.join(root, "lib/omg/engine");
@@ -157,9 +163,13 @@ if (mac) {
   writeFileSync(path.join(out, `${name}.version`), `${version}\n`);
 
   let signature: string | undefined;
-  if (process.env.TAURI_SIGNING_PRIVATE_KEY || process.env.TAURI_SIGNING_PRIVATE_KEY_PATH) {
-    run("bunx", ["--package", "@tauri-apps/cli@2.13.0", "tauri", "signer", "sign", "--app-version", version, archive]);
+  if (hasMacPrivkey) {
+    const tauriCli = path.join(repo, "node_modules/@tauri-apps/cli/tauri.js");
+    if (!existsSync(tauriCli)) throw new Error("Missing @tauri-apps/cli in node_modules; run `bun install` first.");
+    run(process.execPath, [tauriCli, "signer", "sign", "--app-version", version, archive]);
     signature = readFileSync(`${archive}.sig`, "utf8").trim() || undefined;
+    if (!signature) throw new Error(`${archive}.sig is empty.`);
+    await verifyMinisignFile(archive, signature, macPubkey!, version);
   }
   // Local manifest so OMG_DOWNLOAD_URL=dist works directly for `omg update` trials.
   const platformKey = process.arch === "arm64" ? "darwin-aarch64" : "darwin-x86_64";
@@ -198,8 +208,8 @@ function desktop() {
   renameSync(path.join(root, "bin/omg"), path.join(macos, "omg"));
   renameSync(path.join(root, "lib/omg/node"), path.join(macos, "node"));
   renameSync(path.join(root, "lib/omg"), path.join(app, "Contents/Resources/omg"));
-  if (process.env.OMG_MAC_UPDATE_PUBKEY?.trim()) {
-    writeFileSync(path.join(app, "Contents/Resources/omg/update-pubkey"), `${process.env.OMG_MAC_UPDATE_PUBKEY.trim()}\n`);
+  if (macPubkey) {
+    writeFileSync(path.join(app, "Contents/Resources/omg/update-pubkey"), `${macPubkey}\n`);
   }
   const { shortVersion, bundleVersion } = macBundleVersion(version);
   const plist = {

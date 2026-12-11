@@ -300,6 +300,8 @@ describe("minisign verification with signed version binding", () => {
     const realSig =
       "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVUTlFrNiswTGFQUW45YjQwd2JtVUZYTUM0ZFFnb2lSdGtjZ09mVmtMM3krWGhTc3B0dTJGQmhFTVFhVVNjUlZmNkF1ZjVxcDNVbXo0T2F1VUJ4aWVrdHgvL1IxRVlvK1EwPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk2OTU5NTczCWZpbGU6cGF5bG9hZC5iaW4JdmVyc2lvbjowLjAuMC1iZXRhLjYuMQorenQvRlFWQkh4bG5vc1FqVjZnMHdlMm1vNHVadkhWeWNzejFYYmZIR2xPRHFLbGpFQkx0YzV1RE9WRnE0N04vZnUySG1jVmhwMGxjMHMzS3ZCTXVBUT09Cg==";
     await expect(verifyMinisignFile(realVector, realSig, realPub, "0.0.0-beta.6.1")).resolves.toBeUndefined();
+    const singleLinePub = Buffer.from(realPub, "base64").toString("utf8").trim().split("\n")[1]!;
+    await expect(verifyMinisignFile(realVector, realSig, singleLinePub, "0.0.0-beta.6.1")).resolves.toBeUndefined();
     await expect(verifyMinisignFile(realVector, realSig, realPub, "0.0.0-beta.6.2")).rejects.toThrow("is for version 0.0.0-beta.6.1, not 0.0.0-beta.6.2");
   });
 });
@@ -364,6 +366,14 @@ describe("self-contained macOS .app bundle updates", () => {
     publishMac("0.2.0", { signer, omitSig: true });
     await expect(applyUpdate(appPath, release, undefined, { verifyCodesign: false })).rejects.toThrow("missing its signature");
     expect(readFileSync(path.join(appPath, "Contents/Resources/omg/VERSION"), "utf8")).toBe("0.1.0\n");
+
+    // Reject malformed manifests, invalid URLs, and path-traversal archive names without modifying OhMyGame.app.
+    writeFileSync(path.join(release, "macos-update.json"), "null\n");
+    await expect(applyUpdate(appPath, release, undefined, { verifyCodesign: false })).rejects.toThrow("manifest is invalid");
+    writeFileSync(path.join(release, "macos-update.json"), JSON.stringify({ version: "0.2.0", platforms: { [macPlatformKey()]: { url: "not-a-url" } } }));
+    await expect(applyUpdate(appPath, release, undefined, { verifyCodesign: false })).rejects.toThrow("invalid URL");
+    writeFileSync(path.join(release, "macos-update.json"), JSON.stringify({ version: "0.2.0", platforms: { [macPlatformKey()]: { file: "../evil.tar.gz" } } }));
+    await expect(applyUpdate(appPath, release, undefined, { verifyCodesign: false })).rejects.toThrow("invalid file name");
 
     // Valid signed release served over HTTP (including mirror fallback via sources).
     publishMac("0.2.0", { signer });

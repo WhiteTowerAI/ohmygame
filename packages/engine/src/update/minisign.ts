@@ -18,14 +18,17 @@ export interface ParsedPublicKey {
   key: ReturnType<typeof createPublicKey>;
 }
 
-/** Parses a minisign public key (either base64-encoded as Tauri stores it, or the raw 2-line `.pub` text). */
+/** Parses a minisign public key (base64-encoded `.pub` block, raw 2-line `.pub` text, or a single-line `RW...` key). */
 export function parseMinisignPublicKey(raw: string): ParsedPublicKey {
-  const lines = decodeBlock(raw)
-    .split(/\r?\n/)
-    .map((line) => line.trim())
-    .filter(Boolean);
-  const encoded = lines.length >= 2 && lines[0]!.startsWith("untrusted comment:") ? lines[1]! : lines[0] ?? "";
-  const decoded = Buffer.from(encoded, "base64");
+  let decoded = Buffer.from(raw.trim(), "base64");
+  if (decoded.length !== 42 || decoded[0] !== 0x45 || decoded[1] !== 0x64) {
+    const lines = decodeBlock(raw)
+      .split(/\r?\n/)
+      .map((line) => line.trim())
+      .filter(Boolean);
+    const encoded = lines.length >= 2 && lines[0]!.startsWith("untrusted comment:") ? lines[1]! : (lines[0] ?? "");
+    decoded = Buffer.from(encoded, "base64");
+  }
   // Minisign Ed25519 public keys start with ASCII "Ed" (0x45, 0x64), which base64-encodes to "RW...".
   if (decoded.length !== 42 || decoded[0] !== 0x45 || decoded[1] !== 0x64) {
     throw new Error("Invalid update public key.");

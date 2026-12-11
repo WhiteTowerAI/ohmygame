@@ -100,6 +100,10 @@ function collect(folder: string, version: string, platforms: string[], macUpdate
     sums.push(`${sha256(path.join(folder, installer))}  ${installer}`);
   }
   if (Object.keys(mac).length) {
+    const signed = Object.values(mac).filter((entry) => entry.signature).length;
+    if (signed > 0 && signed < Object.keys(mac).length) {
+      fail("some macOS archives are signed and others are missing a .sig file.");
+    }
     const manifest = "macos-update.json";
     writeFileSync(path.join(folder, manifest), `${JSON.stringify({ version, platforms: mac }, null, 2)}\n`);
     sums.push(`${sha256(path.join(folder, manifest))}  ${manifest}`);
