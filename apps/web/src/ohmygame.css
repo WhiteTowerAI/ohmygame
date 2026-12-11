@@ -3237,6 +3237,7 @@ button.skills-open-row:hover::before,
 }
 .settings-group-actions {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: var(--space-1);
 }
@@ -3325,6 +3326,7 @@ button.skills-open-row:hover::before,
 .settings-row-control {
   display: flex;
   flex: none;
+  flex-wrap: wrap;
   align-items: center;
   gap: var(--space-2);
   max-width: 60%;
@@ -3598,10 +3600,10 @@ button.skills-open-row:hover::before,
 
 .settings-agent-row .agent-usage-inline {
   display: grid;
-  grid-template-columns: max-content 64px 32px;
+  grid-template-columns: minmax(48px, max-content) 64px minmax(32px, auto);
   gap: 4px 8px;
   align-items: center;
-  width: 160px;
+  min-width: 160px;
 }
 .settings-agent-row .agent-usage-inline > span {
   display: contents;

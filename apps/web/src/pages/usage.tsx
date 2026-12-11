@@ -177,6 +177,7 @@ export function TokenUsage() {
   }, []);
   const summary = useMemo(() => (stats ? summarize(stats, range) : undefined), [stats, range]);
   const weeks = useMemo(() => (stats ? heatmap(stats.rows, stats.today) : undefined), [stats]);
+  const yearActiveDays = useMemo(() => weeks?.reduce((sum, week) => sum + week.filter((cell) => !cell.future && cell.tokens > 0).length, 0) ?? 0, [weeks]);
   useEffect(() => {
     const element = map.current;
     if (!element) return;
@@ -230,7 +231,7 @@ export function TokenUsage() {
                   <span>{t(summary.longest === 1 ? "usage.longestStreakOne" : "usage.longestStreak", { count: summary.longest })}</span>
                 </span>
               </div>
-              <div ref={map} className="usage-heatmap" role="img" aria-label={t(summary.activeDays === 1 ? "usage.heatmapOne" : "usage.heatmap", { count: summary.activeDays })}>
+              <div ref={map} className="usage-heatmap" role="img" aria-label={t(yearActiveDays === 1 ? "usage.heatmapOne" : "usage.heatmap", { count: yearActiveDays })}>
                 {weeks.map((week) => (
                   <div className="usage-heatmap-week" key={week[0]!.date}>
                     {week.map((cell) => (

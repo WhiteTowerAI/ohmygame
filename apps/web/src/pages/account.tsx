@@ -45,7 +45,10 @@ function refreshUser(force = false): Promise<void> {
           const data = result.data as { signedIn: boolean; user?: User } | undefined;
           if (data) publishUser(data.user ?? null);
         },
-        () => {},
+        () => {
+          // On initial failure, resolve to signed-out so Account does not stay blank forever.
+          if (version === userVersion && known === undefined) publishUser(null);
+        },
       )
       .finally(() => {
         if (refreshingUser === pending) refreshingUser = undefined;

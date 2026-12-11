@@ -393,7 +393,7 @@ export function Diagnostics() {
               <Button size="sm" variant="ghost" onClick={() => void openLogs()}>
                 {t("settings.openLogs")}
               </Button>
-              <Button size="sm" variant="ghost" onClick={() => (location.href = "/v1/doctor-bundle")}>
+              <Button size="sm" variant="secondary" onClick={() => (location.href = "/v1/doctor-bundle")}>
                 {t("settings.diagnostics")}
               </Button>
             </>
