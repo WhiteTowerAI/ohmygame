@@ -2,13 +2,14 @@
 // project dialog on it (new-game.tsx); then the latest projects, without plugin projects (Plugins › Mine lists those);
 // then the example games (`omg examples`), each playable in place (`omg example play`) or remixed into a new project.
 import { useEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { navigate } from "../app.tsx";
 import { engine, isLocal, isProjectWorking, type Project, useWorkingProjects } from "../engine.ts";
 import { t, wordsIn } from "../i18n.ts";
 import { CircleHelp, Maximize, Pencil, Play, Plug, Plus, Spinner, X } from "../icons.ts";
 import { pathName } from "../paths.ts";
 import { PageFrame, projectPath, useProjects } from "../shell.tsx";
-import { Alert, Button, IconButton, Skeleton, Tooltip } from "../ui/index.ts";
+import { Alert, Button, IconButton, Skeleton, Tooltip, useModal } from "../ui/index.ts";
 import { keep, kept } from "../kept.ts";
 import { shortcut } from "../command-menu.tsx";
 import { Missing, ProjectCard, readProjectsFolder, suggestFolder, useChecks } from "./projects.tsx";
@@ -253,7 +254,9 @@ function ExamplePlayer({
   onRemix: () => void;
   onClose: () => void;
 }) {
-  const playerRef = useRef<HTMLDivElement>(null);
+  const playerRef = useModal(true, () => {
+    if (!document.fullscreenElement) onClose();
+  });
   const closeButton = useRef<HTMLButtonElement>(null);
   const [url, setUrl] = useState<string>();
   const [progress, setProgress] = useState<string>();
@@ -284,22 +287,14 @@ function ExamplePlayer({
     };
   }, [attempt, example.id]);
 
-  useEffect(() => {
-    const onKey = (event: KeyboardEvent) => {
-      if (event.key === "Escape" && !document.fullscreenElement) onClose();
-    };
-    addEventListener("keydown", onKey);
-    return () => removeEventListener("keydown", onKey);
-  }, [onClose]);
-
   const toggleFullscreen = async () => {
     if (document.fullscreenElement) await document.exitFullscreen().catch(() => {});
     else await playerRef.current?.requestFullscreen().catch(() => {});
   };
 
-  return (
+  return createPortal(
     <div className="example-player-backdrop" onMouseDown={(event) => event.target === event.currentTarget && onClose()}>
-      <section className="example-player" ref={playerRef} role="dialog" aria-modal="true" aria-label={t("examples.playName", { name: example.name })}>
+      <div className="example-player" ref={playerRef} tabIndex={-1} role="dialog" aria-modal="true" aria-label={t("examples.playName", { name: example.name })}>
         <div className="example-player-stage">
           {url ? (
             <iframe
@@ -349,7 +344,8 @@ function ExamplePlayer({
             </button>
           </div>
         </div>
-      </section>
-    </div>
+      </div>
+    </div>,
+    document.body,
   );
 }

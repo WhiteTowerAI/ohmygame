@@ -6,7 +6,7 @@ import { setAppearance } from "./appearance.ts";
 import { listProjects, type Project } from "./engine.ts";
 import { t } from "./i18n.ts";
 import { isComposing } from "./keys.ts";
-import { CirclePlus, FolderWithFiles, House, Palette, Plug, UsersGroupRounded } from "./icons.ts";
+import { CirclePlus, FolderWithFiles, House, Palette, Plug, Skill, UsersGroupRounded } from "./icons.ts";
 import { openNewGame } from "./pages/new-game.tsx";
 import { SETTINGS_NAV } from "./pages/settings.tsx";
 import { ProjectCover, projectPath } from "./shell.tsx";
@@ -33,6 +33,7 @@ const PAGES = [
   { path: "/", label: () => t("sidebar.home"), icon: House },
   { path: "/projects", label: () => t("sidebar.projects"), icon: FolderWithFiles },
   { path: "/community", label: () => t("sidebar.community"), icon: UsersGroupRounded },
+  { path: "/skills", label: () => t("sidebar.skills"), icon: Skill },
   { path: "/plugins", label: () => t("sidebar.plugins"), icon: Plug },
 ];
 
