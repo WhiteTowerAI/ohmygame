@@ -542,7 +542,6 @@ try {
   await drew.locator(".tool-artifact-tile img[alt='dot.png']").waitFor();
   await page.waitForFunction(`[...document.querySelectorAll(".tool-artifact-tile img[alt='dot.png']")].at(-1)?.naturalWidth > 0`);
   await drew.locator(".work-summary:has-text('Worked for')").click();
-  await drew.locator(".tool-group-summary").click();
   await drew.locator(".tool-activity-details > summary").last().click();
   await drew.locator(".tool-detail-label:has-text('ohmygame · gen_image')").waitFor();
   await drew.locator("pre:has-text('Made a picture: a dot')").waitFor();
@@ -786,7 +785,7 @@ try {
   await page.click(".message-queue-row:has-text('queued two') button[aria-label='Remove queued message']");
   await page.waitForSelector(".message-queue-row:has-text('queued two')", { state: "detached" });
   await page.hover(".message-queue-row:has-text('queued one')");
-  await page.click(".message-queue-row:has-text('queued one') button:has-text('Send now')");
+  await page.click(".message-queue-row:has-text('queued one') button:has-text('Stop & send')");
   await page.waitForSelector("text=You said: queued one");
   await page.waitForSelector(".message-queue", { state: "detached" });
   if (await page.locator(".user-message:has-text('queued two')").count()) throw new Error("A removed message was sent");
@@ -795,7 +794,7 @@ try {
   // Quiet before it does anything, the turn says the agent is thinking; quiet again after a reply, a line says it.
   await page.fill(field, "ponder");
   await page.press(field, "Enter");
-  await page.waitForSelector(".work-summary-active [role=status]:has-text('Thinking') .activity-shimmer-highlight");
+  await page.waitForSelector(".work-summary-active .activity-shimmer[role=status]:has-text('Thinking')");
   await page.waitForSelector(".active-work-items :text('Let me think.')");
   await page.waitForSelector(".active-work-items .thinking-activity[role=status]:has-text('Thinking')");
   if (!(await page.locator(".work-summary-active:has-text('Working for')").count())) throw new Error("Once the agent wrote, the summary didn't say how long it has worked");

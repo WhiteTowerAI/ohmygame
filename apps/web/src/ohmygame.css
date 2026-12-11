@@ -1479,6 +1479,11 @@
   gap: var(--space-3);
   margin: 2px var(--space-1) var(--space-1);
 }
+.model-picker-thinking.is-stacked {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 6px;
+}
 .model-picker-thinking-label {
   flex: none;
   padding-left: var(--space-1);
@@ -5690,6 +5695,7 @@ button {
 }
 .agent-pane {
   --agent-content-column-width: 696px;
+  container: agent-pane / inline-size;
 }
 .agent-pane .timeline {
   padding-right: max(
@@ -5713,11 +5719,22 @@ button {
 }
 .agent-pane .agent-body > .chat-input > .questionnaire-card {
   width: min(
-    calc(100% - 2 * var(--chat-inset)),
-    var(--agent-content-column-width)
+    calc(100% - 2 * var(--chat-inset) + 24px),
+    calc(var(--agent-content-column-width) + 24px)
   );
   margin-right: auto;
   margin-left: auto;
+}
+@container agent-pane (max-width: 440px) {
+  .agent-body {
+    --chat-inset: 16px;
+  }
+  .user-message {
+    max-width: 90%;
+  }
+  .agent-error-rows {
+    grid-template-columns: minmax(0, 1fr);
+  }
 }
 .agent-pane,
 .viewer-pane {
@@ -6151,7 +6168,7 @@ button {
   border: 1px solid var(--search-border);
   border-radius: var(--radius-pill);
   color: var(--color-text-secondary);
-  background: #121317;
+  background: var(--color-stage);
 }
 .project-switcher-search input {
   width: 100%;
@@ -7925,12 +7942,14 @@ summary.work-summary:hover {
   flex: 0 0 auto;
   gap: var(--space-3);
   padding: var(--space-3);
+  border: 1px solid var(--color-border);
   border-radius: var(--radius-lg);
   background: var(--color-surface-raised);
+  box-shadow: var(--shadow-raised);
   color: var(--color-text);
 }
 .questionnaire-card {
-  margin: 0 18px 10px;
+  margin: 0 18px 8px;
 }
 .proposed-plan {
   display: grid;
@@ -8080,7 +8099,7 @@ summary.work-summary:hover {
   width: 100%;
   min-height: 36px;
   grid-template-columns: 16px minmax(0, 1fr);
-  align-items: center;
+  align-items: flex-start;
   gap: var(--space-2);
   padding: 6px var(--space-2);
   border: 0;
@@ -8098,6 +8117,7 @@ summary.work-summary:hover {
   display: grid;
   width: 16px;
   height: 16px;
+  margin-top: 2px;
   place-items: center;
   border-radius: 50%;
   box-shadow: inset 0 0 0 1px var(--color-border-strong);
@@ -8133,7 +8153,7 @@ summary.work-summary:hover {
   line-height: 1.45;
 }
 .agent-body > .chat-input > .questionnaire-card {
-  margin-bottom: 18px;
+  margin-bottom: 8px;
 }
 .questionnaire-card > footer {
   justify-content: space-between;
@@ -8165,7 +8185,7 @@ summary.work-summary:hover {
 }
 .questionnaire-card:not(.approval-card) {
   gap: var(--space-2);
-  max-height: min(70vh, 620px);
+  max-height: min(46vh, 420px);
   overflow-y: auto;
   overscroll-behavior: contain;
 }
@@ -8220,23 +8240,49 @@ summary.work-summary:hover {
   flex: 0 0 auto;
   background: var(--color-surface);
 }
+.chat-input::before {
+  content: "";
+  position: absolute;
+  inset: -16px 0 auto;
+  height: 16px;
+  background: linear-gradient(to bottom, transparent, var(--color-surface));
+  pointer-events: none;
+}
 .composer {
   flex: 0 0 auto;
-  padding: 10px var(--chat-inset) 18px;
+  padding: 8px var(--chat-inset) 16px;
   background: var(--color-surface);
 }
 .composer-notice {
   display: flex;
   align-items: center;
   gap: var(--space-2);
-  min-height: 34px;
-  margin: 0 0 var(--space-2);
-  padding: 4px 4px 4px var(--space-2);
+  min-height: 32px;
+  margin: 0;
+  padding: 4px 6px 4px var(--space-2);
   border-radius: var(--radius-md);
   background: color-mix(in srgb, var(--color-warning) 12%, transparent);
   color: var(--color-text-secondary);
-  font-size: var(--text-sm);
+  font-size: var(--text-xs);
   line-height: 1.45;
+}
+.composer-notice-dismiss {
+  display: inline-grid;
+  flex: none;
+  width: 20px;
+  height: 20px;
+  margin-left: auto;
+  place-items: center;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--color-text-tertiary);
+  cursor: pointer;
+}
+.composer-notice-dismiss:hover {
+  background: var(--color-hover);
+  color: var(--color-text);
 }
 .composer-notice > svg {
   flex: none;
@@ -8524,6 +8570,16 @@ summary.work-summary:hover {
     max-width: 180px;
   }
 }
+.prompt-box-project[data-mode="plan"] {
+  box-shadow:
+    inset 0 0 0 1px color-mix(in srgb, var(--color-accent) 42%, transparent),
+    var(--shadow-raised);
+}
+.prompt-box-project[data-mode="bypass"] {
+  box-shadow:
+    inset 0 0 0 1px color-mix(in srgb, var(--color-danger) 40%, transparent),
+    var(--shadow-raised);
+}
 .composer-attach-button,
 .composer-mode-button {
   width: 30px;
@@ -8532,6 +8588,31 @@ summary.work-summary:hover {
   border-radius: 50%;
   background: transparent;
   color: var(--color-text-secondary);
+}
+.composer-mode-button.has-mode-label {
+  display: inline-flex;
+  width: auto;
+  align-items: center;
+  gap: 5px;
+  padding: 0 9px 0 7px;
+  border-radius: var(--radius-pill);
+  font-size: var(--text-xs);
+  font-weight: var(--weight-medium);
+}
+.composer-mode-button[data-mode="plan"] {
+  background: var(--color-accent-soft);
+  color: var(--color-accent);
+}
+.composer-mode-button[data-mode="auto"] {
+  background: color-mix(in srgb, var(--color-accent) 10%, transparent);
+  color: var(--color-text);
+}
+.composer-mode-button[data-mode="bypass"] {
+  background: color-mix(in srgb, var(--color-danger) 14%, transparent);
+  color: var(--color-danger);
+}
+.composer-mode-label {
+  white-space: nowrap;
 }
 .composer-attach-button:hover:not(:disabled),
 .composer-attach-button[aria-expanded="true"],
@@ -8633,6 +8714,7 @@ summary.work-summary:hover {
   font-family: var(--font-sans);
 }
 .message-queue-row {
+  position: relative;
   display: flex;
   min-width: 0;
   height: 30px;
@@ -8658,6 +8740,15 @@ summary.work-summary:hover {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+.message-queue-badge {
+  flex: none;
+  padding: 1px 6px;
+  border-radius: var(--radius-pill);
+  background: var(--color-fill);
+  color: var(--color-text-tertiary);
+  font-size: 10px;
+  line-height: 1.4;
+}
 .message-queue-time {
   flex: none;
   color: var(--color-text-tertiary);
@@ -8669,16 +8760,14 @@ summary.work-summary:hover {
   display: flex;
   flex: none;
   gap: 2px;
-  width: 0;
-  overflow: hidden;
   opacity: 0;
-  transition: opacity var(--duration-fast);
+  pointer-events: none;
+  transition: opacity var(--duration-fast) var(--ease-out);
 }
 .message-queue-row:hover .message-queue-actions,
 .message-queue-row:focus-within .message-queue-actions {
-  width: auto;
-  overflow: visible;
   opacity: 1;
+  pointer-events: auto;
 }
 .message-queue-actions button {
   display: inline-flex;

@@ -97,7 +97,17 @@ export function ChatHistory({ state }: { state: ChatState }) {
                 </button>
                 <span>{t("chat.archived")}</span>
               </div>
-              <div className="conversation-list">
+              <div
+                className="conversation-list"
+                onKeyDown={(event) => {
+                  if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
+                  const buttons = [...event.currentTarget.querySelectorAll<HTMLButtonElement>("button.conversation-option")];
+                  const at = buttons.indexOf(document.activeElement as HTMLButtonElement);
+                  if (at < 0) return;
+                  event.preventDefault();
+                  buttons[(at + (event.key === "ArrowDown" ? 1 : -1) + buttons.length) % buttons.length]?.focus();
+                }}
+              >
                 {archived.map((chat) => (
                   <div className="conversation-row is-archived" key={chat.id}>
                     <span className="conversation-option">
@@ -143,7 +153,17 @@ export function ChatHistory({ state }: { state: ChatState }) {
               ) : (
                 <div className="conversation-menu-label">{t("chat.history")}</div>
               )}
-              <div className="conversation-list">
+              <div
+                className="conversation-list"
+                onKeyDown={(event) => {
+                  if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
+                  const buttons = [...event.currentTarget.querySelectorAll<HTMLButtonElement>("button.conversation-option")];
+                  const at = buttons.indexOf(document.activeElement as HTMLButtonElement);
+                  if (at < 0) return;
+                  event.preventDefault();
+                  buttons[(at + (event.key === "ArrowDown" ? 1 : -1) + buttons.length) % buttons.length]?.focus();
+                }}
+              >
                 {shown.map((chat) =>
                   editing === chat.id ? (
                     <form className="conversation-rename" key={chat.id} onSubmit={submitRename}>
@@ -184,10 +204,10 @@ export function ChatHistory({ state }: { state: ChatState }) {
                       >
                         <span className="conversation-option-title">{titleOf(chat)}</span>
                         <span className="conversation-option-meta">
-                          {chat.status === "working" ? (
-                            <span className="conversation-option-live">
-                              <span className="conversation-status-dot" aria-hidden="true" />
-                              {t("chat.historyRunning")}
+                          {chat.status === "working" || chat.status === "waiting" ? (
+                            <span className={`conversation-option-live${chat.status === "waiting" ? " is-waiting" : ""}`}>
+                              <span className={`conversation-status-dot${chat.status === "waiting" ? " is-waiting" : ""}`} aria-hidden="true" />
+                              {t(chat.status === "waiting" ? "chat.waitingOnYou" : "chat.historyRunning")}
                             </span>
                           ) : (
                             ago(chat.updatedAt)

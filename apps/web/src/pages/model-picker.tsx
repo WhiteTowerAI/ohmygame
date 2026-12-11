@@ -546,7 +546,7 @@ export function ModelPicker({
                 <>
                   {/* Only a model whose thinking can be set shows it; a level is one click and closes the card. */}
                   {levels.length > 1 ? (
-                    <div className="model-picker-thinking">
+                    <div className={`model-picker-thinking${levels.length > 4 ? " is-stacked" : ""}`}>
                       <span className="model-picker-thinking-label">{t("modelSelector.thinking")}</span>
                       <SegmentedControl size="sm" label={t("modelSelector.thinking")} value={level ?? ""} onChange={selectLevel} options={levels.map((each) => ({ value: each, label: effortLabel(each) }))} />
                     </div>
