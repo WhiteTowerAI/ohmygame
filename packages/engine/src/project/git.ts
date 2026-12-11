@@ -102,7 +102,7 @@ export async function gitIgnored(root: string): Promise<ReadonlySet<string> | un
     if (!entry) continue;
     ignored.add(entry.endsWith("/") ? entry.slice(0, -1) : entry);
   }
-  return ignored;
+  return ignored.size ? ignored : undefined;
 }
 
 /** HEAD, or before a first commit the empty tree (in the repository's own hash). */
