@@ -79,9 +79,13 @@ export interface Project {
   pluginInfo?: ProjectPluginInfo;
 }
 
+/** The human-facing title of a plugin: its manifest `displayName` in the current language, else its slug. */
+export const pluginTitle = (plugin: { name: string; displayName?: Words }): string =>
+  plugin.displayName ? wordsIn(plugin.displayName) : plugin.name;
+
 /** Human-facing label for a project: a plugin project's manifest displayName when known, else the folder name. */
 export const projectDisplayName = (project: Pick<Project, "name" | "plugin" | "pluginInfo">): string =>
-  project.plugin && project.pluginInfo ? wordsIn(project.pluginInfo.displayName ?? project.pluginInfo.name) : project.name;
+  project.plugin && project.pluginInfo ? pluginTitle(project.pluginInfo) : project.name;
 
 /** Sends a file to the engine (PUT /v1/uploads) and returns where it keeps it, for an entry such as `project_new --from`. */
 export async function upload(body: Blob, name?: string): Promise<string> {

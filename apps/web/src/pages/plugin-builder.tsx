@@ -3,11 +3,12 @@
 // and Publish (`omg plugin publish`, from the person's GitHub). Once in use its commands can be tried with a form made
 // from their input schema, and its pages show as they will in the app. What it asks for is listed beside them.
 import type { EntryDescriptor } from "@omg/protocol";
-import { Fragment, useCallback, useEffect, useState } from "react";
+import { Fragment, useCallback, useEffect, useRef, useState } from "react";
 import { copyText } from "../clipboard.ts";
-import { listProjects, onNewEvents, type projectClient } from "../engine.ts";
+import { listProjects, onNewEvents, pluginTitle, type projectClient } from "../engine.ts";
 import { t, type Words, wordsIn } from "../i18n.ts";
 import { CircleCheck, ExternalLink, Play, Plug, Spinner, Terminal, Upload, X } from "../icons.ts";
+import type { PagePlace } from "../plugin-pages.tsx";
 import { PluginTile } from "../plugin-tile.tsx";
 import { publishProjects } from "../shell.tsx";
 import { Alert, Avatar, Button, Checkbox, Dialog, Empty, Field, Input, Loading, Select, Textarea, useConfirm } from "../ui/index.ts";
@@ -16,12 +17,10 @@ import { AsksList, keyNote, TryProject } from "./plugins.tsx";
 
 type Client = ReturnType<typeof projectClient>;
 
-/** What `project_plugin` says about the project's plugin. */
-export interface ProjectPlugin {
+export interface ValidProjectPlugin {
   folder: string;
   relative: string;
-  /** The manifest doesn't read; nothing else is known. */
-  problem?: string;
+  problem?: undefined;
   name: string;
   displayName?: Words;
   version: string;
@@ -31,7 +30,7 @@ export interface ProjectPlugin {
   keyHosts: Record<string, string[]>;
   uses: { name: string; command?: string }[];
   programs: string[];
-  pages: { id: string; place: string; title?: Words }[];
+  pages: { id: string; place: PagePlace; title?: Words }[];
   linked: boolean;
   installedFrom?: string;
   entries: string[];
@@ -39,11 +38,17 @@ export interface ProjectPlugin {
   errorCount?: number;
 }
 
+/** What `project_plugin` says about the project's plugin. */
+export type ProjectPlugin = { folder: string; relative: string; problem: string } | ValidProjectPlugin;
+
 export interface ProjectPluginState {
   plugin: ProjectPlugin | null | undefined;
   commands: EntryDescriptor[];
+  lastKnownName?: string;
+  linking: boolean;
   failed?: string;
   reload: () => Promise<ProjectPlugin | null | undefined>;
+  link: () => Promise<void>;
 }
 
 const STARTERS = ["panel", "command", "skill", "template"] as const;
@@ -53,75 +58,101 @@ type Schema = { type?: string | string[]; enum?: unknown[]; description?: string
 const failure = (cause: unknown) => (cause as { body?: { message?: string } }).body?.message ?? (cause instanceof Error ? cause.message : String(cause));
 
 /** Live `project_plugin` + own catalog commands state shared across the project workspace Dock and PluginBuilder. */
-export function useProjectPlugin(client: Client, root: string, enabled = true): ProjectPluginState {
+export function useProjectPlugin(client: Client, root: string, initialName?: string): ProjectPluginState {
   const [plugin, setPlugin] = useState<ProjectPlugin | null>();
   const [commands, setCommands] = useState<EntryDescriptor[]>([]);
+  const [lastKnownName, setLastKnownName] = useState<string | undefined>(initialName);
+  const [linking, setLinking] = useState(false);
   const [failed, setFailed] = useState<string>();
+  const loadSeq = useRef(0);
+  const lastSignature = useRef<string | undefined>(undefined);
 
   const reload = useCallback(async () => {
-    if (!enabled) return undefined;
+    const seq = ++loadSeq.current;
     try {
       const found = ((await client.run("project_plugin", {})).data as { plugin: ProjectPlugin | null }).plugin;
+      const nextCommands =
+        found && found.problem === undefined && found.linked
+          ? (await client.catalog()).entries.filter((entry) => found.entries.includes(entry.name))
+          : [];
+      if (seq !== loadSeq.current) return undefined;
       setPlugin(found);
+      setCommands(nextCommands);
       setFailed(undefined);
-      if (found && !found.problem && found.linked) {
-        const names = new Set(found.entries);
-        setCommands((await client.catalog()).entries.filter((entry) => names.has(entry.name)));
-      } else {
-        setCommands([]);
+      if (found && found.problem === undefined) {
+        setLastKnownName(found.name);
+        const signature = `${found.name}\0${JSON.stringify(found.displayName ?? "")}\0${JSON.stringify(found.description)}\0${found.icon ?? ""}`;
+        if (lastSignature.current !== undefined && lastSignature.current !== signature) {
+          void listProjects().then(publishProjects, () => {});
+        }
+        lastSignature.current = signature;
       }
-      if (found) void listProjects().then(publishProjects, () => {});
       return found;
     } catch (cause) {
-      setFailed(failure(cause));
+      if (seq === loadSeq.current) setFailed(failure(cause));
       return undefined;
     }
-  }, [client, enabled]);
+  }, [client]);
 
   useEffect(() => {
-    if (!enabled) return;
+    lastSignature.current = undefined;
     setPlugin(undefined);
     setCommands([]);
+    setLastKnownName(initialName);
     setFailed(undefined);
     void reload();
-  }, [enabled, reload]);
+  }, [reload, root]);
 
   useEffect(() => {
-    if (!enabled || plugin === null) return;
+    if (plugin === null) return;
     return onNewEvents((event) => {
-      if (event.type === "plugin.changed" || event.type === "catalog.changed") void reload();
+      if (event.type === "plugin.changed") void reload();
       else if (event.type === "chat.status") {
         const data = event.data as { project?: string; status?: string };
         if (data.project === root && data.status === "idle") void reload();
       }
     });
-  }, [enabled, plugin, reload, root]);
+  }, [plugin, reload, root]);
 
-  return { plugin, commands, failed, reload };
+  const link = useCallback(async () => {
+    if (!plugin || plugin.problem !== undefined || linking) return;
+    setLinking(true);
+    setFailed(undefined);
+    try {
+      await client.run("plugin_dev", { folder: plugin.folder }, { yes: true });
+      await reload();
+    } catch (cause) {
+      const message = failure(cause);
+      setFailed(message);
+      throw new Error(message);
+    } finally {
+      setLinking(false);
+    }
+  }, [client, linking, plugin, reload]);
+
+  return { plugin, commands, lastKnownName, linking, failed, reload, link };
 }
 
 export function PluginBuilder({
   client,
-  root,
   state,
   onOpenPage,
   onPrompt,
 }: {
   client: Client;
-  root: string;
-  state?: ProjectPluginState;
+  state: ProjectPluginState;
   onOpenPage?: (pageId: string) => void;
   onPrompt?: (prompt: string) => void;
 }) {
-  const localState = useProjectPlugin(client, root, !state);
-  const { plugin, commands, failed: loadFailed, reload: load } = state ?? localState;
-  const [busy, setBusy] = useState<"check" | "use" | "stop">();
+  const { plugin, commands, linking, failed: loadFailed, reload: load, link } = state;
+  const [busy, setBusy] = useState<"check" | "stop">();
   const [checked, setChecked] = useState<{ ok: boolean; text: string }>();
   const [actionFailed, setFailed] = useState<string>();
   const [publishing, setPublishing] = useState(false);
   const [trying, setTrying] = useState(false);
   const [logsOpen, setLogsOpen] = useState(false);
   const failed = actionFailed ?? loadFailed;
+  const working = Boolean(busy) || linking;
 
   if (plugin === undefined) return failed ? <Empty fill tone="error" title={t("pluginBuilder.noPlugin")} description={failed} /> : <Loading />;
   if (plugin === null)
@@ -143,10 +174,10 @@ export function PluginBuilder({
         }
       />
     );
-  if (plugin.problem) return <Empty fill title={t("pluginBuilder.broken", { folder: plugin.relative })} description={plugin.problem} />;
+  if (plugin.problem !== undefined) return <Empty fill title={t("pluginBuilder.broken", { folder: plugin.relative })} description={plugin.problem} />;
 
-  const title = wordsIn(plugin.displayName ?? plugin.name);
-  const pages = plugin.pages.filter((each) => each.place === "project" || each.place === "sidebar" || each.place === "settings" || each.place === "home");
+  const title = pluginTitle(plugin);
+  const pages = plugin.pages;
 
   const check = async () => {
     setBusy("check");
@@ -161,16 +192,8 @@ export function PluginBuilder({
     setBusy(undefined);
   };
   const use = async () => {
-    setBusy("use");
     setFailed(undefined);
-    try {
-      // The panel has shown what it keeps and where each goes; that is what `omg plugin dev` asks before --yes.
-      await client.run("plugin_dev", { folder: plugin.folder }, { yes: true });
-      await load();
-    } catch (cause) {
-      setFailed(failure(cause));
-    }
-    setBusy(undefined);
+    await link().catch(() => {});
   };
   const stopUsing = async () => {
     setBusy("stop");
@@ -199,27 +222,27 @@ export function PluginBuilder({
             <p>{wordsIn(plugin.description)}</p>
           </div>
           <div className="plugin-head-actions">
-            <Button icon={busy === "check" ? <Spinner size="sm" /> : <CircleCheck size="sm" />} disabled={!!busy} onClick={() => void check()}>
+            <Button icon={busy === "check" ? <Spinner size="sm" /> : <CircleCheck size="sm" />} disabled={working} onClick={() => void check()}>
               {t("pluginBuilder.check")}
             </Button>
             {plugin.linked ? (
               <>
-                <Button icon={<Play size="sm" />} disabled={!!busy} onClick={() => setTrying(true)}>
+                <Button icon={<Play size="sm" />} disabled={working} onClick={() => setTrying(true)}>
                   {t("pluginBuilder.tryInProject")}
                 </Button>
-                <Button icon={<Terminal size="sm" />} disabled={!!busy} onClick={() => setLogsOpen(true)}>
+                <Button icon={<Terminal size="sm" />} disabled={working} onClick={() => setLogsOpen(true)}>
                   {errorCount > 0 ? t("plugins.logsCount", { count: errorCount }) : t("plugins.viewLogs")}
                 </Button>
-                <Button variant="ghost" icon={busy === "stop" ? <Spinner size="sm" /> : <X size="sm" />} disabled={!!busy} onClick={() => void stopUsing()}>
+                <Button variant="ghost" icon={busy === "stop" ? <Spinner size="sm" /> : <X size="sm" />} disabled={working} onClick={() => void stopUsing()}>
                   {t("pluginBuilder.stopUsing")}
                 </Button>
               </>
             ) : (
-              <Button icon={busy === "use" ? <Spinner size="sm" /> : <Plug size="sm" />} disabled={!!busy} onClick={() => void use()}>
+              <Button icon={linking ? <Spinner size="sm" /> : <Plug size="sm" />} disabled={working} onClick={() => void use()}>
                 {t("pluginBuilder.use")}
               </Button>
             )}
-            <Button variant="primary" icon={<Upload size="sm" />} disabled={!!busy} onClick={() => setPublishing(true)}>
+            <Button variant="primary" icon={<Upload size="sm" />} disabled={working} onClick={() => setPublishing(true)}>
               {t("pluginBuilder.publish")}
             </Button>
           </div>
@@ -230,17 +253,16 @@ export function PluginBuilder({
             <pre className="plugin-builder-output">{checked.text}</pre>
           </Alert>
         ) : null}
-        {plugin.linked ? (
-          plugin.problems.length ? (
-            <Alert tone="danger" title={t("pluginBuilder.problems")}>
-              {plugin.problems.join("\n")}
-            </Alert>
-          ) : null
-        ) : (
+        {plugin.problems.length ? (
+          <Alert tone="danger" title={t("pluginBuilder.problems")}>
+            {plugin.problems.join("\n")}
+          </Alert>
+        ) : null}
+        {!plugin.linked ? (
           <Alert tone="info" title={t("pluginBuilder.notInUse")}>
             {plugin.installedFrom ? t("pluginBuilder.replaces", { name: plugin.name, source: plugin.installedFrom }) : null}
           </Alert>
-        )}
+        ) : null}
         <div className="plugin-layout">
           <div className="plugin-main">
             {plugin.linked ? (
@@ -455,7 +477,7 @@ interface Account {
 }
 
 /** Publishing to GitHub, as Skills publish: sign in with a code, then the repository and the release. */
-function PublishPlugin({ client, plugin, onClose }: { client: Client; plugin: ProjectPlugin; onClose: () => void }) {
+function PublishPlugin({ client, plugin, onClose }: { client: Client; plugin: ValidProjectPlugin; onClose: () => void }) {
   const [account, setAccount] = useState<Account>();
   const [busy, setBusy] = useState(false);
   const [failed, setFailed] = useState<string>();
@@ -531,7 +553,7 @@ function PublishPlugin({ client, plugin, onClose }: { client: Client; plugin: Pr
         {published ? (
           <div className="plugin-publish-done">
             <CircleCheck size="lg" className="skill-publish-done-icon" />
-            <strong>{t("pluginBuilder.published", { name: wordsIn(plugin.displayName ?? plugin.name), version: plugin.version })}</strong>
+            <strong>{t("pluginBuilder.published", { name: pluginTitle(plugin), version: plugin.version })}</strong>
             <p>{t("pluginBuilder.publishedHint", { id: published.id })}</p>
           </div>
         ) : !account ? (

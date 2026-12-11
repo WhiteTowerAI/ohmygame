@@ -13,7 +13,7 @@ import { keep, kept } from "../kept.ts";
 import { ConfirmRequired } from "@omg/client";
 import { navigate } from "../app.tsx";
 import { inShell, shellInvoke } from "../appearance.ts";
-import { engine, isLocal, onNewEvents } from "../engine.ts";
+import { engine, isLocal, onNewEvents, pluginTitle, projectDisplayName } from "../engine.ts";
 import { t, type Words, wordsIn } from "../i18n.ts";
 import { within } from "../paths.ts";
 import { Check, ChevronLeft, ChevronRight, CirclePlus, Code, FolderOpen, FolderPlus, Globe2, MoreHorizontal, Package, Play, RefreshCw, Search, SlidersHorizontal, Sparkles, Spinner, Star, Terminal, Trash2, TriangleAlert, X } from "../icons.ts";
@@ -179,8 +179,7 @@ interface Preview {
 type Listed = Facts & { name: string; title: string; icon?: string; description: string; installed?: Installed; available?: Available };
 
 const failure = (cause: unknown) => (cause as { body?: { message?: string } }).body?.message ?? (cause instanceof Error ? cause.message : String(cause));
-/** The name people read: the manifest's displayName, else the command's word. */
-const titleOf = (plugin: { name: string; displayName?: Words }) => (plugin.displayName ? wordsIn(plugin.displayName) : plugin.name);
+const titleOf = pluginTitle;
 const needsKey = (plugin: Installed) => Object.values(plugin.keys).some((set) => !set);
 /** Built-in, bundled, or official OhMyGame market plugins don't need red third-party code warnings. */
 const isOfficial = (source: string | undefined, name: string, builtIn?: boolean) => Boolean(builtIn || !source || source === name || source.replace(/^market:/, "").startsWith("ohmygame/"));
@@ -663,7 +662,7 @@ export function Plugins({ selected }: { selected?: string }) {
       ...made.map((project) => {
         const plugin = linkedTo(project);
         const info = project.pluginInfo;
-        const title = plugin ? titleOf(plugin) : info ? wordsIn(info.displayName ?? info.name) : project.name;
+        const title = plugin ? pluginTitle(plugin) : projectDisplayName(project);
         const slug = plugin?.name ?? info?.name ?? project.name;
         const icon = plugin?.icon ?? info?.icon;
         const about = plugin?.description ? wordsIn(plugin.description) : info?.description ? wordsIn(info.description) : t("plugins.pluginProject");

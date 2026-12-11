@@ -8,7 +8,7 @@ import { ChatSquare, ChevronDown, ChevronRight, Code2, FileText, GalleryWide, Ga
 import { t } from "../i18n.ts";
 import { PluginTile } from "../plugin-tile.tsx";
 import { ContextMenu, Empty, IconButton, Popover, type MenuEntry } from "../ui/index.ts";
-import { keepChoice } from "../choices.ts";
+import { keepChoice, readChoice } from "../choices.ts";
 
 export type BuiltIn = "chat" | "game" | "canvas" | "design" | "playtest" | "assets" | "files" | "browser" | "plugin";
 /** A built-in panel, a plugin project's own page (`page:<id>`), or an installed plugin's (`plugin:<name>:<page>`). */
@@ -19,7 +19,7 @@ export interface PanelDef {
   title: string;
   /** What its tab reads where that isn't its name, as the chat's conversation. */
   heading?: string;
-  icon: IconComponent;
+  icon: ReactNode;
   /** A count on its tab. */
   badge?: number;
   /** Its controls, in its area's tab strip while it is in front. */
@@ -51,25 +51,8 @@ export const isPluginPanel = (id: string): id is `plugin:${string}` => id.starts
 
 /** A built-in panel, with what it shows and its controls. */
 export function builtInPanel(id: BuiltIn, content: () => ReactNode, extra: Pick<PanelDef, "heading" | "badge" | "toolbar" | "keepMounted"> = {}): PanelDef {
-  const { icon, title } = BUILT_IN[id];
-  return { id, title: title(), icon, content, ...extra };
-}
-
-/** Icons made from a plugin's icon or deterministic monogram tile, cached so tabs keep a stable component across renders. */
-const pluginIcons = new Map<string, IconComponent>();
-function pluginTileIcon(slug: string, title: string, src?: string): IconComponent {
-  const key = `${slug}\0${title}\0${src ?? ""}`;
-  let icon = pluginIcons.get(key);
-  if (!icon) {
-    const Icon = () => <PluginTile size="xs" slug={slug} name={title} icon={src} />;
-    icon = Icon as unknown as IconComponent;
-    if (pluginIcons.size > 200) {
-      const oldest = pluginIcons.keys().next().value;
-      if (oldest !== undefined) pluginIcons.delete(oldest);
-    }
-    pluginIcons.set(key, icon);
-  }
-  return icon;
+  const { icon: Icon, title } = BUILT_IN[id];
+  return { id, title: title(), icon: <Icon size="md" />, content, ...extra };
 }
 
 /** A plugin project's own page as a first-class Dock panel (`page:<id>`), keeping its layout slot across manifest renames. */
@@ -78,12 +61,12 @@ export function ownPagePanel(
   content: () => ReactNode,
   extra: Pick<PanelDef, "badge" | "toolbar"> = {},
 ): PanelDef {
-  return { id: `page:${page.id}`, title: page.title, icon: pluginTileIcon(page.plugin, page.title, page.icon), content, ...extra };
+  return { id: `page:${page.id}`, title: page.title, icon: <PluginTile size="xs" slug={page.plugin} name={page.title} icon={page.icon} />, content, ...extra };
 }
 
 /** A plugin's project page as a panel (`plugin:<name>:<page>`), under its title, with the plugin's icon or monogram. */
 export function pluginPanel(page: { plugin: string; id: string; title: string; icon?: string; area?: AreaId }, content: () => ReactNode): PanelDef {
-  return { id: `plugin:${page.plugin}:${page.id}`, plugin: page.plugin, title: page.title, icon: pluginTileIcon(page.plugin, page.title, page.icon), ...(page.area ? { home: page.area } : {}), content };
+  return { id: `plugin:${page.plugin}:${page.id}`, plugin: page.plugin, title: page.title, icon: <PluginTile size="xs" slug={page.plugin} name={page.title} icon={page.icon} />, ...(page.area ? { home: page.area } : {}), content };
 }
 
 export const ownPageId = (id: `page:${string}`): string => id.slice("page:".length);
@@ -121,7 +104,7 @@ export const homeOf = (id: PanelId): AreaId => (id === "chat" ? "left" : "center
 
 /** The chat on the left, the game and the canvas in the middle with `front` in front; a plugin project puts its own pages beside the Plugin panel with the first page in front. */
 export function defaultLayout(front: PanelId, ownPages: PanelId[] = []): Layout {
-  const centerPanels: PanelId[] = front === "plugin" ? [...ownPages, "plugin"] : ["game", "canvas", ...ownPages];
+  const centerPanels: PanelId[] = front === "plugin" ? [...ownPages, "plugin"] : ["game", "canvas"];
   const active: PanelId = front === "plugin" && ownPages.length ? ownPages[0]! : front;
   return {
     left: { panels: ["chat"], active: "chat", size: SIZES.left },
@@ -180,7 +163,7 @@ const VERSION = 1;
 
 function readLayout(key: string): Layout | undefined {
   try {
-    const saved = JSON.parse(localStorage.getItem(key) ?? "{}") as { version?: number; layout?: Layout };
+    const saved = JSON.parse(readChoice(key) ?? "{}") as { version?: number; layout?: Layout };
     const layout = saved.layout;
     return saved.version === VERSION && layout && AREAS.every((area) => Array.isArray(layout[area]?.panels) && typeof layout[area].size === "number") ? layout : undefined;
   } catch {
@@ -354,13 +337,13 @@ function DockAddPicker({
   };
 
   const pluginRow = (panel: PanelDef) => {
-    const { id, title, icon: Icon, plugin } = panel;
+    const { id, title, icon, plugin } = panel;
     const starred = Boolean(plugin && starredPlugins?.has(plugin));
     return (
       <div key={id} className="dock-picker-row">
         <button type="button" role="menuitem" className="ui-menu-item dock-picker-open" onClick={() => select(id)}>
           <span className="ui-menu-icon" aria-hidden="true">
-            <Icon size="md" />
+            {icon}
           </span>
           <span className="ui-menu-label">{title}</span>
         </button>
@@ -399,10 +382,10 @@ function DockAddPicker({
       <Popover open={open} onClose={closePicker} anchor={triggerRef} placement="bottom-start" className={`ui-popover-menu dock-picker${showSearch ? " has-search" : ""}`} label={t("panels.add")}>
         <div ref={menuRef} className="ui-menu" role="menu" onKeyDown={onMenuKeyDown}>
           {!searching &&
-            builtInClosed.map(({ id, title, icon: Icon }) => (
+            builtInClosed.map(({ id, title, icon }) => (
               <button key={id} type="button" role="menuitem" className="ui-menu-item" onClick={() => select(id)}>
                 <span className="ui-menu-icon" aria-hidden="true">
-                  <Icon size="md" />
+                  {icon}
                 </span>
                 <span className="ui-menu-label">{title}</span>
               </button>
@@ -637,7 +620,6 @@ export function Dock({
           >
             {ids.map((id) => {
               const panel = byId.get(id)!;
-              const { icon: Icon } = panel;
               const label = panel.heading ?? panel.title;
               const others = ids.filter((other) => other !== id);
               const menu: MenuEntry[] = [
@@ -676,7 +658,7 @@ export function Dock({
                   >
                     <button type="button" role="tab" aria-selected={id === active} tabIndex={id === active ? 0 : -1} className="dock-tab-button" onClick={() => select(id)} onDoubleClick={canMax ? toggleMax : undefined}>
                       <span className="dock-tab-icon" aria-hidden="true">
-                        <Icon size="md" />
+                        {panel.icon}
                       </span>
                       <span className="dock-tab-label">{label}</span>
                       {panel.badge ? <span className="dock-tab-badge">{panel.badge}</span> : null}

@@ -697,10 +697,6 @@ textarea.prompt-editor {
   color: var(--color-text-secondary);
 }
 
-.sidebar-order-icon .plugin-icon-image {
-  border-radius: var(--radius-sm);
-}
-
 .plugin-settings-page,
 .home-plugin-card {
   height: 420px;
@@ -875,6 +871,7 @@ textarea.prompt-editor {
   height: 100%;
   border-radius: inherit;
   background: var(--color-surface-raised);
+  pointer-events: none;
 }
 
 /* First-class Dock page preview container supporting Fluid, 480px Dock, and 360px Compact width presets. */
@@ -3954,14 +3951,7 @@ a:not(:where(.markdown-content, .assistant-message, .user-message, .skill-markdo
   color: var(--color-text-secondary);
 }
 
-/* Home & New Game: plugin template icon, example Play + Remix card, ExamplePlayer modal. */
-.new-game-plugin-icon {
-  width: 16px;
-  height: 16px;
-  object-fit: contain;
-  border-radius: 3px;
-}
-
+/* Home & New Game: example Play + Remix card, ExamplePlayer modal. */
 .example-card-play {
   position: absolute;
   left: 10px;

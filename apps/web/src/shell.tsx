@@ -8,7 +8,8 @@ import { openCommandMenu, shortcut } from "./command-menu.tsx";
 import { useSidebarEntries } from "./sidebar-entries.tsx";
 import { BrandLogo } from "./brand/brand-logo.tsx";
 import { projectSymbol, type ProjectRenamedEvent, type ProjectSymbol } from "@omg/protocol";
-import { fileUrl, isLocal, listProjects, onNewEvents, type Project } from "./engine.ts";
+import { fileUrl, isLocal, listProjects, onNewEvents, type Project, projectDisplayName } from "./engine.ts";
+import { PluginTile } from "./plugin-tile.tsx";
 import { t } from "./i18n.ts";
 import { pathName } from "./paths.ts";
 import {
@@ -456,6 +457,16 @@ export function SymbolTile({ symbol, iconSize }: { symbol: { icon: ProjectSymbol
  */
 export function ProjectCover({ project, className, iconSize, mark = false }: { project: Project; className: string; iconSize: number; mark?: boolean }) {
   const [failed, setFailed] = useState<string>();
+  if (project.plugin) {
+    return (
+      <PluginTile
+        size={iconSize >= 32 ? "lg" : iconSize >= 18 ? "rail" : "xs"}
+        slug={project.pluginInfo?.name ?? project.name}
+        name={projectDisplayName(project)}
+        icon={project.pluginInfo?.icon}
+      />
+    );
+  }
   const picture = mark ? project.icon || (project.symbol ? undefined : project.cover) : project.cover;
   return (
     <span className={className} aria-hidden="true">

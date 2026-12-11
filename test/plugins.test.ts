@@ -959,10 +959,18 @@ describe("working on a plugin", () => {
     const plugins = ((await client(home).run("plugin_list", {})).data as { plugins: { name: string; dev?: true; try?: unknown }[] }).plugins;
     expect(plugins.find((plugin) => plugin.name === "lamp-maker")).toMatchObject({ dev: true, displayName: lamp, description: about, pages: [{ title: pages[0].title }], try: ["Light the hall", { en: "Dim it", "zh-CN": "调暗" }] });
 
-    // Renaming the project folder relocates the dev-linked plugin symlink automatically; editing manifest.name hot-migrates the linked plugin name.
+    // Renaming the project folder relocates the dev-linked plugin symlink synchronously; editing manifest.name hot-migrates the linked plugin name and its plugin-data.
+    mkdirSync(path.join(home, "plugin-data", "lamp-maker"), { recursive: true });
+    writeFileSync(path.join(home, "plugin-data", "lamp-maker", "store.json"), JSON.stringify({ last: "Hello, Ada!" }));
     const renamed = ((await client(root).run("project_rename", { name: "Lantern Workshop" })).data as { root: string }).root;
-    expect((await client(renamed).run("project_plugin", {})).data).toMatchObject({ plugin: { name: "lamp-maker", linked: true, entries: ["lamp_maker_hello"], problems: [] } });
     expect((await client(renamed).run("lamp_maker_hello", { name: "Ada" })).text).toBe("Hello, Ada!");
+    expect((await client(renamed).run("project_plugin", {})).data).toMatchObject({ plugin: { name: "lamp-maker", linked: true, entries: ["lamp_maker_hello"], problems: [] } });
+    // A second explicit plugin project with a taken slug suffixes the explicit slug (`lamp-maker-2`) rather than falling back to `my-plugin`.
+    const siblingRoot = ((await client(home).run("project_new", { folder: "Lamp Maker", kind: "plugin" })).data as { root: string }).root;
+    expect(JSON.parse(readFileSync(path.join(siblingRoot, "plugin", "omg-plugin.json"), "utf8"))).toMatchObject({ name: "lamp-maker-2" });
+    await client(home).run("plugin_remove", { name: "lamp-maker-2" }, { yes: true });
+    await client(home).run("project_forget", { folder: siblingRoot });
+
     manifestFile = path.join(renamed, "plugin", "omg-plugin.json");
     writeFileSync(manifestFile, JSON.stringify({ ...manifest, name: "lantern-maker", displayName: lamp, description: about, pages }));
     writeFileSync(path.join(renamed, "plugin", "pages", "panel.html"), readFileSync(path.join(renamed, "plugin", "pages", "panel.html"), "utf8").replaceAll("lamp_maker_hello", "lantern_maker_hello"));
@@ -971,7 +979,26 @@ describe("working on a plugin", () => {
       return current?.name === "lantern-maker" && current.linked === true && current.entries?.includes("lantern_maker_hello") === true;
     });
     expect(existsSync(path.join(home, "plugins", "lamp-maker"))).toBe(false);
+    expect(JSON.parse(readFileSync(path.join(home, "plugin-data", "lantern-maker", "store.json"), "utf8"))).toEqual({ last: "Hello, Ada!" });
     expect((await client(renamed).run("lantern_maker_hello", { name: "Ada" })).text).toBe("Hello, Ada!");
+
+    // Renaming manifest.name to a taken command surfaces a clear collision problem instead of silently reloading under the old name.
+    writeFileSync(manifestFile, JSON.stringify({ ...manifest, name: "project", displayName: lamp, description: about, pages }));
+    await until(async () => {
+      const current = ((await client(renamed).run("project_plugin", {})).data as { plugin?: { problems?: string[] } }).plugin;
+      return Boolean(current?.problems?.some((line) => line.includes('"project" is already a command of the engine')));
+    });
+    writeFileSync(manifestFile, JSON.stringify({ ...manifest, name: "lantern-maker", displayName: lamp, description: about, pages }));
+    await until(async () => {
+      const current = ((await client(renamed).run("project_plugin", {})).data as { plugin?: { name?: string; linked?: boolean; problems?: string[] } }).plugin;
+      return current?.name === "lantern-maker" && current.linked === true && current.problems?.length === 0;
+    });
+
+    // Forgetting the project from the projects list leaves its dev watcher alive on disk.
+    await client(home).run("project_forget", { folder: renamed });
+    const entriesFile = path.join(renamed, "plugin", "entries.mjs");
+    writeFileSync(entriesFile, readFileSync(entriesFile, "utf8").replace("Hello, ", "Warm light, "));
+    await until(async () => (await client(home).run("lantern_maker_hello", { name: "Ada" })).text === "Warm light, Ada!");
 
     for (const [wrong, said] of [[{ try: ["a", "b", "c", "d"] }, '"try" must list up to 3 requests'], [{ try: [{ "zh-CN": "只有中文" }] }, '"try" must list up to 3 requests'], [{ try: "Light it" }, '"try" must list up to 3 requests'], [{ description: { "zh-CN": "只有中文" } }, '"description"'], [{ displayName: { en: "" } }, '"displayName"']] as const) {
       writeFileSync(manifestFile, JSON.stringify({ ...manifest, name: "lantern-maker", ...wrong }));

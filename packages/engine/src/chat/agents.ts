@@ -43,6 +43,14 @@ export function installedPlugins(home: string): string[] {
     .sort();
 }
 
+/** Every installed (including disabled) and shipped/market plugin name known in `home`. */
+export function knownPluginNames(home: string): Set<string> {
+  const names = new Set(Object.keys(installedState(home)));
+  const bundled = bundledFolder();
+  if (bundled) for (const name of readdirSync(bundled)) if (existsSync(path.join(bundled, name, MANIFEST))) names.add(name);
+  return names;
+}
+
 /** The plugin folders to read, by name: bundled, then installed over them (excluding disabled plugins). */
 export function pluginFolders(home: string): Map<string, string> {
   const folders = new Map<string, string>();

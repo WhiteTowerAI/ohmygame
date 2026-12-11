@@ -4,7 +4,7 @@
 // the list. Removing leaves the folder, as OhMyGame's does for a project outside its own folder.
 import { type ReactNode, useEffect, useRef, useState } from "react";
 import { navigate } from "../app.tsx";
-import { engine, isLocal, listProjects, onNewEvents, type Project, projectClient } from "../engine.ts";
+import { engine, isLocal, listProjects, onNewEvents, type Project, projectClient, projectDisplayName } from "../engine.ts";
 import { copyText } from "../clipboard.ts";
 import { t } from "../i18n.ts";
 import { isComposing } from "../keys.ts";
@@ -34,7 +34,7 @@ export async function forgetProjectWithConfirm(
   confirm: (options: { title: string; description: string; confirmLabel: string }) => Promise<boolean>,
   toast: (options: { title: string; description?: string; tone?: "danger" }) => void,
 ): Promise<boolean> {
-  if (!(await confirm({ title: t("projectMenu.forgetTitle", { name: project.name }), description: t("projectMenu.forgetDescription", { path: project.root }), confirmLabel: t("projectMenu.forgetConfirm") }))) return false;
+  if (!(await confirm({ title: t("projectMenu.forgetTitle", { name: projectDisplayName(project) }), description: t("projectMenu.forgetDescription", { path: project.root }), confirmLabel: t("projectMenu.forgetConfirm") }))) return false;
   try {
     await engine.run("project_forget", { folder: project.root }, { yes: true });
     if (hereAt(project)) navigate(project.plugin ? "/plugins?tab=mine" : "/");
@@ -459,7 +459,7 @@ function ProjectModelsPanel({ project }: { project: Project }) {
   useEffect(
     () =>
       onNewEvents((event) => {
-        if (event.type === "providers.changed" || event.type === "plugin.changed" || event.type === "catalog.changed") void load();
+        if (event.type === "providers.changed" || event.type === "plugin.changed") void load();
       }),
     [project.root],
   );

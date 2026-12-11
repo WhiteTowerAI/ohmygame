@@ -5,7 +5,7 @@
 import { type FormEvent, type ReactNode, useCallback, useEffect, useId, useState } from "react";
 import { navigate } from "../app.tsx";
 import { BrandLogo } from "../brand/brand-logo.tsx";
-import { engine, isLocal, onNewEvents } from "../engine.ts";
+import { engine, isLocal, onNewEvents, pluginTitle } from "../engine.ts";
 import { t, type Words, wordsIn } from "../i18n.ts";
 import { isComposing } from "../keys.ts";
 import { ChevronLeft, CirclePlus, ExternalLink, Pencil, Plus, RefreshCw, Search, SettingsMinimal, SlidersHorizontal } from "../icons.ts";
@@ -151,7 +151,7 @@ function ProviderList() {
   }, []);
   // Signing in or out changes OhMyGame's models; the engine says when it has them.
   useEffect(() => void load(), [load, user?.id]);
-  useEffect(() => onNewEvents((event) => event.type === "providers.changed" && void load()), [load]);
+  useEffect(() => onNewEvents((event) => (event.type === "providers.changed" || event.type === "plugin.changed") && void load()), [load]);
   const error = failed ?? config.failed;
   // Defaults matter once some model can be picked: from a provider, the OhMyGame app, or one set before.
   const hasModels = MEDIA.some((media) => models?.[media]?.length || config.value(`gen.${media}`));
@@ -725,7 +725,7 @@ export function ProviderDetail({ id, plugin, embedded = false, fallback, onChang
       </Group>
       {from && !embedded ? (
         <Group title={t("settings.providerPlugin")}>
-          <Row icon={<PluginTile slug={from.name} name={from.displayName ? wordsIn(from.displayName) : from.name} icon={from.icon} />} title={from.displayName ? wordsIn(from.displayName) : from.name} description={[`v${from.version}`, ...(from.builtIn || provider.keyUrl ? [t("settings.providerBuiltIn")] : [])].join(" · ")}>
+          <Row icon={<PluginTile slug={from.name} name={pluginTitle(from)} icon={from.icon} />} title={pluginTitle(from)} description={[`v${from.version}`, ...(from.builtIn || provider.keyUrl ? [t("settings.providerBuiltIn")] : [])].join(" · ")}>
             <Button size="sm" variant="ghost" onClick={() => navigate(`/plugins/${encodeURIComponent(from.name)}`)}>
               {t("settings.providerOpenPlugin")}
             </Button>

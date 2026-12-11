@@ -3,14 +3,17 @@
 import { ConfirmRequired } from "@omg/client";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { navigate } from "../app.tsx";
-import { engine, isLocal, onNewEvents, onResync, type Project, projectClient } from "../engine.ts";
+import { engine, isLocal, onNewEvents, onResync, pluginTitle, type Project, projectClient } from "../engine.ts";
 import { t, type Words, wordsIn } from "../i18n.ts";
 import { Search, Star, StarBold } from "../icons.ts";
+import { within } from "../paths.ts";
 import { Alert, Button, Empty, Loading, useConfirm, useToast } from "../ui/index.ts";
 import { PluginTile } from "../plugin-tile.tsx";
 
 interface ListedPlugin {
   name: string;
+  source?: string;
+  dev?: boolean;
   displayName?: Words;
   description?: Words;
   icon?: string;
@@ -38,7 +41,7 @@ interface MarketPlugin {
 }
 
 const failure = (cause: unknown) => (cause as { body?: { message?: string } }).body?.message ?? (cause instanceof Error ? cause.message : String(cause));
-const titleOf = (plugin: { name: string; displayName?: Words }) => (plugin.displayName ? wordsIn(plugin.displayName) : plugin.name);
+const titleOf = pluginTitle;
 
 const EMPTY_SET: ReadonlySet<string> = new Set();
 
@@ -245,8 +248,10 @@ export function useProjectPluginsPanel(project: Project, onClose: () => void, ac
       })
     : [];
 
+  const isOwnProjectPlugin = (plugin: ListedPlugin) =>
+    Boolean(project.plugin && (plugin.name === project.pluginInfo?.name || (plugin.dev && plugin.source && within(project.root, plugin.source) !== undefined)));
   const toolPlugins = (plugins ?? []).filter(
-    (plugin) => !plugin.builtIn && !plugin.disabled && (!project.plugin || plugin.name !== project.pluginInfo?.name) && (plugin.projectTool || starredSet.has(plugin.name)),
+    (plugin) => !plugin.builtIn && !plugin.disabled && !isOwnProjectPlugin(plugin) && (plugin.projectTool || starredSet.has(plugin.name)),
   );
   const starredRows = toolPlugins.filter((plugin) => starredSet.has(plugin.name));
   const unstarredRows = toolPlugins.filter((plugin) => !starredSet.has(plugin.name));
