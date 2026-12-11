@@ -99,7 +99,7 @@ interface Update {
 }
 
 /** An entry a plugin calls: its command, when this engine has it. */
-interface Used {
+export interface Used {
   name: string;
   command?: string;
   /** It has the person's agent answer or work: the plugin needs their yes once. */
@@ -107,9 +107,9 @@ interface Used {
 }
 
 /** What a plugin's AsksList shows for the entries it calls. */
-const usedCommands = (uses: Used[] | undefined) => (uses ?? []).map((each) => (each.command ? `omg ${each.command}` : each.name));
+export const usedCommands = (uses: Used[] | undefined) => (uses ?? []).map((each) => (each.command ? `omg ${each.command}` : each.name));
 /** It calls an entry that has the person's agent answer or work. */
-const usesAi = (uses: Used[] | undefined) => (uses ?? []).some((each) => each.ai);
+export const usesAi = (uses: Used[] | undefined) => (uses ?? []).some((each) => each.ai);
 
 /** A plugin that comes with OhMyGame, or one in the plugin index, that isn't installed. */
 interface Available {
@@ -1327,7 +1327,7 @@ interface ProgramPlace {
 }
 
 /** What a plugin may do on this computer: use the person's AI, and run its programs from where they are. */
-function PluginOptions({ plugin, local, onChanged }: { plugin: Installed; local: boolean; onChanged: () => Promise<void> }) {
+export function PluginOptions({ plugin, local, onChanged }: { plugin: Pick<Installed, "name" | "uses" | "ai" | "programs">; local: boolean; onChanged: () => Promise<void> }) {
   const [programs, setPrograms] = useState<ProgramPlace[]>();
   const [failed, setFailed] = useState<string>();
   const load = useCallback(
@@ -1574,7 +1574,7 @@ export function ModalPanel({ label, hasNav = false, onPrev, onNext, onClose, chi
 }
 
 /** A key: set or not; typed here and kept by the engine, never shown again. */
-function KeyField({ plugin, name, note, set, local, onChanged }: { plugin: string; name: string; note: string; set: boolean; local: boolean; onChanged: () => Promise<void> }) {
+export function KeyField({ plugin, name, note, set, local, onChanged }: { plugin: string; name: string; note: string; set: boolean; local: boolean; onChanged: () => Promise<void> }) {
   const [value, setValue] = useState("");
   const [busy, setBusy] = useState(false);
   const [saved, setSaved] = useState(false);

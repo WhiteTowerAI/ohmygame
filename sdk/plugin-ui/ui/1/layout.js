@@ -92,7 +92,7 @@ class OmgPanel extends OmgElement {
     css(`
       :host {
         display: flex; flex-direction: column; width: 100%; height: 100vh; height: 100dvh; min-height: 0;
-        background: var(--color-surface); color: var(--color-text); font-size: var(--text-sm);
+        background: var(--color-surface); color: var(--color-text);
       }
       .header {
         flex: none; display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2);

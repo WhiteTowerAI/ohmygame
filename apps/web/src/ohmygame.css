@@ -1831,8 +1831,8 @@
   line-height: 1;
 }
 .plugin-tile-large {
-  width: 64px;
-  height: 64px;
+  width: 56px;
+  height: 56px;
   border-radius: var(--radius-lg);
 }
 .plugins-browse {
@@ -2195,7 +2195,7 @@
 .plugin-head {
   display: grid;
   grid-template-columns: auto minmax(0, 1fr) auto;
-  align-items: center;
+  align-items: start;
   gap: var(--space-3) var(--space-4);
 }
 .plugin-head h1 {

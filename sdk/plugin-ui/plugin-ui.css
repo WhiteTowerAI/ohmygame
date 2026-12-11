@@ -127,6 +127,7 @@
   color-scheme: light;
 }
 * { box-sizing: border-box; }
+[hidden] { display: none !important; }
 /* Match OhMyGame's thin transparent-track scrollbars without setting scrollbar-width on WebKit, which would override ::-webkit-scrollbar. */
 *::-webkit-scrollbar { width: 8px; height: 8px; }
 *::-webkit-scrollbar-track { background: transparent; }
@@ -136,11 +137,9 @@
   * { scrollbar-width: thin; scrollbar-color: var(--scrollbar-thumb) transparent; }
 }
 body { margin: 0; padding: var(--space-4); }
-@media (min-width: 720px) {
-  body { padding: var(--space-6); }
-}
-html:has(> body > omg-panel) { height: 100%; }
-body:has(> omg-panel) { height: 100%; padding: 0; overflow: hidden; }
+html:has(omg-panel) { height: 100%; }
+body:has(omg-panel) { height: 100%; padding: 0; overflow: hidden; }
+body > :has(> omg-panel) { height: 100%; }
 :where(button, textarea) { color: inherit; font: inherit; }
 :where(button) { -webkit-tap-highlight-color: transparent; }
 :where(button, a[href], input, textarea, select, summary, dialog, [tabindex], [contenteditable]:not([contenteditable="false"])) {

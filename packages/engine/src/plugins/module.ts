@@ -12,7 +12,7 @@ import { EngineError } from "../core/errors.ts";
 import type { Check, EngineModule } from "../core/module.ts";
 import { changeSettings, chosenPlugin, findProject, projectPlugins, projectPluginsFrom, projectRoot } from "../project/paths.ts";
 import { pluginTemplates, templatesOf } from "../project/templates.ts";
-import { skillsOf } from "../skills/library.ts";
+import { PROJECT_SKILLS, skillsOf } from "../skills/library.ts";
 import { PROVIDERS, providerKeys, sharedProvider } from "../providers/module.ts";
 import { Secret } from "../core/secrets.ts";
 import { parseStored, readText, refuseUnreadable, stringMapsOf, type Stored, writeStoredAsync } from "../core/stored.ts";
@@ -23,7 +23,7 @@ import { pluginProgram, setProgram } from "../chat/agents.ts";
 import { PluginProcesses } from "./runner.ts";
 import { newer } from "../update/module.ts";
 import { downloadPlugin, indexUrl, keptIndex, type MarketPlugin, readIndex } from "./market.ts";
-import { pluginFiles, scaffold } from "./scaffold.ts";
+import { pluginFiles, pluginSkill, scaffold } from "./scaffold.ts";
 import { pluginHost, withDefaults } from "./host.ts";
 import { download, hashFolder, unpack } from "./archive.ts";
 import { folderProblems } from "./check.ts";
@@ -764,6 +764,8 @@ export function pluginsModule(): EngineModule {
           }),
       },
     );
+    const liveManifest = async (name: string, fallback: Manifest) =>
+      (await readState()).plugins[name]?.dev ? await readManifest(path.join(folder, name)).catch(() => fallback) : fallback;
     subscribe(pluginEvents({ catalog, publish }));
     // A page's calls: what its plugin may call (host.ts), and its chats its own.
     pageCalls(async (page, entry, input) => {
@@ -1107,6 +1109,12 @@ export function pluginsModule(): EngineModule {
           const root = await projectRoot(context.cwd!);
           const found = await chosenPlugin(root);
           if (!found) return { text: 'This project doesn\'t make a plugin: its ohmygame.json names no "plugin" folder.', data: { plugin: null } };
+          const skillFile = path.join(root, PROJECT_SKILLS, "ohmygame-plugin", "SKILL.md");
+          if (existsSync(skillFile)) {
+            const latestSkill = pluginSkill();
+            const currentSkill = await readFile(skillFile, "utf8").catch(() => "");
+            if (currentSkill && currentSkill !== latestSkill) await writeFile(skillFile, latestSkill).catch(() => {});
+          }
           const relative = relativePath(root, found);
           let manifest: Manifest;
           try {
@@ -1122,6 +1130,7 @@ export function pluginsModule(): EngineModule {
           const previousName = !linked ? Object.entries(storedState.plugins).find(([, each]) => each.dev && each.source === realFound)?.[0] : undefined;
           const current = linked ? loaded.get(manifest.name) : previousName ? loaded.get(previousName) : undefined;
           const icon = await iconOf(found, manifest);
+          const setKeys = readKeys()[manifest.name] ?? {};
           const plugin = {
             folder: found,
             relative,
@@ -1130,11 +1139,13 @@ export function pluginsModule(): EngineModule {
             version: manifest.version,
             description: manifest.description,
             ...(icon ? { icon } : {}),
+            keys: Object.fromEntries(Object.keys(manifest.secrets).map((key) => [key, Boolean(setKeys[key])])),
             ...keyFacts(manifest),
             uses: usesOf(manifest),
             programs: Object.keys(manifest.programs),
             pages: pagesOf(manifest),
             linked,
+            ...(linked && allowsAi(manifest.name) ? { ai: true } : {}),
             ...(installed && !linked ? { installedFrom: installed.source } : {}),
             entries: current?.entries ?? [],
             problems: current?.problems ?? [],
@@ -1658,14 +1669,15 @@ export function pluginsModule(): EngineModule {
           const current = loaded.get(input.plugin);
           if (!current) throw new EngineError("not_found", `No plugin ${input.plugin}`, { next: "omg plugin list" });
           await refreshWindowsPath();
-          const where = (name: string) => programAt(input.plugin, name, current.manifest.programs[name]!);
+          const manifest = await liveManifest(input.plugin, current.manifest);
+          const where = (name: string) => programAt(input.plugin, name, manifest.programs[name]!);
           const set = (name: string) => pluginProgram(home, input.plugin, name);
           if (input.program === undefined) {
-            const programs = Object.entries(current.manifest.programs).map(([name, spec]) => ({ name, about: spec.about, found: where(name) ?? null, set: set(name) ?? null }));
+            const programs = Object.entries(manifest.programs).map(([name, spec]) => ({ name, about: spec.about, found: where(name) ?? null, set: set(name) ?? null }));
             const text = programs.map((each) => `${each.name}  ${each.found ?? "not found"}${each.set ? " (set by you)" : ""}`).join("\n");
             return { text: text || `${input.plugin} starts no programs.`, data: { programs } };
           }
-          if (!(input.program in current.manifest.programs)) throw new EngineError("invalid_input", `${input.plugin} starts no program ${input.program}; it has ${Object.keys(current.manifest.programs).join(", ") || "none"}`);
+          if (!(input.program in manifest.programs)) throw new EngineError("invalid_input", `${input.plugin} starts no program ${input.program}; it has ${Object.keys(manifest.programs).join(", ") || "none"}`);
           const typed = setProgram(home, `${input.plugin}/${input.program}`, input.path);
           const found = where(input.program);
           return { text: typed ? `${input.plugin} runs ${input.program} at ${typed}.` : `${input.program} is looked for again: ${found ?? "not found"}.`, data: { program: input.program, found: found ?? null, set: typed ?? null } };
@@ -1688,12 +1700,13 @@ export function pluginsModule(): EngineModule {
           await busy;
           const current = loaded.get(input.plugin);
           if (!current) throw new EngineError("not_found", `No plugin ${input.plugin}`, { next: "omg plugin list" });
+          const manifest = await liveManifest(input.plugin, current.manifest);
           const mine = readKeys()[input.plugin] ?? {};
-          const listed = () => Object.entries(current.manifest.secrets).map(([key, { about }]) => `${key}  ${mine[key] ? "set" : "not set"}  ${wordsIn(about)}`);
+          const listed = () => Object.entries(manifest.secrets).map(([key, { about }]) => `${key}  ${mine[key] ? "set" : "not set"}  ${wordsIn(about)}`);
           if (input.key === undefined)
-            return { text: listed().join("\n") || `${input.plugin} keeps no keys`, data: { keys: Object.fromEntries(Object.keys(current.manifest.secrets).map((key) => [key, Boolean(mine[key])])) } };
-          if (!(input.key in current.manifest.secrets))
-            throw new EngineError("invalid_input", `${input.plugin} has no key ${input.key}; it has ${Object.keys(current.manifest.secrets).join(", ") || "none"}`);
+            return { text: listed().join("\n") || `${input.plugin} keeps no keys`, data: { keys: Object.fromEntries(Object.keys(manifest.secrets).map((key) => [key, Boolean(mine[key])])) } };
+          if (!(input.key in manifest.secrets))
+            throw new EngineError("invalid_input", `${input.plugin} has no key ${input.key}; it has ${Object.keys(manifest.secrets).join(", ") || "none"}`);
           if (input.value === undefined) return { text: `${input.key} is ${mine[input.key] ? "set" : "not set"}`, data: { set: Boolean(mine[input.key]) } };
           // A provider's key is kept once, for Pi and the plugin alike.
           const provider = sharedProvider(input.plugin, input.key);

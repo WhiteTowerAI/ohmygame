@@ -1333,11 +1333,13 @@ button.project-skill-row.project-skill-open {
   }
 }
 
-/* A narrow Plugin panel: its buttons go under the name. */
-@container (max-width: 540px) {
-  .plugin-builder .plugin-head-actions {
-    grid-column: 1 / -1;
-  }
+/* In the Plugin Builder dock panel, 5 action buttons sit on their own toolbar row so the title & description always get full width. */
+.plugin-builder .plugin-head {
+  grid-template-columns: auto minmax(0, 1fr);
+}
+
+.plugin-builder .plugin-head-actions {
+  grid-column: 1 / -1;
 }
 
 /* A narrow Discover dialog: its buttons go under the name, which then has the line up to the close button. */
