@@ -50,7 +50,7 @@ export const packageName = () => `omg-${process.platform}-${process.arch === "x6
 /** Windows NSIS installer file name for `version`. */
 export const setupName = (version: string) => `OhMyGame-${version}-win-x64-setup.exe`;
 /** Whether `root` was installed by the Windows installer (has `uninstall.exe`), so updates go through it. */
-export const bySetup = (root: string, platform: NodeJS.Platform = process.platform): boolean => platform === "win32" && existsSync(path.join(root, "uninstall.exe"));
+export const bySetup = (root: string): boolean => process.platform === "win32" && existsSync(path.join(root, "uninstall.exe"));
 
 const setupStagingRoot = () => path.join(os.tmpdir(), "OhMyGame Update");
 

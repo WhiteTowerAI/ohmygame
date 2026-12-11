@@ -1,16 +1,14 @@
 ; Tauri v2 NSIS lifecycle hooks for OhMyGame (included by Tauri's built-in installer.nsi).
 
-!ifdef TAURIDIR
-  !define MUI_UNICON "${TAURIDIR}\icons\setup.ico"
-!endif
-
 Var OmgDesktopWasRunning
 
 ; Stops the engine (`omg stop --no-start`) and any remaining processes running from DIR.
 ; Leaves the PowerShell exit code on the stack (2 if ${MAINBINARYNAME}.exe was running, 0 otherwise).
 !macro OMG_STOP_RUNNING DIR
-  IfFileExists "${DIR}\bin\omg.exe" 0 +2
+  ${If} ${FileExists} "${DIR}\bin\omg.exe"
     nsExec::ExecToLog '"${DIR}\bin\omg.exe" stop --no-start'
+    Pop $0
+  ${EndIf}
   System::Call 'kernel32::SetEnvironmentVariableW(w "OMG_SETUP_DIR", w "${DIR}")'
   System::Call 'kernel32::SetEnvironmentVariableW(w "OMG_DESKTOP_EXE", w "${MAINBINARYNAME}.exe")'
   nsExec::Exec 'powershell.exe -NoProfile -NonInteractive -WindowStyle Hidden -Command "$$d = $$env:OMG_SETUP_DIR.TrimEnd([char[]]\"\\/\") + \"\\\"; $$app = Join-Path $$env:OMG_SETUP_DIR $$env:OMG_DESKTOP_EXE; $$ps = @(Get-Process -ErrorAction SilentlyContinue | Where-Object { $$_.Path -and $$_.Path.StartsWith($$d, \"OrdinalIgnoreCase\") }); $$had = @(($$ps | Where-Object { $$_.Path.Equals($$app, \"OrdinalIgnoreCase\") })).Count -gt 0; if ($$ps.Count) { $$ps | ForEach-Object { $$null = $$_.CloseMainWindow() }; $$end = (Get-Date).AddMilliseconds(2500); while ((Get-Date) -lt $$end -and (@($$ps | Where-Object { -not $$_.HasExited }).Count -gt 0)) { Start-Sleep -Milliseconds 150 }; $$left = @($$ps | Where-Object { -not $$_.HasExited }); if ($$left.Count) { $$left | Stop-Process -Force -ErrorAction SilentlyContinue; $$left | Wait-Process -Timeout 10 -ErrorAction SilentlyContinue } }; if ($$had) { exit 2 } else { exit 0 }"'
@@ -21,6 +19,7 @@ Var OmgDesktopWasRunning
   System::Call 'kernel32::SetEnvironmentVariableW(w "OMG_PATH_ACTION", w "${ACTION}")'
   System::Call 'kernel32::SetEnvironmentVariableW(w "OMG_PATH_ENTRY", w "${DIR}")'
   nsExec::Exec 'powershell.exe -NoProfile -NonInteractive -WindowStyle Hidden -Command "$$k = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey(\"Environment\", $$true); if (-not $$k) { exit 0 }; try { $$raw = [string]$$k.GetValue(\"Path\", \"\", [Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames); $$target = $$env:OMG_PATH_ENTRY.TrimEnd([char[]]\"\\/\"); $$items = @(($$raw -split \";\") | Where-Object { $$_ -and $$_.Trim() -ne \"\" -and $$_.Trim().TrimEnd([char[]]\"\\/\").ToLowerInvariant() -ne $$target.ToLowerInvariant() }); if ($$env:OMG_PATH_ACTION -eq \"add\") { $$items += $$target }; $$k.SetValue(\"Path\", ($$items -join \";\"), [Microsoft.Win32.RegistryValueKind]::ExpandString) } finally { $$k.Close() }"'
+  Pop $0
   SendMessage ${HWND_BROADCAST} ${WM_WININICHANGE} 0 "STR:Environment" /TIMEOUT=5000
 !macroend
 
@@ -56,6 +55,7 @@ Var OmgDesktopWasRunning
   ${EndIf}
   ${If} $0 != ""
     nsExec::Exec '$0'
+    Pop $0
     StrCpy $1 0
     ${DoWhile} $1 < 60
       ReadRegStr $2 HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\02bcc9af-3963-57aa-9c5c-41dea4f96551" "UninstallString"
@@ -95,8 +95,8 @@ Var OmgDesktopWasRunning
       ${If} $OmgDesktopWasRunning == "1"
         nsis_tauri_utils::RunAsUser "$INSTDIR\${MAINBINARYNAME}.exe" ""
       ${Else}
-        System::Call 'kernel32::SetEnvironmentVariableW(w "OMG_SETUP_BIN", w "$INSTDIR\bin\omg.exe")'
-        nsExec::Exec 'powershell.exe -NoProfile -NonInteractive -WindowStyle Hidden -Command "Start-Process -FilePath $$env:OMG_SETUP_BIN -ArgumentList \"status\" -WindowStyle Hidden"'
+        nsExec::Exec '"$INSTDIR\bin\omg.exe" status'
+        Pop $0
       ${EndIf}
     ${EndIf}
   ${EndIf}
@@ -112,6 +112,4 @@ Var OmgDesktopWasRunning
   ${If} $UpdateMode <> 1
     !insertmacro OMG_EDIT_PATH "remove" "$INSTDIR\bin"
   ${EndIf}
-  RMDir "$INSTDIR\bin"
-  RMDir "$INSTDIR"
 !macroend

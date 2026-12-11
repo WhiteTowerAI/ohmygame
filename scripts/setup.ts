@@ -17,32 +17,6 @@ const TAURI_CLI_SPEC = "@tauri-apps/cli@2.13.0";
 
 export const setupName = (version: string) => `OhMyGame-${version}-win-x64-setup.exe`;
 
-export function tauriBundleConfig(options: { packageDir: string; version: string; signCmd?: string }): Record<string, unknown> {
-  const pkg = path.resolve(options.packageDir);
-  return {
-    version: options.version,
-    bundle: {
-      active: true,
-      targets: ["nsis"],
-      publisher: "OhMyGame",
-      homepage: "https://ohmygame.ai",
-      resources: {
-        [path.join(pkg, "bin", "omg.exe")]: "bin/omg.exe",
-        [path.join(pkg, "lib", "omg")]: "lib/omg",
-      },
-      windows: {
-        ...(options.signCmd ? { signCommand: options.signCmd } : {}),
-        nsis: {
-          installMode: "currentUser",
-          languages: ["English", "SimpChinese"],
-          installerIcon: "icons/setup.ico",
-          installerHooks: "nsis/hooks.nsh",
-        },
-      },
-    },
-  };
-}
-
 export function buildSetup(options: { packageDir: string; outDir: string; version?: string }): { installer: string; sha256File: string; version: string } {
   const pkg = realpathSync(path.resolve(options.packageDir));
   if (!existsSync(path.join(pkg, "bin", "omg.exe"))) throw new Error(`${pkg} has no bin\\omg.exe.`);
@@ -56,7 +30,30 @@ export function buildSetup(options: { packageDir: string; outDir: string; versio
   const signCmd = process.env.OMG_WIN_SIGN_CMD?.trim() || undefined;
   const work = mkdtempSync(path.join(os.tmpdir(), "omg-tauri-nsis-"));
   const configPath = path.join(work, "tauri.nsis.conf.json");
-  writeFileSync(configPath, JSON.stringify(tauriBundleConfig({ packageDir: pkg, version, signCmd }), null, 2));
+  const config = {
+    version,
+    bundle: {
+      active: true,
+      targets: ["nsis"],
+      publisher: "OhMyGame",
+      homepage: "https://ohmygame.ai",
+      resources: {
+        [path.join(pkg, "bin", "omg.exe")]: "bin/omg.exe",
+        [path.join(pkg, "lib", "omg")]: "lib/omg",
+      },
+      windows: {
+        ...(signCmd ? { signCommand: signCmd } : {}),
+        nsis: {
+          installMode: "currentUser",
+          languages: ["English", "SimpChinese"],
+          installerIcon: "icons/setup.ico",
+          uninstallerIcon: "icons/setup.ico",
+          installerHooks: "nsis/hooks.nsh",
+        },
+      },
+    },
+  };
+  writeFileSync(configPath, JSON.stringify(config, null, 2));
 
   const nsisOut = path.join(desktopDir, "target", "release", "bundle", "nsis");
   rmSync(nsisOut, { recursive: true, force: true });

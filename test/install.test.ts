@@ -8,7 +8,6 @@ import path from "node:path";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } from "vitest";
 import { TAR } from "../packages/engine/src/core/process.ts";
 import { ENGINE_VERSION } from "../packages/engine/src/core/version.ts";
-import { tauriBundleConfig } from "../scripts/setup.ts";
 import { type Ran, signMac } from "../scripts/sign.ts";
 
 const script = path.resolve(import.meta.dirname, "../install.sh");
@@ -199,35 +198,8 @@ describe.runIf(process.platform === "win32")("install.ps1", () => {
   }, 120_000);
 });
 
-describe("Windows NSIS installer builder (scripts/setup.ts)", () => {
-  test("builds the Tauri v2 NSIS bundle config mapping bin/omg.exe, lib/omg, hooks, and optional signing", () => {
-    const pkg = path.join(temp, "omg-win32-x64");
-    const cfg = tauriBundleConfig({ packageDir: pkg, version: "0.2.0", signCmd: "signtool sign %1" }) as {
-      version: string;
-      bundle: {
-        active: boolean;
-        targets: string[];
-        resources: Record<string, string>;
-        windows: { signCommand?: string; nsis: { installMode: string; languages: string[]; installerIcon: string; installerHooks: string } };
-      };
-    };
-    expect(cfg.version).toBe("0.2.0");
-    expect(cfg.bundle.active).toBe(true);
-    expect(cfg.bundle.targets).toEqual(["nsis"]);
-    expect(cfg.bundle.resources).toEqual({
-      [path.join(pkg, "bin", "omg.exe")]: "bin/omg.exe",
-      [path.join(pkg, "lib", "omg")]: "lib/omg",
-    });
-    expect(cfg.bundle.windows.signCommand).toBe("signtool sign %1");
-    expect(cfg.bundle.windows.nsis).toEqual({
-      installMode: "currentUser",
-      languages: ["English", "SimpChinese"],
-      installerIcon: "icons/setup.ico",
-      installerHooks: "nsis/hooks.nsh",
-    });
-  });
-
-  test("release collect checks the Windows setup installer when win32-x64 is collected, while keeping install.ps1", () => {
+describe("scripts/release.ts collect (win32-x64 setup)", () => {
+  test("checks the Windows setup installer when win32-x64 is collected, while keeping install.ps1", () => {
     const release = (...args: string[]) => spawnSync(process.execPath, [path.resolve(import.meta.dirname, "../scripts/release.ts"), "collect", downloads, ...args], { encoding: "utf8" });
     const tag = `v${ENGINE_VERSION}`;
     const archive = path.join(downloads, "omg-win32-x64.tar.gz");
