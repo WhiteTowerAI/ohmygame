@@ -19,7 +19,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU8, AtomicU32, AtomicUsize, Ordering};
 use std::time::Duration;
 
 use tauri::image::Image;
@@ -280,6 +280,66 @@ fn set_appearance(webview: tauri::Webview, app: AppHandle, appearance: &str) -> 
     app.set_theme(theme);
     if smoke() {
         println!("appearance {appearance}");
+    }
+    Ok(())
+}
+
+const ICON_BLUE: &[u8] = include_bytes!("../icons/icon.png");
+const ICON_BLACK: &[u8] = include_bytes!("../icons/icon-black.png");
+static APP_ICON: AtomicU8 = AtomicU8::new(0);
+
+fn icon_bytes(kind: u8) -> &'static [u8] {
+    if kind == 1 { ICON_BLACK } else { ICON_BLUE }
+}
+
+#[cfg(target_os = "macos")]
+fn set_macos_dock_icon(bytes: &'static [u8]) {
+    use objc2::msg_send;
+    use objc2::runtime::{AnyClass, AnyObject};
+    unsafe {
+        let Some(app_cls) = AnyClass::get(c"NSApplication") else { return };
+        let Some(data_cls) = AnyClass::get(c"NSData") else { return };
+        let Some(img_cls) = AnyClass::get(c"NSImage") else { return };
+        let app: *mut AnyObject = msg_send![app_cls, sharedApplication];
+        let data: *mut AnyObject = msg_send![data_cls, dataWithBytes: bytes.as_ptr().cast::<std::ffi::c_void>(), length: bytes.len()];
+        if app.is_null() || data.is_null() {
+            return;
+        }
+        let alloc: *mut AnyObject = msg_send![img_cls, alloc];
+        let image: *mut AnyObject = msg_send![alloc, initWithData: data];
+        if image.is_null() {
+            return;
+        }
+        let _: () = msg_send![app, setApplicationIconImage: image];
+        let _: () = msg_send![image, release];
+    }
+}
+
+/// Switches the desktop app icon between the default blue and classic black variants.
+#[tauri::command]
+fn set_app_icon(webview: tauri::Webview, app: AppHandle, icon: &str) -> Result<(), String> {
+    require_page(&webview)?;
+    let kind: u8 = match icon {
+        "blue" => 0,
+        "black" => 1,
+        _ => return Err("Unknown app icon.".to_owned()),
+    };
+    APP_ICON.store(kind, Ordering::Relaxed);
+    let bytes = icon_bytes(kind);
+    #[cfg(target_os = "macos")]
+    {
+        let _ = app.run_on_main_thread(move || set_macos_dock_icon(bytes));
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        if let Ok(image) = Image::from_bytes(bytes) {
+            for window in app.windows().into_values() {
+                let _ = window.set_icon(image.clone());
+            }
+            if let Some(tray) = app.tray_by_id("ohmygame") {
+                let _ = tray.set_icon(Some(image));
+            }
+        }
     }
     Ok(())
 }
@@ -757,7 +817,7 @@ fn tray(app: &AppHandle) -> tauri::Result<()> {
     let builder = if cfg!(target_os = "macos") {
         builder.icon_templated(Image::from_bytes(include_bytes!("../icons/tray.png"))?)
     } else {
-        builder.icon(Image::from_bytes(include_bytes!("../icons/icon.png"))?)
+        builder.icon(Image::from_bytes(icon_bytes(APP_ICON.load(Ordering::Relaxed)))?)
     };
     builder
         .tooltip("OhMyGame")
@@ -1068,6 +1128,7 @@ fn main() {
             open_terminal,
             pick_folder,
             set_appearance,
+            set_app_icon,
             set_zoom,
             focus_window,
             set_badge,

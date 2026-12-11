@@ -12,6 +12,7 @@ fn main() {
         "open_terminal",
         "pick_folder",
         "set_appearance",
+        "set_app_icon",
         "set_zoom",
         "focus_window",
         "set_badge",
