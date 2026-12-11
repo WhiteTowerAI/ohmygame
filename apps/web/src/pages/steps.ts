@@ -5,6 +5,7 @@ import type { ChatItem, ChatStep } from "@omg/protocol";
 import { t } from "../i18n.ts";
 import { formatTargetPath } from "../paths.ts";
 import {
+  Bolt,
   Box,
   Cpu,
   FileText,
@@ -20,7 +21,6 @@ import {
   Search,
   Share2,
   Terminal,
-  Toolbox,
   UsersGroupRounded,
   WandSparkles,
   type IconComponent,
@@ -180,7 +180,7 @@ export function stepLine(tool: Tool): StepDisplay {
     }
     default: {
       const name = words(step.name ?? "");
-      return { icon: Toolbox, label: name ? (done ? t("steps.used", { tool: name }) : name) : t(done ? "steps.usedTool" : "steps.usingTool") };
+      return { icon: Bolt, label: name ? (done ? t("steps.used", { tool: name }) : name) : t(done ? "steps.usedTool" : "steps.usingTool") };
     }
   }
 }
@@ -274,5 +274,5 @@ function titleIcon(title: string): IconComponent {
   if (verb === "edited" || verb === "wrote" || verb === "created") return Pencil;
   if (verb === "searched" || verb === "found") return Search;
   if (/^(generat|spend)/.test(verb)) return WandSparkles;
-  return Toolbox;
+  return Bolt;
 }

@@ -124,7 +124,6 @@ import {
   TabletIcon,
   TextFieldIcon,
   TextSquareIcon,
-  ToolboxIcon,
   TrashBinMinimalisticIcon,
   Tuning2Icon,
   UfoIcon,
@@ -390,7 +389,6 @@ export const Sun = icon(SunIcon);
 export const Tablet = icon(TabletIcon);
 export const Terminal = icon(ProgrammingIcon);
 export const TextField = icon(TextFieldIcon);
-export const Toolbox = icon(ToolboxIcon);
 export const Trash2 = icon(TrashBinMinimalisticIcon);
 export const TriangleAlert = icon(DangerTriangleIcon);
 export const Type = icon(TextSquareIcon);

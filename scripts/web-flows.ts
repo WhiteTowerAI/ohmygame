@@ -542,6 +542,7 @@ try {
   await drew.locator(".tool-artifact-tile img[alt='dot.png']").waitFor();
   await page.waitForFunction(`[...document.querySelectorAll(".tool-artifact-tile img[alt='dot.png']")].at(-1)?.naturalWidth > 0`);
   await drew.locator(".work-summary:has-text('Worked for')").click();
+  await drew.locator(".tool-group-summary").click();
   await drew.locator(".tool-activity-details > summary").last().click();
   await drew.locator(".tool-detail-label:has-text('ohmygame · gen_image')").waitFor();
   await drew.locator("pre:has-text('Made a picture: a dot')").waitFor();
@@ -978,17 +979,18 @@ try {
   await editor.locator("textarea[aria-label='Edit message']").press("Enter");
   await page.waitForSelector(".assistant-message:has-text('I remember:'):has-text('recall what you were told')");
   if (readFileSync(todo, "utf8") !== "buy milk") throw new Error("Going back didn't put the later turn's file back");
-  await page.locator(".chat-earlier .work-summary:has-text('Earlier version')").click();
+  await page.locator(".chat-earlier .work-summary:has-text('Rewound conversation')").click();
   await page.locator(".chat-earlier .user-message:has-text('from the terminal')").waitFor();
   await page.screenshot({ path: path.join(out, "chat-earlier.png") });
   await page.emulateMedia({ colorScheme: "dark" });
   await page.waitForTimeout(400);
   await page.screenshot({ path: path.join(out, "chat-earlier-dark.png") });
   await page.emulateMedia({ colorScheme: "light" });
-  // Sent again as it was, from the same message: a second earlier version.
+  // Sent again as it was from Edit + Enter: a second rewound conversation entry.
   const recall = page.locator(".agent-turn .user-input:has(.user-message:text-is('recall what you were told'))").last();
   await recall.locator(".user-message").hover();
-  await recall.locator("button[aria-label='Send again from here']").click();
+  await recall.locator("button[aria-label='Edit message']").click();
+  await page.locator(".user-message-editor textarea[aria-label='Edit message']").press("Enter");
   await page.waitForFunction('document.querySelectorAll(".chat-earlier").length === 2');
   await page.waitForSelector("button[aria-label=Send]");
   // A branch: a new chat with the conversation so far, opened; the history lists it.

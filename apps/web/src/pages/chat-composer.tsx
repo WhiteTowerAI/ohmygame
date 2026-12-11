@@ -441,7 +441,6 @@ export function Composer({ state, busy, waiting = false, blocked, placeholder, f
   const turnTodo = turnTodos(state.items);
   const showTodos = Boolean(turnTodo?.todos.length) && (busy || todoDismissedFor !== turnTodo?.id);
   const hasDraft = Boolean(text.trim() || (savingSkill && savingSkill !== "make"));
-  const activeMode = state.planning ? "plan" : state.permission;
 
   return (
     <div className="composer">
@@ -480,7 +479,7 @@ export function Composer({ state, busy, waiting = false, blocked, placeholder, f
         onSendNow={state.sendNow}
         onRemove={(id) => void state.unqueue(id)}
       />
-      <form ref={formRef} data-mode={activeMode} className={`prompt-box prompt-box-project${dropping ? " prompt-box-drop-active" : ""}`} onSubmit={submit} {...drop}>
+      <form ref={formRef} className={`prompt-box prompt-box-project${dropping ? " prompt-box-drop-active" : ""}`} onSubmit={submit} {...drop}>
         {dropping ? <div className="prompt-box-drop-overlay">{t("chat.dropFiles")}</div> : null}
         {carried || picks?.list.length || savingSkill || asks?.document ? (
           <div className="composer-contexts" aria-label={t("chat.contexts")}>
@@ -688,13 +687,12 @@ function ModeSelector({ state }: { state: ChatState }) {
         <button
           {...props}
           type="button"
-          className={`icon-button composer-mode-button${activeMode === "plan" || activeMode === "bypass" ? " has-mode-label" : ""}`}
+          className="icon-button composer-mode-button"
           data-mode={activeMode}
           aria-label={`${t("permissionMode.label")}: ${active.label}`}
           title={`${active.label} — ${active.title}`}
         >
           {active.icon}
-          {activeMode === "plan" || activeMode === "bypass" ? <span className="composer-mode-label">{active.label}</span> : null}
         </button>
       )}
     />
