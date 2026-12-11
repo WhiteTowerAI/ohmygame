@@ -122,6 +122,7 @@ class OmgLog extends OmgElement {
         border-radius: var(--radius-md); background: var(--color-stage); box-shadow: inset 0 0 0 1px var(--color-border);
         font-family: var(--font-mono); font-size: var(--text-sm); line-height: 1.45; white-space: pre-wrap; overflow-wrap: anywhere;
       }
+      pre:focus-visible { box-shadow: inset 0 0 0 1px var(--color-text-tertiary); }
       .empty { margin: 0; padding: var(--space-2) 0; color: var(--color-text-tertiary); }
     `),
   ];

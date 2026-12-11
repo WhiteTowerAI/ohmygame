@@ -210,7 +210,7 @@ Follow these 6 rules so every panel feels native to OhMyGame:
    - **\`<omg-page>\` (setup wizards & settings views)**: centered column of \`<omg-section>\` or \`<omg-steps>\`.
 3. **Quiet monochrome aesthetic**: Build with neutral surfaces (\`--color-surface\`, \`--color-surface-raised\`, \`--color-stage\`, \`--color-hover\`, \`--color-selected\`) and 1px hairlines (\`--color-border\`, \`--color-hairline\`). **Never add gradients, drop-shadow cards, decorative rainbow fills, emoji headings, or thick bright-blue selection borders** (mark selected items with \`border-color: var(--color-ink)\` or \`<omg-tile selected>\`).
 4. **One primary button**: At most one \`variant="primary"\` (ink) button per view; use default \`secondary\` or \`ghost\` for everything else, \`size="sm"\` in dense toolbars/drawers, and \`icon\` for square \`×\`/icon buttons.
-5. **Never raw native form controls**: Always use \`omg-input\`, \`omg-select\`, \`omg-segmented\`, \`omg-switch\`, \`omg-slider\`, and \`omg-button\` (raw HTML \`<select>\` / \`<input>\` render jarring OS-native chrome on macOS WebKit).
+5. **Never raw native form controls**: Always use \`omg-input\`, \`omg-textarea\`, \`omg-select\`, \`omg-segmented\`, \`omg-switch\`, \`omg-checkbox\`, \`omg-slider\`, \`omg-button\`, and \`omg-command-button\` (raw HTML \`<select>\`, \`<textarea>\`, \`<input>\`, and custom blue \`<button>\` break macOS WebKit popup menus, focus behavior, and OhMyGame's monochrome ink palette).
 6. **Populate immediately**: Fetch initial read data on load so the panel opens populated; check \`document.documentElement.lang\` (\`"en"\` or \`"zh-CN"\`) when localizing custom UI text.
 
 ## Runtime bridge (\`window.omg\`)

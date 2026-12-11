@@ -141,7 +141,30 @@ body { margin: 0; padding: var(--space-4); }
 }
 html:has(> body > omg-panel) { height: 100%; }
 body:has(> omg-panel) { height: 100%; padding: 0; overflow: hidden; }
-:focus-visible { outline: var(--_omg-focus-ring, 2px solid var(--color-focus)); outline-offset: 2px; }
+:where(button, textarea) { color: inherit; font: inherit; }
+:where(button) { -webkit-tap-highlight-color: transparent; }
+:where(button, a[href], input, textarea, select, summary, dialog, [tabindex], [contenteditable]:not([contenteditable="false"])) {
+  outline: 0;
+}
+:where(
+  button,
+  a[href],
+  summary,
+  select,
+  input:is([type="checkbox"], [type="radio"], [type="range"], [type="button"], [type="submit"], [type="reset"], [type="file"], [type="color"]),
+  [role="button"],
+  [role="tab"],
+  [role="menuitem"],
+  [role="menuitemcheckbox"],
+  [role="menuitemradio"],
+  [role="option"],
+  [role="radio"],
+  [role="checkbox"],
+  [role="switch"]
+):focus-visible {
+  outline: var(--_omg-focus-ring, 2px solid var(--color-focus));
+  outline-offset: 2px;
+}
 
 .omg-row { display: flex; align-items: center; gap: var(--space-2); min-height: 32px; }
 .omg-row + .omg-row { border-top: 1px solid var(--color-border); }
@@ -168,30 +191,126 @@ a { color: var(--omg-accent, var(--color-link, var(--color-accent))); }
 .omg-button:disabled { opacity: 0.4; cursor: default; }
 
 /* Fields sit below the surface, outlined by a hairline that firms up on
-   hover and while typing. */
-.omg-input, .omg-select {
-  height: 32px; padding: 0 var(--space-2); border: 0; border-radius: var(--radius-md); min-width: 0;
-  background: var(--color-stage); color: var(--color-text); font: inherit;
-  box-shadow: inset 0 0 0 1px var(--color-border);
-  -webkit-appearance: none; appearance: none;
-  transition: box-shadow var(--duration-fast);
-}
-.omg-input::-webkit-search-decoration,
-.omg-input::-webkit-search-cancel-button { -webkit-appearance: none; appearance: none; }
-/* A number is typed, or stepped with the arrow keys: WebKit's always-shown stepper is the system's control. */
-.omg-input[type="number"] { appearance: textfield; }
-.omg-input::-webkit-inner-spin-button,
-.omg-input::-webkit-outer-spin-button { margin: 0; appearance: none; }
+   hover and while typing. Bare HTML fields normalize out of WebKit's native
+   Aqua chrome inside @layer ohmygame while yielding to any page styles. */
+:where(
+  input:not([type="checkbox"], [type="radio"], [type="range"], [type="file"], [type="color"], [type="button"], [type="submit"], [type="reset"], [type="image"], [type="hidden"]),
+  textarea,
+  select
+),
+.omg-input,
+.omg-textarea,
 .omg-select {
-  padding-right: 28px; cursor: pointer;
+  min-width: 0;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
+  background-color: var(--color-stage);
+  color: var(--color-text);
+  font: inherit;
+  -webkit-appearance: none;
+  appearance: none;
+  transition: border-color var(--duration-fast);
+}
+:where(
+  input:not([type="checkbox"], [type="radio"], [type="range"], [type="file"], [type="color"], [type="button"], [type="submit"], [type="reset"], [type="image"], [type="hidden"])
+),
+.omg-input {
+  height: 32px;
+  padding: 0 var(--space-2);
+}
+:where(textarea),
+.omg-textarea {
+  min-height: 76px;
+  padding: var(--space-2);
+  line-height: 1.5;
+  resize: vertical;
+}
+:where(select:not([multiple]):not([size]), select[size="1"]:not([multiple])),
+.omg-select {
+  height: 32px;
+  padding: 0 28px 0 var(--space-2);
+  cursor: pointer;
   background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 12 12' fill='none' stroke='%23808080' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M3 4.5 6 7.5 9 4.5'/%3E%3C/svg%3E");
   background-repeat: no-repeat;
   background-position: right 8px center;
 }
-.omg-input:hover, .omg-select:hover { box-shadow: inset 0 0 0 1px var(--color-border-strong); }
-/* The caret shows where typing goes; fields use a subtle hairline focus instead of an outline ring. */
-.omg-input:focus, .omg-input:focus-visible { outline: none; box-shadow: inset 0 0 0 1px var(--color-text-tertiary); }
-.omg-select:focus:not(:focus-visible) { outline: none; }
+:where(select[multiple], select[size]:not([size="1"])) {
+  padding: var(--space-1) var(--space-2);
+}
+:where(
+  input:not([type="checkbox"], [type="radio"], [type="range"], [type="file"], [type="color"], [type="button"], [type="submit"], [type="reset"], [type="image"], [type="hidden"]),
+  textarea,
+  select
+):not(:disabled):hover,
+:is(.omg-input, .omg-textarea, .omg-select):not(:disabled):hover {
+  border-color: var(--color-border-strong);
+}
+:where(
+  input:not([type="checkbox"], [type="radio"], [type="range"], [type="file"], [type="color"], [type="button"], [type="submit"], [type="reset"], [type="image"], [type="hidden"]),
+  textarea,
+  select
+):not(:disabled):focus,
+:is(.omg-input, .omg-textarea, .omg-select):not(:disabled):focus {
+  border-color: var(--color-text-tertiary);
+}
+:where(
+  input:not([type="checkbox"], [type="radio"], [type="range"], [type="file"], [type="color"], [type="button"], [type="submit"], [type="reset"], [type="image"], [type="hidden"]),
+  textarea,
+  select
+):disabled,
+:is(.omg-input, .omg-textarea, .omg-select):disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+input::placeholder,
+textarea::placeholder {
+  color: var(--color-text-tertiary);
+}
+input::-webkit-search-decoration,
+input::-webkit-search-cancel-button { -webkit-appearance: none; appearance: none; }
+/* A number is typed, or stepped with the arrow keys: WebKit's always-shown stepper is the system's control. */
+:where(input[type="number"]) { appearance: textfield; }
+input::-webkit-inner-spin-button,
+input::-webkit-outer-spin-button { margin: 0; -webkit-appearance: none; appearance: none; }
+
+:where(input[type="checkbox"], input[type="radio"]) {
+  -webkit-appearance: none;
+  appearance: none;
+  flex: none;
+  display: inline-grid;
+  place-items: center;
+  width: 16px;
+  height: 16px;
+  margin: 0;
+  border: 1px solid var(--color-border-strong);
+  background-color: var(--color-stage);
+  vertical-align: -3px;
+  cursor: pointer;
+  transition: background-color var(--duration-fast), border-color var(--duration-fast);
+}
+:where(input[type="checkbox"]) { border-radius: 4px; }
+:where(input[type="checkbox"]:checked) {
+  border-color: transparent;
+  background-color: var(--omg-accent, var(--color-accent));
+}
+input[type="checkbox"]:checked::before {
+  content: "";
+  width: 4px;
+  height: 8px;
+  margin-top: -2px;
+  rotate: 45deg;
+  border: solid var(--omg-on-accent, var(--color-on-accent));
+  border-width: 0 1.5px 1.5px 0;
+}
+:where(input[type="radio"]) { border-radius: 50%; }
+:where(input[type="radio"]:checked) {
+  border-width: 5px;
+  border-color: var(--omg-accent, var(--color-accent));
+}
+:where(input[type="checkbox"], input[type="radio"]):disabled {
+  opacity: 0.4;
+  cursor: default;
+}
 
 .omg-menu {
   list-style: none; margin: 0; padding: var(--space-1); border-radius: var(--radius-lg);

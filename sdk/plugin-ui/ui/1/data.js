@@ -29,6 +29,7 @@ class OmgTable extends OmgElement {
     css(`
     :host { display: block; min-width: 0; }
     .region { overflow: auto; }
+    .region:focus-visible { outline: var(--_omg-focus-ring, 2px solid var(--color-focus)); outline-offset: -2px; }
     table { width: 100%; border-collapse: collapse; font: inherit; }
     th { height: 34px; color: var(--color-text-tertiary); font-size: var(--text-sm); font-weight: var(--weight-medium); text-align: start; }
     th, td { padding: var(--space-2) var(--space-3); border-bottom: 1px solid var(--color-border); }
