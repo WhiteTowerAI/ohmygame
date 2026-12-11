@@ -5,9 +5,6 @@
     <link rel="stylesheet" href="/_ohmygame/plugin-ui.css" />
     <script type="module" src="/_ohmygame/ui/1/index.js"></script>
     <style>
-      .rows { display: grid; grid-template-columns: max-content 1fr; gap: 6px 16px; margin: 0; font-size: var(--text-sm); }
-      .rows dt { color: var(--color-text-secondary); }
-      .rows dd { margin: 0; overflow-wrap: anywhere; }
       .hint { margin: 0; color: var(--color-text-secondary); font-size: var(--text-sm); }
     </style>
   </head>
@@ -96,31 +93,15 @@
       const root = document.getElementById("maker");
       const POLL_MS = 5000;
 
-      let asked = 0;
-      const waiting = new Map();
-      addEventListener("message", (event) => {
-        const reply = event.data;
-        const done = waiting.get(reply?.id);
-        if (!done) return;
-        waiting.delete(reply.id);
-        reply.omg === "result" ? done.resolve(reply.result) : done.reject(new Error(reply.message));
-      });
-      const call = (entry, input = {}) =>
-        new Promise((resolve, reject) => {
-          const id = `maker-${++asked}`;
-          waiting.set(id, { resolve, reject });
-          parent.postMessage({ omg: "call", id, entry, input }, "*");
-        });
-
       const escape = (value) => String(value).replace(/[&<>"']/g, (char) => `&#${char.charCodeAt(0)};`);
       const state = { status: undefined, preview: undefined, logs: undefined, projects: undefined, error: "", busy: "", note: "" };
 
       async function refresh() {
         try {
-          state.status = (await call("taptap_maker_status")).data;
+          state.status = (await omg.call("taptap_maker_status")).data;
           state.error = "";
-          if (state.status.connection === "ready" && state.status.project) state.preview = (await call("taptap_maker_preview", { action: "status" })).data;
-          else if (state.status.connection === "ready" && !state.projects) state.projects = (await call("taptap_maker_projects")).data.projects;
+          if (state.status.connection === "ready" && state.status.project) state.preview = (await omg.call("taptap_maker_preview", { action: "status" })).data;
+          else if (state.status.connection === "ready" && !state.projects) state.projects = (await omg.call("taptap_maker_projects")).data.projects;
         } catch (cause) {
           state.error = cause.message;
         }
@@ -134,7 +115,7 @@
         state.error = "";
         draw();
         try {
-          const result = await call(entry, input);
+          const result = await omg.call(entry, input);
           if (entry === "taptap_maker_preview") state.preview = result.data;
           if (input?.action === "logs") state.logs = result.data.logs ?? "";
         } catch (cause) {
@@ -158,15 +139,15 @@
         const projects = state.projects ?? [];
         const choose = projects.length
           ? `<omg-select id="existing" label="${escape(text.existing)}" value="${escape(projects[0].id)}">${projects.map((each) => `<option value="${escape(each.id)}">${escape(each.name)}</option>`).join("")}</omg-select>
-             <omg-stack direction="row">${button("connect", text.connect)}</omg-stack>`
+             ${button("connect", text.connect)}`
           : `<p class="hint">${escape(text.noProjects)}</p>`;
         return `<omg-section>${failure()}<omg-steps>
-          ${step(1, text.prepare, prepared, !prepared, `<omg-stack direction="column"><p class="hint">${escape(text.prepareHint)}</p><omg-stack direction="row">${button("prepare", text.prepareButton, "primary")}</omg-stack></omg-stack>`)}
-          ${step(2, text.signIn, signedIn, prepared && !signedIn, `<omg-stack direction="column"><p class="hint">${escape(state.busy === "sign-in" ? text.waiting : text.signInHint)}</p><omg-stack direction="row">${button("sign-in", text.signInButton, "primary")}</omg-stack></omg-stack>`)}
+          ${step(1, text.prepare, prepared, !prepared, `<omg-stack direction="column"><p class="hint">${escape(text.prepareHint)}</p>${button("prepare", text.prepareButton, "primary")}</omg-stack>`)}
+          ${step(2, text.signIn, signedIn, prepared && !signedIn, `<omg-stack direction="column"><p class="hint">${escape(state.busy === "sign-in" ? text.waiting : text.signInHint)}</p>${button("sign-in", text.signInButton, "primary")}</omg-stack>`)}
           ${step(3, text.project, false, signedIn, `<omg-stack direction="column">
             <p class="hint">${escape(status.unfinished ? text.unfinished : text.projectHint)}</p>
             <omg-input id="name" label="${escape(text.name)}" value="${escape(status.folder ?? "")}"></omg-input>
-            <omg-stack direction="row">${button("create", text.create, "primary")}</omg-stack>
+            ${button("create", text.create, "primary")}
             <omg-divider></omg-divider>
             ${choose}
           </omg-stack>`)}
@@ -185,13 +166,13 @@
         const logs = state.logs === undefined ? "" : `<omg-log>${escape(state.logs || text.noLogs)}</omg-log>`;
         return `<omg-section heading="${escape(text.preview)}" description="${escape(text.previewHint)}">
             ${failure()}
-            <div><omg-badge tone="${tone}">${escape(text[preview.status] ?? preview.status)}</omg-badge></div>
+            <omg-badge tone="${tone}">${escape(text[preview.status] ?? preview.status)}</omg-badge>
             ${preview.message ? `<p class="hint">${escape(preview.message)}</p>` : ""}
             <omg-stack direction="row" wrap>${actions}${button("logs", text.logs)}</omg-stack>
             ${logs}
           </omg-section>
           <omg-section heading="${escape(text.connection)}">
-            <dl class="rows">
+            <dl class="omg-kv">
               <dt>${escape(text.account)}</dt><dd>${escape(text.signedIn)}</dd>
               <dt>${escape(text.makerProject)}</dt><dd>${escape(status.project.name ?? status.project.id)}</dd>
             </dl>
@@ -202,7 +183,7 @@
         const status = state.status;
         if (!status)
           root.innerHTML = state.error
-            ? `<omg-section><omg-banner tone="bad" heading="${escape(text.failed)}">${escape(state.error)}</omg-banner><omg-stack direction="row">${button("retry", text.retry)}</omg-stack></omg-section>`
+            ? `<omg-section><omg-banner tone="bad" heading="${escape(text.failed)}">${escape(state.error)}</omg-banner>${button("retry", text.retry)}</omg-section>`
             : `<omg-section><p class="hint">${escape(text.checking)}</p></omg-section>`;
         else root.innerHTML = status.connection === "ready" && status.project ? connected(status) : setup(status);
       }
@@ -222,7 +203,7 @@
       setInterval(async () => {
         if (state.busy || state.preview?.status !== "running" || document.hidden) return;
         try {
-          state.preview = (await call("taptap_maker_preview", { action: "status" })).data;
+          state.preview = (await omg.call("taptap_maker_preview", { action: "status" })).data;
           draw();
         } catch {}
       }, POLL_MS);

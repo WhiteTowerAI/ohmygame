@@ -1,6 +1,6 @@
 // The messages between a plugin's page and OhMyGame. The page is in a frame with no origin of its own: it posts
-// requests to `parent`, and OhMyGame answers each with the request's id. Pages that use the components
-// (`ui/1`) needn't post any themselves.
+// requests to `parent`, and OhMyGame answers each with the request's id. Pages that load `/_ohmygame/ui/1/index.js`
+// get `window.omg` (`OmgBridge`), which wraps these messages, cross-iframe dragging, and context menus.
 
 /** What an entry returns. */
 export interface CallResult {
@@ -27,6 +27,25 @@ export interface ProjectFile {
 /** What the plugin keeps in its store: one value, or (asked without a key) all of them. */
 export type StoreResult = { value: unknown } | { values: Record<string, unknown> };
 
+/** An asset or reference item a page attaches or drags into the project's chat composer or canvas. */
+export interface PageDropItem {
+  /** Filename or display name, e.g. `"red-dragon-42@4x.png"` or `"Low Poly Tree"`. */
+  name: string;
+  /** Image data URL (`data:image/...;base64,...`) to attach as a picture file. */
+  imageUrl?: string;
+  /** Optional text inserted into the chat box (e.g. a model reference or project path). */
+  text?: string;
+}
+
+/** An item in a viewport-clamped context menu opened with `omg.menu(...)`. */
+export interface ContextMenuItem {
+  label: string;
+  danger?: boolean;
+  disabled?: boolean;
+  onSelect?: () => void;
+  run?: () => void;
+}
+
 /**
  * What happened, for a page that subscribed. `job.finished`: an entry that changes something finished; its `files`
  * are relative to the project. `chat.finished`: an agent's turn in a chat ended. A page outside a project hears every
@@ -46,16 +65,45 @@ export type PageRequest =
   | { omg: "file"; id: string | number; path: string }
   /** Reads the value under `key` (all of them without one), keeps `value` (any JSON) there, or with `remove` takes it out. Up to 1 MB in all. */
   | { omg: "store"; id: string | number; key?: string; value?: unknown; remove?: boolean }
+  /** Attaches an asset or prompt reference item to the project's chat composer. */
+  | { omg: "attach"; id: string | number; item: PageDropItem }
+  /** Copies text or an image data URL to the system clipboard. */
+  | { omg: "copy"; id: string | number; text?: string; imageUrl?: string }
   /** Says what the page shows now, for agents (`omg panels`); no answer. `summary` is a sentence, `state` up to 64 KB of JSON. */
   | { omg: "state"; summary?: string; state?: unknown }
   /** Hears these events from now on, as `event` messages; no answer. An empty list hears none. */
-  | { omg: "subscribe"; events: PageEvent["type"][] };
+  | { omg: "subscribe"; events: PageEvent["type"][] }
+  /** Cross-iframe pointer-capture drag gestures (wrapped by `omg.drag`). */
+  | { omg: "drag-start"; item: PageDropItem; x: number; y: number }
+  | { omg: "drag-move"; x: number; y: number }
+  | { omg: "drag-end"; x?: number; y?: number; cancelled?: boolean };
 
 export type PageReply =
-  /** A call's CallResult, a file's ProjectFile, or the store's StoreResult. */
-  | { omg: "result"; id: string | number; result: CallResult | ProjectFile | StoreResult }
+  /** A call's CallResult, a file's ProjectFile, the store's StoreResult, or `{ ok: true }` for `attach`/`copy`. */
+  | { omg: "result"; id: string | number; result: CallResult | ProjectFile | StoreResult | { ok: true } }
   | { omg: "progress"; id: string | number; progress: Progress }
   /** Also the answer to a request this OhMyGame doesn't know: a newer one may. */
   | { omg: "error"; id: string | number; message: string }
   /** Something the page subscribed to happened. */
   | ({ omg: "event" } & PageEvent);
+
+/** The runtime host bridge exposed on `window.omg` (and exported from `/_ohmygame/ui/1/index.js`). */
+export interface OmgBridge {
+  call<T = CallResult>(entry: string, input?: unknown, options?: ((progress: Progress) => void) | { onProgress?: (progress: Progress) => void }): Promise<T>;
+  file(path: string): Promise<ProjectFile>;
+  fileUrl(path: string): Promise<string>;
+  store: {
+    get<T = unknown>(key: string): Promise<T | undefined>;
+    get(): Promise<Record<string, unknown>>;
+    set<T = unknown>(key: string, value: T): Promise<T>;
+    remove(key: string): Promise<void>;
+  };
+  state(summary?: string, state?: unknown): void;
+  subscribe(events: PageEvent["type"][], handler: (event: PageEvent) => void): () => void;
+  attach(item: PageDropItem): Promise<{ ok: true }>;
+  copy(payload: string | { text?: string; imageUrl?: string }): Promise<{ ok: true }>;
+  drag(element: HTMLElement, source: (() => PageDropItem | null | undefined) | PageDropItem): () => void;
+  menu(event: MouseEvent, items: ContextMenuItem[]): void;
+  menu(x: number, y: number, items: ContextMenuItem[]): void;
+  closeMenu(): void;
+}

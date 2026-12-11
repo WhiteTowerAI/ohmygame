@@ -141,3 +141,41 @@ export function containsFocus(host) {
   }
   return false;
 }
+
+const UI_WORDS = {
+  en: {
+    close: "Close",
+    loading: "Loading…",
+    noResults: "No results",
+    noData: "No data",
+    pagination: "Pagination",
+    previous: "Previous",
+    next: "Next",
+    chooseFiles: "Choose files",
+    dropFiles: "or drop files here",
+    clear: "Clear",
+    rejectedFiles: "Check the file type and number of files.",
+    previewImage: "Preview image",
+  },
+  "zh-CN": {
+    close: "关闭",
+    loading: "加载中…",
+    noResults: "无匹配结果",
+    noData: "暂无数据",
+    pagination: "分页",
+    previous: "上一页",
+    next: "下一页",
+    chooseFiles: "选择文件",
+    dropFiles: "或将文件拖放到此处",
+    clear: "清除",
+    rejectedFiles: "请检查文件类型与数量。",
+    previewImage: "预览图片",
+  },
+};
+
+/** Built-in fallback label for `doc`'s `<html lang>` (`en` or `zh-CN`). */
+export function uiText(doc, key) {
+  const lang = doc?.documentElement?.lang ?? "";
+  const table = lang.startsWith("zh") ? UI_WORDS["zh-CN"] : UI_WORDS.en;
+  return table[key] ?? UI_WORDS.en[key] ?? key;
+}

@@ -5,86 +5,54 @@
 <link rel="stylesheet" href="/_ohmygame/plugin-ui.css">
 <script type="module" src="/_ohmygame/ui/1/index.js"></script>
 <style>
-  html, body { height: 100%; }
-  body { margin: 0; padding: 0; display: flex; flex-direction: column; font: var(--text-sm, 13px) / 1.4 var(--font-sans, system-ui); color: var(--color-text); background: var(--color-surface); }
-  header { flex: none; display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 12px; border-bottom: 1px solid var(--color-border); }
-  header omg-input { flex: 1 1 160px; }
-  header omg-select { flex: none; }
-  .scroll { flex: 1; min-height: 0; overflow: auto; }
   main { display: grid; grid-template-columns: repeat(auto-fill, minmax(148px, 1fr)); gap: 10px; padding: 12px; }
   button.card { display: grid; gap: 6px; padding: 6px; border: 1px solid var(--color-border); border-radius: var(--radius-md, 8px); background: transparent; color: inherit; font: inherit; text-align: left; cursor: grab; user-select: none; -webkit-user-select: none; -webkit-user-drag: none; touch-action: pan-y; }
   button.card:active { cursor: grabbing; }
   button.card:hover { background: var(--color-hover); }
-  button.card.selected { border-color: var(--color-accent, var(--color-ink)); background: var(--color-selected, var(--color-hover)); }
+  button.card.selected { border-color: var(--color-ink); background: var(--color-selected, var(--color-hover)); }
   .thumb { position: relative; width: 100%; aspect-ratio: 16 / 10; border-radius: var(--radius-sm, 6px); overflow: hidden; background: var(--color-fill); }
   .thumb img { width: 100%; height: 100%; object-fit: cover; display: block; pointer-events: none; -webkit-user-drag: none; }
   .name { overflow: hidden; font-weight: 500; white-space: nowrap; text-overflow: ellipsis; }
-  .meta { overflow: hidden; color: var(--color-text-secondary); font-size: var(--text-xs, 12px); white-space: nowrap; text-overflow: ellipsis; }
+  .meta { overflow: hidden; color: var(--color-text-secondary); font-size: var(--text-xs, 11px); white-space: nowrap; text-overflow: ellipsis; }
   footer { padding: 8px 12px 16px; color: var(--color-text-secondary); text-align: center; display: flex; flex-direction: column; align-items: center; gap: 8px; }
   .error-text { max-width: 520px; color: var(--color-danger); overflow-wrap: anywhere; }
-  .detail { flex: none; display: grid; gap: 8px; padding: 12px; border-top: 1px solid var(--color-border); background: var(--color-surface-raised, var(--color-surface)); }
-  .detail[hidden] { display: none; }
+  .detail { display: grid; gap: 8px; }
   .detail-head { display: flex; align-items: start; justify-content: space-between; gap: 8px; }
   .detail-title { font-weight: 600; overflow-wrap: anywhere; }
-  .detail-sub { color: var(--color-text-secondary); font-size: var(--text-xs, 12px); }
+  .detail-sub { color: var(--color-text-secondary); font-size: var(--text-xs, 11px); }
   .detail-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
-  .detail-actions a { color: var(--color-text-secondary); font-size: var(--text-xs, 12px); text-decoration: none; }
-  .detail-actions a:hover { text-decoration: underline; }
-  .status { font-size: var(--text-xs, 12px); color: var(--color-text-secondary); }
+  .detail-actions a { color: var(--color-text-secondary); font-size: var(--text-xs, 11px); text-decoration: none; }
+  .detail-actions a:hover { color: var(--color-text); text-decoration: underline; }
+  .status { font-size: var(--text-xs, 11px); color: var(--color-text-secondary); }
   .status:empty { display: none; }
   .status.error { color: var(--color-danger); }
-  .context-menu { position: fixed; z-index: 20; min-width: 156px; }
-  .context-menu[hidden] { display: none; }
-  .context-menu > li { font-size: var(--text-sm, 12px); user-select: none; -webkit-user-select: none; }
 </style>
 </head>
 <body>
-<header>
-  <omg-input id="query" type="search"></omg-input>
-  <omg-select id="collection" value="all"></omg-select>
-</header>
-<div class="scroll">
+<omg-panel flush>
+  <omg-input slot="header" id="query" type="search"></omg-input>
+  <omg-select slot="header" id="collection" value="all"></omg-select>
+
   <main id="grid" aria-live="polite"></main>
   <footer id="footer"></footer>
-</div>
-<section id="detail" class="detail" hidden>
-  <div class="detail-head">
-    <div>
-      <div id="detail-title" class="detail-title"></div>
-      <div id="detail-sub" class="detail-sub"></div>
-    </div>
-    <omg-button id="close" variant="ghost">×</omg-button>
-  </div>
-  <div class="detail-actions">
-    <omg-button id="add" variant="primary"></omg-button>
-    <omg-button id="send"></omg-button>
-    <a id="open" target="_blank" rel="noreferrer"></a>
-  </div>
-  <div id="status" class="status"></div>
-</section>
-<ul id="menu" class="omg-menu context-menu" role="menu" hidden></ul>
-<script type="module">
-  let asked = 0;
-  const waiting = new Map();
-  addEventListener("message", (event) => {
-    const reply = event.data;
-    if (!reply || !waiting.has(reply.id)) return;
-    if (reply.omg === "progress") {
-      waiting.get(reply.id).onProgress?.(reply.progress?.message ?? "");
-      return;
-    }
-    const { resolve, reject } = waiting.get(reply.id);
-    waiting.delete(reply.id);
-    reply.omg === "result" ? resolve(reply.result) : reject(new Error(reply.message));
-  });
-  const request = (payload, onProgress) => new Promise((resolve, reject) => {
-    const id = ++asked;
-    waiting.set(id, { resolve, reject, onProgress });
-    parent.postMessage({ ...payload, id }, "*");
-  });
-  const call = (entry, input, onProgress) =>
-    request({ omg: "call", entry, input, ...(onProgress ? { progress: true } : {}) }, onProgress);
 
+  <section slot="footer" id="detail" class="detail" hidden>
+    <div class="detail-head">
+      <div>
+        <div id="detail-title" class="detail-title"></div>
+        <div id="detail-sub" class="detail-sub"></div>
+      </div>
+      <omg-button id="close" variant="ghost" size="sm" icon>×</omg-button>
+    </div>
+    <div class="detail-actions">
+      <omg-button id="add" variant="primary" size="sm"></omg-button>
+      <omg-button id="send" size="sm"></omg-button>
+      <a id="open" target="_blank" rel="noreferrer"></a>
+    </div>
+    <div id="status" class="status"></div>
+  </section>
+</omg-panel>
+<script type="module">
   const TEXT = {
     en: {
       search: "Search Sketchfab", example: "Search 3D models, e.g. low poly tree", collection: "Category",
@@ -121,7 +89,6 @@
   const openLink = document.getElementById("open");
   const closeButton = document.getElementById("close");
   const status = document.getElementById("status");
-  const menu = document.getElementById("menu");
 
   query.setAttribute("placeholder", text.example);
   query.setAttribute("aria-label", text.search);
@@ -143,13 +110,9 @@
   }
 
   function publishState() {
-    parent.postMessage(
-      {
-        omg: "state",
-        summary: selected ? `Selected Sketchfab 3D model "${selected.name}" (id ${selected.id})` : "",
-        state: selected ? { selected: { id: selected.id, name: selected.name, author: selected.author, license: selected.license, url: selected.url } } : null,
-      },
-      "*",
+    omg.state(
+      selected ? `Selected Sketchfab 3D model "${selected.name}" (id ${selected.id})` : "",
+      selected ? { selected: { id: selected.id, name: selected.name, author: selected.author, license: selected.license, url: selected.url } } : null,
     );
   }
 
@@ -187,90 +150,6 @@
     publishState();
   });
 
-  function closeMenu() {
-    menu.hidden = true;
-    menu.replaceChildren();
-  }
-
-  function openMenu(event, item, card) {
-    event.preventDefault();
-    showDetail(item, card);
-    const items = [
-      { label: text.add, run: () => void addToProject(item) },
-      { label: text.sendToChat, run: () => void sendToChat(item) },
-      { label: text.copyId, run: () => void copyTextValue(item, item.id, text.copiedId) },
-      ...(item.url ? [{ label: text.copyLink, run: () => void copyTextValue(item, item.url, text.copiedLink) }] : []),
-    ];
-    menu.replaceChildren(
-      ...items.map((entry) => {
-        const li = document.createElement("li");
-        li.setAttribute("role", "menuitem");
-        li.textContent = entry.label;
-        li.onclick = () => {
-          closeMenu();
-          entry.run();
-        };
-        return li;
-      }),
-    );
-    menu.hidden = false;
-    const rect = menu.getBoundingClientRect();
-    const x = Math.min(event.clientX, Math.max(8, innerWidth - rect.width - 8));
-    const y = Math.min(event.clientY, Math.max(8, innerHeight - rect.height - 8));
-    menu.style.left = `${x}px`;
-    menu.style.top = `${y}px`;
-  }
-
-  addEventListener("pointerdown", (event) => {
-    if (!menu.hidden && !menu.contains(event.target)) closeMenu();
-  });
-  addEventListener("keydown", (event) => {
-    if (event.key === "Escape") closeMenu();
-  });
-  addEventListener("blur", closeMenu);
-  document.querySelector(".scroll").addEventListener("scroll", closeMenu);
-
-  /** Pointer-capture drag across the sandboxed iframe boundary (works on WebKit/WKWebView and Chromium). */
-  function bindPointerDrag(element, item) {
-    let active = null;
-    let suppressClick = false;
-    element.addEventListener("pointerdown", (event) => {
-      if (event.button !== 0) return;
-      active = { pointerId: event.pointerId, startX: event.clientX, startY: event.clientY, dragging: false };
-      try { element.setPointerCapture(event.pointerId); } catch {}
-    });
-    element.addEventListener("pointermove", (event) => {
-      if (!active || event.pointerId !== active.pointerId) return;
-      if (!active.dragging) {
-        if (Math.hypot(event.clientX - active.startX, event.clientY - active.startY) < 6) return;
-        active.dragging = true;
-        closeMenu();
-        parent.postMessage({ omg: "drag-start", item: dragPayload(item), x: event.clientX, y: event.clientY }, "*");
-      } else {
-        parent.postMessage({ omg: "drag-move", x: event.clientX, y: event.clientY }, "*");
-      }
-    });
-    const finish = (event) => {
-      if (!active || event.pointerId !== active.pointerId) return;
-      const wasDragging = active.dragging;
-      active = null;
-      try { element.releasePointerCapture(event.pointerId); } catch {}
-      if (wasDragging) {
-        suppressClick = true;
-        setTimeout(() => { suppressClick = false; }, 0);
-        parent.postMessage({ omg: "drag-end", x: event.clientX, y: event.clientY, cancelled: event.type === "pointercancel" }, "*");
-      }
-    };
-    element.addEventListener("pointerup", finish);
-    element.addEventListener("pointercancel", finish);
-    element.addEventListener("click", (event) => {
-      if (suppressClick) {
-        event.preventDefault();
-        event.stopImmediatePropagation();
-      }
-    }, true);
-  }
-
   function report(item, message, error = false) {
     feedback.set(item.id, { text: message, error });
     if (selected?.id === item.id) syncDetail();
@@ -282,7 +161,7 @@
     feedback.delete(target.id);
     syncDetail();
     try {
-      const result = await call("sketchfab_add", { id: target.id }, (message) => {
+      const result = await omg.call("sketchfab_add", { id: target.id }, ({ message }) => {
         if (message) report(target, message);
       });
       const file = (result.data?.name ?? result.files?.[0] ?? target.name).split(/[\\/]/).pop();
@@ -298,7 +177,7 @@
   async function sendToChat(item) {
     if (!item) return;
     try {
-      await request({ omg: "attach", item: dragPayload(item) });
+      await omg.attach(dragPayload(item));
       report(item, text.sentToChat);
     } catch (error) {
       report(item, error.message, true);
@@ -307,7 +186,7 @@
 
   async function copyTextValue(item, value, doneMessage) {
     try {
-      await request({ omg: "copy", text: value });
+      await omg.copy(String(value));
       report(item, doneMessage);
     } catch (error) {
       report(item, error.message, true);
@@ -322,7 +201,7 @@
     if (!cursor) grid.replaceChildren();
     footer.textContent = text.loading;
     try {
-      const result = await call("sketchfab_search", { query: query.value, collection: collection.value || "all", ...(cursor ? { cursor } : {}) });
+      const result = await omg.call("sketchfab_search", { query: query.value, collection: collection.value || "all", ...(cursor ? { cursor } : {}) });
       if (mine !== searchId) return;
       for (const item of result.data.items) {
         const card = document.createElement("button");
@@ -347,8 +226,16 @@
         meta.textContent = [item.author, item.license].filter(Boolean).join(" · ");
         card.append(thumb, name, meta);
         card.onclick = () => showDetail(item, card);
-        card.oncontextmenu = (event) => openMenu(event, item, card);
-        bindPointerDrag(card, item);
+        card.oncontextmenu = (event) => {
+          showDetail(item, card);
+          omg.menu(event, [
+            { label: text.add, onSelect: () => void addToProject(item) },
+            { label: text.sendToChat, onSelect: () => void sendToChat(item) },
+            { label: text.copyId, onSelect: () => void copyTextValue(item, item.id, text.copiedId) },
+            ...(item.url ? [{ label: text.copyLink, onSelect: () => void copyTextValue(item, item.url, text.copiedLink) }] : []),
+          ]);
+        };
+        omg.drag(card, () => dragPayload(item));
         grid.append(card);
       }
       footer.replaceChildren();

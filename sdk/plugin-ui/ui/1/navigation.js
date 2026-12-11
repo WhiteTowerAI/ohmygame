@@ -29,7 +29,7 @@ class OmgTabs extends OmgElement {
       button:not(:disabled):hover { background: color-mix(in srgb, var(--color-hover) 60%, transparent); color: var(--color-text); }
       button:disabled { opacity: 0.4; cursor: default; }
       button[aria-selected="true"], button[aria-selected="true"]:not(:disabled):hover { background: var(--color-hover); color: var(--color-text); font-weight: var(--weight-medium); }
-      .panels { padding-top: var(--space-4); }
+      .panels { padding-top: var(--space-3); }
     `),
   ];
   static template = `<div class="list" part="list" role="tablist"></div><div class="panels"><slot></slot></div>`;
@@ -69,7 +69,7 @@ class OmgTabs extends OmgElement {
   }
 
   connectedCallback() {
-    this.#observer.observe(this, { childList: true, subtree: true, attributes: true, attributeFilter: ["name", "heading", "disabled"] });
+    this.#observer.observe(this, { childList: true, subtree: true, attributes: true, attributeFilter: ["name", "heading", "label", "disabled"] });
     super.connectedCallback();
   }
 
@@ -117,7 +117,7 @@ class OmgTabs extends OmgElement {
         button.setAttribute("aria-selected", String(tab === current));
         button.tabIndex = tab === current ? 0 : -1;
         button.disabled = tab.hasAttribute("disabled");
-        button.textContent = tab.getAttribute("heading") ?? "";
+        button.textContent = tab.getAttribute("heading") ?? tab.getAttribute("label") ?? "";
         return button;
       }),
     );
@@ -139,19 +139,17 @@ class OmgTabs extends OmgElement {
  * @slot - The view.
  */
 class OmgTab extends OmgElement {
-  static observedAttributes = ["heading"];
+  static observedAttributes = ["heading", "label"];
   static styles = [
     css(`
-      :host { display: flex; flex-direction: column; gap: var(--space-6); min-width: 0; }
-      :host(:focus-visible) { outline: var(--_omg-focus-ring, 2px solid var(--color-focus)); outline-offset: 2px; }
+      :host { display: flex; flex-direction: column; gap: var(--space-3); min-width: 0; }
     `),
   ];
   static template = `<slot></slot>`;
 
   update() {
     this.setAttribute("role", "tabpanel");
-    this.tabIndex = 0;
-    const heading = this.getAttribute("heading");
+    const heading = this.getAttribute("heading") ?? this.getAttribute("label");
     if (heading) this.setAttribute("aria-label", heading);
     else this.removeAttribute("aria-label");
   }

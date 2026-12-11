@@ -34,24 +34,38 @@ const TOKENS = [
   "--color-selected",
   "--color-border",
   "--color-border-strong",
+  "--color-hairline",
+  "--color-segment",
   "--color-text",
   "--color-text-secondary",
   "--color-text-tertiary",
   "--color-ink",
   "--color-on-ink",
   "--color-accent",
+  "--color-on-accent",
+  "--color-link",
   "--color-focus",
+  "--color-control-thumb",
   "--color-success",
+  "--color-warning",
   "--color-danger",
+  "--shadow-segment",
+  "--shadow-surface",
   "--shadow-float",
   "--font-sans",
   "--font-mono",
   "--text-xs",
   "--text-sm",
   "--text-md",
+  "--text-lg",
   "--radius-sm",
   "--radius-md",
   "--radius-lg",
+  "--space-1",
+  "--space-2",
+  "--space-3",
+  "--space-4",
+  "--space-6",
   "--scrollbar-thumb",
   "--scrollbar-thumb-hover",
 ];
@@ -63,7 +77,8 @@ function tokens(): string {
   const style = getComputedStyle(document.documentElement);
   const values = TOKENS.map((name) => `${name}:${style.getPropertyValue(name).trim()};`).join("");
   const appearance = document.documentElement.dataset.appearance === "dark" ? "dark" : "light";
-  return `<script>document.documentElement.dataset.appearance="${appearance}";document.documentElement.lang="${language()}";addEventListener("message",function(e){var d=e.data;if(e.source===parent&&d&&d.omg==="edit"&&(d.command==="undo"||d.command==="redo"))document.execCommand(d.command)})</script><style>:root{${values}color-scheme:${appearance}}${FRAME_SCROLLBAR}</style>`;
+  const palette = document.documentElement.dataset.palette ?? "neutral";
+  return `<script>document.documentElement.dataset.appearance="${appearance}";document.documentElement.dataset.palette=${JSON.stringify(palette)};document.documentElement.lang="${language()}";addEventListener("message",function(e){var d=e.data;if(e.source===parent&&d&&d.omg==="edit"&&(d.command==="undo"||d.command==="redo"))document.execCommand(d.command)})</script><style>:root{${values}color-scheme:${appearance}}${FRAME_SCROLLBAR}</style>`;
 }
 
 /**
@@ -121,7 +136,7 @@ export function PluginPanel({ client, root, plugin, page: pageId, reloadKey = 0,
   const heard = useRef(new Set<PluginEvent>());
   const [confirm, confirmDialog] = useConfirm();
   const [failed, setFailed] = useState<string>();
-  const [appearance, setAppearance] = useState(document.documentElement.dataset.appearance);
+  const [themeKey, setThemeKey] = useState(() => `${document.documentElement.dataset.appearance ?? ""}:${document.documentElement.dataset.palette ?? ""}`);
   // Calls the page is waiting on, marked on the frame: `omg plugin shot` waits for none before it takes the picture.
   const [calls, setCalls] = useState(0);
   // A plugin linked with `omg plugin dev` or updated loaded again: its page is read anew.
@@ -151,10 +166,10 @@ export function PluginPanel({ client, root, plugin, page: pageId, reloadKey = 0,
       }, (cause: unknown) => setFailed(cause instanceof Error ? cause.message : String(cause)));
   }, [client, plugin, pageId, reloads, reloadKey]);
 
-  // Light or dark changed: the frame starts again with the new colours.
+  // Light, dark, or palette changed: the frame starts again with the new colours.
   useEffect(() => {
-    const observer = new MutationObserver(() => setAppearance(document.documentElement.dataset.appearance));
-    observer.observe(document.documentElement, { attributes: true, attributeFilter: ["data-appearance"] });
+    const observer = new MutationObserver(() => setThemeKey(`${document.documentElement.dataset.appearance ?? ""}:${document.documentElement.dataset.palette ?? ""}`));
+    observer.observe(document.documentElement, { attributes: true, attributeFilter: ["data-appearance", "data-palette"] });
     return () => observer.disconnect();
   }, []);
 
@@ -322,7 +337,7 @@ export function PluginPanel({ client, root, plugin, page: pageId, reloadKey = 0,
   if (!page) return <Loading />;
   return (
     <>
-      <iframe key={`${appearance} ${page.load}`} ref={frame} className="plugin-panel" title={plugin} data-calls={calls} sandbox="allow-scripts allow-forms" srcDoc={withTokens(page.html, page.base)} />
+      <iframe key={`${themeKey} ${page.load}`} ref={frame} className="plugin-panel" title={plugin} data-calls={calls} sandbox="allow-scripts allow-forms" srcDoc={withTokens(page.html, page.base)} />
       {confirmDialog}
     </>
   );

@@ -9,3 +9,4 @@ import "./forms.js";
 import "./media.js";
 import "./overlays.js";
 import "./data.js";
+export { omg } from "./bridge.js";

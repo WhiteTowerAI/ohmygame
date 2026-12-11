@@ -4,11 +4,10 @@ import { OmgElement, css, define, filled, text } from "./base.js";
 const TONES = css(`
   :host { --tone: var(--color-border-strong); --tone-fill: var(--tone); }
   :host([tone="good"]) { --tone: var(--color-success); }
-  /* Radix Amber 11 for foregrounds; Amber 9 for tinted surfaces. */
-  :host([tone="warning"]) { --tone: light-dark(#ab6400, #ffca16); --tone-fill: #ffc53d; }
+  :host([tone="warning"]) { --tone: var(--color-warning); --tone-fill: var(--color-warning); }
   :host([tone="bad"]) { --tone: var(--color-danger); }
-  /* The plugin's brand colour marks progress only; information is the app's accent. */
-  :host([tone="info"]) { --tone: var(--color-accent); }
+  /* The plugin's brand colour marks progress only; information uses the theme's legible link blue. */
+  :host([tone="info"]) { --tone: var(--color-link, var(--color-accent)); --tone-fill: var(--color-accent); }
   :host([tone="busy"]) { --tone: var(--omg-accent, var(--color-accent)); }
 `);
 
@@ -71,11 +70,13 @@ class OmgBanner extends OmgElement {
     TONES,
     css(`
       :host { --tone: var(--color-text-tertiary); display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2) var(--space-3);
-        padding: var(--space-3); border-radius: var(--radius-md);
-        background: color-mix(in srgb, var(--tone-fill) 12%, transparent); }
-      .content { flex: 1 1 240px; min-width: 0; display: grid; gap: var(--space-1); overflow-wrap: anywhere; }
+        padding: var(--space-3); border-radius: var(--radius-md); text-align: start;
+        background: color-mix(in srgb, var(--tone-fill) 12%, transparent);
+        box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--tone-fill) 20%, transparent); }
+      .content { flex: 1 1 220px; min-width: 0; display: grid; gap: var(--space-1); overflow-wrap: anywhere; text-align: start; }
       .heading { margin: 0; font-weight: var(--weight-semibold); color: var(--tone); }
       :host(:not([tone])) .heading { color: var(--color-text); }
+      .message { display: flex; flex-direction: column; align-items: flex-start; gap: var(--space-2); text-align: start; }
       .actions { display: flex; flex-wrap: wrap; gap: var(--space-2); }
       /* A see-through button turns muddy on the banner's colour. */
       ::slotted(omg-button:not([variant])), ::slotted(omg-command-button:not([variant])) { --_button-background: var(--color-surface); }

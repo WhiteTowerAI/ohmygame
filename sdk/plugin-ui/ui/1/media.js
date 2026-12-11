@@ -1,6 +1,6 @@
 // Media: a picture, and a tile that shows one with its name.
 import "./overlays.js";
-import { OmgElement, css, define, text } from "./base.js";
+import { OmgElement, css, define, text, uiText } from "./base.js";
 import { host } from "./bridge.js";
 
 /** The `blob:` address each picture of a project file was given, released once it is drawn or failed. */
@@ -77,7 +77,7 @@ class OmgImage extends OmgElement {
   static styles = [IMAGE];
   static template = `
     <div class="frame" part="frame">
-      <img part="image" alt="" loading="lazy" draggable="false">
+      <img part="image" alt="" loading="lazy" draggable="false" referrerpolicy="no-referrer">
       <span class="broken" part="broken" hidden>${BROKEN}</span>
     </div>`;
 
@@ -243,11 +243,12 @@ class OmgTile extends OmgElement {
       }
       button:disabled { opacity: 0.4; cursor: default; }
       .preview {
-        position: relative; display: block; overflow: hidden; border-radius: var(--radius-lg);
+        position: relative; display: block; overflow: hidden; border-radius: var(--radius-md);
         background: var(--color-surface-raised);
-        transition: box-shadow var(--duration-fast), filter var(--duration-fast);
+        box-shadow: inset 0 0 0 1px var(--color-hairline, var(--color-border));
+        transition: box-shadow var(--duration-fast), background var(--duration-fast);
       }
-      button:not(:disabled):hover .preview { filter: brightness(1.06); }
+      button:not(:disabled):hover .preview { background: var(--color-hover); box-shadow: inset 0 0 0 1px var(--color-border-strong); }
       :host([selected]) .preview { box-shadow: 0 0 0 2px var(--color-ink); }
       /* The picture fills the preview, whose shape the tile sets. */
       omg-image { position: absolute; inset: 0; --omg-image-radius: 0; }
@@ -262,8 +263,8 @@ class OmgTile extends OmgElement {
       }
       .text { display: flex; flex-direction: column; gap: 2px; min-width: 0; padding: 0 2px; }
       .heading, .description { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-      .heading { font-size: var(--text-md); font-weight: var(--weight-medium); }
-      .description { color: var(--color-text-tertiary); font-size: var(--text-sm); }
+      .heading { font-size: var(--text-sm); font-weight: var(--weight-medium); }
+      .description { color: var(--color-text-secondary); font-size: var(--text-xs); }
     `),
   ];
   static template = `
@@ -432,7 +433,7 @@ class OmgImagePreview extends OmgElement {
         sync(image, name, source && !this.open ? null : value, this.open && this.#reload && source);
     }
     this.#reload = false;
-    const label = this.getAttribute("alt") || this.getAttribute("label") || "Preview image";
+    const label = this.getAttribute("alt") || this.getAttribute("label") || uiText(this.ownerDocument, "previewImage");
     this.part("trigger").setAttribute("aria-label", this.getAttribute("label") || label);
     this.part("trigger").disabled = !(this.getAttribute("src") || this.getAttribute("file"));
     sync(dialog, "heading", label);
