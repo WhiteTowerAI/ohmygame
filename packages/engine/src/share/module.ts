@@ -11,7 +11,7 @@ import { Type } from "typebox";
 import type { MultiplayerManifestConfig } from "@ohmygame/game-sdk/protocol";
 import { defineEntry, type CallContext } from "../core/entry.ts";
 import { EngineError } from "../core/errors.ts";
-import { parseStored, refuseUnreadable, writeStored } from "../core/stored.ts";
+import { parseStored, refuseUnreadable, writeStoredAsync } from "../core/stored.ts";
 import type { EngineModule } from "../core/module.ts";
 import { chosenCover, projectRoot } from "../project/paths.ts";
 import { ProjectRegistry } from "../project/registry.ts";
@@ -109,7 +109,7 @@ export function shareModule(options: { fetch?: typeof fetch } = {}): EngineModul
       return shared && shared.cloud === url && shared.publisherId === publisherId ? shared : undefined;
     };
     const cloudFailure = (cause: unknown) => (cause instanceof CloudError ? cause.toEngineError() : cause);
-    const save = async (root: string, state: Shared) => writeStored(stateFile(root), state);
+    const save = (root: string, state: Shared) => writeStoredAsync(stateFile(root), state);
 
     /** What `share` would upload, for its preview. */
     const preview = async (cwd: string | undefined, about: About = {}) => {
