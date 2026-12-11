@@ -744,6 +744,10 @@ export default {
   },
   projectMenu: {
     open: "Open with",
+    settings: "Project settings…",
+    settingsTitle: "Project settings",
+    general: "General",
+    icon: "Icon",
     pin: "Pin to top",
     unpin: "Unpin",
     rename: "Rename",
@@ -835,6 +839,8 @@ export default {
   },
   projectPlugins: {
     title: "Plugins",
+    menu: "Plugins & Skills…",
+    menuTitle: "Plugins & Skills",
     hint: "Star plugins used in this project so their panels appear directly in + and their Skills and tools stay active here.",
     needed: "Needed by this project",
     starred: "Starred here",

@@ -745,6 +745,10 @@ const zhCN: typeof en = {
   },
   projectMenu: {
     open: "打开",
+    settings: "项目设置…",
+    settingsTitle: "项目设置",
+    general: "常规",
+    icon: "图标",
     pin: "固定到顶部",
     unpin: "取消固定",
     rename: "重命名",
@@ -836,6 +840,8 @@ const zhCN: typeof en = {
   },
   projectPlugins: {
     title: "插件",
+    menu: "插件与技能…",
+    menuTitle: "插件与技能",
     hint: "给当前项目常用的插件加星标：面板会在 + 菜单直接展示，附带技能和上下文也会在此项目生效。",
     needed: "此项目需要",
     starred: "已在此项目标星",

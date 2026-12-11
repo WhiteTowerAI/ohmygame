@@ -9,15 +9,15 @@ import { copyText } from "../clipboard.ts";
 import { t } from "../i18n.ts";
 import { isComposing } from "../keys.ts";
 import { pathName, pathParent } from "../paths.ts";
-import { Copy, Download, Duplicate, FolderOpen, History, Image, Pencil, Pin, Play, Plug, Skill as SkillMark, Sparkles, Trash2 } from "../icons.ts";
+import { Copy, Download, Duplicate, FolderOpen, History, Image, Pin, Play, Plug, SettingsMinimal, Skill as SkillMark, Trash2 } from "../icons.ts";
 import { isProjectPinned, renameProjectChoices, toggleProjectPin, usePinnedProjects } from "../project-list.tsx";
 import { FileHistoryDialog } from "./file-history.tsx";
 import { intoProject, MediaPicker } from "./media-picker.tsx";
-import { ProjectPluginsDialog } from "./project-plugins-dialog.tsx";
-import { ProjectSkillsDialog } from "./project-skills-dialog.tsx";
+import { useProjectPluginsPanel } from "./project-plugins-dialog.tsx";
+import { useProjectSkillsPanel } from "./project-skills-dialog.tsx";
 import { projectPath, publishProjects, SYMBOL_ICONS } from "../shell.tsx";
 import { PROJECT_SYMBOLS, PROJECT_TONES, projectSymbol } from "@omg/protocol";
-import { Alert, Button, Checkbox, Dialog, Input, type MenuEntry, Select, useConfirm, useToast } from "../ui/index.ts";
+import { Alert, Button, Checkbox, Dialog, Input, type MenuEntry, Select, Switch, Tabs, useConfirm, useToast } from "../ui/index.ts";
 import { ProviderMark } from "./model-picker.tsx";
 import { Group, Row } from "./settings.tsx";
 
@@ -54,14 +54,11 @@ export async function finishProjectRename(project: Project, nextRoot: string): P
   if (follow) navigate(projectPath({ name: pathName(nextRoot) }));
 }
 
-/** `open` is a card's: its menu opens the project too. */
+/** `open` is a card's: its menu opens and pins the project too. */
 export function useProjectMenu(project: Project, open?: () => void): { menu: MenuEntry[]; dialogs: ReactNode; openPlugins: () => void } {
-  const [renaming, setRenaming] = useState(false);
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [extensionsTab, setExtensionsTab] = useState<"plugins" | "skills">();
   const [history, setHistory] = useState(false);
-  const [choosingIcon, setChoosingIcon] = useState(false);
-  const [choosingModels, setChoosingModels] = useState(false);
-  const [managingSkills, setManagingSkills] = useState(false);
-  const [managingPlugins, setManagingPlugins] = useState(false);
   const [exporting, setExporting] = useState(false);
   const pinnedRoots = usePinnedProjects();
   const pinned = isProjectPinned(project.root, pinnedRoots);
@@ -102,73 +99,119 @@ export function useProjectMenu(project: Project, open?: () => void): { menu: Men
   const forgetItem: MenuEntry = { label: t("projectMenu.forget"), icon: <Trash2 size="sm" />, danger: true, onSelect: () => void forget() };
   // A project whose folder is gone can only leave the list.
   const menu: MenuEntry[] = project.missing ? [forgetItem] : [
-    ...(open ? [{ label: t("projectMenu.open"), icon: <Play size="sm" />, onSelect: open }] : []),
-    { label: pinned ? t("projectMenu.unpin") : t("projectMenu.pin"), icon: <Pin size="sm" />, onSelect: () => void toggleProjectPin(project.root) },
-    { label: t("projectMenu.rename"), icon: <Pencil size="sm" />, onSelect: () => setRenaming(true) },
-    { label: t("projectMenu.duplicate"), icon: <Duplicate size="sm" />, onSelect: () => void duplicate() },
+    ...(open
+      ? [
+          { label: t("projectMenu.open"), icon: <Play size="sm" />, onSelect: open },
+          { label: pinned ? t("projectMenu.unpin") : t("projectMenu.pin"), icon: <Pin size="sm" />, onSelect: () => void toggleProjectPin(project.root) },
+          "separator" as const,
+        ]
+      : []),
+    { label: t("projectMenu.settings"), icon: <SettingsMinimal size="sm" />, onSelect: () => setSettingsOpen(true) },
+    project.plugin
+      ? { label: t("projectSkills.title"), icon: <SkillMark size="sm" />, onSelect: () => setExtensionsTab("skills") }
+      : { label: t("projectPlugins.menu"), icon: <Plug size="sm" />, onSelect: () => setExtensionsTab("plugins") },
+    { label: t("fileHistory.title"), icon: <History size="sm" />, onSelect: () => setHistory(true) },
+    "separator",
     // The folder opens on the computer running the engine: from a phone, its path is what's of use.
     isLocal()
       ? { label: t("projectMenu.openFolder"), icon: <FolderOpen size="sm" />, onSelect: () => void openFolder() }
       : { label: t("projectMenu.copyPath"), icon: <Copy size="sm" />, onSelect: () => void copyPath() },
-    ...(project.plugin
-      ? []
-      : [
-          { label: t("projectMenu.export"), icon: <Download size="sm" />, onSelect: () => setExporting(true) },
-          { label: t("mediaPicker.changeIcon"), icon: <Image size="sm" />, onSelect: () => setChoosingIcon(true) },
-          { label: t("projectMenu.models"), icon: <Sparkles size="sm" />, onSelect: () => setChoosingModels(true) },
-          { label: t("projectPlugins.title"), icon: <Plug size="sm" />, onSelect: () => setManagingPlugins(true) },
-        ]),
-    { label: t("projectSkills.title"), icon: <SkillMark size="sm" />, onSelect: () => setManagingSkills(true) },
-    { label: t("fileHistory.title"), icon: <History size="sm" />, onSelect: () => setHistory(true) },
+    { label: t("projectMenu.duplicate"), icon: <Duplicate size="sm" />, onSelect: () => void duplicate() },
+    ...(project.plugin ? [] : [{ label: t("projectMenu.export"), icon: <Download size="sm" />, onSelect: () => setExporting(true) }]),
     "separator",
     forgetItem,
   ];
   const dialogs = (
     <>
-      {renaming ? (
-        <RenameProjectDialog
-          project={project}
-          onClose={() => setRenaming(false)}
-          onRenamed={async (root) => {
-            setRenaming(false);
-            await finishProjectRename(project, root);
-          }}
-        />
-      ) : null}
+      {settingsOpen ? <ProjectSettingsDialog project={project} pinned={pinned} onClose={() => setSettingsOpen(false)} /> : null}
+      {extensionsTab ? <ProjectExtensionsDialog project={project} initialTab={extensionsTab} onClose={() => setExtensionsTab(undefined)} /> : null}
       {history ? <FileHistoryDialog project={project} onClose={() => setHistory(false)} /> : null}
-      {choosingIcon ? <IconDialog project={project} onClose={() => setChoosingIcon(false)} /> : null}
-      {choosingModels ? <ModelsDialog project={project} onClose={() => setChoosingModels(false)} /> : null}
-      {managingPlugins ? <ProjectPluginsDialog project={project} onClose={() => setManagingPlugins(false)} /> : null}
-      {managingSkills ? <ProjectSkillsDialog project={project} onClose={() => setManagingSkills(false)} /> : null}
       {exporting ? <ExportDialog project={project} onClose={() => setExporting(false)} /> : null}
       {confirmDialog}
     </>
   );
-  return { menu, dialogs, openPlugins: () => setManagingPlugins(true) };
+  return { menu, dialogs, openPlugins: () => setExtensionsTab("plugins") };
 }
 
-/**
- * The project's icon, applied as it's chosen, as OhMyGame's appearance settings: one of the default icons on one of
- * its backgrounds, or a picture from this project, another (copied in) or this computer.
- */
-function IconDialog({ project, onClose }: { project: Project; onClose: () => void }) {
-  const [picking, setPicking] = useState(false);
-  const [busy, setBusy] = useState(false);
+/** Combined Project Plugins & Skills dialog (Skills alone for plugin projects). */
+function ProjectExtensionsDialog({ project, initialTab, onClose }: { project: Project; initialTab: "plugins" | "skills"; onClose: () => void }) {
+  const [tab, setTab] = useState<"plugins" | "skills">(project.plugin ? "skills" : initialTab);
+  const plugins = useProjectPluginsPanel(project, onClose, !project.plugin);
+  const skills = useProjectSkillsPanel(project, onClose, true);
+  const current = tab === "plugins" && !project.plugin ? plugins : skills;
+
+  return (
+    <>
+      <Dialog
+        open
+        size="md"
+        title={project.plugin ? t("projectSkills.title") : t("projectPlugins.menuTitle")}
+        description={current.description}
+        onClose={onClose}
+        footer={current.footer}
+      >
+        {!project.plugin ? (
+          <div className="project-settings-tabs">
+            <Tabs<"plugins" | "skills">
+              variant="pills"
+              label={t("projectPlugins.menuTitle")}
+              value={tab}
+              onChange={setTab}
+              tabs={[
+                { value: "plugins", label: t("projectPlugins.title"), ...(plugins.count ? { count: plugins.count } : {}) },
+                { value: "skills", label: t("projectSkills.title"), ...(skills.count ? { count: skills.count } : {}) },
+              ]}
+            />
+          </div>
+        ) : null}
+        {current.body}
+      </Dialog>
+      {plugins.confirmDialog}
+    </>
+  );
+}
+
+/** Unified Project Settings dialog: General (name, pin, icon) and Models (per-project media defaults). */
+function ProjectSettingsDialog({ project, pinned, onClose }: { project: Project; pinned: boolean; onClose: () => void }) {
+  const [tab, setTab] = useState<"general" | "models">("general");
+  const [name, setName] = useState(project.name);
+  const [renaming, setRenaming] = useState(false);
+  const [renameError, setRenameError] = useState<string>();
+  const [pickingIcon, setPickingIcon] = useState(false);
+  const [iconBusy, setIconBusy] = useState(false);
   const toast = useToast();
   const shown = projectSymbol(project.name, project.symbol);
   const ownPicture = Boolean(project.icon);
-  const change = async (input: Record<string, unknown>) => {
-    setBusy(true);
+  const typed = name.trim();
+  const dirtyName = Boolean(typed) && typed !== project.name;
+
+  const saveName = async () => {
+    if (!dirtyName) return;
+    setRenaming(true);
+    setRenameError(undefined);
+    try {
+      const renamed = (await projectClient(project.root).run("project_rename", { name: typed }, { yes: true })).data as { root: string };
+      onClose();
+      await finishProjectRename(project, renamed.root);
+    } catch (cause) {
+      setRenameError(failure(cause));
+      setRenaming(false);
+    }
+  };
+
+  const changeIcon = async (input: Record<string, unknown>) => {
+    setIconBusy(true);
     try {
       await projectClient(project.root).run("project_icon", input);
       await refresh();
     } catch (cause) {
       toast({ title: t("mediaPicker.iconFailed"), description: failure(cause), tone: "danger" });
     } finally {
-      setBusy(false);
+      setIconBusy(false);
     }
   };
-  if (picking) {
+
+  if (pickingIcon) {
     return (
       <MediaPicker
         title={t("mediaPicker.chooseIcon")}
@@ -176,50 +219,110 @@ function IconDialog({ project, onClose }: { project: Project; onClose: () => voi
         kinds={["image"]}
         accept={(file) => ICON_FILE.test(file)}
         upload="image/png,image/jpeg,image/webp,image/gif"
-        onClose={() => setPicking(false)}
+        onClose={() => setPickingIcon(false)}
         onPick={([item]) => {
-          setPicking(false);
-          void intoProject(project.root, item!).then((image) => change({ image }), (cause: unknown) => toast({ title: t("mediaPicker.iconFailed"), description: failure(cause), tone: "danger" }));
+          setPickingIcon(false);
+          void intoProject(project.root, item!).then((image) => changeIcon({ image }), (cause: unknown) => toast({ title: t("mediaPicker.iconFailed"), description: failure(cause), tone: "danger" }));
         }}
       />
     );
   }
+
   return (
-    <Dialog
-      open
-      onClose={onClose}
-      title={t("mediaPicker.changeIcon")}
-      footer={
-        <>
-          {ownPicture || project.symbol ? (
-            <Button variant="ghost" disabled={busy} onClick={() => void change({ clear: true })}>
-              {t("projectIcon.reset")}
-            </Button>
+    <Dialog open onClose={onClose} size="md" title={t("projectMenu.settingsTitle")} footer={<Button onClick={onClose}>{t("common.close")}</Button>}>
+      {!project.plugin ? (
+        <div className="project-settings-tabs">
+          <Tabs<"general" | "models">
+            variant="pills"
+            label={t("projectMenu.settingsTitle")}
+            value={tab}
+            onChange={setTab}
+            tabs={[
+              { value: "general", label: t("projectMenu.general") },
+              { value: "models", label: t("projectMenu.models") },
+            ]}
+          />
+        </div>
+      ) : null}
+      {tab === "general" || project.plugin ? (
+        <div className="project-settings-body">
+          <form
+            className="ui-field"
+            onSubmit={(event) => {
+              event.preventDefault();
+              void saveName();
+            }}
+          >
+            <label htmlFor="project-settings-name" className="ui-field-label">
+              {t("projectMenu.name")}
+            </label>
+            <div className="project-settings-name">
+              <Input
+                id="project-settings-name"
+                aria-describedby={renameError ? "project-settings-name-error" : undefined}
+                aria-invalid={renameError ? true : undefined}
+                value={name}
+                onChange={(event) => setName(event.target.value)}
+                onFocus={(event) => event.target.select()}
+                onKeyDown={(event) => {
+                  if (event.key === "Enter" && isComposing(event)) event.preventDefault();
+                }}
+                spellCheck={false}
+              />
+              <Button variant="primary" type="submit" disabled={renaming || !dirtyName}>
+                {t("common.save")}
+              </Button>
+            </div>
+            {renameError ? (
+              <p id="project-settings-name-error" className="ui-field-error">
+                {renameError}
+              </p>
+            ) : null}
+          </form>
+          <Group label={t("projectMenu.pin")}>
+            <Row compact title={t("projectMenu.pin")}>
+              <Switch checked={pinned} label={t("projectMenu.pin")} onChange={() => void toggleProjectPin(project.root)} />
+            </Row>
+          </Group>
+          {!project.plugin ? (
+            <div className="project-settings-icon">
+              <div className="project-settings-icon-head">
+                <span className="ui-field-label">{t("projectMenu.icon")}</span>
+                <div className="project-settings-icon-actions">
+                  {ownPicture || project.symbol ? (
+                    <Button size="sm" variant="ghost" disabled={iconBusy} onClick={() => void changeIcon({ clear: true })}>
+                      {t("projectIcon.reset")}
+                    </Button>
+                  ) : null}
+                  <Button size="sm" icon={<Image size="sm" />} disabled={iconBusy} onClick={() => setPickingIcon(true)}>
+                    {t("projectIcon.picture")}
+                  </Button>
+                </div>
+              </div>
+              <div className="project-icon-picker">
+                <div className="project-icon-symbols" role="radiogroup" aria-label={t("projectIcon.library")}>
+                  {PROJECT_SYMBOLS.map((symbolName) => {
+                    const Symbol = SYMBOL_ICONS[symbolName];
+                    const label = t(`projectIcon.symbols.${symbolName}`);
+                    return (
+                      <button key={symbolName} type="button" role="radio" aria-checked={!ownPicture && shown.icon === symbolName} aria-label={label} title={label} disabled={iconBusy} className="project-icon-symbol" onClick={() => void changeIcon({ symbol: symbolName, tone: shown.tone })}>
+                        <Symbol size={18} aria-hidden="true" />
+                      </button>
+                    );
+                  })}
+                </div>
+                <div className="project-icon-tones" role="radiogroup" aria-label={t("projectIcon.tone")}>
+                  {Array.from({ length: PROJECT_TONES }, (_, tone) => (
+                    <button key={tone} type="button" role="radio" aria-checked={!ownPicture && shown.tone === tone} aria-label={t("projectIcon.toneOption", { number: tone + 1 })} disabled={iconBusy} className="project-icon-tone" style={{ background: `var(--project-cover-bg-${tone})` }} onClick={() => void changeIcon({ symbol: shown.icon, tone })} />
+                  ))}
+                </div>
+              </div>
+            </div>
           ) : null}
-          <Button icon={<Image size="sm" />} disabled={busy} onClick={() => setPicking(true)}>
-            {t("projectIcon.picture")}
-          </Button>
-        </>
-      }
-    >
-      <div className="project-icon-picker">
-        <div className="project-icon-symbols" role="radiogroup" aria-label={t("projectIcon.library")}>
-          {PROJECT_SYMBOLS.map((name) => {
-            const Symbol = SYMBOL_ICONS[name];
-            const label = t(`projectIcon.symbols.${name}`);
-            return (
-              <button key={name} type="button" role="radio" aria-checked={!ownPicture && shown.icon === name} aria-label={label} title={label} disabled={busy} className="project-icon-symbol" onClick={() => void change({ symbol: name, tone: shown.tone })}>
-                <Symbol size={18} aria-hidden="true" />
-              </button>
-            );
-          })}
         </div>
-        <div className="project-icon-tones" role="radiogroup" aria-label={t("projectIcon.tone")}>
-          {Array.from({ length: PROJECT_TONES }, (_, tone) => (
-            <button key={tone} type="button" role="radio" aria-checked={!ownPicture && shown.tone === tone} aria-label={t("projectIcon.toneOption", { number: tone + 1 })} disabled={busy} className="project-icon-tone" style={{ background: `var(--project-cover-bg-${tone})` }} onClick={() => void change({ symbol: shown.icon, tone })} />
-          ))}
-        </div>
-      </div>
+      ) : (
+        <ProjectModelsPanel project={project} />
+      )}
     </Dialog>
   );
 }
@@ -270,7 +373,7 @@ function ExportDialog({ project, onClose }: { project: Project; onClose: () => v
   );
 }
 
-function ModelsDialog({ project, onClose }: { project: Project; onClose: () => void }) {
+function ProjectModelsPanel({ project }: { project: Project }) {
   const [lists, setLists] = useState<MediaModels[]>();
   const [failed, setFailed] = useState<string>();
   const client = projectClient(project.root);
@@ -299,7 +402,7 @@ function ModelsDialog({ project, onClose }: { project: Project; onClose: () => v
   // A kind shows once some model makes it, or the project chose one since gone.
   const shown = lists?.filter((list) => list.models.length || list.project);
   return (
-    <Dialog open onClose={onClose} size="sm" title={t("projectMenu.models")} footer={<Button onClick={onClose}>{t("common.close")}</Button>}>
+    <>
       {failed ? <Alert tone="danger" title={failed} /> : null}
       {shown && !shown.length ? <p className="settings-meta">{t("projectMenu.modelsNone")}</p> : null}
       {shown?.length ? (
@@ -323,7 +426,7 @@ function ModelsDialog({ project, onClose }: { project: Project; onClose: () => v
           </Group>
         </div>
       ) : null}
-    </Dialog>
+    </>
   );
 }
 
