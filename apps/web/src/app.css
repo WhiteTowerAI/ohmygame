@@ -375,12 +375,6 @@ textarea.prompt-editor {
   font-size: var(--text-sm);
 }
 
-/* The old app folds a turn's work into one line with space below it; this one shows the steps and answered questions in
-   place, so the text after a run of them gets that space. */
-.timeline > :is(.tool-activity-group, .timeline-event) + :not(.tool-activity-group, .timeline-event) {
-  margin-top: 10px;
-}
-
 /* Signing in and pairing, before the app: the mark and a line in the middle of the page. */
 .gate-page {
   display: flex;
@@ -2156,26 +2150,65 @@ a.project-row-open {
   content: none;
 }
 
-/* A Skill a turn saved: the line as an event's, View and Use in all projects after it. */
-.timeline-event.chat-skill-saved {
-  row-gap: 2px;
+/* A Skill a turn saved: quiet card under the reply, matching TurnChanges' grammar. */
+.chat-skill-saved {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 10px 0 4px;
+  padding: var(--space-2) var(--space-3);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-lg);
+  background: var(--color-surface);
+  font-size: var(--text-sm);
 }
 
-.chat-skill-saved .approval-outcome {
-  white-space: normal;
+.chat-skill-saved-head {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-2);
+}
+
+.chat-skill-saved-head > svg {
+  flex: none;
+  margin-top: 2px;
+  color: var(--color-text-secondary);
+}
+
+.chat-skill-saved-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.chat-skill-saved-title {
+  color: var(--color-text);
+  font-weight: var(--weight-medium);
+  line-height: 1.4;
+}
+
+.chat-skill-saved-description {
+  color: var(--color-text-secondary);
+  font-size: var(--text-xs);
+  line-height: 1.45;
 }
 
 .chat-skill-actions {
   display: flex;
-  grid-column: 2;
   flex-wrap: wrap;
   gap: var(--space-1);
-  margin-inline-start: calc(-1 * var(--space-2));
+  margin-inline-start: 16px;
 }
 
 .chat-skill-actions .ui-button {
   height: 24px;
   padding-inline: var(--space-2);
+}
+
+.chat-skill-error {
+  margin: 0 0 0 22px;
+  font-size: var(--text-xs);
 }
 
 /* The publish dialog's text, at the dialog's size: OhMyGame's page sets it on the body. */

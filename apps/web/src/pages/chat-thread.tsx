@@ -4,15 +4,16 @@ import { isComposing } from "../keys.ts";
 import { sendsMessage } from "../preferences.ts";
 import { EngineCallError } from "@omg/client";
 import type { ChatAnswer, ChatQuestionAnswers, ChatItem } from "@omg/protocol";
-import { type ReactNode, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { type MouseEvent, type ReactNode, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { navigate } from "../app.tsx";
 import { fileUrl, isLocal, projectClient, useNow } from "../engine.ts";
 import { useCopied } from "../clipboard.ts";
 import { ChangeCounts, DiffHunks, type FileDiff } from "../diff-view.tsx";
 import { language, t } from "../i18n.ts";
-import { ArrowLeft, ArrowLeftRight, ArrowRight, Box, ChatSquare, Check, ChevronRight, ClipboardList, Copy, DangerCircle, FilePlus, FileText, Film, GitBranch, type IconComponent, InfoCircle, Layers3, Music2, Skill as SkillMark, MousePointer2, Pencil, RefreshCw, RotateCcw, Spinner, Terminal, Trash2, X } from "../icons.ts";
+import { ArrowLeft, ArrowLeftRight, ArrowRight, Box, ChatSquare, Check, ChevronRight, ClipboardList, Copy, DangerCircle, ExternalLink, FilePlus, FileText, Film, GitBranch, type IconComponent, InfoCircle, Layers3, Music2, Pause, Skill as SkillMark, MousePointer2, Pencil, Play, RefreshCw, RotateCcw, Spinner, Terminal, Trash2, X } from "../icons.ts";
 import { coalesceSteps, stepLine, type StepParts, stepsSummary, type Tool, words } from "./steps.ts";
 import { Markdown } from "../markdown.tsx";
+import { ModelStill, viewable } from "./model-view.tsx";
 import { Button, Input } from "../ui/index.ts";
 import { boardName } from "./canvas-boards.tsx";
 import { type ChatState } from "./chat.tsx";
@@ -116,9 +117,15 @@ export function Thread({ state, onOpenFile }: { state: ChatState; onOpenFile?: (
     <div key={item.id} className="user-input">
       {item.images?.length ? (
         <div className="user-message-images">
-          {item.images.map((file, number) => (
-            <img key={file} src={fileUrl(state.root, file)} alt={t("chat.picture", { number: number + 1 })} />
-          ))}
+          {item.images.map((file, number) =>
+            onOpenFile ? (
+              <button key={file} type="button" className="user-message-image-open" aria-label={t("chat.picture", { number: number + 1 })} onClick={() => onOpenFile(file)}>
+                <img src={fileUrl(state.root, file)} alt={t("chat.picture", { number: number + 1 })} />
+              </button>
+            ) : (
+              <img key={file} src={fileUrl(state.root, file)} alt={t("chat.picture", { number: number + 1 })} />
+            ),
+          )}
         </div>
       ) : null}
       {item.files?.length ? (
@@ -275,13 +282,17 @@ export function Thread({ state, onOpenFile }: { state: ChatState; onOpenFile?: (
       <QuestionsOutcome key={item.id} item={item} />
     ) : item.kind === "plan" ? (
       <section key={item.id} className="proposed-plan" aria-label={t("proposedPlan.label")}>
-        <span className="chat-card-kind">{t("proposedPlan.label")}</span>
+        <span className="chat-card-kind">
+          <ClipboardList size="xs" aria-hidden="true" />
+          {t("proposedPlan.label")}
+        </span>
         <Markdown text={item.text} root={state.root} onFile={onOpenFile} />
         {/* The latest plan, once its turn ended: carried out by a message out of plan mode. */}
         {!busy && item.id === lastPlan ? (
           <footer className="proposed-plan-actions">
             <Button
               size="sm"
+              variant="primary"
               onClick={() => {
                 state.setPlanning(false);
                 void state.send(CARRY_OUT_PLAN).catch(() => {});
@@ -303,7 +314,7 @@ export function Thread({ state, onOpenFile }: { state: ChatState; onOpenFile?: (
     ) : item.kind === "switched" ? (
       <Event key={item.id} icon={ArrowLeftRight} text={t("chat.switched", { agent: state.agents.find((each) => each.name === item.agent)?.title ?? item.agent })} />
     ) : item.kind === "changes" ? (
-      <TurnChanges key={item.id} item={item} root={state.root} busy={busy} onUndo={state.undo} onDiff={state.diff} />
+      <TurnChanges key={item.id} item={item} root={state.root} busy={busy} onUndo={state.undo} onDiff={state.diff} onOpenFile={onOpenFile} />
     ) : item.kind === "skill" ? (
       <SkillSaved key={item.id} item={item} root={state.root} />
     ) : null;
@@ -496,10 +507,10 @@ function turnsOf(entries: Entry[]): ChatTurn[] {
   return turns;
 }
 
-/** As OhMyGame's turn: the work (steps, words on the way, questions), the answer it ended with (and its plan), then its changes and usage. */
+/** As OhMyGame's turn: the work (steps, words on the way, questions), the answer it ended with (and its plan), then its changes, saved skills, and usage. */
 function splitTurn(entries: Entry[]): { work: Entry[]; final: Entry[]; footer: Entry[] } {
   let end = entries.length;
-  while (end > 0 && !Array.isArray(entries[end - 1]) && ["changes", "usage"].includes((entries[end - 1] as ChatItem).kind)) end--;
+  while (end > 0 && !Array.isArray(entries[end - 1]) && ["changes", "usage", "skill"].includes((entries[end - 1] as ChatItem).kind)) end--;
   let start = end;
   // A plan proposed in plan mode shows with the answer, not folded into the work.
   while (start > 0 && !Array.isArray(entries[start - 1]) && ["agent", "plan"].includes((entries[start - 1] as ChatItem).kind)) start--;
@@ -553,10 +564,15 @@ function SkillSaved({ item, root }: { item: ChatItem & { kind: "skill" }; root: 
     setWorking(false);
   };
   return (
-    <div className="timeline-event chat-skill-saved">
-      <SkillMark size="sm" aria-hidden="true" />
-      <span className="approval-outcome">{t(moved ? "chat.skillShared" : item.updated ? "chat.skillUpdated" : "chat.skillSaved", { name: item.name })}</span>
-      <span className="chat-skill-actions">
+    <div className="chat-skill-saved">
+      <div className="chat-skill-saved-head">
+        <SkillMark size="sm" aria-hidden="true" />
+        <div className="chat-skill-saved-copy">
+          <span className="chat-skill-saved-title">{t(moved ? "chat.skillShared" : item.updated ? "chat.skillUpdated" : "chat.skillSaved", { name: item.name })}</span>
+          {item.description ? <span className="chat-skill-saved-description">{item.description}</span> : null}
+        </div>
+      </div>
+      <div className="chat-skill-actions">
         <Button size="sm" variant="ghost" onClick={view}>
           {t("chat.skillView")}
         </Button>
@@ -565,8 +581,8 @@ function SkillSaved({ item, root }: { item: ChatItem & { kind: "skill" }; root: 
             {t("chat.skillShare")}
           </Button>
         ) : null}
-      </span>
-      {error ? <span className="chat-skill-actions timeline-event-error">{error}</span> : null}
+      </div>
+      {error ? <p className="chat-skill-error timeline-event-error">{error}</p> : null}
     </div>
   );
 }
@@ -585,7 +601,7 @@ function revealAboveComposer(element: Element | null | undefined) {
 }
 
 /** What a turn changed in the project's files, under its answer, with Undo and Reapply (OhMyGame's turn changes). */
-function TurnChanges({ item, root, busy, onUndo, onDiff }: { item: Changes; root: string; busy: boolean; onUndo: ChatState["undo"]; onDiff: ChatState["diff"] }) {
+function TurnChanges({ item, root, busy, onUndo, onDiff, onOpenFile }: { item: Changes; root: string; busy: boolean; onUndo: ChatState["undo"]; onDiff: ChatState["diff"]; onOpenFile?: (file: string) => void }) {
   const [open, setOpen] = useState(false);
   const [working, setWorking] = useState(false);
   const [result, setResult] = useState<string>();
@@ -619,14 +635,14 @@ function TurnChanges({ item, root, busy, onUndo, onDiff }: { item: Changes; root
       <button className="turn-changes-summary turn-changes-toggle" type="button" aria-expanded={open} onClick={() => setOpen(!open)}>
         <span>{one("files", item.count)}</span>
         {item.added !== undefined && (item.added || item.removed) ? <ChangeCounts added={item.added} removed={item.removed ?? 0} /> : null}
-        {item.undone ? <span>{item.kept ? t("chat.changes.partlyUndone") : t("chat.changes.undone")}</span> : null}
+        {item.undone ? <span className="turn-changes-badge">{item.kept ? t("chat.changes.partlyUndone") : t("chat.changes.undone")}</span> : null}
         <ChevronRight className={`turn-change-chevron${open ? " is-open" : ""}`} size="sm" aria-hidden="true" />
       </button>
       {open ? (
         <div>
           <ul className="turn-changes-list">
             {item.files.map((file) => (
-              <ChangedFile key={file.path} item={item.id} checkpoint={item.checkpoint} root={root} file={file} load={onDiff} />
+              <ChangedFile key={file.path} item={item.id} checkpoint={item.checkpoint} root={root} file={file} load={onDiff} onOpenFile={onOpenFile} />
             ))}
             {item.count > item.files.length ? <li className="turn-changes-note">{t("chat.changes.andMore", { count: item.count - item.files.length })}</li> : null}
           </ul>
@@ -736,7 +752,7 @@ function MediaDiffPreview({ root, checkpoint, path, diff, kind }: { root: string
 }
 
 /** A file the turn changed; opening it shows what the turn did to it, line by line, as OhMyGame's. */
-function ChangedFile({ item, checkpoint, root, file, load }: { item: string; checkpoint: string; root: string; file: ChangeEntry; load: ChatState["diff"] }) {
+function ChangedFile({ item, checkpoint, root, file, load, onOpenFile }: { item: string; checkpoint: string; root: string; file: ChangeEntry; load: ChatState["diff"]; onOpenFile?: (file: string) => void }) {
   const { path, change, from } = file;
   const [open, setOpen] = useState(false);
   const [diff, setDiff] = useState<FileDiff | { failed: string }>();
@@ -812,14 +828,27 @@ function ChangedFile({ item, checkpoint, root, file, load }: { item: string; che
   };
   return (
     <li ref={row} className="turn-change">
-      <button className="turn-change-row" type="button" title={fullTitle} aria-expanded={open} onClick={() => setOpen(!open)}>
-        <span className="turn-change-path">
-          {icon}
-          <span>{label}</span>
-        </span>
-        {meta()}
-        <ChevronRight className={`turn-change-chevron${open ? " is-open" : ""}`} size="xs" aria-hidden="true" />
-      </button>
+      <div className="turn-change-head">
+        <button className="turn-change-row" type="button" title={fullTitle} aria-expanded={open} onClick={() => setOpen(!open)}>
+          <span className="turn-change-path">
+            {icon}
+            <span>{label}</span>
+          </span>
+          {meta()}
+          <ChevronRight className={`turn-change-chevron${open ? " is-open" : ""}`} size="xs" aria-hidden="true" />
+        </button>
+        {onOpenFile && file.change !== "removed" ? (
+          <button
+            type="button"
+            className="turn-change-open"
+            title={t("chat.openFile", { name: path.split("/").at(-1) ?? path })}
+            aria-label={t("chat.openFile", { name: path.split("/").at(-1) ?? path })}
+            onClick={() => onOpenFile(path)}
+          >
+            <ExternalLink size="xs" aria-hidden="true" />
+          </button>
+        ) : null}
+      </div>
       {open ? body() : null}
     </li>
   );
@@ -928,10 +957,62 @@ function stepDetails(step: Tool, onOpenFile?: (file: string) => void): ReactNode
       </span>
     ) : null;
   if (!head && !step.detail) return null;
+  const copyable = action === "command" ? [target, step.detail].filter(Boolean).join("\n") : step.detail;
+  return <ToolDetailsDrawer action={action} head={head} detail={step.detail} copyable={copyable} />;
+}
+
+function ToolDetailsDrawer({ action, head, detail, copyable }: { action?: string; head: ReactNode; detail?: string; copyable?: string }) {
+  const { copied, copy } = useCopied();
   return (
     <div className={`tool-details${action === "command" ? " tool-shell-details" : ""}`}>
+      {copyable ? (
+        <button
+          type="button"
+          className={`tool-details-copy${copied ? " is-copied" : ""}`}
+          aria-label={t(copied ? "common.copied" : "common.copy")}
+          title={t(copied ? "common.copied" : "common.copy")}
+          onClick={() => void copy(copyable)}
+        >
+          {copied ? <Check size="xs" /> : <Copy size="xs" />}
+        </button>
+      ) : null}
       {head}
-      {step.detail ? <pre className={action === "command" ? "tool-shell-output" : undefined}>{step.detail}</pre> : null}
+      {detail ? <pre className={action === "command" ? "tool-shell-output" : undefined}>{detail}</pre> : null}
+    </div>
+  );
+}
+
+/** Inline play/pause toggle for a generated sound tile so short SFX can be previewed right in the thread. */
+function AudioArtifactTile({ url, name, onOpen }: { url: string; name: string; onOpen?: () => void }) {
+  const audioRef = useRef<HTMLAudioElement>(null);
+  const [playing, setPlaying] = useState(false);
+  const toggle = (event: MouseEvent<HTMLButtonElement>) => {
+    event.stopPropagation();
+    const audio = audioRef.current;
+    if (!audio) return;
+    if (audio.paused) {
+      void audio.play().then(
+        () => setPlaying(true),
+        () => setPlaying(false),
+      );
+    } else {
+      audio.pause();
+      setPlaying(false);
+    }
+  };
+  return (
+    <div className="tool-artifact-audio">
+      <audio ref={audioRef} src={url} preload="none" onEnded={() => setPlaying(false)} onPause={() => setPlaying(false)} />
+      <button type="button" className="tool-artifact-play" aria-label={t(playing ? "assets.pause" : "assets.play")} title={t(playing ? "assets.pause" : "assets.play")} onClick={toggle}>
+        {playing ? <Pause size="sm" /> : <Play size="sm" />}
+      </button>
+      {onOpen ? (
+        <button type="button" className="tool-artifact-audio-name" title={name} onClick={onOpen}>
+          {name}
+        </button>
+      ) : (
+        <span className="tool-artifact-name">{name}</span>
+      )}
     </div>
   );
 }
@@ -942,11 +1023,30 @@ function StepFiles({ files, root, onOpenFile }: { files: string[]; root: string;
     <div className="tool-artifact-strip">
       {files.map((file) => {
         const name = file.split("/").at(-1) ?? file;
-        const Kind = MODEL.test(file) ? Box : VIDEO.test(file) ? Film : Music2;
-        const tile = PICTURE.test(file) ? (
-          <img src={fileUrl(root, file)} alt={name} loading="lazy" />
-        ) : VIDEO.test(file) ? (
-          <video src={fileUrl(root, file)} muted preload="metadata" />
+        const url = fileUrl(root, file);
+        const isPicture = PICTURE.test(file);
+        const isVideo = VIDEO.test(file);
+        const isModel = MODEL.test(file);
+        const isAudio = AUDIO.test(file);
+        if (isAudio) {
+          return (
+            <div key={file} className="tool-artifact-tile tool-artifact-tile-audio" title={file}>
+              <AudioArtifactTile url={url} name={name} onOpen={onOpenFile ? () => onOpenFile(file) : undefined} />
+            </div>
+          );
+        }
+        const Kind = isModel ? Box : isVideo ? Film : Music2;
+        const tile = isPicture ? (
+          <img src={url} alt={name} loading="lazy" />
+        ) : isVideo ? (
+          <>
+            <video src={url} muted preload="metadata" />
+            <span className="tool-artifact-badge" aria-hidden="true">
+              <Play size="xs" />
+            </span>
+          </>
+        ) : isModel && viewable(file) ? (
+          <ModelStill url={url} version={file} />
         ) : (
           <span className="tool-artifact-kind">
             <Kind size="lg" aria-hidden="true" />
@@ -954,7 +1054,7 @@ function StepFiles({ files, root, onOpenFile }: { files: string[]; root: string;
           </span>
         );
         return (
-          <div key={file} className="tool-artifact-tile" title={file}>
+          <div key={file} className={`tool-artifact-tile${isPicture ? " tool-artifact-tile-image" : ""}`} title={file}>
             {onOpenFile ? (
               <button type="button" className="tool-artifact-open" aria-label={t("chat.openFile", { name })} onClick={() => onOpenFile(file)}>
                 {tile}

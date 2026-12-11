@@ -27,15 +27,19 @@ export interface FileDiff {
 const SIGNS = { same: " ", added: "+", removed: "-" } as const;
 
 export function DiffHunks({ hunks }: { hunks: DiffLine[][] }) {
+  const lines = hunks.flat();
+  const hasBefore = lines.some((line) => line.before !== undefined);
+  const hasAfter = lines.some((line) => line.after !== undefined);
+  const single = !(hasBefore && hasAfter);
   return (
     <div className="turn-change-diff">
       {hunks.map((hunk, index) => (
         <Fragment key={index}>
           {index > 0 ? <hr className="turn-change-gap" /> : null}
           {hunk.map((line, row) => (
-            <div key={row} className={`turn-change-line turn-change-line-${line.kind}`}>
-              <span className="turn-change-line-number">{line.before}</span>
-              <span className="turn-change-line-number">{line.after}</span>
+            <div key={row} className={`turn-change-line${single ? " turn-change-line-single" : ""} turn-change-line-${line.kind}`}>
+              {!single || hasBefore ? <span className="turn-change-line-number">{line.before}</span> : null}
+              {!single || hasAfter ? <span className="turn-change-line-number">{line.after}</span> : null}
               <span className="turn-change-line-sign">{SIGNS[line.kind]}</span>
               <span className="turn-change-line-text">{line.text}</span>
             </div>
