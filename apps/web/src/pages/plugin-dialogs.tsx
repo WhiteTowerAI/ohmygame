@@ -223,7 +223,7 @@ export function PluginLogsDialog({
       {logs === undefined ? (
         <Loading />
       ) : logs.length ? (
-        <div className="plugin-logs-list scroll-on-hover" role="log" aria-live="polite">
+        <div className="plugin-logs-list" role="log" aria-live="polite">
           {logs.map((entry, index) => (
             <div key={`${entry.at}-${index}`} className={`plugin-log-entry${entry.level === "error" ? " is-error" : ""}`}>
               <span className="plugin-log-time">{new Date(entry.at).toLocaleTimeString()}</span>
@@ -271,7 +271,7 @@ export function PluginSkillDialog({ plugin, skill, onClose }: { plugin: string; 
       {text === undefined && !failed ? (
         <Loading />
       ) : text !== undefined ? (
-        <div className="plugin-skill-preview scroll-on-hover">
+        <div className="plugin-skill-preview">
           <Markdown text={stripFrontmatter(text)} levels />
         </div>
       ) : null}

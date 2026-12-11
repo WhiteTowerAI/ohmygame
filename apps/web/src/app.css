@@ -138,6 +138,7 @@
   display: block;
   max-height: 6lh;
   overflow-y: auto;
+  overscroll-behavior: contain;
   white-space: pre-wrap;
 }
 
@@ -946,9 +947,7 @@ textarea.prompt-editor {
 }
 
 .plugin-skill-preview {
-  max-height: 60vh;
-  overflow: auto;
-  padding-right: var(--space-2);
+  min-width: 0;
 }
 
 .plugin-sources-form,
@@ -1008,8 +1007,6 @@ textarea.prompt-editor {
 .plugin-logs-list {
   display: flex;
   flex-direction: column;
-  max-height: 55vh;
-  overflow: auto;
   border: 1px solid var(--color-border);
   border-radius: var(--radius-md);
   background: var(--color-surface);
@@ -1099,8 +1096,6 @@ textarea.prompt-editor {
   display: flex;
   flex-direction: column;
   gap: var(--space-4);
-  max-height: 60vh;
-  overflow: auto;
 }
 
 .project-skills-section {
@@ -1657,6 +1652,7 @@ button.project-name > svg {
   margin: 0;
   padding: 2px var(--space-2) var(--space-1) calc(var(--space-2) + 20px);
   overflow-y: auto;
+  overscroll-behavior: contain;
   list-style: none;
   color: var(--color-text-secondary);
   font-size: var(--text-sm);
@@ -2227,6 +2223,7 @@ a.project-row-open {
   gap: var(--space-3);
   max-height: 56vh;
   overflow: auto;
+  overscroll-behavior: contain;
 }
 .media-picker-count { color: var(--color-text-secondary); font-size: var(--text-sm); }
 
@@ -2588,7 +2585,7 @@ a.project-row-open {
 /* A plugin's Try it picker dialog (plugins.tsx); .plugin-prompt-list/.plugin-prompt come from ohmygame.css. */
 .plugin-try-body { display: flex; flex-direction: column; gap: var(--space-3); min-width: 0; }
 .plugin-try-words { margin: 0; padding: var(--space-2) var(--space-3); border-radius: var(--radius-md); background: var(--color-surface-raised); color: var(--color-text-secondary); font-size: var(--text-sm); line-height: 1.5; }
-.plugin-try-projects { display: flex; flex-direction: column; gap: 2px; max-height: 280px; overflow: auto; }
+.plugin-try-projects { display: flex; flex-direction: column; gap: 2px; max-height: 280px; overflow: auto; overscroll-behavior: contain; }
 .plugin-try-project {
   display: flex;
   align-items: center;
@@ -3099,10 +3096,13 @@ a:not(:where(.markdown-content, .assistant-message, .user-message, .skill-markdo
 .provider-fetch-bulk {
   display: flex;
   align-items: center;
-  justify-content: space-between;
   gap: var(--space-2);
   color: var(--color-text-secondary);
   font-size: var(--text-xs);
+}
+
+.provider-fetch-bulk > span {
+  margin-inline-end: auto;
 }
 
 .provider-fetch-list {
@@ -3110,16 +3110,18 @@ a:not(:where(.markdown-content, .assistant-message, .user-message, .skill-markdo
   flex-direction: column;
   max-height: 200px;
   overflow-y: auto;
+  overscroll-behavior: contain;
   border: 1px solid var(--color-border);
   border-radius: var(--radius-md);
 }
 
 .provider-fetch-item {
   display: flex;
+  flex: none;
   align-items: center;
   gap: var(--space-2);
   padding: var(--space-2) var(--space-3);
-  border-bottom: 1px solid var(--color-border-subtle);
+  border-bottom: 1px solid var(--color-hairline);
   font-size: var(--text-sm);
   cursor: pointer;
 }
@@ -3250,7 +3252,7 @@ a:not(:where(.markdown-content, .assistant-message, .user-message, .skill-markdo
   flex-direction: column;
   gap: var(--space-2);
   padding: var(--space-3) var(--space-4);
-  border-top: 1px solid var(--color-border-subtle);
+  border-top: 1px solid var(--color-hairline);
   background: var(--color-surface);
 }
 
@@ -4233,6 +4235,7 @@ a:not(:where(.markdown-content, .assistant-message, .user-message, .skill-markdo
 .onboarding-provider-list {
   max-height: 240px;
   overflow-y: auto;
+  overscroll-behavior: contain;
 }
 
 .onboarding-key-form {
