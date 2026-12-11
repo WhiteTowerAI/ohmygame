@@ -2135,7 +2135,7 @@ export default {
   },
   gate: {
     linkExpired: "Sign-in link expired",
-    couldNotSignIn: "Could not sign in.",
+    linkExpiredHint: "This sign-in link was already used or has expired. Run {{command}} for a new one.",
     engineStopped: "The engine is not running. Start it with {{command}}.",
     openFromTerminal: "Open OhMyGame from your terminal",
     openHint: "Run {{command}} to sign in this browser.",
