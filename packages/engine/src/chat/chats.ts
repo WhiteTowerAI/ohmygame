@@ -39,6 +39,8 @@ function removeStaging(dir: string): void {
 
 /** Without a message, an agent process stops after this long. */
 const IDLE_MS = 10 * 60_000;
+/** How long `stop()` waits for cooperative cancellation before forcing the hung agent process closed. */
+const STOP_FORCE_MS = 5_000;
 export const DAY_MS = 24 * 60 * 60 * 1000;
 /** How long an agent's list of models is kept before asking it again. */
 const MODELS_TTL_MS = 10 * 60_000;
@@ -53,6 +55,8 @@ export interface ChatOptions {
   /** More agents, as installed and bundled plugins declare them now (chat/agents.ts); the ones in `drivers` win. */
   more?: (home: string) => Record<string, AgentDriver>;
   idleMs?: number;
+  /** How long `stop()` waits before closing a hung agent process; 5 s. */
+  stopForceMs?: number;
   /** How often scheduled messages are looked at; 30 s. */
   laterTickMs?: number;
 }
@@ -101,6 +105,8 @@ interface Turn {
   mark?: string;
   /** Stop was asked for before the agent had the message: it is stopped as soon as it has it. */
   stopWanted?: boolean;
+  /** Escalation timer that forces a hung agent closed if cooperative cancel never finishes. */
+  stopTimer?: NodeJS.Timeout;
   /** The chat's file couldn't be written during it, and a note has said so. */
   unsaved?: boolean;
   progress(message: string): void;
@@ -156,14 +162,21 @@ export class Chat {
   closing = false;
   /** The main design document as the agent was last told of it (id, title and text's hash); "" for none. */
   designTold?: string;
+  /** Monotonic next numeric item id so torn-JSONL gaps never collide with existing ids. */
+  #nextId: number;
 
   constructor(project: string, meta: ChatMeta, items: ChatItem[], updatedAt: string, turns = new Map<string, TurnPoint>()) {
     this.project = project;
     this.meta = meta;
     this.allowed = new Set(meta.allowed);
     this.items = new Map(items.map((item) => [item.id, item]));
+    this.#nextId = items.reduce((max, item) => Math.max(max, /^\d+$/.test(item.id) ? Number(item.id) : 0), 0) + 1;
     this.turns = turns;
     this.updatedAt = updatedAt;
+  }
+
+  takeId(): string {
+    return String(this.#nextId++);
   }
 
   summary(): ChatSummary {
@@ -175,6 +188,7 @@ export class Chats {
   readonly #builtIn: Record<string, AgentDriver>;
   readonly #more: ((home: string) => Record<string, AgentDriver>) | undefined;
   readonly #idleMs: number;
+  readonly #stopForceMs: number;
   readonly #context: Pick<ModuleContext, "home" | "publish" | "activity" | "log" | "config" | "catalog"> & Partial<Pick<ModuleContext, "subscribe">>;
   readonly #chats = new Map<string, Chat>();
   /** Names for projects their first message named while an agent was working there; taken when the work ends. */
@@ -196,6 +210,7 @@ export class Chats {
     this.#builtIn = options.drivers;
     this.#more = options.more;
     this.#idleMs = options.idleMs ?? IDLE_MS;
+    this.#stopForceMs = options.stopForceMs ?? STOP_FORCE_MS;
     this.#context = context;
     this.#awake = new KeepAwake(() => context.config.get("power.keepAwake").value !== "off");
     const unwatchKeys = providerKeys(context.home).onChange((id) => this.#keysChanged(id));
@@ -671,6 +686,7 @@ export class Chats {
         items,
         progress,
         done: (error) => {
+          clearTimeout(chat.turn?.stopTimer);
           chat.turn = undefined;
           resolve({ items: [...items.values()], ...(error ? { error } : {}) });
         },
@@ -721,9 +737,12 @@ export class Chats {
     await this.#clearing.get(chat.project);
     const before = await snapshot(chat.project, this.#queuedFiles(chat.project)).catch((cause: unknown) => void this.#context.log(`chat ${chat.meta.id}: files not noted: ${cause instanceof Error ? cause.message : String(cause)}`));
     const skillsBefore = message.skill ? projectSkillFiles(chat.project) : undefined;
-    agent.session.send({ text: text + (message.context ?? "") + handoff, images, ...(files.length ? { files } : {}), ...(chat.meta.model ? { model: chat.meta.model } : {}), ...(chat.meta.effort ? { effort: chat.meta.effort } : {}), ...(message.plan ? { plan: true } : {}) });
-    // Stopped while the files were noted: the agent had nothing to stop then, so it is stopped now it has the message.
-    if (signal.aborted || chat.turn?.stopWanted) this.stop(chat);
+    // If the agent was already detached (e.g. stop forced close during snapshot), don't send to the dead session.
+    if (chat.agent === agent) {
+      agent.session.send({ text: text + (message.context ?? "") + handoff, images, ...(files.length ? { files } : {}), ...(chat.meta.model ? { model: chat.meta.model } : {}), ...(chat.meta.effort ? { effort: chat.meta.effort } : {}), ...(message.plan ? { plan: true } : {}) });
+      // Stopped while the files were noted: the agent had nothing to stop then, so it is stopped now it has the message.
+      if (signal.aborted || chat.turn?.stopWanted) this.stop(chat);
+    }
     let result: TurnResult;
     try {
       result = await finished;
@@ -1158,16 +1177,25 @@ export class Chats {
     });
   }
 
-  /** Stops the current turn; questions still open are answered no. */
+  /** Stops the current turn; questions still open are answered no, and a hung agent is closed after a grace timeout. */
   stop(chat: Chat): boolean {
     if (!chat.turn || !chat.agent) {
       if (!chat.preparing) return false;
       chat.stopPrepared = true;
       return true;
     }
-    chat.turn.stopWanted = true;
+    const turn = chat.turn;
+    turn.stopWanted = true;
     chat.agent.session.stop();
     this.#closeQuestions(chat);
+    if (!turn.stopTimer) {
+      turn.stopTimer = setTimeout(() => {
+        if (chat.turn !== turn) return;
+        this.#context.log(`chat ${chat.meta.id}: stop timed out after ${this.#stopForceMs}ms; closing agent`);
+        void this.#closeAgent(chat);
+      }, this.#stopForceMs);
+      turn.stopTimer.unref();
+    }
     return true;
   }
 
@@ -1245,6 +1273,8 @@ export class Chats {
     for (const chat of this.#chats.values()) {
       if (!chat.turn && !chat.queue.length) continue;
       this.#flush(chat);
+      this.#closeQuestions(chat);
+      this.#finishRunningTools(chat, "failed");
       const waiting = chat.queue.map((each) => `"${oneLine(each.text, TITLE_LENGTH)}"`);
       const text = [chat.turn ? "OhMyGame closed during this reply; send again to carry on." : "", waiting.length ? `Not sent before OhMyGame closed: ${waiting.join(", ")}.` : ""];
       this.#add(chat, { kind: "note", text: text.filter(Boolean).join(" ") });
@@ -1298,6 +1328,13 @@ export class Chats {
     return item;
   }
 
+  #handoffForLostResume(chat: Chat): string | null {
+    const items = [...chat.items.values()];
+    const folded = foldedItems(items);
+    const prior = items.filter((each) => !folded.has(each.id) && each.id !== chat.turn?.user);
+    return prior.some((each) => each.kind === "agent" || each.kind === "plan") ? handoffOf(prior, RESUMED_LOST, AS_NOW, this.#who(chat)) : null;
+  }
+
   #ensureAgent(chat: Chat): { session: DriverSession; ids: Map<string, string> } {
     if (chat.agent) return chat.agent;
     const driver = this.#drivers[chat.meta.agent];
@@ -1309,13 +1346,15 @@ export class Chats {
     const live = () => chat.agent === handle;
     chat.agent = handle;
     chat.restart = false;
-    const ours = (item: string) => ids.get(item) ?? ids.set(item, String(chat.items.size + 1)).get(item)!;
+    const ours = (item: string) => ids.get(item) ?? ids.set(item, chat.takeId()).get(item)!;
+    const resuming = Boolean(!chat.meta.fork && chat.meta.session);
+    const fallbackHandoff = resuming && !chat.meta.handoff ? () => this.#handoffForLostResume(chat) ?? "" : undefined;
     let session: DriverSession;
     try {
       session = driver.start(
       {
         cwd: chat.project,
-        ...(chat.meta.fork ? { fork: chat.meta.fork } : chat.meta.session ? { resume: chat.meta.session } : {}),
+        ...(chat.meta.fork ? { fork: chat.meta.fork } : chat.meta.session ? { resume: chat.meta.session, ...(fallbackHandoff ? { fallbackHandoff } : {}) } : {}),
         ...(chat.meta.model ? { model: chat.meta.model } : {}),
         env: { OMG_HOME: this.#context.home, OMG_CHAT: chat.meta.id, ...agentPath() },
         ...(chat.meta.agent === "claude" ? { identifyAsOhMyGame: this.identifyClaudeAsOhMyGame } : {}),
@@ -1352,7 +1391,6 @@ export class Chats {
           const text = before + delta;
           chat.open.set(id, text);
           this.#context.publish("chat.delta", { chat: chat.meta.id, project: chat.project, item: id, offset: before.length, text: delta } satisfies ChatDeltaEvent);
-          chat.turn?.progress(oneLine(text.split("\n").filter(Boolean).at(-1) ?? "", 80));
         },
         plan: (item, text) => {
           if (!live() || !text.trim()) return;
@@ -1390,6 +1428,7 @@ export class Chats {
           if (!live()) return;
           this.#flush(chat);
           this.#closeQuestions(chat);
+          this.#finishRunningTools(chat, outcome.stopped || outcome.error ? "failed" : "done");
           if (outcome.stopped && !chat.closing) this.#add(chat, { kind: "note", text: "Stopped.", about: "stopped" });
           if (outcome.error) {
             // At a usage limit when the agent said one is full: the page offers to go on once it resets.
@@ -1414,6 +1453,14 @@ export class Chats {
           this.#flush(chat);
           chat.agent = undefined;
           this.#closeQuestions(chat);
+          this.#finishRunningTools(chat, "failed");
+          // If a resumed native session disappeared (e.g. pruned or folder moved), clear it and prepare a handoff so the next retry recovers.
+          if (resuming && error && /no conversation found|session.*not found|could not resume|invalid session/i.test(error)) {
+            const handoff = this.#handoffForLostResume(chat);
+            chat.meta.session = null;
+            chat.meta.handoff = handoff;
+            appendMeta(chat.project, chat.meta.id, { session: null, handoff });
+          }
           if (error) this.#add(chat, { kind: "note", text: error, about: "error" });
           clearTimeout(chat.idle);
           this.#status(chat, "off");
@@ -1462,20 +1509,38 @@ export class Chats {
   async #closeAgent(chat: Chat): Promise<void> {
     clearTimeout(chat.idle);
     const agent = chat.agent;
+    const turn = chat.turn;
     if (agent) {
-      if (chat.turn) this.stop(chat);
+      if (turn) {
+        clearTimeout(turn.stopTimer);
+        turn.stopTimer = undefined;
+        turn.stopWanted = true;
+        agent.session.stop();
+      }
       this.#flush(chat);
+      this.#closeQuestions(chat);
+      this.#finishRunningTools(chat, "failed");
       chat.agent = undefined;
-      chat.turn?.done("The agent was stopped.");
       this.#status(chat, "off");
       this.#endAgent(chat, agent.session);
     }
     await Promise.all(chat.endingAgents);
+    if (agent) turn?.done("The agent was stopped.");
     // Its copies of the Skills go with it; the next start makes them again. Not when a message has started the next
     // process meanwhile (a restart for changed settings): the folder is that one's now.
     if (agent && !chat.agent) removeStaging(stagingFolder(this.#context.home, chat.meta.id));
     // Keep the chat being closed pinned so callers like `edit()` can resume it on the same Chat instance.
     this.#evictIdleChats(key(chat.project, chat.meta.id));
+  }
+
+  /** Marks any in-flight tool steps finished when a turn ends, stops, or crashes so no step shimmers forever. */
+  #finishRunningTools(chat: Chat, status: "done" | "failed"): void {
+    const scope = chat.turn ? [...chat.turn.items.values()] : [...chat.items.values()];
+    for (const item of scope) {
+      if (item.kind === "tool" && item.status === "running") {
+        this.#save(chat, { ...item, status });
+      }
+    }
   }
 
   /** Saves the agent's replies still being written, so the record has them before anything after them. */
@@ -1488,7 +1553,7 @@ export class Chats {
   }
 
   #add(chat: Chat, item: DistributiveOmit<ChatItem, "id" | "at">, strict = false): ChatItem {
-    const full = { ...item, id: String(chat.items.size + 1), at: now() } as ChatItem;
+    const full = { ...item, id: chat.takeId(), at: now() } as ChatItem;
     this.#save(chat, full, strict);
     return full;
   }
@@ -1522,7 +1587,7 @@ export class Chats {
       if (chat.turn && !chat.turn.unsaved) {
         chat.turn.unsaved = true;
         const why = fileProblem(cause) ?? `Can't write this chat: ${cause instanceof Error ? cause.message : String(cause)}`;
-        this.#publishItem(chat, this.#remember(chat, { id: String(chat.items.size + 1), at: now(), kind: "note", text: `${why} This reply isn't kept.` }));
+        this.#publishItem(chat, this.#remember(chat, { id: chat.takeId(), at: now(), kind: "note", text: `${why} This reply isn't kept.` }));
       }
       return;
     }
@@ -1548,6 +1613,7 @@ type DistributiveOmit<T, K extends PropertyKey> = T extends unknown ? Omit<T, K>
 /** How a session that starts again from an earlier point is told the conversation before it. */
 const WENT_BACK = "This chat went back to an earlier point, and you start it again without its conversation";
 const JOINED = "Another agent had this chat until now, and you join it without its conversation";
+const RESUMED_LOST = "The earlier agent session could not be resumed, so you continue in a fresh session with this summary";
 const AS_NOW = "The project's files are as that conversation left them.";
 const BACK = "You're back in this chat after another agent worked in it; your session has what was said before you left";
 const AS_THEN = "The project's files are as they were at that point.";

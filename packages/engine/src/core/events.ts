@@ -1,14 +1,15 @@
 import { randomBytes } from "node:crypto";
 import type { EngineEvent, EventType } from "@omg/protocol";
 
-const KEEP = 1_000;
+const KEEP = 4_000;
 
 /** Everything observable, in order. Frontends follow it to stay live; `since` resumes a stream. */
 export class EventLog {
   /** This run of the engine: event ids start again at 1 with the next, so a page that sees it change reads its state again. */
   readonly boot = randomBytes(6).toString("hex");
   #next = 1;
-  readonly #recent: EngineEvent[] = [];
+  #recent: EngineEvent[] = [];
+  #head = 0;
   readonly #listeners = new Set<(event: EngineEvent) => void>();
   /** How to end each open stream. */
   readonly #streams = new Set<() => void>();
@@ -16,7 +17,13 @@ export class EventLog {
   publish(type: EventType, data: unknown): EngineEvent {
     const event: EngineEvent = { id: this.#next++, type, at: new Date().toISOString(), data };
     this.#recent.push(event);
-    if (this.#recent.length > KEEP) this.#recent.shift();
+    if (this.#recent.length - this.#head > KEEP) {
+      this.#head++;
+      if (this.#head >= KEEP) {
+        this.#recent = this.#recent.slice(this.#head);
+        this.#head = 0;
+      }
+    }
     for (const listener of this.#listeners) listener(event);
     return event;
   }
@@ -28,11 +35,16 @@ export class EventLog {
 
   /** The id of the oldest event still kept (the next one's when none is): one asking `since` an earlier id missed some. */
   get oldest(): number {
-    return this.#recent[0]?.id ?? this.#next;
+    return this.#recent[this.#head]?.id ?? this.#next;
   }
 
   since(id: number): EngineEvent[] {
-    return this.#recent.filter((event) => event.id > id);
+    const out: EngineEvent[] = [];
+    for (let i = this.#head; i < this.#recent.length; i++) {
+      const event = this.#recent[i]!;
+      if (event.id > id) out.push(event);
+    }
+    return out;
   }
 
   /** An open stream, ended by `drop`. Returns a function that forgets it. */

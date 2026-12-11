@@ -19,8 +19,7 @@ import { type ChatState } from "./chat.tsx";
 import { focusLabel, CARRY_OUT_PLAN, renderMentions } from "./chat-composer.tsx";
 
 /** The chat's turns; what a chat went back from is left out, shown folded where it went back (`rewound`). */
-function chatTurns(items: ChatItem[]) {
-  const folded = foldedItems(items);
+function chatTurns(items: ChatItem[], folded: Set<string>) {
   return turnsOf(group(items.filter((item) => !folded.has(item.id) && !waitsForAnswer(item))));
 }
 
@@ -30,11 +29,25 @@ export const waitsForAnswer = (item: ChatItem) => (item.kind === "confirm" && !i
 /** The ids of the items a later `rewound` item folds, as the engine's `foldedItems`. */
 function foldedItems(items: ChatItem[]): Set<string> {
   const folded = new Set<string>();
-  for (const rewound of items) {
-    if (rewound.kind !== "rewound") continue;
-    for (const each of items) if (Number(each.id) >= Number(rewound.from) && Number(each.id) < Number(rewound.id)) folded.add(each.id);
+  const ranges: [number, number][] = [];
+  for (const item of items) if (item.kind === "rewound") ranges.push([Number(item.from), Number(item.id)]);
+  if (!ranges.length) return folded;
+  for (const each of items) {
+    const id = Number(each.id);
+    if (ranges.some(([from, to]) => id >= from && id < to)) folded.add(each.id);
   }
   return folded;
+}
+
+const messageTimeFormatters = new Map<string, Intl.DateTimeFormat>();
+function formatMessageTime(at: string): string {
+  const locale = language();
+  let formatter = messageTimeFormatters.get(locale);
+  if (!formatter) {
+    formatter = new Intl.DateTimeFormat(locale, { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
+    messageTimeFormatters.set(locale, formatter);
+  }
+  return formatter.format(Date.parse(at));
 }
 
 /** Turns a thread draws at first, and how many more each "Show earlier" adds: a long chat opens as fast as a short one. */
@@ -43,7 +56,8 @@ const TURNS_SHOWN = 60;
 export function Thread({ state, onOpenFile }: { state: ChatState; onOpenFile?: (file: string) => void }) {
   const { items, status } = state;
   const busy = status === "working" || status === "waiting";
-  const turns = useMemo(() => chatTurns(items), [items]);
+  const folded = useMemo(() => foldedItems(items), [items]);
+  const turns = useMemo(() => chatTurns(items, folded), [items, folded]);
   // How many of the latest turns show, for this chat; another chat starts again from the latest.
   const [shown, setShown] = useState({ chat: state.current, turns: TURNS_SHOWN });
   const showing = shown.chat === state.current ? shown.turns : TURNS_SHOWN;
@@ -84,7 +98,7 @@ export function Thread({ state, onOpenFile }: { state: ChatState; onOpenFile?: (
     if (hasMention) loadMentions();
   }, [hasMention, loadMentions]);
   // Files later turns changed, which going back puts back.
-  const changedAfter = (id: string) => items.some((item) => item.kind === "changes" && !item.undone && Number(item.id) > Number(id) && !foldedItems(items).has(item.id));
+  const changedAfter = (id: string) => items.some((item) => item.kind === "changes" && !item.undone && Number(item.id) > Number(id) && !folded.has(item.id));
   const userMessage = (item: ChatItem & { kind: "user" }) => (
     <div key={item.id} className="user-input">
       {item.images?.length ? (
@@ -393,7 +407,7 @@ function FinalResponse({ items, latest, usage, other, root, onFile, onBranch, ch
         <button type="button" aria-label={t("chat.branch")} title={t("chat.branch")} disabled={!onBranch} onClick={onBranch}>
           <GitBranch size="sm" />
         </button>
-        <time dateTime={at} title={usage}>{new Intl.DateTimeFormat(language(), { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" }).format(Date.parse(at))}</time>
+        <time dateTime={at} title={usage}>{formatMessageTime(at)}</time>
       </div>
     </div>
   );

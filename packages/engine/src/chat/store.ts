@@ -100,6 +100,12 @@ export function readChat(project: string, id: string): StoredChat | undefined {
   } catch {
     return undefined;
   }
+  // A crash mid-write can leave an unterminated trailing line; close it so the next append starts cleanly.
+  if (text.length > 0 && !text.endsWith("\n")) {
+    try {
+      appendFileSync(file(project, id), "\n");
+    } catch {}
+  }
   let meta: Partial<ChatMeta> = {};
   const items = new Map<string, ChatItem>();
   const turns = new Map<string, TurnPoint>();

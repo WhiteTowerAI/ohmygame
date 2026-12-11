@@ -9,7 +9,7 @@ import { randomBytes } from "node:crypto";
 import type { ChatAnswer, ChatCommand, ChatModel, ChatStep, ChatUsage } from "@omg/protocol";
 import type { AgentSpec } from "../plugins/manifest.ts";
 import { readSkill, stageSkills } from "../skills/library.ts";
-import { type AgentDriver, AgentProcess, type DriverSink, type StartOptions, type UserMessage, attachedNote, findProgram, imageType, isFound, programVersion, todoList, withInstructions } from "./driver.ts";
+import { type AgentDriver, AgentProcess, type DriverSink, type StartOptions, type UserMessage, attachedNote, effortsOf, findProgram, imageType, isFound, programVersion, todoList, withInstructions } from "./driver.ts";
 import { relativePath } from "../core/relative.ts";
 
 /** The ACP version this driver speaks. */
@@ -120,11 +120,16 @@ class AcpSession {
   /** The session's cost so far, as the agent last said it (usage_update), to tell a turn's. */
   #cost: { amount: number; currency: string } | undefined;
   #costBefore = 0;
-  /** Text items are split by tool calls, as the agent's reply goes on after each. */
+  /** Text items are split per turn and by tool calls, so no two turns or segments share an item id. */
   #segment = 0;
-  /** Messages sent, for the to-do list's item: one a turn. */
+  #wroteText = false;
+  /** Messages sent, for turn-scoped tool and to-do item ids. */
   #sends = 0;
   #tools = new Map<string, ToolDetails>();
+  /** Last emitted running tool signature per id, to avoid writing identical duplicate running updates. */
+  #toolSnapshots = new Map<string, string>();
+  /** Whether `#open` fell back from a requested `resume` to a brand-new session. */
+  #resumeLost = false;
   /** The process quit or never ran: the chat is told by `exited`. */
   #gone = false;
 
@@ -155,7 +160,7 @@ class AcpSession {
     const resume = this.#start.resume;
     let opened: Message | undefined;
     if (resume && sessions.resume) opened = await this.#request("session/resume", { sessionId: resume, ...params }).catch(() => undefined);
-    else if (resume && this.#capabilities.loadSession) {
+    if (!opened && resume && this.#capabilities.loadSession) {
       this.#loading = true;
       opened = await this.#request("session/load", { sessionId: resume, ...params }).catch(() => undefined);
       this.#loading = false;
@@ -166,6 +171,7 @@ class AcpSession {
       if (typeof opened.sessionId !== "string" || !opened.sessionId) throw new Error(`${this.#spec.title} made no session.`);
       this.#session = opened.sessionId;
       this.#fresh = true;
+      this.#resumeLost = Boolean(resume);
     }
     this.#setConfig(opened.configOptions);
     if (!listing) this.#sink.session(this.#session!);
@@ -221,14 +227,14 @@ class AcpSession {
   models(): ChatModel[] {
     const model = this.#option("model");
     const thought = this.#option("thought_level");
-    const levels = thought?.options.map((option) => option.value) ?? [];
-    const own = thought?.currentValue && levels.includes(thought.currentValue) ? thought.currentValue : undefined;
+    const { efforts } = effortsOf(thought?.options.map((option) => option.value));
+    const own = efforts && thought?.currentValue && efforts.includes(thought.currentValue) ? thought.currentValue : undefined;
     return (model?.options ?? []).map((option) => ({
       id: option.value,
       title: option.name,
       ...(option.description ? { description: option.description } : {}),
       ...(option.value === model?.currentValue ? { default: true } : {}),
-      ...(levels.length > 1 ? { efforts: levels, ...(own ? { defaultEffort: own } : {}) } : {}),
+      ...(efforts ? { efforts, ...(own ? { defaultEffort: own } : {}) } : {}),
     }));
   }
 
@@ -249,6 +255,10 @@ class AcpSession {
     this.#busy = true;
     this.#stopped = false;
     this.#sends++;
+    this.#segment++;
+    this.#wroteText = false;
+    this.#tools.clear();
+    this.#toolSnapshots.clear();
     void (async () => {
       try {
         await this.ready;
@@ -264,6 +274,8 @@ class AcpSession {
           this.#busy = false;
           return this.#sink.ended({ stopped: true });
         }
+        this.#fresh = false;
+        this.#resumeLost = false;
         let answer: Message;
         try {
           answer = await this.#request("session/prompt", { sessionId: this.#session, prompt }, 0);
@@ -283,12 +295,13 @@ class AcpSession {
         this.#modelConfirmed = true;
         this.#busy = false;
         const reason = answer.stopReason;
-        if (reason === "cancelled" || this.#stopped) return this.#sink.ended({ stopped: true });
-        if (this.#planning) this.#sink.plan?.(`${this.#prefix}-plan-${this.#segment}`, this.#planned);
-        if (reason === "refusal") return this.#sink.ended({ error: `${this.#spec.title} refused to go on.` });
-        if (reason === "max_tokens" || reason === "max_turn_requests") return this.#sink.ended({ error: `${this.#spec.title} stopped: it reached its limit for one turn.` });
         const usage = this.#usage(answer.usage);
-        this.#sink.ended(usage ? { usage } : {});
+        const withUsage = usage ? { usage } : {};
+        if (reason === "cancelled" || this.#stopped) return this.#sink.ended({ stopped: true, ...withUsage });
+        if (this.#planning) this.#sink.plan?.(`${this.#prefix}-plan-${this.#segment}`, this.#planned);
+        if (reason === "refusal") return this.#sink.ended({ error: `${this.#spec.title} refused to go on.`, ...withUsage });
+        if (reason === "max_tokens" || reason === "max_turn_requests") return this.#sink.ended({ error: `${this.#spec.title} stopped: it reached its limit for one turn.`, ...withUsage });
+        this.#sink.ended(withUsage);
       } catch (cause) {
         this.#busy = false;
         if (this.#gone) return;
@@ -333,12 +346,10 @@ class AcpSession {
 
   async #prompt(message: UserMessage, planOnly: boolean): Promise<Message[]> {
     const blocks: Message[] = [];
-    if (this.#fresh) {
-      this.#fresh = false;
-      blocks.push({ type: "text", text: this.#instructions() });
-    }
+    if (this.#fresh) blocks.push({ type: "text", text: this.#instructions() });
+    const handoff = this.#resumeLost ? (this.#start.fallbackHandoff?.() ?? "") : "";
     const images = this.#capabilities.promptCapabilities?.image === true;
-    blocks.push({ type: "text", text: (planOnly ? PLAN_ONLY : "") + message.text + attachedNote(message, this.#start.cwd) });
+    blocks.push({ type: "text", text: (planOnly ? PLAN_ONLY : "") + message.text + attachedNote(message, this.#start.cwd) + handoff });
     if (images) for (const file of message.images) blocks.push({ type: "image", mimeType: imageType(file), data: (await readFile(file)).toString("base64") });
     return blocks;
   }
@@ -389,10 +400,11 @@ class AcpSession {
     const allow = pick("allow_once", "allow_always");
     if (!this.#busy || this.#stopped) return reply({ outcome: { outcome: "cancelled" } });
     const call: Message = params.toolCall ?? {};
-    const known = typeof call.toolCallId === "string" ? this.#tools.get(`${this.#prefix}-tool-${call.toolCallId}`) : undefined;
-    const { title, step } = describe(mergeTool(known, call), this.#start.cwd);
+    const known = typeof call.toolCallId === "string" ? this.#tools.get(`${this.#prefix}-${this.#sends}-tool-${call.toolCallId}`) : undefined;
+    const merged = mergeTool(known, call);
+    const { title, step } = describe(merged, this.#start.cwd);
     // A plan changes nothing.
-    if (this.#planning && CHANGES.has(String(call.kind))) return select(pick("reject_once", "reject_always"));
+    if (this.#planning && CHANGES.has(String(merged.kind ?? call.kind))) return select(pick("reject_once", "reject_always"));
     // OhMyGame's own tools ask the person themselves about anything that spends or publishes.
     if (step.action === "mcp" && step.server === "ohmygame") return select(allow);
     // The key: the kind (edit, delete, move… apart) and all of the tool's input; none without its input.
@@ -430,21 +442,35 @@ class AcpSession {
         if (update.content?.type !== "text" || typeof update.content.text !== "string") return;
         // In plan mode the reply is the plan, shown once whole.
         if (this.#planning) this.#planned += update.content.text;
-        else this.#sink.text(`${this.#prefix}-${this.#segment}`, update.content.text);
+        else {
+          this.#wroteText = true;
+          this.#sink.text(`${this.#prefix}-${this.#segment}`, update.content.text);
+        }
         return;
       case "plan":
         return this.#sink.todos?.(`${this.#prefix}-todos-${this.#sends}`, todoList(update.entries, "content"));
       case "tool_call":
       case "tool_call_update": {
         if (typeof update.toolCallId !== "string") return;
-        const id = `${this.#prefix}-tool-${update.toolCallId}`;
+        const id = `${this.#prefix}-${this.#sends}-tool-${update.toolCallId}`;
         const known = this.#tools.get(id);
         const details = mergeTool(known, update);
-        this.#tools.set(id, details);
         const described = describe(details, this.#start.cwd);
-        // The reply goes on in an item of its own after the tool.
-        if (!known) this.#segment++;
+        // The reply goes on in an item of its own after any tool start or completion that follows text.
+        if (!known || this.#wroteText) {
+          this.#segment++;
+          this.#wroteText = false;
+        }
         const status = update.status === "completed" ? "done" : update.status === "failed" ? "failed" : "running";
+        if (status === "running") {
+          this.#tools.set(id, details);
+          const snap = JSON.stringify([described.title, described.step]);
+          if (this.#toolSnapshots.get(id) === snap) return;
+          this.#toolSnapshots.set(id, snap);
+        } else {
+          this.#tools.delete(id);
+          this.#toolSnapshots.delete(id);
+        }
         this.#sink.tool(id, described.title, status, status === "running" ? undefined : outputOf(update.content), described.step);
         return;
       }

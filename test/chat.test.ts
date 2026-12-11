@@ -672,12 +672,57 @@ describe("chats", () => {
     await sendLater("then this");
     for (let tries = 0; tries < 100 && !((await client.run("chat_show")).data as Turn).chat.queued; tries++) await new Promise((resolve) => setTimeout(resolve, 10));
     await engine.close();
-    appendFileSync(path.join(project, ".ohmygame/chats", `${turn.chat.id}.jsonl`), '{"item": {"id": "9", "ki');
+    appendFileSync(path.join(project, ".ohmygame/chats", `${turn.chat.id}.jsonl`), `${JSON.stringify({ item: { id: "50", at: new Date().toISOString(), kind: "note", text: "Gap marker." } })}\n{"item": {"id": "9", "ki`);
     await start();
     expect((await client.run("chats")).data).toMatchObject({ chats: [{ id: turn.chat.id, status: "off", title: "remember me" }] });
     const { items } = (await client.run("chat_show")).data as Turn;
-    expect(texts(items).slice(-2)).toEqual([expect.stringMatching(/^agent:1\n/), 'note:OhMyGame closed during this reply; send again to carry on. Not sent before OhMyGame closed: "then this".']);
-    expect(texts((await send("and now?")).items)[1]).toMatch(/^agent:Resumed fake-\d+\.$/);
+    expect(texts(items).slice(-3)).toEqual([expect.stringMatching(/^agent:1\n/), 'note:OhMyGame closed during this reply; send again to carry on. Not sent before OhMyGame closed: "then this".', "note:Gap marker."]);
+    const resumed = await send("and now?");
+    expect(Number(resumed.items[0]!.id)).toBeGreaterThan(50);
+    expect(texts(resumed.items)[1]).toMatch(/^agent:Resumed fake-\d+\.$/);
+    // Reload again to confirm the resumed turn wasn't glued onto the unterminated corrupt JSONL tail.
+    await engine.close();
+    await start();
+    const reloaded = ((await client.run("chat_show")).data as Turn).items;
+    expect(texts(reloaded).slice(-3)).toEqual(["user:and now?", expect.stringMatching(/^agent:Resumed fake-\d+\.$/), "agent:You said: and now?"]);
+  });
+
+  test("stopping escalates to closing a hung agent and marks its running tool failed", async () => {
+    await engine.close();
+    let closed = false;
+    const hungDriver = {
+      name: "hung",
+      title: "Hung",
+      start: (_options: unknown, sink: { tool: (id: string, title: string, status: "running" | "done" | "failed") => void; exited: (error?: string) => void }) => {
+        let onClose: (() => void) | undefined;
+        return {
+          send: () => {
+            sink.tool("t1", "Long build", "running");
+            return new Promise<never>(() => {});
+          },
+          stop: () => {},
+          close: async () => {
+            closed = true;
+            onClose?.();
+            sink.exited();
+          },
+          wait: () => new Promise<void>((resolve) => { onClose = resolve; }),
+        };
+      },
+    };
+    engine = await startEngine({ home: path.join(temp, "home"), modules: [projectModule(), previewModule(), chatModule({ drivers: { hung: hungDriver as never }, stopForceMs: 60 })] });
+    client = new EngineClient({ url: engine.url, token: engine.token, cwd: project });
+    const job = await sendLater("build forever");
+    for (let tries = 0; tries < 100; tries++) {
+      const items = ((await client.run("chat_show")).data as Turn).items;
+      if (items.some((item) => item.kind === "tool" && item.status === "running")) break;
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    expect((await client.run("chat_stop")).data).toMatchObject({ stopped: true });
+    await finished(job);
+    expect(closed).toBe(true);
+    const items = ((await client.run("chat_show")).data as Turn).items;
+    expect(items.find((item) => item.kind === "tool")).toMatchObject({ title: "Long build", status: "failed" });
   });
 
   test("without chats or agents it says what to do; previews don't serve the record", async () => {

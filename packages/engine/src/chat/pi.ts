@@ -285,7 +285,7 @@ export function piDriver(options: PiOptions = {}): AgentDriver {
       const mcp = piMcp(env.PI_CODING_AGENT_DIR!, start.mcp ?? []);
       const args = [...first, "--mode", "rpc", "--session-dir", sessions, ...(resume ? ["--session", resume] : []), "-e", extensionFile(env.PI_CODING_AGENT_DIR!), ...skillArgs(start), "--append-system-prompt", withInstructions(INSTRUCTIONS, start)];
       const child = spawnProgram(program!, args, { cwd: start.cwd, env: { ...process.env, ...env, ...mcp, OMG_WAIT: String(COMMAND_WAIT_S) }, stdio: ["pipe", "pipe", "pipe"] });
-      return new PiSession(child, program!, start, sink);
+      return new PiSession(child, program!, start, sink, Boolean(start.resume && !resume));
     },
   };
 }
@@ -349,7 +349,13 @@ class PiSession {
   /** How many of the person's messages the session had before the turn: the turn's own comes next. */
   #before: number | undefined;
 
-  constructor(child: ChildProcess, program: string, start: StartOptions, sink: DriverSink) {
+  #stopped = false;
+  #resumeLost: boolean;
+  readonly #start: StartOptions;
+
+  constructor(child: ChildProcess, program: string, start: StartOptions, sink: DriverSink, resumeLost = false) {
+    this.#start = start;
+    this.#resumeLost = resumeLost;
     this.#sink = sink;
     this.#cwd = start.cwd;
     this.#want = start.model;
@@ -375,6 +381,7 @@ class PiSession {
 
   send(message: UserMessage): void {
     this.#busy = true;
+    this.#stopped = false;
     this.#turns++;
     this.#usage = undefined;
     this.#cost = 0;
@@ -384,6 +391,10 @@ class PiSession {
       try {
         const failed = await this.#forked;
         if (failed) throw new Error(failed);
+        if (this.#stopped) {
+          this.#busy = false;
+          return this.#sink.ended({ stopped: true });
+        }
         this.#before = await this.request({ type: "get_fork_messages" }).then(
           (data) => (Array.isArray(data.messages) ? data.messages.length : undefined),
           () => undefined,
@@ -399,7 +410,14 @@ class PiSession {
         const thinking = message.effort !== this.#effort ? (message.effort ?? ownThinking(this.#folder)) : undefined;
         if (thinking) await this.request({ type: "set_thinking_level", level: thinking });
         this.#effort = message.effort;
-        await this.request({ type: "prompt", ...promptOf(message, this.#cwd) });
+        if (this.#stopped) {
+          this.#busy = false;
+          return this.#sink.ended({ stopped: true });
+        }
+        const handoff = this.#resumeLost ? (this.#start.fallbackHandoff?.() ?? "") : "";
+        this.#resumeLost = false;
+        const prompt = promptOf(handoff ? { ...message, text: message.text + handoff } : message, this.#cwd);
+        await this.request({ type: "prompt", ...prompt });
       } catch (cause) {
         this.#busy = false;
         const said = cause instanceof Error ? cause.message : String(cause);
@@ -423,6 +441,7 @@ class PiSession {
 
   stop(): void {
     if (!this.#busy) return;
+    this.#stopped = true;
     void this.request({ type: "abort" }).catch(() => {});
   }
 

@@ -306,11 +306,14 @@ class CodexSession {
   #ownEffort: string | undefined;
   #effort: string | undefined;
   #stopWanted = false;
+  #resumeLost = false;
+  readonly #start: StartOptions;
 
   /** `thread`: false for a process that only answers requests, like listing models. */
   #skills: StartOptions["skills"];
 
   constructor(child: ChildProcess, program: string, start: StartOptions, sink: DriverSink, thread = true) {
+    this.#start = start;
     this.#sink = sink;
     this.#cwd = start.cwd;
     this.#process = new AgentProcess(child, { title: "Codex", notRun: (cause) => couldNotRun("Codex", program, cause, CODEX_INSTALL, "OMG_CODEX"), record: (message) => this.#handle(message), exited: (why) => sink.exited(why) });
@@ -347,6 +350,7 @@ class CodexSession {
     if (!thread) {
       thread = await this.#request("thread/start", settings);
       this.#total = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 };
+      this.#resumeLost = Boolean(start.resume);
     }
     const id = String(thread.thread?.id ?? "");
     if (!id) throw new Error("Codex started no thread.");
@@ -368,12 +372,16 @@ class CodexSession {
     void (async () => {
       try {
         const threadId = await this.#ready;
+        if (this.#stopWanted) return this.#sink.ended({ stopped: true });
         // `/<skill> …` runs one of its Skills, as `$<skill> …` with the Skill attached does in Codex's own app.
         const command = /^\/(\S+)\s*([\s\S]*)$/.exec(message.text);
         const builtIn = command && CODEX_BUILT_INS.some((each) => each.name === command[1]) ? command[1] : undefined;
         if (builtIn === "review" || builtIn === "compact") return await this.#runBuiltIn(threadId, builtIn, command![2]!.trim());
         const skill = command && !builtIn ? (await enabledSkills((method, params) => this.#request(method, params), this.#cwd).catch(() => [])).find((each) => each.name === command[1]) : undefined;
-        const text = (builtIn === "init" ? `${INIT_PROMPT}${command![2]!.trim() ? `\n\n${command![2]!.trim()}` : ""}` : skill ? `$${message.text.slice(1)}` : message.text) + attachedNote(message, this.#cwd);
+        if (this.#stopWanted) return this.#sink.ended({ stopped: true });
+        const handoff = this.#resumeLost ? (this.#start.fallbackHandoff?.() ?? "") : "";
+        this.#resumeLost = false;
+        const text = (builtIn === "init" ? `${INIT_PROMPT}${command![2]!.trim() ? `\n\n${command![2]!.trim()}` : ""}` : skill ? `$${message.text.slice(1)}` : message.text) + attachedNote(message, this.#cwd) + handoff;
         const input = [{ type: "text", text, text_elements: [] }, ...(skill ? [{ type: "skill", name: skill.name, path: skill.path }] : []), ...message.images.map((file) => ({ type: "localImage", path: file }))];
         this.#base = this.#total;
         // A model given for a turn stays the thread's from then on.
