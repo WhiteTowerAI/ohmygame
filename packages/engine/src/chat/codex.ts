@@ -247,12 +247,14 @@ export function codexDriver(options: CodexOptions = {}): AgentDriver {
       const [program, ...first] = options.command ?? [codexPath()];
       return programVersion(program!, [...first, "--version"]);
     },
-    async signedIn() {
+    async auth() {
       const [program, ...first] = options.command ?? [codexPath()];
       const said = await programOutput(program!, [...first, "login", "status"]);
       if (!said) return undefined;
-      if (/not logged in/i.test(said.text)) return false;
-      return /logged in/i.test(said.text) ? true : undefined;
+      if (/not logged in/i.test(said.text)) return { signedIn: false };
+      if (!/logged in/i.test(said.text)) return undefined;
+      const detail = /chatgpt/i.test(said.text) ? "ChatGPT" : /api[\s_-]?key/i.test(said.text) ? "API key" : undefined;
+      return { signedIn: true, ...(detail ? { detail } : {}) };
     },
     async models(start) {
       const [program, ...first] = options.command ?? [codexPath()];

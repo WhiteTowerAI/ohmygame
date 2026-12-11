@@ -2820,22 +2820,38 @@ a.project-row-open {
   box-shadow: 0 0 0 2px var(--color-focus);
 }
 
-.theme-preview.app-icon-preview {
-  display: flex;
+.app-icon-picker {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.app-icon-option {
+  display: inline-flex;
   align-items: center;
   justify-content: center;
-  aspect-ratio: 16 / 10;
+  width: 34px;
+  height: 34px;
   padding: 0;
-  background: var(--color-surface-raised);
-  box-shadow: var(--shadow-edge);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
+  background: var(--color-surface);
+  cursor: pointer;
+  transition: border-color var(--duration-fast) var(--ease-standard), box-shadow var(--duration-fast) var(--ease-standard);
 }
 
-[data-appearance="light"] .theme-preview.app-icon-preview {
-  background: var(--color-stage);
+.app-icon-option:hover {
+  border-color: var(--color-border-strong);
 }
 
-.app-icon-preview .brand-logo {
-  filter: drop-shadow(0 4px 10px rgb(0 0 0 / 18%));
+.app-icon-option.is-selected {
+  border-color: var(--color-accent);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--color-accent) 22%, transparent);
+}
+
+.app-icon-option:focus-visible {
+  outline: 2px solid var(--color-focus);
+  outline-offset: 2px;
 }
 
 /* Text that reads as information stays selectable everywhere, in the browser and the desktop shell: messages,
@@ -3530,8 +3546,12 @@ a:not(:where(.markdown-content, .assistant-message, .user-message, .skill-markdo
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: var(--space-3);
+  gap: var(--space-2);
   margin-bottom: var(--space-3);
+}
+
+.usage-share-spacer {
+  flex: 1 1 auto;
 }
 
 .usage-share-identity {
@@ -3540,29 +3560,41 @@ a:not(:where(.markdown-content, .assistant-message, .user-message, .skill-markdo
   gap: var(--space-2);
   color: var(--color-text-secondary);
   font-size: var(--text-sm);
+  cursor: pointer;
 }
 
 .usage-share-stage {
   display: flex;
   align-items: center;
   justify-content: center;
-  padding: var(--space-3);
+  padding: var(--space-4);
   border: 1px solid var(--color-border);
   border-radius: var(--radius-lg);
   background: var(--color-stage);
   overflow: hidden;
 }
 
-.usage-share-canvas {
+.usage-share-svg {
   display: block;
   max-width: 100%;
   height: auto;
-  border-radius: var(--radius-md);
+  border-radius: 20px;
+  box-shadow: 0 12px 32px rgb(0 0 0 / 18%);
 }
 
-.usage-share-canvas.is-portrait {
+.usage-share-svg.is-portrait {
   max-height: 460px;
   width: auto;
+}
+
+.settings-star-link {
+  gap: 5px;
+  text-decoration: none;
+}
+
+.settings-star-link svg {
+  width: 14px;
+  height: 14px;
 }
 
 /* Settings › About: collapsible release notes. */
@@ -4660,15 +4692,21 @@ a:not(:where(.markdown-content, .assistant-message, .user-message, .skill-markdo
   display: block;
   width: 48px;
   height: 33px;
+  user-select: none;
+}
+
+.onboarding-pup-trigger {
+  display: block;
+  width: 48px;
+  height: 33px;
   padding: 0;
   border: 0;
   background: transparent;
   cursor: pointer;
-  user-select: none;
   outline: 0;
 }
 
-.onboarding-pup:focus-visible {
+.onboarding-pup-trigger:focus-visible {
   border-radius: var(--radius-sm);
   box-shadow: 0 0 0 2px var(--color-focus);
 }
@@ -4736,6 +4774,18 @@ a:not(:where(.markdown-content, .assistant-message, .user-message, .skill-markdo
   white-space: nowrap;
   pointer-events: none;
   animation: onboarding-pup-bark 1.1s ease-out forwards;
+}
+
+.onboarding-pup-bubble.is-link {
+  pointer-events: auto;
+  text-decoration: none;
+  box-shadow: var(--shadow-sm);
+  animation: onboarding-pup-bark 2.8s ease-out forwards;
+}
+
+.onboarding-pup-bubble.is-link:hover {
+  border-color: var(--color-accent);
+  color: var(--color-accent);
 }
 
 @keyframes onboarding-pup-hop {

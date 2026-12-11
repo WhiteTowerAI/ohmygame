@@ -33,7 +33,7 @@ if (args.includes("--version")) {
 const signedOut = Boolean(process.env.FAKE_CLAUDE_SIGNED_OUT);
 if (args[0] === "auth" && args[1] === "status") {
   if (process.env.FAKE_CLAUDE_SIGNED_OUT === "slow") await new Promise((resolve) => setTimeout(resolve, 500));
-  console.log(JSON.stringify({ loggedIn: !signedOut, authMethod: signedOut ? "none" : "claude.ai", apiProvider: "firstParty" }, null, 2));
+  console.log(JSON.stringify({ loggedIn: !signedOut, ...(signedOut ? {} : { email: "pat@example.com", subscriptionType: "max" }), authMethod: signedOut ? "none" : "claude.ai", apiProvider: "firstParty" }, null, 2));
   process.exit(signedOut ? 1 : 0);
 }
 // With how long the `omg` it runs waits, which the chat sets: the last argument, after the real ones.

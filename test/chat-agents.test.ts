@@ -1640,8 +1640,8 @@ test("omg chat agents says which agents are here and their versions; chat.agent 
     const client = new EngineClient({ url: running.url, token: running.token, cwd: game });
     const listed = await client.run("agents", {});
     expect((listed.data as { agents: unknown[] }).agents).toEqual([
-      { name: "claude", title: "Claude Code", installed: true, hidden: false, default: true, version: "2.9.0 (Claude Code)", install: expect.objectContaining({ signIn: "claude auth login" }), program: process.execPath, programSet: null, programFixed: false, identifyAsOhMyGame: true },
-      { name: "codex", title: "Codex", installed: true, hidden: false, default: false, version: "codex-cli 0.130.0", install: expect.objectContaining({ signIn: expect.any(String) }), program: process.execPath, programSet: null, programFixed: false },
+      { name: "claude", title: "Claude Code", installed: true, hidden: false, default: true, version: "2.9.0 (Claude Code)", install: expect.objectContaining({ signIn: "claude auth login" }), signedIn: true, account: "pat@example.com", authDetail: "Max", program: process.execPath, programSet: null, programFixed: false, identifyAsOhMyGame: true },
+      { name: "codex", title: "Codex", installed: true, hidden: false, default: false, version: "codex-cli 0.130.0", install: expect.objectContaining({ signIn: expect.any(String) }), signedIn: true, authDetail: "ChatGPT", program: process.execPath, programSet: null, programFixed: false },
       { name: "other", title: "Other", installed: false, hidden: false, default: false, install: expect.any(Object), program: null, programSet: null, programFixed: false },
     ]);
     expect(listed.text.split("\n")[0]).toBe("claude  Claude Code  2.9.0 (Claude Code)  (new chats)");
@@ -1684,8 +1684,8 @@ test("an agent that isn't signed in: the doctor, omg chat agents and the chat sa
     const client = new EngineClient({ url: running.url, token: running.token, cwd: game });
     const listed = await client.run("agents", {});
     expect((listed.data as { agents: unknown[] }).agents).toEqual([
-      expect.objectContaining({ name: "claude", default: false, needs: "signIn", install: expect.objectContaining({ signIn: "claude auth login" }) }),
-      expect.objectContaining({ name: "codex", default: true }),
+      expect.objectContaining({ name: "claude", default: false, needs: "signIn", signedIn: false, install: expect.objectContaining({ signIn: "claude auth login" }) }),
+      expect.objectContaining({ name: "codex", default: true, signedIn: true, authDetail: "ChatGPT" }),
     ]);
     expect(listed.text.split("\n")[0]).toBe("claude  Claude Code  2.9.0 (Claude Code)  not signed in: claude auth login");
     expect(((await client.run("chats", {})).data as { agents: { name: string; needs?: string }[] }).agents.map((agent) => agent.needs)).toEqual(["signIn", undefined]);

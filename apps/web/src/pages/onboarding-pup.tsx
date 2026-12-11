@@ -87,8 +87,8 @@ const SHIBA_COLORS: Readonly<Record<string, string>> = {
 const NEAR_DISTANCE = 150;
 const SLEEP_AFTER_MS = 18_000;
 
-export function OnboardingPup({ className }: { className?: string }) {
-  const buttonRef = useRef<HTMLButtonElement>(null);
+export function OnboardingPup({ className, excited = false, starHref }: { className?: string; excited?: boolean; starHref?: string }) {
+  const rootRef = useRef<HTMLDivElement>(null);
   const [mood, setMood] = useState<Mood>("sit");
   const [flip, setFlip] = useState(false);
   const [blink, setBlink] = useState(false);
@@ -117,7 +117,7 @@ export function OnboardingPup({ className }: { className?: string }) {
       if (frame) return;
       frame = requestAnimationFrame(() => {
         frame = 0;
-        const rect = buttonRef.current?.getBoundingClientRect();
+        const rect = rootRef.current?.getBoundingClientRect();
         if (!rect) return;
         const cx = rect.left + rect.width / 2;
         const cy = rect.top + rect.height / 2;
@@ -142,8 +142,10 @@ export function OnboardingPup({ className }: { className?: string }) {
     };
   }, [scheduleSleep]);
 
+  const effectiveMood: Mood = excited ? "alert" : mood;
+
   useEffect(() => {
-    if (mood === "sleep" || window.matchMedia?.("(prefers-reduced-motion: reduce)").matches) return;
+    if (effectiveMood === "sleep" || window.matchMedia?.("(prefers-reduced-motion: reduce)").matches) return;
     let timer: ReturnType<typeof setTimeout> | undefined;
     const loop = () => {
       timer = setTimeout(() => {
@@ -156,16 +158,16 @@ export function OnboardingPup({ className }: { className?: string }) {
     };
     loop();
     return () => clearTimeout(timer);
-  }, [mood]);
+  }, [effectiveMood]);
 
   useEffect(() => {
-    if (mood !== "alert" || window.matchMedia?.("(prefers-reduced-motion: reduce)").matches) {
+    if (effectiveMood !== "alert" || window.matchMedia?.("(prefers-reduced-motion: reduce)").matches) {
       setWag(false);
       return;
     }
-    const interval = setInterval(() => setWag((value) => !value), 260);
+    const interval = setInterval(() => setWag((value) => !value), excited ? 180 : 260);
     return () => clearInterval(interval);
-  }, [mood]);
+  }, [effectiveMood, excited]);
 
   const pet = () => {
     const seq = ++petSeq.current;
@@ -176,10 +178,10 @@ export function OnboardingPup({ className }: { className?: string }) {
     clearTimeout(barkTimer.current);
     barkTimer.current = setTimeout(() => {
       if (petSeq.current === seq) setBarkId(undefined);
-    }, 1100);
+    }, starHref ? 2800 : 1100);
   };
 
-  const pose: Pose = mood === "sleep" ? "sleep" : mood === "alert" ? (wag ? "standWag" : "stand") : wag ? "sitWag" : "sit";
+  const pose: Pose = effectiveMood === "sleep" ? "sleep" : effectiveMood === "alert" ? (wag ? "standWag" : "stand") : wag ? "sitWag" : "sit";
 
   const paths = useMemo(() => {
     const grouped: Record<string, string> = {};
@@ -195,27 +197,35 @@ export function OnboardingPup({ className }: { className?: string }) {
   }, [pose, blink]);
 
   return (
-    <button ref={buttonRef} type="button" className={`onboarding-pup${className ? ` ${className}` : ""}`} aria-label={t("onboarding.petPup")} onClick={pet}>
-      <span className="onboarding-pup-shadow" aria-hidden="true" />
-      <span key={hopId ? `hop-${hopId}` : "hop"} className={`onboarding-pup-hop${hopId ? " is-hopping" : ""}`}>
-        <span className={`onboarding-pup-sprite${flip ? " is-flipped" : ""}`} aria-hidden="true">
-          <svg width={48} height={33} viewBox="0 0 16 11" shapeRendering="crispEdges">
-            {paths.map(([fill, d]) => (
-              <path key={fill} d={d} fill={fill} />
-            ))}
-          </svg>
+    <div ref={rootRef} className={`onboarding-pup${className ? ` ${className}` : ""}`}>
+      <button type="button" className="onboarding-pup-trigger" aria-label={t("onboarding.petPup")} onClick={pet}>
+        <span className="onboarding-pup-shadow" aria-hidden="true" />
+        <span key={hopId ? `hop-${hopId}` : "hop"} className={`onboarding-pup-hop${hopId ? " is-hopping" : ""}`}>
+          <span className={`onboarding-pup-sprite${flip && !excited ? " is-flipped" : ""}`} aria-hidden="true">
+            <svg width={48} height={33} viewBox="0 0 16 11" shapeRendering="crispEdges">
+              {paths.map(([fill, d]) => (
+                <path key={fill} d={d} fill={fill} />
+              ))}
+            </svg>
+          </span>
         </span>
-      </span>
-      {mood === "sleep" ? (
-        <span className="onboarding-pup-sleep" aria-hidden="true">
-          z
-        </span>
-      ) : null}
+        {effectiveMood === "sleep" ? (
+          <span className="onboarding-pup-sleep" aria-hidden="true">
+            z
+          </span>
+        ) : null}
+      </button>
       {barkId ? (
-        <span key={`bark-${barkId}`} className="onboarding-pup-bubble" aria-hidden="true">
-          {t("onboarding.pupBark")}
-        </span>
+        starHref ? (
+          <a key={`bark-${barkId}`} className="onboarding-pup-bubble is-link" href={starHref} target="_blank" rel="noreferrer">
+            {t("settings.about.pupStar")}
+          </a>
+        ) : (
+          <span key={`bark-${barkId}`} className="onboarding-pup-bubble" aria-hidden="true">
+            {t("onboarding.pupBark")}
+          </span>
+        )
       ) : null}
-    </button>
+    </div>
   );
 }
