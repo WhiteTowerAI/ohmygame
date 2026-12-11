@@ -340,7 +340,7 @@ function Board({ client, root, phone, onFocus, onSaveStyle, onOpenProjectModels 
   useEffect(
     () =>
       onNewEvents((event) => {
-        if (event.type !== "providers.changed" && event.type !== "plugin.changed" && event.type !== "catalog.changed") return;
+        if (event.type !== "providers.changed" && event.type !== "plugin.changed") return;
         const shown = [...asked.current];
         asked.current.clear();
         for (const media of shown) loadModels(media);

@@ -22,6 +22,7 @@ import { DAY_MS, exportProject, forgetUploads, startFrom } from "./archive.ts";
 import { copyExample, coverOf, DEFAULT_EXAMPLES_URL, exampleCatalog, settleExample } from "./examples.ts";
 import { changeSettings, chosenCover, chosenIcon, chosenSymbol, COVER_IMAGE, findProject, PROJECT_FILE, PROJECT_FILE_TEXT, projectRoot, UNNAMED_FILE } from "./paths.ts";
 import { PLUGIN_NAME, wordsIn } from "../plugins/manifest.ts";
+import { knownPluginNames } from "../chat/agents.ts";
 import { pluginSkill, scaffold } from "../plugins/scaffold.ts";
 import { PROJECT_SKILLS } from "../skills/library.ts";
 import { ProjectRegistry } from "./registry.ts";
@@ -89,7 +90,7 @@ async function renameFolder(from: string, to: string): Promise<void> {
 }
 
 export function projectModule(): EngineModule {
-  return ({ home, catalog, config, log, onCall, onRelease, route, releaseProject, publish }) => {
+  return ({ home, catalog, config, log, onCall, onRelease, route, releaseProject, projectMoved, publish }) => {
     const registry = ProjectRegistry.for(home);
     const watching = new ProjectWatch((data: ProjectChangedEvent) => publish("project.changed", data), log);
     onRelease((root) => {
@@ -332,16 +333,14 @@ export function projectModule(): EngineModule {
             await writeFile(path.join(root, PROJECT_FILE), start.plugin ? `${JSON.stringify({ plugin: PLUGIN_FOLDER }, null, 2)}\n` : PROJECT_FILE_TEXT);
             await writeNotes(root, start.notes);
             if (start.plugin) {
-              // Named after an explicit folder when that can be a free plugin slug; auto-placed plugin projects take a unique my-plugin(-N) placeholder that the agent renames for what it does.
+              // Named after an explicit folder when that can be a plugin slug; auto-placed plugin projects take a unique my-plugin(-N) placeholder that the agent renames for what it does.
               const autoPlaced = !input.folder && Boolean(defaultPluginFolder);
               const word = path.basename(root).toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").replace(/^[0-9-]+/, "");
               const takenCommands = new Set(catalog.document().entries.map((entry) => entry.command[0]));
-              const listEntry = catalog.get("plugin_list");
-              const takenPlugins = listEntry
-                ? new Set((((await listEntry.run({ all: true }, context)).data as { plugins?: { name: string }[] }).plugins ?? []).map((each) => each.name))
-                : new Set<string>();
-              const freeSlug = (candidate: string) => PLUGIN_NAME.test(candidate) && candidate.length <= 40 && candidate !== "plugin" && !takenCommands.has(candidate) && !takenPlugins.has(candidate);
-              const baseSlug = !autoPlaced && freeSlug(word) ? word : "my-plugin";
+              const takenPlugins = knownPluginNames(home);
+              const validSlug = (candidate: string) => PLUGIN_NAME.test(candidate) && candidate.length <= 40 && candidate !== "plugin";
+              const freeSlug = (candidate: string) => validSlug(candidate) && !takenCommands.has(candidate) && !takenPlugins.has(candidate);
+              const baseSlug = !autoPlaced && validSlug(word) ? word : "my-plugin";
               let name = baseSlug;
               for (let number = 2; !freeSlug(name); number++) name = `${baseSlug.slice(0, 36)}-${number}`;
               for (const [file, text] of Object.entries({ ...prefixed(scaffold(name, { page: true, skill: false }), PLUGIN_FOLDER), [path.join(PROJECT_SKILLS, "ohmygame-plugin", "SKILL.md")]: pluginSkill(), ".gitignore": ".ohmygame/\n" })) {
@@ -497,10 +496,11 @@ export function projectModule(): EngineModule {
           const target = path.join(path.dirname(root), name);
           // Not over anything, not even a folder that differs only in case on a case-insensitive disk.
           if (existsSync(target) && (await realpath(target)) !== (await realpath(root))) throw new EngineError("conflict", `${target} is already there; give another name.`);
-          await releaseProject(root);
+          await releaseProject(root, { moving: true });
           await renameFolder(root, target);
           const moved = await realpath(target);
           await registry.move(root, moved);
+          await projectMoved(root, moved);
           const inside = context.cwd && (context.cwd === root || context.cwd.startsWith(`${root}${path.sep}`));
           publish("project.renamed", { from: root, to: moved } satisfies ProjectRenamedEvent);
           return { text: `Renamed ${path.basename(root)} to ${name}: ${moved}${inside ? `\nThis shell is still in the old folder: cd ${process.platform === "win32" ? `"${moved}"` : JSON.stringify(moved)}` : ""}`, data: { root: moved, from: root } };

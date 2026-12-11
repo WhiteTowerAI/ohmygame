@@ -227,16 +227,23 @@ export async function startEngine(options: EngineOptions): Promise<RunningEngine
     if (account.user()) void account.syncProfile().catch(() => {});
     const writeCatalog = () => writePrivate(path.join(home, CATALOG_FILE), JSON.stringify(catalog.document()));
     // Before a project's folder is renamed or the project forgotten: check every blocker first, then let each module let go.
-    const holders: { release: (root: string) => Promise<string | undefined> | string | undefined; check?: (root: string) => Promise<string | undefined> | string | undefined }[] = [];
-    const releaseProject = async (root: string) => {
+    const holders: {
+      release: (root: string, options?: { moving?: boolean }) => Promise<string | undefined> | string | undefined;
+      check?: (root: string) => Promise<string | undefined> | string | undefined;
+      moved?: (from: string, to: string) => Promise<void> | void;
+    }[] = [];
+    const releaseProject = async (root: string, releaseOptions?: { moving?: boolean }) => {
       for (const holder of holders) {
         const reason = await holder.check?.(root);
         if (reason) throw new EngineError("conflict", `${path.basename(root)} is in use: ${reason}.`);
       }
       for (const holder of holders) {
-        const reason = await holder.release(root);
+        const reason = await holder.release(root, releaseOptions);
         if (reason) throw new EngineError("conflict", `${path.basename(root)} is in use: ${reason}.`);
       }
+    };
+    const projectMoved = async (from: string, to: string) => {
+      for (const holder of holders) await holder.moved?.(from, to);
     };
     for (const module of options.modules ?? []) {
       modules.push(
@@ -260,8 +267,9 @@ export async function startEngine(options: EngineOptions): Promise<RunningEngine
           lan: localLan,
           account,
           check: (source) => void checks.push(source),
-          onRelease: (release, options) => void holders.push({ release, ...(options?.check ? { check: options.check } : {}) }),
+          onRelease: (release, options) => void holders.push({ release, ...(options?.check ? { check: options.check } : {}), ...(options?.moved ? { moved: options.moved } : {}) }),
           releaseProject,
+          projectMoved,
         }),
       );
     }

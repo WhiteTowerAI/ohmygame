@@ -8,7 +8,7 @@ import { navigate } from "../app.tsx";
 import { BrandLogo } from "../brand/brand-logo.tsx";
 import { GameRecordStatus, useGameRecording } from "../game-recording.tsx";
 import { gameLink } from "../native-game.tsx";
-import { engine, fileUrl, isHistoricalEvent, isLocal, listProjects, onEvents, onNewEvents, onResync, pageSettled, type Project as ProjectInfo, projectClient, projectDisplayName, useGenerating } from "../engine.ts";
+import { engine, fileUrl, isHistoricalEvent, isLocal, listProjects, onEvents, onNewEvents, onResync, pageSettled, pluginTitle, type Project as ProjectInfo, projectClient, projectDisplayName, useGenerating } from "../engine.ts";
 import { t, wordsIn } from "../i18n.ts";
 import {
   ArrowLeft,
@@ -277,15 +277,10 @@ function Workspace({ project, projects, paid }: { project: ProjectInfo; projects
   );
   // A plugin project (its ohmygame.json names the plugin's folder) opens on its first declared page or Plugin panel.
   const [pluginProject, setPluginProject] = useState(kind === "plugin" || Boolean(project.plugin));
-  const ownPluginState = useProjectPlugin(client, project.root);
+  const ownPluginState = useProjectPlugin(client, project.root, project.pluginInfo?.name);
   const ownPlugin = ownPluginState.plugin;
-  const ownPages = useMemo(
-    () =>
-      (ownPlugin && !ownPlugin.problem ? ownPlugin.pages : []).filter(
-        (each) => each.place === "project" || each.place === "sidebar" || each.place === "settings" || each.place === "home",
-      ),
-    [ownPlugin],
-  );
+  const validOwnPlugin = ownPlugin && ownPlugin.problem === undefined ? ownPlugin : undefined;
+  const ownPages = useMemo(() => (validOwnPlugin ? validOwnPlugin.pages : []), [validOwnPlugin]);
   const ownPageIds = useMemo(() => ownPages.map((each) => `page:${each.id}` as const), [ownPages]);
 
   useEffect(() => {
@@ -314,9 +309,9 @@ function Workspace({ project, projects, paid }: { project: ProjectInfo; projects
     saveLayout(project.root, next);
   };
   useEffect(() => {
-    if (firstOpen) saveLayout(project.root, layout);
+    if (firstOpen && (!pluginProject || ownPlugin !== undefined)) saveLayout(project.root, layout);
     // Once, as it opened; changes are saved as they are made.
-  }, [firstOpen, project.root]);
+  }, [firstOpen, pluginProject, ownPlugin !== undefined, project.root]);
   const [phoneActive, setPhoneActive] = useState<PanelId>(openChatOnLoad ? "chat" : front);
   // What the chat asks for: the kind it was made as, and a plugin project's whenever it opens.
   const chatKind = kind ?? (pluginProject ? "plugin" : undefined);
@@ -324,7 +319,10 @@ function Workspace({ project, projects, paid }: { project: ProjectInfo; projects
   useEffect(() => {
     if (!ownPlugin) return;
     if (!pluginProject) setPluginProject(true);
-    if (ownPlugin.problem) return;
+    if (ownPlugin.problem !== undefined) {
+      if (seenOwnPages.current?.root !== project.root) seenOwnPages.current = { root: project.root, ids: new Set() };
+      return;
+    }
     const prev = seenOwnPages.current?.root === project.root ? seenOwnPages.current.ids : undefined;
     const nextIds = new Set(ownPages.map((each) => each.id));
     seenOwnPages.current = { root: project.root, ids: nextIds };
@@ -611,19 +609,10 @@ function Workspace({ project, projects, paid }: { project: ProjectInfo; projects
   const [previewWidths, setPreviewWidths] = useState<Record<string, "fit" | "dock" | "narrow">>({});
   const [previewReloads, setPreviewReloads] = useState<Record<string, number>>({});
   const [previewLogsOpen, setPreviewLogsOpen] = useState(false);
-  const [linkingPreview, setLinkingPreview] = useState(false);
-  const linkOwnPlugin = async () => {
-    if (!ownPlugin || ownPlugin.problem || linkingPreview) return;
-    setLinkingPreview(true);
-    try {
-      await client.run("plugin_dev", { folder: ownPlugin.folder }, { yes: true });
-      await ownPluginState.reload();
-    } catch (cause) {
+  const linkOwnPlugin = () =>
+    ownPluginState.link().catch((cause: unknown) => {
       toast({ title: t("pluginBuilder.problems"), description: cause instanceof Error ? cause.message : String(cause), tone: "danger" });
-    } finally {
-      setLinkingPreview(false);
-    }
-  };
+    });
   const design = useDesign({
     client,
     root: project.root,
@@ -676,7 +665,6 @@ function Workspace({ project, projects, paid }: { project: ProjectInfo; projects
     plugin: () => (
       <PluginBuilder
         client={client}
-        root={project.root}
         state={ownPluginState}
         onOpenPage={(pageId) => show(`page:${pageId}`)}
         onPrompt={prefillChat}
@@ -786,12 +774,21 @@ function Workspace({ project, projects, paid }: { project: ProjectInfo; projects
   };
   // Plugin projects omit Game and Playtest while keeping Design, Canvas, Assets, Code, Browser, and companion plugins available in `+`.
   const PLUGIN_PANELS = new Set<PanelId>(["chat", "plugin", "design", "canvas", "assets", "files", "browser"]);
-  const ownPluginTitle = ownPlugin && !ownPlugin.problem ? wordsIn(ownPlugin.displayName ?? ownPlugin.name) : projectDisplayName(project);
-  const ownErrorCount = ownPlugin?.errorCount ?? 0;
+  const ownPluginTitle = validOwnPlugin ? pluginTitle(validOwnPlugin) : projectDisplayName(project);
+  const ownPluginSlug = validOwnPlugin?.name ?? ownPluginState.lastKnownName ?? project.pluginInfo?.name;
+  const ownErrorCount = validOwnPlugin?.errorCount ?? 0;
   const ownPageDefs: PanelDef[] = pluginProject
-    ? ownPlugin === undefined
+    ? !validOwnPlugin
       ? [...new Set(Object.values(layout).flatMap((area) => area.panels.filter(isOwnPagePanel).map(ownPageId)))].map((id) =>
-          ownPagePanel({ plugin: project.pluginInfo?.name ?? project.name, id, title: id, icon: project.pluginInfo?.icon }, () => <Loading />),
+          ownPagePanel(
+            { plugin: ownPluginSlug ?? project.name, id, title: id, icon: project.pluginInfo?.icon },
+            () =>
+              ownPlugin?.problem !== undefined ? (
+                <Empty fill title={t("pluginBuilder.broken", { folder: ownPlugin.relative })} description={ownPlugin.problem} />
+              ) : (
+                <Loading />
+              ),
+          ),
         )
       : ownPages.map((each) => {
           const pageTitle = each.title ? wordsIn(each.title) : ownPluginTitle;
@@ -808,7 +805,7 @@ function Workspace({ project, projects, paid }: { project: ProjectInfo; projects
               <IconButton
                 size="sm"
                 label={t("pluginBuilder.refreshPreview")}
-                disabled={!ownPlugin?.linked}
+                disabled={!validOwnPlugin.linked}
                 onClick={() => setPreviewReloads((now) => ({ ...now, [each.id]: (now[each.id] ?? 0) + 1 }))}
               >
                 <RefreshCw size="md" />
@@ -833,15 +830,15 @@ function Workspace({ project, projects, paid }: { project: ProjectInfo; projects
             </div>
           );
           return ownPagePanel(
-            { plugin: ownPlugin!.name, id: each.id, title: pageTitle, icon: ownPlugin!.icon },
+            { plugin: validOwnPlugin.name, id: each.id, title: pageTitle, icon: validOwnPlugin.icon },
             () =>
-              ownPlugin!.linked ? (
+              validOwnPlugin.linked ? (
                 <div className={`plugin-preview-stage is-${widthPreset}`}>
                   <div className="plugin-preview-frame">
                     <PluginPanel
                       client={isProjectPage ? client : engine}
                       {...(isProjectPage ? { root: project.root, onAttach: attachToChat } : {})}
-                      plugin={ownPlugin!.name}
+                      plugin={validOwnPlugin.name}
                       page={each.id}
                       reloadKey={previewReloads[each.id] ?? 0}
                     />
@@ -853,7 +850,7 @@ function Workspace({ project, projects, paid }: { project: ProjectInfo; projects
                   title={pageTitle}
                   description={t("pluginBuilder.notInUse")}
                   action={
-                    <Button variant="primary" icon={linkingPreview ? <Spinner size="sm" /> : <Plug size="sm" />} disabled={linkingPreview} onClick={() => void linkOwnPlugin()}>
+                    <Button variant="primary" icon={ownPluginState.linking ? <Spinner size="sm" /> : <Plug size="sm" />} disabled={ownPluginState.linking} onClick={() => void linkOwnPlugin()}>
                       {t("pluginBuilder.useAndPreview")}
                     </Button>
                   }
@@ -864,7 +861,7 @@ function Workspace({ project, projects, paid }: { project: ProjectInfo; projects
         })
     : [];
   const externalPluginPages = (pluginPages ?? Object.values(layout).flatMap((area) => area.panels.filter(isPluginPanel).flatMap((id) => pageOfPanel(id) ?? []))).filter(
-    (page) => !pluginProject || page.plugin !== (ownPlugin?.name ?? project.pluginInfo?.name),
+    (page) => !pluginProject || page.plugin !== ownPluginSlug,
   );
   const registry: PanelDef[] = [
     ...BUILT_INS.filter((id) => (pluginProject ? PLUGIN_PANELS.has(id) : id !== "plugin")).map((id) =>
@@ -975,15 +972,12 @@ function Workspace({ project, projects, paid }: { project: ProjectInfo; projects
       {projectMenu.dialogs}
       {fileActions.dialogs}
       {fileDialog}
-      {previewLogsOpen && ownPlugin && !ownPlugin.problem ? (
+      {previewLogsOpen && validOwnPlugin ? (
         <PluginLogsDialog
-          plugin={ownPlugin.name}
+          plugin={validOwnPlugin.name}
           title={ownPluginTitle}
           onClose={() => setPreviewLogsOpen(false)}
-          onFixWithAi={(prompt) => {
-            setStarter({ text: prompt, at: Date.now() });
-            if (!chatVisible) show("chat");
-          }}
+          onFixWithAi={prefillChat}
           onChanged={() => void ownPluginState.reload()}
         />
       ) : null}
@@ -1076,7 +1070,7 @@ function Rail({ current, projects, chatContext }: { current: ProjectInfo; projec
         </a>
       </div>
       <div className="sidebar-group sidebar-recent">
-        <ProjectNavList items={items} variant="rail" activeRoot={current.root} isPlugin={isPlugin} chatContext={chatContext} />
+        <ProjectNavList items={items} variant="rail" activeRoot={current.root} chatContext={chatContext} />
         <Tooltip content={isPlugin ? t("plugins.createWithAi") : t("sidebar.newProject")} placement="right-start">
           <button
             type="button"

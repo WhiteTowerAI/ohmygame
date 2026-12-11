@@ -17,6 +17,8 @@ import { disabledProviderOwners, providerKeys } from "../providers/module.ts";
 import { KeepAwake } from "../core/keep-awake.ts";
 import { mcpServers } from "../mcp/module.ts";
 import { chosenPlugin, UNNAMED_FILE } from "../project/paths.ts";
+import { readPluginInfo } from "../project/registry.ts";
+import { isDefaultScaffold } from "../plugins/scaffold.ts";
 import { activeProjectPlugins, PROJECT_SKILLS, readSkill, sessionSkills } from "../skills/library.ts";
 import { stagingFolder } from "../skills/module.ts";
 import { folderFor, retitle, suggestName } from "./naming.ts";
@@ -845,13 +847,8 @@ export class Chats {
     this.#names.delete(project);
     const pluginFolder = await chosenPlugin(project);
     if (pluginFolder) {
-      const raw = JSON.parse(await readFile(path.join(pluginFolder, MANIFEST), "utf8").catch(() => "null")) as Record<string, unknown> | null;
-      if (raw && typeof raw === "object") {
-        const desc = words(raw.description, 500);
-        const customized = Boolean(desc && (typeof desc !== "string" || !/^What .+ does, in one sentence$/.test(desc)));
-        const manifestTitle = words(raw.displayName, 60) ?? (typeof raw.name === "string" && raw.name.trim() ? raw.name.trim() : undefined);
-        if (customized && manifestTitle) name = wordsIn(manifestTitle);
-      }
+      const info = await readPluginInfo(pluginFolder);
+      if (info && !isDefaultScaffold(info)) name = wordsIn(info.displayName ?? info.name);
     }
     const folder = folderFor(name, project);
     const entry = this.#context.catalog.get("project_rename");

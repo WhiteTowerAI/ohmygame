@@ -10,7 +10,6 @@ import { ago, isLocal, isProjectWorking, onNewEvents, onResync, type Project, pr
 import { t } from "./i18n.ts";
 import { Check, Copy, FolderOpen, MessageSquarePlus, Pencil, Pin, Plus, Spinner, Trash2 } from "./icons.ts";
 import { finishProjectRename, forgetProjectWithConfirm, RenameProjectDialog } from "./pages/project-menu.tsx";
-import { PluginTile } from "./plugin-tile.tsx";
 import { useProjectAlerts } from "./run-alerts.ts";
 import { ProjectCover, follow, projectPath } from "./shell.tsx";
 import { IconButton, MenuAtPoint, type MenuEntry, useAnchoredPosition, useConfirm, useToast } from "./ui/index.ts";
@@ -81,7 +80,7 @@ export function toggleProjectPin(root: string): boolean {
   return true;
 }
 
-/** Keeps pinned and manual project ordering aligned when a project folder is renamed. */
+/** Keeps pinned ordering, manual ordering, and per-project UI choices aligned when a project folder is renamed. */
 export function renameProjectChoices(from: string, to: string): void {
   if (!from || !to || from === to) return;
   for (const key of [PINNED_KEY, ORDER_KEY]) {
@@ -91,6 +90,13 @@ export function renameProjectChoices(from: string, to: string): void {
       key,
       current.map((root) => (root === from ? to : root)),
     );
+  }
+  for (const prefix of ["ohmygame:layout:", "design-document:"]) {
+    const saved = readChoice(`${prefix}${from}`);
+    if (saved !== null) {
+      keepChoice(`${prefix}${to}`, saved);
+      keepChoice(`${prefix}${from}`, null);
+    }
   }
 }
 
@@ -251,7 +257,6 @@ export function ProjectNavList({
   variant,
   activeRoot,
   limit = 0,
-  isPlugin = false,
   chatContext,
 }: {
   items: readonly Project[];
@@ -259,7 +264,6 @@ export function ProjectNavList({
   activeRoot?: string;
   /** Max total items in expanded/collapsed Quick access (0 = all). Pinned projects are never truncated. */
   limit?: number;
-  isPlugin?: boolean;
   chatContext?: ProjectNavChatContext;
 }) {
   const pinnedRoots = usePinnedProjects();
@@ -633,11 +637,7 @@ export function ProjectNavList({
             setMenu({ project, x: event.clientX, y: event.clientY });
           }}
         >
-          {isPlugin ? (
-            <PluginTile size="rail" slug={project.pluginInfo?.name ?? project.name} name={projectDisplayName(project)} icon={project.pluginInfo?.icon} />
-          ) : (
-            <ProjectCover project={project} className="sidebar-app-cover" iconSize={18} mark />
-          )}
+          <ProjectCover project={project} className="sidebar-app-cover" iconSize={18} mark />
           {status ? (
             <span className={`sidebar-app-status is-${status}`} title={statusLabel} aria-hidden="true">
               {status === "working" ? <Spinner size={10} /> : null}
@@ -670,7 +670,7 @@ export function ProjectNavList({
         <span className="sidebar-item-icon" aria-hidden="true">
           <ProjectCover project={project} className="sidebar-cover" iconSize={12} mark />
         </span>
-        <span className="sidebar-item-label">{project.name}</span>
+        <span className="sidebar-item-label">{projectDisplayName(project)}</span>
         {status === "waiting" ? (
           <span className="sidebar-project-status is-waiting" title={statusLabel} aria-hidden="true">
             <span className="project-status-dot is-waiting" />

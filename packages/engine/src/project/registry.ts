@@ -49,7 +49,17 @@ interface CachedPluginInfo {
 const MAX_PLUGIN_INFO_CACHE = 200;
 const pluginInfoCache = new Map<string, CachedPluginInfo>();
 
-async function readPluginInfo(pluginFolder: string): Promise<ProjectPluginInfo | undefined> {
+function cachePluginInfo(key: string, entry: CachedPluginInfo): void {
+  pluginInfoCache.delete(key);
+  pluginInfoCache.set(key, entry);
+  while (pluginInfoCache.size > MAX_PLUGIN_INFO_CACHE) {
+    const oldest = pluginInfoCache.keys().next().value;
+    if (oldest === undefined) break;
+    pluginInfoCache.delete(oldest);
+  }
+}
+
+export async function readPluginInfo(pluginFolder: string): Promise<ProjectPluginInfo | undefined> {
   const key = path.resolve(pluginFolder);
   const manifestFile = path.join(key, MANIFEST);
   const manifestStat = await stat(manifestFile).catch(() => undefined);
@@ -71,7 +81,7 @@ async function readPluginInfo(pluginFolder: string): Promise<ProjectPluginInfo |
     // Broken JSON mid-edit simply omits pluginInfo until valid again.
   }
   if (!raw) {
-    pluginInfoCache.set(key, { manifestMtimeMs: manifestStat.mtimeMs });
+    cachePluginInfo(key, { manifestMtimeMs: manifestStat.mtimeMs });
     return undefined;
   }
   const name = typeof raw.name === "string" && raw.name.trim() ? raw.name.trim().slice(0, 60) : path.basename(key);
@@ -86,17 +96,11 @@ async function readPluginInfo(pluginFolder: string): Promise<ProjectPluginInfo |
     ...(description ? { description } : {}),
     ...(icon ? { icon } : {}),
   };
-  pluginInfoCache.delete(key);
-  pluginInfoCache.set(key, {
+  cachePluginInfo(key, {
     manifestMtimeMs: manifestStat.mtimeMs,
     ...(iconPath ? { iconPath, iconMtimeMs: iconStat?.isFile() ? iconStat.mtimeMs : undefined } : {}),
     value,
   });
-  while (pluginInfoCache.size > MAX_PLUGIN_INFO_CACHE) {
-    const oldest = pluginInfoCache.keys().next().value;
-    if (oldest === undefined) break;
-    pluginInfoCache.delete(oldest);
-  }
   return value;
 }
 

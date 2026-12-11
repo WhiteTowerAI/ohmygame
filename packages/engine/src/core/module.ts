@@ -64,13 +64,22 @@ export interface ModuleContext {
   /** Adds checks to `omg doctor`, run each time it is asked. */
   check(source: () => Check[] | Promise<Check[]>): void;
   /**
-   * Called before a project's folder is renamed or the project forgotten: let go of what this module holds for it
-   * (a preview server, an idle agent), or return why it can't now ("an agent is working in it"). An optional `check`
-   * runs across all modules before any teardown starts so a conflict never disrupts in-flight work.
+   * Called before a project's folder is renamed (`options.moving` true) or the project forgotten: let go of what this
+   * module holds for it (a preview server, an idle agent), or return why it can't now ("an agent is working in it").
+   * An optional `check` runs across all modules before any teardown starts so a conflict never disrupts in-flight work;
+   * `moved` runs once `renameFolder` finishes, before `project_rename` returns or emits `project.renamed`.
    */
-  onRelease(holder: (root: string) => Promise<string | undefined> | string | undefined, options?: { check?: (root: string) => Promise<string | undefined> | string | undefined }): void;
+  onRelease(
+    holder: (root: string, options?: { moving?: boolean }) => Promise<string | undefined> | string | undefined,
+    options?: {
+      check?: (root: string) => Promise<string | undefined> | string | undefined;
+      moved?: (from: string, to: string) => Promise<void> | void;
+    },
+  ): void;
   /** Asks every module to let go of the project; a conflict error says why one can't. */
-  releaseProject(root: string): Promise<void>;
+  releaseProject(root: string, options?: { moving?: boolean }): Promise<void>;
+  /** Tells every module that registered `moved` on `onRelease` that a project folder moved from `from` to `to`. */
+  projectMoved(from: string, to: string): Promise<void>;
 }
 
 /** A part of the engine that adds entries and may own processes, such as plugins. */

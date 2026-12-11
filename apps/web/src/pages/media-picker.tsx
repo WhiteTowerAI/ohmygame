@@ -3,7 +3,7 @@
 // for a file from this computer. The publish cover, the project icon, the canvas's "From assets" and the chat's
 // pictures all pick through it.
 import { useEffect, useMemo, useRef, useState } from "react";
-import { fileUrl, projectClient, upload } from "../engine.ts";
+import { fileUrl, projectClient, projectDisplayName, upload } from "../engine.ts";
 import { t } from "../i18n.ts";
 import { Check, Search, Upload } from "../icons.ts";
 import { GameIcon } from "../game-icon.tsx";
@@ -139,7 +139,7 @@ export function MediaPicker({
           ) : null}
           {present.length > 1 ? <span className="library-filter-spacer" /> : null}
           {others.length > 1 ? (
-            <Select size="sm" label={t("mediaPicker.project")} value={shown} onChange={setShown} options={others.map((project) => ({ value: project.root, label: project.root === root ? t("mediaPicker.thisProject", { name: project.name }) : project.name }))} />
+            <Select size="sm" label={t("mediaPicker.project")} value={shown} onChange={setShown} options={others.map((project) => ({ value: project.root, label: project.root === root ? t("mediaPicker.thisProject", { name: projectDisplayName(project) }) : projectDisplayName(project) }))} />
           ) : null}
           <div className="assets-search">
             <SearchInput value={query} onChange={setQuery} label={t("assets.search")} placeholder={t("assets.search")} />
