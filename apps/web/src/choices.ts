@@ -28,6 +28,7 @@ const NAMES = new Set([
   "ohmygame:project-rail-hidden",
   "ohmygame:layout",
   "ohmygame:model-recents",
+  "ohmygame:chat-permission",
   "ohmygame:new-game-kind",
   "omg.onboarding",
 ]);

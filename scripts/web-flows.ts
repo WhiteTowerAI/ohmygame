@@ -598,9 +598,9 @@ try {
   step("Chat: the agent's questions with choices wait as a card, one at a time with an own answer and several picks; submitted or skipped, they fold into the turn (dark, light, phone)");
 
   {
-    // Plan mode from the Mode pill: pill shows Plan, the plan shown as its own card, carried out from its button.
-    const mode = page.locator(".composer-mode-pill");
-    const planPill = page.locator(".composer-mode-pill:has-text('Plan')");
+    // Plan mode from the Mode button: data-mode becomes plan, the plan shown as its own card, carried out from its button.
+    const mode = page.locator(".composer-mode-button");
+    const planPill = page.locator('.composer-mode-button[data-mode="plan"]');
     await mode.click();
     await page.getByRole("menuitemradio", { name: /^Plan\b/ }).click();
     await planPill.waitFor();
@@ -635,10 +635,10 @@ try {
   step("Chat: plan mode from the Mode pill or /plan shows on the pill; the plan is a card of its own, and its button carries it out out of plan mode (dark, light, phone)");
 
   {
-    // Auto from the Mode pill: the agent's question is answered without a card; switching back to Accept edits asks again.
+    // Auto from the Mode button: the agent's question is answered without a card; switching back to Accept edits asks again.
     // About draft.txt: this chat allowed notes.txt "always", which holds for the rest of it.
-    const mode = page.locator(".composer-mode-pill");
-    const autoPill = page.locator(".composer-mode-pill:has-text('Auto')");
+    const mode = page.locator(".composer-mode-button");
+    const autoPill = page.locator('.composer-mode-button[data-mode="auto"]');
     await mode.click();
     await page.getByRole("menuitemradio", { name: /^Auto\b/ }).click();
     await autoPill.waitFor();

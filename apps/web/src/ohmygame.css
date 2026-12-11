@@ -5971,12 +5971,11 @@ button {
   white-space: nowrap;
   transition:
     background-color 120ms ease,
-    color 120ms ease,
-    transform var(--duration-fast) var(--ease-pk);
+    color 120ms ease;
 }
 .canvas-chip:active:not(:disabled) {
-  transform: scale(0.97);
-  transition-duration: 60ms;
+  background: var(--color-selected);
+  color: var(--color-text);
 }
 .canvas-chip:has(> select:focus-visible) {
   outline: 2px solid var(--color-focus);
@@ -8069,44 +8068,6 @@ summary.work-summary:hover {
 .composer-context-menu-foot kbd:not(:first-child) {
   margin-left: 6px;
 }
-.composer-mode-pill {
-  display: inline-flex;
-  flex: none;
-  align-items: center;
-  gap: 5px;
-  height: 26px;
-  padding: 0 7px 0 8px;
-  border: 0;
-  border-radius: var(--radius-pill);
-  background: transparent;
-  color: var(--color-text-secondary);
-  font-size: var(--text-xs);
-  font-weight: 500;
-  white-space: nowrap;
-  cursor: pointer;
-  transition: background var(--duration-fast) var(--ease-out), color var(--duration-fast) var(--ease-out);
-}
-.composer-mode-pill:hover {
-  background: var(--color-hover);
-  color: var(--color-text);
-}
-.composer-mode-pill.is-accent {
-  background: color-mix(in srgb, var(--color-accent) 14%, transparent);
-  color: var(--color-text);
-}
-.composer-mode-pill.is-accent:hover {
-  background: color-mix(in srgb, var(--color-accent) 22%, transparent);
-}
-.composer-mode-pill.is-warning {
-  background: color-mix(in srgb, var(--color-warning) 18%, transparent);
-  color: var(--color-warning-text, var(--color-warning));
-}
-.composer-mode-pill.is-warning:hover {
-  background: color-mix(in srgb, var(--color-warning) 26%, transparent);
-}
-.composer-mode-pill-chevron {
-  opacity: 0.65;
-}
 .prompt-box-home,
 .prompt-box-project {
   min-height: 148px;
@@ -8180,20 +8141,10 @@ summary.work-summary:hover {
   display: flex;
   container: prompt-toolbar / inline-size;
   min-width: 0;
-  min-height: 32px;
+  min-height: 30px;
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-}
-@container prompt-toolbar (max-width: 340px) {
-  .composer-mode-pill {
-    padding: 0 6px;
-    gap: 3px;
-  }
-
-  .composer-mode-pill-label {
-    display: none;
-  }
 }
 .prompt-box-leading,
 .prompt-box-actions {
@@ -8204,6 +8155,8 @@ summary.work-summary:hover {
 }
 .prompt-box-leading {
   flex: none;
+  gap: 2px;
+  margin-left: -5px;
 }
 .prompt-box-actions {
   margin-left: auto;
@@ -8217,17 +8170,25 @@ summary.work-summary:hover {
     max-width: 180px;
   }
 }
-.composer-attach-button {
-  width: 26px;
-  height: 26px;
+.composer-attach-button,
+.composer-mode-button {
+  width: 30px;
+  height: 30px;
   border: 0;
-  border-radius: var(--radius-sm);
+  border-radius: 50%;
   background: transparent;
   color: var(--color-text-secondary);
 }
 .composer-attach-button:hover:not(:disabled),
-.composer-attach-button[aria-expanded="true"] {
+.composer-attach-button[aria-expanded="true"],
+.composer-mode-button:hover:not(:disabled),
+.composer-mode-button[aria-expanded="true"] {
   background: var(--color-hover);
+  color: var(--color-text);
+}
+.composer-attach-button:active:not(:disabled),
+.composer-mode-button:active:not(:disabled) {
+  background: var(--color-selected);
   color: var(--color-text);
 }
 .composer-images {
@@ -8403,11 +8364,7 @@ summary.work-summary:hover {
     background-color 120ms ease,
     border-color 120ms ease,
     color 120ms ease,
-    transform var(--duration-fast) var(--ease-pk);
-}
-.icon-button:active:not(:disabled) {
-  transform: scale(0.97);
-  transition-duration: 60ms;
+    opacity 120ms ease;
 }
 .icon-button:disabled {
   cursor: default;
@@ -8418,7 +8375,8 @@ summary.work-summary:hover {
   color: var(--color-on-ink);
 }
 .prompt-box-home .send-button,
-.prompt-box-project .send-button {
+.prompt-box-project .send-button,
+.prompt-box-project .stop-button {
   width: 30px;
   height: 30px;
   border-radius: 50%;
@@ -8426,26 +8384,17 @@ summary.work-summary:hover {
   background: var(--composer-accent);
   color: var(--color-on-ink);
 }
-.prompt-box-project .stop-button {
-  width: 30px;
-  height: 30px;
-  border-radius: 50%;
-}
 .send-button:hover:not(:disabled) {
   background: var(--color-ink-hover);
 }
 .prompt-box-home .send-button:hover:not(:disabled),
-.prompt-box-project .send-button:hover:not(:disabled) {
+.prompt-box-project .send-button:hover:not(:disabled),
+.prompt-box-project .stop-button:hover:not(:disabled) {
   background: var(--composer-accent-hover);
 }
-.stop-button {
-  border-color: color-mix(in srgb, var(--color-danger) 36%, var(--color-border));
-  background: color-mix(in srgb, var(--color-danger) 10%, var(--color-surface-raised));
-  color: var(--color-danger);
-}
-.stop-button:hover:not(:disabled) {
-  border-color: color-mix(in srgb, var(--color-danger) 54%, var(--color-border));
-  background: color-mix(in srgb, var(--color-danger) 18%, var(--color-surface-raised));
+.send-button:active:not(:disabled),
+.prompt-box-project .stop-button:active:not(:disabled) {
+  opacity: 0.82;
 }
 .model-selector {
   display: inline-flex;
