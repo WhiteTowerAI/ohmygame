@@ -6156,7 +6156,9 @@ button {
   display: flex;
   max-height: min(320px, 48dvh);
   flex-direction: column;
-  overflow: auto;
+  overflow-x: hidden;
+  overflow-y: auto;
+  overscroll-behavior: contain;
   scrollbar-color: var(--scrollbar-thumb) transparent;
   scrollbar-width: thin;
 }
@@ -7878,11 +7880,20 @@ summary.work-summary:hover {
   display: flex;
   max-height: 400px;
   flex-direction: column;
-  padding: var(--space-1);
-  overflow-y: auto;
+  overflow: hidden;
   border-radius: var(--radius-lg);
   background: var(--color-surface-raised);
   box-shadow: var(--shadow-float);
+}
+.composer-context-menu-list {
+  display: flex;
+  flex: 1;
+  min-height: 0;
+  flex-direction: column;
+  padding: var(--space-1);
+  overflow-x: hidden;
+  overflow-y: auto;
+  overscroll-behavior: contain;
   scrollbar-color: var(--scrollbar-thumb) transparent;
   scrollbar-width: thin;
 }
@@ -7947,13 +7958,11 @@ summary.work-summary:hover {
   font-size: var(--text-sm);
 }
 .composer-context-menu-foot {
-  position: sticky;
-  bottom: calc(-1 * var(--space-1));
   display: flex;
   flex: none;
+  flex-wrap: wrap;
   align-items: center;
   gap: 4px;
-  margin: 2px calc(-1 * var(--space-1)) calc(-1 * var(--space-1));
   padding: 6px 12px 8px;
   background: var(--color-surface-raised);
   color: var(--color-text-tertiary);
@@ -8028,6 +8037,7 @@ summary.work-summary:hover {
   min-height: 40px;
 }
 .prompt-box-editor {
+  position: relative;
   display: grid;
   flex: 1;
   min-width: 0;
