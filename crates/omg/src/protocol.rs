@@ -49,6 +49,9 @@ pub struct Entry {
     pub agents: bool,
     /// Set on a model, which `omg gen` reaches: not a command of its own.
     pub provides: Option<String>,
+    /// Previews what it would do unless confirmed (`yes: true` / `--yes`), for public and guarded write entries.
+    #[serde(default)]
+    pub preview: bool,
 }
 
 fn yes() -> bool {
@@ -66,6 +69,11 @@ impl Entry {
     /// Whether agents get it as an MCP tool: not what only a person does, a key to set, or a model.
     pub fn for_agents(&self) -> bool {
         self.agents && self.risk != "secret" && self.provides.is_none()
+    }
+
+    /// Whether the entry previews before acting unless confirmed with `yes` (`--yes`).
+    pub fn previews(&self) -> bool {
+        self.preview || self.risk == "public"
     }
 
     pub fn path(&self) -> String {

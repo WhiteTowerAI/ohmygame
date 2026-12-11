@@ -7,10 +7,13 @@ import path from "node:path";
 import { type Manifest, MAX_ICON_BYTES } from "./manifest.ts";
 import { MAX_ARCHIVE_BYTES } from "./market.ts";
 import { readTemplate } from "../project/templates.ts";
+import { readSkill } from "../skills/library.ts";
 import { pluginFiles } from "./scaffold.ts";
 
-export async function folderProblems(root: string, manifest: Manifest): Promise<{ problems: string[]; files: string[]; bytes: number }> {
+export async function folderProblems(root: string, manifest: Manifest): Promise<{ problems: string[]; files: string[]; bytes: number; templates: number; skills: number }> {
   const problems: string[] = [];
+  let templates = 0;
+  let skills = 0;
   const missing = (file: string) => !existsSync(path.join(root, file));
   if (manifest.entries && missing(manifest.entries)) problems.push(`"entries" names ${manifest.entries}, which isn't there`);
   for (const page of manifest.pages ?? []) if (missing(page.file)) problems.push(`Page ${page.id}'s file ${page.file} isn't there`);
@@ -27,12 +30,16 @@ export async function folderProblems(root: string, manifest: Manifest): Promise<
     else
       for (const item of items) {
         if (!item.isDirectory() || item.name.startsWith(".")) continue;
+        if (field === "templates") templates++;
+        else skills++;
         if (missing(path.join(named, item.name, marker))) problems.push(`${named}/${item.name} has no ${marker}`);
         else if (field === "templates" && !(await readTemplate(path.join(root, named, item.name), item.name)))
           problems.push(`${named}/${item.name}/template.json needs "title" (up to 60 characters) and may have "description" (up to 500), each text or language → text with "en"`);
+        else if (field === "skills" && !readSkill(path.join(root, named, item.name)))
+          problems.push(`${named}/${item.name}/SKILL.md needs YAML front matter (--- ... ---) with "name"`);
       }
   }
   const { files, bytes } = await pluginFiles(root);
   if (bytes > MAX_ARCHIVE_BYTES) problems.push(`Its files come to ${Math.round(bytes / 1024 / 1024)} MB; a plugin can be at most ${MAX_ARCHIVE_BYTES / 1024 / 1024} MB`);
-  return { problems, files, bytes };
+  return { problems, files, bytes, templates, skills };
 }

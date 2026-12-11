@@ -195,7 +195,6 @@ export class PluginProcess {
   #nextRun = 0;
   #idle: NodeJS.Timeout | undefined;
   #stderr = "";
-  #stderrLine = "";
 
   readonly #data: string;
   readonly #project: string | undefined;
@@ -215,32 +214,38 @@ export class PluginProcess {
   entries(): Promise<unknown[]> {
     if (this.#ready) return this.#ready;
     this.#stderr = "";
-    this.#stderrLine = "";
     const project = this.#project ? [`--allow-fs-read=${this.#project}`, `--allow-fs-write=${this.#project}`] : [];
     const child = spawn(process.execPath, ["--permission", `--allow-fs-read=${this.#folder}`, `--allow-fs-read=${this.#data}`, `--allow-fs-write=${this.#data}`, ...project, "--input-type=module", "-e", CHILD, this.#entriesFile, this.#data], {
       // Not its own folder or its data: Windows won't replace or remove a folder a running program works in.
       cwd: os.tmpdir(),
       // Nothing of the engine's environment: no tokens, no keys. Windows' own folder, which Node needs there.
       env: process.platform === "win32" ? { SystemRoot: process.env.SystemRoot } : {},
-      stdio: ["ignore", "ignore", "pipe", "ipc"],
+      stdio: ["ignore", "pipe", "pipe", "ipc"],
       serialization: "advanced",
       windowsHide: true,
     });
     this.#child = child;
-    const flushStderr = () => {
-      const line = this.#stderrLine.trim();
-      this.#stderrLine = "";
-      if (line) this.#onLog?.("error", line);
+    const capture = (stream: NodeJS.ReadableStream, level: "info" | "error", onChunk?: (chunk: string) => void) => {
+      let pending = "";
+      const flush = () => {
+        const line = pending.trim();
+        pending = "";
+        if (line) this.#onLog?.(level, line);
+      };
+      stream.setEncoding("utf8").on("data", (chunk: string) => {
+        onChunk?.(chunk);
+        pending += chunk;
+        const lines = pending.split(/\r?\n/);
+        pending = lines.pop() ?? "";
+        for (const line of lines) if (line.trim()) this.#onLog?.(level, line.trim());
+        if (pending.length > 8192) flush();
+      });
+      stream.on("end", flush);
     };
-    child.stderr!.setEncoding("utf8").on("data", (chunk: string) => {
+    capture(child.stdout!, "info");
+    capture(child.stderr!, "error", (chunk) => {
       this.#stderr = (this.#stderr + chunk).slice(-2000);
-      this.#stderrLine += chunk;
-      const lines = this.#stderrLine.split(/\r?\n/);
-      this.#stderrLine = lines.pop() ?? "";
-      for (const line of lines) if (line.trim()) this.#onLog?.("error", line.trim());
-      if (this.#stderrLine.length > 8192) flushStderr();
     });
-    child.stderr!.on("end", flushStderr);
     const ready = new Promise<unknown[]>((resolve, reject) => {
       const failStartup = (message: string) => {
         clearTimeout(timer);

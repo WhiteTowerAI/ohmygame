@@ -2323,10 +2323,20 @@ describe("omg mcp", () => {
     // Not what only a person does, a key to set, or a model, which `gen_image` reaches.
     for (const name of ["stop", "account_login", "chat_send", "config_set", "provider_key", "codex_image"]) expect(names).not.toContain(name);
     expect(tools.find((tool: { name: string }) => tool.name === "test_publish").inputSchema.properties.yes.type).toBe("boolean");
-
-    // Installing a plugin exposes its commands as MCP tools, and removing it via MCP notifies tools/list_changed.
-    expect(omg("plugin", "add", path.join(root, "plugins/pixel-sprites"), "--yes").code).toBe(0);
+    // Previewed write entries (such as plugin_add) expose yes: true in MCP too: without yes they preview, with yes they run.
+    const pluginAddTool = tools.find((tool: { name: string }) => tool.name === "plugin_add");
+    expect(pluginAddTool.inputSchema.properties.yes.type).toBe("boolean");
+    expect(pluginAddTool.description).toContain("previews unless yes: true");
+    const spriteFolder = path.join(root, "plugins/pixel-sprites");
+    const addPreview = await callTool("plugin_add", { source: spriteFolder });
+    expect(addPreview.isError).toBeUndefined();
+    expect(addPreview.content[0].text).toMatch(/^Preview only, nothing was done:/);
+    // Confirming with yes: true installs the plugin, exposes its commands as MCP tools, and removing it notifies tools/list_changed.
+    const added = await callTool("plugin_add", { source: spriteFolder, yes: true });
+    expect(added.isError).toBeUndefined();
+    expect(notifications).toContain("notifications/tools/list_changed");
     expect((await request("tools/list")).result.tools.map((tool: { name: string }) => tool.name)).toEqual(expect.arrayContaining(["pixel_sprites_search", "pixel_sprites_add"]));
+    notifications.length = 0;
     expect((await callTool("plugin_remove", { name: "pixel-sprites" })).isError).toBeUndefined();
     expect(notifications).toContain("notifications/tools/list_changed");
     expect((await request("tools/list")).result.tools.map((tool: { name: string }) => tool.name)).not.toContain("pixel_sprites_search");
