@@ -7,7 +7,7 @@ import { engine, isLocal, onNewEvents, onResync, type Project, projectClient } f
 import { t, type Words, wordsIn } from "../i18n.ts";
 import { Search, Star, StarBold } from "../icons.ts";
 import { Alert, Button, Empty, Loading, useConfirm, useToast } from "../ui/index.ts";
-import { PluginTile } from "./plugins.tsx";
+import { PluginTile } from "../plugin-tile.tsx";
 
 interface ListedPlugin {
   name: string;
@@ -245,7 +245,9 @@ export function useProjectPluginsPanel(project: Project, onClose: () => void, ac
       })
     : [];
 
-  const toolPlugins = (plugins ?? []).filter((plugin) => !plugin.builtIn && !plugin.disabled && (plugin.projectTool || starredSet.has(plugin.name)));
+  const toolPlugins = (plugins ?? []).filter(
+    (plugin) => !plugin.builtIn && !plugin.disabled && (!project.plugin || plugin.name !== project.pluginInfo?.name) && (plugin.projectTool || starredSet.has(plugin.name)),
+  );
   const starredRows = toolPlugins.filter((plugin) => starredSet.has(plugin.name));
   const unstarredRows = toolPlugins.filter((plugin) => !starredSet.has(plugin.name));
   const lowered = query.trim().toLowerCase();
@@ -273,7 +275,7 @@ export function useProjectPluginsPanel(project: Project, onClose: () => void, ac
     return (
       <div key={plugin.name} className="project-skill-row">
         <button type="button" className="project-skill-open" onClick={() => openPlugin(plugin.name)}>
-          <PluginTile name={plugin.name} icon={plugin.icon} />
+          <PluginTile slug={plugin.name} name={label} icon={plugin.icon} />
           <span className="project-skill-text">
             <strong>{label}</strong>
             <small>{meta}</small>
@@ -331,7 +333,7 @@ export function useProjectPluginsPanel(project: Project, onClose: () => void, ac
             {needed.map((item) => (
               <div key={item.name} className="project-skill-row">
                 <div className="project-skill-open is-static">
-                  <PluginTile name={item.name} icon={item.icon} />
+                  <PluginTile slug={item.name} name={item.title} icon={item.icon} />
                   <span className="project-skill-text">
                     <strong>{item.title}</strong>
                     <small>{t(item.kind === "disabled" ? "projectPlugins.disabledMeta" : "projectPlugins.missingMeta")}</small>

@@ -2223,7 +2223,7 @@ try {
   // Discover: the plugins that come with OhMyGame and those in the index, in OhMyGame's groups; one not installed opens over the page.
   await page.waitForSelector(".plugins-rail-item:has-text('Engines & platforms')");
   // Each with OhMyGame's icon; the one-colour ones on a plate, so they show on dark too.
-  await page.waitForSelector(".plugin-card:has-text('OpenAI') img.plugin-icon-image");
+  await page.waitForSelector(".plugin-card:has-text('ElevenLabs') img.plugin-icon-image");
   if (await page.locator(".plugin-card .plugin-monogram").count()) throw new Error("A plugin in Discover has no icon");
   for (const scheme of ["light", "dark"] as const) {
     await page.emulateMedia({ colorScheme: scheme });
@@ -2237,7 +2237,7 @@ try {
   await page.waitForSelector(".plugins-section[aria-label='Model gateways'] .plugin-card-name:text-is('fal')");
   if ((await page.locator(".plugin-card-name:text-is('fal')").count()) !== 1) throw new Error("AI models lists fal more than once");
   await page.click(".plugins-rail-sections .plugins-rail-item:has-text('Image')");
-  await page.waitForSelector(".plugins-section[aria-label=Image] .plugin-card:has-text('OpenAI')");
+  await page.waitForSelector(".plugins-section[aria-label=Image] .plugin-card:has-text('OpenAI') img.plugin-icon-image");
   if (await page.isVisible(".plugin-card:has-text('ElevenLabs')")) throw new Error("Image lists ElevenLabs");
   // A kind lists the gateways too, after the companies' own.
   const names = await page.locator(".plugins-section[aria-label=Image] .plugin-card-name").allTextContents();
@@ -2271,10 +2271,10 @@ try {
   await page.screenshot({ path: path.join(out, "plugin-add.png") });
   await page.click(".ui-dialog button:has-text('Install')");
   await page.waitForURL(/\/plugins\/notes$/);
-  await page.waitForSelector(".plugin-key-label:has-text('token'):has-text('not set')");
+  await page.waitForSelector(".plugin-key-label:has-text('token') .plugin-key-badge:not(.is-set)");
   await page.fill("input[type=password]", "secret-123");
   await page.click("form.plugin-key button:has-text('Save')");
-  await page.waitForSelector(".plugin-key-label:has-text('token'):has-text('set')");
+  await page.waitForSelector(".plugin-key-label:has-text('token') .plugin-key-badge.is-set");
   if (!omg(["plugin", "config", "notes", "token"]).includes("token is set")) throw new Error("The key wasn't kept");
   if ((await page.content()).includes("secret-123")) throw new Error("The page shows the key");
   await page.click(".plugin-main [role=tab]:has-text('About')");
@@ -2392,23 +2392,27 @@ try {
     throw new Error(`omg plugin shot on a broken page: ${JSON.stringify(broken)}`);
   omg(["plugin", "remove", "tinter", "--yes"]);
   step("Plugins: a plugin made with omg plugin new and linked with omg plugin dev shows its panel, which keeps its greeting, says it for agents and shows anew when its script is saved; omg plugin shot draws it light and dark and reports its script errors and refused calls");
-  // A plugin project, from Plugins › Mine's Create with AI: the Plugin panel in front; once in use, its command runs
-  // from a form made from its schema and its page shows; Publish asks to sign in to GitHub first.
+  // A plugin project, from Plugins › Mine's Create with AI: its own page opens as a first-class Dock panel in front
+  // (auto-linked out of the box), beside the Plugin overview panel where its command runs from a schema form, Stop
+  // using / Use toggles dev linking, Check passes, and Publish asks to sign in to GitHub first.
   const beforePluginProject = page.url();
   await page.goto(new URL("/plugins", page.url()).href);
   await page.click("[role=tab]:has-text('Mine')");
   // No plugin of this person's yet: Mine says so, with Create with AI.
   await page.click("main button:has-text('Create with AI')");
-  await page.waitForSelector(".plugin-builder .plugin-head h1");
-  await page.waitForSelector(".plugin-builder :text('Not in use')");
+  await page.frameLocator(".plugin-preview-frame iframe.plugin-panel").locator("#said[role=status]").waitFor();
   await page.screenshot({ path: path.join(out, "plugin-project-new.png") });
+  await openPanel(page, "Plugin");
+  await page.waitForSelector(".plugin-builder .plugin-head h1");
+  await page.waitForSelector(".plugin-builder :text('In use')");
+  await page.click(".plugin-builder button:has-text('Stop using')");
+  await page.waitForSelector(".plugin-builder :text('Not in use')");
   await page.click(".plugin-builder button:has-text('Use')");
   await page.waitForSelector(".plugin-builder :text('In use')");
   await page.click(".plugin-builder-command button:has-text('Try')");
   await page.fill(".plugin-builder-form input", "Ada");
   await page.click(".plugin-builder-form button:has-text('Run')");
   await page.waitForSelector(".plugin-builder-answer :text('Hello, Ada!')");
-  await page.frameLocator(".plugin-builder-page iframe.plugin-panel").locator("#said[role=status]").waitFor();
   await page.click(".plugin-builder button:has-text('Check')");
   await page.waitForSelector(".plugin-builder :text('Check passed')");
   for (const scheme of ["dark", "light"] as const) {
@@ -2416,6 +2420,10 @@ try {
     await page.waitForTimeout(300);
     await page.screenshot({ path: path.join(out, `plugin-project-${scheme}.png`) });
   }
+  await page.click(".plugin-builder-pages button:has-text('Open panel')");
+  await page.waitForSelector("[role=tab][aria-selected=true]:has-text('My Plugin')");
+  await page.frameLocator(".plugin-preview-frame iframe.plugin-panel").locator("#said[role=status]").waitFor();
+  await openPanel(page, "Plugin");
   await page.click(".plugin-builder button:has-text('Publish')");
   await page.waitForSelector(".ui-dialog :text('Sign in with GitHub')");
   await page.waitForTimeout(300);
@@ -2428,14 +2436,14 @@ try {
   const pluginName = JSON.parse(omg(["plugin", "list", "--json"])).result.data.plugins.find((each: { dev?: boolean }) => each.dev).name as string;
   omg(["plugin", "remove", pluginName, "--yes"]);
   await page.goto(beforePluginProject);
-  step("A plugin project from Plugins › Mine opens on its Plugin panel: in use, its command runs from a form and its page shows; Check passes; Publish asks to sign in (dark, light, phone)");
+  step("A plugin project from Plugins › Mine opens on its first-class Dock page preview beside the Plugin panel: auto-linked, its command runs from a form, Stop using / Use toggles linking, Check passes, and Publish asks to sign in (dark, light, phone)");
 
   {
-    // Mine, as OhMyGame's: the plugin project just made, and Create with AI. Try it: a plugin's request goes into a
-    // new chat's box in the project picked, not sent.
+    // Mine, as OhMyGame's: the plugin project just made (showing its manifest title & description even while unlinked),
+    // and Create with AI. Try it: a plugin's request goes into a new chat's box in the project picked, not sent.
     await page.goto(new URL("/plugins", page.url()).href);
     await page.click("[role=tab]:has-text('Mine')");
-    await page.waitForSelector(".plugins-mine .plugin-card:has-text('Plugin project')");
+    await page.waitForSelector(".plugins-mine .plugin-card:has-text('My Plugin'):has-text('What My Plugin does')");
     await page.waitForSelector(".plugins-mine button:has-text('Create with AI')");
     for (const scheme of ["light", "dark"] as const) {
       await page.emulateMedia({ colorScheme: scheme });
@@ -2745,7 +2753,7 @@ try {
   await order.locator(".sidebar-order-row").first().filter({ hasText: "Notes board" }).waitFor();
   await order.locator(".sidebar-order-row:has-text('Projects')").focus();
   await page.keyboard.press("Alt+ArrowDown");
-  await page.waitForFunction(`[...document.querySelectorAll(".sidebar-order-row")].map((row) => row.textContent).join("|") === "Notes board|Home|Community|Projects|Skills|Plugins"`);
+  await page.waitForFunction(`[...document.querySelectorAll(".sidebar-order-row strong")].map((row) => row.textContent).join("|") === "Notes board|Home|Community|Projects|Skills|Plugins"`);
   for (const scheme of ["light", "dark"] as const) {
     await page.emulateMedia({ colorScheme: scheme });
     await order.scrollIntoViewIfNeeded();
@@ -3443,7 +3451,7 @@ try {
     await writePicture(path.join(work, "first", "art", "hero.png"), { width: 32, height: 32, data: new Uint8Array(32 * 32 * 4).map((_, index) => [79, 160, 120, 255][index % 4]!) });
     await page.click(".project-title-name button.project-name");
     await page.click("[role=menuitem]:has-text('Project settings')");
-    await page.getByRole("button", { name: "Choose a picture" }).click();
+    await page.locator(".project-settings-icon").getByRole("button", { name: "Choose a picture" }).click();
     const picker = page.locator(".ui-dialog:has-text('Choose an icon')");
     await picker.locator("button:has-text('title.png')").waitFor();
     await picker.locator("[role=combobox][aria-label=Project]").click();
@@ -3525,6 +3533,8 @@ try {
     await page.click("[role=menuitem]:has-text('Project settings')");
     const dialog = page.locator(".ui-dialog:has-text('Project settings')");
     const icons = dialog.getByRole("radiogroup", { name: "Default icons" });
+    if ((await icons.getByRole("radio").count()) !== 12) throw new Error("The collapsed library hasn't 12 icons");
+    await dialog.getByRole("button", { name: "More icons" }).click();
     if ((await icons.getByRole("radio").count()) !== 24) throw new Error("The library hasn't 24 icons");
     if (await icons.locator("[aria-checked=true]").count()) throw new Error("A library icon is checked while the project has a picture");
     await icons.getByRole("radio", { name: "Rocket" }).click();
@@ -3797,8 +3807,8 @@ try {
     if (omg(["config", "get", "chat.agent"]) !== "codex") throw new Error("Make default didn't set chat.agent");
     omg(["config", "unset", "chat.agent", "--yes"]);
     await page.locator(".agent-usage-row").first().waitFor();
-    await page.click("[role=switch][aria-label='Show in pickers']");
-    await page.locator("[role=switch][aria-label='Show in pickers'][aria-checked=false]").waitFor();
+    await page.click("[role=switch][aria-label='Show Codex in pickers']");
+    await page.locator("[role=switch][aria-label='Show Codex in pickers'][aria-checked=false]").waitFor();
     if (omg(["config", "get", "chat.hidden"]) !== "codex") throw new Error("Show in pickers didn't set chat.hidden");
     omg(["config", "unset", "chat.hidden", "--yes"]);
     await page.screenshot({ path: path.join(out, "settings-agent-page.png") });

@@ -6,10 +6,11 @@ import { createPortal } from "react-dom";
 import { navigate } from "./app.tsx";
 import { keepChoice, readChoice, useChoice } from "./choices.ts";
 import { copyText } from "./clipboard.ts";
-import { ago, isLocal, isProjectWorking, onNewEvents, onResync, type Project, projectClient, useWorkingProjects } from "./engine.ts";
+import { ago, isLocal, isProjectWorking, onNewEvents, onResync, type Project, projectClient, projectDisplayName, useWorkingProjects } from "./engine.ts";
 import { t } from "./i18n.ts";
-import { Check, Copy, FolderOpen, MessageSquarePlus, Pencil, Pin, Plug, Plus, Spinner, Trash2 } from "./icons.ts";
+import { Check, Copy, FolderOpen, MessageSquarePlus, Pencil, Pin, Plus, Spinner, Trash2 } from "./icons.ts";
 import { finishProjectRename, forgetProjectWithConfirm, RenameProjectDialog } from "./pages/project-menu.tsx";
+import { PluginTile } from "./plugin-tile.tsx";
 import { useProjectAlerts } from "./run-alerts.ts";
 import { ProjectCover, follow, projectPath } from "./shell.tsx";
 import { IconButton, MenuAtPoint, type MenuEntry, useAnchoredPosition, useConfirm, useToast } from "./ui/index.ts";
@@ -616,7 +617,7 @@ export function ProjectNavList({
           data-pinned={pinnedHere ? "true" : undefined}
           data-dragged={dragged ? "" : undefined}
           className={`sidebar-app${here ? " is-active" : ""}${status ? ` has-status is-${status}` : ""}${dropClass}`}
-          aria-label={statusLabel ? `${project.name} (${statusLabel})` : project.name}
+          aria-label={statusLabel ? `${projectDisplayName(project)} (${statusLabel})` : projectDisplayName(project)}
           aria-current={here ? "page" : undefined}
           aria-haspopup="dialog"
           aria-expanded={hovered?.root === project.root}
@@ -632,7 +633,11 @@ export function ProjectNavList({
             setMenu({ project, x: event.clientX, y: event.clientY });
           }}
         >
-          {isPlugin ? <Plug size="md" /> : <ProjectCover project={project} className="sidebar-app-cover" iconSize={18} mark />}
+          {isPlugin ? (
+            <PluginTile size="rail" slug={project.pluginInfo?.name ?? project.name} name={projectDisplayName(project)} icon={project.pluginInfo?.icon} />
+          ) : (
+            <ProjectCover project={project} className="sidebar-app-cover" iconSize={18} mark />
+          )}
           {status ? (
             <span className={`sidebar-app-status is-${status}`} title={statusLabel} aria-hidden="true">
               {status === "working" ? <Spinner size={10} /> : null}
@@ -839,19 +844,21 @@ function ProjectHoverPopover({
   const chats = isCurrent ? chatContext.chats : fetched?.root === project.root ? fetched.chats : undefined;
   const shown = chats?.slice(0, MAX_POPOVER_CHATS);
 
+  const display = projectDisplayName(project);
+
   return createPortal(
     <div
       ref={panelRef}
       className="ui-popover conversation-popover rail-project-popover"
       role="dialog"
-      aria-label={project.name}
+      aria-label={display}
       style={style}
       onPointerEnter={onEnter}
       onPointerLeave={onLeave}
     >
       <div className="rail-popover-head">
         <button type="button" className="rail-popover-title" onClick={onOpenProject}>
-          {project.name}
+          {display}
         </button>
         <div className="rail-popover-actions">
           <IconButton

@@ -336,11 +336,11 @@ function Board({ client, root, phone, onFocus, onSaveStyle, onOpenProjectModels 
     },
     [client],
   );
-  // A provider connected or a default changed: the lists shown are asked for again, kept until the new ones come.
+  // A provider connected, a default changed, or a dev-linked `provides` plugin reloaded: refresh shown model lists.
   useEffect(
     () =>
       onNewEvents((event) => {
-        if (event.type !== "providers.changed") return;
+        if (event.type !== "providers.changed" && event.type !== "plugin.changed" && event.type !== "catalog.changed") return;
         const shown = [...asked.current];
         asked.current.clear();
         for (const media of shown) loadModels(media);
