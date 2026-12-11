@@ -54,7 +54,7 @@ jobs:
           docs='^(docs/|[^/]+\.md$|sdk/[^/]+\.md$|\.github/ISSUE_TEMPLATE/|\.github/[^/]+\.md$)'
           {
             echo "code=$(grep -qvE "$docs" <<<"$changed" && echo true || echo false)"
-            echo "install=$(has "$shared|^apps/desktop/|^install\.ps1$|^scripts/(package|installed-shots|sign)\.ts$|^packages/engine/package\.json$")"
+            echo "install=$(has "$shared|^apps/desktop/|^install\.ps1$|^scripts/(package|installed-shots|sign|setup)\.ts$|^packages/engine/package\.json$")"
             echo "desktop=$(has "$shared|^apps/desktop/|^scripts/desktop\.ts$")"
             echo "bench=$(has "$shared|^crates/omg/|^packages/(protocol|client)/|^scripts/bench")"
             macos=$(has "$shared|^crates/omg/|^apps/desktop/|^install\.sh$|^scripts/(package|sign|desktop|release)\.ts$")
@@ -196,6 +196,47 @@ jobs:
           $global:LASTEXITCODE = 0
           & ([scriptblock]::Create((Get-Content -Raw .\install.ps1))) -Uninstall
           if (Test-Path $env:OMG_INSTALL_DIR) { throw "install.ps1 -Uninstall left $env:OMG_INSTALL_DIR" }
+      - name: Installer (NSIS)
+        shell: bash
+        run: node scripts/setup.ts --package "$RUNNER_TEMP/package/omg-win32-x64" --out "$RUNNER_TEMP/setup"
+      - name: Install and uninstall with the NSIS installer
+        shell: powershell
+        run: |
+          $env:OMG_HOME = "$env:RUNNER_TEMP\omg-setup-home"
+          $setup = (Get-ChildItem "$env:RUNNER_TEMP\setup\OhMyGame-*-win-x64-setup.exe").FullName
+          $version = (Get-Content "$env:RUNNER_TEMP\package\omg-win32-x64\lib\omg\VERSION").Trim()
+          $dir = "$env:LOCALAPPDATA\OhMyGame"
+          $key = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\OhMyGame"
+          $p = Start-Process -FilePath $setup -ArgumentList "/S /NS /D=$dir" -Wait -PassThru
+          if ($p.ExitCode -ne 0) { throw "installer exited $($p.ExitCode)" }
+          foreach ($rel in @("ohmygame-desktop.exe", "bin\omg.exe", "bin\ohmygame.cmd", "lib\omg\node.exe", "uninstall.exe")) {
+            if (-not (Test-Path (Join-Path $dir $rel))) { throw "missing $rel" }
+          }
+          $reg = Get-ItemProperty $key -ErrorAction Stop
+          if ($reg.DisplayVersion -ne $version) { throw "Apps version $($reg.DisplayVersion) != $version" }
+          $binDir = Join-Path $dir "bin"
+          $pathVal = [Environment]::GetEnvironmentVariable("Path", "User")
+          if (($pathVal -split ';') -notcontains $binDir) { throw "User PATH missing $binDir" }
+          $out = & (Join-Path $binDir "omg.exe") --version
+          if ($out -notmatch [regex]::Escape($version)) { throw "omg --version gave $out" }
+          $aliasOut = & (Join-Path $binDir "ohmygame.cmd") --version
+          if ($aliasOut -notmatch [regex]::Escape($version)) { throw "ohmygame.cmd --version gave $aliasOut" }
+          $u = Start-Process -FilePath (Join-Path $dir "uninstall.exe") -ArgumentList "/S" -Wait -PassThru
+          if ($u.ExitCode -ne 0) { throw "uninstaller exited $($u.ExitCode)" }
+          # NSIS uninstaller runs a temp copy and returns immediately; wait up to 30s for removal.
+          $deadline = (Get-Date).AddSeconds(30)
+          while ((Get-Date) -lt $deadline -and ((Test-Path $dir) -or (Test-Path $key))) { Start-Sleep -Milliseconds 250 }
+          if (Test-Path $dir) { throw "uninstaller left $dir" }
+          if (Test-Path $key) { throw "uninstaller left $key" }
+          $pathAfter = [Environment]::GetEnvironmentVariable("Path", "User")
+          if (($pathAfter -split ';') -contains $binDir) { throw "uninstaller left $binDir in User PATH" }
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: omg-windows-x64-setup
+          path: |
+            ${{ runner.temp }}/setup/OhMyGame-*-win-x64-setup.exe
+            ${{ runner.temp }}/setup/OhMyGame-*-win-x64-setup.exe.sha256
+          if-no-files-found: error
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: omg-windows-x64

@@ -89,7 +89,8 @@ the package by hand.
 4. Tag the merged `main` commit `v<version>` and push the tag. The
    [release workflow](../.github/workflows/release.yml) checks that the tag
    names the engine's and the CLI's version, packages macOS (arm64 and x64,
-   with the app), Linux (arm64 and x64), and Windows (x64), and puts them,
+   with the app), Linux (arm64 and x64), and Windows (x64, plus the NSIS
+   installer `OhMyGame-<version>-win-x64-setup.exe`), and puts them,
    `install.sh`, `install.ps1`, and `SHA256SUMS` on a draft release, and copies
    them to the mirror's `desktop/omg/v<version>/` on R2. Publish the release
    (not as a pre-release, and as the latest): the workflow then copies that

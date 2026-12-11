@@ -8,6 +8,7 @@ import path from "node:path";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } from "vitest";
 import { TAR } from "../packages/engine/src/core/process.ts";
 import { ENGINE_VERSION } from "../packages/engine/src/core/version.ts";
+import { tauriBundleConfig } from "../scripts/setup.ts";
 import { type Ran, signMac } from "../scripts/sign.ts";
 
 const script = path.resolve(import.meta.dirname, "../install.sh");
@@ -196,6 +197,52 @@ describe.runIf(process.platform === "win32")("install.ps1", () => {
     expect(existsSync(old)).toBe(false);
     expect(existsSync(path.join(temp, "Programs", "OhMyGame.lnk"))).toBe(false);
   }, 120_000);
+});
+
+describe("Windows NSIS installer builder (scripts/setup.ts)", () => {
+  test("builds the Tauri v2 NSIS bundle config mapping bin/omg.exe, lib/omg, hooks, and optional signing", () => {
+    const pkg = path.join(temp, "omg-win32-x64");
+    const cfg = tauriBundleConfig({ packageDir: pkg, version: "0.2.0", signCmd: "signtool sign %1" }) as {
+      version: string;
+      bundle: {
+        active: boolean;
+        targets: string[];
+        resources: Record<string, string>;
+        windows: { signCommand?: string; nsis: { installMode: string; languages: string[]; installerIcon: string; installerHooks: string } };
+      };
+    };
+    expect(cfg.version).toBe("0.2.0");
+    expect(cfg.bundle.active).toBe(true);
+    expect(cfg.bundle.targets).toEqual(["nsis"]);
+    expect(cfg.bundle.resources).toEqual({
+      [path.join(pkg, "bin", "omg.exe")]: "bin/omg.exe",
+      [path.join(pkg, "lib", "omg")]: "lib/omg",
+    });
+    expect(cfg.bundle.windows.signCommand).toBe("signtool sign %1");
+    expect(cfg.bundle.windows.nsis).toEqual({
+      installMode: "currentUser",
+      languages: ["English", "SimpChinese"],
+      installerIcon: "icons/setup.ico",
+      installerHooks: "nsis/hooks.nsh",
+    });
+  });
+
+  test("release collect checks the Windows setup installer when win32-x64 is collected, while keeping install.ps1", () => {
+    const release = (...args: string[]) => spawnSync(process.execPath, [path.resolve(import.meta.dirname, "../scripts/release.ts"), "collect", downloads, ...args], { encoding: "utf8" });
+    const tag = `v${ENGINE_VERSION}`;
+    const archive = path.join(downloads, "omg-win32-x64.tar.gz");
+    writeFileSync(archive, "archive");
+    writeFileSync(`${archive}.sha256`, `${createHash("sha256").update("archive").digest("hex")}  omg-win32-x64.tar.gz\n`);
+    writeFileSync(path.join(downloads, "omg-win32-x64.version"), `${ENGINE_VERSION}\n`);
+    expect(release("--tag", tag, "--platforms", "win32-x64")).toMatchObject({ status: 1, stderr: expect.stringContaining(`OhMyGame-${ENGINE_VERSION}-win-x64-setup.exe`) });
+
+    const setup = `OhMyGame-${ENGINE_VERSION}-win-x64-setup.exe`;
+    writeFileSync(path.join(downloads, setup), "setup-exe");
+    writeFileSync(path.join(downloads, `${setup}.sha256`), `${createHash("sha256").update("setup-exe").digest("hex")}  ${setup}\n`);
+    expect(release("--tag", tag, "--platforms", "win32-x64")).toMatchObject({ status: 0, stdout: `${downloads}: 1 package of ${ENGINE_VERSION}, ${setup}, install.sh, install.ps1 and SHA256SUMS\n` });
+    const sums = readFileSync(path.join(downloads, "SHA256SUMS"), "utf8").trim().split("\n");
+    expect(sums.map((line) => line.split("  ")[1])).toEqual(["omg-win32-x64.tar.gz", setup, "install.sh", "install.ps1"]);
+  });
 });
 
 describe.skipIf(process.platform === "win32")("scripts/release.ts collect, what the Release workflow puts on a Release", () => {

@@ -9,7 +9,7 @@ import path from "node:path";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import { EngineClient } from "../packages/client/src/index.ts";
 import { startEngine } from "../packages/engine/src/index.ts";
-import { applyUpdate, installStaged, newer, newest, packageName, stageUpdate } from "../packages/engine/src/update/module.ts";
+import { applyUpdate, bySetup, findStaged, installStaged, newer, newest, packageName, setupName, setupUpdateArgs, stageUpdate } from "../packages/engine/src/update/module.ts";
 import { TAR } from "../packages/engine/src/core/process.ts";
 
 let temp: string;
@@ -122,6 +122,51 @@ describe("applying an update", () => {
     }
     await expect(applyUpdate(root, "http://downloads.example.test")).rejects.toMatchObject({ message: "Updates download over HTTPS, not http://downloads.example.test." });
     await expect(newest(["http://downloads.example.test"])).rejects.toMatchObject({ message: "Updates download over HTTPS, not http://downloads.example.test." });
+  });
+
+  test("Windows NSIS update arguments keep /D= last and unquoted and toggle post-update restart", () => {
+    expect(setupName("0.2.0")).toBe("OhMyGame-0.2.0-win-x64-setup.exe");
+    expect(setupUpdateArgs("C:\\Users\\demo\\AppData\\Local\\OhMyGame", { afterPid: 4242, restart: true })).toEqual([
+      "/S",
+      "/UPDATE",
+      "/NS",
+      "/AFTER=4242",
+      "/RESTART",
+      "/D=C:\\Users\\demo\\AppData\\Local\\OhMyGame",
+    ]);
+    expect(setupUpdateArgs("C:\\Users\\demo\\AppData\\Local\\OhMyGame", { afterPid: 4242, restart: false })).toEqual([
+      "/S",
+      "/UPDATE",
+      "/NS",
+      "/AFTER=4242",
+      "/D=C:\\Users\\demo\\AppData\\Local\\OhMyGame",
+    ]);
+  });
+
+  test.runIf(process.platform === "win32")("an install Windows' NSIS installer made downloads and verifies the setup .exe into temp", async () => {
+    writeFileSync(path.join(root, "uninstall.exe"), "");
+    expect(bySetup(root)).toBe(true);
+    const offer = (bytes: string, damage = false) => {
+      publish("0.2.0");
+      writeFileSync(path.join(release, setupName("0.2.0")), bytes);
+      const sha = createHash("sha256").update(bytes).digest("hex");
+      writeFileSync(path.join(release, `${setupName("0.2.0")}.sha256`), `${damage ? "0".repeat(64) : sha}  ${setupName("0.2.0")}\n`);
+    };
+    offer("the installer", true);
+    await expect(stageUpdate(root, release)).rejects.toMatchObject({ code: "failed", message: expect.stringContaining("SHA-256 doesn't match") });
+    offer("the installer");
+    const staged = await stageUpdate(root, release);
+    try {
+      expect(staged.version).toBe("0.2.0");
+      expect(path.dirname(staged.folder)).toBe(path.join(os.tmpdir(), "OhMyGame Update"));
+      expect(readFileSync(path.join(staged.folder, "setup.exe"), "utf8")).toBe("the installer");
+      expect(findStaged(root)).toEqual(staged);
+      // Nothing beside the install changed yet.
+      expect(readFileSync(path.join(root, "lib", "omg", "VERSION"), "utf8")).toBe("0.1.0\n");
+      expect(readdirSync(path.dirname(root))).toEqual(["omg"]);
+    } finally {
+      rmSync(staged.folder, { recursive: true, force: true });
+    }
   });
 });
 

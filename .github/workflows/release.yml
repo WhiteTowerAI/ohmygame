@@ -103,6 +103,14 @@ jobs:
             ${{ runner.temp }}/release/omg-${{ matrix.platform }}.tar.gz.sha256
             ${{ runner.temp }}/release/omg-${{ matrix.platform }}.version
           if-no-files-found: error
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: matrix.platform == 'win32-x64'
+        with:
+          name: omg-win32-x64-setup
+          path: |
+            ${{ runner.temp }}/release/OhMyGame-*-win-x64-setup.exe
+            ${{ runner.temp }}/release/OhMyGame-*-win-x64-setup.exe.sha256
+          if-no-files-found: error
 
   release:
     if: github.event_name == 'push'
