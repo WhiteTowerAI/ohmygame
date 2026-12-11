@@ -65,6 +65,82 @@ class OmgPage extends OmgElement {
   }
 }
 
+/** Whether a slot has at least one non-hidden element or non-blank text node assigned. */
+function visibleSlot(slot) {
+  return slot
+    .assignedNodes({ flatten: true })
+    .some((node) => (node.nodeType === Node.ELEMENT_NODE && !/** @type {HTMLElement} */ (node).hidden) || (node.nodeType === Node.TEXT_NODE && node.textContent.trim()));
+}
+
+/**
+ * `<omg-panel flush>`: a full-height tool or browser panel shell with an
+ * edge-to-edge sticky top toolbar (`slot="header"`), an independently scrolling
+ * main region, and an optional docked bottom detail/action bar (`slot="footer"`).
+ * Use `<omg-panel>` for interactive project dock panels (400–520px wide) and
+ * `<omg-page>` for document or multi-step setup views.
+ *
+ * @attr {boolean} flush - Removes padding around the scrollable body, for edge-to-edge lists or custom grids.
+ * @slot header - Sticky top toolbar controls (`omg-input` grows to fill; selects, segments and buttons keep intrinsic width).
+ * @slot - The scrollable main content.
+ * @slot footer - Optional docked bottom detail drawer or status bar; hidden automatically when empty or when its slotted child is `[hidden]`.
+ * @part header - The sticky top toolbar.
+ * @part body - The scrollable content region.
+ * @part footer - The docked bottom region.
+ */
+class OmgPanel extends OmgElement {
+  static styles = [
+    css(`
+      :host {
+        display: flex; flex-direction: column; width: 100%; height: 100vh; height: 100dvh; min-height: 0;
+        background: var(--color-surface); color: var(--color-text); font-size: var(--text-sm);
+      }
+      .header {
+        flex: none; display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2);
+        padding: var(--space-3); border-bottom: 1px solid var(--color-border); background: var(--color-surface);
+      }
+      ::slotted(omg-input[slot="header"]) { flex: 1 1 140px; }
+      ::slotted(omg-select[slot="header"]),
+      ::slotted(omg-segmented[slot="header"]),
+      ::slotted(omg-button[slot="header"]),
+      ::slotted(omg-command-button[slot="header"]) { flex: none; width: auto; }
+      .body { flex: 1; min-height: 0; overflow: auto; padding: var(--space-3); display: flex; flex-direction: column; gap: var(--space-3); }
+      :host([flush]) .body { padding: 0; gap: 0; }
+      .footer {
+        flex: none; display: flex; flex-direction: column; gap: var(--space-2);
+        padding: var(--space-3); border-top: 1px solid var(--color-border);
+        background: var(--color-surface-raised, var(--color-surface));
+      }
+    `),
+  ];
+  static template = `
+    <header class="header" part="header"><slot name="header"></slot></header>
+    <div class="body" part="body"><slot></slot></div>
+    <footer class="footer" part="footer"><slot name="footer"></slot></footer>`;
+
+  #observer = new MutationObserver((records) => {
+    if (records.some((record) => (record.type === "childList" ? record.target === this : record.target.parentElement === this))) this.update();
+  });
+
+  constructor() {
+    super();
+    this.shadowRoot.addEventListener("slotchange", () => this.update());
+  }
+
+  connectedCallback() {
+    this.#observer.observe(this, { childList: true, attributes: true, attributeFilter: ["hidden", "slot"], subtree: true });
+    super.connectedCallback();
+  }
+
+  disconnectedCallback() {
+    this.#observer.disconnect();
+  }
+
+  update() {
+    this.part("header").hidden = !visibleSlot(this.shadowRoot.querySelector('slot[name="header"]'));
+    this.part("footer").hidden = !visibleSlot(this.shadowRoot.querySelector('slot[name="footer"]'));
+  }
+}
+
 /**
  * `<omg-section heading description>`: a titled group of content. Slots:
  * `actions` beside the heading, and the section's content.
@@ -87,7 +163,7 @@ class OmgSection extends OmgElement {
       :host { display: block; }
       section { display: flex; flex-direction: column; gap: var(--space-3); }
       .heading { font-size: var(--text-md); }
-      .body { display: flex; flex-direction: column; gap: var(--space-4); }
+      .body { display: flex; flex-direction: column; gap: var(--space-3); }
     `),
   ];
   static template = `
@@ -199,7 +275,7 @@ function positive(element, name) {
  * `<omg-grid min columns gap>`: lays its children out in equal columns, as many
  * as fit at `min` pixels wide each, or exactly `columns`.
  *
- * @attr {number} min - The narrowest a column gets, in pixels; 240 by default.
+ * @attr {number} min - The narrowest a column gets, in pixels; 150 by default.
  * @attr {number} columns - A fixed number of columns, in place of as many as fit.
  * @attr {"0" | "1" | "2" | "3" | "4" | "6"} gap - A space token; 3 by default.
  * @slot - The children.
@@ -210,7 +286,7 @@ class OmgGrid extends OmgElement {
   static styles = [
     css(`
       :host { display: block; min-width: 0; }
-      .grid { display: grid; gap: var(--space-4); grid-template-columns: var(--_columns); }
+      .grid { display: grid; gap: var(--space-3); grid-template-columns: var(--_columns); }
       :host([gap="0"]) .grid { gap: 0; }
       ${SPACES.map((step) => `:host([gap="${step}"]) .grid { gap: var(--space-${step}); }`).join("\n")}
     `),
@@ -221,7 +297,7 @@ class OmgGrid extends OmgElement {
     const columns = positive(this, "columns");
     this.part("grid").style.setProperty(
       "--_columns",
-      columns ? `repeat(${Math.floor(columns) || 1}, minmax(0, 1fr))` : `repeat(auto-fill, minmax(min(${positive(this, "min") ?? 240}px, 100%), 1fr))`,
+      columns ? `repeat(${Math.floor(columns) || 1}, minmax(0, 1fr))` : `repeat(auto-fill, minmax(min(${positive(this, "min") ?? 150}px, 100%), 1fr))`,
     );
   }
 }
@@ -292,9 +368,13 @@ class OmgCard extends OmgTextWatcher {
   static styles = [
     HEADING,
     css(`
-      :host { display: flex; flex-direction: column; gap: var(--space-3); min-width: 0; padding: var(--space-4); border-radius: var(--radius-lg); background: var(--color-surface-raised); }
+      :host {
+        display: flex; flex-direction: column; gap: var(--space-3); min-width: 0;
+        padding: var(--space-3); border-radius: var(--radius-md); background: var(--color-surface-raised);
+        box-shadow: inset 0 0 0 1px var(--color-hairline, var(--color-border));
+      }
       .heading { font-size: var(--text-md); }
-      .body { display: flex; flex-direction: column; gap: var(--space-4); }
+      .body { display: flex; flex-direction: column; gap: var(--space-3); }
     `),
   ];
   static template = `
@@ -437,6 +517,7 @@ class OmgPath extends OmgElement {
 }
 
 define("omg-page", OmgPage);
+define("omg-panel", OmgPanel);
 define("omg-section", OmgSection);
 define("omg-stack", OmgStack);
 define("omg-empty", OmgEmpty);

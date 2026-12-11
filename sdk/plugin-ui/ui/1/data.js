@@ -5,6 +5,7 @@ import {
   text,
   activeElement,
   containsFocus,
+  uiText,
 } from "./base.js";
 
 /**
@@ -144,7 +145,7 @@ class OmgTable extends OmgElement {
       this.part("empty"),
       this.#rows.length || this.hasAttribute("loading")
         ? ""
-        : this.getAttribute("empty-label") || "No data",
+        : this.getAttribute("empty-label") || uiText(this.ownerDocument, "noData"),
     );
   }
 }
@@ -216,12 +217,12 @@ class OmgPagination extends OmgElement {
     const [page, pages] = this.#range();
     this.shadowRoot
       .querySelector("nav")
-      .setAttribute("aria-label", this.getAttribute("label") || "Pagination");
+      .setAttribute("aria-label", this.getAttribute("label") || uiText(this.ownerDocument, "pagination"));
     text(
       this.part("previous"),
-      this.getAttribute("previous-label") || "Previous",
+      this.getAttribute("previous-label") || uiText(this.ownerDocument, "previous"),
     );
-    text(this.part("next"), this.getAttribute("next-label") || "Next");
+    text(this.part("next"), this.getAttribute("next-label") || uiText(this.ownerDocument, "next"));
     text(this.part("status"), `${page} / ${pages}`);
     this.part("previous").setAttribute(
       "aria-disabled",

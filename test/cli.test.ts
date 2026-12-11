@@ -1026,7 +1026,7 @@ describe("with the engine", () => {
     const inGame = (...args: string[]) => run({ home: makerHome, cwd: game, env }, args);
     const tokenless = (result: { stdout: string; stderr: string }) => expect(`${result.stdout}${result.stderr}`).not.toContain("SECRET-TOKEN");
     try {
-      expect(maker("plugin", "add", path.join(root, "plugins/taptap-maker"), "--yes").stdout).toContain("Installed taptap-maker 0.1.0: 10 entries");
+      expect(maker("plugin", "add", path.join(root, "plugins/taptap-maker"), "--yes").stdout).toContain("Installed taptap-maker 0.1.1: 10 entries");
       expect(maker("new", "lantern", "--kind", "general").code).toBe(0);
       expect(inGame("taptap-maker", "status").stdout).toContain("Maker's tools aren't prepared yet");
       expect(inGame("taptap-maker", "tools").stderr).toContain("omg taptap-maker prepare");

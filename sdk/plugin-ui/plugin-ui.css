@@ -1,9 +1,8 @@
 /* OhMyGame plugin page styles, built on the app's design tokens
-   (src/renderer/ui/tokens.css). When the page connects, and whenever the
-   theme changes, the app sets each token in PAGE_TOKENS
-   (src/renderer/plugin-frame.tsx) on :root. Until then these defaults, the
-   app's own, keep the page readable. The page's root is transparent, so the
-   panel's surface shows through it. */
+   (apps/web/src/ui/tokens.css). When the page loads, and whenever the theme or
+   palette changes, the host sets each token on :root (apps/web/src/pages/plugin-panel.tsx).
+   Until then these defaults keep the page readable. The page's root is
+   transparent, so the panel's surface shows through it. */
 :root {
   --gray-0: #141414;
   --gray-1: #181818;
@@ -36,15 +35,19 @@
   --color-stage: var(--gray-1);
   --color-surface: var(--gray-2);
   --color-surface-raised: var(--gray-3);
+  --color-fill: var(--gray-3);
   --color-hover: var(--gray-4);
   --color-selected: var(--gray-5);
   --color-border: var(--gray-5);
   --color-border-strong: var(--gray-6);
+  --color-hairline: rgb(255 255 255 / 7%);
+  --color-segment: var(--gray-6);
   --color-text: var(--gray-12);
   --color-text-secondary: var(--gray-9);
   --color-text-tertiary: var(--gray-8);
   --color-ink: var(--gray-12);
   --color-on-ink: var(--gray-0);
+  --color-link: #7cb5ff;
   --color-focus: color-mix(in srgb, var(--gray-12) 70%, transparent);
   --color-control-thumb: var(--gray-12);
   --scrollbar-thumb: rgb(255 255 255 / 10%);
@@ -53,6 +56,8 @@
   --color-danger: var(--hue-danger);
   --color-warning: var(--hue-warning);
   --shadow-hairline: 0 0 0 1px var(--color-border);
+  --shadow-segment: 0 1px 2px rgb(0 0 0 / 30%);
+  --shadow-surface: 0 0 0 0.5px rgb(255 255 255 / 7%), 0 1px 2px rgb(0 0 0 / 28%), 0 8px 24px -6px rgb(0 0 0 / 36%);
   --shadow-float: 0 -0.5px 0 rgb(255 255 255 / 6%), 0 0 0 0.5px rgb(255 255 255 / 12%), 0 2px 4px -2px rgb(0 0 0 / 30%), 0 8px 24px rgb(0 0 0 / 30%);
   --font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Microsoft YaHei", "Segoe UI", sans-serif;
   --font-mono: ui-monospace, "SF Mono", "JetBrains Mono", Menlo, Consolas, monospace;
@@ -107,17 +112,20 @@
   --hue-warning: #a8771f;
   --color-focus: color-mix(in srgb, var(--gray-12) 70%, transparent);
   --color-control-thumb: #ffffff;
+  --color-link: #2563eb;
+  --color-segment: var(--gray-2);
   --scrollbar-thumb: rgb(0 0 0 / 10%);
   --scrollbar-thumb-hover: rgb(0 0 0 / 18%);
+  --shadow-segment: 0 1px 2px rgb(0 0 0 / 8%), 0 0 0 0.5px rgb(0 0 0 / 6%);
+  --shadow-surface: 0 0 0 0.5px rgb(0 0 0 / 4%), 0 1px 2px rgb(0 0 0 / 4%), 0 6px 20px -4px rgb(0 0 0 / 6%);
   --shadow-float: 0 0 0 0.5px rgb(0 0 0 / 12%), 0 2px 4px -2px rgb(0 0 0 / 6%), 0 8px 24px rgb(0 0 0 / 6%);
   --color-hover: rgb(0 0 0 / 4%);
   --color-selected: rgb(0 0 0 / 6%);
   --color-border: rgb(0 0 0 / 10%);
   --color-border-strong: rgb(0 0 0 / 16%);
+  --color-hairline: rgb(0 0 0 / 7%);
   color-scheme: light;
 }
-/* Keep page width stable when tabs or disclosures change its scroll height. */
-html { scrollbar-gutter: stable; }
 * { box-sizing: border-box; }
 /* Match OhMyGame's thin transparent-track scrollbars without setting scrollbar-width on WebKit, which would override ::-webkit-scrollbar. */
 *::-webkit-scrollbar { width: 8px; height: 8px; }
@@ -131,15 +139,20 @@ body { margin: 0; padding: var(--space-4); }
 @media (min-width: 720px) {
   body { padding: var(--space-6); }
 }
+html:has(> body > omg-panel) { height: 100%; }
+body:has(> omg-panel) { height: 100%; padding: 0; overflow: hidden; }
 :focus-visible { outline: var(--_omg-focus-ring, 2px solid var(--color-focus)); outline-offset: 2px; }
 
 .omg-row { display: flex; align-items: center; gap: var(--space-2); min-height: 32px; }
 .omg-row + .omg-row { border-top: 1px solid var(--color-border); }
 .omg-muted { color: var(--color-text-secondary); }
+.omg-kv { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 6px var(--space-4); margin: 0; font-size: var(--text-sm); }
+.omg-kv > dt { color: var(--color-text-secondary); }
+.omg-kv > dd { margin: 0; overflow-wrap: anywhere; }
 
 /* Filled, no outline, as the app's buttons: secondary is a step up from the
    surface, primary is ink. */
-a { color: var(--omg-accent, var(--color-accent)); }
+a { color: var(--omg-accent, var(--color-link, var(--color-accent))); }
 
 .omg-button {
   display: inline-flex; align-items: center; justify-content: center; gap: var(--space-1);

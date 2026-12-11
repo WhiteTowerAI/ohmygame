@@ -32,6 +32,27 @@
               }
             },
             {
+              "name": "full",
+              "description": "Stretches to 100% width of its container.",
+              "type": {
+                "text": "boolean"
+              }
+            },
+            {
+              "name": "icon",
+              "description": "Square icon button (32×32, or 26×26 when `size=\"sm\"`).",
+              "type": {
+                "text": "boolean"
+              }
+            },
+            {
+              "name": "size",
+              "description": "Medium (32px) by default; `sm` is 26px for compact toolbars and rows.",
+              "type": {
+                "text": "\"md\" | \"sm\""
+              }
+            },
+            {
               "name": "variant",
               "description": "Secondary by default.",
               "type": {
@@ -2399,6 +2420,57 @@
             {
               "name": "heading",
               "description": "The title."
+            }
+          ],
+          "cssProperties": []
+        },
+        {
+          "kind": "class",
+          "name": "OmgPanel",
+          "tagName": "omg-panel",
+          "customElement": true,
+          "description": "`<omg-panel flush>`: a full-height tool or browser panel shell with an edge-to-edge sticky top toolbar (`slot=\"header\"`), an independently scrolling main region, and an optional docked bottom detail/action bar (`slot=\"footer\"`).",
+          "superclass": {
+            "name": "HTMLElement",
+            "package": "global:"
+          },
+          "attributes": [
+            {
+              "name": "flush",
+              "description": "Removes padding around the scrollable body, for edge-to-edge lists or custom grids.",
+              "type": {
+                "text": "boolean"
+              }
+            }
+          ],
+          "members": [],
+          "events": [],
+          "slots": [
+            {
+              "name": "header",
+              "description": "Sticky top toolbar controls."
+            },
+            {
+              "name": "",
+              "description": "The scrollable main content."
+            },
+            {
+              "name": "footer",
+              "description": "Optional docked bottom detail drawer or status bar; hidden automatically when empty or `[hidden]`."
+            }
+          ],
+          "cssParts": [
+            {
+              "name": "header",
+              "description": "The sticky top toolbar."
+            },
+            {
+              "name": "body",
+              "description": "The scrollable content region."
+            },
+            {
+              "name": "footer",
+              "description": "The docked bottom region."
             }
           ],
           "cssProperties": []

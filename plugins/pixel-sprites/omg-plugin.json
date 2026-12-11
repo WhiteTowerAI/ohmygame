@@ -1,7 +1,7 @@
 {
   "name": "pixel-sprites",
   "displayName": {"en": "Pixel Sprites", "zh-CN": "像素精灵"},
-  "version": "0.1.3",
+  "version": "0.1.4",
   "description": {"en": "Search 1.4 million AI-generated 16×16 pixel sprites (CC0) and add them to the project", "zh-CN": "搜索 140 万个 AI 生成的 16×16 像素精灵（CC0），加入项目"},
   "try": [{"en": "Find pixel sprites for a sword, a shield and a potion and add them to the project.", "zh-CN": "找剑、盾和药水的像素精灵，加到项目里。"}],
   "icon": "assets/icon.svg",

@@ -1,6 +1,6 @@
 // Forms: what a person fills in. Each control is a native one in the app's
 // look, and carries its own label, hint and error.
-import { OmgElement, css, define, text } from "./base.js";
+import { OmgElement, css, define, text, uiText } from "./base.js";
 import { Floating, FLOATING } from "./floating.js";
 
 const FIELD = css(`
@@ -141,9 +141,10 @@ class OmgTextField extends OmgField {
 }
 
 /**
- * `<omg-input label value type placeholder hint error>`: one line of text.
+ * `<omg-input label value type size placeholder hint error>`: one line of text.
  *
  * @attr {"text" | "search" | "password" | "number" | "email" | "url"} type - What it holds; text by default.
+ * @attr {"md" | "sm"} size - Medium (32px) by default; `sm` is 26px.
  * @attr {number} min - Minimum for type=number; native validation does not clamp typed text.
  * @attr {number} max - Maximum for type=number.
  * @attr {number | "any"} step - Numeric increment; native default is 1.
@@ -153,7 +154,7 @@ class OmgTextField extends OmgField {
 class OmgInput extends OmgTextField {
   static observedAttributes = [...OmgTextField.observedAttributes, "type", "min", "max", "step"];
   static control = "input";
-  static styles = [...OmgTextField.styles, css(`input { height: 32px; }`)];
+  static styles = [...OmgTextField.styles, css(`input { height: 32px; } :host([size="sm"]) input { height: 26px; font-size: var(--text-sm); border-radius: var(--radius-sm); }`)];
   static template = field(`<input class="box" part="input" />`);
 
   update() {
@@ -321,10 +322,11 @@ class OmgChoice extends OmgField {
 }
 
 /**
- * `<omg-select label value hint error disabled>` with `<option>` children: the
+ * `<omg-select label value size hint error disabled>` with `<option>` children: the
  * app's dropdown. Uses a custom popover listbox so WebKit and Chromium render
  * the same panel-styled menu instead of falling back to OS-native popups.
  *
+ * @attr {"md" | "sm"} size - Medium (32px) by default; `sm` is 26px.
  * @part select - The trigger button.
  * @part value - The chosen option's label.
  * @part panel - Floating list surface.
@@ -338,11 +340,11 @@ class OmgSelect extends OmgChoice {
     BOX,
     FLOATING,
     css(`
-      :host { display: inline-flex; min-width: 0; }
       .trigger {
         height: 32px; display: inline-flex; align-items: center; justify-content: space-between; gap: var(--space-2);
         cursor: pointer; text-align: left; white-space: nowrap; user-select: none; -webkit-user-select: none;
       }
+      :host([size="sm"]) .trigger { height: 26px; font-size: var(--text-sm); border-radius: var(--radius-sm); }
       .value { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
       .caret {
         flex: none; width: 6px; height: 6px; margin: -2px 2px 0 0; rotate: 45deg;
@@ -622,13 +624,13 @@ class OmgSegmented extends OmgRadioChoice {
     FIELD,
     css(`
       :host { align-items: flex-start; }
-      .segments { display: inline-flex; max-width: 100%; overflow-x: auto; scrollbar-width: none; gap: 2px; padding: 3px; border-radius: var(--radius-md); background: var(--color-hover); }
+      .segments { display: inline-flex; max-width: 100%; overflow-x: auto; scrollbar-width: none; gap: 2px; padding: 3px; border-radius: var(--radius-md); background: var(--color-fill, var(--color-hover)); }
       label.choice {
         position: relative; display: inline-flex; align-items: center; height: 26px; padding: 0 10px; border-radius: var(--radius-sm);
         color: var(--color-text-secondary); white-space: nowrap; cursor: pointer; transition: background var(--duration-fast), color var(--duration-fast);
       }
       label.choice:hover { color: var(--color-text); }
-      label.choice:has(:checked) { background: var(--color-surface-raised); box-shadow: var(--shadow-hairline); color: var(--color-text); font-weight: var(--weight-medium); }
+      label.choice:has(:checked) { background: var(--color-segment, var(--color-surface)); box-shadow: var(--shadow-segment, var(--shadow-hairline)); color: var(--color-text); font-weight: var(--weight-medium); }
       label.choice:has(:focus-visible) { outline: var(--_omg-focus-ring, 2px solid var(--color-focus)); outline-offset: -2px; }
       label.choice:has(:disabled) { opacity: 0.4; cursor: default; }
       input { position: absolute; inset: 0; margin: 0; opacity: 0; cursor: inherit; }
@@ -850,7 +852,7 @@ class OmgCombobox extends OmgChoice {
     }));
     this.part("options").setAttribute("aria-label", this.getAttribute("label") || this.getAttribute("aria-label") || "");
     this.part("options").setAttribute("aria-busy", String(this.hasAttribute("loading")));
-    text(this.part("status"), this.hasAttribute("loading") ? this.getAttribute("loading-label") || "Loading…" : !this.#filtered.length ? this.getAttribute("empty-label") || "No results" : "");
+    text(this.part("status"), this.hasAttribute("loading") ? this.getAttribute("loading-label") || uiText(this.ownerDocument, "loading") : !this.#filtered.length ? this.getAttribute("empty-label") || uiText(this.ownerDocument, "noResults") : "");
     this.#mark();
     if (this.#open) this.floating.position();
   }
@@ -978,9 +980,9 @@ class OmgFilePicker extends OmgField {
     this.control.multiple = this.hasAttribute("multiple");
     if (this.getAttribute("label")) this.control.setAttribute("aria-labelledby", "label");
     else this.control.removeAttribute("aria-labelledby");
-    text(this.shadowRoot.querySelector(".choose"), this.getAttribute("choose-label") || "Choose files");
-    text(this.shadowRoot.querySelector(".drop"), this.getAttribute("drop-label") || "or drop files here");
-    text(this.part("clear"), this.getAttribute("clear-label") || "Clear");
+    text(this.shadowRoot.querySelector(".choose"), this.getAttribute("choose-label") || uiText(this.ownerDocument, "chooseFiles"));
+    text(this.shadowRoot.querySelector(".drop"), this.getAttribute("drop-label") || uiText(this.ownerDocument, "dropFiles"));
+    text(this.part("clear"), this.getAttribute("clear-label") || uiText(this.ownerDocument, "clear"));
     this.part("clear").disabled = this.hasAttribute("disabled");
     this.shadowRoot.querySelector(".selection").hidden = !this.#files.length;
     this.part("files").replaceChildren(...this.#files.map((file) => {
@@ -990,7 +992,7 @@ class OmgFilePicker extends OmgField {
     }));
     if (this.#rejected && !this.getAttribute("error")) {
       text(this.part("hint"), "");
-      text(this.part("error"), this.getAttribute("rejected-label") || "Check the file type and number of files.");
+      text(this.part("error"), this.getAttribute("rejected-label") || uiText(this.ownerDocument, "rejectedFiles"));
       this.control.setAttribute("aria-invalid", "true");
       this.control.setAttribute("aria-describedby", "error");
     }

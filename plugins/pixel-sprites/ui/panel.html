@@ -5,88 +5,56 @@
 <link rel="stylesheet" href="/_ohmygame/plugin-ui.css">
 <script type="module" src="/_ohmygame/ui/1/index.js"></script>
 <style>
-  html, body { height: 100%; }
-  body { margin: 0; padding: 0; display: flex; flex-direction: column; font: var(--text-sm, 13px) / 1.4 var(--font-sans, system-ui); color: var(--color-text); background: var(--color-surface); }
-  header { flex: none; display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 12px; background: var(--color-surface); border-bottom: 1px solid var(--color-border); }
-  header omg-input { flex: 1 1 160px; }
-  header omg-select { flex: none; }
-  .scroll { flex: 1; min-height: 0; overflow: auto; }
   main { display: grid; grid-template-columns: repeat(auto-fill, minmax(88px, 1fr)); gap: 8px; padding: 12px; }
   button.sprite { display: grid; gap: 4px; padding: 8px; border: 1px solid transparent; border-radius: var(--radius-md, 8px); background: transparent; color: inherit; font: inherit; text-align: center; cursor: grab; user-select: none; -webkit-user-select: none; -webkit-user-drag: none; touch-action: pan-y; }
   button.sprite:active { cursor: grabbing; }
   button.sprite:hover { background: var(--color-hover); border-color: var(--color-border); }
-  button.sprite.selected { border-color: var(--color-accent, var(--color-ink)); background: var(--color-selected, var(--color-hover)); }
+  button.sprite.selected { border-color: var(--color-ink); background: var(--color-selected, var(--color-hover)); }
   button.sprite img { width: 64px; height: 64px; margin: 0 auto; image-rendering: pixelated; pointer-events: none; -webkit-user-drag: none; }
-  button.sprite span { overflow: hidden; color: var(--color-text-secondary); font-size: var(--text-xs, 12px); white-space: nowrap; text-overflow: ellipsis; }
+  button.sprite span { overflow: hidden; color: var(--color-text-secondary); font-size: var(--text-xs, 11px); white-space: nowrap; text-overflow: ellipsis; }
   footer { padding: 8px 12px 16px; color: var(--color-text-secondary); text-align: center; display: flex; flex-direction: column; align-items: center; gap: 8px; }
   .error-text { max-width: 520px; color: var(--color-danger); overflow-wrap: anywhere; }
-  .detail { flex: none; display: grid; gap: 8px; padding: 12px; border-top: 1px solid var(--color-border); background: var(--color-surface-raised, var(--color-surface)); }
-  .detail[hidden] { display: none; }
+  .detail { display: grid; gap: 8px; }
   .detail-head { display: flex; align-items: center; gap: 10px; }
   .detail-thumb { flex: none; width: 48px; height: 48px; padding: 4px; border: 1px solid var(--color-border); border-radius: var(--radius-md, 8px); background: var(--color-stage); display: grid; place-items: center; cursor: grab; user-select: none; -webkit-user-select: none; }
   .detail-thumb:active { cursor: grabbing; }
   .detail-thumb img { width: 100%; height: 100%; image-rendering: pixelated; pointer-events: none; -webkit-user-drag: none; }
   .detail-info { flex: 1; min-width: 0; }
   .detail-title { font-weight: 600; overflow-wrap: anywhere; }
-  .detail-sub { color: var(--color-text-secondary); font-size: var(--text-xs, 12px); }
+  .detail-sub { color: var(--color-text-secondary); font-size: var(--text-xs, 11px); }
   .detail-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
-  .status { font-size: var(--text-xs, 12px); color: var(--color-text-secondary); }
+  .status { font-size: var(--text-xs, 11px); color: var(--color-text-secondary); }
   .status:empty { display: none; }
   .status.error { color: var(--color-danger); }
-  .context-menu { position: fixed; z-index: 20; min-width: 156px; }
-  .context-menu[hidden] { display: none; }
-  .context-menu > li { font-size: var(--text-sm, 12px); user-select: none; -webkit-user-select: none; }
 </style>
 </head>
 <body>
-<header>
-  <omg-input id="query" type="search"></omg-input>
-  <omg-select id="collection" value="all"></omg-select>
-  <omg-select id="scale" value="4"></omg-select>
-</header>
-<div class="scroll">
+<omg-panel flush>
+  <omg-input slot="header" id="query" type="search"></omg-input>
+  <omg-select slot="header" id="collection" value="all"></omg-select>
+  <omg-select slot="header" id="scale" value="4"></omg-select>
+
   <main id="grid" aria-live="polite"></main>
   <footer id="footer"></footer>
-</div>
-<section id="detail" class="detail" hidden>
-  <div class="detail-head">
-    <div id="detail-thumb" class="detail-thumb"><img id="detail-img" alt=""></div>
-    <div class="detail-info">
-      <div id="detail-title" class="detail-title"></div>
-      <div id="detail-sub" class="detail-sub"></div>
-    </div>
-    <omg-button id="close" variant="ghost">×</omg-button>
-  </div>
-  <div class="detail-actions">
-    <omg-button id="add" variant="primary"></omg-button>
-    <omg-button id="send"></omg-button>
-    <omg-button id="copy"></omg-button>
-  </div>
-  <div id="status" class="status"></div>
-</section>
-<ul id="menu" class="omg-menu context-menu" role="menu" hidden></ul>
-<script type="module">
-  let asked = 0;
-  const waiting = new Map();
-  addEventListener("message", (event) => {
-    const reply = event.data;
-    if (!reply || !waiting.has(reply.id)) return;
-    if (reply.omg === "progress") {
-      waiting.get(reply.id).onProgress?.(reply.progress?.message ?? "");
-      return;
-    }
-    const { resolve, reject } = waiting.get(reply.id);
-    waiting.delete(reply.id);
-    reply.omg === "result" ? resolve(reply.result) : reject(new Error(reply.message));
-  });
-  const request = (payload, onProgress) => new Promise((resolve, reject) => {
-    const id = ++asked;
-    waiting.set(id, { resolve, reject, onProgress });
-    parent.postMessage({ ...payload, id }, "*");
-  });
-  const call = (entry, input, onProgress) =>
-    request({ omg: "call", entry, input, ...(onProgress ? { progress: true } : {}) }, onProgress);
 
+  <section slot="footer" id="detail" class="detail" hidden>
+    <div class="detail-head">
+      <div id="detail-thumb" class="detail-thumb"><img id="detail-img" alt=""></div>
+      <div class="detail-info">
+        <div id="detail-title" class="detail-title"></div>
+        <div id="detail-sub" class="detail-sub"></div>
+      </div>
+      <omg-button id="close" variant="ghost" size="sm" icon>×</omg-button>
+    </div>
+    <div class="detail-actions">
+      <omg-button id="add" variant="primary" size="sm"></omg-button>
+      <omg-button id="send" size="sm"></omg-button>
+      <omg-button id="copy" size="sm"></omg-button>
+    </div>
+    <div id="status" class="status"></div>
+  </section>
+</omg-panel>
+<script type="module">
   const TEXT = {
     en: {
       search: "Search sprites", example: "Search sprites, e.g. red dragon", collection: "Collection", scale: "Size",
@@ -128,7 +96,6 @@
   const copyButton = document.getElementById("copy");
   const closeButton = document.getElementById("close");
   const status = document.getElementById("status");
-  const menu = document.getElementById("menu");
 
   let search = 0;
   let selected = null;
@@ -175,13 +142,9 @@
 
   function publishState() {
     const factor = Number(scale.value) || 4;
-    parent.postMessage(
-      {
-        omg: "state",
-        summary: selected ? `Selected pixel sprite "${selected.name}" (id ${selected.id}, ${16 * factor}×${16 * factor})` : "",
-        state: selected ? { selected: { id: selected.id, name: selected.name, scale: factor } } : null,
-      },
-      "*",
+    omg.state(
+      selected ? `Selected pixel sprite "${selected.name}" (id ${selected.id}, ${16 * factor}×${16 * factor})` : "",
+      selected ? { selected: { id: selected.id, name: selected.name, scale: factor } } : null,
     );
   }
 
@@ -214,93 +177,7 @@
     publishState();
   });
 
-  function closeMenu() {
-    menu.hidden = true;
-    menu.replaceChildren();
-  }
-
-  function openMenu(event, item, card) {
-    event.preventDefault();
-    selectItem(item, card);
-    const items = [
-      { label: text.add, run: () => void addToProject(item) },
-      { label: text.sendToChat, run: () => void sendToChat(item) },
-      { label: text.copyImage, run: () => void copyImage(item) },
-      { label: text.copyId, run: () => void copyId(item) },
-    ];
-    menu.replaceChildren(
-      ...items.map((entry) => {
-        const li = document.createElement("li");
-        li.setAttribute("role", "menuitem");
-        li.textContent = entry.label;
-        li.onclick = () => {
-          closeMenu();
-          entry.run();
-        };
-        return li;
-      }),
-    );
-    menu.hidden = false;
-    const rect = menu.getBoundingClientRect();
-    const x = Math.min(event.clientX, Math.max(8, innerWidth - rect.width - 8));
-    const y = Math.min(event.clientY, Math.max(8, innerHeight - rect.height - 8));
-    menu.style.left = `${x}px`;
-    menu.style.top = `${y}px`;
-  }
-
-  addEventListener("pointerdown", (event) => {
-    if (!menu.hidden && !menu.contains(event.target)) closeMenu();
-  });
-  addEventListener("keydown", (event) => {
-    if (event.key === "Escape") closeMenu();
-  });
-  addEventListener("blur", closeMenu);
-  document.querySelector(".scroll").addEventListener("scroll", closeMenu);
-
-  /** Pointer-capture drag across the sandboxed iframe boundary (works on WebKit/WKWebView and Chromium). */
-  function bindPointerDrag(element, getItem) {
-    let active = null;
-    let suppressClick = false;
-    element.addEventListener("pointerdown", (event) => {
-      if (event.button !== 0) return;
-      const item = getItem();
-      if (!item) return;
-      active = { pointerId: event.pointerId, startX: event.clientX, startY: event.clientY, dragging: false, item };
-      try { element.setPointerCapture(event.pointerId); } catch {}
-    });
-    element.addEventListener("pointermove", (event) => {
-      if (!active || event.pointerId !== active.pointerId) return;
-      if (!active.dragging) {
-        if (Math.hypot(event.clientX - active.startX, event.clientY - active.startY) < 6) return;
-        active.dragging = true;
-        closeMenu();
-        parent.postMessage({ omg: "drag-start", item: dragPayload(active.item), x: event.clientX, y: event.clientY }, "*");
-      } else {
-        parent.postMessage({ omg: "drag-move", x: event.clientX, y: event.clientY }, "*");
-      }
-    });
-    const finish = (event) => {
-      if (!active || event.pointerId !== active.pointerId) return;
-      const wasDragging = active.dragging;
-      active = null;
-      try { element.releasePointerCapture(event.pointerId); } catch {}
-      if (wasDragging) {
-        suppressClick = true;
-        setTimeout(() => { suppressClick = false; }, 0);
-        parent.postMessage({ omg: "drag-end", x: event.clientX, y: event.clientY, cancelled: event.type === "pointercancel" }, "*");
-      }
-    };
-    element.addEventListener("pointerup", finish);
-    element.addEventListener("pointercancel", finish);
-    element.addEventListener("click", (event) => {
-      if (suppressClick) {
-        event.preventDefault();
-        event.stopImmediatePropagation();
-      }
-    }, true);
-  }
-
-  bindPointerDrag(detailThumb, () => selected);
+  omg.drag(detailThumb, () => (selected ? dragPayload(selected) : null));
 
   function report(item, message, error = false) {
     feedback.set(item.id, { text: message, error });
@@ -313,7 +190,7 @@
     feedback.delete(item.id);
     syncDetail();
     try {
-      const result = await call("pixel_sprites_add", { id: item.id, scale: Number(scale.value) || 4 });
+      const result = await omg.call("pixel_sprites_add", { id: item.id, scale: Number(scale.value) || 4 });
       const file = (result.files?.[0] ?? item.name).split(/[\\/]/).pop();
       report(item, text.added(file));
     } catch (error) {
@@ -327,7 +204,7 @@
   async function sendToChat(item) {
     if (!item) return;
     try {
-      await request({ omg: "attach", item: dragPayload(item) });
+      await omg.attach(dragPayload(item));
       report(item, text.sentToChat);
     } catch (error) {
       report(item, error.message, true);
@@ -337,7 +214,7 @@
   async function copyImage(item) {
     if (!item) return;
     try {
-      await request({ omg: "copy", imageUrl: scaledDataUrl(item, Number(scale.value) || 4) });
+      await omg.copy({ imageUrl: scaledDataUrl(item, Number(scale.value) || 4) });
       report(item, text.copiedImage);
     } catch (error) {
       report(item, error.message, true);
@@ -347,7 +224,7 @@
   async function copyId(item) {
     if (!item) return;
     try {
-      await request({ omg: "copy", text: item.id });
+      await omg.copy(String(item.id));
       report(item, text.copiedId(item.id));
     } catch (error) {
       report(item, error.message, true);
@@ -366,10 +243,10 @@
     }
     footer.textContent = page === 1 ? text.first : text.loading;
     try {
-      const result = await call(
+      const result = await omg.call(
         "pixel_sprites_search",
         { query: query.value, collection: collection.value || "all", page, thumbnails: true },
-        (message) => {
+        ({ message }) => {
           if (mine === search && message) footer.textContent = message;
         },
       );
@@ -389,8 +266,16 @@
         label.textContent = item.name;
         button.append(image, label);
         button.onclick = () => selectItem(item, button);
-        button.oncontextmenu = (event) => openMenu(event, item, button);
-        bindPointerDrag(button, () => item);
+        button.oncontextmenu = (event) => {
+          selectItem(item, button);
+          omg.menu(event, [
+            { label: text.add, onSelect: () => void addToProject(item) },
+            { label: text.sendToChat, onSelect: () => void sendToChat(item) },
+            { label: text.copyImage, onSelect: () => void copyImage(item) },
+            { label: text.copyId, onSelect: () => void copyId(item) },
+          ]);
+        };
+        omg.drag(button, () => dragPayload(item));
         grid.append(button);
       }
       footer.replaceChildren();
