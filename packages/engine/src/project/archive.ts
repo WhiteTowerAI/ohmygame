@@ -12,6 +12,7 @@ import { copyFile, lstat, mkdir, mkdtemp, readdir, readFile, rm, stat } from "no
 import os from "node:os";
 import path from "node:path";
 import { EngineError } from "../core/errors.ts";
+import { editorCaches } from "./contents.ts";
 import { PROJECT_FILE } from "./paths.ts";
 import { type PackFile, writeZip } from "../share/pack.ts";
 import { unzip } from "../core/zip.ts";
@@ -20,7 +21,7 @@ import { unzip } from "../core/zip.ts";
 export const MAX_ARCHIVE_BYTES = 2 * 1024 * 1024 * 1024;
 const MAX_FILES = 0xffff;
 const SKIP_ANYWHERE = new Set(["node_modules", ".git", ".DS_Store", "__MACOSX", "Thumbs.db"]);
-const SKIP_AT_ROOT = new Set([".ohmygame/jobs", ".ohmygame/playtest", ".ohmygame/checkpoints", ".ohmygame/trash", ".ohmygame/share.json", ".ohmygame/unnamed", ".ohmygame/local", ".ohmygame/build", ".ohmygame-install-pending", ".vite", ".godot"]);
+const SKIP_AT_ROOT = new Set([".ohmygame/jobs", ".ohmygame/playtest", ".ohmygame/checkpoints", ".ohmygame/trash", ".ohmygame/share.json", ".ohmygame/unnamed", ".ohmygame/local", ".ohmygame/build", ".ohmygame-install-pending", ".vite", ".godot", ".tmp"]);
 /** Made again by the game's build script. */
 const BUILD_FOLDERS = new Set(["dist", "build", "out"]);
 const isEnvFile = (name: string) => name === ".env" || (name.startsWith(".env.") && !/\.(example|sample|template)$/.test(name));
@@ -31,11 +32,12 @@ const OLD_WORKSPACE = "workspace";
 /** The files of `folder` that move with the project, with forward slashes, sorted. */
 export async function projectArchiveFiles(folder: string): Promise<{ files: PackFile[]; bytes: number }> {
   const built = existsSync(path.join(folder, "package.json"));
+  const caches = await editorCaches(folder);
   const files: PackFile[] = [];
   const walk = async (relative: string) => {
     for (const name of (await readdir(path.join(folder, relative))).sort()) {
       const child = relative ? `${relative}/${name}` : name;
-      if (SKIP_ANYWHERE.has(name) || isEnvFile(name) || SKIP_AT_ROOT.has(child) || (built && !relative && BUILD_FOLDERS.has(name))) continue;
+      if (SKIP_ANYWHERE.has(name) || isEnvFile(name) || SKIP_AT_ROOT.has(child) || (!relative && (caches.has(name) || (built && BUILD_FOLDERS.has(name))))) continue;
       const info = await lstat(path.join(folder, child));
       // Links could point anywhere on this computer; they're left out.
       if (info.isDirectory()) await walk(child);
