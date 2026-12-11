@@ -32,19 +32,39 @@ function WebLink({ href, children }: { href: string; children: ReactNode }) {
   );
 }
 
-type Block = { kind: "p"; lines: string[] } | { kind: "h"; lines: string[]; level: number } | { kind: "ul" | "ol"; items: string[] } | { kind: "code"; lines: string[] };
+type Block =
+  | { kind: "p"; lines: string[] }
+  | { kind: "h"; lines: string[]; level: number }
+  | { kind: "ul" | "ol"; items: string[] }
+  | { kind: "code"; lang?: string; lines: string[] }
+  | { kind: "quote"; lines: string[] }
+  | { kind: "hr" }
+  | { kind: "table"; headers: string[]; rows: string[][] };
+
+function parseTableRow(line: string): string[] | undefined {
+  const trimmed = line.trim();
+  if (!trimmed.includes("|")) return undefined;
+  const inner = trimmed.replace(/^\|/, "").replace(/\|$/, "");
+  const cells = inner.split("|").map((cell) => cell.trim());
+  return cells.length >= 2 ? cells : undefined;
+}
+
+const isTableDivider = (line: string): boolean => /^\s*\|?(?:\s*:?-{3,}:?\s*\|)+\s*:?-{3,}:?\s*\|?\s*$/.test(line);
 
 function blocks(text: string): Block[] {
   const list: Block[] = [];
-  let fence: Block | undefined;
-  for (const line of text.split("\n")) {
+  let fence: Extract<Block, { kind: "code" }> | undefined;
+  const rawLines = text.split("\n");
+  for (let i = 0; i < rawLines.length; i++) {
+    const line = rawLines[i]!;
     if (fence) {
       if (/^\s*```/.test(line)) fence = undefined;
-      else (fence as { lines: string[] }).lines.push(line);
+      else fence.lines.push(line);
       continue;
     }
-    if (/^\s*```/.test(line)) {
-      fence = { kind: "code", lines: [] };
+    const openFence = /^\s*```([\w.+-]*)\s*$/.exec(line);
+    if (openFence) {
+      fence = { kind: "code", ...(openFence[1] ? { lang: openFence[1] } : {}), lines: [] };
       list.push(fence);
       continue;
     }
@@ -52,8 +72,25 @@ function blocks(text: string): Block[] {
     const bullet = /^\s*[-*•]\s+(.*)$/.exec(line);
     const numbered = /^\s*\d+[.)]\s+(.*)$/.exec(line);
     const heading = /^\s*(#{1,6})\s+(.*)$/.exec(line);
+    const quote = /^\s*>\s?(.*)$/.exec(line);
+    const hr = /^\s*(?:[-*_]\s*){3,}$/.test(line);
+    const tableHeaders = i + 1 < rawLines.length && isTableDivider(rawLines[i + 1]!) ? parseTableRow(line) : undefined;
     if (!line.trim()) list.push({ kind: "p", lines: [] });
-    else if (bullet || numbered) {
+    else if (tableHeaders) {
+      i++;
+      const rows: string[][] = [];
+      while (i + 1 < rawLines.length) {
+        const nextRow = parseTableRow(rawLines[i + 1]!);
+        if (!nextRow) break;
+        rows.push(nextRow);
+        i++;
+      }
+      list.push({ kind: "table", headers: tableHeaders, rows });
+    } else if (hr) list.push({ kind: "hr" });
+    else if (quote) {
+      if (last?.kind === "quote") last.lines.push(quote[1]!);
+      else list.push({ kind: "quote", lines: [quote[1]!] });
+    } else if (bullet || numbered) {
       const kind = bullet ? "ul" : "ol";
       const item = (bullet ?? numbered)![1]!;
       if (last?.kind === kind) last.items.push(item);
@@ -64,7 +101,7 @@ function blocks(text: string): Block[] {
     else if (last?.kind === "p") last.lines.push(line);
     else list.push({ kind: "p", lines: [line] });
   }
-  return list.filter((block) => block.kind === "code" || ("lines" in block ? block.lines.length > 0 : block.items.length > 0));
+  return list.filter((block) => block.kind === "code" || block.kind === "hr" || block.kind === "table" || ("lines" in block ? block.lines.length > 0 : block.items.length > 0));
 }
 
 /** A link's file in the project, relative to it: not a URL, not outside the project. */
@@ -97,10 +134,12 @@ function findBoldEnd(text: string, from: number): number {
   return -1;
 }
 
-/** `code`, **bold**, [text](https://… or a project file) and ![a project picture](its path) in one line. */
+/** `code`, **bold**, *italic*, ~~strike~~, [text](https://… or a project file) and ![a project picture](its path) in one line. */
 function inline(text: string, files: Files, inStrong = false): ReactNode[] {
   const parts: ReactNode[] = [];
-  const pattern = inStrong ? /`([^`]+)`|(!?)\[([^\]]*)\]\((<[^>]+>|[^\s)]+)\)/g : /`([^`]+)`|\*\*|(!?)\[([^\]]*)\]\((<[^>]+>|[^\s)]+)\)/g;
+  const pattern = inStrong
+    ? /`([^`]+)`|~~([^~\n]+)~~|\*([^*\n]+)\*|(!?)\[([^\]]*)\]\((<[^>]+>|[^\s)]+)\)/g
+    : /`([^`]+)`|\*\*|~~([^~\n]+)~~|\*([^*\n]+)\*|(!?)\[([^\]]*)\]\((<[^>]+>|[^\s)]+)\)/g;
   let at = 0;
   let match: RegExpExecArray | null;
   while ((match = pattern.exec(text)) !== null) {
@@ -120,19 +159,45 @@ function inline(text: string, files: Files, inStrong = false): ReactNode[] {
     }
     if (key > at) parts.push(text.slice(at, key));
     const code = match[1];
-    const bang = match[2];
-    const label = match[3];
-    const href = match[4];
+    const strike = match[2];
+    const em = match[3];
+    const bang = match[4];
+    const label = match[5];
+    const href = match[6];
     if (code !== undefined)
       parts.push(
         <code key={key}>
           {code}
         </code>,
       );
+    else if (strike !== undefined)
+      parts.push(
+        <del key={key}>
+          {inline(strike, files, inStrong)}
+        </del>,
+      );
+    else if (em !== undefined)
+      parts.push(
+        <em key={key}>
+          {inline(em, files, inStrong)}
+        </em>,
+      );
     else if (bang) {
       // Only the project's own pictures: one from the web would tell its site the page was read.
       const file = files.root ? projectFile(href!, files.root) : undefined;
-      parts.push(file ? <img key={key} src={fileUrl(files.root!, file)} alt={label} loading="lazy" /> : match[0]);
+      parts.push(
+        file ? (
+          files.open ? (
+            <button key={key} type="button" className="markdown-image-open" onClick={() => files.open!(file)} aria-label={label || file}>
+              <img src={fileUrl(files.root!, file)} alt={label} loading="lazy" />
+            </button>
+          ) : (
+            <img key={key} src={fileUrl(files.root!, file)} alt={label} loading="lazy" />
+          )
+        ) : (
+          match[0]
+        ),
+      );
     } else if (!label) parts.push(match[0]);
     else if (/^https?:\/\//.test(href!))
       parts.push(
@@ -166,22 +231,38 @@ function inline(text: string, files: Files, inStrong = false): ReactNode[] {
   return parts;
 }
 
-function CodeBlock({ text }: { text: string }) {
+function CodeBlock({ text, lang }: { text: string; lang?: string }) {
   const { copied, copy } = useCopied();
   return (
-    <div className="markdown-code-block">
+    <div className={`markdown-code-block${lang ? " has-header" : ""}`}>
+      {lang ? (
+        <div className="markdown-code-header">
+          <span>{lang}</span>
+          <button
+            type="button"
+            className={`markdown-code-copy${copied ? " is-copied" : ""}`}
+            aria-label={t(copied ? "common.copied" : "common.copy")}
+            title={t(copied ? "common.copied" : "common.copy")}
+            onClick={() => void copy(text)}
+          >
+            {copied ? <Check size="xs" /> : <Copy size="xs" />}
+          </button>
+        </div>
+      ) : null}
       <pre>
         <code>{text}</code>
       </pre>
-      <button
-        type="button"
-        className={`markdown-code-copy${copied ? " is-copied" : ""}`}
-        aria-label={t(copied ? "common.copied" : "common.copy")}
-        title={t(copied ? "common.copied" : "common.copy")}
-        onClick={() => void copy(text)}
-      >
-        {copied ? <Check size="xs" /> : <Copy size="xs" />}
-      </button>
+      {!lang ? (
+        <button
+          type="button"
+          className={`markdown-code-copy${copied ? " is-copied" : ""}`}
+          aria-label={t(copied ? "common.copied" : "common.copy")}
+          title={t(copied ? "common.copied" : "common.copy")}
+          onClick={() => void copy(text)}
+        >
+          {copied ? <Check size="xs" /> : <Copy size="xs" />}
+        </button>
+      ) : null}
     </div>
   );
 }
@@ -205,7 +286,34 @@ export const Markdown = memo(function Markdown({ text, root, onFile, levels }: {
     <div className="markdown-content">
       {blocks(text).map((block, index) =>
         block.kind === "code" ? (
-          <CodeBlock key={index} text={block.lines.join("\n")} />
+          <CodeBlock key={index} text={block.lines.join("\n")} lang={block.lang} />
+        ) : block.kind === "hr" ? (
+          <hr key={index} />
+        ) : block.kind === "quote" ? (
+          <blockquote key={index}>
+            <p>{lines(block.lines, files)}</p>
+          </blockquote>
+        ) : block.kind === "table" ? (
+          <div key={index} className="markdown-table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  {block.headers.map((cell, col) => (
+                    <th key={col}>{inline(cell, files)}</th>
+                  ))}
+                </tr>
+              </thead>
+              <tbody>
+                {block.rows.map((row, r) => (
+                  <tr key={r}>
+                    {block.headers.map((_, col) => (
+                      <td key={col}>{inline(row[col] ?? "", files)}</td>
+                    ))}
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
         ) : block.kind === "ul" || block.kind === "ol" ? (
           (() => {
             const List = block.kind;

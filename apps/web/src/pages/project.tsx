@@ -453,8 +453,12 @@ function Workspace({ project, projects, paid }: { project: ProjectInfo; projects
 
   const [shareWanted, setShareWanted] = useState(false);
   const assetImport = useAssetImport(project.root, loadAssets);
-  // A project file a chat reply links to.
-  const [openFile, fileDialog] = useOpenFile(project.root, loadContents);
+  // A project file a chat reply or turn change links to: media in viewers, code/text in the Code panel.
+  const openCodeFile = useCallback((path: string) => {
+    setCodeFile(path);
+    show("files");
+  }, [show]);
+  const [openFile, fileDialog] = useOpenFile(project.root, loadContents, openCodeFile);
   const toggleRail = () => {
     if (narrow) setNarrowRailOpen((open) => !open);
     else keepChoice(RAIL_HIDDEN_KEY, desktopRailHidden ? null : "1");
@@ -979,10 +983,13 @@ function pickedElement(value: unknown): PickedElement | undefined {
  * Opens a file: a picture, a sound, a model or a video in its viewer (a video where it can be trimmed, a picture where
  * it can be cropped), `details` under it; the rest in a tab of their own. `onMade`: the viewer saved new files.
  */
-export function useOpenFile(root: string, onMade?: () => void): [(path: string, details?: ReactNode) => void, ReactNode] {
+export function useOpenFile(root: string, onMade?: () => void, onOpenCode?: (path: string) => void): [(path: string, details?: ReactNode) => void, ReactNode] {
   const [shown, setShown] = useState<{ path: string; details?: ReactNode }>();
   const toast = useToast();
-  const openFile = useCallback((path: string, details?: ReactNode) => (viewable(path) || MEDIA[extensionOf(path)] ? setShown({ path, details }) : open(fileUrl(root, path), "_blank")), [root]);
+  const openFile = useCallback(
+    (path: string, details?: ReactNode) => (viewable(path) || MEDIA[extensionOf(path)] ? setShown({ path, details }) : onOpenCode ? onOpenCode(path) : open(fileUrl(root, path), "_blank")),
+    [root, onOpenCode],
+  );
   if (!shown) return [openFile, null];
   const { path, details } = shown;
   const name = path.slice(path.lastIndexOf("/") + 1);
