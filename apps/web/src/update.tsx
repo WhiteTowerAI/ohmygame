@@ -1,5 +1,6 @@
 import { useEffect, useSyncExternalStore } from "react";
 import { navigate } from "./app.tsx";
+import { inShell, macWindow, shellInvoke } from "./appearance.ts";
 import { engine, isLocal, onEvents, onResync } from "./engine.ts";
 import { t } from "./i18n.ts";
 import { ArrowDownToLine, DangerCircle, RefreshCw, Spinner } from "./icons.ts";
@@ -21,7 +22,18 @@ let running = "";
 /** The engine's version when the page first asked: a different one means it was updated, so the page loads again. */
 let known = "";
 let watching = false;
+let relaunching = false;
 const listeners = new Set<() => void>();
+
+function reloadUpdatedApp(): void {
+  if (relaunching) return;
+  relaunching = true;
+  if (macWindow() && inShell()) {
+    void shellInvoke("relaunch_desktop").catch(() => location.reload());
+    return;
+  }
+  location.reload();
+}
 
 function set(next: Update): void {
   update = next;
@@ -34,7 +46,7 @@ async function read(): Promise<string | undefined> {
     | undefined;
   if (!status?.engineVersion) return undefined;
   known ||= status.engineVersion;
-  if (status.engineVersion !== known) location.reload();
+  if (status.engineVersion !== known) reloadUpdatedApp();
   // A failure stays until tried again from Settings › About.
   else if (running || update.state === "error") return status.engineVersion;
   else if (status.updateDownloaded) set({ state: "ready", version: status.updateDownloaded });

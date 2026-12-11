@@ -33,6 +33,12 @@ pub fn popup<R: tauri::Runtime>(_window: &tauri::WebviewWindow<R>) {
     let _ = _window.with_webview(|platform| mac::popup(platform.inner().cast()));
 }
 
+/// Shows a native informational alert on macOS (reuses AppKit's `NSAlert`, no extra crate needed).
+#[cfg(target_os = "macos")]
+pub fn alert_message(title: &str, message: &str) {
+    mac::alert_message(title, message);
+}
+
 #[cfg(target_os = "macos")]
 mod mac {
     use std::ffi::{c_char, c_void};
@@ -187,6 +193,18 @@ mod mac {
             }
         };
         done.call((answer,));
+    }
+
+    /// Shows a simple informational NSAlert with one OK button.
+    pub fn alert_message(title: &str, message: &str) {
+        unsafe {
+            let panel: *mut AnyObject = msg_send![class!(NSAlert), new];
+            let _: *mut AnyObject = msg_send![panel, autorelease];
+            let _: () = msg_send![panel, setMessageText: text(title)];
+            let _: () = msg_send![panel, setInformativeText: text(message)];
+            let _: *mut AnyObject = msg_send![panel, addButtonWithTitle: text(say("OK", "好"))];
+            let _: isize = msg_send![panel, runModal];
+        }
     }
 
     /// An alert saying `message`, the page's words.

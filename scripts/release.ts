@@ -2,12 +2,12 @@
 // pushed, kept here so the same thing can be tried on one computer.
 //
 //   release package --tag v0.2.0 [--out dir]
-//       Checks that the tag names this version of the engine and the CLI, then packages this platform with
-//       `bun run package` (with the desktop app on macOS and Windows) into --out (dist/ by default).
-//   release collect <folder> --tag v0.2.0 [--platforms darwin-arm64,linux-x64]
-//       <folder> holds each platform's omg-<os>-<arch>.tar.gz, .tar.gz.sha256 and .version. Checks each archive
-//       against its SHA-256 and version, adds install.sh, and writes SHA256SUMS: the folder is then what the
-//       Release holds, and what install.sh and `omg update` download from (OMG_DOWNLOAD_URL can name it to try).
+//       Checks that the tag names this version across engine, CLI and desktop, then packages this platform with
+//       `bun run package` into --out (DMG + update archive on macOS, tarball elsewhere).
+//   release collect <folder> --tag v0.2.0 [--platforms darwin-arm64,linux-x64] [--mac-update-base https://...]
+//       <folder> holds the platform artifacts. Checks each archive against its SHA-256 and version, builds
+//       macos-update.json (with optional versioned mirror URL and minisign signature), adds install.sh / install.ps1,
+//       and writes SHA256SUMS.
 //
 // Signing is the package's (scripts/sign.ts, when the team's Developer ID is given). The workflow makes a draft
 // Release; the maintainer publishes it.
@@ -27,20 +27,57 @@ function fail(message: string): never {
   process.exit(1);
 }
 
-/** The version a tag names, if it is this checkout's: the engine's and the CLI's must both match. */
+/** The version a tag names, if it matches engine, CLI, and desktop shell versions. */
 function versionOf(tag: string | undefined): string {
   if (!tag) fail("--tag is needed, like --tag v0.2.0.");
   const version = tag.replace(/^v/, "");
   const cli = /^version\s*=\s*"([^"]+)"/m.exec(readFileSync(path.join(repo, "crates/omg/Cargo.toml"), "utf8"))?.[1];
-  if (version !== ENGINE_VERSION || version !== cli) fail(`the tag ${tag} doesn't match this checkout: the engine is ${ENGINE_VERSION} (packages/engine/src/core/version.ts), the CLI ${cli} (crates/omg/Cargo.toml). Change both, commit, and tag that.`);
+  const desktop = /^version\s*=\s*"([^"]+)"/m.exec(readFileSync(path.join(repo, "apps/desktop/Cargo.toml"), "utf8"))?.[1];
+  const config = JSON.parse(readFileSync(path.join(repo, "apps/desktop/tauri.conf.json"), "utf8")) as { version: string };
+  if (version !== ENGINE_VERSION || version !== cli || version !== desktop || version !== config.version) {
+    fail(`the tag ${tag} doesn't match this checkout: engine ${ENGINE_VERSION}, CLI ${cli}, desktop Cargo ${desktop}, Tauri ${config.version}.`);
+  }
   return version;
 }
 
 const sha256 = (file: string) => createHash("sha256").update(readFileSync(file)).digest("hex");
 
-function collect(folder: string, version: string, platforms: string[]) {
+function collect(folder: string, version: string, platforms: string[], macUpdateBase: string | undefined) {
+  if (macUpdateBase !== undefined && !macUpdateBase.startsWith("https://")) {
+    fail("--mac-update-base must be an HTTPS URL.");
+  }
+  const mac: Record<string, { file: string; sha256: string; url?: string; signature?: string }> = {};
   const sums: string[] = [];
   for (const platform of platforms) {
+    if (!PLATFORMS.includes(platform)) fail(`Unknown platform ${platform}.`);
+    if (platform.startsWith("darwin-")) {
+      const arch = platform.endsWith("-arm64") ? "arm64" : "x64";
+      const base = `OhMyGame-${version}-${arch}`;
+      const dmg = `${base}.dmg`;
+      const archive = `${base}.app.tar.gz`;
+      const versionFile = `omg-${platform}.version`;
+      const missing = [dmg, archive, `${archive}.sha256`, versionFile].filter((file) => !existsSync(path.join(folder, file)));
+      if (missing.length) fail(`${platform} has no ${missing.join(", ")} in ${folder}.`);
+      const archiveHash = sha256(path.join(folder, archive));
+      if (readFileSync(path.join(folder, `${archive}.sha256`), "utf8").split(/\s+/)[0] !== archiveHash) {
+        fail(`${archive} doesn't match its .sha256.`);
+      }
+      const built = readFileSync(path.join(folder, versionFile), "utf8").trim();
+      if (built !== version) fail(`${archive} is version ${built}, not ${version}.`);
+      const sigFile = `${archive}.sig`;
+      const signature = existsSync(path.join(folder, sigFile)) ? readFileSync(path.join(folder, sigFile), "utf8").trim() : undefined;
+      if (existsSync(path.join(folder, sigFile)) && !signature) fail(`${sigFile} is empty.`);
+      mac[arch === "arm64" ? "darwin-aarch64" : "darwin-x86_64"] = {
+        file: archive,
+        sha256: archiveHash,
+        ...(macUpdateBase ? { url: `${macUpdateBase.replace(/\/+$/, "")}/${archive}` } : {}),
+        ...(signature ? { signature } : {}),
+      };
+      sums.push(`${sha256(path.join(folder, dmg))}  ${dmg}`);
+      sums.push(`${archiveHash}  ${archive}`);
+      if (signature) sums.push(`${sha256(path.join(folder, sigFile))}  ${sigFile}`);
+      continue;
+    }
     const archive = `omg-${platform}.tar.gz`;
     const missing = [archive, `${archive}.sha256`, `omg-${platform}.version`].filter((file) => !existsSync(path.join(folder, file)));
     if (missing.length) fail(`${platform} has no ${missing.join(", ")} in ${folder}.`);
@@ -62,18 +99,23 @@ function collect(folder: string, version: string, platforms: string[]) {
     copyFileSync(path.join(repo, installer), path.join(folder, installer));
     sums.push(`${sha256(path.join(folder, installer))}  ${installer}`);
   }
+  if (Object.keys(mac).length) {
+    const manifest = "macos-update.json";
+    writeFileSync(path.join(folder, manifest), `${JSON.stringify({ version, platforms: mac }, null, 2)}\n`);
+    sums.push(`${sha256(path.join(folder, manifest))}  ${manifest}`);
+  }
   writeFileSync(path.join(folder, "SHA256SUMS"), `${sums.join("\n")}\n`);
   const extra = platforms.includes("win32-x64") ? `, ${setupName(version)}` : "";
   process.stdout.write(`${folder}: ${platforms.length} package${platforms.length === 1 ? "" : "s"} of ${version}${extra}, install.sh, install.ps1 and SHA256SUMS\n`);
 }
 
 {
-  const { values, positionals } = parseArgs({ allowPositionals: true, options: { tag: { type: "string" }, out: { type: "string" }, platforms: { type: "string" } } });
+  const { values, positionals } = parseArgs({ allowPositionals: true, options: { tag: { type: "string" }, out: { type: "string" }, platforms: { type: "string" }, "mac-update-base": { type: "string" } } });
   const [command, folder] = positionals;
   if (command === "package") {
     const version = versionOf(values.tag);
     const out = values.out ?? path.join(repo, "dist");
-    const args = ["scripts/package.ts", "--version", version, ...(values.out ? ["--out", values.out] : []), ...(process.platform === "darwin" || process.platform === "win32" ? ["--desktop"] : [])];
+    const args = ["scripts/package.ts", "--version", version, ...(values.out ? ["--out", values.out] : []), ...(process.platform === "win32" ? ["--desktop"] : [])];
     const result = spawnSync(process.execPath, args, { cwd: repo, stdio: "inherit" });
     if (result.status !== 0) process.exit(result.status ?? 1);
     if (process.platform === "win32") {
@@ -82,7 +124,7 @@ function collect(folder: string, version: string, platforms: string[]) {
     }
     process.exit(0);
   } else if (command === "collect" && folder) {
-    collect(path.resolve(folder), versionOf(values.tag), values.platforms ? values.platforms.split(",") : PLATFORMS);
+    collect(path.resolve(folder), versionOf(values.tag), values.platforms ? values.platforms.split(",") : PLATFORMS, values["mac-update-base"]);
   } else {
     fail("use `release package --tag vX.Y.Z [--out dir]` or `release collect <folder> --tag vX.Y.Z [--platforms a,b]`.");
   }

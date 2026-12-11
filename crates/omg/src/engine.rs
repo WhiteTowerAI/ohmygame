@@ -112,11 +112,22 @@ pub fn program_file(path: &Path) -> Option<PathBuf> {
     ["exe", "cmd", "bat", "com"].iter().map(|extension| path.with_extension(extension)).find(|file| file.is_file())
 }
 
-/// A file of the installed package (`bin/omg` and `lib/omg/...`), found from this binary's real location (`bin/omg` may be a symlink).
+/// A file of the installed package (`bin/omg` + `lib/omg/...`, or a self-contained macOS `.app` bundle), found from
+/// this binary's real location (`bin/omg` or `~/.local/bin/omg` may be a symlink).
 fn installed(relative: &str) -> Option<PathBuf> {
     let exe = env::current_exe().ok()?;
     let exe = real_path(&exe).unwrap_or(exe);
-    let path = exe.parent()?.parent()?.join(relative);
+    let bin = exe.parent()?;
+    let base = bin.parent()?;
+    let path = if cfg!(target_os = "macos") && bin.ends_with("MacOS") && base.ends_with("Contents") {
+        match relative {
+            "lib/omg/node" => bin.join("node"),
+            "lib/omg/engine/main.mjs" => base.join("Resources/omg/engine/main.mjs"),
+            _ => return None,
+        }
+    } else {
+        base.join(relative)
+    };
     path.exists().then_some(path)
 }
 

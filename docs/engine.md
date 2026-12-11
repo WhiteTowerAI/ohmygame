@@ -23,36 +23,65 @@ changing the page.
 
 ## Packaging and installing
 
-`bun run package` builds one folder for this platform, and a `.tar.gz` of it,
+On macOS, `bun run package` builds a self-contained `OhMyGame.app` (with `omg`,
+Node, the bundled engine, web UI, and Pi inside the bundle), a drag-install
+`.dmg`, an `.app.tar.gz` update archive (plus `.sha256` and optional `.sig`),
+and `macos-update.json` in `dist/`. Open the DMG and drag `OhMyGame.app` to
+Applications or a writable APFS external drive; choose **OhMyGame → Install omg
+Command…** to link `omg` and `ohmygame` in `~/.local/bin`.
+
+On Linux and Windows, `bun run package` builds one folder and a `.tar.gz` of it,
 in `dist/`: `bin/omg`, a copy of Node, the bundled engine and Pi, which need
-nothing else installed. It then tries the result in a temp home. Set
+nothing else installed. Pass `--desktop` on Windows to add `bin\omg-desktop.exe`
+(a release includes the desktop shell on both macOS and Windows). Set
 `OMG_DEFAULT_AUTH_URL`, `OMG_DEFAULT_AUTH_KEY`, `OMG_DEFAULT_CLOUD_URL` and
 `OMG_DEFAULT_GAMES_URL` while building to give the package defaults for the
-settings below.
+settings below. `bun run check:desktop` lints and builds the desktop shell and
+tries it in a temp home (not part of `bun run check`: Tauri's first build takes
+minutes).
 
-`bun run package --desktop` adds the desktop shell (`apps/desktop`, Tauri):
-`OhMyGame.app` on macOS, `bin\omg-desktop.exe` on Windows (a release
-has it on both). It runs `omg open` and shows the web UI in a window, with a
-menu bar or tray icon; closing the window keeps the icon, and the engine keeps
-running for agents and phones, while the hidden window's pages and game stop
-rendering. Opening the app again brings back the window already running on
-`~/.ohmygame` rather than a second one. `bun run check:desktop` lints and
-builds it and tries it in a temp home (not part of `bun run check`: Tauri's
-first build takes minutes).
+The desktop shell (`apps/desktop`, Tauri) runs `omg open` and shows the web UI
+in a window, with a menu bar or tray icon; closing the window keeps the icon,
+and the engine keeps running for agents and phones, while the hidden window's
+pages and game stop rendering. Opening the app again brings back the window
+already running on `~/.ohmygame` rather than a second one.
 
-`install.sh` installs a package for the current user (macOS, Linux) into
-`~/.local/share/omg`, links `omg` and `ohmygame` in `~/.local/bin` (and the
-app in `~/Applications`), and
-checks the download's SHA-256; `--uninstall` removes it and keeps
-`~/.ohmygame`. To try a local build without replacing your own install, give it
-folders of its own: `OMG_DOWNLOAD_URL=dist OMG_INSTALL_DIR=<temp>/omg
-OMG_BIN_DIR=<temp>/bin OMG_APPS_DIR=<temp>/Applications sh install.sh`. `omg update` later fetches a newer package from
-the same place (the `update.url` setting), checks it and swaps it in once no
-chat or generation is running, and the engine starts again with it
-(`--download` only fetches it). An installed engine looks once a day; `omg
-status` says when there is one, and the web UI shows an update button beside
-the account.
-On Windows, releases also ship a Tauri v2 NSIS installer (`OhMyGame-<version>-win-x64-setup.exe`, built by `node scripts/setup.ts` using Tauri's built-in NSIS bundler and `apps/desktop/nsis/hooks.nsh`). It installs per user (`%LOCALAPPDATA%\OhMyGame`, no administrator), bundles `ohmygame-desktop.exe` with `bin\omg.exe`, `bin\ohmygame.cmd`, and `lib\omg\`, adds `bin` to the user PATH, creates the `OhMyGame` Start menu shortcut (and optional desktop shortcut), registers in Settings > Apps with a standard `uninstall.exe`, and supports silent updates (`/S /UPDATE /NS /D=<dir>`). `omg update` on an installer-managed copy downloads the new setup `.exe`, verifies its SHA-256, and runs it silently to replace the package and restart the desktop app (if it was running) or the engine (for CLI/browser users). `install.ps1` remains alongside it for PowerShell and `#1472` migration (`%LOCALAPPDATA%\omg`, `-Uninstall` removes it). Both first stop the engine (`omg stop --no-start`) and anything else running from the install; try a local `install.ps1` build with `OMG_DOWNLOAD_URL` set to `dist`, and `OMG_INSTALL_DIR`, `OMG_START_MENU` and `OMG_KEEP_PATH=1` to keep it apart from your own install.
+`install.sh` installs for the current user (macOS and Linux) without admin
+rights: on macOS it installs the self-contained `OhMyGame.app` into
+`~/Applications` (migrating any older `~/.local/share/omg` install) and links
+`omg` and `ohmygame` in `~/.local/bin`; on Linux it installs into
+`~/.local/share/omg` and links `omg` and `ohmygame` in `~/.local/bin`. It checks
+SHA-256 first, and `--uninstall` removes the install while keeping `~/.ohmygame`.
+To try a local build without replacing your own install, give it folders of its
+own: `OMG_DOWNLOAD_URL=dist OMG_INSTALL_DIR=<temp>/omg OMG_BIN_DIR=<temp>/bin
+OMG_APPS_DIR=<temp>/Applications sh install.sh`.
+
+On Windows, releases also ship a Tauri v2 NSIS installer
+(`OhMyGame-<version>-win-x64-setup.exe`, built by `node scripts/setup.ts` using
+Tauri's built-in NSIS bundler and `apps/desktop/nsis/hooks.nsh`). It installs
+per user (`%LOCALAPPDATA%\OhMyGame`, no administrator), bundles
+`ohmygame-desktop.exe` with `bin\omg.exe`, `bin\ohmygame.cmd`, and `lib\omg\`,
+adds `bin` to the user PATH, creates the `OhMyGame` Start menu shortcut (and
+optional desktop shortcut), registers in Settings > Apps with a standard
+`uninstall.exe`, and supports silent updates (`/S /UPDATE /NS /D=<dir>`).
+`install.ps1` remains alongside it for PowerShell and `#1472` migration
+(`%LOCALAPPDATA%\omg`, `-Uninstall` removes it). Both first stop the engine
+(`omg stop --no-start`) and anything else running from the install; try a local
+`install.ps1` build with `OMG_DOWNLOAD_URL` set to `dist`, and `OMG_INSTALL_DIR`,
+`OMG_START_MENU` and `OMG_KEEP_PATH=1` to keep it apart from your own install.
+
+`omg update`, the sidebar update pill, **Settings › About**, **Settings ›
+General › Auto-update**, and **OhMyGame → Check for Updates…** on macOS all use
+the same engine `update` command (reading the `update.url` setting, or the
+mirror first and GitHub Releases as a fallback). It checks once a day, swaps in
+the new package once no chat or generation is running, and starts the engine
+again (`--download` only fetches it). On macOS, updates stage and swap
+`OhMyGame.app` on its own volume (including APFS external drives), verify
+SHA-256, optional minisign signature with signed version binding, and
+`codesign --verify --deep --strict`, then relaunch the app from its original
+path. On Windows installer-managed copies, `omg update` downloads and verifies
+the new setup `.exe` and runs it silently to replace the package and restart the
+desktop app (if it was running) or the engine (for CLI/browser users).
 
 ## Releasing
 

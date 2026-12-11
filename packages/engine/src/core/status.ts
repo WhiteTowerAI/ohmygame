@@ -8,6 +8,8 @@ export interface CoreOptions {
   jobs: Jobs;
   /** Stops the engine after the current response is sent. */
   stop: () => void;
+  /** Canonical Node path when running inside a self-contained macOS `.app` bundle. */
+  desktopRuntime?: string;
   /** A newer version found for this installed package, if any. */
   update?: () => string | undefined;
   /** That version, when it is downloaded and waits to be put in place. */
@@ -46,6 +48,7 @@ export function coreEntries(options: CoreOptions): Entry[] {
           ...(downloaded ? { updateDownloaded: downloaded } : {}),
           pid: process.pid,
           platform: process.platform,
+          ...(options.desktopRuntime ? { desktopRuntime: options.desktopRuntime } : {}),
           uptimeMs: Date.now() - options.startedAt,
           jobsRunning: running,
           home: context.home,

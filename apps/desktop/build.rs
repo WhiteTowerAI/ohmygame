@@ -17,6 +17,7 @@ fn main() {
         "set_badge",
         "request_attention",
         "read_clipboard_files",
+        "relaunch_desktop",
     ];
     tauri_build::try_build(tauri_build::Attributes::new().app_manifest(tauri_build::AppManifest::new().commands(commands))).expect("the desktop shell's build");
 }
