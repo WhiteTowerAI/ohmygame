@@ -251,6 +251,8 @@ export interface ChatSummary {
   status: ChatStatus;
   /** Auto (`chat_auto`): the agent's questions and spending are answered yes without asking; publishing still asks. */
   auto?: true;
+  /** The chat's permission mode (`chat_mode`); absent means `"accept-edits"` (or `"auto"` when `auto` is true). */
+  permission?: ChatPermissionMode;
   /** Messages waiting for the agent's turn to end, first to go first; absent when none wait. */
   queued?: ChatQueued[];
   /** When it was archived: out of the list until brought back (`chat_archive --restore`, or a message sent to it). */
@@ -310,6 +312,9 @@ export interface ChatCommand {
 /** `waiting`: a confirm item needs an answer. `off`: no agent process right now; the next message starts one. */
 export type ChatStatus = "off" | "idle" | "working" | "waiting";
 export type ChatAnswer = "yes" | "always" | "no";
+/** Unified permission modes mapped onto each agent's native permission / sandbox system. */
+export const CHAT_PERMISSION_MODES = ["ask", "accept-edits", "auto", "bypass"] as const;
+export type ChatPermissionMode = (typeof CHAT_PERMISSION_MODES)[number];
 
 /**
  * A question an agent asks the person (Claude Code's `AskUserQuestion`, Codex's `requestUserInput`). `header`: a short

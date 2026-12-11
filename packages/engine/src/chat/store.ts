@@ -5,7 +5,7 @@
 // that itself, and `meta.session` says which of its sessions to resume.
 import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import path from "node:path";
-import type { ChatItem } from "@omg/protocol";
+import type { ChatItem, ChatPermissionMode } from "@omg/protocol";
 
 export const CHATS_FOLDER = path.join(".ohmygame", "chats");
 const VERSION = 1;
@@ -28,6 +28,8 @@ export interface ChatMeta {
   handoff?: string | null;
   /** Auto: the agent's questions and OhMyGame's spending are answered yes without asking (not publishing); null once off. */
   auto?: boolean | null;
+  /** Permission mode (`chat_mode`): ask, accept-edits, auto, or bypass; null falls back to default. */
+  permission?: ChatPermissionMode | null;
   /** What the person answered "always" for in this chat, by the key its question had (`Chats.ask`). */
   allowed?: string[];
   /** A plugin page's own chat (`<plugin>/<page>`): only that page lists it (`chat_list --panel`), and it names no project. */
@@ -131,8 +133,9 @@ export function deleteChat(project: string, id: string): void {
   if (!/^[a-z0-9]+$/.test(id)) return;
   rmSync(file(project, id), { force: true });
   const folder = path.join(project, CHATS_FOLDER);
-  const needlePosix = `/${CHATS_FOLDER}/${id}/`;
-  const needleWin = `\\${CHATS_FOLDER}\\${id}\\`;
+  const posixFolder = CHATS_FOLDER.split(path.sep).join("/");
+  const needlePosix = `${posixFolder}/${id}/`;
+  const needleWin = `${posixFolder.replaceAll("/", "\\\\")}\\\\${id}\\\\`;
   let referenced = false;
   try {
     for (const name of readdirSync(folder)) {

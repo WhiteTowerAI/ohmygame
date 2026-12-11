@@ -12,12 +12,13 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync
 import { replaceWith } from "../core/stored.ts";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import type { ChatCommand, ChatModel, ChatStep, ChatUsage } from "@omg/protocol";
+import type { ChatCommand, ChatModel, ChatPermissionMode, ChatStep, ChatUsage } from "@omg/protocol";
 import { providerKeys } from "../providers/module.ts";
 import { GATEWAY_KEY_VARIABLE, gatewayAccess } from "../gateway/module.ts";
 import { builtinSkill, PROJECT_SKILLS } from "../skills/library.ts";
 import { describeTool, toolStep } from "./claude.ts";
 import { type AgentDriver, AgentProcess, type DriverSink, type StartOptions, type UserMessage, attachedNote, effortsOf, imageType, isFound, programVersion, runOnce, withInstructions } from "./driver.ts";
+import { commandPermissionKey, mcpPermissionKey, parseMcpTool, pathPermissionKey } from "./permissions.ts";
 
 /** Told to Pi on top of its own prompt. Agents read English. */
 const INSTRUCTIONS =
@@ -75,22 +76,29 @@ function piEnv(env: Record<string, string>): Record<string, string> {
  */
 export function confirmExtension(pi: any): void {
   const READS = ["read", "grep", "find", "ls"];
-  /** `file` relative to `cwd`, without `.` and `..`; an absolute path stays one. */
+  /** Normalizes POSIX and Windows paths relative to `cwd` without `.` and `..`. */
   const resolve = (cwd: string, file: string): string => {
+    const clean = file.replace(/\\/g, "/");
+    const base = cwd.replace(/\\/g, "/");
+    const abs = clean.startsWith("/") || /^[a-zA-Z]:\//.test(clean);
+    const full = abs ? clean : `${base}/${clean}`;
+    const drive = /^[a-zA-Z]:/.exec(full)?.[0] ?? "";
     const parts: string[] = [];
-    for (const part of (file.startsWith("/") ? file : `${cwd}/${file}`).split("/")) {
+    for (const part of full.slice(drive.length).split("/")) {
       if (part === "..") parts.pop();
       else if (part && part !== ".") parts.push(part);
     }
-    return `/${parts.join("/")}`;
+    return `${drive.toLowerCase()}/${parts.join("/")}`;
   };
   pi.on("tool_call", async (event: any, ctx: any) => {
     const name = String(event.toolName);
     const input = event.input ?? {};
     if (READS.includes(name)) return undefined;
+    let inProject = false;
     if (name === "write" || name === "edit") {
       const cwd = resolve("/", String(ctx.cwd));
-      if (resolve(cwd, String(input.path ?? "")).startsWith(`${cwd}/`)) return undefined;
+      const target = resolve(cwd, String(input.path ?? ""));
+      inProject = target === cwd || target.startsWith(`${cwd}/`);
     } else if (name === "bash") {
       // One OhMyGame command on its own: it asks in the chat itself about anything that spends or publishes.
       if (/^\s*(?:omg|ohmygame)(?:\s+[^;&|<>`$()\\\n]*)?$/.test(String(input.command ?? ""))) return undefined;
@@ -99,7 +107,7 @@ export function confirmExtension(pi: any): void {
       const asks = hints?.destructiveHint === true || (!hints?.readOnlyHint && ((hints?.destructiveHint ?? true) || (hints?.openWorldHint ?? true)));
       if (!asks) return undefined;
     }
-    const question = { tool: name, ...(typeof input.command === "string" ? { command: input.command } : {}), ...(typeof input.path === "string" ? { path: input.path } : {}) };
+    const question = { tool: name, ...(inProject ? { inProject: true } : {}), ...(typeof input.command === "string" ? { command: input.command } : {}), ...(typeof input.path === "string" ? { path: input.path } : {}) };
     if (await ctx.ui.confirm("Allow this?", JSON.stringify(question))) return undefined;
     return { block: true, reason: "The person said no." };
   });
@@ -351,11 +359,13 @@ class PiSession {
 
   #stopped = false;
   #resumeLost: boolean;
+  #permission: ChatPermissionMode;
   readonly #start: StartOptions;
 
   constructor(child: ChildProcess, program: string, start: StartOptions, sink: DriverSink, resumeLost = false) {
     this.#start = start;
     this.#resumeLost = resumeLost;
+    this.#permission = start.permission ?? "accept-edits";
     this.#sink = sink;
     this.#cwd = start.cwd;
     this.#want = start.model;
@@ -387,6 +397,7 @@ class PiSession {
     this.#cost = 0;
     this.#failed = undefined;
     if (message.model) this.#want = message.model;
+    if (message.permission) this.#permission = message.permission;
     void (async () => {
       try {
         const failed = await this.#forked;
@@ -437,6 +448,10 @@ class PiSession {
     } catch {
       return false;
     }
+  }
+
+  setPermission(mode: ChatPermissionMode): void {
+    this.#permission = mode;
   }
 
   stop(): void {
@@ -538,14 +553,26 @@ class PiSession {
     }
     const reply = (confirmed: boolean) => this.#process.write({ type: "extension_ui_response", id: record.id, confirmed });
     if (!question || typeof question.tool !== "string") {
+      if (this.#permission === "auto" || this.#permission === "bypass") return reply(true);
       const answer = await this.#sink.confirm({ title: String(record.title ?? "Allow this?"), ...(record.message ? { detail: String(record.message) } : {}), always: false });
       return reply(answer !== "no");
     }
+    if (this.#permission === "auto" || this.#permission === "bypass") return reply(true);
+    if (this.#permission === "accept-edits" && (question.tool === "write" || question.tool === "edit") && question.inProject === true) return reply(true);
     const { title, step } = describe(question.tool, question, this.#cwd);
     const asked = title.replace(/^Ran /, "Run ").replace(/^Wrote /, "Write ").replace(/^Edited /, "Edit ").replace(/^Used /, "Use ");
-    // "Always" is the chat's to keep (`Chats.ask`): Pi is told yes for this once.
-    const exact = question.command ?? question.path;
-    reply((await this.#sink.confirm({ title: asked, always: exact !== undefined, ...(exact !== undefined ? { key: `pi\0${question.tool}\0${exact}` } : {}), step })) !== "no");
+    const mcp = parseMcpTool(undefined, question.tool);
+    const key =
+      question.tool === "bash" && typeof question.command === "string"
+        ? commandPermissionKey("pi", question.command, this.#cwd)
+        : (question.tool === "write" || question.tool === "edit") && typeof question.path === "string"
+          ? pathPermissionKey("pi", question.tool, question.path)
+          : mcp.tool
+            ? mcpPermissionKey(mcp.server, mcp.tool)
+            : typeof (question.command ?? question.path) === "string"
+              ? `pi\0${question.tool}\0${String(question.command ?? question.path)}`
+              : undefined;
+    reply((await this.#sink.confirm({ title: asked, always: Boolean(key), ...(key ? { key } : {}), step })) !== "no");
   }
 
   /** A tool call's item id: providers' call ids needn't differ between turns. */

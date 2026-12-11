@@ -160,14 +160,31 @@ export function Agents({ detail }: { detail?: string }) {
   );
 }
 
-/** How every chat goes: auto (moved here from General), questions answered by themselves, and going on after a usage limit. */
+/** How every chat goes: default permission mode, questions answered by themselves, and going on after a usage limit. */
 function ChatSettings() {
   const config = useConfig();
+  const permission = config.value("chat.permission") || (config.value("chat.auto") === "on" ? "auto" : "accept-edits");
+  const changePermission = (value: string) => {
+    void config.change("chat.permission", value === "accept-edits" ? "" : value).then(() => {
+      if (config.value("chat.auto")) return config.change("chat.auto", "");
+    });
+  };
   return (
     <Group title={t("settings.chats")}>
       {config.failed ? <Alert tone="danger" title={config.failed} /> : null}
-      <Row title={t("settings.autoChats")} description={t("settings.autoChatsHint")}>
-        <Switch checked={config.value("chat.auto") === "on"} label={t("settings.autoChats")} onChange={(on) => void config.change("chat.auto", on ? "on" : "")} />
+      <Row title={t("settings.permissionMode")} description={t("settings.permissionModeHint")}>
+        <Select
+          size="sm"
+          label={t("settings.permissionMode")}
+          value={permission}
+          onChange={changePermission}
+          options={[
+            { value: "ask", label: t("permissionMode.ask") },
+            { value: "accept-edits", label: t("permissionMode.acceptEdits") },
+            { value: "auto", label: t("permissionMode.auto") },
+            { value: "bypass", label: t("permissionMode.bypass") },
+          ]}
+        />
       </Row>
       <Row title={t("settings.answerAfter")} description={t("settings.answerAfterHint")}>
         <Select

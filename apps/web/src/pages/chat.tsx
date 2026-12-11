@@ -2,7 +2,7 @@
 // and its questions wait as cards anyone can answer, here or on another device. Everything comes from the chat
 // entries and the event stream; `omg chat` sees the same chat.
 import { EngineCallError, type EngineClient } from "@omg/client";
-import type { AgentLimit, ChatAnswer, ChatQuestionAnswers, ChatChangedEvent, ChatCommand, ChatDeltaEvent, ChatItem, ChatItemEvent, ChatLater, ChatLaterEvent, ChatQueued, ChatQueueEvent, ChatStatus, ChatStatusEvent, ChatSummary, JobState } from "@omg/protocol";
+import type { AgentLimit, ChatAnswer, ChatQuestionAnswers, ChatChangedEvent, ChatCommand, ChatDeltaEvent, ChatItem, ChatItemEvent, ChatLater, ChatLaterEvent, ChatPermissionMode, ChatQueued, ChatQueueEvent, ChatStatus, ChatStatusEvent, ChatSummary, JobState } from "@omg/protocol";
 import { type ReactNode, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { navigate } from "../app.tsx";
 import { isHistoricalEvent, onEvents, onNewEvents } from "../engine.ts";
@@ -119,6 +119,8 @@ export function useChat(client: EngineClient, root: string, { fresh = false, ini
   const [failed, setFailed] = useState<string>();
   /** Plan mode, as OhMyGame's composer: on until turned off, for an agent that has one. */
   const [planning, setPlanning] = useState(false);
+  const [defaultPermission, setDefaultPermission] = useState<ChatPermissionMode>("accept-edits");
+  const [newPermission, setNewPermission] = useState<ChatPermissionMode>();
   const fail = useCallback((cause: unknown) => setFailed(cause instanceof Error ? cause.message : String(cause)), []);
   const currentRef = useRef(current);
   currentRef.current = current;
@@ -128,9 +130,10 @@ export function useChat(client: EngineClient, root: string, { fresh = false, ini
   const loadList = useCallback(
     () =>
       client.run("chats", {}).then((result) => {
-        const data = result.data as { chats: ChatSummary[]; agents: Agent[] };
+        const data = result.data as { chats: ChatSummary[]; agents: Agent[]; defaultPermission?: ChatPermissionMode };
         setAgents(data.agents);
         setChats(data.chats);
+        if (data.defaultPermission) setDefaultPermission(data.defaultPermission);
         return data;
       }),
     [client],
@@ -286,7 +289,7 @@ export function useChat(client: EngineClient, root: string, { fresh = false, ini
         // Renamed or brought back: in the list as it is now; archived or deleted: out of it, and no longer shown.
         // A plugin page's own chat isn't the project's.
         if (summary?.panel) return;
-        if (summary && !summary.archivedAt) setChats((list) => (list?.some((chat) => chat.id === summary.id) ? list.map((chat) => (chat.id === summary.id ? { ...chat, title: summary.title, auto: summary.auto } : chat)) : [summary, ...(list ?? [])].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))));
+        if (summary && !summary.archivedAt) setChats((list) => (list?.some((chat) => chat.id === summary.id) ? list.map((chat) => (chat.id === summary.id ? { ...chat, title: summary.title, auto: summary.auto, permission: summary.permission } : chat)) : [summary, ...(list ?? [])].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))));
         else {
           setChats((list) => list?.filter((chat) => chat.id !== data.chat));
           if (data.chat === currentRef.current) setCurrent(undefined);
@@ -421,9 +424,10 @@ export function useChat(client: EngineClient, root: string, { fresh = false, ini
   /** The chat shown, or a new one made for the first message. */
   const ensureChat = async (): Promise<string> => {
     if (current) return current;
-    const started = (await client.run("chat_start", { ...(agent ? { agent } : {}), ...(model ? { model } : {}) })).data as ChatSummary;
+    const started = (await client.run("chat_start", { ...(agent ? { agent } : {}), ...(model ? { model } : {}), ...(newPermission ? { mode: newPermission } : {}) })).data as ChatSummary;
     setChats((list) => [started, ...(list ?? [])]);
     setCurrent(started.id);
+    setNewPermission(undefined);
     return started.id;
   };
   /** `files`: other files the page uploaded, where the engine keeps them and their own names. */
@@ -454,24 +458,30 @@ export function useChat(client: EngineClient, root: string, { fresh = false, ini
     }
   };
   const plans = Boolean(agents.find((candidate) => candidate.name === agent)?.plans);
+  const permission: ChatPermissionMode = chat ? (chat.permission ?? (chat.auto ? "auto" : "accept-edits")) : (newPermission ?? defaultPermission);
+  const setPermission = (mode: ChatPermissionMode) => {
+    setPlanning(false);
+    if (!current) {
+      setNewPermission(mode);
+      return;
+    }
+    void client
+      .run("chat_mode", { chat: current, mode })
+      .then((result) => {
+        const updated = (result.data as { chat: ChatSummary }).chat;
+        setChats((list) => list?.map((each) => (each.id === updated.id ? { ...each, auto: updated.auto, permission: updated.permission } : each)));
+      })
+      .catch(fail);
+  };
   return {
     agents,
     /** Plan mode is on, for an agent that has one; `plans`: the chat's agent has one. */
     planning: planning && plans,
     plans,
     setPlanning,
-    /** Auto (`chat_auto`): the open chat answers its agent's questions and spending yes; publishing still asks. */
-    auto: Boolean(chat?.auto),
-    setAuto: (on: boolean) => {
-      if (!current) return;
-      void client
-        .run("chat_auto", { chat: current, state: on ? "on" : "off" })
-        .then((result) => {
-          const updated = (result.data as { chat: ChatSummary }).chat;
-          setChats((list) => list?.map((each) => (each.id === updated.id ? { ...each, auto: updated.auto } : each)));
-        })
-        .catch(fail);
-    },
+    /** Unified native permission mode for the open (or pending new) chat. */
+    permission,
+    setPermission,
     ready,
     checkAgain,
     chats,
@@ -487,6 +497,7 @@ export function useChat(client: EngineClient, root: string, { fresh = false, ini
       setCurrent(undefined);
       // Back to the agent set for new chats, on its model chosen last.
       setNewAgent(undefined);
+      setNewPermission(undefined);
       setPicked(undefined);
     },
     root,

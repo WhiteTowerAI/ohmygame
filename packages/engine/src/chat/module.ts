@@ -4,7 +4,7 @@ import { existsSync } from "node:fs";
 import { copyFile, mkdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
 import { UPLOADS } from "../core/server.ts";
 import path from "node:path";
-import type { ChatCommand, ChatLaterEvent, ChatModel, EntryDescriptor } from "@omg/protocol";
+import type { ChatCommand, ChatLaterEvent, ChatModel, ChatPermissionMode, EntryDescriptor } from "@omg/protocol";
 import { type Static, Type } from "typebox";
 import { defineEntry } from "../core/entry.ts";
 import { EngineError } from "../core/errors.ts";
@@ -25,6 +25,7 @@ import { CHATS_FOLDER } from "./store.ts";
 import { pluginFolders } from "./agents.ts";
 import { listSkills } from "../skills/library.ts";
 import { TITLE_LENGTH, foldedItems, oneLine, localTime, describeLater, speakers, describeItem, describeUsage, chatUsage, describeLimit, describeClear } from "./describe.ts";
+import { permissionOf } from "./permissions.ts";
 import { DAY_MS, type ChatOptions, type Outgoing, Chat, Chats } from "./chats.ts";
 
 /** What agents take per picture (Claude's limit), and how many a message may carry. */
@@ -422,7 +423,7 @@ export function chatModule(options: ChatOptions): EngineModule {
           });
           const missing = agents.filter((agent) => !agent.installed);
           const notes = !missing.length ? "" : missing.length === agents.length ? `\n\nNo coding agent is installed. ${missing.flatMap((agent) => (agent.install ? [`${agent.title}: ${agent.install.command}`] : [])).join("; ")}.` : "";
-          return { text: text + notes, data: { chats: list, agents } };
+          return { text: text + notes, data: { chats: list, agents, defaultPermission: chats.defaultPermission() } };
         },
       }),
       defineEntry({
@@ -584,9 +585,14 @@ export function chatModule(options: ChatOptions): EngineModule {
         risk: "write",
         scope: "project",
         experimental: true,
-        input: Type.Object({ agent: agentInput, model: modelInput, panel: panelInput }),
+        input: Type.Object({
+          agent: agentInput,
+          model: modelInput,
+          panel: panelInput,
+          mode: Type.Optional(Type.Union([Type.Literal("ask"), Type.Literal("accept-edits"), Type.Literal("auto"), Type.Literal("bypass")], { description: "Permission mode for the new chat: ask, accept-edits, auto, or bypass" })),
+        }),
         async run(input, call) {
-          const chat = chats.start(await project(call.cwd), input.agent, "", input.model, input.panel);
+          const chat = chats.start(await project(call.cwd), input.agent, "", input.model, input.panel, input.mode as ChatPermissionMode | undefined);
           return { text: `Started chat ${chat.meta.id} with ${titleOf(chat.meta.agent)}.`, data: chat.summary() };
         },
       }),
@@ -617,6 +623,7 @@ export function chatModule(options: ChatOptions): EngineModule {
           style: Type.Optional(Type.Boolean({ description: "With --skill and --nodes: the Skill keeps the art style of the selected pictures" })),
           document: Type.Optional(Type.String({ minLength: 1, maxLength: 100, description: "A canvas document (see `omg canvas documents`) to send a copy of with the message" })),
           plan: Type.Optional(Type.Boolean({ description: "Plan mode (Claude Code and Codex): the agent reads and plans, changes nothing, and proposes a plan; send again without it to have the plan carried out" })),
+          mode: Type.Optional(Type.Union([Type.Literal("ask"), Type.Literal("accept-edits"), Type.Literal("auto"), Type.Literal("bypass")], { description: "Permission mode for this chat: ask, accept-edits, auto, or bypass" })),
           effort: Type.Optional(Type.String({ pattern: "^[a-z]{1,20}$", description: "How hard the model thinks: one of its levels (see `omg chat models`), or `default` for the agent's own; kept for the chat's later messages until the model changes" })),
         }),
         async run(input, call) {
@@ -633,7 +640,8 @@ export function chatModule(options: ChatOptions): EngineModule {
             if (offered && !offered.efforts?.includes(input.effort))
               throw new EngineError("invalid_input", offered.efforts ? `${offered.title} thinks at ${offered.efforts.join(", ")}, or "default"; not ${input.effort}.` : `${offered.title} has no effort levels to choose from.`, { next: "omg chat models" });
           }
-          const chat = found ?? chats.start(root, input.agent, "", input.model);
+          const chat = found ?? chats.start(root, input.agent, "", input.model, undefined, input.mode as ChatPermissionMode | undefined);
+          if (found && input.mode) chats.setMode(chat, input.mode as ChatPermissionMode);
           const prepare = async (): Promise<Outgoing> => {
             const images = input.images?.length ? await savePictures(root, chat.meta.id, call.cwd ?? root, input.images) : [];
             const files = input.files?.length ? await saveFiles(root, chat.meta.id, call.cwd ?? root, call.home, input.files, input.names ?? [], images) : [];
@@ -776,6 +784,47 @@ export function chatModule(options: ChatOptions): EngineModule {
           const chat = await named(call.cwd, input.chat);
           const { queued: moved, steered } = await chats.sendNow(chat, input.id);
           return { text: steered ? `Sent ${moved.id} into the turn: the agent reads it after its current step.` : `Stopping the turn; ${moved.id} goes next.`, data: { queued: moved, steered, chat: chat.summary() } };
+        },
+      }),
+      defineEntry({
+        name: "chat_mode",
+        command: ["chat", "mode"],
+        agents: false,
+        summary: "Show or set a chat's permission mode: ask, accept-edits, auto, or bypass",
+        description:
+          "Maps onto each agent's native permission/sandbox mode. `ask` prompts for edits and commands, `accept-edits` auto-approves in-project edits, `auto` approves commands and spending while still asking on publishing, and `bypass` skips all confirmations including publishing.",
+        risk: "write",
+        scope: "project",
+        positional: ["mode"],
+        input: Type.Object({
+          mode: Type.Optional(Type.Union([Type.Literal("ask"), Type.Literal("accept-edits"), Type.Literal("auto"), Type.Literal("bypass")], { description: "ask, accept-edits, auto, or bypass" })),
+          chat: chatInput,
+        }),
+        async run(input, call) {
+          const chat = await named(call.cwd, input.chat);
+          if (input.mode) chats.setMode(chat, input.mode as ChatPermissionMode);
+          const mode = permissionOf(chat.meta);
+          return { text: `Chat ${chat.meta.id} permission mode: ${mode}.`, data: { mode, chat: chat.summary() } };
+        },
+      }),
+      defineEntry({
+        name: "chat_permissions",
+        command: ["chat", "permissions"],
+        agents: false,
+        summary: "List or clear project-scoped always-allow rules kept by the engine",
+        risk: "write",
+        scope: "project",
+        input: Type.Object({
+          clear: Type.Optional(Type.Boolean({ description: "Clear all saved always-allow rules for this project" })),
+        }),
+        async run(input, call) {
+          const root = await project(call.cwd);
+          if (input.clear) {
+            chats.clearProjectPermissions(root);
+            return { text: "Cleared saved always-allow rules for this project.", data: { rules: [] } };
+          }
+          const rules = chats.projectPermissions(root);
+          return { text: rules.length ? rules.join("\n") : "No saved always-allow rules for this project.", data: { rules } };
         },
       }),
       defineEntry({

@@ -9,7 +9,7 @@ import { existsSync, readdirSync, readFileSync, realpathSync, rmSync, statSync }
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import type { ChatAnswer, ChatChangedEvent, ChatQuestion, ChatQuestionAnswers, ChatCommand, ChatItem, ChatItemEvent, ChatModel, ChatQueued, ChatQueueEvent, ChatStatus, ChatStatusEvent, ChatStep, ChatSummary, ChatDeltaEvent, ChatFinishedEvent } from "@omg/protocol";
+import type { ChatAnswer, ChatChangedEvent, ChatQuestion, ChatQuestionAnswers, ChatCommand, ChatItem, ChatItemEvent, ChatModel, ChatPermissionMode, ChatQueued, ChatQueueEvent, ChatStatus, ChatStatusEvent, ChatStep, ChatSummary, ChatDeltaEvent, ChatFinishedEvent } from "@omg/protocol";
 import { EngineError, fileProblem } from "../core/errors.ts";
 import { inheritedPath, refreshWindowsPath } from "../core/process.ts";
 import type { ModuleContext } from "../core/module.ts";
@@ -24,6 +24,7 @@ import { applyCheckpoint, checkpointDiff, clearHistory, diff, forgetProjectHashe
 import { type AgentDriver, type AgentLimit, type DriverSession } from "./driver.ts";
 import { LIMIT_MARGIN_MS } from "./later.ts";
 import { appendItem, appendMeta, appendTurn, chatExists, createChat, deleteChat, handoffOf, listChats, readChat, type AgentStay, type ChatMeta, type TurnPoint } from "./store.ts";
+import { addProjectPermission, clearProjectPermissions, permissionOf, readProjectPermissions } from "./permissions.ts";
 import { TITLE_LENGTH, foldedItems, oneLine, speakers } from "./describe.ts";
 import { installedPlugins } from "./agents.ts";
 import { MANIFEST, words, wordsIn } from "../plugins/manifest.ts";
@@ -91,6 +92,7 @@ export interface Outgoing {
 
 interface Waiting extends ChatQueued {
   message: Outgoing;
+  cancelled?: boolean;
   /** Lets it go (true), takes it out (false), or ends it with the turn it was added to (that turn's result). */
   release(go: boolean | Promise<TurnResult>): void;
 }
@@ -103,6 +105,8 @@ interface Turn {
   /** The person's message that started it, once added; and the agent's last mark for it. */
   user?: string;
   mark?: string;
+  /** The turn is running in read-only plan mode: never auto-approve spending or publishing. */
+  plan?: boolean;
   /** Stop was asked for before the agent had the message: it is stopped as soon as it has it. */
   stopWanted?: boolean;
   /** Escalation timer that forces a hung agent closed if cooperative cancel never finishes. */
@@ -422,14 +426,43 @@ export class Chats {
     this.#context.publish("chat.changed", { chat: chat.meta.id, project: chat.project, ...(deleted ? { deleted: true as const } : { summary: chat.summary() }) } satisfies ChatChangedEvent);
   }
 
-  /** Auto on or off: the agent's questions and spending answered yes without asking, publishing still asked. */
-  setAuto(chat: Chat, on: boolean): void {
-    if (Boolean(chat.meta.auto) === on) return;
-    chat.meta.auto = on || null;
-    appendMeta(chat.project, chat.meta.id, { auto: on || null });
-    // Questions open now are answered as auto would have; publishing waits for the person.
-    if (on) for (const [id, resolve] of chat.confirms) if (!chat.publishing.has(id)) this.#answer(chat, id, "yes", resolve);
+  /** Sets the chat's permission mode (`ask`, `accept-edits`, `auto`, `bypass`), syncing its running agent live. */
+  setMode(chat: Chat, mode: ChatPermissionMode): void {
+    const current = permissionOf(chat.meta);
+    if (current === mode && chat.meta.permission === mode) return;
+    const auto = mode === "auto" || mode === "bypass" ? true : null;
+    chat.meta.permission = mode;
+    chat.meta.auto = auto;
+    appendMeta(chat.project, chat.meta.id, { permission: mode, auto });
+    chat.agent?.session.setPermission?.(mode);
+    // Open questions allowed under the new mode are answered at once.
+    if (mode === "bypass") {
+      for (const [id, resolve] of chat.confirms) this.#answer(chat, id, "yes", resolve);
+    } else if (mode === "auto") {
+      for (const [id, resolve] of chat.confirms) if (!chat.publishing.has(id)) this.#answer(chat, id, "yes", resolve);
+    }
     this.#changed(chat);
+  }
+
+  /** Auto on or off: legacy alias for `setMode(chat, on ? "auto" : "accept-edits")`. */
+  setAuto(chat: Chat, on: boolean): void {
+    this.setMode(chat, on ? "auto" : "accept-edits");
+  }
+
+  /** Project-scoped fallback "always allow" rules kept in engine-owned `<home>/permissions.json`. */
+  projectPermissions(project: string): string[] {
+    return readProjectPermissions(this.#context.home, project);
+  }
+
+  /** Clears all project-scoped fallback "always allow" rules (and each open chat's in-memory set in that project). */
+  clearProjectPermissions(project: string): void {
+    clearProjectPermissions(this.#context.home, project);
+    for (const chat of this.#chats.values()) {
+      if (chat.project === project && chat.allowed.size) {
+        chat.allowed.clear();
+        appendMeta(chat.project, chat.meta.id, { allowed: [] });
+      }
+    }
   }
 
   rename(chat: Chat, title: string): void {
@@ -612,12 +645,20 @@ export class Chats {
     return this.#drivers[agent];
   }
 
+  /** Default permission mode for new chats: `chat.permission`, else `auto` when `chat.auto=on`, else `accept-edits`. */
+  defaultPermission(): ChatPermissionMode {
+    const configured = this.#context.config.get("chat.permission").value;
+    if (configured === "ask" || configured === "accept-edits" || configured === "auto" || configured === "bypass") return configured;
+    return this.#context.config.get("chat.auto").value === "on" ? "auto" : "accept-edits";
+  }
+
   /** Makes a chat and starts its agent, so the first message doesn't wait for the agent to start. */
-  start(project: string, agent = this.defaultAgent, title = "", model?: string, panel?: string): Chat {
+  start(project: string, agent = this.defaultAgent, title = "", model?: string, panel?: string, permission?: ChatPermissionMode): Chat {
     this.#driver(agent);
     const id = randomBytes(4).toString("hex");
-    const auto = this.#context.config.get("chat.auto").value === "on";
-    const meta = createChat(project, { id, agent: agent!, title, createdAt: new Date().toISOString(), ...(model ? { model } : {}), ...(auto ? { auto } : {}), ...(panel ? { panel } : {}) });
+    const mode = permission ?? this.defaultPermission();
+    const auto = mode === "auto" || mode === "bypass";
+    const meta = createChat(project, { id, agent: agent!, title, createdAt: new Date().toISOString(), ...(model ? { model } : {}), permission: mode, ...(auto ? { auto } : {}), ...(panel ? { panel } : {}) });
     const chat = new Chat(project, meta, [], meta.createdAt);
     this.#chats.set(key(project, id), chat);
     this.#ensureAgent(chat);
@@ -741,7 +782,10 @@ export class Chats {
     const agent = chat.agent!;
     const user = this.#add(chat, { kind: "user", text, ...(images.length ? { images: images.map((file) => relativeTo(chat.project, file)) } : {}), ...(files.length ? { files: files.map((file) => relativeTo(chat.project, file)) } : {}), ...(message.canvas ? { canvas: message.canvas } : {}), ...(message.elements ? { elements: message.elements } : {}), ...(message.skill ? { skill: true as const } : {}), ...(message.skill && message.style ? { style: true as const } : {}), ...(message.document ? { document: message.document } : {}), ...(message.plan ? { plan: true as const } : {}) }, true);
     this.#status(chat, "working");
-    if (chat.turn) chat.turn.user = user.id;
+    if (chat.turn) {
+      chat.turn.user = user.id;
+      chat.turn.plan = Boolean(message.plan);
+    }
     this.#point(chat, { item: user.id, ...(chat.meta.session ? { session: chat.meta.session } : {}) });
     // A session started again without the conversation (chat_edit) is told it with the first message.
     const handoff = chat.meta.handoff ?? "";
@@ -759,7 +803,7 @@ export class Chats {
     const skillsBefore = message.skill ? projectSkillFiles(chat.project) : undefined;
     // If the agent was already detached (e.g. stop forced close during snapshot), don't send to the dead session.
     if (chat.agent === agent) {
-      agent.session.send({ text: text + (message.context ?? "") + handoff, images, ...(files.length ? { files } : {}), ...(chat.meta.model ? { model: chat.meta.model } : {}), ...(chat.meta.effort ? { effort: chat.meta.effort } : {}), ...(message.plan ? { plan: true } : {}) });
+      agent.session.send({ text: text + (message.context ?? "") + handoff, images, ...(files.length ? { files } : {}), ...(chat.meta.model ? { model: chat.meta.model } : {}), ...(chat.meta.effort ? { effort: chat.meta.effort } : {}), permission: permissionOf(chat.meta), ...(message.plan ? { plan: true } : {}) });
       // Stopped while the files were noted: the agent had nothing to stop then, so it is stopped now it has the message.
       if (signal.aborted || chat.turn?.stopWanted) this.stop(chat);
     }
@@ -833,6 +877,7 @@ export class Chats {
         },
       };
       const cancel = () => {
+        waiting.cancelled = true;
         this.#unqueue(chat, waiting.id);
         reject(new EngineError("failed", "Cancelled before it was sent."));
       };
@@ -882,9 +927,10 @@ export class Chats {
     this.#publishQueue(chat);
     const turn = chat.turn;
     const session = chat.agent?.session;
-    // A message in plan mode makes a turn of its own: the running turn's mode can't change.
-    if (turn && session?.steer && !waiting!.message.plan && !(waiting!.message.agent && waiting!.message.agent !== chat.meta.agent)) {
-      const { message } = waiting!;
+    // A message in plan mode, or one that switches agent/model/effort or saves a Skill, makes a turn of its own.
+    const { message } = waiting!;
+    const canSteer = Boolean(turn && session?.steer && !message.plan && !message.skill && !message.model && !message.effort && !(message.agent && message.agent !== chat.meta.agent));
+    if (canSteer && turn && session?.steer) {
       const images = message.images ?? [];
       let recorded = false;
       const record = () => {
@@ -900,6 +946,10 @@ export class Chats {
         waiting!.release(turn.whole);
         return { queued: queuedOf(waiting!), steered: true };
       }
+    }
+    if (waiting!.cancelled) {
+      if (!chat.turn && !chat.settling && !chat.handoff) this.#next(chat);
+      return { queued: queuedOf(waiting!), steered: false };
     }
     chat.queue.unshift(waiting!);
     this.#publishQueue(chat);
@@ -1179,11 +1229,15 @@ export class Chats {
    */
   ask(chat: Chat, request: { title: string; detail?: string; always: boolean; key?: string; step?: ChatStep; publishes?: boolean }, signal?: AbortSignal): Promise<ChatAnswer> {
     const key = request.always ? request.key : undefined;
-    if (key && chat.allowed.has(key)) return Promise.resolve("always");
     if (!chat.turn || signal?.aborted) return Promise.resolve("no");
-    if (chat.meta.auto && !request.publishes) {
-      chat.turn.progress(`Allowed in auto: ${request.title}`);
-      return Promise.resolve("yes");
+    // Plan mode is read-only: never auto-approve spending, publishing, or saved grants during a plan turn.
+    if (!chat.turn.plan) {
+      if (key && (chat.allowed.has(key) || readProjectPermissions(this.#context.home, chat.project).includes(key))) return Promise.resolve("always");
+      const mode = permissionOf(chat.meta);
+      if (mode === "bypass" || (mode === "auto" && !request.publishes)) {
+        chat.turn.progress(`Allowed in ${mode}: ${request.title}`);
+        return Promise.resolve("yes");
+      }
     }
     this.#flush(chat);
     const item = this.#add(chat, { kind: "confirm", title: request.title, always: Boolean(key), ...(request.detail ? { detail: request.detail } : {}), ...(request.step ? { step: request.step } : {}) });
@@ -1333,19 +1387,34 @@ export class Chats {
 
   #answer(chat: Chat, id: string, answer: ChatAnswer, resolve: (answer: ChatAnswer) => void): ChatItem {
     chat.confirms.delete(id);
-    chat.publishing.delete(id);
+    const wasPublishing = chat.publishing.delete(id);
     const key = chat.keys.get(id);
     chat.keys.delete(id);
     const item = this.#change(chat, id, (item) => ({ ...item, answer }) as ChatItem);
     if (chat.turn && chat.confirms.size === 0 && chat.questions.size === 0) this.#status(chat, "working");
     resolve(answer);
-    // "Always" also answers the other open questions with its key: an agent often starts several at once.
-    if (answer === "always" && key && !chat.allowed.has(key)) {
-      chat.allowed.add(key);
-      appendMeta(chat.project, chat.meta.id, { allowed: [...chat.allowed] });
+    // "Always" persists in engine-owned `<home>/permissions.json` (single authoritative fallback store) and answers matching open questions.
+    if (answer === "always" && key) {
+      if (!wasPublishing) {
+        try {
+          addProjectPermission(this.#context.home, chat.project, key);
+        } catch (cause) {
+          this.#context.log(`chat ${chat.meta.id}: permission rule not saved: ${cause instanceof Error ? cause.message : String(cause)}`);
+        }
+      }
       for (const [other, same] of chat.keys) if (same === key && chat.confirms.has(other)) this.#answer(chat, other, "always", chat.confirms.get(other)!);
     }
     return item;
+  }
+
+  /** Agent-exposed OhMyGame MCP tool names (matching `omg mcp`'s `command.join("_").replace('-', "_")`). */
+  #ohmygameTools(): Set<string> {
+    const tools = new Set<string>();
+    for (const entry of this.#context.catalog.document().entries) {
+      if (entry.agents === false) continue;
+      tools.add(entry.command.join("_").replace(/-/g, "_"));
+    }
+    return tools;
   }
 
   #handoffForLostResume(chat: Chat): string | null {
@@ -1376,6 +1445,8 @@ export class Chats {
         cwd: chat.project,
         ...(chat.meta.fork ? { fork: chat.meta.fork } : chat.meta.session ? { resume: chat.meta.session, ...(fallbackHandoff ? { fallbackHandoff } : {}) } : {}),
         ...(chat.meta.model ? { model: chat.meta.model } : {}),
+        permission: permissionOf(chat.meta),
+        ohmygameTools: () => this.#ohmygameTools(),
         env: { OMG_HOME: this.#context.home, OMG_CHAT: chat.meta.id, ...agentPath() },
         ...(chat.meta.agent === "claude" ? { identifyAsOhMyGame: this.identifyClaudeAsOhMyGame } : {}),
         skills: { folders: sessionSkills(this.#context.home, chat.project), staging: stagingFolder(this.#context.home, chat.meta.id) },
@@ -1678,8 +1749,10 @@ function queuedOf({ id, text, images, files, at }: ChatQueued): ChatQueued {
 }
 
 function summaryOf(project: string, meta: ChatMeta, updatedAt: string): ChatSummary {
-  const { id, agent, model, effort, title, createdAt, archived, auto, panel } = meta;
-  return { id, project, agent, ...(model ? { model } : {}), ...(effort ? { effort } : {}), title, createdAt, updatedAt, status: "off", ...(auto ? { auto: true as const } : {}), ...(archived ? { archivedAt: archived } : {}), ...(panel ? { panel } : {}) };
+  const { id, agent, model, effort, title, createdAt, archived, panel } = meta;
+  const permission = permissionOf(meta);
+  const auto = permission === "auto" || permission === "bypass";
+  return { id, project, agent, ...(model ? { model } : {}), ...(effort ? { effort } : {}), title, createdAt, updatedAt, status: "off", permission, ...(auto ? { auto: true as const } : {}), ...(archived ? { archivedAt: archived } : {}), ...(panel ? { panel } : {}) };
 }
 
 /**

@@ -135,6 +135,21 @@ async function prompt(session: Session, blocks: Message[]): Promise<Message> {
     writeFileSync(file, "notes\n");
     update(id, { sessionUpdate: "tool_call_update", toolCallId: "t1", title: "Write notes.txt", locations: [], status: "completed", content: [{ type: "diff", path: file, oldText: null, newText: "notes\n" }] });
     say(id, "Wrote it.");
+  } else if (/mcp-omg/.test(asked)) {
+    const toolCall = { toolCallId: `omg-${session.messages.length}`, title: "MCP Tool test_slow", kind: "execute", status: "pending", rawInput: { ms: 0 } };
+    update(id, { sessionUpdate: "tool_call", ...toolCall });
+    const answer = await ask("session/request_permission", {
+      sessionId: id,
+      toolCall,
+      options: [
+        { optionId: "always", name: "Always allow", kind: "allow_always" },
+        { optionId: "once", name: "Allow", kind: "allow_once" },
+        { optionId: "reject", name: "Reject", kind: "reject_once" },
+      ],
+    });
+    const outcome = answer.outcome?.outcome === "selected" ? answer.outcome.optionId : "cancelled";
+    update(id, { sessionUpdate: "tool_call_update", toolCallId: toolCall.toolCallId, status: "completed" });
+    say(id, `Told: ${outcome}`);
   } else if (/run/.test(asked)) {
     const toolCall = { toolCallId: `run-${session.messages.length}`, title: "Run rm -rf build", kind: "execute", status: "pending", rawInput: { command: "rm -rf build" } };
     update(id, { sessionUpdate: "tool_call", ...toolCall });
