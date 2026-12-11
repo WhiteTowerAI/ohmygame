@@ -159,6 +159,7 @@ export function MediaPicker({
                 src={asset.kind === "image" ? fileUrl(shown, asset.path) : undefined}
                 category={asset.kind}
                 name={asset.path.slice(asset.path.lastIndexOf("/") + 1)}
+                title={asset.path}
                 meta={asset.path.includes("/") ? asset.path.slice(0, asset.path.lastIndexOf("/")) : undefined}
                 ratio="1 / 1"
                 selected={picked.some(same(asset))}

@@ -81,7 +81,7 @@ function Still({ url, version }: { url: string; version: string }) {
     };
   }, [url, version]);
   return src ? (
-    <img className="model-still" src={src} alt="" draggable={false} />
+    <img src={src} alt="" draggable={false} />
   ) : (
     <span ref={mark} className="model-still-mark">
       <CategoryMark category="model" size={20} />

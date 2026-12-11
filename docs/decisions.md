@@ -350,9 +350,9 @@ Following "one concept", manifest `sources`, `omg assets sources|search|add`, an
 
 Agent plugin discovery was completed alongside this: `omg plugin list` includes each plugin's one-line summary, the `ohmygame` Skill documents `omg plugin list` / `omg <plugin>` / `omg panels`, standard chats inject a one-line summary when external command plugins are installed, and `omg mcp` emits `notifications/tools/list_changed` whenever plugins change.
 
-### Assets panel reads canvas generation records directly; generated media can be renamed, deleted, and restored (2026-12-10)
+### Assets panel reads canvas generation records directly; generated media can be renamed, deleted, and restored (2026-12-10, updated 12-11)
 
-`project_assets` enriches each asset from existing canvas generation records and job metadata (source, prompt, model) for details and prompt search without duplicating storage. Files under `.ohmygame/media` can be renamed (updating `assets.json` references so canvas nodes stay linked), deleted, and restored, while the rest of `.ohmygame/` stays protected.
+`project_assets` enriches each asset from existing canvas generation records and job metadata (source, prompt, model) for details and prompt search without duplicating storage. Files under `.ohmygame/media` can be renamed (updating `assets.json` references so canvas nodes stay linked), deleted, and restored, while the rest of `.ohmygame/` stays protected. `MediaTile` stretches preview and text explicitly (avoiding WebKit's `<button>` `align-items: flex-start` collapse), frames images and 3D stills on a theme-aware transparency grid with `object-fit: contain`, and shares the `PIXEL_ART` (`<= 256 px`) crisp-pixel rule with the image viewer.
 
 ### Community games play in-app; cards show likes only (2026-12-08, updated 12-10)
 

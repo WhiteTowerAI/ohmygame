@@ -261,6 +261,10 @@ type AssetsProps = {
 };
 
 const nameOf = (asset: Asset) => asset.path.slice(asset.path.lastIndexOf("/") + 1);
+const folderOf = (asset: Asset) => {
+  const slash = asset.path.lastIndexOf("/");
+  return slash > 0 ? asset.path.slice(0, slash) : "";
+};
 const SORTS = {
   newest: (a: Asset, b: Asset) => b.modifiedAt.localeCompare(a.modifiedAt),
   oldest: (a: Asset, b: Asset) => a.modifiedAt.localeCompare(b.modifiedAt),
@@ -366,7 +370,10 @@ export function AssetsPanel({ root, cover, icon, assets, jobs, actions, onChange
     if (!items.length) return null;
     return (
       <section className="asset-group">
-        <h3>{title}</h3>
+        <h3>
+          <span>{title}</span>
+          <span className="asset-group-count">{items.length}</span>
+        </h3>
         <div className="asset-grid">
           {items.map((asset) => {
             const isCover = !!cover && within(root, cover) === asset.path;
@@ -391,23 +398,30 @@ export function AssetsPanel({ root, cover, icon, assets, jobs, actions, onChange
               actions.deleteItem(target),
             ];
             const listening = playing === asset.path;
+            const folder = inGame ? folderOf(asset) : "";
             return (
               <ContextMenu key={asset.path} items={items}>
                 <MediaTile
                   src={asset.kind === "image" ? url : undefined}
                   preview={asset.kind === "video" ? <VideoFrame url={url} /> : asset.kind === "model" && viewable(asset.path) ? <ModelStill url={url} version={asset.modifiedAt} /> : undefined}
                   category={asset.kind}
-                  name={inGame ? asset.path : nameOf(asset)}
-                  meta={size(asset.size)}
+                  name={nameOf(asset)}
+                  title={asset.path}
+                  meta={folder ? `${folder} · ${size(asset.size)}` : size(asset.size)}
                   ratio="1 / 1"
                   badge={[isCover && t("assets.cover"), isIcon && t("assets.icon")].filter(Boolean).join(" · ") || undefined}
                   action={
                     asset.kind === "audio" ? (
-                      <IconButton className="asset-listen" label={listening ? t("assets.pause") : t("assets.play")} active={listening} onClick={() => listen(asset.path)}>
+                      <IconButton className="asset-tile-action" label={listening ? t("assets.pause") : t("assets.play")} active={listening} onClick={() => listen(asset.path)}>
                         {listening ? <Pause size="sm" /> : <Play size="sm" />}
+                      </IconButton>
+                    ) : onAttach ? (
+                      <IconButton className="asset-tile-action" label={t("assets.sendToChat")} onClick={() => onAttach(dropItem)}>
+                        <MessageCircle size="sm" />
                       </IconButton>
                     ) : undefined
                   }
+                  actionReveal={asset.kind !== "audio"}
                   onClick={() => (stop(), openFile(asset.path, <AssetFacts asset={asset} />))}
                   draggable
                   onDragStart={(event) => {
