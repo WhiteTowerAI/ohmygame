@@ -5,7 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import { EngineClient } from "../packages/client/src/index.ts";
-import type { EngineEvent, PreviewChangedEvent } from "../packages/protocol/src/index.ts";
+import type { EngineEvent, PreviewChangedEvent, ProjectChangedEvent } from "../packages/protocol/src/index.ts";
 import { findWebKit, previewModule, projectModule, startEngine, writeZip, type RunningEngine } from "../packages/engine/src/index.ts";
 import { projectArchiveFiles } from "../packages/engine/src/project/archive.ts";
 import { fakeExamples, linkIfAllowed } from "./fakes.ts";
@@ -428,7 +428,6 @@ describe("projects", () => {
     await client(root).run("file_restore", { id: deleted.id });
     expect(Object.keys(await facts())).toContain(".ohmygame/media/generated/goo.png");
     await expect(client(root).run("file_delete", { path: ".ohmygame/assets.json" })).rejects.toMatchObject({ body: { code: "invalid_input" } });
-
     // Editor caches (TapTap Maker preview/tooling caches, Unity Library) stay out of file lists, assets, and exports.
     const maker = path.join(home, "maker");
     for (const file of ["ohmygame.json", ".maker-mcp/config.json", "scripts/main.lua", "assets/hero.png", ".maker-preview/source/assets/hero.png", ".emmylua/types.lua", ".tmp/qa/shot.png"]) {
@@ -446,6 +445,19 @@ describe("projects", () => {
       writeFileSync(path.join(unity, file), "x");
     }
     expect((await projectArchiveFiles(unity)).files.map((file) => file.path)).toEqual(["Assets/Main.cs", "ProjectSettings/ProjectVersion.txt", "ohmygame.json"]);
+
+    // Importing a media file into .ohmygame/media/imported/ records it as uploaded for Assets details, and always consumes page uploads.
+    const rawUpload = path.join(home, "uploads", "badge.png");
+    mkdirSync(path.dirname(rawUpload), { recursive: true });
+    writeFileSync(rawUpload, "png");
+    const imported = (await client(root).run("file_new", { path: ".ohmygame/media/imported/badge.png", from: rawUpload, free: true })).data as { path: string };
+    expect(imported.path).toBe(".ohmygame/media/imported/badge.png");
+    expect(existsSync(rawUpload)).toBe(false);
+    expect(await facts()).toMatchObject({ ".ohmygame/media/imported/badge.png": { kind: "image", inGame: false, origin: "uploaded" } });
+    const badUpload = path.join(home, "uploads", "bad.png");
+    writeFileSync(badUpload, "png");
+    await expect(client(root).run("file_new", { path: ".ohmygame/bad.png", from: badUpload })).rejects.toMatchObject({ body: { code: "invalid_input" } });
+    expect(existsSync(badUpload)).toBe(false);
   });
 });
 
@@ -472,6 +484,59 @@ test("preview.changed says which of a previewed game's files changed, not the en
   for (let tries = 0; tries < 300 && !events.length; tries++) await delay(10);
   await delay(100);
   expect(events).toEqual([{ project: game, files: ["index.html", "src/main.js"] }]);
+  controller.abort();
+  await listening;
+});
+
+test("project.changed reports .ohmygame/media/ and game files without reloading preview, and works without a preview", async () => {
+  await client().run("preview", {});
+  await client().run("project_assets", {});
+  const projectEvents: ProjectChangedEvent[] = [];
+  const previewEvents: PreviewChangedEvent[] = [];
+  const controller = new AbortController();
+  const listening = (async () => {
+    try {
+      for await (const event of client().events({ signal: controller.signal }) as AsyncIterable<EngineEvent>) {
+        if (event.type === "project.changed") projectEvents.push(event.data as ProjectChangedEvent);
+        else if (event.type === "preview.changed") previewEvents.push(event.data as PreviewChangedEvent);
+      }
+    } catch {
+      // Aborted.
+    }
+  })();
+  // macOS replays setup writes to a new watcher; discard those first.
+  await delay(600);
+  projectEvents.length = 0;
+  previewEvents.length = 0;
+
+  // Internal engine folders outside .ohmygame/media/ stay quiet.
+  mkdirSync(path.join(game, ".ohmygame", "playtest"), { recursive: true });
+  mkdirSync(path.join(game, ".ohmygame", "chats", "c1", "files"), { recursive: true });
+  writeFileSync(path.join(game, ".ohmygame", "playtest", "1.png"), "x");
+  writeFileSync(path.join(game, ".ohmygame", "chats", "c1", "files", "ref.png"), "x");
+  await delay(500);
+  expect(projectEvents).toEqual([]);
+  expect(previewEvents).toEqual([]);
+
+  // Media imported into .ohmygame/media/ emits project.changed so Assets refreshes live without reloading the game preview.
+  mkdirSync(path.join(game, ".ohmygame", "media", "imported"), { recursive: true });
+  writeFileSync(path.join(game, ".ohmygame", "media", "imported", "hero.png"), "png");
+  for (let tries = 0; tries < 300 && !projectEvents.some((e) => e.files.includes(".ohmygame/media/imported/hero.png")); tries++) await delay(10);
+  await delay(500);
+  expect(projectEvents.flatMap((e) => e.files)).toContain(".ohmygame/media/imported/hero.png");
+  expect(previewEvents).toEqual([]);
+
+  // A project with no preview open still emits project.changed after project_assets starts watching it.
+  const noPreview = path.join(home, "assets-only");
+  await client(home).run("project_new", { folder: "assets-only", kind: "assets" });
+  await client(noPreview).run("project_assets", {});
+  await delay(600);
+  projectEvents.length = 0;
+  mkdirSync(path.join(noPreview, "sprites"), { recursive: true });
+  writeFileSync(path.join(noPreview, "sprites", "coin.png"), "png");
+  for (let tries = 0; tries < 300 && !projectEvents.some((e) => e.project === noPreview && e.files.includes("sprites/coin.png")); tries++) await delay(10);
+  expect(projectEvents.filter((e) => e.project === noPreview).flatMap((e) => e.files)).toContain("sprites/coin.png");
+
   controller.abort();
   await listening;
 });

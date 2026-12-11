@@ -13,6 +13,7 @@ import { type BoardChange, CANVAS_FOLDER, changeBoards, chooseBoard, ensureIndex
 import { tableFromDelimited, tableText } from "./table.ts";
 import { EngineError } from "../core/errors.ts";
 import type { EngineModule } from "../core/module.ts";
+import { IMPORTED_MEDIA } from "../project/contents.ts";
 import { projectRoot } from "../project/module.ts";
 import { UPLOADS } from "../core/server.ts";
 import { unzip } from "../core/zip.ts";
@@ -273,8 +274,6 @@ const EDITS_HELP = [
 
 const MEDIA_TYPES: Record<string, string> = { ".png": "image", ".jpg": "image", ".jpeg": "image", ".webp": "image", ".gif": "image", ".mp4": "video", ".webm": "video", ".mov": "video", ".mp3": "audio", ".wav": "audio", ".ogg": "audio", ".m4a": "audio", ".glb": "model", ".gltf": "model", ".fbx": "model", ".obj": "model" };
 
-/** Where files put on the canvas are kept in the project, beside the generated ones. */
-const IMPORTED = ".ohmygame/media/imported";
 /** Files that aren't media, documents or tables, and folders, as the app keeps them: file nodes show them. */
 const IMPORTED_FILES = ".ohmygame/media/files";
 const MAX_FOLDER_FILES = 1000;
@@ -585,7 +584,7 @@ export function canvasModule(): EngineModule {
         name: "canvas_import",
         command: ["canvas", "import"],
         summary: "Put files on a canvas board: pictures, videos, sounds and 3D models as their nodes, Markdown and text as documents, CSV and TSV as tables, anything else and folders as file nodes",
-        description: `Copies each file into the project's ${IMPORTED}/ (one already in the project stays where it is) and adds a node showing it, in rows from --x/--y or beside the other nodes; a .md or .txt file becomes a document node, a .csv or .tsv a table (its first row the column titles), any other file or a folder a file node (copied into .ohmygame/media/files/ unless it is in the project already). Running such a node later makes a new version of it. All the files come in, or none.`,
+        description: `Copies each file into the project's ${IMPORTED_MEDIA}/ (one already in the project stays where it is) and adds a node showing it, in rows from --x/--y or beside the other nodes; a .md or .txt file becomes a document node, a .csv or .tsv a table (its first row the column titles), any other file or a folder a file node (copied into .ohmygame/media/files/ unless it is in the project already). Running such a node later makes a new version of it. All the files come in, or none.`,
         risk: "write",
         scope: "project",
         positional: ["files"],
@@ -668,7 +667,7 @@ export function canvasModule(): EngineModule {
                   continue;
                 }
                 if (!relative) {
-                  const target = await freeName(path.join(root, IMPORTED), file.name);
+                  const target = await freeName(path.join(root, IMPORTED_MEDIA), file.name);
                   await mkdir(path.dirname(target), { recursive: true });
                   await copyFile(file.source, target);
                   copied.push(target);

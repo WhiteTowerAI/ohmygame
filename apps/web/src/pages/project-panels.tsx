@@ -1,21 +1,23 @@
 // The project page's Game, Playtest and Assets panels (project.tsx lays them out).
-import { type ReactNode, type RefObject, useEffect, useRef, useState } from "react";
+import { type DragEvent, type ReactNode, type RefObject, useEffect, useRef, useState } from "react";
 import { navigate } from "../app.tsx";
 import { copyText } from "../clipboard.ts";
 import { nativeGame, useNativeGame } from "../native-game.tsx";
 import { ago, fileUrl, isLocal, listProjects, projectClient, useNow } from "../engine.ts";
 import { within } from "../paths.ts";
 import { language, t } from "../i18n.ts";
-import { DangerCircle, Eye, FolderOpen, Image, MessageCircle, Pause, Play, Running, Search, Spinner, X } from "../icons.ts";
+import { DangerCircle, Eye, FolderOpen, Image, MessageCircle, Pause, Play, Running, Search, Spinner, Upload, X } from "../icons.ts";
 import { publishProjects } from "../shell.tsx";
 import { Button, CategoryMark, ContextMenu, Empty, IconButton, MediaTile, SearchInput, Select, Tabs, useToast } from "../ui/index.ts";
 import { onceSeen } from "../seen.ts";
-import { type ChatDropItem, clearActiveDrag, setActiveDrag } from "./chat-drop.ts";
+import { type ChatDropItem, clearActiveDrag, getActiveDrag, setActiveDrag } from "./chat-drop.ts";
 import type { useFileActions } from "./code-actions.tsx";
+import { intoProject } from "./media-picker.tsx";
 import { ModelStill, viewable } from "./model-view.tsx";
 import { type Playtest, type Asset, useOpenFile } from "./project.tsx";
 import { size } from "./project-code.tsx";
 import { GameIcon } from "../game-icon.tsx";
+import { filesInEntry } from "../pick.ts";
 
 /** Sizes to try the game at, as a tablet or a phone sees it, in CSS pixels; "fit" fills the panel. */
 export const GAME_SIZES = { fit: undefined, tablet: [768, 1024], mobile: [375, 667], landscape: [667, 375] } as const;
@@ -245,6 +247,14 @@ function Job({ subject, startedAt }: { subject: string; startedAt: string }) {
 
 /** `cover` is the card's picture: a chosen one is an asset here, marked and with a menu to go back to the playtest's. */
 const KINDS = ["image", "audio", "video", "model"] as const satisfies readonly Asset["kind"][];
+/** Extensions `project_assets` recognizes, so every imported file appears in the list. */
+const ASSET_EXTENSIONS = new Set(["png", "jpg", "jpeg", "webp", "gif", "svg", "mp3", "wav", "ogg", "m4a", "mp4", "webm", "glb", "gltf", "fbx", "obj"]);
+const ASSET_ACCEPT = [...ASSET_EXTENSIONS].map((ext) => `.${ext}`).join(",");
+const MAX_IMPORT_BATCH = 50;
+const isSupportedAsset = (name: string) => {
+  const dot = name.lastIndexOf(".");
+  return dot > 0 && ASSET_EXTENSIONS.has(name.slice(dot + 1).toLowerCase());
+};
 
 const IS_MAC = /Mac/.test(navigator.platform);
 
@@ -260,6 +270,8 @@ type AssetsProps = {
   onChanged: () => void;
   /** Sends an asset into the project's chat box. */
   onAttach?: (item: ChatDropItem) => void;
+  /** Shared drop/upload state so the panel header toolbar triggers the same picker. */
+  importer: ReturnType<typeof useAssetImport>;
 };
 
 const nameOf = (asset: Asset) => asset.path.slice(asset.path.lastIndexOf("/") + 1);
@@ -319,7 +331,123 @@ function VideoFrame({ url }: { url: string }) {
   );
 }
 
-export function AssetsPanel({ root, cover, icon, assets, jobs, actions, onChanged, onAttach }: AssetsProps) {
+/** Drag-and-drop and file-picker import into `.ohmygame/media/imported/`, shared by AssetsPanel and its header toolbar. */
+export function useAssetImport(root: string, onImported: () => void) {
+  const toast = useToast();
+  const [dropping, setDropping] = useState(false);
+  const [importing, setImporting] = useState(false);
+  const dragDepth = useRef(0);
+  const picker = useRef<HTMLInputElement>(null);
+
+  const importFiles = async (incoming: File[]) => {
+    if (!incoming.length || importing) return;
+    const supported = incoming.filter((file) => isSupportedAsset(file.name));
+    const skipped = incoming.length - supported.length;
+    if (!supported.length) {
+      toast({ title: t("assets.unsupported"), tone: "danger" });
+      return;
+    }
+    const batch = supported.slice(0, MAX_IMPORT_BATCH);
+    const overLimit = supported.length - batch.length;
+    setImporting(true);
+    const added: string[] = [];
+    let firstError: string | undefined;
+    try {
+      for (const file of batch) {
+        try {
+          const saved = await intoProject(root, file);
+          added.push(saved.slice(saved.lastIndexOf("/") + 1));
+        } catch (cause) {
+          firstError ??= (cause as { body?: { message?: string } }).body?.message ?? (cause instanceof Error ? cause.message : String(cause));
+        }
+      }
+    } finally {
+      setImporting(false);
+    }
+    if (added.length) {
+      onImported();
+      const notes = [
+        ...(skipped > 0 ? [t("assets.skipped", { count: skipped })] : []),
+        ...(overLimit > 0 ? [t("assets.limitReached", { max: MAX_IMPORT_BATCH })] : []),
+        ...(firstError ? [firstError] : []),
+      ];
+      toast({
+        title: added.length === 1 ? t("assets.importedOne", { name: added[0]! }) : t("assets.imported", { count: added.length }),
+        ...(notes.length ? { description: notes.join(" · ") } : {}),
+        tone: firstError ? "danger" : "success",
+      });
+    } else if (firstError) {
+      toast({ title: t("assets.importFailed"), description: firstError, tone: "danger" });
+    }
+  };
+
+  // External files only: ignore drags originating from Assets tiles (heading to Chat) and panel tabs.
+  const carriesFiles = (event: DragEvent) => !getActiveDrag(root) && event.dataTransfer.types.includes("Files");
+  const dropHandlers = {
+    onDragEnter: (event: DragEvent) => {
+      if (!carriesFiles(event)) return;
+      event.preventDefault();
+      event.stopPropagation();
+      dragDepth.current += 1;
+      setDropping(true);
+    },
+    onDragOver: (event: DragEvent) => {
+      if (!carriesFiles(event)) return;
+      event.preventDefault();
+      event.stopPropagation();
+      event.dataTransfer.dropEffect = "copy";
+    },
+    onDragLeave: (event: DragEvent) => {
+      if (!carriesFiles(event)) return;
+      dragDepth.current = Math.max(0, dragDepth.current - 1);
+      if (!dragDepth.current || !event.currentTarget.contains(event.relatedTarget as globalThis.Node | null)) {
+        dragDepth.current = 0;
+        setDropping(false);
+      }
+    },
+    onDrop: (event: DragEvent) => {
+      if (!carriesFiles(event)) return;
+      event.preventDefault();
+      event.stopPropagation();
+      dragDepth.current = 0;
+      setDropping(false);
+      // Directory entries must be read synchronously during the drop event before awaiting anything.
+      const entries = [...event.dataTransfer.items].flatMap((item): (File | FileSystemDirectoryEntry)[] => {
+        const entry = item.webkitGetAsEntry?.();
+        if (entry?.isDirectory) return [entry as FileSystemDirectoryEntry];
+        const file = item.getAsFile();
+        return file ? [file] : [];
+      });
+      const fallback = entries.length ? [] : [...event.dataTransfer.files];
+      void (async () => {
+        const expanded: File[] = [...fallback];
+        for (const item of entries) {
+          if (item instanceof File) expanded.push(item);
+          else {
+            try {
+              const nested = await filesInEntry(item);
+              expanded.push(...nested.map((each) => each.file));
+            } catch (cause) {
+              toast({ title: t("assets.importFailed"), description: cause instanceof Error ? cause.message : String(cause), tone: "danger" });
+            }
+          }
+        }
+        await importFiles(expanded);
+      })();
+    },
+  };
+
+  return {
+    dropping,
+    importing,
+    picker,
+    pick: () => picker.current?.click(),
+    importFiles,
+    dropHandlers,
+  };
+}
+
+export function AssetsPanel({ root, cover, icon, assets, jobs, actions, onChanged, onAttach, importer }: AssetsProps) {
   const [openFile, dialog] = useOpenFile(root, onChanged);
   const toast = useToast();
   const [kind, setKind] = useState<"all" | Asset["kind"]>("all");
@@ -358,8 +486,11 @@ export function AssetsPanel({ root, cover, icon, assets, jobs, actions, onChange
     audio.play().catch(() => setPlaying((current) => (current === path ? undefined : current)));
   };
   if (!assets) return null;
-  if (!assets.length && !jobs.length)
-    return <Empty fill art={<GameIcon name="palette" tone="neutral" size={40} />} title={t("assets.none")} />;
+  const uploadButton = (
+    <Button variant="secondary" size="sm" icon={importer.importing ? <Spinner size="sm" /> : <Upload size="sm" />} disabled={importer.importing} onClick={importer.pick}>
+      {t(importer.importing ? "assets.importing" : "assets.upload")}
+    </Button>
+  );
   // Kinds the project has, in the old app's order; with one kind there's nothing to pick.
   const kinds = KINDS.filter((each) => assets.some((asset) => asset.kind === each));
   const shownKind = kinds.includes(kind as Asset["kind"]) ? kind : "all";
@@ -441,33 +572,59 @@ export function AssetsPanel({ root, cover, icon, assets, jobs, actions, onChange
     );
   };
   return (
-    <div className="assets scroll-on-hover">
-      {assets.length > 0 && (
-        <div className="assets-toolbar">
-          {kinds.length > 1 && (
-            <Tabs
-              variant="pills"
-              label={t("assets.kinds")}
-              value={shownKind}
-              onChange={setKind}
-              tabs={[
-                { value: "all" as const, label: t("assets.kind.all"), count: assets.length },
-                ...kinds.map((each) => ({ value: each, label: t(`assets.kind.${each}`), icon: <CategoryMark category={each} />, count: assets.filter((asset) => asset.kind === each).length })),
-              ]}
-            />
+    <div className="assets-pane" {...importer.dropHandlers}>
+      {importer.dropping ? (
+        <div className="assets-drop-overlay" role="status">
+          <Upload size="md" aria-hidden="true" />
+          <span>{t("assets.drop")}</span>
+        </div>
+      ) : null}
+      <input
+        ref={importer.picker}
+        className="visually-hidden"
+        type="file"
+        accept={ASSET_ACCEPT}
+        multiple
+        tabIndex={-1}
+        aria-hidden="true"
+        onChange={(event) => {
+          const picked = [...(event.target.files ?? [])];
+          event.target.value = "";
+          void importer.importFiles(picked);
+        }}
+      />
+      {!assets.length && !jobs.length ? (
+        <Empty fill art={<GameIcon name="palette" tone="neutral" size={40} />} title={t("assets.none")} action={uploadButton} />
+      ) : (
+        <div className="assets scroll-on-hover">
+          {assets.length > 0 && (
+            <div className="assets-toolbar">
+              {kinds.length > 1 && (
+                <Tabs
+                  variant="pills"
+                  label={t("assets.kinds")}
+                  value={shownKind}
+                  onChange={setKind}
+                  tabs={[
+                    { value: "all" as const, label: t("assets.kind.all"), count: assets.length },
+                    ...kinds.map((each) => ({ value: each, label: t(`assets.kind.${each}`), icon: <CategoryMark category={each} />, count: assets.filter((asset) => asset.kind === each).length })),
+                  ]}
+                />
+              )}
+              <div className="assets-search">
+                <SearchInput value={query} onChange={setQuery} label={t("assets.search")} placeholder={t("assets.search")} />
+              </div>
+              <Select size="sm" label={t("assets.sort.label")} value={sort} onChange={setSort} options={(Object.keys(SORTS) as Sort[]).map((value) => ({ value, label: t(`assets.sort.${value}`) }))} />
+            </div>
           )}
-          <div className="assets-search">
-            <SearchInput value={query} onChange={setQuery} label={t("assets.search")} placeholder={t("assets.search")} />
-          </div>
-          <Select size="sm" label={t("assets.sort.label")} value={sort} onChange={setSort} options={(Object.keys(SORTS) as Sort[]).map((value) => ({ value, label: t(`assets.sort.${value}`) }))} />
+          {jobs.map((job) => (
+            <Job key={job.id} subject={job.subject} startedAt={job.startedAt} />
+          ))}
+          {group(t("assets.inGame"), true)}
+          {group(t("assets.generated"), false)}
+          {assets.length > 0 && !shown.length && <Empty icon={<Search size="md" />} title={t("assets.noMatch")} />}
         </div>
       )}
-      {jobs.map((job) => (
-        <Job key={job.id} subject={job.subject} startedAt={job.startedAt} />
-      ))}
-      {group(t("assets.inGame"), true)}
-      {group(t("assets.generated"), false)}
-      {assets.length > 0 && !shown.length && <Empty icon={<Search size="md" />} title={t("assets.noMatch")} />}
       <audio ref={player} hidden onEnded={() => setPlaying(undefined)} />
       {dialog}
     </div>

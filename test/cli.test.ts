@@ -1201,6 +1201,9 @@ describe("with the engine", () => {
       // .ohmygame/ may already exist (e.g. checkpoints) before .ohmygame/media/ is created.
       mkdirSync(path.join(game, ".ohmygame"), { recursive: true });
       expect(there(game, "file", "new", ".ohmygame/media/codex/clip.webm", "--from", path.join(filesHome, "clip.webm"))).toMatchObject({ code: 0, stdout: "Copied to .ohmygame/media/codex/clip.webm." });
+      expect(there(game, "file", "new", ".ohmygame/media/imported/clip.webm", "--from", path.join(filesHome, "clip.webm"), "--free")).toMatchObject({ code: 0, stdout: "Copied to .ohmygame/media/imported/clip.webm." });
+      const listedAssets = JSON.parse(there(game, "project", "assets", "--json").stdout) as { result: { data: { assets: { path: string; origin?: string }[] } } };
+      expect(listedAssets.result.data.assets).toContainEqual(expect.objectContaining({ path: ".ohmygame/media/imported/clip.webm", origin: "uploaded" }));
       // Generated media is renamed and deleted as the game's files are.
       expect(there(game, "file", "rename", ".ohmygame/media/codex/clip.webm", "intro.webm")).toMatchObject({ code: 0, stdout: "Renamed .ohmygame/media/codex/clip.webm to .ohmygame/media/codex/intro.webm." });
       // Not what OhMyGame keeps, through a link among them.
