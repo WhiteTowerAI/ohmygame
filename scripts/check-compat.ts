@@ -5,7 +5,7 @@
 //   compat: since the first release, remove from <…>. <why>          its numbers are due once a release is out
 // A release is out once crates/omg/Cargo.toml's version isn't a `-next` one.
 //   node scripts/check-compat.ts
-import { execFileSync } from "node:child_process";
+import { spawnSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import path from "node:path";
 
@@ -18,7 +18,13 @@ const DATED = /^since [\w.-]+, remove from [\w.-]+ and (\d{4}-\d{2}-\d{2})\./;
 const UNTIL_RELEASE = /^until the first release\./;
 const FROM_RELEASE = /^since the first release, remove from /;
 
-const found = execFileSync("git", ["grep", "-n", "-I", "-E", "(//|#|\\*) compat:", "--", ":!docs", ":!scripts/check-compat.ts", ":!*.md"], { cwd: root, encoding: "utf8" }).trim();
+const grep = spawnSync("git", ["grep", "-n", "-I", "-E", "(//|#|\\*) compat:", "--", ":!docs", ":!scripts/check-compat.ts", ":!*.md"], { cwd: root, encoding: "utf8" });
+// Exit 1 means no matches (clean repository); anything else is an actual git error.
+if (grep.status !== 0 && grep.status !== 1) {
+  console.error(grep.stderr || grep.error?.message || `git grep failed with status ${grep.status}`);
+  process.exit(1);
+}
+const found = (grep.stdout ?? "").trim();
 const problems: string[] = [];
 // A checkout with CRLF line ends (Git for Windows' default) gives its lines with \r.
 for (const line of found ? found.split(/\r?\n/) : []) {

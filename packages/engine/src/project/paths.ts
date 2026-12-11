@@ -4,7 +4,7 @@ import { lstat, mkdir, readFile, realpath, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { PROJECT_SYMBOLS, PROJECT_TONES } from "@omg/protocol";
 import { EngineError } from "../core/errors.ts";
-import { keyedLock, writeStored } from "../core/stored.ts";
+import { keyedLock, writeStoredAsync } from "../core/stored.ts";
 import { PLUGIN_NAME } from "../plugins/manifest.ts";
 
 export const PROJECT_FILE = "ohmygame.json";
@@ -139,7 +139,7 @@ async function writeSettings(root: string, change: (settings: Record<string, unk
   if (!settings || typeof settings !== "object" || Array.isArray(settings)) throw new EngineError("conflict", `${file} doesn't hold an object, so it was left as it is.`);
   change(settings);
   // Written beside and renamed into place: a read meanwhile (choosing a model) sees the whole file, old or new.
-  writeStored(file, settings);
+  await writeStoredAsync(file, settings);
 }
 
 /** Writes `relative` under `root`, refusing a path that a link leads out of it. */

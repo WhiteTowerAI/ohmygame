@@ -322,6 +322,7 @@ export function lanEntries(lan: Lan): Entry[] {
       name: "pair",
       command: ["device", "pair"],
       agents: false,
+      localOnly: true,
       summary: "Pair a phone on the same Wi-Fi to use OhMyGame from it",
       description:
         "Shows a QR code (and a code to type) that signs a phone in. The engine then listens on the local network while any device is paired, and stays running for them; `omg device list` lists them and `omg device remove` removes one. Traffic on the network is not encrypted: pair on networks you trust.",
@@ -372,6 +373,7 @@ export function lanEntries(lan: Lan): Entry[] {
       async run(input) {
         const device = lan.devices.revoke(input.device);
         if (!device) throw new EngineError("not_found", `No paired device called ${input.device}.`, { next: "omg device list" });
+        await lan.devices.flush();
         const last = lan.devices.list().length === 0;
         if (last) await lan.stop();
         return {

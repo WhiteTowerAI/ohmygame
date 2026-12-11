@@ -248,5 +248,11 @@ describe("the account's credits", () => {
       expect(refused.status).toBe(403);
       expect(await refused.json()).toEqual({ type: "error", error: { type: "permission_error", message: "Your OhMyGame credits have run out. Add more at https://account.ohmygame.ai." } });
     }
+
+    // Encoded traversal segments are rejected before forwarding to the relay.
+    for (const bad of ["/%2e%2e/admin", "/..%5cadmin", "/%ZZ"]) {
+      const denied = await ask(bad, { method: "GET" });
+      expect(denied.status).toBe(404);
+    }
   });
 });

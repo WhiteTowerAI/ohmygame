@@ -67,11 +67,13 @@ export class McpClients {
     this.#clients = clients.slice(0, KEEP);
     if (this.#unreadable) return;
     const text = `${JSON.stringify({ version: VERSION, clients: this.#clients }, null, 2)}\n`;
-    this.#writing = this.#writing.then(async () => {
-      await mkdir(path.dirname(this.#file), { recursive: true });
-      await writeFile(`${this.#file}.tmp`, text);
-      await replaceFile(`${this.#file}.tmp`, this.#file);
-    }, () => undefined);
+    this.#writing = this.#writing
+      .then(async () => {
+        await mkdir(path.dirname(this.#file), { recursive: true });
+        await writeFile(`${this.#file}.tmp`, text);
+        await replaceFile(`${this.#file}.tmp`, this.#file);
+      })
+      .catch(() => undefined);
   }
 }
 
