@@ -22,7 +22,11 @@ const BASE = css(`
   [hidden] { display: none !important; }
   /* A paragraph placed in a component is spaced by the component, not by its margins. */
   ::slotted(p) { margin: 0; }
-  :focus-visible { outline: var(--_omg-focus-ring, 2px solid var(--color-focus)); outline-offset: 2px; }
+  :where(button, a[href], summary, select, input, textarea, dialog, [tabindex]) { outline: 0; }
+  :where(button, a[href], summary, select, input:is([type="checkbox"], [type="radio"], [type="range"], [type="file"]), [role="button"], [role="tab"]):focus-visible {
+    outline: var(--_omg-focus-ring, 2px solid var(--color-focus));
+    outline-offset: 2px;
+  }
   *::-webkit-scrollbar { width: 8px; height: 8px; }
   *::-webkit-scrollbar-track { background: transparent; }
   *::-webkit-scrollbar-thumb { border: 2px solid transparent; border-radius: var(--radius-pill, 999px); background: var(--scrollbar-thumb, rgb(128 128 128 / 25%)); background-clip: padding-box; }
@@ -47,19 +51,41 @@ function warnOnce(message) {
   console.warn(`[OhMyGame] ${message}`);
 }
 
-const NAV_KEYS = new Set(["Tab", "ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", "Home", "End", "PageUp", "PageDown", "Escape"]);
-let modalityWatched = false;
+const ARROW_NAV_KEYS = new Set(["ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", "Home", "End", "PageUp", "PageDown"]);
+const NON_TEXT_INPUTS = new Set(["checkbox", "radio", "range", "button", "submit", "reset", "file", "color", "image"]);
+const watchedDocs = new WeakSet();
+
+function isEditableTarget(target) {
+  if (!target || typeof target !== "object") return false;
+  const tag = /** @type {Element} */ (target).localName;
+  if (tag === "textarea") return true;
+  if (tag === "input") return !NON_TEXT_INPUTS.has((/** @type {HTMLInputElement} */ (target).type || "text").toLowerCase());
+  return Boolean(/** @type {HTMLElement} */ (target).isContentEditable);
+}
 
 /** Suppresses WebKit/Chromium pointer-click `:focus-visible` rings globally while preserving keyboard navigation rings. */
 function watchModality(doc) {
-  if (modalityWatched || !doc?.documentElement) return;
-  modalityWatched = true;
+  if (!doc?.documentElement || watchedDocs.has(doc)) return;
+  watchedDocs.add(doc);
   const root = doc.documentElement;
+  const onTab = (event) => {
+    if (event.key === "Tab" && !event.metaKey && !event.ctrlKey) root.style.removeProperty("--_omg-focus-ring");
+  };
   doc.addEventListener("pointerdown", () => root.style.setProperty("--_omg-focus-ring", "none"), true);
-  doc.addEventListener("keydown", (event) => {
-    if (NAV_KEYS.has(event.key)) root.style.removeProperty("--_omg-focus-ring");
-  }, true);
+  doc.addEventListener("keyup", onTab, true);
+  doc.addEventListener(
+    "keydown",
+    (event) => {
+      onTab(event);
+      if (event.metaKey || event.ctrlKey || event.altKey || !ARROW_NAV_KEYS.has(event.key)) return;
+      const target = /** @type {Element | undefined} */ (event.composedPath?.()[0] ?? event.target);
+      if (!isEditableTarget(target) && target?.getAttribute?.("role") !== "combobox") root.style.removeProperty("--_omg-focus-ring");
+    },
+    true,
+  );
 }
+
+if (typeof document !== "undefined") watchModality(document);
 
 /** A component: its template is static HTML, and attributes fill it as text. */
 export class OmgElement extends HTMLElement {

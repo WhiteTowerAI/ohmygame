@@ -89,6 +89,9 @@ export function pluginShotEntry(catalog: EntryCatalog, web: WebAccess, engineUrl
             await view.waitForSelector(`html[data-appearance="${appearance}"]`);
           }
           await settled(view, context.signal);
+          if (!files.length && (await view.frameLocator("iframe.plugin-panel").locator("select:visible").count().catch(() => 0)) > 0) {
+            problems.push("Native <select> on the page: use <omg-select> so macOS WebKit opens OhMyGame's dropdown instead of an OS-native menu.");
+          }
           const file = path.join(out, `${input.plugin}-${pageId}-${appearance}.png`);
           await writeFile(file, await view.screenshot());
           files.push(file);

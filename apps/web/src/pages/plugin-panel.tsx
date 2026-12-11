@@ -78,7 +78,7 @@ function tokens(): string {
   const values = TOKENS.map((name) => `${name}:${style.getPropertyValue(name).trim()};`).join("");
   const appearance = document.documentElement.dataset.appearance === "dark" ? "dark" : "light";
   const palette = document.documentElement.dataset.palette ?? "neutral";
-  return `<script>document.documentElement.dataset.appearance="${appearance}";document.documentElement.dataset.palette=${JSON.stringify(palette)};document.documentElement.lang="${language()}";addEventListener("message",function(e){var d=e.data;if(e.source===parent&&d&&d.omg==="edit"&&(d.command==="undo"||d.command==="redo"))document.execCommand(d.command)})</script><style>:root{${values}color-scheme:${appearance}}${FRAME_SCROLLBAR}</style>`;
+  return `<script>(function(){var r=document.documentElement;r.dataset.appearance="${appearance}";r.dataset.palette=${JSON.stringify(palette)};r.lang="${language()}";addEventListener("pointerdown",function(){r.style.setProperty("--_omg-focus-ring","none")},true);function k(e){if(e.key==="Tab"&&!e.metaKey&&!e.ctrlKey)r.style.removeProperty("--_omg-focus-ring")}addEventListener("keydown",k,true);addEventListener("keyup",k,true);addEventListener("message",function(e){var d=e.data;if(e.source===parent&&d&&d.omg==="edit"&&(d.command==="undo"||d.command==="redo"))document.execCommand(d.command)})})()</script><style>:root{${values}color-scheme:${appearance}}${FRAME_SCROLLBAR}</style>`;
 }
 
 /**

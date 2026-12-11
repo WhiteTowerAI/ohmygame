@@ -1029,8 +1029,19 @@ export function pluginsModule(): EngineModule {
         positional: ["folder"],
         input: Type.Object({ folder: Type.String({ minLength: 1, description: "The plugin's folder, the one with omg-plugin.json" }) }),
         run: async (input, context) => {
-          const { manifest, examples, entries, files, bytes, tried, size, templates, skills } = await checked(input.folder, context);
+          const { root, manifest, examples, entries, files, bytes, tried, size, templates, skills } = await checked(input.folder, context);
           const pages = manifest.pages?.length ?? 0;
+          const notes: string[] = [];
+          if (pages) {
+            for (const file of files) {
+              if (file === manifest.entries || !/\.(?:html?|m?js|tsx?)$/i.test(file)) continue;
+              const source = (await readFile(path.join(root, file), "utf8").catch(() => "")).replace(/<!--[\s\S]*?-->/g, "");
+              if (/<select(?=[\s>/])|\bcreateElement\(\s*["'`]select["'`]\s*\)/i.test(source)) {
+                notes.push("A page uses native <select>; prefer <omg-select> so macOS WebKit opens OhMyGame's dropdown instead of an OS-native menu.");
+                break;
+              }
+            }
+          }
           const parts = [
             `${entries.length} entr${entries.length === 1 ? "y" : "ies"}`,
             `${pages} page${pages === 1 ? "" : "s"}`,
@@ -1044,8 +1055,13 @@ export function pluginsModule(): EngineModule {
               ? ["No entry has examples; add some for check to run."]
               : [];
           return {
-            text: [`${manifest.name} ${manifest.version} is ready: ${parts.join(", ")}.`, ...exampleLines, `Next: omg plugin dev ${input.folder} to use it as you work on it.`].join("\n"),
-            data: { name: manifest.name, version: manifest.version, entries, examples, templates, skills, files: files.length, bytes },
+            text: [
+              `${manifest.name} ${manifest.version} is ready: ${parts.join(", ")}.`,
+              ...exampleLines,
+              ...notes.map((note) => `Note: ${note}`),
+              `Next: omg plugin dev ${input.folder} to use it as you work on it.`,
+            ].join("\n"),
+            data: { name: manifest.name, version: manifest.version, entries, examples, templates, skills, files: files.length, bytes, ...(notes.length ? { notes } : {}) },
           };
         },
       }),

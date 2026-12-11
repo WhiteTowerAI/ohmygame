@@ -746,7 +746,13 @@ describe("working on a plugin", () => {
 
     const checked = await client(home).run("plugin_check", { folder: "tinter" });
     expect(checked.text).toContain("tinter 0.1.0 is ready: 1 entry, 1 page, 1 Skill");
+    expect(checked.text).not.toContain("Note:");
     expect(checked.data).toMatchObject({ entries: ["tinter_hello"], skills: 1, examples: [{ entry: "tinter_hello", input: { name: "Ada" }, ok: true, text: "Hello, Ada!" }] });
+    const panelHtml = readFileSync(path.join(folder, "pages", "panel.html"), "utf8");
+    writeFileSync(path.join(folder, "pages", "panel.html"), panelHtml.replace("</omg-panel>", "<select><option>16:9</option></select></omg-panel>"));
+    const withRawSelect = await client(home).run("plugin_check", { folder: "tinter" });
+    expect(withRawSelect.text).toContain("Note: A page uses native <select>; prefer <omg-select>");
+    writeFileSync(path.join(folder, "pages", "panel.html"), panelHtml);
     expect(existsSync(path.join(home, "plugins", "tinter"))).toBe(false);
     // Checking via a symlinked folder (such as /tmp -> /private/tmp on macOS) passes Node's permission check.
     const link = path.join(home, "tinter-link");

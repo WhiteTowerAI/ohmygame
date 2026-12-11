@@ -111,12 +111,7 @@ class OmgField extends OmgElement {
  */
 class OmgTextField extends OmgField {
   static observedAttributes = [...OmgField.observedAttributes, "value", "placeholder", "readonly"];
-  static styles = [
-    FIELD,
-    BOX,
-    // The caret says where typing goes, however the field got focus.
-    css(`.box:focus-visible { outline: none; }`),
-  ];
+  static styles = [FIELD, BOX];
 
   get value() {
     return this.control.value;
@@ -344,6 +339,7 @@ class OmgSelect extends OmgChoice {
         height: 32px; display: inline-flex; align-items: center; justify-content: space-between; gap: var(--space-2);
         cursor: pointer; text-align: left; white-space: nowrap; user-select: none; -webkit-user-select: none;
       }
+      .trigger[aria-expanded="true"] { outline: none; box-shadow: inset 0 0 0 1px var(--color-text-tertiary); }
       :host([size="sm"]) .trigger { height: 26px; font-size: var(--text-sm); border-radius: var(--radius-sm); }
       .value { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
       .caret {
@@ -747,7 +743,6 @@ class OmgCombobox extends OmgChoice {
   static styles = [FIELD, BOX, FLOATING, css(`
     .input-wrap { position: relative; }
     input { height: 32px; padding-inline-end: 28px !important; }
-    input:focus-visible { outline: none; }
     .caret { position: absolute; right: 11px; top: 12px; width: 6px; height: 6px; rotate: 45deg; border: solid var(--color-text-tertiary); border-width: 0 1.5px 1.5px 0; pointer-events: none; }
     .option { display: flex; align-items: center; justify-content: space-between; gap: var(--space-2); min-height: 30px; padding: 5px var(--space-2); border-radius: var(--radius-sm); cursor: pointer; overflow-wrap: anywhere; }
     .option.active { background: var(--color-hover); }
