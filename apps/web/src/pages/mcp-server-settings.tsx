@@ -1,10 +1,10 @@
-// Settings › MCP Server, as OhMyGame's (external-agents-settings.tsx): whether outside agents may use OhMyGame through
-// `omg mcp` (`mcp.server`), the commands that connect Claude Code and Codex, what any other MCP client runs and the
-// Skill it can copy, and the clients that have called (`omg mcp-clients`).
+// Settings › External agents (route `/settings/mcpServer`): how outside agents and terminals use OhMyGame via the
+// `omg` CLI + Skill (`omg setup claude` / `omg setup codex`), the MCP server toggle (`mcp.server`), collapsible
+// manual parameters for other MCP clients, and recent MCP client connections (`omg mcp-clients`).
 import { useCallback, useEffect, useState } from "react";
 import { ago, engine, isLocal } from "../engine.ts";
 import { t } from "../i18n.ts";
-import { Alert, CodeBlock, Switch } from "../ui/index.ts";
+import { Alert, CodeBlock, Collapsible, Switch } from "../ui/index.ts";
 import { failure, Group, Row, useConfig } from "./settings.tsx";
 
 interface Clients {
@@ -12,9 +12,6 @@ interface Clients {
   connect: { command: string; args: string[]; env: Record<string, string>; skill?: string };
   clients: { name: string; lastUsedAt: string; calls: number }[];
 }
-
-/** Quoted for a shell only where it needs it. */
-const quote = (part: string) => (/^[\w@%+=:,./-]+$/.test(part) ? part : `'${part.replaceAll("'", "'\\''")}'`);
 
 /** Known clients by their product name; others as they call themselves. */
 function clientLabel(name: string): string {
@@ -36,44 +33,44 @@ export function McpServer() {
   }, []);
   useEffect(load, [load]);
   const enabled = config.value("mcp.server") !== "off";
+  const local = isLocal();
   const env = Object.entries(data?.connect.env ?? {}).map(([name, value]) => `${name}=${value}`);
-  const launch = data ? ["--", data.connect.command, ...data.connect.args] : [];
-  const other = (part: string) => `${t("mcpServer.otherClients")} · ${part}`;
 
   return (
     <>
-      <Group>
+      <Group title={t("mcpServer.quickTitle")} description={t("mcpServer.quickDescription")}>
+        {!local ? (
+          <Row title={t("mcpServer.computerOnly")} />
+        ) : (
+          <div className="settings-pad settings-form">
+            <CodeBlock title={t("mcpServer.setupClaude")} code="omg setup claude" />
+            <CodeBlock title={t("mcpServer.setupCodex")} code="omg setup codex" />
+            <CodeBlock title={t("mcpServer.cliTitle")} code="omg --help" />
+          </div>
+        )}
+      </Group>
+      <Group title={t("mcpServer.mcpTitle")}>
         <Row title={t("mcpServer.title")} description={t("mcpServer.description")}>
           <Switch label={t("mcpServer.title")} checked={enabled} onChange={(on) => void config.change("mcp.server", on ? "" : "off").then(load)} />
         </Row>
-      </Group>
-      {enabled && !data && !error ? (
-        <Group title={t("mcpServer.connect")}>
+        {enabled && local && !data && !error ? (
           <div className="settings-row">
             <span className="settings-row-text">
               <span>{t("common.loading")}</span>
             </span>
           </div>
-        </Group>
-      ) : null}
-      {/* The commands run on the computer with OhMyGame; from a phone they are of no use. */}
-      {enabled && data && !isLocal() ? (
-        <Group title={t("mcpServer.connect")}>
-          <Row title={t("mcpServer.computerOnly")} />
-        </Group>
-      ) : null}
-      {enabled && data && isLocal() ? (
-        <Group title={t("mcpServer.connect")}>
-          <div className="settings-pad settings-form">
-            <CodeBlock title="Claude Code" code={["claude", "mcp", "add", "--scope", "user", "ohmygame", ...env.flatMap((item) => ["-e", item]), ...launch].map(quote).join(" ")} />
-            <CodeBlock title="Codex" code={["codex", "mcp", "add", "ohmygame", ...env.flatMap((item) => ["--env", item]), ...launch].map(quote).join(" ")} />
-            <CodeBlock title={other(t("mcpServer.command"))} code={data.connect.command} />
-            <CodeBlock title={other(t("mcpServer.arguments"))} code={data.connect.args.join("\n")} />
-            {env.length ? <CodeBlock title={other(t("mcpServer.environment"))} code={env.join("\n")} /> : null}
-            {data.connect.skill ? <CodeBlock title={t("mcpServer.skill")} code={data.connect.skill} /> : null}
-          </div>
-        </Group>
-      ) : null}
+        ) : null}
+        {enabled && local && data ? (
+          <Collapsible title={t("mcpServer.manual")}>
+            <div className="settings-pad settings-form">
+              <CodeBlock title={t("mcpServer.command")} code={data.connect.command} />
+              <CodeBlock title={t("mcpServer.arguments")} code={data.connect.args.join("\n")} />
+              {env.length ? <CodeBlock title={t("mcpServer.environment")} code={env.join("\n")} /> : null}
+              {data.connect.skill ? <CodeBlock title={t("mcpServer.skill")} code={data.connect.skill} /> : null}
+            </div>
+          </Collapsible>
+        ) : null}
+      </Group>
       {enabled && data?.clients.length ? (
         <Group title={t("mcpServer.recent")}>
           {data.clients.map((client) => (

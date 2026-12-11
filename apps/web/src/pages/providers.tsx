@@ -9,9 +9,10 @@ import { engine, isLocal, onNewEvents } from "../engine.ts";
 import { t, type Words, wordsIn } from "../i18n.ts";
 import { isComposing } from "../keys.ts";
 import { ChevronLeft, CirclePlus, ExternalLink, Pencil, Plus, RefreshCw, Search, SettingsMinimal, SlidersHorizontal } from "../icons.ts";
-import { Alert, Button, Checkbox, Dialog, Empty, Field, IconButton, Input, Loading, SearchInput, Select, Switch, Tabs, useToast } from "../ui/index.ts";
+import { Alert, Badge, Button, Checkbox, Dialog, Empty, Field, IconButton, Input, Loading, SearchInput, Select, Switch, Tabs, useToast } from "../ui/index.ts";
 import { openSignIn, useUser } from "./account.tsx";
 import { failure, Group, KeyControl, Row, SettingsMark, TextControl, useConfig } from "./settings.tsx";
+import { type AgentRow, agentStateOf, setAgentShown } from "./settings-agents.tsx";
 import { PluginTile } from "./plugins.tsx";
 import { effortLabel, ProviderMark } from "./model-picker.tsx";
 import { type AccountSubscription, money } from "./settings-account.tsx";
@@ -120,6 +121,8 @@ function ProviderList() {
   const config = useConfig();
   const [models, setModels] = useState<Record<string, Listed[]>>();
   const [providers, setProviders] = useState<ModelProvider[]>();
+  const [agents, setAgents] = useState<AgentRow[]>([]);
+  const [togglingAgent, setTogglingAgent] = useState<string>();
   const [failed, setFailed] = useState<string>();
   const [kind, setKind] = useState<"all" | "added" | Kind>("all");
   const [query, setQuery] = useState("");
@@ -130,12 +133,17 @@ function ProviderList() {
   const user = useUser();
   const load = useCallback(async () => {
     try {
-      const [listed, offered] = await Promise.all([engine.run("models", {}), engine.run("providers", {})]);
+      const [listed, offered, loadedAgents] = await Promise.all([
+        engine.run("models", {}),
+        engine.run("providers", {}),
+        engine.run("agents", {}).catch(() => undefined),
+      ]);
       const lists = listed.data as { media: { media: string; models: Listed[] }[]; codexImage?: boolean };
       setModels(Object.fromEntries(lists.media.map((list) => [list.media, list.models])));
       setCodexImage(lists.codexImage);
       setProviders((offered.data as { providers: ModelProvider[] }).providers);
       setOwn((offered.data as { ohmygame?: OwnModels }).ohmygame);
+      if (loadedAgents) setAgents((loadedAgents.data as { agents: AgentRow[] }).agents);
       setFailed(undefined);
     } catch (cause) {
       setFailed(failure(cause));
@@ -149,12 +157,17 @@ function ProviderList() {
   const hasModels = MEDIA.some((media) => models?.[media]?.length || config.value(`gen.${media}`));
   // A custom provider is added whether or not it has a key (a model on this computer needs none).
   const added = providers?.filter((provider) => provider.set || provider.custom) ?? [];
-  const addedCount = added.length + (own?.signedIn ? 1 : 0) + (codexImage ? 1 : 0);
+  const installedAgents = agents.filter((agent) => agent.installed);
+  const readyAgents = installedAgents.filter((agent) => !agent.hidden && !agent.needs);
+  const addedCount = added.length + readyAgents.length + (own?.signedIn ? 1 : 0) + (codexImage ? 1 : 0);
   // Added goes with the last provider in it.
   const shown = kind === "added" && !addedCount ? "all" : kind;
   const words = query.trim().toLowerCase();
   const found = (text: string) => !words || text.toLowerCase().includes(words);
   const matches = (provider: ModelProvider) => (shown === "all" || shown === "added" || provider.kinds.includes(shown)) && found(`${nameOf(provider)} ${provider.id}`);
+  const shownAgents = (shown === "added" ? readyAgents : shown === "all" || shown === "language" ? installedAgents : []).filter((agent) =>
+    found(`${agent.title} ${agent.name} ${t("settings.providerAgents")} ${t("settings.providerKinds.language")}`),
+  );
   const rest = (providers ?? []).filter((provider) => !added.includes(provider) && shown !== "added" && matches(provider));
   const tabs = [
     { value: "all" as const, label: t("settings.providerFilter.all") },
@@ -222,6 +235,17 @@ function ProviderList() {
       setFailed(failure(cause));
     }
   };
+  const toggleAgent = async (name: string, enabled: boolean) => {
+    setTogglingAgent(name);
+    try {
+      await setAgentShown(agents, name, enabled);
+      await load();
+    } catch (cause) {
+      setFailed(failure(cause));
+    } finally {
+      setTogglingAgent(undefined);
+    }
+  };
   return (
     <>
       {error ? <Alert tone="danger" title={error} /> : null}
@@ -254,9 +278,47 @@ function ProviderList() {
             <Tabs variant="pills" label={t("settings.providerFilter.label")} tabs={tabs} value={shown} onChange={setKind} />
           </div>
           {builtIn}
+          {shownAgents.length ? (
+            <section className="settings-group" aria-label={t("settings.providerAgents")}>
+              <header>
+                <div>
+                  <h2>
+                    {t("settings.providerAgents")} <span className="settings-count">{shownAgents.length}</span>
+                  </h2>
+                </div>
+              </header>
+              <div className="settings-card">
+                {shownAgents.map((agent) => (
+                  <Row
+                    key={agent.name}
+                    className="settings-provider-row"
+                    icon={<SettingsMark id={agent.name} name={agent.title} />}
+                    title={
+                      <>
+                        {agent.title}
+                        {agent.default ? <Badge tone="outline">{t("settings.agentDefault")}</Badge> : null}
+                      </>
+                    }
+                    description={[agentStateOf(agent), t("settings.providerKinds.language")].filter(Boolean).join(" · ")}
+                    onClick={() => navigate(`/settings/agents/${encodeURIComponent(agent.name)}`)}
+                  >
+                    <Switch
+                      checked={!agent.hidden}
+                      disabled={togglingAgent === agent.name}
+                      label={t("settings.agentShowToggle", { name: agent.title })}
+                      onChange={(on) => void toggleAgent(agent.name, on)}
+                    />
+                    <IconButton size="sm" label={t("settings.agentManage", { name: agent.title })} onClick={() => navigate(`/settings/agents/${encodeURIComponent(agent.name)}`)}>
+                      <SettingsMinimal size="md" />
+                    </IconButton>
+                  </Row>
+                ))}
+              </div>
+            </section>
+          ) : null}
           {added.some(matches) ? <ProviderGroup title={t("settings.providerFilter.added")} providers={added.filter(matches)} onToggle={local ? toggleProvider : undefined} /> : null}
           {rest.length ? <ProviderGroup title={added.length ? t("settings.providersMore") : t("settings.providers")} providers={rest} /> : null}
-          {!builtIn && !added.some(matches) && !rest.length ? <Empty icon={<Search size="md" />} title={t("settings.providerNoMatch")} /> : null}
+          {!builtIn && !shownAgents.length && !added.some(matches) && !rest.length ? <Empty icon={<Search size="md" />} title={t("settings.providerNoMatch")} /> : null}
         </section>
       )}
     </>
