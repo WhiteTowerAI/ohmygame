@@ -43,7 +43,7 @@ function checkTitle(name: string): string {
 const MARKS = { ok: CircleCheck, warn: TriangleAlert, fail: CircleX };
 const SEVERITY: Record<Check["status"], number> = { fail: 0, warn: 1, ok: 2 };
 
-interface AgentRow {
+export interface AgentRow {
   name: string;
   title: string;
   installed: boolean;
@@ -65,6 +65,16 @@ const shortVersion = (version?: string) => {
   const number = version?.match(/\d+(?:\.\d+)+/)?.[0];
   return number ? `v${number}` : version;
 };
+
+/** Shows or hides an agent in chat/model pickers by updating `chat.hidden`. */
+export async function setAgentShown(agents: readonly AgentRow[], name: string, shown: boolean): Promise<void> {
+  const hidden = agents.filter((each) => each.hidden && each.name !== name).map((each) => each.name);
+  if (!shown) hidden.push(name);
+  await (hidden.length ? engine.run("config_set", { key: "chat.hidden", value: hidden.join(",") }, { yes: true }) : engine.run("config_unset", { key: "chat.hidden" }, { yes: true }));
+}
+
+/** "v2.1.337 · Not signed in": an agent's version and what it still needs. */
+export const agentStateOf = (agent: AgentRow) => [shortVersion(agent.version), agent.needs === "signIn" ? t("settings.agentSignedOut") : agent.needs === "key" ? t("settings.agentNoKey") : undefined].filter(Boolean).join(" · ");
 
 /** The agents (`omg chat agents`) and their subscription windows (`omg chat limits`), listed again when the page comes back into view. */
 function useAgents() {
@@ -100,19 +110,25 @@ function useAgents() {
   return { agents, failed, limits, load, run };
 }
 
-/** "v2.1.337 · Not signed in": an agent's version and what it still needs. */
-const stateOf = (agent: AgentRow) => [shortVersion(agent.version), agent.needs === "signIn" ? t("settings.agentSignedOut") : agent.needs === "key" ? t("settings.agentNoKey") : undefined].filter(Boolean).join(" · ");
-
 /** Settings › Agent: the agents on this computer, each opening its page (`detail`); how chats go; the person's instructions. */
 export function Agents({ detail }: { detail?: string }) {
   const state = useAgents();
-  const { agents, failed, limits, load } = state;
+  const { agents, failed, limits, load, run } = state;
+  const [toggling, setToggling] = useState<string>();
   // Asking each agent's program for its version and sign-in takes a moment the first time.
   if (!agents) return failed ? <Empty fill tone="error" icon={<CircleX size="md" />} title={t("settings.agentsFailed")} description={failed} action={<Button onClick={() => void load()}>{t("common.retry")}</Button>} /> : <Loading />;
   if (detail) {
     const agent = agents.find((each) => each.name === detail);
-    return agent ? <AgentPage agent={agent} limits={limits[agent.name] ?? []} hiddenNames={agents.filter((each) => each.hidden).map((each) => each.name)} state={state} /> : <Empty title={t("settings.agentMissing")} action={<Button onClick={() => navigate("/settings/agents")}>{t("settings.nav.agents")}</Button>} />;
+    return agent ? <AgentPage agent={agent} agents={agents} limits={limits[agent.name] ?? []} state={state} /> : <Empty title={t("settings.agentMissing")} action={<Button onClick={() => navigate("/settings/agents")}>{t("settings.nav.agents")}</Button>} />;
   }
+  const toggleShown = async (name: string, shown: boolean) => {
+    setToggling(name);
+    try {
+      await run(() => setAgentShown(agents, name, shown));
+    } finally {
+      setToggling(undefined);
+    }
+  };
   // Only the agents on this computer (or pointed to in Settings), as OhMyGame's; one not installed is a plugin's or a
   // program to install, which the chat says how to when no agent is here; the last row says where they come from.
   const here = agents.filter((agent) => agent.installed || agent.programSet);
@@ -139,10 +155,16 @@ export function Agents({ detail }: { detail?: string }) {
                 {agent.hidden ? <Badge tone="outline">{t("settings.agentHidden")}</Badge> : null}
               </>
             }
-            description={agent.installed ? stateOf(agent) : t("settings.agentNotFound")}
+            description={agent.installed ? agentStateOf(agent) : t("settings.agentNotFound")}
             onClick={() => navigate(`/settings/agents/${encodeURIComponent(agent.name)}`)}
           >
-            {limits[agent.name]?.length ? <AgentUsageInline limits={limits[agent.name]!} agent={agent.name} compact /> : null}
+            {!agent.hidden && limits[agent.name]?.length ? <AgentUsageInline limits={limits[agent.name]!} agent={agent.name} compact /> : null}
+            <Switch
+              checked={!agent.hidden}
+              disabled={toggling === agent.name}
+              label={t("settings.agentShowToggle", { name: agent.title })}
+              onChange={(on) => void toggleShown(agent.name, on)}
+            />
             <IconButton size="sm" label={t("settings.agentManage", { name: agent.title })} onClick={() => navigate(`/settings/agents/${encodeURIComponent(agent.name)}`)}>
               <ChevronRight size="md" />
             </IconButton>
@@ -203,7 +225,7 @@ function ChatSettings() {
 }
 
 /** One agent's page: signing in, its usage windows, whether pickers show it, and where its program is. */
-function AgentPage({ agent, limits, hiddenNames, state }: { agent: AgentRow; limits: AgentLimit[]; hiddenNames: string[]; state: ReturnType<typeof useAgents> }) {
+function AgentPage({ agent, agents, limits, state }: { agent: AgentRow; agents: readonly AgentRow[]; limits: AgentLimit[]; state: ReturnType<typeof useAgents> }) {
   const { failed, run } = state;
   const savingClaudeClient = useRef(false);
   const changeClaudeClient = async (enabled: boolean) => {
@@ -215,10 +237,7 @@ function AgentPage({ agent, limits, hiddenNames, state }: { agent: AgentRow; lim
       savingClaudeClient.current = false;
     }
   };
-  const hide = (on: boolean) => {
-    const next = on ? [...hiddenNames, agent.name] : hiddenNames.filter((name) => name !== agent.name);
-    return run(() => (next.length ? engine.run("config_set", { key: "chat.hidden", value: next.join(",") }, { yes: true }) : engine.run("config_unset", { key: "chat.hidden" }, { yes: true })));
-  };
+  const hide = (on: boolean) => run(() => setAgentShown(agents, agent.name, !on));
   // A program set in Settings may not be on the PATH: sign in with it.
   const signIn = agent.programSet ? agent.install?.signIn.replace(/^\S+/, agent.programSet) : agent.install?.signIn;
   return (
