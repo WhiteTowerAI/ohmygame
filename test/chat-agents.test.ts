@@ -3,6 +3,7 @@
 // makes from a chat waiting for the person there.
 import { ChildProcess, execFile, execFileSync } from "node:child_process";
 import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import http from "node:http";
 import os from "node:os";
 import path from "node:path";
 import { PassThrough } from "node:stream";
@@ -1096,6 +1097,107 @@ describe("Pi", () => {
     const file = readFileSync(path.join(temp, "home/pi/models.json"), "utf8");
     expect(JSON.parse(file).providers).toMatchObject({ fake: { baseUrl: model.url }, "fake-co": { baseUrl: model.url, api: "openai-completions", apiKey: "$OMG_PROVIDER_KEY_FAKE_CO", models: [{ id: "listed-1" }, { id: "listed-2" }] } });
     expect(file).not.toContain("fakeco-key");
+
+    // Per-model capability overrides sync into Pi's models.json and surface in chat_models (efforts + display title).
+    await client.run("provider_model", {
+      provider: "fake-co",
+      model: "listed-2",
+      name: "Listed Pro",
+      reasoning: true,
+      thinkingLevels: ["off", "low", "medium", "high", "xhigh"],
+      thinkingFormat: "deepseek",
+      vision: true,
+      contextWindow: 200_000,
+      maxTokens: 32_768,
+    });
+    const piAfterConfig = JSON.parse(readFileSync(path.join(temp, "home/pi/models.json"), "utf8")).providers["fake-co"].models;
+    expect(piAfterConfig).toEqual([
+      { id: "listed-1" },
+      {
+        id: "listed-2",
+        name: "Listed Pro",
+        reasoning: true,
+        thinkingLevelMap: { minimal: null, xhigh: "xhigh" },
+        input: ["text", "image"],
+        contextWindow: 200_000,
+        maxTokens: 32_768,
+        compat: { thinkingFormat: "deepseek" },
+      },
+    ]);
+    const listedAfter = ((await client.run("chat_models", { agent: "pi" })).data as { models: ChatModel[] }).models;
+    expect(listedAfter.find((each) => each.id === "fake-co/listed-2")).toMatchObject({
+      title: "Listed Pro",
+      efforts: ["off", "low", "medium", "high", "xhigh"],
+    });
+
+    // Adding a known model family infers sensible defaults without touching existing models; reset keeps it bare across later updates.
+    await client.run("provider_update", { provider: "fake-co", models: ["listed-1", "listed-2", "claude-opus-4-6"] });
+    const piAfterUpdate = JSON.parse(readFileSync(path.join(temp, "home/pi/models.json"), "utf8")).providers["fake-co"].models;
+    expect(piAfterUpdate.find((each: { id: string }) => each.id === "listed-2")).toMatchObject({ name: "Listed Pro", reasoning: true, contextWindow: 200_000 });
+    expect(piAfterUpdate.find((each: { id: string }) => each.id === "claude-opus-4-6")).toEqual({
+      id: "claude-opus-4-6",
+      reasoning: true,
+      input: ["text", "image"],
+      contextWindow: 200_000,
+      maxTokens: 32_768,
+    });
+    await client.run("provider_model", { provider: "fake-co", model: "claude-opus-4-6", reset: true });
+    await client.run("provider_update", { provider: "fake-co", name: "Fake Co Renamed" });
+    const piAfterReset = JSON.parse(readFileSync(path.join(temp, "home/pi/models.json"), "utf8")).providers["fake-co"].models;
+    expect(piAfterReset.find((each: { id: string }) => each.id === "claude-opus-4-6")).toEqual({ id: "claude-opus-4-6" });
+
+    // Rich `/models` metadata (including explicit false / text-only overrides on known names) is discovered automatically.
+    const metaServer = http.createServer((_req, res) => {
+      res.setHeader("content-type", "application/json");
+      res.end(
+        JSON.stringify({
+          data: [
+            {
+              id: "relay-reasoner",
+              context_length: 262_144,
+              top_provider: { max_completion_tokens: 32_768 },
+              architecture: { input_modalities: ["text", "image"] },
+              supported_parameters: ["reasoning", "temperature"],
+            },
+            {
+              id: "gpt-5-text-only",
+              reasoning: false,
+              architecture: { input_modalities: ["text"] },
+            },
+          ],
+        }),
+      );
+    });
+    await new Promise<void>((resolve) => metaServer.listen(0, "127.0.0.1", resolve));
+    const metaPort = (metaServer.address() as { port: number }).port;
+    try {
+      const metaUrl = `http://127.0.0.1:${metaPort}/v1`;
+      const fetched = (await client.run("provider_fetch_models", { url: metaUrl })).data as { models: string[]; modelConfigs?: Record<string, unknown> };
+      expect(fetched).toEqual({
+        models: ["relay-reasoner", "gpt-5-text-only"],
+        modelConfigs: {
+          "relay-reasoner": { reasoning: true, vision: true, contextWindow: 262_144, maxTokens: 32_768 },
+          "gpt-5-text-only": { reasoning: false, vision: false },
+        },
+      });
+      await client.run("provider_add", { name: "Meta Relay", url: metaUrl });
+      expect(JSON.parse(readFileSync(path.join(temp, "home/pi/models.json"), "utf8")).providers["meta-relay"].models).toEqual([
+        { id: "relay-reasoner", reasoning: true, input: ["text", "image"], contextWindow: 262_144, maxTokens: 32_768 },
+        { id: "gpt-5-text-only", reasoning: false, input: ["text"], contextWindow: 400_000, maxTokens: 65_536 },
+      ]);
+      // Google wire API maps `max` to "xhigh" because Google's SDK enum stops at XHIGH.
+      await client.run("provider_update", { provider: "meta-relay", api: "google-generative-ai" });
+      await client.run("provider_model", { provider: "meta-relay", model: "relay-reasoner", thinkingLevels: ["low", "high", "max"] });
+      expect(JSON.parse(readFileSync(path.join(temp, "home/pi/models.json"), "utf8")).providers["meta-relay"].models[0].thinkingLevelMap).toEqual({
+        off: null,
+        minimal: null,
+        medium: null,
+        max: "xhigh",
+      });
+      await client.run("provider_remove", { provider: "meta-relay" });
+    } finally {
+      await new Promise<void>((resolve) => metaServer.close(() => resolve()));
+    }
 
     await client.run("provider_remove", { provider: "fake-co" });
     expect(await ids()).not.toContain("fake-co/listed-1");

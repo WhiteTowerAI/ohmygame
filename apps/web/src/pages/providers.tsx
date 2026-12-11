@@ -2,23 +2,75 @@
 // of the companies whose keys give OhMyGame its models (`omg provider list`), and installed plugins that make media.
 // Each opens a page of its own (/settings/providers/<id>): its key, its models and the plugin that makes its media.
 // A model service's plugin page shows the same page as its Settings.
-import { type FormEvent, type ReactNode, useCallback, useEffect, useState } from "react";
+import { type FormEvent, type ReactNode, useCallback, useEffect, useId, useState } from "react";
 import { navigate } from "../app.tsx";
 import { BrandLogo } from "../brand/brand-logo.tsx";
 import { engine, isLocal, onNewEvents } from "../engine.ts";
 import { t, type Words, wordsIn } from "../i18n.ts";
 import { isComposing } from "../keys.ts";
-import { ChevronLeft, CirclePlus, ExternalLink, Pencil, Plus, RefreshCw, Search, SettingsMinimal } from "../icons.ts";
+import { ChevronLeft, CirclePlus, ExternalLink, Pencil, Plus, RefreshCw, Search, SettingsMinimal, SlidersHorizontal } from "../icons.ts";
 import { Alert, Button, Checkbox, Dialog, Empty, Field, IconButton, Input, Loading, SearchInput, Select, Switch, Tabs, useToast } from "../ui/index.ts";
 import { openSignIn, useUser } from "./account.tsx";
 import { failure, Group, KeyControl, Row, SettingsMark, TextControl, useConfig } from "./settings.tsx";
 import { PluginTile } from "./plugins.tsx";
-import { ProviderMark } from "./model-picker.tsx";
+import { effortLabel, ProviderMark } from "./model-picker.tsx";
 import { money, type Usage } from "./settings-account.tsx";
 
 const MEDIA = ["image", "video", "3d", "audio"] as const;
 const KINDS = ["language", "image", "video", "3d", "audio"] as const;
 type Kind = (typeof KINDS)[number];
+
+const THINKING_LEVELS = ["off", "minimal", "low", "medium", "high", "xhigh", "max"] as const;
+type ThinkingLevel = (typeof THINKING_LEVELS)[number];
+const DEFAULT_THINKING_LEVELS: readonly ThinkingLevel[] = ["off", "minimal", "low", "medium", "high"];
+
+const THINKING_FORMAT_OPTIONS = [
+  { value: "auto", label: () => t("settings.providerModelThinkingFormatAuto") },
+  { value: "openai", label: () => "OpenAI (reasoning_effort)" },
+  { value: "openrouter", label: () => "OpenRouter (reasoning)" },
+  { value: "deepseek", label: () => "DeepSeek (thinking)" },
+  { value: "qwen", label: () => "Qwen (enable_thinking)" },
+  { value: "qwen-chat-template", label: () => "Qwen Chat Template" },
+  { value: "zai", label: () => "Z.AI (thinking)" },
+  { value: "together", label: () => "Together (reasoning)" },
+] as const;
+type ThinkingFormatOption = (typeof THINKING_FORMAT_OPTIONS)[number]["value"];
+type ThinkingFormat = Exclude<ThinkingFormatOption, "auto">;
+
+const CONTEXT_PRESETS = [
+  { value: 32_000, label: "32K" },
+  { value: 64_000, label: "64K" },
+  { value: 128_000, label: "128K" },
+  { value: 200_000, label: "200K" },
+  { value: 400_000, label: "400K" },
+  { value: 1_000_000, label: "1M" },
+] as const;
+
+const OUTPUT_PRESETS = [
+  { value: 4_096, label: "4K" },
+  { value: 8_192, label: "8K" },
+  { value: 16_384, label: "16K" },
+  { value: 32_768, label: "32K" },
+  { value: 65_536, label: "64K" },
+] as const;
+
+interface CustomModelConfig {
+  name?: string;
+  reasoning?: boolean;
+  thinkingLevels?: ThinkingLevel[];
+  thinkingFormat?: ThinkingFormat;
+  vision?: boolean;
+  contextWindow?: number;
+  maxTokens?: number;
+}
+
+function formatTokenCount(tokens: number): string {
+  if (tokens >= 1_048_576 && tokens % 1_048_576 === 0) return `${tokens / 1_048_576}M`;
+  if (tokens >= 1_000_000) return `${Number((tokens / 1_000_000).toFixed(1))}M`;
+  if (tokens >= 1024 && tokens % 1024 === 0) return `${tokens / 1024}K`;
+  if (tokens >= 1000) return `${Math.round(tokens / 1000)}K`;
+  return String(tokens);
+}
 
 interface ModelProvider {
   id: string;
@@ -36,7 +88,7 @@ interface ModelProvider {
   plugin?: string;
   pluginKey?: string;
   /** One added by its address (`omg provider add`). */
-  custom?: { url: string; api: string; models: string[] };
+  custom?: { url: string; api: string; models: string[]; modelConfigs?: Record<string, CustomModelConfig> };
 }
 
 const nameOf = (provider: ModelProvider) => (provider.displayName ? wordsIn(provider.displayName) : provider.title);
@@ -382,6 +434,7 @@ export function ProviderDetail({ id, plugin, embedded = false, fallback, onChang
   const [from, setFrom] = useState<PluginRow>();
   const [failed, setFailed] = useState<string>();
   const [editingCustom, setEditingCustom] = useState(false);
+  const [configuringModel, setConfiguringModel] = useState<string>();
   const [refreshing, setRefreshing] = useState(false);
   const load = useCallback(async () => {
     try {
@@ -452,6 +505,7 @@ export function ProviderDetail({ id, plugin, embedded = false, fallback, onChang
     }
   };
   const kinds = provider.kinds.filter((kind) => kind === "language" || media[kind]?.length || !provider.set);
+  const customLanguage = Boolean(provider.custom && provider.custom.api !== "openai-images");
   return (
     <div className="settings-provider-detail">
       {editingCustom && provider.custom ? (
@@ -460,6 +514,18 @@ export function ProviderDetail({ id, plugin, embedded = false, fallback, onChang
           onClose={() => setEditingCustom(false)}
           onSaved={async () => {
             setEditingCustom(false);
+            await changed();
+          }}
+        />
+      ) : null}
+      {configuringModel && provider.custom && customLanguage ? (
+        <CustomModelDialog
+          provider={provider}
+          model={configuringModel}
+          config={provider.custom.modelConfigs?.[configuringModel]}
+          onClose={() => setConfiguringModel(undefined)}
+          onSaved={async () => {
+            setConfiguringModel(undefined);
             await changed();
           }}
         />
@@ -560,13 +626,21 @@ export function ProviderDetail({ id, plugin, embedded = false, fallback, onChang
           <ModelList
             key={kind}
             kind={kind}
-            models={kind === "language" ? (provider.custom && !language?.length ? provider.custom.models.map((model) => ({ name: `${provider.id}/${model}` })) : language) : media[kind]}
+            models={
+              kind === "language"
+                ? provider.custom && !language?.length
+                  ? provider.custom.models.map((model) => ({ name: `${provider.id}/${model}`, label: provider.custom?.modelConfigs?.[model]?.name }))
+                  : language
+                : media[kind]
+            }
             ready={provider.enabled && configured}
             disabled={!provider.enabled && configured}
             current={kind === "language" ? undefined : config.value(`gen.${kind}`)}
             hiddenModels={hiddenModels}
+            customConfigs={kind === "language" && customLanguage ? provider.custom?.modelConfigs : undefined}
             onDefault={kind === "language" || !local ? undefined : (model) => void config.change(`gen.${kind}`, model).then(load)}
             onVisibility={local ? updateVisibility : undefined}
+            onConfigure={kind === "language" && customLanguage && local ? setConfiguringModel : undefined}
           />
         ))}
       </Group>
@@ -600,8 +674,10 @@ function ModelList({
   disabled,
   current,
   hiddenModels,
+  customConfigs,
   onDefault,
   onVisibility,
+  onConfigure,
 }: {
   kind: Kind;
   models?: PageModel[];
@@ -609,8 +685,10 @@ function ModelList({
   disabled?: boolean;
   current?: string;
   hiddenModels: Set<string>;
+  customConfigs?: Record<string, CustomModelConfig>;
   onDefault?: (model: string) => void;
   onVisibility?: (hide: string[], show: string[]) => Promise<void>;
+  onConfigure?: (modelId: string) => void;
 }) {
   const [all, setAll] = useState(false);
   const [editing, setEditing] = useState(false);
@@ -693,8 +771,31 @@ function ModelList({
             const id = model.name.slice(model.name.indexOf("/") + 1);
             const isDefault = current ? current === model.name : model.default;
             const visible = !hiddenModels.has(model.name);
+            const config = customConfigs?.[id];
+            const caps: string[] = [];
+            if (config?.reasoning) caps.push(t("settings.providerModelCapReasoning"));
+            if (config?.vision) caps.push(t("settings.providerModelCapVision"));
+            if (config?.contextWindow && config?.maxTokens) {
+              caps.push(`${formatTokenCount(config.contextWindow)} / ${formatTokenCount(config.maxTokens)}`);
+            } else if (config?.contextWindow) {
+              caps.push(formatTokenCount(config.contextWindow));
+            } else if (config?.maxTokens) {
+              caps.push(`≤${formatTokenCount(config.maxTokens)}`);
+            }
+            const showId = Boolean(model.label && model.label !== id);
+            const description =
+              showId || caps.length ? (
+                <span className="provider-model-meta">
+                  {showId ? <span className="plugins-mono">{id}</span> : null}
+                  {caps.map((cap) => (
+                    <span className="provider-model-cap" key={cap}>
+                      {cap}
+                    </span>
+                  ))}
+                </span>
+              ) : undefined;
             return (
-              <Row key={model.name} compact className="provider-model" title={model.label ?? id} description={model.label && model.label !== id ? id : undefined}>
+              <Row key={model.name} compact className="provider-model" title={model.label ?? id} description={description}>
                 {editing ? (
                   <Checkbox
                     checked={visible}
@@ -702,6 +803,10 @@ function ModelList({
                     label={t("settings.providerShowModel", { name: model.label ?? id })}
                     onChange={(checked) => void change(checked ? [] : [model.name], checked ? [model.name] : [])}
                   />
+                ) : onConfigure ? (
+                  <IconButton size="sm" label={t("settings.providerModelConfigure", { name: model.label ?? id })} onClick={() => onConfigure(id)}>
+                    <SlidersHorizontal size="sm" />
+                  </IconButton>
                 ) : isDefault ? (
                   <span className="settings-key-state">{t("settings.providerDefault")}</span>
                 ) : onDefault ? (
@@ -737,6 +842,7 @@ function CustomDialog({ provider, onClose, onSaved }: { provider?: ModelProvider
   const [key, setKey] = useState("");
   const [models, setModels] = useState(provider?.custom?.models.join(", ") ?? "");
   const [discovered, setDiscovered] = useState<string[]>();
+  const [fetchedFor, setFetchedFor] = useState<{ url: string; api: Api; configs: Record<string, CustomModelConfig> }>();
   const [selected, setSelected] = useState<Set<string>>(() => new Set(provider?.custom?.models ?? []));
   const [modelSearch, setModelSearch] = useState("");
   const [extraModel, setExtraModel] = useState("");
@@ -754,17 +860,20 @@ function CustomDialog({ provider, onClose, onSaved }: { provider?: ModelProvider
     setFetching(true);
     setFailed(undefined);
     try {
+      const targetUrl = url.trim();
+      const targetApi = api;
       const result = (
         await engine.run("provider_fetch_models", {
-          url: url.trim(),
-          api,
+          url: targetUrl,
+          api: targetApi,
           ...(key.trim() ? { key: key.trim() } : {}),
           ...(provider ? { provider: provider.id } : {}),
         })
-      ).data as { models: string[] };
+      ).data as { models: string[]; modelConfigs?: Record<string, CustomModelConfig> };
       const existing = discovered ? [...selected] : typedIds;
       const merged = [...new Set([...existing, ...result.models])];
       setDiscovered(merged);
+      setFetchedFor({ url: targetUrl, api: targetApi, configs: result.modelConfigs ?? {} });
       setSelected(new Set(existing.length ? existing : result.models.slice(0, 12)));
     } catch (cause) {
       setFailed(failure(cause));
@@ -787,22 +896,30 @@ function CustomDialog({ provider, onClose, onSaved }: { provider?: ModelProvider
     setBusy(true);
     setFailed(undefined);
     try {
+      const targetUrl = url.trim();
+      const activeConfigs = !image && fetchedFor && fetchedFor.url === targetUrl && fetchedFor.api === api ? fetchedFor.configs : undefined;
+      const pickedConfigs = activeConfigs
+        ? Object.fromEntries(chosenIds.flatMap((id) => (Object.hasOwn(activeConfigs, id) ? [[id, activeConfigs[id]!]] : [])))
+        : undefined;
+      const hasConfigs = Boolean(pickedConfigs && Object.keys(pickedConfigs).length);
       if (editing && provider) {
         await engine.run("provider_update", {
           provider: provider.id,
           name: name.trim(),
-          url: url.trim(),
+          url: targetUrl,
           api,
           models: chosenIds,
+          ...(hasConfigs ? { modelConfigs: pickedConfigs } : {}),
           ...(key.trim() ? { key: key.trim() } : {}),
         });
       } else {
         await engine.run("provider_add", {
           name: name.trim(),
-          url: url.trim(),
+          url: targetUrl,
           api,
           ...(key.trim() ? { key: key.trim() } : {}),
           ...(chosenIds.length ? { models: chosenIds } : {}),
+          ...(hasConfigs ? { modelConfigs: pickedConfigs } : {}),
         });
       }
       await onSaved();
@@ -921,6 +1038,256 @@ function CustomDialog({ provider, onClose, onSaved }: { provider?: ModelProvider
             </div>
           )}
         </div>
+      </form>
+    </Dialog>
+  );
+}
+
+function parseTokenField(raw: string, min: number, max: number): number | "invalid" {
+  const trimmed = raw.trim().replaceAll(",", "");
+  if (!trimmed) return 0;
+  if (!/^\d+$/.test(trimmed)) return "invalid";
+  const parsed = Number.parseInt(trimmed, 10);
+  return parsed >= min && parsed <= max ? parsed : "invalid";
+}
+
+/** Configure per-model capabilities (reasoning depth, thinking format, vision, context & output limits) for a custom language provider. */
+function CustomModelDialog({
+  provider,
+  model,
+  config,
+  onClose,
+  onSaved,
+}: {
+  provider: ModelProvider;
+  model: string;
+  config?: CustomModelConfig;
+  onClose: () => void;
+  onSaved: () => Promise<void>;
+}) {
+  const isOpenAiCompletions = provider.custom?.api === "openai-completions";
+  const reasoningHintId = useId();
+  const visionHintId = useId();
+  const initialName = config?.name ?? "";
+  const initialReasoning = Boolean(config?.reasoning);
+  const initialLevels: readonly ThinkingLevel[] = config?.thinkingLevels?.length ? config.thinkingLevels : DEFAULT_THINKING_LEVELS;
+  const initialFormat: ThinkingFormatOption = config?.thinkingFormat ?? "auto";
+  const initialVision = Boolean(config?.vision);
+  const initialContext = config?.contextWindow ?? 0;
+  const initialMax = config?.maxTokens ?? 0;
+
+  const [name, setName] = useState(initialName);
+  const [reasoning, setReasoning] = useState(initialReasoning);
+  const [levels, setLevels] = useState<ThinkingLevel[]>(() => [...initialLevels]);
+  const [thinkingFormat, setThinkingFormat] = useState<ThinkingFormatOption>(initialFormat);
+  const [vision, setVision] = useState(initialVision);
+  const [contextWindow, setContextWindow] = useState(initialContext ? String(initialContext) : "");
+  const [maxTokens, setMaxTokens] = useState(initialMax ? String(initialMax) : "");
+  const [busy, setBusy] = useState(false);
+  const [failed, setFailed] = useState<string>();
+
+  const toggleLevel = (level: ThinkingLevel) => {
+    setLevels((prev) => {
+      if (prev.includes(level)) return prev.length > 1 ? prev.filter((each) => each !== level) : prev;
+      return THINKING_LEVELS.filter((each) => each === level || prev.includes(each));
+    });
+  };
+
+  const submit = async (event: FormEvent) => {
+    event.preventDefault();
+    const parsedContext = parseTokenField(contextWindow, 1024, 10_000_000);
+    if (parsedContext === "invalid") {
+      setFailed(t("settings.providerModelInvalidContext"));
+      return;
+    }
+    const parsedMax = parseTokenField(maxTokens, 1, 2_000_000);
+    if (parsedMax === "invalid") {
+      setFailed(t("settings.providerModelInvalidMaxTokens"));
+      return;
+    }
+    if (parsedContext > 0 && parsedMax > 0 && parsedMax > parsedContext) {
+      setFailed(t("settings.providerModelMaxExceedsContext"));
+      return;
+    }
+    const trimmedName = name.trim();
+    const isDefaultLevels = levels.length === DEFAULT_THINKING_LEVELS.length && DEFAULT_THINKING_LEVELS.every((level, index) => levels[index] === level);
+    const levelsChanged = levels.length !== initialLevels.length || initialLevels.some((level, index) => levels[index] !== level);
+    const patch: Record<string, unknown> = {};
+    if (trimmedName !== initialName) patch.name = trimmedName;
+    if (reasoning !== initialReasoning) patch.reasoning = reasoning;
+    if (reasoning) {
+      if (levelsChanged || (reasoning !== initialReasoning && !isDefaultLevels)) {
+        patch.thinkingLevels = isDefaultLevels ? [] : levels;
+      }
+      if (isOpenAiCompletions && (thinkingFormat !== initialFormat || (reasoning !== initialReasoning && thinkingFormat !== "auto"))) {
+        patch.thinkingFormat = thinkingFormat;
+      }
+    }
+    if (vision !== initialVision) patch.vision = vision;
+    if (parsedContext !== initialContext) patch.contextWindow = parsedContext;
+    if (parsedMax !== initialMax) patch.maxTokens = parsedMax;
+    if (!Object.keys(patch).length) {
+      onClose();
+      return;
+    }
+    setBusy(true);
+    setFailed(undefined);
+    try {
+      await engine.run("provider_model", { provider: provider.id, model, ...patch });
+      await onSaved();
+    } catch (cause) {
+      setFailed(failure(cause));
+      setBusy(false);
+    }
+  };
+
+  const reset = async () => {
+    setBusy(true);
+    setFailed(undefined);
+    try {
+      await engine.run("provider_model", { provider: provider.id, model, reset: true });
+      await onSaved();
+    } catch (cause) {
+      setFailed(failure(cause));
+      setBusy(false);
+    }
+  };
+
+  const formatOptions = THINKING_FORMAT_OPTIONS.map((option) => ({ value: option.value, label: option.label() }));
+  const form = "provider-model-config";
+  return (
+    <Dialog
+      open
+      size="md"
+      title={t("settings.providerModelTitle")}
+      description={<span className="plugins-mono">{model}</span>}
+      onClose={() => (busy ? undefined : onClose())}
+      footer={
+        <>
+          {config ? (
+            <Button className="provider-model-reset" variant="ghost" disabled={busy} onClick={() => void reset()}>
+              {t("settings.providerModelReset")}
+            </Button>
+          ) : null}
+          <Button variant="ghost" disabled={busy} onClick={onClose}>
+            {t("common.cancel")}
+          </Button>
+          <Button variant="primary" type="submit" form={form} disabled={busy}>
+            {t("common.save")}
+          </Button>
+        </>
+      }
+    >
+      <form id={form} className="provider-key-form" onSubmit={(event) => void submit(event)}>
+        {failed ? <Alert tone="danger" title={failed} /> : null}
+        <Field label={t("settings.providerModelDisplayName")} hint={t("settings.providerModelDisplayNameHint")}>
+          {(field) => <Input {...field} value={name} onChange={(event) => setName(event.target.value)} placeholder={model} disabled={busy} />}
+        </Field>
+        <div className="provider-model-toggle">
+          <div>
+            <div className="ui-field-label">{t("settings.providerModelReasoning")}</div>
+            <p id={reasoningHintId} className="ui-field-hint">
+              {t("settings.providerModelReasoningHint")}
+            </p>
+          </div>
+          <Switch checked={reasoning} label={t("settings.providerModelReasoning")} aria-describedby={reasoningHintId} disabled={busy} onChange={setReasoning} />
+        </div>
+        {reasoning ? (
+          <div className="provider-model-sub">
+            <div className="ui-field">
+              <span className="ui-field-label">{t("settings.providerModelThinkingLevels")}</span>
+              <div className="provider-model-pills" role="group" aria-label={t("settings.providerModelThinkingLevels")}>
+                {THINKING_LEVELS.map((level) => {
+                  const active = levels.includes(level);
+                  return (
+                    <button
+                      key={level}
+                      type="button"
+                      className={`provider-model-pill${active ? " is-active" : ""}`}
+                      aria-pressed={active}
+                      disabled={busy || (active && levels.length === 1)}
+                      onClick={() => toggleLevel(level)}
+                    >
+                      {effortLabel(level)}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+            {isOpenAiCompletions ? (
+              <Field label={t("settings.providerModelThinkingFormat")} hint={t("settings.providerModelThinkingFormatHint")}>
+                {(field) => (
+                  <Select
+                    id={field.id}
+                    aria-describedby={field["aria-describedby"]}
+                    label={t("settings.providerModelThinkingFormat")}
+                    value={thinkingFormat}
+                    options={formatOptions}
+                    onChange={setThinkingFormat}
+                    disabled={busy}
+                  />
+                )}
+              </Field>
+            ) : null}
+          </div>
+        ) : null}
+        <div className="provider-model-toggle">
+          <div>
+            <div className="ui-field-label">{t("settings.providerModelVision")}</div>
+            <p id={visionHintId} className="ui-field-hint">
+              {t("settings.providerModelVisionHint")}
+            </p>
+          </div>
+          <Switch checked={vision} label={t("settings.providerModelVision")} aria-describedby={visionHintId} disabled={busy} onChange={setVision} />
+        </div>
+        <Field label={t("settings.providerModelContextWindow")} hint={t("settings.providerModelContextWindowHint")}>
+          {(field) => (
+            <div className="provider-model-limit">
+              <Input {...field} inputMode="numeric" value={contextWindow} onChange={(event) => setContextWindow(event.target.value)} placeholder="128000" spellCheck={false} disabled={busy} />
+              <div className="provider-model-pills">
+                {CONTEXT_PRESETS.map((preset) => {
+                  const active = contextWindow.trim().replaceAll(",", "") === String(preset.value);
+                  return (
+                    <button
+                      key={preset.value}
+                      type="button"
+                      className={`provider-model-pill${active ? " is-active" : ""}`}
+                      aria-pressed={active}
+                      disabled={busy}
+                      onClick={() => setContextWindow(active ? "" : String(preset.value))}
+                    >
+                      {preset.label}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+        </Field>
+        <Field label={t("settings.providerModelMaxTokens")} hint={t("settings.providerModelMaxTokensHint")}>
+          {(field) => (
+            <div className="provider-model-limit">
+              <Input {...field} inputMode="numeric" value={maxTokens} onChange={(event) => setMaxTokens(event.target.value)} placeholder="16384" spellCheck={false} disabled={busy} />
+              <div className="provider-model-pills">
+                {OUTPUT_PRESETS.map((preset) => {
+                  const active = maxTokens.trim().replaceAll(",", "") === String(preset.value);
+                  return (
+                    <button
+                      key={preset.value}
+                      type="button"
+                      className={`provider-model-pill${active ? " is-active" : ""}`}
+                      aria-pressed={active}
+                      disabled={busy}
+                      onClick={() => setMaxTokens(active ? "" : String(preset.value))}
+                    >
+                      {preset.label}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+        </Field>
       </form>
     </Dialog>
   );

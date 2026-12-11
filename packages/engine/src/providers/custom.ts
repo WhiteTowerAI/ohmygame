@@ -16,6 +16,37 @@ import { readStored, refuseUnreadable, stringsOf, type Stored, writeStored } fro
 export const CUSTOM_APIS = ["openai-completions", "openai-responses", "anthropic-messages", "google-generative-ai", "openai-images"] as const;
 export type CustomApi = (typeof CUSTOM_APIS)[number];
 
+/** Pi's thinking levels, least to greatest. */
+export const CUSTOM_THINKING_LEVELS = ["off", "minimal", "low", "medium", "high", "xhigh", "max"] as const;
+export type CustomThinkingLevel = (typeof CUSTOM_THINKING_LEVELS)[number];
+
+/** Pi's OpenAI-completions thinking parameter formats (when omitted, Pi auto-detects from the provider URL). */
+export const CUSTOM_THINKING_FORMATS = ["openai", "openrouter", "deepseek", "qwen", "qwen-chat-template", "zai", "together"] as const;
+export type CustomThinkingFormat = (typeof CUSTOM_THINKING_FORMATS)[number];
+
+const FORMAT_SET = new Set<string>(CUSTOM_THINKING_FORMATS);
+const STANDARD_THINKING_LEVELS = new Set<CustomThinkingLevel>(["off", "minimal", "low", "medium", "high"]);
+
+const own = <T>(record: Record<string, T> | undefined, key: string): T | undefined =>
+  record && Object.hasOwn(record, key) ? record[key] : undefined;
+
+export interface CustomModelConfig {
+  /** Optional display name shown in pickers. */
+  name?: string;
+  /** Whether the model supports thinking / reasoning levels in Pi. */
+  reasoning?: boolean;
+  /** Supported thinking levels when `reasoning` is true (defaults to Pi's off..high when omitted). */
+  thinkingLevels?: CustomThinkingLevel[];
+  /** OpenAI-completions thinking parameter format (ignored for other wire APIs). */
+  thinkingFormat?: CustomThinkingFormat;
+  /** Whether the model accepts image inputs (`["text", "image"]` in Pi). */
+  vision?: boolean;
+  /** Context window in tokens (Pi default: 128000). */
+  contextWindow?: number;
+  /** Maximum output tokens per reply (Pi default: 16384). */
+  maxTokens?: number;
+}
+
 export interface CustomProvider {
   id: string;
   name: string;
@@ -23,6 +54,8 @@ export interface CustomProvider {
   url: string;
   api: CustomApi;
   models: string[];
+  /** Optional per-model capability overrides synced into Pi's models.json. */
+  modelConfigs?: Record<string, CustomModelConfig>;
 }
 
 export interface ProvidersState {
@@ -46,13 +79,153 @@ export const keyVariable = (id: string) => `OMG_PROVIDER_KEY_${id.toUpperCase().
 
 const EMPTY_STATE: ProvidersState = { custom: [], urls: {}, disabled: [], hiddenModels: [] };
 
+const positiveInt = (value: unknown, min: number, max: number): number | undefined => {
+  if (typeof value !== "number" || !Number.isFinite(value)) return undefined;
+  const rounded = Math.round(value);
+  return rounded >= min && rounded <= max ? rounded : undefined;
+};
+
+/** Sanitizes a per-model override object; returns undefined when empty. */
+export function cleanModelConfig(raw: unknown, api?: CustomApi): CustomModelConfig | undefined {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return undefined;
+  const value = raw as Record<string, unknown>;
+  const out: CustomModelConfig = {};
+  if (typeof value.name === "string" && value.name.trim()) out.name = value.name.trim().slice(0, 80);
+  if (typeof value.reasoning === "boolean") out.reasoning = value.reasoning;
+  const rawLevels = value.thinkingLevels;
+  const pickedLevels = Array.isArray(rawLevels) ? CUSTOM_THINKING_LEVELS.filter((level) => rawLevels.includes(level)) : [];
+  const validFormat =
+    (!api || api === "openai-completions") && typeof value.thinkingFormat === "string" && FORMAT_SET.has(value.thinkingFormat)
+      ? (value.thinkingFormat as CustomThinkingFormat)
+      : undefined;
+  if (out.reasoning === undefined && (pickedLevels.length > 0 || validFormat !== undefined)) out.reasoning = true;
+  if (out.reasoning === true && pickedLevels.length) out.thinkingLevels = pickedLevels;
+  if (out.reasoning === true && validFormat) out.thinkingFormat = validFormat;
+  if (typeof value.vision === "boolean") out.vision = value.vision;
+  const contextWindow = positiveInt(value.contextWindow, 1024, 10_000_000);
+  if (contextWindow !== undefined) out.contextWindow = contextWindow;
+  const maxTokens = positiveInt(value.maxTokens, 1, 2_000_000);
+  if (maxTokens !== undefined && (contextWindow === undefined || maxTokens <= contextWindow)) out.maxTokens = maxTokens;
+  return Object.keys(out).length ? out : undefined;
+}
+
+/** Keeps only non-empty model configs belonging to `models` (and clears all for image providers). */
+export function pruneModelConfigs(
+  models: readonly string[],
+  api: CustomApi,
+  configs?: Record<string, CustomModelConfig>,
+): Record<string, CustomModelConfig> | undefined {
+  if (isImageApi(api) || !configs) return undefined;
+  const allowed = new Set(models);
+  const kept: [string, CustomModelConfig][] = [];
+  for (const [id, raw] of Object.entries(configs)) {
+    if (!allowed.has(id)) continue;
+    const clean = cleanModelConfig(raw, api);
+    if (clean) kept.push([id, clean]);
+  }
+  return kept.length ? Object.fromEntries(kept) : undefined;
+}
+
+/** Best-effort default capabilities for well-known model families routed through custom proxies/relays. */
+export function inferModelConfig(id: string): CustomModelConfig | undefined {
+  // Strip optional vendor prefix such as `anthropic/claude-opus-4-6` or `openai/gpt-5`.
+  const lower = id.toLowerCase();
+  const bare = lower.includes("/") ? lower.slice(lower.lastIndexOf("/") + 1) : lower;
+  if (/^claude-(?:opus|sonnet|haiku)-4/.test(bare) || bare.startsWith("claude-3-7-sonnet")) {
+    return { reasoning: true, vision: true, contextWindow: 200_000, maxTokens: 32_768 };
+  }
+  if (/^claude-3-5-(?:sonnet|haiku)/.test(bare)) {
+    return { vision: true, contextWindow: 200_000, maxTokens: 8_192 };
+  }
+  if (/^gpt-5(?:[.-]|$)/.test(bare)) {
+    return { reasoning: true, vision: true, contextWindow: 400_000, maxTokens: 65_536 };
+  }
+  if (/^o[134](?:[.-]|$)/.test(bare)) {
+    return { reasoning: true, vision: true, contextWindow: 200_000, maxTokens: 32_768 };
+  }
+  if (/^gpt-4\.1(?:[.-]|$)/.test(bare)) {
+    return { vision: true, contextWindow: 1_000_000, maxTokens: 32_768 };
+  }
+  if (/^gpt-4o(?:[.-]|$)/.test(bare)) {
+    return { vision: true, contextWindow: 128_000, maxTokens: 16_384 };
+  }
+  if (/^gemini-(?:2\.5|3)(?:[.-]|$)/.test(bare)) {
+    return { reasoning: true, vision: true, contextWindow: 1_000_000, maxTokens: 65_536 };
+  }
+  if (/^deepseek-(?:r1|reasoner)(?:[.-]|$)/.test(bare)) {
+    return { reasoning: true, contextWindow: 128_000, maxTokens: 32_768 };
+  }
+  if (/^(?:qwq|qwen3)(?:[.-]|$)/.test(bare)) {
+    return { reasoning: true, contextWindow: 128_000, maxTokens: 16_384 };
+  }
+  return undefined;
+}
+
+/** Merges inferred defaults, endpoint metadata, and existing user config (existing models keep their current config untouched). */
+export function mergeModelConfigs(
+  models: readonly string[],
+  api: CustomApi,
+  discovered: Record<string, CustomModelConfig> = {},
+  existing: Record<string, CustomModelConfig> = {},
+  knownModels?: ReadonlySet<string>,
+): Record<string, CustomModelConfig> | undefined {
+  if (isImageApi(api)) return undefined;
+  const entries: [string, CustomModelConfig][] = [];
+  for (const id of models) {
+    if (knownModels?.has(id)) {
+      const kept = cleanModelConfig(own(existing, id), api);
+      if (kept) entries.push([id, kept]);
+      continue;
+    }
+    const user = own(existing, id);
+    const fromEndpoint = own(discovered, id);
+    const inferred = user ? undefined : inferModelConfig(id);
+    const combined = cleanModelConfig({ ...inferred, ...fromEndpoint, ...user }, api);
+    if (combined) entries.push([id, combined]);
+  }
+  return entries.length ? Object.fromEntries(entries) : undefined;
+}
+
+/** Formats one custom model entry for Pi's models.json, keeping unconfigured models as bare `{ id }`. */
+function toPiModel(id: string, api: CustomApi, config?: CustomModelConfig): Record<string, unknown> {
+  const entry: Record<string, unknown> = { id };
+  if (!config) return entry;
+  if (config.name) entry.name = config.name;
+  if (config.reasoning !== undefined) entry.reasoning = config.reasoning;
+  if (config.reasoning && config.thinkingLevels?.length) {
+    const allowed = new Set<CustomThinkingLevel>(config.thinkingLevels);
+    const map: Record<string, string | null> = {};
+    for (const level of CUSTOM_THINKING_LEVELS) {
+      if (STANDARD_THINKING_LEVELS.has(level)) {
+        // Leave allowed standard levels unset so Pi keeps each wire API's native mapping (e.g. "none" for OpenAI Responses off).
+        if (!allowed.has(level)) map[level] = null;
+      } else if (allowed.has(level)) {
+        // Google's SDK thinking enum stops at XHIGH; map `max` to "xhigh" there so it never throws locally.
+        map[level] = level === "max" && api === "google-generative-ai" ? "xhigh" : level;
+      }
+    }
+    if (Object.keys(map).length) entry.thinkingLevelMap = map;
+  }
+  if (config.vision !== undefined) entry.input = config.vision ? ["text", "image"] : ["text"];
+  if (config.contextWindow !== undefined) entry.contextWindow = config.contextWindow;
+  if (config.maxTokens !== undefined) entry.maxTokens = config.maxTokens;
+  if (api === "openai-completions" && config.reasoning && config.thinkingFormat) {
+    entry.compat = { thinkingFormat: config.thinkingFormat };
+  }
+  return entry;
+}
+
 const loadState = (home: string): Stored<ProvidersState> =>
   readStored(path.join(home, FILE), EMPTY_STATE, (value) => {
     if (value.version !== 1 || !Array.isArray(value.custom)) return undefined;
     const urls = value.urls && typeof value.urls === "object" && !Array.isArray(value.urls) ? (stringsOf(value.urls as Record<string, unknown>) ?? {}) : {};
     const disabled = Array.isArray(value.disabled) ? value.disabled.filter((item): item is string => typeof item === "string" && item.length > 0) : [];
     const hiddenModels = Array.isArray(value.hiddenModels) ? value.hiddenModels.filter((item): item is string => typeof item === "string" && item.length > 0) : [];
-    return { custom: value.custom as CustomProvider[], urls, disabled, hiddenModels };
+    const custom = (value.custom as CustomProvider[]).map((provider) => {
+      const modelConfigs = pruneModelConfigs(provider.models ?? [], provider.api, provider.modelConfigs);
+      return { id: provider.id, name: provider.name, url: provider.url, api: provider.api, models: provider.models, ...(modelConfigs ? { modelConfigs } : {}) };
+    });
+    return { custom, urls, disabled, hiddenModels };
   });
 
 export const readProvidersState = (home: string): ProvidersState => loadState(home).value;
@@ -75,10 +248,19 @@ export function saveProvidersState(
   const models = readPiModels(home);
   const providers = { ...models.providers } as Record<string, Record<string, unknown>>;
   for (const id of options.dropped ?? []) delete providers[id];
-  for (const provider of state.custom) {
+  const cleanedCustom = state.custom.map((provider) => {
+    const modelConfigs = pruneModelConfigs(provider.models, provider.api, provider.modelConfigs);
+    return { id: provider.id, name: provider.name, url: provider.url, api: provider.api, models: provider.models, ...(modelConfigs ? { modelConfigs } : {}) };
+  });
+  for (const provider of cleanedCustom) {
     delete providers[provider.id];
     if (isImageApi(provider.api) || disabled.has(provider.id)) continue;
-    providers[provider.id] = { baseUrl: provider.url, api: provider.api, apiKey: `$${keyVariable(provider.id)}`, models: provider.models.map((id) => ({ id })) };
+    providers[provider.id] = {
+      baseUrl: provider.url,
+      api: provider.api,
+      apiKey: `$${keyVariable(provider.id)}`,
+      models: provider.models.map((id) => toPiModel(id, provider.api, own(provider.modelConfigs, id))),
+    };
   }
   for (const piId of options.droppedPiUrls ?? []) {
     const existing = providers[piId];
@@ -93,7 +275,7 @@ export function saveProvidersState(
   writeStored(piFile, { ...models, providers });
   writeStored(path.join(home, FILE), {
     version: 1,
-    custom: state.custom,
+    custom: cleanedCustom,
     ...(Object.keys(state.urls).length ? { urls: state.urls } : {}),
     ...(state.disabled.length ? { disabled: state.disabled } : {}),
     ...(state.hiddenModels.length ? { hiddenModels: state.hiddenModels } : {}),
@@ -141,8 +323,47 @@ export function customId(name: string, taken: (id: string) => boolean): string {
   return id;
 }
 
-/** The models the service lists (`GET <url>/models`), for discovery or adding without naming them. */
-export async function listModels(url: string, api: CustomApi, key: string | undefined, signal: AbortSignal): Promise<string[]> {
+/** Extracts optional capability metadata from one `/models` entry (OpenRouter, Gemini, vLLM, OpenAI-compat). */
+function extractModelConfig(raw: Record<string, unknown>, api: CustomApi): CustomModelConfig | undefined {
+  const out: CustomModelConfig = {};
+  const contextWindow =
+    positiveInt(raw.context_length, 1024, 10_000_000) ??
+    positiveInt(raw.context_window, 1024, 10_000_000) ??
+    positiveInt(raw.inputTokenLimit, 1024, 10_000_000) ??
+    positiveInt(raw.max_model_len, 1024, 10_000_000);
+  if (contextWindow !== undefined) out.contextWindow = contextWindow;
+
+  const topProvider = raw.top_provider && typeof raw.top_provider === "object" ? (raw.top_provider as Record<string, unknown>) : undefined;
+  const maxTokens =
+    positiveInt(topProvider?.max_completion_tokens, 1, 2_000_000) ??
+    positiveInt(raw.max_completion_tokens, 1, 2_000_000) ??
+    positiveInt(raw.max_output_tokens, 1, 2_000_000) ??
+    positiveInt(raw.outputTokenLimit, 1, 2_000_000);
+  if (maxTokens !== undefined && (contextWindow === undefined || maxTokens <= contextWindow)) out.maxTokens = maxTokens;
+
+  const architecture = raw.architecture && typeof raw.architecture === "object" ? (raw.architecture as Record<string, unknown>) : undefined;
+  const modalities = raw.modalities && typeof raw.modalities === "object" ? (raw.modalities as Record<string, unknown>) : undefined;
+  const capabilities = raw.capabilities && typeof raw.capabilities === "object" ? (raw.capabilities as Record<string, unknown>) : undefined;
+  const inputs = Array.isArray(architecture?.input_modalities) ? architecture.input_modalities : Array.isArray(modalities?.input) ? modalities.input : undefined;
+  if (inputs?.includes("image") || raw.vision === true || capabilities?.vision === true) out.vision = true;
+  else if (raw.vision === false || capabilities?.vision === false || (inputs && inputs.length > 0)) out.vision = false;
+
+  const params = Array.isArray(raw.supported_parameters) ? raw.supported_parameters : undefined;
+  if (params?.includes("reasoning") || params?.includes("include_reasoning") || raw.reasoning === true || raw.thinking === true || capabilities?.reasoning === true) {
+    out.reasoning = true;
+  } else if (raw.reasoning === false || raw.thinking === false || capabilities?.reasoning === false) {
+    out.reasoning = false;
+  }
+  return cleanModelConfig(out, api);
+}
+
+/** The models the service lists (`GET <url>/models`), along with any capability metadata the endpoint reports. */
+export async function discoverModels(
+  url: string,
+  api: CustomApi,
+  key: string | undefined,
+  signal: AbortSignal,
+): Promise<{ models: string[]; modelConfigs: Record<string, CustomModelConfig> }> {
   const base = url.replace(/\/+$/, "");
   const headers: Record<string, string> =
     api === "anthropic-messages"
@@ -156,14 +377,23 @@ export async function listModels(url: string, api: CustomApi, key: string | unde
           : {};
   const response = await netFetch(`${base}/models`, { headers, signal: AbortSignal.any([signal, AbortSignal.timeout(15_000)]) });
   if (!response.ok) throw new Error(`HTTP ${response.status}`);
-  const body = (await response.json()) as { data?: { id?: unknown }[]; models?: { name?: unknown }[] };
-  const raw =
-    api === "google-generative-ai" && Array.isArray(body.models)
-      ? body.models.map((model) => (typeof model.name === "string" ? model.name.replace(/^models\//, "") : undefined))
-      : (body.data ?? []).map((model) => model.id);
-  const ids = raw.filter((id): id is string => typeof id === "string" && id.length > 0);
-  if (!ids.length) throw new Error("it lists none");
-  return [...new Set(ids)].slice(0, 200);
+  const body = (await response.json()) as { data?: Record<string, unknown>[]; models?: Record<string, unknown>[] };
+  const items = api === "google-generative-ai" && Array.isArray(body.models) ? body.models : Array.isArray(body.data) ? body.data : [];
+  const models: string[] = [];
+  const seen = new Set<string>();
+  const configEntries: [string, CustomModelConfig][] = [];
+  for (const item of items) {
+    if (!item || typeof item !== "object") continue;
+    const rawId = api === "google-generative-ai" && Array.isArray(body.models) ? (typeof item.name === "string" ? item.name.replace(/^models\//, "") : undefined) : item.id;
+    if (typeof rawId !== "string" || !rawId || seen.has(rawId)) continue;
+    seen.add(rawId);
+    models.push(rawId);
+    const meta = extractModelConfig(item, api);
+    if (meta) configEntries.push([rawId, meta]);
+    if (models.length >= 200) break;
+  }
+  if (!models.length) throw new Error("it lists none");
+  return { models, modelConfigs: Object.fromEntries(configEntries) };
 }
 
 /** The sizes OpenAI-compatible Images APIs take for each shape. */

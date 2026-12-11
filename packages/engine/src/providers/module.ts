@@ -12,14 +12,19 @@ import { Secret } from "../core/secrets.ts";
 import { parseStored, refuseUnreadable, stringsOf } from "../core/stored.ts";
 import {
   CUSTOM_APIS,
+  CUSTOM_THINKING_LEVELS,
+  type CustomModelConfig,
   type CustomProvider,
+  cleanModelConfig,
   customId,
+  discoverModels,
   imageEntry,
   isImageApi,
   keyVariable,
-  listModels,
+  mergeModelConfigs,
   OHMYGAME_PROVIDER,
   piProvider,
+  pruneModelConfigs,
   readCustom,
   readDisabledProviders,
   readPiModels,
@@ -176,7 +181,7 @@ interface Listed {
   pluginKey?: string;
   /** Added by an installed plugin that makes media, not one of OhMyGame's: its name in the plugin's own words. */
   displayName?: Words;
-  custom?: { url: string; api: string; models: string[] };
+  custom?: { url: string; api: string; models: string[]; modelConfigs?: Record<string, CustomModelConfig> };
 }
 
 /** An installed plugin as `plugin list` lists it, for the model services plugins add. */
@@ -231,6 +236,49 @@ function cleanBaseUrl(raw: string): string {
   if (parsed.protocol !== "http:" && parsed.protocol !== "https:") throw new EngineError("invalid_input", "Base URL must start with http:// or https://.");
   if (parsed.username || parsed.password) throw new EngineError("invalid_input", "Base URL must not include a username or password.");
   return trimmed;
+}
+
+const ThinkingLevelSchema = Type.Union([
+  Type.Literal("off"),
+  Type.Literal("minimal"),
+  Type.Literal("low"),
+  Type.Literal("medium"),
+  Type.Literal("high"),
+  Type.Literal("xhigh"),
+  Type.Literal("max"),
+]);
+const ThinkingFormatSchema = Type.Union([
+  Type.Literal("openai"),
+  Type.Literal("openrouter"),
+  Type.Literal("deepseek"),
+  Type.Literal("qwen"),
+  Type.Literal("qwen-chat-template"),
+  Type.Literal("zai"),
+  Type.Literal("together"),
+]);
+const CustomModelConfigSchema = Type.Object({
+  name: Type.Optional(Type.String({ maxLength: 80 })),
+  reasoning: Type.Optional(Type.Boolean()),
+  thinkingLevels: Type.Optional(Type.Array(ThinkingLevelSchema)),
+  thinkingFormat: Type.Optional(ThinkingFormatSchema),
+  vision: Type.Optional(Type.Boolean()),
+  contextWindow: Type.Optional(Type.Integer({ minimum: 1024, maximum: 10_000_000 })),
+  maxTokens: Type.Optional(Type.Integer({ minimum: 1, maximum: 2_000_000 })),
+});
+
+function describeModelConfig(provider: string, model: string, config?: CustomModelConfig): string {
+  if (!config) return `${provider}/${model}: Pi defaults (reasoning off, text only, 128000 context, 16384 max output).`;
+  const parts: string[] = [];
+  if (config.name) parts.push(`name "${config.name}"`);
+  if (config.reasoning !== undefined) {
+    const levels = config.reasoning && config.thinkingLevels?.length ? ` (${config.thinkingLevels.join(", ")})` : "";
+    const format = config.reasoning && config.thinkingFormat ? `, format ${config.thinkingFormat}` : "";
+    parts.push(`reasoning ${config.reasoning ? "on" : "off"}${levels}${format}`);
+  }
+  if (config.vision !== undefined) parts.push(`vision ${config.vision ? "on" : "off"}`);
+  if (config.contextWindow !== undefined) parts.push(`context ${config.contextWindow}`);
+  if (config.maxTokens !== undefined) parts.push(`max output ${config.maxTokens}`);
+  return `${provider}/${model}: ${parts.join(", ")}.`;
 }
 
 export function providersModule(): EngineModule {
@@ -296,7 +344,12 @@ export function providersModule(): EngineModule {
           kinds: [isImageApi(provider.api) ? "image" : "language"],
           set: Boolean(set[provider.id]),
           enabled: !disabled.has(provider.id),
-          custom: { url: provider.url, api: provider.api, models: provider.models },
+          custom: {
+            url: provider.url,
+            api: provider.api,
+            models: provider.models,
+            ...(provider.modelConfigs ? { modelConfigs: provider.modelConfigs } : {}),
+          },
         })),
       );
     };
@@ -385,6 +438,7 @@ export function providersModule(): EngineModule {
           name: Type.String({ minLength: 1, maxLength: 60, description: "What to call it" }),
           url: Type.String({ pattern: "^https?://", description: "Its API's address, with /v1 when the service has it" }),
           models: Type.Optional(Type.Array(Type.String({ minLength: 1 }), { minItems: 1, description: "The model ids to use" })),
+          modelConfigs: Type.Optional(Type.Record(Type.String(), CustomModelConfigSchema, { description: "Optional per-model capability settings" })),
           api: Type.Optional(Type.Union(CUSTOM_APIS.map((api) => Type.Literal(api)), { default: "openai-completions", description: "The API it speaks" })),
           key: Type.Optional(Type.String({ description: "Its key; leave it out for one that needs none (a model on this computer)" })),
         }),
@@ -395,10 +449,13 @@ export function providersModule(): EngineModule {
           const sameBefore = before.custom.find((provider) => provider.name.toLowerCase() === input.name.trim().toLowerCase());
           const key = input.key?.trim() || (sameBefore && sameOrigin(sameBefore.url, url) ? keys.get(sameBefore.id) : undefined);
           let models = input.models?.map((model) => model.trim()).filter(Boolean);
+          let discoveredConfigs: Record<string, CustomModelConfig> = {};
           if (!models?.length) {
             if (isImageApi(api)) throw new EngineError("invalid_input", "Name the image models to use: omg provider add <name> <url> <model>... --api openai-images");
             try {
-              models = await listModels(url, api, key, context.signal);
+              const discovered = await discoverModels(url, api, key, context.signal);
+              models = discovered.models;
+              discoveredConfigs = discovered.modelConfigs;
             } catch (cause) {
               throw new EngineError("failed", `Couldn't list ${input.name}'s models (${cause instanceof Error ? cause.message : String(cause)}); name them: omg provider add "${input.name}" ${url} <model>...`);
             }
@@ -410,7 +467,15 @@ export function providersModule(): EngineModule {
           // A command another entry has (a plugin's) can't be an image provider's.
           const commands = new Set(catalog.document().entries.filter((entry) => !custom.some((provider) => entry.command[0] === provider.id)).map((entry) => entry.command[0]));
           const id = same?.id ?? customId(input.name, (taken) => PROVIDERS.some((provider) => provider.id === taken) || custom.some((provider) => provider.id === taken) || commands.has(taken));
-          const provider: CustomProvider = { id, name: input.name.trim(), url, api, models: [...new Set(models)] };
+          const uniqueModels = [...new Set(models)];
+          const modelConfigs = mergeModelConfigs(
+            uniqueModels,
+            api,
+            { ...discoveredConfigs, ...input.modelConfigs },
+            same?.modelConfigs,
+            same ? new Set(same.models) : undefined,
+          );
+          const provider: CustomProvider = { id, name: input.name.trim(), url, api, models: uniqueModels, ...(modelConfigs ? { modelConfigs } : {}) };
           saveState({ ...state, custom: [...custom.filter((each) => each.id !== id), provider] }, same && isImageApi(api) && !isImageApi(same.api) ? [id] : []);
           if (input.key?.trim()) keys.set(id, input.key.trim());
           else keys.changed(id);
@@ -434,6 +499,7 @@ export function providersModule(): EngineModule {
           url: Type.Optional(Type.String({ pattern: "^https?://", description: "New Base URL" })),
           api: Type.Optional(Type.Union(CUSTOM_APIS.map((api) => Type.Literal(api)), { description: "New API protocol" })),
           models: Type.Optional(Type.Array(Type.String({ minLength: 1 }), { minItems: 1, description: "Model ids to use" })),
+          modelConfigs: Type.Optional(Type.Record(Type.String(), CustomModelConfigSchema, { description: "Optional capability settings for newly added models" })),
           key: Type.Optional(Type.String({ description: "New key (omit to keep current; empty string clears)" })),
         }),
         run: async (input) => {
@@ -445,7 +511,8 @@ export function providersModule(): EngineModule {
           const nextUrl = input.url ? cleanBaseUrl(input.url) : found.url;
           const nextModels = input.models ? [...new Set(input.models.map((each) => each.trim()).filter(Boolean))] : found.models;
           if (!nextModels.length) throw new EngineError("invalid_input", "Keep at least one model id.");
-          const updated: CustomProvider = { id: found.id, name: nextName, url: nextUrl, api: nextApi, models: nextModels };
+          const modelConfigs = mergeModelConfigs(nextModels, nextApi, input.modelConfigs, found.modelConfigs, new Set(found.models));
+          const updated: CustomProvider = { id: found.id, name: nextName, url: nextUrl, api: nextApi, models: nextModels, ...(modelConfigs ? { modelConfigs } : {}) };
           saveState(
             { ...state, custom: state.custom.map((each) => (each.id === found.id ? updated : each)) },
             isImageApi(nextApi) && !isImageApi(found.api) ? [found.id] : [],
@@ -481,12 +548,13 @@ export function providersModule(): EngineModule {
           const api = input.api ?? existing?.api ?? "openai-completions";
           // Only reuse a provider's saved key when fetching from that provider's own origin.
           const key = input.key?.trim() || (existing && sameOrigin(url, existing.url) ? keys.get(existing.id) : undefined);
-          let fetched: string[];
+          let fetched: { models: string[]; modelConfigs: Record<string, CustomModelConfig> };
           try {
-            fetched = await listModels(url, api, key, context.signal);
+            fetched = await discoverModels(url, api, key, context.signal);
           } catch (cause) {
             throw new EngineError("failed", `Couldn't fetch models from ${url}: ${cause instanceof Error ? cause.message : String(cause)}`);
           }
+          const fetchedMeta = Object.keys(fetched.modelConfigs).length ? { modelConfigs: fetched.modelConfigs } : {};
           if (existing && input.refresh) {
             // Reload state after network I/O and verify the provider still exists at the same URL before merging.
             const latest = readProvidersState(home);
@@ -495,19 +563,151 @@ export function providersModule(): EngineModule {
               throw new EngineError("conflict", `${existing.name} changed while refreshing models; try again.`);
             }
             const known = new Set(current.models);
-            const added = fetched.filter((id) => !known.has(id));
+            const added = fetched.models.filter((id) => !known.has(id));
             if (added.length) {
-              const updated: CustomProvider = { ...current, models: [...current.models, ...added] };
+              const nextModels = [...current.models, ...added];
+              const modelConfigs = mergeModelConfigs(nextModels, current.api, fetched.modelConfigs, current.modelConfigs, known);
+              const updated: CustomProvider = {
+                id: current.id,
+                name: current.name,
+                url: current.url,
+                api: current.api,
+                models: nextModels,
+                ...(modelConfigs ? { modelConfigs } : {}),
+              };
               saveState({ ...latest, custom: latest.custom.map((each) => (each.id === current.id ? updated : each)) });
               notify(current.id);
               images();
             }
             return {
               text: added.length ? `Found ${added.length} new model${added.length === 1 ? "" : "s"} for ${current.name}.` : `No new models found for ${current.name}.`,
-              data: { models: fetched, added },
+              data: { models: fetched.models, ...fetchedMeta, added },
             };
           }
-          return { text: `Found ${fetched.length} model${fetched.length === 1 ? "" : "s"}.`, data: { models: fetched } };
+          return { text: `Found ${fetched.models.length} model${fetched.models.length === 1 ? "" : "s"}.`, data: { models: fetched.models, ...fetchedMeta } };
+        },
+      }),
+      defineEntry({
+        name: "provider_model",
+        command: ["provider", "model"],
+        agents: false,
+        summary: "Show or configure a custom model's reasoning, vision, and context limits",
+        description: "Configures one model belonging to a custom language provider and syncs it to Pi's models.json. Leave out all options to inspect its current settings; pass --reset to restore Pi defaults.",
+        risk: "write",
+        scope: "global",
+        positional: ["provider", "model"],
+        input: Type.Object({
+          provider: Type.String({ minLength: 1, description: "Custom provider id (see `omg provider list`)" }),
+          model: Type.String({ minLength: 1, description: "Model id belonging to that provider" }),
+          name: Type.Optional(Type.String({ maxLength: 80, description: "Display name in pickers (empty string clears)" })),
+          reasoning: Type.Optional(Type.Boolean({ description: "Whether the model supports thinking / reasoning levels (--no-reasoning disables)" })),
+          thinkingLevels: Type.Optional(Type.Array(ThinkingLevelSchema, { description: "Allowed thinking levels when reasoning is enabled (empty list restores Pi defaults)" })),
+          thinkingFormat: Type.Optional(
+            Type.Union(
+              [
+                Type.Literal("auto"),
+                Type.Literal("openai"),
+                Type.Literal("openrouter"),
+                Type.Literal("deepseek"),
+                Type.Literal("qwen"),
+                Type.Literal("qwen-chat-template"),
+                Type.Literal("zai"),
+                Type.Literal("together"),
+              ],
+              { description: "OpenAI-completions thinking parameter format (`auto` lets Pi detect it)" },
+            ),
+          ),
+          vision: Type.Optional(Type.Boolean({ description: "Whether the model accepts image input (--no-vision disables)" })),
+          contextWindow: Type.Optional(Type.Integer({ minimum: 0, maximum: 10_000_000, description: "Context window in tokens (0 restores Pi default: 128000)" })),
+          maxTokens: Type.Optional(Type.Integer({ minimum: 0, maximum: 2_000_000, description: "Max output tokens per reply (0 restores Pi default: 16384)" })),
+          reset: Type.Optional(Type.Boolean({ default: false, description: "Clear all overrides for this model and restore Pi defaults" })),
+        }),
+        run: async (input) => {
+          const state = readProvidersState(home);
+          const found = state.custom.find((each) => each.id === input.provider);
+          if (!found) throw new EngineError("not_found", `No custom provider ${input.provider}.`, { next: "omg provider list" });
+          if (isImageApi(found.api)) throw new EngineError("invalid_input", `${found.name} is an image provider and does not have language model capability settings.`);
+          if (!found.models.includes(input.model)) throw new EngineError("not_found", `${found.name} has no model ${input.model}.`, { next: "omg provider list" });
+          const current = found.modelConfigs && Object.hasOwn(found.modelConfigs, input.model) ? found.modelConfigs[input.model] : undefined;
+          const changing =
+            input.reset === true ||
+            input.name !== undefined ||
+            input.reasoning !== undefined ||
+            input.thinkingLevels !== undefined ||
+            input.thinkingFormat !== undefined ||
+            input.vision !== undefined ||
+            input.contextWindow !== undefined ||
+            input.maxTokens !== undefined;
+          if (!changing) {
+            return { text: describeModelConfig(found.id, input.model, current), data: { provider: found.id, model: input.model, ...(current ? { config: current } : {}) } };
+          }
+          if (input.contextWindow !== undefined && input.contextWindow > 0 && input.contextWindow < 1024) {
+            throw new EngineError("invalid_input", "Context window must be at least 1024 tokens, or 0 for default.");
+          }
+          if (input.thinkingFormat !== undefined && input.thinkingFormat !== "auto" && found.api !== "openai-completions") {
+            throw new EngineError("invalid_input", "Thinking format applies only to openai-completions providers.");
+          }
+          const next: CustomModelConfig = input.reset ? {} : { ...current };
+          if (input.name !== undefined) {
+            const trimmed = input.name.trim();
+            if (trimmed) next.name = trimmed;
+            else delete next.name;
+          }
+          if (input.reasoning !== undefined) {
+            next.reasoning = input.reasoning;
+            if (!input.reasoning) {
+              delete next.thinkingLevels;
+              delete next.thinkingFormat;
+            }
+          }
+          if (input.thinkingLevels !== undefined) {
+            if (input.thinkingLevels.length) {
+              if (next.reasoning === false) throw new EngineError("invalid_input", "Enable reasoning before setting thinking levels.");
+              next.reasoning = true;
+              next.thinkingLevels = CUSTOM_THINKING_LEVELS.filter((level) => input.thinkingLevels!.includes(level));
+            } else {
+              delete next.thinkingLevels;
+            }
+          }
+          if (input.thinkingFormat !== undefined) {
+            if (input.thinkingFormat === "auto") {
+              delete next.thinkingFormat;
+            } else {
+              if (next.reasoning === false) throw new EngineError("invalid_input", "Enable reasoning before setting a thinking format.");
+              next.reasoning = true;
+              next.thinkingFormat = input.thinkingFormat;
+            }
+          }
+          if (input.vision !== undefined) next.vision = input.vision;
+          if (input.contextWindow !== undefined) {
+            if (input.contextWindow === 0) delete next.contextWindow;
+            else next.contextWindow = input.contextWindow;
+          }
+          if (input.maxTokens !== undefined) {
+            if (input.maxTokens === 0) delete next.maxTokens;
+            else next.maxTokens = input.maxTokens;
+          }
+          if (next.contextWindow !== undefined && next.maxTokens !== undefined && next.maxTokens > next.contextWindow) {
+            throw new EngineError("invalid_input", "Max output tokens cannot exceed the context window.");
+          }
+          const cleaned = cleanModelConfig(next, found.api);
+          const nextEntries = Object.entries(found.modelConfigs ?? {}).filter(([key]) => key !== input.model);
+          if (cleaned) nextEntries.push([input.model, cleaned]);
+          const pruned = pruneModelConfigs(found.models, found.api, Object.fromEntries(nextEntries));
+          const updated: CustomProvider = {
+            id: found.id,
+            name: found.name,
+            url: found.url,
+            api: found.api,
+            models: found.models,
+            ...(pruned ? { modelConfigs: pruned } : {}),
+          };
+          saveState({ ...state, custom: state.custom.map((each) => (each.id === found.id ? updated : each)) });
+          notify(found.id);
+          return {
+            text: `Updated ${describeModelConfig(found.id, input.model, cleaned)}`,
+            data: { provider: found.id, model: input.model, ...(cleaned ? { config: cleaned } : {}) },
+          };
         },
       }),
       defineEntry({
