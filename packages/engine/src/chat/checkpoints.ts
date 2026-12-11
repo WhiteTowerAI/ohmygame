@@ -15,6 +15,7 @@ import { EngineError } from "../core/errors.ts";
 import { countLines, type DiffHunk, lineDiff } from "../core/line-diff.ts";
 import { replaceFile } from "../core/stored.ts";
 import { filesUnder, MEDIA_FOLDER, type ProjectFile, projectFiles } from "../project/contents.ts";
+import { gitIgnored } from "../project/git.ts";
 import { ASSETS_FILE, CANVAS_FOLDER } from "../canvas/store.ts";
 import { CHATS_FOLDER } from "./store.ts";
 
@@ -145,8 +146,9 @@ async function assetsRecord(root: string): Promise<ProjectFile[]> {
  * the canvas shows it by, or one the person sent.
  */
 export async function snapshot(root: string, ignore?: ReadonlySet<string>): Promise<Snapshot> {
+  const skipped = await gitIgnored(root);
   // Every file, not the first MAX_FILES a list shows: a change past them would have no undo.
-  const files = [...(await projectFiles(root, Infinity)).files, ...(await filesUnder(root, CANVAS_FOLDER.split(path.sep).join("/"))), ...(await filesUnder(root, MEDIA_FOLDER)), ...(await assetsRecord(root)), ...(await chatFiles(root))];
+  const files = [...(await projectFiles(root, Infinity, skipped ? { skipPaths: skipped } : undefined)).files, ...(await filesUnder(root, CANVAS_FOLDER.split(path.sep).join("/"))), ...(await filesUnder(root, MEDIA_FOLDER)), ...(await assetsRecord(root)), ...(await chatFiles(root))];
   const result: Snapshot = {};
   const missing = new Map<string, { source: string; size: number }>();
   for (const file of files) {

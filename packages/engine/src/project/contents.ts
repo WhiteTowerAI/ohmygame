@@ -18,7 +18,7 @@ export interface ProjectFile {
 }
 
 /** Files under `folder` (relative to `root`), not following symlinks, at most `limit`. */
-async function walk(root: string, folder: string, limit: number, skip: (name: string, folder: string) => boolean): Promise<{ files: ProjectFile[]; folders: string[]; truncated: boolean }> {
+async function walk(root: string, folder: string, limit: number, skip: (name: string, folder: string, relative: string) => boolean): Promise<{ files: ProjectFile[]; folders: string[]; truncated: boolean }> {
   const files: ProjectFile[] = [];
   const folders: string[] = [];
   const pending = [folder];
@@ -26,8 +26,8 @@ async function walk(root: string, folder: string, limit: number, skip: (name: st
     const current = pending.shift()!;
     const names = (await readdir(path.join(root, current)).catch(() => [] as string[])).sort();
     for (const name of names) {
-      if (skip(name, current)) continue;
       const relative = current ? `${current}/${name}` : name;
+      if (skip(name, current, relative)) continue;
       const info = await lstat(path.join(root, relative)).catch(() => undefined);
       if (info?.isDirectory()) {
         pending.push(relative);
@@ -78,9 +78,10 @@ export async function filesUnder(root: string, folder: string): Promise<ProjectF
 }
 
 /** The project's files, and its folders (empty ones too) for a tree. */
-export async function projectFiles(root: string, limit = MAX_FILES): Promise<{ files: ProjectFile[]; folders: string[]; truncated: boolean }> {
+export async function projectFiles(root: string, limit = MAX_FILES, options?: { skipPaths?: ReadonlySet<string> }): Promise<{ files: ProjectFile[]; folders: string[]; truncated: boolean }> {
   const caches = await editorCaches(root);
-  return walk(root, "", limit, (name, folder) => SKIP.has(name) || (folder === "" && caches.has(name)));
+  const skipPaths = options?.skipPaths;
+  return walk(root, "", limit, (name, folder, relative) => SKIP.has(name) || (folder === "" && caches.has(name)) || Boolean(skipPaths?.has(relative)));
 }
 
 const KINDS: Record<string, AssetKind> = {

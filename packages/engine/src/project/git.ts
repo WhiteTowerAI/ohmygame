@@ -63,18 +63,23 @@ function git(root: string, args: string[], maxBuffer = 16 * MAX_BYTES): Promise<
   });
 }
 
-/** The repository the project is the top of, with its last commit; none when it isn't one or git isn't installed. */
-async function repository(root: string): Promise<{ head?: string } | undefined> {
-  // Only a repository whose top is `root` counts (line below checks realpath(top) === root), so skip spawning git when `.git` isn't there.
-  if (!existsSync(path.join(root, ".git"))) return undefined;
+/** Whether `root` is the top of a Git repository and `git` is installed. */
+async function isRepositoryRoot(root: string): Promise<boolean> {
+  // Only a repository whose top is `root` counts (line below checks realpath(top) === realpath(root)), so skip spawning git when `.git` isn't there.
+  if (!existsSync(path.join(root, ".git"))) return false;
   let top: string;
   try {
     top = (await git(root, ["rev-parse", "--show-toplevel"])).toString().trim();
   } catch (cause) {
-    if (cause instanceof GitFailed && (cause.missing || /not a git repository/i.test(cause.stderr))) return undefined;
+    if (cause instanceof GitFailed && (cause.missing || /not a git repository/i.test(cause.stderr))) return false;
     throw cause;
   }
-  if ((await realpath(top).catch(() => top)) !== root) return undefined;
+  return (await realpath(top).catch(() => top)) === (await realpath(root).catch(() => root));
+}
+
+/** The repository the project is the top of, with its last commit; none when it isn't one or git isn't installed. */
+async function repository(root: string): Promise<{ head?: string } | undefined> {
+  if (!(await isRepositoryRoot(root))) return undefined;
   try {
     const head = (await git(root, ["rev-parse", "--verify", "--quiet", "HEAD"])).toString().trim();
     return head ? { head } : {};
@@ -82,6 +87,22 @@ async function repository(root: string): Promise<{ head?: string } | undefined> 
     if (cause instanceof GitFailed && cause.status === 1) return {};
     throw cause;
   }
+}
+
+/**
+ * Untracked files and whole directories ignored by Git in `root` (`.gitignore`, `.git/info/exclude`, global excludes),
+ * with forward slashes and no trailing slash, for pruning checkpoint snapshots; undefined outside a Git repository.
+ */
+export async function gitIgnored(root: string): Promise<ReadonlySet<string> | undefined> {
+  if (!(await isRepositoryRoot(root).catch(() => false))) return undefined;
+  const out = await git(root, ["ls-files", "--others", "--ignored", "--exclude-standard", "--directory", "-z"]).catch(() => undefined);
+  if (!out) return undefined;
+  const ignored = new Set<string>();
+  for (const entry of out.toString("utf8").split("\0")) {
+    if (!entry) continue;
+    ignored.add(entry.endsWith("/") ? entry.slice(0, -1) : entry);
+  }
+  return ignored.size ? ignored : undefined;
 }
 
 /** HEAD, or before a first commit the empty tree (in the repository's own hash). */
