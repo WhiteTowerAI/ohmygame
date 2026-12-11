@@ -23,6 +23,20 @@ const BUILTINS: &str = "Built in:
   completion zsh|bash|fish
   help [command]";
 
+/// Help text for a built-in subcommand (`omg <builtin> --help`).
+pub fn builtin(name: &str) -> Option<&'static str> {
+    Some(match name {
+        "completion" => "Usage: omg completion zsh|bash|fish\n\nPrints the shell completion script for omg and ohmygame.",
+        "serve" => "Usage: omg serve [--home <dir>] [--port <n>] [--idle-timeout <minutes>]\n\nRuns the engine in this terminal.",
+        "setup" => "Usage: omg setup [claude|codex|pi] [--project]\n\nTeaches an agent to use omg (installs the ohmygame Skill; Codex also gets `omg mcp`).",
+        "mcp" => "Usage: omg mcp [--all]\n\nServes the commands agents use as MCP tools over stdio (--all serves every command).",
+        "schema" => "Usage: omg schema <command or entry name>\n\nPrints an entry's descriptor and JSON input schema.",
+        "call" => "Usage: omg call <entry> [flags]\n\nCalls any catalog entry by name.",
+        "job" => "Usage: omg job wait|get|cancel <id>...\n\nWaits for, shows, or cancels running jobs (one shared --wait).",
+        _ => return None,
+    })
+}
+
 pub fn overview(catalog: Option<&Catalog>) -> String {
     let mut text = String::from("omg: OhMyGame\n\nUsage: omg <command> [arguments] [flags]\n\n");
     match catalog {

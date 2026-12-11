@@ -41,6 +41,8 @@ export function pluginHost({ home, catalog, ask, readKeys, allowsAi, ownEntries 
     }
     const reachable = (target: URL) => target.protocol === "https:" || (target.protocol === "http:" && ["127.0.0.1", "localhost", "[::1]"].includes(target.hostname));
     if (!reachable(url)) throw new Error(`host.fetch only uses https (${url.origin})`);
+    if (PLACEHOLDER.test(url.hash) || PLACEHOLDER.test(url.username) || PLACEHOLDER.test(url.password))
+      throw new Error("host.fetch: secrets may only appear in headers or query parameters");
     const used = new Set([url.href, ...Object.values(request.headers).map(String)].flatMap((text) => [...text.matchAll(PLACEHOLDER)].map((match) => match[1]!)));
     for (const key of used) {
       const secret = manifest.secrets[key];
@@ -48,17 +50,23 @@ export function pluginHost({ home, catalog, ask, readKeys, allowsAi, ownEntries 
       if (!allowedHost(secret.hosts, url.hostname)) throw new Error(`host.fetch: ${key} goes only to ${secret.hosts.join(", ")}, not ${url.hostname}`);
     }
     const secrets = readKeys()[name] ?? {};
-    const fill = (text: string) =>
+    const fill = (text: string, encode = false) =>
       text.replace(PLACEHOLDER, (_, key: string) => {
         const value = secrets[key];
         if (!value) throw new EngineError("auth_required", `Plugin ${name} needs its ${key}: ${wordsIn(manifest.secrets[key]!.about)}`, { next: `omg plugin config ${name} ${key} <value>` });
-        return value;
+        return encode ? encodeURIComponent(value) : value;
       });
     const withSecrets = Object.fromEntries(Object.entries(request.headers).map(([key, value]) => [key, fill(String(value))]));
     const plain = Object.fromEntries(Object.entries(request.headers).filter(([, value]) => !String(value).match(PLACEHOLDER)));
     // Redirects are followed here, so every hop is checked and a secret goes on only to its own hosts.
     const keepsSecrets = (target: URL) => [...used].every((key) => allowedHost(manifest.secrets[key]!.hosts, target.hostname));
-    let target = new URL(fill(url.href));
+    let target = new URL(url.href);
+    if (PLACEHOLDER.test(target.search)) {
+      const entries = [...target.searchParams.entries()].map(([key, value]) => [fill(key), fill(value)] as const);
+      target.search = entries.map(([key, value]) => `${encodeURIComponent(key)}=${encodeURIComponent(value)}`).join("&");
+    }
+    if (PLACEHOLDER.test(target.pathname)) target.pathname = fill(target.pathname, true);
+    if (!keepsSecrets(target)) throw new Error(`host.fetch: secret host check failed for ${target.hostname}`);
     let method = request.method.toUpperCase();
     let body: Uint8Array | undefined = request.body;
     for (let hop = 0; ; hop++) {
@@ -97,9 +105,12 @@ export function pluginHost({ home, catalog, ask, readKeys, allowsAi, ownEntries 
         throw new Error(describeFetchError(target, cause));
       }
       if (bytes.length > MAX_RESPONSE) throw new Error("host.fetch: the response is larger than 100 MB");
-      // The public part of the address only: a key in the query stays here.
+      // The public part of the address only: secrets in the query or fragment never come back to the plugin.
       const shown = new URL(target);
       shown.search = "";
+      shown.hash = "";
+      shown.username = "";
+      shown.password = "";
       return { url: shown.href, status: response.status, headers: Object.fromEntries(response.headers), body: bytes };
     }
   };
@@ -119,7 +130,7 @@ export function pluginHost({ home, catalog, ask, readKeys, allowsAi, ownEntries 
     if (!entry) throw new EngineError("not_found", `${how}: there is no entry ${wanted} in this engine`);
     const { risk, scope, ai } = entry.descriptor;
     if (entry.localOnly) throw new EngineError("invalid_input", `${how}: ${wanted} can only be run directly on this computer`);
-    if (!own && risk === "write" && scope !== "project") throw new EngineError("invalid_input", `${how}: ${wanted} changes things outside a project; a plugin may only change the project it runs in`);
+    if (!own && (risk === "secret" || (risk === "write" && scope !== "project"))) throw new EngineError("invalid_input", `${how}: ${wanted} changes things outside a project; a plugin may only change the project it runs in`);
     if (!own && ["chat_mode", "chat_auto", "chat_answer", "chat_permissions"].includes(wanted))
       throw new EngineError("unauthorized", `${how}: only the person can run omg ${entry.descriptor.command.join(" ")}, not a plugin.`);
     const ask = risk === "public" ? "public" : risk === "paid" && agreed(own, entry) !== "paid" ? "paid" : ai && !allowsAi(name) ? "ai" : undefined;

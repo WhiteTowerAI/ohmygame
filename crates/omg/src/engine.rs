@@ -87,8 +87,8 @@ pub fn connect(home: &Path, start: bool) -> Result<Endpoint, CliError> {
 }
 
 /// Re-reads the endpoint after the engine refused our token (it restarted).
-pub fn reconnect(home: &Path) -> Result<Endpoint, CliError> {
-    connect(home, true)
+pub fn reconnect(home: &Path, start: bool) -> Result<Endpoint, CliError> {
+    connect(home, start)
 }
 
 /// `path` with links resolved, as people write it: on Windows without the `\\?\` that `canonicalize` puts first.
@@ -196,6 +196,11 @@ fn spawn(home: &Path) -> Result<(), CliError> {
     fs::create_dir_all(home.join("run")).map_err(|cause| CliError::new(Exit::Unavailable, format!("Could not create {}: {cause}", home.display())))?;
     let log_path = home.join("run/engine.log");
     let rotate_lock = home.join("run/engine.log.lock");
+    if let Ok(meta) = fs::metadata(&rotate_lock) {
+        if meta.modified().ok().and_then(|at| at.elapsed().ok()).is_some_and(|age| age > Duration::from_secs(30)) {
+            let _ = fs::remove_file(&rotate_lock);
+        }
+    }
     if let Ok(lock) = fs::OpenOptions::new().create_new(true).write(true).open(&rotate_lock) {
         drop(lock);
         if let Ok(meta) = fs::metadata(&log_path) {

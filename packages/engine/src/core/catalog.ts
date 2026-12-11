@@ -7,7 +7,7 @@ const NAME = /^[a-z][a-z0-9]*(?:_[a-z0-9]+)*$/;
 // Command words may start with a digit (`gen 3d`), but not be only digits, which read as arguments.
 const WORD = /^(?![0-9]+$)[a-z0-9]+(?:-[a-z0-9]+)*$/;
 /** Words the CLI keeps for itself. */
-const RESERVED = new Set(["help", "call", "schema", "completion", "serve", "mcp", "setup", "version", "job", "__complete"]);
+const RESERVED = new Set(["help", "call", "schema", "completion", "serve", "mcp", "setup", "claude", "codex", "version", "job", "__complete"]);
 /** Flags every command has; `--no-start` also rules out a boolean called `start`. */
 const RESERVED_FLAGS = new Set(["json", "yes", "wait", "no-start", "start", "help", "version", "input"]);
 
@@ -48,7 +48,7 @@ export class EntryCatalog {
       if (this.#entries.has(name)) throw new Error(`Entry ${name} is registered twice`);
       if (!command.length || !command.every((word) => WORD.test(word)))
         throw new Error(`Entry ${name} needs a kebab-case command path`);
-      if (RESERVED.has(command[0]!)) throw new Error(`Entry ${name} uses the reserved command word ${command[0]}`);
+      if (!entry.descriptor.provides && RESERVED.has(command[0]!)) throw new Error(`Entry ${name} uses the reserved command word ${command[0]}`);
       const path = command.join(" ");
       if (this.#commands.has(path)) throw new Error(`Entries ${this.#commands.get(path)} and ${name} share the command ${path}`);
       // A command that is also the start of a longer one would make arguments ambiguous.

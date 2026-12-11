@@ -260,6 +260,7 @@ export class PluginProcess {
           resolve(message.entries);
         } else if (message.type === "broken") {
           clearTimeout(timer);
+          if (this.#child === child) this.stop();
           reject(this.#failure(`couldn't load: ${message.message}`));
         } else this.#handle(child, message);
       });
@@ -270,9 +271,9 @@ export class PluginProcess {
         if (this.#child === child) {
           this.#child = undefined;
           this.#ready = undefined;
+          for (const running of this.#runs.values()) running.reject(error);
+          this.#runs.clear();
         }
-        for (const running of this.#runs.values()) running.reject(error);
-        this.#runs.clear();
       });
       child.on("error", (cause) => failStartup(cause.message));
     });

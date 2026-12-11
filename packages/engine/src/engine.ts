@@ -1,5 +1,5 @@
 import { randomBytes } from "node:crypto";
-import { closeSync, mkdirSync, openSync, readFileSync, realpathSync, rmSync, writeFileSync, writeSync } from "node:fs";
+import { linkSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { CATALOG_FILE, ENDPOINT_FILE, LOCK_FILE, PROTOCOL_VERSION, type Endpoint, type EntryDescriptor } from "@omg/protocol";
 import { McpClients, mcpClientEntries } from "./mcp/clients.ts";
@@ -176,14 +176,14 @@ export async function startEngine(options: EngineOptions): Promise<RunningEngine
   // Pi's OhMyGame provider follows the account; its address follows this engine's.
   // Chats with Pi that wait start again with them, and the pages that list models read them again.
   const syncPi = () =>
-    void gateway.syncPi(home, url).then(
-      (changed) => {
+    void gateway
+      .syncPi(home, url)
+      .then((changed) => {
         if (!changed) return;
         providerKeys(home).changed(OHMYGAME_PROVIDER);
         events.publish("providers.changed", { provider: OHMYGAME_PROVIDER });
-      },
-      (cause: unknown) => log(`OhMyGame's models for Pi: ${cause instanceof Error ? cause.message : String(cause)}`),
-    );
+      })
+      .catch((cause: unknown) => log(`OhMyGame's models for Pi: ${cause instanceof Error ? cause.message : String(cause)}`));
   // `omg gen`'s OhMyGame models follow the account too.
   const syncMedia = () => void syncOhMyGameMedia(catalog, gateway).catch((cause: unknown) => log(`OhMyGame's media models: ${cause instanceof Error ? cause.message : String(cause)}`));
   account.onChange.push(() => {
@@ -293,18 +293,47 @@ export async function startEngine(options: EngineOptions): Promise<RunningEngine
 
   async function shutdown(): Promise<void> {
     clearTimeout(idleTimer);
-    updates.stop();
-    for (const module of modules) module.closing?.();
-    for (const job of jobs.list()) if (job.status === "running") jobs.cancel(job.id, "OhMyGame stopped before this finished. Run it again once OhMyGame is running.");
-    await Promise.allSettled(modules.map((module) => module.stop()));
-    await lan.stop();
-    if (!relaunch) await updates.installOnExit();
-    useProxy(undefined);
+    jobs.refuse("OhMyGame is stopping.");
     rmSync(path.join(home, ENDPOINT_FILE), { force: true });
-    server.closeAllConnections();
-    await new Promise<void>((resolve) => server.close(() => resolve()));
-    releaseLock();
-    resolveClosed();
+    updates.stop();
+    try {
+      for (const module of modules) {
+        try {
+          module.closing?.();
+        } catch (cause) {
+          log(`module closing failed: ${cause instanceof Error ? cause.message : String(cause)}`);
+        }
+      }
+      for (const job of jobs.list()) {
+        if (job.status === "running") {
+          try {
+            jobs.cancel(job.id, "OhMyGame stopped before this finished. Run it again once OhMyGame is running.");
+          } catch (cause) {
+            log(`cancelling job ${job.id} failed: ${cause instanceof Error ? cause.message : String(cause)}`);
+          }
+        }
+      }
+      let stopTimer: NodeJS.Timeout | undefined;
+      await Promise.race([
+        Promise.allSettled(modules.map((module) => module.stop())),
+        new Promise<void>((resolve) => {
+          stopTimer = setTimeout(() => {
+            log("shutdown timed out waiting for modules to stop");
+            resolve();
+          }, 15_000);
+          stopTimer.unref();
+        }),
+      ]);
+      clearTimeout(stopTimer);
+      await lan.stop().catch((cause: unknown) => log(`stopping LAN listener failed: ${cause instanceof Error ? cause.message : String(cause)}`));
+      if (!relaunch) await updates.installOnExit().catch((cause: unknown) => log(`install-on-exit failed: ${cause instanceof Error ? cause.message : String(cause)}`));
+    } finally {
+      useProxy(undefined);
+      server.closeAllConnections();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+      releaseLock();
+      resolveClosed();
+    }
   }
 
   return {
@@ -327,25 +356,38 @@ function writePrivate(file: string, text: string): void {
 }
 
 function acquireLock(file: string): () => void {
-  for (let attempt = 0; attempt < 2; attempt++) {
-    try {
-      const fd = openSync(file, "wx", 0o600);
-      writeSync(fd, String(process.pid));
-      closeSync(fd);
-      return () => {
-        // Only remove the lock if it is still ours.
+  const claim = `${process.pid}\n`;
+  // Write the PID to a temp file and hard-link it into place so a racing process never sees a 0-byte lock.
+  const temporary = `${file}.${process.pid}.${randomBytes(4).toString("hex")}.tmp`;
+  writeFileSync(temporary, claim, { mode: 0o600 });
+  try {
+    for (let attempt = 0; attempt < 3; attempt++) {
+      try {
+        linkSync(temporary, file);
+        return () => {
+          // Only remove the lock if it is still ours.
+          try {
+            if (readFileSync(file, "utf8").trim() === String(process.pid)) rmSync(file, { force: true });
+          } catch {
+            // Already gone.
+          }
+        };
+      } catch (cause) {
+        if ((cause as NodeJS.ErrnoException).code !== "EEXIST") throw cause;
+        let text: string;
         try {
-          if (readFileSync(file, "utf8").trim() === String(process.pid)) rmSync(file, { force: true });
-        } catch {
-          // Already gone.
+          text = readFileSync(file, "utf8").trim();
+        } catch (readCause) {
+          if ((readCause as NodeJS.ErrnoException).code === "ENOENT") continue;
+          throw readCause;
         }
-      };
-    } catch (cause) {
-      if ((cause as NodeJS.ErrnoException).code !== "EEXIST") throw cause;
-      const owner = Number(readFileSync(file, "utf8").trim());
-      if (owner && alive(owner)) throw new EngineRunningError(`An engine is already running for this home (pid ${owner}).`);
-      rmSync(file, { force: true });
+        const owner = Number(text);
+        if (owner && alive(owner)) throw new EngineRunningError(`An engine is already running for this home (pid ${owner}).`);
+        rmSync(file, { force: true });
+      }
     }
+  } finally {
+    rmSync(temporary, { force: true });
   }
   throw new EngineRunningError("Could not take the engine lock.");
 }

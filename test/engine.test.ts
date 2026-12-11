@@ -8,7 +8,8 @@ import { ConfirmRequired, EngineClient } from "../packages/client/src/index.ts";
 import { connectLocal } from "../packages/client/src/node.ts";
 import type { CallResponse, Catalog, Endpoint, EngineEvent } from "../packages/protocol/src/index.ts";
 import { packageName } from "../packages/engine/src/update/module.ts";
-import { KEEP_FINISHED } from "../packages/engine/src/core/jobs.ts";
+import { EventLog } from "../packages/engine/src/core/events.ts";
+import { Jobs, KEEP_FINISHED } from "../packages/engine/src/core/jobs.ts";
 import { execProgram, onPath, parseWindowsPath, refreshWindowsPath } from "../packages/engine/src/core/process.ts";
 import { editedSince } from "../packages/engine/src/core/watch.ts";
 import { findProgram } from "../packages/engine/src/chat/driver.ts";
@@ -405,5 +406,71 @@ describe("program lookup", () => {
       if (saved === undefined) delete process.env.PATH;
       else process.env.PATH = saved;
     }
+  });
+});
+
+describe("reliability and boundary hardening", () => {
+  test("EventLog.publish isolates throwing subscribers", () => {
+    const events = new EventLog();
+    const received: number[] = [];
+    events.subscribe(() => {
+      throw new Error("broken subscriber");
+    });
+    events.subscribe((event) => received.push(event.id));
+    expect(() => events.publish("engine.ready", { ok: true })).not.toThrow();
+    expect(received).toEqual([1]);
+  });
+
+  test("Jobs.wait wakes up immediately when a slow job is cancelled", async () => {
+    const jobs = new Jobs(new EventLog());
+    let finish!: () => void;
+    const state = jobs.start("slow", () => new Promise((resolve) => {
+      finish = () => resolve({ text: "done" });
+    }));
+    const waiting = jobs.wait(state.id, 30_000);
+    const started = Date.now();
+    jobs.cancel(state.id, "stopped");
+    const result = await waiting;
+    expect(result.status).toBe("cancelled");
+    expect(Date.now() - started).toBeLessThan(1_000);
+    finish();
+  });
+
+  test("EntryCatalog reserves claude and codex command prefixes", () => {
+    const catalog = new EntryCatalog("0.0.0-test");
+    for (const word of ["claude", "codex"]) {
+      expect(() =>
+        catalog.register(
+          defineEntry({
+            name: `${word}_custom`,
+            command: [word, "custom"],
+            summary: "test",
+            risk: "read",
+            scope: "global",
+            input: Type.Object({}),
+            async run() {
+              return { text: "ok" };
+            },
+          }),
+        ),
+      ).toThrow(/reserved command word/);
+    }
+  });
+
+  test("x-omg-chat blocks mutating agents:false and secret entries while allowing reads", async () => {
+    const blocked = await fetch(`${engine.url}/v1/call/config_set`, {
+      method: "POST",
+      headers: { authorization: `Bearer ${engine.token}`, "content-type": "application/json", "x-omg-chat": "chat1" },
+      body: JSON.stringify({ key: "chat.auto", value: "on" }),
+    });
+    expect(blocked.status).toBe(401);
+    expect(await blocked.json()).toMatchObject({ ok: false, error: { code: "unauthorized" } });
+
+    const allowed = await fetch(`${engine.url}/v1/call/config_list`, {
+      method: "POST",
+      headers: { authorization: `Bearer ${engine.token}`, "content-type": "application/json", "x-omg-chat": "chat1" },
+      body: JSON.stringify({}),
+    });
+    expect(allowed.status).toBe(200);
   });
 });

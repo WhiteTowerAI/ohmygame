@@ -24,7 +24,13 @@ export class EventLog {
         this.#head = 0;
       }
     }
-    for (const listener of this.#listeners) listener(event);
+    for (const listener of this.#listeners) {
+      try {
+        listener(event);
+      } catch {
+        // One broken subscriber must not drop events for others or fail the publisher.
+      }
+    }
     return event;
   }
 

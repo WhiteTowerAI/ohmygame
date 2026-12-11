@@ -64,7 +64,15 @@ export function pluginPages(options: {
   const secret = randomBytes(16).toString("hex");
   options.files(FILES_ROUTE, async (url, response, request) => {
     const [, , given, plugin, ...rest] = url.pathname.split("/");
-    const found = given === secret && plugin ? options.plugin(decodeURIComponent(plugin)) : undefined;
+    let pluginName: string | undefined;
+    if (given === secret && plugin) {
+      try {
+        pluginName = decodeURIComponent(plugin);
+      } catch {
+        pluginName = undefined;
+      }
+    }
+    const found = pluginName ? options.plugin(pluginName) : undefined;
     // Each name in the path, an encoded slash or backslash taken as one too.
     const parts = rest.flatMap((part) => {
       try {
@@ -80,7 +88,16 @@ export function pluginPages(options: {
     }
     const root = await realpath(found.folder).catch(() => found.folder);
     // Any page may load them (its frame has no origin): module scripts and fetch need it said.
-    await serveFile(root, `/${rest.join("/")}`, response, { headers: { "access-control-allow-origin": "*", "cross-origin-resource-policy": "cross-origin" }, request });
+    // Sandboxed CSP prevents direct navigation to a plugin HTML/SVG from running script on the engine's origin.
+    await serveFile(root, `/${rest.join("/")}`, response, {
+      headers: {
+        "access-control-allow-origin": "*",
+        "cross-origin-resource-policy": "cross-origin",
+        "content-security-policy": "default-src 'none'; sandbox",
+        "x-content-type-options": "nosniff",
+      },
+      request,
+    });
   });
 
   const installed = (name: string) => {

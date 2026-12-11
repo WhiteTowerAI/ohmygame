@@ -106,8 +106,9 @@ fn handle(state: &State, message: &Value) {
             } else if succeeded && name == "job_wait" {
                 if let Ok(fresh) = catalog(state, true) {
                     let now = tool_names(&fresh, state.all);
-                    let last = state.last_tools.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+                    let mut last = state.last_tools.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
                     if last.as_ref().is_some_and(|prev| prev != &now) {
+                        *last = Some(now);
                         tools_changed = true;
                     }
                 }
@@ -140,13 +141,15 @@ fn tool_names(catalog: &Catalog, all: bool) -> Vec<String> {
 }
 
 fn catalog(state: &State, refresh: bool) -> Result<Catalog, String> {
-    let mut cached = state.catalog.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-    if refresh || cached.is_none() {
-        // Always ask the engine: the cached file may be from an older engine.
-        let catalog = crate::catalog_for(true, &state.home, |_| false).map_err(|error| error.message)?;
-        *cached = Some(catalog);
+    if !refresh {
+        if let Some(cached) = state.catalog.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).clone() {
+            return Ok(cached);
+        }
     }
-    Ok(cached.clone().expect("set above"))
+    // Fetch outside the mutex so slow engine startup/settle never blocks concurrent MCP requests or `ping`.
+    let fresh = crate::catalog_for(true, &state.home, |_| false).map_err(|error| error.message)?;
+    *state.catalog.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(fresh.clone());
+    Ok(fresh)
 }
 
 fn tools(state: &State) -> Result<Vec<Value>, (i64, String)> {
@@ -240,7 +243,7 @@ fn parse_job_ids(action: &str, arguments: &Value) -> Result<(Vec<String>, bool),
 
 fn call(state: &State, name: &str, mut arguments: Value) -> (Value, bool) {
     let named = || state.client.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).clone();
-    let connect = || engine::connect(&state.home, true).map(|endpoint| Client::new(endpoint, state.wait).for_mcp_client(named())).map_err(|error| error.message);
+    let connect = |start: bool| engine::connect(&state.home, start).map(|endpoint| Client::new(endpoint, state.wait).for_mcp_client(named())).map_err(|error| error.message);
     if let Some(action) = name.strip_prefix("job_") {
         if !matches!(action, "wait" | "get" | "cancel") {
             return (failure(&format!("Unknown tool {name}"), None), false);
@@ -249,7 +252,7 @@ fn call(state: &State, name: &str, mut arguments: Value) -> (Value, bool) {
             Ok(parsed) => parsed,
             Err(message) => return (failure(&message, None), false),
         };
-        let client = match connect() {
+        let client = match connect(false) {
             Ok(client) => client,
             Err(message) => return (failure(&format!("{message} Jobs end when the engine stops."), None), false),
         };
@@ -335,7 +338,7 @@ fn call(state: &State, name: &str, mut arguments: Value) -> (Value, bool) {
             object.remove("yes");
         }
     }
-    let mut client = match connect() {
+    let mut client = match connect(true) {
         Ok(client) => client,
         Err(message) => return (failure(&message, None), false),
     };
@@ -347,7 +350,7 @@ fn call(state: &State, name: &str, mut arguments: Value) -> (Value, bool) {
         Reply::Answer(..) => false,
     };
     if retry {
-        match engine::reconnect(&state.home) {
+        match engine::reconnect(&state.home, true) {
             Ok(endpoint) => client.set_endpoint(endpoint),
             Err(error) => return (failure(&error.message, None), false),
         }

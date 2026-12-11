@@ -518,6 +518,7 @@ export function providersModule(): EngineModule {
             isImageApi(nextApi) && !isImageApi(found.api) ? [found.id] : [],
           );
           if (input.key !== undefined) keys.set(found.id, input.key.trim());
+          else if (new URL(nextUrl).origin !== new URL(found.url).origin) keys.set(found.id, "");
           else keys.changed(found.id);
           publish("providers.changed", { provider: found.id });
           images();

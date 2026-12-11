@@ -145,6 +145,13 @@ async function downloadUrl(url: string, signal?: AbortSignal): Promise<Response>
   const response = await netFetch(url, { ...(signal ? { signal } : {}), redirect: "follow" }).catch((cause: unknown) => {
     throw new EngineError("unavailable", `Couldn't reach ${parsed.origin}: ${cause instanceof Error ? cause.message : String(cause)}`);
   });
+  if (response.url) {
+    const finalUrl = new URL(response.url);
+    if (finalUrl.protocol === "http:" && !nearby(finalUrl.hostname)) {
+      await response.body?.cancel().catch(() => {});
+      throw new EngineError("invalid_input", `Updates download over HTTPS, not ${finalUrl.origin}.`);
+    }
+  }
   if (!response.ok) throw new EngineError(response.status === 404 ? "not_found" : "unavailable", `${url} answered ${response.status}.`);
   return response;
 }
@@ -416,20 +423,30 @@ export async function installStaged(root: string, staged: Staged, options: { aft
   }
   const fresh = stagedRoot(root, staged.folder);
   if (!stagedReady(root, staged.folder)) throw new EngineError("failed", "The downloaded update is gone; download it again.");
+  let keepBackup = false;
   try {
     const old = path.join(staged.folder, "old");
-    await move(root, old);
+    try {
+      await move(root, old);
+    } catch (cause) {
+      keepBackup = true;
+      throw cause;
+    }
     try {
       await move(fresh, root);
     } catch (cause) {
       await rm(root, { recursive: true, force: true }).catch(() => {});
-      await move(old, root);
+      try {
+        await move(old, root);
+      } catch {
+        keepBackup = true;
+      }
       throw cause;
     }
     return staged.version;
   } finally {
-    // On Windows the programs still running from the old copy keep it; the next update removes it.
-    await rm(staged.folder, { recursive: true, force: true }).catch(() => {});
+    // Keep the staging folder when a rollback failed so the prior install in `old` isn't lost.
+    if (!keepBackup) await rm(staged.folder, { recursive: true, force: true }).catch(() => {});
   }
 }
 
@@ -589,29 +606,32 @@ export function updateEntries(options: {
         return { text, data: { current, latest, available: later, installed: Boolean(root), ...(staged ? { downloaded: staged.version } : {}) } };
       }
       if (!root) throw new EngineError("invalid_input", `omg ${latest} is available, but this engine runs from the source repository; update that with git, or install the package with install.sh.`);
-      if (install && installing) throw new EngineError("conflict", "OhMyGame is already being updated.");
-      await stopAutoDownload();
-      installing = install;
+      if (installing) throw new EngineError("conflict", "OhMyGame is already being updated.");
+      installing = true;
       try {
+        await stopAutoDownload();
         if (found && (staged?.version !== latest || (staged.source && staged.source !== found.source) || !existsSync(staged.folder))) {
           offer({ available, staged: undefined });
           let shown = -1;
           context.progress(`Downloading omg ${latest}`, 0);
-          offer({
-            available,
-            staged: await stageUpdate(
-              root,
-              found.source,
-              context.signal,
-              (fraction) => {
-                const percent = Math.floor(fraction * 100);
-                if (percent !== shown) context.progress(`Downloading omg ${latest}`, (shown = percent) / 100);
-              },
-              options.verifyCodesign === false ? { verifyCodesign: false } : {},
-            ),
-          });
+          const downloaded = await stageUpdate(
+            root,
+            found.source,
+            context.signal,
+            (fraction) => {
+              const percent = Math.floor(fraction * 100);
+              if (percent !== shown) context.progress(`Downloading omg ${latest}`, (shown = percent) / 100);
+            },
+            options.verifyCodesign === false ? { verifyCodesign: false } : {},
+          );
+          if (!newer(downloaded.version, current)) {
+            await rm(downloaded.folder, { recursive: true, force: true }).catch(() => {});
+            throw new EngineError("failed", `Update source served version ${downloaded.version}, which is not newer than ${current}. Nothing was changed.`);
+          }
+          offer({ available, staged: downloaded });
         }
-        if (input.download) return { text: `Downloaded omg ${latest}. \`omg update\` puts it in place and starts the engine again.`, data: { current, latest, downloaded: latest } };
+        if (input.download) return { text: `Downloaded omg ${staged?.version ?? latest}. \`omg update\` puts it in place and starts the engine again.`, data: { current, latest: staged?.version ?? latest, downloaded: staged?.version ?? latest } };
+        if (!staged || !newer(staged.version, current)) throw new EngineError("failed", `Staged update is not newer than ${current}. Nothing was changed.`);
         // Chats and generations finish first: their programs run from the package being replaced. From the moment
         // none runs, none starts until the engine has stopped.
         for (let running = options.others(context.jobId); running > 0; running = options.others(context.jobId)) {
@@ -637,7 +657,7 @@ export function updateEntries(options: {
         setTimeout(options.stop, 300).unref();
         return { text: `Updated omg ${current} → ${version}. The engine starts again with it.`, data: { current, latest: version, updated: true } };
       } finally {
-        if (install) installing = false;
+        installing = false;
       }
     },
   });

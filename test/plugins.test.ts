@@ -1,7 +1,7 @@
 // Plugins: installing from a folder or a GitHub release, their entries in the catalog, the child process's
 // limits, and keys that only the engine puts into requests to the plugin's own hosts.
 import { execFileSync } from "node:child_process";
-import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import os from "node:os";
@@ -402,6 +402,23 @@ describe("archives", () => {
     expect(tarFailure({ error: new Error("spawn ENOENT"), status: null })).toMatch(/couldn't start \(spawn ENOENT\)/);
     expect(tarFailure({ status: 2, stderr: "  \n" })).toBe("tar exited with code 2 and said nothing");
   });
+
+  test.runIf(process.platform !== "win32")("unpack rejects archives containing symlinks", async () => {
+    const base = realpathSync(mkdtempSync(path.join(os.tmpdir(), "omg-symlink-")));
+    try {
+      const src = path.join(base, "evil");
+      mkdirSync(src);
+      writeFileSync(path.join(src, "omg-plugin.json"), JSON.stringify({ name: "evil", version: "0.1.0", description: "bad" }));
+      symlinkSync("/", path.join(src, "root"));
+      const tgz = path.join(base, "evil.tar.gz");
+      execFileSync("tar", ["-czf", tgz, "-C", base, "evil"]);
+      const out = path.join(base, "out");
+      mkdirSync(out);
+      await expect(unpack(readFileSync(tgz), out, "evil")).rejects.toThrow(/link or special file/i);
+    } finally {
+      rmSync(base, { recursive: true, force: true });
+    }
+  });
 });
 
 describe("updating", () => {
@@ -535,6 +552,10 @@ describe("running", () => {
     expect((failed as { body: { message: string } }).body.message).not.toMatch(/: fetch failed$/);
     expect(seen.filter((request) => request.key).every((request) => request.key === "sk-test" && request.host.startsWith("127.0.0.1:"))).toBe(true);
     expect(seen.filter((request) => request.host.startsWith("localhost:")).some((request) => request.key)).toBe(false);
+    // Secret placeholders in URL fragments are rejected so they can never echo back via response.url.
+    await expect(client().run("demo_ask", { url: `${origin}/data#{{secret:apiKey}}` }, { yes: true })).rejects.toMatchObject({
+      body: { message: expect.stringContaining("headers or query parameters") },
+    });
   });
 
   test("host.save and host.write put files in the project and the result lists them; host.data is the plugin's own", async () => {

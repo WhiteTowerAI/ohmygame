@@ -10,7 +10,8 @@ export const KEEP_FINISHED = 200;
 interface Job {
   state: JobState;
   controller: AbortController;
-  done: Promise<void>;
+  settled: Promise<void>;
+  wake: () => void;
 }
 
 /**
@@ -49,10 +50,12 @@ export class Jobs {
       state.progress = { message, ...(fraction === undefined ? {} : { fraction: Math.max(0, Math.min(1, fraction)) }) };
       this.events.publish("job.progress", { id: state.id, entry, progress: state.progress });
     };
-    const job: Job = { state, controller, done: Promise.resolve() };
+    let wake!: () => void;
+    const settled = new Promise<void>((resolve) => (wake = resolve));
+    const job: Job = { state, controller, settled, wake };
     this.#jobs.set(state.id, job);
     this.events.publish("job.started", { id: state.id, entry, ...about });
-    job.done = (async () => {
+    void (async () => {
       try {
         const result = await work(controller.signal, progress, state.id);
         if (state.status === "running") Object.assign(state, { status: "succeeded", result });
@@ -60,10 +63,14 @@ export class Jobs {
         if (state.status === "running") Object.assign(state, { status: "failed", error: errorBody(cause) });
       }
       // Cancelled: `cancel` said it finished already.
-      if (state.status === "cancelled") return;
+      if (state.status === "cancelled") {
+        wake();
+        return;
+      }
       state.finishedAt ??= new Date(this.now()).toISOString();
       const files = state.status === "succeeded" ? state.result?.files : undefined;
       this.events.publish("job.finished", { id: state.id, entry, status: state.status, ...about, ...(files?.length ? { files } : {}) } satisfies JobFinishedEvent);
+      wake();
     })();
     return state;
   }
@@ -80,7 +87,7 @@ export class Jobs {
     if (!job) return this.get(id);
     if (job.state.status !== "running" || ms <= 0) return job.state;
     let timer: NodeJS.Timeout | undefined;
-    await Promise.race([job.done, new Promise<void>((resolve) => (timer = setTimeout(resolve, ms)))]);
+    await Promise.race([job.settled, new Promise<void>((resolve) => (timer = setTimeout(resolve, ms)))]);
     clearTimeout(timer);
     return job.state;
   }
@@ -91,8 +98,13 @@ export class Jobs {
     const state = this.get(id);
     if (job && state.status === "running") {
       Object.assign(state, { status: "cancelled", finishedAt: new Date(this.now()).toISOString(), ...(why ? { error: { code: "cancelled", message: why, retryable: true } } : {}) });
-      job.controller.abort(new EngineError("cancelled", "Cancelled"));
+      try {
+        job.controller.abort(new EngineError("cancelled", "Cancelled"));
+      } catch {
+        // A misbehaving abort listener must not block cancellation or event delivery.
+      }
       this.events.publish("job.finished", { id, entry: state.entry, status: "cancelled", ...(state.cwd ? { cwd: state.cwd } : {}), ...(state.subject ? { subject: state.subject } : {}) } satisfies JobFinishedEvent);
+      job.wake();
     }
     return state;
   }

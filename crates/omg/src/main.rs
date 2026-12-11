@@ -114,6 +114,12 @@ fn dispatch(out: &Output, globals: &Globals, rest: Vec<String>) -> Result<Exit, 
         out.data(&help::overview(load_cached(&home).as_ref()));
         return Ok(Exit::Ok);
     };
+    if globals.help && (first != "call" || rest.len() == 1) {
+        if let Some(text) = help::builtin(first) {
+            out.data(text);
+            return Ok(Exit::Ok);
+        }
+    }
     match first {
         "help" => {
             if rest.len() == 1 {
@@ -202,13 +208,11 @@ fn resolve<'a>(catalog: &'a Catalog, words: &[String]) -> Match<'a> {
 }
 
 fn run_command(out: &Output, globals: &Globals, home: &Path, words: &[String]) -> Result<Exit, CliError> {
-    let found = |catalog: &Catalog| !matches!(resolve(catalog, words), Match::None);
     let catalog = match catalog_for(!globals.no_start, home, |catalog| matches!(resolve(catalog, words), Match::Entry(..))) {
         Ok(catalog) => catalog,
         // An unreachable engine with a usable cache still gives group help and suggestions.
-        Err(error) => match load_cached(home).filter(|catalog| found(catalog)) {
+        Err(error) => match load_cached(home) {
             Some(catalog) => catalog,
-            None if load_cached(home).is_some() => load_cached(home).unwrap(),
             None => return Err(error),
         },
     };
@@ -271,7 +275,7 @@ fn run_entry(out: &Output, globals: &Globals, home: &Path, entry: &Entry, rest: 
         Reply::Answer(..) => false,
     };
     if retry {
-        client.set_endpoint(engine::reconnect(home)?);
+        client.set_endpoint(engine::reconnect(home, !globals.no_start)?);
         reply = client.call(&entry.name, &input, globals.yes, globals.wait);
     }
     // `--wait 0` asks to start the work and go on: a job still running is what was asked for.
@@ -364,5 +368,17 @@ fn serve(home: &Path, rest: &[String]) -> Result<Exit, CliError> {
     {
         let status = command.status().map_err(|error| CliError::new(Exit::Unavailable, format!("Could not run the engine: {error}")))?;
         Ok(if status.success() { Exit::Ok } else { Exit::Failed })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn builtin_help_exits_ok_without_running_side_effects() {
+        for builtin in ["setup", "mcp", "serve", "completion", "job", "schema", "call"] {
+            assert_eq!(run(vec![builtin.into(), "--help".into()]), Exit::Ok, "expected Exit::Ok for `omg {builtin} --help`");
+        }
     }
 }
