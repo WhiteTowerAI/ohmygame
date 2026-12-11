@@ -6,8 +6,9 @@ import { createPortal } from "react-dom";
 import { navigate } from "../app.tsx";
 import { engine, isLocal, isProjectWorking, type Project, useWorkingProjects } from "../engine.ts";
 import { t, wordsIn } from "../i18n.ts";
-import { CircleHelp, Maximize, Pencil, Play, Plug, Plus, Spinner, X } from "../icons.ts";
+import { CircleHelp, Maximize, Pencil, Play, Plus, Spinner, X } from "../icons.ts";
 import { pathName } from "../paths.ts";
+import { PluginTile } from "../plugin-tile.tsx";
 import { PageFrame, projectPath, useProjects } from "../shell.tsx";
 import { Alert, Button, IconButton, Skeleton, Tooltip, useModal } from "../ui/index.ts";
 import { keep, kept } from "../kept.ts";
@@ -73,7 +74,7 @@ export function Home() {
                   </span>
                   <span className="new-game-card-copy">
                     <span className="new-game-glyph">
-                      {each.icon ? <img src={each.icon} alt="" className="new-game-plugin-icon" /> : <Plug size="md" />}
+                      <PluginTile size="sm" slug={each.plugin} name={wordsIn(each.title)} icon={each.icon} />
                     </span>
                     <span className="new-game-card-name">{wordsIn(each.title)}</span>
                     <span className="new-game-card-hint">{wordsIn(each.description)}</span>

@@ -4,14 +4,15 @@
 // side with nothing in it yet; the layout is plain data, kept for each project. On a phone the panels share one area.
 import { type CSSProperties, type DragEvent, type PointerEvent as ReactPointerEvent, type ReactNode, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { ChatSquare, ChevronDown, ChevronRight, Code2, FileText, GalleryWide, Gamepad2, Globe2, ICON_SIZES, Image, Maximize, Minimize, Plug, Plus, Running, Search, Star, StarBold, X, type IconComponent } from "../icons.ts";
+import { ChatSquare, ChevronDown, ChevronRight, Code2, FileText, GalleryWide, Gamepad2, Globe2, Image, Maximize, Minimize, Plug, Plus, Running, Search, Star, StarBold, X, type IconComponent } from "../icons.ts";
 import { t } from "../i18n.ts";
-import { ContextMenu, DropdownMenu, Empty, IconButton, Popover, type MenuEntry } from "../ui/index.ts";
+import { PluginTile } from "../plugin-tile.tsx";
+import { ContextMenu, Empty, IconButton, Popover, type MenuEntry } from "../ui/index.ts";
 import { keepChoice } from "../choices.ts";
 
 export type BuiltIn = "chat" | "game" | "canvas" | "design" | "playtest" | "assets" | "files" | "browser" | "plugin";
-/** A built-in panel, or a plugin's (`plugin:<name>`). */
-export type PanelId = BuiltIn | `plugin:${string}`;
+/** A built-in panel, a plugin project's own page (`page:<id>`), or an installed plugin's (`plugin:<name>:<page>`). */
+export type PanelId = BuiltIn | `page:${string}` | `plugin:${string}`;
 
 export interface PanelDef {
   id: PanelId;
@@ -45,6 +46,7 @@ const BUILT_IN: Record<BuiltIn, { icon: IconComponent; title: () => string }> = 
 };
 
 export const BUILT_INS = Object.keys(BUILT_IN) as BuiltIn[];
+export const isOwnPagePanel = (id: string): id is `page:${string}` => id.startsWith("page:");
 export const isPluginPanel = (id: string): id is `plugin:${string}` => id.startsWith("plugin:");
 
 /** A built-in panel, with what it shows and its controls. */
@@ -53,25 +55,38 @@ export function builtInPanel(id: BuiltIn, content: () => ReactNode, extra: Pick<
   return { id, title: title(), icon, content, ...extra };
 }
 
-/** Icons made from a plugin's own, one each, so a tab keeps the same component across renders. */
+/** Icons made from a plugin's icon or deterministic monogram tile, cached so tabs keep a stable component across renders. */
 const pluginIcons = new Map<string, IconComponent>();
-function pluginIcon(src: string): IconComponent {
-  let icon = pluginIcons.get(src);
+function pluginTileIcon(slug: string, title: string, src?: string): IconComponent {
+  const key = `${slug}\0${title}\0${src ?? ""}`;
+  let icon = pluginIcons.get(key);
   if (!icon) {
-    const Icon = ({ size }: { size?: number | keyof typeof ICON_SIZES }) => {
-      const pixels = typeof size === "number" ? size : ICON_SIZES[size ?? "md"];
-      return <img className="plugin-icon-image" src={src} width={pixels} height={pixels} alt="" aria-hidden="true" />;
-    };
+    const Icon = () => <PluginTile size="xs" slug={slug} name={title} icon={src} />;
     icon = Icon as unknown as IconComponent;
-    pluginIcons.set(src, icon);
+    if (pluginIcons.size > 200) {
+      const oldest = pluginIcons.keys().next().value;
+      if (oldest !== undefined) pluginIcons.delete(oldest);
+    }
+    pluginIcons.set(key, icon);
   }
   return icon;
 }
 
-/** A plugin's project page as a panel (`plugin:<name>:<page>`), under its title, with the plugin's icon (or a plug). */
-export function pluginPanel(page: { plugin: string; id: string; title: string; icon?: string; area?: AreaId }, content: () => ReactNode): PanelDef {
-  return { id: `plugin:${page.plugin}:${page.id}`, plugin: page.plugin, title: page.title, icon: page.icon ? pluginIcon(page.icon) : Plug, ...(page.area ? { home: page.area } : {}), content };
+/** A plugin project's own page as a first-class Dock panel (`page:<id>`), keeping its layout slot across manifest renames. */
+export function ownPagePanel(
+  page: { plugin: string; id: string; title: string; icon?: string },
+  content: () => ReactNode,
+  extra: Pick<PanelDef, "badge" | "toolbar"> = {},
+): PanelDef {
+  return { id: `page:${page.id}`, title: page.title, icon: pluginTileIcon(page.plugin, page.title, page.icon), content, ...extra };
 }
+
+/** A plugin's project page as a panel (`plugin:<name>:<page>`), under its title, with the plugin's icon or monogram. */
+export function pluginPanel(page: { plugin: string; id: string; title: string; icon?: string; area?: AreaId }, content: () => ReactNode): PanelDef {
+  return { id: `plugin:${page.plugin}:${page.id}`, plugin: page.plugin, title: page.title, icon: pluginTileIcon(page.plugin, page.title, page.icon), ...(page.area ? { home: page.area } : {}), content };
+}
+
+export const ownPageId = (id: `page:${string}`): string => id.slice("page:".length);
 
 /** The plugin and page a plugin panel's id names; its title is the plugin's name until the pages are listed. */
 export function pageOfPanel(id: `plugin:${string}`): { plugin: string; id: string; title: string } | undefined {
@@ -104,11 +119,13 @@ const GAP = 8;
 /** Where a panel opens when it isn't in the layout: the chat on the left, the rest in the middle. */
 export const homeOf = (id: PanelId): AreaId => (id === "chat" ? "left" : "center");
 
-/** The chat on the left, the game and the canvas in the middle with `front` in front; a plugin project's Plugin panel alone. */
-export function defaultLayout(front: PanelId): Layout {
+/** The chat on the left, the game and the canvas in the middle with `front` in front; a plugin project puts its own pages beside the Plugin panel with the first page in front. */
+export function defaultLayout(front: PanelId, ownPages: PanelId[] = []): Layout {
+  const centerPanels: PanelId[] = front === "plugin" ? [...ownPages, "plugin"] : ["game", "canvas", ...ownPages];
+  const active: PanelId = front === "plugin" && ownPages.length ? ownPages[0]! : front;
   return {
     left: { panels: ["chat"], active: "chat", size: SIZES.left },
-    center: { panels: front === "plugin" ? ["plugin"] : ["game", "canvas"], active: front, size: 0 },
+    center: { panels: centerPanels, active, size: 0 },
     right: { panels: [], size: SIZES.right },
     bottom: { panels: [], size: SIZES.bottom },
   };
@@ -181,10 +198,10 @@ export function loadLayout(project: string, fallback: Layout, made = false): Lay
   const latest = readLayout(LATEST_KEY);
   // A plugin project's layout isn't a game's, nor a game's a plugin project's: without its Plugin panel it is
   // the chat alone. Plugin panels opened in another project never bleed into a new project's initial workspace.
-  if (!latest || fallback.center.active === "plugin" || AREAS.some((area) => latest[area].panels.includes("plugin"))) return fallback;
+  if (!latest || fallback.center.panels.includes("plugin") || AREAS.some((area) => latest[area].panels.includes("plugin") || latest[area].panels.some(isOwnPagePanel))) return fallback;
   return Object.fromEntries(
     AREAS.map((area) => {
-      const stripped = latest[area].panels.filter((id) => !isPluginPanel(id));
+      const stripped = latest[area].panels.filter((id) => !isPluginPanel(id) && !isOwnPagePanel(id));
       const panels: PanelId[] = area === "center" && !stripped.length ? fallback.center.panels : stripped;
       const front = fallback[area].active;
       const prevActive = latest[area].active;
@@ -281,14 +298,6 @@ function DockAddPicker({
   const pluginClosed = closed.filter((panel) => Boolean(panel.plugin));
 
   useEffect(() => {
-    if (!pluginClosed.length && open) {
-      setOpen(false);
-      setExpanded(false);
-      setQuery("");
-    }
-  }, [pluginClosed.length, open]);
-
-  useEffect(() => {
     if (!open) return;
     menuRef.current?.querySelector<HTMLButtonElement>("button.ui-menu-item")?.focus();
   }, [open]);
@@ -298,20 +307,6 @@ function DockAddPicker({
     if (searchRef.current) searchRef.current.focus();
     else listRef.current?.querySelector<HTMLButtonElement>("button.ui-menu-item")?.focus();
   }, [open, expanded]);
-
-  if (!pluginClosed.length) {
-    return (
-      <DropdownMenu
-        placement="bottom-start"
-        items={builtInClosed.map(({ id, title, icon: Icon }) => ({ label: title, icon: <Icon size="md" />, onSelect: () => onPick(id) }))}
-        trigger={(props) => (
-          <IconButton {...props} size="sm" className="dock-add" label={t("panels.add")}>
-            <Plus size="md" />
-          </IconButton>
-        )}
-      />
-    );
-  }
 
   const closePicker = () => {
     setOpen(false);
@@ -363,7 +358,7 @@ function DockAddPicker({
     const starred = Boolean(plugin && starredPlugins?.has(plugin));
     return (
       <div key={id} className="dock-picker-row">
-        <button type="button" className="ui-menu-item dock-picker-open" onClick={() => select(id)}>
+        <button type="button" role="menuitem" className="ui-menu-item dock-picker-open" onClick={() => select(id)}>
           <span className="ui-menu-icon" aria-hidden="true">
             <Icon size="md" />
           </span>
@@ -402,20 +397,20 @@ function DockAddPicker({
         <Plus size="md" />
       </IconButton>
       <Popover open={open} onClose={closePicker} anchor={triggerRef} placement="bottom-start" className={`ui-popover-menu dock-picker${showSearch ? " has-search" : ""}`} label={t("panels.add")}>
-        <div ref={menuRef} className="ui-menu" onKeyDown={onMenuKeyDown}>
+        <div ref={menuRef} className="ui-menu" role="menu" onKeyDown={onMenuKeyDown}>
           {!searching &&
             builtInClosed.map(({ id, title, icon: Icon }) => (
-              <button key={id} type="button" className="ui-menu-item" onClick={() => select(id)}>
+              <button key={id} type="button" role="menuitem" className="ui-menu-item" onClick={() => select(id)}>
                 <span className="ui-menu-icon" aria-hidden="true">
                   <Icon size="md" />
                 </span>
                 <span className="ui-menu-label">{title}</span>
               </button>
             ))}
-          {!searching && builtInClosed.length > 0 ? <div className="ui-menu-separator" role="separator" /> : null}
+          {!searching && builtInClosed.length > 0 && pluginClosed.length > 0 ? <div className="ui-menu-separator" role="separator" /> : null}
           {!searching ? starredClosed.map(pluginRow) : null}
           {shouldCollapse && !expanded ? (
-            <button type="button" className="ui-menu-item dock-picker-more" onClick={() => setExpanded(true)}>
+            <button type="button" role="menuitem" className="ui-menu-item dock-picker-more" onClick={() => setExpanded(true)}>
               <span className="ui-menu-icon" aria-hidden="true">
                 <Plug size="md" />
               </span>
@@ -428,6 +423,7 @@ function DockAddPicker({
               {shouldCollapse && expanded && !searching ? (
                 <button
                   type="button"
+                  role="menuitem"
                   className="ui-menu-item dock-picker-more is-open"
                   onClick={() => {
                     setExpanded(false);

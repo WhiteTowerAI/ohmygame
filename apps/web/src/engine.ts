@@ -2,7 +2,7 @@
 import { EngineClient } from "@omg/client";
 import { type EngineEvent, EVENTS_BOOT_HEADER, EVENTS_LATEST_HEADER, type JobState, WEB_HEADER } from "@omg/protocol";
 import { useEffect, useRef, useState } from "react";
-import { language, t } from "./i18n.ts";
+import { language, t, type Words, wordsIn } from "./i18n.ts";
 import { within } from "./paths.ts";
 
 let streamOpened = false;
@@ -56,6 +56,13 @@ export function projectClient(root: string): EngineClient {
   return new EngineClient({ url: "", cwd: root, fetch: trackedFetch });
 }
 
+export interface ProjectPluginInfo {
+  name: string;
+  displayName?: Words;
+  description?: Words;
+  icon?: string;
+}
+
 export interface Project {
   name: string;
   root: string;
@@ -68,7 +75,13 @@ export interface Project {
   symbol?: { icon?: string; tone?: number };
   /** It makes a plugin (a plugin project). */
   plugin?: true;
+  /** Metadata from `<plugin>/omg-plugin.json` so rails, command menus, and Plugins › Mine show the plugin's title and icon even when unlinked. */
+  pluginInfo?: ProjectPluginInfo;
 }
+
+/** Human-facing label for a project: a plugin project's manifest displayName when known, else the folder name. */
+export const projectDisplayName = (project: Pick<Project, "name" | "plugin" | "pluginInfo">): string =>
+  project.plugin && project.pluginInfo ? wordsIn(project.pluginInfo.displayName ?? project.pluginInfo.name) : project.name;
 
 /** Sends a file to the engine (PUT /v1/uploads) and returns where it keeps it, for an entry such as `project_new --from`. */
 export async function upload(body: Blob, name?: string): Promise<string> {

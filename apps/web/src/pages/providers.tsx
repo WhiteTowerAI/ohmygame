@@ -13,7 +13,7 @@ import { Alert, Badge, Button, Checkbox, Dialog, Empty, Field, IconButton, Input
 import { openSignIn, useUser } from "./account.tsx";
 import { failure, Group, KeyControl, Row, SettingsMark, TextControl, useConfig } from "./settings.tsx";
 import { type AgentRow, agentStateOf, setAgentShown } from "./settings-agents.tsx";
-import { PluginTile } from "./plugins.tsx";
+import { PluginTile } from "../plugin-tile.tsx";
 import { effortLabel, ProviderMark } from "./model-picker.tsx";
 import { type AccountSubscription, money } from "./settings-account.tsx";
 
@@ -614,7 +614,7 @@ export function ProviderDetail({ id, plugin, embedded = false, fallback, onChang
           <IconButton label={t("settings.nav.providers")} onClick={() => navigate("/settings/providers")}>
             <ChevronLeft size="md" />
           </IconButton>
-          <span className="settings-detail-mark">{from?.icon && !provider.pi && !provider.keyUrl ? <PluginTile name={name} icon={from.icon} large /> : <SettingsMark id={provider.id} name={name} />}</span>
+          <span className="settings-detail-mark">{from?.icon && !provider.pi && !provider.keyUrl ? <PluginTile slug={from.name} name={name} icon={from.icon} size="lg" /> : <SettingsMark id={provider.id} name={name} />}</span>
           <div className="settings-detail-title">
             <h1>{name}</h1>
             <p className="settings-provider-details">
@@ -725,7 +725,7 @@ export function ProviderDetail({ id, plugin, embedded = false, fallback, onChang
       </Group>
       {from && !embedded ? (
         <Group title={t("settings.providerPlugin")}>
-          <Row icon={<PluginTile name={from.displayName ? wordsIn(from.displayName) : from.name} icon={from.icon} />} title={from.displayName ? wordsIn(from.displayName) : from.name} description={[`v${from.version}`, ...(from.builtIn || provider.keyUrl ? [t("settings.providerBuiltIn")] : [])].join(" · ")}>
+          <Row icon={<PluginTile slug={from.name} name={from.displayName ? wordsIn(from.displayName) : from.name} icon={from.icon} />} title={from.displayName ? wordsIn(from.displayName) : from.name} description={[`v${from.version}`, ...(from.builtIn || provider.keyUrl ? [t("settings.providerBuiltIn")] : [])].join(" · ")}>
             <Button size="sm" variant="ghost" onClick={() => navigate(`/plugins/${encodeURIComponent(from.name)}`)}>
               {t("settings.providerOpenPlugin")}
             </Button>

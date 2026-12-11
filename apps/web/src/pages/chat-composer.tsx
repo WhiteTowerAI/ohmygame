@@ -9,7 +9,8 @@ import { createPortal } from "react-dom";
 import { handlePasteFiles } from "../clipboard.ts";
 import { fileUrl, upload } from "../engine.ts";
 import { language, t } from "../i18n.ts";
-import { ArrowUp, Bolt, Check, ChevronDown, Circle, ClipboardList, Clock, CornerDownRight, FileText, Hand, InfoCircle, Layers3, Skill as SkillMark, MousePointer2, Pencil, Plus, ShieldCheck, ShieldWarning, Spinner, Stop, Trash2, Upload, WandSparkles, X } from "../icons.ts";
+import { ArrowUp, Check, ChevronDown, Circle, ClipboardList, Clock, CornerDownRight, FileText, Hand, InfoCircle, Layers3, Skill as SkillMark, MousePointer2, Pencil, Plus, ShieldCheck, ShieldWarning, Spinner, Stop, Trash2, Upload, WandSparkles, X } from "../icons.ts";
+import { PluginTile } from "../plugin-tile.tsx";
 import { DropdownMenu, Kbd } from "../ui/index.ts";
 import type { CanvasFocus } from "./canvas.tsx";
 import type { Mention } from "./chat.tsx";
@@ -820,7 +821,14 @@ export function mentionMenuRows(mentions: Mention[], query: string, onPick: (nam
   const row = (mention: Mention): MenuRow => ({
     key: `${mention.kind}:${mention.name}`,
     section: t(mention.kind === "plugin" ? "chat.mentionPlugins" : "chat.mentionSkills"),
-    icon: mention.icon ? <img src={mention.icon} alt="" /> : mention.kind === "plugin" ? <Bolt size="sm" /> : <SkillMark size="sm" />,
+    icon:
+      mention.kind === "plugin" ? (
+        <PluginTile size="xs" slug={mention.name} name={mention.title ?? mention.name} icon={mention.icon} />
+      ) : mention.icon ? (
+        <img src={mention.icon} alt="" />
+      ) : (
+        <SkillMark size="sm" />
+      ),
     label: mention.title ?? mention.name,
     ...(mention.description ? { description: mention.description } : {}),
     pick: () => onPick(mention.name),

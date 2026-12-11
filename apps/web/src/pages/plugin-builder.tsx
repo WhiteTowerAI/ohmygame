@@ -5,18 +5,19 @@
 import type { EntryDescriptor } from "@omg/protocol";
 import { Fragment, useCallback, useEffect, useState } from "react";
 import { copyText } from "../clipboard.ts";
-import { onNewEvents, type projectClient } from "../engine.ts";
+import { listProjects, onNewEvents, type projectClient } from "../engine.ts";
 import { t, type Words, wordsIn } from "../i18n.ts";
-import { CircleCheck, ExternalLink, Play, Plug, RefreshCw, Spinner, Terminal, Upload, X } from "../icons.ts";
-import { Alert, Avatar, Button, Checkbox, Dialog, Empty, Field, Input, Loading, Select, Tabs, Textarea, useConfirm } from "../ui/index.ts";
+import { CircleCheck, ExternalLink, Play, Plug, Spinner, Terminal, Upload, X } from "../icons.ts";
+import { PluginTile } from "../plugin-tile.tsx";
+import { publishProjects } from "../shell.tsx";
+import { Alert, Avatar, Button, Checkbox, Dialog, Empty, Field, Input, Loading, Select, Textarea, useConfirm } from "../ui/index.ts";
 import { PluginLogsDialog } from "./plugin-dialogs.tsx";
-import { PluginPanel } from "./plugin-panel.tsx";
-import { AsksList, keyNote, PluginTile, TryProject } from "./plugins.tsx";
+import { AsksList, keyNote, TryProject } from "./plugins.tsx";
 
 type Client = ReturnType<typeof projectClient>;
 
 /** What `project_plugin` says about the project's plugin. */
-interface ProjectPlugin {
+export interface ProjectPlugin {
   folder: string;
   relative: string;
   /** The manifest doesn't read; nothing else is known. */
@@ -38,49 +39,89 @@ interface ProjectPlugin {
   errorCount?: number;
 }
 
+export interface ProjectPluginState {
+  plugin: ProjectPlugin | null | undefined;
+  commands: EntryDescriptor[];
+  failed?: string;
+  reload: () => Promise<ProjectPlugin | null | undefined>;
+}
+
 const STARTERS = ["panel", "command", "skill", "template"] as const;
 
 type Schema = { type?: string | string[]; enum?: unknown[]; description?: string; default?: unknown; properties?: Record<string, Schema>; required?: string[] };
 
 const failure = (cause: unknown) => (cause as { body?: { message?: string } }).body?.message ?? (cause instanceof Error ? cause.message : String(cause));
 
-export function PluginBuilder({ client, root, onPrompt }: { client: Client; root: string; onPrompt?: (prompt: string) => void }) {
+/** Live `project_plugin` + own catalog commands state shared across the project workspace Dock and PluginBuilder. */
+export function useProjectPlugin(client: Client, root: string, enabled = true): ProjectPluginState {
   const [plugin, setPlugin] = useState<ProjectPlugin | null>();
   const [commands, setCommands] = useState<EntryDescriptor[]>([]);
-  const [busy, setBusy] = useState<"check" | "use" | "stop">();
-  const [checked, setChecked] = useState<{ ok: boolean; text: string }>();
   const [failed, setFailed] = useState<string>();
-  const [publishing, setPublishing] = useState(false);
-  const [trying, setTrying] = useState(false);
-  const [logsOpen, setLogsOpen] = useState(false);
-  const [previewReload, setPreviewReload] = useState(0);
-  const [page, setPage] = useState<string>();
 
-  const load = useCallback(async () => {
+  const reload = useCallback(async () => {
+    if (!enabled) return undefined;
     try {
       const found = ((await client.run("project_plugin", {})).data as { plugin: ProjectPlugin | null }).plugin;
       setPlugin(found);
-      if (found?.linked) {
+      setFailed(undefined);
+      if (found && !found.problem && found.linked) {
         const names = new Set(found.entries);
         setCommands((await client.catalog()).entries.filter((entry) => names.has(entry.name)));
-      } else setCommands([]);
+      } else {
+        setCommands([]);
+      }
+      if (found) void listProjects().then(publishProjects, () => {});
+      return found;
     } catch (cause) {
       setFailed(failure(cause));
+      return undefined;
     }
-  }, [client]);
-  useEffect(() => void load(), [load]);
-  // Saved files load again (a linked plugin), and this project's agent turns change the folder: read it again after each.
-  useEffect(
-    () =>
-      onNewEvents((event) => {
-        if (event.type === "plugin.changed" || event.type === "catalog.changed") void load();
-        else if (event.type === "chat.status") {
-          const data = event.data as { project?: string; status?: string };
-          if (data.project === root && data.status === "idle") void load();
-        }
-      }),
-    [load, root],
-  );
+  }, [client, enabled]);
+
+  useEffect(() => {
+    if (!enabled) return;
+    setPlugin(undefined);
+    setCommands([]);
+    setFailed(undefined);
+    void reload();
+  }, [enabled, reload]);
+
+  useEffect(() => {
+    if (!enabled || plugin === null) return;
+    return onNewEvents((event) => {
+      if (event.type === "plugin.changed" || event.type === "catalog.changed") void reload();
+      else if (event.type === "chat.status") {
+        const data = event.data as { project?: string; status?: string };
+        if (data.project === root && data.status === "idle") void reload();
+      }
+    });
+  }, [enabled, plugin, reload, root]);
+
+  return { plugin, commands, failed, reload };
+}
+
+export function PluginBuilder({
+  client,
+  root,
+  state,
+  onOpenPage,
+  onPrompt,
+}: {
+  client: Client;
+  root: string;
+  state?: ProjectPluginState;
+  onOpenPage?: (pageId: string) => void;
+  onPrompt?: (prompt: string) => void;
+}) {
+  const localState = useProjectPlugin(client, root, !state);
+  const { plugin, commands, failed: loadFailed, reload: load } = state ?? localState;
+  const [busy, setBusy] = useState<"check" | "use" | "stop">();
+  const [checked, setChecked] = useState<{ ok: boolean; text: string }>();
+  const [actionFailed, setFailed] = useState<string>();
+  const [publishing, setPublishing] = useState(false);
+  const [trying, setTrying] = useState(false);
+  const [logsOpen, setLogsOpen] = useState(false);
+  const failed = actionFailed ?? loadFailed;
 
   if (plugin === undefined) return failed ? <Empty fill tone="error" title={t("pluginBuilder.noPlugin")} description={failed} /> : <Loading />;
   if (plugin === null)
@@ -106,7 +147,6 @@ export function PluginBuilder({ client, root, onPrompt }: { client: Client; root
 
   const title = wordsIn(plugin.displayName ?? plugin.name);
   const pages = plugin.pages.filter((each) => each.place === "project" || each.place === "sidebar" || each.place === "settings" || each.place === "home");
-  const shownPage = pages.find((each) => each.id === page) ?? pages[0];
 
   const check = async () => {
     setBusy("check");
@@ -150,7 +190,7 @@ export function PluginBuilder({ client, root, onPrompt }: { client: Client; root
     <div className="plugin-builder scroll-on-hover">
       <div className="plugin-page">
         <header className="plugin-head">
-          <PluginTile name={title} icon={plugin.icon} large />
+          <PluginTile slug={plugin.name} name={title} icon={plugin.icon} size="lg" />
           <div>
             <h1>
               <span>{title}</span>
@@ -228,18 +268,32 @@ export function PluginBuilder({ client, root, onPrompt }: { client: Client; root
                 </div>
               </section>
             ) : null}
-            {pages.length && plugin.linked ? (
+            {pages.length ? (
               <section className="plugins-section" aria-label={t("pluginBuilder.pages")}>
-                <div className="plugins-section-head">
-                  <h2>{t("pluginBuilder.pages")}</h2>
-                  <Button size="sm" variant="ghost" icon={<RefreshCw size="sm" />} onClick={() => setPreviewReload((count) => count + 1)}>
-                    {t("pluginBuilder.refreshPreview")}
-                  </Button>
-                </div>
-                {pages.length > 1 ? <Tabs label={t("pluginBuilder.pages")} value={shownPage!.id} tabs={pages.map((each) => ({ value: each.id, label: each.title ? wordsIn(each.title) : title }))} onChange={setPage} /> : null}
-                <div className="plugin-builder-page">
-                  <PluginPanel key={shownPage!.id} client={client} root={root} plugin={plugin.name} page={shownPage!.id} reloadKey={previewReload} />
-                </div>
+                <h2>{t("pluginBuilder.pages")}</h2>
+                <ul className="plugin-builder-commands plugin-builder-pages">
+                  {pages.map((each) => {
+                    const pageLabel = each.title ? wordsIn(each.title) : title;
+                    return (
+                      <li key={each.id} className="plugin-builder-command">
+                        <div className="plugin-builder-command-head">
+                          <span className="plugin-builder-command-text">
+                            <span className="plugin-builder-page-title">
+                              <strong>{pageLabel}</strong>
+                              <span className="plugin-mark-quiet">{t(`plugins.place.${each.place}`)}</span>
+                            </span>
+                            <code>{each.id}</code>
+                          </span>
+                          {onOpenPage ? (
+                            <Button size="sm" variant="ghost" icon={<ExternalLink size="sm" />} onClick={() => onOpenPage(each.id)}>
+                              {t("pluginBuilder.openPreview")}
+                            </Button>
+                          ) : null}
+                        </div>
+                      </li>
+                    );
+                  })}
+                </ul>
               </section>
             ) : null}
           </div>

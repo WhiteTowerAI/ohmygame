@@ -3,12 +3,13 @@
 import { useEffect, useState } from "react";
 import { navigate } from "./app.tsx";
 import { setAppearance } from "./appearance.ts";
-import { listProjects, type Project } from "./engine.ts";
+import { listProjects, type Project, projectDisplayName } from "./engine.ts";
 import { t } from "./i18n.ts";
 import { isComposing } from "./keys.ts";
 import { CirclePlus, FolderWithFiles, House, Palette, Plug, Skill, UsersGroupRounded } from "./icons.ts";
 import { openNewGame } from "./pages/new-game.tsx";
 import { SETTINGS_NAV } from "./pages/settings.tsx";
+import { PluginTile } from "./plugin-tile.tsx";
 import { ProjectCover, projectPath } from "./shell.tsx";
 import { type Command, CommandMenu } from "./ui/index.ts";
 
@@ -85,13 +86,21 @@ export function CommandMenuHost() {
     ? [
         ...PAGES.map(({ path, label, icon: Icon }) => ({ id: `page-${path}`, group: t("commandMenu.goTo"), label: label(), keywords: path, icon: <Icon size={16} />, run: () => go(path) })),
         { id: "new-project", group: t("commandMenu.goTo"), label: t("sidebar.newProject"), keywords: "new create", icon: <CirclePlus size="md" />, shortcut: shortcut("n"), run: () => openNewGame() },
-        ...projects.map((project) => ({
-          id: `project-${project.root}`,
-          group: t("commandMenu.projects"),
-          label: project.name,
-          icon: <ProjectCover project={project} className="sidebar-cover" iconSize={12} mark />,
-          run: () => go(projectPath(project)),
-        })),
+        ...projects.map((project) => {
+          const label = projectDisplayName(project);
+          return {
+            id: `project-${project.root}`,
+            group: t("commandMenu.projects"),
+            label,
+            ...(project.pluginInfo ? { keywords: `${project.name} ${project.pluginInfo.name}` } : {}),
+            icon: project.plugin ? (
+              <PluginTile size="xs" slug={project.pluginInfo?.name ?? project.name} name={label} icon={project.pluginInfo?.icon} />
+            ) : (
+              <ProjectCover project={project} className="sidebar-cover" iconSize={12} mark />
+            ),
+            run: () => go(projectPath(project)),
+          };
+        }),
         ...SETTINGS_NAV.flatMap((group) => group.items).map(({ section, icon: Icon }) => ({
           id: `settings-${section}`,
           group: t("commandMenu.settings"),

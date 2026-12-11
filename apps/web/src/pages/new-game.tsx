@@ -10,9 +10,10 @@ import { navigate } from "../app.tsx";
 import { handlePasteFiles } from "../clipboard.ts";
 import { engine, onNewEvents, projectClient, type Project } from "../engine.ts";
 import { language, t, type Words, wordsIn } from "../i18n.ts";
-import { ArrowUp, FilePlus, FolderOpen, GalleryWide, Gamepad2, Globe2, Lightbulb, Plug, Plus, Spinner, X } from "../icons.ts";
+import { ArrowUp, FilePlus, FolderOpen, GalleryWide, Gamepad2, Globe2, Lightbulb, Plus, Spinner, X } from "../icons.ts";
 import { isComposing } from "../keys.ts";
 import { keep, kept } from "../kept.ts";
+import { PluginTile } from "../plugin-tile.tsx";
 import { sendsMessage } from "../preferences.ts";
 import { pathName } from "../paths.ts";
 import { projectPath, useProjects } from "../shell.tsx";
@@ -611,7 +612,7 @@ function NewGameDialog({
         {pluginTemplates.map((each) => (
           <button key={each.name} type="button" role="radio" aria-checked={"template" in effective && effective.template === each.name} className="new-game-type" disabled={!!busy} onClick={() => onChoice({ template: each.name })}>
             <span className="new-game-glyph">
-              {each.icon ? <img src={each.icon} alt="" className="new-game-plugin-icon" /> : <Plug size="sm" />}
+              <PluginTile size="xs" slug={each.plugin} name={wordsIn(each.title)} icon={each.icon} />
             </span>
             <span>{wordsIn(each.title)}</span>
           </button>

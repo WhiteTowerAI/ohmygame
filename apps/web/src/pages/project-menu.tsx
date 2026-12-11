@@ -9,7 +9,7 @@ import { copyText } from "../clipboard.ts";
 import { t } from "../i18n.ts";
 import { isComposing } from "../keys.ts";
 import { pathName, pathParent } from "../paths.ts";
-import { ChevronDown, ChevronUp, Copy, Download, Duplicate, FolderOpen, History, Image, Pin, Play, Plug, SettingsMinimal, Skill as SkillMark, Trash2 } from "../icons.ts";
+import { ChevronDown, ChevronUp, Copy, Download, Duplicate, FolderOpen, History, Image, Pin, Play, Plug, SettingsMinimal, Trash2 } from "../icons.ts";
 import { isProjectPinned, renameProjectChoices, toggleProjectPin, usePinnedProjects } from "../project-list.tsx";
 import { FileHistoryDialog } from "./file-history.tsx";
 import { intoProject, MediaPicker } from "./media-picker.tsx";
@@ -107,9 +107,7 @@ export function useProjectMenu(project: Project, open?: () => void): { menu: Men
         ]
       : []),
     { label: t("projectMenu.settings"), icon: <SettingsMinimal size="sm" />, onSelect: () => setSettingsTab("general") },
-    project.plugin
-      ? { label: t("projectSkills.title"), icon: <SkillMark size="sm" />, onSelect: () => setExtensionsTab("skills") }
-      : { label: t("projectPlugins.menu"), icon: <Plug size="sm" />, onSelect: () => setExtensionsTab("plugins") },
+    { label: t("projectPlugins.menu"), icon: <Plug size="sm" />, onSelect: () => setExtensionsTab("plugins") },
     { label: t("fileHistory.title"), icon: <History size="sm" />, onSelect: () => setHistory(true) },
     "separator",
     // The folder opens on the computer running the engine: from a phone, its path is what's of use.
@@ -133,37 +131,35 @@ export function useProjectMenu(project: Project, open?: () => void): { menu: Men
   return { menu, dialogs, openPlugins: () => setExtensionsTab("plugins"), openModels: () => setSettingsTab("models") };
 }
 
-/** Combined Project Plugins & Skills dialog (Skills alone for plugin projects). */
+/** Combined Project Plugins & Skills dialog. */
 function ProjectExtensionsDialog({ project, initialTab, onClose }: { project: Project; initialTab: "plugins" | "skills"; onClose: () => void }) {
-  const [tab, setTab] = useState<"plugins" | "skills">(project.plugin ? "skills" : initialTab);
-  const plugins = useProjectPluginsPanel(project, onClose, !project.plugin);
+  const [tab, setTab] = useState<"plugins" | "skills">(initialTab);
+  const plugins = useProjectPluginsPanel(project, onClose, true);
   const skills = useProjectSkillsPanel(project, onClose, true);
-  const current = tab === "plugins" && !project.plugin ? plugins : skills;
+  const current = tab === "plugins" ? plugins : skills;
 
   return (
     <>
       <Dialog
         open
         size="md"
-        title={project.plugin ? t("projectSkills.title") : t("projectPlugins.menuTitle")}
+        title={t("projectPlugins.menuTitle")}
         description={current.description}
         onClose={onClose}
         footer={current.footer}
       >
-        {!project.plugin ? (
-          <div className="project-settings-tabs">
-            <Tabs<"plugins" | "skills">
-              variant="pills"
-              label={t("projectPlugins.menuTitle")}
-              value={tab}
-              onChange={setTab}
-              tabs={[
-                { value: "plugins", label: t("projectPlugins.title"), ...(plugins.count ? { count: plugins.count } : {}) },
-                { value: "skills", label: t("projectSkills.title"), ...(skills.count ? { count: skills.count } : {}) },
-              ]}
-            />
-          </div>
-        ) : null}
+        <div className="project-settings-tabs">
+          <Tabs<"plugins" | "skills">
+            variant="pills"
+            label={t("projectPlugins.menuTitle")}
+            value={tab}
+            onChange={setTab}
+            tabs={[
+              { value: "plugins", label: t("projectPlugins.title"), ...(plugins.count ? { count: plugins.count } : {}) },
+              { value: "skills", label: t("projectSkills.title"), ...(skills.count ? { count: skills.count } : {}) },
+            ]}
+          />
+        </div>
         {current.body}
       </Dialog>
       {plugins.confirmDialog}
@@ -176,7 +172,7 @@ const COMPACT_SYMBOLS = 12;
 
 /** Unified Project Settings dialog: General (name, icon, cover) and Models (per-project media defaults). */
 function ProjectSettingsDialog({ project, initialTab, onClose }: { project: Project; initialTab: "general" | "models"; onClose: () => void }) {
-  const [tab, setTab] = useState<"general" | "models">(project.plugin ? "general" : initialTab);
+  const [tab, setTab] = useState<"general" | "models">(initialTab);
   const [name, setName] = useState(project.name);
   const [renaming, setRenaming] = useState(false);
   const [renameError, setRenameError] = useState<string>();
@@ -269,21 +265,19 @@ function ProjectSettingsDialog({ project, initialTab, onClose }: { project: Proj
 
   return (
     <Dialog open onClose={onClose} size="md" title={t("projectMenu.settingsTitle")} footer={<Button onClick={onClose}>{t("common.close")}</Button>}>
-      {!project.plugin ? (
-        <div className="project-settings-tabs">
-          <Tabs<"general" | "models">
-            variant="pills"
-            label={t("projectMenu.settingsTitle")}
-            value={tab}
-            onChange={setTab}
-            tabs={[
-              { value: "general", label: t("projectMenu.general") },
-              { value: "models", label: t("projectMenu.models") },
-            ]}
-          />
-        </div>
-      ) : null}
-      {tab === "general" || project.plugin ? (
+      <div className="project-settings-tabs">
+        <Tabs<"general" | "models">
+          variant="pills"
+          label={t("projectMenu.settingsTitle")}
+          value={tab}
+          onChange={setTab}
+          tabs={[
+            { value: "general", label: t("projectMenu.general") },
+            { value: "models", label: t("projectMenu.models") },
+          ]}
+        />
+      </div>
+      {tab === "general" ? (
         <div className="project-settings-body">
           <form
             className="ui-field"
@@ -298,6 +292,7 @@ function ProjectSettingsDialog({ project, initialTab, onClose }: { project: Proj
             <div className="project-settings-name">
               <Input
                 id="project-settings-name"
+                data-modal-initial-focus={tab === "general" ? "" : undefined}
                 aria-describedby={renameError ? "project-settings-name-error" : undefined}
                 aria-invalid={renameError ? true : undefined}
                 value={name}
@@ -460,8 +455,14 @@ function ProjectModelsPanel({ project }: { project: Project }) {
     );
   };
   useEffect(() => void load(), [project.root]);
-  // Changed elsewhere too (the CLI, Settings): shown as it is now.
-  useEffect(() => onNewEvents((event) => event.type === "providers.changed" && void load()), [project.root]);
+  // Changed elsewhere too (the CLI, Settings, or a dev-linked `provides` plugin reloading): shown as it is now.
+  useEffect(
+    () =>
+      onNewEvents((event) => {
+        if (event.type === "providers.changed" || event.type === "plugin.changed" || event.type === "catalog.changed") void load();
+      }),
+    [project.root],
+  );
   const choose = async (media: MediaModels["media"], model: string) => {
     try {
       await client.run("project_models", model ? { media, model } : { media, clear: true }, { yes: true });

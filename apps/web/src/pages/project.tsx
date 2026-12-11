@@ -8,8 +8,8 @@ import { navigate } from "../app.tsx";
 import { BrandLogo } from "../brand/brand-logo.tsx";
 import { GameRecordStatus, useGameRecording } from "../game-recording.tsx";
 import { gameLink } from "../native-game.tsx";
-import { engine, fileUrl, isHistoricalEvent, isLocal, listProjects, onEvents, onNewEvents, onResync, pageSettled, type Project as ProjectInfo, projectClient, useGenerating } from "../engine.ts";
-import { t } from "../i18n.ts";
+import { engine, fileUrl, isHistoricalEvent, isLocal, listProjects, onEvents, onNewEvents, onResync, pageSettled, type Project as ProjectInfo, projectClient, projectDisplayName, useGenerating } from "../engine.ts";
+import { t, wordsIn } from "../i18n.ts";
 import {
   ArrowLeft,
   ChevronDown,
@@ -27,6 +27,7 @@ import {
   Running,
   Share2,
   Spinner,
+  TriangleAlert,
   Upload,
   X,
 } from "../icons.ts";
@@ -47,11 +48,12 @@ import type { CanvasFocus } from "./canvas.tsx";
 import { type DesignReference, useDesign } from "./design.tsx";
 import { ModelDialog, viewable } from "./model-view.tsx";
 import { PluginPanel } from "./plugin-panel.tsx";
+import { PluginLogsDialog } from "./plugin-dialogs.tsx";
 import type { ChatDropItem } from "./chat-drop.ts";
-import { addPanel, type AreaId, areaOf, BUILT_INS, builtInPanel, defaultLayout, Dock, hasOwnLayout, isPluginPanel, type Layout, loadLayout, pageOfPanel, type PanelDef, type PanelId, pluginPanel, saveLayout, showPanel, visiblePanels } from "./panels.tsx";
+import { addPanel, type AreaId, areaOf, BUILT_INS, builtInPanel, defaultLayout, Dock, hasOwnLayout, isOwnPagePanel, isPluginPanel, type Layout, loadLayout, ownPageId, ownPagePanel, pageOfPanel, type PanelDef, type PanelId, pluginPanel, saveLayout, showPanel, visiblePanels } from "./panels.tsx";
 import { usePluginPages } from "../plugin-pages.tsx";
 import { isKind, kindPlaceholder, openNewGame, startProject } from "./new-game.tsx";
-import { PluginBuilder } from "./plugin-builder.tsx";
+import { PluginBuilder, useProjectPlugin } from "./plugin-builder.tsx";
 import { VideoDialog } from "../video-trimmer.tsx";
 import { type GitState, CodePanel, MEDIA, extensionOf } from "./project-code.tsx";
 import { GAME_SIZES, type GameSize, GamePanel, PlaytestPanel, AssetsPanel, useAssetImport } from "./project-panels.tsx";
@@ -273,11 +275,26 @@ function Workspace({ project, projects, paid }: { project: ProjectInfo; projects
       ),
     [client],
   );
+  // A plugin project (its ohmygame.json names the plugin's folder) opens on its first declared page or Plugin panel.
+  const [pluginProject, setPluginProject] = useState(kind === "plugin" || Boolean(project.plugin));
+  const ownPluginState = useProjectPlugin(client, project.root);
+  const ownPlugin = ownPluginState.plugin;
+  const ownPages = useMemo(
+    () =>
+      (ownPlugin && !ownPlugin.problem ? ownPlugin.pages : []).filter(
+        (each) => each.place === "project" || each.place === "sidebar" || each.place === "settings" || each.place === "home",
+      ),
+    [ownPlugin],
+  );
+  const ownPageIds = useMemo(() => ownPages.map((each) => `page:${each.id}` as const), [ownPages]);
+
   useEffect(() => {
-    void loadPreview();
-    void loadPlaytest();
+    if (!pluginProject) {
+      void loadPreview();
+      void loadPlaytest();
+    }
     loadContents();
-  }, [loadPreview, loadPlaytest, loadContents]);
+  }, [pluginProject, loadPreview, loadPlaytest, loadContents]);
 
   // Where the panels are (panels.tsx), kept for each project; on a phone, which one shows.
   const front: PanelId = kind === "plugin" || project.plugin ? "plugin" : kind === "assets" ? "canvas" : "game";
@@ -301,23 +318,35 @@ function Workspace({ project, projects, paid }: { project: ProjectInfo; projects
     // Once, as it opened; changes are saved as they are made.
   }, [firstOpen, project.root]);
   const [phoneActive, setPhoneActive] = useState<PanelId>(openChatOnLoad ? "chat" : front);
-  // A plugin project (its ohmygame.json names the plugin's folder) opens on its Plugin panel the first time.
-  const [pluginProject, setPluginProject] = useState(kind === "plugin" || Boolean(project.plugin));
   // What the chat asks for: the kind it was made as, and a plugin project's whenever it opens.
   const chatKind = kind ?? (pluginProject ? "plugin" : undefined);
+  const seenOwnPages = useRef<{ root: string; ids: Set<string> } | undefined>(undefined);
   useEffect(() => {
-    void client
-      .run("project_plugin", {})
-      .then((result) => {
-        if (!(result.data as { plugin: unknown }).plugin) return;
-        setPluginProject(true);
-        if (!firstOpen || arranged.current) return;
-        changeLayout(defaultLayout("plugin"));
-        setPhoneActive("plugin");
-      })
-      .catch(() => {});
-    // Once a project; the layout is the person's after that.
-  }, [client, project.root]);
+    if (!ownPlugin) return;
+    if (!pluginProject) setPluginProject(true);
+    if (ownPlugin.problem) return;
+    const prev = seenOwnPages.current?.root === project.root ? seenOwnPages.current.ids : undefined;
+    const nextIds = new Set(ownPages.map((each) => each.id));
+    seenOwnPages.current = { root: project.root, ids: nextIds };
+    if (!prev) {
+      if (!firstOpen || arranged.current) return;
+      const nextLayout = defaultLayout("plugin", ownPageIds);
+      const finalLayout = openChatOnLoad ? showPanel(nextLayout, "chat") : nextLayout;
+      setLayout(finalLayout);
+      saveLayout(project.root, finalLayout);
+      if (!openChatOnLoad) setPhoneActive(ownPageIds[0] ?? "plugin");
+      return;
+    }
+    const added = ownPages.filter((each) => !prev.has(each.id)).map((each) => `page:${each.id}` as const);
+    if (!added.length) return;
+    setLayout((current) => {
+      const hadPage = Object.values(current).some((area) => area.panels.some(isOwnPagePanel));
+      let updated = current;
+      for (const id of added) updated = !hadPage && id === added[0] ? showPanel(updated, id) : addPanel(updated, id);
+      saveLayout(project.root, updated);
+      return updated;
+    });
+  }, [ownPlugin, ownPages, ownPageIds, pluginProject, project.root, firstOpen, openChatOnLoad]);
   // One area filling the body for a while, as OhMyGame's Maximize; the others stay mounted out of sight.
   const [maximized, setMaximized] = useState<AreaId>();
   // Where panels open when they aren't in the layout, as the registry has it (plugin pages say so themselves).
@@ -493,7 +522,7 @@ function Workspace({ project, projects, paid }: { project: ProjectInfo; projects
 
   // Plugins' project pages, for the + menu: each opens in the area its manifest names.
   const pluginPages = usePluginPages("project");
-  const projectPlugins = useProjectPlugins(project.root, !pluginProject);
+  const projectPlugins = useProjectPlugins(project.root, true);
   const noticeKey = `${project.root}:${projectPlugins.missing.join(",")}:${projectPlugins.disabled.join(",")}`;
   const [pluginNoticeDismissed, setPluginNoticeDismissed] = useState<string | undefined>(() => {
     try {
@@ -579,10 +608,26 @@ function Workspace({ project, projects, paid }: { project: ProjectInfo; projects
   };
   const [starter, setStarter] = useState<{ text: string; at: number }>();
   const [styleAsked, setStyleAsked] = useState(0);
+  const [previewWidths, setPreviewWidths] = useState<Record<string, "fit" | "dock" | "narrow">>({});
+  const [previewReloads, setPreviewReloads] = useState<Record<string, number>>({});
+  const [previewLogsOpen, setPreviewLogsOpen] = useState(false);
+  const [linkingPreview, setLinkingPreview] = useState(false);
+  const linkOwnPlugin = async () => {
+    if (!ownPlugin || ownPlugin.problem || linkingPreview) return;
+    setLinkingPreview(true);
+    try {
+      await client.run("plugin_dev", { folder: ownPlugin.folder }, { yes: true });
+      await ownPluginState.reload();
+    } catch (cause) {
+      toast({ title: t("pluginBuilder.problems"), description: cause instanceof Error ? cause.message : String(cause), tone: "danger" });
+    } finally {
+      setLinkingPreview(false);
+    }
+  };
   const design = useDesign({
     client,
     root: project.root,
-    active: !pluginProject && Boolean(areaOf(layout, "design")),
+    active: Boolean(areaOf(layout, "design")),
     referenced: designReference?.id,
     onReference: (document) => {
       setDesignReference(document);
@@ -632,6 +677,8 @@ function Workspace({ project, projects, paid }: { project: ProjectInfo; projects
       <PluginBuilder
         client={client}
         root={project.root}
+        state={ownPluginState}
+        onOpenPage={(pageId) => show(`page:${pageId}`)}
         onPrompt={prefillChat}
       />
     ),
@@ -737,8 +784,88 @@ function Workspace({ project, projects, paid }: { project: ProjectInfo; projects
       </div>
     ),
   };
-  // Plugin projects keep a focused plugin-building workspace (no game preview, canvas, design docs, assets, or external game panels).
-  const PLUGIN_PANELS = new Set<PanelId>(["chat", "plugin", "files", "browser"]);
+  // Plugin projects omit Game and Playtest while keeping Design, Canvas, Assets, Code, Browser, and companion plugins available in `+`.
+  const PLUGIN_PANELS = new Set<PanelId>(["chat", "plugin", "design", "canvas", "assets", "files", "browser"]);
+  const ownPluginTitle = ownPlugin && !ownPlugin.problem ? wordsIn(ownPlugin.displayName ?? ownPlugin.name) : projectDisplayName(project);
+  const ownErrorCount = ownPlugin?.errorCount ?? 0;
+  const ownPageDefs: PanelDef[] = pluginProject
+    ? ownPlugin === undefined
+      ? [...new Set(Object.values(layout).flatMap((area) => area.panels.filter(isOwnPagePanel).map(ownPageId)))].map((id) =>
+          ownPagePanel({ plugin: project.pluginInfo?.name ?? project.name, id, title: id, icon: project.pluginInfo?.icon }, () => <Loading />),
+        )
+      : ownPages.map((each) => {
+          const pageTitle = each.title ? wordsIn(each.title) : ownPluginTitle;
+          const widthPreset = previewWidths[each.id] ?? "fit";
+          const isProjectPage = each.place === "project";
+          const toolbar = (
+            <div className="preview-controls">
+              <span className="plugin-preview-place">{t(`plugins.place.${each.place}`)}</span>
+              {ownErrorCount > 0 ? (
+                <Button size="sm" variant="ghost" className="plugin-error-button" icon={<TriangleAlert size="sm" />} onClick={() => setPreviewLogsOpen(true)}>
+                  {t("plugins.logsCount", { count: ownErrorCount })}
+                </Button>
+              ) : null}
+              <IconButton
+                size="sm"
+                label={t("pluginBuilder.refreshPreview")}
+                disabled={!ownPlugin?.linked}
+                onClick={() => setPreviewReloads((now) => ({ ...now, [each.id]: (now[each.id] ?? 0) + 1 }))}
+              >
+                <RefreshCw size="md" />
+              </IconButton>
+              <DropdownMenu
+                placement="bottom-end"
+                items={[
+                  { heading: t("pluginBuilder.previewWidth") },
+                  ...(["fit", "dock", "narrow"] as const).map((preset) => ({
+                    label: t(`pluginBuilder.widths.${preset}`),
+                    checked: widthPreset === preset,
+                    radio: true,
+                    onSelect: () => setPreviewWidths((now) => ({ ...now, [each.id]: preset })),
+                  })),
+                ]}
+                trigger={(props) => (
+                  <IconButton {...props} size="sm" label={t("pluginBuilder.previewWidth")}>
+                    <MoreHorizontal size="md" />
+                  </IconButton>
+                )}
+              />
+            </div>
+          );
+          return ownPagePanel(
+            { plugin: ownPlugin!.name, id: each.id, title: pageTitle, icon: ownPlugin!.icon },
+            () =>
+              ownPlugin!.linked ? (
+                <div className={`plugin-preview-stage is-${widthPreset}`}>
+                  <div className="plugin-preview-frame">
+                    <PluginPanel
+                      client={isProjectPage ? client : engine}
+                      {...(isProjectPage ? { root: project.root, onAttach: attachToChat } : {})}
+                      plugin={ownPlugin!.name}
+                      page={each.id}
+                      reloadKey={previewReloads[each.id] ?? 0}
+                    />
+                  </div>
+                </div>
+              ) : (
+                <Empty
+                  fill
+                  title={pageTitle}
+                  description={t("pluginBuilder.notInUse")}
+                  action={
+                    <Button variant="primary" icon={linkingPreview ? <Spinner size="sm" /> : <Plug size="sm" />} disabled={linkingPreview} onClick={() => void linkOwnPlugin()}>
+                      {t("pluginBuilder.useAndPreview")}
+                    </Button>
+                  }
+                />
+              ),
+            { toolbar },
+          );
+        })
+    : [];
+  const externalPluginPages = (pluginPages ?? Object.values(layout).flatMap((area) => area.panels.filter(isPluginPanel).flatMap((id) => pageOfPanel(id) ?? []))).filter(
+    (page) => !pluginProject || page.plugin !== (ownPlugin?.name ?? project.pluginInfo?.name),
+  );
   const registry: PanelDef[] = [
     ...BUILT_INS.filter((id) => (pluginProject ? PLUGIN_PANELS.has(id) : id !== "plugin")).map((id) =>
       builtInPanel(id, views[id], {
@@ -750,19 +877,18 @@ function Workspace({ project, projects, paid }: { project: ProjectInfo; projects
         ...(id === "assets" && jobs.length ? { badge: jobs.length } : {}),
       }),
     ),
-    ...(pluginProject
-      ? []
-      : (pluginPages ?? Object.values(layout).flatMap((area) => area.panels.filter(isPluginPanel).flatMap((id) => pageOfPanel(id) ?? []))).map((page) =>
-          pluginPanel(page, () => (
-            <PluginPanel
-              client={client}
-              root={project.root}
-              plugin={page.plugin}
-              page={page.id}
-              onAttach={attachToChat}
-            />
-          )),
-        )),
+    ...ownPageDefs,
+    ...externalPluginPages.map((page) =>
+      pluginPanel(page, () => (
+        <PluginPanel
+          client={client}
+          root={project.root}
+          plugin={page.plugin}
+          page={page.id}
+          onAttach={attachToChat}
+        />
+      )),
+    ),
   ];
   homes.current = new Map(registry.flatMap((panel) => (panel.home ? [[panel.id, panel.home] as const] : [])));
   // A link's "Open in the Browser panel": the panel comes to the front, showing the page.
@@ -803,7 +929,7 @@ function Workspace({ project, projects, paid }: { project: ProjectInfo; projects
                 items={projectMenu.menu}
                 trigger={(props) => (
                   <button {...props} type="button" className="project-name" title={project.root}>
-                    <span>{project.name}</span>
+                    <span>{pluginProject ? ownPluginTitle : project.name}</span>
                     <ChevronDown size="xs" aria-hidden="true" />
                   </button>
                 )}
@@ -849,8 +975,20 @@ function Workspace({ project, projects, paid }: { project: ProjectInfo; projects
       {projectMenu.dialogs}
       {fileActions.dialogs}
       {fileDialog}
+      {previewLogsOpen && ownPlugin && !ownPlugin.problem ? (
+        <PluginLogsDialog
+          plugin={ownPlugin.name}
+          title={ownPluginTitle}
+          onClose={() => setPreviewLogsOpen(false)}
+          onFixWithAi={(prompt) => {
+            setStarter({ text: prompt, at: Date.now() });
+            if (!chatVisible) show("chat");
+          }}
+          onChanged={() => void ownPluginState.reload()}
+        />
+      ) : null}
       <div className="project-body">
-        {!pluginProject && (projectPlugins.missing.length > 0 || projectPlugins.disabled.length > 0) && pluginNoticeDismissed !== noticeKey
+        {(projectPlugins.missing.length > 0 || projectPlugins.disabled.length > 0) && pluginNoticeDismissed !== noticeKey
           ? (() => {
               const allNeeded = [...projectPlugins.missing, ...projectPlugins.disabled].join(", ");
               const noticeText =
@@ -890,14 +1028,14 @@ function Workspace({ project, projects, paid }: { project: ProjectInfo; projects
           layout={layout}
           panels={registry}
           onChange={changeLayout}
-          onReset={() => changeLayout(defaultLayout(pluginProject ? "plugin" : front))}
+          onReset={() => changeLayout(defaultLayout(pluginProject ? "plugin" : front, pluginProject ? ownPageIds : []))}
           maximized={maximized}
           onMaximize={setMaximized}
           phone={narrow}
           phoneActive={phoneActive}
           onPhoneSelect={setPhoneActive}
-          starredPlugins={pluginProject ? undefined : projectPlugins.starred}
-          onToggleStar={pluginProject ? undefined : projectPlugins.toggleStar}
+          starredPlugins={projectPlugins.starred}
+          onToggleStar={projectPlugins.toggleStar}
         />
       </div>
     </div>

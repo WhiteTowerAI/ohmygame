@@ -8,7 +8,7 @@
 // a plugin without one. Mine, as OhMyGame's: the plugins this person makes (plugin projects, and plugins linked with
 // `omg plugin dev`), and Create with AI, which makes a plugin project. Try it, as OhMyGame's examples: a plugin's `try`
 // requests, one put in a new chat's box in a project the person picks.
-import { type CSSProperties, type FormEvent, Fragment, type ReactNode, useCallback, useEffect, useRef, useState } from "react";
+import { type FormEvent, Fragment, type ReactNode, useCallback, useEffect, useRef, useState } from "react";
 import { keep, kept } from "../kept.ts";
 import { ConfirmRequired } from "@omg/client";
 import { navigate } from "../app.tsx";
@@ -18,6 +18,7 @@ import { t, type Words, wordsIn } from "../i18n.ts";
 import { within } from "../paths.ts";
 import { Check, ChevronLeft, ChevronRight, CirclePlus, Code, FolderOpen, FolderPlus, Globe2, MoreHorizontal, Package, Play, RefreshCw, Search, SlidersHorizontal, Sparkles, Spinner, Star, Terminal, Trash2, TriangleAlert, X } from "../icons.ts";
 import { GameIcon } from "../game-icon.tsx";
+import { PluginTile } from "../plugin-tile.tsx";
 import { PageFrame, PageHeader, ProjectCover, projectPath, useProjects, useSidebarLayout } from "../shell.tsx";
 import type { Project } from "../engine.ts";
 import { startFromTemplate, startProject } from "./new-game.tsx";
@@ -253,25 +254,6 @@ const sectionLabel = (group: Group, section: string) => (group === "models" && s
 
 /** Discover's All shows this many of a group, and the group the rest. */
 const SHELF = 6;
-const HUES = ["doc", "image", "video", "audio", "model", "code", "data"];
-
-/** A plugin's tile: its icon, or without one the name's first letter on a tone picked by it, as OhMyGame's PluginGlyph. */
-export function PluginTile({ name, icon, large = false }: { name: string; icon?: string; large?: boolean }) {
-  let hash = 0;
-  for (const character of name) hash = (hash * 31 + character.codePointAt(0)!) >>> 0;
-  const size = large ? 40 : 24;
-  return (
-    <span className={`plugin-tile${large ? " plugin-tile-large" : ""}`}>
-      {icon ? (
-        <img className="plugin-icon-image" src={icon} width={size} height={size} alt="" aria-hidden="true" />
-      ) : (
-        <span className="plugin-monogram" aria-hidden="true" style={{ "--monogram-hue": `var(--hue-${HUES[hash % HUES.length]})`, fontSize: Math.round(size * 0.62) } as CSSProperties}>
-          {name[0]!.toUpperCase()}
-        </span>
-      )}
-    </span>
-  );
-}
 
 
 type Tab = "discover" | "installed" | "mine";
@@ -543,7 +525,7 @@ export function Plugins({ selected }: { selected?: string }) {
                       return (
                         <article key={plugin.available?.source ?? plugin.name} className="plugin-card">
                           <button className="plugin-card-link" type="button" onClick={() => openDiscoverPlugin(plugin)}>
-                            <PluginTile name={plugin.title} icon={plugin.icon} />
+                            <PluginTile slug={plugin.name} name={plugin.title} icon={plugin.icon} />
                             <span className="plugin-card-text">
                               <strong>
                                 <span className="plugin-card-name">{plugin.title}</span>
@@ -603,7 +585,7 @@ export function Plugins({ selected }: { selected?: string }) {
                 {group.plugins.map((plugin) => (
                   <li key={plugin.name} className={`installed-plugin-row${plugin.disabled ? " is-disabled" : ""}`}>
                     <button type="button" className="installed-plugin-open" aria-current={plugin === open ? "true" : undefined} onClick={() => navigate(`/plugins/${encodeURIComponent(plugin.name)}`)}>
-                      <PluginTile name={titleOf(plugin)} icon={plugin.icon} />
+                      <PluginTile slug={plugin.name} name={titleOf(plugin)} icon={plugin.icon} />
                       <span className="installed-plugin-label">
                         <span className="installed-plugin-title">
                           <span className="installed-plugin-identity">
@@ -680,12 +662,17 @@ export function Plugins({ selected }: { selected?: string }) {
     const rows = [
       ...made.map((project) => {
         const plugin = linkedTo(project);
-        return { key: project.root, title: plugin ? titleOf(plugin) : project.name, icon: plugin?.icon, about: plugin?.description ? wordsIn(plugin.description) : t("plugins.pluginProject"), open: () => navigate(projectPath(project)) };
+        const info = project.pluginInfo;
+        const title = plugin ? titleOf(plugin) : info ? wordsIn(info.displayName ?? info.name) : project.name;
+        const slug = plugin?.name ?? info?.name ?? project.name;
+        const icon = plugin?.icon ?? info?.icon;
+        const about = plugin?.description ? wordsIn(plugin.description) : info?.description ? wordsIn(info.description) : t("plugins.pluginProject");
+        return { key: project.root, slug, title, icon, about, open: () => navigate(projectPath(project)) };
       }),
       ...(plugins ?? [])
         .filter((plugin) => plugin.dev && !made.some((project) => linkedTo(project) === plugin))
-        .map((plugin) => ({ key: plugin.name, title: titleOf(plugin), icon: plugin.icon, about: plugin.description ? wordsIn(plugin.description) : t("plugins.inDevelopment"), open: () => navigate(`/plugins/${encodeURIComponent(plugin.name)}`) })),
-    ].filter((row) => matches({ name: row.title, description: row.about }));
+        .map((plugin) => ({ key: plugin.name, slug: plugin.name, title: titleOf(plugin), icon: plugin.icon, about: plugin.description ? wordsIn(plugin.description) : t("plugins.inDevelopment"), open: () => navigate(`/plugins/${encodeURIComponent(plugin.name)}`) })),
+    ].filter((row) => matches({ name: `${row.slug} ${row.title}`, description: row.about }));
     const createButton = (
       <Button icon={creating ? <Spinner size="sm" /> : <Sparkles size="sm" />} disabled={creating || !local} onClick={() => void create()}>
         {t("plugins.createWithAi")}
@@ -703,7 +690,7 @@ export function Plugins({ selected }: { selected?: string }) {
             {rows.map((row) => (
               <article key={row.key} className="plugin-card">
                 <button className="plugin-card-link" type="button" onClick={row.open}>
-                  <PluginTile name={row.title} icon={row.icon} />
+                  <PluginTile slug={row.slug} name={row.title} icon={row.icon} />
                   <span className="plugin-card-text">
                     <strong>
                       <span className="plugin-card-name">{row.title}</span>
@@ -1190,7 +1177,7 @@ function PluginPage({ plugin, entries, projects, stars, local, inDiscover = fals
   return (
     <div className="plugin-page">
       <header className="plugin-head">
-        <PluginTile name={titleOf(plugin)} icon={plugin.icon} large />
+        <PluginTile slug={plugin.name} name={titleOf(plugin)} icon={plugin.icon} size="lg" />
         <div>
           <h1>
             <span>{titleOf(plugin)}</span>
@@ -1491,7 +1478,7 @@ function AvailableDialog({ plugin, local, hasNav, onPrev, onNext, onClose, onAdd
     <ModalPanel label={titleOf(plugin)} hasNav={hasNav} onPrev={onPrev} onNext={onNext} onClose={onClose}>
       <div className="plugin-page">
         <header className="plugin-head">
-          <PluginTile name={titleOf(plugin)} icon={plugin.icon} large />
+          <PluginTile slug={plugin.name} name={titleOf(plugin)} icon={plugin.icon} size="lg" />
           <div>
             <h1>
               <span>{titleOf(plugin)}</span>
@@ -1598,9 +1585,9 @@ function KeyField({ plugin, name, note, set, local, onChanged }: { plugin: strin
   const save = async (next: string) => {
     setBusy(true);
     setFailed(undefined);
+    if (next) setValue("");
     try {
       await engine.run("plugin_config", { plugin, key: name, value: next });
-      setValue("");
       await onChanged();
       if (next) {
         setSaved(true);
@@ -1608,6 +1595,7 @@ function KeyField({ plugin, name, note, set, local, onChanged }: { plugin: strin
         savedTimer.current = window.setTimeout(() => setSaved(false), 1800);
       } else setSaved(false);
     } catch (cause) {
+      if (next) setValue(next);
       setFailed(failure(cause));
     }
     setBusy(false);
