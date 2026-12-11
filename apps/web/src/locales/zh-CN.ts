@@ -54,6 +54,7 @@ const zhCN: typeof en = {
     quickAccessCount: "{{count}} 个项目",
     quickAccessAll: "全部（{{count}} 个）",
     newProject: "新建项目",
+    noChatsYet: "还没有对话",
     collapse: "收起侧栏",
     expand: "展开侧栏",
     resize: "调整侧栏宽度",
@@ -694,6 +695,8 @@ const zhCN: typeof en = {
   },
   projectMenu: {
     open: "打开",
+    pin: "固定到顶部",
+    unpin: "取消固定",
     rename: "重命名",
     renameTitle: "重命名项目",
     name: "名称",

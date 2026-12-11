@@ -2786,7 +2786,36 @@ try {
   await page.click(`.ui-popover-menu >> text=/^All/`);
   await page.waitForFunction(`document.querySelectorAll('.sidebar-recent .sidebar-project-list > *').length === ${quickCount}`);
   await page.goto(back);
-  step("Sidebar: an entry hides from its menu; Settings shows it again and orders them by dragging or Alt+arrows; kept after a reload, and Reset puts them back; Quick access folds and lists as many projects as picked (dark, light, phone)");
+  // Project rail: hovering an icon opens its right-side conversation popover; pinning and vertical pointer drag reorder persist across reloads.
+  await page.waitForSelector(".project-rail .sidebar-app.is-active");
+  const railLinks = page.locator(".project-rail [data-project-root]");
+  if ((await railLinks.count()) >= 2) {
+    const secondIcon = railLinks.nth(1);
+    const secondName = (await secondIcon.getAttribute("aria-label"))!;
+    await secondIcon.hover();
+    await page.locator(`.rail-project-popover .rail-popover-title:text-is(${JSON.stringify(secondName)})`).waitFor();
+    await page.locator(".rail-project-popover .rail-popover-pin").click();
+    await page.locator(".project-rail .sidebar-project-divider").waitFor();
+    if ((await railLinks.first().getAttribute("aria-label")) !== secondName) throw new Error(`Pin didn't move ${secondName} to the top of the rail`);
+    await page.reload();
+    await page.locator(".project-rail .sidebar-project-divider").waitFor();
+    if ((await railLinks.first().getAttribute("aria-label")) !== secondName) throw new Error(`Pinned project ${secondName} didn't stay after reload`);
+    // Drag the second item above the pinned first item to auto-pin and reorder it first, then clean up both pins.
+    const fromBox = (await railLinks.nth(1).boundingBox())!;
+    const toBox = (await railLinks.first().boundingBox())!;
+    const draggedName = (await railLinks.nth(1).getAttribute("aria-label"))!;
+    await page.mouse.move(fromBox.x + fromBox.width / 2, fromBox.y + fromBox.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(toBox.x + toBox.width / 2, toBox.y + 4, { steps: 8 });
+    await page.mouse.up();
+    await page.waitForFunction(`document.querySelector('.project-rail [data-project-root]')?.getAttribute('aria-label') === ${JSON.stringify(draggedName)}`);
+    for (const pinnedName of [draggedName, secondName]) {
+      await page.locator(`.project-rail .sidebar-app[aria-label=${JSON.stringify(pinnedName)}]`).click({ button: "right" });
+      await page.click(".ui-popover-menu [role=menuitem]:has-text('Unpin')");
+    }
+    await page.locator(".project-rail .sidebar-project-divider").waitFor({ state: "detached" });
+  }
+  step("Sidebar: an entry hides from its menu; Settings shows it again and orders them by dragging or Alt+arrows; kept after a reload, and Reset puts them back; Quick access folds and lists as many projects as picked; project rail hover chats, pinning and vertical drag reorder persist (dark, light, phone)");
 
   // Skills, from the fake market: Discover lists dash and the collection Arcade kit; dash goes in for every project,
   // the collection into this project; Installed shows a Skill's SKILL.md and files. A chat saves a Skill, which its

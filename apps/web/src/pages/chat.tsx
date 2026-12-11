@@ -82,7 +82,7 @@ export const pickLabel = (pick: Pick<PickedElement, "tag" | "text">) => `<${pick
 
 /** One project's chats: the list, the one shown, what it says, and what can be done with it. */
 /** `fresh`: start on a new chat instead of the latest ("Try it" from the plugins page puts its words in its box). */
-export function useChat(client: EngineClient, root: string, { fresh = false }: { fresh?: boolean } = {}) {
+export function useChat(client: EngineClient, root: string, { fresh = false, initialChat }: { fresh?: boolean; initialChat?: string } = {}) {
   const [agents, setAgents] = useState<Agent[]>([]);
   const [chats, setChats] = useState<ChatSummary[]>();
   /** The chat shown; undefined while writing the first message of a new one. */
@@ -127,8 +127,24 @@ export function useChat(client: EngineClient, root: string, { fresh = false }: {
   );
 
   const startFresh = useRef(fresh);
+  const startChat = useRef(initialChat);
+  const userChose = useRef(false);
   useEffect(() => {
-    loadList().then((data) => setCurrent((chosen) => chosen ?? (startFresh.current ? undefined : data.chats[0]?.id)), fail);
+    loadList().then(
+      (data) => {
+        if (userChose.current) return;
+        setCurrent(
+          (chosen) =>
+            chosen ??
+            (startFresh.current
+              ? undefined
+              : startChat.current && data.chats.some((each) => each.id === startChat.current)
+                ? startChat.current
+                : data.chats[0]?.id),
+        );
+      },
+      fail,
+    );
   }, [loadList, fail]);
 
   // Without an agent, the person is likely installing one in a terminal: look again when they come back.
@@ -336,9 +352,13 @@ export function useChat(client: EngineClient, root: string, { fresh = false }: {
     chats,
     chat,
     current,
-    open: setCurrent,
+    open: (id: string | undefined) => {
+      userChose.current = true;
+      setCurrent(id);
+    },
     /** A new chat starts with the next message. */
     startNew: () => {
+      userChose.current = true;
       setCurrent(undefined);
       // Back to the agent set for new chats, on its model chosen last.
       setNewAgent(undefined);

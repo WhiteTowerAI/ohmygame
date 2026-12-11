@@ -9,7 +9,8 @@ import { copyText } from "../clipboard.ts";
 import { t } from "../i18n.ts";
 import { isComposing } from "../keys.ts";
 import { pathName, pathParent } from "../paths.ts";
-import { Copy, Download, Duplicate, FolderOpen, History, Image, Pencil, Play, Skill as SkillMark, Sparkles, Trash2 } from "../icons.ts";
+import { Copy, Download, Duplicate, FolderOpen, History, Image, Pencil, Pin, Play, Skill as SkillMark, Sparkles, Trash2 } from "../icons.ts";
+import { isProjectPinned, renameProjectChoices, toggleProjectPin, usePinnedProjects } from "../project-list.tsx";
 import { FileHistoryDialog } from "./file-history.tsx";
 import { intoProject, MediaPicker } from "./media-picker.tsx";
 import { ProjectSkillsDialog } from "./project-skills-dialog.tsx";
@@ -32,6 +33,8 @@ export function useProjectMenu(project: Project, open?: () => void): { menu: Men
   const [choosingModels, setChoosingModels] = useState(false);
   const [managingSkills, setManagingSkills] = useState(false);
   const [exporting, setExporting] = useState(false);
+  const pinnedRoots = usePinnedProjects();
+  const pinned = isProjectPinned(project.root, pinnedRoots);
   const [confirm, confirmDialog] = useConfirm();
   const toast = useToast();
   const here = () => decodeURIComponent(location.pathname) === decodeURIComponent(projectPath(project));
@@ -80,6 +83,7 @@ export function useProjectMenu(project: Project, open?: () => void): { menu: Men
   // A project whose folder is gone can only leave the list.
   const menu: MenuEntry[] = project.missing ? [forgetItem] : [
     ...(open ? [{ label: t("projectMenu.open"), icon: <Play size="sm" />, onSelect: open }] : []),
+    { label: pinned ? t("projectMenu.unpin") : t("projectMenu.pin"), icon: <Pin size="sm" />, onSelect: () => void toggleProjectPin(project.root) },
     { label: t("projectMenu.rename"), icon: <Pencil size="sm" />, onSelect: () => setRenaming(true) },
     { label: t("projectMenu.duplicate"), icon: <Duplicate size="sm" />, onSelect: () => void duplicate() },
     // The folder opens on the computer running the engine: from a phone, its path is what's of use.
@@ -106,6 +110,7 @@ export function useProjectMenu(project: Project, open?: () => void): { menu: Men
           onClose={() => setRenaming(false)}
           onRenamed={async (root) => {
             setRenaming(false);
+            renameProjectChoices(project.root, root);
             const follow = here();
             await refresh();
             if (follow) navigate(projectPath({ name: pathName(root) }));

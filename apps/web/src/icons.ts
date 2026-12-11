@@ -255,6 +255,11 @@ export const CircleDot = drawn("circle-dot-linear", [
   ["circle", { cx: 12, cy: 12, r: 3, fill: "currentColor", stroke: "none" }],
 ]);
 
+export const Pin = drawn("pin-linear", [
+  ["path", { d: "M14 4L20 10M15 5L11.5 8.5C9.8 9 8 10 6.5 11.5L12.5 17.5C14 16 15 14.2 15.5 12.5L19 9" }],
+  ["path", { d: "M9.5 14.5L4 20" }],
+]);
+
 export const Archive = icon(ArchiveIcon);
 export const ArrowDown = icon(ArrowDownIcon);
 export const ArrowDownToLine = icon(DownloadMinimalisticIcon);

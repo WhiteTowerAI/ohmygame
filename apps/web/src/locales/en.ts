@@ -53,6 +53,7 @@ export default {
     quickAccessCount: "{{count}} projects",
     quickAccessAll: "All {{count}}",
     newProject: "New project",
+    noChatsYet: "No conversations yet",
     collapse: "Collapse sidebar",
     expand: "Expand sidebar",
     resize: "Resize sidebar",
@@ -693,6 +694,8 @@ export default {
   },
   projectMenu: {
     open: "Open with",
+    pin: "Pin to top",
+    unpin: "Unpin",
     rename: "Rename",
     renameTitle: "Rename project",
     name: "Name",
