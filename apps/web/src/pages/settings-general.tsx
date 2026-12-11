@@ -28,7 +28,7 @@ import { LANGUAGE_NAMES, type LanguageChoice, languageChoice, setLanguage, t } f
 import { Markdown } from "../markdown.tsx";
 import { Alert, Button, Collapsible, Input, SegmentedControl, Select, Switch, Tooltip } from "../ui/index.ts";
 import { IS_MAC, openTo, runNotifications, runSound, sendKey, setOpenTo, setRunNotifications, setRunSound, setSendKey } from "../preferences.ts";
-import { chime, notificationsAvailable } from "../run-alerts.ts";
+import { chime, ensureShellNotifications, notificationsAvailable } from "../run-alerts.ts";
 import { useChoiceValue } from "../choices.ts";
 import { type SidebarEntry, useSidebarEntries } from "../sidebar-entries.tsx";
 import { SystemThemePreview, ThemePreview } from "./theme-preview.tsx";
@@ -45,9 +45,21 @@ export function General() {
   const sending = useChoiceValue(sendKey);
   const notifying = useChoiceValue(runNotifications);
   const sounding = useChoiceValue(runSound);
-  const [permission, setPermission] = useState(() => (notificationsAvailable() ? Notification.permission : "denied"));
+  const webNotify = notificationsAvailable();
+  const desktop = inShell();
+  const [permission, setPermission] = useState<NotificationPermission>(() => (webNotify ? Notification.permission : "denied"));
   const config = useConfig();
   const [platform, setPlatform] = useState<string>();
+  useEffect(() => {
+    if (!notifying || permission !== "default") return;
+    let active = true;
+    void ensureShellNotifications().then((next) => {
+      if (active) setPermission(next);
+    });
+    return () => {
+      active = false;
+    };
+  }, [notifying, permission]);
   useEffect(() => {
     void engine.run("status", {}).then(
       (status) => setPlatform((status.data as { platform?: string }).platform),
@@ -61,7 +73,6 @@ export function General() {
   ];
   const folder = config.value("projects.folder");
   const local = isLocal();
-  const desktop = inShell();
   const [pickingFolder, setPickingFolder] = useState(false);
   const [pickerUnavailable, setPickerUnavailable] = useState(false);
   const pickFolder = async () => {
@@ -145,14 +156,30 @@ export function General() {
         </Group>
       ) : null}
       <Group title={t("settings.general.notifications")}>
-        <Row title={t("settings.general.runNotifications")} description={!notificationsAvailable() ? t("settings.general.notificationsUnavailable") : permission === "denied" ? t("settings.general.notificationsBlocked") : t("settings.general.runNotificationsHint")}>
+        <Row
+          title={t("settings.general.runNotifications")}
+          description={
+            !webNotify
+              ? desktop
+                ? t("settings.general.runNotificationsHint")
+                : t("settings.general.notificationsUnavailable")
+              : permission === "denied"
+                ? t("settings.general.notificationsBlocked")
+                : t("settings.general.runNotificationsHint")
+          }
+        >
           <Switch
-            checked={notifying && permission === "granted"}
-            disabled={!notificationsAvailable() || permission === "denied"}
+            checked={notifying && (webNotify ? permission === "granted" : desktop)}
+            disabled={webNotify ? permission === "denied" : !desktop}
             label={t("settings.general.runNotifications")}
             onChange={async (on) => {
+              if (on && webNotify && Notification.permission === "default") {
+                const next = await Notification.requestPermission();
+                setPermission(next);
+                setRunNotifications(next === "granted");
+                return;
+              }
               setRunNotifications(on);
-              if (on && Notification.permission === "default") setPermission(await Notification.requestPermission());
             }}
           />
         </Row>

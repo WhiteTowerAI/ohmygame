@@ -25,7 +25,7 @@ use std::time::Duration;
 use tauri::image::Image;
 use tauri::menu::{Menu, MenuEvent, MenuItem, PredefinedMenuItem, Submenu};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
-use tauri::webview::{NewWindowResponse, PageLoadEvent};
+use tauri::webview::{NewWindowResponse, PageLoadEvent, PermissionKind, PermissionResponse};
 use tauri::{AppHandle, Manager, Theme, Url, UserAttentionType, WebviewUrl, WebviewWindowBuilder, WindowEvent};
 
 const MAIN: &str = "main";
@@ -1102,6 +1102,44 @@ fn instance_id(identifier: &str, home: &str) -> String {
     format!("{identifier}.home{hash:016x}")
 }
 
+// compat: since 0.0.0-beta.6, remove from 0.1.0 and 2027-06-01. Clear loopback notification denials WebView2 cached before the shell granted PermissionKind::Notifications.
+#[cfg(windows)]
+fn clear_denied_loopback_notifications() {
+    let Some(data) = webview_data() else {
+        return;
+    };
+    let path = data.join("EBWebView").join("Default").join("Preferences");
+    let Ok(text) = std::fs::read_to_string(&path) else {
+        return;
+    };
+    let Ok(mut root) = serde_json::from_str::<serde_json::Value>(&text) else {
+        return;
+    };
+    let Some(entries) = root
+        .get_mut("profile")
+        .and_then(|v| v.get_mut("content_settings"))
+        .and_then(|v| v.get_mut("exceptions"))
+        .and_then(|v| v.get_mut("notifications"))
+        .and_then(|v| v.as_object_mut())
+    else {
+        return;
+    };
+    let before = entries.len();
+    entries.retain(|origin, value| {
+        let loopback_origin = origin.starts_with("http://127.0.0.1:") || origin.starts_with("http://localhost:") || origin.starts_with("http://[::1]:");
+        let denied = value.get("setting").and_then(|v| v.as_i64()) == Some(2);
+        !(loopback_origin && denied)
+    });
+    if entries.len() != before {
+        if let Ok(updated) = serde_json::to_string(&root) {
+            let tmp = path.with_extension("omg.tmp");
+            if std::fs::write(&tmp, updated).is_ok() && std::fs::rename(&tmp, &path).is_err() {
+                let _ = std::fs::remove_file(&tmp);
+            }
+        }
+    }
+}
+
 fn main() {
     let mut context = tauri::generate_context!();
     // Opening it again brings back the shell already running on the same home (from the tray too), not a second
@@ -1117,6 +1155,10 @@ fn main() {
         .menu(app_menu)
         .on_menu_event(on_app_menu)
         .on_window_event(game_view::window_event)
+        .on_permission_request(|webview, kind| match kind {
+            PermissionKind::Notifications if require_page(&webview).is_ok() => PermissionResponse::Allow,
+            _ => PermissionResponse::Default,
+        })
         .invoke_handler(tauri::generate_handler![
             game_view::game_place,
             game_view::game_remove,
@@ -1137,6 +1179,8 @@ fn main() {
             relaunch_desktop,
         ])
         .setup(|app| {
+            #[cfg(windows)]
+            clear_denied_loopback_notifications();
             game_view::keep_pointer();
             game_view::watch_escape(app.handle().clone());
             tray(app.handle())?;

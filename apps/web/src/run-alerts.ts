@@ -14,6 +14,19 @@ import { projectPath } from "./shell.tsx";
 /** Whether this browser/WebView can show Web Notifications (not plain HTTP on LAN, and not macOS WKWebView). */
 export const notificationsAvailable = () => "Notification" in window && isSecureContext;
 
+/** In the desktop shell, silently obtains notification permission for this loopback port when notifications are enabled. */
+export async function ensureShellNotifications(): Promise<NotificationPermission> {
+  if (!notificationsAvailable()) return "denied";
+  if (inShell() && runNotifications() && Notification.permission === "default") {
+    try {
+      return await Notification.requestPermission();
+    } catch {
+      return Notification.permission;
+    }
+  }
+  return Notification.permission;
+}
+
 let audio: AudioContext | undefined;
 
 /** Two soft notes, made here: no sound file to ship. */
@@ -84,6 +97,7 @@ export function watchRuns(): () => void {
   addEventListener("focus", clearHere);
   addEventListener("popstate", clearHere);
   document.addEventListener("visibilitychange", clearHere);
+  void ensureShellNotifications();
 
   const stop = onNewEvents((event) => {
     if (event.type === "chat.item") {
@@ -120,21 +134,25 @@ export function watchRuns(): () => void {
     }
     if (kind !== "question") unread.set(chat, where);
     syncBadge();
-    const canWebNotify = notificationsAvailable() && Notification.permission === "granted";
+    const canWebNotify = notificationsAvailable() && (Notification.permission === "granted" || (inShell() && Notification.permission === "default"));
     const notify = runNotifications() && canWebNotify;
     const attention = inShell() && runNotifications();
     if ((!notify && !attention && !runSound()) || !claim(event.id)) return;
     if (runSound()) chime();
     if (attention) void shellInvoke("request_attention").catch(() => {});
     if (!notify) return;
-    const body = t(`runAlerts.${kind}`);
-    const note = new Notification(name, { body, tag: chat });
-    note.onclick = () => {
-      if (inShell()) void shellInvoke("focus_window").catch(() => {});
-      window.focus();
-      if (location.pathname !== where) navigate(where);
-      note.close();
+    const showNote = () => {
+      const body = t(`runAlerts.${kind}`);
+      const note = new Notification(name, { body, tag: chat });
+      note.onclick = () => {
+        if (inShell()) void shellInvoke("focus_window").catch(() => {});
+        window.focus();
+        if (location.pathname !== where) navigate(where);
+        note.close();
+      };
     };
+    if (Notification.permission === "granted") showNote();
+    else void ensureShellNotifications().then((perm) => perm === "granted" && showNote());
   });
 
   return () => {
