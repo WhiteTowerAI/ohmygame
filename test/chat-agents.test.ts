@@ -377,21 +377,27 @@ describe.each(AGENTS)("$title", (agent) => {
     expect(readFileSync(process.env.FAKE_CODEX_TRACE!, "utf8")).toContain('"text":"Write AGENTS.md in the project folder');
   });
 
-  test("gets OhMyGame's Skill, installed plugins' and the ones for every project, but not one the project turns off", async () => {
+  test("gets OhMyGame's Skill, starred plugins' and the ones for every project, but not unstarred plugins' or one the project turns off", async () => {
     for (const name of ["glow", "muted"]) {
       mkdirSync(path.join(temp, "home/skills", name), { recursive: true });
       writeFileSync(path.join(temp, "home/skills", name, "SKILL.md"), `---\nname: ${name}\ndescription: The ${name} one\n---\nDo it.\n`);
     }
-    // An installed plugin's, as plugin_add leaves it.
-    mkdirSync(path.join(temp, "home/plugins/kit/skills/maps"), { recursive: true });
-    writeFileSync(path.join(temp, "home/plugins/kit/omg-plugin.json"), JSON.stringify({ name: "kit", version: "1.0.0", description: "Maps", skills: "./skills" }));
-    writeFileSync(path.join(temp, "home/plugins/kit/skills/maps/SKILL.md"), "---\nname: maps\ndescription: Maps from the kit\n---\nDo it.\n");
-    writeFileSync(path.join(temp, "home/plugins.json"), JSON.stringify({ version: 1, plugins: { kit: { source: "kit", version: "1.0.0", sha256: "", installedAt: "" } } }));
-    writeFileSync(path.join(project, "ohmygame.json"), JSON.stringify({ skills: { muted: false } }));
+    // Two installed plugins with Skills: only the one starred in ohmygame.json loads into this project's chat.
+    for (const [pluginName, skillName] of [["kit", "maps"], ["dormant", "unused"]] as const) {
+      mkdirSync(path.join(temp, "home/plugins", pluginName, "skills", skillName), { recursive: true });
+      writeFileSync(path.join(temp, "home/plugins", pluginName, "omg-plugin.json"), JSON.stringify({ name: pluginName, version: "1.0.0", description: "Tools", skills: "./skills" }));
+      writeFileSync(path.join(temp, "home/plugins", pluginName, "skills", skillName, "SKILL.md"), `---\nname: ${skillName}\ndescription: From ${pluginName}\n---\nDo it.\n`);
+    }
+    writeFileSync(
+      path.join(temp, "home/plugins.json"),
+      JSON.stringify({ version: 1, plugins: { kit: { source: "kit", version: "1.0.0", sha256: "", installedAt: "" }, dormant: { source: "dormant", version: "1.0.0", sha256: "", installedAt: "" } } }),
+    );
+    writeFileSync(path.join(project, "ohmygame.json"), JSON.stringify({ plugins: ["kit"], skills: { muted: false } }));
     const { commands } = (await client.run("chat_commands", { agent: agent.name })).data as { commands: { name: string }[] };
     expect(commands.map((command) => command.name)).toEqual(expect.arrayContaining([agent.skill("ohmygame"), agent.skill("glow"), agent.skill("maps")]));
     expect(commands.map((command) => command.name)).not.toContain(agent.skill("muted"));
-    // A chat's agent gets its own copies, in a folder named by the chat, without the one turned off.
+    expect(commands.map((command) => command.name)).not.toContain(agent.skill("unused"));
+    // A chat's agent gets its own copies, in a folder named by the chat, without unstarred plugin Skills or the one turned off.
     await send("hello");
     const chat = readdirSync(path.join(project, ".ohmygame/chats"))[0]!.replace(/\.jsonl$/, "");
     const copies = path.join(temp, "home/chat-skills", chat, agent.name === "claude" ? "skills" : "");

@@ -10,7 +10,7 @@ import { Type } from "typebox";
 import { type CallContext, defineEntry, type Entry } from "../core/entry.ts";
 import { EngineError } from "../core/errors.ts";
 import type { Check, EngineModule } from "../core/module.ts";
-import { chosenPlugin, findProject, projectRoot } from "../project/paths.ts";
+import { changeSettings, chosenPlugin, findProject, projectPlugins, projectPluginsFrom, projectRoot } from "../project/paths.ts";
 import { pluginTemplates, templatesOf } from "../project/templates.ts";
 import { skillsOf } from "../skills/library.ts";
 import { PROVIDERS, providerKeys, sharedProvider } from "../providers/module.ts";
@@ -82,6 +82,20 @@ interface Loaded {
  * company's models. They count as installed from the start (`plugin list --all`), and nothing removes them.
  */
 const comesInstalled = (manifest: Manifest) => Boolean(manifest.agents?.length) || PROVIDERS.some((provider) => provider.plugin?.name === manifest.name);
+
+const TOOL_CATEGORIES = new Set(["engine", "art", "3d", "audio", "video", "design", "story", "templates", "testing", "publishing", "online", "workflow", "integration", "theme", "learning"]);
+
+/** Whether a plugin is a project tool, panel, or engine (rather than a global coding agent or AI model service). */
+function isProjectTool(manifest: Manifest | undefined, provides: readonly string[] = []): boolean {
+  if (!manifest) return true;
+  if (manifest.pages?.some((page) => page.place === "project") || manifest.skills || manifest.templates || manifest.web) return true;
+  const categories = manifest.categories ?? [];
+  if (categories.includes("engine")) return true;
+  if (manifest.agents?.length || categories.includes("agent")) return false;
+  if (provides.length || categories.includes("gateway")) return false;
+  if (Object.keys(manifest.secrets).length && !categories.some((category) => TOOL_CATEGORIES.has(category))) return false;
+  return true;
+}
 
 /** A plugin's pages as the web UI places them, without their files. */
 const pagesOf = (manifest: Manifest) => (manifest.pages ?? []).map(({ file: _file, ...page }) => page);
@@ -625,7 +639,7 @@ export function pluginsModule(): EngineModule {
       return { text: lines.join("\n"), data: { name: manifest.name, version: manifest.version, entries: result.entries, problems: result.problems, missingKeys: missing } };
     };
 
-    const pageFiles = pluginPages({ plugin: (name) => { const current = loaded.get(name); return current && { manifest: current.manifest, folder: path.join(folder, name) }; }, dataOf, files });
+    const pageFiles = pluginPages({ home, plugin: (name) => { const current = loaded.get(name); return current && { manifest: current.manifest, folder: path.join(folder, name) }; }, dataOf, files, publish });
     catalog.register(...pageFiles.entries);
     onRelease((project) => {
       for (const each of loaded.values()) each.process?.release(project);
@@ -669,7 +683,7 @@ export function pluginsModule(): EngineModule {
               text: [
                 describe(manifest, staged.source, earlier),
                 ...(templates.length ? [`Templates: ${templates.map((template) => template.name).join(", ")} (omg new <folder> --template <name>)`] : []),
-                ...(skills.length ? [`Skills every chat's agent gets: ${skills.join(", ")}`] : []),
+                ...(skills.length ? [`Skills for projects using it: ${skills.join(", ")}`] : []),
               ].join("\n"),
               data: {
                 name: manifest.name,
@@ -1055,8 +1069,11 @@ export function pluginsModule(): EngineModule {
         risk: "read",
         scope: "global",
         input: Type.Object({ all: Type.Optional(Type.Boolean({ description: "Also list the plugins that come with OhMyGame: the agents and model services, part of it, as installed (builtIn), the others as available" })) }),
-        run: async (input) => {
+        run: async (input, context) => {
           await refreshWindowsPath();
+          const project = context.cwd ? await findProject(context.cwd) : undefined;
+          const starred = project ? projectPlugins(project) : [];
+          const starredSet = new Set(starred);
           const state = await readState();
           const setKeys = readKeys();
           const templates = await pluginTemplates(home);
@@ -1099,12 +1116,15 @@ export function pluginsModule(): EngineModule {
             const update = offered && newer(offered, installed.version) ? offered : undefined;
             const secrets = manifest ? Object.keys(manifest.secrets) : [];
             const errorCount = errorCountOf(name);
+            const effectiveManifest = manifest ?? (installed.source === name ? shippedManifests.get(name) : undefined);
             return {
               name,
               version: installed.version,
               source: installed.source,
               ...(installed.dev ? { dev: true } : {}),
               ...(installed.disabled ? { disabled: true } : {}),
+              ...(starredSet.has(name) ? { starred: true } : {}),
+              ...(isProjectTool(effectiveManifest, provides) ? { projectTool: true } : {}),
               ...(update ? { update } : {}),
               ...(manifest ? { description: manifest.description, programs: Object.keys(manifest.programs), ...(!installed.disabled && manifest.pages ? { pages: pagesOf(manifest) } : {}) } : {}),
               ...((own, shippedOne) => ({
@@ -1178,11 +1198,19 @@ export function pluginsModule(): EngineModule {
                   ...(manifest.pages ? { pages: pagesOf(manifest) } : {}),
                   ...(manifest.categories ? { categories: manifest.categories } : {}),
                   ...(manifest.try ? { try: manifest.try } : {}),
+                  ...(starredSet.has(manifest.name) ? { starred: true } : {}),
+                  ...(isProjectTool(manifest) ? { projectTool: true } : {}),
                   ...(await iconOf(folder, manifest).then((icon) => (icon ? { icon } : {}))),
                 })),
             )
             : undefined;
-          const extra = available ? { available } : {};
+          const extra = { ...(available ? { available } : {}), ...(project ? { project, starred } : {}) };
+          const missingStarred = project ? starred.filter((name) => !state.plugins[name]) : [];
+          const disabledStarred = project ? starred.filter((name) => state.plugins[name]?.disabled) : [];
+          const starredNotes = [
+            ...(missingStarred.length ? [`Starred in ${path.basename(project!)} (not installed): ${missingStarred.join(", ")} (omg plugin add <name>)`] : []),
+            ...(disabledStarred.length ? [`Starred in ${path.basename(project!)} (disabled): ${disabledStarred.join(", ")} (omg plugin enable <name>)`] : []),
+          ];
           const offered = (available ?? []).map((plugin) => {
             const needs = [...Object.keys(plugin.keyNotes), ...plugin.programs.map((program) => `${program.name}${program.found ? "" : " (not found)"}`)];
             return `  ${plugin.name}  ${wordsIn(plugin.description)}${needs.length ? `  needs ${needs.join(", ")}` : ""}`;
@@ -1190,14 +1218,14 @@ export function pluginsModule(): EngineModule {
           const offer = offered.length ? ["", "Come with OhMyGame (omg plugin add <name>):", ...offered] : [];
           if (!plugins.length)
             return {
-              text: [input.all ? "No plugins installed." : "No plugins installed. omg plugin list --all lists the ones that come with OhMyGame; omg plugin add <name | folder | owner/repo> installs one.", ...offer].join("\n"),
+              text: [input.all ? "No plugins installed." : "No plugins installed. omg plugin list --all lists the ones that come with OhMyGame; omg plugin add <name | folder | owner/repo> installs one.", ...(starredNotes.length ? ["", ...starredNotes] : []), ...offer].join("\n"),
               data: { plugins, ...extra },
             };
           const unsetOf = (plugin: { keys: Record<string, boolean> }) => Object.entries(plugin.keys).filter(([, set]) => !set).map(([key]) => key);
           const lines = installedRows.map((plugin) => {
             const unset = unsetOf(plugin);
             return [
-              `${plugin.name} ${plugin.version}  ${plugin.entries.length} entr${plugin.entries.length === 1 ? "y" : "ies"}${plugin.templates.length ? `, ${plugin.templates.length} template${plugin.templates.length === 1 ? "" : "s"}` : ""}${plugin.skills.length ? `, ${plugin.skills.length} Skill${plugin.skills.length === 1 ? "" : "s"}` : ""}${plugin.pages?.length ? `, ${plugin.pages.length} page${plugin.pages.length === 1 ? "" : "s"}` : ""}${unset.length ? `  needs ${unset.join(", ")}` : ""}`,
+              `${plugin.name} ${plugin.version}${plugin.starred ? "  ★" : ""}  ${plugin.entries.length} entr${plugin.entries.length === 1 ? "y" : "ies"}${plugin.templates.length ? `, ${plugin.templates.length} template${plugin.templates.length === 1 ? "" : "s"}` : ""}${plugin.skills.length ? `, ${plugin.skills.length} Skill${plugin.skills.length === 1 ? "" : "s"}` : ""}${plugin.pages?.length ? `, ${plugin.pages.length} page${plugin.pages.length === 1 ? "" : "s"}` : ""}${unset.length ? `  needs ${unset.join(", ")}` : ""}`,
               ...(plugin.description ? [`  ${wordsIn(plugin.description)}`] : []),
               ...(plugin.dev ? [`  linked from ${plugin.source} (omg plugin dev)`] : []),
               ...(plugin.update ? [`  ${plugin.update} ${plugin.source.startsWith("market:") || !shipped.has(plugin.name) ? "is in the plugin index" : "comes with this OhMyGame"}: omg plugin update ${plugin.name}`] : []),
@@ -1205,7 +1233,7 @@ export function pluginsModule(): EngineModule {
             ].join("\n");
           });
           const ready = builtIns.map((plugin) => `  ${plugin.name} ${plugin.version}${unsetOf(plugin).length ? `  needs ${unsetOf(plugin).join(", ")} (omg provider key)` : ""}`);
-          return { text: [...lines, ...(ready.length ? [...(lines.length ? [""] : []), "Part of OhMyGame:", ...ready] : []), ...offer].join("\n"), data: { plugins, ...extra } };
+          return { text: [...lines, ...(starredNotes.length ? ["", ...starredNotes] : []), ...(ready.length ? [...(lines.length ? [""] : []), "Part of OhMyGame:", ...ready] : []), ...offer].join("\n"), data: { plugins, ...extra } };
         },
       }),
       defineEntry({
@@ -1339,6 +1367,48 @@ export function pluginsModule(): EngineModule {
           publish("plugin.changed", { name: input.name, enabled: false });
           return { text: `Disabled ${input.name}. Its files, data, and keys were kept.`, data: { name: input.name, enabled: false } };
         }),
+      }),
+      defineEntry({
+        name: "plugin_star",
+        command: ["plugin", "star"],
+        agents: false,
+        summary: "Star or unstar a plugin for this project in ohmygame.json",
+        description: "Starred plugins show at the top of this project's + panel menu and @ mentions, activate their bundled Skills and agent context here, and prompt to install when the project opens on another computer.",
+        risk: "write",
+        scope: "project",
+        positional: ["name"],
+        input: Type.Object({
+          name: Type.String({ minLength: 1 }),
+          starred: Type.Boolean({ default: true, description: "Use --no-starred to remove the star from this project" }),
+        }),
+        run: async (input, context) => {
+          const root = context.cwd ? await findProject(context.cwd) : undefined;
+          if (!root) throw new EngineError("not_found", "Not inside a project.", { next: "cd into a project folder" });
+          if (!PLUGIN_NAME.test(input.name) || input.name.length > 40) throw new EngineError("invalid_input", `Invalid plugin name: ${input.name}`);
+          if (input.starred) {
+            const current = loaded.get(input.name);
+            const manifest = current?.manifest ?? (await readManifest(path.join(folder, input.name)).catch(() => undefined)) ?? (await bundledPlugins()).find((each) => each.manifest.name === input.name)?.manifest;
+            const provides = (current?.entries ?? []).flatMap((entry) => {
+              const made = catalog.get(entry)?.descriptor.provides;
+              return made ? [made] : [];
+            });
+            if (manifest && (!isProjectTool(manifest, provides) || comesInstalled(manifest))) {
+              throw new EngineError("invalid_input", `${input.name} is an AI model or coding agent plugin available across all projects; choose project models with omg project models instead.`);
+            }
+          }
+          let next: string[] = [];
+          await changeSettings(root, (settings) => {
+            const existing = projectPluginsFrom(settings);
+            next = input.starred ? (existing.includes(input.name) ? existing : [...existing, input.name]) : existing.filter((name) => name !== input.name);
+            if (next.length) settings.plugins = next;
+            else delete settings.plugins;
+          });
+          publish("project.plugins", { project: root, plugins: next });
+          return {
+            text: input.starred ? `Starred ${input.name} in ${path.basename(root)}.` : `Unstarred ${input.name} in ${path.basename(root)}.`,
+            data: { name: input.name, starred: input.starred, plugins: next, root },
+          };
+        },
       }),
       defineEntry({
         name: "plugin_logs",
@@ -1525,6 +1595,7 @@ export function pluginsModule(): EngineModule {
       async stop() {
         for (const watcher of watchers.values()) watcher.close();
         for (const current of loaded.values()) current.process?.stop();
+        pageFiles.stop();
       },
     };
   };

@@ -4,9 +4,9 @@
 // side with nothing in it yet; the layout is plain data, kept for each project. On a phone the panels share one area.
 import { type CSSProperties, type DragEvent, type PointerEvent as ReactPointerEvent, type ReactNode, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { ChatSquare, Code2, FileText, GalleryWide, Gamepad2, Globe2, ICON_SIZES, Image, Maximize, Minimize, Plug, Plus, Running, X, type IconComponent } from "../icons.ts";
+import { ChatSquare, ChevronDown, ChevronRight, Code2, FileText, GalleryWide, Gamepad2, Globe2, ICON_SIZES, Image, Maximize, Minimize, Plug, Plus, Running, Search, Star, StarBold, X, type IconComponent } from "../icons.ts";
 import { t } from "../i18n.ts";
-import { ContextMenu, DropdownMenu, Empty, IconButton, type MenuEntry } from "../ui/index.ts";
+import { ContextMenu, DropdownMenu, Empty, IconButton, Popover, type MenuEntry } from "../ui/index.ts";
 import { keepChoice } from "../choices.ts";
 
 export type BuiltIn = "chat" | "game" | "canvas" | "design" | "playtest" | "assets" | "files" | "browser" | "plugin";
@@ -25,6 +25,8 @@ export interface PanelDef {
   toolbar?: ReactNode;
   /** Where it opens when it isn't in the layout, where that isn't homeOf's. */
   home?: AreaId;
+  /** Plugin name when this panel belongs to an installed plugin (`plugin:<name>:<page>`). */
+  plugin?: string;
   /** Keep the panel mounted while closed (e.g. unsent chat attachments, canvas undo history, or an active recording). */
   keepMounted?: boolean;
   content: () => ReactNode;
@@ -68,7 +70,7 @@ function pluginIcon(src: string): IconComponent {
 
 /** A plugin's project page as a panel (`plugin:<name>:<page>`), under its title, with the plugin's icon (or a plug). */
 export function pluginPanel(page: { plugin: string; id: string; title: string; icon?: string; area?: AreaId }, content: () => ReactNode): PanelDef {
-  return { id: `plugin:${page.plugin}:${page.id}`, title: page.title, icon: page.icon ? pluginIcon(page.icon) : Plug, ...(page.area ? { home: page.area } : {}), keepMounted: true, content };
+  return { id: `plugin:${page.plugin}:${page.id}`, plugin: page.plugin, title: page.title, icon: page.icon ? pluginIcon(page.icon) : Plug, ...(page.area ? { home: page.area } : {}), content };
 }
 
 /** The plugin and page a plugin panel's id names; its title is the plugin's name until the pages are listed. */
@@ -178,13 +180,16 @@ export function loadLayout(project: string, fallback: Layout, made = false): Lay
   if (own) return own;
   const latest = readLayout(LATEST_KEY);
   // A plugin project's layout isn't a game's, nor a game's a plugin project's: without its Plugin panel it is
-  // the chat alone.
+  // the chat alone. Plugin panels opened in another project never bleed into a new project's initial workspace.
   if (!latest || fallback.center.active === "plugin" || AREAS.some((area) => latest[area].panels.includes("plugin"))) return fallback;
   return Object.fromEntries(
     AREAS.map((area) => {
-      const panels: PanelId[] = latest[area].panels;
+      const stripped = latest[area].panels.filter((id) => !isPluginPanel(id));
+      const panels: PanelId[] = area === "center" && !stripped.length ? fallback.center.panels : stripped;
       const front = fallback[area].active;
-      return [area, { ...latest[area], panels, active: front && panels.includes(front) ? front : panels[0] }];
+      const prevActive = latest[area].active;
+      const active = front && panels.includes(front) ? front : prevActive && panels.includes(prevActive) ? prevActive : panels[0];
+      return [area, { ...latest[area], panels, ...(active ? { active } : {}) }];
     }),
   ) as Layout;
 }
@@ -252,6 +257,165 @@ const areaLabel = (area: AreaId) => t(`panels.area.${area}`);
 /** On a phone, the panels in one area: the game first, then the chat, then the rest as the layout has them. */
 const PHONE_ORDER: PanelId[] = ["game", "chat", "canvas"];
 
+/** `+` menu on a dock tab bar: built-in panels fixed on top, starred project plugins directly below, and remaining plugin panels folded with search and inline starring. */
+function DockAddPicker({
+  closed,
+  starredPlugins,
+  onToggleStar,
+  onPick,
+}: {
+  closed: readonly PanelDef[];
+  starredPlugins?: ReadonlySet<string>;
+  onToggleStar?: (plugin: string, starred: boolean) => void;
+  onPick: (id: PanelId) => void;
+}) {
+  const [open, setOpen] = useState(false);
+  const [expanded, setExpanded] = useState(false);
+  const [query, setQuery] = useState("");
+  const triggerRef = useRef<HTMLButtonElement>(null);
+  const searchRef = useRef<HTMLInputElement>(null);
+
+  const builtInClosed = closed.filter((panel) => !panel.plugin);
+  const pluginClosed = closed.filter((panel) => Boolean(panel.plugin));
+
+  useEffect(() => {
+    if (expanded) searchRef.current?.focus();
+  }, [expanded]);
+
+  if (!pluginClosed.length) {
+    return (
+      <DropdownMenu
+        placement="bottom-end"
+        items={builtInClosed.map(({ id, title, icon: Icon }) => ({ label: title, icon: <Icon size="md" />, onSelect: () => onPick(id) }))}
+        trigger={(props) => (
+          <IconButton {...props} size="sm" className="dock-add" label={t("panels.add")}>
+            <Plus size="md" />
+          </IconButton>
+        )}
+      />
+    );
+  }
+
+  const closePicker = () => {
+    setOpen(false);
+    setExpanded(false);
+    setQuery("");
+  };
+
+  const select = (id: PanelId) => {
+    closePicker();
+    onPick(id);
+  };
+
+  const starredClosed = pluginClosed.filter((panel) => starredPlugins?.has(panel.plugin!));
+  const otherClosed = pluginClosed.filter((panel) => !starredPlugins?.has(panel.plugin!));
+  const shouldCollapse = otherClosed.length > 0 && (starredClosed.length > 0 || pluginClosed.length > 2);
+  const searching = query.trim().toLowerCase();
+  const showSearch = (!shouldCollapse || expanded) && pluginClosed.length > 4;
+  const shownMore = searching
+    ? pluginClosed.filter((panel) => `${panel.title} ${panel.plugin ?? ""}`.toLowerCase().includes(searching))
+    : otherClosed;
+
+  const pluginRow = (panel: PanelDef) => {
+    const { id, title, icon: Icon, plugin } = panel;
+    const starred = Boolean(plugin && starredPlugins?.has(plugin));
+    return (
+      <div key={id} className="dock-picker-row">
+        <button type="button" className="ui-menu-item dock-picker-open" onClick={() => select(id)}>
+          <span className="ui-menu-icon" aria-hidden="true">
+            <Icon size="md" />
+          </span>
+          <span className="ui-menu-label">{title}</span>
+        </button>
+        {plugin && onToggleStar ? (
+          <button
+            type="button"
+            className={`dock-picker-star${starred ? " is-starred" : ""}`}
+            aria-label={t(starred ? "projectPlugins.unstar" : "projectPlugins.star", { name: title })}
+            aria-pressed={starred}
+            title={t(starred ? "projectPlugins.unstar" : "projectPlugins.star", { name: title })}
+            onClick={(event) => {
+              event.stopPropagation();
+              onToggleStar(plugin, !starred);
+            }}
+          >
+            {starred ? <StarBold size="sm" /> : <Star size="sm" />}
+          </button>
+        ) : null}
+      </div>
+    );
+  };
+
+  return (
+    <>
+      <IconButton
+        ref={triggerRef}
+        size="sm"
+        className="dock-add"
+        label={t("panels.add")}
+        aria-haspopup="dialog"
+        aria-expanded={open}
+        onClick={() => (open ? closePicker() : setOpen(true))}
+      >
+        <Plus size="md" />
+      </IconButton>
+      <Popover open={open} onClose={closePicker} anchor={triggerRef} placement="bottom-end" className="ui-popover-menu dock-picker" label={t("panels.add")}>
+        <div className="ui-menu">
+          {!searching &&
+            builtInClosed.map(({ id, title, icon: Icon }) => (
+              <button key={id} type="button" className="ui-menu-item" onClick={() => select(id)}>
+                <span className="ui-menu-icon" aria-hidden="true">
+                  <Icon size="md" />
+                </span>
+                <span className="ui-menu-label">{title}</span>
+              </button>
+            ))}
+          {!searching && builtInClosed.length > 0 ? <div className="ui-menu-separator" role="separator" /> : null}
+          {!searching ? starredClosed.map(pluginRow) : null}
+          {shouldCollapse && !expanded ? (
+            <button type="button" className="ui-menu-item dock-picker-more" onClick={() => setExpanded(true)}>
+              <span className="ui-menu-icon" aria-hidden="true">
+                <Plug size="md" />
+              </span>
+              <span className="ui-menu-label">{t("panels.morePlugins")}</span>
+              <span className="dock-picker-count">{otherClosed.length}</span>
+              <ChevronRight size="xs" aria-hidden="true" />
+            </button>
+          ) : (
+            <>
+              {shouldCollapse && expanded && !showSearch ? (
+                <button type="button" className="ui-menu-item dock-picker-more is-open" onClick={() => setExpanded(false)}>
+                  <span className="ui-menu-icon" aria-hidden="true">
+                    <Plug size="md" />
+                  </span>
+                  <span className="ui-menu-label">{t("panels.fewerPlugins")}</span>
+                  <ChevronDown size="xs" aria-hidden="true" />
+                </button>
+              ) : null}
+              {showSearch ? (
+                <div className="dock-picker-search">
+                  <Search size="sm" aria-hidden="true" />
+                  <input
+                    ref={searchRef}
+                    type="search"
+                    value={query}
+                    onChange={(event) => setQuery(event.target.value)}
+                    placeholder={t("panels.searchPlugins")}
+                    aria-label={t("panels.searchPlugins")}
+                  />
+                </div>
+              ) : null}
+              <div className="dock-picker-list">
+                {shownMore.length ? shownMore.map(pluginRow) : <div className="dock-picker-empty">{t("plugins.noMatches")}</div>}
+              </div>
+            </>
+          )}
+        </div>
+      </Popover>
+    </>
+  );
+}
+
 export function Dock({
   layout,
   panels,
@@ -262,6 +426,8 @@ export function Dock({
   phone,
   phoneActive,
   onPhoneSelect,
+  starredPlugins,
+  onToggleStar,
 }: {
   layout: Layout;
   /** Every panel there is; ids in the layout without one are skipped. */
@@ -275,6 +441,8 @@ export function Dock({
   phone: boolean;
   phoneActive: PanelId;
   onPhoneSelect: (id: PanelId) => void;
+  starredPlugins?: ReadonlySet<string>;
+  onToggleStar?: (plugin: string, starred: boolean) => void;
 }) {
   const root = useRef<HTMLDivElement>(null);
   const parking = useParking();
@@ -455,14 +623,11 @@ export function Dock({
             })}
           </div>
           {closed.length ? (
-            <DropdownMenu
-              placement="bottom-end"
-              items={closed.map(({ id, title, icon: Icon }) => ({ label: title, icon: <Icon size="md" />, onSelect: () => add(id, area) }))}
-              trigger={(props) => (
-                <IconButton {...props} size="sm" className="dock-add" label={t("panels.add")}>
-                  <Plus size="md" />
-                </IconButton>
-              )}
+            <DockAddPicker
+              closed={closed}
+              starredPlugins={starredPlugins}
+              onToggleStar={onToggleStar}
+              onPick={(id) => add(id, area)}
             />
           ) : null}
           {/* There even when empty: it takes the room, so Maximize stays at the end, as OhMyGame's. */}

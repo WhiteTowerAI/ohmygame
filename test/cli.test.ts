@@ -1784,12 +1784,18 @@ describe("with the engine", () => {
       expect(there("plugin", "add", plugin, "--yes").code).toBe(0);
       expect(there("plugin", "list")).toMatchObject({ code: 0, stdout: expect.stringContaining("stock 0.1.0  2 entries\n  Pictures for games") });
       expect(there("chat", "start").code).toBe(0);
-      expect(there("chat", "instructions").stdout).toContain("Installed plugins: stock (add, search — Pictures for games)");
+      // Unstarred in this project: listed by bare name only; starring expands its commands and description for this project.
+      expect(there("chat", "instructions").stdout).toContain("Installed plugins: stock. Run `omg <plugin>` for details");
+      expect(there("plugin", "star", "stock")).toMatchObject({ code: 0, stdout: expect.stringContaining("Starred stock") });
+      expect(there("plugin", "list")).toMatchObject({ code: 0, stdout: expect.stringContaining("stock 0.1.0  ★  2 entries") });
+      expect(there("chat", "instructions").stdout).toContain("Project plugins: stock (add, search — Pictures for games)");
       expect(there("stock", "search", "--query", "red")).toMatchObject({ code: 0, stdout: expect.stringContaining("ship-1  red ship, by Ada, CC BY 4.0") });
       expect(existsSync(path.join(game, "CREDITS.md"))).toBe(false);
       expect(there("stock", "add", "ship-1")).toMatchObject({ code: 0, stdout: expect.stringContaining("Added Ship.png") });
       expect(readFileSync(path.join(game, "CREDITS.md"), "utf8")).toContain("- `.ohmygame/media/plugins/stock/Ship.png`: Ship.png by Ada, CC BY 4.0, <https://example.com/ship>");
       expect(there("project", "assets").stdout).toContain("Ship.png");
+      expect(there("plugin", "star", "stock", "--no-starred").code).toBe(0);
+      expect(readFileSync(path.join(game, "ohmygame.json"), "utf8").trim()).toBe("{}");
     } finally {
       there("stop", "--no-start");
     }

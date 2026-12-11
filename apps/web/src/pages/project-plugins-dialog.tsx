@@ -1,0 +1,375 @@
+// Project Plugins dialog and workspace hook: star plugins used in a project (`ohmygame.json` `plugins`,
+// `omg plugin star <name> [--no-starred]`), and one-click install or enable any missing/disabled starred plugins.
+import { ConfirmRequired } from "@omg/client";
+import { useCallback, useEffect, useMemo, useState } from "react";
+import { navigate } from "../app.tsx";
+import { engine, isLocal, onNewEvents, onResync, type Project, projectClient } from "../engine.ts";
+import { t, type Words, wordsIn } from "../i18n.ts";
+import { Search, Star, StarBold } from "../icons.ts";
+import { Alert, Button, Dialog, Empty, Loading, useConfirm, useToast } from "../ui/index.ts";
+import { PluginTile } from "./plugins.tsx";
+
+interface ListedPlugin {
+  name: string;
+  displayName?: Words;
+  description?: Words;
+  icon?: string;
+  disabled?: boolean;
+  builtIn?: boolean;
+  starred?: boolean;
+  projectTool?: boolean;
+}
+
+interface AvailablePlugin {
+  name: string;
+  source?: string;
+  displayName?: Words;
+  description?: Words;
+  icon?: string;
+  projectTool?: boolean;
+}
+
+interface MarketPlugin {
+  id: string;
+  name: string;
+  displayName?: Words;
+  description?: Words;
+  icon?: string;
+}
+
+const failure = (cause: unknown) => (cause as { body?: { message?: string } }).body?.message ?? (cause instanceof Error ? cause.message : String(cause));
+const titleOf = (plugin: { name: string; displayName?: Words }) => (plugin.displayName ? wordsIn(plugin.displayName) : plugin.name);
+
+const EMPTY_SET: ReadonlySet<string> = new Set();
+
+/** Live starred-plugin state for `root`, shared by the workspace `+` panel picker and missing-plugin banner. */
+export function useProjectPlugins(root: string, active = true) {
+  const [state, setState] = useState<{ starred: string[]; missing: string[]; disabled: string[] }>({ starred: [], missing: [], disabled: [] });
+  const toast = useToast();
+
+  const load = useCallback(async () => {
+    if (!active) return;
+    try {
+      const result = await projectClient(root).run("plugin_list", {});
+      const data = result.data as { plugins: ListedPlugin[]; starred?: string[] };
+      const starred = data.starred ?? [];
+      const byName = new Map(data.plugins.map((plugin) => [plugin.name, plugin]));
+      const missing = starred.filter((name) => !byName.has(name));
+      const disabled = starred.filter((name) => byName.get(name)?.disabled);
+      setState({ starred, missing, disabled });
+    } catch {
+      // Keep last known state on transient failures.
+    }
+  }, [root, active]);
+
+  useEffect(() => {
+    void load();
+  }, [load]);
+
+  useEffect(() => {
+    if (!active) return;
+    const stopEvents = onNewEvents((event) => {
+      if (event.type === "plugin.changed") void load();
+      if (event.type === "project.plugins" && (event.data as { project?: string }).project === root) void load();
+    });
+    const stopResync = onResync(() => void load());
+    return () => {
+      stopEvents();
+      stopResync();
+    };
+  }, [root, active, load]);
+
+  const toggleStar = useCallback(
+    async (name: string, nextStarred: boolean) => {
+      setState((prev) => {
+        const starred = nextStarred ? (prev.starred.includes(name) ? prev.starred : [...prev.starred, name]) : prev.starred.filter((each) => each !== name);
+        return {
+          starred,
+          missing: nextStarred ? prev.missing : prev.missing.filter((each) => each !== name),
+          disabled: nextStarred ? prev.disabled : prev.disabled.filter((each) => each !== name),
+        };
+      });
+      try {
+        await projectClient(root).run("plugin_star", { name, starred: nextStarred }, { yes: true });
+      } catch (cause) {
+        toast({ title: failure(cause), tone: "danger" });
+        void load();
+      }
+    },
+    [root, load, toast],
+  );
+
+  const starredSet = useMemo(() => (state.starred.length ? new Set(state.starred) : EMPTY_SET), [state.starred]);
+  return { starred: starredSet, missing: state.missing, disabled: state.disabled, toggleStar };
+}
+
+export function ProjectPluginsDialog({ project, onClose }: { project: Project; onClose: () => void }) {
+  const [plugins, setPlugins] = useState<ListedPlugin[]>();
+  const [available, setAvailable] = useState<AvailablePlugin[]>([]);
+  const [market, setMarket] = useState<MarketPlugin[]>([]);
+  const [starred, setStarred] = useState<string[]>([]);
+  const [query, setQuery] = useState("");
+  const [pending, setPending] = useState<string>();
+  const [failed, setFailed] = useState<string>();
+  const [confirm, confirmDialog] = useConfirm();
+
+  const load = useCallback(async () => {
+    try {
+      const result = await projectClient(project.root).run("plugin_list", { all: true });
+      const data = result.data as { plugins: ListedPlugin[]; available?: AvailablePlugin[]; starred?: string[] };
+      const nextStarred = data.starred ?? [];
+      const installedNames = new Set(data.plugins.map((plugin) => plugin.name));
+      const bundledNames = new Set((data.available ?? []).map((plugin) => plugin.name));
+      setPlugins(data.plugins);
+      setAvailable(data.available ?? []);
+      setStarred(nextStarred);
+      setFailed(undefined);
+      if (nextStarred.some((name) => !installedNames.has(name) && !bundledNames.has(name))) {
+        engine
+          .run("plugin_market", {})
+          .then((res) => setMarket((res.data as { plugins?: MarketPlugin[] }).plugins ?? []))
+          .catch(() => {});
+      }
+    } catch (cause) {
+      setFailed(failure(cause));
+    }
+  }, [project.root]);
+
+  useEffect(() => {
+    void load();
+  }, [load]);
+
+  useEffect(
+    () =>
+      onNewEvents((event) => {
+        if (event.type === "plugin.changed") void load();
+        if (event.type === "project.plugins" && (event.data as { project?: string }).project === project.root) void load();
+      }),
+    [project.root, load],
+  );
+
+  const toggle = async (name: string, nextStarred: boolean) => {
+    setPending(name);
+    setFailed(undefined);
+    try {
+      await projectClient(project.root).run("plugin_star", { name, starred: nextStarred }, { yes: true });
+      await load();
+    } catch (cause) {
+      setFailed(failure(cause));
+    }
+    setPending(undefined);
+  };
+
+  const enablePlugin = async (name: string) => {
+    setPending(name);
+    setFailed(undefined);
+    try {
+      await engine.run("plugin_enable", { name, enabled: true }, { yes: true });
+      await load();
+    } catch (cause) {
+      setFailed(failure(cause));
+    }
+    setPending(undefined);
+  };
+
+  const installPlugin = async (name: string, source: string, label: string) => {
+    setPending(name);
+    setFailed(undefined);
+    try {
+      await engine.run("plugin_add", { source });
+      await load();
+    } catch (cause) {
+      if (cause instanceof ConfirmRequired) {
+        const ok = await confirm({ title: label, description: cause.confirm.text, confirmLabel: t("projectPlugins.install") });
+        if (ok) {
+          try {
+            await engine.run("plugin_add", { source }, { yes: true });
+            await load();
+          } catch (inner) {
+            setFailed(failure(inner));
+          }
+        }
+      } else {
+        setFailed(failure(cause));
+      }
+    }
+    setPending(undefined);
+  };
+
+  const openPlugin = (name: string) => {
+    onClose();
+    navigate(`/plugins/${encodeURIComponent(name)}`);
+  };
+
+  const starredSet = new Set(starred);
+  const installedByName = new Map((plugins ?? []).filter((plugin) => !plugin.builtIn).map((plugin) => [plugin.name, plugin]));
+  const availableByName = new Map(available.map((plugin) => [plugin.name, plugin]));
+  const marketByName = new Map<string, MarketPlugin>();
+  for (const item of market) {
+    if (!marketByName.has(item.name) || item.id.startsWith("ohmygame/")) marketByName.set(item.name, item);
+  }
+
+  interface NeededPlugin {
+    kind: "disabled" | "missing";
+    name: string;
+    title: string;
+    icon?: string;
+    source?: string;
+  }
+
+  const needed: NeededPlugin[] = plugins
+    ? starred.flatMap((name): NeededPlugin[] => {
+        const installed = installedByName.get(name);
+        if (installed && !installed.disabled) return [];
+        if (installed?.disabled) return [{ kind: "disabled" as const, name, title: titleOf(installed), icon: installed.icon }];
+        const bundled = availableByName.get(name);
+        if (bundled) return [{ kind: "missing" as const, name, title: titleOf(bundled), icon: bundled.icon, source: bundled.source ?? bundled.name }];
+        const indexed = marketByName.get(name);
+        if (indexed) return [{ kind: "missing" as const, name, title: titleOf(indexed), icon: indexed.icon, source: indexed.id }];
+        return [{ kind: "missing" as const, name, title: name }];
+      })
+    : [];
+
+  const toolPlugins = (plugins ?? []).filter((plugin) => !plugin.builtIn && !plugin.disabled && (plugin.projectTool || starredSet.has(plugin.name)));
+  const starredRows = toolPlugins.filter((plugin) => starredSet.has(plugin.name));
+  const unstarredRows = toolPlugins.filter((plugin) => !starredSet.has(plugin.name));
+  const lowered = query.trim().toLowerCase();
+  const filteredUnstarred = lowered
+    ? unstarredRows.filter((plugin) => `${plugin.name} ${titleOf(plugin)} ${plugin.description ? wordsIn(plugin.description) : ""}`.toLowerCase().includes(lowered))
+    : unstarredRows;
+
+  const starButton = (name: string, label: string, isStarred: boolean) => (
+    <button
+      type="button"
+      className={`project-plugin-star${isStarred ? " is-starred" : ""}`}
+      disabled={pending !== undefined}
+      aria-label={t(isStarred ? "projectPlugins.unstar" : "projectPlugins.star", { name: label })}
+      aria-pressed={isStarred}
+      title={t(isStarred ? "projectPlugins.unstar" : "projectPlugins.star", { name: label })}
+      onClick={() => void toggle(name, !isStarred)}
+    >
+      {isStarred ? <StarBold size="md" /> : <Star size="md" />}
+    </button>
+  );
+
+  const pluginRow = (plugin: ListedPlugin, isStarred: boolean) => {
+    const label = titleOf(plugin);
+    const meta = plugin.description ? wordsIn(plugin.description) : plugin.name;
+    return (
+      <div key={plugin.name} className="project-skill-row">
+        <button type="button" className="project-skill-open" onClick={() => openPlugin(plugin.name)}>
+          <PluginTile name={plugin.name} icon={plugin.icon} />
+          <span className="project-skill-text">
+            <strong>{label}</strong>
+            <small>{meta}</small>
+          </span>
+        </button>
+        {starButton(plugin.name, label, isStarred)}
+      </div>
+    );
+  };
+
+  return (
+    <>
+      <Dialog
+        open
+        size="md"
+        title={t("projectPlugins.title")}
+        description={t("projectPlugins.hint")}
+        onClose={onClose}
+        footer={
+          <div className="project-skills-footer">
+            <span className="project-skills-count">{plugins ? t("projectPlugins.count", { count: starred.length }) : ""}</span>
+            <div className="project-skills-actions">
+              <Button
+                variant="ghost"
+                onClick={() => {
+                  onClose();
+                  navigate("/plugins");
+                }}
+              >
+                {t("projectPlugins.manage")}
+              </Button>
+              <Button onClick={onClose}>{t("common.close")}</Button>
+            </div>
+          </div>
+        }
+      >
+        <div className="project-skills-body">
+          {failed ? <Alert tone="danger" title={failed} /> : null}
+          {!plugins && !failed ? <Loading /> : null}
+          {plugins && !needed.length && !toolPlugins.length ? (
+            <Empty
+              title={t("projectPlugins.empty")}
+              action={
+                <Button
+                  onClick={() => {
+                    onClose();
+                    navigate("/plugins");
+                  }}
+                >
+                  {t("projectPlugins.discover")}
+                </Button>
+              }
+            />
+          ) : null}
+          {needed.length ? (
+            <section className="project-skills-section" aria-label={t("projectPlugins.needed")}>
+              <h3>{t("projectPlugins.needed")}</h3>
+              <div className="project-skills-list">
+                {needed.map((item) => (
+                  <div key={item.name} className="project-skill-row">
+                    <div className="project-skill-open is-static">
+                      <PluginTile name={item.name} icon={item.icon} />
+                      <span className="project-skill-text">
+                        <strong>{item.title}</strong>
+                        <small>{t(item.kind === "disabled" ? "projectPlugins.disabledMeta" : "projectPlugins.missingMeta")}</small>
+                      </span>
+                    </div>
+                    <div className="project-plugin-actions">
+                      {item.kind === "disabled" ? (
+                        <Button size="sm" disabled={pending !== undefined} onClick={() => void enablePlugin(item.name)}>
+                          {t("projectPlugins.enable")}
+                        </Button>
+                      ) : isLocal() ? (
+                        <Button size="sm" variant="primary" disabled={pending !== undefined} onClick={() => void installPlugin(item.name, item.source ?? item.name, item.title)}>
+                          {t("projectPlugins.install")}
+                        </Button>
+                      ) : null}
+                      {starButton(item.name, item.title, true)}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </section>
+          ) : null}
+          {starredRows.length ? (
+            <section className="project-skills-section" aria-label={t("projectPlugins.starred")}>
+              <h3>{t("projectPlugins.starred")}</h3>
+              <div className="project-skills-list">{starredRows.map((plugin) => pluginRow(plugin, true))}</div>
+            </section>
+          ) : null}
+          {unstarredRows.length ? (
+            <section className="project-skills-section" aria-label={t("projectPlugins.installed")}>
+              <div className="project-plugins-head">
+                <h3>{t("projectPlugins.installed")}</h3>
+                {unstarredRows.length > 5 ? (
+                  <label className="project-plugins-search">
+                    <Search size="xs" aria-hidden="true" />
+                    <input type="search" value={query} onChange={(event) => setQuery(event.target.value)} placeholder={t("projectPlugins.search")} />
+                  </label>
+                ) : null}
+              </div>
+              {filteredUnstarred.length ? (
+                <div className="project-skills-list">{filteredUnstarred.map((plugin) => pluginRow(plugin, false))}</div>
+              ) : (
+                <div className="dock-picker-empty">{t("plugins.noMatches")}</div>
+              )}
+            </section>
+          ) : null}
+        </div>
+      </Dialog>
+      {confirmDialog}
+    </>
+  );
+}

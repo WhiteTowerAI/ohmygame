@@ -7,12 +7,12 @@ A Skill is a standard [Agent Skills](https://agentskills.io) folder: a `SKILL.md
 | Scope | Folder | Notes |
 | --- | --- | --- |
 | Built-in | `skills/ohmygame` in the install | OhMyGame's own Skill (how to use `omg`), included in every chat |
-| Plugin | Folder named by a plugin manifest's `skills` | Active while the plugin is installed and enabled; see [plugin Skills](plugins.md#skills) |
+| Plugin | Folder named by a plugin manifest's `skills` | Active in projects where the plugin is starred or open as a panel; see [plugin Skills](plugins.md#skills) |
 | Global (all projects) | `skills/<name>/` under `<home>` | Included in chats across every project |
 | Project | `<project>/.agents/skills/<name>/` | Checked into Git and included in project exports |
 
 - When names collide, a project's own Skill overrides a global Skill, and a global Skill overrides a plugin's Skill.
-- A project can disable a shared (global, plugin, or built-in) Skill in `ohmygame.json`: `{ "skills": { "hit-feel": false } }`.
+- A project can disable a shared (global, active plugin, or built-in) Skill—or enable an unstarred plugin's Skill—in `ohmygame.json`: `{ "skills": { "hit-feel": false, "tiled-maps": true } }`.
 - Skills placed in `<project>/.claude/skills` are read natively by Claude Code only; OhMyGame lists them for visibility without forwarding them to other agents.
 
 ## Keeping descriptions short

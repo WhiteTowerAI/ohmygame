@@ -648,7 +648,13 @@ export function mentionMenuRows(mentions: Mention[], query: string, onPick: (nam
   const sort = (list: Mention[]) =>
     list
       .filter((each) => `${each.name} ${each.title ?? ""}`.toLowerCase().includes(lowered))
-      .sort((a, b) => Number(!`${a.name} ${a.title ?? ""}`.toLowerCase().startsWith(lowered)) - Number(!`${b.name} ${b.title ?? ""}`.toLowerCase().startsWith(lowered)));
+      .sort((a, b) => {
+        if (lowered) {
+          const prefixDiff = Number(!`${a.name} ${a.title ?? ""}`.toLowerCase().startsWith(lowered)) - Number(!`${b.name} ${b.title ?? ""}`.toLowerCase().startsWith(lowered));
+          if (prefixDiff !== 0) return prefixDiff;
+        }
+        return Number(Boolean(b.starred)) - Number(Boolean(a.starred));
+      });
   const row = (mention: Mention): MenuRow => ({
     key: `${mention.kind}:${mention.name}`,
     section: t(mention.kind === "plugin" ? "chat.mentionPlugins" : "chat.mentionSkills"),

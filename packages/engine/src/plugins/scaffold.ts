@@ -176,7 +176,7 @@ A plugin is a folder with \`omg-plugin.json\` at its top. Installed, its entries
 - \`entries\`: the entries module. \`pages\`: \`[{ "id", "place": "project" | "sidebar" | "settings" | "home", "file", "title"? }]\`.
 - \`uses\`: other entries its code or pages call, by full name (\`"canvas_gen"\`). \`programs\`: programs on this computer
   \`host.run\` may start: \`{ "godot": { "about": "...", "find": ["godot", "/Applications/Godot.app/Contents/MacOS/Godot"] } }\`.
-- \`skills\`: a folder of Skills every chat's agent gets while it is installed. \`templates\`: a folder of \`omg new\` templates.
+- \`skills\`: a folder of Skills active in projects that star or open the plugin. \`templates\`: a folder of \`omg new\` templates.
 
 ## Entries
 

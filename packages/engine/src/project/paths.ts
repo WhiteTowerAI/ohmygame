@@ -1,10 +1,11 @@
 // Where projects are: a folder with ohmygame.json, found from any folder inside it.
-import { existsSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { lstat, mkdir, readFile, realpath, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { PROJECT_SYMBOLS, PROJECT_TONES } from "@omg/protocol";
 import { EngineError } from "../core/errors.ts";
 import { keyedLock, writeStored } from "../core/stored.ts";
+import { PLUGIN_NAME } from "../plugins/manifest.ts";
 
 export const PROJECT_FILE = "ohmygame.json";
 /** What `init` writes: the file marks the folder; its fields are settings, each written when one is chosen. */
@@ -71,6 +72,29 @@ export async function readProjectSettings(root: string): Promise<Record<string, 
 /** What ohmygame.json says under `key`. */
 export async function projectSetting(root: string, key: string): Promise<unknown> {
   return (await readProjectSettings(root))[key];
+}
+
+/** Reads and deduplicates valid plugin names from a parsed ohmygame.json object's `plugins` field. */
+export function projectPluginsFrom(settings: Record<string, unknown>): string[] {
+  if (!Array.isArray(settings.plugins)) return [];
+  const seen = new Set<string>();
+  const names: string[] = [];
+  for (const item of settings.plugins) {
+    if (typeof item !== "string" || item.length > 40 || !PLUGIN_NAME.test(item) || seen.has(item)) continue;
+    seen.add(item);
+    names.push(item);
+  }
+  return names;
+}
+
+/** The plugins starred for `root` in its ohmygame.json (`"plugins": ["godot", "tiled"]`). */
+export function projectPlugins(root: string): string[] {
+  try {
+    const parsed: unknown = JSON.parse(readFileSync(path.join(root, PROJECT_FILE), "utf8"));
+    return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? projectPluginsFrom(parsed as Record<string, unknown>) : [];
+  } catch {
+    return [];
+  }
 }
 
 /**

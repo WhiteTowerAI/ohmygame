@@ -179,13 +179,18 @@ describe("chats", () => {
   });
 
   test("@ names a plugin or a Skill: the agent is told its commands or to use it; other words stay as written", async () => {
-    // A plugin is one installed whose name starts commands: here the preview module's stand in for a plugin's.
-    writeFileSync(path.join(temp, "home", "plugins.json"), JSON.stringify({ plugins: { preview: {} } }));
+    // A plugin is one installed whose name starts commands: here the preview module's stand in for a plugin's, alongside an unstarred plugin with a bundled Skill.
+    mkdirSync(path.join(temp, "home", "plugins", "kit", "skills", "kit-maps"), { recursive: true });
+    writeFileSync(path.join(temp, "home", "plugins", "kit", "omg-plugin.json"), JSON.stringify({ name: "kit", version: "1.0.0", description: "Maps", skills: "./skills" }));
+    writeFileSync(path.join(temp, "home", "plugins", "kit", "skills", "kit-maps", "SKILL.md"), "---\nname: kit-maps\ndescription: Maps.\n---\n");
+    writeFileSync(path.join(temp, "home", "plugins.json"), JSON.stringify({ plugins: { preview: {}, kit: {} } }));
     mkdirSync(path.join(project, ".agents/skills/level-tips"), { recursive: true });
     writeFileSync(path.join(project, ".agents/skills/level-tips/SKILL.md"), "---\nname: level-tips\ndescription: Tips.\n---\n");
-    const said = texts((await send("try @preview with @level-tips, mail me@example.com @nobody")).items)[1]!;
+    const said = texts((await send("try @preview with @level-tips and @kit or @kit-maps, mail me@example.com @nobody")).items)[1]!;
     expect(said).toMatch(/\n\n\(The person names these with @:\n- @preview is the plugin preview; its commands: `omg preview[^`]*` \(/);
-    expect(said).toContain("\n- @level-tips is the Skill level-tips: use it)");
+    expect(said).toContain("\n- @level-tips is the Skill level-tips: use it");
+    expect(said).toContain("\n- @kit is the plugin kit (bundled Skill: `omg skill show kit-maps --plugin kit`)");
+    expect(said).toContain("\n- @kit-maps is the Skill kit-maps (from plugin kit; read it with `omg skill show kit-maps --plugin kit`): use it)");
     expect(said.split("(The person names")[1]).not.toMatch(/nobody|example/);
     // Quoted or in code, it's what was said, not asked for.
     expect(texts((await send("> try @level-tips\nwhat does `@preview` do?")).items)[1]).not.toContain("(The person names");

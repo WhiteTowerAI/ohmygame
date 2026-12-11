@@ -19,6 +19,7 @@ import {
   MousePointer2,
   PanelToggle,
   Play,
+  Plug,
   CirclePlus,
   ExternalLink,
   Search,
@@ -26,11 +27,13 @@ import {
   Running,
   Share2,
   Spinner,
+  X,
 } from "../icons.ts";
 import { framelessWindow, macWindow, windowsWindow } from "../appearance.ts";
 import { follow, PageFrame, publishProjects, useProjects, useSidebarLayout } from "../shell.tsx";
 import { type ProjectNavChatContext, ProjectNavList } from "../project-list.tsx";
 import { useProjectMenu } from "./project-menu.tsx";
+import { useProjectPlugins } from "./project-plugins-dialog.tsx";
 import { useFileActions } from "./code-actions.tsx";
 import { Button, Dialog, DropdownMenu, Empty, IconButton, Loading, Tooltip, useToast } from "../ui/index.ts";
 import { ImageDialog } from "../image-viewer.tsx";
@@ -433,6 +436,8 @@ function Workspace({ project, projects, paid }: { project: ProjectInfo; projects
 
   // Plugins' project pages, for the + menu: each opens in the area its manifest names.
   const pluginPages = usePluginPages("project");
+  const projectPlugins = useProjectPlugins(project.root, !pluginProject);
+  const [pluginNoticeDismissed, setPluginNoticeDismissed] = useState<string>();
   const makerPage = pluginPages?.find((page) => page.plugin === "taptap-maker");
 
   // Picking an element in the game, as OhMyGame's: the preview's bridge (preview/bridge.ts) says it is there, takes
@@ -771,6 +776,26 @@ function Workspace({ project, projects, paid }: { project: ProjectInfo; projects
       {fileActions.dialogs}
       {fileDialog}
       <div className="project-body">
+        {!pluginProject && (projectPlugins.missing.length > 0 || projectPlugins.disabled.length > 0) && pluginNoticeDismissed !== `${project.root}:${projectPlugins.missing.join(",")}:${projectPlugins.disabled.join(",")}` ? (
+          <div className="project-plugin-notice" role="status">
+            <Plug size="sm" aria-hidden="true" />
+            <span className="project-plugin-notice-text">
+              {projectPlugins.missing.length > 0
+                ? t("projectPlugins.noticeMissing", { names: projectPlugins.missing.join(", ") })
+                : t("projectPlugins.noticeDisabled", { names: projectPlugins.disabled.join(", ") })}
+            </span>
+            <Button size="sm" variant="ghost" onClick={projectMenu.openPlugins}>
+              {t("projectPlugins.review")}
+            </Button>
+            <IconButton
+              size="sm"
+              label={t("common.close")}
+              onClick={() => setPluginNoticeDismissed(`${project.root}:${projectPlugins.missing.join(",")}:${projectPlugins.disabled.join(",")}`)}
+            >
+              <X size="sm" />
+            </IconButton>
+          </div>
+        ) : null}
         <Dock
           layout={layout}
           panels={registry}
@@ -781,6 +806,8 @@ function Workspace({ project, projects, paid }: { project: ProjectInfo; projects
           phone={narrow}
           phoneActive={phoneActive}
           onPhoneSelect={setPhoneActive}
+          starredPlugins={pluginProject ? undefined : projectPlugins.starred}
+          onToggleStar={pluginProject ? undefined : projectPlugins.toggleStar}
         />
       </div>
     </div>

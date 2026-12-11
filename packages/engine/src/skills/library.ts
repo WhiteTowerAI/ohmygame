@@ -7,6 +7,9 @@ import { cpSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, re
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
+import { openProjectPlugins } from "../plugins/pages.ts";
+import { projectPlugins } from "../project/paths.ts";
+
 export const SKILL_NAME = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
 export const SKILL_NAME_MAX = 64;
 export const PROJECT_SKILLS = path.join(".agents", "skills");
@@ -25,7 +28,7 @@ export interface Skill {
   /** Loaded in this project: not turned off there, and not hidden by another of that name. */
   on: boolean;
   /** Why it isn't, when it isn't. */
-  off?: "turned-off" | "shadowed";
+  off?: "turned-off" | "shadowed" | "unstarred";
   /** The agents that get it: every one for those OhMyGame hands over, only Claude Code for a project's `.claude/skills`. */
   agents: AgentName[];
 }
@@ -104,15 +107,31 @@ function skillsIn(root: string): Found[] {
   });
 }
 
-/** The Skills a project turns off, from its ohmygame.json's `skills`. */
-export function turnedOff(project: string): Set<string> {
+/** Explicit per-Skill overrides from a project's ohmygame.json `skills` (`false` turns off; `true` turns an unstarred plugin's Skill on). */
+function skillOverrides(project: string): { on: Set<string>; off: Set<string> } {
+  const on = new Set<string>();
+  const off = new Set<string>();
   try {
     const skills = (JSON.parse(readFileSync(path.join(project, "ohmygame.json"), "utf8")) as { skills?: unknown }).skills;
-    if (!skills || typeof skills !== "object") return new Set();
-    return new Set(Object.entries(skills).flatMap(([name, on]) => (on === false ? [name] : [])));
+    if (!skills || typeof skills !== "object") return { on, off };
+    for (const [name, value] of Object.entries(skills)) {
+      if (value === false) off.add(name);
+      else if (value === true) on.add(name);
+    }
   } catch {
-    return new Set();
+    // Missing or unreadable ohmygame.json leaves defaults in place.
   }
+  return { on, off };
+}
+
+/** The Skills a project turns off, from its ohmygame.json's `skills`. */
+export function turnedOff(project: string): Set<string> {
+  return skillOverrides(project).off;
+}
+
+/** Plugins active on `project`'s workbench: starred in ohmygame.json or currently open as a project panel. */
+export function activeProjectPlugins(home: string, project: string): Set<string> {
+  return new Set([...projectPlugins(project), ...openProjectPlugins(home, project)]);
 }
 
 /** The names of the Skills the plugin in `root` brings, from the folder its manifest's `skills` names. */
@@ -151,17 +170,28 @@ type Found = { name: string; description: string; folder: string };
 
 /** Every Skill there is for `project` (or outside one), the ones that don't apply included. */
 export function listSkills(home: string, project?: string): Skill[] {
-  const off = project ? turnedOff(project) : new Set<string>();
+  const overrides = project ? skillOverrides(project) : { on: new Set<string>(), off: new Set<string>() };
+  const activePlugins = project ? activeProjectPlugins(home, project) : undefined;
   const builtin = builtinSkill();
   const builtins: Found[] = builtin ? [{ ...(readSkill(builtin) ?? { name: "ohmygame", description: "" }), name: "ohmygame", folder: builtin }] : [];
   const plugins = pluginSkills(home).filter((skill) => skill.name !== "ohmygame");
   const globals = skillsIn(globalSkills(home)).filter((skill) => skill.name !== "ohmygame");
   const own = project ? skillsIn(path.join(project, PROJECT_SKILLS)) : [];
-  // Of the same name the first here wins: the project's, then the one for every project, then a plugin's (by name).
+  const pluginActive = (skill: Found & { plugin: string }) => !activePlugins || activePlugins.has(skill.plugin) || overrides.on.has(skill.name);
+  // Of the same name the first here wins: the project's, then global, then active plugins', then built-in, then unstarred plugins'.
   const winners = new Map<string, Found>();
-  for (const skill of [...own, ...globals, ...plugins, ...builtins]) if (!winners.has(skill.name)) winners.set(skill.name, skill);
+  for (const skill of [...own, ...globals, ...plugins.filter(pluginActive), ...builtins, ...plugins.filter((each) => !pluginActive(each))]) {
+    if (!winners.has(skill.name)) winners.set(skill.name, skill);
+  }
   const shared = (scope: "builtin" | "plugin" | "global") => (skill: Found & { plugin?: string }): Skill => {
-    const why = winners.get(skill.name) !== skill ? ("shadowed" as const) : off.has(skill.name) ? ("turned-off" as const) : undefined;
+    const why =
+      winners.get(skill.name) !== skill
+        ? ("shadowed" as const)
+        : overrides.off.has(skill.name)
+          ? ("turned-off" as const)
+          : scope === "plugin" && activePlugins && !activePlugins.has(skill.plugin!) && !overrides.on.has(skill.name)
+            ? ("unstarred" as const)
+            : undefined;
     return { ...skill, scope, on: !why, ...(why ? { off: why } : {}), agents: EVERY_AGENT };
   };
   // Claude Code reads a project's .claude/skills itself (`omg setup claude` puts OhMyGame's there): listed, not handed over.

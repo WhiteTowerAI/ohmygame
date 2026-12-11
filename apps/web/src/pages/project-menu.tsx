@@ -9,10 +9,11 @@ import { copyText } from "../clipboard.ts";
 import { t } from "../i18n.ts";
 import { isComposing } from "../keys.ts";
 import { pathName, pathParent } from "../paths.ts";
-import { Copy, Download, Duplicate, FolderOpen, History, Image, Pencil, Pin, Play, Skill as SkillMark, Sparkles, Trash2 } from "../icons.ts";
+import { Copy, Download, Duplicate, FolderOpen, History, Image, Pencil, Pin, Play, Plug, Skill as SkillMark, Sparkles, Trash2 } from "../icons.ts";
 import { isProjectPinned, renameProjectChoices, toggleProjectPin, usePinnedProjects } from "../project-list.tsx";
 import { FileHistoryDialog } from "./file-history.tsx";
 import { intoProject, MediaPicker } from "./media-picker.tsx";
+import { ProjectPluginsDialog } from "./project-plugins-dialog.tsx";
 import { ProjectSkillsDialog } from "./project-skills-dialog.tsx";
 import { projectPath, publishProjects, SYMBOL_ICONS } from "../shell.tsx";
 import { PROJECT_SYMBOLS, PROJECT_TONES, projectSymbol } from "@omg/protocol";
@@ -26,12 +27,13 @@ const refresh = () => listProjects().then(publishProjects, () => {});
 const ICON_FILE = /\.(png|jpe?g|webp|gif)$/i;
 
 /** `open` is a card's: its menu opens the project too. */
-export function useProjectMenu(project: Project, open?: () => void): { menu: MenuEntry[]; dialogs: ReactNode } {
+export function useProjectMenu(project: Project, open?: () => void): { menu: MenuEntry[]; dialogs: ReactNode; openPlugins: () => void } {
   const [renaming, setRenaming] = useState(false);
   const [history, setHistory] = useState(false);
   const [choosingIcon, setChoosingIcon] = useState(false);
   const [choosingModels, setChoosingModels] = useState(false);
   const [managingSkills, setManagingSkills] = useState(false);
+  const [managingPlugins, setManagingPlugins] = useState(false);
   const [exporting, setExporting] = useState(false);
   const pinnedRoots = usePinnedProjects();
   const pinned = isProjectPinned(project.root, pinnedRoots);
@@ -96,6 +98,7 @@ export function useProjectMenu(project: Project, open?: () => void): { menu: Men
           { label: t("projectMenu.export"), icon: <Download size="sm" />, onSelect: () => setExporting(true) },
           { label: t("mediaPicker.changeIcon"), icon: <Image size="sm" />, onSelect: () => setChoosingIcon(true) },
           { label: t("projectMenu.models"), icon: <Sparkles size="sm" />, onSelect: () => setChoosingModels(true) },
+          { label: t("projectPlugins.title"), icon: <Plug size="sm" />, onSelect: () => setManagingPlugins(true) },
         ]),
     { label: t("projectSkills.title"), icon: <SkillMark size="sm" />, onSelect: () => setManagingSkills(true) },
     { label: t("fileHistory.title"), icon: <History size="sm" />, onSelect: () => setHistory(true) },
@@ -120,12 +123,13 @@ export function useProjectMenu(project: Project, open?: () => void): { menu: Men
       {history ? <FileHistoryDialog project={project} onClose={() => setHistory(false)} /> : null}
       {choosingIcon ? <IconDialog project={project} onClose={() => setChoosingIcon(false)} /> : null}
       {choosingModels ? <ModelsDialog project={project} onClose={() => setChoosingModels(false)} /> : null}
+      {managingPlugins ? <ProjectPluginsDialog project={project} onClose={() => setManagingPlugins(false)} /> : null}
       {managingSkills ? <ProjectSkillsDialog project={project} onClose={() => setManagingSkills(false)} /> : null}
       {exporting ? <ExportDialog project={project} onClose={() => setExporting(false)} /> : null}
       {confirmDialog}
     </>
   );
-  return { menu, dialogs };
+  return { menu, dialogs, openPlugins: () => setManagingPlugins(true) };
 }
 
 /**

@@ -150,6 +150,7 @@ import {
   MagicWand2Icon as MagicWand2BoldIcon,
   MenuDotsIcon as MenuDotsBoldIcon,
   PlugCircleIcon as PlugCircleBoldIcon,
+  StarIcon as StarBoldIcon,
   UsersGroupRoundedIcon as UsersGroupRoundedBoldIcon,
 } from "@solar-icons/react/bold";
 import type { Icon as SolarIcon, IconProps as SolarIconProps } from "@solar-icons/react/lib/types";
@@ -408,5 +409,6 @@ export const HouseBold = icon(HomeBoldIcon);
 export const FolderWithFilesBold = icon(FolderWithFilesBoldIcon);
 export const UsersGroupRoundedBold = icon(UsersGroupRoundedBoldIcon);
 export const PlugBold = icon(PlugCircleBoldIcon);
+export const StarBold = icon(StarBoldIcon);
 export const SkillBold = icon(MagicWand2BoldIcon);
 export const BoltBold = icon(BoltBoldIcon);

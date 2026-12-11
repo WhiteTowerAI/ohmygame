@@ -17,7 +17,7 @@ import { disabledProviderOwners, providerKeys } from "../providers/module.ts";
 import { KeepAwake } from "../core/keep-awake.ts";
 import { mcpServers } from "../mcp/module.ts";
 import { UNNAMED_FILE } from "../project/paths.ts";
-import { PROJECT_SKILLS, readSkill, sessionSkills } from "../skills/library.ts";
+import { activeProjectPlugins, PROJECT_SKILLS, readSkill, sessionSkills } from "../skills/library.ts";
 import { stagingFolder } from "../skills/module.ts";
 import { folderFor, retitle, suggestName } from "./naming.ts";
 import { applyCheckpoint, checkpointDiff, clearHistory, diff, forgetProjectHashes, saveCheckpoint, snapshot, type Snapshot } from "./checkpoints.ts";
@@ -204,6 +204,11 @@ export class Chats {
     // Installed plugin changes reach agents as they start: restart only when the summary actually changed.
     this.#lastPlugins = this.#pluginInstructions();
     context.subscribe?.((event) => {
+      if (event.type === "project.plugins") {
+        const { project } = event.data as { project?: string };
+        if (project) this.#restartAgents((_agent, chatProject) => chatProject === project);
+        return;
+      }
       if (event.type !== "catalog.changed") return;
       const next = this.#pluginInstructions();
       if (next === this.#lastPlugins) return;
@@ -222,9 +227,9 @@ export class Chats {
   }
 
   /** Affected agents start over: idle ones now (the next message starts them), working ones after their turn. */
-  #restartAgents(matches: (agent: string) => boolean = () => true): void {
+  #restartAgents(matches: (agent: string, project: string) => boolean = () => true): void {
     for (const chat of this.#chats.values()) {
-      if (!chat.agent || !matches(chat.meta.agent)) continue;
+      if (!chat.agent || !matches(chat.meta.agent, chat.project)) continue;
       if (chat.turn) chat.restart = true;
       else void this.#closeAgent(chat);
     }
@@ -422,7 +427,7 @@ export class Chats {
   /** What OhMyGame tells the chat's agent, with the person's own instructions, and what else it gets (Skills, MCP servers). */
   instructions(chat: Chat): { agent: string; instructions?: string; own?: string; skills: string[]; mcp: string[] } {
     const own = this.#ownInstructions();
-    const plugins = this.#pluginInstructions();
+    const plugins = this.#pluginInstructions(chat.project);
     const driver = this.#drivers[chat.meta.agent];
     const base = [driver?.instructions, plugins].filter(Boolean).join("\n\n") || undefined;
     return {
@@ -440,8 +445,12 @@ export class Chats {
     return this.#context.config.get("chat.instructions").value?.trim() || undefined;
   }
 
-  /** One-line summary of installed plugins that add agent-usable commands, so CLI agents know they exist. */
-  #pluginInstructions(): string | undefined {
+  /**
+   * Summary of installed command plugins: expands commands and descriptions only for plugins active in `project`
+   * (starred in ohmygame.json or open as a panel), listing the rest by bare name so unstarred plugins stay discoverable
+   * without bloating every turn.
+   */
+  #pluginInstructions(project?: string): string | undefined {
     const installed = installedPlugins(this.#context.home);
     if (!installed.length) return undefined;
     const byPlugin = new Map<string, string[]>();
@@ -451,10 +460,16 @@ export class Chats {
       if (!group || !rest.length) continue;
       (byPlugin.get(group) ?? byPlugin.set(group, []).get(group)!).push(rest.join(" "));
     }
-    const items: string[] = [];
+    const active = project ? activeProjectPlugins(this.#context.home, project) : undefined;
+    const detailed: string[] = [];
+    const library: string[] = [];
     for (const name of installed) {
       const commands = byPlugin.get(name);
       if (!commands?.length) continue;
+      if (active && !active.has(name)) {
+        library.push(name);
+        continue;
+      }
       let about = "";
       try {
         const raw = JSON.parse(readFileSync(path.join(this.#context.home, "plugins", name, MANIFEST), "utf8")) as { description?: unknown };
@@ -463,10 +478,15 @@ export class Chats {
       } catch {
         about = "";
       }
-      items.push(`${name} (${commands.join(", ")}${about ? ` — ${about}` : ""})`);
+      detailed.push(`${name} (${commands.join(", ")}${about ? ` — ${about}` : ""})`);
     }
-    if (!items.length) return undefined;
-    return `Installed plugins: ${items.join("; ")}. Run \`omg <plugin>\` for details, \`omg plugin list\` for all plugins, or \`omg panels\` for open plugin panels.`;
+    if (!detailed.length && !library.length) return undefined;
+    if (!active) return `Installed plugins: ${detailed.join("; ")}. Run \`omg <plugin>\` for details, \`omg plugin list\` for all plugins, or \`omg panels\` for open plugin panels.`;
+    const parts: string[] = [];
+    if (detailed.length) parts.push(`Project plugins: ${detailed.join("; ")}.`);
+    if (library.length) parts.push(`${detailed.length ? "Other installed plugins" : "Installed plugins"}: ${library.join(", ")}.`);
+    parts.push("Run `omg <plugin>` for details, `omg plugin list` for all plugins, or `omg panels` for open plugin panels.");
+    return parts.join(" ");
   }
 
   /**
@@ -1302,7 +1322,7 @@ export class Chats {
         skills: { folders: sessionSkills(this.#context.home, chat.project), staging: stagingFolder(this.#context.home, chat.meta.id) },
         mcp: mcpServers(this.#context.home).forAgents(),
         ...(this.#ownInstructions() ? { instructions: this.#ownInstructions() } : {}),
-        ...(this.#pluginInstructions() ? { plugins: this.#pluginInstructions() } : {}),
+        ...(this.#pluginInstructions(chat.project) ? { plugins: this.#pluginInstructions(chat.project) } : {}),
       },
       {
         session: (id) => {

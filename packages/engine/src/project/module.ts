@@ -341,7 +341,7 @@ export function projectModule(): EngineModule {
           const escaped = path.basename(root).replace(/[&<>]/g, (char) => `&#${char.charCodeAt(0)};`);
           const html = await readFile(page, "utf8").catch(() => undefined);
           if (html !== undefined) await writeFile(page, html.replace("<title>New game</title>", `<title>${escaped}</title>`));
-          await writeFile(path.join(root, PROJECT_FILE), PROJECT_FILE_TEXT);
+          await writeFile(path.join(root, PROJECT_FILE), template?.plugin ? `${JSON.stringify({ plugins: [template.plugin] }, null, 2)}\n` : PROJECT_FILE_TEXT);
           if (input.autoName) await markUnnamed(root);
           const files = (await readdir(root)).filter((name) => name !== ".DS_Store").sort();
           await remember(await realpath(root), true);
