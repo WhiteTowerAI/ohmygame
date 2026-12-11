@@ -958,8 +958,9 @@ export default {
     stopUsing: "Stop using",
     startersTitle: "Start with an idea",
     starters: {
-      panel: { label: "Project panel", prompt: "Create a plugin with a custom project panel UI and a sample command." },
-      command: { label: "Command tool", prompt: "Create a plugin that adds a CLI command tool agents can call in any project." },
+      panel: { label: "Project panel", prompt: "Create a project panel plugin that opens as a workspace tab inside projects." },
+      globalPanel: { label: "Global panel", prompt: "Create a global sidebar workspace plugin available across all projects." },
+      command: { label: "Command tool", prompt: "Create a plugin that adds CLI commands and tools for agents, with no UI panel." },
       skill: { label: "Agent Skill", prompt: "Create a plugin that bundles a reusable Skill with clear guidelines for agents." },
       template: { label: "Project template", prompt: "Create a plugin that provides a starter game project template." },
     },

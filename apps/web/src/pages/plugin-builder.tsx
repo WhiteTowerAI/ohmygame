@@ -5,7 +5,7 @@
 import type { EntryDescriptor } from "@omg/protocol";
 import { Fragment, useCallback, useEffect, useRef, useState } from "react";
 import { copyText } from "../clipboard.ts";
-import { listProjects, onNewEvents, pluginTitle, type projectClient } from "../engine.ts";
+import { isLocal, listProjects, onNewEvents, pluginTitle, type projectClient } from "../engine.ts";
 import { t, type Words, wordsIn } from "../i18n.ts";
 import { CircleCheck, ExternalLink, Play, Plug, Spinner, Terminal, Upload, X } from "../icons.ts";
 import type { PagePlace } from "../plugin-pages.tsx";
@@ -13,7 +13,7 @@ import { PluginTile } from "../plugin-tile.tsx";
 import { publishProjects } from "../shell.tsx";
 import { Alert, Avatar, Button, Checkbox, Dialog, Empty, Field, Input, Loading, Select, Textarea, useConfirm } from "../ui/index.ts";
 import { PluginLogsDialog } from "./plugin-dialogs.tsx";
-import { AsksList, keyNote, TryProject } from "./plugins.tsx";
+import { AsksList, KeyField, keyNote, PluginOptions, TryProject, type Used, usedCommands, usesAi } from "./plugins.tsx";
 
 type Client = ReturnType<typeof projectClient>;
 
@@ -26,12 +26,14 @@ export interface ValidProjectPlugin {
   version: string;
   description: Words;
   icon?: string;
+  keys?: Record<string, boolean>;
   keyNotes: Record<string, Words>;
   keyHosts: Record<string, string[]>;
-  uses: { name: string; command?: string }[];
+  uses: Used[];
   programs: string[];
   pages: { id: string; place: PagePlace; title?: Words }[];
   linked: boolean;
+  ai?: true;
   installedFrom?: string;
   entries: string[];
   problems: string[];
@@ -51,7 +53,7 @@ export interface ProjectPluginState {
   link: () => Promise<void>;
 }
 
-const STARTERS = ["panel", "command", "skill", "template"] as const;
+const STARTERS = ["panel", "globalPanel", "command", "skill", "template"] as const;
 
 type Schema = { type?: string | string[]; enum?: unknown[]; description?: string; default?: unknown; properties?: Record<string, Schema>; required?: string[] };
 
@@ -208,6 +210,12 @@ export function PluginBuilder({
     setBusy(undefined);
   };
   const errorCount = plugin.errorCount ?? 0;
+  const local = isLocal();
+  const keys = Object.keys(plugin.keys ?? plugin.keyNotes);
+  const hasOptions = usesAi(plugin.uses) || Boolean(plugin.ai) || plugin.programs.length > 0;
+  const refreshState = async () => {
+    await load();
+  };
 
   return (
     <div className="plugin-builder scroll-on-hover">
@@ -266,18 +274,20 @@ export function PluginBuilder({
         <div className="plugin-layout">
           <div className="plugin-main">
             {plugin.linked ? (
-              <section className="plugins-section" aria-label={t("pluginBuilder.commands")}>
-                <h2>{t("pluginBuilder.commands")}</h2>
-                {commands.length ? (
-                  <ul className="plugin-builder-commands">
-                    {commands.map((entry) => (
-                      <TryCommand key={entry.name} client={client} entry={entry} />
-                    ))}
-                  </ul>
-                ) : (
-                  <p className="plugins-note">{t("pluginBuilder.noCommands")}</p>
-                )}
-              </section>
+              commands.length || !pages.length ? (
+                <section className="plugins-section" aria-label={t("pluginBuilder.commands")}>
+                  <h2>{t("pluginBuilder.commands")}</h2>
+                  {commands.length ? (
+                    <ul className="plugin-builder-commands">
+                      {commands.map((entry) => (
+                        <TryCommand key={entry.name} client={client} entry={entry} />
+                      ))}
+                    </ul>
+                  ) : (
+                    <p className="plugins-note">{t("pluginBuilder.noCommands")}</p>
+                  )}
+                </section>
+              ) : null
             ) : onPrompt ? (
               <section className="plugins-section" aria-label={t("pluginBuilder.startersTitle")}>
                 <h2>{t("pluginBuilder.startersTitle")}</h2>
@@ -318,10 +328,24 @@ export function PluginBuilder({
                 </ul>
               </section>
             ) : null}
+            {plugin.linked && (keys.length > 0 || hasOptions) ? (
+              <div className="plugin-settings">
+                {keys.length ? (
+                  <section className="plugins-section" aria-label={t("plugins.keys")}>
+                    <h2>{t("plugins.keys")}</h2>
+                    {keys.map((key) => (
+                      <KeyField key={key} plugin={plugin.name} name={key} note={keyNote(plugin, key)} set={Boolean(plugin.keys?.[key])} local={local} onChanged={refreshState} />
+                    ))}
+                    <p className="plugins-note">{t("plugins.keyKept")}</p>
+                  </section>
+                ) : null}
+                {hasOptions ? <PluginOptions plugin={plugin} local={local} onChanged={refreshState} /> : null}
+              </div>
+            ) : null}
           </div>
           <aside className="plugin-side" aria-label={t("plugins.information")}>
-            <AsksList code programs={plugin.programs} uses={plugin.uses.map((each) => (each.command ? `omg ${each.command}` : each.name))} />
-            {Object.keys(plugin.keyNotes).length ? (
+            <AsksList code={plugin.entries.length > 0} programs={plugin.programs} uses={usedCommands(plugin.uses)} ai={usesAi(plugin.uses)} />
+            {!plugin.linked && Object.keys(plugin.keyNotes).length ? (
               <section className="plugins-section" aria-label={t("plugins.keys")}>
                 <h2>{t("plugins.keys")}</h2>
                 <dl className="plugin-props">

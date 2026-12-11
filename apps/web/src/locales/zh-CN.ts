@@ -959,8 +959,9 @@ const zhCN: typeof en = {
     stopUsing: "停止使用",
     startersTitle: "从一个想法开始",
     starters: {
-      panel: { label: "项目面板", prompt: "创建一个带自定义项目面板界面和示例命令的插件。" },
-      command: { label: "命令工具", prompt: "创建一个提供 CLI 命令工具的插件，让 Agent 能在项目里调用。" },
+      panel: { label: "项目面板", prompt: "创建一个在项目内作为工作区面板打开的插件。" },
+      globalPanel: { label: "全局面板", prompt: "创建一个在主侧栏打开、跨所有项目通用的全局工作台插件。" },
+      command: { label: "命令工具", prompt: "创建一个提供 CLI 命令与 Agent 工具的无界面插件。" },
       skill: { label: "Agent Skill", prompt: "创建一个附带可复用 Skill 的插件，为 Agent 提供清晰的工作规范。" },
       template: { label: "项目模板", prompt: "创建一个提供起始游戏项目模板的插件。" },
     },

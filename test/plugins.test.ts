@@ -936,6 +936,17 @@ describe("working on a plugin", () => {
     await client(root).run("plugin_dev", { folder: "plugin" }, { yes: true });
     expect((await client(root).run("project_plugin", {})).data).toMatchObject({ plugin: { linked: true, entries: ["lamp_maker_hello"], problems: [] } });
 
+    // `project_plugin` refreshes an older ohmygame-plugin Skill snapshot in place and reports saved secret states (`keys`) for Plugin Builder configuration.
+    const skillPath = path.join(root, ".agents", "skills", "ohmygame-plugin", "SKILL.md");
+    writeFileSync(skillPath, "---\nname: ohmygame-plugin\ndescription: stale\n---\n");
+    const withSecret = { ...JSON.parse(readFileSync(path.join(root, "plugin", "omg-plugin.json"), "utf8")), secrets: { apiKey: { about: "Lamp API key", hosts: ["api.lamp.test"] } } };
+    writeFileSync(path.join(root, "plugin", "omg-plugin.json"), `${JSON.stringify(withSecret, null, 2)}\n`);
+    expect((await client(root).run("project_plugin", {})).data).toMatchObject({ plugin: { keys: { apiKey: false } } });
+    expect(readFileSync(skillPath, "utf8")).toBe(skill);
+    await client(root).run("plugin_config", { plugin: "lamp-maker", key: "apiKey", value: "secret-lamp" });
+    expect((await client(root).run("project_plugin", {})).data).toMatchObject({ plugin: { keys: { apiKey: true } } });
+    writeFileSync(path.join(root, "plugin", "omg-plugin.json"), `${JSON.stringify(withIcon, null, 2)}\n`);
+
     const autoPlugin = (await client(home).run("project_new", { kind: "plugin" })).data as { root: string };
     expect(realpathSync(path.dirname(autoPlugin.root))).toBe(realpathSync(path.join(home, "plugin-projects")));
     const autoPlugin2 = (await client(home).run("project_new", { kind: "plugin" })).data as { root: string };
