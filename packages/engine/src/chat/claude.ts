@@ -300,12 +300,33 @@ export function claudeDriver(options: ClaudeOptions = {}): AgentDriver {
       const [program, ...first] = options.command ?? [claudePath()];
       return programVersion(program!, [...first, "--version"], { ...process.env, ...claudeClientEnvironment() });
     },
-    async signedIn() {
+    async auth() {
       const [program, ...first] = options.command ?? [claudePath()];
       const said = await programOutput(program!, [...first, "auth", "status"], { ...process.env, ...claudeClientEnvironment() });
       try {
-        const status = JSON.parse(said?.text.slice(said.text.indexOf("{"), said.text.lastIndexOf("}") + 1) ?? "") as { loggedIn?: unknown };
-        return typeof status.loggedIn === "boolean" ? status.loggedIn : undefined;
+        const status = JSON.parse(said?.text.slice(said.text.indexOf("{"), said.text.lastIndexOf("}") + 1) ?? "") as {
+          loggedIn?: unknown;
+          email?: unknown;
+          orgName?: unknown;
+          subscriptionType?: unknown;
+          authMethod?: unknown;
+        };
+        if (typeof status.loggedIn !== "boolean") return undefined;
+        if (!status.loggedIn) return { signedIn: false };
+        const str = (value: unknown) => (typeof value === "string" && value.trim() ? value.trim() : undefined);
+        const account = str(status.email) ?? str(status.orgName);
+        const sub = str(status.subscriptionType);
+        const rawMethod = str(status.authMethod);
+        const method =
+          rawMethod === "oauth_token"
+            ? "OAuth"
+            : rawMethod === "api_key" || rawMethod === "apiKey"
+              ? "API key"
+              : rawMethod && rawMethod !== "none"
+                ? rawMethod
+                : undefined;
+        const detail = sub ? sub[0]!.toUpperCase() + sub.slice(1) : method;
+        return { signedIn: true, ...(account ? { account } : {}), ...(detail ? { detail } : {}) };
       } catch {
         return undefined;
       }

@@ -145,6 +145,14 @@ export function withInstructions(base: string, start: Pick<StartOptions, "instru
   return start.instructions?.trim() ? `${engine}\n\nThe person's own instructions for you:\n${start.instructions.trim()}` : engine;
 }
 
+export interface AgentAuth {
+  signedIn: boolean;
+  /** Signed-in account label when the agent's CLI reports one (e.g. email or org). */
+  account?: string;
+  /** Auth method or plan label when the agent's CLI reports one (e.g. "Max", "ChatGPT", "API key"). */
+  detail?: string;
+}
+
 export interface AgentDriver {
   /** Shown in the UI, e.g. "Claude Code". */
   title: string;
@@ -184,10 +192,11 @@ export interface AgentDriver {
   /** The installed version as the program says it (`--version`); undefined when it can't tell. */
   version?(): Promise<string | undefined>;
   /**
-   * Whether its program is signed in, as the program itself says (no model request; its credential files are never
-   * read); undefined when it can't tell. Signed out, it still runs OhMyGame's models through the engine's gateway.
+   * Whether its program is signed in (and which account/method, when reported), as the program itself says (no model
+   * request; its credential files are never read); undefined when it can't tell. Signed out, it still runs OhMyGame's
+   * models through the engine's gateway.
    */
-  signedIn?(): Promise<boolean | undefined>;
+  auth?(): Promise<AgentAuth | undefined>;
   /**
    * One short answer to `prompt` from the agent's model, with no tools, no project and nothing kept: for naming a
    * project. Throws when the program fails or `signal` aborts it.

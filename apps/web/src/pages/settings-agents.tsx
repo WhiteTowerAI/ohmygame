@@ -53,6 +53,10 @@ export interface AgentRow {
   install?: { command: string; url: string; signIn: string };
   /** What it needs before its own models answer: its program signed in, or (Pi) a language model's key. */
   needs?: "signIn" | "key";
+  /** Sign-in state and account label when reported by the agent's CLI (or OhMyGame for Pi). */
+  signedIn?: boolean;
+  account?: string;
+  authDetail?: string;
   /** Where its program is (null: not found), the path set in Settings, and whether the environment fixes it; absent for Pi. */
   program?: string | null;
   programSet?: string | null;
@@ -73,8 +77,18 @@ export async function setAgentShown(agents: readonly AgentRow[], name: string, s
   await (hidden.length ? engine.run("config_set", { key: "chat.hidden", value: hidden.join(",") }, { yes: true }) : engine.run("config_unset", { key: "chat.hidden" }, { yes: true }));
 }
 
-/** "v2.1.337 · Not signed in": an agent's version and what it still needs. */
-export const agentStateOf = (agent: AgentRow) => [shortVersion(agent.version), agent.needs === "signIn" ? t("settings.agentSignedOut") : agent.needs === "key" ? t("settings.agentNoKey") : undefined].filter(Boolean).join(" · ");
+/** "v2.1.337 · Signed in · pat@example.com": an agent's version and sign-in/account state. */
+export const agentStateOf = (agent: AgentRow) => {
+  const auth =
+    agent.needs === "signIn"
+      ? t("settings.agentSignedOut")
+      : agent.needs === "key"
+        ? t("settings.agentNoKey")
+        : agent.signedIn
+          ? [t("settings.agentSignedIn"), agent.account ?? agent.authDetail].filter(Boolean).join(" · ")
+          : undefined;
+  return [shortVersion(agent.version), auth].filter(Boolean).join(" · ");
+};
 
 /** The agents (`omg chat agents`) and their subscription windows (`omg chat limits`), listed again when the page comes back into view. */
 function useAgents() {
@@ -153,6 +167,7 @@ export function Agents({ detail }: { detail?: string }) {
                 {agent.title}
                 {agent.default ? <Badge tone="outline">{t("settings.agentDefault")}</Badge> : null}
                 {agent.hidden ? <Badge tone="outline">{t("settings.agentHidden")}</Badge> : null}
+                {agent.installed && agent.needs === "signIn" ? <Badge tone="danger">{t("settings.agentSignedOut")}</Badge> : null}
               </>
             }
             description={agent.installed ? agentStateOf(agent) : t("settings.agentNotFound")}
@@ -207,6 +222,7 @@ function ChatSettings() {
 /** One agent's page: signing in, its usage windows, whether pickers show it, and where its program is. */
 function AgentPage({ agent, agents, limits, state }: { agent: AgentRow; agents: readonly AgentRow[]; limits: AgentLimit[]; state: ReturnType<typeof useAgents> }) {
   const { failed, run } = state;
+  const [toggling, setToggling] = useState(false);
   const savingClaudeClient = useRef(false);
   const changeClaudeClient = async (enabled: boolean) => {
     if (savingClaudeClient.current) return;
@@ -217,9 +233,17 @@ function AgentPage({ agent, agents, limits, state }: { agent: AgentRow; agents: 
       savingClaudeClient.current = false;
     }
   };
-  const hide = (on: boolean) => run(() => setAgentShown(agents, agent.name, !on));
+  const toggleShown = async (shown: boolean) => {
+    setToggling(true);
+    try {
+      await run(() => setAgentShown(agents, agent.name, shown));
+    } finally {
+      setToggling(false);
+    }
+  };
   // A program set in Settings may not be on the PATH: sign in with it.
   const signIn = agent.programSet ? agent.install?.signIn.replace(/^\S+/, agent.programSet) : agent.install?.signIn;
+  const hasOptions = agent.identifyAsOhMyGame !== undefined || agent.program !== undefined;
   return (
     <div className="settings-agent-detail">
       <header className="settings-detail-head">
@@ -241,9 +265,17 @@ function AgentPage({ agent, agents, limits, state }: { agent: AgentRow; agents: 
               {t("settings.agentUse")}
             </Button>
           ) : null}
+          <Switch checked={!agent.hidden} disabled={toggling} label={t("settings.agentShowToggle", { name: agent.title })} onChange={(on) => void toggleShown(on)} />
         </div>
       </header>
       {failed ? <Alert tone="danger" title={failed} /> : null}
+      {agent.installed && agent.signedIn ? (
+        <Group title={t("settings.agentAccount")}>
+          <Row title={agent.account ?? agent.authDetail ?? t("settings.agentSignedIn")} description={agent.account && agent.authDetail ? agent.authDetail : undefined}>
+            <Badge tone="success">{t("settings.agentSignedIn")}</Badge>
+          </Row>
+        </Group>
+      ) : null}
       {agent.needs === "signIn" && signIn ? (
         <Group title={t("settings.agentSignIn")}>
           <Row title={t("settings.agentSignedOutTitle")} description={inShell() ? t("settings.agentSignInShell") : t("settings.agentSignInCopy")}>
@@ -267,31 +299,30 @@ function AgentPage({ agent, agents, limits, state }: { agent: AgentRow; agents: 
           <AgentUsageRows limits={limits} agent={agent.name} />
         </Group>
       ) : null}
-      <Group title={t("settings.agentOptions")}>
-        <Row title={t("settings.agentShown")} description={t("settings.agentShownHint")}>
-          <Switch checked={!agent.hidden} label={t("settings.agentShown")} onChange={(on) => void hide(!on)} />
-        </Row>
-        {agent.identifyAsOhMyGame !== undefined ? (
-          <Row title={t("settings.claudeClient")} description={t("settings.claudeClientHint")}>
-            <Switch checked={agent.identifyAsOhMyGame} label={t("settings.claudeClient")} onChange={(on) => void changeClaudeClient(on)} />
-          </Row>
-        ) : null}
-        {agent.program !== undefined ? (
-          <Row
-            title={t("settings.agentProgram")}
-            description={agent.programFixed ? t("settings.agentProgramEnv", { name: `OMG_${agent.name.toUpperCase().replaceAll("-", "_")}` }) : (agent.program ?? t("settings.agentNotFound"))}
-          >
-            {isLocal() && !agent.programFixed ? (
-              <TextControl
-                label={t("settings.agentProgram")}
-                placeholder={`/usr/local/bin/${agent.name}`}
-                value={agent.programSet ?? undefined}
-                onChange={(next) => run(() => engine.run("chat_program", next ? { agent: agent.name, path: next } : { agent: agent.name }, { yes: true }))}
-              />
-            ) : null}
-          </Row>
-        ) : null}
-      </Group>
+      {hasOptions ? (
+        <Group title={t("settings.agentOptions")}>
+          {agent.identifyAsOhMyGame !== undefined ? (
+            <Row title={t("settings.claudeClient")} description={t("settings.claudeClientHint")}>
+              <Switch checked={agent.identifyAsOhMyGame} label={t("settings.claudeClient")} onChange={(on) => void changeClaudeClient(on)} />
+            </Row>
+          ) : null}
+          {agent.program !== undefined ? (
+            <Row
+              title={t("settings.agentProgram")}
+              description={agent.programFixed ? t("settings.agentProgramEnv", { name: `OMG_${agent.name.toUpperCase().replaceAll("-", "_")}` }) : (agent.program ?? t("settings.agentNotFound"))}
+            >
+              {isLocal() && !agent.programFixed ? (
+                <TextControl
+                  label={t("settings.agentProgram")}
+                  placeholder={`/usr/local/bin/${agent.name}`}
+                  value={agent.programSet ?? undefined}
+                  onChange={(next) => run(() => engine.run("chat_program", next ? { agent: agent.name, path: next } : { agent: agent.name }, { yes: true }))}
+                />
+              ) : null}
+            </Row>
+          ) : null}
+        </Group>
+      ) : null}
     </div>
   );
 }

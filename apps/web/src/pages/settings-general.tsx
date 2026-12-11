@@ -252,23 +252,6 @@ export function Appearance() {
           ))}
         </div>
       </Group>
-      <Group title={t("settings.appIcon")} description={t("settings.appIconHint")} bare>
-        <div className="theme-tiles" role="radiogroup" aria-label={t("settings.appIcon")}>
-          {APP_ICONS.map((value) => (
-            <ThemeTile
-              key={value}
-              selected={appIcon === value}
-              label={t(`settings.appIcons.${value}`)}
-              description={t(`settings.appIcons.${value}Hint`)}
-              onSelect={() => setAppIcon(value)}
-            >
-              <span className="theme-preview app-icon-preview">
-                <BrandLogo size={48} variant={value} />
-              </span>
-            </ThemeTile>
-          ))}
-        </div>
-      </Group>
       <Group title={t("settings.display")}>
         {desktop ? (
           <Row title={t("settings.zoom")} description={t("settings.zoomHint", { zoomIn: IS_MAC ? "⌘+" : "Ctrl+=", zoomOut: IS_MAC ? "⌘−" : "Ctrl+−" })}>
@@ -292,6 +275,26 @@ export function Appearance() {
             onChange={setChatFont}
           />
         </Row>
+        {desktop ? (
+          <Row title={t("settings.appIcon")} description={t("settings.appIconHint")}>
+            <div className="app-icon-picker" role="radiogroup" aria-label={t("settings.appIcon")}>
+              {APP_ICONS.map((value) => (
+                <Tooltip key={value} content={t(`settings.appIcons.${value}`)} placement="top">
+                  <button
+                    type="button"
+                    role="radio"
+                    aria-checked={appIcon === value}
+                    aria-label={t(`settings.appIcons.${value}`)}
+                    className={`app-icon-option${appIcon === value ? " is-selected" : ""}`}
+                    onClick={() => setAppIcon(value)}
+                  >
+                    <BrandLogo size={24} variant={value} />
+                  </button>
+                </Tooltip>
+              ))}
+            </div>
+          </Row>
+        ) : null}
       </Group>
       <SidebarOrder />
     </>
@@ -525,8 +528,8 @@ export function Network() {
 }
 
 /** Where OhMyGame lives, as OhMyGame's About links to it. */
+const REPO_URL = "https://github.com/WhiteTowerAI/ohmygame";
 const LINKS = [
-  { href: "https://github.com/WhiteTowerAI/ohmygame", title: () => "GitHub", icon: <GitHubIcon /> },
   { href: "https://ohmygame.ai", title: () => t("settings.about.website"), icon: <Globe2 size="md" /> },
   { href: "https://github.com/WhiteTowerAI/ohmygame/issues", title: () => t("settings.about.reportIssue"), icon: <MessageCircle size="md" /> },
 ];
@@ -540,6 +543,7 @@ const CREDITS = [
 /** About, as OhMyGame's: the version with its links and update, what this computer has (`omg doctor`), and credits. */
 export function About() {
   const [version, setVersion] = useState<string>();
+  const [starHover, setStarHover] = useState(false);
   const update = useUpdate();
   const local = isLocal();
   const [checking, setChecking] = useState<"checking" | { failed: string }>();
@@ -598,7 +602,7 @@ export function About() {
   return (
     <>
       <div className="settings-about-hero">
-        <OnboardingPup />
+        <OnboardingPup excited={starHover} starHref={REPO_URL} />
         <Group label={t("settings.nav.about")}>
           <div className="settings-identity">
             <span className="settings-about-logo">
@@ -609,6 +613,21 @@ export function About() {
               {version ? <span className="settings-mono">v{version}</span> : null}
             </div>
             <nav className="settings-about-links" aria-label={t("settings.about.links")}>
+              <Tooltip content={t("settings.about.starHint")} placement="bottom">
+                <a
+                  className="ui-button ui-button-secondary ui-button-sm settings-star-link"
+                  href={REPO_URL}
+                  target="_blank"
+                  rel="noreferrer"
+                  onMouseEnter={() => setStarHover(true)}
+                  onMouseLeave={() => setStarHover(false)}
+                  onFocus={() => setStarHover(true)}
+                  onBlur={() => setStarHover(false)}
+                >
+                  <GitHubIcon />
+                  <span>{t("settings.about.star")}</span>
+                </a>
+              </Tooltip>
               {LINKS.map((link) => (
                 <Tooltip key={link.href} content={link.title()} placement="bottom">
                   <a className="ui-icon-button ui-icon-button-md" href={link.href} target="_blank" rel="noreferrer" aria-label={link.title()}>

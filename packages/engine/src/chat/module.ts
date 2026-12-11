@@ -14,7 +14,7 @@ import { projectRoot } from "../project/module.ts";
 import { piHasKey } from "../providers/module.ts";
 import { checkpointDiff, type FileDiff, history } from "./checkpoints.ts";
 import { unified } from "../core/line-diff.ts";
-import { type AgentInstall, IMAGE_TYPES } from "./driver.ts";
+import { type AgentAuth, type AgentInstall, IMAGE_TYPES } from "./driver.ts";
 import { CONTINUE, Later, laterTime } from "./later.ts";
 import { agentPrograms, programFromEnv, setProgram, useAgentPrograms } from "./agents.ts";
 import { mainDocument, readBoard, readDocument, readIndex } from "../canvas/store.ts";
@@ -305,11 +305,11 @@ export function chatModule(options: ChatOptions): EngineModule {
       if (!later.list(chat.project, chat.meta.id).some((item) => item.afterLimit && !item.missed)) later.add(chat.project, chat.meta.id, CONTINUE, at, true);
     };
     // Whether Claude Code and Codex are signed in, known before the first chat picks its agent.
-    for (const agent of chats.agents) void chats.signedIn(agent);
+    for (const agent of chats.agents) void chats.auth(agent);
     // omg doctor: which agents are here, asked fresh as the chat page does.
     context.check(async () => {
       await refreshWindowsPath();
-      const agents = await Promise.all(Object.entries(chats.drivers).map(async ([id, driver]) => ({ id, driver, here: driver.installed?.() ?? true, signedIn: await chats.signedIn(id) })));
+      const agents = await Promise.all(Object.entries(chats.drivers).map(async ([id, driver]) => ({ id, driver, here: driver.installed?.() ?? true, signedIn: (await chats.auth(id))?.signedIn })));
       const here = agents.filter((agent) => agent.here).map((agent) => agent.driver.title);
       const missing = agents.filter((agent) => !agent.here);
       // Signed out ones run only OhMyGame's models; said with how to sign in.
@@ -336,14 +336,27 @@ export function chatModule(options: ChatOptions): EngineModule {
       return [{ name: "Agents", status: "ok", detail: `${here.join(", ")}${missing.length ? ` (not installed: ${absent}; one is enough)` : ""}`, code: missing.length ? "agents.some" : "agents.all", values }];
     });
     const project = (cwd: string | undefined) => projectRoot(cwd ?? process.cwd());
+    const authOf = async (name: string): Promise<AgentAuth | undefined> => {
+      if (!chats.installed(name)) return undefined;
+      if (chats.drivers[name]?.providerKeys) {
+        const user = context.account.user();
+        if (user) {
+          const account = user.email || user.name;
+          return { signedIn: true, ...(account ? { account } : {}), detail: "OhMyGame" };
+        }
+        return piHasKey(context.home) ? { signedIn: true, detail: "API key" } : { signedIn: false };
+      }
+      return chats.auth(name);
+    };
     /**
      * What an installed agent still needs before its own models answer: signing in to its program (Claude Code,
      * Codex), or a key for a language model (Pi). OhMyGame's models need neither.
      */
-    const needsOf = async (name: string): Promise<"signIn" | "key" | undefined> => {
+    const needsOf = async (name: string, auth?: AgentAuth): Promise<"signIn" | "key" | undefined> => {
       if (!chats.installed(name)) return undefined;
-      if (chats.drivers[name]?.providerKeys) return piHasKey(context.home) ? undefined : "key";
-      return (await chats.signedIn(name)) === false ? "signIn" : undefined;
+      const resolved = auth ?? (await authOf(name));
+      if (chats.drivers[name]?.providerKeys) return resolved?.signedIn ? undefined : "key";
+      return resolved?.signedIn === false ? "signIn" : undefined;
     };
     // Paid and public calls an agent makes from a chat wait for the person there. A paid one can be allowed for
     // the rest of the chat (H9: three images were three questions); publishing asks every time.
@@ -444,11 +457,13 @@ export function chatModule(options: ChatOptions): EngineModule {
               const driver = chats.drivers[name];
               const installed = chats.installed(name);
               const version = installed ? await driver?.version?.().catch(() => undefined) : undefined;
-              const needs = await needsOf(name);
+              const auth = await authOf(name);
+              const needs = await needsOf(name, auth);
               // Where its program is, and whether Settings may say (`chat_program`): not when the environment does.
               const program = driver?.program ? { program: installed ? driver.program() : null, programSet: programs[name] ?? null, programFixed: programFromEnv(name) } : {};
               const client = name === "claude" ? { identifyAsOhMyGame: chats.identifyClaudeAsOhMyGame } : {};
-              return { name, title: titleOf(name), installed, hidden: hidden.has(name), ...(version ? { version } : {}), ...(driver?.install ? { install: driver.install } : {}), ...(needs ? { needs } : {}), ...program, ...client };
+              const authInfo = auth ? { signedIn: auth.signedIn, ...(auth.account ? { account: auth.account } : {}), ...(auth.detail ? { authDetail: auth.detail } : {}) } : {};
+              return { name, title: titleOf(name), installed, hidden: hidden.has(name), ...(version ? { version } : {}), ...(driver?.install ? { install: driver.install } : {}), ...(needs ? { needs } : {}), ...authInfo, ...program, ...client };
             }),
           );
           // The default once every agent has said whether it is signed in: one asked later may change it.

@@ -38,7 +38,7 @@ export interface Stats {
 export type Range = "7d" | "30d" | "all";
 export const RANGES: readonly Range[] = ["7d", "30d", "all"];
 
-interface UsageGroup extends Totals {
+export interface UsageGroup extends Totals {
   key: string;
   label: string;
   detail?: string;
@@ -272,7 +272,7 @@ export function TokenUsage() {
           range={range}
           color={color}
           onColor={changeColor}
-          userName={user?.name}
+          user={user}
         />
       ) : null}
     </div>

@@ -305,30 +305,30 @@ export class Chats {
     return this.#drivers[agent]?.installed?.() ?? true;
   }
 
-  readonly #signedIn = new Map<string, { at: number; value: boolean | undefined }>();
+  readonly #auth = new Map<string, { at: number; value: import("./driver.ts").AgentAuth | undefined }>();
 
   /**
-   * Whether an agent's program is signed in, as it says (`AgentDriver.signedIn`), asked at most once a minute;
-   * undefined when it isn't installed, can't tell, or has no sign-in of its own (Pi).
+   * Whether an agent's program is signed in (and its account/method), as it says (`AgentDriver.auth`), asked at most
+   * once a minute; undefined when it isn't installed, can't tell, or has no sign-in of its own (Pi).
    */
-  async signedIn(agent: string): Promise<boolean | undefined> {
+  async auth(agent: string): Promise<import("./driver.ts").AgentAuth | undefined> {
     const driver = this.#drivers[agent];
-    if (!driver?.signedIn) return undefined;
+    if (!driver?.auth) return undefined;
     if (!this.installed(agent)) {
       await refreshWindowsPath();
       if (!this.installed(agent)) return undefined;
     }
-    const known = this.#signedIn.get(agent);
+    const known = this.#auth.get(agent);
     // Signed out is asked again sooner: the person may be signing in in a terminal now.
-    if (known && Date.now() - known.at < (known.value === false ? 5_000 : 60_000)) return known.value;
-    const value = await driver.signedIn().catch(() => undefined);
-    this.#signedIn.set(agent, { at: Date.now(), value });
+    if (known && Date.now() - known.at < (known.value?.signedIn === false ? 5_000 : 60_000)) return known.value;
+    const value = await driver.auth().catch(() => undefined);
+    this.#auth.set(agent, { at: Date.now(), value });
     return value;
   }
 
   /** Whether the agent said it is signed out the last time it was asked. */
   signedOut(agent: string): boolean {
-    return this.#signedIn.get(agent)?.value === false;
+    return this.#auth.get(agent)?.value?.signedIn === false;
   }
 
   /**
@@ -1527,7 +1527,7 @@ export class Chats {
             this.#add(chat, { kind: "note", text: outcome.error, about: outcome.signedOut ? "signedOut" : resets ? "limit" : "error", ...(resets ? { resets: new Date(resets).toISOString() } : {}) });
           }
           // Known at once, not at the next minute's asking: the composer says how to sign in.
-          if (outcome.signedOut) this.#signedIn.set(chat.meta.agent, { at: Date.now(), value: false });
+          if (outcome.signedOut) this.#auth.set(chat.meta.agent, { at: Date.now(), value: { signedIn: false } });
           if (outcome.usage) this.#add(chat, { kind: "usage", usage: outcome.usage, ...(chat.meta.model ? { model: chat.meta.model } : {}) });
           if (chat.turn?.user && chat.turn.mark && chat.meta.session) this.#point(chat, { item: chat.turn.user, session: chat.meta.session, mark: chat.turn.mark });
           // Let go before the turn ends, so a queued message starts the agent again with the new settings.

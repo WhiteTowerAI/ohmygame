@@ -1,11 +1,12 @@
-// Usage heatmap colors and shareable usage card dialog (landscape, portrait, strip; dark/light; crisp Canvas 2D export).
-import { useEffect, useMemo, useRef, useState } from "react";
+// Usage heatmap colors and shareable vector SVG usage card dialog (landscape, portrait, strip; dark/light; 2x PNG export).
+import { type CSSProperties, type Ref, useEffect, useMemo, useRef, useState } from "react";
+import { BrandLogoArt } from "../brand/brand-logo.tsx";
 import { keepChoice, readChoice } from "../choices.ts";
 import { download } from "../download.ts";
 import { language, t } from "../i18n.ts";
 import { Copy, Download } from "../icons.ts";
 import { Button, Dialog, SegmentedControl, Switch, useToast } from "../ui/index.ts";
-import { compact, duration, heatmap, RANGES, type Range, startOf, type Stats, summarize, tokensOf } from "./usage.tsx";
+import { compact, heatmap, RANGES, type Range, startOf, type Stats, summarize, tokensOf, type UsageGroup } from "./usage.tsx";
 
 export type UsageColor = "blue" | "green" | "orange" | "purple" | "pink" | "mono";
 type CardLayout = "landscape" | "portrait" | "strip";
@@ -50,7 +51,7 @@ export function ColorSwatches({ value, onChange }: { value: UsageColor; onChange
           aria-label={t(`usage.color.${color}`)}
           title={t(`usage.color.${color}`)}
           className={`usage-color-swatch${value === color ? " is-selected" : ""}`}
-          style={{ "--swatch": COLOR_VALUES[color].page } as React.CSSProperties}
+          style={{ "--swatch": COLOR_VALUES[color].page } as CSSProperties}
           onClick={() => onChange(color)}
         />
       ))}
@@ -58,236 +59,443 @@ export function ColorSwatches({ value, onChange }: { value: UsageColor; onChange
   );
 }
 
-const DIMENSIONS: Record<CardLayout, { width: number; height: number; weeks: number }> = {
-  landscape: { width: 1080, height: 608, weeks: 44 },
-  portrait: { width: 760, height: 960, weeks: 34 },
-  strip: { width: 1200, height: 340, weeks: 52 },
+// ---------- SVG card ----------
+
+const CARD_FONT = '-apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Segoe UI", "Microsoft YaHei", "Noto Sans CJK SC", sans-serif';
+
+const SIZES: Record<CardLayout, { width: number; height: number }> = {
+  landscape: { width: 1200, height: 640 },
+  portrait: { width: 1080, height: 1440 },
+  strip: { width: 1200, height: 420 },
 };
 
-function hexToRgba(hex: string, alpha: number): string {
-  const clean = hex.replace("#", "");
-  const r = parseInt(clean.slice(0, 2), 16);
-  const g = parseInt(clean.slice(2, 4), 16);
-  const b = parseInt(clean.slice(4, 6), 16);
-  return `rgba(${r}, ${g}, ${b}, ${alpha})`;
+interface Palette {
+  background: string;
+  text: string;
+  secondary: string;
+  faint: string;
+  track: string;
+  accent: string;
+  levels: string[];
 }
 
-function roundRect(ctx: CanvasRenderingContext2D, x: number, y: number, w: number, h: number, r: number): void {
-  ctx.beginPath();
-  ctx.roundRect(x, y, w, h, r);
+function mix(color: string, background: string, share: number): string {
+  const channels = (hex: string) => [1, 3, 5].map((index) => Number.parseInt(hex.slice(index, index + 2), 16));
+  const top = channels(color);
+  const bottom = channels(background);
+  return `#${top
+    .map((value, index) => Math.round(value * share + bottom[index]! * (1 - share)).toString(16).padStart(2, "0"))
+    .join("")}`;
 }
 
-function drawCard(
-  canvas: HTMLCanvasElement,
-  options: {
-    stats: Stats;
-    range: Range;
-    layout: CardLayout;
-    look: CardLook;
-    color: UsageColor;
-    identity?: { name: string };
-  },
-): void {
-  const { stats, range, layout, look, color, identity } = options;
-  const dim = DIMENSIONS[layout];
-  const dpr = 2;
-  canvas.width = dim.width * dpr;
-  canvas.height = dim.height * dpr;
-  const ctx = canvas.getContext("2d");
-  if (!ctx) return;
-  ctx.scale(dpr, dpr);
-
-  const summary = summarize(stats, range);
-  // Keep the exported heatmap scoped to the chosen range so shorter exports don't disclose older activity.
-  const rangeStart = startOf(range, stats.today);
-  const scopedRows = stats.rows.filter((row) => (!rangeStart || row.date >= rangeStart) && row.date <= stats.today);
-  const mapWeeks = range === "7d" ? 2 : range === "30d" ? Math.min(dim.weeks, 6) : dim.weeks;
-  const weeks = heatmap(scopedRows, stats.today, mapWeeks);
-  const total = tokensOf(summary.totals);
-  const read = summary.totals.input + summary.totals.cacheRead + summary.totals.cacheWrite;
-  const cacheHit = read ? Math.round((summary.totals.cacheRead / read) * 100) : 0;
-
-  const dark = look === "dark";
-  const accent = dark ? COLOR_VALUES[color].dark : COLOR_VALUES[color].light;
-  const bg = dark ? "#111318" : "#F8F9FB";
-  const surface = dark ? "#181B22" : "#FFFFFF";
-  const border = dark ? "rgba(255, 255, 255, 0.09)" : "rgba(15, 23, 42, 0.09)";
-  const text = dark ? "#F3F5F9" : "#11151D";
-  const muted = dark ? "#9AA3B2" : "#647084";
-  const cellEmpty = dark ? "rgba(255, 255, 255, 0.06)" : "rgba(15, 23, 42, 0.06)";
-  const font = '-apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Noto Sans SC", sans-serif';
-
-  // Background
-  ctx.fillStyle = bg;
-  ctx.fillRect(0, 0, dim.width, dim.height);
-
-  // Subtle accent glow at top right
-  const glow = ctx.createRadialGradient(dim.width * 0.88, dim.height * 0.08, 12, dim.width * 0.88, dim.height * 0.08, dim.width * 0.55);
-  glow.addColorStop(0, hexToRgba(accent, dark ? 0.14 : 0.1));
-  glow.addColorStop(1, hexToRgba(accent, 0));
-  ctx.fillStyle = glow;
-  ctx.fillRect(0, 0, dim.width, dim.height);
-
-  // Outer card border
-  const pad = layout === "strip" ? 28 : 40;
-  roundRect(ctx, 16, 16, dim.width - 32, dim.height - 32, 24);
-  ctx.fillStyle = surface;
-  ctx.fill();
-  ctx.strokeStyle = border;
-  ctx.lineWidth = 1.5;
-  ctx.stroke();
-
-  const innerX = pad + 12;
-  const innerRight = dim.width - pad - 12;
-  const innerW = innerRight - innerX;
-
-  // Header: Brand mark + title + range badge / identity
-  let y = layout === "strip" ? 44 : 56;
-  roundRect(ctx, innerX, y, 36, 36, 10);
-  ctx.fillStyle = accent;
-  ctx.fill();
-  ctx.fillStyle = dark && color === "mono" ? "#11151D" : "#FFFFFF";
-  ctx.font = `700 18px ${font}`;
-  ctx.textAlign = "center";
-  ctx.textBaseline = "middle";
-  ctx.fillText("O", innerX + 18, y + 19);
-
-  ctx.textAlign = "left";
-  ctx.textBaseline = "alphabetic";
-  ctx.fillStyle = text;
-  ctx.font = `600 19px ${font}`;
-  ctx.fillText("OhMyGame", innerX + 48, y + 17);
-  ctx.fillStyle = muted;
-  ctx.font = `400 13px ${font}`;
-  ctx.fillText(identity ? identity.name : t("usage.card.subtitle"), innerX + 48, y + 35);
-
-  // Range pill on top right
-  const rangeLabel = t(`usage.card.range.${range}`);
-  const untilLabel = t("usage.card.until", { date: new Intl.DateTimeFormat(language(), { dateStyle: "medium", timeZone: "UTC" }).format(new Date(`${stats.today}T00:00:00Z`)) });
-  ctx.textAlign = "right";
-  ctx.fillStyle = text;
-  ctx.font = `600 14px ${font}`;
-  ctx.fillText(rangeLabel, innerRight, y + 16);
-  ctx.fillStyle = muted;
-  ctx.font = `400 12px ${font}`;
-  ctx.fillText(untilLabel, innerRight, y + 34);
-
-  const cellColor = (level: 0 | 1 | 2 | 3 | 4) => {
-    if (level === 0) return cellEmpty;
-    if (level === 1) return hexToRgba(accent, 0.28);
-    if (level === 2) return hexToRgba(accent, 0.52);
-    if (level === 3) return hexToRgba(accent, 0.78);
-    return accent;
+function palette(look: CardLook, color: UsageColor): Palette {
+  const base =
+    look === "dark"
+      ? { background: "#11151D", text: "#F5F7FB", secondary: "#A3AAB8", faint: "#6B7383", track: "#232A36", empty: "#1C222D" }
+      : { background: "#FFFFFF", text: "#11151D", secondary: "#545B68", faint: "#9097A3", track: "#ECEEF2", empty: "#EFF1F4" };
+  const accent = COLOR_VALUES[color][look];
+  return {
+    ...base,
+    accent,
+    levels: [base.empty, ...[0.3, 0.55, 0.8, 1].map((share) => mix(accent, base.background, share))],
   };
+}
 
-  const drawHeatmap = (hx: number, hy: number, hw: number, hh: number) => {
-    const gap = 4;
-    const cols = weeks.length;
-    const cellW = Math.floor((hw - gap * (cols - 1)) / cols);
-    const cellH = Math.floor((hh - gap * 6) / 7);
-    const size = Math.max(4, Math.min(cellW, cellH, 16));
-    const gridW = cols * size + (cols - 1) * gap;
-    const startX = hx + Math.max(0, Math.floor((hw - gridW) / 2));
-    for (let w = 0; w < cols; w++) {
-      for (let d = 0; d < 7; d++) {
-        const cell = weeks[w]![d]!;
-        if (cell.future) continue;
-        roundRect(ctx, startX + w * (size + gap), hy + d * (size + gap), size, size, Math.max(2, Math.round(size * 0.22)));
-        ctx.fillStyle = cellColor(cell.level);
-        ctx.fill();
-      }
-    }
-    return hy + 7 * size + 6 * gap;
-  };
+function formatDay(date: string, options: Intl.DateTimeFormatOptions = { month: "short", day: "numeric" }): string {
+  const [year, month, day] = date.split("-").map(Number);
+  return new Intl.DateTimeFormat(language(), { ...options, timeZone: "UTC" }).format(new Date(Date.UTC(year!, month! - 1, day!)));
+}
 
-  const drawStats = (sx: number, sy: number, sw: number, columns: number) => {
-    const items = [
-      { label: t("usage.total"), value: compact(total), accent: true },
-      { label: t("usage.card.cacheHit"), value: `${cacheHit}%` },
-      { label: t("usage.card.longestStreak"), value: t(summary.longest === 1 ? "usage.card.daysOne" : "usage.card.days", { count: summary.longest }) },
-      { label: t("usage.time"), value: summary.totals.durationMs ? duration(summary.totals.durationMs) : "—" },
-    ];
-    const gap = 14;
-    const boxW = (sw - gap * (columns - 1)) / columns;
-    const boxH = layout === "strip" ? 76 : 86;
-    items.forEach((item, index) => {
-      const col = index % columns;
-      const row = Math.floor(index / columns);
-      const bx = sx + col * (boxW + gap);
-      const by = sy + row * (boxH + gap);
-      roundRect(ctx, bx, by, boxW, boxH, 14);
-      ctx.fillStyle = dark ? "rgba(255, 255, 255, 0.03)" : "rgba(15, 23, 42, 0.025)";
-      ctx.fill();
-      ctx.strokeStyle = border;
-      ctx.lineWidth = 1;
-      ctx.stroke();
-      ctx.textAlign = "left";
-      ctx.fillStyle = muted;
-      ctx.font = `500 12px ${font}`;
-      ctx.fillText(item.label, bx + 16, by + 28);
-      ctx.fillStyle = item.accent ? accent : text;
-      ctx.font = `700 ${layout === "strip" ? 24 : 28}px ${font}`;
-      ctx.fillText(item.value, bx + 16, by + (layout === "strip" ? 58 : 64));
-    });
-    const rows = Math.ceil(items.length / columns);
-    return sy + rows * boxH + (rows - 1) * gap;
-  };
+function shortDuration(ms: number): string {
+  const minutes = Math.round(ms / 60_000);
+  if (minutes < 1) return t("usage.underMinute");
+  if (minutes < 60) return t("usage.minutes", { count: minutes });
+  return t("usage.hours", { count: Number((minutes / 60).toFixed(minutes >= 600 ? 0 : 1)) });
+}
 
-  const drawTopModels = (mx: number, my: number, mw: number, maxItems: number) => {
-    const top = summary.models.slice(0, maxItems);
-    if (!top.length) return;
-    ctx.textAlign = "left";
-    ctx.fillStyle = muted;
-    ctx.font = `600 12px ${font}`;
-    ctx.fillText(t("usage.card.topModels"), mx, my + 12);
-    let cy = my + 30;
-    for (const model of top) {
-      const modelTokens = tokensOf(model);
-      const share = total ? modelTokens / total : 0;
-      const shareText = share < 0.01 ? "<1%" : `${Math.round(share * 100)}%`;
-      ctx.textAlign = "left";
-      ctx.fillStyle = text;
-      ctx.font = `500 14px ${font}`;
-      const label = model.label.length > 32 ? `${model.label.slice(0, 31)}…` : model.label;
-      ctx.fillText(label, mx, cy);
-      ctx.textAlign = "right";
-      ctx.fillStyle = muted;
-      ctx.font = `500 13px ${font}`;
-      ctx.fillText(`${compact(modelTokens)} · ${shareText}`, mx + mw, cy);
-      roundRect(ctx, mx, cy + 8, mw, 6, 3);
-      ctx.fillStyle = cellEmpty;
-      ctx.fill();
-      roundRect(ctx, mx, cy + 8, Math.max(6, mw * share), 6, 3);
-      ctx.fillStyle = accent;
-      ctx.fill();
-      cy += 34;
-    }
-  };
+function initials(name: string): string {
+  const parts = name.trim().split(/\s+/).filter(Boolean);
+  if (parts.length >= 2) return `${parts[0]![0] ?? ""}${parts[1]![0] ?? ""}`.toUpperCase();
+  return [...(parts[0] ?? "?")].slice(0, 2).join("").toUpperCase();
+}
 
-  if (layout === "strip") {
-    y += 58;
-    const leftW = 460;
-    drawStats(innerX, y, leftW, 2);
-    drawHeatmap(innerX + leftW + 28, y + 10, innerW - leftW - 28, 160);
-  } else if (layout === "landscape") {
-    y += 60;
-    y = drawStats(innerX, y, innerW, 4) + 26;
-    const mapEnd = drawHeatmap(innerX, y, innerW, 136);
-    drawTopModels(innerX, mapEnd + 24, innerW, 3);
-  } else {
-    y += 64;
-    y = drawStats(innerX, y, innerW, 2) + 28;
-    const mapEnd = drawHeatmap(innerX, y, innerW, 148);
-    drawTopModels(innerX, mapEnd + 30, innerW, 5);
+function truncate(value: string, length: number): string {
+  const chars = [...value];
+  return chars.length <= length ? value : `${chars.slice(0, length - 1).join("")}…`;
+}
+
+/** Fetches a remote avatar as a data URL so an exported SVG never taints the canvas. */
+function useImageDataUrl(url: string | undefined, active: boolean): string | undefined {
+  const [dataUrl, setDataUrl] = useState<string>();
+  useEffect(() => {
+    if (!active || !url) return void setDataUrl(undefined);
+    let live = true;
+    fetch(url)
+      .then((res) => (res.ok ? res.blob() : Promise.reject(new Error("unavailable"))))
+      .then(
+        (blob) =>
+          new Promise<string>((resolve, reject) => {
+            const reader = new FileReader();
+            reader.onload = () => resolve(String(reader.result));
+            reader.onerror = () => reject(reader.error);
+            reader.readAsDataURL(blob);
+          }),
+      )
+      .then((encoded) => live && setDataUrl(encoded))
+      .catch(() => live && setDataUrl(undefined));
+    return () => {
+      live = false;
+    };
+  }, [url, active]);
+  return dataUrl;
+}
+
+interface CardIdentity {
+  name: string;
+  avatar?: string;
+}
+
+interface CardParts {
+  identity?: CardIdentity;
+  colors: Palette;
+  summary: ReturnType<typeof summarize>;
+  weeks: ReturnType<typeof heatmap>;
+  yearActiveDays: number;
+  tokens: number;
+  range: Range;
+  period: string;
+  width: number;
+  height: number;
+}
+
+function UsageCard({
+  ref,
+  layout,
+  look,
+  color,
+  stats,
+  range,
+  identity,
+}: {
+  ref?: Ref<SVGSVGElement>;
+  layout: CardLayout;
+  look: CardLook;
+  color: UsageColor;
+  stats: Stats;
+  range: Range;
+  identity?: CardIdentity;
+}) {
+  const { width, height } = SIZES[layout];
+  const colors = palette(look, color);
+  const summary = useMemo(() => summarize(stats, range), [stats, range]);
+  const weeks = useMemo(() => heatmap(stats.rows, stats.today, 52), [stats]);
+  const yearActiveDays = useMemo(() => weeks.reduce((sum, week) => sum + week.filter((cell) => !cell.future && cell.tokens > 0).length, 0), [weeks]);
+  const tokens = tokensOf(summary.totals);
+  const start = startOf(range, stats.today);
+  const period = start ? `${formatDay(start)} – ${formatDay(stats.today)}` : t("usage.card.until", { date: formatDay(stats.today, { dateStyle: "medium" }) });
+  const card: CardParts = { colors, summary, weeks, yearActiveDays, tokens, range, period, width, height, identity };
+  return (
+    <svg
+      ref={ref}
+      xmlns="http://www.w3.org/2000/svg"
+      width={width}
+      height={height}
+      viewBox={`0 0 ${width} ${height}`}
+      fontFamily={CARD_FONT}
+      role="img"
+      aria-label={`${t("usage.title")}: ${compact(tokens)}`}
+      className={`usage-share-svg is-${layout}`}
+    >
+      <rect width={width} height={height} rx="40" fill={colors.background} />
+      {look === "light" ? <rect x="0.5" y="0.5" width={width - 1} height={height - 1} rx="40" fill="none" stroke={colors.track} /> : null}
+      {layout === "landscape" ? <Landscape {...card} /> : layout === "portrait" ? <Portrait {...card} /> : <Strip {...card} />}
+    </svg>
+  );
+}
+
+function Landscape({ colors, summary, weeks, yearActiveDays, tokens, range, period, width, height, identity }: CardParts) {
+  return (
+    <>
+      <Header colors={colors} identity={identity} x={64} y={52} size={56} />
+      <Period colors={colors} range={range} period={period} x={width - 64} y={84} />
+      <text x="64" y="176" fontSize="22" fill={colors.faint}>
+        {t("usage.total")}
+      </text>
+      <text x="60" y="262" fontSize="88" fontWeight="700" letterSpacing="-2" fill={colors.text}>
+        {compact(tokens)}
+      </text>
+      <Facts colors={colors} summary={summary} x={64} y={316} columns={4} columnWidth={152} rowHeight={0} size={28} />
+      <Models colors={colors} models={summary.models} tokens={tokens} x={700} y={176} width={width - 764} count={4} />
+      <Heatmap colors={colors} weeks={weeks} activeDays={yearActiveDays} x={64} y={436} width={width - 128} />
+      <Footer colors={colors} identity={identity} x={64} y={height - 36} width={width - 128} />
+    </>
+  );
+}
+
+function Portrait({ colors, summary, weeks, yearActiveDays, tokens, range, period, width, height, identity }: CardParts) {
+  return (
+    <>
+      <Header colors={colors} identity={identity} x={72} y={72} size={72} />
+      <Period colors={colors} range={range} period={period} x={width - 72} y={112} />
+      <text x="72" y="290" fontSize="30" fill={colors.faint}>
+        {t("usage.total")}
+      </text>
+      <text x="66" y="420" fontSize="150" fontWeight="700" letterSpacing="-4" fill={colors.text}>
+        {compact(tokens)}
+      </text>
+      <Facts colors={colors} summary={summary} x={72} y={510} columns={2} columnWidth={468} rowHeight={120} size={46} />
+      <Models colors={colors} models={summary.models} tokens={tokens} x={72} y={800} width={width - 144} count={4} rowHeight={64} size={26} />
+      <Heatmap colors={colors} weeks={weeks} activeDays={yearActiveDays} x={72} y={1166} width={width - 144} />
+      <Footer colors={colors} identity={identity} x={72} y={height - 56} width={width - 144} />
+    </>
+  );
+}
+
+function Strip({ colors, weeks, yearActiveDays, tokens, range, period, width, height, identity }: CardParts) {
+  return (
+    <>
+      <Header colors={colors} identity={identity} x={64} y={48} size={56} />
+      <text x={width - 64} y="86" fontSize="44" fontWeight="700" textAnchor="end" fill={colors.text}>
+        {compact(tokens)}
+        <tspan fontSize="20" fontWeight="400" fill={colors.secondary}>{` ${t("usage.card.tokens")}`}</tspan>
+      </text>
+      <text x={width - 64} y="116" fontSize="17" textAnchor="end" fill={colors.faint}>{`${t(`usage.card.range.${range}`)} · ${period}`}</text>
+      <Heatmap colors={colors} weeks={weeks} activeDays={yearActiveDays} x={64} y={192} width={width - 128} />
+      <Footer colors={colors} identity={identity} x={64} y={height - 30} width={width - 128} />
+    </>
+  );
+}
+
+function Logo({ x, y, size }: { x: number; y: number; size: number }) {
+  return (
+    <g transform={`translate(${x} ${y}) scale(${size / 280})`}>
+      <BrandLogoArt gradient="usage-card-logo" />
+    </g>
+  );
+}
+
+function Header({ colors, identity, x, y, size }: { colors: Palette; identity?: CardIdentity; x: number; y: number; size: number }) {
+  if (!identity) {
+    const mark = Math.round(size * 0.78);
+    const top = y + (size - mark) / 2;
+    return (
+      <>
+        <Logo x={x} y={top} size={mark} />
+        <text x={x + mark + 12} y={top + mark * 0.72} fontSize={mark * 0.56} fontWeight="650" fill={colors.text}>
+          OhMyGame
+        </text>
+      </>
+    );
   }
+  const radius = size / 2;
+  return (
+    <>
+      <defs>
+        <clipPath id="usage-card-avatar">
+          <circle cx={x + radius} cy={y + radius} r={radius} />
+        </clipPath>
+      </defs>
+      {identity.avatar ? (
+        <image href={identity.avatar} x={x} y={y} width={size} height={size} preserveAspectRatio="xMidYMid slice" clipPath="url(#usage-card-avatar)" />
+      ) : (
+        <>
+          <circle cx={x + radius} cy={y + radius} r={radius} fill={mix(colors.accent, colors.background, 0.2)} />
+          <text x={x + radius} y={y + radius + size * 0.13} fontSize={size * 0.38} fontWeight="650" textAnchor="middle" fill={colors.accent}>
+            {initials(identity.name)}
+          </text>
+        </>
+      )}
+      <circle cx={x + radius} cy={y + radius} r={radius - 0.5} fill="none" stroke={colors.text} strokeOpacity="0.12" />
+      <text x={x + size + 16} y={y + size * 0.46} fontSize={size * 0.44} fontWeight="650" fill={colors.text}>
+        {truncate(identity.name, 24)}
+      </text>
+      <text x={x + size + 16} y={y + size * 0.88} fontSize={size * 0.3} fill={colors.faint}>
+        {t("usage.card.subtitle")}
+      </text>
+    </>
+  );
+}
 
-  // Footer note
-  ctx.textAlign = "left";
-  ctx.fillStyle = muted;
-  ctx.font = `400 12px ${font}`;
-  ctx.fillText(t(summary.activeDays === 1 ? "usage.card.activeDaysOne" : "usage.card.activeDays", { count: summary.activeDays }), innerX, dim.height - 34);
-  ctx.textAlign = "right";
-  ctx.fillText("ohmygame.ai", innerRight, dim.height - 34);
+function Period({ colors, range, period, x, y }: { colors: Palette; range: Range; period: string; x: number; y: number }) {
+  return (
+    <>
+      <text x={x} y={y} fontSize="20" textAnchor="end" fill={colors.secondary}>
+        {t(`usage.card.range.${range}`)}
+      </text>
+      <text x={x} y={y + 26} fontSize="18" textAnchor="end" fill={colors.faint}>
+        {period}
+      </text>
+    </>
+  );
+}
+
+function Facts({
+  colors,
+  summary,
+  x,
+  y,
+  columns,
+  columnWidth,
+  rowHeight,
+  size,
+}: {
+  colors: Palette;
+  summary: ReturnType<typeof summarize>;
+  x: number;
+  y: number;
+  columns: number;
+  columnWidth: number;
+  rowHeight: number;
+  size: number;
+}) {
+  const { totals } = summary;
+  const read = totals.input + totals.cacheRead + totals.cacheWrite;
+  const hit = read > 0 ? Math.round((totals.cacheRead / read) * 100) : undefined;
+  const facts = [
+    { label: t("usage.input"), value: compact(read) },
+    { label: t("usage.output"), value: compact(totals.output) },
+    totals.durationMs > 0
+      ? { label: t("usage.time"), value: shortDuration(totals.durationMs) }
+      : { label: t("usage.card.cacheHit"), value: hit !== undefined ? `${hit}%` : "—" },
+    { label: t("usage.card.longestStreak"), value: t(summary.longest === 1 ? "usage.card.daysOne" : "usage.card.days", { count: summary.longest }) },
+  ];
+  return (
+    <>
+      {facts.map((fact, index) => (
+        <g key={fact.label} transform={`translate(${x + (index % columns) * columnWidth} ${y + Math.floor(index / columns) * rowHeight})`}>
+          <text fontSize={size * 0.6} fill={colors.faint}>
+            {fact.label}
+          </text>
+          <text y={size * 1.36} fontSize={size} fontWeight="600" fill={colors.text}>
+            {fact.value}
+          </text>
+        </g>
+      ))}
+    </>
+  );
+}
+
+function Models({
+  colors,
+  models,
+  tokens,
+  x,
+  y,
+  width,
+  count,
+  rowHeight = 48,
+  size = 20,
+}: {
+  colors: Palette;
+  models: UsageGroup[];
+  tokens: number;
+  x: number;
+  y: number;
+  width: number;
+  count: number;
+  rowHeight?: number;
+  size?: number;
+}) {
+  const shown = models.slice(0, count);
+  if (!shown.length) return null;
+  const repeated = new Set(shown.map((model) => model.label).filter((label, index, labels) => labels.indexOf(label) !== index));
+  const characters = Math.floor(width / (size * 0.62)) - 10;
+  return (
+    <>
+      <text x={x} y={y} fontSize={size * 1.1} fill={colors.faint}>
+        {t("usage.card.topModels")}
+      </text>
+      {shown.map((model, index) => {
+        const modelTokens = tokensOf(model);
+        const share = tokens > 0 ? modelTokens / tokens : 0;
+        const rowY = y + 38 + index * rowHeight + (size - 20);
+        const label = repeated.has(model.label) ? truncate(model.label, Math.max(12, characters - 14)) : truncate(model.label, characters);
+        return (
+          <g key={model.key}>
+            <text x={x} y={rowY} fontSize={size} fontWeight="550" fill={colors.text}>
+              {label}
+              {repeated.has(model.label) && model.detail ? <tspan fontWeight="400" fill={colors.faint}>{` · ${truncate(model.detail, 14)}`}</tspan> : null}
+            </text>
+            <text x={x + width} y={rowY} fontSize={size * 0.9} textAnchor="end" fill={colors.secondary}>
+              {`${compact(modelTokens)} · ${share < 0.01 ? "<1%" : `${Math.round(share * 100)}%`}`}
+            </text>
+            <rect x={x} y={rowY + 12} width={width} height="6" rx="3" fill={colors.track} />
+            <rect x={x} y={rowY + 12} width={Math.max(6, width * share)} height="6" rx="3" fill={colors.accent} />
+          </g>
+        );
+      })}
+    </>
+  );
+}
+
+function Heatmap({ colors, weeks, activeDays, x, y, width }: { colors: Palette; weeks: ReturnType<typeof heatmap>; activeDays: number; x: number; y: number; width: number }) {
+  const pitch = width / weeks.length;
+  const cell = pitch - Math.max(3, pitch * 0.2);
+  return (
+    <>
+      <text x={x} y={y - 16} fontSize="17" fill={colors.faint}>
+        {t("usage.pastYear")}
+      </text>
+      <text x={x + width} y={y - 16} fontSize="17" textAnchor="end" fill={colors.faint}>
+        {t(activeDays === 1 ? "usage.card.activeDaysOne" : "usage.card.activeDays", { count: activeDays })}
+      </text>
+      {weeks.map((week, column) =>
+        week.map((day, row) =>
+          day.future ? null : <rect key={day.date} x={x + column * pitch} y={y + row * pitch} width={cell} height={cell} rx={cell / 5} fill={colors.levels[day.level]} />,
+        ),
+      )}
+    </>
+  );
+}
+
+function Footer({ colors, identity, x, y, width }: { colors: Palette; identity?: CardIdentity; x: number; y: number; width: number }) {
+  const right = x + width;
+  return (
+    <>
+      {identity ? (
+        <>
+          <Logo x={x} y={y - 17} size={22} />
+          <text x={x + 30} y={y} fontSize="17" fill={colors.faint}>
+            <tspan fontWeight="650" fill={colors.secondary}>
+              OhMyGame
+            </tspan>
+            {" · ohmygame.ai"}
+          </text>
+        </>
+      ) : (
+        <text x={x} y={y} fontSize="17" fill={colors.faint}>
+          ohmygame.ai
+        </text>
+      )}
+      <text x={right - 136} y={y} fontSize="15" textAnchor="end" fill={colors.faint}>
+        {t("usage.less")}
+      </text>
+      {colors.levels.map((fill, index) => (
+        <rect key={index} x={right - 128 + index * 18} y={y - 13} width="14" height="14" rx="3" fill={fill} />
+      ))}
+      <text x={right} y={y} fontSize="15" textAnchor="end" fill={colors.faint}>
+        {t("usage.more")}
+      </text>
+    </>
+  );
+}
+
+async function svgToPng(svg: SVGSVGElement, scale: number): Promise<Blob> {
+  const width = Number(svg.getAttribute("width"));
+  const height = Number(svg.getAttribute("height"));
+  const markup = new XMLSerializer().serializeToString(svg);
+  const image = new Image();
+  image.decoding = "async";
+  image.src = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(markup)}`;
+  await image.decode();
+  const canvas = document.createElement("canvas");
+  canvas.width = Math.round(width * scale);
+  canvas.height = Math.round(height * scale);
+  const context = canvas.getContext("2d");
+  if (!context) throw new Error("Canvas is unavailable");
+  context.scale(scale, scale);
+  context.drawImage(image, 0, 0, width, height);
+  return await new Promise<Blob>((resolve, reject) => canvas.toBlob((blob) => (blob ? resolve(blob) : reject(new Error("Could not encode PNG"))), "image/png"));
 }
 
 export function UsageShareDialog({
@@ -297,7 +505,7 @@ export function UsageShareDialog({
   range: initialRange,
   color,
   onColor,
-  userName,
+  user,
 }: {
   open: boolean;
   onClose: () => void;
@@ -305,10 +513,10 @@ export function UsageShareDialog({
   range: Range;
   color: UsageColor;
   onColor: (next: UsageColor) => void;
-  userName?: string;
+  user?: { name?: string; email?: string; avatarUrl?: string } | null;
 }) {
   const toast = useToast();
-  const canvasRef = useRef<HTMLCanvasElement>(null);
+  const svgRef = useRef<SVGSVGElement>(null);
   const [range, setRange] = useState<Range>(initialRange);
   const [layout, setLayout] = useState<CardLayout>("landscape");
   const [look, setLook] = useState<CardLook>(() => (document.documentElement.dataset.appearance === "light" ? "light" : "dark"));
@@ -320,26 +528,21 @@ export function UsageShareDialog({
     if (open) setRange(initialRange);
   }, [open, initialRange]);
 
-  const identity = useMemo(() => (showIdentity && userName ? { name: userName } : undefined), [showIdentity, userName]);
+  const identityName = user?.name?.trim() || user?.email?.split("@")[0]?.trim();
+  const avatarDataUrl = useImageDataUrl(user?.avatarUrl, open && showIdentity && Boolean(identityName));
+  const identity = useMemo<CardIdentity | undefined>(() => (showIdentity && identityName ? { name: identityName, ...(avatarDataUrl ? { avatar: avatarDataUrl } : {}) } : undefined), [showIdentity, identityName, avatarDataUrl]);
 
-  useEffect(() => {
-    if (!open || !canvasRef.current) return;
-    drawCard(canvasRef.current, { stats, range, layout, look, color, identity });
-  }, [open, stats, range, layout, look, color, identity]);
-
-  const toBlob = (): Promise<Blob> =>
-    new Promise((resolve, reject) => {
-      const canvas = canvasRef.current;
-      if (!canvas) return reject(new Error("No canvas"));
-      canvas.toBlob((blob) => (blob ? resolve(blob) : reject(new Error("Could not render PNG"))), "image/png");
-    });
+  const toPng = (): Promise<Blob> => {
+    if (!svgRef.current) return Promise.reject(new Error("No card"));
+    return svgToPng(svgRef.current, 2);
+  };
 
   const copyImage = async () => {
     if (!canCopy) return;
     setBusy(true);
     try {
       // Pass the PNG promise directly into ClipboardItem inside the click gesture (required by Safari/WebKit).
-      await navigator.clipboard.write([new ClipboardItem({ "image/png": toBlob() })]);
+      await navigator.clipboard.write([new ClipboardItem({ "image/png": toPng() })]);
       toast({ title: t("usage.share.copied"), tone: "success" });
     } catch {
       toast({ title: t("usage.share.failed"), tone: "danger" });
@@ -351,7 +554,7 @@ export function UsageShareDialog({
   const saveImage = async () => {
     setBusy(true);
     try {
-      download(await toBlob(), `ohmygame-usage-${range}-${stats.today}.png`);
+      download(await toPng(), `ohmygame-usage-${range}-${stats.today}.png`);
     } catch {
       toast({ title: t("usage.share.failed"), tone: "danger" });
     } finally {
@@ -368,6 +571,13 @@ export function UsageShareDialog({
       onClose={onClose}
       footer={
         <>
+          {identityName ? (
+            <label className="usage-share-identity">
+              <Switch checked={showIdentity} label={t("usage.share.identity")} onChange={setShowIdentity} />
+              <span>{t("usage.share.identity")}</span>
+            </label>
+          ) : null}
+          <span className="usage-share-spacer" />
           <Button variant="ghost" onClick={onClose}>
             {t("common.close")}
           </Button>
@@ -395,16 +605,11 @@ export function UsageShareDialog({
             { value: "light", label: t("usage.share.light") },
           ]}
         />
+        <span className="usage-share-spacer" />
         <ColorSwatches value={color} onChange={onColor} />
-        {userName ? (
-          <label className="usage-share-identity">
-            <span>{t("usage.share.identity")}</span>
-            <Switch checked={showIdentity} label={t("usage.share.identity")} onChange={setShowIdentity} />
-          </label>
-        ) : null}
       </div>
       <div className="usage-share-stage">
-        <canvas ref={canvasRef} className={`usage-share-canvas is-${layout}`} />
+        <UsageCard ref={svgRef} layout={layout} look={look} color={color} stats={stats} range={range} identity={identity} />
       </div>
     </Dialog>
   );
