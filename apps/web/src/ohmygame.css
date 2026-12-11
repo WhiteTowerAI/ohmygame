@@ -361,6 +361,8 @@
 .sidebar-app-cover {
   width: 100%;
   height: 100%;
+  overflow: hidden;
+  border-radius: inherit;
 }
 
 .sidebar-app:hover {
@@ -935,10 +937,6 @@
 .sidebar-app.is-active {
   overflow: visible;
   opacity: 1;
-}
-.sidebar-app.is-active .sidebar-app-cover {
-  overflow: hidden;
-  border-radius: inherit;
 }
 .sidebar-app.is-active::before {
   content: "";
@@ -4841,6 +4839,10 @@ body {
   overflow: hidden;
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
+}
+/* macOS WebKit disables CoreText stem darkening under antialiased, making light-mode CJK and UI text look thin. */
+[data-appearance="light"] body {
+  -webkit-font-smoothing: auto;
 }
 .desktop-macos,
 .desktop-macos body,

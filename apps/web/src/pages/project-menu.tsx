@@ -26,6 +26,34 @@ const refresh = () => listProjects().then(publishProjects, () => {});
 /** The pictures `omg project icon` takes. */
 const ICON_FILE = /\.(png|jpe?g|webp|gif)$/i;
 
+const hereAt = (project: Project) => decodeURIComponent(location.pathname) === decodeURIComponent(projectPath(project));
+
+/** Removes a project from OhMyGame's list after confirmation, navigating away if it is currently open. */
+export async function forgetProjectWithConfirm(
+  project: Project,
+  confirm: (options: { title: string; description: string; confirmLabel: string }) => Promise<boolean>,
+  toast: (options: { title: string; description?: string; tone?: "danger" }) => void,
+): Promise<boolean> {
+  if (!(await confirm({ title: t("projectMenu.forgetTitle", { name: project.name }), description: t("projectMenu.forgetDescription", { path: project.root }), confirmLabel: t("projectMenu.forgetConfirm") }))) return false;
+  try {
+    await engine.run("project_forget", { folder: project.root }, { yes: true });
+    if (hereAt(project)) navigate(project.plugin ? "/plugins?tab=mine" : "/");
+    await refresh();
+    return true;
+  } catch (cause) {
+    toast({ title: t("projectMenu.forgetFailed"), description: failure(cause), tone: "danger" });
+    return false;
+  }
+}
+
+/** Updates UI choices, refreshes the project list, and follows the renamed project if it is currently open. */
+export async function finishProjectRename(project: Project, nextRoot: string): Promise<void> {
+  renameProjectChoices(project.root, nextRoot);
+  const follow = hereAt(project);
+  await refresh();
+  if (follow) navigate(projectPath({ name: pathName(nextRoot) }));
+}
+
 /** `open` is a card's: its menu opens the project too. */
 export function useProjectMenu(project: Project, open?: () => void): { menu: MenuEntry[]; dialogs: ReactNode; openPlugins: () => void } {
   const [renaming, setRenaming] = useState(false);
@@ -39,7 +67,6 @@ export function useProjectMenu(project: Project, open?: () => void): { menu: Men
   const pinned = isProjectPinned(project.root, pinnedRoots);
   const [confirm, confirmDialog] = useConfirm();
   const toast = useToast();
-  const here = () => decodeURIComponent(location.pathname) === decodeURIComponent(projectPath(project));
 
   const duplicate = async () => {
     // "<name> copy", then "<name> copy 2", …: the engine refuses a folder that has files.
@@ -56,16 +83,7 @@ export function useProjectMenu(project: Project, open?: () => void): { menu: Men
     }
   };
 
-  const forget = async () => {
-    if (!(await confirm({ title: t("projectMenu.forgetTitle", { name: project.name }), description: t("projectMenu.forgetDescription", { path: project.root }), confirmLabel: t("projectMenu.forgetConfirm") }))) return;
-    try {
-      await engine.run("project_forget", { folder: project.root }, { yes: true });
-      if (here()) navigate(project.plugin ? "/plugins?tab=mine" : "/");
-      await refresh();
-    } catch (cause) {
-      toast({ title: t("projectMenu.forgetFailed"), description: failure(cause), tone: "danger" });
-    }
-  };
+  const forget = () => forgetProjectWithConfirm(project, confirm, toast);
 
   const openFolder = async () => {
     try {
@@ -108,15 +126,12 @@ export function useProjectMenu(project: Project, open?: () => void): { menu: Men
   const dialogs = (
     <>
       {renaming ? (
-        <Rename
+        <RenameProjectDialog
           project={project}
           onClose={() => setRenaming(false)}
           onRenamed={async (root) => {
             setRenaming(false);
-            renameProjectChoices(project.root, root);
-            const follow = here();
-            await refresh();
-            if (follow) navigate(projectPath({ name: pathName(root) }));
+            await finishProjectRename(project, root);
           }}
         />
       ) : null}
@@ -312,7 +327,7 @@ function ModelsDialog({ project, onClose }: { project: Project; onClose: () => v
   );
 }
 
-function Rename({ project, onClose, onRenamed }: { project: Project; onClose: () => void; onRenamed: (root: string) => Promise<void> }) {
+export function RenameProjectDialog({ project, onClose, onRenamed }: { project: Project; onClose: () => void; onRenamed: (root: string) => Promise<void> }) {
   const [name, setName] = useState(project.name);
   const [busy, setBusy] = useState(false);
   const [failed, setFailed] = useState<string>();
