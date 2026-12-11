@@ -46,6 +46,15 @@ export function installedVersion(root: string | undefined): string {
 }
 
 export const packageName = () => `omg-${process.platform}-${process.arch === "x64" ? "x64" : process.arch}`;
+/** Windows NSIS installer file name for `version`. */
+export const setupName = (version: string) => `OhMyGame-${version}-win-x64-setup.exe`;
+/** Whether `root` was installed by the Windows installer (has `uninstall.exe`), so updates go through it. */
+export const bySetup = (root: string): boolean => process.platform === "win32" && existsSync(path.join(root, "uninstall.exe"));
+
+/** Arguments for running Tauri's Windows NSIS installer silently from `omg update` (`/D=` must be last and unquoted; `/OMG_RESTART` avoids prefix-matching Tauri's `/R`). */
+export function setupUpdateArgs(root: string, options: { afterPid?: number; restart?: boolean } = {}): string[] {
+  return ["/S", "/UPDATE", "/NS", ...(options.afterPid ? [`/AFTER=${options.afterPid}`] : []), ...(options.restart ? ["/OMG_RESTART"] : []), `/D=${root}`];
+}
 
 /** True when `candidate` is a later version than `current`: numbers compared in order; a pre-release (`-…`) comes before its release. */
 export function newer(candidate: string, current: string): boolean {
@@ -169,24 +178,29 @@ export interface Staged {
   source?: string;
 }
 
-/** Downloads and checks the package and unpacks it beside `root`; nothing in `root` changes. */
+/** Downloads and checks the package and stages it beside `root` (unpacked for archives, or `setup.exe` for Windows installer copies); nothing in `root` changes. */
 export async function stageUpdate(root: string, source: string, signal?: AbortSignal, onProgress?: (fraction: number) => void): Promise<Staged> {
   const name = packageName();
+  const fromSetup = bySetup(root);
+  // Beside `root` (outside `$INSTDIR` for NSIS too), so swaps stay on the same disk and each install/test stays isolated.
+  const parent = path.dirname(root);
   // What an earlier update left: on Windows what it couldn't remove while it ran, or a download not put in place.
-  for (const entry of await readdir(path.dirname(root))) if (entry.startsWith(UPDATE_PREFIX)) await rm(path.join(path.dirname(root), entry), { recursive: true, force: true }).catch(() => {});
-  // Beside the install, so the swap is a rename on the same disk.
-  const folder = await mkdtemp(path.join(path.dirname(root), UPDATE_PREFIX));
+  for (const entry of await readdir(parent)) if (entry.startsWith(UPDATE_PREFIX)) await rm(path.join(parent, entry), { recursive: true, force: true }).catch(() => {});
+  const folder = await mkdtemp(path.join(parent, UPDATE_PREFIX));
   try {
     const version = await readText(source, `${name}.version`, signal);
-    const archive = path.join(folder, `${name}.tar.gz`);
-    await fetchFile(source, `${name}.tar.gz`, archive, signal, onProgress);
-    const expected = (await readText(source, `${name}.tar.gz.sha256`, signal)).split(/\s+/)[0];
-    if ((await sha256(archive)) !== expected) throw new EngineError("failed", "The download is damaged (its SHA-256 doesn't match). Nothing was changed.");
-    const unpacked = path.join(folder, "unpacked");
-    await mkdir(unpacked);
-    await untar(archive, unpacked);
-    await rm(archive, { force: true });
-    if (!existsSync(path.join(unpacked, name, "bin", `omg${EXE}`))) throw new EngineError("failed", `The download has no bin/omg${EXE}. Nothing was changed.`);
+    const artifact = fromSetup ? setupName(version) : `${name}.tar.gz`;
+    const file = path.join(folder, fromSetup ? "setup.exe" : artifact);
+    await fetchFile(source, artifact, file, signal, onProgress);
+    const expected = (await readText(source, `${artifact}.sha256`, signal)).split(/\s+/)[0];
+    if ((await sha256(file)) !== expected) throw new EngineError("failed", "The download is damaged (its SHA-256 doesn't match). Nothing was changed.");
+    if (!fromSetup) {
+      const unpacked = path.join(folder, "unpacked");
+      await mkdir(unpacked);
+      await untar(file, unpacked);
+      await rm(file, { force: true });
+      if (!existsSync(path.join(unpacked, name, "bin", `omg${EXE}`))) throw new EngineError("failed", `The download has no bin/omg${EXE}. Nothing was changed.`);
+    }
     signal?.throwIfAborted();
     // Last, so a folder with it is a whole download: `findStaged` picks it up after the engine starts again.
     await writeFile(path.join(folder, "source"), `${source}\n`);
@@ -200,10 +214,13 @@ export async function stageUpdate(root: string, source: string, signal?: AbortSi
 
 /** A whole download an earlier engine left beside `root`, to put in place without downloading it again. */
 export function findStaged(root: string): Staged | undefined {
+  const fromSetup = bySetup(root);
+  const parent = path.dirname(root);
+  if (!existsSync(parent)) return undefined;
   const name = packageName();
-  for (const entry of readdirSync(path.dirname(root))) {
+  for (const entry of readdirSync(parent)) {
     if (!entry.startsWith(UPDATE_PREFIX)) continue;
-    const folder = path.join(path.dirname(root), entry);
+    const folder = path.join(parent, entry);
     try {
       const version = readFileSync(path.join(folder, "version"), "utf8").trim();
       let source: string | undefined;
@@ -212,7 +229,8 @@ export function findStaged(root: string): Staged | undefined {
       } catch {
         // Older staged folder without source metadata.
       }
-      if (version && existsSync(path.join(folder, "unpacked", name, "bin", `omg${EXE}`))) return { version, folder, ...(source ? { source } : {}) };
+      const ready = fromSetup ? existsSync(path.join(folder, "setup.exe")) : existsSync(path.join(folder, "unpacked", name, "bin", `omg${EXE}`));
+      if (version && ready) return { version, folder, ...(source ? { source } : {}) };
     } catch {
       // Not a whole download.
     }
@@ -220,8 +238,23 @@ export function findStaged(root: string): Staged | undefined {
   return undefined;
 }
 
-/** Puts a staged package in `root`'s place; the old one is removed. Returns the version installed. */
-export async function installStaged(root: string, staged: Staged): Promise<string> {
+/** Puts a staged package in `root`'s place (or launches the Windows installer for installer-managed copies). Returns the version installed. */
+export async function installStaged(root: string, staged: Staged, options: { afterPid?: number; restart?: boolean; home?: string } = {}): Promise<string> {
+  if (bySetup(root)) {
+    const setup = path.join(staged.folder, "setup.exe");
+    if (!existsSync(setup)) throw new EngineError("failed", "The downloaded update is gone; download it again.");
+    const env = options.home ? { ...process.env, OMG_HOME: options.home } : process.env;
+    await new Promise<void>((resolve, reject) => {
+      // `windowsVerbatimArguments` keeps NSIS's trailing `/D=<root>` unquoted even when `root` contains spaces.
+      const child = spawn(setup, setupUpdateArgs(root, options), { detached: true, stdio: "ignore", windowsHide: true, windowsVerbatimArguments: true, env });
+      child.once("error", reject);
+      child.once("spawn", () => {
+        child.unref();
+        resolve();
+      });
+    });
+    return staged.version;
+  }
   const fresh = path.join(staged.folder, "unpacked", packageName());
   if (!existsSync(path.join(fresh, "bin", `omg${EXE}`))) throw new EngineError("failed", "The downloaded update is gone; download it again.");
   try {
@@ -265,6 +298,7 @@ async function move(from: string, to: string): Promise<void> {
 export function updateEntries(options: {
   config: Config;
   root: string | undefined;
+  home?: string;
   stop: () => void;
   log: (message: string) => void;
   /** How many calls other than `self` are running: the update waits for them before it swaps the package. */
@@ -284,9 +318,12 @@ export function updateEntries(options: {
   };
   let available: string | undefined;
   let foundSource: string | undefined;
-  // A download an earlier run of the engine made and didn't put in place.
+  // A download an earlier run of the engine made and didn't put in place; once applied, reclaim it.
   let staged = root ? findStaged(root) : undefined;
-  if (staged && !newer(staged.version, current)) staged = undefined;
+  if (staged && !newer(staged.version, current)) {
+    void rm(staged.folder, { recursive: true, force: true }).catch(() => {});
+    staged = undefined;
+  }
   let installing = false;
   let autoDownload: AbortController | undefined;
   let autoPromise: Promise<void> | undefined;
@@ -417,14 +454,17 @@ export function updateEntries(options: {
         options.hold(`OhMyGame is updating to ${latest} and starts again in a moment.`);
         context.progress(`Installing omg ${latest}`);
         let version: string;
+        const managedBySetup = bySetup(root);
         try {
-          version = await installStaged(root, staged!);
+          version = await installStaged(root, staged!, managedBySetup ? { afterPid: process.pid, restart: true, ...(options.home ? { home: options.home } : {}) } : {});
         } catch (cause) {
           options.hold(undefined);
           throw cause;
         }
         offer({ available: undefined, staged: undefined });
-        options.relaunch(path.join(root, "bin", `omg${EXE}`));
+        // For Windows installer copies, the installer waits for this process to stop and then reopens the desktop app
+        // (if it was running) or restarts the engine (`omg status`) for CLI/browser users.
+        if (!managedBySetup) options.relaunch(path.join(root, "bin", `omg${EXE}`));
         // After the answer is on its way.
         setTimeout(options.stop, 300).unref();
         return { text: `Updated omg ${current} → ${version}. The engine starts again with it.`, data: { current, latest: version, updated: true } };
@@ -444,7 +484,7 @@ export function updateEntries(options: {
       if (staged.source && !sources().includes(staged.source)) return;
       installing = true;
       try {
-        const version = await installStaged(root, staged);
+        const version = await installStaged(root, staged, bySetup(root) ? { afterPid: process.pid, restart: false, ...(options.home ? { home: options.home } : {}) } : {});
         staged = undefined;
         available = undefined;
         options.log(`auto-update installed omg ${version} on exit`);

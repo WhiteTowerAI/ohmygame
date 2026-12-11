@@ -56,8 +56,8 @@ fn omg() -> PathBuf {
     }
     let folder = std::env::current_exe().ok().and_then(|exe| std::fs::canonicalize(exe).ok()).and_then(|exe| exe.parent().map(Path::to_path_buf));
     let name = format!("omg{}", std::env::consts::EXE_SUFFIX);
-    // Inside a package: <package>/OhMyGame.app/Contents/MacOS/<this>, or <package>/bin/<this>.
-    let beside = folder.iter().flat_map(|folder| [folder.join("../../../bin/omg"), folder.join(&name)]);
+    // Inside a package: <package>/OhMyGame.app/Contents/MacOS/<this>, <package>/bin/<this>, or <package>/<this> (Windows NSIS).
+    let beside = folder.iter().flat_map(|folder| [folder.join("../../../bin/omg"), folder.join(&name), folder.join("bin").join(&name)]);
     let installed = if cfg!(windows) {
         std::env::var_os("LOCALAPPDATA").map(|data| Path::new(&data).join("omg").join("bin").join(&name))
     } else {

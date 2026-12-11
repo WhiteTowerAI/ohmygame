@@ -444,6 +444,10 @@ All three packaging options cold-started under 0.2 s at 29–41 MB compressed. N
 
 POSIX `install.sh` installs into `~/.local/share/omg` and symlinks `~/.local/bin` without `sudo`, prints `PATH` instructions instead of editing shell dotfiles, refuses to overwrite a foreign `omg` binary, verifies SHA-256 before unpacking, and preserves `~/.ohmygame` on `--uninstall` (user settings and sign-ins belong to the user, not the binary). `install.ps1` mirrors the exact same contract on Windows.
 
+### Windows installer uses Tauri v2's built-in NSIS bundler with minimal hooks (2026-12-11)
+
+Windows releases also ship `OhMyGame-<version>-win-x64-setup.exe`, produced by `scripts/setup.ts` via Tauri v2's built-in NSIS bundler and `apps/desktop/nsis/hooks.nsh` instead of a custom GUI or PE-appended installer. It installs per user into `%LOCALAPPDATA%\OhMyGame` (no UAC, compatible with silent self-updates and Authenticode signing), bundles `ohmygame-desktop.exe` alongside `bin\omg.exe`, `bin\ohmygame.cmd`, and `lib\omg\`, and uses `hooks.nsh` to stop running processes (`omg stop --no-start`), update the user `PATH` without truncating or expanding `%VAR%`, clean up any `install.ps1` copy at `%LOCALAPPDATA%\omg` (while legacy Electron migration and uninstall remain in `0.0.0-beta.5.15`), and restart either the desktop app or the engine after silent updates. `install.ps1` remains alongside it for PowerShell and CLI installs.
+
 ### Release pipeline: organization signing secrets, R2 primary mirror, GitHub Releases fallback (2026-12-07)
 
 Reuses the organization's Apple Developer ID and `notarytool` credentials (`OMG_NOTARY_PROFILE`). Pushing a `v<version>` tag uploads artifacts to R2 `desktop/omg/v<version>/` and creates a draft GitHub Release; publishing the Release promotes that version to `latest/` on R2 (uploading archives before `.version`). `install.sh`, `install.ps1`, and `omg update` try the R2 mirror first and fall back to GitHub Releases for reliable access in mainland China (`0.0.0-beta.6` is marked `latest` on GitHub because GitHub's `latest` endpoint skips prereleases). Full runbook in [maintaining](maintaining.md).
