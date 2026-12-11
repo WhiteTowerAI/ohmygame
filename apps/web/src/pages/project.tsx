@@ -19,7 +19,6 @@ import {
   MousePointer2,
   PanelToggle,
   Play,
-  Plug,
   CirclePlus,
   ExternalLink,
   Search,
@@ -29,7 +28,8 @@ import {
   Spinner,
 } from "../icons.ts";
 import { framelessWindow, macWindow, windowsWindow } from "../appearance.ts";
-import { follow, PageFrame, ProjectCover, projectPath, publishProjects, useProjects, useSidebarLayout } from "../shell.tsx";
+import { follow, PageFrame, publishProjects, useProjects, useSidebarLayout } from "../shell.tsx";
+import { type ProjectNavChatContext, ProjectNavList } from "../project-list.tsx";
 import { useProjectMenu } from "./project-menu.tsx";
 import { useFileActions } from "./code-actions.tsx";
 import { Button, Dialog, DropdownMenu, Empty, IconButton, Loading, Tooltip, useToast } from "../ui/index.ts";
@@ -190,15 +190,22 @@ function Workspace({ project, projects, paid }: { project: ProjectInfo; projects
   // Made just now from Home (`?kind=`): the asset kind opens on the canvas, and the chat's box asks for the kind's game.
   // "Try it" on the plugins page (`?try=`): a new chat, its words in the box, not sent.
   // Skills › Add › Make with AI (`?skill=1`): a new chat that asks for a Skill.
-  const [{ kind, tried, makingSkill }] = useState(() => {
+  // Rail hover popover (`?chat=<id>` or `?new=1`): open that specific chat (kept in URL for Back/Forward), or start a new one.
+  const [{ kind, tried, makingSkill, freshNew, initialChat }] = useState(() => {
     const query = new URLSearchParams(location.search);
     const asked = query.get("kind");
     const words = query.get("try")?.trim().slice(0, 2000) || undefined;
     const skill = query.get("skill") === "1";
-    if (asked || words || skill) history.replaceState(null, "", location.pathname);
-    return { kind: isKind(asked) ? asked : undefined, tried: words, makingSkill: skill };
+    const fresh = query.get("new") === "1";
+    const chatId = query.get("chat") || undefined;
+    if (asked || words || skill || fresh) {
+      for (const key of ["kind", "try", "skill", "new"]) query.delete(key);
+      const rest = query.toString();
+      history.replaceState(null, "", `${location.pathname}${rest ? `?${rest}` : ""}`);
+    }
+    return { kind: isKind(asked) ? asked : undefined, tried: words, makingSkill: skill, freshNew: fresh, initialChat: chatId };
   });
-  const chat = useChat(client, project.root, { fresh: Boolean(tried) || makingSkill });
+  const chat = useChat(client, project.root, { fresh: Boolean(tried) || makingSkill || freshNew, initialChat });
 
   const loadPlaytest = useCallback(
     () =>
@@ -258,8 +265,12 @@ function Workspace({ project, projects, paid }: { project: ProjectInfo; projects
   const front: PanelId = kind === "plugin" || project.plugin ? "plugin" : kind === "assets" ? "canvas" : "game";
   // A project opened for the first time starts from the latest layout and keeps a copy of its own at once, so
   // arranging another project later doesn't move its panels.
+  const openChatOnLoad = Boolean(initialChat || freshNew);
   const [firstOpen] = useState(() => Boolean(kind) || !hasOwnLayout(project.root));
-  const [layout, setLayout] = useState<Layout>(() => loadLayout(project.root, defaultLayout(front), Boolean(kind)));
+  const [layout, setLayout] = useState<Layout>(() => {
+    const loaded = loadLayout(project.root, defaultLayout(front), Boolean(kind));
+    return openChatOnLoad ? showPanel(loaded, "chat") : loaded;
+  });
   // Whether the person arranged the panels since the page opened.
   const arranged = useRef(false);
   const changeLayout = (next: Layout) => {
@@ -271,7 +282,7 @@ function Workspace({ project, projects, paid }: { project: ProjectInfo; projects
     if (firstOpen) saveLayout(project.root, layout);
     // Once, as it opened; changes are saved as they are made.
   }, [firstOpen, project.root]);
-  const [phoneActive, setPhoneActive] = useState<PanelId>(front);
+  const [phoneActive, setPhoneActive] = useState<PanelId>(openChatOnLoad ? "chat" : front);
   // A plugin project (its ohmygame.json names the plugin's folder) opens on its Plugin panel the first time.
   const [pluginProject, setPluginProject] = useState(kind === "plugin" || Boolean(project.plugin));
   // What the chat asks for: the kind it was made as, and a plugin project's whenever it opens.
@@ -304,6 +315,29 @@ function Workspace({ project, projects, paid }: { project: ProjectInfo; projects
     setMaximized(undefined);
     if (narrow) setPhoneActive(id);
   };
+  const chatNavRef = useRef({ open: chat.open, startNew: chat.startNew, show });
+  chatNavRef.current = { open: chat.open, startNew: chat.startNew, show };
+  // Respond to same-project `?chat=` / `?new=1` navigation and browser Back/Forward.
+  useEffect(() => {
+    const onPopState = () => {
+      const query = new URLSearchParams(location.search);
+      const chatId = query.get("chat");
+      if (chatId) {
+        chatNavRef.current.open(chatId);
+        chatNavRef.current.show("chat");
+        return;
+      }
+      if (query.get("new") === "1") {
+        query.delete("new");
+        const rest = query.toString();
+        history.replaceState(null, "", `${location.pathname}${rest ? `?${rest}` : ""}`);
+        chatNavRef.current.startNew();
+        chatNavRef.current.show("chat");
+      }
+    };
+    addEventListener("popstate", onPopState);
+    return () => removeEventListener("popstate", onPopState);
+  }, []);
   // The project's browser tab opening, whoever opened it: the Browser panel comes in beside the game, so the person
   // sees it. Only then, so a panel the person closed stays closed while the tab browses on.
   useEffect(() => {
@@ -659,10 +693,23 @@ function Workspace({ project, projects, paid }: { project: ProjectInfo; projects
     client.run("browser_open", { url }).catch((cause: unknown) => toast({ title: t("browser.openFailed"), description: cause instanceof Error ? cause.message : String(cause), tone: "danger" }));
   };
   const openInBrowser = useCallback((url: string) => browse.current(url), []);
+  const railChatContext: ProjectNavChatContext = {
+    root: project.root,
+    chats: chat.chats,
+    currentChatId: chat.current,
+    onSelectChat: (id) => {
+      chat.open(id);
+      show("chat");
+    },
+    onNewChat: () => {
+      chat.startNew();
+      show("chat");
+    },
+  };
   return (
     <Browse.Provider value={openInBrowser}>
     <div className={`project-frame is-sidebar-collapsed${railHidden ? " is-rail-hidden" : ""}`}>
-      <Rail current={project} projects={projects} />
+      <Rail current={project} projects={projects} chatContext={railChatContext} />
       {/* In the desktop shell the title bar: it drags the window, except where it can be pressed. */}
       <header className="project-top" {...(framelessWindow() ? { "data-tauri-drag-region": "deep" } : {})}>
         <div className="project-top-start">
@@ -745,7 +792,7 @@ function Workspace({ project, projects, paid }: { project: ProjectInfo; projects
 const PLAYTEST_REQUEST = "Playtest the game like a player with `omg play`: get past the start screen into the game, try its main controls and goals, look at the screenshots, and tell me what works and what's broken. Pass --record on the run that plays the most, so I can watch it. Don't change any files.";
 
 /** The collapsed sidebar: in a game project it switches games; in a plugin project it returns to Plugins › Mine and switches plugin workspaces. */
-function Rail({ current, projects }: { current: ProjectInfo; projects: ProjectInfo[] }) {
+function Rail({ current, projects, chatContext }: { current: ProjectInfo; projects: ProjectInfo[]; chatContext: ProjectNavChatContext }) {
   const [creating, setCreating] = useState(false);
   const isPlugin = Boolean(current.plugin);
   const items = projects.filter((project) => !project.missing && (isPlugin ? Boolean(project.plugin) : !project.plugin));
@@ -774,24 +821,7 @@ function Rail({ current, projects }: { current: ProjectInfo; projects: ProjectIn
         </a>
       </div>
       <div className="sidebar-group sidebar-recent">
-        <div className="sidebar-project-list">
-          {items.map((project) => {
-            const here = project.root === current.root;
-            return (
-              <a
-                key={project.root}
-                href={projectPath(project)}
-                className={`sidebar-app${here ? " is-active" : ""}`}
-                aria-label={project.name}
-                aria-current={here ? "page" : undefined}
-                title={project.name}
-                onClick={(event) => follow(event, projectPath(project))}
-              >
-                {isPlugin ? <Plug size="md" /> : <ProjectCover project={project} className="sidebar-app-cover" iconSize={18} mark />}
-              </a>
-            );
-          })}
-        </div>
+        <ProjectNavList items={items} variant="rail" activeRoot={current.root} isPlugin={isPlugin} chatContext={chatContext} />
         <Tooltip content={isPlugin ? t("plugins.createWithAi") : t("sidebar.newProject")} placement="right-start">
           <button
             type="button"

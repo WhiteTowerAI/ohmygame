@@ -23,6 +23,8 @@ const NAMES = new Set([
   "ohmygame:sidebar-width",
   "ohmygame:quick-access-folded",
   "ohmygame:quick-access-count",
+  "ohmygame:pinned-projects",
+  "ohmygame:project-order",
   "ohmygame:project-rail-hidden",
   "ohmygame:layout",
   "ohmygame:model-recents",

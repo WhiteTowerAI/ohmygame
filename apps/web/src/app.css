@@ -4340,3 +4340,181 @@ a:not(:where(.markdown-content, .assistant-message, .user-message, .skill-markdo
   object-fit: contain;
   background: var(--color-app);
 }
+
+/* Project rail / Quick access pinning, vertical drag-to-reorder, and right-side hover conversation popover. */
+.is-dragging-project,
+.is-dragging-project * {
+  cursor: grabbing !important;
+  user-select: none;
+}
+
+.sidebar-project-divider {
+  height: 1px;
+  margin: 4px var(--space-2);
+  background: var(--color-border);
+}
+
+.is-sidebar-collapsed .sidebar-project-divider {
+  width: 20px;
+  margin: 2px 0;
+  background: var(--color-border-strong);
+}
+
+.sidebar-project-row {
+  position: relative;
+}
+
+.sidebar-project-pin,
+.sidebar-project-status {
+  display: grid;
+  flex: none;
+  place-items: center;
+  color: var(--color-text-tertiary);
+}
+
+.sidebar-project-pin {
+  opacity: 0.7;
+}
+
+.sidebar-app.is-drop-before,
+.sidebar-app.is-drop-after {
+  overflow: visible;
+}
+
+.sidebar-app.is-drop-before .sidebar-app-cover,
+.sidebar-app.is-drop-after .sidebar-app-cover {
+  overflow: hidden;
+  border-radius: inherit;
+}
+
+.sidebar-app.is-drop-before::after,
+.sidebar-app.is-drop-after::after,
+.sidebar-project-row.is-drop-before::after,
+.sidebar-project-row.is-drop-after::after {
+  content: "";
+  position: absolute;
+  z-index: 2;
+  right: 2px;
+  left: 2px;
+  height: 2px;
+  border-radius: 2px;
+  background: var(--color-accent);
+  pointer-events: none;
+}
+
+.sidebar-app.is-drop-before::after {
+  top: -5px;
+}
+
+.sidebar-app.is-drop-after::after {
+  bottom: -5px;
+}
+
+.sidebar-project-row.is-drop-before::after {
+  top: -2px;
+}
+
+.sidebar-project-row.is-drop-after::after {
+  bottom: -2px;
+}
+
+.rail-project-popover {
+  width: 268px;
+  padding: var(--space-1);
+}
+
+.rail-popover-head {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+  margin-bottom: var(--space-1);
+  padding: 4px 4px 6px 8px;
+  border-bottom: 1px solid var(--color-border);
+}
+
+.rail-popover-title {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  padding: 2px 0;
+  border: 0;
+  background: none;
+  color: var(--color-text);
+  font: inherit;
+  font-size: var(--text-md);
+  font-weight: var(--weight-medium);
+  text-align: left;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.rail-popover-title:hover {
+  color: var(--color-accent);
+}
+
+.rail-popover-actions {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 2px;
+}
+
+.rail-popover-pin.is-pinned {
+  background: color-mix(in srgb, var(--color-accent) 12%, transparent);
+  color: var(--color-accent);
+}
+
+.rail-popover-state {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 44px;
+  padding: var(--space-2);
+  color: var(--color-text-tertiary);
+  font-size: var(--text-sm);
+}
+
+.rail-popover-chats {
+  max-height: min(280px, 44dvh);
+}
+
+.rail-popover-chat {
+  display: flex;
+  width: 100%;
+  height: 30px;
+  min-width: 0;
+  align-items: center;
+  gap: var(--space-2);
+  padding: 0 var(--space-2);
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--color-text);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.rail-popover-chat .conversation-option-title {
+  flex: 1;
+}
+
+.rail-popover-chat:hover,
+.rail-popover-chat:focus-visible {
+  outline: none;
+  background: var(--color-hover);
+}
+
+.rail-popover-chat.is-active {
+  background: var(--color-selected);
+  font-weight: var(--weight-medium);
+}
+
+.rail-popover-chat-mark {
+  display: grid;
+  width: 14px;
+  height: 14px;
+  place-items: center;
+  color: var(--color-text-secondary);
+}

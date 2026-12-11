@@ -45,6 +45,7 @@ import {
   Umbrella,
 } from "./icons.ts";
 import { AccountMenu } from "./pages/account.tsx";
+import { ProjectNavList, renameProjectChoices } from "./project-list.tsx";
 import { UpdatePill } from "./update.tsx";
 import { DropdownMenu, IconButton, MenuAtPoint, type MenuEntry, useToast } from "./ui/index.ts";
 import { keepChoice, readChoice, subscribeChoice, useChoice } from "./choices.ts";
@@ -180,6 +181,7 @@ function followRenames(): void {
   onNewEvents((event) => {
     if (event.type !== "project.renamed") return;
     const { from, to } = event.data as ProjectRenamedEvent;
+    renameProjectChoices(from, to);
     const seq = ++projectsSeq;
     loadingProjects = undefined;
     void listProjects().then((list) => {
@@ -300,21 +302,7 @@ export function PageFrame({ active, bare = false, children }: { active: "home" |
                 />
               </div>
             )}
-            {folded ? null : (
-              <div className="sidebar-project-list">
-                {quick
-                  .slice(0, count || undefined)
-                  .map((project) =>
-                    collapsed ? (
-                      <a key={project.root} href={projectPath(project)} className="sidebar-app" aria-label={project.name} title={project.name} onClick={(event) => follow(event, projectPath(project))}>
-                        <ProjectCover project={project} className="sidebar-app-cover" iconSize={18} mark />
-                      </a>
-                    ) : (
-                      <SidebarItem key={project.root} icon={<ProjectCover project={project} className="sidebar-cover" iconSize={12} mark />} label={project.name} href={projectPath(project)} />
-                    ),
-                  )}
-              </div>
-            )}
+            {folded ? null : <ProjectNavList items={quick} variant={collapsed ? "rail" : "sidebar"} limit={count} />}
           </div>
         ) : null}
         <span className="sidebar-spacer" />
