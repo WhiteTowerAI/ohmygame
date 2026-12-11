@@ -132,7 +132,7 @@ function useAccount(): string | undefined {
 function useKeptRead<T>(key: string | undefined, read: () => Promise<T>, attempt: number) {
   const [value, setValue] = useState(() => (key ? kept<T>(key) : undefined));
   const [loading, setLoading] = useState(false);
-  const [failed, setFailed] = useState<{ message: string; missing: boolean }>();
+  const [failed, setFailed] = useState<{ message: string; missing: boolean; unavailable: boolean }>();
   const loadedAt = useRef<number | undefined>(undefined);
   useEffect(() => {
     if (!key) return;
@@ -147,9 +147,9 @@ function useKeptRead<T>(key: string | undefined, read: () => Promise<T>, attempt
         setValue(keep(key, next));
         setLoading(false);
       },
-      (cause: Error & { body?: { code?: string } }) => {
+      (cause: Error & { body?: { code?: string; retryable?: boolean } }) => {
         if (!current) return;
-        setFailed({ message: cause.message, missing: cause.body?.code === "not_found" });
+        setFailed({ message: cause.message, missing: cause.body?.code === "not_found", unavailable: cause.body?.code === "unavailable" && cause.body?.retryable === false });
         setLoading(false);
       },
     );
@@ -237,34 +237,39 @@ export function Community() {
           <h1 id="community-heading" className="visually-hidden">
             {t("sidebar.community")}
           </h1>
-          <header className="community-section-head is-sticky">
-            <div className="community-filters">
-              <SortChips filters={filters} onChange={setFilters} />
-              {games ? (
-                <span className="visually-hidden" role="status">
-                  {t("community.gameCount", { count: shown.length })}
-                </span>
-              ) : null}
-              <div className="community-filters-end">
-                <Select<Filters["period"]>
-                  label={t("community.firstListed")}
-                  value={filters.period}
-                  onChange={(period) => setFilters({ ...filters, period })}
-                  options={[
-                    { value: "all", label: t("community.anyTime") },
-                    { value: "week", label: t("community.pastWeek") },
-                    { value: "month", label: t("community.pastMonth") },
-                  ]}
-                />
-                <SearchInput value={filters.search} onChange={(search) => setFilters({ ...filters, search })} label={t("community.search")} placeholder={t("community.searchPlaceholder")} />
-                <Button icon={<Gamepad2 size="sm" />} disabled={user === undefined} onClick={() => (user ? navigate(creatorPath(user.id)) : openSignIn())}>
-                  {t("community.myGames")}
-                </Button>
+          {!(failed && !games) ? (
+            <header className="community-section-head is-sticky">
+              <div className="community-filters">
+                <SortChips filters={filters} onChange={setFilters} />
+                {games ? (
+                  <span className="visually-hidden" role="status">
+                    {t("community.gameCount", { count: shown.length })}
+                  </span>
+                ) : null}
+                <div className="community-filters-end">
+                  <Select<Filters["period"]>
+                    label={t("community.firstListed")}
+                    value={filters.period}
+                    onChange={(period) => setFilters({ ...filters, period })}
+                    options={[
+                      { value: "all", label: t("community.anyTime") },
+                      { value: "week", label: t("community.pastWeek") },
+                      { value: "month", label: t("community.pastMonth") },
+                    ]}
+                  />
+                  <SearchInput value={filters.search} onChange={(search) => setFilters({ ...filters, search })} label={t("community.search")} placeholder={t("community.searchPlaceholder")} />
+                  <Button icon={<Gamepad2 size="sm" />} disabled={user === undefined} onClick={() => (user ? navigate(creatorPath(user.id)) : openSignIn())}>
+                    {t("community.myGames")}
+                  </Button>
+                </div>
               </div>
-            </div>
-          </header>
+            </header>
+          ) : null}
           {failed && !games ? (
-            <State tone="error" action={<Button onClick={() => setAttempt((value) => value + 1)}>{t("common.retry")}</Button>}>
+            <State
+              tone={failed.unavailable ? undefined : "error"}
+              action={failed.unavailable ? undefined : <Button onClick={() => setAttempt((value) => value + 1)}>{t("common.retry")}</Button>}
+            >
               {failed.message}
             </State>
           ) : !games ? (

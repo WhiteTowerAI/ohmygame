@@ -252,7 +252,7 @@ const groupLabel = (group: Group) => t(`plugins.groups.${group}`);
 const sectionLabel = (group: Group, section: string) => (group === "models" && section !== "gateway" ? t(`settings.providerKinds.${section}`) : t(`plugins.categories.${section}`));
 
 /** Discover's All shows this many of a group, and the group the rest. */
-const SHELF = 8;
+const SHELF = 6;
 const HUES = ["doc", "image", "video", "audio", "model", "code", "data"];
 
 /** A plugin's tile: its icon, or without one the name's first letter on a tone picked by it, as OhMyGame's PluginGlyph. */
@@ -1073,7 +1073,7 @@ function Information({ source, repository, name, facts, version, stars }: { sour
         {shown.length ? (
           <>
             <dt>{t("plugins.categoriesLabel")}</dt>
-            <dd>{shown.join(" · ")}</dd>
+            <dd>{shown.join("\u00a0· ")}</dd>
           </>
         ) : null}
         <dt>{t("plugins.version")}</dt>
@@ -1715,13 +1715,13 @@ function AddPlugin({ onClose, onAdded }: { onClose: () => void; onAdded: (name: 
   return (
     <Dialog
       open
-      onClose={onClose}
+      onClose={() => busy === undefined && onClose()}
       size={preview ? "sm" : "md"}
       title={preview ? `${titleOf(preview)} ${preview.version}` : t("plugins.addTitle")}
       description={preview ? wordsIn(preview.description) : undefined}
       footer={
         <>
-          <Button variant="ghost" onClick={preview ? () => (setPreview(undefined), setFailed(undefined)) : onClose}>
+          <Button variant="ghost" disabled={busy !== undefined} onClick={preview ? () => (setPreview(undefined), setFailed(undefined)) : onClose}>
             {preview ? t("plugins.back") : t("common.cancel")}
           </Button>
           {preview ? (

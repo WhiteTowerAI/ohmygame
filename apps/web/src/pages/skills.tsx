@@ -128,12 +128,12 @@ export function Skills() {
   const global = (listed?.skills ?? []).filter((skill) => skill.scope === "global" && matches(skill));
   const projects = (listed?.projects ?? []).map((project) => ({ ...project, skills: project.skills.filter(matches) })).filter((project) => project.skills.length);
   const bundled = (listed?.skills ?? []).filter((skill) => (skill.scope === "plugin" || skill.scope === "builtin") && matches(skill));
-  // The ones that come with plugins and OhMyGame are folded until opened, while a search finds some, or when one is targeted directly.
-  const bundledShown = bundledOpen ?? ((!!words && bundled.length > 0) || chosen?.scope === "plugin" || chosen?.scope === "builtin");
+  // The ones that come with plugins and OhMyGame are folded until opened, while a search finds some, when none of the user's own exist, or when one is targeted directly.
+  const bundledShown = bundledOpen ?? ((global.length === 0 && projects.length === 0) || (!!words && bundled.length > 0) || chosen?.scope === "plugin" || chosen?.scope === "builtin");
 
   // The open one: the one chosen while it's still listed, else (beside the list) the first.
   const all: { skill: Skill; root?: string }[] = [...global.map((skill) => ({ skill })), ...projects.flatMap((project) => project.skills.map((skill) => ({ skill, root: project.root }))), ...(bundledShown ? bundled.map((skill) => ({ skill })) : [])];
-  const open = all.find(({ skill, root }) => same(skill, root, chosen)) ?? (narrow || chosen ? undefined : all[0]);
+  const open = all.find(({ skill, root }) => same(skill, root, chosen)) ?? (narrow ? undefined : all[0]);
   const projectOf = (root: string | undefined) => listed?.projects.find((project) => project.root === root)?.name;
 
   const row = (skill: Skill, root?: string) => (
