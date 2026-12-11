@@ -525,14 +525,15 @@ export function pluginsModule(): EngineModule {
     const checkFolder = async (root: string, context: CallContext) => {
       const examples: ExampleRun[] = [];
       const manifest = await readManifest(root);
-      const { problems, files, bytes } = await folderProblems(root, manifest);
+      const { problems, files, bytes, templates, skills } = await folderProblems(root, manifest);
       const taken = nameTaken(manifest.name);
       if (taken) problems.unshift(taken);
       const missing = (file: string) => !existsSync(path.join(root, file));
       let entries: Entry[] = [];
       if (manifest.entries && !missing(manifest.entries)) {
         const data = await mkdtemp(path.join(os.tmpdir(), "omg-plugin-check-"));
-        const runner = new PluginProcesses(manifest.name, await realpath(root), path.join(root, manifest.entries), await realpath(data));
+        const resolved = await realpath(root);
+        const runner = new PluginProcesses(manifest.name, resolved, path.join(resolved, manifest.entries), await realpath(data));
         try {
           const specs = await runner.entries().catch((cause: unknown) => {
             problems.push(`Its entries module didn't load: ${cause instanceof Error ? cause.message : String(cause)}`);
@@ -593,7 +594,7 @@ export function pluginsModule(): EngineModule {
       }
       const own = entries.map((entry) => entry.descriptor.name);
       for (const wanted of manifest.uses ?? []) if (!own.includes(wanted) && !catalog.get(wanted)) problems.push(`"uses" lists ${wanted}, which this engine doesn't have`);
-      return { manifest, problems, examples, entries: own, files, bytes };
+      return { manifest, problems, examples, entries: own, files, bytes, templates, skills };
     };
 
     /** A plugin's folder, checked: what `checkFolder` found, or an error listing every problem. */
@@ -911,10 +912,23 @@ export function pluginsModule(): EngineModule {
         positional: ["folder"],
         input: Type.Object({ folder: Type.String({ minLength: 1, description: "The plugin's folder, the one with omg-plugin.json" }) }),
         run: async (input, context) => {
-          const { manifest, examples, entries, files, bytes, tried, size } = await checked(input.folder, context);
+          const { manifest, examples, entries, files, bytes, tried, size, templates, skills } = await checked(input.folder, context);
+          const pages = manifest.pages?.length ?? 0;
+          const parts = [
+            `${entries.length} entr${entries.length === 1 ? "y" : "ies"}`,
+            `${pages} page${pages === 1 ? "" : "s"}`,
+            ...(templates ? [`${templates} template${templates === 1 ? "" : "s"}`] : []),
+            ...(skills ? [`${skills} Skill${skills === 1 ? "" : "s"}`] : []),
+            size,
+          ];
+          const exampleLines = tried.length
+            ? ["Examples:", ...tried]
+            : entries.length
+              ? ["No entry has examples; add some for check to run."]
+              : [];
           return {
-            text: [`${manifest.name} ${manifest.version} is ready: ${entries.length} entr${entries.length === 1 ? "y" : "ies"}, ${manifest.pages?.length ?? 0} page${manifest.pages?.length === 1 ? "" : "s"}, ${size}.`, ...(tried.length ? ["Examples:", ...tried] : ["No entry has examples; add some for check to run."]), `Next: omg plugin dev ${input.folder} to use it as you work on it.`].join("\n"),
-            data: { name: manifest.name, version: manifest.version, entries, examples, files: files.length, bytes },
+            text: [`${manifest.name} ${manifest.version} is ready: ${parts.join(", ")}.`, ...exampleLines, `Next: omg plugin dev ${input.folder} to use it as you work on it.`].join("\n"),
+            data: { name: manifest.name, version: manifest.version, entries, examples, templates, skills, files: files.length, bytes },
           };
         },
       }),
@@ -1225,7 +1239,7 @@ export function pluginsModule(): EngineModule {
           const lines = installedRows.map((plugin) => {
             const unset = unsetOf(plugin);
             return [
-              `${plugin.name} ${plugin.version}${plugin.starred ? "  ★" : ""}  ${plugin.entries.length} entr${plugin.entries.length === 1 ? "y" : "ies"}${plugin.templates.length ? `, ${plugin.templates.length} template${plugin.templates.length === 1 ? "" : "s"}` : ""}${plugin.skills.length ? `, ${plugin.skills.length} Skill${plugin.skills.length === 1 ? "" : "s"}` : ""}${plugin.pages?.length ? `, ${plugin.pages.length} page${plugin.pages.length === 1 ? "" : "s"}` : ""}${unset.length ? `  needs ${unset.join(", ")}` : ""}`,
+              `${plugin.name} ${plugin.version}${plugin.disabled ? "  (disabled)" : ""}${plugin.starred ? "  ★" : ""}  ${plugin.entries.length} entr${plugin.entries.length === 1 ? "y" : "ies"}${plugin.templates.length ? `, ${plugin.templates.length} template${plugin.templates.length === 1 ? "" : "s"}` : ""}${plugin.skills.length ? `, ${plugin.skills.length} Skill${plugin.skills.length === 1 ? "" : "s"}` : ""}${plugin.pages?.length ? `, ${plugin.pages.length} page${plugin.pages.length === 1 ? "" : "s"}` : ""}${unset.length ? `  needs ${unset.join(", ")}` : ""}`,
               ...(plugin.description ? [`  ${wordsIn(plugin.description)}`] : []),
               ...(plugin.dev ? [`  linked from ${plugin.source} (omg plugin dev)`] : []),
               ...(plugin.update ? [`  ${plugin.update} ${plugin.source.startsWith("market:") || !shipped.has(plugin.name) ? "is in the plugin index" : "comes with this OhMyGame"}: omg plugin update ${plugin.name}`] : []),

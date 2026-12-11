@@ -59,6 +59,8 @@ export interface EntryDescriptor {
    * person let that plugin use their AI (`plugin_ai`).
    */
   ai?: true;
+  /** Previews what it would do before doing it; pass `yes: true` (CLI `--yes`) to confirm. */
+  preview?: true;
 }
 
 export interface Catalog {

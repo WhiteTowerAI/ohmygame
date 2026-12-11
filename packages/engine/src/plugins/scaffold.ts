@@ -101,8 +101,10 @@ addEventListener("omg-command-result", (event) => {
   show(event.detail.result.text);
   void ask({ omg: "store", key: "last", value: event.detail.result.text });
 });
-const { value } = await ask({ omg: "store", key: "last" });
-if (value && !greeted) show(value);
+try {
+  const { value } = await ask({ omg: "store", key: "last" });
+  if (value && !greeted) show(value);
+} catch {}
 `;
   }
   if (options.skill)
@@ -176,7 +178,8 @@ A plugin is a folder with \`omg-plugin.json\` at its top. Installed, its entries
 - \`entries\`: the entries module. \`pages\`: \`[{ "id", "place": "project" | "sidebar" | "settings" | "home", "file", "title"? }]\`.
 - \`uses\`: other entries its code or pages call, by full name (\`"canvas_gen"\`). \`programs\`: programs on this computer
   \`host.run\` may start: \`{ "godot": { "about": "...", "find": ["godot", "/Applications/Godot.app/Contents/MacOS/Godot"] } }\`.
-- \`skills\`: a folder of Skills active in projects that star or open the plugin. \`templates\`: a folder of \`omg new\` templates.
+- \`skills\`: a folder of Skills (\`skills/<name>/SKILL.md\` with YAML front matter \`name\` and \`description\`), active in projects that star (\`omg plugin star <name>\`) or open the plugin.
+- \`templates\`: a folder of \`omg new\` templates (\`templates/<id>/template.json\` with \`title\` and optional \`description\`); projects made from a template star this plugin automatically.
 
 ## Entries
 
@@ -188,8 +191,8 @@ that work on the project. \`examples\` are what \`omg plugin check\` tries. Retu
 \`host\` in \`run(input, host)\`:
 - \`host.fetch(url, init)\`: fetch through the engine, https only (this computer may be http). Put \`{{secret:apiKey}}\` in a
   header or the address; the engine fills it in only for that key's hosts.
-- \`host.save(file, bytes)\` (into the project's media), \`host.write(file, bytes)\` (a file in the project),
-  \`host.read(file)\`, \`host.list(folder)\`; \`host.project\` is the project's folder, readable and writable with \`node:fs\`.
+- \`host.save(file, bytes, { credit? })\` (into the project's media) and \`host.write(file, bytes, { credit? })\` (a file in the project) — optional \`credit: { source?, author?, license?, url? }\` is recorded in \`.ohmygame/assets.json\` and \`CREDITS.md\` when the license asks for it.
+- \`host.read(file)\`, \`host.list(folder)\`; \`host.project\` is the project's folder, readable and writable with \`node:fs\`.
 - \`host.data\`: the plugin's own folder for downloads and caches. \`host.progress(text, fraction?)\`, \`host.signal\`.
 - \`host.run(program, args, { timeoutMs?, background?, cwd? })\`, \`host.which(program)\`: programs the manifest lists.
 - \`host.call(entry, input)\`: its own entries and those in \`uses\`; spending or publishing asks the person first.
@@ -223,9 +226,10 @@ The components (attributes after each name):
 - Fields (read \`.value\` or \`.checked\`; \`input\` and \`change\` events): \`omg-input label value type placeholder hint error\`,
   \`omg-textarea label value rows\`, \`omg-select label value\` and \`omg-segmented label value\` with \`<option>\` children,
   \`omg-switch label checked\`, \`omg-checkbox label checked\`, \`omg-slider label min max step value\`.
-- State: \`omg-status tone="neutral|good|warning|bad|busy"\`, \`omg-badge tone="neutral|info|good|warning|bad"\`,
+- State & media: \`omg-status tone="neutral|good|warning|bad|busy"\`, \`omg-badge tone="neutral|info|good|warning|bad"\`,
   \`omg-banner tone="info|good|warning|bad" heading\`, \`omg-empty heading description\`, \`omg-progress label value max\`,
-  \`omg-log\` (lines of text), \`omg-steps\` of \`omg-step heading state="pending|current|done|error"\`.
+  \`omg-log\` (lines of text), \`omg-steps\` of \`omg-step heading state="pending|current|done|error"\`,
+  \`omg-image file="<path>"\` (renders a project file).
 
 Plain HTML and your own \`<style>\` work as well. Colours are CSS variables, so pages follow light and dark:
 \`--color-surface\`, \`--color-surface-raised\`, \`--color-fill\`, \`--color-border\`, \`--color-text\`, \`--color-text-secondary\`,
@@ -245,6 +249,9 @@ A page writes files through its plugin's entries (\`host.write\`). Three more re
   "the frame I picked" means something to them. Say it again when it changes.
 - \`{ omg: "subscribe", events: ["job.finished", "chat.finished"] }\` (no id) sends \`{ omg: "event", type, data }\` as
   they happen: an entry changed something (\`data.files\`), an agent's turn ended. Follow what agents do here.
+- Chat & clipboard: \`{ omg: "attach", id, item }\` attaches an asset or prompt item to the project's chat composer,
+  \`{ omg: "copy", id, text | imageUrl }\` copies text or an image to the clipboard, and
+  \`{ omg: "drag-start", item, x, y }\` / \`"drag-move"\` / \`"drag-end"\` drags an item out of the frame into chat or canvas.
 
 A page's own chat with the person's agent: \`chat_start\` and \`chats\` (in \`uses\`) give it chats of its own, out of the
 project's list; \`chat_send\` (\`{ chat, text, images? }\`) waits for the turn and \`chat_show\` reads it. The agent is

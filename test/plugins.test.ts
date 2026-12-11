@@ -720,9 +720,14 @@ describe("working on a plugin", () => {
     await expect(client(home).run("plugin_new", { folder: "x", name: "plugin" }, { yes: true })).rejects.toMatchObject({ body: { code: "conflict" } });
 
     const checked = await client(home).run("plugin_check", { folder: "tinter" });
-    expect(checked.text).toContain("tinter 0.1.0 is ready: 1 entry, 1 page");
-    expect(checked.data).toMatchObject({ entries: ["tinter_hello"], examples: [{ entry: "tinter_hello", input: { name: "Ada" }, ok: true, text: "Hello, Ada!" }] });
+    expect(checked.text).toContain("tinter 0.1.0 is ready: 1 entry, 1 page, 1 Skill");
+    expect(checked.data).toMatchObject({ entries: ["tinter_hello"], skills: 1, examples: [{ entry: "tinter_hello", input: { name: "Ada" }, ok: true, text: "Hello, Ada!" }] });
     expect(existsSync(path.join(home, "plugins", "tinter"))).toBe(false);
+    // Checking via a symlinked folder (such as /tmp -> /private/tmp on macOS) passes Node's permission check.
+    const link = path.join(home, "tinter-link");
+    if (linkIfAllowed(folder, link)) {
+      expect((await client(home).run("plugin_check", { folder: link })).data).toMatchObject({ name: "tinter", entries: ["tinter_hello"] });
+    }
 
     await expect(client(home).run("plugin_dev", { folder: "tinter" })).rejects.toMatchObject({ confirm: { text: expect.stringContaining("Linked, not copied") } });
     await client(home).run("plugin_dev", { folder: "tinter" }, { yes: true });
@@ -753,9 +758,11 @@ describe("working on a plugin", () => {
   test("check lists every problem: missing files, unknown uses, examples that don't fit or fail; it runs only examples that read", async () => {
     await start();
     const folder = path.join(home, "rough");
+    mkdirSync(path.join(folder, "skills", "bad-skill"), { recursive: true });
+    writeFileSync(path.join(folder, "skills", "bad-skill", "SKILL.md"), "# Missing front matter\n");
     writePlugin(
       folder,
-      { name: "rough", version: "1.0.0", description: "Rough", entries: "./entries.mjs", uses: ["nope_missing"], pages: [{ id: "panel", place: "project", file: "ui/panel.html" }], icon: "icon.svg" },
+      { name: "rough", version: "1.0.0", description: "Rough", entries: "./entries.mjs", skills: "skills", uses: ["nope_missing"], pages: [{ id: "panel", place: "project", file: "ui/panel.html" }], icon: "icon.svg" },
       `export default [
         { name: "fine", summary: "Fine", risk: "read", input: { type: "object", properties: { n: { type: "integer" } }, required: ["n"] }, examples: [{ input: { n: 2 } }, { input: { n: "two" } }], run: async (input) => "n=" + input.n },
         { name: "breaks", summary: "Breaks", risk: "read", examples: [{ input: {} }], run: async () => { throw new Error("broke"); } },
@@ -765,11 +772,19 @@ describe("working on a plugin", () => {
     );
     const failed = (await client(home).run("plugin_check", { folder }).catch((cause: unknown) => cause)) as { body: { code: string; message: string } };
     expect(failed.body.code).toBe("invalid_input");
-    for (const problem of ["rough 1.0.0 has 5 problems", "Page panel's file ui/panel.html isn't there", '"icon" names icon.svg', '"uses" lists nope_missing', "An example of fine doesn't fit its input", "An example of breaks failed: broke", "ok  rough_fine {\"n\":2}: n=2", "skipped  rough_writes {}: not run: it writes", "skipped  rough_here {}: not run: it works in a project"])
+    for (const problem of ["rough 1.0.0 has 6 problems", "Page panel's file ui/panel.html isn't there", '"icon" names icon.svg', 'skills/bad-skill/SKILL.md needs YAML front matter', '"uses" lists nope_missing', "An example of fine doesn't fit its input", "An example of breaks failed: broke", "ok  rough_fine {\"n\":2}: n=2", "skipped  rough_writes {}: not run: it writes", "skipped  rough_here {}: not run: it works in a project"])
       expect(failed.body.message).toContain(problem);
     // From inside a project, a project entry's example runs there.
     const inGame = (await client(game).run("plugin_check", { folder }).catch((cause: unknown) => cause)) as { body: { message: string } };
     expect(inGame.body.message).toContain(`ok  rough_here {}: in ${game}`);
+    // A plugin with no entries omits the "No entry has examples" warning and reports its Skill count.
+    const skillsOnly = path.join(home, "tips");
+    mkdirSync(path.join(skillsOnly, "skills", "tips-guide"), { recursive: true });
+    writeFileSync(path.join(skillsOnly, "omg-plugin.json"), JSON.stringify({ name: "tips", version: "0.1.0", description: "Tips", skills: "skills" }));
+    writeFileSync(path.join(skillsOnly, "skills", "tips-guide", "SKILL.md"), "---\nname: tips-guide\ndescription: Good tips\n---\n# Tips\n");
+    const checkedTips = await client(home).run("plugin_check", { folder: skillsOnly });
+    expect(checkedTips.text).toContain("tips 0.1.0 is ready: 0 entries, 0 pages, 1 Skill");
+    expect(checkedTips.text).not.toContain("No entry has examples");
     expect(readdirSync(os.tmpdir()).filter((name) => name.startsWith("omg-plugin-check-"))).toEqual([]);
   });
 
@@ -836,7 +851,8 @@ describe("working on a plugin", () => {
     await start();
     const made = await client(home).run("project_new", { folder: "Lamp Maker", kind: "plugin" });
     const root = path.join(home, "Lamp Maker");
-    expect(made.data).toMatchObject({ kind: "plugin", files: expect.arrayContaining(["AGENTS.md", "CLAUDE.md", "ohmygame.json", "plugin"]) });
+    expect(made.data).toMatchObject({ kind: "plugin", files: expect.arrayContaining(["AGENTS.md", "CLAUDE.md", ".gitignore", "ohmygame.json", "plugin"]) });
+    expect(readFileSync(path.join(root, ".gitignore"), "utf8")).toContain(".ohmygame/");
     expect(JSON.parse(readFileSync(path.join(root, "ohmygame.json"), "utf8"))).toEqual({ plugin: "plugin" });
     expect(JSON.parse(readFileSync(path.join(root, "plugin", "omg-plugin.json"), "utf8"))).toMatchObject({ name: "lamp-maker", pages: [{ id: "panel", place: "project" }] });
     const skill = readFileSync(path.join(root, ".agents", "skills", "ohmygame-plugin", "SKILL.md"), "utf8");
@@ -915,6 +931,7 @@ describe("working on a plugin", () => {
         '  summary: "Logs and fails",',
         '  risk: "read",',
         '  async run(_input, host) {',
+        '    console.log("stdout info super-secret-value-123");',
         '    console.error("x".repeat(995) + "super-secret-value-123");',
         '    throw new Error("boom with super-secret-value-123");',
         '  },',
@@ -930,10 +947,11 @@ describe("working on a plugin", () => {
     const shownSkill = await client(home).run("skill_show", { name: "lab-guide", scope: "plugin", plugin: "lab" });
     expect((shownSkill.data as { text: string }).text).toContain("Use the lab tool.");
 
-    // Failed run & stderr are captured in plugin_logs with the saved secret redacted.
+    // Failed run, stdout, and stderr are captured in plugin_logs with the saved secret redacted.
     await expect(client(game).run("lab_fail", {})).rejects.toThrow("boom");
     const logs = (await client(home).run("plugin_logs", { name: "lab" })).data as { logs: { level: string; text: string }[]; errorCount: number };
     expect(logs.errorCount).toBeGreaterThanOrEqual(1);
+    expect(logs.logs).toEqual(expect.arrayContaining([expect.objectContaining({ level: "info", text: "stdout info [redacted]" })]));
     expect(logs.logs.map((entry) => entry.text).join("\n")).toContain("[redacted]");
     expect(logs.logs.map((entry) => entry.text).join("\n")).not.toContain("super-secret-value-123");
     const cleared = (await client(home).run("plugin_logs", { name: "lab", clear: true })).data as { logs: unknown[]; errorCount: number };
@@ -941,7 +959,9 @@ describe("working on a plugin", () => {
 
     // Disabling unloads entries, templates, and skills while keeping files, keys, and store data.
     await client(home).run("plugin_enable", { name: "lab", enabled: false }, { yes: true });
-    const afterDisable = ((await client(home).run("plugin_list", {})).data as { plugins: { name: string; disabled?: boolean; entries: string[]; keys: Record<string, boolean> }[] }).plugins;
+    const listedDisabled = await client(home).run("plugin_list", {});
+    expect(listedDisabled.text).toContain("lab 0.1.0  (disabled)");
+    const afterDisable = (listedDisabled.data as { plugins: { name: string; disabled?: boolean; entries: string[]; keys: Record<string, boolean> }[] }).plugins;
     expect(afterDisable.find((each) => each.name === "lab")).toMatchObject({ disabled: true, entries: [], keys: { token: true } });
     expect((await client(home).catalog()).entries.some((entry) => entry.name === "lab_fail")).toBe(false);
     expect(((await client(home).run("project_templates", {})).data as { templates: { name: string }[] }).templates.some((tpl) => tpl.name === "lab/lab-game")).toBe(false);

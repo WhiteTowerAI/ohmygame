@@ -79,6 +79,7 @@ export function defineEntry<S extends TObject>(spec: EntrySpec<S>): Entry {
     ...(spec.tool ? { tool: spec.tool } : {}),
     ...(spec.agents === false ? { agents: false as const } : {}),
     ...(spec.ai ? { ai: true as const } : {}),
+    ...(spec.preview ? { preview: true as const } : {}),
   };
   return {
     descriptor,

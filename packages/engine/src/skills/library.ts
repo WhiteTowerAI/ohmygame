@@ -73,8 +73,13 @@ function frontMatter(yaml: string): Record<string, string> {
       const block: string[] = [];
       while (at + 1 < lines.length && (/^\s+\S/.test(lines[at + 1]!) || lines[at + 1] === "")) block.push(lines[++at]!.trim());
       value = value.startsWith(">") ? block.join(" ").replace(/\s+/g, " ") : block.join("\n");
-    } else if (/^"(.*)"$/.test(value)) value = JSON.parse(value) as string;
-    else if (/^'(.*)'$/.test(value)) value = value.slice(1, -1).replaceAll("''", "'");
+    } else if (/^"(.*)"$/.test(value)) {
+      try {
+        value = JSON.parse(value) as string;
+      } catch {
+        value = value.slice(1, -1);
+      }
+    } else if (/^'(.*)'$/.test(value)) value = value.slice(1, -1).replaceAll("''", "'");
     fields[key] = value;
   }
   return fields;

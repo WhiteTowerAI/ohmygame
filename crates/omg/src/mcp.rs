@@ -24,7 +24,7 @@ fn instructions(wait: Duration) -> String {
 Run project tools in a project folder; if one says the folder is not a project, call `init` first.
 A tool that takes longer than {} seconds returns a job id; call `job_wait` with `job_id` (or `job_ids` for several running together) until done, and never start the same generation again.
 Tools marked as costing money spend the person's credits: make each call count.
-Public actions only preview unless you pass yes: true; show the preview to the person first.",
+Public or previewed actions only preview unless you pass yes: true; show the preview to the person first.",
         wait.as_secs()
     )
 }
@@ -158,14 +158,19 @@ fn tools(state: &State) -> Result<Vec<Value>, (i64, String)> {
         .filter(|entry| state.all || entry.for_agents())
         .map(|entry| {
             let mut schema = entry.input.clone();
-            if entry.risk == "public" {
+            if entry.previews() {
                 if let Some(properties) = schema.get_mut("properties").and_then(Value::as_object_mut) {
                     properties.insert("yes".into(), json!({ "type": "boolean", "description": "Do it; without this the tool only previews" }));
                 }
             }
             let mut description = entry.description.clone().unwrap_or_else(|| entry.summary.clone());
             if entry.risk != "read" {
-                description.push_str(&format!(" [{}]", risk_note(&entry.risk)));
+                let note = risk_note(&entry.risk);
+                if entry.preview && entry.risk != "public" {
+                    description.push_str(&format!(" [{note}; previews unless yes: true]"));
+                } else {
+                    description.push_str(&format!(" [{note}]"));
+                }
             }
             let mut tool = json!({ "name": tool_name(entry), "description": description, "inputSchema": schema });
             if entry.risk == "read" {
@@ -324,9 +329,9 @@ fn call(state: &State, name: &str, mut arguments: Value) -> (Value, bool) {
         Some(entry) => entry,
         None => return (failure(&format!("Unknown tool {name}"), None), false),
     };
-    let yes = entry.risk == "public" && arguments.get("yes").and_then(Value::as_bool).unwrap_or(false);
+    let yes = entry.previews() && arguments.get("yes").and_then(Value::as_bool).unwrap_or(false);
     if let Some(object) = arguments.as_object_mut() {
-        if entry.risk == "public" {
+        if entry.previews() {
             object.remove("yes");
         }
     }

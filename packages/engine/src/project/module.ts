@@ -325,7 +325,7 @@ export function projectModule(): EngineModule {
               // Named after the folder when that can be a plugin's name; the agent names it for what it does.
               const word = path.basename(root).toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").replace(/^[0-9-]+/, "");
               const name = PLUGIN_NAME.test(word) && word.length <= 40 && !catalog.document().entries.some((entry) => entry.command[0] === word) ? word : "my-plugin";
-              for (const [file, text] of Object.entries({ ...prefixed(scaffold(name, { page: true, skill: false }), PLUGIN_FOLDER), [path.join(PROJECT_SKILLS, "ohmygame-plugin", "SKILL.md")]: pluginSkill() })) {
+              for (const [file, text] of Object.entries({ ...prefixed(scaffold(name, { page: true, skill: false }), PLUGIN_FOLDER), [path.join(PROJECT_SKILLS, "ohmygame-plugin", "SKILL.md")]: pluginSkill(), ".gitignore": ".ohmygame/\n" })) {
                 await mkdir(path.dirname(path.join(root, file)), { recursive: true });
                 await writeFile(path.join(root, file), text);
               }
