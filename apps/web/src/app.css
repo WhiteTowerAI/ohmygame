@@ -2784,6 +2784,24 @@ a.project-row-open {
   box-shadow: 0 0 0 2px var(--color-focus);
 }
 
+.theme-preview.app-icon-preview {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  aspect-ratio: 16 / 10;
+  padding: 0;
+  background: var(--color-surface-raised);
+  box-shadow: var(--shadow-edge);
+}
+
+[data-appearance="light"] .theme-preview.app-icon-preview {
+  background: var(--color-stage);
+}
+
+.app-icon-preview .brand-logo {
+  filter: drop-shadow(0 4px 10px rgb(0 0 0 / 18%));
+}
+
 /* Text that reads as information stays selectable everywhere, in the browser and the desktop shell: messages,
    errors, paths, descriptions, codes, links in a message. What is pressed, picked or dragged isn't (a card or a link of the app's own): a double-click on a control would
    otherwise select its label. A new control gets this from its role; nothing has to be listed to be copyable. */

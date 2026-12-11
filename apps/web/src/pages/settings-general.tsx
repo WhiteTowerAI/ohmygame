@@ -7,11 +7,14 @@ import { BrandLogo } from "../brand/brand-logo.tsx";
 import { ExternalLink, Globe2, MessageCircle } from "../icons.ts";
 import { engine, isLocal } from "../engine.ts";
 import {
+  APP_ICONS,
+  appIconChoice,
   appearanceChoice,
   chatFontChoice,
   inShell,
   onSystemAppearance,
   paletteChoice,
+  setAppIcon,
   setAppearance,
   setChatFont,
   setPalette,
@@ -185,6 +188,7 @@ function ThemeTile({ selected, label, description, onSelect, children }: { selec
 export function Appearance() {
   const appearance = useChoiceValue(appearanceChoice);
   const palette = useChoiceValue(paletteChoice);
+  const appIcon = useChoiceValue(appIconChoice);
   const font = useChoiceValue(chatFontChoice);
   const zoom = useChoiceValue(zoomChoice);
   const desktop = inShell();
@@ -217,6 +221,23 @@ export function Appearance() {
               onSelect={() => setPalette(value)}
             >
               <ThemePreview appearance={shown} palette={value} />
+            </ThemeTile>
+          ))}
+        </div>
+      </Group>
+      <Group title={t("settings.appIcon")} description={t("settings.appIconHint")} bare>
+        <div className="theme-tiles" role="radiogroup" aria-label={t("settings.appIcon")}>
+          {APP_ICONS.map((value) => (
+            <ThemeTile
+              key={value}
+              selected={appIcon === value}
+              label={t(`settings.appIcons.${value}`)}
+              description={t(`settings.appIcons.${value}Hint`)}
+              onSelect={() => setAppIcon(value)}
+            >
+              <span className="theme-preview app-icon-preview">
+                <BrandLogo size={48} variant={value} />
+              </span>
             </ThemeTile>
           ))}
         </div>

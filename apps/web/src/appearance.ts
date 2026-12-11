@@ -5,12 +5,15 @@ import { keepChoice } from "./choices.ts";
 
 export type AppearanceChoice = "system" | "light" | "dark";
 export type Palette = "neutral" | "warm" | "contrast";
+export const APP_ICONS = ["blue", "black"] as const;
+export type AppIcon = (typeof APP_ICONS)[number];
 /** The chat's messages in the page's font or a serif (OhMyGame's tokens read data-chat-font). */
 export type ChatFont = "sans" | "serif";
 
 /** Also read by index.html's first script. */
 const KEY = "omg.appearance";
 const PALETTE_KEY = "omg.palette";
+const APP_ICON_KEY = "omg.appIcon";
 const CHAT_FONT_KEY = "omg.chatFont";
 const ZOOM_KEY = "omg.zoom";
 export const ZOOMS = [50, 67, 75, 80, 90, 100, 110, 125, 150, 175, 200, 250, 300] as const;
@@ -38,6 +41,35 @@ export function paletteChoice(): Palette {
 export function setPalette(palette: Palette): void {
   keepChoice(PALETTE_KEY, palette === "neutral" ? null : palette);
   applyPalette();
+}
+
+export function appIconChoice(): AppIcon {
+  return localStorage.getItem(APP_ICON_KEY) === "black" ? "black" : "blue";
+}
+
+function tellShellAppIcon(icon: AppIcon): void {
+  if (!inShell()) return;
+  void shellInvoke("set_app_icon", { icon }).catch(() => {});
+}
+
+function applyAppIcon(): void {
+  const icon = appIconChoice();
+  const bg = icon === "black" ? "#11151D" : "#2563EB";
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 280 280"><rect width="280" height="280" rx="64" fill="${bg}"/><path d="M94.436 59C103.87 59 113.072 61.927 120.773 67.377L126.168 71.195C130.359 74.161 135.366 75.753 140.499 75.753C145.634 75.753 150.641 74.161 154.831 71.195L160.227 67.377C167.927 61.927 177.129 59 186.562 59H193.146C197.491 59 201.88 59.274 205.975 60.727C231.589 69.811 249.208 103.021 247.934 178.353C247.677 193.53 244.125 210.306 230.431 216.854C226.163 218.895 221.16 220.25 215.462 220.25C208.626 220.25 203.196 218.301 199.005 215.555C189.181 209.115 181.982 198.361 171.554 192.954C165.276 189.699 158.308 188 151.238 188H129.761C122.691 188 115.723 189.699 109.446 192.954C99.018 198.361 91.819 209.113 81.995 215.555C77.804 218.301 72.374 220.25 65.537 220.25C59.839 220.25 54.835 218.895 50.568 216.854C36.873 210.306 33.322 193.53 33.065 178.353C31.791 103.022 49.409 69.811 75.023 60.727C79.118 59.274 83.507 59 87.852 59H94.436Z" fill="#fff"/><circle cx="94.223" cy="120.375" r="11.993" fill="#111318"/><rect x="182.758" y="100.219" width="11.892" height="36.785" rx="5.946" fill="#111318"/><rect x="170.312" y="112.665" width="36.784" height="11.892" rx="5.946" fill="#111318"/></svg>`;
+  let link = document.querySelector<HTMLLinkElement>('link[rel="icon"]');
+  if (!link) {
+    link = document.createElement("link");
+    link.rel = "icon";
+    link.type = "image/svg+xml";
+    document.head.append(link);
+  }
+  link.href = `data:image/svg+xml,${encodeURIComponent(svg)}`;
+}
+
+export function setAppIcon(icon: AppIcon): void {
+  keepChoice(APP_ICON_KEY, icon === "blue" ? null : icon);
+  applyAppIcon();
+  tellShellAppIcon(icon);
 }
 
 function applyPalette(): void {
@@ -136,6 +168,7 @@ export function followAppearance(): void {
   addEventListener("omg-shell", () => {
     tellShell(appearanceChoice());
     applyZoomToShell(zoomChoice());
+    tellShellAppIcon(appIconChoice());
   });
   // Desktop menu zoom shortcuts (Cmd+/Cmd-/Cmd+0) notify the page so the setting persists and UI stays in sync.
   addEventListener("omg-zoom", (event) => {
@@ -165,10 +198,15 @@ export function followAppearance(): void {
       apply();
       tellShell(appearanceChoice());
     } else if (event.key === PALETTE_KEY) applyPalette();
-    else if (event.key === CHAT_FONT_KEY) applyChatFont();
+    else if (event.key === APP_ICON_KEY) {
+      applyAppIcon();
+      tellShellAppIcon(appIconChoice());
+    } else if (event.key === CHAT_FONT_KEY) applyChatFont();
     else if (event.key === ZOOM_KEY) applyZoomToShell(zoomChoice());
   });
   apply();
+  applyAppIcon();
   applyChatFont();
+  if (inShell() && appIconChoice() !== "blue") tellShellAppIcon(appIconChoice());
   if (zoomChoice() !== 100) applyZoomToShell(zoomChoice());
 }

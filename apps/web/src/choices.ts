@@ -9,6 +9,7 @@ const NAMES = new Set([
   "omg.language",
   "omg.appearance",
   "omg.palette",
+  "omg.appIcon",
   "omg.chatFont",
   "omg.zoom",
   "omg.openTo",
