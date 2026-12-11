@@ -1,4 +1,6 @@
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
@@ -10,7 +12,9 @@ import type { CallResponse, Catalog, Endpoint, EngineEvent } from "../packages/p
 import { packageName } from "../packages/engine/src/update/module.ts";
 import { EventLog } from "../packages/engine/src/core/events.ts";
 import { Jobs, KEEP_FINISHED } from "../packages/engine/src/core/jobs.ts";
+import { netFetch } from "../packages/engine/src/core/network.ts";
 import { execProgram, onPath, parseWindowsPath, refreshWindowsPath } from "../packages/engine/src/core/process.ts";
+import { ENGINE_VERSION } from "../packages/engine/src/core/version.ts";
 import { editedSince } from "../packages/engine/src/core/watch.ts";
 import { findProgram } from "../packages/engine/src/chat/driver.ts";
 import { fakeProxy } from "./fakes.ts";
@@ -316,6 +320,24 @@ describe("network.proxy", () => {
       expect(process.env.HTTPS_PROXY).toBe(before);
     } finally {
       await proxy.close();
+    }
+  });
+
+  test("netFetch sends a versioned User-Agent by default and preserves an explicit caller header", async () => {
+    const seen: (string | undefined)[] = [];
+    const server = createServer((req, res) => {
+      seen.push(req.headers["user-agent"]);
+      res.writeHead(200).end("ok");
+    });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+    try {
+      await netFetch(url);
+      await netFetch(url, { headers: { "User-Agent": "custom-agent/1.0" } });
+      await netFetch(new Request(url, { headers: { "user-agent": "req-agent/2.0" } }));
+      expect(seen).toEqual([`ohmygame-engine/${ENGINE_VERSION}`, "custom-agent/1.0", "req-agent/2.0"]);
+    } finally {
+      await new Promise<void>((resolve) => server.close(() => resolve()));
     }
   });
 });

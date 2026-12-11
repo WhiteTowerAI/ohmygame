@@ -17,6 +17,7 @@ import proxyAgent from "undici/lib/dispatcher/proxy-agent.js";
 
 import { defineEntry, type Entry } from "./entry.ts";
 import { execProgram } from "./process.ts";
+import { ENGINE_VERSION } from "./version.ts";
 
 Object.assign((Dispatcher as { prototype: object }).prototype, api);
 const ProxyAgent = proxyAgent as typeof Agent;
@@ -166,20 +167,27 @@ export function describeFetchError(target: URL, cause: unknown): string {
   return `Couldn't reach ${target.host} (${how}): ${reason}`;
 }
 
+const USER_AGENT = `ohmygame-engine/${ENGINE_VERSION}`;
+
+function withUserAgent(input: Parameters<typeof fetch>[0], init: RequestInit | undefined): Headers {
+  const headers = new Headers(input instanceof Request ? input.headers : undefined);
+  if (init?.headers) new Headers(init.headers).forEach((value, key) => headers.set(key, value));
+  if (!headers.has("user-agent")) headers.set("user-agent", USER_AGENT);
+  return headers;
+}
+
 /** `fetch`, through the proxy when one is set and the address isn't bypassed, re-evaluating bypass on every redirect hop. */
 export const netFetch: typeof fetch = async (input, init) => {
+  const headers = withUserAgent(input, init);
   const activeProxy = proxy;
-  if (!activeProxy) return fetch(input, init);
+  if (!activeProxy) return fetch(input, { ...init, headers });
   const bypassList = bypass;
   const mode = init?.redirect ?? (input instanceof Request ? input.redirect : "follow");
   let currentUrl = new URL(input instanceof Request ? input.url : String(input));
-  if (mode !== "follow") return sendWithProxy(currentUrl, init, bypassList, activeProxy);
+  if (mode !== "follow") return sendWithProxy(currentUrl, { ...init, headers }, bypassList, activeProxy);
 
-  const baseHeaders = new Headers(input instanceof Request ? input.headers : undefined);
-  if (init?.headers) new Headers(init.headers).forEach((v, k) => baseHeaders.set(k, v));
   let method = (init?.method ?? (input instanceof Request ? input.method : "GET")).toUpperCase();
   let body: RequestInit["body"] = init?.body ?? (input instanceof Request && method !== "GET" && method !== "HEAD" ? input.body : undefined);
-  const headers = new Headers(baseHeaders);
   for (let hops = 0; hops < 10; hops++) {
     const hopInit: RequestInit = { ...init, method, headers, body, redirect: "manual" };
     const response = await sendWithProxy(currentUrl, hopInit, bypassList, activeProxy);
