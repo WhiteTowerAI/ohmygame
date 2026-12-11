@@ -207,6 +207,7 @@
   display: grid;
   width: 28px;
   height: 28px;
+  padding: 0;
   margin-left: calc(-1 * var(--space-2));
   place-items: center;
   border: 0;
@@ -1985,7 +1986,7 @@ a.project-row-open {
 
 .provider-key-link {
   justify-self: start;
-  color: var(--color-accent);
+  color: var(--color-link);
   font-size: var(--text-sm);
   text-decoration: none;
 }
@@ -2297,6 +2298,7 @@ a.project-row-open {
   display: grid;
   aspect-ratio: 1;
   place-items: center;
+  padding: 0;
   border: 1px solid transparent;
   border-radius: var(--radius-sm);
   background: transparent;
@@ -2694,6 +2696,14 @@ a:not(:where(.markdown-content, .assistant-message, .user-message, .skill-markdo
 }
 .desktop-macos .scroll-on-hover:hover::-webkit-scrollbar-thumb {
   background-color: var(--scrollbar-thumb);
+}
+.desktop-macos .scroll-on-hover::-webkit-scrollbar-thumb:hover {
+  background-color: var(--scrollbar-thumb-hover);
+}
+@media (max-width: 1000px) {
+  .desktop-macos .plugins-rail {
+    scrollbar-width: none;
+  }
 }
 
 /* The model picker's card ends with the agent's subscription windows, as the composer's menu showed them. */
@@ -3372,7 +3382,7 @@ a:not(:where(.markdown-content, .assistant-message, .user-message, .skill-markdo
 }
 
 .settings-changelog a {
-  color: var(--color-accent);
+  color: var(--color-link);
   text-decoration: none;
 }
 
@@ -4692,10 +4702,13 @@ a:not(:where(.markdown-content, .assistant-message, .user-message, .skill-markdo
   flex: 1;
 }
 
-.rail-popover-chat:hover,
-.rail-popover-chat:focus-visible {
-  outline: none;
+.rail-popover-chat:hover {
   background: var(--color-hover);
+}
+
+.rail-popover-chat:focus-visible {
+  outline: 2px solid var(--color-focus);
+  outline-offset: -2px;
 }
 
 .rail-popover-chat.is-active {

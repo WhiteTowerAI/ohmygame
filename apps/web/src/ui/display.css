@@ -87,7 +87,7 @@
 }
 
 .ui-avatar-more {
-  background: var(--color-hover);
+  background: var(--color-fill);
   color: var(--color-text-secondary);
   font-size: 10px;
 }

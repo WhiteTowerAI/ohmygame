@@ -94,6 +94,11 @@
   color: var(--color-text-tertiary);
 }
 
+.ui-input input[type="search"] {
+  appearance: none;
+}
+
+.ui-input input::-webkit-search-decoration,
 .ui-input input::-webkit-search-cancel-button {
   display: none;
 }
@@ -148,8 +153,20 @@
   resize: vertical;
 }
 
+.ui-textarea:hover:not(:disabled) {
+  box-shadow: inset 0 0 0 1px var(--color-border-strong);
+}
+
 .ui-textarea:focus {
   box-shadow: inset 0 0 0 1px var(--color-text-tertiary);
+}
+
+.ui-textarea[aria-invalid="true"] {
+  box-shadow: inset 0 0 0 1px var(--color-danger);
+}
+
+.ui-textarea:disabled {
+  color: var(--color-text-tertiary);
 }
 
 /* checkbox and radio */
@@ -324,7 +341,9 @@
 
 .ui-slider input {
   flex: 1;
+  min-width: 0;
   height: 4px;
+  margin: 0;
   border-radius: 2px;
   background: linear-gradient(
     to right,
