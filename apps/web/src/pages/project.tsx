@@ -562,12 +562,6 @@ function Workspace({ project, projects, paid }: { project: ProjectInfo; projects
     setPicking(false);
     setGameError(undefined);
   }, [preview, reloads]);
-  // Fix it: the error goes to the chat's agent, in English as what OhMyGame tells agents is.
-  const askToFix = (what: "start" | "crash", error: string) => {
-    void chat.send(`${what === "start" ? "The game didn't start in the preview:" : "The game threw this error while I played it:"}\n\n\`\`\`\n${error}\n\`\`\`\n\nFind the cause and fix it.`).catch(() => {});
-    if (narrow) show("chat");
-  };
-
   // The Design panel, as OhMyGame's: a document the next message carries whole, text picked in it quoted into the box,
   // and "Save style as Skill" asked from the canvas, which the box puts on the next message.
   const toast = useToast();
@@ -610,6 +604,13 @@ function Workspace({ project, projects, paid }: { project: ProjectInfo; projects
   });
 
   const chatVisible = narrow ? phoneActive === "chat" : visiblePanels(layout, maximized).includes("chat");
+  const prefillChat = (text: string) => {
+    setStarter({ text, at: Date.now() });
+    if (!chatVisible) show("chat");
+  };
+  // Fix it: prefill the error into the chat composer so the person can review or add context before sending.
+  const askToFix = (what: "start" | "crash", error: string) =>
+    prefillChat(`${what === "start" ? "The game didn't start in the preview:" : "The game threw this error while I played it:"}\n\n\`\`\`\n${error}\n\`\`\`\n\nFind the cause and fix it.`);
   const chatAttention = chat.items.some(waitsForAnswer);
   const chatRunning = chat.status === "working" || chat.status === "waiting";
   const chatInputNode = (
@@ -627,10 +628,7 @@ function Workspace({ project, projects, paid }: { project: ProjectInfo; projects
       <PluginBuilder
         client={client}
         root={project.root}
-        onPrompt={(text) => {
-          setStarter({ text, at: Date.now() });
-          if (!chatVisible) show("chat");
-        }}
+        onPrompt={prefillChat}
       />
     ),
     chat: () => <ChatPane state={chat} input={chatInputNode} onOpenFile={openFile} />,

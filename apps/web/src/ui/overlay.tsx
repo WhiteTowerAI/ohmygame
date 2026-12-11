@@ -16,7 +16,7 @@ import {
   type RefObject,
 } from "react";
 import { createPortal } from "react-dom";
-import { Check, Search, X } from "../icons.js";
+import { Check, CircleCheck, DangerCircle, InfoCircle, Search, X } from "../icons.js";
 import { t } from "../i18n.js";
 import { isComposing } from "../keys.ts";
 import { Button, IconButton } from "./button.js";
@@ -833,51 +833,177 @@ interface ToastItem {
   id: number;
   title: ReactNode;
   description?: ReactNode;
-  tone?: "default" | "success" | "danger";
+  tone?: "default" | "info" | "success" | "danger";
   action?: { label: string; onClick: () => void };
+  leaving?: boolean;
 }
-const ToastContext = createContext<(toast: Omit<ToastItem, "id">) => void>(
+const ToastContext = createContext<(toast: Omit<ToastItem, "id" | "leaving">) => void>(
   () => {},
 );
+
+const TOAST_EXIT_MS = 160;
+const TOAST_ICONS = {
+  success: CircleCheck,
+  danger: DangerCircle,
+  info: InfoCircle,
+} as const;
 
 /** Holds the toast stack; `useToast()` returns the function that shows one. */
 export function ToastProvider({ children }: { children: ReactNode }) {
   const [toasts, setToasts] = useState<ToastItem[]>([]);
   const next = useRef(0);
-  const show = useCallback((toast: Omit<ToastItem, "id">) => {
-    const id = (next.current += 1);
-    setToasts((list) => [...list.slice(-2), { ...toast, id }]);
-    window.setTimeout(
-      () => setToasts((list) => list.filter((item) => item.id !== id)),
-      4000,
+  const hovered = useRef(false);
+  const focused = useRef(false);
+  const timers = useRef(
+    new Map<number, { timer?: number; exit?: number; remaining: number; startedAt: number }>(),
+  );
+
+  const isPaused = () => hovered.current || focused.current;
+
+  const clearEntry = (id: number) => {
+    const entry = timers.current.get(id);
+    if (!entry) return;
+    if (entry.timer !== undefined) window.clearTimeout(entry.timer);
+    if (entry.exit !== undefined) window.clearTimeout(entry.exit);
+    timers.current.delete(id);
+  };
+
+  const dismiss = useCallback((id: number) => {
+    const entry = timers.current.get(id);
+    if (entry?.exit !== undefined) return;
+    if (entry?.timer !== undefined) window.clearTimeout(entry.timer);
+    setToasts((list) =>
+      list.map((item) => (item.id === id ? { ...item, leaving: true } : item)),
     );
+    const exit = window.setTimeout(() => {
+      timers.current.delete(id);
+      if (timers.current.size === 0) {
+        hovered.current = false;
+        focused.current = false;
+      }
+      setToasts((list) => list.filter((item) => item.id !== id));
+    }, TOAST_EXIT_MS);
+    timers.current.set(id, { exit, remaining: 0, startedAt: 0 });
   }, []);
+
+  const schedule = useCallback(
+    (id: number, remaining: number) => {
+      const timer = isPaused()
+        ? undefined
+        : window.setTimeout(() => dismiss(id), remaining);
+      timers.current.set(id, { timer, remaining, startedAt: Date.now() });
+    },
+    [dismiss],
+  );
+
+  const syncPause = useCallback(() => {
+    const pause = isPaused();
+    const now = Date.now();
+    for (const [id, entry] of timers.current) {
+      if (entry.exit !== undefined) continue;
+      if (pause && entry.timer !== undefined) {
+        window.clearTimeout(entry.timer);
+        timers.current.set(id, {
+          remaining: Math.max(0, entry.remaining - (now - entry.startedAt)),
+          startedAt: 0,
+        });
+      } else if (!pause && entry.timer === undefined) {
+        const timer = window.setTimeout(() => dismiss(id), entry.remaining);
+        timers.current.set(id, { timer, remaining: entry.remaining, startedAt: now });
+      }
+    }
+  }, [dismiss]);
+
+  useEffect(
+    () => () => {
+      for (const id of timers.current.keys()) clearEntry(id);
+    },
+    [],
+  );
+
+  const show = useCallback(
+    (toast: Omit<ToastItem, "id" | "leaving">) => {
+      const id = (next.current += 1);
+      const duration = toast.tone === "danger" || toast.action ? 5000 : 4000;
+      setToasts((list) => {
+        const active = list.filter((item) => !item.leaving);
+        const evicted = active.slice(0, Math.max(0, active.length - 2));
+        for (const item of evicted) clearEntry(item.id);
+        const evictedIds = new Set(evicted.map((item) => item.id));
+        return [...list.filter((item) => !evictedIds.has(item.id)), { ...toast, id }];
+      });
+      schedule(id, duration);
+    },
+    [schedule],
+  );
+
   return (
     <ToastContext.Provider value={show}>
       {children}
       {createPortal(
-        <ol className="ui-toasts" aria-live="polite">
-          {toasts.map((toast) => (
-            <li
-              key={toast.id}
-              className={`ui-toast ui-toast-${toast.tone ?? "default"}`}
-              role="status"
-            >
-              <div className="ui-toast-text">
-                <strong>{toast.title}</strong>
-                {toast.description ? <span>{toast.description}</span> : null}
-              </div>
-              {toast.action ? (
-                <button
-                  type="button"
-                  className="ui-toast-action"
-                  onClick={toast.action.onClick}
-                >
-                  {toast.action.label}
-                </button>
-              ) : null}
-            </li>
-          ))}
+        <ol
+          className="ui-toasts"
+          aria-live="polite"
+          onPointerEnter={() => {
+            hovered.current = true;
+            syncPause();
+          }}
+          onPointerLeave={() => {
+            hovered.current = false;
+            syncPause();
+          }}
+          onFocus={() => {
+            focused.current = true;
+            syncPause();
+          }}
+          onBlur={(event) => {
+            if (!event.currentTarget.contains(event.relatedTarget as Node | null)) {
+              focused.current = false;
+              syncPause();
+            }
+          }}
+        >
+          {toasts.map((toast) => {
+            const tone = toast.tone ?? "default";
+            const Icon = tone === "default" ? undefined : TOAST_ICONS[tone];
+            return (
+              <li
+                key={toast.id}
+                className={`ui-toast ui-toast-${tone}${toast.leaving ? " is-leaving" : ""}`}
+                role={tone === "danger" ? "alert" : "status"}
+                aria-atomic="true"
+                onClick={(event) => {
+                  if ((event.target as Element).closest("button, a")) return;
+                  if (window.getSelection()?.toString()) return;
+                  dismiss(toast.id);
+                }}
+              >
+                {Icon ? (
+                  <span className="ui-toast-icon" aria-hidden="true">
+                    <Icon size="md" />
+                  </span>
+                ) : null}
+                <div className="ui-toast-text">
+                  <p className="ui-toast-title">{toast.title}</p>
+                  {toast.description ? (
+                    <p className="ui-toast-description">{toast.description}</p>
+                  ) : null}
+                </div>
+                {toast.action ? (
+                  <button
+                    type="button"
+                    className="ui-toast-action"
+                    onClick={() => {
+                      toast.action?.onClick();
+                      dismiss(toast.id);
+                    }}
+                  >
+                    {toast.action.label}
+                  </button>
+                ) : null}
+              </li>
+            );
+          })}
         </ol>,
         document.body,
       )}

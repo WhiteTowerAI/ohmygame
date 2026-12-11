@@ -313,34 +313,73 @@
   bottom: var(--space-4);
   display: flex;
   flex-direction: column;
+  align-items: flex-end;
   gap: var(--space-2);
   margin: 0;
   padding: 0;
   list-style: none;
+  pointer-events: none;
 }
 
 .ui-toast {
   display: flex;
-  align-items: center;
-  gap: var(--space-3);
-  min-width: 280px;
-  max-width: 380px;
-  padding: var(--space-3);
-  border-radius: var(--radius-md);
+  align-items: flex-start;
+  gap: 10px;
+  min-width: 0;
+  max-width: min(360px, calc(100vw - var(--space-4) * 2));
+  padding: 11px 14px;
+  border-radius: var(--radius-lg);
   background: var(--color-surface-raised);
   box-shadow: var(--shadow-float);
-  animation: ui-sheet-in var(--duration-base) var(--ease-out);
+  pointer-events: auto;
+  animation: ui-toast-in 320ms var(--ease-spring);
 }
 
-.ui-toast-success {
-  box-shadow:
-    var(--shadow-float),
-    inset 3px 0 0 var(--color-success);
+[data-appearance="light"] .ui-toast {
+  background: var(--color-surface);
 }
-.ui-toast-danger {
-  box-shadow:
-    var(--shadow-float),
-    inset 3px 0 0 var(--color-danger);
+
+.ui-toast.is-leaving {
+  animation: ui-toast-out 160ms var(--ease-out) forwards;
+}
+
+@keyframes ui-toast-in {
+  from {
+    opacity: 0;
+    transform: translateY(14px) scale(0.97);
+  }
+}
+
+@keyframes ui-toast-out {
+  to {
+    opacity: 0;
+    transform: translateY(4px) scale(0.98);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ui-toast,
+  .ui-toast.is-leaving {
+    animation-duration: 1ms;
+  }
+}
+
+.ui-toast-icon {
+  display: inline-flex;
+  flex-shrink: 0;
+  margin-top: 1px;
+}
+
+.ui-toast-success .ui-toast-icon {
+  color: var(--color-success);
+}
+
+.ui-toast-danger .ui-toast-icon {
+  color: var(--color-danger);
+}
+
+.ui-toast-info .ui-toast-icon {
+  color: var(--color-text-secondary);
 }
 
 .ui-toast-text {
@@ -348,21 +387,51 @@
   flex: 1;
   flex-direction: column;
   gap: 2px;
-  font-size: var(--text-md);
+  min-width: 0;
 }
 
-.ui-toast-text span {
+.ui-toast-title {
+  margin: 0;
+  color: var(--color-text);
+  font-size: var(--text-md);
+  font-weight: var(--weight-medium);
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
+
+.ui-toast-description {
+  margin: 0;
   color: var(--color-text-secondary);
   font-size: var(--text-sm);
+  font-weight: var(--weight-regular);
+  line-height: 1.45;
+  overflow-wrap: anywhere;
 }
 
 .ui-toast-action {
+  flex-shrink: 0;
+  align-self: center;
+  height: 26px;
+  margin: -3px -2px -3px 2px;
+  padding: 0 10px;
   border: 0;
-  background: transparent;
+  border-radius: var(--radius-sm);
+  background: var(--color-hover);
   color: var(--color-text);
   font-size: var(--text-sm);
   font-weight: var(--weight-medium);
+  white-space: nowrap;
   cursor: pointer;
+  transition: background var(--duration-fast) var(--ease-out);
+}
+
+.ui-toast-action:hover {
+  background: var(--color-selected);
+}
+
+.ui-toast-action:focus-visible {
+  outline: 2px solid var(--color-focus);
+  outline-offset: 2px;
 }
 
 /* The command menu: a search field over a grouped list, near the top. */
