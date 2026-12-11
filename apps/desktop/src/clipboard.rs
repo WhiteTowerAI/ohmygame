@@ -270,10 +270,14 @@ mod tests {
         fs::create_dir_all(root.join("folder")).unwrap();
         fs::write(root.join("hero.png"), b"png-bytes").unwrap();
         fs::write(root.join("jump.wav"), b"RIFF").unwrap();
+        let mut paths = vec![root.join("hero.png"), root.join("jump.wav"), root.join("folder")];
         #[cfg(unix)]
-        std::os::unix::fs::symlink(root.join("hero.png"), root.join("link.png")).unwrap();
+        {
+            std::os::unix::fs::symlink(root.join("hero.png"), root.join("link.png")).unwrap();
+            paths.push(root.join("link.png"));
+        }
 
-        let value = collect_clipboard_files(&[root.join("hero.png"), root.join("jump.wav"), root.join("folder"), root.join("link.png")]).unwrap();
+        let value = collect_clipboard_files(&paths).unwrap();
         let list = value.as_array().unwrap();
         assert_eq!(list.len(), 2);
         assert_eq!(list[0]["name"], "hero.png");
