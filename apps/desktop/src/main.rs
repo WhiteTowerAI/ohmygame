@@ -292,6 +292,11 @@ fn icon_bytes(kind: u8) -> &'static [u8] {
     if kind == 1 { ICON_BLACK } else { ICON_BLUE }
 }
 
+#[cfg(not(target_os = "macos"))]
+fn current_icon() -> Option<Image<'static>> {
+    Image::from_bytes(icon_bytes(APP_ICON.load(Ordering::Relaxed))).ok()
+}
+
 #[cfg(target_os = "macos")]
 fn set_macos_dock_icon(bytes: &'static [u8]) {
     use objc2::msg_send;
@@ -325,14 +330,14 @@ fn set_app_icon(webview: tauri::Webview, app: AppHandle, icon: &str) -> Result<(
         _ => return Err("Unknown app icon.".to_owned()),
     };
     APP_ICON.store(kind, Ordering::Relaxed);
-    let bytes = icon_bytes(kind);
     #[cfg(target_os = "macos")]
     {
+        let bytes = icon_bytes(kind);
         let _ = app.run_on_main_thread(move || set_macos_dock_icon(bytes));
     }
     #[cfg(not(target_os = "macos"))]
     {
-        if let Ok(image) = Image::from_bytes(bytes) {
+        if let Some(image) = current_icon() {
             for window in app.windows().into_values() {
                 let _ = window.set_icon(image.clone());
             }
@@ -521,6 +526,10 @@ async fn community_window(webview: tauri::Webview, url: String, title: String, c
         })
         .build()
         .map_err(|cause| cause.to_string())?;
+    #[cfg(not(target_os = "macos"))]
+    if let Some(image) = current_icon() {
+        let _ = window.set_icon(image);
+    }
     game_view::configure_window(&window);
     let page = webview.label().to_owned();
     window.on_window_event(move |event| {
@@ -762,11 +771,14 @@ fn new_window<'a>(app: &'a AppHandle, label: &str, url: WebviewUrl) -> WebviewWi
 /// `frameless`). More windows keep the system's: they may hold a file, not the page, so nothing would draw them.
 #[cfg(not(target_os = "macos"))]
 fn new_window<'a>(app: &'a AppHandle, label: &str, url: WebviewUrl) -> WebviewWindowBuilder<'a, tauri::Wry, AppHandle> {
-    let builder = WebviewWindowBuilder::new(app, label, url).decorations(!(cfg!(windows) && label == MAIN));
-    match webview_data() {
-        Some(folder) => builder.data_directory(folder),
-        None => builder,
-    }
+    let make = || {
+        let builder = WebviewWindowBuilder::new(app, label, url.clone()).decorations(!(cfg!(windows) && label == MAIN));
+        match webview_data() {
+            Some(folder) => builder.data_directory(folder),
+            None => builder,
+        }
+    };
+    current_icon().and_then(|image| make().icon(image).ok()).unwrap_or_else(make)
 }
 
 /// Where WebView2 keeps the pages' data on Windows: %LOCALAPPDATA%\ai.ohmygame.desktop, the folder Tauri picks, said
