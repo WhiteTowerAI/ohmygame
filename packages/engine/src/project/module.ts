@@ -139,7 +139,11 @@ export function projectModule(): EngineModule {
         });
         return;
       }
-      await serveFile(root, `/${file.split("/").map(encodeURIComponent).join("/")}`, response, { chatPictures: url.searchParams.get("for") !== "plugin", request });
+      await serveFile(root, `/${file.split("/").map(encodeURIComponent).join("/")}`, response, {
+        chatPictures: url.searchParams.get("for") !== "plugin",
+        headers: { "content-security-policy": "default-src 'none'; sandbox", "x-content-type-options": "nosniff" },
+        request,
+      });
     });
     /** The game's files as `omg share publish` sends them (built first when it builds), packed at `out`: a web build to host anywhere. */
     const exportWeb = async (root: string, out: string, context: CallContext) => {

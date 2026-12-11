@@ -27,7 +27,10 @@ const MAX_UPLOAD_BYTES = 2 * 1024 * 1024 * 1024;
 export const UPLOADS = "uploads";
 /** Below Codex's 60-second MCP timeout and Claude Code's 2-minute Bash default. */
 export const DEFAULT_WAIT_MS = 45_000;
-const MAX_WAIT_MS = 5 * 60_000;
+/** Matches the CLI's `--wait` / `OMG_WAIT` ceiling (3,600 s). */
+const MAX_WAIT_MS = 60 * 60_000;
+const MAX_SETTLE_MS = 5 * 60_000;
+const MAX_SSE_BUFFER_BYTES = 4 * 1024 * 1024;
 const HEARTBEAT_MS = 15_000;
 
 export interface ServerOptions {
@@ -105,14 +108,14 @@ export function createEngineServer(options: ServerOptions): Server {
     if (request.method === "GET" && parts[1] === "health" && parts.length === 2)
       return send(response, 200, { ok: true, protocolVersion: PROTOCOL_VERSION, pid: process.pid });
     if (request.method === "POST" && parts[1] === "login" && parts.length === 2 && options.web) {
-      const { code } = (JSON.parse((await readBody(request)) || "{}") ?? {}) as { code?: unknown };
+      const { code } = (await readJsonBody(request)) as { code?: unknown };
       const session = typeof code === "string" ? options.web.redeem(code) : undefined;
       if (!session) return fail(response, new EngineError("unauthorized", "This sign-in link was used or has expired. Run `omg open` for a new one."));
       response.setHeader("set-cookie", sessionCookie(session));
       return send(response, 200, { ok: true });
     }
     if (request.method === "POST" && parts[1] === "pair" && parts.length === 2 && options.lan) {
-      const { code } = (JSON.parse((await readBody(request)) || "{}") ?? {}) as { code?: unknown };
+      const { code } = (await readJsonBody(request)) as { code?: unknown };
       if (typeof code !== "string" || !options.lan.codes.redeem(code))
         return fail(response, new EngineError("unauthorized", "This code was used, has expired or is wrong. Run `omg device pair` on the computer for a new one."));
       const { device, token } = options.lan.devices.add(request.headers["user-agent"]);
@@ -135,11 +138,11 @@ export function createEngineServer(options: ServerOptions): Server {
     response.setHeader(EVENTS_LATEST_HEADER, String(options.events.latest));
     const route = `${request.method} ${parts.slice(1, 2).join("/")}`;
     if (route === "GET catalog" && parts.length === 2) {
-      const settle = Math.min(Number(url.searchParams.get("settle") ?? 0) || 0, MAX_WAIT_MS);
+      const settle = Math.min(Number(url.searchParams.get("settle") ?? 0) || 0, MAX_SETTLE_MS);
       if (settle > 0) await options.settled?.(settle);
       return send(response, 200, options.catalog.document());
     }
-    if (route === "POST call" && parts.length === 3) return call(request, response, decodeURIComponent(parts[2]!), url);
+    if (route === "POST call" && parts.length === 3) return call(request, response, decodeSegment(parts[2]!), url);
     if (route === "GET jobs" && parts.length === 2) return send(response, 200, { ok: true, jobs: options.jobs.list() });
     if (route === "GET jobs" && parts.length === 3)
       return sendJob(response, await options.jobs.wait(parts[2]!, waitParameter(url, 0)));
@@ -149,12 +152,7 @@ export function createEngineServer(options: ServerOptions): Server {
     if (route === "PUT uploads" && parts.length === 2) return upload(request, response, url);
     if (route === "GET ui" && parts.length === 2 && options.ui) return send(response, 200, { ok: true, values: options.ui.all(), event: options.events.latest });
     if (route === "PUT ui" && parts.length === 2 && options.ui) {
-      let values: unknown;
-      try {
-        values = (JSON.parse(await readBody(request)) as { values?: unknown }).values;
-      } catch {
-        throw new EngineError("invalid_input", "The request body is not valid JSON");
-      }
+      const { values } = await readJsonBody(request);
       const changed = options.ui.change(values);
       if (Object.keys(changed).length) options.events.publish("ui.changed", { values: changed });
       return send(response, 200, { ok: true, changed });
@@ -192,9 +190,11 @@ export function createEngineServer(options: ServerOptions): Server {
     input = Default(entry.schema, input);
     options.catalog.validate(entry, input);
     const cwdHeader = request.headers[CWD_HEADER];
-    const cwd = typeof cwdHeader === "string" && cwdHeader ? decodeURIComponent(cwdHeader) : undefined;
+    const cwd = typeof cwdHeader === "string" && cwdHeader ? decodeSegment(cwdHeader) : undefined;
     const chatHeader = request.headers[CHAT_HEADER];
     const chat = typeof chatHeader === "string" && /^[a-z0-9]+$/.test(chatHeader) ? chatHeader : undefined;
+    if (chat && (entry.descriptor.risk === "secret" || (entry.descriptor.agents === false && entry.descriptor.risk !== "read")))
+      return fail(response, new EngineError("unauthorized", `Only the person can run omg ${entry.descriptor.command.join(" ")}, not an agent in a chat.`));
     const base = { ...(cwd ? { cwd } : {}), ...(chat ? { chat } : {}), home: options.home };
     // A chat's own agents use `omg mcp` too; only those outside a chat are counted, or refused when it is off.
     const mcpHeader = request.headers[MCP_CLIENT_HEADER];
@@ -271,20 +271,46 @@ export function createEngineServer(options: ServerOptions): Server {
       [EVENTS_OLDEST_HEADER]: String(options.events.oldest),
       [EVENTS_LATEST_HEADER]: String(options.events.latest),
     });
-    const write = (event: { id: number; type: string }) => response.write(`id: ${event.id}\nevent: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`);
-    for (const event of options.events.since(since)) write(event);
-    const unsubscribe = options.events.subscribe(write);
-    const forget = options.events.opened(() => response.destroy());
-    // A page that is open is in use: the engine doesn't stop for being idle while one listens.
-    const heartbeat = setInterval(() => {
-      response.write(": keep-alive\n\n");
-      options.onActivity?.();
-    }, HEARTBEAT_MS);
-    request.on("close", () => {
+    let closed = false;
+    let unsubscribe = () => {};
+    let forget = () => {};
+    let heartbeat: NodeJS.Timeout | undefined;
+    const cleanup = () => {
+      if (closed) return;
+      closed = true;
       forget();
       clearInterval(heartbeat);
       unsubscribe();
-    });
+    };
+    const safeWrite = (chunk: string) => {
+      if (closed || response.destroyed || response.writableEnded) return cleanup();
+      if (response.writableLength > MAX_SSE_BUFFER_BYTES) {
+        cleanup();
+        response.destroy();
+        return;
+      }
+      try {
+        response.write(chunk);
+      } catch {
+        cleanup();
+        response.destroy();
+      }
+    };
+    const write = (event: { id: number; type: string }) => safeWrite(`id: ${event.id}\nevent: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`);
+    response.on("close", cleanup);
+    response.on("error", cleanup);
+    for (const event of options.events.since(since)) {
+      if (closed) return;
+      write(event);
+    }
+    unsubscribe = options.events.subscribe(write);
+    forget = options.events.opened(() => response.destroy());
+    // A page that is open is in use: the engine doesn't stop for being idle while one listens.
+    heartbeat = setInterval(() => {
+      safeWrite(": keep-alive\n\n");
+      if (!closed) options.onActivity?.();
+    }, HEARTBEAT_MS);
+    heartbeat.unref();
   }
 }
 
@@ -317,6 +343,26 @@ function send(response: ServerResponse, status: number, body: unknown): void {
   const text = JSON.stringify(body);
   response.writeHead(status, { "content-type": "application/json; charset=utf-8", "content-length": Buffer.byteLength(text) });
   response.end(text);
+}
+
+async function readJsonBody(request: IncomingMessage): Promise<Record<string, unknown>> {
+  const raw = await readBody(request);
+  if (!raw.trim()) return {};
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    throw new EngineError("invalid_input", "The request body is not valid JSON");
+  }
+  return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? (parsed as Record<string, unknown>) : {};
+}
+
+function decodeSegment(value: string): string {
+  try {
+    return decodeURIComponent(value);
+  } catch {
+    throw new EngineError("invalid_input", "Malformed percent-encoding in request");
+  }
 }
 
 async function readBody(request: IncomingMessage): Promise<string> {

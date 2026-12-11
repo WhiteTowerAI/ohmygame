@@ -2,7 +2,7 @@
 // (`omg elevenlabs speak`). `omg plugin add` installs from a folder or a GitHub release into <home>/plugins/;
 // <home>/plugins.json lists what is installed. Keys live with the sign-in (keychain or a private file) and only
 // the engine uses them. See docs/plugins.md.
-import { existsSync, type FSWatcher, watch } from "node:fs";
+import { existsSync, watch } from "node:fs";
 import { copyFile, cp, lstat, mkdir, mkdtemp, readdir, readFile, realpath, rename, rm, rmdir, symlink, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -108,8 +108,8 @@ export function pluginsModule(): EngineModule {
     const loaded = new Map<string, Loaded>();
     /** Per-plugin runtime logs kept in memory (ring buffer), with stored keys redacted on write. */
     const pluginLogs = new Map<string, PluginLogEntry[]>();
-    /** Plugins linked with `omg plugin dev`: what watches their folders. */
-    const watchers = new Map<string, FSWatcher>();
+    /** Plugins linked with `omg plugin dev`: stops watching their folders and clears any pending reload timer. */
+    const watchers = new Map<string, () => void>();
     // Loading, installing and removing take turns, so a load at start can't land after an install replaced it.
     let busy: Promise<unknown> = Promise.resolve();
     const exclusive = <T>(work: () => Promise<T>): Promise<T> => {
@@ -240,7 +240,7 @@ export function pluginsModule(): EngineModule {
           // Loaded before the catalog says it changed, so what reads the plugin then finds it.
           loaded.set(name, { ...state, entries: entries.map((entry) => entry.descriptor.name), problems: [...problems] });
           problems.push(...catalog.replaceGroup(`plugin:${name}`, entries));
-          state = { ...state, entries: entries.map((entry) => entry.descriptor.name).filter((entry) => catalog.get(entry)), problems };
+          state = { ...state, entries: entries.filter((entry) => catalog.get(entry.descriptor.name) === entry).map((entry) => entry.descriptor.name), problems };
           problems.push(...wiringProblems(manifest, entries.filter((entry) => state.entries.includes(entry.descriptor.name))));
         } catch (cause) {
           catalog.replaceGroup(`plugin:${name}`, []);
@@ -256,7 +256,7 @@ export function pluginsModule(): EngineModule {
     };
 
     const unload = (name: string) => {
-      watchers.get(name)?.close();
+      watchers.get(name)?.();
       watchers.delete(name);
       loaded.get(name)?.process?.stop();
       loaded.delete(name);
@@ -474,11 +474,19 @@ export function pluginsModule(): EngineModule {
      * node_modules), and its pages are told to show it anew.
      */
     const watchDev = (name: string, root: string) => {
-      watchers.get(name)?.close();
+      watchers.get(name)?.();
+      watchers.delete(name);
       let timer: NodeJS.Timeout | undefined;
+      let stopped = false;
+      const stopWatch = () => {
+        if (stopped) return;
+        stopped = true;
+        clearTimeout(timer);
+        watcher.close();
+      };
       const reload = () =>
         exclusive(async () => {
-          if (!watchers.has(name)) return;
+          if (stopped || !watchers.has(name)) return;
           const result = await load(name);
           const state = await readState();
           const installed = state.plugins[name];
@@ -494,15 +502,21 @@ export function pluginsModule(): EngineModule {
         });
       const edited = editedSince(root);
       const watcher = watch(root, { recursive: true }, (event, file) => {
+        if (stopped) return;
         if (file) {
           const parts = file.split(/[\\/]/);
           if (parts.some((part) => part.startsWith(".") || part === "node_modules") || !edited(event, file)) return;
         }
         clearTimeout(timer);
         timer = setTimeout(() => void reload(), 200);
+        timer.unref();
       });
-      watcher.on("error", (cause) => log(`plugin ${name}: watching ${root} stopped: ${cause.message}`));
-      watchers.set(name, watcher);
+      watcher.on("error", (cause) => {
+        log(`plugin ${name}: watching ${root} stopped: ${cause.message}`);
+        stopWatch();
+        if (watchers.get(name) === stopWatch) watchers.delete(name);
+      });
+      watchers.set(name, stopWatch);
     };
 
     /** A folder named on the command line, from the caller's folder. */
@@ -1613,7 +1627,8 @@ export function pluginsModule(): EngineModule {
 
     return {
       async stop() {
-        for (const watcher of watchers.values()) watcher.close();
+        for (const close of watchers.values()) close();
+        watchers.clear();
         for (const current of loaded.values()) current.process?.stop();
         pageFiles.stop();
       },
