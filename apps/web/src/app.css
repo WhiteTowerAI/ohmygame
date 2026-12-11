@@ -2817,10 +2817,6 @@ a.project-row-open {
   font-size: var(--text-sm);
   font-variant-numeric: tabular-nums;
 }
-.image-viewer-note {
-  color: var(--color-text-secondary);
-  font-size: var(--text-sm);
-}
 .image-viewer-spacer {
   flex: 1;
 }
