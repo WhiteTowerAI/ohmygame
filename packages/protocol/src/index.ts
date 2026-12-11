@@ -159,6 +159,7 @@ export const EVENT_TYPES = [
   "plugin.changed",
   "plugin.event",
   "providers.changed",
+  "account.changed",
   "update.changed",
   "ui.changed",
 ] as const;

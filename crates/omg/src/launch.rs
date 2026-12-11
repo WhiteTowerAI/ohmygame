@@ -40,15 +40,20 @@ pub fn run(agent: &str, args: &[String]) -> Result<i32, CliError> {
         }
         Reply::NotSent(message) | Reply::Lost(message) => return Err(CliError::new(Exit::Unavailable, format!("Could not reach the engine: {message}"))),
     };
-    // Claude Code speaks Anthropic's Messages API, Codex OpenAI's Responses: each gets the models of its kind.
-    let models: Vec<String> = status["chat"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(Value::as_str)
-        .filter(|id| id.to_ascii_lowercase().starts_with("claude") == (agent == "claude"))
-        .map(str::to_owned)
-        .collect();
+    // Claude Code speaks Anthropic's Messages API, Codex OpenAI's Responses: prefer endpoint-typed lists when present.
+    let typed_key = if agent == "claude" { "anthropic" } else { "openai" };
+    let models: Vec<String> = if let Some(list) = status[typed_key].as_array() {
+        list.iter().filter_map(Value::as_str).map(str::to_owned).collect()
+    } else {
+        status["chat"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .filter(|id| id.to_ascii_lowercase().starts_with("claude") == (agent == "claude"))
+            .map(str::to_owned)
+            .collect()
+    };
     let model = match chosen {
         Some(model) if models.contains(&model) => model,
         Some(model) => return Err(CliError::usage(format!("{model} isn't one of OhMyGame's models for {title}: {}", if models.is_empty() { "none".to_owned() } else { models.join(", ") })).next("omg gateway")),

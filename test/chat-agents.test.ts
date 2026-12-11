@@ -946,10 +946,10 @@ describe("Pi", () => {
       expect(chats.every((seen) => seen.key === "sk-relay-1" && seen.body?.model === "gpt-5.1")).toBe(true);
       expect(JSON.stringify(cloud.relay.seen)).not.toContain(engine.token);
       expect(readFileSync(path.join(settings, "models.json"), "utf8")).not.toContain(engine.token);
-      // The credits run out: the chat says so, and where to add more.
+      // The monthly subscription quota runs out: the chat says so, and where to manage the plan.
       cloud.relay.broke = true;
       const broke = await client.run("chat_send", { text: "hello again" }).catch((cause: EngineCallError) => cause.body);
-      expect(broke).toMatchObject({ code: "failed", message: expect.stringContaining("Your OhMyGame credits have run out. Add more at https://account.ohmygame.ai.") });
+      expect(broke).toMatchObject({ code: "failed", message: expect.stringContaining("Your OhMyGame subscription quota has run out. Manage your plan at https://account.ohmygame.ai/billing.") });
       cloud.relay.broke = false;
 
       // Signed out: the provider goes.

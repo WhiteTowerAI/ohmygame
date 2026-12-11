@@ -3,7 +3,7 @@
 // with the engine's account; nothing here changes the cloud.
 import { randomUUID } from "node:crypto";
 import { openAsBlob } from "node:fs";
-import type { AccountAccess } from "../account/module.ts";
+import { fetchWithTokenRetry, type AccountAccess } from "../account/module.ts";
 import type { Config } from "../core/config.ts";
 import { EngineError } from "../core/errors.ts";
 import { netFetch } from "../core/network.ts";
@@ -192,20 +192,25 @@ export class Cloud {
   /** `anonymous`: the cloud answers without a sign-in, so one is sent only when there is one. */
   async #request<T>(pathname: string, options: { method?: string; json?: unknown; body?: FormData; idempotencyKey?: string; signal?: AbortSignal | undefined; timeoutMs?: number; anonymous?: boolean } = {}): Promise<T> {
     const url = options.anonymous ? this.url() : this.ready().url;
-    const headers: Record<string, string> = {};
-    if (!options.anonymous || this.#account.user()) headers.authorization = `Bearer ${await this.#account.accessToken(options.signal)}`;
-    if (options.json !== undefined) headers["content-type"] = "application/json";
-    if (options.idempotencyKey) headers["idempotency-key"] = options.idempotencyKey;
-    const timeout = AbortSignal.timeout(options.timeoutMs ?? 60_000);
-    let response: Response;
-    try {
-      response = await this.#fetch(`${url}${pathname}`, {
+    const authenticated = !options.anonymous || Boolean(this.#account.user());
+    const send = (token?: string) => {
+      const headers: Record<string, string> = {};
+      if (token) headers.authorization = `Bearer ${token}`;
+      if (options.json !== undefined) headers["content-type"] = "application/json";
+      if (options.idempotencyKey) headers["idempotency-key"] = options.idempotencyKey;
+      const timeout = AbortSignal.timeout(options.timeoutMs ?? 60_000);
+      return this.#fetch(`${url}${pathname}`, {
         method: options.method ?? "GET",
         headers,
         ...(options.json !== undefined ? { body: JSON.stringify(options.json) } : options.body ? { body: options.body } : {}),
         signal: options.signal ? AbortSignal.any([options.signal, timeout]) : timeout,
       });
+    };
+    let response: Response;
+    try {
+      response = authenticated ? await fetchWithTokenRetry(this.#account, send, { signal: options.signal, retry: !options.body }) : await send();
     } catch (cause) {
+      if (cause instanceof EngineError) throw cause;
       if (options.signal?.aborted) throw new EngineError("cancelled", "Cancelled.");
       throw new EngineError("unavailable", `Couldn't reach OhMyGame's cloud (${cause instanceof Error ? cause.message : String(cause)}).`, { retryable: true });
     }

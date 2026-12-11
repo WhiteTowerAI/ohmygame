@@ -159,26 +159,67 @@ export interface FakeCloud {
   refuseListing?: string;
   /**
    * The model relay (New API) at `${url}/relay/v1`, with the key `POST /api/credential` gives out now (change it to
-   * have the relay refuse the one given before), how many keys were given, whether the account's balance is spent,
-   * and every request the relay took. With `model` (a fakeModel's url), chat completions are its answers, as a
-   * real agent needs them.
+   * have the relay refuse the one given before), how many keys were given, whether the account's subscription is
+   * exhausted (`broke`) or refused (`deny`), optional model list override, and every request the relay took.
    */
-  relay: { key: string; credentials: number; broke: boolean; seen: { method: string; path: string; key?: string; body?: Record<string, any> }[]; model?: string };
+  relay: {
+    key: string;
+    credentials: number;
+    broke: boolean;
+    deny?: "subscription_required" | "subscription_model_unavailable" | "insufficient_user_quota";
+    models?: typeof RELAY_MODELS;
+    seen: { method: string; path: string; key?: string; body?: Record<string, any> }[];
+    model?: string;
+  };
+  /** The account dashboard origin returned by `/api/credential` and `/api/billing/subscription`. */
+  dashboardUrl: string;
+  /** The account's subscription state as `GET /api/billing/subscription` reports it. */
+  subscription: {
+    account_status: "active" | "unavailable";
+    currency: string;
+    current: {
+      plan_key: string;
+      plan_name: string;
+      price?: number;
+      duration_unit?: string;
+      duration_value?: number;
+      status: string;
+      renews_at?: string;
+      cancel_at_period_end: boolean;
+      managed_by: "stripe" | "admin";
+    } | null;
+    payment_issue?: { status: "past_due" | "unpaid" | "incomplete"; plan_key: string; plan_name: string } | null;
+    activation?: { plan_key: string; plan_name: string; since?: string } | null;
+    quota: { total: number; used: number; resets_at?: string } | null;
+  };
+  /** Available subscription plans as `GET /api/billing/plans` reports them. */
+  plans: {
+    key: string;
+    name: string;
+    description: string;
+    price: number;
+    currency: string;
+    duration_unit?: string;
+    duration_value?: number;
+    quota?: number;
+    models?: { id: string; multiplier: number }[];
+    available: boolean;
+  }[];
   /**
    * The free cloud 3D (`/v1/cloud/*`, `/v1/me/quotas`): Hyper3D's two tiers, today's quota left of 20, and each job
    * asked for, by its Idempotency-Key, done on the second look. `fail`: jobs fail with this message.
    */
   free3d: { remaining: number; jobs: { id: string; key: string; body: Record<string, any>; polls: number }[]; fail?: string };
-  /** The account's credits as `GET /api/usage` says them: the balance, and the last 30 days' requests, newest first. */
-  usage: { balance: number; logs: { model: string; in: number; out: number; amount: number; at: string }[] };
+  /** The account's usage as `GET /api/usage` reports it: last 30 days' requests, newest first. */
+  usage: { logs: { model: string; in: number; out: number; amount: number; at: string; keyName?: string }[] };
   close(): Promise<void>;
 }
 
 /** The relay's models: one for each format, and one that draws. */
 export const RELAY_MODELS = [
-  { id: "gpt-5.1", owned_by: "openai" },
-  { id: "claude-sonnet-4-5", owned_by: "anthropic" },
-  { id: "gpt-image-1", owned_by: "openai" },
+  { id: "gpt-5.1", owned_by: "openai", supported_endpoint_types: ["openai", "openai-response"] },
+  { id: "claude-sonnet-4-5", owned_by: "anthropic", supported_endpoint_types: ["anthropic", "openai"] },
+  { id: "gpt-image-1", owned_by: "openai", supported_endpoint_types: ["image-generation"] },
 ];
 
 /** New API's answers, in the three formats it speaks; streamed as each format streams, a few words at a time. */
@@ -188,8 +229,12 @@ function relayAnswer(fake: FakeCloud, request: IncomingMessage, response: Server
   const rest = url.pathname.slice("/relay/v1".length);
   fake.relay.seen.push({ method: request.method!, path: rest, ...(key ? { key } : {}), ...(sent ? { body: sent } : {}) });
   if (key !== fake.relay.key) return json(401, { error: { message: "Invalid token", type: "new_api_error" } });
-  if (request.method === "GET" && rest === "/models") return json(200, { object: "list", data: RELAY_MODELS });
-  if (fake.relay.broke) return json(403, { error: { message: "user quota is not enough", type: "insufficient_user_quota", code: "insufficient_user_quota" } });
+  if (request.method === "GET" && rest === "/models") return json(200, { object: "list", data: fake.relay.models ?? RELAY_MODELS });
+  const denial = fake.relay.deny ?? (fake.relay.broke ? "insufficient_user_quota" : undefined);
+  if (denial === "subscription_required") return json(403, { error: { message: "An active subscription is required for this key", type: "new_api_error", code: "subscription_required" } });
+  if (denial === "subscription_model_unavailable")
+    return json(403, { error: { message: `Model ${String(sent?.model ?? "unknown")} is not included in your subscription`, type: "new_api_error", code: "subscription_model_unavailable" } });
+  if (denial === "insufficient_user_quota") return json(403, { error: { message: "Subscription quota is insufficient", type: "insufficient_user_quota", code: "insufficient_user_quota" } });
   const model = String(sent?.model ?? "");
   const words = ["Hello ", "from ", "the ", "relay."];
   const stream = sent?.stream === true;
@@ -277,7 +322,7 @@ export async function fakeCloud(): Promise<FakeCloud> {
     const url = new URL(request.url ?? "/", "http://cloud");
     const received = await body(request);
     // The relay and its key are the model gateway's (fake.relay); `seen` is the publish API's.
-    if (url.pathname !== "/api/credential" && url.pathname !== "/api/usage" && url.pathname !== "/api/profile" && !url.pathname.startsWith("/relay/") && !url.pathname.startsWith("/v1/cloud/") && url.pathname !== "/v1/me/quotas")
+    if (url.pathname !== "/api/credential" && url.pathname !== "/api/usage" && url.pathname !== "/api/profile" && !url.pathname.startsWith("/api/billing/") && !url.pathname.startsWith("/relay/") && !url.pathname.startsWith("/v1/cloud/") && url.pathname !== "/v1/me/quotas")
       fake.seen.push({ method: request.method!, path: url.pathname, ...(request.headers["idempotency-key"] ? { idempotencyKey: String(request.headers["idempotency-key"]) } : {}), ...(request.headers.authorization ? { signedIn: true } : {}) });
     const json = reply(response);
     // The community: anyone may look. FAKE_USER's listed games, newest first, then the others.
@@ -360,6 +405,8 @@ export async function fakeCloud(): Promise<FakeCloud> {
       const sent = !received.length ? undefined : form ? { ...Object.fromEntries([...received.toString("latin1").matchAll(/name="(\w+)"\r\n\r\n([^\r]*)/g)].map((field) => [field[1], field[2]])), images: received.toString("latin1").split('name="image[]"').length - 1 } : JSON.parse(received.toString());
       return relayAnswer(fake, request, response, url, sent);
     }
+    // Public subscription plans catalog: anyone may look.
+    if (request.method === "GET" && url.pathname === "/api/billing/plans") return json(200, { data: fake.plans });
     // The free cloud models' catalog: anyone may look.
     if (request.method === "GET" && url.pathname === "/v1/cloud/catalog")
       return json(200, {
@@ -408,15 +455,29 @@ export async function fakeCloud(): Promise<FakeCloud> {
       profileName = name;
       return json(200, { data: { id: FAKE_USER.id, displayName: name } });
     }
-    // The account's credits, 20 requests a page, as the account dashboard reads them.
+    if (request.method === "GET" && url.pathname === "/api/billing/subscription") {
+      return json(200, { data: { ...fake.subscription, dashboard_url: fake.dashboardUrl } });
+    }
+    if (request.method === "POST" && url.pathname === "/api/billing/checkout") {
+      const parsed = JSON.parse(received.toString("utf8") || "{}") as { plan?: string };
+      const plan = fake.plans.find((candidate) => candidate.key === parsed.plan && candidate.available);
+      if (!plan) return json(400, { error: "invalid_request", message: "Unknown or unavailable billing plan" });
+      return json(200, { data: { url: `https://checkout.stripe.com/c/pay/cs_test_${plan.key}` } });
+    }
+    if (request.method === "POST" && url.pathname === "/api/billing/portal") {
+      if ((!fake.subscription.current || fake.subscription.current.managed_by === "admin") && !fake.subscription.payment_issue)
+        return json(400, { error: "invalid_request", message: "No Stripe billing account is connected." });
+      return json(200, { data: { url: "https://billing.stripe.com/p/session/bps_test_123" } });
+    }
+    // The account's 30-day usage, 20 requests a page, matching ohmygame-cloud staging (subscription-only, no wallet balance).
     if (request.method === "GET" && url.pathname === "/api/usage") {
       const page = Math.max(1, Number(url.searchParams.get("page") ?? 1));
       const pages = Math.max(1, Math.ceil(fake.usage.logs.length / 20));
       const shown = fake.usage.logs.slice((Math.min(page, pages) - 1) * 20, Math.min(page, pages) * 20);
       return json(200, {
         data: {
-          summary: { total_spend: fake.usage.logs.reduce((sum, log) => sum + log.amount, 0), available_balance: fake.usage.balance, total_requests: fake.usage.logs.length, currency: "USD", range_days: 30 },
-          logs: shown.map((log, index) => ({ id: index + 1, created_at: log.at, model: log.model, api_key: "Default", prompt_tokens: log.in, completion_tokens: log.out, amount: log.amount })),
+          summary: { total_spend: fake.usage.logs.reduce((sum, log) => sum + log.amount, 0), total_requests: fake.usage.logs.length, currency: "USD", range_days: 30 },
+          logs: shown.map((log, index) => ({ id: index + 1, created_at: log.at, model: log.model, key_name: log.keyName ?? "ohmygame", prompt_tokens: log.in, completion_tokens: log.out, amount: log.amount })),
           pagination: { page: Math.min(page, pages), total: fake.usage.logs.length, total_pages: pages },
         },
       });
@@ -424,7 +485,15 @@ export async function fakeCloud(): Promise<FakeCloud> {
     // The account's key for the relay, as the cloud trades it (its account routes answer { data }).
     if (request.method === "POST" && url.pathname === "/api/credential") {
       fake.relay.credentials++;
-      return json(200, { data: { base_url: `${fake.url}/relay/v1`, api_key: fake.relay.key } });
+      return json(200, {
+        data: {
+          base_url: `${fake.url}/relay/v1`,
+          api_key: fake.relay.key,
+          subscription_key: fake.relay.key,
+          wallet_key: fake.relay.key,
+          dashboard_url: fake.dashboardUrl,
+        },
+      });
     }
     const shown = (game: FakeGame) => ({
       id: game.id,
@@ -510,7 +579,72 @@ export async function fakeCloud(): Promise<FakeCloud> {
     }
     json(404, { error: { code: "not_found", message: "No route" } });
   });
-  const fake: FakeCloud = { url: await listen(server), seen: [], games: new Map(), others: [], liked: new Set(), comments: new Map(), commentPage: 20, relay: { key: "sk-relay-1", credentials: 0, broke: false, seen: [] }, free3d: { remaining: 20, jobs: [] }, usage: { balance: 4.5, logs: [{ model: "gpt-5.1", in: 1200, out: 300, amount: 0.0042, at: "2026-12-05T10:30:00.000Z" }, { model: "gpt-image-1", in: 40, out: 0, amount: 0.04, at: "2026-12-04T09:00:00.000Z" }] }, close: closing(server) };
+  const fake: FakeCloud = {
+    url: await listen(server),
+    dashboardUrl: "https://account.ohmygame.ai",
+    seen: [],
+    games: new Map(),
+    others: [],
+    liked: new Set(),
+    comments: new Map(),
+    commentPage: 20,
+    relay: { key: "sk-relay-1", credentials: 0, broke: false, seen: [] },
+    subscription: {
+      account_status: "active",
+      currency: "USD",
+      current: {
+        plan_key: "7",
+        plan_name: "Plus",
+        price: 20,
+        duration_unit: "month",
+        duration_value: 1,
+        status: "active",
+        renews_at: "2027-01-05T00:00:00.000Z",
+        cancel_at_period_end: false,
+        managed_by: "stripe",
+      },
+      payment_issue: null,
+      activation: null,
+      quota: { total: 30, used: 4.5, resets_at: "2027-01-05T00:00:00.000Z" },
+    },
+    plans: [
+      {
+        key: "7",
+        name: "Plus",
+        description: "For everyday building",
+        price: 20,
+        currency: "USD",
+        duration_unit: "month",
+        duration_value: 1,
+        quota: 30,
+        models: [
+          { id: "gpt-5.1", multiplier: 1 },
+          { id: "claude-sonnet-4-5", multiplier: 1.5 },
+          { id: "gpt-image-1", multiplier: 1 },
+        ],
+        available: true,
+      },
+      {
+        key: "8",
+        name: "Pro",
+        description: "For all-day building",
+        price: 60,
+        currency: "USD",
+        duration_unit: "month",
+        duration_value: 1,
+        quota: 100,
+        models: [
+          { id: "gpt-5.1", multiplier: 1 },
+          { id: "claude-sonnet-4-5", multiplier: 1.5 },
+          { id: "gpt-image-1", multiplier: 1 },
+        ],
+        available: true,
+      },
+    ],
+    free3d: { remaining: 20, jobs: [] },
+    usage: { logs: [{ model: "gpt-5.1", in: 1200, out: 300, amount: 0.0042, at: "2026-12-05T10:30:00.000Z" }, { model: "gpt-image-1", in: 40, out: 0, amount: 0.04, at: "2026-12-04T09:00:00.000Z" }] },
+    close: closing(server),
+  };
   return fake;
 }
 

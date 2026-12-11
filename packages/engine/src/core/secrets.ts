@@ -162,25 +162,30 @@ export class Secret {
   }
 
   read(): string | undefined {
-    let systemChecked = false;
+    // A fallback file exists only when a keychain write couldn't complete (e.g., locked keychain) or before keychain
+    // storage: reading it first prevents an older stale keychain entry from overwriting a newer rotated token.
+    const fromFile = this.#file.read();
+    if (fromFile !== undefined) {
+      this.#where = this.#file.label;
+      return fromFile;
+    }
     if (this.#system) {
       if (this.#cached !== undefined) return this.#cached.value;
       try {
         const value = this.#system.read();
-        systemChecked = true;
         if (value !== undefined) {
           this.#where = this.#system.label;
           this.#cached = { value };
           return value;
         }
+        this.#cached = { value: undefined };
+        return undefined;
       } catch {
-        // Keychain may be locked or unavailable: fall back to the file without caching a transient failure.
+        // Keychain may be locked or unavailable: don't cache a transient failure.
+        return undefined;
       }
     }
-    const value = this.#file.read();
-    if (value !== undefined) this.#where = this.#file.label;
-    if (systemChecked) this.#cached = { value };
-    return value;
+    return undefined;
   }
 
   write(value: string): void {
@@ -193,12 +198,16 @@ export class Secret {
         this.#cached = { value };
         return;
       } catch {
-        // Fall back to the file.
+        // Fall back to the file; best-effort remove any stale system entry.
+        try {
+          this.#system.delete();
+        } catch {
+          // Keychain is unavailable.
+        }
       }
     }
     this.#file.write(value);
     this.#where = this.#file.label;
-    if (this.#system) this.#cached = { value };
   }
 
   delete(): void {

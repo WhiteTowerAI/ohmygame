@@ -9,13 +9,12 @@ import { Type } from "typebox";
 import type { EntryCatalog } from "../core/catalog.ts";
 import { defineEntry, type Entry } from "../core/entry.ts";
 import { EngineError } from "../core/errors.ts";
-import { type Gateway, relayError } from "../gateway/module.ts";
+import { type Gateway, isImageModel, relayError } from "../gateway/module.ts";
+import { netFetch } from "../core/network.ts";
 import { projectRoot } from "../project/module.ts";
 import { pictureType } from "./codex-image.ts";
 
 const GROUP = "ohmygame-media";
-/** Relay models that draw pictures. */
-const IMAGE_MODEL = /image|dall-e|seedream|flux|imagen|kolors/i;
 /** The sizes OpenAI's image models take, by shape; other models get the shape as words. */
 const SIZES: Record<string, string> = { "1:1": "1024x1024", "3:2": "1536x1024", "2:3": "1024x1536" };
 const MAX_PICTURE = 32 * 1024 * 1024;
@@ -91,7 +90,7 @@ async function pictureFrom(answer: { data?: { b64_json?: unknown; url?: unknown 
     return Buffer.from(first.b64_json, "base64");
   }
   if (typeof first?.url === "string" && first.url.startsWith("https://")) {
-    const response = await fetch(first.url, { signal, redirect: "follow" });
+    const response = await netFetch(first.url, { signal, redirect: "follow" });
     if (!response.ok) throw new EngineError("failed", `Couldn't download the picture (${response.status}).`);
     const bytes = Buffer.from(await response.arrayBuffer());
     if (bytes.length > MAX_PICTURE) throw new EngineError("failed", "The picture OhMyGame's relay sent is too large.");
@@ -104,8 +103,8 @@ function imageEntry(gateway: Gateway, models: string[]): Entry {
   return defineEntry({
     name: "ohmygame_image",
     command: ["ohmygame", "image"],
-    summary: "Make a picture with OhMyGame's models, paid from your OhMyGame account's credits",
-    description: `Draws with an image model OhMyGame's relay has for your account. Reference pictures (--images) go to its edits API. Saves the picture in the project's .ohmygame/media/ohmygame/. Credits are on your account; add more at account.ohmygame.ai.`,
+    summary: "Make a picture with OhMyGame's models, included in your OhMyGame subscription",
+    description: `Draws with an image model OhMyGame's relay has for your subscription. Reference pictures (--images) go to its edits API. Saves the picture in the project's .ohmygame/media/ohmygame/.`,
     risk: "paid",
     scope: "project",
     provides: "image",
@@ -142,12 +141,12 @@ function imageEntry(gateway: Gateway, models: string[]): Entry {
         response = await gateway.relay("/images/generations", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ model, prompt: input.prompt, n: 1, ...(size ? { size } : {}) }) }, signal);
       }
       const answer = (await response.json().catch(() => undefined)) as { data?: { b64_json?: unknown; url?: unknown }[]; error?: unknown } | undefined;
-      if (!response.ok) throw relayError(response.status, answer);
+      if (!response.ok) throw relayError(response.status, answer, gateway.accountUrl());
       const bytes = await pictureFrom(answer ?? {}, signal);
       const type = pictureType(bytes);
       if (!type) throw new EngineError("failed", "OhMyGame's relay sent something that isn't a PNG, JPEG or WebP picture.");
       const file = await save(root, "image", bytes, type);
-      return { text: `Drew it with ${model}, from your OhMyGame credits:`, data: { model }, files: [file] };
+      return { text: `Drew it with ${model}, on your OhMyGame subscription:`, data: { model }, files: [file] };
     },
   });
 }
@@ -248,7 +247,7 @@ export async function syncOhMyGameMedia(catalog: EntryCatalog, gateway: Gateway,
   }
   const [images, threeD] = await Promise.all([
     gateway.models(signal).then(
-      (models) => models.map((model) => model.id).filter((id) => IMAGE_MODEL.test(id) && !/video/i.test(id)),
+      (models) => models.filter(isImageModel).map((model) => model.id),
       () => [] as string[],
     ),
     Promise.all([cloudJson<{ models?: CloudModel[] }>(gateway, "/v1/cloud/catalog", {}, signal), cloudJson<{ quotas?: CloudQuota[] }>(gateway, "/v1/me/quotas", {}, signal)]).then(

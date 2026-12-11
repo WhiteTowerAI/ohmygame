@@ -14,7 +14,7 @@ import { openSignIn, useUser } from "./account.tsx";
 import { failure, Group, KeyControl, Row, SettingsMark, TextControl, useConfig } from "./settings.tsx";
 import { PluginTile } from "./plugins.tsx";
 import { effortLabel, ProviderMark } from "./model-picker.tsx";
-import { money, type Usage } from "./settings-account.tsx";
+import { type AccountSubscription, money } from "./settings-account.tsx";
 
 const MEDIA = ["image", "video", "3d", "audio"] as const;
 const KINDS = ["language", "image", "video", "3d", "audio"] as const;
@@ -270,19 +270,27 @@ interface OwnModels {
 }
 
 function OwnModelsRow({ own }: { own: OwnModels }) {
-  // What's left on the account, when the cloud says.
-  const [balance, setBalance] = useState<number>();
+  // The account's subscription plan and remaining included usage, when the cloud reports it.
+  const [sub, setSub] = useState<AccountSubscription>();
   useEffect(() => {
-    if (!own.signedIn) return setBalance(undefined);
+    if (!own.signedIn) return setSub(undefined);
     let live = true;
-    engine.run("account_usage", {}).then(
-      (result) => live && setBalance((result.data as Usage).summary.available_balance),
+    engine.run("account_subscription", {}).then(
+      (result) => live && setSub(result.data as AccountSubscription),
       () => {},
     );
     return () => {
       live = false;
     };
   }, [own.signedIn]);
+  const remaining = sub?.current && sub.quota ? Math.max(sub.quota.total - sub.quota.used, 0) : undefined;
+  const meta = !own.signedIn
+    ? t("settings.ownSignIn")
+    : sub?.current
+      ? [sub.current.plan_name, ...(own.models.length ? [t("settings.ownModels", { count: own.models.length })] : []), ...(remaining !== undefined ? [t("settings.ownBalance", { amount: money(remaining) })] : [])].join(" · ")
+      : own.models.length
+        ? t("settings.ownModels", { count: own.models.length })
+        : t("settings.ownModelsNone");
   return (
     <div className="settings-row settings-provider-row">
       <span className="settings-row-icon">
@@ -294,11 +302,19 @@ function OwnModelsRow({ own }: { own: OwnModels }) {
         <strong>
           <span className="settings-provider-name">OhMyGame</span>
         </strong>
-        <span className="settings-meta">{own.signedIn ? [own.models.length ? t("settings.ownModels", { count: own.models.length }) : t("settings.ownModelsNone"), ...(balance === undefined ? [] : [t("settings.ownBalance", { amount: money(balance) })])].join(" · ") : t("settings.ownSignIn")}</span>
+        <span className="settings-meta">{meta}</span>
       </div>
       <div className="settings-row-control">
         {own.signedIn ? (
-          <span className="settings-key-state">{t("settings.ownConnected")}</span>
+          sub?.current || own.models.length ? (
+            <Button size="sm" variant="ghost" onClick={() => navigate("/settings/account")}>
+              {t("settings.account.manage")}
+            </Button>
+          ) : (
+            <Button size="sm" variant="secondary" onClick={() => navigate("/settings/account")}>
+              {t("settings.account.viewPlans")}
+            </Button>
+          )
         ) : (
           <Button size="sm" onClick={openSignIn}>
             {t("sidebar.signIn")}
