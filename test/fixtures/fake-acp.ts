@@ -119,8 +119,11 @@ async function prompt(session: Session, blocks: Message[]): Promise<Message> {
     update(id, { sessionUpdate: "tool_call_update", toolCallId: "c1", title: "", rawInput: {}, status: "completed", content: [{ type: "content", content: { type: "text", text: "1" } }] });
     update(id, { sessionUpdate: "tool_call", toolCallId: "c2", title: "npm test", kind: "execute", status: "in_progress" });
     update(id, { sessionUpdate: "tool_call_update", toolCallId: "c2", status: "completed" });
-    update(id, { sessionUpdate: "tool_call", toolCallId: "o1", title: "Update checklist", name: "update_steps", kind: "other", status: "in_progress" });
-    update(id, { sessionUpdate: "tool_call_update", toolCallId: "o1", title: "Update checklist", status: "completed" });
+    update(id, { sessionUpdate: "tool_call", toolCallId: "o1", title: "Run custom helper", name: "custom_helper", kind: "other", status: "in_progress" });
+    update(id, { sessionUpdate: "tool_call_update", toolCallId: "o1", title: "Run custom helper", status: "completed" });
+    update(id, { sessionUpdate: "tool_call", toolCallId: "t_steps", title: "Update steps", name: "update_steps", kind: "other", status: "completed" });
+    update(id, { sessionUpdate: "tool_call", toolCallId: "m1", title: "MCP Tool test_slow", kind: "execute", status: "completed" });
+    update(id, { sessionUpdate: "tool_call", toolCallId: "m2", title: "MCP Tool github:create_issue", kind: "execute", status: "completed" });
     update(id, { sessionUpdate: "tool_call", toolCallId: "o2", title: "Plan layout", kind: "think", status: "in_progress" });
     update(id, { sessionUpdate: "tool_call_update", toolCallId: "o2", status: "completed" });
     update(id, { sessionUpdate: "tool_call", toolCallId: "o3", kind: "other", status: "completed" });

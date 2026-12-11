@@ -4,7 +4,7 @@ import { createServer } from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
-import { pathName, pathParent, within } from "../apps/web/src/paths.ts";
+import { formatTargetPath, pathName, pathParent, within } from "../apps/web/src/paths.ts";
 import { isComposing } from "../apps/web/src/keys.ts";
 import { zipFiles } from "../apps/web/src/zip.ts";
 import { EngineClient } from "../packages/client/src/index.ts";
@@ -286,6 +286,14 @@ describe("web UI", () => {
       await expect(fetch(`${engine.url}/v1/cleared-media`, { headers }).then((response) => response.arrayBuffer())).rejects.toThrow();
     }
     expect((await fetch(`${engine.url}/v1/catalog`, { headers: { authorization } })).status).toBe(200);
+  });
+
+  test("chat step path formatting keeps filenames sharp and shortens deep or external folders", () => {
+    expect(formatTargetPath("src/data.js")).toEqual({ name: "data.js", dir: "src" });
+    expect(formatTargetPath("../../.gemini/antigravity-cli/brain/SKILL.md")).toEqual({ name: "SKILL.md", dir: "…/brain" });
+    expect(formatTargetPath("packages/engine/src/chat/acp.ts")).toEqual({ name: "acp.ts", dir: "…/src/chat" });
+    expect(formatTargetPath("a/one.js, b/two.js")).toEqual({ name: "one.js, two.js" });
+    expect(formatTargetPath("AGENTS.md")).toEqual({ name: "AGENTS.md" });
   });
 
   test("IME composition keys are detected, including WebKit's keyCode 229 Enter after compositionend", () => {
