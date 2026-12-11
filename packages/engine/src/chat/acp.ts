@@ -120,6 +120,8 @@ class AcpSession {
   /** The session's cost so far, as the agent last said it (usage_update), to tell a turn's. */
   #cost: { amount: number; currency: string } | undefined;
   #costBefore = 0;
+  /** How full the session's context is, as the agent last said it (usage_update). */
+  #context: ChatUsage["context"];
   /** Text items are split by tool calls, as the agent's reply goes on after each. */
   #segment = 0;
   /** Messages sent, for the to-do list's item: one a turn. */
@@ -321,14 +323,21 @@ class AcpSession {
     return true;
   }
 
-  /** What a turn spent: its tokens, as the agent's answer says them (an ACP draft), and its share of the session's cost. */
+  /** What a turn spent: its tokens (an ACP draft), its share of the session's cost, and how full the context is (usage_update). */
   #usage(raw: unknown): ChatUsage | undefined {
     const usage = (raw ?? {}) as Message;
     const count = (value: unknown) => (typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : 0);
     const cost = this.#cost?.currency === "USD" ? this.#cost.amount - this.#costBefore : undefined;
-    if (typeof usage.inputTokens !== "number" && cost === undefined) return undefined;
+    if (typeof usage.inputTokens !== "number" && cost === undefined && !this.#context?.used) return undefined;
     const cacheRead = count(usage.cachedReadTokens);
-    return { input: Math.max(0, count(usage.inputTokens) - cacheRead), cacheRead, cacheWrite: count(usage.cachedWriteTokens), output: count(usage.outputTokens), ...(cost !== undefined && cost > 0 ? { costUsd: cost } : {}) };
+    return {
+      input: Math.max(0, count(usage.inputTokens) - cacheRead),
+      cacheRead,
+      cacheWrite: count(usage.cachedWriteTokens),
+      output: count(usage.outputTokens),
+      ...(cost !== undefined && cost > 0 ? { costUsd: cost } : {}),
+      ...(this.#context ? { context: this.#context } : {}),
+    };
   }
 
   async #prompt(message: UserMessage, planOnly: boolean): Promise<Message[]> {
@@ -417,6 +426,7 @@ class AcpSession {
         return this.#setConfig(update.configOptions);
       case "usage_update":
         if (typeof update.cost?.amount === "number" && typeof update.cost.currency === "string") this.#cost = { amount: update.cost.amount, currency: update.cost.currency };
+        if (typeof update.used === "number" && Number.isFinite(update.used) && update.used >= 0 && typeof update.size === "number" && Number.isFinite(update.size) && update.size > 0) this.#context = { used: update.used, window: update.size };
         return;
       case "available_commands_update":
         this.commands = (Array.isArray(update.availableCommands) ? update.availableCommands : []).flatMap((command: Message): ChatCommand[] =>

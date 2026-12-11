@@ -1401,10 +1401,15 @@ describe("ACP agent", () => {
     }
   });
 
-  test("a turn reports the tokens the agent says it used and its share of the session's cost", async () => {
+  test("a turn reports its tokens, its share of the session's cost, and how full the context is", async () => {
     await client.run("chat_start", { agent: "fake" });
-    expect(usages((await send("hello")).items)).toEqual([{ input: 200, cacheRead: 800, cacheWrite: 0, output: 50, costUsd: 0.01 }]);
-    expect(usages((await send("hello again")).items)).toEqual([{ input: 200, cacheRead: 800, cacheWrite: 0, output: 50, costUsd: expect.closeTo(0.01, 5) }]);
+    expect(usages((await send("hello")).items)).toEqual([{ input: 200, cacheRead: 800, cacheWrite: 0, output: 50, costUsd: 0.01, context: { used: 1000, window: 200_000 } }]);
+    expect(usages((await send("hello again")).items)).toEqual([{ input: 200, cacheRead: 800, cacheWrite: 0, output: 50, costUsd: expect.closeTo(0.01, 5), context: { used: 2000, window: 200_000 } }]);
+
+    // Agents that send only usage_update (used/size, without cost or draft prompt usage) still report context fullness.
+    await client.run("chat_start", { agent: "fake" });
+    expect(usages((await send("context only")).items)).toEqual([{ input: 0, cacheRead: 0, cacheWrite: 0, output: 0, context: { used: 160_000, window: 200_000 } }]);
+    expect((await client.run("chat_show")).text).toContain("context 80% full");
   });
 
   test("stopping cancels the turn; a crash is told in the chat and the next message starts it again", async () => {

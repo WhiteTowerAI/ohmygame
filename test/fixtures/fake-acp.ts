@@ -12,6 +12,7 @@
 //   recall  says how many messages its session has had
 //   told?   says whether OhMyGame's instructions came with this message
 //   what mode  says the session's mode
+//   context only  reports context usage (usage_update) with no cost or prompt usage
 // In plan mode (the mode, or a message that starts "[Plan mode") a turn asks to edit notes.txt, then answers with a
 // plan saying what it was told.
 // Anything else: "You said: <message>". FAKE_ACP_SIGNED_OUT makes session/new fail as a signed-out agent's does.
@@ -79,13 +80,19 @@ async function prompt(session: Session, blocks: Message[]): Promise<Message> {
   const told = texts.some((text) => text.startsWith("<instructions from OhMyGame>"));
   const text = texts.filter((each) => !each.startsWith("<instructions from OhMyGame>")).join("\n");
   session.messages.push(text);
-  session.cost += 0.01;
-  save(session);
   const id = session.id;
-  update(id, { sessionUpdate: "usage_update", used: 1000 * session.messages.length, size: 200000, cost: { amount: session.cost, currency: "USD" } });
-  const usage = { inputTokens: 1000, cachedReadTokens: 800, outputTokens: 50, totalTokens: 1050 };
   // What it does depends on the message's first line: what the chat adds after (a handoff) isn't the person's words.
   const asked = text.split("\n")[0]!;
+  if (/context only/.test(asked)) {
+    save(session);
+    update(id, { sessionUpdate: "usage_update", used: 160_000, size: 200_000 });
+    say(id, "Almost full.");
+    return { stopReason: "end_turn" };
+  }
+  session.cost += 0.01;
+  save(session);
+  update(id, { sessionUpdate: "usage_update", used: 1000 * session.messages.length, size: 200000, cost: { amount: session.cost, currency: "USD" } });
+  const usage = { inputTokens: 1000, cachedReadTokens: 800, outputTokens: 50, totalTokens: 1050 };
   if (session.mode === "plan" || text.startsWith("[Plan mode")) {
     const toolCall = { toolCallId: `edit-${session.messages.length}`, title: "Write notes.txt", kind: "edit", status: "pending" };
     update(id, { sessionUpdate: "tool_call", ...toolCall });
