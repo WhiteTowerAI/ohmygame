@@ -1780,8 +1780,8 @@
   font-weight: var(--weight-medium);
 }
 .plugin-card-name {
-  flex-shrink: 0;
-  max-width: 100%;
+  flex: 0 1 auto;
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -1793,7 +1793,6 @@
   color: var(--color-text-tertiary);
   font-size: var(--text-sm);
   line-height: 1.45;
-  text-wrap: pretty;
   -webkit-box-orient: vertical;
   -webkit-line-clamp: 2;
 }
@@ -1852,7 +1851,9 @@
   gap: 2px;
   /* a short window scrolls the list on its own */
   max-height: calc(100dvh - 32px);
+  overflow-x: hidden;
   overflow-y: auto;
+  overscroll-behavior: contain;
   scrollbar-width: thin;
 }
 .plugins-rail-item {
@@ -2152,7 +2153,8 @@
   padding: 2px var(--space-2) var(--space-6) 2px;
   /* The scrollbar's room hangs past the page edge, so the details end where the header does. */
   margin-right: calc(var(--space-2) * -1);
-  overflow: auto;
+  overflow-x: hidden;
+  overflow-y: auto;
   overscroll-behavior: contain;
 }
 .discover-row-text {
@@ -2204,6 +2206,7 @@
   position: relative;
   display: flex;
   flex-wrap: wrap;
+  align-items: center;
   align-self: start;
   gap: var(--space-2);
 }
@@ -2226,8 +2229,11 @@
   gap: var(--space-2);
 }
 .plugin-prompt {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
   max-width: 100%;
-  padding: 5px var(--space-3);
+  padding: 6px var(--space-3);
   border: 0;
   border-radius: var(--radius-lg);
   background: var(--color-surface-raised);
@@ -2986,9 +2992,8 @@
 }
 /*  discover-dialog.css  */
 .discover-dialog-backdrop {
-  --discover-dialog-top: max(48px, 9vh);
-  align-items: start;
-  padding: var(--discover-dialog-top) 40px 40px;
+  place-items: center;
+  padding: 32px 40px;
   animation: none;
 }
 .discover-dialog {
@@ -2996,10 +3001,7 @@
   display: flex;
   flex-direction: column;
   width: min(840px, 100%);
-  /* the room below its top, less the backdrop's bottom padding */
-  --discover-dialog-room: calc(100vh - var(--discover-dialog-top) - 40px);
-  min-height: min(420px, var(--discover-dialog-room));
-  max-height: var(--discover-dialog-room);
+  height: min(640px, calc(100dvh - 64px));
   border-radius: var(--radius-xl);
   background: var(--color-surface);
   box-shadow: var(--shadow-overlay);
@@ -3022,7 +3024,8 @@
 .discover-dialog-body {
   flex: 1;
   min-height: 0;
-  overflow: auto;
+  overflow-x: hidden;
+  overflow-y: auto;
   padding: var(--space-6);
   outline: none;
   overscroll-behavior: contain;
@@ -3030,7 +3033,10 @@
   overflow-wrap: anywhere;
 }
 .discover-dialog .plugin-head {
-  padding-right: 96px;
+  padding-right: 44px;
+}
+.discover-dialog:has(.discover-dialog-nav) .plugin-head {
+  padding-right: 108px;
 }
 @container (max-width: 640px) {
   .discover-dialog .plugin-layout {

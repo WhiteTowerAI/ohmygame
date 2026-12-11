@@ -1044,6 +1044,9 @@ export default {
     devModeHint: "Link a local folder so changes reload automatically on save.",
     devModeNotice: "Linked from its folder, not copied: saving a file reloads the plugin automatically.",
     linkDev: "Link in dev mode",
+    saved: "Saved",
+    previous: "Previous",
+    next: "Next",
   },
   browser: {
     back: "Back",

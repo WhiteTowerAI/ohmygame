@@ -2268,10 +2268,10 @@ try {
   await page.screenshot({ path: path.join(out, "plugin-add.png") });
   await page.click(".ui-dialog button:has-text('Install')");
   await page.waitForURL(/\/plugins\/notes$/);
-  await page.waitForSelector(".installed-plugin-row:has-text('Needs a key')");
+  await page.waitForSelector(".plugin-key-label:has-text('token'):has-text('not set')");
   await page.fill("input[type=password]", "secret-123");
   await page.click("form.plugin-key button:has-text('Save')");
-  await page.waitForSelector("text=token · set");
+  await page.waitForSelector(".plugin-key-label:has-text('token'):has-text('set')");
   if (!omg(["plugin", "config", "notes", "token"]).includes("token is set")) throw new Error("The key wasn't kept");
   if ((await page.content()).includes("secret-123")) throw new Error("The page shows the key");
   await page.click(".plugin-main [role=tab]:has-text('About')");
@@ -2294,8 +2294,9 @@ try {
   await page.screenshot({ path: path.join(out, "plugins-index-phone.png") });
   await page.setViewportSize({ width: 1440, height: 900 });
   await page.click(".discover-dialog button:has-text('Install')");
-  await page.waitForURL(/\/plugins\/tint$/);
-  await page.waitForSelector(".plugin-side dd:has-text('ada/tint')");
+  await page.waitForSelector(".discover-dialog .plugin-installed-pill:has-text('Installed')");
+  await page.waitForSelector(".discover-dialog .plugin-side dd:has-text('ada/tint')");
+  await page.keyboard.press("Escape");
   if (!pluginIndex.requests.some((request) => request.startsWith("/plugins/mirror/ada/tint/"))) throw new Error("ada/tint didn't come from the index's mirror");
   omg(["plugin", "remove", "tint", "--yes"]);
   step("Plugins: Discover groups what comes with Next; Add shows a plugin's keys, the commands it uses and its templates first, installs, and takes its key, which the page doesn't show again");
