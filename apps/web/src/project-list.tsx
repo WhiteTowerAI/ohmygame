@@ -8,9 +8,10 @@ import { keepChoice, readChoice, useChoice } from "./choices.ts";
 import { copyText } from "./clipboard.ts";
 import { ago, isLocal, isProjectWorking, onNewEvents, onResync, type Project, projectClient, useWorkingProjects } from "./engine.ts";
 import { t } from "./i18n.ts";
-import { Check, Copy, FolderOpen, MessageSquarePlus, Pin, Plug, Plus, Spinner } from "./icons.ts";
+import { Check, Copy, FolderOpen, MessageSquarePlus, Pencil, Pin, Plug, Plus, Spinner, Trash2 } from "./icons.ts";
+import { finishProjectRename, forgetProjectWithConfirm, RenameProjectDialog } from "./pages/project-menu.tsx";
 import { ProjectCover, follow, projectPath } from "./shell.tsx";
-import { IconButton, MenuAtPoint, type MenuEntry, useAnchoredPosition, useToast } from "./ui/index.ts";
+import { IconButton, MenuAtPoint, type MenuEntry, useAnchoredPosition, useConfirm, useToast } from "./ui/index.ts";
 
 const PINNED_KEY = "ohmygame:pinned-projects";
 const ORDER_KEY = "ohmygame:project-order";
@@ -552,22 +553,37 @@ export function ProjectNavList({
     [toast],
   );
 
+  const [renaming, setRenaming] = useState<Project>();
+  const [confirm, confirmDialog] = useConfirm();
+
   const menuEntries: MenuEntry[] = menu
     ? [
-        {
-          label: isProjectPinned(menu.project.root, pinnedRoots) ? t("projectMenu.unpin") : t("projectMenu.pin"),
-          icon: <Pin size="sm" />,
-          onSelect: () => void toggleProjectPin(menu.project.root),
-        },
         {
           label: t("chat.newConversation"),
           icon: <MessageSquarePlus size="sm" />,
           onSelect: () => openProjectChat(menu.project, undefined, true),
         },
+        {
+          label: isProjectPinned(menu.project.root, pinnedRoots) ? t("projectMenu.unpin") : t("projectMenu.pin"),
+          icon: <Pin size="sm" />,
+          onSelect: () => void toggleProjectPin(menu.project.root),
+        },
         "separator",
+        {
+          label: t("projectMenu.rename"),
+          icon: <Pencil size="sm" />,
+          onSelect: () => setRenaming(menu.project),
+        },
         isLocal()
           ? { label: t("projectMenu.openFolder"), icon: <FolderOpen size="sm" />, onSelect: () => void openFolder(menu.project) }
           : { label: t("projectMenu.copyPath"), icon: <Copy size="sm" />, onSelect: () => void copyPath(menu.project) },
+        "separator",
+        {
+          label: t("projectMenu.forget"),
+          icon: <Trash2 size="sm" />,
+          danger: true,
+          onSelect: () => void forgetProjectWithConfirm(menu.project, confirm, toast),
+        },
       ]
     : [];
 
@@ -693,6 +709,18 @@ export function ProjectNavList({
         />
       ) : null}
       <MenuAtPoint point={menu ? { x: menu.x, y: menu.y } : undefined} onClose={() => setMenu(undefined)} items={menuEntries} />
+      {renaming ? (
+        <RenameProjectDialog
+          project={renaming}
+          onClose={() => setRenaming(undefined)}
+          onRenamed={async (root) => {
+            const target = renaming;
+            setRenaming(undefined);
+            await finishProjectRename(target, root);
+          }}
+        />
+      ) : null}
+      {confirmDialog}
     </>
   );
 }

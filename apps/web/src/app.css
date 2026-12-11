@@ -4802,12 +4802,6 @@ a:not(:where(.markdown-content, .assistant-message, .user-message, .skill-markdo
   overflow: visible;
 }
 
-.sidebar-app.is-drop-before .sidebar-app-cover,
-.sidebar-app.is-drop-after .sidebar-app-cover {
-  overflow: hidden;
-  border-radius: inherit;
-}
-
 .sidebar-app.is-drop-before::after,
 .sidebar-app.is-drop-after::after,
 .sidebar-project-row.is-drop-before::after,
@@ -4945,7 +4939,13 @@ a:not(:where(.markdown-content, .assistant-message, .user-message, .skill-markdo
 
 /* Dock `+` panel picker: built-in panels fixed on top, starred project plugins inline, and remaining plugin panels collapsible with search. */
 .dock-picker {
-  width: 248px;
+  width: max-content;
+  min-width: 168px;
+  max-width: 248px;
+}
+
+.dock-picker.has-search {
+  width: 232px;
 }
 
 .dock-picker-row {

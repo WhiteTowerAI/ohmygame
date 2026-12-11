@@ -302,7 +302,7 @@ function DockAddPicker({
   if (!pluginClosed.length) {
     return (
       <DropdownMenu
-        placement="bottom-end"
+        placement="bottom-start"
         items={builtInClosed.map(({ id, title, icon: Icon }) => ({ label: title, icon: <Icon size="md" />, onSelect: () => onPick(id) }))}
         trigger={(props) => (
           <IconButton {...props} size="sm" className="dock-add" label={t("panels.add")}>
@@ -401,7 +401,7 @@ function DockAddPicker({
       >
         <Plus size="md" />
       </IconButton>
-      <Popover open={open} onClose={closePicker} anchor={triggerRef} placement="bottom-end" className="ui-popover-menu dock-picker" label={t("panels.add")}>
+      <Popover open={open} onClose={closePicker} anchor={triggerRef} placement="bottom-start" className={`ui-popover-menu dock-picker${showSearch ? " has-search" : ""}`} label={t("panels.add")}>
         <div ref={menuRef} className="ui-menu" onKeyDown={onMenuKeyDown}>
           {!searching &&
             builtInClosed.map(({ id, title, icon: Icon }) => (
