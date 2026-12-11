@@ -1562,6 +1562,7 @@ const zhCN: typeof en = {
     copied: "图片已复制",
     copyFailed: "无法复制图片",
     download: "下载",
+    tools: "图片工具",
     crop: "裁剪",
     cropHint: "拖动选框或边角，在原图上选择需要保留的区域。",
     cropAspect: "裁剪比例",
@@ -1575,7 +1576,6 @@ const zhCN: typeof en = {
     rows: "行数",
     gridConfirm: "切成 {{count}} 张",
     gridTooMany: "最多 {{max}} 张",
-    onlyPngJpeg: "只有 PNG 和 JPEG 能裁剪",
     failed: "没能完成：{{error}}",
   },
   videoTrim: {

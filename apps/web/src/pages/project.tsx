@@ -480,12 +480,12 @@ function Workspace({ project, projects, paid }: { project: ProjectInfo; projects
 
   const [shareWanted, setShareWanted] = useState(false);
   const assetImport = useAssetImport(project.root, loadAssets);
-  // A project file a chat reply or turn change links to: media in viewers, code/text in the Code panel.
+  // A project file a chat reply or turn change links to: preview-only for images, code/text in the Code panel.
   const openCodeFile = useCallback((path: string) => {
     setCodeFile(path);
     show("files");
   }, [show]);
-  const [openFile, fileDialog] = useOpenFile(project.root, loadContents, openCodeFile);
+  const [openFile, fileDialog] = useOpenFile(project.root, loadContents, { onOpenCode: openCodeFile, editable: false });
   const toggleRail = () => {
     if (narrow) setNarrowRailOpen((open) => !open);
     else keepChoice(RAIL_HIDDEN_KEY, desktopRailHidden ? null : "1");
@@ -1115,7 +1115,13 @@ function pickedElement(value: unknown): PickedElement | undefined {
  * Opens a file: a picture, a sound, a model or a video in its viewer (a video where it can be trimmed, a picture where
  * it can be cropped), `details` under it; the rest in a tab of their own. `onMade`: the viewer saved new files.
  */
-export function useOpenFile(root: string, onMade?: () => void, onOpenCode?: (path: string) => void): [(path: string, details?: ReactNode) => void, ReactNode] {
+export function useOpenFile(
+  root: string,
+  onMade?: () => void,
+  options?: { onOpenCode?: (path: string) => void; editable?: boolean },
+): [(path: string, details?: ReactNode) => void, ReactNode] {
+  const onOpenCode = options?.onOpenCode;
+  const editable = options?.editable ?? true;
   const [shown, setShown] = useState<{ path: string; details?: ReactNode }>();
   const toast = useToast();
   const openFile = useCallback(
@@ -1137,7 +1143,11 @@ export function useOpenFile(root: string, onMade?: () => void, onOpenCode?: (pat
   ) : kind === "video" ? (
     <VideoDialog root={root} path={path} details={details} onClose={close} onSaved={(saved) => made([saved])} />
   ) : kind === "image" ? (
-    <PictureDialog root={root} path={path} details={details} onClose={close} onSaved={made} />
+    editable ? (
+      <PictureDialog root={root} path={path} details={details} onClose={close} onSaved={made} />
+    ) : (
+      <ImageDialog root={root} path={path} editable={false} details={details} onClose={close} onSaved={made} />
+    )
   ) : (
     <Dialog open size="sm" title={name} onClose={close}>
       <audio className="audio-dialog-player" src={fileUrl(root, path)} controls autoPlay />

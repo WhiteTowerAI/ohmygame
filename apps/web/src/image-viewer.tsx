@@ -8,9 +8,9 @@ import { copyText } from "./clipboard.ts";
 import { download } from "./download.ts";
 import { fileUrl, projectClient } from "./engine.ts";
 import { type MediaTool, runTool } from "./media-tools.ts";
-import { Copy, Download, Spinner } from "./icons.ts";
+import { Copy, Download, LayoutGrid, MoreHorizontal, Scissors, Spinner, WandSparkles } from "./icons.ts";
 import { t } from "./i18n.ts";
-import { Button, Dialog, IconButton, Input, PIXEL_ART, Select, useToast } from "./ui/index.ts";
+import { Button, Dialog, DropdownMenu, IconButton, Input, type MenuEntry, PIXEL_ART, Select, useToast } from "./ui/index.ts";
 
 type Area = { left: number; top: number; width: number; height: number };
 type Point = { x: number; y: number };
@@ -50,8 +50,6 @@ export function ImageDialog({ root, path, editable = true, tools = [], details, 
   /** "Other": the columns and rows are typed. */
   const [custom, setCustom] = useState(false);
   const [busy, setBusy] = useState(false);
-  /** The tool running, whose button spins. */
-  const [using, setUsing] = useState<string>();
   const [error, setError] = useState<string>();
   const [drag, setDrag] = useState<{ start: Point; area: Area; handle: string }>();
   const canCopy = window.isSecureContext && typeof ClipboardItem !== "undefined";
@@ -148,6 +146,23 @@ export function ImageDialog({ root, path, editable = true, tools = [], details, 
   };
   const pieces = grid.columns * grid.rows;
   const count = (value: string) => clamp(Math.round(Number(value)) || 1, 1, MAX_PIECES);
+  const canCrop = croppable(path);
+  const toolItems: MenuEntry[] = editable
+    ? [
+        ...(canCrop
+          ? [
+              { label: t("imageViewer.crop"), icon: <Scissors size="sm" />, onSelect: () => start("crop") },
+              { label: t("imageViewer.grid"), icon: <LayoutGrid size="sm" />, onSelect: () => start("grid") },
+            ]
+          : []),
+        ...(canCrop && tools.length ? ["separator" as const] : []),
+        ...tools.map((tool) => ({
+          label: tool.title,
+          icon: <WandSparkles size="sm" />,
+          onSelect: () => void make(() => runTool(root, tool.name, path)),
+        })),
+      ]
+    : [];
 
   return (
     <Dialog open size="lg" title={name} onClose={() => !busy && onClose()} className="image-viewer-dialog">
@@ -223,24 +238,17 @@ export function ImageDialog({ root, path, editable = true, tools = [], details, 
               <IconButton label={t("imageViewer.download")} onClick={() => download(url, name)}>
                 <Download size="md" />
               </IconButton>
-              {!editable ? null : croppable(path) ? (
-                <>
-                  <Button disabled={!size.width} onClick={() => start("crop")}>
-                    {t("imageViewer.crop")}
-                  </Button>
-                  <Button disabled={!size.width} onClick={() => start("grid")}>
-                    {t("imageViewer.grid")}
-                  </Button>
-                </>
-              ) : (
-                <span className="image-viewer-note">{t("imageViewer.onlyPngJpeg")}</span>
+              {toolItems.length > 0 && (
+                <DropdownMenu
+                  placement="bottom-end"
+                  items={toolItems}
+                  trigger={(props) => (
+                    <IconButton {...props} label={t("imageViewer.tools")} disabled={busy || !size.width}>
+                      {busy ? <Spinner size="sm" /> : <MoreHorizontal size="md" />}
+                    </IconButton>
+                  )}
+                />
               )}
-              {editable &&
-                tools.map((tool) => (
-                  <Button key={tool.name} icon={busy && using === tool.name ? <Spinner size="sm" /> : undefined} disabled={busy || !size.width} onClick={() => (setUsing(tool.name), void make(() => runTool(root, tool.name, path)))}>
-                    {tool.title}
-                  </Button>
-                ))}
             </>
           )}
           {mode === "crop" && (

@@ -1561,6 +1561,7 @@ export default {
     copied: "Image copied",
     copyFailed: "Could not copy the image",
     download: "Download",
+    tools: "Image tools",
     crop: "Crop",
     cropHint: "Drag the crop area or its handles to select part of the original image.",
     cropAspect: "Aspect ratio",
@@ -1574,7 +1575,6 @@ export default {
     rows: "Rows",
     gridConfirm: "Split into {{count}}",
     gridTooMany: "At most {{max}} pieces",
-    onlyPngJpeg: "Only PNG and JPEG can be cropped",
     failed: "Couldn't do it: {{error}}",
   },
   videoTrim: {
