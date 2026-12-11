@@ -2169,16 +2169,43 @@ a.project-row-open {
   gap: var(--space-4);
 }
 
-/* A touch screen has no hover: a chat's rename and archive buttons show on every row of the history, over its time. */
+/* A touch screen has no hover: keep chat actions and history controls visible without colliding with titles. */
 @media (hover: none) {
+  .user-message-actions,
+  .assistant-response-footer button,
+  .assistant-response-footer time {
+    opacity: 1;
+  }
+  .conversation-row .conversation-option {
+    padding-right: 64px;
+  }
+  .conversation-option[aria-current="true"] {
+    background: var(--color-selected);
+  }
   .conversation-row-actions {
     opacity: 1;
     background: none;
+  }
+  .conversation-row-actions:has(.is-confirming) {
+    background: var(--color-surface-raised);
   }
   .conversation-row .conversation-option-meta,
   .conversation-row .conversation-option-mark {
     opacity: 0;
   }
+}
+
+.project-top-start {
+  display: flex;
+  flex: 0 1 auto;
+  align-items: center;
+  min-width: 0;
+}
+
+.project-top-end {
+  display: flex;
+  flex: none;
+  align-items: center;
 }
 
 /* File history: how much is kept, above the clearing; what clearing leaves, below it. */
@@ -4853,6 +4880,14 @@ a:not(:where(.markdown-content, .assistant-message, .user-message, .skill-markdo
   color: var(--color-text);
   font: inherit;
   font-size: var(--text-sm);
+  appearance: none;
+}
+
+.dock-picker-search input::-webkit-search-decoration,
+.dock-picker-search input::-webkit-search-cancel-button,
+.project-plugins-search input::-webkit-search-decoration,
+.project-plugins-search input::-webkit-search-cancel-button {
+  display: none;
 }
 
 .dock-picker-list {

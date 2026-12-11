@@ -503,12 +503,12 @@ export function Composer({ state, busy, blocked, placeholder, focus, picks, asks
           </div>
           <div className="prompt-box-actions">
             <ModelSelector state={state} />
-            {busy && !text.trim() ? (
+            {busy && !(text.trim() || (savingSkill && savingSkill !== "make")) ? (
               <button className="icon-button stop-button" type="button" onClick={state.stop} title={t("chat.stop")} aria-label={t("chat.stop")}>
                 <Stop size="sm" />
               </button>
             ) : (
-              <button className="icon-button send-button" type="submit" disabled={!text.trim() || sending || blocked} title={t(busy ? "chat.sendQueued" : "chat.send")} aria-label={t(busy ? "chat.sendQueued" : "chat.send")}>
+              <button className="icon-button send-button" type="submit" disabled={!(text.trim() || (savingSkill && savingSkill !== "make")) || sending || blocked} title={t(busy ? "chat.sendQueued" : "chat.send")} aria-label={t(busy ? "chat.sendQueued" : "chat.send")}>
                 {sending ? <Spinner size="sm" /> : <ArrowUp size="sm" />}
               </button>
             )}

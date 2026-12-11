@@ -6202,7 +6202,7 @@ button {
   grid-template-columns: minmax(0, 1fr) auto 16px;
   align-items: center;
   gap: var(--space-2);
-  padding: 0 var(--space-2) 0 var(--space-6);
+  padding: 0 var(--space-2);
   border: 0;
   border-radius: var(--radius-sm);
   background: transparent;
@@ -6354,11 +6354,11 @@ button {
 }
 .conversation-rename {
   display: grid;
-  height: 30px;
+  min-height: 32px;
   grid-template-columns: minmax(0, 1fr) 26px 26px;
   align-items: center;
   gap: 3px;
-  padding: 6px;
+  padding: 2px 4px;
 }
 .conversation-menu-empty {
   display: flex;
@@ -6372,7 +6372,7 @@ button {
 }
 .conversation-rename input {
   width: 100%;
-  height: 28px;
+  height: 26px;
   min-width: 0;
   padding: 0 7px;
   border: 0;
@@ -7466,6 +7466,22 @@ summary.work-summary:hover {
     Consolas,
     monospace;
 }
+.markdown-content pre {
+  margin: 10px 0;
+  padding: var(--space-3);
+  overflow-x: auto;
+  border: 1px solid var(--color-hairline);
+  border-radius: var(--radius-md);
+  background: var(--color-stage);
+}
+.markdown-content pre code {
+  display: block;
+  padding: 0;
+  border-radius: 0;
+  background: transparent;
+  color: var(--color-text);
+  white-space: pre;
+}
 .markdown-content blockquote {
   margin: 10px 0;
   padding-left: 11px;
@@ -7774,22 +7790,17 @@ summary.work-summary:hover {
   white-space: pre-wrap;
 }
 /*  styles/composer.css  */
-.composer {
+.chat-input {
   position: sticky;
   bottom: 0;
   z-index: 5;
+  flex: 0 0 auto;
+  background: var(--color-surface);
+}
+.composer {
   flex: 0 0 auto;
   padding: 10px var(--chat-inset) 18px;
   background: var(--color-surface);
-}
-.chat-input {
-  display: contents;
-}
-.agent-body > .chat-input > .questionnaire-card {
-  position: sticky;
-  bottom: 0;
-  z-index: 5;
-  flex: 0 0 auto;
 }
 .composer-notice {
   display: flex;

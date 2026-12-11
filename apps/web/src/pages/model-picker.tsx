@@ -328,19 +328,31 @@ export function ModelPicker({
   // Beside the button, its right edges lined up, above or below as asked and flipped when there's no room.
   useLayoutEffect(() => {
     if (!open) return;
-    const anchor = trigger.current?.getBoundingClientRect();
-    const bounds = popover.current?.getBoundingClientRect();
-    if (!anchor || !bounds) return;
-    const above = anchor.top - bounds.height - 6;
-    const below = anchor.bottom + 6;
-    const fitsBelow = below + bounds.height <= innerHeight - 8;
-    const top = placement === "above" ? (above >= 8 || !fitsBelow ? above : below) : fitsBelow || above < 8 ? below : above;
-    setPosition({ top: Math.min(Math.max(8, top), innerHeight - bounds.height - 8), left: Math.min(Math.max(8, anchor.right - bounds.width), innerWidth - bounds.width - 8) });
+    const place = () => {
+      const anchor = trigger.current?.getBoundingClientRect();
+      const el = popover.current;
+      if (!anchor || !el) return;
+      const width = el.offsetWidth;
+      const height = el.offsetHeight;
+      const above = anchor.top - height - 6;
+      const below = anchor.bottom + 6;
+      const fitsBelow = below + height <= innerHeight - 8;
+      const top = placement === "above" ? (above >= 8 || !fitsBelow ? above : below) : fitsBelow || above < 8 ? below : above;
+      setPosition({ top: Math.min(Math.max(8, top), innerHeight - height - 8), left: Math.min(Math.max(8, anchor.right - width), innerWidth - width - 8) });
+    };
+    place();
+    addEventListener("resize", place);
+    const resized = new ResizeObserver(place);
+    if (popover.current) resized.observe(popover.current);
+    return () => {
+      removeEventListener("resize", place);
+      resized.disconnect();
+    };
     // The card and the list have their own heights, so it anchors again.
   }, [open, listing, placement, models]);
 
   useEffect(() => {
-    if (open && position) search.current?.focus();
+    if (open && position && !matchMedia("(pointer: coarse)").matches) search.current?.focus();
   }, [open, position !== undefined]);
 
   useEffect(() => {
@@ -359,12 +371,10 @@ export function ModelPicker({
     document.addEventListener("pointerdown", onPointerDown, true);
     addEventListener("wheel", onMove, { capture: true, passive: true });
     addEventListener("scroll", onMove, true);
-    addEventListener("resize", shut);
     return () => {
       document.removeEventListener("pointerdown", onPointerDown, true);
       removeEventListener("wheel", onMove, true);
       removeEventListener("scroll", onMove, true);
-      removeEventListener("resize", shut);
     };
   }, [open]);
 
