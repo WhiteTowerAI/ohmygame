@@ -144,18 +144,18 @@ export class Account implements AccountAccess {
     }
   }
 
-  async accessToken(signal?: AbortSignal): Promise<string> {
+  async accessToken(_signal?: AbortSignal): Promise<string> {
     if (!this.user()) throw new EngineError("auth_required", "Not signed in.", { next: "omg account login" });
     const stored = this.#stored!;
     if (stored.expiresAt - Date.now() / 1000 > REFRESH_BEFORE_S) return stored.accessToken;
-    // One refresh at a time: the refresh token works once.
-    this.#refreshing ??= this.#refresh(stored, signal).finally(() => (this.#refreshing = undefined));
+    // One refresh at a time: the refresh token works once, so don't let one caller's abort cancel a shared rotation.
+    this.#refreshing ??= this.#refresh(stored).finally(() => (this.#refreshing = undefined));
     return this.#refreshing;
   }
 
-  async #refresh(stored: Stored, signal?: AbortSignal): Promise<string> {
+  async #refresh(stored: Stored): Promise<string> {
     try {
-      const session = await this.#ask("/auth/v1/token?grant_type=refresh_token", { refresh_token: stored.refreshToken }, signal);
+      const session = await this.#ask("/auth/v1/token?grant_type=refresh_token", { refresh_token: stored.refreshToken });
       const current = this.#stored;
       if (!current || current.user.id !== stored.user.id) {
         throw new EngineError("auth_required", "Your sign-in has ended. Sign in again.", { next: "omg account login" });

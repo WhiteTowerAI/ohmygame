@@ -106,6 +106,22 @@ function sendError(response: ServerResponse, status: number, type: string, messa
   response.end(JSON.stringify({ type: "error", error: { type, message } }));
 }
 
+/** Validates `/gateway/v1/<rest>` and rejects encoded traversal segments like `%2e%2e` or `%5c`. */
+function gatewayRest(pathname: string): string | undefined {
+  if (!pathname.startsWith(`${GATEWAY_PATH}/v1/`)) return undefined;
+  const rest = pathname.slice(`${GATEWAY_PATH}/v1`.length);
+  for (const part of rest.split("/")) {
+    let decoded: string;
+    try {
+      decoded = decodeURIComponent(part);
+    } catch {
+      return undefined;
+    }
+    if (decoded === ".." || decoded === "." || decoded.includes("/") || decoded.includes("\\")) return undefined;
+  }
+  return rest;
+}
+
 export class Gateway {
   readonly #config: Config;
   readonly #account: AccountAccess;
@@ -139,14 +155,15 @@ export class Gateway {
   }
 
   /** The relay key for the account signed in now: kept, else traded for at the cloud. */
-  async credential(signal?: AbortSignal, again = false): Promise<Credential> {
+  async credential(_signal?: AbortSignal, again = false): Promise<Credential> {
     const { cloud, user } = this.#signedIn();
     const mine = (held: Credential | undefined) => (held && held.cloud === cloud && held.user === user ? held : undefined);
     if (!again) {
       const held = mine(this.#credential) ?? mine(this.#read());
       if (held) return (this.#credential = held);
     }
-    this.#trading ??= this.#trade(cloud, user, signal).finally(() => (this.#trading = undefined));
+    // Don't tie a shared credential trade to one caller's abort signal.
+    this.#trading ??= this.#trade(cloud, user).finally(() => (this.#trading = undefined));
     return this.#trading;
   }
 
@@ -159,14 +176,14 @@ export class Gateway {
     }
   }
 
-  async #trade(cloud: string, user: string, signal?: AbortSignal): Promise<Credential> {
+  async #trade(cloud: string, user: string): Promise<Credential> {
     const timeout = AbortSignal.timeout(CREDENTIAL_TIMEOUT_MS);
     let response: Response;
     try {
       response = await this.#fetch(`${cloud}/api/credential`, {
         method: "POST",
-        headers: { authorization: `Bearer ${await this.#account.accessToken(signal)}` },
-        signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
+        headers: { authorization: `Bearer ${await this.#account.accessToken()}` },
+        signal: timeout,
       });
     } catch (cause) {
       if (cause instanceof EngineError) throw cause;
@@ -178,6 +195,9 @@ export class Gateway {
     const apiKey = body?.data?.api_key;
     if (typeof apiKey !== "string" || !apiKey.trim()) throw new EngineError("failed", "OhMyGame's cloud answered without a key.");
     const credential: Credential = { version: 1, cloud, user, baseUrl: relayBase(body?.data?.base_url), apiKey: apiKey.trim() };
+    // Avoid writing back a stale relay key if the user signed out or switched accounts mid-flight.
+    if (this.#account.user()?.id !== user || this.#config.get("cloud.url").value?.replace(/\/+$/, "") !== cloud)
+      throw new EngineError("auth_required", "Your sign-in has ended. Sign in again.", { next: "omg account login" });
     this.#secret.write(JSON.stringify(credential));
     this.#credential = credential;
     this.#models = undefined;
@@ -235,8 +255,8 @@ export class Gateway {
   /** Sends `<GATEWAY_PATH>/v1/<rest>` on to `<relay>/<rest>` with the relay's key, and its answer back. */
   async handle(request: IncomingMessage, response: ServerResponse, url: URL): Promise<void> {
     if (!this.allows(request)) return sendError(response, 401, "authentication_error", "Use the OhMyGame engine's token as the API key.");
-    const rest = url.pathname.slice(`${GATEWAY_PATH}/v1`.length);
-    if (!url.pathname.startsWith(`${GATEWAY_PATH}/v1/`) || rest.split("/").includes("..")) return sendError(response, 404, "not_found_error", `No route ${url.pathname}; the gateway is at ${GATEWAY_PATH}/v1/.`);
+    const rest = gatewayRest(url.pathname);
+    if (!rest) return sendError(response, 404, "not_found_error", `No route ${url.pathname}; the gateway is at ${GATEWAY_PATH}/v1/.`);
     const body = await readBody(request).catch(() => undefined);
     if (body === undefined) return sendError(response, 413, "request_too_large", "The request is too large.");
     const aborted = new AbortController();

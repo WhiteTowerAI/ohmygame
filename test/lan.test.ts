@@ -131,4 +131,13 @@ describe("pairing", () => {
     expect((await send(`${first.lan}/v1/catalog`, { headers: { cookie: first.cookie } })).status).toBe(401);
     expect((await send(`${second.lan}/v1/catalog`, { headers: { cookie: second.cookie } })).status).toBe(200);
   });
+
+  test("localOnly entries (pair, web_open, project_reveal) are refused over LAN", async () => {
+    const { lan, cookie } = await pair();
+    for (const entry of ["pair", "web_open", "project_reveal"]) {
+      const response = await send(`${lan}/v1/call/${entry}`, { method: "POST", headers: { cookie, "x-omg-web": "1" }, body: "{}" });
+      expect(response.status).toBe(400);
+      expect(JSON.parse(response.body)).toMatchObject({ ok: false, error: { code: "invalid_input" } });
+    }
+  });
 });

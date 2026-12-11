@@ -283,6 +283,29 @@ describe("chats", () => {
     expect(await failure(client.run("chat_show", { chat: chat.id }))).toMatchObject({ code: "not_found" });
   });
 
+  test("deleting an archived chat keeps its attachment folder while a branched chat still references it", async () => {
+    const pic = path.join(temp, "sample.png");
+    writeFileSync(pic, Buffer.from("89504e470d0a1a0a", "hex"));
+    const first = await client.run("chat_send", { text: "look at this", images: [pic] });
+    const { chat, items } = first.data as { chat: ChatSummary; items: ChatItem[] };
+    const userItem = items.find((item) => item.kind === "user");
+    const relImage = userItem?.kind === "user" ? userItem.images?.[0] : undefined;
+    expect(relImage).toMatch(new RegExp(`^\\.ohmygame/chats/${chat.id}/files/`));
+    const fullImage = path.join(project, relImage!);
+    expect(existsSync(fullImage)).toBe(true);
+
+    const branched = (await client.run("chat_branch", { chat: chat.id })).data as { chat: ChatSummary };
+    await client.run("chat_archive", { chat: chat.id });
+    await client.run("chat_delete", { chat: chat.id }, { yes: true });
+    // Surviving branch still references the original attachment folder.
+    expect(existsSync(fullImage)).toBe(true);
+
+    await client.run("chat_archive", { chat: branched.chat.id });
+    await client.run("chat_delete", { chat: branched.chat.id }, { yes: true });
+    // Deleting the last chat referencing that folder cleans it up if re-checked; deleting parent after branch removes it.
+    expect(existsSync(path.join(project, ".ohmygame", "chats", `${branched.chat.id}.jsonl`))).toBe(false);
+  });
+
   // On Windows nothing keeps it awake yet (keep-awake.ts), and a killed program can't say it stopped.
   test.skipIf(process.platform === "win32")("while an agent works the computer is kept awake, unless power.keepAwake is off", async () => {
     const log = path.join(temp, "awake.log");

@@ -633,6 +633,7 @@ export function projectModule(): EngineModule {
         name: "project_reveal",
         command: ["project", "reveal"],
         agents: false,
+        localOnly: true,
         summary: "Show a project file in Finder",
         description: "Opens the folder that holds a file of the project, the file selected, in Finder (Explorer on Windows, the file manager elsewhere). On the computer running the engine only.",
         risk: "read",

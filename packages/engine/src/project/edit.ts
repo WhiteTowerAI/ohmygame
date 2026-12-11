@@ -254,6 +254,7 @@ export function fileEntries(): Entry[] {
       name: "file_open",
       command: ["file", "open"],
       agents: false,
+      localOnly: true,
       summary: "Open a project file in an editor, its default app, or its folder",
       description: `On the computer running the engine only. --with default (its default app; a folder opens in the file manager), reveal (shown in its folder), ${EDITORS.map((editor) => `${editor.id} (${editor.name})`).join(", ")}, or text (TextEdit on macOS, Notepad on Windows). Without a path, lists the editors found here.`,
       risk: "read",
