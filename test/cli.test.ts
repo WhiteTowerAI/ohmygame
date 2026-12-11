@@ -871,8 +871,44 @@ describe("with the engine", () => {
     expect(providers().filter((provider) => provider.id === "pics")).toEqual([expect.objectContaining({ custom: expect.anything() })]);
     expect(omg("provider", "key", "pics", "custom-secret")).toMatchObject({ code: 0, stdout: expect.stringContaining("Set Pics's key") });
     expect(omg("plugin", "config", "pics").stdout).toMatch(/token +not set/);
-    // Edit, enable/disable, hide/show models, and built-in Base URL override through the CLI.
+    // Edit, enable/disable, configure per-model capabilities, hide/show models, and built-in Base URL override through the CLI.
     expect(omg("provider", "update", "pics", "--name", "Pics Studio", "--models", "pic-1", "--models", "pic-2")).toMatchObject({ code: 0, stdout: expect.stringContaining("Updated Pics Studio (pics): 2 models.") });
+    expect(
+      omg(
+        "provider",
+        "model",
+        "pics",
+        "pic-1",
+        "--name",
+        "Pic Pro",
+        "--reasoning",
+        "--thinking-levels",
+        "off",
+        "--thinking-levels",
+        "high",
+        "--thinking-levels",
+        "xhigh",
+        "--thinking-format",
+        "openrouter",
+        "--vision",
+        "--context-window",
+        "200000",
+        "--max-tokens",
+        "32768",
+      ),
+    ).toMatchObject({ code: 0, stdout: expect.stringContaining("pics/pic-1") });
+    expect((JSON.parse(omg("provider", "model", "pics", "pic-1", "--json").stdout) as { result: { data: { config?: Record<string, unknown> } } }).result.data.config).toEqual({
+      name: "Pic Pro",
+      reasoning: true,
+      thinkingLevels: ["off", "high", "xhigh"],
+      thinkingFormat: "openrouter",
+      vision: true,
+      contextWindow: 200_000,
+      maxTokens: 32_768,
+    });
+    expect(omg("provider", "model", "pics", "pic-1", "--max-tokens", "300000").code).not.toBe(0);
+    expect(omg("provider", "model", "pics", "pic-1", "--reset")).toMatchObject({ code: 0, stdout: expect.stringContaining("Pi defaults") });
+    expect((JSON.parse(omg("provider", "model", "pics", "pic-1", "--json").stdout) as { result: { data: { config?: unknown } } }).result.data.config).toBeUndefined();
     expect(omg("provider", "enable", "pics", "--no-enabled")).toMatchObject({ code: 0, stdout: expect.stringContaining("Disabled") });
     expect(providers().find((provider) => provider.id === "pics")).toMatchObject({ enabled: false });
     expect(omg("provider", "enable", "pics", "--enabled").code).toBe(0);
