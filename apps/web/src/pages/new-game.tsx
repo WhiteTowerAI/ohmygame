@@ -379,6 +379,7 @@ function NewGameDialog({
   const ideaRequest = useRef(0);
   const [error, setError] = useState<string>();
   const field = useRef<HTMLTextAreaElement>(null);
+  const formRef = useRef<HTMLFormElement>(null);
   const picker = useRef<HTMLInputElement>(null);
   const model = useNewChatModel();
 
@@ -617,6 +618,7 @@ function NewGameDialog({
         ))}
       </div>
       <form
+        ref={formRef}
         className={`prompt-box prompt-box-home${dropping ? " prompt-box-drop-active" : ""}`}
         onSubmit={(event) => void submit(event)}
         onPaste={(event) => {
@@ -639,7 +641,7 @@ function NewGameDialog({
         }}
         onDrop={onDrop}
       >
-        {mentionOpen ? <ComposerMenu rows={mentionRows} loading={mentions === "loading"} selected={mentionIndex} onHover={setMentionSelected} /> : null}
+        {mentionOpen ? <ComposerMenu rows={mentionRows} loading={mentions === "loading"} selected={mentionIndex} onHover={setMentionSelected} anchor={formRef} placement="bottom" /> : null}
         {model.none ? (
           <div className="creator-connect-model" role="status">
             <span>{t("newGame.connectModel")}</span>
