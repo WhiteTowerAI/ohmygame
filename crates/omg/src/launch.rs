@@ -7,11 +7,11 @@ use crate::client::{Client, Reply};
 use crate::engine;
 use crate::output::{CliError, Exit};
 use serde_json::{json, Value};
-use std::path::{Path, PathBuf};
+use std::env;
+use std::path::PathBuf;
 use std::process::Command;
 use std::sync::mpsc;
 use std::time::Duration;
-use std::{env, fs};
 
 const PREFIX: &str = "ohmygame/";
 /// An engine the CLI started stops after idle minutes; any request keeps it up.
@@ -80,9 +80,10 @@ pub fn run(agent: &str, args: &[String]) -> Result<i32, CliError> {
         CliError::new(Exit::Unavailable, format!("Could not run {title} ({}): {cause}", program(agent).display())).next(if agent == "claude" { "omg setup claude" } else { "omg setup codex" })
     })?;
     let (done, stop) = mpsc::channel::<()>();
+    let awake_endpoint = endpoint.clone();
     let awake = std::thread::spawn(move || {
         while let Err(mpsc::RecvTimeoutError::Timeout) = stop.recv_timeout(KEEP_AWAKE) {
-            let _ = client.call("gateway_status", &json!({}), false, Duration::ZERO);
+            let _ = engine::healthy(&awake_endpoint);
         }
     });
     let status = child.wait().map_err(|cause| CliError::new(Exit::Failed, format!("{title} stopped: {cause}")))?;
@@ -91,24 +92,12 @@ pub fn run(agent: &str, args: &[String]) -> Result<i32, CliError> {
     Ok(status.code().unwrap_or(1))
 }
 
-/// `OMG_CLAUDE` / `OMG_CODEX`, else the program on the PATH, else where Claude Code's installer puts it.
+/// `OMG_CLAUDE` / `OMG_CODEX`, else where `engine::find_agent` finds it on PATH or installer folders.
 fn program(agent: &str) -> PathBuf {
     let setting = if agent == "claude" { "OMG_CLAUDE" } else { "OMG_CODEX" };
     if let Some(path) = env::var_os(setting).filter(|value| !value.is_empty()) {
         let path = PathBuf::from(path);
-        return crate::engine::program_file(&path).unwrap_or(path);
+        return engine::program_file(&path).unwrap_or(path);
     }
-    let local = home_dir().join(".claude/local/claude");
-    if agent == "claude" && !on_path("claude") && fs::metadata(&local).is_ok() {
-        return local;
-    }
-    PathBuf::from(agent)
-}
-
-fn home_dir() -> PathBuf {
-    PathBuf::from(env::var_os("HOME").or_else(|| env::var_os("USERPROFILE")).unwrap_or_default())
-}
-
-fn on_path(name: &str) -> bool {
-    env::var_os("PATH").map(|paths| env::split_paths(&paths).any(|dir| crate::engine::program_file(&Path::new(&dir).join(name)).is_some())).unwrap_or(false)
+    engine::user_dir().and_then(|home| engine::find_agent(agent, &home)).unwrap_or_else(|| PathBuf::from(agent))
 }

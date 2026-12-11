@@ -22,8 +22,9 @@ const omgBinary = path.join(repo, `crates/omg/target/debug/omg${exe}`);
 const step = (message: string) => process.stderr.write(`${message}\n`);
 
 if (!values["no-build"]) {
-  step("Linting and building the desktop shell");
+  step("Linting, testing, and building the desktop shell");
   execFileSync("cargo", ["clippy", "-q", "--profile", PROFILE, "--", "-D", "warnings"], { cwd: crate, stdio: "inherit" });
+  execFileSync("cargo", ["test", "-q"], { cwd: crate, stdio: "inherit" });
   execFileSync("cargo", ["build", "-q", "--profile", PROFILE], { cwd: crate, stdio: "inherit" });
   execFileSync("cargo", ["build", "-q", "--manifest-path", path.join(repo, "crates/omg/Cargo.toml")], { stdio: "inherit" });
 }

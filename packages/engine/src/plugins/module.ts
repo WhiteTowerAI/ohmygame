@@ -220,17 +220,16 @@ export function pluginsModule(): EngineModule {
     };
 
     const load = async (name: string): Promise<Loaded> => {
-      loaded.get(name)?.process?.stop();
       const pluginFolder = await realpath(path.join(folder, name));
       const manifest = await readManifest(pluginFolder);
+      loaded.get(name)?.process?.stop();
       let state: Loaded = { manifest, entries: [], problems: [] };
       // Installed by a newer OhMyGame than this one (it went back a version): its entries may need what this one lacks.
       const old = tooNew(manifest, release);
       if (old) {
         catalog.replaceGroup(`plugin:${name}`, []);
         state = { ...state, problems: [`${old}, so its entries are off`] };
-      }
-      else if (manifest.entries) {
+      } else if (manifest.entries) {
         const data = dataOf(name);
         await mkdir(data, { recursive: true });
         const runner = new PluginProcesses(name, pluginFolder, path.join(pluginFolder, manifest.entries), await realpath(data), (level, text) => recordLog(name, level, text));
@@ -246,6 +245,8 @@ export function pluginsModule(): EngineModule {
           catalog.replaceGroup(`plugin:${name}`, []);
           state = { ...state, problems: [cause instanceof Error ? cause.message : String(cause)] };
         }
+      } else {
+        catalog.replaceGroup(`plugin:${name}`, []);
       }
       for (const problem of state.problems) {
         recordLog(name, "error", problem);

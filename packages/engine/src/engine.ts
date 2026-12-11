@@ -89,218 +89,226 @@ export async function startEngine(options: EngineOptions): Promise<RunningEngine
   const closed = new Promise<void>((resolve) => (resolveClosed = resolve));
   const close = () => (closing ??= shutdown());
 
-  const config = new Config(home, options.defaults ?? builtInDefaults());
-  // The proxy is the process's: requests out and the programs it starts.
-  const syncProxy = () => useProxy(config.get("network.proxy").value, config.get("network.bypass").value);
-  syncProxy();
-  config.onChange((key) => (key === "network.proxy" || key === "network.bypass") && syncProxy());
-  const pending = new Set<Promise<unknown>>();
-  const loading = (work: Promise<unknown>) => {
-    const settledWork = work.catch(() => {}).finally(() => pending.delete(settledWork));
-    pending.add(settledWork);
-  };
-  const settled = async (ms: number) => {
-    let timer: NodeJS.Timeout | undefined;
-    await Promise.race([Promise.all(pending), new Promise((resolve) => (timer = setTimeout(resolve, ms)))]);
-    clearTimeout(timer);
-  };
-  const root = "installRoot" in options ? options.installRoot : installRoot();
-  const log = (message: string) => console.error(`[${new Date().toISOString()}] ${message}`);
-  let relaunch: string | undefined;
-  const desktopRuntime = isMacApp(root)
-    ? (() => {
-        try {
-          return realpathSync(process.execPath);
-        } catch {
-          return process.execPath;
-        }
-      })()
-    : undefined;
-  const updates = updateEntries({
-    config,
-    root,
-    home,
-    stop: () => void close(),
-    log,
-    others: (self) => othersRunning(jobs, self),
-    relaunch: (omg) => (relaunch = omg),
-    hold: (message) => jobs.refuse(message),
-    changed: (event) => void events.publish("update.changed", event),
-    ...(options.verifyCodesign === false ? { verifyCodesign: false } : {}),
-  });
-  catalog.register(...coreEntries({ version: installedVersion(root), startedAt, jobs, ...(desktopRuntime ? { desktopRuntime } : {}), stop: () => void close(), update: updates.available, downloaded: updates.downloaded }));
-  catalog.register(...updates.entries);
-  catalog.register(...configEntries(config));
-  catalog.register(...networkEntries());
-  if (options.testEntries) catalog.register(...testEntries(events));
-  if (options.entries) catalog.register(...options.entries);
-
   let idleTimer: NodeJS.Timeout | undefined;
-  const touch = () => {
-    if (!options.idleTimeoutMs) return;
-    clearTimeout(idleTimer);
-    idleTimer = setTimeout(() => {
-      // A paired phone can't start the engine again: stay up for it.
-      if (jobs.running || (lan.listening && lan.devices.list().length > 0)) touch();
-      else void close();
-    }, options.idleTimeoutMs);
-    idleTimer.unref();
-  };
-
-  const callListeners: ((entry: EntryDescriptor, cwd: string | undefined) => void)[] = [];
-  const onCall = (entry: EntryDescriptor, cwd: string | undefined) => {
-    for (const listener of callListeners)
-      try {
-        listener(entry, cwd);
-      } catch (cause) {
-        log(`call listener failed: ${cause instanceof Error ? cause.message : String(cause)}`);
-      }
-  };
-  const web = new WebAccess(home);
-  const routes = new Map<string, RouteHandler>();
-  const files = new Map<string, RouteHandler>();
+  let relaunch: string | undefined;
   let url = "";
-  catalog.register(...webEntries(web, () => url));
-  catalog.register(pluginShotEntry(catalog, web, () => url));
-  const account = new Account(home, config, options.fetch);
-  catalog.register(...accountEntries(account, () => url, openBrowser));
-  const mcpClients = new McpClients(home, config);
-  catalog.register(...mcpClientEntries(mcpClients, home));
-  let asker: AskInChat | undefined;
-  // Without a chat module there is no one to ask.
-  const askInChat: AskInChat = (request) => (asker ? asker(request) : Promise.resolve(false));
-  let pageRules: PageCalls | undefined;
-  const pageCalls: PageCalls = (page, entry, input) => (pageRules ? pageRules(page, entry, input) : Promise.reject(new EngineError("invalid_input", "This engine has no plugin pages")));
-  const shared = { catalog, jobs, events, home, onActivity: touch, settled, onCall, onMcpClient: (client: string) => mcpClients.called(client), webDirectory: webDirectory(), routes, files, askInChat, pageCalls };
-  const gateway = new Gateway({ home, config, account, token, ...(options.fetch ? { fetch: options.fetch } : {}) });
-  // Pi's OhMyGame provider follows the account; its address follows this engine's.
-  // Chats with Pi that wait start again with them, and the pages that list models read them again.
-  const syncPi = () =>
-    gateway
-      .syncPi(home, url)
-      .then((changed) => {
-        if (!changed) return;
-        providerKeys(home).changed(OHMYGAME_PROVIDER);
-        events.publish("providers.changed", { provider: OHMYGAME_PROVIDER });
-      })
-      .catch((cause: unknown) => log(`OhMyGame's models for Pi: ${cause instanceof Error ? cause.message : String(cause)}`));
-  // `omg gen`'s OhMyGame models follow the account too.
-  const syncMedia = () => syncOhMyGameMedia(catalog, gateway).catch((cause: unknown) => log(`OhMyGame's media models: ${cause instanceof Error ? cause.message : String(cause)}`));
-  const refreshModels = async () => {
-    await Promise.all([syncPi(), syncMedia()]);
-  };
-  account.onChange.push(({ user, previous, switched }) => {
-    events.publish("account.changed", { signedIn: Boolean(user), ...(user ? { user } : {}) });
-    if (!switched) return;
-    // Signed out or switched away from another account: forget the previous account's relay key and models.
-    if (!user || previous) gateway.forget();
-    void refreshModels();
-  });
-  catalog.register(...gatewayEntries(gateway, () => url, { openBrowser, refreshModels }));
-  const server = createEngineServer({ ...shared, token, web, account, gateway, ui: new UiChoices(home) });
-  const lan: Lan = new Lan({
-    devices: new Devices(home),
-    makeServer: () => createEngineServer({ ...shared, lan }),
-    ...(options.lanAddress ? { address: options.lanAddress } : {}),
-  });
-  catalog.register(...lanEntries(lan));
-  const version = installedVersion(root);
-  const checks: CheckSource[] = [
-    () => [{ name: "Engine", status: "ok", detail: `${version} on ${process.platform}-${process.arch} (Node ${process.versions.node}); its data is in ${home}`, code: "engine", values: { version, platform: `${process.platform}-${process.arch}`, node: process.versions.node, home } }],
-  ];
-  let port: number;
+  let updates: ReturnType<typeof updateEntries> | undefined;
+  let server: ReturnType<typeof createEngineServer> | undefined;
+  let lan: Lan | undefined;
+  const modules: ReturnType<EngineModule>[] = [];
+  const log = (message: string) => console.error(`[${new Date().toISOString()}] ${message}`);
   try {
+    const config = new Config(home, options.defaults ?? builtInDefaults());
+    // The proxy is the process's: requests out and the programs it starts.
+    const syncProxy = () => useProxy(config.get("network.proxy").value, config.get("network.bypass").value);
+    syncProxy();
+    config.onChange((key) => (key === "network.proxy" || key === "network.bypass") && syncProxy());
+    const pending = new Set<Promise<unknown>>();
+    const loading = (work: Promise<unknown>) => {
+      const settledWork = work.catch(() => {}).finally(() => pending.delete(settledWork));
+      pending.add(settledWork);
+    };
+    const settled = async (ms: number) => {
+      let timer: NodeJS.Timeout | undefined;
+      await Promise.race([Promise.all(pending), new Promise((resolve) => (timer = setTimeout(resolve, ms)))]);
+      clearTimeout(timer);
+    };
+    const root = "installRoot" in options ? options.installRoot : installRoot();
+    const desktopRuntime = isMacApp(root)
+      ? (() => {
+          try {
+            return realpathSync(process.execPath);
+          } catch {
+            return process.execPath;
+          }
+        })()
+      : undefined;
+    updates = updateEntries({
+      config,
+      root,
+      home,
+      stop: () => void close(),
+      log,
+      others: (self) => othersRunning(jobs, self),
+      relaunch: (omg) => (relaunch = omg),
+      hold: (message) => jobs.refuse(message),
+      changed: (event) => void events.publish("update.changed", event),
+      ...(options.verifyCodesign === false ? { verifyCodesign: false } : {}),
+    });
+    catalog.register(...coreEntries({ version: installedVersion(root), startedAt, jobs, ...(desktopRuntime ? { desktopRuntime } : {}), stop: () => void close(), update: updates.available, downloaded: updates.downloaded }));
+    catalog.register(...updates.entries);
+    catalog.register(...configEntries(config));
+    catalog.register(...networkEntries());
+    if (options.testEntries) catalog.register(...testEntries(events));
+    if (options.entries) catalog.register(...options.entries);
+
+    const touch = () => {
+      if (!options.idleTimeoutMs) return;
+      clearTimeout(idleTimer);
+      idleTimer = setTimeout(() => {
+        // A paired phone can't start the engine again: stay up for it.
+        if (jobs.running || (lan?.listening && lan.devices.list().length > 0)) touch();
+        else void close();
+      }, options.idleTimeoutMs);
+      idleTimer.unref();
+    };
+
+    const callListeners: ((entry: EntryDescriptor, cwd: string | undefined) => void)[] = [];
+    const onCall = (entry: EntryDescriptor, cwd: string | undefined) => {
+      for (const listener of callListeners)
+        try {
+          listener(entry, cwd);
+        } catch (cause) {
+          log(`call listener failed: ${cause instanceof Error ? cause.message : String(cause)}`);
+        }
+    };
+    const web = new WebAccess(home);
+    const routes = new Map<string, RouteHandler>();
+    const files = new Map<string, RouteHandler>();
+    catalog.register(...webEntries(web, () => url));
+    catalog.register(pluginShotEntry(catalog, web, () => url));
+    const account = new Account(home, config, options.fetch);
+    catalog.register(...accountEntries(account, () => url, openBrowser));
+    const mcpClients = new McpClients(home, config);
+    catalog.register(...mcpClientEntries(mcpClients, home));
+    let asker: AskInChat | undefined;
+    // Without a chat module there is no one to ask.
+    const askInChat: AskInChat = (request) => (asker ? asker(request) : Promise.resolve(false));
+    let pageRules: PageCalls | undefined;
+    const pageCalls: PageCalls = (page, entry, input) => (pageRules ? pageRules(page, entry, input) : Promise.reject(new EngineError("invalid_input", "This engine has no plugin pages")));
+    const shared = { catalog, jobs, events, home, onActivity: touch, settled, onCall, onMcpClient: (client: string) => mcpClients.called(client), webDirectory: webDirectory(), routes, files, askInChat, pageCalls };
+    const gateway = new Gateway({ home, config, account, token, ...(options.fetch ? { fetch: options.fetch } : {}) });
+    // Pi's OhMyGame provider follows the account; its address follows this engine's.
+    // Chats with Pi that wait start again with them, and the pages that list models read them again.
+    const syncPi = () =>
+      gateway
+        .syncPi(home, url)
+        .then((changed) => {
+          if (!changed) return;
+          providerKeys(home).changed(OHMYGAME_PROVIDER);
+          events.publish("providers.changed", { provider: OHMYGAME_PROVIDER });
+        })
+        .catch((cause: unknown) => log(`OhMyGame's models for Pi: ${cause instanceof Error ? cause.message : String(cause)}`));
+    // `omg gen`'s OhMyGame models follow the account too.
+    const syncMedia = () => syncOhMyGameMedia(catalog, gateway).catch((cause: unknown) => log(`OhMyGame's media models: ${cause instanceof Error ? cause.message : String(cause)}`));
+    const refreshModels = async () => {
+      await Promise.all([syncPi(), syncMedia()]);
+    };
+    account.onChange.push(({ user, previous, switched }) => {
+      events.publish("account.changed", { signedIn: Boolean(user), ...(user ? { user } : {}) });
+      if (!switched) return;
+      // Signed out or switched away from another account: forget the previous account's relay key and models.
+      if (!user || previous) gateway.forget();
+      void refreshModels();
+    });
+    catalog.register(...gatewayEntries(gateway, () => url, { openBrowser, refreshModels }));
+    server = createEngineServer({ ...shared, token, web, account, gateway, ui: new UiChoices(home) });
+    const localLan: Lan = new Lan({
+      devices: new Devices(home),
+      makeServer: () => createEngineServer({ ...shared, lan: localLan }),
+      ...(options.lanAddress ? { address: options.lanAddress } : {}),
+    });
+    lan = localLan;
+    catalog.register(...lanEntries(localLan));
+    const version = installedVersion(root);
+    const checks: CheckSource[] = [
+      () => [{ name: "Engine", status: "ok", detail: `${version} on ${process.platform}-${process.arch} (Node ${process.versions.node}); its data is in ${home}`, code: "engine", values: { version, platform: `${process.platform}-${process.arch}`, node: process.versions.node, home } }],
+    ];
+    let port: number;
     // The port it had before, so a page left open finds it again and keeps its choices (they are kept for its address).
     if (options.port === "last") {
       const steady = await listenSteadily(server, "127.0.0.1", web.port, options.firstPort);
       port = steady.port;
       if (steady.keep) web.listening(port);
     } else port = await listenHttp(server, "127.0.0.1", options.port);
+    url = `http://127.0.0.1:${port}`;
+    // Track initial model sync in `loading` (bounded so an unreachable cloud never delays `catalog?settle=`).
+    loading(Promise.race([refreshModels(), new Promise((resolve) => setTimeout(resolve, 3_000).unref())]));
+    if (account.user()) void account.syncProfile().catch(() => {});
+    const writeCatalog = () => writePrivate(path.join(home, CATALOG_FILE), JSON.stringify(catalog.document()));
+    // Before a project's folder is renamed or the project forgotten: check every blocker first, then let each module let go.
+    const holders: { release: (root: string) => Promise<string | undefined> | string | undefined; check?: (root: string) => Promise<string | undefined> | string | undefined }[] = [];
+    const releaseProject = async (root: string) => {
+      for (const holder of holders) {
+        const reason = await holder.check?.(root);
+        if (reason) throw new EngineError("conflict", `${path.basename(root)} is in use: ${reason}.`);
+      }
+      for (const holder of holders) {
+        const reason = await holder.release(root);
+        if (reason) throw new EngineError("conflict", `${path.basename(root)} is in use: ${reason}.`);
+      }
+    };
+    for (const module of options.modules ?? []) {
+      modules.push(
+        module({
+          home,
+          ...(root ? { release: version } : {}),
+          catalog,
+          config,
+          log,
+          loading,
+          publish: (type, data) => void events.publish(type, data),
+          subscribe: (listener) => void events.subscribe(listener),
+          activity: () => touch(),
+          job: (entry, about, work) => void jobs.start(entry, (signal) => work(signal), about),
+          onCall: (listener) => void callListeners.push(listener),
+          route: (name, handler) => void routes.set(name, handler),
+          files: (name, handler) => void files.set(name, handler),
+          askInChat: (handler) => void (asker = handler),
+          pageCalls: (rules) => void (pageRules = rules),
+          ask: askInChat,
+          lan: localLan,
+          account,
+          check: (source) => void checks.push(source),
+          onRelease: (release, options) => void holders.push({ release, ...(options?.check ? { check: options.check } : {}) }),
+          releaseProject,
+        }),
+      );
+    }
+    const activeUpdates = updates;
+    checks.push(async () => {
+      const address = (options.lanAddress ?? lanAddress)();
+      const user = account.user();
+      const update = activeUpdates.available();
+      const found: Check[] = [
+        address
+          ? { name: "Local network", status: "ok", detail: `phones on the same network reach this computer at ${address}`, code: "lan.ok", values: { address } }
+          : { name: "Local network", status: "warn", detail: "no local network address, so phones can't pair", fix: "Join a Wi-Fi or wired network, then run omg device pair.", code: "lan.none" },
+        user
+          ? { name: "Account", status: "ok", detail: `signed in${user.name ? ` as ${user.name}` : ""}`, ...(user.name ? { code: "account.named", values: { name: user.name } } : { code: "account.in" }) }
+          : { name: "Account", status: "ok", detail: "not signed in; only sharing and publishing need it (omg account login)", code: "account.out" },
+        update
+          ? { name: "Updates", status: "warn", detail: `omg ${update} is available`, commands: [{ command: "omg update" }], code: "updates.available", values: { version: update } }
+          : root
+            ? { name: "Updates", status: "ok", detail: "no newer version found (looked for daily)", code: "updates.none" }
+            : { name: "Updates", status: "ok", detail: "running from a source checkout; updates are for installed copies", code: "updates.source" },
+      ];
+      return found;
+    });
+    const doctor = { checks, config, version, home };
+    catalog.register(doctorEntry(doctor), doctorLogsEntry(home));
+    routes.set("doctor-bundle", doctorBundleRoute(doctor));
+    writeCatalog();
+    catalog.onChange = () => {
+      writeCatalog();
+      events.publish("catalog.changed", { entries: catalog.document().entries.length });
+    };
+    const endpoint: Endpoint = { protocolVersion: PROTOCOL_VERSION, url, token, pid: process.pid, startedAt: new Date(startedAt).toISOString() };
+    writePrivate(path.join(home, ENDPOINT_FILE), JSON.stringify(endpoint));
+    events.publish("engine.ready", { url, pid: process.pid });
+    // Paired devices find the engine where they left it.
+    if (localLan.devices.list().length) await localLan.start().catch((cause: unknown) => log(`local network: ${cause instanceof Error ? cause.message : String(cause)}`));
+    touch();
   } catch (cause) {
-    releaseLock();
+    await close().catch(() => {});
     throw cause;
   }
-  url = `http://127.0.0.1:${port}`;
-  // Track initial model sync in `loading` (bounded so an unreachable cloud never delays `catalog?settle=`).
-  loading(Promise.race([refreshModels(), new Promise((resolve) => setTimeout(resolve, 3_000).unref())]));
-  if (account.user()) void account.syncProfile().catch(() => {});
-  const writeCatalog = () => writePrivate(path.join(home, CATALOG_FILE), JSON.stringify(catalog.document()));
-  // Before a project's folder is renamed or the project forgotten: check every blocker first, then let each module let go.
-  const holders: { release: (root: string) => Promise<string | undefined> | string | undefined; check?: (root: string) => Promise<string | undefined> | string | undefined }[] = [];
-  const releaseProject = async (root: string) => {
-    for (const holder of holders) {
-      const reason = await holder.check?.(root);
-      if (reason) throw new EngineError("conflict", `${path.basename(root)} is in use: ${reason}.`);
-    }
-    for (const holder of holders) {
-      const reason = await holder.release(root);
-      if (reason) throw new EngineError("conflict", `${path.basename(root)} is in use: ${reason}.`);
-    }
-  };
-  const modules = (options.modules ?? []).map((module) =>
-    module({
-      home,
-      ...(root ? { release: version } : {}),
-      catalog,
-      config,
-      log,
-      loading,
-      publish: (type, data) => void events.publish(type, data),
-      subscribe: (listener) => void events.subscribe(listener),
-      activity: () => touch(),
-      job: (entry, about, work) => void jobs.start(entry, (signal) => work(signal), about),
-      onCall: (listener) => void callListeners.push(listener),
-      route: (name, handler) => void routes.set(name, handler),
-      files: (name, handler) => void files.set(name, handler),
-      askInChat: (handler) => void (asker = handler),
-      pageCalls: (rules) => void (pageRules = rules),
-      ask: askInChat,
-      lan,
-      account,
-      check: (source) => void checks.push(source),
-      onRelease: (release, options) => void holders.push({ release, ...(options?.check ? { check: options.check } : {}) }),
-      releaseProject,
-    }),
-  );
-  checks.push(async () => {
-    const address = (options.lanAddress ?? lanAddress)();
-    const user = account.user();
-    const update = updates.available();
-    const found: Check[] = [
-      address
-        ? { name: "Local network", status: "ok", detail: `phones on the same network reach this computer at ${address}`, code: "lan.ok", values: { address } }
-        : { name: "Local network", status: "warn", detail: "no local network address, so phones can't pair", fix: "Join a Wi-Fi or wired network, then run omg device pair.", code: "lan.none" },
-      user
-        ? { name: "Account", status: "ok", detail: `signed in${user.name ? ` as ${user.name}` : ""}`, ...(user.name ? { code: "account.named", values: { name: user.name } } : { code: "account.in" }) }
-        : { name: "Account", status: "ok", detail: "not signed in; only sharing and publishing need it (omg account login)", code: "account.out" },
-      update
-        ? { name: "Updates", status: "warn", detail: `omg ${update} is available`, commands: [{ command: "omg update" }], code: "updates.available", values: { version: update } }
-        : root
-          ? { name: "Updates", status: "ok", detail: "no newer version found (looked for daily)", code: "updates.none" }
-          : { name: "Updates", status: "ok", detail: "running from a source checkout; updates are for installed copies", code: "updates.source" },
-    ];
-    return found;
-  });
-  const doctor = { checks, config, version, home };
-  catalog.register(doctorEntry(doctor), doctorLogsEntry(home));
-  routes.set("doctor-bundle", doctorBundleRoute(doctor));
-  writeCatalog();
-  catalog.onChange = () => {
-    writeCatalog();
-    events.publish("catalog.changed", { entries: catalog.document().entries.length });
-  };
-  const endpoint: Endpoint = { protocolVersion: PROTOCOL_VERSION, url, token, pid: process.pid, startedAt: new Date(startedAt).toISOString() };
-  writePrivate(path.join(home, ENDPOINT_FILE), JSON.stringify(endpoint));
-  events.publish("engine.ready", { url, pid: process.pid });
-  // Paired devices find the engine where they left it.
-  if (lan.devices.list().length) await lan.start().catch((cause: unknown) => log(`local network: ${cause instanceof Error ? cause.message : String(cause)}`));
-  touch();
 
   async function shutdown(): Promise<void> {
     clearTimeout(idleTimer);
     jobs.refuse("OhMyGame is stopping.");
     rmSync(path.join(home, ENDPOINT_FILE), { force: true });
-    updates.stop();
+    updates?.stop();
     try {
       for (const module of modules) {
         try {
@@ -330,12 +338,14 @@ export async function startEngine(options: EngineOptions): Promise<RunningEngine
         }),
       ]);
       clearTimeout(stopTimer);
-      await lan.stop().catch((cause: unknown) => log(`stopping LAN listener failed: ${cause instanceof Error ? cause.message : String(cause)}`));
-      if (!relaunch) await updates.installOnExit().catch((cause: unknown) => log(`install-on-exit failed: ${cause instanceof Error ? cause.message : String(cause)}`));
+      await lan?.stop().catch((cause: unknown) => log(`stopping LAN listener failed: ${cause instanceof Error ? cause.message : String(cause)}`));
+      if (!relaunch) await updates?.installOnExit().catch((cause: unknown) => log(`install-on-exit failed: ${cause instanceof Error ? cause.message : String(cause)}`));
     } finally {
       useProxy(undefined);
-      server.closeAllConnections();
-      await new Promise<void>((resolve) => server.close(() => resolve()));
+      if (server) {
+        server.closeAllConnections();
+        if (server.listening) await new Promise<void>((resolve) => server!.close(() => resolve()));
+      }
       releaseLock();
       resolveClosed();
     }
