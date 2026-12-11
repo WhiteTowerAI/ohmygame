@@ -115,7 +115,13 @@ pub fn program_file(path: &Path) -> Option<PathBuf> {
 /// Where an agent's program is (`findProgram` in the engine's chat/driver.ts):
 /// its `OMG_` setting, the PATH, then the folders installers use.
 pub fn find_agent(agent: &str, home: &Path) -> Option<PathBuf> {
-    let (setting, name) = if agent == "claude" { ("OMG_CLAUDE", "claude") } else { ("OMG_CODEX", "codex") };
+    let (setting, name) = match agent {
+        "claude" => ("OMG_CLAUDE", "claude"),
+        "codex" => ("OMG_CODEX", "codex"),
+        "antigravity" | "agy" => ("OMG_ANTIGRAVITY", "agy"),
+        "opencode" => ("OMG_OPENCODE", "opencode"),
+        _ => return None,
+    };
     if let Some(chosen) = env::var_os(setting).filter(|value| !value.is_empty()) {
         return program_file(Path::new(&chosen));
     }
@@ -123,6 +129,8 @@ pub fn find_agent(agent: &str, home: &Path) -> Option<PathBuf> {
     folders.push(home.join(".local/bin"));
     if agent == "claude" {
         folders.push(home.join(".claude/local"));
+    } else if agent == "opencode" {
+        folders.push(home.join(".opencode/bin"));
     }
     folders.extend(["/opt/homebrew/bin", "/usr/local/bin"].map(PathBuf::from));
     folders.into_iter().find_map(|folder| program_file(&folder.join(name)))
