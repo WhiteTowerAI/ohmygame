@@ -211,11 +211,20 @@ describe("web UI", () => {
     mkdirSync(path.join(game, "assets"), { recursive: true });
     writeFileSync(path.join(game, "assets", "ship 1.png"), "png");
     writeFileSync(path.join(home, "secret.txt"), "secret");
-    const files = (root: string, file: string) => fetch(`${engine.url}/v1/files?${new URLSearchParams({ root, path: file })}`, { headers: { authorization: `Bearer ${engine.token}` } });
+    const files = (root: string, file: string, headers: Record<string, string> = {}) =>
+      fetch(`${engine.url}/v1/files?${new URLSearchParams({ root, path: file })}`, { headers: { authorization: `Bearer ${engine.token}`, ...headers } });
     expect((await files(game, "assets/ship 1.png")).status).toBe(404);
     await tokenClient(game).run("project_init", {});
     const image = await files(game, "assets/ship 1.png");
-    expect([image.status, image.headers.get("content-type"), await image.text()]).toEqual([200, "image/png", "png"]);
+    const etag = image.headers.get("etag");
+    expect([image.status, image.headers.get("content-type"), image.headers.get("cache-control"), await image.text()]).toEqual([200, "image/png", "private, no-cache", "png"]);
+    expect(etag).toMatch(/^W\/"3-\d+"$/);
+    const cached = await files(game, "assets/ship 1.png", { "if-none-match": etag! });
+    expect([cached.status, cached.headers.get("etag"), await cached.text()]).toEqual([304, etag, ""]);
+    writeFileSync(path.join(game, "assets", "ship 1.png"), "png-v2");
+    const updated = await files(game, "assets/ship 1.png", { "if-none-match": etag! });
+    expect([updated.status, await updated.text()]).toEqual([200, "png-v2"]);
+    expect(updated.headers.get("etag")).not.toBe(etag);
     expect((await files(game, "../secret.txt")).status).toBe(404);
     expect((await files(home, "secret.txt")).status).toBe(404);
   });

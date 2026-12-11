@@ -238,9 +238,9 @@ Stored as `mainDocumentId` in `.ohmygame/canvas/index.json`. Agents receive only
 
 The legacy app stored canvas data in `<project>/canvas/`, leaking boards and design docs into static game uploads and colliding with games that had their own `canvas/` folder. Keeping it under `.ohmygame/canvas/` alongside media and chats excludes it from game shares and file trees while including it in project exports and per-turn chat undo checkpoints. Wire schemas match the legacy canvas format (boards, documents, tables, asset registry, generation records).
 
-### Web canvas uses React Flow (2026-12-04)
+### Web canvas uses React Flow (2026-12-04, updated 12-11)
 
-Carried over from the legacy editor; pan, zoom, edge routing, and multi-selection are not worth reimplementing from scratch.
+Carried over from the legacy editor; pan, zoom, edge routing, and multi-selection are not worth reimplementing from scratch. High-frequency pan, zoom, and node-drag updates stay inside React Flow's uncontrolled stores rather than re-rendering the outer board shell: `ZoomVariable` and `ZoomMenu` subscribe only to zoom (`useViewportStore`), `--canvas-zoom` writes defer until `onMoveEnd` to avoid per-frame full-board layout recalculation, `FirstFit` unmounts its store subscriptions once initial fit settles, `toFlow`/`syncEdges` preserve object identity for unchanged nodes so `React.memo` holds across `canvas.changed` reloads, `onlyRenderVisibleElements` virtualizes offscreen nodes, 3D nodes render `ModelStill` until selected (keeping active WebGL contexts at most one), large 2D images downscale once into a bounded 512px LRU thumbnail cache (`CanvasImage`) while keeping `<= 512px` pixel art untouched, and `GET /v1/files` serves weak `ETag` (`304 Not Modified` with `private, no-cache`) so revalidated media avoids re-transfer.
 
 ### Nodes never mark downstream "stale"; "Run from here" cascades on demand, node settings render from model JSON Schemas, and file tools use `tool` entries (2026-12-10)
 

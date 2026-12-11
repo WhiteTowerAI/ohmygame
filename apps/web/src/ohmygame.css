@@ -5744,11 +5744,17 @@ button {
   position: relative;
   width: 210px;
   overflow: hidden;
+  contain: layout style;
   border: var(--canvas-px, 1px) solid var(--color-border);
   border-radius: var(--canvas-node-radius, var(--radius-lg));
   background: var(--canvas-editor-surface);
   color: var(--color-text);
   transition: border-color var(--duration-fast), box-shadow var(--duration-fast);
+}
+.canvas-surface.is-moving .canvas-node,
+.canvas-surface.is-moving .canvas-text-output,
+.canvas-surface.is-moving .canvas-media-stage {
+  transition: none;
 }
 .canvas-node:hover {
   border-color: var(--color-border-strong);
@@ -5913,8 +5919,7 @@ button {
   z-index: 2;
   justify-content: center;
   padding: 20px;
-  background: color-mix(in srgb, var(--canvas-editor-stage) 82%, transparent);
-  backdrop-filter: blur(6px);
+  background: color-mix(in srgb, var(--canvas-editor-stage) 92%, transparent);
   color: var(--color-text-secondary);
 }
 .canvas-media-generation strong {

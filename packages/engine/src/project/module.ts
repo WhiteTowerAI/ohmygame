@@ -143,6 +143,7 @@ export function projectModule(): EngineModule {
         chatPictures: url.searchParams.get("for") !== "plugin",
         headers: { "content-security-policy": "default-src 'none'; sandbox", "x-content-type-options": "nosniff" },
         request,
+        etag: true,
       });
     });
     /** The game's files as `omg share publish` sends them (built first when it builds), packed at `out`: a web build to host anywhere. */

@@ -84,7 +84,7 @@ export async function serveFile(
   root: string,
   url: string,
   response: ServerResponse,
-  options: { chatPictures?: boolean; inject?: string; manifest?: (text: string) => Promise<string | undefined>; headers?: Record<string, string>; request?: IncomingMessage } = {},
+  options: { chatPictures?: boolean; inject?: string; manifest?: (text: string) => Promise<string | undefined>; headers?: Record<string, string>; request?: IncomingMessage; etag?: boolean } = {},
 ): Promise<void> {
   const fail = (status: number, message: string) => {
     response.writeHead(status, { "content-type": "text/plain; charset=utf-8", "cache-control": "no-store" });
@@ -134,5 +134,16 @@ export async function serveFile(
       return;
     }
   }
-  await streamFile(file, info.size, fileContentType(file), response, options.request, options.headers);
+  let headers = options.headers;
+  if (options.etag) {
+    const tag = `W/"${info.size}-${Math.trunc(info.mtimeMs)}"`;
+    headers = { ...headers, etag: tag, "cache-control": "private, no-cache" };
+    const match = options.request?.headers["if-none-match"];
+    if (typeof match === "string" && match.split(",").some((item) => { const trimmed = item.trim(); return trimmed === tag || trimmed === "*"; })) {
+      response.writeHead(304, headers);
+      response.end();
+      return;
+    }
+  }
+  await streamFile(file, info.size, fileContentType(file), response, options.request, headers);
 }
