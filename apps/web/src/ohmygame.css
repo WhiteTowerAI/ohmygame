@@ -210,7 +210,7 @@
 .sidebar-app-cover {
   display: block;
   overflow: hidden;
-  border: 1px solid color-mix(in srgb, var(--color-text) 10%, transparent);
+  border: 1px solid var(--color-border-strong);
   /* A press lands on the row, so dragging reorders it rather than the image. */
   pointer-events: none;
 }
@@ -343,8 +343,9 @@
   padding: 4px 0;
 }
 .sidebar-app {
-  display: block;
+  display: grid;
   flex: none;
+  place-items: center;
   width: 32px;
   height: 32px;
   padding: 0;
@@ -498,7 +499,7 @@
   padding-bottom: var(--space-6);
 }
 .projects-list {
-  --projects-list-columns: 56px minmax(0, 1fr) 160px 140px 32px;
+  --projects-list-columns: 56px minmax(0, 1fr) 140px 32px;
   display: flex;
   flex-direction: column;
   padding-bottom: var(--space-6);
@@ -611,6 +612,7 @@
   overflow: hidden;
   border-radius: var(--radius-lg);
   background: var(--color-surface-raised);
+  box-shadow: var(--shadow-hairline);
   transition: filter var(--duration-fast);
 }
 .project-card-open:hover .project-card-preview {
@@ -750,7 +752,7 @@
 .project-row-open {
   display: grid;
   grid-column: 1;
-  grid-template-columns: 56px minmax(0, 1fr) 160px 140px;
+  grid-template-columns: 56px minmax(0, 1fr) 140px;
   align-items: center;
   gap: var(--space-3);
   min-width: 0;
@@ -8825,7 +8827,6 @@ summary.work-summary:hover {
   }
 
   .sidebar-page {
-    overflow: visible;
     padding: 0 18px 30px;
   }
   .sidebar-page-header {

@@ -365,6 +365,10 @@ textarea.prompt-editor {
   font-size: 0.92em;
 }
 
+.gate-page .ui-empty-actions {
+  max-width: 100%;
+}
+
 .pair-form {
   display: flex;
   width: min(320px, 100%);
@@ -374,6 +378,7 @@ textarea.prompt-editor {
 
 .pair-row {
   display: flex;
+  align-items: center;
   gap: var(--space-2);
 }
 
@@ -1954,28 +1959,9 @@ button.project-name > svg {
   color: var(--color-danger);
 }
 
-/* Projects as a list: OhMyGame's columns without the type (projects have none here). */
-.projects-list {
-  --projects-list-columns: 56px minmax(0, 1fr) 140px 32px;
-}
-
-.project-row-open {
-  grid-template-columns: 56px minmax(0, 1fr) 140px;
-}
-
 a.project-row-open {
   color: inherit;
   text-decoration: none;
-}
-
-@media (max-width: 720px) {
-  .projects-list {
-    --projects-list-columns: 56px minmax(0, 1fr) 32px;
-  }
-
-  .project-row-open {
-    grid-template-columns: 56px minmax(0, 1fr);
-  }
 }
 
 /* Settings → Providers: the custom provider dialog, a field and where to get a key. */
@@ -3429,10 +3415,14 @@ a:not(:where(.markdown-content, .assistant-message, .user-message, .skill-markdo
   }
 }
 
+.example-card .project-card-meta {
+  padding-right: 2px;
+}
+
 .example-player-backdrop {
   position: fixed;
   inset: 0;
-  z-index: var(--z-modal, 50);
+  z-index: var(--z-dialog);
   display: grid;
   place-items: center;
   padding: 32px;
@@ -3555,6 +3545,22 @@ a:not(:where(.markdown-content, .assistant-message, .user-message, .skill-markdo
   background: var(--color-hover);
 }
 
+@media (max-width: 600px) {
+  .example-player-backdrop {
+    padding: var(--space-3);
+  }
+
+  .example-player-toolbar {
+    min-height: 0;
+    gap: var(--space-3);
+    padding: var(--space-2) var(--space-3);
+  }
+
+  .example-player-summary img {
+    display: none;
+  }
+}
+
 .example-player-actions .example-player-remix {
   padding: 0 14px;
   background: var(--color-accent);
@@ -3656,18 +3662,20 @@ a:not(:where(.markdown-content, .assistant-message, .user-message, .skill-markdo
   bottom: var(--space-6);
   left: 50%;
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
+  justify-content: center;
   gap: var(--space-2);
   max-width: calc(100vw - 32px);
   padding: 6px 6px 6px var(--space-4);
   border: 1px solid var(--color-border);
   border-radius: var(--radius-lg);
-  background: var(--color-surface);
+  background: var(--color-surface-raised);
+  box-shadow: var(--shadow-float);
   transform: translateX(-50%);
 }
 
 .projects-selection-count {
-  min-width: 88px;
   margin-right: var(--space-1);
   font-size: var(--text-md);
   font-weight: var(--weight-medium);
@@ -3978,6 +3986,10 @@ a:not(:where(.markdown-content, .assistant-message, .user-message, .skill-markdo
   z-index: 2;
 }
 
+.desktop-windows .onboarding-close {
+  top: calc(32px + var(--space-3));
+}
+
 .onboarding-content {
   width: 100%;
   max-width: 460px;
@@ -4236,6 +4248,11 @@ a:not(:where(.markdown-content, .assistant-message, .user-message, .skill-markdo
   color: var(--color-text-tertiary);
 }
 
+.onboarding-search:focus-within {
+  border-bottom-color: var(--color-border-strong);
+  background: var(--color-hover);
+}
+
 .onboarding-search > input {
   flex: 1;
   min-width: 0;
@@ -4318,21 +4335,32 @@ a:not(:where(.markdown-content, .assistant-message, .user-message, .skill-markdo
 .onboarding-progress {
   display: flex;
   align-items: center;
-  gap: var(--space-2);
+  gap: var(--space-1);
 }
 
 .onboarding-progress > button {
-  width: 6px;
-  height: 6px;
-  padding: 0;
+  display: grid;
+  place-items: center;
+  min-width: 24px;
+  height: 24px;
+  padding: 0 4px;
   border: 0;
   border-radius: var(--radius-pill);
-  background: var(--color-border-strong);
+  background: transparent;
   cursor: pointer;
+}
+
+.onboarding-progress > button::after {
+  content: "";
+  display: block;
+  width: 6px;
+  height: 6px;
+  border-radius: var(--radius-pill);
+  background: var(--color-border-strong);
   transition: width 160ms ease, background 160ms ease;
 }
 
-.onboarding-progress > button.is-current {
+.onboarding-progress > button.is-current::after {
   width: 18px;
   background: var(--color-text);
 }
