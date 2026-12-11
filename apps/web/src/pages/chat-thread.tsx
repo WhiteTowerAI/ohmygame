@@ -14,7 +14,7 @@ import { ArrowLeft, ArrowLeftRight, ArrowRight, Box, ChatSquare, Check, ChevronR
 import { coalesceSteps, stepLine, type StepParts, stepsSummary, type Tool, words } from "./steps.ts";
 import { Markdown } from "../markdown.tsx";
 import { ModelStill, viewable } from "./model-view.tsx";
-import { Button, Input } from "../ui/index.ts";
+import { Button, Input, Kbd } from "../ui/index.ts";
 import { boardName } from "./canvas-boards.tsx";
 import { type ChatState } from "./chat.tsx";
 import { focusLabel, CARRY_OUT_PLAN, renderMentions } from "./chat-composer.tsx";
@@ -1135,18 +1135,56 @@ function TurnError({ item, retry, state }: { item: ChatItem & { kind: "note" }; 
   );
 }
 
+/** True when keyboard focus is inside a text input so card hotkeys never hijack typing. */
+function isEditableTarget(target: EventTarget | null): boolean {
+  if (!(target instanceof HTMLElement)) return false;
+  return target.isContentEditable || target.tagName === "INPUT" || target.tagName === "TEXTAREA" || target.tagName === "SELECT";
+}
+
 /** `more`: how many other questions wait after this one. */
 export function Question({ item, agentTitle, more = 0, onAnswer }: { item: ChatItem & { kind: "confirm" }; agentTitle: string; more?: number; onAnswer: (question: string, answer: ChatAnswer) => Promise<boolean> }) {
   const asking = approvalOf(item, agentTitle);
   const Icon = confirmIcon(item);
-  const [sending, setSending] = useState(false);
-  useEffect(() => setSending(false), [item.id]);
+  const [sending, setSending] = useState<ChatAnswer | false>(false);
+  // Brief guard when a chained approval takes the previous one's place so rapid clicks never auto-approve it.
+  const [guarding, setGuarding] = useState(false);
+  const prevId = useRef(item.id);
+  useEffect(() => {
+    setSending(false);
+    if (prevId.current !== item.id) {
+      prevId.current = item.id;
+      setGuarding(true);
+      const timer = window.setTimeout(() => setGuarding(false), 260);
+      return () => clearTimeout(timer);
+    }
+  }, [item.id]);
+  const locked = Boolean(sending) || guarding;
   const reply = async (answer: ChatAnswer) => {
-    if (sending) return;
-    setSending(true);
+    if (locked) return;
+    setSending(answer);
     const ok = await onAnswer(item.id, answer);
     if (!ok) setSending(false);
   };
+  const replyRef = useRef(reply);
+  replyRef.current = reply;
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.defaultPrevented || event.metaKey || event.ctrlKey || event.altKey || isEditableTarget(event.target)) return;
+      const key = event.key.toLowerCase();
+      if (key === "y" || event.key === "Enter") {
+        event.preventDefault();
+        void replyRef.current("yes");
+      } else if (key === "a" && item.always) {
+        event.preventDefault();
+        void replyRef.current("always");
+      } else if (key === "n" || event.key === "Escape") {
+        event.preventDefault();
+        void replyRef.current("no");
+      }
+    };
+    addEventListener("keydown", onKeyDown);
+    return () => removeEventListener("keydown", onKeyDown);
+  }, [item.always]);
   return (
     <section className="questionnaire-card approval-card" aria-label={t("chat.approval")}>
       <header>
@@ -1165,16 +1203,28 @@ export function Question({ item, agentTitle, more = 0, onAnswer }: { item: ChatI
       ) : null}
       {item.detail && <p className="approval-card-reason">{item.detail}</p>}
       <footer>
-        <Button size="sm" variant="primary" disabled={sending} onClick={() => void reply("yes")}>
+        <Button size="sm" variant="primary" aria-keyshortcuts="y" disabled={locked} onClick={() => void reply("yes")}>
+          {sending === "yes" ? <Spinner size="xs" /> : null}
           {t("chat.allow")}
+          <span className="card-kbd" aria-hidden="true">
+            <Kbd>Y</Kbd>
+          </span>
         </Button>
         {item.always && (
-          <Button size="sm" disabled={sending} onClick={() => void reply("always")}>
+          <Button size="sm" aria-keyshortcuts="a" disabled={locked} onClick={() => void reply("always")}>
+            {sending === "always" ? <Spinner size="xs" /> : null}
             {t("chat.alwaysAllow")}
+            <span className="card-kbd" aria-hidden="true">
+              <Kbd>A</Kbd>
+            </span>
           </Button>
         )}
-        <Button size="sm" variant="ghost" className="approval-card-deny" disabled={sending} onClick={() => void reply("no")}>
+        <Button size="sm" variant="ghost" className="approval-card-deny" aria-keyshortcuts="n" disabled={locked} onClick={() => void reply("no")}>
+          {sending === "no" ? <Spinner size="xs" /> : null}
           {t("chat.deny")}
+          <span className="card-kbd" aria-hidden="true">
+            <Kbd>N</Kbd>
+          </span>
         </Button>
       </footer>
     </section>
@@ -1215,7 +1265,7 @@ export function Questions({ chatId, item, onAnswer, onHold }: { chatId: string; 
     if (!writing(id)) return draft.picked[id] ?? [];
     return [...new Set([...(multiple ? (draft.picked[id] ?? []) : []), ...(own ? [own] : [])])];
   };
-  const answered = (id: string) => answerOf(id).length > 0 && (!draft.writing[id] || Boolean(draft.own[id]?.trim()));
+  const answered = (id: string) => answerOf(id).length > 0;
   const last = index === item.questions.length - 1;
   const send = async (skip: boolean) => {
     if (sending || (!skip && item.questions.some((each) => !answered(each.id)))) return;
@@ -1226,6 +1276,48 @@ export function Questions({ chatId, item, onAnswer, onHold }: { chatId: string; 
   };
   const picked = draft.picked[question.id] ?? [];
   const own = writing(question.id);
+  const keysRef = useRef({ draft, index, last, question, picked, sending, answered, update, send });
+  keysRef.current = { draft, index, last, question, picked, sending, answered, update, send };
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.defaultPrevented || event.metaKey || event.ctrlKey || event.altKey || isEditableTarget(event.target)) return;
+      const state = keysRef.current;
+      if (state.sending) return;
+      if (event.key >= "1" && event.key <= "9") {
+        const option = state.question.options[Number(event.key) - 1];
+        if (!option) return;
+        event.preventDefault();
+        state.update({
+          ...state.draft,
+          writing: { ...state.draft.writing, [state.question.id]: state.question.multiple ? Boolean(state.draft.writing[state.question.id]) : false },
+          picked: {
+            ...state.draft.picked,
+            [state.question.id]: state.question.multiple
+              ? state.picked.includes(option.label)
+                ? state.picked.filter((label) => label !== option.label)
+                : [...state.picked, option.label]
+              : [option.label],
+          },
+        });
+      } else if (event.key === "ArrowLeft" && state.index > 0) {
+        event.preventDefault();
+        state.update({ ...state.draft, index: state.index - 1 });
+      } else if (event.key === "ArrowRight" && !state.last) {
+        event.preventDefault();
+        state.update({ ...state.draft, index: state.index + 1 });
+      } else if (event.key === "Enter") {
+        if (state.last && !item.questions.some((each) => !state.answered(each.id))) {
+          event.preventDefault();
+          void state.send(false);
+        } else if (!state.last && state.answered(state.question.id)) {
+          event.preventDefault();
+          state.update({ ...state.draft, index: state.index + 1 });
+        }
+      }
+    };
+    addEventListener("keydown", onKeyDown);
+    return () => removeEventListener("keydown", onKeyDown);
+  }, [item.questions]);
   return (
     <section className="questionnaire-card" aria-label={t("questionnaire.label")}>
       <header>
@@ -1323,9 +1415,11 @@ export function Questions({ chatId, item, onAnswer, onHold }: { chatId: string; 
           </button>
           <Button
             size="sm"
+            variant="primary"
             disabled={sending || (last ? item.questions.some((each) => !answered(each.id)) : !answered(question.id))}
             onClick={() => (last ? void send(false) : update({ ...draft, index: index + 1 }))}
           >
+            {sending ? <Spinner size="xs" /> : null}
             {last ? t("questionnaire.submitAll") : t("questionnaire.next")}
           </Button>
         </div>

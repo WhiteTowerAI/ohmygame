@@ -1713,13 +1713,26 @@ button.project-name > svg {
   }
 }
 
-/* The agent's to-do list above the box: a queue-like row that opens the list. */
+/* The agent's to-do list above the box: a sleek framed tray with a 2px progress bar. */
 .todo-progress {
-  margin: 0 0 var(--space-1);
+  position: relative;
+  overflow: hidden;
+  margin: 0 0 6px;
+  border: 1px solid var(--color-hairline);
+  border-radius: var(--radius-md);
+  background: var(--color-stage);
   font-family: var(--font-sans);
 }
 
+.todo-progress-row {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+}
+
 .todo-progress-head {
+  flex: 1;
+  min-width: 0;
   width: 100%;
   border: 0;
   background: none;
@@ -1729,9 +1742,45 @@ button.project-name > svg {
   cursor: pointer;
 }
 
+.todo-progress-dismiss {
+  display: inline-grid;
+  flex: none;
+  width: 24px;
+  height: 24px;
+  margin-right: 3px;
+  place-items: center;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--color-text-tertiary);
+  cursor: pointer;
+}
+
+.todo-progress-dismiss:hover {
+  background: var(--color-hover);
+  color: var(--color-text);
+}
+
+.todo-progress-track {
+  height: 2px;
+  background: var(--color-hairline);
+}
+
+.todo-progress-fill {
+  height: 100%;
+  background: var(--color-accent);
+  transition: width 240ms var(--ease-out);
+}
+
+.todo-progress.is-complete .todo-progress-fill {
+  background: var(--color-success);
+}
+
 .todo-progress-count {
   flex: none;
   color: var(--color-text);
+  font-weight: var(--weight-medium);
   font-variant-numeric: tabular-nums;
 }
 
@@ -1751,7 +1800,7 @@ button.project-name > svg {
   gap: 2px;
   max-height: 180px;
   margin: 0;
-  padding: 2px var(--space-2) var(--space-1) calc(var(--space-2) + 20px);
+  padding: 6px var(--space-2) 6px calc(var(--space-2) + 18px);
   overflow-y: auto;
   overscroll-behavior: contain;
   list-style: none;
@@ -1762,14 +1811,14 @@ button.project-name > svg {
 
 .todo-progress-list li {
   display: flex;
-  align-items: baseline;
+  align-items: flex-start;
   gap: var(--space-2);
   line-height: 20px;
 }
 
 .todo-progress-list svg {
   flex: none;
-  align-self: center;
+  margin-top: 4px;
   color: var(--color-text-tertiary);
 }
 
@@ -1777,15 +1826,29 @@ button.project-name > svg {
   color: var(--color-text);
 }
 
+.todo-progress-list .is-running svg {
+  color: var(--color-accent);
+}
+
+.todo-progress-list .is-done svg {
+  color: var(--color-success);
+}
+
 .todo-progress-list .is-done span {
   color: var(--color-text-tertiary);
   text-decoration: line-through;
 }
 
+.message-queue-tray {
+  padding: 2px;
+  border: 1px solid var(--color-hairline);
+  border-radius: var(--radius-md);
+  background: var(--color-stage);
+}
+
 .message-queue-actions.is-shown {
-  width: auto;
-  overflow: visible;
   opacity: 1;
+  pointer-events: auto;
 }
 
 /* A phone has no hover: the queue's actions stay shown. */
@@ -2583,22 +2646,6 @@ a.project-row-open {
   }
 }
 
-/*
- * The question cards above the composer, as OhMyGame's `.agent-body > .chat-input > .questionnaire-card`: here the
- * chat input sits in the panel's .dock-mount, so those rules miss it. The card keeps its height (scrolling inside past
- * its cap) and stays at the bottom while the chat scrolls.
- */
-.agent-pane .agent-body > .dock-mount > .chat-input > .questionnaire-card {
-  position: sticky;
-  bottom: 0;
-  z-index: 5;
-  flex: 0 0 auto;
-  width: min(calc(100% - 2 * var(--chat-inset)), var(--agent-content-column-width));
-  margin-right: auto;
-  margin-bottom: 18px;
-  margin-left: auto;
-}
-
 /* Under the latest proposed plan: the button that has it carried out. */
 .proposed-plan-actions {
   display: flex;
@@ -2891,7 +2938,8 @@ a.project-row-open {
 
 /* Above the composer while the chat's agent needs signing in or a key. */
 .chat-agent-setup {
-  margin: 0 12px 8px;
+  width: min(calc(100% - 2 * var(--chat-inset) + 24px), calc(var(--agent-content-column-width) + 24px));
+  margin: 0 auto 8px;
 }
 
 .chat-agent-setup .copy-command {
@@ -3258,25 +3306,19 @@ a:not(:where(.markdown-content, .assistant-message, .user-message, .skill-markdo
   position: absolute;
   left: 50%;
   z-index: 4;
-  transform: translate(-50%, 6px);
-  opacity: 0;
-  visibility: hidden;
-  pointer-events: none;
+  transform: translateX(-50%);
   box-shadow: var(--shadow-float);
-  transition:
-    opacity var(--duration-fast) var(--ease-out),
-    transform var(--duration-fast) var(--ease-out),
-    visibility 0s linear var(--duration-fast);
+  animation: chat-latest-in var(--duration-fast) var(--ease-out);
 }
-.agent-pane > .chat-latest.is-shown {
-  transform: translate(-50%, 0);
-  opacity: 1;
-  visibility: visible;
-  pointer-events: auto;
-  transition:
-    opacity var(--duration-fast) var(--ease-out),
-    transform var(--duration-fast) var(--ease-out),
-    visibility 0s;
+@keyframes chat-latest-in {
+  from {
+    opacity: 0;
+    transform: translate(-50%, 6px);
+  }
+  to {
+    opacity: 1;
+    transform: translate(-50%, 0);
+  }
 }
 .is-copied,
 .is-copied:hover {
@@ -3288,12 +3330,96 @@ a:not(:where(.markdown-content, .assistant-message, .user-message, .skill-markdo
   gap: 5px;
   color: var(--color-text-secondary);
 }
+.conversation-option-live.is-waiting {
+  color: var(--color-warning);
+}
 .conversation-status-dot {
   width: 6px;
   height: 6px;
   border-radius: 50%;
   background: var(--color-accent);
   animation: work-live-pulse 1.8s ease-in-out infinite;
+}
+.conversation-status-dot.is-waiting {
+  background: var(--color-warning);
+}
+.queue-send-button {
+  border: 1px solid var(--color-border);
+  background: var(--color-surface);
+  color: var(--color-text);
+}
+.queue-send-button:hover:not(:disabled) {
+  background: var(--color-hover);
+}
+.approval-card footer .ui-kbd {
+  margin-left: 2px;
+  opacity: 0.72;
+}
+.approval-card footer .ui-button-primary .ui-kbd {
+  border-color: color-mix(in srgb, currentColor 24%, transparent);
+  background: color-mix(in srgb, currentColor 12%, transparent);
+  color: inherit;
+}
+@media (hover: none), (pointer: coarse) {
+  .approval-card footer .ui-kbd {
+    display: none;
+  }
+}
+.chat-empty-loading {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  justify-content: center;
+  min-height: 160px;
+}
+.chat-empty-state {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  justify-content: center;
+  gap: var(--space-3);
+  min-height: 220px;
+  padding: var(--space-4) 0;
+}
+.chat-empty-title {
+  margin: 0;
+  color: var(--color-text);
+  font-size: var(--text-lg);
+  font-weight: var(--weight-medium);
+}
+.chat-empty-starters {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.chat-starter-chip {
+  display: flex;
+  width: 100%;
+  align-items: center;
+  padding: 8px 12px;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
+  background: var(--color-stage);
+  color: var(--color-text-secondary);
+  font: inherit;
+  font-size: var(--text-sm);
+  text-align: left;
+  cursor: pointer;
+  transition:
+    background var(--duration-fast) var(--ease-out),
+    border-color var(--duration-fast) var(--ease-out),
+    color var(--duration-fast) var(--ease-out);
+}
+.chat-starter-chip:hover {
+  border-color: var(--color-border-strong);
+  background: var(--color-hover);
+  color: var(--color-text);
+}
+.chat-empty-hint {
+  margin: 0;
+  color: var(--color-text-tertiary);
+  font-size: var(--text-xs);
+  line-height: 1.5;
 }
 .questionnaire-card {
   animation: ui-pop-in var(--duration-fast) var(--ease-out);
@@ -3307,8 +3433,7 @@ a:not(:where(.markdown-content, .assistant-message, .user-message, .skill-markdo
     animation: none;
   }
   .agent-pane > .chat-latest {
-    transition: opacity var(--duration-fast) linear;
-    transform: translateX(-50%);
+    animation: none;
   }
 }
 

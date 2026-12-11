@@ -12,7 +12,7 @@ import { t, type Words, wordsIn } from "../i18n.ts";
 import { ArrowDown, DangerCircle, ExternalLink, MessageSquarePlus } from "../icons.ts";
 import { CopyCommand } from "./parts.tsx";
 import { openSignIn } from "./account.tsx";
-import { Alert, Button, Empty, IconButton } from "../ui/index.ts";
+import { Alert, Button, Empty, IconButton, Loading } from "../ui/index.ts";
 import { scrollMotion } from "../ui/motion.ts";
 import type { CanvasFocus } from "./canvas.tsx";
 import { ChatHistory } from "./chat-history.tsx";
@@ -113,6 +113,8 @@ export function useChat(client: EngineClient, root: string, { fresh = false, ini
   const [items, setItems] = useState<ChatItem[]>([]);
   /** Text picked in the chat, quoted into the box; a new `at` quotes again. */
   const [quote, setQuote] = useState<{ text: string; at: number }>();
+  const [draft, setDraft] = useState<{ text: string; at: number }>();
+  const [loadingChat, setLoadingChat] = useState(false);
   const [status, setStatus] = useState<ChatStatus>("off");
   /** Messages waiting for the agent's turn to end. */
   const [queued, setQueued] = useState<ChatQueued[]>([]);
@@ -212,8 +214,12 @@ export function useChat(client: EngineClient, root: string, { fresh = false, ini
     setStopping(false);
     setQueued([]);
     setLater([]);
-    if (!current) return;
+    if (!current) {
+      setLoadingChat(false);
+      return;
+    }
     let stopped = false;
+    setLoadingChat(true);
     void client
       .run("chat_show", { chat: current })
       .then((result) => {
@@ -224,8 +230,12 @@ export function useChat(client: EngineClient, root: string, { fresh = false, ini
         setStatus(data.chat.status);
         setQueued(data.chat.queued ?? []);
         setLater(data.later ?? []);
+        setLoadingChat(false);
       })
-      .catch(fail);
+      .catch((cause: unknown) => {
+        if (!stopped) setLoadingChat(false);
+        fail(cause);
+      });
     return () => {
       stopped = true;
     };
@@ -547,8 +557,11 @@ export function useChat(client: EngineClient, root: string, { fresh = false, ini
     effort,
     chooseEffort: (level: string) => setPicked({ chat: current, ...(mine?.agent ? { agent: mine.agent } : {}), ...(mine?.model ? { model: mine.model } : {}), effort: level }),
     items,
+    loadingChat,
     quote,
     quoteText: (text: string) => setQuote({ text, at: Date.now() }),
+    draft,
+    seedDraft: (text: string) => setDraft({ text, at: Date.now() }),
     status,
     stopping,
     failed,
@@ -570,8 +583,22 @@ export function useChat(client: EngineClient, root: string, { fresh = false, ini
       const id = await ensureChat();
       await client.run("chat_later", { when, chat: id, ...(text ? { text } : {}) });
     },
-    unschedule: (id: string) => client.run("chat_unschedule", { id, chat: current }).then(() => undefined, fail),
-    unqueue: (id: string) => client.run("chat_unqueue", { id, chat: current }).then(() => undefined, fail),
+    unschedule: (id: string) =>
+      client.run("chat_unschedule", { id, chat: current }).then(
+        () => true,
+        (cause: unknown) => {
+          fail(cause);
+          return false;
+        },
+      ),
+    unqueue: (id: string) =>
+      client.run("chat_unqueue", { id, chat: current }).then(
+        () => true,
+        (cause: unknown) => {
+          fail(cause);
+          return false;
+        },
+      ),
     /** Stops the turn; the message goes next. */
     sendNow: (id: string) => void client.run("chat_send_now", { id, chat: current }).catch(fail),
     answer: (question: string, reply: ChatAnswer) =>
@@ -700,9 +727,19 @@ export function ChatPane({ state, input, onOpenFile }: { state: ChatState; input
     return () => sizes.disconnect();
   }, [Boolean(chats)]);
 
-  if (chats === undefined) return failed ? <Empty fill tone="error" title={t("chat.loadFailed")} description={failed} /> : null;
+  if (chats === undefined)
+    return failed ? (
+      <Empty fill tone="error" title={t("chat.loadFailed")} description={failed} />
+    ) : (
+      <section className="agent-pane" aria-label={t("panels.chat")}>
+        <div className="chat-empty-loading">
+          <Loading />
+        </div>
+      </section>
+    );
   if (!state.ready.length && !chats.length) return <NoAgent agents={agents} onCheck={state.checkAgain} />;
   const showLatest = behind && items.length > 0;
+  const starters = [t("chat.starterPlaytest"), t("chat.starterPolish"), t("chat.starterFeature")];
   return (
     <section className="agent-pane" aria-label={t("panels.chat")}>
       <div
@@ -726,28 +763,46 @@ export function ChatPane({ state, input, onOpenFile }: { state: ChatState; input
       >
         <div ref={timeline} className="timeline" aria-live="polite" onMouseUp={pick.onMouseUp}>
           {pick.button}
-          {items.length ? <Thread state={state} onOpenFile={onOpenFile} /> : null}
+          {items.length ? (
+            <Thread state={state} onOpenFile={onOpenFile} />
+          ) : state.loadingChat ? (
+            <div className="chat-empty-loading">
+              <Loading />
+            </div>
+          ) : !failed ? (
+            <div className="chat-empty-state">
+              <p className="chat-empty-title">{t("chat.emptyTitle")}</p>
+              <div className="chat-empty-starters">
+                {starters.map((prompt) => (
+                  <button key={prompt} type="button" className="chat-starter-chip" onClick={() => state.seedDraft(prompt)}>
+                    {prompt}
+                  </button>
+                ))}
+              </div>
+              <p className="chat-empty-hint">{t("chat.emptyHint")}</p>
+            </div>
+          ) : null}
           {failed && <Event icon={DangerCircle} error wrap text={failed} />}
         </div>
         <div ref={inputRef} className="chat-input">
           {input}
         </div>
       </div>
-      <Button
-        size="sm"
-        className={`chat-latest${showLatest ? " is-shown" : ""}`}
-        style={{ bottom: lift + 12 }}
-        icon={<ArrowDown size="sm" />}
-        aria-hidden={!showLatest}
-        tabIndex={showLatest ? 0 : -1}
-        onClick={() => {
-          following.current = true;
-          setBehind(false);
-          body.current?.scrollTo({ top: body.current.scrollHeight, behavior: scrollMotion() });
-        }}
-      >
-        {t("chat.latest")}
-      </Button>
+      {showLatest ? (
+        <Button
+          size="sm"
+          className="chat-latest"
+          style={{ bottom: lift + 12 }}
+          icon={<ArrowDown size="sm" />}
+          onClick={() => {
+            following.current = true;
+            setBehind(false);
+            body.current?.scrollTo({ top: body.current.scrollHeight, behavior: scrollMotion() });
+          }}
+        >
+          {t("chat.latest")}
+        </Button>
+      ) : null}
     </section>
   );
 }
@@ -767,7 +822,7 @@ export function ChatInput({ state, placeholder, focus, picks, asks }: { state: C
     <>
       {waiting ? <Question item={waiting} agentTitle={agentTitle} more={open.length - 1} onAnswer={state.answer} /> : asking ? <Questions key={`${state.current ?? ""}:${asking.id}`} chatId={state.current ?? ""} item={asking} onAnswer={state.answerQuestions} onHold={state.holdQuestions} /> : null}
       {agent && needs ? <AgentSetup agent={agent} needs={needs} onCheck={state.checkAgain} /> : null}
-      <Composer state={state} busy={busy} blocked={Boolean(needs)} placeholder={items.length ? undefined : placeholder} focus={focus} picks={picks} asks={asks} />
+      <Composer state={state} busy={busy} waiting={isWaiting} blocked={Boolean(needs)} placeholder={items.length ? undefined : placeholder} focus={focus} picks={picks} asks={asks} />
     </>
   );
 }

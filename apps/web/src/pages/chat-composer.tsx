@@ -9,7 +9,7 @@ import { createPortal } from "react-dom";
 import { handlePasteFiles } from "../clipboard.ts";
 import { fileUrl, upload } from "../engine.ts";
 import { language, t } from "../i18n.ts";
-import { ArrowUp, Bolt, Check, ChevronDown, Circle, CircleDot, ClipboardList, Clock, CornerDownRight, FileText, Hand, Layers3, Skill as SkillMark, MousePointer2, Pencil, Plus, ShieldCheck, ShieldWarning, Spinner, Stop, Trash2, Upload, WandSparkles, X } from "../icons.ts";
+import { ArrowUp, Bolt, Check, ChevronDown, Circle, ClipboardList, Clock, CornerDownRight, FileText, Hand, InfoCircle, Layers3, Skill as SkillMark, MousePointer2, Pencil, Plus, ShieldCheck, ShieldWarning, Spinner, Stop, Trash2, Upload, WandSparkles, X } from "../icons.ts";
 import { DropdownMenu, Kbd } from "../ui/index.ts";
 import type { CanvasFocus } from "./canvas.tsx";
 import type { Mention } from "./chat.tsx";
@@ -99,7 +99,7 @@ export interface Picks {
 const MAX_UNSENT = 50;
 const unsent = new Map<string, string>();
 
-export function Composer({ state, busy, blocked, placeholder, focus, picks, asks }: { state: ChatState; busy: boolean; blocked?: boolean; placeholder?: string; focus?: CanvasFocus; picks?: Picks; asks?: Asks }) {
+export function Composer({ state, busy, waiting = false, blocked, placeholder, focus, picks, asks }: { state: ChatState; busy: boolean; waiting?: boolean; blocked?: boolean; placeholder?: string; focus?: CanvasFocus; picks?: Picks; asks?: Asks }) {
   // As OhMyGame's: the open board goes with each message until taken off. Only the focus taken off stays off: the canvas
   // says a new one for each board, selection or click on a node, so choosing the same nodes again brings it back.
   const [dismissed, setDismissed] = useState<CanvasFocus>();
@@ -111,6 +111,7 @@ export function Composer({ state, busy, blocked, placeholder, focus, picks, asks
   const [notice, setNotice] = useState<string>();
   const [dropping, setDropping] = useState(false);
   const [sending, setSending] = useState(false);
+  const [todoDismissedFor, setTodoDismissedFor] = useState<string>();
   // "Save as Skill" picked from the / menu, or "Save style as Skill" from the canvas's pictures: the next message asks for it.
   // "make": Skills › Add › Make with AI opened this new chat; the message says what the Skill is for.
   const [savingSkill, setSavingSkill] = useState<false | "skill" | "style" | "make">(() => (asks?.skill ? "make" : false));
@@ -177,6 +178,11 @@ export function Composer({ state, busy, blocked, placeholder, focus, picks, asks
     });
     return () => cancelAnimationFrame(frame);
   }, [drafted]);
+  useEffect(() => {
+    if (!state.draft) return;
+    setText(state.draft.text);
+    field.current?.focus();
+  }, [state.draft]);
   // Text picked in the Design panel or in the chat, quoted into the box.
   const quoteIn = (quoted: { text: string } | undefined) => {
     if (!quoted) return;
@@ -360,8 +366,34 @@ export function Composer({ state, busy, blocked, placeholder, focus, picks, asks
     field.current?.focus();
   };
   const menu = useComposerMenu(text, caret, state, { command: pick, mention });
+  // Clear stuck drop overlay if an internal/external drag ends outside the composer.
+  useEffect(() => {
+    const clearDrop = () => {
+      depth.current = 0;
+      setDropping(false);
+    };
+    addEventListener("dragend", clearDrop);
+    addEventListener("drop", clearDrop);
+    return () => {
+      removeEventListener("dragend", clearDrop);
+      removeEventListener("drop", clearDrop);
+    };
+  }, []);
   const onKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
     if (menu.onKeyDown(event)) return;
+    // ArrowUp on an empty box recalls the latest queued message for quick editing.
+    if (event.key === "ArrowUp" && !text && !isComposing(event) && state.queued.length) {
+      const latest = state.queued.at(-1);
+      if (latest && !latest.images?.length && !latest.files?.length) {
+        event.preventDefault();
+        void state.unqueue(latest.id).then((ok) => {
+          if (!ok) return;
+          setText(latest.text);
+          field.current?.focus();
+        });
+        return;
+      }
+    }
     if (sendsMessage(event)) {
       event.preventDefault();
       void submit();
@@ -405,14 +437,28 @@ export function Composer({ state, busy, blocked, placeholder, focus, picks, asks
     },
   };
 
+  const turnTodo = turnTodos(state.items);
+  const showTodos = Boolean(turnTodo?.todos.length) && (busy || todoDismissedFor !== turnTodo?.id);
+  const hasDraft = Boolean(text.trim() || (savingSkill && savingSkill !== "make"));
+  const activeMode = state.planning ? "plan" : state.permission;
+
   return (
     <div className="composer">
-      {busy ? <TodoProgress todos={turnTodos(state.items)} /> : <ContextFull items={state.items} canCompact={state.canCompact} onCompact={() => void state.send("/compact").catch(() => {})} />}
+      {showTodos ? (
+        <TodoProgress
+          key={state.current ?? "new"}
+          todos={turnTodo!.todos}
+          busy={busy}
+          onDismiss={busy ? undefined : () => setTodoDismissedFor(turnTodo!.id)}
+        />
+      ) : null}
+      {!busy ? <ContextFull items={state.items} canCompact={state.canCompact} onCompact={() => void state.send("/compact").catch(() => {})} /> : null}
       <ScheduledMessages
         items={state.later}
         onEdit={(item) => {
           // Back into the box as the command that sets it again (a missed one as plain text), as OhMyGame's.
-          void state.unschedule(item.id).then(() => {
+          void state.unschedule(item.id).then((ok) => {
+            if (!ok) return;
             setText(item.missed ? item.text : `/later ${Math.max(1, Math.ceil((Date.parse(item.at) - Date.now()) / 60_000))}m ${item.text}`);
             field.current?.focus();
           });
@@ -424,7 +470,8 @@ export function Composer({ state, busy, blocked, placeholder, focus, picks, asks
         steers={Boolean(state.agents.find((candidate) => candidate.name === state.agent)?.steers)}
         onEdit={(item) => {
           // Back into the box to change and send again; the old text there is kept below it.
-          void state.unqueue(item.id).then(() => {
+          void state.unqueue(item.id).then((ok) => {
+            if (!ok) return;
             setText((written) => (written.trim() ? `${item.text}\n\n${written}` : item.text));
             field.current?.focus();
           });
@@ -432,7 +479,7 @@ export function Composer({ state, busy, blocked, placeholder, focus, picks, asks
         onSendNow={state.sendNow}
         onRemove={(id) => void state.unqueue(id)}
       />
-      <form ref={formRef} className={`prompt-box prompt-box-project${dropping ? " prompt-box-drop-active" : ""}`} onSubmit={submit} {...drop}>
+      <form ref={formRef} data-mode={activeMode} className={`prompt-box prompt-box-project${dropping ? " prompt-box-drop-active" : ""}`} onSubmit={submit} {...drop}>
         {dropping ? <div className="prompt-box-drop-overlay">{t("chat.dropFiles")}</div> : null}
         {carried || picks?.list.length || savingSkill || asks?.document ? (
           <div className="composer-contexts" aria-label={t("chat.contexts")}>
@@ -499,7 +546,7 @@ export function Composer({ state, busy, blocked, placeholder, focus, picks, asks
             ))}
           </div>
         ) : null}
-        {menu.open ? <ComposerMenu {...menu} anchor={formRef} /> : null}
+        {menu.open ? <ComposerMenu {...menu} anchor={formRef} onDismiss={menu.dismiss} /> : null}
         <div className="prompt-box-input">
           <div className="prompt-box-editor">
             <PromptMentionMirror text={text} mentions={state.mentions} textarea={field} />
@@ -508,7 +555,7 @@ export function Composer({ state, busy, blocked, placeholder, focus, picks, asks
               rows={1}
               value={text}
               className="prompt-editor"
-              placeholder={savingSkill ? t(savingSkill === "make" ? "chat.makeSkillPlaceholder" : "chat.saveSkillPlaceholder") : (placeholder ?? t(busy ? "chat.followUp" : "chat.change"))}
+              placeholder={savingSkill ? t(savingSkill === "make" ? "chat.makeSkillPlaceholder" : "chat.saveSkillPlaceholder") : (placeholder ?? t(waiting ? "chat.waitingFollowUp" : busy ? "chat.followUp" : "chat.change"))}
               autoFocus={placeholder !== undefined}
               aria-label={t("chat.message")}
               {...(menu.open ? { role: "combobox", "aria-expanded": true, "aria-controls": "chat-commands", "aria-autocomplete": "list" as const, ...(menu.rows[menu.selected] ? { "aria-activedescendant": `chat-command-${menu.selected}` } : {}) } : {})}
@@ -516,15 +563,20 @@ export function Composer({ state, busy, blocked, placeholder, focus, picks, asks
                 setText(event.target.value);
                 setCaret(event.target.selectionStart);
               }}
+              onFocus={() => menu.reopen()}
               onSelect={(event) => setCaret(event.currentTarget.selectionStart)}
               onKeyDown={onKeyDown}
             />
           </div>
         </div>
         {notice && (
-          <p className="composer-notice" role="alert">
-            {notice}
-          </p>
+          <div className="composer-notice" role="alert">
+            <InfoCircle size="sm" aria-hidden="true" />
+            <span>{notice}</span>
+            <button type="button" className="composer-notice-dismiss" aria-label={t("chat.dismissNotice")} onClick={() => setNotice(undefined)}>
+              <X size="xs" />
+            </button>
+          </div>
         )}
         <div className="prompt-box-toolbar">
           <div className="prompt-box-leading">
@@ -573,15 +625,16 @@ export function Composer({ state, busy, blocked, placeholder, focus, picks, asks
           </div>
           <div className="prompt-box-actions">
             <ModelSelector state={state} />
-            {busy && !(text.trim() || (savingSkill && savingSkill !== "make")) ? (
+            {busy ? (
               <button className="icon-button stop-button" type="button" disabled={state.stopping} onClick={state.stop} title={t("chat.stop")} aria-label={t("chat.stop")}>
                 {state.stopping ? <Spinner size="sm" /> : <Stop size="sm" />}
               </button>
-            ) : (
-              <button className="icon-button send-button" type="submit" disabled={!(text.trim() || (savingSkill && savingSkill !== "make")) || sending || blocked} title={t(busy ? "chat.sendQueued" : "chat.send")} aria-label={t(busy ? "chat.sendQueued" : "chat.send")}>
-                {sending ? <Spinner size="sm" /> : <ArrowUp size="sm" />}
+            ) : null}
+            {!busy || hasDraft ? (
+              <button className={`icon-button send-button${busy ? " queue-send-button" : ""}`} type="submit" disabled={!hasDraft || sending || blocked} title={t(busy ? "chat.sendQueued" : "chat.send")} aria-label={t(busy ? "chat.sendQueued" : "chat.send")}>
+                {sending ? <Spinner size="sm" /> : busy ? <CornerDownRight size="sm" /> : <ArrowUp size="sm" />}
               </button>
-            )}
+            ) : null}
           </div>
         </div>
       </form>
@@ -634,12 +687,13 @@ function ModeSelector({ state }: { state: ChatState }) {
         <button
           {...props}
           type="button"
-          className="icon-button composer-mode-button"
+          className={`icon-button composer-mode-button${activeMode === "plan" || activeMode === "bypass" ? " has-mode-label" : ""}`}
           data-mode={activeMode}
           aria-label={`${t("permissionMode.label")}: ${active.label}`}
           title={`${active.label} — ${active.title}`}
         >
           {active.icon}
+          {activeMode === "plan" || activeMode === "bypass" ? <span className="composer-mode-label">{active.label}</span> : null}
         </button>
       )}
     />
@@ -844,7 +898,9 @@ function useComposerMenu(text: string, caret: number, state: ChatState, picks: {
     return false;
   };
   const loading = slash ? state.commands === "loading" : state.mentions === "loading";
-  return { open, rows, loading, selected: index, onHover: setSelected, onKeyDown };
+  const dismiss = useCallback(() => setClosedFor(text), [text]);
+  const reopen = useCallback(() => setClosedFor(undefined), []);
+  return { open, rows, loading, selected: index, onHover: setSelected, onKeyDown, dismiss, reopen };
 }
 
 export function ComposerMenu({
@@ -854,6 +910,7 @@ export function ComposerMenu({
   onHover,
   anchor,
   placement = "top",
+  onDismiss,
 }: {
   rows: MenuRow[];
   loading: boolean;
@@ -861,10 +918,21 @@ export function ComposerMenu({
   onHover: (index: number) => void;
   anchor: RefObject<HTMLElement | null>;
   placement?: "top" | "bottom";
+  onDismiss?: () => void;
 }) {
   const root = useRef<HTMLDivElement>(null);
   const list = useRef<HTMLDivElement>(null);
   const [style, setStyle] = useState<CSSProperties>({ opacity: 0 });
+  useEffect(() => {
+    if (!onDismiss) return;
+    const onPointerDown = (event: PointerEvent) => {
+      const target = event.target as Node | null;
+      if (!target || root.current?.contains(target) || anchor.current?.contains(target)) return;
+      onDismiss();
+    };
+    document.addEventListener("pointerdown", onPointerDown, true);
+    return () => document.removeEventListener("pointerdown", onPointerDown, true);
+  }, [anchor, onDismiss]);
   // Portal into document.body anchored to the prompt box so overflow-clipping ancestors (like Dialog bodies) never
   // cut off the menu, flipping to whichever side has room without ever overlapping the box being typed in.
   useLayoutEffect(() => {
@@ -932,7 +1000,7 @@ export function ComposerMenu({
               <button id={`chat-command-${index}`} type="button" tabIndex={-1} role="option" aria-selected={selected === index} className={selected === index ? "is-selected" : undefined} onMouseEnter={() => onHover(index)} onClick={row.pick}>
                 <span className="composer-context-menu-icon">{row.icon}</span>
                 <span className={row.code ? "composer-context-menu-command" : undefined}>{row.label}</span>
-                <small>{row.description}</small>
+                <small title={row.description}>{row.description}</small>
               </button>
             </Fragment>
           ))
@@ -955,10 +1023,10 @@ export function ComposerMenu({
   );
 }
 
-/** The running turn's to-do list: the last one since the person's last message (one sent into the turn is in it). */
-function turnTodos(items: ChatItem[]): ChatTodo[] | undefined {
+/** The latest turn's to-do list: the last one since the person's last message (one sent into the turn is in it). */
+function turnTodos(items: ChatItem[]): { id: string; todos: ChatTodo[] } | undefined {
   const last = items.findLast((item) => item.kind === "todos" || (item.kind === "user" && !item.steered));
-  return last?.kind === "todos" ? last.todos : undefined;
+  return last?.kind === "todos" ? { id: last.id, todos: last.todos } : undefined;
 }
 
 /** How full the context is past which the box offers to compact it: agents compact by themselves later, mid-task. */
@@ -987,24 +1055,37 @@ function ContextFull({ items, canCompact, onCompact }: { items: ChatItem[]; canC
 }
 
 /** The agent's progress through its to-do list, above the box while it works: one line, the whole list when opened. */
-function TodoProgress({ todos }: { todos: ChatTodo[] | undefined }) {
+function TodoProgress({ todos, busy, onDismiss }: { todos: ChatTodo[] | undefined; busy: boolean; onDismiss?: () => void }) {
   const [open, setOpen] = useState(false);
   if (!todos?.length) return null;
   const done = todos.filter((todo) => todo.status === "done").length;
-  const current = todos.find((todo) => todo.status === "running") ?? todos.find((todo) => todo.status === "pending");
+  const pct = Math.round((done / todos.length) * 100);
+  const current = todos.find((todo) => todo.status === "running") ?? todos.find((todo) => todo.status === "pending") ?? todos.at(-1);
   return (
-    <div className={`todo-progress${open ? " is-open" : ""}`}>
-      <button type="button" className="message-queue-row todo-progress-head" aria-expanded={open} onClick={() => setOpen(!open)}>
-        <ClipboardList className="message-queue-marker" size="xs" aria-hidden="true" />
-        <span className="todo-progress-count">{t("chat.todoCount", { done, count: todos.length })}</span>
-        <span className="message-queue-text">{open ? "" : current?.text}</span>
-        <ChevronDown className={`todo-progress-chevron${open ? " is-open" : ""}`} size="xs" aria-hidden="true" />
-      </button>
+    <div className={`todo-progress${open ? " is-open" : ""}${done === todos.length ? " is-complete" : ""}`}>
+      <div className="todo-progress-row">
+        <button type="button" className="message-queue-row todo-progress-head" aria-expanded={open} onClick={() => setOpen(!open)}>
+          <ClipboardList className="message-queue-marker" size="xs" aria-hidden="true" />
+          <span className="todo-progress-count">{t("chat.todoCount", { done, count: todos.length })}</span>
+          <span className="message-queue-text" title={current?.text}>
+            {open ? "" : current?.text}
+          </span>
+          <ChevronDown className={`todo-progress-chevron${open ? " is-open" : ""}`} size="xs" aria-hidden="true" />
+        </button>
+        {!busy && onDismiss ? (
+          <button type="button" className="todo-progress-dismiss" aria-label={t("chat.dismissTodo")} title={t("chat.dismissTodo")} onClick={onDismiss}>
+            <X size="xs" />
+          </button>
+        ) : null}
+      </div>
+      <div className="todo-progress-track" aria-hidden="true">
+        <div className="todo-progress-fill" style={{ width: `${pct}%` }} />
+      </div>
       {open ? (
         <ol className="todo-progress-list">
           {todos.map((todo, index) => (
             <li key={index} className={`is-${todo.status}`}>
-              {todo.status === "done" ? <Check size="xs" aria-hidden="true" /> : todo.status === "running" ? <CircleDot size="xs" aria-hidden="true" /> : <Circle size="xs" aria-hidden="true" />}
+              {todo.status === "done" ? <Check size="xs" aria-hidden="true" /> : todo.status === "running" ? <Spinner size="xs" aria-hidden="true" /> : <Circle size="xs" aria-hidden="true" />}
               <span>{todo.text}</span>
             </li>
           ))}
@@ -1050,26 +1131,32 @@ function ScheduledMessages({ items, onEdit, onRemove }: { items: ChatLater[]; on
 function MessageQueue({ items, steers, onEdit, onSendNow, onRemove }: { items: ChatQueued[]; steers: boolean; onEdit: (item: ChatQueued) => void; onSendNow: (id: string) => void; onRemove: (id: string) => void }) {
   if (!items.length) return null;
   return (
-    <div className="message-queue" aria-label={t("chat.queue")}>
-      {items.map((item) => (
-        <div key={item.id} className="message-queue-row">
-          <CornerDownRight className="message-queue-marker" size="xs" aria-hidden="true" />
-          <span className="message-queue-text">{item.text}</span>
-          <div className="message-queue-actions">
-            {/* Files can't go back into the box, so one with files is removed and sent again instead. */}
-            <button type="button" disabled={Boolean(item.images?.length || item.files?.length)} onClick={() => onEdit(item)} title={item.images?.length || item.files?.length ? t("chat.queueEditPictures") : undefined} aria-label={t("chat.queueEdit")}>
-              <Pencil size="xs" />
-            </button>
-            <button type="button" onClick={() => onSendNow(item.id)} title={t(steers ? "chat.queueSendNowSteerTitle" : "chat.queueSendNowTitle")}>
-              <CornerDownRight size="xs" />
-              <span>{t("chat.queueSendNow")}</span>
-            </button>
-            <button type="button" onClick={() => onRemove(item.id)} aria-label={t("chat.queueRemove")}>
-              <Trash2 size="xs" />
-            </button>
+    <div className="message-queue message-queue-tray" aria-label={t("chat.queue")}>
+      {items.map((item) => {
+        const attachmentCount = (item.images?.length ?? 0) + (item.files?.length ?? 0);
+        return (
+          <div key={item.id} className="message-queue-row">
+            <CornerDownRight className="message-queue-marker" size="xs" aria-hidden="true" />
+            <span className="message-queue-text" title={item.text}>
+              {item.text}
+            </span>
+            {attachmentCount > 0 ? <span className="message-queue-badge">{t("chat.queueAttachments", { count: attachmentCount })}</span> : null}
+            <div className="message-queue-actions">
+              {/* Files can't go back into the box, so one with files is removed and sent again instead. */}
+              <button type="button" disabled={attachmentCount > 0} onClick={() => onEdit(item)} title={attachmentCount > 0 ? t("chat.queueEditPictures") : t("chat.queueEdit")} aria-label={t("chat.queueEdit")}>
+                <Pencil size="xs" />
+              </button>
+              <button type="button" onClick={() => onSendNow(item.id)} title={t(steers ? "chat.queueSendNowSteerTitle" : "chat.queueSendNowTitle")}>
+                <CornerDownRight size="xs" />
+                <span>{t(steers ? "chat.queueSteer" : "chat.queueStopAndSend")}</span>
+              </button>
+              <button type="button" onClick={() => onRemove(item.id)} title={t("chat.queueRemove")} aria-label={t("chat.queueRemove")}>
+                <Trash2 size="xs" />
+              </button>
+            </div>
           </div>
-        </div>
-      ))}
+        );
+      })}
     </div>
   );
 }
