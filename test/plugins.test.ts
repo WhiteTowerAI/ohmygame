@@ -885,8 +885,18 @@ describe("working on a plugin", () => {
     expect(skill).toContain('"name": "palette"');
     // Every component it names is one OhMyGame's page components have.
     const elements = JSON.parse(readFileSync(path.join(import.meta.dirname, "../sdk/plugin-ui/ui/1/custom-elements.json"), "utf8"));
-    const tags = new Set(elements.modules.flatMap((module: { declarations?: { tagName?: string }[] }) => (module.declarations ?? []).map((each) => each.tagName)));
-    expect([...new Set(skill.match(/\bomg-[a-z-]+/g))].filter((tag) => !tags.has(tag) && !["omg-plugin", "omg-command-result", "omg-command-error", "omg-command-start", "omg-plugin-check"].includes(tag))).toEqual([]);
+    const declarations = elements.modules.flatMap((module: { declarations?: { tagName?: string; events?: { name: string }[]; cssProperties?: { name: string }[] }[] }) => module.declarations ?? []);
+    const known = new Set([
+      ...declarations.flatMap((each: { tagName?: string; events?: { name: string }[]; cssProperties?: { name: string }[] }) => [
+        ...(each.tagName ? [each.tagName] : []),
+        ...(each.events ?? []).map((event) => event.name),
+        ...(each.cssProperties ?? []).map((prop) => prop.name.replace(/^--/, "")),
+      ]),
+      "omg-plugin",
+      "omg-plugin-check",
+      "omg-kv",
+    ]);
+    expect([...new Set(skill.match(/\bomg-[a-z-]+/g))].filter((tag) => !known.has(tag))).toEqual([]);
     expect(readFileSync(path.join(root, "AGENTS.md"), "utf8")).toContain("omg plugin check plugin");
 
     const before = await client(root).run("project_plugin", {});

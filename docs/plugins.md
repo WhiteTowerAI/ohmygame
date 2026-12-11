@@ -127,9 +127,9 @@ Any unknown request carrying an `id` (such as one added in a newer OhMyGame rele
 
 The active UI locale is set on `<html lang>` (`en` or `zh-CN`), and the iframe reloads when the user switches language or light/dark appearance. Theme tokens for colors, typography, and radii are injected as CSS custom properties at the top of `<head>`: `--color-surface`, `--color-surface-raised`, `--color-fill`, `--color-hover`, `--color-selected`, `--color-border`, `--color-border-strong`, `--color-text`, `--color-text-secondary`, `--color-text-tertiary`, `--color-ink` and `--color-on-ink` (primary buttons), `--color-accent`, `--color-focus`, `--color-success`, `--color-danger`, `--font-sans`, `--font-mono`, `--text-xs`, `--text-sm`, `--text-md`, `--radius-sm`, `--radius-md`, and `--radius-lg`.
 
-### OhMyGame components
+### OhMyGame components & `window.omg` bridge
 
-To build native-looking pages without writing custom CSS, import OhMyGame's built-in plugin UI kit (source in [`sdk/plugin-ui`](../sdk/plugin-ui/), bundled directly with the app; [`@ohmygame/plugin-ui`](https://www.npmjs.com/package/@ohmygame/plugin-ui) `0.1.0+` on npm provides editor TypeScript definitions for elements and `postMessage` payloads, while `2.x` belonged to the legacy app): include the two tags below in `<head>`, which OhMyGame replaces inline on load (only pages requesting them pay the ~100 KB bundle). Styles live inside a CSS `@layer` so any custom page rules override them cleanly.
+To build native-looking pages without writing custom CSS or `postMessage` plumbing, load OhMyGame's built-in plugin UI kit (source in [`sdk/plugin-ui`](../sdk/plugin-ui/), bundled directly with the app; [`@ohmygame/plugin-ui`](https://www.npmjs.com/package/@ohmygame/plugin-ui) `0.1.2+` on npm provides editor TypeScript definitions for elements, `window.omg`, and `postMessage` payloads, while `2.x` belonged to the legacy app): include the two tags below in `<head>`, which OhMyGame replaces inline on load (only pages requesting them pay the ~100 KB bundle). Styles live inside a CSS `@layer` so any custom page rules override them cleanly.
 
 ```html
 <!doctype html>
@@ -139,22 +139,20 @@ To build native-looking pages without writing custom CSS, import OhMyGame's buil
     <script type="module" src="/_ohmygame/ui/1/index.js"></script>
   </head>
   <body>
-    <omg-page>
-      <omg-section heading="Palette" description="Colours for new sprites.">
-        <omg-input label="Name" value="Dusk"></omg-input>
-        <omg-switch label="Use in every project" checked></omg-switch>
-        <omg-command-button variant="primary" command="palette_make">Make it</omg-command-button>
-      </omg-section>
-      <omg-section heading="Saved"><omg-empty heading="No palettes yet" description="Palettes you make show here."></omg-empty></omg-section>
-    </omg-page>
+    <omg-panel>
+      <omg-input slot="header" id="name" value="Dusk" aria-label="Palette name"></omg-input>
+      <omg-command-button slot="header" variant="primary" command="palette_make">Make</omg-command-button>
+      <omg-empty heading="No palettes yet" description="Palettes you make show here."></omg-empty>
+    </omg-panel>
   </body>
 </html>
 ```
 
-- Element names, attributes, and examples are documented in `ui/1/custom-elements.json` (for editor autocomplete) and `ui/1/index.d.ts`: layout (`omg-page`, `omg-section`, `omg-stack`, `omg-grid`, `omg-card`, `omg-list`), forms (`omg-input`, `omg-textarea`, `omg-select`, `omg-switch`, `omg-checkbox`, `omg-slider`, …), buttons, badges/status, empty states, tables, tabs, and popovers.
+- Element names, attributes, and examples are documented in `ui/1/custom-elements.json` (for editor autocomplete) and `ui/1/index.d.ts`: shells & layout (`omg-panel` for full-height dock toolbars + scroll panes + docked footers; `omg-page`, `omg-section`, `omg-stack`, `omg-grid`, `omg-card`, `omg-list`, `.omg-kv`), navigation & overlays (`omg-tabs`, `omg-disclosure`, `omg-dialog`, `omg-menu`), forms (`omg-input`, `omg-textarea`, `omg-select`, `omg-segmented`, `omg-switch`, `omg-checkbox`, `omg-slider`), buttons, badges/status/banners/logs/steps, and media (`omg-image`, `omg-tile`).
+- Loading `/_ohmygame/ui/1/index.js` exposes `window.omg` wrapping the `postMessage` protocol above: `omg.call(entry, input, onProgress)`, `omg.store.get/set/remove`, `omg.state(summary, state)`, `omg.subscribe(events, fn)`, `omg.file(path)` / `omg.fileUrl(path)`, `omg.attach(item)`, `omg.copy(payload)`, `omg.drag(el, getItem)`, and `omg.menu(event, items)`.
 - `<omg-command-button command="<entry>">` invokes that entry on click (from this plugin or `uses`, following the rules above), displays inline progress, and dispatches `omg-command-result` with `detail.result`.
 - `<omg-image file="<path>">` loads and renders a project file (available in `place: "project"` panels).
-- Legacy bridge APIs (`connect()`, `host.request`) do not exist; the components speak the `postMessage` protocol above directly.
+- Legacy v2 bridge APIs (`connect()`, `host.request`) do not exist.
 
 Testing pages: `omg plugin ui <plugin> --page <id>` prints a page summary in text mode and returns the processed HTML in `--json` (defaulting to the first page); `omg plugin shot <plugin>` renders the page in headless Chromium with OhMyGame's components and theme tokens, saves light and dark PNGs (into `<project>/.ohmygame/shots/` when run inside a project—executing page calls against that project—or `<home>/shots/` otherwise), and reports any script errors or failed entry calls (`--width` defaulting to 480, `--height`, `--appearance`, `--language`, `--out`) so agents can visually verify pages they author; `omg open` opens the live web UI. Test entries from the CLI first.
 

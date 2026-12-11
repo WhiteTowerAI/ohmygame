@@ -49,7 +49,8 @@ export default [
 An OhMyGame plugin.
 
 - \`omg plugin check .\` checks it and runs its entries' examples.
-- \`omg plugin dev .\` installs this folder as it is; saving a file loads it again.
+- \`omg plugin dev . --yes\` links this folder in; saving a file loads it again.
+- \`omg plugin shot ${name}\` renders light and dark PNGs of its page to inspect.
 - \`omg ${name} hello Ada\` runs its entry.
 `,
     ".gitignore": "node_modules/\n",
@@ -64,46 +65,36 @@ An OhMyGame plugin.
     <script type="module" src="panel.js"></script>
   </head>
   <body>
-    <omg-page>
-      <omg-section heading="${title}">
-        <omg-command-button variant="primary" command="${prefix}_hello" input='{"name":"Ada"}'>Say hello</omg-command-button>
-        <omg-status id="said">Not yet</omg-status>
-      </omg-section>
-    </omg-page>
+    <omg-panel>
+      <omg-input slot="header" id="who" value="Ada" aria-label="Name"></omg-input>
+      <omg-command-button slot="header" id="greet" variant="primary" command="${prefix}_hello" input='{"name":"Ada"}'>Say hello</omg-command-button>
+      <omg-status id="said">Not yet</omg-status>
+    </omg-panel>
   </body>
 </html>
 `;
-    files["pages/panel.js"] = `// The panel's script, loaded from beside the page. It keeps the last greeting in the plugin's store, so the panel
-// shows it again when it opens, and says what it shows, which agents read with \`omg panels\`.
-let asked = 0;
-/** Asks OhMyGame something (a call, a file, the store) and waits for its answer. */
-const ask = (message) =>
-  new Promise((resolve, reject) => {
-    const id = \`panel-\${++asked}\`;
-    addEventListener("message", function answer(event) {
-      if (event.data?.id !== id) return;
-      removeEventListener("message", answer);
-      if (event.data.omg === "result") resolve(event.data.result);
-      else reject(new Error(event.data.message));
-    });
-    parent.postMessage({ ...message, id }, "*");
-  });
+    files["pages/panel.js"] = `// The panel's script. Loading /_ohmygame/ui/1/index.js sets window.omg (omg.call, omg.store, omg.state, ...).
+const who = document.getElementById("who");
+const greet = document.getElementById("greet");
 
 function show(text) {
   document.getElementById("said").textContent = text;
-  parent.postMessage({ omg: "state", summary: text }, "*");
+  omg.state(text);
 }
 
-// A greeting got while the last one is read back stays.
+who.addEventListener("input", () => {
+  greet.input = { name: who.value.trim() || "world" };
+});
+
 let greeted = false;
 addEventListener("omg-command-result", (event) => {
   greeted = true;
   show(event.detail.result.text);
-  void ask({ omg: "store", key: "last", value: event.detail.result.text });
+  void omg.store.set("last", event.detail.result.text);
 });
 try {
-  const { value } = await ask({ omg: "store", key: "last" });
-  if (value && !greeted) show(value);
+  const last = await omg.store.get("last");
+  if (typeof last === "string" && !greeted) show(last);
 } catch {}
 `;
   }
@@ -147,7 +138,7 @@ export function pluginSkill(): string {
   const example = scaffold("palette", { page: true, skill: false });
   return `---
 name: ohmygame-plugin
-description: Write, check, try and publish a plugin for OhMyGame (omg-plugin.json, entries, pages, Skills). Use when working on the plugin in this project's plugin/ folder, or when asked to make an OhMyGame plugin.
+description: Write, check, visually inspect, and publish a plugin for OhMyGame (omg-plugin.json, entries, pages, Skills). Use when working on the plugin in this project's plugin/ folder, or when asked to make an OhMyGame plugin.
 ---
 
 # Making an OhMyGame plugin
@@ -158,23 +149,22 @@ A plugin is a folder with \`omg-plugin.json\` at its top. Installed, its entries
 ## The loop
 
 1. Change the files in \`plugin/\`.
-2. \`omg plugin check plugin\`: checks it as installing would and runs the entries' \`examples\` (those that only read).
-   Fix every problem it lists.
-3. \`omg plugin dev plugin\` once: links the folder in; from then on every save loads it again. Run its entries
-   (\`omg <name> <command> ...\`) to try them; its pages show in the Plugin panel.
-4. When the person wants it out: raise \`version\`, then \`omg plugin publish plugin\` (needs \`omg github login\`).
+2. \`omg plugin check plugin\`: checks the manifest, referenced files, schemas, and runs read-only \`examples\`. Fix every problem it lists.
+3. \`omg plugin dev plugin --yes\` once: links the folder in; every save hot-reloads it. Try its entries from the CLI (\`omg <name> <command> ...\`).
+4. **If the plugin has a page, always inspect its render**: run \`omg plugin shot <name>\` and view **both** \`.ohmygame/shots/<name>-<page>-light.png\` and \`-dark.png\` (480×720, the typical project dock panel size). Fix any console/call errors, clipped controls, wasted top space, or poor contrast before finishing.
+5. When the person asks to publish: raise \`version\`, then \`omg plugin publish plugin\` (needs \`omg github login\`).
 
 ## omg-plugin.json
 
 - \`name\`: lowercase words joined by \`-\`; the first word of its commands. Name it for what it does.
-- \`minAppVersion\`: the oldest OhMyGame it runs on, such as \`"0.1.0"\`; raise it when it uses something newer.
+- \`minAppVersion\`: the oldest OhMyGame it runs on, such as \`"0.1.0"\`; raise it when relying on newer capabilities.
 - \`displayName\`, \`version\`, \`description\` (one sentence), \`icon\` (an .svg, .png or .webp in the folder, up to 64 KB),
   \`categories\` (engine, gateway, art, 3d, audio, video, design, story, templates, testing, publishing, online,
   workflow, integration, agent, theme, learning).
-- Text people read (\`displayName\`, \`description\`, \`about\`, page \`title\`, \`try\`) is English, or language → text
-  with "en": \`{ "en": "Pixel Sprites", "zh-CN": "像素精灵" }\`. The app shows the person's language, else English.
-- \`secrets\`: \`{ "apiKey": { "about": "What it is and where to get it", "hosts": ["api.example.com"] } }\`. The person
-  sets it with \`omg plugin config <name> apiKey <value>\`; the plugin never sees it.
+- Text people read (\`displayName\`, \`description\`, \`about\`, page \`title\`, \`try\` — up to 3 example chat requests) is English, or language → text
+  with "en": \`{ "en": "Pixel Sprites", "zh-CN": "像素精灵" }\`.
+- \`secrets\`: \`{ "apiKey": { "about": "What it is and where to get it", "hosts": ["api.example.com"] } }\`. Set by the
+  person with \`omg plugin config <name> apiKey <value>\`; the plugin never sees raw values.
 - \`entries\`: the entries module. \`pages\`: \`[{ "id", "place": "project" | "sidebar" | "settings" | "home", "file", "title"? }]\`.
 - \`uses\`: other entries its code or pages call, by full name (\`"canvas_gen"\`). \`programs\`: programs on this computer
   \`host.run\` may start: \`{ "godot": { "about": "...", "find": ["godot", "/Applications/Godot.app/Contents/MacOS/Godot"] } }\`.
@@ -183,87 +173,86 @@ A plugin is a folder with \`omg-plugin.json\` at its top. Installed, its entries
 
 ## Entries
 
-The module's default export is a list. \`input\` is a JSON Schema the engine checks before \`run\`; put limits and
-choices in it (\`enum\`, \`minimum\`, \`default\`). \`risk\` is \`read\`, \`write\` or \`paid\`; \`scope: "project"\` for entries
-that work on the project. \`examples\` are what \`omg plugin check\` tries. Return text, or \`{ text, data?, files? }\`.
-\`agents: false\` keeps an entry only its pages call (saving a page's own files) out of agents' tools.
+The module's default export is an array of entries. \`input\` is a JSON Schema validated before \`run\` (\`enum\`, \`minimum\`,
+\`default\`, with defaults filled in before \`run\`). \`risk\` is \`read\`, \`write\` or \`paid\`; \`scope: "project"\` for entries acting on a project (\`host.project\` is undefined when checked outside a project). \`examples\` are
+validated (and executed when \`risk: "read"\`) by \`omg plugin check\`. Return a string or \`{ text, data?, files?: string[] }\` (\`files\` lists saved absolute paths from \`host.save\` / \`host.write\`).
+\`agents: false\` hides an entry only pages call from agents' MCP tools.
 
 \`host\` in \`run(input, host)\`:
-- \`host.fetch(url, init)\`: fetch through the engine, https only (this computer may be http). Put \`{{secret:apiKey}}\` in a
-  header or the address; the engine fills it in only for that key's hosts.
-- \`host.save(file, bytes, { credit? })\` (into the project's media) and \`host.write(file, bytes, { credit? })\` (a file in the project) — optional \`credit: { source?, author?, license?, url? }\` is recorded in \`.ohmygame/assets.json\` and \`CREDITS.md\` when the license asks for it.
-- \`host.read(file)\`, \`host.list(folder)\`; \`host.project\` is the project's folder, readable and writable with \`node:fs\`.
-- \`host.data\`: the plugin's own folder for downloads and caches. \`host.progress(text, fraction?)\`, \`host.signal\`.
-- \`host.run(program, args, { timeoutMs?, background?, cwd? })\`, \`host.which(program)\`: programs the manifest lists.
-- \`host.call(entry, input)\`: its own entries and those in \`uses\`; spending or publishing asks the person first.
-  \`ai_answer\` (\`{ prompt }\` → \`{ text }\`, a question to the person's own agent, nothing changed) and the chat entries
-  use the person's AI: the first time, the person is asked whether the plugin may.
+- \`host.fetch(url, init)\`: HTTPS fetch through the engine (localhost may be HTTP). Put \`{{secret:apiKey}}\` in a header or URL; the engine substitutes it only for that secret's \`hosts\`.
+- \`host.save(file, bytes, { credit? })\` (saves under \`.ohmygame/media/plugins/<name>/\`) and \`host.write(file, bytes, { credit? })\` (writes project-relative \`file\`, creating parent folders): \`bytes\` accepts \`string | Uint8Array | ArrayBuffer\`, and both resolve to the saved absolute file path \`string\`. Optional \`credit: { source?, author?, license?, url? }\` records attribution in \`.ohmygame/assets.json\` and \`CREDITS.md\`.
+- \`host.read(file)\` → \`Uint8Array\`, \`host.list(folder)\` → \`string[]\` (folders end with \`"/"\`); \`host.project\` is the project root path, also readable/writable with \`node:fs\`.
+- \`host.data\`: the plugin's persistent cache/data folder. \`host.progress(text, fraction?)\`, \`host.signal\`.
+- \`host.run(program, args, { timeoutMs?, background?, cwd? })\`, \`host.which(program)\`: runs declared \`programs\`.
+- \`host.call(entry, input)\`: calls own entries or those in \`uses\`; \`ai_answer\` (\`{ prompt }\` → \`{ text }\`) and \`chat_*\` ask the person once for AI permission.
 
-Plugin code runs in its own Node process: it reads only its folder and \`host.data\`, and the project it runs in; it
-can't start processes or read the engine's environment.
+## Pages — Design principles
 
-## Pages
-
-HTML in a sandboxed frame with no origin. Its own scripts, styles, pictures and wasm load by relative address from
-the page's folder in the plugin (\`<script type="module" src="panel.js">\`). Put these two lines in \`<head>\` for
-OhMyGame's components and styles:
+Pages run in a sandboxed iframe with no origin. Load OhMyGame's stylesheet and components in \`<head>\`:
 
 \`\`\`html
 <link rel="stylesheet" href="/_ohmygame/plugin-ui.css" />
 <script type="module" src="/_ohmygame/ui/1/index.js"></script>
 \`\`\`
 
-The components (attributes after each name):
-- Layout: \`omg-page heading description wide\`, \`omg-section heading description\` (slot \`actions\`),
-  \`omg-stack direction="row|column" gap="0|1|2|3|4|6" align justify wrap\` (a column unless \`direction="row"\`),
-  \`omg-grid min columns gap\`, \`omg-card heading description\`, \`omg-list\` of \`omg-list-item heading description\`,
-  \`omg-divider label\`.
-- Buttons: \`omg-button variant="secondary|primary|ghost|danger" disabled busy\` (one primary per view), and
-  \`omg-command-button command input variant quiet concurrent\`: runs the entry \`command\` (its full name,
-  \`<plugin>_<entry>\` with \`-\` as \`_\`) with \`input\` (JSON text, or the \`input\` property) when clicked, busy and showing its progress while it runs,
-  its failure shown beside it. Events: \`omg-command-result\` (\`event.detail.result\` is \`{ text, data? }\`),
-  \`omg-command-error\` (\`event.detail.error\`), \`omg-command-start\` (cancel it to not run); they bubble.
-- Fields (read \`.value\` or \`.checked\`; \`input\` and \`change\` events): \`omg-input label value type placeholder hint error\`,
-  \`omg-textarea label value rows\`, \`omg-select label value\` and \`omg-segmented label value\` with \`<option>\` children,
-  \`omg-switch label checked\`, \`omg-checkbox label checked\`, \`omg-slider label min max step value\`.
-- State & media: \`omg-status tone="neutral|good|warning|bad|busy"\`, \`omg-badge tone="neutral|info|good|warning|bad"\`,
-  \`omg-banner tone="info|good|warning|bad" heading\`, \`omg-empty heading description\`, \`omg-progress label value max\`,
-  \`omg-log\` (lines of text), \`omg-steps\` of \`omg-step heading state="pending|current|done|error"\`,
-  \`omg-image file="<path>"\` (renders a project file).
+Follow these 6 rules so every panel feels native to OhMyGame:
+1. **Design for a 480px narrow dock first**: Project panels sit beside chat at 400–520px wide (\`480×720\` in \`omg plugin shot\`). Show real data or primary controls immediately above the fold—**do not repeat the plugin's name in a big top title/subtitle** (the panel tab already names it), and avoid stacking multiple filter rows.
+2. **Choose the right shell**:
+   - **\`<omg-panel>\` (default for 90% of project panels — browsers, inspectors, tools, dashboards)**: edge-to-edge full-height shell with \`slot="header"\` (compact sticky toolbar), independently scrolling body (\`flush\` removes body padding for edge-to-edge lists/grids), and optional \`slot="footer"\` (docked bottom inspector/detail bar, auto-hidden when empty or \`[hidden]\`).
+   - **\`<omg-page>\` (setup wizards & settings views)**: centered column of \`<omg-section>\` or \`<omg-steps>\`.
+3. **Quiet monochrome aesthetic**: Build with neutral surfaces (\`--color-surface\`, \`--color-surface-raised\`, \`--color-stage\`, \`--color-hover\`, \`--color-selected\`) and 1px hairlines (\`--color-border\`, \`--color-hairline\`). **Never add gradients, drop-shadow cards, decorative rainbow fills, emoji headings, or thick bright-blue selection borders** (mark selected items with \`border-color: var(--color-ink)\` or \`<omg-tile selected>\`).
+4. **One primary button**: At most one \`variant="primary"\` (ink) button per view; use default \`secondary\` or \`ghost\` for everything else, \`size="sm"\` in dense toolbars/drawers, and \`icon\` for square \`×\`/icon buttons.
+5. **Never raw native form controls**: Always use \`omg-input\`, \`omg-select\`, \`omg-segmented\`, \`omg-switch\`, \`omg-slider\`, and \`omg-button\` (raw HTML \`<select>\` / \`<input>\` render jarring OS-native chrome on macOS WebKit).
+6. **Populate immediately**: Fetch initial read data on load so the panel opens populated; check \`document.documentElement.lang\` (\`"en"\` or \`"zh-CN"\`) when localizing custom UI text.
 
-Plain HTML and your own \`<style>\` work as well. Colours are CSS variables, so pages follow light and dark:
-\`--color-surface\`, \`--color-surface-raised\`, \`--color-fill\`, \`--color-border\`, \`--color-text\`, \`--color-text-secondary\`,
-\`--color-accent\`, \`--color-success\`, \`--color-danger\`, \`--font-sans\`, \`--font-mono\`, \`--radius-md\`. \`<html lang>\` is the app's
-language (\`en\` or \`zh-CN\`).
+## Runtime bridge (\`window.omg\`)
 
-From a script, call an entry with \`parent.postMessage({ omg: "call", id, entry, input }, "*")\` and listen for the
-\`message\` whose \`data.id\` is that id: \`{ omg: "result", result }\` or \`{ omg: "error", message }\`. A page calls its own
-plugin's entries and those in \`uses\` only; what spends, publishes or uses the person's AI from \`uses\` waits for them
-to say yes on the page. Add \`progress: true\` to also get \`{ omg: "progress", progress: { message,
-fraction } }\` while it runs (what the entry passes to \`host.progress\`). A project's page reads a project file with \`{ omg: "file", id, path }\`:
-\`{ omg: "result", result: { type, bytes } }\` (an ArrayBuffer, up to 20 MB); \`<omg-image file="<path>">\` shows one.
-A page writes files through its plugin's entries (\`host.write\`). Three more requests:
-- \`{ omg: "store", id, key, value? }\` keeps a value (any JSON) for the plugin, or reads it (\`{ value }\`); \`remove: true\`
-  takes it out. Entries read the same values in \`host.data\`'s \`store.json\`.
-- \`{ omg: "state", summary, state? }\` (no id, no answer) says what the page shows; agents read it with \`omg panels\`, so
-  "the frame I picked" means something to them. Say it again when it changes.
-- \`{ omg: "subscribe", events: ["job.finished", "chat.finished"] }\` (no id) sends \`{ omg: "event", type, data }\` as
-  they happen: an entry changed something (\`data.files\`), an agent's turn ended. Follow what agents do here.
-- Chat & clipboard: \`{ omg: "attach", id, item }\` attaches an asset or prompt item to the project's chat composer,
-  \`{ omg: "copy", id, text | imageUrl }\` copies text or an image to the clipboard, and
-  \`{ omg: "drag-start", item, x, y }\` / \`"drag-move"\` / \`"drag-end"\` drags an item out of the frame into chat or canvas.
+Loading \`/_ohmygame/ui/1/index.js\` sets \`window.omg\` globally (do **not** write \`postMessage\` boilerplate or bare \`import\` from \`/_ohmygame/...\`):
+- \`await omg.call(entry, input?, onProgress?)\` → \`{ text, data?, files?, links? }\`. **\`entry\` is always the full catalog name** (\`<plugin>_<entry>\` with \`-\` as \`_\`, e.g. \`"sfx_crate_search"\`, or an entry in \`uses\`). Pass \`({ message, fraction }) => ...\` as the 3rd argument for live progress.
+- \`await omg.store.get(key?)\` (returns stored value, \`undefined\`/\`null\` if unset, or all values when \`key\` is omitted), \`await omg.store.set(key, value)\`, \`await omg.store.remove(key)\` (shared with \`<host.data>/store.json\`, up to 1 MB).
+- \`omg.state(summary, state?)\`: reports what the panel currently shows/selects so agents read it with \`omg panels\`; call whenever selection or mode changes.
+- \`omg.subscribe(["job.finished", "chat.finished"], ({ type, data }) => ...)\` → returns an unsubscribe function.
+- \`await omg.file(path)\` → \`{ type, bytes: ArrayBuffer }\` (project files up to 20 MB); \`await omg.fileUrl(path)\` → \`blob:\` URL.
+- \`await omg.attach({ name, imageUrl?, text? })\`: attaches a \`data:image/...;base64,...\` picture or reference text to the project's chat composer.
+- \`await omg.copy(text | { text?, imageUrl? })\`: copies text or a \`data:image/...\` picture to the clipboard.
+- \`omg.drag(element, () => ({ name, imageUrl?, text? }))\`: enables cross-iframe dragging into chat or canvas.
+- \`omg.menu(contextmenuEvent, [{ label, danger?, disabled?, onSelect }])\`: opens a viewport-clamped context menu on right-click.
 
-A page's own chat with the person's agent: \`chat_start\` and \`chats\` (in \`uses\`) give it chats of its own, out of the
-project's list; \`chat_send\` (\`{ chat, text, images? }\`) waits for the turn and \`chat_show\` reads it. The agent is
-told which page it is beside, and the plugin's commands.
+## Components & CSS tokens
 
-To try a page: once the plugin is in use (\`omg plugin dev plugin\`), the Plugin panel shows it, reloaded on every
-save. To see it yourself, \`omg plugin shot <name>\` draws it with OhMyGame's components, light and dark, saves PNGs
-in \`.ohmygame/shots/\` to look at, and lists what went wrong on it (script errors, calls that failed); \`--page\`,
-\`--width\` (480 by default), \`--language zh-CN\`. A page has no address of its own to open in a browser. This Skill
-and the files in \`plugin/\` are all a plugin needs: don't look for OhMyGame's own source or its \`node_modules\`.
+All components honour \`[hidden]\`, and boolean states (\`disabled\`, \`busy\`, \`open\`, \`selected\`) work as both attributes and JS properties. Form controls expose \`.value\` (or \`.checked\`) and fire \`input\` and \`change\`; adding, removing, or changing \`<option>\` text dynamically updates \`<omg-select>\` and \`<omg-segmented>\`.
 
-## What \`omg plugin new\` writes
+- **Shells & layout**:
+  - \`<omg-panel flush>\`: slots \`header\` (flex-row toolbar with 12px padding & bottom hairline: \`omg-input\` flexes to fill, selects/buttons stay compact), default (scrolling body, 12px padding unless \`flush\`), \`footer\` (flex-column docked bottom detail bar with 12px padding, top hairline & raised surface; auto-hidden when empty or \`[hidden]\`).
+  - \`<omg-page heading description wide>\`, \`<omg-section heading description>\` (\`slot="actions"\`).
+  - \`<omg-stack direction="column|row" gap="0|1|2|3|4|6" align="start|center|end|stretch|baseline" justify="start|center|end|between" wrap>\`.
+  - \`<omg-grid min="150" columns gap="0|1|2|3|4|6">\` (\`min\` is a plain pixel number, e.g. \`min="130"\`).
+  - \`<omg-card heading description>\` (\`slot="actions"\`), \`<omg-list>\` of \`<omg-list-item heading description>\` (slots: \`leading\`, default trailing value, \`actions\`), \`<omg-divider label>\`, and \`<dl class="omg-kv"><dt>Key</dt><dd>Value</dd></dl>\` for compact metadata rows.
+- **Navigation & overlays**:
+  - \`<omg-tabs value="tab-a">\` of \`<omg-tab name="tab-a" heading="Title">\` (fires \`omg-tab-change\` with \`detail.value\`).
+  - \`<omg-disclosure heading="Advanced" open>\` (collapsible block; fires \`omg-toggle\` with \`detail.open\`).
+  - \`<omg-dialog heading description open>\` (\`slot="footer"\`; fires cancelable \`omg-close\`).
+- **Buttons & fields**:
+  - \`<omg-button variant="secondary|primary|ghost|danger" size="md|sm" icon full disabled busy>\`.
+  - \`<omg-command-button command="<plugin>_<entry>" input variant size quiet concurrent>\` (set \`.input = {...}\` from JS; fires \`omg-command-start\`, \`omg-command-result\` with \`detail: { command, result }\`, \`omg-command-error\` with \`detail: { command, error }\`).
+  - \`<omg-input label value type="text|search|number|password|url" size="md|sm" min max step placeholder hint error>\`, \`<omg-textarea label value rows placeholder hint error>\`.
+  - \`<omg-select label value size="md|sm">\` and \`<omg-segmented label value>\` with \`<option value="...">Label</option>\` children (keep segmented to 2–4 short choices at 480px).
+  - \`<omg-switch label checked hint>\`, \`<omg-checkbox label checked hint>\`, \`<omg-slider label min max step value>\` (includes live numeric readout).
+- **Feedback & media**:
+  - \`<omg-status tone="neutral|good|warning|bad|busy">Text</omg-status>\`, \`<omg-badge tone="neutral|info|good|warning|bad">Text</omg-badge>\`.
+  - \`<omg-banner tone="info|good|warning|bad" heading>\` (default slot: message text; \`slot="actions"\`: buttons).
+  - \`<omg-empty heading description>\` (\`slot="icon"\`, default slot: action buttons), \`<omg-progress label value max>\`.
+  - \`<omg-log empty="No output yet." follow>\` (set \`.text = lines.join("\\n")\` or \`textContent\`; max height \`--omg-log-height\`, 280px default).
+  - \`<omg-steps>\` of \`<omg-step heading state="pending|current|done|error" open>\` (\`slot="summary"\`, default slot: active step controls — for multi-step setup wizards).
+  - \`<omg-image file="path/in/project" | src="..." ratio="16/9|1" fit="contain|cover" pixelated checker>\`, \`<omg-tile heading description badge file|src ratio="1" fit="contain|cover" pixelated checker selected>\`.
+- **CSS tokens**:
+  - Surfaces & borders: \`--color-stage\` (sunken input/canvas well), \`--color-surface\` (panel background), \`--color-surface-raised\` / \`--color-fill\` (cards & tracks), \`--color-hover\`, \`--color-selected\`, \`--color-border\`, \`--color-border-strong\`, \`--color-hairline\`.
+  - Text & status: \`--color-text\`, \`--color-text-secondary\`, \`--color-text-tertiary\`, \`--color-ink\` & \`--color-on-ink\`, \`--color-link\`, \`--color-accent\` & \`--color-on-accent\`, \`--color-success\`, \`--color-warning\`, \`--color-danger\`.
+  - Type, radius & space: \`--font-sans\`, \`--font-mono\`, \`--text-xs\` (11px), \`--text-sm\` (12px), \`--text-md\` (13px), \`--text-lg\` (15px), \`--radius-sm\` (6px), \`--radius-md\` (8px), \`--radius-lg\` (12px), \`--space-1..4,6\` (4, 8, 12, 16, 24px).
+
+A page's own chat with the person's agent: \`chat_start\` and \`chats\` (in \`uses\`) give it chats of its own; \`chat_send\` (\`{ chat, text, images? }\`) waits for the turn and \`chat_show\` reads it. This Skill and the files in \`plugin/\` are all a plugin needs: don't look for OhMyGame's own source or its \`node_modules\`.
+
+## Starter files (\`omg plugin new --page\`)
 
 omg-plugin.json:
 
