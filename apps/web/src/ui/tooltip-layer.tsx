@@ -45,7 +45,7 @@ export function TooltipLayer() {
     // The page changed the control's title, or opened what it controls.
     const changes = new MutationObserver(() => {
       if (!current) return;
-      if (current.getAttribute("aria-expanded") === "true" || current.getAttribute("title") === null) return hide();
+      if (current.getAttribute("aria-expanded") === "true" || (current.hasAttribute(HELD_TITLE) && current.getAttribute("title") === null) || !textOf(current)) return hide();
       hold(current);
       if (shown) setTip({ text: textOf(current), anchor: current });
     });
@@ -99,7 +99,7 @@ export function TooltipLayer() {
       if (element === quiet || !textOf(element)) return;
       current = element;
       hold(element);
-      changes.observe(element, { attributes: true, attributeFilter: ["title", "aria-expanded"] });
+      changes.observe(element, { attributes: true, attributeFilter: ["title", "data-tooltip", "aria-expanded"] });
       timer = setTimeout(() => {
         if (current !== element) return;
         if (!element.isConnected) return hide();

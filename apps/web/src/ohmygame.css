@@ -587,8 +587,10 @@
 .project-card-open {
   display: flex;
   flex-direction: column;
+  align-items: stretch;
   gap: var(--space-2);
   width: 100%;
+  min-width: 0;
   padding: 0;
   border: 0;
   border-radius: var(--radius-lg);
@@ -613,6 +615,9 @@
 }
 .project-card-open:hover .project-card-preview {
   filter: brightness(1.08);
+}
+:root[data-appearance="light"] .project-card-open:hover .project-card-preview {
+  filter: brightness(0.97);
 }
 .project-card-preview img {
   display: block;
@@ -1455,6 +1460,7 @@
   place-items: center;
   width: 24px;
   height: 24px;
+  padding: 0;
   border: 0;
   border-radius: var(--radius-sm);
   background: none;
@@ -1528,10 +1534,13 @@
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.model-picker-tabs button:hover,
-.model-picker-tabs button:focus-visible {
-  outline: none;
+.model-picker-tabs button:hover {
   background: var(--color-hover);
+  color: var(--color-text);
+}
+.model-picker-tabs button:focus-visible {
+  outline: 2px solid var(--color-focus);
+  outline-offset: -2px;
   color: var(--color-text);
 }
 .model-picker-tabs button[aria-selected="true"] {
@@ -2549,6 +2558,7 @@
 .skills-card-open {
   display: flex;
   flex-direction: column;
+  align-items: stretch;
   gap: var(--space-2);
   width: 100%;
   min-width: 0;
@@ -3422,6 +3432,7 @@
 .theme-tile {
   display: flex;
   flex-direction: column;
+  align-items: stretch;
   gap: var(--space-2);
   padding: 0;
   border: 0;
@@ -3916,6 +3927,9 @@
 .community-card:hover .community-card-cover {
   filter: brightness(1.08);
 }
+:root[data-appearance="light"] .community-card:hover .community-card-cover {
+  filter: brightness(0.97);
+}
 .community-card:has(.community-card-open:focus-visible) .community-card-cover {
   outline: 2px solid var(--color-focus);
   outline-offset: 3px;
@@ -4269,7 +4283,7 @@
 .community-player.is-filling {
   position: fixed;
   inset: 0;
-  z-index: 100;
+  z-index: 80;
   border: 0;
   border-radius: 0;
 }
@@ -6244,7 +6258,7 @@ button {
   gap: 2px;
   padding-left: var(--space-2);
   border-radius: var(--radius-sm);
-  background: var(--color-hover);
+  background: var(--gray-4);
   opacity: 0;
 }
 .conversation-row:hover .conversation-row-actions,
@@ -6307,6 +6321,7 @@ button {
   justify-content: center;
   width: 24px;
   height: 24px;
+  padding: 0;
 }
 .conversation-archive-link {
   gap: var(--space-2);
@@ -7873,7 +7888,7 @@ summary.work-summary:hover {
   cursor: pointer;
 }
 .composer-context button:hover {
-  background: var(--control-hover, rgba(255, 255, 255, 0.08));
+  background: var(--color-selected);
   color: var(--color-text);
 }
 .composer-command-menu {
@@ -8194,9 +8209,10 @@ summary.work-summary:hover {
   height: 20px;
   place-items: center;
   padding: 0;
-  border: 0;
+  border: 1px solid var(--color-border);
   border-radius: 50%;
-  background: #2b2d33;
+  background: var(--color-surface-raised);
+  box-shadow: var(--shadow-segment);
   color: var(--color-text);
   cursor: pointer;
 }
@@ -8833,9 +8849,6 @@ summary.work-summary:hover {
   }
 }
 @media (prefers-reduced-motion: reduce) {
-  .spin {
-    animation: none;
-  }
   .segmented-control button {
     transition: none;
   }
@@ -8884,10 +8897,6 @@ summary.work-summary:hover {
   background: var(--color-hover);
   color: var(--color-text-tertiary);
   opacity: 1;
-}
-:root[data-appearance="light"] .composer-image button {
-  border-color: var(--color-border);
-  background: var(--color-hover);
 }
 :root[data-appearance="light"] .viewer-stage {
   border-color: var(--color-border);

@@ -86,6 +86,7 @@
   display: inline-grid;
   place-items: center;
   flex: none;
+  padding: 0;
   border: 0;
   border-radius: var(--radius-md);
   background: transparent;

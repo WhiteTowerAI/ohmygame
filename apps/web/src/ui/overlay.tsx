@@ -48,7 +48,8 @@ export function useAnchoredPosition(
     const a = anchor.current?.getBoundingClientRect();
     const f = floating.current;
     if (!a || !f) return;
-    const { width, height } = f.getBoundingClientRect();
+    const width = f.offsetWidth,
+      height = f.offsetHeight;
     let top = placement.startsWith("top")
       ? a.top - height - offset
       : placement === "right"
@@ -499,7 +500,7 @@ export function useModal(open: boolean, onClose: () => void) {
       if (event.key !== "Tab" || !panel.current) return;
       const focusable = [
         ...panel.current.querySelectorAll<HTMLElement>(
-          "button, [href], input, select, textarea, [tabindex]:not([tabindex='-1'])",
+          "button, [href], input, select, textarea, summary, [tabindex]:not([tabindex='-1'])",
         ),
       ].filter((el) => !el.hasAttribute("disabled") && el.getAttribute("tabindex") !== "-1" && !el.closest("[hidden]"));
       const first = focusable[0],
@@ -567,6 +568,7 @@ export function Dialog({
     >
       <div
         ref={panel}
+        tabIndex={-1}
         className={`ui-dialog ui-dialog-${size}${className ? ` ${className}` : ""}`}
         role="dialog"
         aria-modal="true"
@@ -712,7 +714,7 @@ export function CommandMenu({
         if (event.target === event.currentTarget) onClose();
       }}
     >
-      <div ref={panel} className="ui-command" role="dialog" aria-modal="true" aria-label={t("commandMenu.label")}>
+      <div ref={panel} tabIndex={-1} className="ui-command" role="dialog" aria-modal="true" aria-label={t("commandMenu.label")}>
         <div className="ui-command-input">
           <Search size="md" aria-hidden="true" />
           <input
@@ -798,6 +800,7 @@ export function Sheet({
     >
       <div
         ref={panel}
+        tabIndex={-1}
         className="ui-sheet"
         role="dialog"
         aria-modal="true"
