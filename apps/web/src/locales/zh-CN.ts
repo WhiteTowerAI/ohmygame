@@ -2136,7 +2136,7 @@ const zhCN: typeof en = {
   },
   gate: {
     linkExpired: "登录链接已过期",
-    couldNotSignIn: "没能登录。",
+    linkExpiredHint: "此登录链接已被使用或已过期，请运行 {{command}} 获取新链接。",
     engineStopped: "引擎没在运行。用 {{command}} 启动它。",
     openFromTerminal: "从终端打开 OhMyGame",
     openHint: "运行 {{command}}，这个浏览器就会登录。",
