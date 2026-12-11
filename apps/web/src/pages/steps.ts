@@ -3,6 +3,7 @@
 // call does (`ChatStep`); the words are the page's, in its language. Chats from before steps keep the engine's title.
 import type { ChatItem, ChatStep } from "@omg/protocol";
 import { t } from "../i18n.ts";
+import { formatTargetPath } from "../paths.ts";
 import {
   Box,
   Cpu,
@@ -95,10 +96,23 @@ function omgEntry(command: string | undefined): string | undefined {
   return COMMANDS[`${words[1]} ${words[2]}`] ?? COMMANDS[words[1] ?? ""];
 }
 
+export interface StepParts {
+  before: string;
+  name: string;
+  dir?: string;
+  after: string;
+}
+
+export interface StepDisplay {
+  icon: IconComponent;
+  label: string;
+  parts?: StepParts;
+}
+
 /** The entry a step stands for: an OhMyGame tool, or `omg` run in the shell. */
 function entryOf(step: ChatStep): string | undefined {
   // MCP tools are named by their command's words (`share_publish` is `omg share publish`).
-  if (step.action === "mcp" && step.server === "ohmygame" && step.name) {
+  if (step.action === "mcp" && (!step.server || step.server === "ohmygame") && step.name) {
     const entry = COMMANDS[step.name.replace(/_/g, " ")] ?? step.name;
     if (ENTRIES[entry]) return entry;
   }
@@ -117,8 +131,18 @@ export const words = (name: string) => {
 
 const targeted = (key: string, target: string | undefined) => (target ? t(`steps.target.${key}.with`, { target }) : t(`steps.target.${key}.without`));
 
+function targetedPath(key: string, target: string | undefined): { label: string; parts?: StepParts } {
+  if (!target) return { label: t(`steps.target.${key}.without`) };
+  const formatted = formatTargetPath(target);
+  const [before = "", after = ""] = t(`steps.target.${key}.with`, { target: "\u0000" }).split("\u0000");
+  return {
+    label: t(`steps.target.${key}.with`, { target }),
+    parts: { before: before.trimEnd(), name: formatted.name, ...(formatted.dir ? { dir: formatted.dir } : {}), after: after.trimStart() },
+  };
+}
+
 /** One step's icon and line, running or done, as OhMyGame's toolPresentation and completedToolPresentation. */
-export function stepLine(tool: Tool): { icon: IconComponent; label: string } {
+export function stepLine(tool: Tool): StepDisplay {
   const step = tool.step;
   if (!step) return { icon: titleIcon(tool.title), label: tool.title };
   const done = tool.status !== "running";
@@ -132,13 +156,13 @@ export function stepLine(tool: Tool): { icon: IconComponent; label: string } {
     case "command":
       return { icon: Terminal, label: target ? t(done ? "steps.ran" : "steps.running", { command: target }) : t(done ? "steps.ranCommand" : "steps.runningCommand") };
     case "edit":
-      return { icon: Pencil, label: targeted(done ? "edited" : "editing", target) };
+      return { icon: Pencil, ...targetedPath(done ? "edited" : "editing", target) };
     case "write":
-      return { icon: done ? Pencil : FileText, label: targeted(done ? "edited" : "writing", target) };
+      return { icon: done ? Pencil : FileText, ...targetedPath(done ? "edited" : "writing", target) };
     case "read":
-      return { icon: FileText, label: targeted(done ? "read" : "reading", target) };
+      return { icon: FileText, ...targetedPath(done ? "read" : "reading", target) };
     case "list":
-      return { icon: FileText, label: targeted(done ? "listed" : "listing", target) };
+      return { icon: FileText, ...targetedPath(done ? "listed" : "listing", target) };
     case "search":
       return { icon: Search, label: targeted(done ? "searched" : "searching", target) };
     case "web_search":
@@ -148,9 +172,10 @@ export function stepLine(tool: Tool): { icon: IconComponent; label: string } {
     case "todo":
       return { icon: ClipboardList, label: t(`steps.tools.updatePlan.${done ? "done" : "running"}`) };
     case "helper":
-      return { icon: Toolbox, label: targeted(done ? "helped" : "helping", target) };
+      return { icon: UsersGroupRounded, label: targeted(done ? "helped" : "helping", target) };
     case "mcp": {
-      const name = step.server === "ohmygame" ? words(step.name ?? "") : t("steps.serverTool", { server: step.server ?? "", tool: words(step.name ?? "") });
+      const toolName = words(step.name ?? "");
+      const name = !step.server || step.server === "ohmygame" ? toolName : t("steps.serverTool", { server: step.server, tool: toolName });
       return { icon: Plug, label: done ? t("steps.used", { tool: name }) : name };
     }
     default: {
@@ -160,15 +185,35 @@ export function stepLine(tool: Tool): { icon: IconComponent; label: string } {
   }
 }
 
-/** The line a run of steps shows while one runs: OhMyGame names file work by its kind, the rest by the step. */
-export function runningLine(tool: Tool): { icon: IconComponent; label: string } {
-  const line = stepLine(tool);
-  const action = tool.step && !entryOf(tool.step) ? tool.step.action : undefined;
-  const group = action === "edit" || action === "write" ? "edit" : action === "read" ? "read" : action === "search" ? "search" : action === "list" ? "list" : action === "web_search" ? "web" : undefined;
-  return group ? { icon: line.icon, label: t(`steps.group.${group}`) } : line;
+/** Merges consecutive completed file steps on the same target so repeated edits to one file stay compact. */
+export function coalesceSteps(steps: Tool[]): { step: Tool; count: number }[] {
+  const out: { step: Tool; count: number }[] = [];
+  for (const step of steps) {
+    const prev = out.at(-1);
+    const kind = step.step?.action;
+    const prevKind = prev?.step.step?.action;
+    const mergeable =
+      prev &&
+      step.status === "done" &&
+      prev.step.status === "done" &&
+      (kind === "edit" || kind === "write" || kind === "read") &&
+      (prevKind === kind || ((prevKind === "edit" || prevKind === "write") && (kind === "edit" || kind === "write"))) &&
+      Boolean(step.step?.target) &&
+      step.step?.target === prev.step.step?.target &&
+      !step.detail &&
+      !prev.step.detail;
+    if (mergeable) {
+      const files = [...new Set([...(prev.step.files ?? []), ...(step.files ?? [])])];
+      prev.step = { ...step, ...(files.length ? { files } : {}) };
+      prev.count++;
+    } else {
+      out.push({ step, count: 1 });
+    }
+  }
+  return out;
 }
 
-/** What a finished run of steps did, as OhMyGame's toolGroupSummary: "Edited files, ran a command". */
+/** What a finished run of steps did, as OhMyGame's toolGroupSummary: "Edited 3 files, ran a command". */
 export function stepsSummary(tools: Tool[]): string {
   if (tools.some((tool) => !tool.step)) return tools.length === 1 ? tools[0]!.title : `${t("chat.steps", { count: tools.length })} · ${tools.at(-1)!.title}`;
   const categories = new Map<string, Tool[]>();
@@ -179,7 +224,7 @@ export function stepsSummary(tools: Tool[]): string {
   const order = (category: string) => ["edit", "read", "command"].indexOf(category) + 1 || 4;
   const phrases = [...categories].sort(([left], [right]) => order(left) - order(right)).map(([category, items]) => phrase(category, items));
   const failed = tools.filter((tool) => tool.status === "failed").length;
-  if (failed) phrases.push(t(failed === 1 ? "steps.summary.actionFailed" : "steps.summary.actionsFailed"));
+  if (failed) phrases.push(t(failed === 1 ? "steps.summary.actionFailed" : "steps.summary.actionsFailed", { count: failed }));
   if (!phrases.length) return t("steps.summary.usedTools");
   const summary = phrases.join(t("steps.summary.separator"));
   return summary[0]!.toUpperCase() + summary.slice(1);
@@ -194,21 +239,24 @@ function categoryOf(step: ChatStep): string {
   if (step.action === "web_search") return "web";
   if (step.action === "web_fetch") return "entry:webFetch";
   if (step.action === "todo") return "entry:updatePlan";
-  return `tool:${step.action === "mcp" ? (step.server === "ohmygame" ? "" : `${step.server}: `) : ""}${step.action === "helper" ? "helper" : words(step.name ?? "")}`;
+  return `tool:${step.action === "mcp" ? (!step.server || step.server === "ohmygame" ? "" : `${step.server}: `) : ""}${step.action === "helper" ? "helper" : words(step.name ?? "")}`;
 }
 
 function phrase(category: string, tools: Tool[]): string {
-  const many = tools.length > 1;
   if (category === "edit") {
-    const files = new Set(tools.map((tool) => tool.step?.target).filter(Boolean));
-    return t((files.size || tools.length) === 1 ? "steps.summary.editedFile" : "steps.summary.editedFiles");
+    const count = new Set(tools.map((tool) => tool.step?.target).filter(Boolean)).size || tools.length;
+    return t(count === 1 ? "steps.summary.editedFile" : "steps.summary.editedFiles", { count });
   }
-  if (category === "read") return t(many ? "steps.summary.readFiles" : "steps.summary.readFile");
-  if (category === "command") return t(many ? "steps.summary.ranCommands" : "steps.summary.ranCommand");
-  if (category === "web") return t(many ? "steps.summary.searchedWebMultiple" : "steps.summary.searchedWeb");
+  if (category === "read") {
+    const targets = new Set(tools.map((tool) => tool.step?.target).filter(Boolean));
+    const count = targets.size || tools.length;
+    return t(count === 1 ? "steps.summary.readFile" : "steps.summary.readFiles", { count });
+  }
+  if (category === "command") return t(tools.length > 1 ? "steps.summary.ranCommands" : "steps.summary.ranCommand", { count: tools.length });
+  if (category === "web") return t(tools.length > 1 ? "steps.summary.searchedWebMultiple" : "steps.summary.searchedWeb", { count: tools.length });
   if (category.startsWith("entry:")) {
     const key = category.slice(6);
-    return lowerFirst(many ? t(`steps.tools.${key}.doneMany`, { count: tools.length }) : t(`steps.tools.${key}.done`));
+    return lowerFirst(tools.length > 1 ? t(`steps.tools.${key}.doneMany`, { count: tools.length }) : t(`steps.tools.${key}.done`));
   }
   if (category === "tool:helper") return lowerFirst(stepLine(tools.at(-1)!).label);
   const name = category.slice(5);

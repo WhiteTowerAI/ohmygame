@@ -530,6 +530,8 @@ class ClaudeSession {
             this.#sink.todos?.(`todos-${this.#sends}`, todoList(block.input?.todos, "content"));
           } else if (block.type === "tool_use" && (block.name === "TaskCreate" || block.name === "TaskUpdate")) {
             this.#pendingTasks.set(block.id, { kind: block.name === "TaskCreate" ? "create" : "update", input: (block.input ?? {}) as Message });
+          } else if (block.type === "tool_use" && (block.name === "TaskList" || block.name === "TaskGet")) {
+            return;
           } else if (block.type === "tool_use" && block.name !== QUESTION_TOOL) {
             if (this.#mode === "plan" && block.name === "Write" && typeof block.input?.file_path === "string" && /\.md$/i.test(block.input.file_path)) {
               this.#pendingPlanWrites.set(block.id, block.input.file_path);

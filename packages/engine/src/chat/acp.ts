@@ -487,7 +487,7 @@ class AcpSession {
     const call: Message = params.toolCall ?? {};
     const known = typeof call.toolCallId === "string" ? this.#tools.get(`${this.#prefix}-${this.#sends}-tool-${call.toolCallId}`) : undefined;
     const merged = mergeTool(known, call);
-    const { title, step } = describe(merged, this.#start.cwd);
+    const { title, step } = describe(merged, this.#start.cwd, this.#start.ohmygameTools?.());
     const kind = String(merged.kind ?? call.kind ?? "");
     // A plan changes nothing.
     if (this.#planning && CHANGES.has(kind)) return select(pick("reject_once", "reject_always"));
@@ -552,8 +552,10 @@ class AcpSession {
         const details = mergeTool(known, update);
         // Structured questions shown via `elicitation/create` are already rendered as a Questions card.
         if (details.name === "ask_question") return;
+        // Internal checklist tools duplicate ACP `plan` updates (which drive the TodoProgress bar).
+        if (isTodoTool(details)) return;
         if (this.#planning && details.path && /\.md$/i.test(details.path)) this.#planFile = details.path;
-        const described = describe(details, this.#start.cwd);
+        const described = describe(details, this.#start.cwd, this.#start.ohmygameTools?.());
         // The reply goes on in an item of its own after any tool start or completion that follows text.
         if (!known || this.#wroteText) {
           this.#segment++;
@@ -604,8 +606,17 @@ function mergeTool(known: ToolDetails | undefined, call: Message): ToolDetails {
   };
 }
 
+const TODO_TOOL_NAMES = new Set(["update_steps", "todo_write", "todowrite", "update_plan", "task_create", "task_update", "task_list", "task_get"]);
+
+/** Internal checklist/plan bookkeeping calls that duplicate ACP `plan` updates and shouldn't clutter the step list. */
+function isTodoTool(call: ToolDetails): boolean {
+  if (call.kind && call.kind !== "other" && call.kind !== "plan") return false;
+  const normalize = (value: string | undefined) => value?.trim().toLowerCase().replace(/[\s-]+/g, "_");
+  return TODO_TOOL_NAMES.has(normalize(call.name) ?? "") || TODO_TOOL_NAMES.has(normalize(call.title) ?? "");
+}
+
 /** A tool call as a chat shows it: the agent's own title, and what kind of step it is. */
-function describe(call: ToolDetails, cwd: string): { title: string; step: ChatStep } {
+function describe(call: ToolDetails, cwd: string, ohmygameTools?: ReadonlySet<string>): { title: string; step: ChatStep } {
   const suppliedTitle = nonEmpty(call.title);
   const title = suppliedTitle?.slice(0, 200) ?? "Used a tool";
   const where = call.path !== undefined ? relativePath(cwd, call.path) || "." : undefined;
@@ -614,6 +625,16 @@ function describe(call: ToolDetails, cwd: string): { title: string; step: ChatSt
   if (mcpTitle || mcpName) {
     const source = mcpTitle ? title : call.name!;
     return { title, step: { action: "mcp", server: "ohmygame", name: source.replace(/^.*?ohmygame(?:__|_|\.|\/|:)/, "").split(/[\s(]/)[0] } };
+  }
+  if (!call.command) {
+    const parsed = parseMcpTool(suppliedTitle, call.name);
+    if (parsed.tool && (parsed.explicitMcp || (parsed.server && (!call.kind || call.kind === "other" || call.kind === "execute")))) {
+      const server =
+        parsed.server?.toLowerCase() === "ohmygame" || isOhMyGameMcpTool(suppliedTitle, call.name, call.command, ohmygameTools)
+          ? "ohmygame"
+          : parsed.server;
+      return { title, step: { action: "mcp", ...(server ? { server } : {}), name: parsed.tool } };
+    }
   }
   const action: ChatStep["action"] = ({ read: "read", edit: "edit", delete: "edit", move: "edit", search: "search", execute: "command", fetch: "web_fetch", think: "other" } as Record<string, ChatStep["action"]>)[String(call.kind)] ?? "other";
   const target =

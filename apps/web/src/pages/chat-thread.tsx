@@ -11,7 +11,7 @@ import { copyText } from "../clipboard.ts";
 import { ChangeCounts, DiffHunks, type FileDiff } from "../diff-view.tsx";
 import { language, t } from "../i18n.ts";
 import { ArrowLeft, ArrowLeftRight, ArrowRight, Box, ChatSquare, Check, ChevronRight, ClipboardList, Copy, DangerCircle, FilePlus, FileText, Film, GitBranch, type IconComponent, InfoCircle, Layers3, Music2, Skill as SkillMark, MousePointer2, Pencil, RefreshCw, RotateCcw, Terminal, Trash2, X } from "../icons.ts";
-import { runningLine, stepLine, stepsSummary, type Tool, words } from "./steps.ts";
+import { coalesceSteps, stepLine, type StepParts, stepsSummary, type Tool, words } from "./steps.ts";
 import { Markdown } from "../markdown.tsx";
 import { Button, Input } from "../ui/index.ts";
 import { boardName } from "./canvas-boards.tsx";
@@ -20,7 +20,7 @@ import { focusLabel, CARRY_OUT_PLAN, renderMentions } from "./chat-composer.tsx"
 
 /** The chat's turns; what a chat went back from is left out, shown folded where it went back (`rewound`). */
 function chatTurns(items: ChatItem[], folded: Set<string>) {
-  return turnsOf(group(items.filter((item) => !folded.has(item.id) && !waitsForAnswer(item))));
+  return turnsOf(group(items.filter((item) => item.kind !== "todos" && !folded.has(item.id) && !waitsForAnswer(item))));
 }
 
 /** A question still waiting: it shows above the composer, not in the chat. */
@@ -265,10 +265,11 @@ export function Thread({ state, onOpenFile }: { state: ChatState; onOpenFile?: (
       )}
     </div>
   );
-  // `live`: in the running turn, steps show what they made under them; a finished turn shows it under its summary.
-  const entry = (item: Entry, thinking = false, live = false) =>
+  // `live`: in the running turn, steps show what they made under them; `flat`: inside an already-collapsed turn work block,
+  // steps list directly without a redundant second accordion wrapper.
+  const entry = (item: Entry, live = false, flat = false) =>
     Array.isArray(item) ? (
-      <Steps key={item[0]!.id} steps={item} thinking={thinking} made={live} root={state.root} onOpenFile={onOpenFile} />
+      <Steps key={item[0]!.id} steps={item} made={live} flat={flat} root={state.root} onOpenFile={onOpenFile} />
     ) : item.kind === "agent" ? (
       <div key={item.id} className="assistant-message">
         <Markdown text={item.text} root={state.root} onFile={onOpenFile} />
@@ -345,9 +346,8 @@ export function Thread({ state, onOpenFile }: { state: ChatState; onOpenFile?: (
                       {!waiting && <Working since={since} started={turn.entries.length > 0} />}
                       {turn.entries.length > 0 && (
                         <div className="active-work-items">
-                          {/* Quiet after steps: their line says so; after anything else, a line of its own. */}
-                          {turn.entries.map((each, at) => entry(each, quiet && at === turn.entries.length - 1, true))}
-                          {quiet && !Array.isArray(lastEntry) && (
+                          {turn.entries.map((each) => entry(each, true))}
+                          {quiet && (
                             <div className="thinking-activity" role="status">
                               <Shimmer text={t("chat.thinking")} />
                             </div>
@@ -362,7 +362,9 @@ export function Thread({ state, onOpenFile }: { state: ChatState; onOpenFile?: (
               const { work, final, footer } = splitTurn(turn.entries);
               const stopped = turn.entries.some((each) => !Array.isArray(each) && each.kind === "note" && each.about === "stopped");
               const took = duration(since, lastAt(turn.entries));
-              const made = [...new Set(work.flatMap((each) => (Array.isArray(each) ? each.flatMap((step) => step.files ?? []) : [])))];
+              const workTools = work.flatMap((each) => (Array.isArray(each) ? each : []));
+              const workSummary = workTools.length ? stepsSummary(workTools) : undefined;
+              const made = [...new Set(workTools.flatMap((step) => step.files ?? []))];
               return (
                 <article key={key} className="agent-turn">
                   {turn.user && userMessage(turn.user)}
@@ -372,17 +374,31 @@ export function Thread({ state, onOpenFile }: { state: ChatState; onOpenFile?: (
                   ) : work.length > 0 && !final.length ? (
                     <section className="work-activity work-activity-stopped">
                       <div className="work-summary work-summary-stopped">
-                        <span>{t(stopped ? "chat.stoppedAfter" : "chat.workedFor", { duration: took })}</span>
+                        <span className="work-summary-label">
+                          <span className="work-summary-duration">{t(stopped ? "chat.stoppedAfter" : "chat.workedFor", { duration: took })}</span>
+                          {workSummary ? (
+                            <span className="work-summary-meta" title={workSummary}>
+                              · {workSummary}
+                            </span>
+                          ) : null}
+                        </span>
                       </div>
-                      <div className="work-items">{work.map((each) => entry(each))}</div>
+                      <div className="work-items">{work.map((each) => entry(each, false, workTools.length <= 8))}</div>
                     </section>
                   ) : work.length > 0 && (
                     <details className="work-activity">
                       <summary className="work-summary">
-                        <span>{t(stopped ? "chat.stoppedAfter" : "chat.workedFor", { duration: took })}</span>
+                        <span className="work-summary-label">
+                          <span className="work-summary-duration">{t(stopped ? "chat.stoppedAfter" : "chat.workedFor", { duration: took })}</span>
+                          {workSummary ? (
+                            <span className="work-summary-meta" title={workSummary}>
+                              · {workSummary}
+                            </span>
+                          ) : null}
+                        </span>
                         <ChevronRight className="work-chevron" size="sm" />
                       </summary>
-                      <div className="work-items">{work.map((each) => entry(each))}</div>
+                      <div className="work-items">{work.map((each) => entry(each, false, true))}</div>
                     </details>
                   )}
                   {made.length > 0 && <StepFiles files={made} root={state.root} onOpenFile={onOpenFile} />}
@@ -819,23 +835,43 @@ function ChangedFile({ item, checkpoint, root, file, load }: { item: string; che
   );
 }
 
-/** Tool calls in a row, folded into one line as OhMyGame does: the one running, or what they did together. */
+/** Formats a step line so file basenames stay sharp while long directories truncate quietly. */
+function StepLabel({ label, parts, count = 1 }: { label: string; parts?: StepParts; count?: number }) {
+  return (
+    <span className={`tool-label${parts || count > 1 ? " tool-label-structured" : ""}`} title={label}>
+      {parts ? (
+        <>
+          {parts.before ? <span className="tool-verb">{parts.before}</span> : null}
+          <span className="tool-target-name">{parts.name}</span>
+          {parts.dir ? <span className="tool-target-dir">{parts.dir}</span> : null}
+          {parts.after ? <span className="tool-verb">{parts.after}</span> : null}
+        </>
+      ) : count > 1 ? (
+        <span className="tool-label-text">{label}</span>
+      ) : (
+        label
+      )}
+      {count > 1 ? <span className="tool-count">×{count}</span> : null}
+    </span>
+  );
+}
+
+/** Tool calls in a row, folded into one line while live or listed cleanly inside an expanded turn work block. */
 /** `made`: under the line, what they made (pictures, models, sounds, videos), in sight without opening it. */
-function Steps({ steps, thinking = false, made: showMade, root, onOpenFile }: { steps: Tool[]; thinking?: boolean; made: boolean; root: string; onOpenFile?: (file: string) => void }) {
+function Steps({ steps, made: showMade, flat = false, root, onOpenFile }: { steps: Tool[]; made: boolean; flat?: boolean; root: string; onOpenFile?: (file: string) => void }) {
+  const merged = coalesceSteps(steps);
   const running = steps.findLast((step) => step.status === "running");
-  const shown = running ? runningLine(running) : undefined;
-  const label = thinking ? t("chat.thinking") : (shown?.label ?? stepsSummary(steps));
+  const shown = running ? stepLine(running) : undefined;
+  const label = shown?.label ?? stepsSummary(steps);
   const Icon = shown?.icon ?? stepLine(steps.at(-1)!).icon;
   const made = [...new Set(steps.flatMap((step) => step.files ?? []))];
-  const rows = steps.map((step) => {
-    const { icon: StepIcon, label: line } = stepLine(step);
+  const rows = merged.map(({ step, count }) => {
+    const { icon: StepIcon, label: line, parts } = stepLine(step);
     const opens = stepDetails(step, onOpenFile);
     const row = (
       <div className={`tool-activity tool-row timeline-activity tool-${step.status === "done" ? "completed" : step.status === "running" ? "inProgress" : "failed"}${opens ? " tool-row-expandable" : ""}`}>
         <StepIcon size={13} aria-hidden="true" />
-        <span className="tool-label" title={line}>
-          {line}
-        </span>
+        <StepLabel label={line} parts={parts} count={count} />
         {opens ? <ChevronRight className="tool-detail-chevron" size="xs" aria-hidden="true" /> : null}
         <span className="tool-result" aria-label={step.status}>
           {step.status === "failed" ? <X size="xs" /> : null}
@@ -853,14 +889,14 @@ function Steps({ steps, thinking = false, made: showMade, root, onOpenFile }: { 
   });
   return (
     <>
-      {/* One finished step needs no group: its summary would only say the same line again. */}
-      {steps.length === 1 && !running && !thinking ? (
-        rows
+      {/* Inside an already-collapsed turn block, or for a single finished step, list rows directly without double-nesting. */}
+      {flat || (merged.length === 1 && !running) ? (
+        <div className="tool-flat-list">{rows}</div>
       ) : (
         <details className="tool-activity-group">
-          <summary className={`tool-group-summary${thinking ? " tool-group-summary-thinking" : ""}`}>
-            {!thinking && <Icon size={13} aria-hidden="true" />}
-            <Shimmer text={label} active={Boolean(running) || thinking} className="tool-label" title={label} role={thinking ? "status" : undefined} />
+          <summary className="tool-group-summary">
+            <Icon size={13} aria-hidden="true" />
+            <Shimmer text={shown?.parts ? [shown.parts.before, shown.parts.name, shown.parts.after].filter(Boolean).join(" ") : label} active={Boolean(running)} className="tool-label" title={label} />
             <ChevronRight className="tool-group-chevron" size="sm" aria-hidden="true" />
           </summary>
           <div className="tool-group-items">{rows}</div>
@@ -874,7 +910,7 @@ function Steps({ steps, thinking = false, made: showMade, root, onOpenFile }: { 
 /** What a step did, as fits its kind: the command and its output, the file it worked on, the page or search, the entry. */
 function stepDetails(step: Tool, onOpenFile?: (file: string) => void): ReactNode {
   const { action, target, server, name } = step.step ?? {};
-  // One path in the project: the file opens; several, or outside it, they are said.
+  // One path in the project: the file opens; outside-project paths without output need no empty disclosure drawer.
   const file = target && (action === "read" || action === "write" || action === "edit") && !target.includes(", ") && !target.startsWith("/") && !target.startsWith("..") ? target : undefined;
   const head =
     action === "command" && target ? (
@@ -894,12 +930,12 @@ function stepDetails(step: Tool, onOpenFile?: (file: string) => void): ReactNode
         <span className="tool-detail-label">{t("chat.searchedFor")}</span>
         <span className="tool-detail-link">{target}</span>
       </div>
-    ) : action === "mcp" && server && name ? (
+    ) : action === "helper" && target ? (
+      <span className="tool-detail-link">{target}</span>
+    ) : action === "mcp" && server && name && step.detail ? (
       <span className="tool-detail-label">
         {server} · {name}
       </span>
-    ) : target && action !== "todo" && action !== "helper" ? (
-      <span className="tool-detail-link">{target}</span>
     ) : null;
   if (!head && !step.detail) return null;
   return (
@@ -1271,7 +1307,14 @@ function Working({ since, started }: { since?: string; started: boolean }) {
   const now = useNow(started);
   return (
     <div className="work-summary work-summary-active">
-      {started ? <span>{t("chat.workingFor", { duration: duration(since, now) })}</span> : <Shimmer text={t("chat.thinking")} role="status" />}
+      {started ? (
+        <span className="work-summary-label">
+          <span className="work-live-dot" aria-hidden="true" />
+          <span className="work-summary-duration">{t("chat.workingFor", { duration: duration(since, now) })}</span>
+        </span>
+      ) : (
+        <Shimmer text={t("chat.thinking")} role="status" />
+      )}
     </div>
   );
 }

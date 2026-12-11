@@ -1388,7 +1388,9 @@ describe("ACP agent", () => {
     expect(toolItems.map((item) => item.step)).toEqual([
       { action: "command", target: "python3 - <<'EOF' print(1) EOF" },
       { action: "command", target: "npm test" },
-      { action: "other", name: "update_steps" },
+      { action: "other", name: "custom_helper" },
+      { action: "mcp", server: "ohmygame", name: "test_slow" },
+      { action: "mcp", server: "github", name: "create_issue" },
       { action: "other", name: "Plan layout" },
       { action: "other" },
       { action: "search", target: "playerSpeed" },
@@ -1426,6 +1428,7 @@ describe("ACP agent", () => {
     // OhMyGame catalog MCP tools auto-bypass agent permission prompts without sticking as allow_always.
     const omgMcp = await send("mcp-omg please");
     expect(omgMcp.items.filter((item) => item.kind === "confirm")).toEqual([]);
+    expect(omgMcp.items.find((item) => item.kind === "tool")?.step).toEqual({ action: "mcp", server: "ohmygame", name: "test_slow" });
     expect(texts(omgMcp.items).at(-1)).toBe("agent:Told: once");
 
     const refused = await sendAndAsk("run the cleanup");

@@ -6947,11 +6947,54 @@ summary.work-summary:hover {
   background: var(--color-hover);
 }
 .work-summary-active {
+  grid-template-columns: minmax(0, auto);
   cursor: default;
 }
 .work-summary-stopped {
   grid-template-columns: minmax(0, 1fr);
   cursor: default;
+}
+.work-summary-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  overflow: hidden;
+}
+.work-summary-duration {
+  flex-shrink: 0;
+}
+.work-summary-meta {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--color-text-tertiary);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.work-live-dot {
+  flex: none;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--color-accent);
+  animation: work-live-pulse 1.8s ease-in-out infinite;
+}
+@keyframes work-live-pulse {
+  0%,
+  100% {
+    opacity: 0.45;
+    transform: scale(0.85);
+  }
+  50% {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .work-live-dot {
+    animation: none;
+    opacity: 0.85;
+  }
 }
 
 .work-summary::-webkit-details-marker {
@@ -7311,6 +7354,53 @@ summary.work-summary:hover {
   transition: color 120ms ease;
   white-space: nowrap;
 }
+.tool-label-structured {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 4px;
+  min-width: 0;
+}
+.tool-label-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.tool-verb {
+  flex-shrink: 0;
+}
+.tool-target-name {
+  flex-shrink: 0;
+  max-width: 70%;
+  overflow: hidden;
+  color: var(--color-text);
+  font-weight: var(--weight-medium);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.tool-target-dir {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--color-text-tertiary);
+  font-size: var(--text-xs);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.tool-count {
+  flex-shrink: 0;
+  padding: 0 5px;
+  border-radius: var(--radius-pill);
+  background: var(--color-fill);
+  color: var(--color-text-tertiary);
+  font-size: 10px;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.5;
+}
+.tool-flat-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
 .tool-result {
   display: grid;
   place-items: center;
@@ -7337,9 +7427,6 @@ summary.work-summary:hover {
   color: var(--color-text-secondary);
   cursor: pointer;
   list-style: none;
-}
-.tool-group-summary-thinking {
-  grid-template-columns: minmax(0, auto) 14px;
 }
 .tool-group-summary::-webkit-details-marker {
   display: none;
