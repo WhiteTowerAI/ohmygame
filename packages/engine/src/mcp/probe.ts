@@ -293,6 +293,7 @@ interface PendingAuth {
   timer: NodeJS.Timeout;
   abort: AbortController;
   completed?: boolean;
+  exchanging?: boolean;
   error?: string;
   onAuthorized: (accessToken: string) => void;
 }
@@ -454,7 +455,14 @@ export class McpOAuth {
     const abort = new AbortController();
 
     const server = createServer((req, res) => {
-      const reqUrl = new URL(req.url ?? "/", "http://127.0.0.1");
+      let reqUrl: URL;
+      try {
+        reqUrl = new URL(req.url ?? "/", "http://127.0.0.1");
+      } catch {
+        res.writeHead(400);
+        res.end();
+        return;
+      }
       if (reqUrl.pathname !== "/callback") {
         res.writeHead(404);
         res.end();
@@ -466,6 +474,16 @@ export class McpOAuth {
         res.end("<!doctype html><title>OhMyGame</title><p>Authorization is no longer active. Return to OhMyGame and try again.</p>");
         return;
       }
+      if (active.completed) {
+        res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
+        res.end("<!doctype html><title>OhMyGame</title><p>Authorization complete. You can close this tab and return to OhMyGame.</p>");
+        return;
+      }
+      if (active.exchanging) {
+        res.writeHead(409, { "Content-Type": "text/html; charset=utf-8" });
+        res.end("<!doctype html><title>OhMyGame</title><p>Authorization is already being completed. Return to OhMyGame.</p>");
+        return;
+      }
       const returnedState = reqUrl.searchParams.get("state");
       const code = reqUrl.searchParams.get("code");
       const error = reqUrl.searchParams.get("error_description") ?? reqUrl.searchParams.get("error");
@@ -475,6 +493,7 @@ export class McpOAuth {
         res.end("<!doctype html><title>OhMyGame</title><p>Authorization failed. You can close this tab and try again in OhMyGame.</p>");
         return;
       }
+      active.exchanging = true;
       void exchangeCode(active, code, active.abort.signal)
         .then((token) => {
           if (this.#pending.get(name) !== active || active.abort.signal.aborted) {
@@ -484,12 +503,14 @@ export class McpOAuth {
           }
           active.onAuthorized(token);
           active.completed = true;
+          active.exchanging = false;
           active.error = undefined;
           res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
           res.end("<!doctype html><title>OhMyGame</title><p>Authorization complete. You can close this tab and return to OhMyGame.</p>");
           server.close();
         })
         .catch((cause) => {
+          active.exchanging = false;
           if (this.#pending.get(name) === active) active.error = cause instanceof Error ? cause.message : String(cause);
           res.writeHead(500, { "Content-Type": "text/html; charset=utf-8" });
           res.end("<!doctype html><title>OhMyGame</title><p>Could not complete authorization. Return to OhMyGame for details.</p>");

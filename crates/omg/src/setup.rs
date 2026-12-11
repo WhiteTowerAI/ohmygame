@@ -61,28 +61,13 @@ pub fn run(out: &Output, args: &[String]) -> Result<Exit, CliError> {
     Ok(Exit::Ok)
 }
 
-/// Whether the agent's program is where the engine looks for it (`findProgram` in the engine's chat/driver.ts):
-/// its OMG_ setting, the PATH, then the folders installers use.
+/// Whether the agent's program is where the engine looks for it (`engine::find_agent`).
 fn agent_installed(agent: &str, home: &Path) -> bool {
-    let name = if agent == "claude" { "claude" } else { "codex" };
-    if let Some(chosen) = std::env::var_os(if agent == "claude" { "OMG_CLAUDE" } else { "OMG_CODEX" }) {
-        return crate::engine::program_file(Path::new(&chosen)).is_some();
-    }
-    let mut folders: Vec<PathBuf> = std::env::var_os("PATH").map(|path| std::env::split_paths(&path).collect()).unwrap_or_default();
-    folders.push(home.join(".local/bin"));
-    if agent == "claude" {
-        folders.push(home.join(".claude/local"));
-    }
-    folders.extend(["/opt/homebrew/bin", "/usr/local/bin"].map(PathBuf::from));
-    let names: &[String] = &if cfg!(windows) { vec![format!("{name}.exe"), format!("{name}.cmd"), name.to_owned()] } else { vec![name.to_owned()] };
-    folders.iter().any(|folder| names.iter().any(|file| folder.join(file).is_file()))
+    crate::engine::find_agent(agent, home).is_some()
 }
 
 fn home_dir() -> Result<PathBuf, CliError> {
-    std::env::var_os("HOME")
-        .or_else(|| std::env::var_os("USERPROFILE"))
-        .map(PathBuf::from)
-        .ok_or_else(|| CliError::new(Exit::Failed, "Could not find your home folder"))
+    crate::engine::user_dir().ok_or_else(|| CliError::new(Exit::Failed, "Could not find your home folder"))
 }
 
 fn write(file: &Path, text: &str) -> Result<(), CliError> {

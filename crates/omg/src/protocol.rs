@@ -27,6 +27,8 @@ pub struct Endpoint {
 pub struct Catalog {
     #[serde(rename = "protocolVersion")]
     pub protocol_version: u64,
+    #[serde(rename = "engineVersion", default)]
+    pub engine_version: String,
     pub entries: Vec<Entry>,
 }
 

@@ -318,6 +318,7 @@ jobs:
             crates/omg
             apps/desktop
       - run: bun install --frozen-lockfile
+      - run: cargo test --manifest-path apps/desktop/Cargo.toml
       - run: bun run package --out "$RUNNER_TEMP/package"
       - name: Launch a copy outside the mounted disk image
         run: |

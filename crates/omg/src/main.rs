@@ -172,7 +172,7 @@ fn catalog_for(start: bool, home: &Path, has: impl Fn(&Catalog) -> bool) -> Resu
 
 fn load_cached(home: &Path) -> Option<Catalog> {
     let text = fs::read_to_string(home.join(CATALOG_FILE)).ok()?;
-    serde_json::from_str::<Catalog>(&text).ok().filter(|catalog| catalog.protocol_version == PROTOCOL_VERSION)
+    serde_json::from_str::<Catalog>(&text).ok().filter(|catalog| catalog.protocol_version == PROTOCOL_VERSION && catalog.engine_version == VERSION)
 }
 
 fn write_cache(home: &Path, value: &Value) -> std::io::Result<()> {
@@ -341,7 +341,12 @@ fn schema(out: &Output, globals: &Globals, home: &Path, words: &[String]) -> Res
         entry["name"].as_str() == Some(words[0].as_str())
             || entry["command"].as_array().map(|command| command.iter().map(|word| word.as_str().unwrap_or("")).eq(words.iter().map(String::as_str))).unwrap_or(false)
     };
-    let raw = || fs::read_to_string(home.join(CATALOG_FILE)).ok().and_then(|text| serde_json::from_str::<Value>(&text).ok());
+    let raw = || {
+        fs::read_to_string(home.join(CATALOG_FILE))
+            .ok()
+            .and_then(|text| serde_json::from_str::<Value>(&text).ok())
+            .filter(|value| value["protocolVersion"].as_u64() == Some(PROTOCOL_VERSION) && value["engineVersion"].as_str() == Some(VERSION))
+    };
     let mut value = raw();
     if !value.as_ref().map(|value| value["entries"].as_array().into_iter().flatten().any(matches)).unwrap_or(false) {
         catalog_for(!globals.no_start, home, |_| false)?;
@@ -380,5 +385,18 @@ mod tests {
         for builtin in ["setup", "mcp", "serve", "completion", "job", "schema", "call"] {
             assert_eq!(run(vec![builtin.into(), "--help".into()]), Exit::Ok, "expected Exit::Ok for `omg {builtin} --help`");
         }
+    }
+
+    #[test]
+    fn load_cached_rejects_mismatched_engine_version() {
+        let dir = env::temp_dir().join(format!("omg-catalog-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let file = dir.join(CATALOG_FILE);
+        fs::write(&file, format!(r#"{{"protocolVersion":{PROTOCOL_VERSION},"engineVersion":"0.0.0-old","entries":[]}}"#)).unwrap();
+        assert!(load_cached(&dir).is_none());
+        fs::write(&file, format!(r#"{{"protocolVersion":{PROTOCOL_VERSION},"engineVersion":"{VERSION}","entries":[]}}"#)).unwrap();
+        assert!(load_cached(&dir).is_some());
+        let _ = fs::remove_dir_all(&dir);
     }
 }

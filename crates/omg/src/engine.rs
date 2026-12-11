@@ -28,7 +28,7 @@ pub fn home() -> PathBuf {
 }
 
 /// The person's own folder: `HOME`, or `USERPROFILE` on Windows.
-fn user_dir() -> Option<PathBuf> {
+pub fn user_dir() -> Option<PathBuf> {
     env::var_os("HOME").or_else(|| env::var_os("USERPROFILE")).filter(|value| !value.is_empty()).map(PathBuf::from)
 }
 
@@ -50,7 +50,7 @@ fn read_endpoint(home: &Path) -> Option<Endpoint> {
     serde_json::from_str::<Endpoint>(&text).ok().filter(|endpoint| endpoint.protocol_version == PROTOCOL_VERSION)
 }
 
-fn healthy(endpoint: &Endpoint) -> bool {
+pub fn healthy(endpoint: &Endpoint) -> bool {
     let agent = ureq::AgentBuilder::new().timeout(Duration::from_millis(800)).build();
     agent.get(&format!("{}/v1/health", endpoint.url)).call().map(|response| response.status() == 200).unwrap_or(false)
 }
@@ -110,6 +110,22 @@ pub fn program_file(path: &Path) -> Option<PathBuf> {
         return None;
     }
     ["exe", "cmd", "bat", "com"].iter().map(|extension| path.with_extension(extension)).find(|file| file.is_file())
+}
+
+/// Where an agent's program is (`findProgram` in the engine's chat/driver.ts):
+/// its `OMG_` setting, the PATH, then the folders installers use.
+pub fn find_agent(agent: &str, home: &Path) -> Option<PathBuf> {
+    let (setting, name) = if agent == "claude" { ("OMG_CLAUDE", "claude") } else { ("OMG_CODEX", "codex") };
+    if let Some(chosen) = env::var_os(setting).filter(|value| !value.is_empty()) {
+        return program_file(Path::new(&chosen));
+    }
+    let mut folders: Vec<PathBuf> = env::var_os("PATH").map(|path| env::split_paths(&path).collect()).unwrap_or_default();
+    folders.push(home.join(".local/bin"));
+    if agent == "claude" {
+        folders.push(home.join(".claude/local"));
+    }
+    folders.extend(["/opt/homebrew/bin", "/usr/local/bin"].map(PathBuf::from));
+    folders.into_iter().find_map(|folder| program_file(&folder.join(name)))
 }
 
 /// A file of the installed package (`bin/omg` + `lib/omg/...`, or a self-contained macOS `.app` bundle), found from

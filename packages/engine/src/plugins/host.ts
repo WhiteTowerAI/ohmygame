@@ -137,12 +137,17 @@ export function pluginHost({ home, catalog, ask, readKeys, allowsAi, ownEntries 
     return { entry, ...(ask ? { ask } : {}) };
   };
 
+  const MAX_CALL_DEPTH = 8;
+  const callDepth = new WeakMap<CallContext, number>();
+
   /**
    * `host.call` from a plugin's entry (mayCall). What runs in a project runs in the one the plugin's entry runs in.
    * Anything the person must say yes to, or that asks first as installing does, waits for them in the chat the call
    * came from, and outside a chat is refused.
    */
   const hostCall = async (name: string, manifest: Manifest, caller: Risk, wanted: string, given: unknown, context: CallContext, project: string | undefined): Promise<CallResult> => {
+    const depth = callDepth.get(context) ?? 0;
+    if (depth >= MAX_CALL_DEPTH) throw new EngineError("invalid_input", `host.call: call depth exceeded (${MAX_CALL_DEPTH}); check for recursive plugin calls`);
     const { entry, ask: why } = mayCall(name, manifest, wanted, () => caller, "host.call");
     const { scope, command } = entry.descriptor;
     if (context.chat && entry.descriptor.agents === false && entry.descriptor.risk !== "read")
@@ -151,6 +156,7 @@ export function pluginHost({ home, catalog, ask, readKeys, allowsAi, ownEntries 
     const input = Default(entry.schema, given ?? {});
     catalog.validate(entry, input);
     const inner: CallContext = { home, ...(project ? { cwd: project } : context.cwd ? { cwd: context.cwd } : {}), ...(context.chat ? { chat: context.chat } : {}), signal: context.signal, progress: context.progress };
+    callDepth.set(inner, depth + 1);
     if (why === "ai" && !context.chat)
       throw new EngineError("invalid_input", `${name} wanted to run omg ${command.join(" ")}, which has your agent answer or work; let ${name} use your AI first (omg plugin ai ${name} --allow, or on its page in Plugins).`, { next: `omg plugin ai ${name} --allow` });
     if (context.chat) await askFirst(entry, input, { ...inner, chat: context.chat }, { ask, always: why !== undefined, asker: manifest.displayName ? wordsIn(manifest.displayName) : name, progress: context.progress });

@@ -668,6 +668,8 @@ describe("host.call", () => {
       run: async (input, host) => { const result = await host.call(input.entry, input.with ?? {}); return { text: "got " + result.text }; } },
     { name: "spend", summary: "Spends, as it says", risk: "paid", scope: "project", input: { type: "object", properties: {} },
       run: async (_, host) => "got " + (await host.call("probe_spend")).text },
+    { name: "loop", summary: "Calls itself", risk: "read", scope: "project", input: { type: "object", properties: {} },
+      run: async (_, host) => host.call("caller_loop", {}) },
   ];`;
   /** Runs caller_call as an agent in chat c1 would, or (without a chat) as the person. */
   const call = async (entry: string, input: Record<string, unknown> = {}, chat?: string) => {
@@ -712,6 +714,8 @@ describe("host.call", () => {
     asked = [];
     expect((await client().run("caller_spend", {})).text).toBe("got spend hi in the project");
     expect(asked).toEqual([]);
+    // Recursive host.call stops at the depth cap instead of looping indefinitely.
+    expect(await call("caller_loop")).toContain("call depth exceeded");
   });
 
   test("a manifest's uses must be entry names", async () => {

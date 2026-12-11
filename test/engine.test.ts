@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
@@ -472,5 +472,27 @@ describe("reliability and boundary hardening", () => {
       body: JSON.stringify({}),
     });
     expect(allowed.status).toBe(200);
+  });
+
+  test("startEngine releases the lock when a module throws during startup", async () => {
+    const badHome = realpathSync(mkdtempSync(path.join(os.tmpdir(), "omg-engine-fail-")));
+    try {
+      await expect(
+        startEngine({
+          home: badHome,
+          modules: [
+            () => {
+              throw new Error("module boom");
+            },
+          ],
+        }),
+      ).rejects.toThrow("module boom");
+      expect(existsSync(path.join(badHome, "run/engine.lock"))).toBe(false);
+      expect(existsSync(path.join(badHome, "run/endpoint.json"))).toBe(false);
+      const recovered = await startEngine({ home: badHome });
+      await recovered.close();
+    } finally {
+      rmSync(badHome, { recursive: true, force: true, maxRetries: 20 });
+    }
   });
 });
