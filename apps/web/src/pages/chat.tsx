@@ -712,7 +712,7 @@ export function ChatPane({ state, input, onOpenFile }: { state: ChatState; input
     const list = timeline.current;
     if (!element || !slot) return;
     const updateLift = () => {
-      setLift(Math.max(0, element.getBoundingClientRect().bottom - slot.getBoundingClientRect().top));
+      setLift(slot.offsetHeight);
     };
     const sizes = new ResizeObserver(() => {
       if (following.current) {
@@ -784,9 +784,9 @@ export function ChatPane({ state, input, onOpenFile }: { state: ChatState; input
           ) : null}
           {failed && <Event icon={DangerCircle} error wrap text={failed} />}
         </div>
-        <div ref={inputRef} className="chat-input">
-          {input}
-        </div>
+      </div>
+      <div ref={inputRef} className="chat-input">
+        {input}
       </div>
       {showLatest ? (
         <Button
