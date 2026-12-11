@@ -121,7 +121,7 @@ export function ProjectSkillsDialog({ project, onClose }: { project: Project; on
         </div>
       }
     >
-      <div className="project-skills-body scroll-on-hover">
+      <div className="project-skills-body">
         {failed ? <Alert tone="danger" title={failed} /> : null}
         {!skills && !failed ? <Loading /> : null}
         {skills && !own.length && !shared.length && !bundled.length ? <Empty title={t("skills.none")} /> : null}

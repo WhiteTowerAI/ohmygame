@@ -3,6 +3,7 @@
   z-index: var(--z-popover);
   max-height: min(420px, calc(100vh - 16px));
   overflow: auto;
+  overscroll-behavior: contain;
   padding: var(--space-1);
   border-radius: var(--radius-lg);
   background: var(--color-surface-raised);
@@ -245,6 +246,7 @@
   min-height: 0;
   padding: var(--space-2) var(--dialog-inset) var(--space-4);
   overflow: auto;
+  overscroll-behavior: contain;
 }
 
 .ui-dialog-footer {
@@ -290,6 +292,7 @@
   min-height: 0;
   padding: var(--space-2) var(--dialog-inset) var(--dialog-inset);
   overflow: auto;
+  overscroll-behavior: contain;
 }
 
 /* toast */
@@ -407,6 +410,7 @@
 
 .ui-command-list {
   overflow: auto;
+  overscroll-behavior: contain;
   padding: var(--space-1) var(--space-2) var(--space-2);
 }
 
