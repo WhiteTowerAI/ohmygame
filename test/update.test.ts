@@ -126,14 +126,17 @@ describe("applying an update", () => {
 
   test("Windows NSIS update arguments keep /D= last and unquoted and toggle post-update restart", () => {
     expect(setupName("0.2.0")).toBe("OhMyGame-0.2.0-win-x64-setup.exe");
-    expect(setupUpdateArgs("C:\\Users\\demo\\AppData\\Local\\OhMyGame", { afterPid: 4242, restart: true })).toEqual([
+    const withRestart = setupUpdateArgs("C:\\Users\\demo\\AppData\\Local\\OhMyGame", { afterPid: 4242, restart: true });
+    expect(withRestart).toEqual([
       "/S",
       "/UPDATE",
       "/NS",
       "/AFTER=4242",
-      "/RESTART",
+      "/OMG_RESTART",
       "/D=C:\\Users\\demo\\AppData\\Local\\OhMyGame",
     ]);
+    // NSIS GetOptions prefix-matches Tauri's built-in /R flag; never emit a /R* flag.
+    expect(withRestart.some((arg) => arg.toUpperCase().startsWith("/R"))).toBe(false);
     expect(setupUpdateArgs("C:\\Users\\demo\\AppData\\Local\\OhMyGame", { afterPid: 4242, restart: false })).toEqual([
       "/S",
       "/UPDATE",

@@ -86,10 +86,11 @@ Var OmgDesktopWasRunning
   ${EndIf}
 
   ; Silent update restart: reopen desktop app if it was running, else restart engine for CLI/browser users.
+  ; Uses /OMG_RESTART (not /R*) because Tauri's .onInstSuccess checks ${GetOptions} "/R" via prefix match.
   ${If} ${Silent}
     ${GetParameters} $R0
     ClearErrors
-    ${GetOptions} $R0 "/RESTART" $0
+    ${GetOptions} $R0 "/OMG_RESTART" $0
     ${IfNot} ${Errors}
       ${If} $OmgDesktopWasRunning == "1"
         nsis_tauri_utils::RunAsUser "$INSTDIR\${MAINBINARYNAME}.exe" ""

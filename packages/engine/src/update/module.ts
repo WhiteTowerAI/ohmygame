@@ -54,9 +54,9 @@ export const bySetup = (root: string, platform: NodeJS.Platform = process.platfo
 
 const setupStagingRoot = () => path.join(os.tmpdir(), "OhMyGame Update");
 
-/** Arguments for running Tauri's Windows NSIS installer silently from `omg update` (`/D=` must be last and unquoted). */
+/** Arguments for running Tauri's Windows NSIS installer silently from `omg update` (`/D=` must be last and unquoted; `/OMG_RESTART` avoids prefix-matching Tauri's `/R`). */
 export function setupUpdateArgs(root: string, options: { afterPid?: number; restart?: boolean } = {}): string[] {
-  return ["/S", "/UPDATE", "/NS", ...(options.afterPid ? [`/AFTER=${options.afterPid}`] : []), ...(options.restart ? ["/RESTART"] : []), `/D=${root}`];
+  return ["/S", "/UPDATE", "/NS", ...(options.afterPid ? [`/AFTER=${options.afterPid}`] : []), ...(options.restart ? ["/OMG_RESTART"] : []), `/D=${root}`];
 }
 
 /** True when `candidate` is a later version than `current`: numbers compared in order; a pre-release (`-…`) comes before its release. */
