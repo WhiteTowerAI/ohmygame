@@ -42,6 +42,7 @@
 /* menu */
 .ui-popover-menu {
   min-width: 200px;
+  max-width: min(320px, calc(100vw - 16px));
 }
 
 .ui-menu {
@@ -107,7 +108,10 @@
   padding-block: 6px;
 }
 
-.ui-menu-item.has-description .ui-menu-icon {
+.ui-menu-item.has-description .ui-menu-icon,
+.ui-menu-item.has-description .ui-menu-check {
+  display: grid;
+  place-items: center;
   height: 20px;
 }
 
@@ -133,6 +137,10 @@
 .ui-menu-check {
   flex: none;
   color: var(--color-text-secondary);
+}
+
+.ui-menu-item.is-danger .ui-menu-check {
+  color: inherit;
 }
 
 .ui-menu-separator {

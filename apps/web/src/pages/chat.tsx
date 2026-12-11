@@ -5,6 +5,7 @@ import { EngineCallError, type EngineClient } from "@omg/client";
 import type { AgentLimit, ChatAnswer, ChatQuestionAnswers, ChatChangedEvent, ChatCommand, ChatDeltaEvent, ChatItem, ChatItemEvent, ChatLater, ChatLaterEvent, ChatPermissionMode, ChatQueued, ChatQueueEvent, ChatStatus, ChatStatusEvent, ChatSummary, JobState } from "@omg/protocol";
 import { type ReactNode, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { navigate } from "../app.tsx";
+import { keepChoice, useChoice } from "../choices.ts";
 import { isHistoricalEvent, onEvents, onNewEvents } from "../engine.ts";
 import { type FileDiff } from "../diff-view.tsx";
 import { t, type Words, wordsIn } from "../i18n.ts";
@@ -120,7 +121,9 @@ export function useChat(client: EngineClient, root: string, { fresh = false, ini
   /** Plan mode, as OhMyGame's composer: on until turned off, for an agent that has one. */
   const [planning, setPlanning] = useState(false);
   const [defaultPermission, setDefaultPermission] = useState<ChatPermissionMode>("accept-edits");
-  const [newPermission, setNewPermission] = useState<ChatPermissionMode>();
+  const savedPermission = useChoice("ohmygame:chat-permission");
+  const rememberedPermission: ChatPermissionMode | undefined =
+    savedPermission === "ask" || savedPermission === "accept-edits" || savedPermission === "auto" || savedPermission === "bypass" ? savedPermission : undefined;
   const fail = useCallback((cause: unknown) => setFailed(cause instanceof Error ? cause.message : String(cause)), []);
   const currentRef = useRef(current);
   currentRef.current = current;
@@ -424,10 +427,9 @@ export function useChat(client: EngineClient, root: string, { fresh = false, ini
   /** The chat shown, or a new one made for the first message. */
   const ensureChat = async (): Promise<string> => {
     if (current) return current;
-    const started = (await client.run("chat_start", { ...(agent ? { agent } : {}), ...(model ? { model } : {}), ...(newPermission ? { mode: newPermission } : {}) })).data as ChatSummary;
+    const started = (await client.run("chat_start", { ...(agent ? { agent } : {}), ...(model ? { model } : {}), ...(rememberedPermission ? { mode: rememberedPermission } : {}) })).data as ChatSummary;
     setChats((list) => [started, ...(list ?? [])]);
     setCurrent(started.id);
-    setNewPermission(undefined);
     return started.id;
   };
   const [sentCount, setSentCount] = useState(0);
@@ -460,13 +462,11 @@ export function useChat(client: EngineClient, root: string, { fresh = false, ini
     }
   };
   const plans = Boolean(agents.find((candidate) => candidate.name === agent)?.plans);
-  const permission: ChatPermissionMode = chat ? (chat.permission ?? (chat.auto ? "auto" : "accept-edits")) : (newPermission ?? defaultPermission);
+  const permission: ChatPermissionMode = chat ? (chat.permission ?? (chat.auto ? "auto" : "accept-edits")) : (rememberedPermission ?? defaultPermission);
   const setPermission = (mode: ChatPermissionMode) => {
     setPlanning(false);
-    if (!current) {
-      setNewPermission(mode);
-      return;
-    }
+    keepChoice("ohmygame:chat-permission", mode);
+    if (!current) return;
     void client
       .run("chat_mode", { chat: current, mode })
       .then((result) => {
@@ -508,7 +508,6 @@ export function useChat(client: EngineClient, root: string, { fresh = false, ini
       setPlanning(false);
       // Back to the agent set for new chats, on its model chosen last.
       setNewAgent(undefined);
-      setNewPermission(undefined);
       setPicked(undefined);
     },
     root,

@@ -108,6 +108,8 @@ import {
   SettingsIcon,
   SettingsMinimalisticIcon,
   ShareIcon,
+  ShieldCheckIcon,
+  ShieldWarningIcon,
   SidebarCodeIcon,
   SidebarMinimalisticIcon,
   SmartphoneIcon,
@@ -377,6 +379,8 @@ export const Server = icon(ServerIcon);
 export const Settings = icon(SettingsIcon);
 export const SettingsMinimal = icon(SettingsMinimalisticIcon);
 export const Share2 = icon(ShareIcon);
+export const ShieldCheck = icon(ShieldCheckIcon);
+export const ShieldWarning = icon(ShieldWarningIcon);
 export const SlidersHorizontal = icon(Tuning2Icon);
 export const Smartphone = icon(SmartphoneIcon);
 export const Sparkles = icon(StarsIcon);

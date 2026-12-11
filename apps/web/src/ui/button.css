@@ -11,15 +11,7 @@
   transition:
     background var(--duration-fast),
     opacity var(--duration-fast),
-    box-shadow var(--duration-fast),
-    transform var(--duration-fast) var(--ease-pk);
-}
-
-/* A little squish while held. */
-.ui-button:not(:disabled):active,
-.ui-icon-button:not(:disabled):active {
-  transform: scale(0.97);
-  transition-duration: 60ms;
+    box-shadow var(--duration-fast);
 }
 
 .ui-button:disabled {
@@ -49,6 +41,10 @@
   opacity: 0.88;
 }
 
+.ui-button-primary:not(:disabled):active {
+  opacity: 0.8;
+}
+
 /* Filled, no outline: a step up from the surface it sits on. */
 .ui-button-secondary {
   background: var(--color-hover);
@@ -56,6 +52,11 @@
 
 .ui-button-secondary:not(:disabled):hover {
   background: var(--color-selected);
+}
+
+.ui-button-secondary:not(:disabled):active {
+  background: var(--color-selected);
+  opacity: 0.85;
 }
 
 /* As in menus: danger text on the secondary fill. */
@@ -68,6 +69,11 @@
   background: var(--color-selected);
 }
 
+.ui-button-danger:not(:disabled):active {
+  background: var(--color-selected);
+  opacity: 0.85;
+}
+
 .ui-button-ghost {
   background: transparent;
   color: var(--color-text-secondary);
@@ -75,6 +81,11 @@
 
 .ui-button-ghost:not(:disabled):hover {
   background: var(--color-hover);
+  color: var(--color-text);
+}
+
+.ui-button-ghost:not(:disabled):active {
+  background: var(--color-selected);
   color: var(--color-text);
 }
 
@@ -94,8 +105,7 @@
   cursor: pointer;
   transition:
     background var(--duration-fast),
-    color var(--duration-fast),
-    transform var(--duration-fast) var(--ease-pk);
+    color var(--duration-fast);
 }
 
 .ui-icon-button-md {
@@ -111,6 +121,11 @@
 
 .ui-icon-button:not(:disabled):hover {
   background: var(--color-hover);
+  color: var(--color-text);
+}
+
+.ui-icon-button:not(:disabled):active {
+  background: var(--color-selected);
   color: var(--color-text);
 }
 
