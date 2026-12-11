@@ -2181,8 +2181,6 @@
   .installed-plugin-document .plugin-layout {
     grid-template-columns: minmax(0, 1fr);
   }
-}
-@container (max-width: 540px) {
   .installed-plugin-document .plugin-head-actions:has(> .ui-button) {
     grid-column: 2 / -1;
   }
@@ -2482,6 +2480,13 @@
 .skills-from-plugins-toggle[aria-expanded="true"] .skills-from-plugins-caret {
   transform: rotate(90deg);
 }
+.skills-from-plugins-hint {
+  margin: 0 0 var(--space-2);
+  padding-inline: var(--space-2);
+  color: var(--color-text-tertiary);
+  font-size: var(--text-xs);
+  line-height: 1.45;
+}
 .skills-panel {
   display: flex;
   flex-direction: column;
@@ -2778,7 +2783,7 @@
   text-decoration-color: currentColor;
 }
 .discover-dialog:has(.skills-open) {
-  height: min(600px, var(--discover-dialog-room));
+  height: min(600px, calc(100dvh - 64px));
 }
 .skills-open {
   display: grid;
@@ -2896,8 +2901,10 @@
   color: inherit;
   font: inherit;
   text-align: start;
-  cursor: pointer;
   transition: background var(--duration-fast) var(--ease-out);
+}
+button.skills-open-row {
+  cursor: pointer;
 }
 .skills-open-list li + li .skills-open-row::before {
   position: absolute;
@@ -2908,13 +2915,13 @@
   background: var(--color-hairline);
   content: "";
 }
-.skills-open-row:hover,
-.skills-open-row:focus-visible {
+button.skills-open-row:hover,
+button.skills-open-row:focus-visible {
   background: var(--color-hover);
   outline: none;
 }
-.skills-open-row:hover::before,
-.skills-open-list li:has(.skills-open-row:hover) + li .skills-open-row::before {
+button.skills-open-row:hover::before,
+.skills-open-list li:has(button.skills-open-row:hover) + li .skills-open-row::before {
   opacity: 0;
 }
 .skills-open-row-mark {

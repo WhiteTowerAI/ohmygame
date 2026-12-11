@@ -243,7 +243,7 @@
 
 /* Publish: the dialog is the old app's (publish-*, publication-*); these are the parts added here. */
 /* OhMyGame's fields sit in the dialog body; here the form wraps them, so it spaces them as the body does. */
-.publish-dialog .publish-form {
+.publish-form {
   gap: var(--space-3);
 }
 
@@ -1014,13 +1014,15 @@ textarea.prompt-editor {
 .plugin-logs-footer {
   display: flex;
   flex: 1;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: var(--space-3);
+  gap: var(--space-2) var(--space-3);
 }
 
 .plugin-logs-actions {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: var(--space-2);
 }
@@ -1070,6 +1072,7 @@ textarea.prompt-editor {
   font-family: inherit;
 }
 
+.plugin-side .plugin-props a.skill-source-link,
 .skill-source-link {
   display: inline-flex;
   align-items: center;
@@ -1084,9 +1087,14 @@ textarea.prompt-editor {
 }
 
 .skill-source-link span {
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.skill-source-link svg {
+  flex: none;
 }
 
 .skill-files-media {
@@ -1109,18 +1117,37 @@ textarea.prompt-editor {
   padding: var(--space-2) var(--space-3);
 }
 
+.skill-add-check-item .ui-check {
+  display: flex;
+  align-items: center;
+  width: 100%;
+  min-width: 0;
+}
+
+.skill-add-check-item .ui-check-text,
+.skill-add-check-item .ui-check-text > span {
+  flex: 1;
+  min-width: 0;
+}
+
 .skill-add-check-item .skills-open-row {
   padding: 0;
 }
 
+.skill-add-check-item .skills-open-row::before {
+  display: none;
+}
+
 .project-skills-body {
   display: flex;
+  flex: none;
   flex-direction: column;
   gap: var(--space-4);
 }
 
 .project-skills-section {
   display: flex;
+  flex: none;
   flex-direction: column;
   gap: var(--space-2);
 }
@@ -1134,6 +1161,7 @@ textarea.prompt-editor {
 
 .project-skills-list {
   display: flex;
+  flex: none;
   flex-direction: column;
   border: 1px solid var(--color-border);
   border-radius: var(--radius-md);
@@ -1168,7 +1196,10 @@ textarea.prompt-editor {
 }
 
 button.project-skill-row.project-skill-open {
+  flex: none;
+  width: 100%;
   padding: var(--space-2) var(--space-3);
+  background: var(--color-surface);
 }
 
 .project-skill-open:hover strong {

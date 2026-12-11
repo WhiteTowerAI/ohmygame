@@ -383,7 +383,7 @@ function MarketCard({ title, description, cover, motion, meta, installed, onOpen
 
 /** A market cover, and its moving preview while `motion` is given; without a picture, the Skill mark. */
 function MarketCover({ cover, motion, large = false }: { cover?: string; motion?: string; large?: boolean }) {
-  const [broken, setBroken] = useState(false);
+  const [brokenUrl, setBrokenUrl] = useState<string>();
   const video = motion && /\.(?:mp4|webm|mov)$/i.test(motion);
   return (
     <span className={`skills-market-cover${large ? " skills-market-cover-large" : ""}`} aria-hidden="true">
@@ -391,8 +391,8 @@ function MarketCover({ cover, motion, large = false }: { cover?: string; motion?
         <video src={motion} muted loop autoPlay playsInline />
       ) : motion ? (
         <img src={motion} alt="" />
-      ) : cover && !broken ? (
-        <img src={cover} alt="" onError={() => setBroken(true)} />
+      ) : cover && brokenUrl !== cover ? (
+        <img src={cover} alt="" onError={() => setBrokenUrl(cover)} />
       ) : (
         <span className="skills-cover-icon">
           <SkillMark size="lg" />
