@@ -38,7 +38,8 @@ const AGENTS = [
     argsEnv: "FAKE_CLAUDE_ARGS",
     setting: "OMG_CLAUDE",
     edited: "tool:Wrote notes.txt",
-    allowedAlways: "  ? [6] Run rm -rf build (Remove the build folder): always\n  · Ran rm -rf build\nClaude Code: Allowed.",
+    allowedAlways: "  ? [6] Run rm -rf build (Remove the build folder): always\n  · Ran rm -rf build\nClaude Code: Allowed always.",
+    allowedAgain: "agent:Allowed always.",
     denied: /Claude Code: Denied: The person said no\.$/,
     // Plan mode: its permission mode for the turn; ExitPlanMode's call is the plan, and refused.
     planned: "Claude Code: Told: The person can see your plan in the chat. Stop here and wait: they will ask you to carry it out, or to change it, in their next message.",
@@ -103,7 +104,8 @@ const AGENTS = [
     edited: "tool:Edited notes.txt",
     // A turn is what the thread's total grew by, also after a resume whose history Codex didn't report first.
     usage: { input: 200, cacheRead: 800, cacheWrite: 0, output: 50, context: { used: 1050, window: 258_000 } },
-    allowedAlways: "  · Ran rm -rf build\n  ? [8] Run rm -rf build (Remove the build folder): always\nCodex: Allowed.",
+    allowedAlways: "  · Ran rm -rf build\n  ? [8] Run rm -rf build (Remove the build folder): always\nCodex: Allowed for the session.",
+    allowedAgain: "agent:Allowed for the session.",
     denied: /Codex: Declined \(decline\)\.$/,
     // Plan mode: its collaboration mode, said with the thread's model while it changes; the plan is an item of its own.
     planned: "Codex: Planned.",
@@ -506,7 +508,7 @@ describe.each(AGENTS)("$title", (agent) => {
     }
   });
 
-  test("its permission requests become questions in the chat; always lasts the chat, and the agent is told yes once", async () => {
+  test("its permission requests become questions in the chat; always delegates natively and persists per project", async () => {
     const refused = await sendAndAsk("run the cleanup");
     expect(refused.question).toMatchObject({ title: "Run rm -rf build", detail: "Remove the build folder", always: true });
     await client.run("chat_answer", { question: refused.question.id, answer: "no" });
@@ -517,7 +519,16 @@ describe.each(AGENTS)("$title", (agent) => {
     expect(await asked.finish()).toBe(agent.allowedAlways);
     const again = await send("run it once more");
     expect(again.items.filter((item) => item.kind === "confirm")).toEqual([]);
-    expect(texts(again.items).at(-1)).toBe(`agent:Allowed.`);
+    expect(texts(again.items).at(-1)).toBe(agent.allowedAgain);
+
+    // Persisted in .ohmygame/permissions.json: a fresh chat in the same project skips prompting until cleared.
+    const rules = ((await client.run("chat_permissions")).data as { rules: string[] }).rules;
+    expect(rules.length).toBeGreaterThan(0);
+    await client.run("chat_start", { agent: agent.name });
+    const nextChat = await send("run it once more");
+    expect(nextChat.items.filter((item) => item.kind === "confirm")).toEqual([]);
+    await client.run("chat_permissions", { clear: true });
+    expect(((await client.run("chat_permissions")).data as { rules: string[] }).rules).toEqual([]);
 
     // It covers that whole command only: one that reads the same as far as a card shows it still asks.
     const long = `echo ${"x".repeat(300)}`;
@@ -527,6 +538,17 @@ describe.each(AGENTS)("$title", (agent) => {
     const more = await sendAndAsk(`run: ${long}; rm -rf ../other`);
     await client.run("chat_answer", { question: more.question.id, answer: "no" });
     expect(await more.finish()).toMatch(agent.denied);
+  });
+
+  test.runIf(agent.name === "claude")("chat_mode switches Claude Code's native permission mode live", async () => {
+    await send("hello");
+    expect(texts((await send("what mode")).items).at(-1)).toBe("agent:Mode: acceptEdits");
+    await client.run("chat_mode", { mode: "ask" });
+    expect(texts((await send("what mode")).items).at(-1)).toBe("agent:Mode: manual");
+    await client.run("chat_mode", { mode: "auto" });
+    expect(texts((await send("what mode")).items).at(-1)).toBe("agent:Mode: auto");
+    await client.run("chat_mode", { mode: "bypass" });
+    expect(texts((await send("what mode")).items).at(-1)).toBe("agent:Mode: bypassPermissions");
   });
 
   test("plan mode makes a turn that proposes a plan and changes nothing; the next message works again", async () => {
@@ -754,6 +776,15 @@ describe.each(AGENTS)("$title", (agent) => {
     expect(asked).toMatchObject({ title: 'Make public: omg test publish "Moon"' });
     await client.run("chat_answer", { question: asked!.id, answer: "no" });
     expect(await published).toMatchObject({ ok: false });
+
+    // Bypass skips all confirmations, including publishing.
+    expect(((await client.run("chat_mode", { mode: "bypass" })).data as { chat: ChatSummary }).chat).toMatchObject({ permission: "bypass", auto: true });
+    const bypassed = await fetch(`${engine.url}/v1/call/test_publish`, {
+      method: "POST",
+      headers: { authorization: `Bearer ${engine.token}`, "content-type": "application/json", "x-omg-cwd": encodeURIComponent(project), "x-omg-chat": id },
+      body: JSON.stringify({ title: "Mars" }),
+    }).then((response) => response.json());
+    expect(bypassed).toMatchObject({ ok: true });
     await client.run("chat_stop");
     if ("job" in turn) await client.job(turn.job.id, 10_000);
 
@@ -1389,8 +1420,13 @@ describe("ACP agent", () => {
     expect(sessionOf(first.chat.id)).not.toBe("gone-acp");
   });
 
-  test("its permission requests become questions in the chat; always lasts the chat", async () => {
+  test("its permission requests become questions in the chat; always delegates allow_always; OhMyGame MCP and bypass skip prompts", async () => {
     await client.run("chat_start", { agent: "fake" });
+    // OhMyGame catalog MCP tools auto-bypass agent permission prompts without sticking as allow_always.
+    const omgMcp = await send("mcp-omg please");
+    expect(omgMcp.items.filter((item) => item.kind === "confirm")).toEqual([]);
+    expect(texts(omgMcp.items).at(-1)).toBe("agent:Told: once");
+
     const refused = await sendAndAsk("run the cleanup");
     expect(refused.question).toMatchObject({ title: "Run rm -rf build", always: true });
     await client.run("chat_answer", { question: refused.question.id, answer: "no" });
@@ -1398,10 +1434,17 @@ describe("ACP agent", () => {
 
     const allowed = await sendAndAsk("run it again");
     await client.run("chat_answer", { question: allowed.question.id, answer: "always" });
-    expect(await allowed.finish()).toMatch(/Fake ACP: Told: once$/);
+    expect(await allowed.finish()).toMatch(/Fake ACP: Told: always$/);
     const again = await send("run once more");
     expect(again.items.filter((item) => item.kind === "confirm")).toEqual([]);
-    expect(texts(again.items).at(-1)).toBe("agent:Told: once");
+    expect(texts(again.items).at(-1)).toBe("agent:Told: always");
+
+    // In bypass mode, even a brand-new unapproved command skips prompting without sticking as allow_always.
+    await client.run("chat_permissions", { clear: true });
+    await client.run("chat_mode", { mode: "bypass" });
+    const bypassed = await send("run bypassed");
+    expect(bypassed.items.filter((item) => item.kind === "confirm")).toEqual([]);
+    expect(texts(bypassed.items).at(-1)).toBe("agent:Told: once");
   });
 
   test("plan mode uses the agent's own and goes back after; without one the turn is told; either way it changes nothing", async () => {

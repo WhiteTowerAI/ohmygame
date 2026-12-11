@@ -11,9 +11,24 @@ import { existsSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import path from "node:path";
 import { PROJECT_SKILLS, stageSkills } from "../skills/library.ts";
-import type { ChatCommand, ChatModel, ChatStep, ChatUsage } from "@omg/protocol";
+import type { ChatCommand, ChatModel, ChatPermissionMode, ChatStep, ChatUsage } from "@omg/protocol";
 import { type AgentDriver, type AgentLimit, AgentProcess, agentQuestions, type DriverSink, findProgram, type StartOptions, type UserMessage, attachedNote, effortsOf, type AgentInstall, couldNotRun, isFound, programOutput, programVersion, runOnce, todoList, withInstructions } from "./driver.ts";
+import { commandPermissionKey, pathPermissionKey } from "./permissions.ts";
 import { relativePath } from "../core/relative.ts";
+
+/** Maps OhMyGame's unified permission mode to Codex's native approvalPolicy + sandbox mode / per-turn sandboxPolicy. */
+function codexPermission(mode: ChatPermissionMode | undefined): { approvalPolicy: "untrusted" | "on-request" | "never"; sandbox: "workspace-write" | "danger-full-access"; sandboxPolicy: { type: "workspaceWrite" } | { type: "dangerFullAccess" } } {
+  switch (mode) {
+    case "ask":
+      return { approvalPolicy: "untrusted", sandbox: "workspace-write", sandboxPolicy: { type: "workspaceWrite" } };
+    case "auto":
+      return { approvalPolicy: "never", sandbox: "workspace-write", sandboxPolicy: { type: "workspaceWrite" } };
+    case "bypass":
+      return { approvalPolicy: "never", sandbox: "danger-full-access", sandboxPolicy: { type: "dangerFullAccess" } };
+    default:
+      return { approvalPolicy: "on-request", sandbox: "workspace-write", sandboxPolicy: { type: "workspaceWrite" } };
+  }
+}
 
 /** Told to Codex on top of its own instructions. Agents read English. */
 const INSTRUCTIONS =
@@ -307,6 +322,8 @@ class CodexSession {
   #effort: string | undefined;
   #stopWanted = false;
   #resumeLost = false;
+  #permission: ChatPermissionMode;
+  #appliedPermission: ChatPermissionMode;
   readonly #start: StartOptions;
 
   /** `thread`: false for a process that only answers requests, like listing models. */
@@ -314,6 +331,8 @@ class CodexSession {
 
   constructor(child: ChildProcess, program: string, start: StartOptions, sink: DriverSink, thread = true) {
     this.#start = start;
+    this.#permission = start.permission ?? "accept-edits";
+    this.#appliedPermission = this.#permission;
     this.#sink = sink;
     this.#cwd = start.cwd;
     this.#process = new AgentProcess(child, { title: "Codex", notRun: (cause) => couldNotRun("Codex", program, cause, CODEX_INSTALL, "OMG_CODEX"), record: (message) => this.#handle(message), exited: (why) => sink.exited(why) });
@@ -337,7 +356,8 @@ class CodexSession {
 
   async #open(start: StartOptions): Promise<string> {
     await this.#handshake();
-    const settings = { cwd: start.cwd, approvalPolicy: "on-request", sandbox: "workspace-write", developerInstructions: withInstructions(INSTRUCTIONS, start), ...(start.model ? { model: relayModel(start.model) } : {}) };
+    const { approvalPolicy, sandbox } = codexPermission(this.#permission);
+    const settings = { cwd: start.cwd, approvalPolicy, sandbox, developerInstructions: withInstructions(INSTRUCTIONS, start), ...(start.model ? { model: relayModel(start.model) } : {}) };
     let thread: Message | undefined;
     // Going back: a new thread with the old one's turns through the one named. Failing that, nothing is started: a
     // thread without them would carry on as if the conversation hadn't happened.
@@ -384,6 +404,7 @@ class CodexSession {
         const text = (builtIn === "init" ? `${INIT_PROMPT}${command![2]!.trim() ? `\n\n${command![2]!.trim()}` : ""}` : skill ? `$${message.text.slice(1)}` : message.text) + attachedNote(message, this.#cwd) + handoff;
         const input = [{ type: "text", text, text_elements: [] }, ...(skill ? [{ type: "skill", name: skill.name, path: skill.path }] : []), ...message.images.map((file) => ({ type: "localImage", path: file }))];
         this.#base = this.#total;
+        if (message.permission) this.#permission = message.permission;
         // A model given for a turn stays the thread's from then on.
         if (message.model) this.#model = relayModel(message.model);
         // Plan mode is Codex's collaboration mode, which stays until changed: said only when it changes.
@@ -392,9 +413,19 @@ class CodexSession {
         const collaboration = mode !== this.#mode ? { collaborationMode: { mode, settings: { model: this.#model, reasoning_effort: message.effort ?? null, developer_instructions: null } } } : {};
         // An effort given for a turn also stays the thread's: said when it changes, back to the thread's own when cleared.
         const effort = message.effort !== this.#effort ? (message.effort ?? this.#ownEffort) : undefined;
-        const started = await this.#request("turn/start", { threadId, input, ...(message.model ? { model: relayModel(message.model) } : {}), ...(effort ? { effort } : {}), ...collaboration });
+        const turnPermission = this.#permission;
+        const permUpdate = turnPermission !== this.#appliedPermission ? codexPermission(turnPermission) : undefined;
+        const started = await this.#request("turn/start", {
+          threadId,
+          input,
+          ...(message.model ? { model: relayModel(message.model) } : {}),
+          ...(effort ? { effort } : {}),
+          ...(permUpdate ? { approvalPolicy: permUpdate.approvalPolicy, sandboxPolicy: permUpdate.sandboxPolicy } : {}),
+          ...collaboration,
+        });
         this.#mode = mode;
         this.#effort = message.effort;
+        this.#appliedPermission = turnPermission;
         // Its turn/started, and even turn/completed, can come in the same read as this answer and be handled first.
         if (started.turn?.id && started.turn.id !== this.#ended && this.#turn !== started.turn.id) {
           this.#turn = started.turn.id;
@@ -437,6 +468,10 @@ class CodexSession {
     } catch {
       return false;
     }
+  }
+
+  setPermission(mode: ChatPermissionMode): void {
+    this.#permission = mode;
   }
 
   stop(): void {
@@ -562,19 +597,20 @@ class CodexSession {
     const params: Message = message.params ?? {};
     const reply = (result: Message) => this.#process.write({ id: message.id, result });
     const decisions: unknown[] = Array.isArray(params.availableDecisions) ? params.availableDecisions : ["accept", "acceptForSession", "decline"];
-    // "Always" is the chat's to keep (`Chats.ask`) and Codex is told yes for this once, so it needs only "accept", and
-    // a key saying exactly what is asked.
+    // Delegate "always" to Codex's native `acceptForSession` when available, while keeping a scoped fallback key.
     const ask = async (title: string, key: string | undefined, step?: ChatStep) => {
-      const answer = await this.#sink.confirm({ title, ...(params.reason ? { detail: String(params.reason) } : {}), always: decisions.includes("accept") && Boolean(key), ...(key ? { key } : {}), ...(step ? { step } : {}) });
-      return answer === "no" ? "decline" : "accept";
+      const answer = await this.#sink.confirm({ title, ...(params.reason ? { detail: String(params.reason) } : {}), always: (decisions.includes("acceptForSession") || decisions.includes("accept")) && Boolean(key), ...(key ? { key } : {}), ...(step ? { step } : {}) });
+      if (answer === "no") return "decline";
+      if (answer === "always" && decisions.includes("acceptForSession")) return "acceptForSession";
+      return "accept";
     };
     switch (message.method) {
       case "item/commandExecution/requestApproval":
         // The command where it runs; a request without one (network access) is yes or no only.
-        return reply({ decision: await ask(`Run ${command(params.command)}`, typeof params.command === "string" ? `codex\0command\0${JSON.stringify([params.command, params.cwd ?? null])}` : undefined, commandStep(params.command)) });
+        return reply({ decision: await ask(`Run ${command(params.command)}`, typeof params.command === "string" ? commandPermissionKey("codex", params.command, params.cwd ?? null) : undefined, commandStep(params.command)) });
       case "item/fileChange/requestApproval":
         // Without a folder it doesn't say which files: yes or no only.
-        return reply({ decision: await ask(params.grantRoot ? `Change files in ${params.grantRoot}` : "Change files", params.grantRoot ? `codex\0files\0${params.grantRoot}` : undefined, params.grantRoot ? { action: "edit", target: String(params.grantRoot) } : { action: "edit" }) });
+        return reply({ decision: await ask(params.grantRoot ? `Change files in ${params.grantRoot}` : "Change files", params.grantRoot ? pathPermissionKey("codex", "files", String(params.grantRoot)) : undefined, params.grantRoot ? { action: "edit", target: String(params.grantRoot) } : { action: "edit" }) });
       case "item/tool/requestUserInput": {
         // Questions with choices: answered by each question's id; none when the person skips them.
         const questions = agentQuestions(params.questions, "codex");

@@ -3,13 +3,13 @@
 import { isComposing } from "../keys.ts";
 import { sendsMessage } from "../preferences.ts";
 import { EngineCallError } from "@omg/client";
-import type { ChatCommand, ChatItem, ChatLater, ChatQueued, ChatTodo } from "@omg/protocol";
+import type { ChatCommand, ChatItem, ChatLater, ChatPermissionMode, ChatQueued, ChatTodo } from "@omg/protocol";
 import { type ClipboardEvent, type CSSProperties, type DragEvent, type FormEvent, type KeyboardEvent, type ReactNode, type RefObject, Fragment, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { handlePasteFiles } from "../clipboard.ts";
 import { fileUrl, upload } from "../engine.ts";
 import { language, t } from "../i18n.ts";
-import { ArrowUp, Bolt, Check, ChevronDown, ChevronUp, Circle, CircleDot, ClipboardList, Clock, CornerDownRight, FileText, Layers3, Skill as SkillMark, MousePointer2, Pencil, Plus, Spinner, Stop, Trash2, Upload, WandSparkles, X } from "../icons.ts";
+import { ArrowUp, Bolt, Check, ChevronDown, ChevronUp, Circle, CircleDot, ClipboardList, Clock, CornerDownRight, FileText, Hand, Layers3, Skill as SkillMark, MousePointer2, Pencil, Plus, Spinner, Stop, Trash2, TriangleAlert, Upload, WandSparkles, X } from "../icons.ts";
 import { DropdownMenu, Kbd } from "../ui/index.ts";
 import type { CanvasFocus } from "./canvas.tsx";
 import type { Mention } from "./chat.tsx";
@@ -463,9 +463,6 @@ export function Composer({ state, busy, blocked, placeholder, focus, picks, asks
               items={[
                 { label: t("mediaPicker.fromAssets"), icon: <Layers3 size="sm" />, disabled: pictures.length >= MAX_PICTURES, onSelect: () => setPicking(true) },
                 { label: t("mediaPicker.fromComputer"), icon: <Upload size="sm" />, onSelect: () => picker.current?.click() },
-                ...(state.plans || state.chat ? (["separator"] as const) : []),
-                ...(state.plans ? ([{ label: t("planMode.mode"), icon: <ClipboardList size="sm" />, checked: state.planning, onSelect: () => state.setPlanning(!state.planning) }] as const) : []),
-                ...(state.chat ? ([{ label: t("autoMode.mode"), icon: <Bolt size="sm" />, checked: state.auto, onSelect: () => state.setAuto(!state.auto) }] as const) : []),
               ]}
               trigger={(props) => (
                 <button {...props} className="icon-button composer-attach-button" type="button" aria-label={t("chat.addFiles")} title={t("chat.addFiles")}>
@@ -473,24 +470,7 @@ export function Composer({ state, busy, blocked, placeholder, focus, picks, asks
                 </button>
               )}
             />
-            {state.planning ? (
-              <span className="composer-plan-mode" aria-label={t("planMode.active")} title={t("planMode.active")}>
-                <ClipboardList size="sm" aria-hidden="true" />
-                <span className="composer-plan-mode-label">{t("planMode.mode")}</span>
-                <button type="button" onClick={() => state.setPlanning(false)} title={t("planMode.exit")} aria-label={t("planMode.exit")}>
-                  <X size="xs" aria-hidden="true" />
-                </button>
-              </span>
-            ) : null}
-            {state.auto ? (
-              <span className="composer-plan-mode" aria-label={t("autoMode.active")} title={t("autoMode.active")}>
-                <Bolt size="sm" aria-hidden="true" />
-                <span className="composer-plan-mode-label">{t("autoMode.mode")}</span>
-                <button type="button" onClick={() => state.setAuto(false)} title={t("autoMode.exit")} aria-label={t("autoMode.exit")}>
-                  <X size="xs" aria-hidden="true" />
-                </button>
-              </span>
-            ) : null}
+            <ModeSelector state={state} />
             {picking && (
               <MediaPicker
                 title={t("chat.addPictures")}
@@ -536,6 +516,63 @@ export function Composer({ state, busy, blocked, placeholder, focus, picks, asks
         </div>
       </form>
     </div>
+  );
+}
+
+const PERMISSION_META: Record<ChatPermissionMode, { icon: (size: "xs" | "sm") => ReactNode; label: string; description: string; tone?: "accent" | "warning" }> = {
+  ask: { icon: (size) => <Hand size={size} aria-hidden="true" />, label: "permissionMode.ask", description: "permissionMode.askDescription" },
+  "accept-edits": { icon: (size) => <Pencil size={size} aria-hidden="true" />, label: "permissionMode.acceptEdits", description: "permissionMode.acceptEditsDescription" },
+  auto: { icon: (size) => <Bolt size={size} aria-hidden="true" />, label: "permissionMode.auto", description: "permissionMode.autoDescription", tone: "accent" },
+  bypass: { icon: (size) => <TriangleAlert size={size} aria-hidden="true" />, label: "permissionMode.bypass", description: "permissionMode.bypassDescription", tone: "warning" },
+};
+
+/** Compact composer Mode pill: Plan mode + the 4 unified native permission modes (Ask, Accept edits, Auto, Full access). */
+function ModeSelector({ state }: { state: ChatState }) {
+  const active = state.planning
+    ? { icon: <ClipboardList size="sm" aria-hidden="true" />, label: t("permissionMode.plan"), title: t("permissionMode.planDescription"), tone: "accent" as const }
+    : { icon: PERMISSION_META[state.permission].icon("sm"), label: t(PERMISSION_META[state.permission].label), title: t(PERMISSION_META[state.permission].description), tone: PERMISSION_META[state.permission].tone };
+  const items = [
+    ...(state.plans
+      ? ([
+          {
+            label: t("permissionMode.plan"),
+            description: t("permissionMode.planDescription"),
+            icon: <ClipboardList size="sm" />,
+            radio: true,
+            checked: state.planning,
+            onSelect: () => state.setPlanning(!state.planning),
+          },
+          "separator",
+        ] as const)
+      : []),
+    ...(["ask", "accept-edits", "auto", "bypass"] as const).map((mode) => ({
+      label: t(PERMISSION_META[mode].label),
+      description: t(PERMISSION_META[mode].description),
+      icon: PERMISSION_META[mode].icon("sm"),
+      radio: true,
+      checked: !state.planning && state.permission === mode,
+      ...(mode === "bypass" ? { danger: true } : {}),
+      onSelect: () => state.setPermission(mode),
+    })),
+  ];
+  return (
+    <DropdownMenu
+      placement="top-start"
+      items={items}
+      trigger={(props) => (
+        <button
+          {...props}
+          type="button"
+          className={`composer-mode-pill${active.tone ? ` is-${active.tone}` : ""}`}
+          aria-label={`${t("permissionMode.label")}: ${active.label}`}
+          title={active.title}
+        >
+          {active.icon}
+          <span className="composer-mode-pill-label">{active.label}</span>
+          <ChevronDown size="xs" aria-hidden="true" className="composer-mode-pill-chevron" />
+        </button>
+      )}
+    />
   );
 }
 

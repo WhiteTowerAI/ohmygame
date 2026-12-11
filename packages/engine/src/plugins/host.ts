@@ -120,6 +120,8 @@ export function pluginHost({ home, catalog, ask, readKeys, allowsAi, ownEntries 
     const { risk, scope, ai } = entry.descriptor;
     if (entry.localOnly) throw new EngineError("invalid_input", `${how}: ${wanted} can only be run directly on this computer`);
     if (!own && risk === "write" && scope !== "project") throw new EngineError("invalid_input", `${how}: ${wanted} changes things outside a project; a plugin may only change the project it runs in`);
+    if (!own && ["chat_mode", "chat_auto", "chat_answer", "chat_permissions"].includes(wanted))
+      throw new EngineError("unauthorized", `${how}: only the person can run omg ${entry.descriptor.command.join(" ")}, not a plugin.`);
     const ask = risk === "public" ? "public" : risk === "paid" && agreed(own, entry) !== "paid" ? "paid" : ai && !allowsAi(name) ? "ai" : undefined;
     return { entry, ...(ask ? { ask } : {}) };
   };
@@ -132,6 +134,8 @@ export function pluginHost({ home, catalog, ask, readKeys, allowsAi, ownEntries 
   const hostCall = async (name: string, manifest: Manifest, caller: Risk, wanted: string, given: unknown, context: CallContext, project: string | undefined): Promise<CallResult> => {
     const { entry, ask: why } = mayCall(name, manifest, wanted, () => caller, "host.call");
     const { scope, command } = entry.descriptor;
+    if (context.chat && entry.descriptor.agents === false && entry.descriptor.risk !== "read")
+      throw new EngineError("unauthorized", `Only the person can run omg ${command.join(" ")}, not an agent in a chat.`);
     if (scope === "project" && !project) throw new Error(`host.call: ${wanted} works on a project, and this call isn't in one`);
     const input = Default(entry.schema, given ?? {});
     catalog.validate(entry, input);

@@ -11,8 +11,9 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { stageSkills } from "../skills/library.ts";
-import type { ChatCommand, ChatModel, ChatStep, ChatUsage } from "@omg/protocol";
+import type { ChatCommand, ChatModel, ChatPermissionMode, ChatStep, ChatUsage } from "@omg/protocol";
 import { type AgentDriver, type AgentLimit, AgentProcess, agentQuestions, type DriverSink, findProgram, type StartOptions, type UserMessage, attachedNote, effortsOf, imageType, type AgentInstall, couldNotRun, isFound, programOutput, programVersion, runOnce, todoList, withInstructions } from "./driver.ts";
+import { commandPermissionKey, isOhMyGameMcpTool, mcpPermissionKey, parseMcpTool, pathPermissionKey } from "./permissions.ts";
 import { relativePath } from "../core/relative.ts";
 
 /** Told to Claude Code on top of its own prompt. Agents read English. */
@@ -137,6 +138,20 @@ function claudeUsage(message: Message, before: number | undefined, context?: Cha
 function resultText(content: unknown): string {
   const text = typeof content === "string" ? content : Array.isArray(content) ? content.map((part: Message) => (part?.type === "text" ? part.text : "")).join("\n") : "";
   return text.trim();
+}
+
+/** Maps OhMyGame's unified permission mode to Claude Code's native `--permission-mode` / `set_permission_mode`. */
+function claudePermissionMode(mode: ChatPermissionMode | undefined): string {
+  switch (mode) {
+    case "ask":
+      return "manual";
+    case "auto":
+      return "auto";
+    case "bypass":
+      return "bypassPermissions";
+    default:
+      return "acceptEdits";
+  }
 }
 
 /** The arguments every `claude -p` we run takes: stream-json both ways, permission requests to us. */
@@ -329,7 +344,8 @@ export function claudeDriver(options: ClaudeOptions = {}): AgentDriver {
         "--verbose",
         "--include-partial-messages",
         "--permission-prompt-tool", "stdio",
-        "--permission-mode", "acceptEdits",
+        // Omit `--permission-mode` for `ask` so both newer (`manual`) and older (`default`) Claude CLIs start in ask mode.
+        ...(start.permission === "ask" ? [] : ["--permission-mode", claudePermissionMode(start.permission)]),
         "--allowedTools", "Bash(omg:*)", "Bash(ohmygame:*)",
         "--append-system-prompt", withInstructions(INSTRUCTIONS, start),
         // Going back: a new session from the old one, through the message `--resume-session-at` names.
@@ -355,15 +371,19 @@ const QUESTION_TOOL = "AskUserQuestion";
 class ClaudeSession {
   readonly #process: AgentProcess;
   readonly #sink: DriverSink;
+  readonly #start: StartOptions;
   readonly #cwd: string;
   /** Titles of tool calls by id, to report them done. */
   readonly #tools = new Map<string, { title: string; step: ChatStep }>();
   /** Messages whose text was streamed. Their complete copy counts blocks differently (no thinking), so it is skipped whole. */
   readonly #streamed = new Set<string>();
+  /** Pending `set_permission_mode` control requests, so `"manual"` can fall back to `"default"` on older Claude CLIs. */
+  readonly #modeRequests = new Map<string, string>();
   #message = "";
   #model: string | undefined;
-  /** The permission mode it is in: it starts accepting edits; a turn in plan mode switches it. */
-  #mode: "plan" | "acceptEdits" = "acceptEdits";
+  #permission: ChatPermissionMode;
+  /** The permission mode Claude Code is currently in; a turn in plan mode switches it temporarily to `"plan"`. */
+  #mode: string;
   /** The effort level set on it; undefined: its own (it starts with no `--effort`, so clearing the overlay goes back there). */
   #effort: string | undefined;
   #busy = false;
@@ -380,12 +400,17 @@ class ClaudeSession {
 
   constructor(child: ChildProcess, program: string, start: StartOptions, sink: DriverSink) {
     this.#sink = sink;
+    this.#start = start;
     this.#cwd = start.cwd;
     this.#model = start.model;
+    this.#permission = start.permission ?? "accept-edits";
+    this.#mode = this.#permission === "ask" ? "" : claudePermissionMode(this.#permission);
     const from = start.fork?.session ?? start.resume;
     this.#costBefore = from === undefined ? 0 : costTotals.get(from);
     this.#process = new AgentProcess(child, { title: "Claude Code", notRun: (cause) => couldNotRun("Claude Code", program, cause, CLAUDE_INSTALL, "OMG_CLAUDE"), record: (message) => this.#handle(message), exited: (why) => sink.exited(why) });
     this.#process.write({ type: "control_request", request_id: this.#id(), request: { subtype: "initialize" } });
+    // Explicitly enforce Ask mode immediately after initialize so a user's global Claude defaultMode (e.g. auto/bypass) can't leak in.
+    if (this.#permission === "ask") this.#setMode("manual");
   }
 
   send(message: UserMessage): void {
@@ -397,12 +422,9 @@ class ClaudeSession {
       this.#model = message.model;
       this.#process.write({ type: "control_request", request_id: this.#id(), request: { subtype: "set_model", model: relayModel(message.model) } });
     }
-    // Plan mode is Claude Code's own permission mode, for this turn; the next one goes back to accepting edits.
-    const mode = message.plan ? "plan" : "acceptEdits";
-    if (mode !== this.#mode) {
-      this.#mode = mode;
-      this.#process.write({ type: "control_request", request_id: this.#id(), request: { subtype: "set_permission_mode", mode } });
-    }
+    if (message.permission) this.#permission = message.permission;
+    // Plan mode is Claude Code's own permission mode, for this turn; the next one restores the chat's permission mode.
+    this.#setMode(message.plan ? "plan" : claudePermissionMode(this.#permission));
     // The effort is a flag setting of this process only, as `--effort` would be; null takes it off again.
     if (message.effort !== this.#effort) {
       this.#effort = message.effort;
@@ -411,6 +433,19 @@ class ClaudeSession {
     const text = message.text + attachedNote(message, this.#cwd);
     const pictures = message.images.map((file) => ({ type: "image", source: { type: "base64", media_type: imageType(file), data: readFileSync(file).toString("base64") } }));
     this.#process.write({ type: "user", message: { role: "user", content: pictures.length ? [{ type: "text", text }, ...pictures] : text } });
+  }
+
+  setPermission(mode: ChatPermissionMode): void {
+    this.#permission = mode;
+    if (!this.#busy && this.#mode !== "plan") this.#setMode(claudePermissionMode(mode));
+  }
+
+  #setMode(mode: string): void {
+    if (mode === this.#mode) return;
+    this.#mode = mode;
+    const id = this.#id();
+    this.#modeRequests.set(id, mode);
+    this.#process.write({ type: "control_request", request_id: id, request: { subtype: "set_permission_mode", mode } });
   }
 
   stop(): void {
@@ -488,6 +523,19 @@ class ClaudeSession {
       case "control_request":
         void this.#answer(message);
         return;
+      case "control_response": {
+        const response = message.response ?? {};
+        const requested = typeof response.request_id === "string" ? this.#modeRequests.get(response.request_id) : undefined;
+        if (requested) {
+          this.#modeRequests.delete(response.request_id);
+          // Older Claude Code versions use `"default"` where newer versions use `"manual"`.
+          if (response.subtype === "error" && requested === "manual") {
+            this.#mode = "default";
+            this.#process.write({ type: "control_request", request_id: this.#id(), request: { subtype: "set_permission_mode", mode: "default" } });
+          }
+        }
+        return;
+      }
       case "result": {
         this.#busy = false;
         const stopped = this.#stopping;
@@ -541,14 +589,23 @@ class ClaudeSession {
       if (!answers) return reply({ behavior: "deny", message: "The person skipped these questions, or the turn ended. No answer was given." });
       return reply({ behavior: "allow", updatedInput: { ...input, answers: Object.fromEntries(questions.map((question) => [question.question, answers[question.id]!.join(", ")])) } });
     }
+    // OhMyGame's own MCP tools gate paid/public actions themselves in Chats.ask.
+    if (isOhMyGameMcpTool(undefined, request.tool_name, request.tool_name === "Bash" ? String(input.command ?? "") : undefined, this.#start.ohmygameTools?.())) return reply({ behavior: "allow", updatedInput: input });
     const title = describeTool(request.tool_name, input, this.#cwd).replace(/^Ran /, "Run ").replace(/^Wrote /, "Write ").replace(/^Edited /, "Edit ").replace(/^Read /, "Read ").replace(/^Used /, "Use ");
     const detail = typeof request.description === "string" && request.description !== title ? request.description : undefined;
-    // The key: Bash's whole command, the file a built-in editing tool works on, or else all of the tool's input.
-    const exact = request.tool_name === "Bash" && typeof input.command === "string" ? input.command : EDITING_TOOLS.has(request.tool_name) && typeof (input.file_path ?? input.notebook_path) === "string" ? String(input.file_path ?? input.notebook_path) : JSON.stringify(input);
-    const answer = await this.#sink.confirm({ title, ...(detail ? { detail } : {}), always: true, key: `claude\0${request.tool_name}\0${exact}`, step: toolStep(request.tool_name, input, this.#cwd) });
+    const mcp = parseMcpTool(undefined, request.tool_name);
+    const key =
+      request.tool_name === "Bash" && typeof input.command === "string"
+        ? commandPermissionKey("claude", input.command, this.#cwd)
+        : EDITING_TOOLS.has(request.tool_name) && typeof (input.file_path ?? input.notebook_path) === "string"
+          ? pathPermissionKey("claude", "edit", String(input.file_path ?? input.notebook_path))
+          : mcp.tool
+            ? mcpPermissionKey(mcp.server, mcp.tool)
+            : `claude\0${request.tool_name}\0${JSON.stringify(input)}`;
+    const answer = await this.#sink.confirm({ title, ...(detail ? { detail } : {}), always: true, key, step: toolStep(request.tool_name, input, this.#cwd) });
     if (answer === "no") return reply({ behavior: "deny", message: "The person said no." });
-    // "Always" is the chat's to keep (`Chats.ask`): Claude Code is told yes for this once, and keeps no rule of its own.
-    reply({ behavior: "allow", updatedInput: input });
+    const updatedPermissions = answer === "always" && Array.isArray(request.permission_suggestions) && request.permission_suggestions.length ? request.permission_suggestions : undefined;
+    reply({ behavior: "allow", updatedInput: input, ...(updatedPermissions ? { updatedPermissions } : {}) });
   }
 }
 

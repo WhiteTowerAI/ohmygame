@@ -6,10 +6,11 @@ import type { ChildProcess } from "node:child_process";
 import { readFile } from "node:fs/promises";
 import path from "node:path";
 import { randomBytes } from "node:crypto";
-import type { ChatAnswer, ChatCommand, ChatModel, ChatStep, ChatUsage } from "@omg/protocol";
+import type { ChatAnswer, ChatCommand, ChatModel, ChatPermissionMode, ChatStep, ChatUsage } from "@omg/protocol";
 import type { AgentSpec } from "../plugins/manifest.ts";
 import { readSkill, stageSkills } from "../skills/library.ts";
 import { type AgentDriver, AgentProcess, type DriverSink, type StartOptions, type UserMessage, attachedNote, effortsOf, findProgram, imageType, isFound, programVersion, todoList, withInstructions } from "./driver.ts";
+import { commandPermissionKey, isOhMyGameMcpTool, mcpPermissionKey, parseMcpTool, pathPermissionKey } from "./permissions.ts";
 import { relativePath } from "../core/relative.ts";
 
 /** The ACP version this driver speaks. */
@@ -109,14 +110,15 @@ class AcpSession {
   /** A loaded session replays its conversation as updates, which the chat already has. */
   #loading = false;
   #config: ConfigOption[] = [];
+  /** Legacy ACP `modes` state (`session/set_mode`) for servers that report `modes` instead of `configOptions[mode]`. */
+  #modes: { currentModeId?: string; availableModes: { id: string; name?: string }[] } | undefined;
   commands: ChatCommand[] = [];
   #busy = false;
   #stopped = false;
+  #permission: ChatPermissionMode;
   /** The turn is in plan mode: its reply is the plan. */
   #planning = false;
   #planned = "";
-  /** The mode to go back to after plan mode, when the agent has a plan mode of its own. */
-  #modeBefore: string | undefined;
   /** The session's cost so far, as the agent last said it (usage_update), to tell a turn's. */
   #cost: { amount: number; currency: string } | undefined;
   #costBefore = 0;
@@ -137,6 +139,7 @@ class AcpSession {
     this.#spec = spec;
     this.#start = start;
     this.#sink = sink;
+    this.#permission = start.permission ?? "accept-edits";
     this.#process = new AgentProcess(child, {
       title: spec.title,
       notRun: (cause) => `Could not run ${spec.title}: ${cause.message}.${spec.install ? ` Install it with \`${spec.install.command}\`.` : ""}`,
@@ -174,6 +177,7 @@ class AcpSession {
       this.#resumeLost = Boolean(resume);
     }
     this.#setConfig(opened.configOptions);
+    this.#setModes(opened.modes);
     if (!listing) this.#sink.session(this.#session!);
   }
 
@@ -238,6 +242,68 @@ class AcpSession {
     }));
   }
 
+  #setModes(raw: unknown): void {
+    if (!raw || typeof raw !== "object") return;
+    const modes = raw as Message;
+    const list = Array.isArray(modes.availableModes)
+      ? modes.availableModes.flatMap((entry: Message) => (typeof entry?.id === "string" && entry.id ? [{ id: entry.id, ...(typeof entry.name === "string" ? { name: entry.name } : {}) }] : []))
+      : [];
+    if (!list.length) return;
+    this.#modes = { ...(typeof modes.currentModeId === "string" ? { currentModeId: modes.currentModeId } : {}), availableModes: list };
+  }
+
+  /** Picks the best native ACP mode id for OhMyGame's permission or plan mode. */
+  #resolveNativeMode(target: ChatPermissionMode | "plan"): { via: "config" | "modes"; id: string; current?: string } | undefined {
+    const candidates: Record<ChatPermissionMode | "plan", string[]> = {
+      plan: ["plan"],
+      ask: ["default", "ask", "manual"],
+      "accept-edits": ["accept-edits", "acceptedits", "accept_edits", "code", "build", "default"],
+      auto: ["auto", "build", "accept-edits", "default"],
+      bypass: ["bypass", "bypasspermissions", "yolo", "auto", "build", "default"],
+    };
+    const match = (values: { id: string; name?: string }[]) => {
+      const wants = candidates[target];
+      for (const want of wants) {
+        const hit = values.find((item) => item.id.toLowerCase() === want || item.name?.toLowerCase() === want);
+        if (hit) return hit.id;
+      }
+      if (target === "plan") {
+        const fuzzy = values.find((item) => /\bplan\b/i.test(item.id) || /\bplan\b/i.test(item.name ?? ""));
+        if (fuzzy) return fuzzy.id;
+      }
+      return undefined;
+    };
+    const option = this.#option("mode");
+    if (option?.options.length) {
+      const id = match(option.options.map((each) => ({ id: each.value, name: each.name })));
+      if (id) return { via: "config", id, ...(option.currentValue !== undefined ? { current: option.currentValue } : {}) };
+    }
+    if (this.#modes?.availableModes.length) {
+      const id = match(this.#modes.availableModes);
+      if (id) return { via: "modes", id, ...(this.#modes.currentModeId !== undefined ? { current: this.#modes.currentModeId } : {}) };
+    }
+    return undefined;
+  }
+
+  /** Applies the target native ACP mode (plan or permission mode); returns true when a native mode matched. */
+  async #applyMode(target: ChatPermissionMode | "plan"): Promise<boolean> {
+    const resolved = this.#resolveNativeMode(target);
+    if (!resolved) return false;
+    if (resolved.current === resolved.id) return true;
+    if (resolved.via === "config") {
+      await this.#choose("mode", resolved.id);
+    } else if (this.#session) {
+      await this.#request("session/set_mode", { sessionId: this.#session, modeId: resolved.id });
+      if (this.#modes) this.#modes.currentModeId = resolved.id;
+    }
+    return true;
+  }
+
+  setPermission(mode: ChatPermissionMode): void {
+    this.#permission = mode;
+    if (!this.#busy && !this.#planning && this.#session) void this.#applyMode(mode).catch(() => {});
+  }
+
   /** Sets a session option to `value` unless it already is (`force` confirms an unchanged default). Returns whether it sent a request. */
   async #choose(category: string, value: string | undefined, force = false): Promise<boolean> {
     const option = this.#option(category);
@@ -259,12 +325,13 @@ class AcpSession {
     this.#wroteText = false;
     this.#tools.clear();
     this.#toolSnapshots.clear();
+    if (message.permission) this.#permission = message.permission;
     void (async () => {
       try {
         await this.ready;
         if (await this.#choose("model", message.model)) this.#modelConfirmed = true;
         await this.#choose("thought_level", message.effort);
-        const ownPlan = await this.#planMode(Boolean(message.plan));
+        const ownPlan = message.plan ? await this.#applyMode("plan") : (await this.#applyMode(this.#permission), false);
         this.#planning = Boolean(message.plan);
         this.#planned = "";
         this.#costBefore = this.#cost?.amount ?? 0;
@@ -285,7 +352,7 @@ class AcpSession {
           if (this.#modelConfirmed || this.#stopped || !/model not specified/i.test(cause instanceof Error ? cause.message : String(cause)) || !(await this.#choose("model", message.model, true))) throw cause;
           this.#modelConfirmed = true;
           await this.#choose("thought_level", message.effort);
-          await this.#planMode(Boolean(message.plan));
+          await this.#applyMode(message.plan ? "plan" : this.#permission);
           if (this.#stopped) {
             this.#busy = false;
             return this.#sink.ended({ stopped: true });
@@ -313,25 +380,6 @@ class AcpSession {
         this.#sink.ended({ error: `${this.#spec.title} couldn't take the message: ${error.message}` });
       }
     })();
-  }
-
-  /**
-   * Into the agent's own plan mode for a plan-mode turn, and back to the mode it had for the next turn. True when the
-   * agent has one (a mode option with a value called plan); else the turn is told, and refused what changes things.
-   */
-  async #planMode(plan: boolean): Promise<boolean> {
-    const mode = this.#option("mode");
-    const own = mode?.options.find((option) => /^plan$/i.test(option.value) || /^plan$/i.test(option.name));
-    if (!mode || !own) return false;
-    if (plan && mode.currentValue !== own.value) {
-      this.#modeBefore = mode.currentValue;
-      await this.#choose("mode", own.value);
-    } else if (!plan && this.#modeBefore !== undefined) {
-      const before = this.#modeBefore;
-      this.#modeBefore = undefined;
-      await this.#choose("mode", before);
-    }
-    return true;
   }
 
   /** What a turn spent: its tokens, as the agent's answer says them (an ACP draft), and its share of the session's cost. */
@@ -397,18 +445,23 @@ class AcpSession {
     const options: Message[] = Array.isArray(params.options) ? params.options : [];
     const pick = (...kinds: string[]) => kinds.map((kind) => options.find((option) => option.kind === kind)).find(Boolean);
     const select = (option: Message | undefined) => reply(option ? { outcome: { outcome: "selected", optionId: option.optionId } } : { outcome: { outcome: "cancelled" } });
-    const allow = pick("allow_once", "allow_always");
+    const allowOnce = pick("allow_once", "allow_always");
+    const allowAlways = pick("allow_always", "allow_once");
     if (!this.#busy || this.#stopped) return reply({ outcome: { outcome: "cancelled" } });
     const call: Message = params.toolCall ?? {};
     const known = typeof call.toolCallId === "string" ? this.#tools.get(`${this.#prefix}-${this.#sends}-tool-${call.toolCallId}`) : undefined;
     const merged = mergeTool(known, call);
     const { title, step } = describe(merged, this.#start.cwd);
+    const kind = String(merged.kind ?? call.kind ?? "");
     // A plan changes nothing.
-    if (this.#planning && CHANGES.has(String(merged.kind ?? call.kind))) return select(pick("reject_once", "reject_always"));
-    // OhMyGame's own tools ask the person themselves about anything that spends or publishes.
-    if (step.action === "mcp" && step.server === "ohmygame") return select(allow);
-    // The key: the kind (edit, delete, move… apart) and all of the tool's input; none without its input.
-    const key = call.rawInput && typeof call.rawInput === "object" ? `acp\0${call.kind ?? ""}\0${JSON.stringify(call.rawInput)}` : undefined;
+    if (this.#planning && CHANGES.has(kind)) return select(pick("reject_once", "reject_always"));
+    // OhMyGame's own MCP tools gate paid/public actions themselves in Chats.ask. Use allowOnce so automatic bypasses never stick.
+    if ((step.action === "mcp" && step.server === "ohmygame") || isOhMyGameMcpTool(nonEmpty(merged.title), nonEmpty(merged.name), merged.command, this.#start.ohmygameTools?.())) {
+      return select(allowOnce);
+    }
+    // Full-access mode skips agent prompts without leaving sticky server-side allow_always rules if switched back to Ask later.
+    if (!this.#planning && this.#permission === "bypass") return select(allowOnce);
+    const key = acpPermissionKey(this.#spec.id, kind, merged, this.#start.cwd);
     let answer: ChatAnswer;
     try {
       answer = await this.#sink.confirm({ title, always: Boolean(key), ...(key ? { key } : {}), step });
@@ -417,8 +470,8 @@ class AcpSession {
     }
     if (this.#stopped) return reply({ outcome: { outcome: "cancelled" } });
     if (answer === "no") return select(pick("reject_once", "reject_always"));
-    // "Always" is the chat's to keep (`Chats.ask`): the agent is told yes for this once.
-    select(allow);
+    // Delegate "always" directly to the ACP server's native allow_always option when offered.
+    select(answer === "always" ? allowAlways : allowOnce);
   }
 
   #update(params: Message): void {
@@ -427,6 +480,9 @@ class AcpSession {
     switch (update.sessionUpdate) {
       case "config_option_update":
         return this.#setConfig(update.configOptions);
+      case "current_mode_update":
+        if (this.#modes && typeof update.currentModeId === "string") this.#modes.currentModeId = update.currentModeId;
+        return;
       case "usage_update":
         if (typeof update.cost?.amount === "number" && typeof update.cost.currency === "string") this.#cost = { amount: update.cost.amount, currency: update.cost.currency };
         return;
@@ -528,6 +584,16 @@ function describe(call: ToolDetails, cwd: string): { title: string; step: ChatSt
           : where;
   const name = action === "other" ? (nonEmpty(call.name) ?? suppliedTitle) : undefined;
   return { title, step: { action, ...(name ? { name } : {}), ...(target ? { target } : {}) } };
+}
+
+/** Builds a scoped permission key for an ACP tool call instead of hashing raw input payloads. */
+function acpPermissionKey(agentId: string, kind: string, details: ToolDetails, cwd: string): string | undefined {
+  const mcp = parseMcpTool(details.title, details.name);
+  if (mcp.tool) return mcpPermissionKey(mcp.server, mcp.tool);
+  if (kind === "execute" && details.command) return commandPermissionKey(agentId, details.command, cwd);
+  if (details.path) return pathPermissionKey(agentId, kind || "file", details.path);
+  const label = nonEmpty(details.name) ?? nonEmpty(details.title);
+  return label ? `acp\0${agentId}\0${kind}\0${label}` : undefined;
 }
 
 /** A finished tool call's text output, for its detail. */

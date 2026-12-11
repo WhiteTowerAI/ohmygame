@@ -9,7 +9,7 @@ import { mkdir, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { envValue, execProgram, killProgram, type Message, onPath, programIn, readRecords, recordLine } from "../core/process.ts";
-import type { AgentLimit, ChatAnswer, ChatCommand, ChatModel, ChatQuestion, ChatQuestionAnswers, ChatStep, ChatTodo, ChatUsage } from "@omg/protocol";
+import type { AgentLimit, ChatAnswer, ChatCommand, ChatModel, ChatPermissionMode, ChatQuestion, ChatQuestionAnswers, ChatStep, ChatTodo, ChatUsage } from "@omg/protocol";
 import { relativePath } from "../core/relative.ts";
 
 /** What a driver reports while a chat's agent runs. */
@@ -71,6 +71,8 @@ export interface UserMessage {
   plan?: boolean;
   /** How hard the model thinks for this turn and later ones, one of the model's `efforts`; the agent's own when absent. */
   effort?: string;
+  /** Permission mode for this turn and later ones; absent keeps the session's current mode. */
+  permission?: ChatPermissionMode;
 }
 
 /** A model's effort levels as an agent listed them (`ChatModel.efforts`): only when there is a choice. */
@@ -91,6 +93,8 @@ export interface DriverSession {
    * Resolves false when the agent refused it (the turn had ended), so it goes as a turn of its own.
    */
   steer?(message: UserMessage, accepted?: () => void): Promise<boolean>;
+  /** Optional: updates the session's native permission mode live without restarting. */
+  setPermission?(mode: ChatPermissionMode): void;
   /** Ends the process. */
   close(): Promise<void>;
 }
@@ -114,6 +118,10 @@ export interface StartOptions {
   identifyAsOhMyGame?: boolean;
   /** The model to start with, by the agent's id; its default when absent. */
   model?: string;
+  /** Starting permission mode mapped onto the agent's native permission/sandbox system. */
+  permission?: ChatPermissionMode;
+  /** Returns the current set of OhMyGame MCP tool names (catalog entries exposed to agents), so drivers bypass agent prompts for them. */
+  ohmygameTools?: () => ReadonlySet<string>;
   /**
    * The Skill folders the agent gets here (skills/library.ts `sessionSkills`): OhMyGame's own, the ones for every
    * project and the project's `.agents/skills`. A driver passes them as its agent takes Skills, copying what it must
