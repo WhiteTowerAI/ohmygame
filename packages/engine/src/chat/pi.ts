@@ -17,8 +17,12 @@ import { providerKeys } from "../providers/module.ts";
 import { GATEWAY_KEY_VARIABLE, gatewayAccess } from "../gateway/module.ts";
 import { builtinSkill, PROJECT_SKILLS } from "../skills/library.ts";
 import { describeTool, toolStep } from "./claude.ts";
-import { type AgentDriver, AgentProcess, type DriverSink, type StartOptions, type UserMessage, attachedNote, effortsOf, imageType, isFound, programVersion, runOnce, withInstructions } from "./driver.ts";
+import { type AgentDriver, AgentProcess, agentQuestions, attachedNote, type DriverSink, effortsOf, imageType, isFound, programVersion, runOnce, type StartOptions, type UserMessage, withInstructions } from "./driver.ts";
 import { commandPermissionKey, mcpPermissionKey, parseMcpTool, pathPermissionKey } from "./permissions.ts";
+
+/** Said before a message in plan mode on Pi: read-only planning with mutating tools blocked by OhMyGame's extension. */
+const PLAN_ONLY = "[Plan mode: read what you need, change nothing and run nothing that changes anything; reply with a clear Markdown plan for the person to approve.]\n\n";
+const PI_COMPACT_COMMAND: ChatCommand = { name: "compact", description: "Free up context by summarizing the conversation so far", argument: "[instructions]" };
 
 /** Told to Pi on top of its own prompt. Agents read English. */
 const INSTRUCTIONS =
@@ -93,24 +97,69 @@ export function confirmExtension(pi: any): void {
   pi.on("tool_call", async (event: any, ctx: any) => {
     const name = String(event.toolName);
     const input = event.input ?? {};
-    if (READS.includes(name)) return undefined;
+    if (READS.includes(name) || name === "ask_questions") return undefined;
     let inProject = false;
+    let defaultAllow = false;
     if (name === "write" || name === "edit") {
       const cwd = resolve("/", String(ctx.cwd));
       const target = resolve(cwd, String(input.path ?? ""));
       inProject = target === cwd || target.startsWith(`${cwd}/`);
     } else if (name === "bash") {
-      // One OhMyGame command on its own: it asks in the chat itself about anything that spends or publishes.
-      if (/^\s*(?:omg|ohmygame)(?:\s+[^;&|<>`$()\\\n]*)?$/.test(String(input.command ?? ""))) return undefined;
+      // One OhMyGame command on its own: allowed outside plan mode (engine gates spending/publishing itself).
+      if (/^\s*(?:omg|ohmygame)(?:\s+[^;&|<>`$()\\\n]*)?$/.test(String(input.command ?? ""))) defaultAllow = true;
     } else {
       const hints = pi.getAllTools().find((tool: any) => tool.name === name)?.annotations;
-      const asks = hints?.destructiveHint === true || (!hints?.readOnlyHint && ((hints?.destructiveHint ?? true) || (hints?.openWorldHint ?? true)));
-      if (!asks) return undefined;
+      if (hints?.readOnlyHint === true) return undefined;
+      const asks = hints?.destructiveHint === true || (hints?.destructiveHint ?? true) || (hints?.openWorldHint ?? true);
+      if (!asks) defaultAllow = true;
     }
-    const question = { tool: name, ...(inProject ? { inProject: true } : {}), ...(typeof input.command === "string" ? { command: input.command } : {}), ...(typeof input.path === "string" ? { path: input.path } : {}) };
+    const question = { tool: name, ...(inProject ? { inProject: true } : {}), ...(defaultAllow ? { defaultAllow: true } : {}), ...(typeof input.command === "string" ? { command: input.command } : {}), ...(typeof input.path === "string" ? { path: input.path } : {}) };
     if (await ctx.ui.confirm("Allow this?", JSON.stringify(question))) return undefined;
     return { block: true, reason: "The person said no." };
   });
+  if (typeof pi.registerTool === "function") {
+    pi.registerTool({
+      name: "ask_questions",
+      label: "Ask questions",
+      description: "Ask the person 1 to 4 concise multiple-choice or free-text questions in an interactive card and wait for their answers.",
+      promptSnippet: "ask_questions: ask the person structured multiple-choice questions when clarifying requirements.",
+      parameters: {
+        type: "object",
+        properties: {
+          questions: {
+            type: "array",
+            minItems: 1,
+            maxItems: 4,
+            items: {
+              type: "object",
+              properties: {
+                question: { type: "string" },
+                header: { type: "string" },
+                multiSelect: { type: "boolean" },
+                options: {
+                  type: "array",
+                  items: {
+                    type: "object",
+                    properties: { label: { type: "string" }, description: { type: "string" } },
+                    required: ["label"],
+                  },
+                },
+              },
+              required: ["question", "options"],
+            },
+          },
+        },
+        required: ["questions"],
+      },
+      async execute(_toolCallId: string, params: any, _signal: any, _onUpdate: any, ctx: any) {
+        const raw = await ctx.ui.input("ask_questions", JSON.stringify(params?.questions ?? []));
+        if (typeof raw !== "string" || !raw) {
+          return { content: [{ type: "text", text: "The person skipped these questions. No answer was given." }], details: { skipped: true } };
+        }
+        return { content: [{ type: "text", text: raw }], details: { answered: true } };
+      },
+    });
+  }
 }
 
 /** Writes the extension into Pi's folder when it isn't there as it is now; returns its path. */
@@ -236,6 +285,7 @@ export function piDriver(options: PiOptions = {}): AgentDriver {
     title: "Pi",
     instructions: INSTRUCTIONS,
     forks: "before",
+    plans: true,
     steers: true,
     providerKeys: true,
     installed: () => Boolean(options.command) || (process.env.OMG_PI ? isFound(process.env.OMG_PI) : Boolean(bundledPi())),
@@ -273,9 +323,10 @@ export function piDriver(options: PiOptions = {}): AgentDriver {
       // `/llama`), which work through dialogs of its terminal.
       return asking(command(), start, async (request) => {
         const listed: Message[] = (await request({ type: "get_commands" })).commands ?? [];
-        return listed
+        const custom = listed
           .filter((each) => typeof each.name === "string" && each.name && each.sourceInfo?.source !== "builtin")
           .map((each): ChatCommand => ({ name: each.name, ...(typeof each.description === "string" && each.description ? { description: each.description } : {}) }));
+        return custom.some((each) => each.name === "compact") ? custom : [PI_COMPACT_COMMAND, ...custom];
       });
     },
     answer(answer) {
@@ -360,6 +411,9 @@ class PiSession {
   #stopped = false;
   #resumeLost: boolean;
   #permission: ChatPermissionMode;
+  #planning = false;
+  #planned = "";
+  #compactionId = 0;
   readonly #start: StartOptions;
 
   constructor(child: ChildProcess, program: string, start: StartOptions, sink: DriverSink, resumeLost = false) {
@@ -396,6 +450,8 @@ class PiSession {
     this.#usage = undefined;
     this.#cost = 0;
     this.#failed = undefined;
+    this.#planning = Boolean(message.plan);
+    this.#planned = "";
     if (message.model) this.#want = message.model;
     if (message.permission) this.#permission = message.permission;
     void (async () => {
@@ -405,6 +461,25 @@ class PiSession {
         if (this.#stopped) {
           this.#busy = false;
           return this.#sink.ended({ stopped: true });
+        }
+        const compact = /^\/compact(?:\s+([\s\S]*))?$/i.exec(message.text.trim());
+        if (compact) {
+          const id = `${this.#prefix}-compact-${++this.#compactionId}`;
+          const instructions = compact[1]?.trim();
+          this.#sink.tool(id, "Summarized the conversation to free up context", "running", undefined, { action: "other" });
+          try {
+            await this.request({ type: "compact", ...(instructions ? { customInstructions: instructions } : {}) });
+            this.#sink.tool(id, "Summarized the conversation to free up context", "done", undefined, { action: "other" });
+            this.#busy = false;
+            return this.#sink.ended({});
+          } catch (cause) {
+            this.#sink.tool(id, "Summarized the conversation to free up context", "failed", undefined, { action: "other" });
+            if (this.#stopped) {
+              this.#busy = false;
+              return this.#sink.ended({ stopped: true });
+            }
+            throw cause;
+          }
         }
         this.#before = await this.request({ type: "get_fork_messages" }).then(
           (data) => (Array.isArray(data.messages) ? data.messages.length : undefined),
@@ -427,7 +502,8 @@ class PiSession {
         }
         const handoff = this.#resumeLost ? (this.#start.fallbackHandoff?.() ?? "") : "";
         this.#resumeLost = false;
-        const prompt = promptOf(handoff ? { ...message, text: message.text + handoff } : message, this.#cwd);
+        const body = (this.#planning ? PLAN_ONLY : "") + message.text + handoff;
+        const prompt = promptOf({ ...message, text: body }, this.#cwd);
         await this.request({ type: "prompt", ...prompt });
       } catch (cause) {
         this.#busy = false;
@@ -482,7 +558,10 @@ class PiSession {
         return;
       case "message_update": {
         const event: Message = record.assistantMessageEvent ?? {};
-        if (event.type === "text_delta" && event.delta) this.#sink.text(`${this.#prefix}-${this.#message}:${event.contentIndex ?? 0}`, String(event.delta));
+        if (event.type === "text_delta" && event.delta) {
+          if (this.#planning) this.#planned += String(event.delta);
+          else this.#sink.text(`${this.#prefix}-${this.#message}:${event.contentIndex ?? 0}`, String(event.delta));
+        }
         return;
       }
       case "message_end": {
@@ -498,7 +577,22 @@ class PiSession {
         this.#sink.retrying?.(`retry-${this.#prefix}-${this.#turns}`, `Retrying${attempt}${reason}`);
         return;
       }
+      case "compaction_start": {
+        if (record.reason !== "manual") {
+          const id = `${this.#prefix}-compact-${++this.#compactionId}`;
+          this.#sink.tool(id, "Summarized the conversation to free up context", "running", undefined, { action: "other" });
+        }
+        return;
+      }
+      case "compaction_end": {
+        if (record.reason !== "manual" && this.#compactionId > 0) {
+          const id = `${this.#prefix}-compact-${this.#compactionId}`;
+          this.#sink.tool(id, "Summarized the conversation to free up context", record.aborted || record.errorMessage ? "failed" : "done", undefined, { action: "other" });
+        }
+        return;
+      }
       case "tool_execution_start": {
+        if (record.toolName === "ask_questions") return;
         const described = describe(String(record.toolName ?? ""), record.args ?? {}, this.#cwd);
         const id = this.#toolId(record.toolCallId);
         this.#tools.set(id, described);
@@ -506,6 +600,7 @@ class PiSession {
         return;
       }
       case "tool_execution_end": {
+        if (record.toolName === "ask_questions") return;
         const id = this.#toolId(record.toolCallId);
         const described = this.#tools.get(id) ?? describe(String(record.toolName ?? ""), {}, this.#cwd);
         this.#tools.delete(id);
@@ -514,30 +609,48 @@ class PiSession {
       }
       case "extension_ui_request":
         if (record.method === "confirm") return void this.#confirm(record);
+        if (record.method === "input" && record.title === "ask_questions") return void this.#askQuestions(record);
         // Other dialogs (choices, text) need cards of their own; until then they are cancelled.
         if (["select", "input", "editor"].includes(record.method)) this.#process.write({ type: "extension_ui_response", id: record.id, cancelled: true });
         return;
       case "agent_settled": {
         this.#busy = false;
-        const usage = this.#usage ? { usage: this.#cost ? { ...this.#usage, costUsd: this.#cost } : this.#usage } : {};
+        const planning = this.#planning;
+        const planned = this.#planned;
+        this.#planning = false;
+        this.#planned = "";
+        const baseUsage = this.#usage ? { ...this.#usage, ...(this.#cost ? { costUsd: this.#cost } : {}) } : undefined;
         this.#usage = undefined;
         const failed = this.#failed;
-        const end = () => {
+        if (planning && planned.trim() && !record.aborted && !failed) {
+          this.#sink.plan?.(`${this.#prefix}-plan-${this.#turns}`, planned);
+        }
+        const before = this.#before;
+        this.#before = undefined;
+        void Promise.all([
+          before !== undefined
+            ? this.request({ type: "get_fork_messages" })
+                .then((data) => {
+                  const entry: unknown = Array.isArray(data.messages) ? data.messages[before]?.entryId : undefined;
+                  if (typeof entry === "string" && entry) this.#sink.mark?.(entry);
+                })
+                .catch(() => {})
+            : Promise.resolve(),
+          this.request({ type: "get_session_stats" })
+            .then((stats) => {
+              const ctx = stats?.contextUsage as { tokens?: unknown; contextWindow?: unknown } | undefined;
+              if (typeof ctx?.tokens === "number" && ctx.tokens >= 0 && typeof ctx.contextWindow === "number" && ctx.contextWindow > 0) {
+                return { used: ctx.tokens, window: ctx.contextWindow };
+              }
+              return undefined;
+            })
+            .catch(() => undefined),
+        ]).then(([, context]) => {
+          const usage = baseUsage ? { usage: { ...baseUsage, ...(context ? { context } : {}) } } : {};
           if (record.aborted) return this.#sink.ended({ stopped: true, ...usage });
           if (failed) return this.#sink.ended({ error: failed, ...usage });
           return this.#sink.ended(usage);
-        };
-        // The turn's mark is its first message's entry: going back forks there.
-        const before = this.#before;
-        this.#before = undefined;
-        if (before === undefined) return end();
-        void this.request({ type: "get_fork_messages" })
-          .then((data) => {
-            const entry: unknown = Array.isArray(data.messages) ? data.messages[before]?.entryId : undefined;
-            if (typeof entry === "string" && entry) this.#sink.mark?.(entry);
-          })
-          .catch(() => {})
-          .finally(end);
+        });
         return;
       }
     }
@@ -552,12 +665,15 @@ class PiSession {
       question = undefined;
     }
     const reply = (confirmed: boolean) => this.#process.write({ type: "extension_ui_response", id: record.id, confirmed });
+    // Plan mode is strictly read-only: refuse mutating tool calls automatically.
+    if (this.#planning) return reply(false);
     if (!question || typeof question.tool !== "string") {
       if (this.#permission === "auto" || this.#permission === "bypass") return reply(true);
       const answer = await this.#sink.confirm({ title: String(record.title ?? "Allow this?"), ...(record.message ? { detail: String(record.message) } : {}), always: false });
       return reply(answer !== "no");
     }
     if (this.#permission === "auto" || this.#permission === "bypass") return reply(true);
+    if (question.defaultAllow === true) return reply(true);
     if (this.#permission === "accept-edits" && (question.tool === "write" || question.tool === "edit") && question.inProject === true) return reply(true);
     const { title, step } = describe(question.tool, question, this.#cwd);
     const asked = title.replace(/^Ran /, "Run ").replace(/^Wrote /, "Write ").replace(/^Edited /, "Edit ").replace(/^Used /, "Use ");
@@ -573,6 +689,28 @@ class PiSession {
               ? `pi\0${question.tool}\0${String(question.command ?? question.path)}`
               : undefined;
     reply((await this.#sink.confirm({ title: asked, always: Boolean(key), ...(key ? { key } : {}), step })) !== "no");
+  }
+
+  /** Structured questions from OhMyGame's Pi `ask_questions` extension tool. */
+  async #askQuestions(record: Message): Promise<void> {
+    let raw: unknown;
+    try {
+      raw = JSON.parse(String(record.placeholder ?? "[]"));
+    } catch {
+      raw = undefined;
+    }
+    const questions = agentQuestions(raw, "claude");
+    if (!questions) {
+      this.#process.write({ type: "extension_ui_response", id: record.id, cancelled: true });
+      return;
+    }
+    const answers = await this.#sink.questions(questions);
+    if (!answers) {
+      this.#process.write({ type: "extension_ui_response", id: record.id, cancelled: true });
+      return;
+    }
+    const readable = Object.fromEntries(questions.map((question) => [question.question, answers[question.id]!.join(", ")]));
+    this.#process.write({ type: "extension_ui_response", id: record.id, value: JSON.stringify(readable) });
   }
 
   /** A tool call's item id: providers' call ids needn't differ between turns. */

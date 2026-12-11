@@ -277,7 +277,11 @@ export function codexDriver(options: CodexOptions = {}): AgentDriver {
       const [program, ...first] = options.command ?? [codexPath()];
       const gateway = gatewaySettings(start);
       const mcp = codexMcp(start.mcp ?? []);
-      const child = spawnProgram(program!, [...first, "app-server", ...mcpSettings(start), ...mcp.args, ...gateway.args], { cwd: start.cwd, env: { ...process.env, ...start.env, ...mcp.env, ...gateway.env }, stdio: ["pipe", "pipe", "pipe"] });
+      const child = spawnProgram(
+        program!,
+        [...first, "app-server", "-c", "features.default_mode_request_user_input=true", ...mcpSettings(start), ...mcp.args, ...gateway.args],
+        { cwd: start.cwd, env: { ...process.env, ...start.env, ...mcp.env, ...gateway.env }, stdio: ["pipe", "pipe", "pipe"] },
+      );
       return new CodexSession(child, program!, start, sink);
     },
   };
@@ -322,6 +326,7 @@ class CodexSession {
   #effort: string | undefined;
   #stopWanted = false;
   #resumeLost = false;
+  #planText = "";
   #permission: ChatPermissionMode;
   #appliedPermission: ChatPermissionMode;
   readonly #start: StartOptions;
@@ -389,6 +394,7 @@ class CodexSession {
 
   send(message: UserMessage): void {
     this.#stopWanted = false;
+    this.#planText = "";
     void (async () => {
       try {
         const threadId = await this.#ready;
@@ -406,11 +412,13 @@ class CodexSession {
         this.#base = this.#total;
         if (message.permission) this.#permission = message.permission;
         // A model given for a turn stays the thread's from then on.
+        const modelChanged = Boolean(message.model && relayModel(message.model) !== this.#model);
         if (message.model) this.#model = relayModel(message.model);
-        // Plan mode is Codex's collaboration mode, which stays until changed: said only when it changes.
+        // Plan mode is Codex's collaboration mode, which stays until changed (or updated when model/effort changes in plan mode).
         const mode = message.plan ? "plan" : "default";
         if (mode !== this.#mode && !this.#model) throw new Error("it didn't say which model the thread uses, which its plan mode needs");
-        const collaboration = mode !== this.#mode ? { collaborationMode: { mode, settings: { model: this.#model, reasoning_effort: message.effort ?? null, developer_instructions: null } } } : {};
+        const needsCollab = mode !== this.#mode || (mode === "plan" && (modelChanged || message.effort !== this.#effort));
+        const collaboration = needsCollab && this.#model ? { collaborationMode: { mode, settings: { model: this.#model, reasoning_effort: message.effort ?? this.#ownEffort ?? null, developer_instructions: null } } } : {};
         // An effort given for a turn also stays the thread's: said when it changes, back to the thread's own when cleared.
         const effort = message.effort !== this.#effort ? (message.effort ?? this.#ownEffort) : undefined;
         const turnPermission = this.#permission;
@@ -447,6 +455,8 @@ class CodexSession {
     this.#turn = undefined;
     const target = argument ? { type: "custom", instructions: argument } : existsSync(path.join(this.#cwd, ".git")) ? { type: "uncommittedChanges" } : { type: "custom", instructions: "Review the game's code for bugs and risky spots; say what to fix first." };
     const started = name === "review" ? await this.#request("review/start", { threadId, target, delivery: "inline" }) : await this.#request("thread/compact/start", { threadId });
+    if (name === "compact") this.#context = undefined;
+    this.#mode = "default";
     if (started.turn?.id && !this.#turn && started.turn.id !== this.#ended) {
       this.#turn = started.turn.id;
       this.#sink.mark?.(this.#turn!);
@@ -506,6 +516,9 @@ class CodexSession {
       case "item/agentMessage/delta":
         this.#streamed.add(params.itemId);
         this.#sink.text(params.itemId, String(params.delta ?? ""));
+        return;
+      case "item/plan/delta":
+        if (typeof params.delta === "string") this.#planText += params.delta;
         return;
       case "item/started":
       case "item/completed":
@@ -571,11 +584,14 @@ class CodexSession {
         if (completed && typeof item.review === "string" && item.review.trim()) this.#sink.text(item.id, item.review);
         return;
       case "contextCompaction":
+        if (completed) this.#context = undefined;
         return this.#sink.tool(item.id, "Summarized the conversation to free up context", completed ? "done" : "running", undefined, { action: "other" });
       // The plan it proposes in plan mode.
-      case "plan":
-        if (completed && typeof item.text === "string") this.#sink.plan?.(item.id, item.text);
+      case "plan": {
+        const text = typeof item.text === "string" && item.text.trim() ? item.text : this.#planText.trim();
+        if (completed && text) this.#sink.plan?.(item.id, text);
         return;
+      }
       case "commandExecution": {
         const done = status(item.status);
         const failedExit = done === "done" && typeof item.exitCode === "number" && item.exitCode !== 0;

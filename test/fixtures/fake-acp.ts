@@ -135,6 +135,27 @@ async function prompt(session: Session, blocks: Message[]): Promise<Message> {
     writeFileSync(file, "notes\n");
     update(id, { sessionUpdate: "tool_call_update", toolCallId: "t1", title: "Write notes.txt", locations: [], status: "completed", content: [{ type: "diff", path: file, oldText: null, newText: "notes\n" }] });
     say(id, "Wrote it.");
+  } else if (/questions/.test(asked)) {
+    const answer = await ask("elicitation/create", {
+      sessionId: id,
+      mode: "form",
+      message: "The agent has a question.",
+      requestedSchema: {
+        type: "object",
+        properties: {
+          q1: {
+            type: "string",
+            title: "Which art style?",
+            oneOf: [
+              { const: "1", title: "(Recommended) Pixel art" },
+              { const: "2", title: "Hand-drawn" },
+            ],
+          },
+          q1_other: { type: "string", title: "Other" },
+        },
+      },
+    });
+    say(id, `Elicited: ${JSON.stringify(answer)}`);
   } else if (/mcp-omg/.test(asked)) {
     const toolCall = { toolCallId: `omg-${session.messages.length}`, title: "MCP Tool test_slow", kind: "execute", status: "pending", rawInput: { ms: 0 } };
     update(id, { sessionUpdate: "tool_call", ...toolCall });

@@ -473,12 +473,19 @@ export function useChat(client: EngineClient, root: string, { fresh = false, ini
       })
       .catch(fail);
   };
+  const canCompact = Boolean(
+    agent === "claude" ||
+      agent === "codex" ||
+      agent === "pi" ||
+      (agent && Array.isArray(commands[agent]) && commands[agent].some((command) => command.name === "compact")),
+  );
   return {
     agents,
     /** Plan mode is on, for an agent that has one; `plans`: the chat's agent has one. */
     planning: planning && plans,
     plans,
     setPlanning,
+    canCompact,
     /** Unified native permission mode for the open (or pending new) chat. */
     permission,
     setPermission,
@@ -490,11 +497,13 @@ export function useChat(client: EngineClient, root: string, { fresh = false, ini
     open: (id: string | undefined) => {
       userChose.current = true;
       setCurrent(id);
+      setPlanning(false);
     },
     /** A new chat starts with the next message. */
     startNew: () => {
       userChose.current = true;
       setCurrent(undefined);
+      setPlanning(false);
       // Back to the agent set for new chats, on its model chosen last.
       setNewAgent(undefined);
       setNewPermission(undefined);
@@ -700,7 +709,7 @@ export function ChatInput({ state, placeholder, focus, picks, asks }: { state: C
   const needs = agent?.needs === "key" || (agent?.needs === "signIn" && !state.model?.startsWith("ohmygame/")) ? agent.needs : undefined;
   return (
     <>
-      {waiting ? <Question item={waiting} agentTitle={agentTitle} more={open.length - 1} onAnswer={state.answer} /> : asking ? <Questions key={asking.id} item={asking} onAnswer={state.answerQuestions} onHold={state.holdQuestions} /> : null}
+      {waiting ? <Question item={waiting} agentTitle={agentTitle} more={open.length - 1} onAnswer={state.answer} /> : asking ? <Questions key={`${state.current ?? ""}:${asking.id}`} chatId={state.current ?? ""} item={asking} onAnswer={state.answerQuestions} onHold={state.holdQuestions} /> : null}
       {agent && needs ? <AgentSetup agent={agent} needs={needs} /> : null}
       <Composer state={state} busy={busy} blocked={Boolean(needs)} placeholder={items.length ? undefined : placeholder} focus={focus} picks={picks} asks={asks} />
     </>
