@@ -132,6 +132,7 @@ export default {
     noMatch: "No projects match “{{query}}”",
     empty: "No projects yet. Start one on Home.",
     missing: "Folder missing",
+    untitled: "Untitled Project",
     generating: "{{count}} generating",
     selectProject: "Select {{name}}",
     selectionActions: "Selected projects",

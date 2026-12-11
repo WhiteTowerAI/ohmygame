@@ -4,6 +4,7 @@ import { watch, type FSWatcher } from "node:fs";
 import type { ProjectChangedEvent } from "@omg/protocol";
 import { editedSince } from "../core/watch.ts";
 import { editorCaches, SKIP } from "./contents.ts";
+import { PROJECT_FILE } from "./paths.ts";
 
 const SETTLE_MS = 250;
 const MAX_WATCHED = 20;
@@ -80,7 +81,9 @@ export class ProjectWatch {
     clearTimeout(pending?.timer);
     const timer = setTimeout(() => {
       this.#pending.delete(root);
-      this.#publish({ project: root, files: [...files].sort().slice(0, 20) });
+      const batch = [...files].sort().slice(0, 20);
+      if (files.has(PROJECT_FILE) && !batch.includes(PROJECT_FILE)) batch[batch.length - 1] = PROJECT_FILE;
+      this.#publish({ project: root, files: batch });
     }, SETTLE_MS);
     this.#pending.set(root, { timer, files });
   }

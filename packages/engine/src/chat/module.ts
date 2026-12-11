@@ -4,7 +4,7 @@ import { existsSync } from "node:fs";
 import { copyFile, mkdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
 import { UPLOADS } from "../core/server.ts";
 import path from "node:path";
-import type { ChatCommand, ChatLaterEvent, ChatModel, ChatPermissionMode, EntryDescriptor } from "@omg/protocol";
+import { type ChatCommand, type ChatLaterEvent, type ChatModel, type ChatPermissionMode, type EntryDescriptor, UNTITLED_PROJECT } from "@omg/protocol";
 import { type Static, Type } from "typebox";
 import { defineEntry } from "../core/entry.ts";
 import { EngineError } from "../core/errors.ts";
@@ -404,9 +404,10 @@ export function chatModule(options: ChatOptions): EngineModule {
             projects.map((project) => project.root),
             input.timeZone,
           );
-          const names = Object.fromEntries(projects.map((project) => [project.root, project.name]));
+          const display = (project: { name: string; title?: string }) => (project.title && project.title !== UNTITLED_PROJECT ? project.title : project.name);
+          const names = Object.fromEntries(projects.map((project) => [project.root, display(project)]));
           const agents = Object.fromEntries(Object.entries(chats.drivers).map(([id, driver]) => [id, driver.title]));
-          return { text: describeUsageRows(rows, input.days, today, names, agents), data: { rows, today, projects: projects.map((project) => ({ root: project.root, name: project.name })), agents } };
+          return { text: describeUsageRows(rows, input.days, today, names, agents), data: { rows, today, projects: projects.map((project) => ({ root: project.root, name: display(project) })), agents } };
         },
       }),
       defineEntry({

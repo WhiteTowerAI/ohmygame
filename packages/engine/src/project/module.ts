@@ -6,7 +6,7 @@ import { pipeline } from "node:stream/promises";
 import { mkdir, mkdtemp, readdir, readFile, realpath, rename, rm, stat, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { PROJECT_SYMBOLS, PROJECT_TONES, projectSymbol, type ProjectChangedEvent, type ProjectRenamedEvent } from "@omg/protocol";
+import { PROJECT_SYMBOLS, PROJECT_TONES, projectSymbol, type ProjectChangedEvent, type ProjectRenamedEvent, UNTITLED_PROJECT } from "@omg/protocol";
 import { Type } from "typebox";
 import { type CallContext, defineEntry } from "../core/entry.ts";
 import { EngineError } from "../core/errors.ts";
@@ -20,7 +20,7 @@ import { gitEntries } from "./git.ts";
 import { UPLOADS } from "../core/server.ts";
 import { DAY_MS, exportProject, forgetUploads, startFrom } from "./archive.ts";
 import { copyExample, coverOf, DEFAULT_EXAMPLES_URL, exampleCatalog, settleExample } from "./examples.ts";
-import { changeSettings, chosenCover, chosenIcon, chosenSymbol, COVER_IMAGE, findProject, PROJECT_FILE, PROJECT_FILE_TEXT, projectRoot, UNNAMED_FILE } from "./paths.ts";
+import { changeSettings, chosenCover, chosenIcon, chosenSymbol, chosenTitle, COVER_IMAGE, findProject, MAX_PROJECT_TITLE, normalizeProjectTitle, PROJECT_FILE, PROJECT_FILE_TEXT, projectFileText, projectRoot } from "./paths.ts";
 import { PLUGIN_NAME, wordsIn } from "../plugins/manifest.ts";
 import { knownPluginNames } from "../chat/agents.ts";
 import { pluginSkill, scaffold } from "../plugins/scaffold.ts";
@@ -61,11 +61,6 @@ const PLUGIN_FOLDER = "plugin";
 
 /** Files by path, each under `folder`. */
 const prefixed = (files: Record<string, string>, folder: string) => Object.fromEntries(Object.entries(files).map(([file, text]) => [path.join(folder, file), text]));
-
-async function markUnnamed(root: string): Promise<void> {
-  await mkdir(path.join(root, path.dirname(UNNAMED_FILE)), { recursive: true });
-  await writeFile(path.join(root, UNNAMED_FILE), "");
-}
 
 async function writeNotes(root: string, notes: string | undefined): Promise<void> {
   if (!notes) return;
@@ -183,7 +178,9 @@ export function projectModule(): EngineModule {
         const file = path.join(folder, "project.zip");
         if (web) await exportWeb(root, file, { home, signal: AbortSignal.timeout(10 * 60_000), progress: () => {} });
         else await exportProject(root, file, { chats: url.searchParams.get("chats") === "1", gameOnly: url.searchParams.get("game") === "1" });
-        const name = `${path.basename(root)}${web ? "-web" : ""}.zip`;
+        const title = await chosenTitle(root);
+        const base = (title && title !== UNTITLED_PROJECT ? title : path.basename(root)).replace(/[<>:"/\\|?*]/g, "_").trim() || path.basename(root);
+        const name = `${base}${web ? "-web" : ""}.zip`;
         const ascii = name.replace(/[^\x20-\x7e]|["\\]/g, "_");
         response.writeHead(200, {
           "content-type": "application/zip",
@@ -247,7 +244,7 @@ export function projectModule(): EngineModule {
           example: Type.Optional(Type.String({ minLength: 1, description: "Start from a finished example game instead (`omg examples` lists them); downloaded the first time" })),
           from: Type.Optional(Type.String({ minLength: 1, description: "Start from a game's .zip or folder instead, such as one `omg export` made" })),
           kind: Type.Optional(Type.Union(Object.keys(STARTS).map((name) => Type.Literal(name)), { description: `What kind of project: ${Object.entries(STARTS).map(([name, start]) => `${name} (${start.summary})`).join(", ")}. Default web` })),
-          autoName: Type.Boolean({ default: false, description: "Name the folder for now: the first message in one of the project's chats names it, as the app does for projects it makes. A folder already in use takes the next free number (my-game-2)" }),
+          autoName: Type.Boolean({ default: false, description: `Pick the next free numbered folder (my-game-2) and seed ${PROJECT_FILE} with the default "${UNTITLED_PROJECT}" title` }),
         }),
         async run(input, context) {
           if ([input.example, input.template, input.from, input.kind].filter(Boolean).length > 1) throw new EngineError("invalid_input", "Start from a template, an example, --from or --kind, only one.");
@@ -322,7 +319,8 @@ export function projectModule(): EngineModule {
               for (const entry of await readdir(root).catch(() => [] as string[])) if (entry !== ".DS_Store") await rm(path.join(root, entry), { recursive: true, force: true });
               throw cause;
             }
-            if (!(await stat(path.join(root, PROJECT_FILE)).catch(() => undefined))) await writeFile(path.join(root, PROJECT_FILE), PROJECT_FILE_TEXT);
+            if (!(await stat(path.join(root, PROJECT_FILE)).catch(() => undefined))) await writeFile(path.join(root, PROJECT_FILE), projectFileText({ title: example.name }));
+            else if (example.name) await changeSettings(root, (settings) => { if (!settings.title) settings.title = example.name; }).catch(() => {});
             await settleExample(example, root);
             const files = (await readdir(root)).filter((name) => name !== ".DS_Store").sort();
             await remember(await realpath(root), true);
@@ -330,7 +328,7 @@ export function projectModule(): EngineModule {
           }
           if (start && !start.template) {
             await mkdir(root, { recursive: true });
-            await writeFile(path.join(root, PROJECT_FILE), start.plugin ? `${JSON.stringify({ plugin: PLUGIN_FOLDER }, null, 2)}\n` : PROJECT_FILE_TEXT);
+            await writeFile(path.join(root, PROJECT_FILE), start.plugin ? projectFileText({ plugin: PLUGIN_FOLDER }) : projectFileText(input.autoName ? { title: UNTITLED_PROJECT } : {}));
             await writeNotes(root, start.notes);
             if (start.plugin) {
               // Named after an explicit folder when that can be a plugin slug; auto-placed plugin projects take a unique my-plugin(-N) placeholder that the agent renames for what it does.
@@ -348,7 +346,6 @@ export function projectModule(): EngineModule {
                 await writeFile(path.join(root, file), text);
               }
             }
-            if (input.autoName || (!input.folder && Boolean(defaultPluginFolder))) await markUnnamed(root);
             const files = (await readdir(root)).filter((name) => name !== ".DS_Store").sort();
             const realRoot = await realpath(root);
             await remember(realRoot, true);
@@ -365,8 +362,7 @@ export function projectModule(): EngineModule {
           const escaped = path.basename(root).replace(/[&<>]/g, (char) => `&#${char.charCodeAt(0)};`);
           const html = await readFile(page, "utf8").catch(() => undefined);
           if (html !== undefined) await writeFile(page, html.replace("<title>New game</title>", `<title>${escaped}</title>`));
-          await writeFile(path.join(root, PROJECT_FILE), template?.plugin ? `${JSON.stringify({ plugins: [template.plugin] }, null, 2)}\n` : PROJECT_FILE_TEXT);
-          if (input.autoName) await markUnnamed(root);
+          await writeFile(path.join(root, PROJECT_FILE), projectFileText({ ...(template?.plugin ? { plugins: [template.plugin] } : {}), ...(input.autoName ? { title: UNTITLED_PROJECT } : {}) }));
           const files = (await readdir(root)).filter((name) => name !== ".DS_Store").sort();
           await remember(await realpath(root), true);
           return {
@@ -467,7 +463,7 @@ export function projectModule(): EngineModule {
             const minutes = Math.round((Date.now() - Date.parse(iso)) / 60_000);
             return minutes < 1 ? "just now" : minutes < 60 ? `${minutes} min ago` : minutes < 48 * 60 ? `${Math.round(minutes / 60)} h ago` : `${Math.round(minutes / 1440)} days ago`;
           };
-          const lines = projects.map((project) => `${project.name}  ${project.root}  ${project.missing ? "missing" : ago(project.lastUsedAt)}`);
+          const lines = projects.map((project) => `${project.title ?? project.name}  ${project.root}  ${project.missing ? "missing" : ago(project.lastUsedAt)}`);
           const notes = [
             ...(forgotten ? [`Forgot ${forgotten} missing project${forgotten === 1 ? "" : "s"}.`] : []),
             ...(registry.unreadable ? [`${path.join(home, "projects.json")} is from another version and was left as it is; this list is not saved.`] : []),
@@ -478,6 +474,41 @@ export function projectModule(): EngineModule {
       }),
     );
     catalog.register(
+      defineEntry({
+        name: "project_title",
+        command: ["project", "title"],
+        summary: "Show or set this project's display title",
+        description: `Sets \`title\` in ${PROJECT_FILE} without moving the project's folder, stopping its preview, or interrupting running agents. --clear removes \`title\` so the folder name is shown instead. With neither, shows the current title.`,
+        risk: "write",
+        scope: "project",
+        positional: ["title"],
+        input: Type.Object({
+          title: Type.Optional(Type.String({ minLength: 1, description: `Display title (at most ${MAX_PROJECT_TITLE} characters)` })),
+          clear: Type.Boolean({ default: false, description: "Clear the custom title and fall back to the folder name" }),
+        }),
+        async run(input, context) {
+          const root = await projectRoot(context.cwd ?? process.cwd());
+          if (input.title !== undefined && input.clear) throw new EngineError("invalid_input", "Give a title or --clear, not both.");
+          if (input.clear) {
+            await changeSettings(root, (settings) => {
+              delete settings.title;
+            });
+            publish("project.changed", { project: root, files: [PROJECT_FILE] } satisfies ProjectChangedEvent);
+            return { text: `Cleared title; showing folder name ${path.basename(root)}.`, data: { root, title: null } };
+          }
+          if (input.title === undefined) {
+            const current = await chosenTitle(root);
+            return { text: current ? `Title: ${current}` : `No custom title set (showing ${path.basename(root)}).`, data: { root, title: current ?? null } };
+          }
+          const title = normalizeProjectTitle(input.title);
+          if (!title) throw new EngineError("invalid_input", `Title must be 1–${MAX_PROJECT_TITLE} printable characters.`);
+          await changeSettings(root, (settings) => {
+            settings.title = title;
+          });
+          publish("project.changed", { project: root, files: [PROJECT_FILE] } satisfies ProjectChangedEvent);
+          return { text: `Title set to ${title}.`, data: { root, title } };
+        },
+      }),
       defineEntry({
         name: "project_rename",
         command: ["project", "rename"],

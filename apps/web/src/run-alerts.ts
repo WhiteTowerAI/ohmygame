@@ -10,7 +10,7 @@ import { isHistoricalEvent, onEvents, onResync } from "./engine.ts";
 import { t } from "./i18n.ts";
 import { pathName } from "./paths.ts";
 import { runNotifications, runSound } from "./preferences.ts";
-import { projectPath } from "./shell.tsx";
+import { ensureProjects, projectLabelForRoot, projectPath } from "./shell.tsx";
 
 export interface ProjectAlerts {
   /** Project roots with a chat waiting for the user's answer or approval. */
@@ -139,6 +139,7 @@ export function watchRuns(): () => void {
   addEventListener("popstate", clearHere);
   document.addEventListener("visibilitychange", clearHere);
   void ensureShellNotifications();
+  void ensureProjects().catch(() => {});
 
   const stopResync = onResync(() => {
     last.clear();
@@ -197,14 +198,18 @@ export function watchRuns(): () => void {
     if (attention) void shellInvoke("request_attention").catch(() => {});
     if (!notify) return;
     const showNote = () => {
-      const body = t(`runAlerts.${kind}`);
-      const note = new Notification(name, { body, tag: chat });
-      note.onclick = () => {
-        if (inShell()) void shellInvoke("focus_window").catch(() => {});
-        window.focus();
-        if (location.pathname !== where) navigate(where);
-        note.close();
-      };
+      void ensureProjects()
+        .catch(() => {})
+        .finally(() => {
+          const body = t(`runAlerts.${kind}`);
+          const note = new Notification(projectLabelForRoot(project), { body, tag: chat });
+          note.onclick = () => {
+            if (inShell()) void shellInvoke("focus_window").catch(() => {});
+            window.focus();
+            if (location.pathname !== where) navigate(where);
+            note.close();
+          };
+        });
     };
     if (Notification.permission === "granted") showNote();
     else void ensureShellNotifications().then((perm) => perm === "granted" && showNote());

@@ -198,8 +198,8 @@ export interface AgentDriver {
    */
   auth?(): Promise<AgentAuth | undefined>;
   /**
-   * One short answer to `prompt` from the agent's model, with no tools, no project and nothing kept: for naming a
-   * project. Throws when the program fails or `signal` aborts it.
+   * One short answer to `prompt` from the agent's model, with no tools, no project and nothing kept: for a plugin's
+   * `ai_answer`. Throws when the program fails or `signal` aborts it.
    */
   answer?(options: AnswerOptions): Promise<string>;
 }

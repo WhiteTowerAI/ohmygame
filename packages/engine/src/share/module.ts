@@ -7,13 +7,14 @@
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
+import { UNTITLED_PROJECT } from "@omg/protocol";
 import { Type } from "typebox";
 import type { MultiplayerManifestConfig } from "@ohmygame/game-sdk/protocol";
 import { defineEntry, type CallContext } from "../core/entry.ts";
 import { EngineError } from "../core/errors.ts";
 import { parseStored, refuseUnreadable, writeStoredAsync } from "../core/stored.ts";
 import type { EngineModule } from "../core/module.ts";
-import { chosenCover, projectRoot } from "../project/paths.ts";
+import { chosenCover, chosenTitle, projectRoot } from "../project/paths.ts";
 import { ProjectRegistry } from "../project/registry.ts";
 import { ensureWebBuild, webBuildOf } from "../project/web.ts";
 import { Cloud, CloudError, type CloudComment, type CloudGame, type CloudProfile, type CommunityGame, type MyGame } from "./cloud.ts";
@@ -61,15 +62,19 @@ async function readShared(root: string): Promise<Shared | undefined> {
   return stored.value;
 }
 
-/** The game's <title>, else its folder's name. */
+/** The game's <title> (when customized), else ohmygame.json's title, else its folder's name. */
 async function gameTitle(root: string): Promise<string> {
+  const folder = path.basename(root);
   const html = await readFile(path.join(root, "index.html"), "utf8").catch(() => "");
-  const title = /<title>([^<]*)<\/title>/i
+  const pageTitle = /<title>([^<]*)<\/title>/i
     .exec(html)?.[1]
     ?.replace(/&#(\d+);/g, (_, code: string) => String.fromCodePoint(Number(code)))
     .replace(/&(amp|lt|gt|quot);/g, (_, name: string) => ({ amp: "&", lt: "<", gt: ">", quot: '"' })[name]!)
     .trim();
-  return (title || path.basename(root)).slice(0, 200);
+  const projectTitle = await chosenTitle(root);
+  const customTitle = projectTitle && projectTitle !== UNTITLED_PROJECT ? projectTitle : undefined;
+  const chosen = pageTitle && pageTitle !== folder ? pageTitle : (customTitle ?? (pageTitle || folder));
+  return chosen.slice(0, 200);
 }
 
 export function describeContents(contents: GameContents, root: string): string {

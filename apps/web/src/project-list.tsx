@@ -9,7 +9,7 @@ import { copyText } from "./clipboard.ts";
 import { ago, isLocal, isProjectWorking, onNewEvents, onResync, type Project, projectClient, projectDisplayName, useWorkingProjects } from "./engine.ts";
 import { t } from "./i18n.ts";
 import { Check, Copy, FolderOpen, MessageSquarePlus, Pencil, Pin, Plus, Spinner, Trash2 } from "./icons.ts";
-import { finishProjectRename, forgetProjectWithConfirm, RenameProjectDialog } from "./pages/project-menu.tsx";
+import { forgetProjectWithConfirm, RenameProjectDialog } from "./pages/project-menu.tsx";
 import { useProjectAlerts } from "./run-alerts.ts";
 import { ProjectCover, follow, projectPath } from "./shell.tsx";
 import { IconButton, MenuAtPoint, type MenuEntry, useAnchoredPosition, useConfirm, useToast } from "./ui/index.ts";
@@ -733,17 +733,7 @@ export function ProjectNavList({
         />
       ) : null}
       <MenuAtPoint point={menu ? { x: menu.x, y: menu.y } : undefined} onClose={() => setMenu(undefined)} items={menuEntries} />
-      {renaming ? (
-        <RenameProjectDialog
-          project={renaming}
-          onClose={() => setRenaming(undefined)}
-          onRenamed={async (root) => {
-            const target = renaming;
-            setRenaming(undefined);
-            await finishProjectRename(target, root);
-          }}
-        />
-      ) : null}
+      {renaming ? <RenameProjectDialog project={renaming} onClose={() => setRenaming(undefined)} /> : null}
       {confirmDialog}
     </>
   );

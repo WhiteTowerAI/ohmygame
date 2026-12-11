@@ -725,7 +725,6 @@ export interface FakeModel {
  *   write outside     writes ../outside.txt, then says what the tool said
  *   slow please       writes a line every 50 ms, up to 200, until the request is dropped
  *   fail please       refuses with a 400
- *   <request>…call it X  (naming a project) answers {"name":"X"}
  * Anything else: "You said: <message>". Each answer reports 1,000 tokens in (800 from cache) and 50 out.
  */
 /** The game the fake model writes when asked to "make a dodge game": the arrow keys move a square. */
@@ -805,8 +804,6 @@ export async function fakeModel(): Promise<FakeModel> {
       delta({ role: "assistant", content: null, tool_calls: [{ index: 0, id: `call_${requests.length}`, type: "function", function: { name, arguments: JSON.stringify(args) } }] });
       end("tool_calls");
     };
-    const naming = /<request>[\s\S]*call it ([^\n.<]+)/.exec(text);
-    if (naming) return say(JSON.stringify({ name: naming[1]!.trim() }));
     if (text.includes("which model")) return say(`Model: ${sent.model}`);
     if (text.includes("make a dodge game")) return afterTool ? say("Made it: the arrow keys move the green square.") : call("write", { path: "index.html", content: DODGE });
     if (text.includes("look at these")) return say(`You said: ${text} (pictures: ${parts.filter((part) => part.type === "image_url").length})`);

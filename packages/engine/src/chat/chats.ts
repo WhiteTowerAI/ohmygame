@@ -5,23 +5,20 @@
 import { isOwnModel } from "../gateway/module.ts";
 import { OHMYGAME_PROVIDER, readHiddenModels } from "../providers/custom.ts";
 import { randomBytes } from "node:crypto";
-import { existsSync, readdirSync, readFileSync, realpathSync, rmSync, statSync } from "node:fs";
+import { readdirSync, readFileSync, realpathSync, rmSync, statSync } from "node:fs";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import type { ChatAnswer, ChatChangedEvent, ChatQuestion, ChatQuestionAnswers, ChatCommand, ChatItem, ChatItemEvent, ChatModel, ChatPermissionMode, ChatQueued, ChatQueueEvent, ChatStatus, ChatStatusEvent, ChatStep, ChatSummary, ChatDeltaEvent, ChatFinishedEvent } from "@omg/protocol";
+import type { ChatAnswer, ChatChangedEvent, ChatQuestion, ChatQuestionAnswers, ChatCommand, ChatItem, ChatItemEvent, ChatModel, ChatPermissionMode, ChatQueued, ChatQueueEvent, ChatStatus, ChatStatusEvent, ChatStep, ChatSummary, ChatDeltaEvent, ChatFinishedEvent, ProjectChangedEvent } from "@omg/protocol";
 import { EngineError, fileProblem } from "../core/errors.ts";
 import { inheritedPath, refreshWindowsPath } from "../core/process.ts";
 import type { ModuleContext } from "../core/module.ts";
 import { disabledProviderOwners, providerKeys } from "../providers/module.ts";
 import { KeepAwake } from "../core/keep-awake.ts";
 import { mcpServers } from "../mcp/module.ts";
-import { chosenPlugin, UNNAMED_FILE } from "../project/paths.ts";
-import { readPluginInfo } from "../project/registry.ts";
-import { isDefaultScaffold } from "../plugins/scaffold.ts";
+import { PROJECT_FILE } from "../project/paths.ts";
 import { activeProjectPlugins, PROJECT_SKILLS, readSkill, sessionSkills } from "../skills/library.ts";
 import { stagingFolder } from "../skills/module.ts";
-import { folderFor, retitle, suggestName } from "./naming.ts";
 import { applyCheckpoint, checkpointDiff, clearHistory, diff, forgetProjectHashes, saveCheckpoint, snapshot, type Snapshot } from "./checkpoints.ts";
 import { type AgentDriver, type AgentLimit, type DriverSession } from "./driver.ts";
 import { LIMIT_MARGIN_MS } from "./later.ts";
@@ -197,8 +194,6 @@ export class Chats {
   readonly #stopForceMs: number;
   readonly #context: Pick<ModuleContext, "home" | "publish" | "activity" | "log" | "config" | "catalog"> & Partial<Pick<ModuleContext, "subscribe">>;
   readonly #chats = new Map<string, Chat>();
-  /** Names for projects their first message named while an agent was working there; taken when the work ends. */
-  readonly #names = new Map<string, string>();
   readonly #models = new Map<string, { at: number; models: Promise<ChatModel[]> }>();
   readonly #commands = new Map<string, { at: number; commands: Promise<ChatCommand[]> }>();
   /** Each agent's usage limits as it last reported them: they are the account's, shared by its chats. */
@@ -370,7 +365,7 @@ export class Chats {
 
   /**
    * One answer to `prompt` from an agent's model (the one new chats use, unless `agent` says), with no tools, no
-   * project and nothing kept: naming a project, a plugin's `ai_answer`.
+   * project and nothing kept: a plugin's `ai_answer`.
    */
   async answerOnce(prompt: string, options: { agent?: string; signal: AbortSignal }): Promise<{ agent: string; text: string }> {
     const agent = options.agent ?? this.defaultAgent;
@@ -707,7 +702,6 @@ export class Chats {
       return await this.#turn(chat, message, progress, signal, placed);
     } finally {
       this.#next(chat);
-      void this.#renameWhenFree(chat.project);
       void this.#autoClear(chat.project);
     }
   }
@@ -795,7 +789,6 @@ export class Chats {
       chat.meta.handoff = null;
       appendMeta(chat.project, chat.meta.id, { handoff: null });
     }
-    if (!chat.meta.panel && existsSync(path.join(chat.project, UNNAMED_FILE))) void this.#nameProject(chat, text);
     const stop = () => this.stop(chat);
     signal.addEventListener("abort", stop, { once: true });
     // What the project was before, so the turn's changes can be undone; a failure here doesn't hold up the chat.
@@ -822,44 +815,6 @@ export class Chats {
     const changes = await settling;
     if (chat.settling === settling) chat.settling = undefined;
     return changes ? { ...result, items: [...result.items, changes] } : result;
-  }
-
-  /** Asks the chat's agent for the project's name (once: the mark goes first), then renames it when it can. */
-  async #nameProject(chat: Chat, text: string): Promise<void> {
-    const project = chat.project;
-    rmSync(path.join(project, UNNAMED_FILE), { force: true });
-    if (!this.#drivers[chat.meta.agent]?.answer) return;
-    try {
-      const name = await suggestName((prompt, signal) => this.answerOnce(prompt, { agent: chat.meta.agent, signal }).then((answer) => answer.text), text);
-      if (!name) return this.#context.log(`${path.basename(project)}: the first message gave no name`);
-      this.#names.set(project, name);
-    } catch (cause) {
-      return this.#context.log(`${path.basename(project)}: not named: ${cause instanceof Error ? cause.message : String(cause)}`);
-    }
-    await this.#renameWhenFree(project);
-  }
-
-  /** Renames a project its first message named, unless an agent is still working in it (its turn's end comes back here). */
-  async #renameWhenFree(project: string): Promise<void> {
-    let name = this.#names.get(project);
-    if (!name) return;
-    if ([...this.#chats.values()].some((chat) => chat.project === project && (chat.turn || chat.settling || chat.handoff || chat.queue.length))) return;
-    this.#names.delete(project);
-    const pluginFolder = await chosenPlugin(project);
-    if (pluginFolder) {
-      const info = await readPluginInfo(pluginFolder);
-      if (info && !isDefaultScaffold(info)) name = wordsIn(info.displayName ?? info.name);
-    }
-    const folder = folderFor(name, project);
-    const entry = this.#context.catalog.get("project_rename");
-    if (!folder || folder === path.basename(project) || !entry) return;
-    try {
-      // The title first, so the project is whole when the rename is announced.
-      await retitle(project, path.basename(project), name);
-      await entry.run({ name: folder }, { cwd: project, signal: AbortSignal.timeout(30_000), progress() {}, home: this.#context.home });
-    } catch (cause) {
-      this.#context.log(`${path.basename(project)}: not renamed to ${folder}: ${cause instanceof Error ? cause.message : String(cause)}`);
-    }
   }
 
   /**
@@ -1001,6 +956,9 @@ export class Chats {
       const after = await snapshot(chat.project, this.#queuedFiles(chat.project));
       const files = diff(before, after);
       if (!files.length) return undefined;
+      if (files.some((file) => file.path === PROJECT_FILE)) {
+        this.#context.publish("project.changed", { project: chat.project, files: [PROJECT_FILE] } satisfies ProjectChangedEvent);
+      }
       const checkpoint = await saveCheckpoint(chat.project, before, after);
       // The lines, as OhMyGame's summary shows them (+36 −1), kept per file as well as for the whole turn.
       const diffs = await checkpointDiff(chat.project, checkpoint);
@@ -1028,6 +986,9 @@ export class Chats {
     const working = this.working(chat.project);
     if (working) throw new EngineError("conflict", "An agent is working in this project; wait for it, or stop it first.", { next: `omg chat stop --chat ${working.meta.id}` });
     const { changed, kept } = await applyCheckpoint(chat.project, item.checkpoint, direction, conflicts);
+    if (changed.includes(PROJECT_FILE)) {
+      this.#context.publish("project.changed", { project: chat.project, files: [PROJECT_FILE] } satisfies ProjectChangedEvent);
+    }
     const updated = this.#change(chat, id, (current) => ({ ...current, undone: direction === "undo", kept: kept.length }) as ChatItem);
     return { item: updated, changed, kept };
   }

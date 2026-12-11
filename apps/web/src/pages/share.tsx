@@ -11,7 +11,7 @@ import { copyText } from "../clipboard.ts";
 import { language, t } from "../i18n.ts";
 import { isComposing } from "../keys.ts";
 import { Check, ChevronRight, Copy, ExternalLink, Image, Pencil, Share2, Spinner, Upload, UsersGroupRounded, X } from "../icons.ts";
-import { pathName } from "../paths.ts";
+import { projectLabelForRoot } from "../shell.tsx";
 import { Button, Dialog, DropdownMenu, Field, IconButton, Input, Switch, Textarea } from "../ui/index.ts";
 import { SignInForm, useUser } from "./account.tsx";
 import { intoProject, MediaPicker } from "./media-picker.tsx";
@@ -88,7 +88,7 @@ export function Share({ client, root, openAtFirst = false }: { client: EngineCli
   const exportWeb = () => {
     const link = document.createElement("a");
     link.href = `/v1/project-export?${new URLSearchParams({ root, web: "1" })}`;
-    link.download = `${pathName(root)}-web.zip`;
+    link.download = `${projectLabelForRoot(root)}-web.zip`;
     link.click();
   };
   return (

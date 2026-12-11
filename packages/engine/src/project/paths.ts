@@ -10,9 +10,26 @@ import { PLUGIN_NAME } from "../plugins/manifest.ts";
 export const PROJECT_FILE = "ohmygame.json";
 /** What `init` writes: the file marks the folder; its fields are settings, each written when one is chosen. */
 export const PROJECT_FILE_TEXT = "{}\n";
+/** Maximum length of a project's display title (`title` in ohmygame.json). */
+export const MAX_PROJECT_TITLE = 60;
 
-/** Marks a project whose folder is named for now: the first chat message in it names it (see chat/naming.ts). */
-export const UNNAMED_FILE = path.join(".ohmygame", "unnamed");
+/** Formats an initial ohmygame.json body; omits undefined entries so empty projects stay `{}`. */
+export function projectFileText(fields: Record<string, unknown> = {}): string {
+  const kept = Object.fromEntries(Object.entries(fields).filter(([, value]) => value !== undefined));
+  return Object.keys(kept).length ? `${JSON.stringify(kept, null, 2)}\n` : PROJECT_FILE_TEXT;
+}
+
+/** Validates and normalizes a project's display title from ohmygame.json or `omg project title`. */
+export function normalizeProjectTitle(value: unknown): string | undefined {
+  if (typeof value !== "string") return undefined;
+  const title = value.trim();
+  return title && [...title].length <= MAX_PROJECT_TITLE && !/[\p{Cc}\p{Cf}]/u.test(title) ? title : undefined;
+}
+
+/** The human-facing title ohmygame.json names (`"title": "Orbit Drift"`), when set and valid. */
+export async function chosenTitle(root: string, settings?: Record<string, unknown>): Promise<string | undefined> {
+  return normalizeProjectTitle(settings ? settings.title : await projectSetting(root, "title"));
+}
 
 /** The nearest folder from `cwd` up with ohmygame.json, if any. */
 export async function findProject(cwd: string): Promise<string | undefined> {

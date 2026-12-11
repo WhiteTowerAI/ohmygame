@@ -7,7 +7,7 @@ import { navigate } from "./app.tsx";
 import { openCommandMenu, shortcut } from "./command-menu.tsx";
 import { useSidebarEntries } from "./sidebar-entries.tsx";
 import { BrandLogo } from "./brand/brand-logo.tsx";
-import { projectSymbol, type ProjectRenamedEvent, type ProjectSymbol } from "@omg/protocol";
+import { projectSymbol, type ProjectChangedEvent, type ProjectRenamedEvent, type ProjectSymbol } from "@omg/protocol";
 import { fileUrl, isLocal, listProjects, onNewEvents, type Project, projectDisplayName } from "./engine.ts";
 import { PluginTile } from "./plugin-tile.tsx";
 import { t } from "./i18n.ts";
@@ -155,6 +155,18 @@ export function publishProjects(list: Project[]): void {
   for (const listener of projectListeners) listener(list);
 }
 
+/** Ensures the shared project list is loaded and kept in sync with live events. */
+export function ensureProjects(): Promise<Project[]> {
+  followRenames();
+  return projects ? Promise.resolve(projects) : loadProjectsOnce();
+}
+
+/** Human-facing display label for a project root from the cached project list, falling back to its folder basename. */
+export function projectLabelForRoot(root: string): string {
+  const known = projects?.find((item) => item.root === root);
+  return known ? projectDisplayName(known) : pathName(root);
+}
+
 let followingRenames = false;
 let projectsSeq = 0;
 
@@ -175,11 +187,19 @@ function loadProjectsOnce(): Promise<Project[]> {
   return loadingProjects;
 }
 
-/** A renamed project (its first message named it, or `omg project rename`): the list updates, and its page follows. */
+/** Keeps the project list in sync on folder renames (`project.renamed`) and `ohmygame.json` edits (e.g. `title`). */
 function followRenames(): void {
   if (followingRenames) return;
   followingRenames = true;
   onNewEvents((event) => {
+    if (event.type === "project.changed") {
+      const { files } = event.data as ProjectChangedEvent;
+      if (!files.includes("ohmygame.json")) return;
+      const seq = ++projectsSeq;
+      loadingProjects = undefined;
+      void listProjects().then((list) => seq === projectsSeq && publishProjects(list), () => {});
+      return;
+    }
     if (event.type !== "project.renamed") return;
     const { from, to } = event.data as ProjectRenamedEvent;
     renameProjectChoices(from, to);

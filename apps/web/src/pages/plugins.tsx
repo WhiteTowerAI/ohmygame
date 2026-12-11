@@ -1412,7 +1412,7 @@ export function TryProject({ label, description, words, query: start, exclude, o
   const [failed, setFailed] = useState<string>();
   const wanted = query.trim().toLowerCase();
   // Games to try it in: plugin projects make plugins, not games.
-  const shown = (projects ?? []).filter((project) => !project.missing && !project.plugin && !exclude?.has(project.root) && (!wanted || project.name.toLowerCase().includes(wanted)));
+  const shown = (projects ?? []).filter((project) => !project.missing && !project.plugin && !exclude?.has(project.root) && (!wanted || projectDisplayName(project).toLowerCase().includes(wanted) || project.name.toLowerCase().includes(wanted)));
   const fresh = async () => {
     setStarting(true);
     try {
@@ -1445,7 +1445,7 @@ export function TryProject({ label, description, words, query: start, exclude, o
           {shown.map((project) => (
             <button key={project.root} type="button" className="plugin-try-project" onClick={() => navigate(`${projectPath(project)}?${new URLSearchParams(start)}`)}>
               <ProjectCover project={project} className="plugin-try-project-cover" iconSize={14} mark />
-              <span>{project.name}</span>
+              <span>{projectDisplayName(project)}</span>
               <ChevronRight size="sm" />
             </button>
           ))}

@@ -1,9 +1,10 @@
 // The new project dialog, as OhMyGame's (new-game.tsx): every way to start a game opens it — Home's kind and plugin
 // template cards and its +, the Projects page, the project rail's +, the command menu and ⌘N. The kind's picture heads
 // it; under the kinds, the first message with its model, @ mentions, image drop/paste, and AI-backed random ideas.
-// Sending makes the project (named for now, `omg new --auto-name`), starts a chat there with the message, and opens it;
-// the message names the folder. Start blank makes the project without a message; Choose project starts from a game's
-// ZIP or folder. What was typed stays when the dialog closes.
+// Sending makes the project (`omg new --auto-name`, which keeps a stable numbered folder and seeds ohmygame.json with
+// "Untitled Project" for the agent to replace in place), starts a chat there with the message, and opens it. Start
+// blank makes the project without a message; Choose project starts from a game's ZIP or folder. What was typed stays
+// when the dialog closes.
 import { type DragEvent, type FormEvent, type KeyboardEvent, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { ChatSummary } from "@omg/protocol";
 import { navigate } from "../app.tsx";

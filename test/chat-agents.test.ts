@@ -1252,9 +1252,9 @@ describe("Pi", () => {
     expect(await yes.finish()).toMatch(/Pi: omg said: Done after 10 ms$/);
   });
 
-  test("names a project; without a key the chat and the doctor point to Settings, and a key given there is used at once; without Pi the chat says how to fix it", async () => {
-    const answer = await piDriver().answer!({ prompt: "Name it.\n<request>make a frog game, call it Frog Pond</request>", cwd: path.join(temp, "answers"), env: { OMG_HOME: path.join(temp, "home") }, signal: AbortSignal.timeout(30_000) });
-    expect(JSON.parse(answer)).toEqual({ name: "Frog Pond" });
+  test("answers a single-shot prompt; without a key the chat and the doctor point to Settings, and a key given there is used at once; without Pi the chat says how to fix it", async () => {
+    const answer = await piDriver().answer!({ prompt: "one-shot answer", cwd: path.join(temp, "answers"), env: { OMG_HOME: path.join(temp, "home") }, signal: AbortSignal.timeout(30_000) });
+    expect(answer.trim()).toBe("You said: one-shot answer");
 
     // Without a key for any model it says where to add one, not Pi's own /login.
     await engine.close();

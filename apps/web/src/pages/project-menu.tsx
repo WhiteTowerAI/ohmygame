@@ -1,7 +1,8 @@
 // The menu every project has wherever it shows (its card, its page's title), as OhMyGame's (project-card.tsx): open
 // (on a card), rename, duplicate, open its folder (on this computer; elsewhere, copy its path), export, its icon, the
-// models it generates with, its file history, and remove it from the list. Renaming and removing ask first; a project's page follows its project to the new name, or back to
-// the list. Removing leaves the folder, as OhMyGame's does for a project outside its own folder.
+// models it generates with, its file history, and remove it from the list. Renaming updates `title` in ohmygame.json
+// without moving the folder; removing asks first and leaves the folder, as OhMyGame's does for a project outside its
+// own folder.
 import { type ReactNode, useEffect, useRef, useState } from "react";
 import { navigate } from "../app.tsx";
 import { engine, isLocal, listProjects, onNewEvents, type Project, projectClient, projectDisplayName } from "../engine.ts";
@@ -10,13 +11,13 @@ import { t } from "../i18n.ts";
 import { isComposing } from "../keys.ts";
 import { pathName, pathParent } from "../paths.ts";
 import { ChevronDown, ChevronUp, Copy, Download, Duplicate, FolderOpen, History, Image, Pin, Play, Plug, SettingsMinimal, Trash2 } from "../icons.ts";
-import { isProjectPinned, renameProjectChoices, toggleProjectPin, usePinnedProjects } from "../project-list.tsx";
+import { isProjectPinned, toggleProjectPin, usePinnedProjects } from "../project-list.tsx";
 import { FileHistoryDialog } from "./file-history.tsx";
 import { intoProject, MediaPicker } from "./media-picker.tsx";
 import { useProjectPluginsPanel } from "./project-plugins-dialog.tsx";
 import { useProjectSkillsPanel } from "./project-skills-dialog.tsx";
 import { ProjectCover, projectPath, publishProjects, SYMBOL_ICONS } from "../shell.tsx";
-import { PROJECT_SYMBOLS, PROJECT_TONES, projectSymbol } from "@omg/protocol";
+import { PROJECT_SYMBOLS, PROJECT_TONES, projectSymbol, UNTITLED_PROJECT } from "@omg/protocol";
 import { Alert, Button, Checkbox, Dialog, Input, type MenuEntry, Select, Tabs, useConfirm, useToast } from "../ui/index.ts";
 import { ProviderMark } from "./model-picker.tsx";
 import { Group, Row } from "./settings.tsx";
@@ -46,14 +47,6 @@ export async function forgetProjectWithConfirm(
   }
 }
 
-/** Updates UI choices, refreshes the project list, and follows the renamed project if it is currently open. */
-export async function finishProjectRename(project: Project, nextRoot: string): Promise<void> {
-  renameProjectChoices(project.root, nextRoot);
-  const follow = hereAt(project);
-  await refresh();
-  if (follow) navigate(projectPath({ name: pathName(nextRoot) }));
-}
-
 /** `open` is a card's: its menu opens and pins the project too. */
 export function useProjectMenu(project: Project, open?: () => void): { menu: MenuEntry[]; dialogs: ReactNode; openPlugins: () => void; openModels: () => void } {
   const [settingsTab, setSettingsTab] = useState<"general" | "models">();
@@ -68,9 +61,14 @@ export function useProjectMenu(project: Project, open?: () => void): { menu: Men
   const duplicate = async () => {
     // "<name> copy", then "<name> copy 2", …: the engine refuses a folder that has files.
     for (let number = 1; number < 50; number++) {
-      const folder = `${pathParent(project.root)}/${project.name} copy${number > 1 ? ` ${number}` : ""}`;
+      const suffix = ` copy${number > 1 ? ` ${number}` : ""}`;
+      const folder = `${pathParent(project.root)}/${project.name}${suffix}`;
       try {
         const made = (await engine.run("project_new", { folder, from: project.root })).data as { root: string };
+        if (project.title && project.title !== UNTITLED_PROJECT) {
+          const nextTitle = `${[...project.title].slice(0, 60 - suffix.length).join("")}${suffix}`;
+          await projectClient(made.root).run("project_title", { title: nextTitle }).catch(() => {});
+        }
         await refresh();
         navigate(projectPath({ name: pathName(made.root) }));
         return;
@@ -170,10 +168,13 @@ function ProjectExtensionsDialog({ project, initialTab, onClose }: { project: Pr
 /** Number of symbols shown in the single-row collapsed state (one full 12-column row). */
 const COMPACT_SYMBOLS = 12;
 
+/** Initial editable title for rename inputs: blank when still on the default placeholder so typing replaces it cleanly. */
+const editableTitle = (project: Project) => (project.title === UNTITLED_PROJECT ? "" : (project.title ?? project.name));
+
 /** Unified Project Settings dialog: General (name, icon, cover) and Models (per-project media defaults). */
 function ProjectSettingsDialog({ project, initialTab, onClose }: { project: Project; initialTab: "general" | "models"; onClose: () => void }) {
   const [tab, setTab] = useState<"general" | "models">(initialTab);
-  const [name, setName] = useState(project.name);
+  const [name, setName] = useState(() => editableTitle(project));
   const [renaming, setRenaming] = useState(false);
   const [renameError, setRenameError] = useState<string>();
   const [picking, setPicking] = useState<"icon" | "cover">();
@@ -185,7 +186,8 @@ function ProjectSettingsDialog({ project, initialTab, onClose }: { project: Proj
   const ownPicture = Boolean(project.icon);
   const [symbolsExpanded, setSymbolsExpanded] = useState(() => !ownPicture && PROJECT_SYMBOLS.indexOf(shown.icon) >= COMPACT_SYMBOLS);
   const typed = name.trim();
-  const dirtyName = Boolean(typed) && typed !== project.name;
+  const currentTitle = editableTitle(project);
+  const dirtyName = Boolean(typed) && typed !== currentTitle;
 
   useEffect(() => {
     if (project.plugin) return;
@@ -206,9 +208,9 @@ function ProjectSettingsDialog({ project, initialTab, onClose }: { project: Proj
     setRenaming(true);
     setRenameError(undefined);
     try {
-      const renamed = (await projectClient(project.root).run("project_rename", { name: typed }, { yes: true })).data as { root: string };
+      await projectClient(project.root).run("project_title", { title: typed });
+      await refresh();
       onClose();
-      await finishProjectRename(project, renamed.root);
     } catch (cause) {
       setRenameError(failure(cause));
       setRenaming(false);
@@ -295,6 +297,7 @@ function ProjectSettingsDialog({ project, initialTab, onClose }: { project: Proj
                 data-modal-initial-focus={tab === "general" ? "" : undefined}
                 aria-describedby={renameError ? "project-settings-name-error" : undefined}
                 aria-invalid={renameError ? true : undefined}
+                placeholder={t("projects.untitled")}
                 value={name}
                 onChange={(event) => setName(event.target.value)}
                 onFocus={(event) => event.target.select()}
@@ -412,7 +415,7 @@ function ExportDialog({ project, onClose }: { project: Project; onClose: () => v
   const download = () => {
     const link = document.createElement("a");
     link.href = `/v1/project-export?${new URLSearchParams({ root: project.root, ...(ours ? (chats ? { chats: "1" } : {}) : { game: "1" }) })}`;
-    link.download = `${project.name}.zip`;
+    link.download = `${projectDisplayName(project)}.zip`;
     link.click();
     onClose();
   };
@@ -504,8 +507,9 @@ function ProjectModelsPanel({ project }: { project: Project }) {
   );
 }
 
-export function RenameProjectDialog({ project, onClose, onRenamed }: { project: Project; onClose: () => void; onRenamed: (root: string) => Promise<void> }) {
-  const [name, setName] = useState(project.name);
+export function RenameProjectDialog({ project, onClose }: { project: Project; onClose: () => void }) {
+  const currentTitle = editableTitle(project);
+  const [name, setName] = useState(currentTitle);
   const [busy, setBusy] = useState(false);
   const [failed, setFailed] = useState<string>();
   const typed = name.trim();
@@ -513,8 +517,9 @@ export function RenameProjectDialog({ project, onClose, onRenamed }: { project: 
     setBusy(true);
     setFailed(undefined);
     try {
-      const renamed = (await projectClient(project.root).run("project_rename", { name: typed }, { yes: true })).data as { root: string };
-      await onRenamed(renamed.root);
+      await projectClient(project.root).run("project_title", { title: typed });
+      await refresh();
+      onClose();
     } catch (cause) {
       setFailed(failure(cause));
       setBusy(false);
@@ -540,7 +545,7 @@ export function RenameProjectDialog({ project, onClose, onRenamed }: { project: 
         onSubmit={(event) => {
           event.preventDefault();
           // As OhMyGame's: the same name, or none, just closes.
-          if (!typed || typed === project.name) onClose();
+          if (!typed || typed === currentTitle) onClose();
           else void save();
         }}
       >
@@ -551,6 +556,7 @@ export function RenameProjectDialog({ project, onClose, onRenamed }: { project: 
               aria-label={t("projectMenu.name")}
               aria-describedby={failed ? "rename-project-error" : undefined}
               aria-invalid={failed ? true : undefined}
+              placeholder={t("projects.untitled")}
               value={name}
               onChange={(event) => setName(event.target.value)}
               onFocus={(event) => event.target.select()}
