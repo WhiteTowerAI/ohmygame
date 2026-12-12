@@ -952,7 +952,7 @@ try {
 
   // Scrolled up, Back to latest shows over the composer and goes back to the end.
   await page.locator(".agent-body").evaluate((body) => body.scrollTo({ top: 0 }));
-  await page.waitForSelector(".agent-pane > .chat-latest:has-text('Back to latest')");
+  await page.waitForSelector(".agent-pane > .chat-latest[aria-label='Back to latest']");
   await page.screenshot({ path: path.join(out, "chat-latest.png") });
   await page.click(".agent-pane > .chat-latest");
   await page.waitForFunction(`(() => { const body = document.querySelector(".agent-body"); return body.scrollHeight - body.scrollTop - body.clientHeight < 40 && !document.querySelector(".chat-latest"); })()`);
