@@ -250,7 +250,7 @@ describe("installing", () => {
     const listed = (await client(home).run("project_templates", {})).data as { templates: { name: string; plugin?: string }[] };
     expect(listed.templates.map((template) => template.name)).toEqual(["canvas", "phaser", "three", "kit/godot-2d"]);
     const made = await client(home).run("project_new", { folder: "made", template: "kit/godot-2d" });
-    expect(made.data).toMatchObject({ template: "kit/godot-2d", files: ["ohmygame.json", "project.godot"] });
+    expect(made.data).toMatchObject({ template: "kit/godot-2d", files: [".gitignore", "ohmygame.json", "project.godot"] });
     expect(JSON.parse(readFileSync(path.join(home, "made", "ohmygame.json"), "utf8"))).toEqual({ plugins: ["kit"] });
     // One whose words don't read is said by the check, not dropped quietly.
     mkdirSync(path.join(folder, "starts/zh-only"));

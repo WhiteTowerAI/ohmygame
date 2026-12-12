@@ -589,7 +589,7 @@ describe("with the engine", () => {
     expect(omg("new", "nothing", "--template", "unity")).toMatchObject({ code: 2, stderr: expect.stringContaining("There is no template unity; there are canvas, phaser, three.") });
     expect(existsSync(path.join(home, "nothing"))).toBe(false);
     // Home's kinds: no game yet, with notes for the agents.
-    expect(omg("new", "sketches", "--kind", "assets")).toMatchObject({ code: 0, stdout: "Made sketches, assets made on the canvas, without a game: AGENTS.md, CLAUDE.md, ohmygame.json." });
+    expect(omg("new", "sketches", "--kind", "assets")).toMatchObject({ code: 0, stdout: "Made sketches, assets made on the canvas, without a game: .gitignore, AGENTS.md, CLAUDE.md, ohmygame.json." });
     expect(readFileSync(path.join(home, "sketches/AGENTS.md"), "utf8")).toContain("This project is for assets, not a game");
     expect(readFileSync(path.join(home, "sketches/CLAUDE.md"), "utf8")).toBe("@AGENTS.md\n");
     // Without a game page the preview says so, for the Game tab to show an empty state rather than Not found.
@@ -683,7 +683,7 @@ describe("with the engine", () => {
     writeFileSync(path.join(kit, "starts/tiny/index.html"), "<title>New game</title>");
     expect(omg("plugin", "add", kit, "--yes").code).toBe(0);
     expect(omg("templates").stdout).toMatch(/\nkit\/tiny +Tiny {2}One page$/);
-    expect(omg("new", "tiny-game", "--template", "kit/tiny")).toMatchObject({ code: 0, stdout: expect.stringContaining("Made tiny-game from the Tiny template: index.html, ohmygame.json.") });
+    expect(omg("new", "tiny-game", "--template", "kit/tiny")).toMatchObject({ code: 0, stdout: expect.stringContaining("Made tiny-game from the Tiny template: .gitignore, index.html, ohmygame.json.") });
     expect(readFileSync(path.join(home, "tiny-game/index.html"), "utf8")).toBe("<title>tiny-game</title>");
     expect(omg("plugin", "remove", "kit", "--yes").code).toBe(0);
   });

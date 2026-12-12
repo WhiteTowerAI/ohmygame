@@ -28,7 +28,7 @@ import { PROJECT_SKILLS } from "../skills/library.ts";
 import { ProjectRegistry } from "./registry.ts";
 import { ensureWebBuild } from "./web.ts";
 import { buildGame, gameContents, writeZip } from "../share/pack.ts";
-import { allTemplates, copyTemplate, DEFAULT_TEMPLATE } from "./templates.ts";
+import { allTemplates, copyTemplate, DEFAULT_GITIGNORE, DEFAULT_TEMPLATE } from "./templates.ts";
 import { openProgram } from "../core/process.ts";
 
 export { changeSettings, findProject, PROJECT_FILE, PROJECT_FILE_TEXT, projectRoot, projectSetting } from "./paths.ts";
@@ -329,6 +329,7 @@ export function projectModule(): EngineModule {
           if (start && !start.template) {
             await mkdir(root, { recursive: true });
             await writeFile(path.join(root, PROJECT_FILE), start.plugin ? projectFileText({ plugin: PLUGIN_FOLDER }) : projectFileText(input.autoName ? { title: UNTITLED_PROJECT } : {}));
+            await writeFile(path.join(root, ".gitignore"), DEFAULT_GITIGNORE);
             await writeNotes(root, start.notes);
             if (start.plugin) {
               // Named after an explicit folder when that can be a plugin slug; auto-placed plugin projects take a unique my-plugin(-N) placeholder that the agent renames for what it does.
@@ -341,7 +342,7 @@ export function projectModule(): EngineModule {
               const baseSlug = !autoPlaced && validSlug(word) ? word : "my-plugin";
               let name = baseSlug;
               for (let number = 2; !freeSlug(name); number++) name = `${baseSlug.slice(0, 36)}-${number}`;
-              for (const [file, text] of Object.entries({ ...prefixed(scaffold(name, { page: true, skill: false }), PLUGIN_FOLDER), [path.join(PROJECT_SKILLS, "ohmygame-plugin", "SKILL.md")]: pluginSkill(), ".gitignore": ".ohmygame/\n" })) {
+              for (const [file, text] of Object.entries({ ...prefixed(scaffold(name, { page: true, skill: false }), PLUGIN_FOLDER), [path.join(PROJECT_SKILLS, "ohmygame-plugin", "SKILL.md")]: pluginSkill() })) {
                 await mkdir(path.dirname(path.join(root, file)), { recursive: true });
                 await writeFile(path.join(root, file), text);
               }

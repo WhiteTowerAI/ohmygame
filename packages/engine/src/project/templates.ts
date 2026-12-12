@@ -3,13 +3,33 @@
 // packages). Libraries travel with the project so a game runs and ships without the network or a build step. The
 // package (scripts/package.ts) puts the library files into the template folders, so there they are already in place.
 // Installed plugins add theirs, named `<plugin>/<template>`.
-import { access, cp, copyFile, lstat, mkdir, readdir, readFile } from "node:fs/promises";
+import { access, cp, copyFile, lstat, mkdir, readdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { EngineError } from "../core/errors.ts";
 import { iconOf, type Manifest, readManifest, type Words, words } from "../plugins/manifest.ts";
 
 export const TEMPLATES = path.join(import.meta.dirname, "templates");
 export const DEFAULT_TEMPLATE = "canvas";
+
+/**
+ * Default `.gitignore` written for new projects (templates without their own `.gitignore`, plus blank/plugin projects).
+ * Uses an allowlist under `.ohmygame/*` so canvas boards and generated/imported media travel with Git while local
+ * checkpoints, chats, playtests, browser shots, jobs, trash, share state, and any future internal folders stay ignored.
+ */
+export const DEFAULT_GITIGNORE = [
+  ".ohmygame/*",
+  "!.ohmygame/canvas/",
+  "!.ohmygame/media/",
+  "!.ohmygame/assets.json",
+  ".tmp/",
+  "node_modules/",
+  "dist/",
+  ".DS_Store",
+  ".env",
+  ".env.*",
+  "!.env.example",
+  "",
+].join("\n");
 
 export interface Template {
   name: string;
@@ -112,4 +132,6 @@ export async function copyTemplate(template: Template, root: string): Promise<vo
     await mkdir(path.dirname(destination), { recursive: true });
     await copyFile(source, destination);
   }
+  const gitignore = path.join(root, ".gitignore");
+  if (!(await exists(gitignore))) await writeFile(gitignore, DEFAULT_GITIGNORE);
 }

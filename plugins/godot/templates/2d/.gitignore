@@ -1,2 +1,10 @@
 .godot/
-.ohmygame/
+.ohmygame/*
+!.ohmygame/canvas/
+!.ohmygame/media/
+!.ohmygame/assets.json
+.tmp/
+.DS_Store
+.env
+.env.*
+!.env.example
