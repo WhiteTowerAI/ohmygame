@@ -216,12 +216,30 @@ export async function applyEdits(board: Board, edits: Edit[], media: (file: stri
     const at = nodes.findIndex((candidate) => candidate.id === id);
     nodes[at] = mergePatch(nodes[at], patch);
   };
+  /** Resolves `{ type: "library", path }` reference entries sequentially so asset registry writes never race. */
+  const resolveReferences = async (type: string, data: Json): Promise<Json> => {
+    const field = type === "video" ? "references" : type === "image" || type === "model-3d" ? "images" : undefined;
+    if (!field || !Array.isArray(data[field])) return data;
+    const list = data[field] as unknown[];
+    if (!list.some((item) => isObject(item) && item.type === "library" && typeof item.path === "string" && typeof item.assetId !== "string")) return data;
+    const resolved: unknown[] = [];
+    for (const item of list) {
+      if (!isObject(item) || item.type !== "library" || typeof item.path !== "string" || typeof item.assetId === "string") {
+        resolved.push(item);
+        continue;
+      }
+      const asset = await media(item.path);
+      if (asset.mediaType !== "image") throw fail(`${item.path} isn't a picture`);
+      resolved.push({ type: "library", assetId: asset.assetId });
+    }
+    return { ...data, [field]: resolved };
+  };
 
   for (const edit of edits) {
     if (edit.op === "add") {
       if (!NODE_TYPES.includes(edit.type)) throw fail(`A node's type is one of ${NODE_TYPES.join(", ")}`);
       const id = newId(edit.type, edit.id);
-      let data = mergePatch(defaults(edit.type), isObject(edit.data) ? edit.data : {});
+      let data = await resolveReferences(edit.type, mergePatch(defaults(edit.type), isObject(edit.data) ? edit.data : {}));
       if (edit.path && edit.type === "asset") data = { ...data, ...(await media(edit.path)) };
       else if (edit.path && edit.type === "file") data = { ...data, path: edit.path };
       else if (edit.path) throw fail(`Only asset and file nodes take a path; give a ${edit.type} node's inputs with connect`);
@@ -256,6 +274,7 @@ export async function applyEdits(board: Board, edits: Edit[], media: (file: stri
       const { op: _op, id: _id, ...fields } = edit;
       for (const key of Object.keys(fields)) if (!["title", "description", "data", "position", "width", "height", "parentId"].includes(key)) throw fail(`update doesn't change ${key}`);
       const patch: Json = { ...fields };
+      if (isObject(patch.data)) patch.data = await resolveReferences(current.type, patch.data);
       if (edit.parentId !== undefined && edit.parentId !== (current.parentId ?? null)) {
         if (edit.parentId) node(edit.parentId);
         // Into or out of a group, a node stays where it is on screen unless the edit places it.

@@ -10,7 +10,7 @@ import { copyText } from "../clipboard.ts";
 import { t } from "../i18n.ts";
 import { isComposing } from "../keys.ts";
 import { pathName, pathParent } from "../paths.ts";
-import { ChevronDown, ChevronUp, Copy, Download, Duplicate, FolderOpen, History, Image, Pin, Play, Plug, SettingsMinimal, Trash2 } from "../icons.ts";
+import { Ban, ChevronDown, ChevronUp, Copy, Download, Duplicate, FolderOpen, History, Image, Pin, Play, Plug, SettingsMinimal, Trash2 } from "../icons.ts";
 import { isProjectPinned, toggleProjectPin, usePinnedProjects } from "../project-list.tsx";
 import { FileHistoryDialog } from "./file-history.tsx";
 import { intoProject, MediaPicker } from "./media-picker.tsx";
@@ -498,9 +498,9 @@ function ProjectModelsPanel({ project }: { project: Project }) {
                       {
                         value: "",
                         label: list.computer ? t("projectMenu.modelsComputer", { model: computerOff ? t("settings.mediaOff") : labelOf(list, list.computer) }) : t("settings.automatic"),
-                        ...(list.computer && !computerOff ? { icon: <ProviderMark provider={list.computer.split("/")[0]} /> } : {}),
+                        ...(list.computer ? { icon: computerOff ? <Ban size="sm" /> : <ProviderMark provider={list.computer.split("/")[0]} /> } : {}),
                       },
-                      { value: "off", label: t("settings.mediaOff") },
+                      { value: "off", label: t("settings.mediaOff"), icon: <Ban size="sm" /> },
                       ...list.models.map((model) => ({ value: model.name, label: model.label ?? model.name, icon: <ProviderMark provider={model.name.split("/")[0]} /> })),
                       ...(value && value !== "off" && !list.models.some((model) => model.name === value) ? [{ value, label: value }] : []),
                     ]}

@@ -5,7 +5,7 @@ import { createContext, type CSSProperties, memo, useContext, useEffect, useRef,
 import { fileOfUrl, isLocal, projectClient, useNow } from "../engine.ts";
 import { t } from "../i18n.ts";
 import { isComposing } from "../keys.ts";
-import { ArrowUp, Box, ChevronDown, ChevronLeft, ChevronRight, Eye, FileText, Film, Folder, type IconComponent, Image, Maximize, Music2, Package, Pencil, Plus, Scissors, SlidersHorizontal, Star, Type } from "../icons.ts";
+import { ArrowUp, Box, ChevronDown, ChevronLeft, ChevronRight, Eye, FileText, Film, Folder, type IconComponent, Image, Maximize, Music2, Package, Pencil, Plus, Scissors, SlidersHorizontal, Star, TriangleAlert, Type, X } from "../icons.ts";
 import { Dialog, DropdownMenu, FilterChips, IconButton, Input, type MenuEntry, Popover, Spinner, Switch } from "../ui/index.ts";
 import { Markdown } from "../markdown.tsx";
 import { ModelView, viewable } from "./model-view.tsx";
@@ -13,8 +13,26 @@ import { ImageDialog } from "../image-viewer.tsx";
 import type { MediaTool } from "../media-tools.ts";
 import { VideoDialog } from "../video-trimmer.tsx";
 
+/** One upstream or library reference attached to a media node, resolved for display. */
+export interface NodeMediaInput {
+  type: "node" | "library";
+  /** Connected node id, or library asset id. */
+  id: string;
+  label: string;
+  kind: "image" | "video" | "model";
+  file?: string;
+  missing?: boolean;
+}
+
+/** Resolved upstream and library inputs shown in a media node's composer. */
+export interface NodeInputs {
+  prompt?: { nodeId: string; title: string; kind: "text" | "document"; text: string };
+  media: NodeMediaInput[];
+  source?: { nodeId: string; title: string };
+}
+
 /** What a drawn node needs; the canvas's own node stays as the file has it. */
-export type Shown = Node<{ node: CanvasNode; file?: string; /** The project path of a file the node made that isn't there any more. */ missing?: string; stats?: CanvasBoardData["files"][string]; run?: CanvasBoardData["runs"][string]; versions?: CanvasBoardData["versions"][string]; document?: CanvasBoardData["documents"][string]; table?: CanvasTable }>;
+export type Shown = Node<{ node: CanvasNode; file?: string; /** The project path of a file the node made that isn't there any more. */ missing?: string; stats?: CanvasBoardData["files"][string]; run?: CanvasBoardData["runs"][string]; versions?: CanvasBoardData["versions"][string]; document?: CanvasBoardData["documents"][string]; table?: CanvasTable; inputs?: NodeInputs }>;
 
 /** The board's actions, for nodes to reach without passing them through React Flow's data. */
 export const Actions = createContext<{
@@ -39,6 +57,10 @@ export const Actions = createContext<{
   setMain(document: string): Promise<void>;
   /** Opens the project's default media models settings dialog on the Models tab. */
   openProjectModels?: () => void;
+  /** Opens MediaPicker to attach library reference images to a media node (capped at `max`). */
+  pickReferences(node: CanvasNode, max: number): void;
+  /** Removes a library reference atomically against the latest board state. */
+  removeLibraryReference(nodeId: string, field: "images" | "references", assetId: string): void;
 }>(null!);
 
 /** A model as `models` lists it, with how a node names it; the canvas needs its name and sizes. */
@@ -48,6 +70,8 @@ export interface MediaModel {
   name: string;
   /** What can be set for it, by input name (aspectRatio, seconds, the model's own). */
   settings: Record<string, Setting>;
+  /** Maximum reference images the model accepts (0 when it takes none; undefined when unbounded). */
+  maxImages?: number;
   /** What a node without a model of its own runs with. */
   default?: boolean;
 }
@@ -223,7 +247,7 @@ export const handles = (
 const MEDIA_ICON: Record<string, IconComponent> = { image: Image, video: Film, audio: Music2 };
 
 /** Image, video, audio and 3D nodes, as OhMyGame's: a label above the picture, and under a selected one its form. */
-export const MediaNode = memo(function MediaNode({ data: { node, file, missing, run, versions }, selected }: NodeProps<Shown>) {
+export const MediaNode = memo(function MediaNode({ data: { node, file, missing, run, versions, inputs }, selected }: NodeProps<Shown>) {
   const { readOnly, change, root, placeBeside, tools } = useContext(Actions);
   const [trimming, setTrimming] = useState(false);
   const [viewing, setViewing] = useState(false);
@@ -296,7 +320,7 @@ export const MediaNode = memo(function MediaNode({ data: { node, file, missing, 
         {running && <Generating at={run.at} />}
       </div>
       {mediaHandles}
-      {selected && !readOnly && <Form node={node} running={running} error={run?.status === "failed" ? run.error : undefined} />}
+      {selected && !readOnly && <Form node={node} inputs={inputs} running={running} error={run?.status === "failed" ? run.error : undefined} />}
     </div>
   );
 });
@@ -315,9 +339,9 @@ function Generating({ at }: { at: string }) {
   );
 }
 
-/** Under a selected media node, as OhMyGame's: what to make, its model and shape, and Run. */
-function Form({ node, running, error }: { node: CanvasNode; running: boolean; error?: string }) {
-  const { change, run, models, loadModels, openProjectModels } = useContext(Actions);
+/** Under a selected media node, as OhMyGame's: what to make, its inputs, model and shape, and Run. */
+function Form({ node, inputs, running, error }: { node: CanvasNode; inputs?: NodeInputs; running: boolean; error?: string }) {
+  const { change, run, models, loadModels, openProjectModels, pickReferences, removeLibraryReference } = useContext(Actions);
   const saved = typeof node.data.prompt === "string" ? node.data.prompt : "";
   const [prompt, setPrompt] = useState(saved);
   useEffect(() => setPrompt(saved), [saved]);
@@ -351,16 +375,119 @@ function Form({ node, running, error }: { node: CanvasNode; running: boolean; er
           : [{ label: t("canvas.noModels"), disabled: true }]),
     ...(openProjectModels ? ["separator" as const, { label: t("canvas.projectDefaultModels"), icon: <SlidersHorizontal size="sm" />, onSelect: openProjectModels }] : []),
   ];
+  const maxRefs = shaped?.maxImages ?? 14;
+  const acceptsRefs = (node.type === "image" || node.type === "video" || node.type === "model-3d") && maxRefs > 0;
+  const refCount = inputs?.media.length ?? 0;
+  const canAddRefs = acceptsRefs && refCount < maxRefs;
+  const hasInputs = Boolean(inputs?.prompt || inputs?.source || refCount);
+  const hasLinkedPrompt = Boolean(inputs?.prompt?.text.trim());
+  const canRun = Boolean(prompt.trim() || hasLinkedPrompt || (node.type === "model-3d" && refCount));
+  const placeholder = inputs?.prompt
+    ? t("canvas.promptSupplement")
+    : node.type === "model-3d" && refCount
+      ? t("canvas.promptOptional")
+      : t("canvas.prompt");
+  const removeMedia = (item: NodeMediaInput) => {
+    if (item.type === "node") {
+      void change([{ op: "disconnect", from: item.id, to: node.id }]);
+      return;
+    }
+    const field = node.type === "video" ? "references" : "images";
+    removeLibraryReference(node.id, field, item.id);
+  };
+  const promptPreview = inputs?.prompt?.text.replace(/\s+/g, " ").trim();
+  const promptTitle = inputs?.prompt
+    ? promptPreview
+      ? `${t("canvas.promptFromNode", { title: inputs.prompt.title })}: ${promptPreview.slice(0, 120)}${promptPreview.length > 120 ? "…" : ""}`
+      : `${t("canvas.promptFromNode", { title: inputs.prompt.title })} (${t("canvas.emptyUpstream")})`
+    : undefined;
   const composer = (
     <div className={`canvas-media-composer nodrag nowheel${expanded ? " is-expanded" : ""}`}>
-      {!expanded && (
-        <IconButton className="canvas-media-expand" size="sm" label={t("canvas.expandPrompt")} onClick={() => setExpanded(true)}>
-          <Maximize size="sm" />
-        </IconButton>
+      {hasInputs && (
+        <div className="canvas-media-inputs">
+          {inputs?.prompt && (
+            <div className={`canvas-input-chip${hasLinkedPrompt ? "" : " is-empty"}`} title={promptTitle}>
+              {inputs.prompt.kind === "document" ? <FileText size="xs" aria-hidden="true" /> : <Type size="xs" aria-hidden="true" />}
+              <span>{inputs.prompt.title}</span>
+              {!hasLinkedPrompt && <small>{t("canvas.emptyUpstream")}</small>}
+              <button
+                type="button"
+                className="canvas-input-remove"
+                aria-label={t("canvas.disconnect")}
+                title={t("canvas.disconnect")}
+                onClick={() => void change([{ op: "disconnect", from: inputs.prompt!.nodeId, to: node.id }])}
+              >
+                <X size={10} />
+              </button>
+            </div>
+          )}
+          {inputs?.source && (
+            <div className="canvas-input-chip" title={t("canvas.sourceModel", { title: inputs.source.title })}>
+              <Box size="xs" aria-hidden="true" />
+              <span>{inputs.source.title}</span>
+              <button
+                type="button"
+                className="canvas-input-remove"
+                aria-label={t("canvas.disconnect")}
+                title={t("canvas.disconnect")}
+                onClick={() => void change([{ op: "disconnect", from: inputs.source!.nodeId, to: node.id }])}
+              >
+                <X size={10} />
+              </button>
+            </div>
+          )}
+          {inputs?.media.length ? (
+            <div className="canvas-ref-strip">
+              {inputs.media.map((item) => {
+                const label = item.type === "node" ? t("canvas.referenceFromNode", { title: item.label }) : item.label;
+                const removeLabel = item.type === "node" ? t("canvas.disconnect") : t("canvas.removeReference");
+                return (
+                  <div key={`${item.type}:${item.id}`} className={`canvas-ref-thumb${item.type === "node" ? " is-linked" : ""}${item.missing ? " is-missing" : ""}`} title={label}>
+                    <div className="canvas-ref-thumb-frame">
+                      {item.file && item.kind === "image" ? (
+                        <img src={item.file} alt={item.label} draggable={false} />
+                      ) : item.file && item.kind === "video" ? (
+                        <video src={item.file} muted preload="metadata" />
+                      ) : item.missing ? (
+                        <TriangleAlert size="sm" aria-hidden="true" />
+                      ) : item.kind === "video" ? (
+                        <Film size="sm" aria-hidden="true" />
+                      ) : (
+                        <Image size="sm" aria-hidden="true" />
+                      )}
+                    </div>
+                    <button type="button" className="canvas-ref-remove" aria-label={removeLabel} title={removeLabel} onClick={() => removeMedia(item)}>
+                      <X size={10} />
+                    </button>
+                  </div>
+                );
+              })}
+            </div>
+          ) : null}
+        </div>
       )}
-      <textarea placeholder={t("canvas.prompt")} value={prompt} onChange={(event) => setPrompt(event.target.value)} onBlur={() => void save()} aria-label={t("canvas.prompt")} rows={expanded ? 16 : 3} autoFocus={expanded} />
+      <div className="canvas-media-prompt-box">
+        {!expanded && (
+          <IconButton className="canvas-media-expand" size="sm" label={t("canvas.expandPrompt")} onClick={() => setExpanded(true)}>
+            <Maximize size="sm" />
+          </IconButton>
+        )}
+        <textarea placeholder={placeholder} value={prompt} onChange={(event) => setPrompt(event.target.value)} onBlur={() => void save()} aria-label={t("canvas.prompt")} rows={expanded ? 16 : 3} autoFocus={expanded} />
+      </div>
       {error && <p>{error}</p>}
       <div className="canvas-media-controls">
+        {acceptsRefs && (
+          <button
+            type="button"
+            className="canvas-chip canvas-ref-add"
+            disabled={!canAddRefs}
+            aria-label={canAddRefs ? t("canvas.addReferences") : t("canvas.maxReferences", { max: maxRefs })}
+            data-tooltip={canAddRefs ? t("canvas.addReferences") : t("canvas.maxReferences", { max: maxRefs })}
+            onClick={() => pickReferences(node, maxRefs)}
+          >
+            <Image size="xs" />
+          </button>
+        )}
         {media && (
           <DropdownMenu
             items={modelItems}
@@ -377,7 +504,7 @@ function Form({ node, running, error }: { node: CanvasNode; running: boolean; er
           type="button"
           aria-label={t("canvas.run")}
           title={t("canvas.run")}
-          disabled={running || !prompt.trim()}
+          disabled={running || !canRun}
           onClick={async () => {
             await save();
             setExpanded(false);

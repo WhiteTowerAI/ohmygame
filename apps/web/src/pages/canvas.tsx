@@ -4,21 +4,21 @@
 import "@xyflow/react/dist/base.css";
 import type { EngineClient } from "@omg/client";
 import type { CanvasBoardData, CanvasChangedEvent, CanvasNode } from "@omg/protocol";
-import { Background, BackgroundVariant, type Connection, type Edge, MarkerType, NodeToolbar, Panel, Position, ReactFlow, ReactFlowProvider, useEdgesState, useNodesState, useNodesInitialized, useReactFlow, useNodesStore, useViewport, useViewportStore, type Viewport } from "@xyflow/react";
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { Background, BackgroundVariant, BaseEdge, type Connection, type Edge, EdgeLabelRenderer, type EdgeProps, getBezierPath, NodeToolbar, Panel, Position, ReactFlow, ReactFlowProvider, useEdgesState, useNodesState, useNodesInitialized, useReactFlow, useNodesStore, useViewport, useViewportStore, type Viewport } from "@xyflow/react";
+import { createContext, memo, useCallback, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { fileOfUrl, fileUrl, onNewEvents, upload } from "../engine.ts";
 import { t } from "../i18n.ts";
-import { Box, ChevronDown, Clipboard, Columns2, Copy, Download, FileText, Film, Hand, type IconComponent, Image, Layers3, Maximize, Minus, MousePointer2, Music2, Play, Plus, Skill, Redo2, Trash2, Type, Undo2, Upload, WandSparkles, WindowFrame } from "../icons.ts";
+import { Box, ChevronDown, Clipboard, Columns2, Copy, Download, FileText, Film, Hand, type IconComponent, Image, Layers3, Maximize, Minus, MousePointer2, Music2, Play, Plus, Skill, Redo2, Trash2, Type, Undo2, Upload, WandSparkles, WindowFrame, X } from "../icons.ts";
 import { download } from "../download.ts";
 import { shortcut } from "../command-menu.tsx";
 import { DropdownMenu, MenuAtPoint, type MenuEntry, Spinner, useConfirm } from "../ui/index.ts";
 import { BoardMenu, boardName } from "./canvas-boards.tsx";
-import { Actions, DocumentNode, FileNode, GEN_MEDIA, GroupNode, type MediaModel, MediaNode, OtherNode, type PortMenu, type Shown, TextNode, WIDTH } from "./canvas-nodes.tsx";
+import { Actions, DocumentNode, FileNode, GEN_MEDIA, GroupNode, type MediaModel, MediaNode, type NodeInputs, type NodeMediaInput, OtherNode, type PortMenu, type Shown, TextNode, WIDTH } from "./canvas-nodes.tsx";
 import { TableNode } from "./canvas-table.tsx";
 import { filesInEntry } from "../pick.ts";
 import { zipFiles } from "../zip.ts";
 import { pathName } from "../paths.ts";
-import { MediaPicker } from "./media-picker.tsx";
+import { intoProject, MediaPicker, type Picked } from "./media-picker.tsx";
 import { type MediaTool, runTool, useMediaTools } from "../media-tools.ts";
 
 /** What "From assets" puts on the board at once, as many as canvas import takes. */
@@ -30,6 +30,7 @@ interface Listed {
   label?: string;
   node: { provider: string; id: string };
   settings: MediaModel["settings"];
+  maxImages?: number;
   default?: boolean;
 }
 
@@ -85,11 +86,16 @@ function readsOn(data: CanvasNode["data"], to: (id: string) => string | undefine
 }
 
 /** The lines a board shows, as OhMyGame draws them: what each node reads, and the board's own lines. */
-function lines(board: CanvasBoardData["board"]): { id: string; source: string; target: string }[] {
+function lines(board: CanvasBoardData["board"], before: Edge[] = []): Edge[] {
   if (!board) return [];
+  const kept = new Map(before.map((edge) => [edge.id, edge]));
   const ids = new Set(board.nodes.map((node) => node.id));
   const read = board.nodes.flatMap((node) => reads(node).filter((source) => ids.has(source)).map((source) => ({ id: `reads:${node.id}:${source}`, source, target: node.id })));
-  return [...read, ...board.edges.map((edge) => ({ id: edge.id, source: edge.source, target: edge.target }))];
+  const seen = new Set(read.map((edge) => `${edge.source}\0${edge.target}`));
+  const drawn = board.edges
+    .filter((edge) => ids.has(edge.source) && ids.has(edge.target) && !seen.has(`${edge.source}\0${edge.target}`))
+    .map((edge) => ({ id: edge.id, source: edge.source, target: edge.target }));
+  return [...read, ...drawn].map((edge) => ({ ...edge, selected: kept.get(edge.id)?.selected ?? false }));
 }
 
 
@@ -131,13 +137,76 @@ let copied: { root: string; nodes: CanvasNode[] } | undefined;
 /** A document's, a table's or a group's copy would share what it holds; those aren't copied. */
 const copyable = (node: CanvasNode) => !["document", "table", "group"].includes(node.type);
 
+/** Resolved upstream prompt source, reference media, and source model for a media node. */
+function nodeInputs(node: CanvasNode, data: CanvasBoardData, root: string, byId: Map<string, CanvasNode>): NodeInputs | undefined {
+  if (!MEDIA.has(node.type)) return undefined;
+  const fields = node.data as Record<string, unknown>;
+  let prompt: NodeInputs["prompt"];
+  const promptRef = fields.promptSource as { type?: string; nodeId?: unknown } | undefined;
+  if (promptRef?.type === "node" && typeof promptRef.nodeId === "string") {
+    const source = byId.get(promptRef.nodeId);
+    if (source?.type === "text") {
+      prompt = { nodeId: source.id, title: source.title || t("canvas.kind.text"), kind: "text", text: typeof source.data.text === "string" ? source.data.text : "" };
+    } else if (source?.type === "document") {
+      const docId = typeof source.data.documentId === "string" ? source.data.documentId : undefined;
+      const doc = docId ? data.documents?.[docId] : undefined;
+      prompt = { nodeId: source.id, title: source.title || doc?.title || t("canvas.kind.document"), kind: "document", text: doc?.markdown ?? "" };
+    }
+  }
+  const refList = (node.type === "video" ? fields.references : fields.images) as ({ type?: string; nodeId?: unknown; assetId?: unknown } | undefined)[] | undefined;
+  const media: NodeMediaInput[] = [];
+  if (Array.isArray(refList)) {
+    for (const entry of refList) {
+      if (entry?.type === "node" && typeof entry.nodeId === "string") {
+        const source = byId.get(entry.nodeId);
+        if (!source) continue;
+        const assetId = typeof source.data.assetId === "string" ? source.data.assetId : undefined;
+        const asset = assetId ? data.assets[assetId] : undefined;
+        const rawKind = readType(source);
+        const mediaKind: NodeMediaInput["kind"] = rawKind === "video" ? "video" : rawKind === "model" || rawKind === "model-3d" || rawKind === "animate-3d" ? "model" : "image";
+        media.push({
+          type: "node",
+          id: source.id,
+          label: source.title || t(`canvas.kind.${mediaKind}`),
+          kind: mediaKind,
+          ...(asset && !asset.missing ? { file: fileUrl(root, asset.path) } : {}),
+          ...(asset?.missing ? { missing: true } : {}),
+        });
+      } else if (entry?.type === "library" && typeof entry.assetId === "string") {
+        const asset = data.assets[entry.assetId];
+        const lower = (asset?.path ?? "").toLowerCase();
+        const mediaKind: NodeMediaInput["kind"] = /\.(mp4|webm|mov)$/.test(lower) ? "video" : /\.(glb|gltf|fbx|obj)$/.test(lower) ? "model" : "image";
+        media.push({
+          type: "library",
+          id: entry.assetId,
+          label: asset?.name ?? entry.assetId,
+          kind: mediaKind,
+          ...(asset && !asset.missing ? { file: fileUrl(root, asset.path) } : {}),
+          ...(!asset || asset.missing ? { missing: true } : {}),
+        });
+      }
+    }
+  }
+  let source: NodeInputs["source"];
+  const modelRef = fields.source as { type?: string; nodeId?: unknown } | undefined;
+  if (modelRef?.type === "node" && typeof modelRef.nodeId === "string") {
+    const upstream = byId.get(modelRef.nodeId);
+    if (upstream) source = { nodeId: upstream.id, title: upstream.title || t("canvas.kind.model") };
+  }
+  if (!prompt && !media.length && !source) return undefined;
+  return { ...(prompt ? { prompt } : {}), media, ...(source ? { source } : {}) };
+}
+
 /** The board as React Flow draws it; what the person is dragging keeps the place they are giving it. */
 function toFlow(data: CanvasBoardData, root: string, before: Shown[]): Shown[] {
   const kept = new Map(before.map((node) => [node.id, node]));
-  return (data.board?.nodes ?? []).map((node) => {
+  const boardNodes = data.board?.nodes ?? [];
+  const byId = new Map(boardNodes.map((node) => [node.id, node]));
+  return boardNodes.map((node) => {
     const old = kept.get(node.id);
     const assetId = typeof node.data.assetId === "string" ? node.data.assetId : undefined;
     const asset = assetId ? data.assets[assetId] : undefined;
+    const inputs = nodeInputs(node, data, root, byId);
     return {
       id: node.id,
       type: kind(node.type),
@@ -146,7 +215,7 @@ function toFlow(data: CanvasBoardData, root: string, before: Shown[]): Shown[] {
       ...(SIZED[node.type] ? { style: { width: node.width ?? SIZED[node.type]!.width, height: node.height ?? SIZED[node.type]!.height } } : {}),
       selected: old?.selected ?? false,
       dragging: old?.dragging ?? false,
-      data: { node, ...(asset ? (asset.missing ? { missing: asset.path } : { file: fileUrl(root, asset.path) }) : {}), ...(data.runs[node.id] ? { run: data.runs[node.id] } : {}), ...(data.versions[node.id] ? { versions: data.versions[node.id] } : {}), ...(typeof node.data.documentId === "string" && data.documents?.[node.data.documentId] ? { document: data.documents[node.data.documentId] } : {}), ...(typeof node.data.tableId === "string" && data.tables?.[node.data.tableId] ? { table: data.tables[node.data.tableId] } : {}), ...(typeof node.data.path === "string" && data.files?.[node.data.path] ? { stats: data.files[node.data.path] } : {}) },
+      data: { node, ...(asset ? (asset.missing ? { missing: asset.path } : { file: fileUrl(root, asset.path) }) : {}), ...(data.runs[node.id] ? { run: data.runs[node.id] } : {}), ...(data.versions[node.id] ? { versions: data.versions[node.id] } : {}), ...(typeof node.data.documentId === "string" && data.documents?.[node.data.documentId] ? { document: data.documents[node.data.documentId] } : {}), ...(typeof node.data.tableId === "string" && data.tables?.[node.data.tableId] ? { table: data.tables[node.data.tableId] } : {}), ...(typeof node.data.path === "string" && data.files?.[node.data.path] ? { stats: data.files[node.data.path] } : {}), ...(inputs ? { inputs } : {}) },
     };
   });
 }
@@ -178,7 +247,7 @@ function Board({ client, root, phone, onFocus, onSaveStyle, onOpenProjectModels 
       const result = (await client.run("canvas_board", boardId ? { board: boardId } : {})).data as CanvasBoardData;
       setData(result);
       setNodes((before) => toFlow(result, root, before));
-      setEdges(lines(result.board));
+      setEdges((before) => lines(result.board, before));
     } catch (cause) {
       // The board shown was removed (here or elsewhere): show the first.
       if (boardId && (cause as { body?: { code?: string } }).body?.code === "not_found") setBoardId(undefined);
@@ -324,7 +393,7 @@ function Board({ client, root, phone, onFocus, onSaveStyle, onOpenProjectModels 
         (result) => {
           if (latest.current.get(media) !== request) return;
           const listed = (result.data as { media: { models: Listed[] }[] }).media[0]?.models ?? [];
-          const shown = listed.map((model) => ({ ...model.node, name: model.label ?? model.name, settings: model.settings, ...(model.default ? { default: true } : {}) }));
+          const shown = listed.map((model) => ({ ...model.node, name: model.label ?? model.name, settings: model.settings, ...(model.maxImages !== undefined ? { maxImages: model.maxImages } : {}), ...(model.default ? { default: true } : {}) }));
           setMediaModels((list) => ({ ...list, [media]: shown }));
         },
         () => {
@@ -500,6 +569,29 @@ function Board({ client, root, phone, onFocus, onSaveStyle, onOpenProjectModels 
     [client, say],
   );
   const openPort = useCallback((menu: PortMenu) => setPortMenu(menu), []);
+  const [pickingRefsFor, setPickingRefsFor] = useState<{ node: CanvasNode; max: number }>();
+  const pickReferences = useCallback((node: CanvasNode, max: number) => setPickingRefsFor({ node, max }), []);
+  // Serialized read-modify-write against the latest board so quick clicks or concurrent edits never restore removed refs.
+  const removeLibraryReference = useCallback(
+    (nodeId: string, field: "images" | "references", assetId: string) => {
+      const log = history.current;
+      void serial(async () => {
+        try {
+          const latest = (await client.run("canvas_board", current ? { board: current } : {})).data as CanvasBoardData;
+          const fresh = latest.board?.nodes.find((candidate) => candidate.id === nodeId);
+          if (!fresh) return;
+          const existing = Array.isArray(fresh.data[field]) ? (fresh.data[field] as { type?: string; assetId?: string }[]) : [];
+          const next = existing.filter((entry) => !(entry?.type === "library" && entry.assetId === assetId));
+          if (next.length === existing.length) return;
+          const result = await edit([{ op: "update", id: nodeId, data: { [field]: next } }]);
+          if (result) record(log, result.undo);
+        } catch (cause) {
+          say(cause);
+        }
+      });
+    },
+    [client, current, serial, edit, record, say],
+  );
   const tools = useMediaTools(root);
   const applyTool = useCallback(
     async (node: string, tool: string, path: string) => {
@@ -512,10 +604,34 @@ function Board({ client, root, phone, onFocus, onSaveStyle, onOpenProjectModels 
     },
     [root, placeBeside, say],
   );
-  const actions = useMemo(() => ({ boardId: current ?? "", root, readOnly: phone, change, run, models, loadModels, placeBeside, openPort, tools, applyTool, mainDocument, setMain, openProjectModels: onOpenProjectModels }), [current, root, phone, change, run, models, loadModels, placeBeside, openPort, tools, applyTool, mainDocument, setMain, onOpenProjectModels]);
+  const actions = useMemo(() => ({ boardId: current ?? "", root, readOnly: phone, change, run, models, loadModels, placeBeside, openPort, tools, applyTool, mainDocument, setMain, openProjectModels: onOpenProjectModels, pickReferences, removeLibraryReference }), [current, root, phone, change, run, models, loadModels, placeBeside, openPort, tools, applyTool, mainDocument, setMain, onOpenProjectModels, pickReferences, removeLibraryReference]);
+  // Dedicated edge hover/marker context so hovering a wire never re-renders canvas nodes.
+  const markerPrefix = useId().replace(/:/g, "");
+  const [hoveredEdge, setHoveredEdge] = useState<string>();
+  const hoverClear = useRef<ReturnType<typeof setTimeout>>(undefined);
+  useEffect(() => () => clearTimeout(hoverClear.current), []);
+  const enterEdge = useCallback((id: string) => {
+    clearTimeout(hoverClear.current);
+    setHoveredEdge(id);
+  }, []);
+  const leaveEdge = useCallback(() => {
+    clearTimeout(hoverClear.current);
+    hoverClear.current = setTimeout(() => setHoveredEdge(undefined), 140);
+  }, []);
+  const edgeContext = useMemo(
+    () => ({
+      hovered: hoveredEdge,
+      enter: enterEdge,
+      leave: leaveEdge,
+      arrow: `${markerPrefix}-arrow`,
+      arrowHover: `${markerPrefix}-arrow-hover`,
+      arrowSelected: `${markerPrefix}-arrow-selected`,
+    }),
+    [hoveredEdge, enterEdge, leaveEdge, markerPrefix],
+  );
   // As OhMyGame's: right-click on the board offers what Add does and Undo; on a node, what can be done with the selected
-  // ones (a picture's style saved as a Skill among them).
-  const [contextMenu, setContextMenu] = useState<{ x: number; y: number; at?: { x: number; y: number }; node?: Shown }>();
+  // ones (a picture's style saved as a Skill among them); on an edge, Disconnect.
+  const [contextMenu, setContextMenu] = useState<{ x: number; y: number; at?: { x: number; y: number }; node?: Shown; edge?: Edge }>();
   // The board as its file has it.
   const saved = (id: string) => data?.board?.nodes.find((node) => node.id === id);
   // Copies of nodes, selected; Undo takes them off. Beside the originals, or with the first where `at` says; in their
@@ -562,7 +678,47 @@ function Board({ client, root, phone, onFocus, onSaveStyle, onOpenProjectModels 
   };
   /** Grouped nodes share a group, or none, before they are grouped. */
   const groupable = (chosen: Shown[]) => chosen.length > 1 && chosen.every((node) => node.parentId === chosen[0]!.parentId && !chosen.some((other) => other.id === node.parentId));
-  const contextItems = (menu: { at?: { x: number; y: number }; node?: Shown }): MenuEntry[] => {
+  const attachReferences = async (target: CanvasNode, max: number, items: (Picked | File)[]) => {
+    if (!items.length) return;
+    setFailed(undefined);
+    const log = history.current;
+    try {
+      const paths = await Promise.all(items.map((item) => intoProject(root, item)));
+      await serial(async () => {
+        const latest = (await client.run("canvas_board", current ? { board: current } : {})).data as CanvasBoardData;
+        const field = target.type === "video" ? "references" : "images";
+        const currentNode = latest.board?.nodes.find((candidate) => candidate.id === target.id);
+        if (!currentNode) return;
+        const existing = Array.isArray(currentNode.data[field]) ? (currentNode.data[field] as Record<string, unknown>[]) : [];
+        const room = Math.max(0, max - existing.length);
+        if (!room) return;
+        const seenPaths = new Set(
+          existing.flatMap((entry) => {
+            if (entry?.type !== "library" || typeof entry.assetId !== "string") return [];
+            const assetPath = latest.assets[entry.assetId]?.path;
+            return assetPath ? [assetPath] : [];
+          }),
+        );
+        const added: { type: "library"; path: string }[] = [];
+        for (const filePath of paths) {
+          if (added.length >= room) break;
+          if (seenPaths.has(filePath)) continue;
+          seenPaths.add(filePath);
+          added.push({ type: "library", path: filePath });
+        }
+        if (!added.length) return;
+        const result = await edit([{ op: "update", id: target.id, data: { [field]: [...existing, ...added] } }]);
+        if (result) record(log, result.undo);
+      });
+    } catch (cause) {
+      say(cause);
+    }
+  };
+  const contextItems = (menu: { at?: { x: number; y: number }; node?: Shown; edge?: Edge }): MenuEntry[] => {
+    if (menu.edge) {
+      const edge = menu.edge;
+      return [{ label: t("canvas.disconnect"), icon: <Trash2 size="sm" />, danger: true, onSelect: () => void change([{ op: "disconnect", from: edge.source, to: edge.target }]) }];
+    }
     if (!menu.node)
       return [
         { heading: t("canvas.addNode") },
@@ -618,6 +774,7 @@ function Board({ client, root, phone, onFocus, onSaveStyle, onOpenProjectModels 
 
   return (
     <Actions.Provider value={actions}>
+      <EdgeContext.Provider value={edgeContext}>
       <div
         ref={surface}
         className="canvas-surface"
@@ -649,6 +806,7 @@ function Board({ client, root, phone, onFocus, onSaveStyle, onOpenProjectModels 
           nodes={nodes}
           edges={edges}
           nodeTypes={NODE_TYPES}
+          edgeTypes={EDGE_TYPES}
           onNodesChange={onNodesChange}
           onEdgesChange={onEdgesChange}
           onNodeClick={() => setClicks((count) => count + 1)}
@@ -660,6 +818,14 @@ function Board({ client, root, phone, onFocus, onSaveStyle, onOpenProjectModels 
             if (!node.selected) setNodes((list) => list.map((each) => (each.selected === (each.id === node.id) ? each : { ...each, selected: each.id === node.id })));
             setContextMenu({ x: event.clientX, y: event.clientY, node });
           }}
+          onEdgeContextMenu={(event, edge) => {
+            if (phone || panning) return;
+            event.preventDefault();
+            setEdges((list) => list.map((each) => (each.selected === (each.id === edge.id) ? each : { ...each, selected: each.id === edge.id })));
+            setContextMenu({ x: event.clientX, y: event.clientY, edge });
+          }}
+          onEdgeMouseEnter={(_event, edge) => enterEdge(edge.id)}
+          onEdgeMouseLeave={() => leaveEdge()}
           onPaneContextMenu={(event) => {
             if (phone || panning) return;
             event.preventDefault();
@@ -695,9 +861,21 @@ function Board({ client, root, phone, onFocus, onSaveStyle, onOpenProjectModels 
           minZoom={0.1}
           maxZoom={2}
           proOptions={{ hideAttribution: true }}
-          defaultEdgeOptions={EDGE_OPTIONS}
-          connectionLineStyle={EDGE_OPTIONS.style}
+          connectionLineStyle={CONNECTION_LINE_STYLE}
         >
+          <svg className="canvas-edge-defs" aria-hidden="true">
+            <defs>
+              <marker id={edgeContext.arrow} viewBox="-10 -10 20 20" refX="0" refY="0" markerWidth="12" markerHeight="12" orient="auto-start-reverse">
+                <polyline className="canvas-edge-arrow" points="-5,-4 0,0 -5,4 -5,-4" strokeLinecap="round" strokeLinejoin="round" />
+              </marker>
+              <marker id={edgeContext.arrowHover} viewBox="-10 -10 20 20" refX="0" refY="0" markerWidth="12" markerHeight="12" orient="auto-start-reverse">
+                <polyline className="canvas-edge-arrow is-hovered" points="-5,-4 0,0 -5,4 -5,-4" strokeLinecap="round" strokeLinejoin="round" />
+              </marker>
+              <marker id={edgeContext.arrowSelected} viewBox="-10 -10 20 20" refX="0" refY="0" markerWidth="12" markerHeight="12" orient="auto-start-reverse">
+                <polyline className="canvas-edge-arrow is-selected" points="-5,-4 0,0 -5,4 -5,-4" strokeLinecap="round" strokeLinejoin="round" />
+              </marker>
+            </defs>
+          </svg>
           <Background variant={BackgroundVariant.Dots} gap={24} size={1} color="var(--canvas-grid)" />
           <ZoomVariable target={surface} />
           {empty && (
@@ -776,6 +954,27 @@ function Board({ client, root, phone, onFocus, onSaveStyle, onOpenProjectModels 
             }}
           />
         )}
+        {pickingRefsFor && (() => {
+          const field = pickingRefsFor.node.type === "video" ? "references" : "images";
+          const currentList = (saved(pickingRefsFor.node.id) ?? pickingRefsFor.node).data[field];
+          const remaining = pickingRefsFor.max - (Array.isArray(currentList) ? currentList.length : 0);
+          if (remaining <= 0) return null;
+          return (
+            <MediaPicker
+              title={t("canvas.addReferences")}
+              root={root}
+              kinds={["image"]}
+              upload="image/*"
+              multiple={{ max: remaining, action: (count) => t("mediaPicker.add", { count }) }}
+              onClose={() => setPickingRefsFor(undefined)}
+              onPick={(items) => {
+                const target = pickingRefsFor;
+                setPickingRefsFor(undefined);
+                void attachReferences(target.node, target.max, items);
+              }}
+            />
+          );
+        })()}
         <input
           ref={picker}
           className="visually-hidden"
@@ -810,15 +1009,58 @@ function Board({ client, root, phone, onFocus, onSaveStyle, onOpenProjectModels 
           </div>
         )}
       </div>
+      </EdgeContext.Provider>
     </Actions.Provider>
   );
 }
 
-// OhMyGame's lines: the muted text colour with an arrow, darker when selected.
-const EDGE_OPTIONS = {
-  style: { stroke: "var(--canvas-edge-color)", strokeWidth: 1.5 },
-  markerEnd: { type: MarkerType.ArrowClosed, width: 12, height: 12, color: "var(--canvas-edge-color)" },
-};
+const CONNECTION_LINE_STYLE = { stroke: "var(--canvas-edge-color)", strokeWidth: 1.5 };
+
+const EdgeContext = createContext<{ hovered?: string; enter(id: string): void; leave(): void; arrow: string; arrowHover: string; arrowSelected: string }>({
+  enter() {},
+  leave() {},
+  arrow: "",
+  arrowHover: "",
+  arrowSelected: "",
+});
+
+/** A connection line with CSS hover/selected highlight, a generous hit area, and a midpoint disconnect button. */
+const CanvasEdge = memo(function CanvasEdge({ id, source, target, sourceX, sourceY, targetX, targetY, sourcePosition, targetPosition, selected }: EdgeProps) {
+  const { readOnly, change } = useContext(Actions);
+  const { hovered, enter, leave, arrow, arrowHover, arrowSelected } = useContext(EdgeContext);
+  const [edgePath, labelX, labelY] = getBezierPath({ sourceX, sourceY, sourcePosition, targetX, targetY, targetPosition });
+  const isHovered = hovered === id;
+  const showDelete = !readOnly && (Boolean(selected) || isHovered);
+  const markerEnd = selected ? `url(#${arrowSelected})` : isHovered ? `url(#${arrowHover})` : `url(#${arrow})`;
+  return (
+    <>
+      <BaseEdge id={id} path={edgePath} className={isHovered ? "is-hovered" : undefined} markerEnd={markerEnd} interactionWidth={20} />
+      {showDelete && (
+        <EdgeLabelRenderer>
+          <div
+            className="canvas-edge-actions nodrag nopan"
+            style={{ transform: `translate(-50%, -50%) translate(${labelX}px, ${labelY}px) scale(var(--canvas-chrome-scale, 1))` }}
+            onMouseEnter={() => enter(id)}
+            onMouseLeave={leave}
+          >
+            <button
+              type="button"
+              className="canvas-edge-delete"
+              aria-label={t("canvas.disconnect")}
+              title={t("canvas.disconnect")}
+              onClick={(event) => {
+                event.stopPropagation();
+                void change([{ op: "disconnect", from: source, to: target }]);
+              }}
+            >
+              <X size={10} />
+            </button>
+          </div>
+        </EdgeLabelRenderer>
+      )}
+    </>
+  );
+});
 
 /** Tells the CSS the zoom, so a node's label, frame and handles keep their size on screen. */
 function ZoomVariable({ target }: { target: React.RefObject<HTMLDivElement | null> }) {
@@ -901,3 +1143,4 @@ function ZoomMenu() {
 }
 
 const NODE_TYPES = { media: MediaNode, text: TextNode, document: DocumentNode, table: TableNode, file: FileNode, group: GroupNode, other: OtherNode };
+const EDGE_TYPES = { default: CanvasEdge };

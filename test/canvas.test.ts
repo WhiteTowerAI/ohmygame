@@ -483,3 +483,57 @@ test("canvas read says what is on the canvas, for an agent to work on it", async
   expect(full).toContain('"prompt":"Enemy ship"');
   await expect(client.run("canvas_read", { board: "nope" })).rejects.toMatchObject({ body: { code: "not_found" } });
 });
+
+test("canvas edit resolves library reference paths on media nodes, preserves asset provenance, and supports undo", async () => {
+  mkdirSync(path.join(project, "art"), { recursive: true });
+  writeFileSync(path.join(project, "art/hero.png"), "png1");
+  writeFileSync(path.join(project, "art/style.webp"), "webp2");
+  writeFileSync(path.join(project, "art/clip.mp4"), "mp4");
+  write(".ohmygame/assets.json", {
+    version: 2,
+    assets: { "gen-hero": { name: "hero.png", path: "art/hero.png", origin: "generated", prompt: "pixel hero" } },
+  });
+
+  await client.run("canvas_edit", {
+    edits: [
+      { op: "add", id: "shot", type: "image", data: { prompt: "hero", images: [{ type: "library", path: "art/hero.png" }] } },
+      { op: "add", id: "vid", type: "video", data: { prompt: "cutscene", references: [{ type: "library", path: "art/hero.png" }] } },
+    ],
+  });
+  const updated = (await client.run("canvas_edit", {
+    edits: [
+      { op: "update", id: "shot", data: { images: [{ type: "library", path: "art/hero.png" }, { type: "library", path: "art/style.webp" }] } },
+    ],
+  })).data as { undo: unknown[] };
+
+  const after = (await board()).data;
+  const shot = after.board!.nodes.find((node) => node.id === "shot")!;
+  const refs = shot.data.images as { type: string; assetId: string }[];
+  expect(refs).toHaveLength(2);
+  expect(refs[0]).toEqual({ type: "library", assetId: "gen-hero" });
+  expect(refs.every((entry) => entry.type === "library" && typeof entry.assetId === "string")).toBe(true);
+  expect(refs.map((entry) => after.assets[entry.assetId]?.path)).toEqual(["art/hero.png", "art/style.webp"]);
+  const vid = after.board!.nodes.find((node) => node.id === "vid")!;
+  const vidRefs = vid.data.references as { type: string; assetId: string }[];
+  expect(vidRefs).toEqual([{ type: "library", assetId: "gen-hero" }]);
+  // Resolving a previously generated asset preserves its original provenance and prompt.
+  const registry = JSON.parse(readFileSync(path.join(project, ".ohmygame/assets.json"), "utf8")) as { assets: Record<string, { origin?: string; prompt?: string }> };
+  expect(registry.assets["gen-hero"]).toMatchObject({ origin: "generated", prompt: "pixel hero" });
+
+  // Non-image files (including video on a video node) and outside-project paths are refused without mutating the board.
+  await expect(client.run("canvas_edit", { edits: [{ op: "update", id: "shot", data: { images: [{ type: "library", path: "art/clip.mp4" }] } }] })).rejects.toMatchObject({
+    body: { code: "invalid_input", message: expect.stringContaining("art/clip.mp4 isn't a picture") },
+  });
+  await expect(client.run("canvas_edit", { edits: [{ op: "update", id: "vid", data: { references: [{ type: "library", path: "art/clip.mp4" }] } }] })).rejects.toMatchObject({
+    body: { code: "invalid_input", message: expect.stringContaining("art/clip.mp4 isn't a picture") },
+  });
+  await expect(client.run("canvas_edit", { edits: [{ op: "update", id: "shot", data: { images: [{ type: "library", path: "../outside.png" }] } }] })).rejects.toMatchObject({
+    body: { code: "invalid_input", message: expect.stringContaining("outside the project") },
+  });
+
+  // Undo restores the previous single-image reference list.
+  await client.run("canvas_edit", { edits: updated.undo });
+  const undone = (await board()).data;
+  const undoneRefs = undone.board!.nodes.find((node) => node.id === "shot")!.data.images as { type: string; assetId: string }[];
+  expect(undoneRefs.map((entry) => undone.assets[entry.assetId]?.path)).toEqual(["art/hero.png"]);
+});
