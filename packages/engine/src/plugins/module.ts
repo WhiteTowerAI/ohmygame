@@ -7,6 +7,7 @@ import { copyFile, cp, lstat, mkdir, mkdtemp, readdir, readFile, realpath, renam
 import os from "node:os";
 import path from "node:path";
 import { Type } from "typebox";
+import type { PluginEventData } from "@omg/protocol";
 import { type CallContext, defineEntry, type Entry } from "../core/entry.ts";
 import { EngineError } from "../core/errors.ts";
 import type { Check, EngineModule } from "../core/module.ts";
@@ -19,6 +20,7 @@ import { parseStored, readText, refuseUnreadable, stringMapsOf, type Stored, wri
 import { BUNDLED_NAME, bundledPlugins } from "./bundled.ts";
 import { checkEntry, entryPrefix, iconOf, type Manifest, PLUGIN_NAME, readManifest, tooNew, wordsIn } from "./manifest.ts";
 import { DATA } from "./programs.ts";
+import { ManagedProcesses } from "./processes.ts";
 import { pluginProgram, setProgram } from "../chat/agents.ts";
 import { PluginProcesses } from "./runner.ts";
 import { newer } from "../update/module.ts";
@@ -101,7 +103,7 @@ function isProjectTool(manifest: Manifest | undefined, provides: readonly string
 const pagesOf = (manifest: Manifest) => (manifest.pages ?? []).map(({ file: _file, ...page }) => page);
 
 export function pluginsModule(): EngineModule {
-  return ({ home, release, catalog, config, log, loading, check, ask, publish, subscribe, files, pageCalls, onRelease }) => {
+  return ({ home, release, catalog, config, log, loading, check, ask, publish, subscribe, activity, files, pageCalls, onRelease }) => {
     const folder = path.join(home, "plugins");
     const stateFile = path.join(home, "plugins.json");
     const keys = new Secret(home, "plugin-keys.json", "plugin keys");
@@ -201,7 +203,26 @@ export function pluginsModule(): EngineModule {
       if (!state.ai.length) delete state.ai;
       await writeState(state);
     };
-    const { dataOf, programAt, toEntries, pageCall } = pluginHost({ home, catalog, ask, readKeys, allowsAi, ownEntries: (name) => loaded.get(name)?.entries ?? [] });
+    const processes = new ManagedProcesses({
+      redact: (text) => redactLog(text),
+      onLog: recordLog,
+      onChange: (event) => {
+        activity();
+        publish("plugin.event", {
+          event: "process.changed",
+          plugin: event.plugin,
+          ...(event.project ? { project: event.project } : {}),
+          data: {
+            id: event.id,
+            program: event.program,
+            status: event.status,
+            ...(event.pid !== undefined ? { pid: event.pid } : {}),
+            ...(event.status === "exited" ? { exitCode: event.exitCode ?? null, signal: event.signal ?? null, ...(event.stopped ? { stopped: true } : {}) } : {}),
+          },
+        } satisfies PluginEventData);
+      },
+    });
+    const { dataOf, programAt, toEntries, pageCall } = pluginHost({ home, catalog, ask, readKeys, allowsAi, ownEntries: (name) => loaded.get(name)?.entries ?? [], processes });
 
     /** The entries a plugin calls, with their commands where this engine has them. */
     const usesOf = (manifest: { uses?: string[] } | undefined) =>
@@ -222,11 +243,21 @@ export function pluginsModule(): EngineModule {
     const load = async (name: string): Promise<Loaded> => {
       const pluginFolder = await realpath(path.join(folder, name));
       const manifest = await readManifest(pluginFolder);
-      loaded.get(name)?.process?.stop();
+      const previous = loaded.get(name);
+      previous?.process?.stop();
+      if (previous) {
+        const changedPrograms = new Set<string>();
+        for (const [programName, prevSpec] of Object.entries(previous.manifest.programs)) {
+          const nextSpec = manifest.programs[programName];
+          if (!nextSpec || JSON.stringify(prevSpec.find) !== JSON.stringify(nextSpec.find)) changedPrograms.add(programName);
+        }
+        await processes.stopPrograms(name, changedPrograms);
+      }
       let state: Loaded = { manifest, entries: [], problems: [] };
       // Installed by a newer OhMyGame than this one (it went back a version): its entries may need what this one lacks.
       const old = tooNew(manifest, release);
       if (old) {
+        await processes.stopPlugin(name);
         catalog.replaceGroup(`plugin:${name}`, []);
         state = { ...state, problems: [`${old}, so its entries are off`] };
       } else if (manifest.entries) {
@@ -256,10 +287,11 @@ export function pluginsModule(): EngineModule {
       return state;
     };
 
-    const unload = (name: string) => {
+    const unload = async (name: string) => {
       watchers.get(name)?.();
       watchers.delete(name);
       loaded.get(name)?.process?.stop();
+      await processes.stopPlugin(name);
       loaded.delete(name);
       pageFiles.clearPlugin(name);
       catalog.replaceGroup(`plugin:${name}`, []);
@@ -503,7 +535,7 @@ export function pluginsModule(): EngineModule {
                 return;
               }
               const oldPrograms = Object.keys(loaded.get(name)?.manifest.programs ?? {});
-              unload(name);
+              await unload(name);
               pluginLogs.delete(name);
               await rm(path.join(folder, name), { recursive: true, force: true, maxRetries: 10 });
               await symlink(root, path.join(folder, nextManifest.name), process.platform === "win32" ? "junction" : "dir");
@@ -692,7 +724,7 @@ export function pluginsModule(): EngineModule {
       await mkdir(folder, { recursive: true });
       const target = path.join(folder, manifest.name);
       const sha256 = await hashFolder(staged.root);
-      unload(manifest.name);
+      await unload(manifest.name);
       await rm(target, { recursive: true, force: true, maxRetries: 10 });
       await cp(staged.root, target, { recursive: true });
       const state = await readState();
@@ -717,8 +749,9 @@ export function pluginsModule(): EngineModule {
     const pageFiles = pluginPages({ home, plugin: (name) => { const current = loaded.get(name); return current && { manifest: current.manifest, folder: path.join(folder, name) }; }, dataOf, files, publish });
     catalog.register(...pageFiles.entries);
     onRelease(
-      (project, options) => {
+      async (project, options) => {
         for (const each of loaded.values()) each.process?.release(project);
+        await processes.stopFor(await realpath(project).catch(() => project));
         pageFiles.clearProject(project);
         if (options?.moving) {
           for (const [pluginName, installed] of Object.entries(loadState().value.plugins)) {
@@ -726,6 +759,7 @@ export function pluginsModule(): EngineModule {
               watchers.get(pluginName)?.();
               watchers.delete(pluginName);
               loaded.get(pluginName)?.process?.stop();
+              await processes.stopPlugin(pluginName);
             }
           }
         }
@@ -1207,7 +1241,7 @@ export function pluginsModule(): EngineModule {
             if (taken) throw new EngineError("conflict", taken);
             await mkdir(folder, { recursive: true });
             const target = path.join(folder, manifest.name);
-            unload(manifest.name);
+            await unload(manifest.name);
             await rm(target, { recursive: true, force: true, maxRetries: 10 });
             await symlink(root, target, process.platform === "win32" ? "junction" : "dir");
             const state = await readState();
@@ -1279,6 +1313,7 @@ export function pluginsModule(): EngineModule {
             const update = offered && newer(offered, installed.version) ? offered : undefined;
             const secrets = manifest ? Object.keys(manifest.secrets) : [];
             const errorCount = errorCountOf(name);
+            const runningProcesses = processes.runningCount(name);
             const effectiveManifest = manifest ?? (installed.source === name ? shippedManifests.get(name) : undefined);
             return {
               name,
@@ -1306,6 +1341,7 @@ export function pluginsModule(): EngineModule {
               uses: usesOf(manifest),
               ...(allowsAi(name) ? { ai: true } : {}),
               ...(errorCount ? { errorCount } : {}),
+              ...(runningProcesses ? { runningProcesses } : {}),
               problems: installed.disabled ? [] : (current?.problems ?? ["Not loaded"]),
             };
           });
@@ -1483,7 +1519,7 @@ export function pluginsModule(): EngineModule {
           if (!input.keepData) {
             for (const program of Object.keys(loaded.get(input.name)?.manifest.programs ?? {})) if (pluginProgram(home, input.name, program)) setProgram(home, `${input.name}/${program}`, undefined);
           }
-          unload(input.name);
+          await unload(input.name);
           pluginLogs.delete(input.name);
           // Retried: on Windows a stopped plugin's process lets go of its files a moment later.
           await rm(path.join(folder, input.name), { recursive: true, force: true, maxRetries: 10 });
@@ -1527,7 +1563,7 @@ export function pluginsModule(): EngineModule {
           }
           installed.disabled = true;
           await writeState(state);
-          unload(input.name);
+          await unload(input.name);
           publish("plugin.changed", { name: input.name, enabled: false });
           return { text: `Disabled ${input.name}. Its files, data, and keys were kept.`, data: { name: input.name, enabled: false } };
         }),
@@ -1606,6 +1642,63 @@ export function pluginsModule(): EngineModule {
           const errorCount = logs.filter((entry) => entry.level === "error").length;
           const text = logs.length ? logs.map((entry) => `[${entry.at}] ${entry.level}: ${entry.text}`).join("\n") : `No logs recorded for ${input.name} since OhMyGame started.`;
           return { text, data: { name: input.name, logs, errorCount } };
+        },
+      }),
+      defineEntry({
+        name: "plugin_processes",
+        command: ["plugin", "processes"],
+        agents: false,
+        localOnly: true,
+        summary: "List running and recent background processes started by plugins",
+        risk: "read",
+        scope: "global",
+        positional: ["plugin"],
+        input: Type.Object({
+          plugin: Type.Optional(Type.String({ minLength: 1, description: "Filter to one installed plugin" })),
+        }),
+        run: async (input) => {
+          if (input.plugin) {
+            const state = await readState();
+            if (!state.plugins[input.plugin]) throw new EngineError("not_found", `No installed plugin ${input.plugin}`, { next: "omg plugin list" });
+          }
+          cachedSecrets = collectSecrets();
+          const list = processes.listAll(input.plugin);
+          const text = list.length
+            ? list
+                .map((each) => {
+                  const detail = each.status === "running" ? `running  pid ${each.pid ?? "?"}` : each.stopped ? "stopped" : `exited (${each.signal ?? each.exitCode ?? 0})`;
+                  return `${each.plugin}  ${each.id}  ${each.program}  ${detail}${each.project ? `  ${each.project}` : ""}`;
+                })
+                .join("\n")
+            : input.plugin
+              ? `No background processes for ${input.plugin}.`
+              : "No plugin background processes.";
+          return { text, data: { processes: list } };
+        },
+      }),
+      defineEntry({
+        name: "plugin_process_stop",
+        command: ["plugin", "process", "stop"],
+        agents: false,
+        localOnly: true,
+        summary: "Stop a running background process started by a plugin",
+        risk: "write",
+        scope: "global",
+        positional: ["plugin", "id"],
+        input: Type.Object({
+          plugin: Type.String({ minLength: 1 }),
+          id: Type.String({ minLength: 1 }),
+          project: Type.Optional(Type.String({ minLength: 1, description: "Project folder, when the same id runs in multiple projects" })),
+        }),
+        run: async (input) => {
+          const state = await readState();
+          if (!state.plugins[input.plugin]) throw new EngineError("not_found", `No installed plugin ${input.plugin}`, { next: "omg plugin list" });
+          const scope = input.project ? await realpath(input.project).catch(() => input.project) : undefined;
+          const result = await processes.stopById(input.plugin, input.id, scope);
+          return {
+            text: result.stopped ? `Stopped ${input.plugin}/${result.id}.` : `${input.plugin}/${result.id} is not running.`,
+            data: { plugin: input.plugin, id: result.id, stopped: result.stopped, ...(result.project ? { project: result.project } : {}) },
+          };
         },
       }),
       defineEntry({
@@ -1767,10 +1860,12 @@ export function pluginsModule(): EngineModule {
     );
 
     return {
+      activeProcesses: () => processes.runningCount(),
       async stop() {
         for (const close of watchers.values()) close();
         watchers.clear();
         for (const current of loaded.values()) current.process?.stop();
+        await processes.stopAll();
         pageFiles.stop();
       },
     };

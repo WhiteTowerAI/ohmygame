@@ -213,18 +213,21 @@ export interface ChatFinishedEvent {
 }
 
 /** The events plugin pages may subscribe to (`{ omg: "subscribe", events }`). */
-export const PLUGIN_EVENTS = ["job.finished", "chat.finished"] as const;
+export const PLUGIN_EVENTS = ["job.finished", "chat.finished", "process.changed"] as const;
 export type PluginEvent = (typeof PLUGIN_EVENTS)[number];
 
 /**
- * `plugin.event`'s data: one of PLUGIN_EVENTS as plugin pages get it, worked out once by the engine. It is in
- * `project`, and its files are relative to it. Of jobs, only those of entries that change something count.
+ * `plugin.event`'s data: one of PLUGIN_EVENTS as plugin pages get it, worked out once by the engine. Project-scoped
+ * events carry `project` (absolute path, with files relative to it); plugin-private events such as `process.changed`
+ * also carry `plugin` so only that plugin's pages receive them.
  */
 export interface PluginEventData {
   event: PluginEvent;
-  /** The project's folder, absolute. */
-  project: string;
-  /** For job.finished: entry, status, subject?, files; for chat.finished: chat. */
+  /** The project's folder, absolute; omitted for global plugin process events. */
+  project?: string;
+  /** Restricts delivery to pages belonging to this plugin. */
+  plugin?: string;
+  /** Event payload: job.finished (entry, status, subject?, files), chat.finished (chat), process.changed (id, program, status, pid?, exitCode?, signal?). */
   data: Record<string, unknown>;
 }
 

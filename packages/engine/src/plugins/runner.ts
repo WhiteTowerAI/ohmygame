@@ -10,6 +10,7 @@ import type { CallResult } from "@omg/protocol";
 import { EngineError } from "../core/errors.ts";
 import type { EntrySpec } from "./manifest.ts";
 import { McpServers, type McpRequest } from "./mcp.ts";
+import type { ManagedProcessInfo, ProcessStartRequest } from "./processes.ts";
 
 const IDLE_MS = 60_000;
 const START_MS = 15_000;
@@ -77,6 +78,12 @@ process.on("message", async (message) => {
     run: (program, args = [], options = {}) => ask({ type: "exec", run, program: String(program), args: args.map(String), options }),
     which: (program, options = {}) => ask({ type: "which", run, program: String(program), all: options.all === true }),
     mcp: (server, method, params = {}) => ask({ type: "mcp", run, program: String(server?.program), args: (server?.args ?? []).map(String), ...(server?.env ? { env: server.env } : {}), ...(server?.timeoutMs ? { timeoutMs: Number(server.timeoutMs) } : {}), method: String(method), params }),
+    process: {
+      start: (processId, program, args = [], options = {}) => ask({ type: "process_start", run, processId: String(processId), program: String(program), args: args.map(String), options }),
+      stop: (processId) => ask({ type: "process_stop", run, processId: String(processId) }),
+      get: (processId) => ask({ type: "process_get", run, processId: String(processId) }),
+      list: () => ask({ type: "process_list", run }),
+    },
     call: (entry, input = {}) => ask({ type: "call", run, entry: String(entry), input }),
   };
   try {
@@ -156,6 +163,11 @@ export interface RunHooks {
   which(program: string, all: boolean): Promise<string | string[] | null>;
   /** Asks one of its programs that is an MCP server (plugins/mcp.ts). */
   mcp(request: McpRequest, signal: AbortSignal): Promise<unknown>;
+  /** Manages engine-owned background processes declared in `programs` (plugins/processes.ts). */
+  processStart(request: ProcessStartRequest, signal: AbortSignal): Promise<Omit<ManagedProcessInfo, "plugin">>;
+  processStop(id: string): Promise<{ id: string; stopped: boolean }>;
+  processGet(id: string): Promise<Omit<ManagedProcessInfo, "plugin"> | null>;
+  processList(): Promise<Omit<ManagedProcessInfo, "plugin">[]>;
   /** Runs another entry (one the manifest's "uses" lists, or the plugin's own) and answers its result. */
   call(entry: string, input: unknown): Promise<CallResult>;
 }
@@ -174,6 +186,10 @@ type Message =
   | ({ type: "exec"; run: number; id: number } & ExecRequest)
   | { type: "which"; run: number; id: number; program: string; all?: boolean }
   | ({ type: "mcp"; run: number; id: number } & McpRequest)
+  | { type: "process_start"; run: number; id: number; processId: string; program: string; args: string[]; options?: Omit<ProcessStartRequest, "id" | "program" | "args"> }
+  | { type: "process_stop"; run: number; id: number; processId: string }
+  | { type: "process_get"; run: number; id: number; processId: string }
+  | { type: "process_list"; run: number; id: number }
   | { type: "call"; run: number; id: number; entry: string; input?: unknown };
 
 interface Running {
@@ -351,6 +367,13 @@ export class PluginProcess {
       const { program, args, env, timeoutMs, method, params } = message;
       void answer(running.hooks.mcp({ program, args: Array.isArray(args) ? args.map(String) : [], ...(env ? { env } : {}), ...(timeoutMs ? { timeoutMs } : {}), method, ...(params ? { params } : {}) }, running.hooks.signal));
     }
+    else if (message.type === "process_start") {
+      const options = message.options ?? {};
+      void answer(running.hooks.processStart({ id: String(message.processId), program: String(message.program), args: Array.isArray(message.args) ? message.args.map(String) : [], ...(options.env ? { env: options.env } : {}), ...(options.cwd !== undefined ? { cwd: String(options.cwd) } : {}), ...(options.at !== undefined ? { at: String(options.at) } : {}), ...(options.replace ? { replace: true } : {}), ...(options.ready ? { ready: options.ready } : {}) }, running.hooks.signal));
+    }
+    else if (message.type === "process_stop") void answer(running.hooks.processStop(String(message.processId)));
+    else if (message.type === "process_get") void answer(running.hooks.processGet(String(message.processId)));
+    else if (message.type === "process_list") void answer(running.hooks.processList());
     else if (message.type === "call") void answer(running.hooks.call(String(message.entry), message.input ?? {}));
   }
 }

@@ -75,6 +75,8 @@ interface Installed {
   disabled?: boolean;
   /** Runtime error logs recorded since OhMyGame started. */
   errorCount?: number;
+  /** Running engine-managed background processes (`host.process`). */
+  runningProcesses?: number;
   /** Part of OhMyGame (an agent, a company's models): installed from the start, and nothing removes it. */
   builtIn?: true;
   /** What it makes for `omg gen`: a model service. */
@@ -336,8 +338,15 @@ export function Plugins({ selected }: { selected?: string }) {
     }
   }, [load]);
   useEffect(() => void load(), [load]);
-  // A plugin linked with `omg plugin dev` loaded again: its version and problems may have changed.
-  useEffect(() => onNewEvents((event) => event.type === "plugin.changed" && void load()), [load]);
+  // A plugin linked with `omg plugin dev` loaded again, or one of its background processes started/exited.
+  useEffect(
+    () =>
+      onNewEvents((event) => {
+        if (event.type === "plugin.changed") void load();
+        else if (event.type === "plugin.event" && (event.data as { event?: string })?.event === "process.changed") void load();
+      }),
+    [load],
+  );
   useEffect(() => {
     if (selected) {
       setTab("installed");
@@ -594,6 +603,8 @@ export function Plugins({ selected }: { selected?: string }) {
                             <span className="plugin-mark-quiet is-danger">{t("plugins.problem")}</span>
                           ) : plugin.update ? (
                             <span className="plugin-mark-quiet is-accent">v{plugin.update}</span>
+                          ) : plugin.runningProcesses ? (
+                            <span className="plugin-mark-quiet is-success">{t("plugins.processRunningCount", { count: plugin.runningProcesses })}</span>
                           ) : plugin.disabled && !local ? (
                             <span className="plugin-mark-quiet">{t("plugins.disabled")}</span>
                           ) : null}
@@ -994,6 +1005,120 @@ function AddsList({
   );
 }
 
+/** One engine-managed background process (`omg plugin processes`). */
+interface ManagedProcessRow {
+  plugin: string;
+  id: string;
+  program: string;
+  status: "running" | "exited";
+  pid?: number;
+  startedAt: string;
+  exitedAt?: string;
+  exitCode?: number | null;
+  signal?: string | null;
+  stopped?: boolean;
+  project?: string;
+  logs: string[];
+}
+
+/** Running and recently exited background processes started by `plugin`, with logs and a stop button. */
+export function PluginProcessesSection({ plugin, local }: { plugin: string; local: boolean }) {
+  const [rows, setRows] = useState<ManagedProcessRow[]>([]);
+  const [stopping, setStopping] = useState<string>();
+  const [expanded, setExpanded] = useState<Record<string, boolean>>({});
+  const [failed, setFailed] = useState<string>();
+
+  const load = useCallback(async () => {
+    if (!local) return;
+    try {
+      const result = await engine.run("plugin_processes", { plugin });
+      setRows(((result.data as { processes?: ManagedProcessRow[] })?.processes ?? []).slice());
+      setFailed(undefined);
+    } catch {
+      setRows([]);
+    }
+  }, [local, plugin]);
+
+  useEffect(() => {
+    void load();
+  }, [load]);
+
+  useEffect(() => {
+    if (!local) return;
+    return onNewEvents((event) => {
+      if (event.type === "plugin.changed") void load();
+      else if (event.type === "plugin.event") {
+        const data = event.data as { event?: string; plugin?: string };
+        if (data.event === "process.changed" && (!data.plugin || data.plugin === plugin)) void load();
+      }
+    });
+  }, [load, local, plugin]);
+
+  if (!local || !rows.length) return null;
+
+  const keyOf = (row: ManagedProcessRow) => `${row.project ?? ""}:${row.id}`;
+  const stop = async (row: ManagedProcessRow) => {
+    const key = keyOf(row);
+    setStopping(key);
+    setFailed(undefined);
+    try {
+      await engine.run("plugin_process_stop", { plugin, id: row.id, ...(row.project ? { project: row.project } : {}) });
+      await load();
+    } catch (cause) {
+      setFailed(failure(cause));
+    } finally {
+      setStopping(undefined);
+    }
+  };
+
+  return (
+    <section className="plugins-section" aria-label={t("plugins.processes")}>
+      <h2>{t("plugins.processes")}</h2>
+      {failed ? <Alert tone="danger" title={failed} /> : null}
+      <ul className="plugin-processes-list">
+        {rows.map((row) => {
+          const key = keyOf(row);
+          const open = Boolean(expanded[key]);
+          const crashed = row.status === "exited" && !row.stopped && Boolean(row.signal || (row.exitCode !== null && row.exitCode !== undefined && row.exitCode !== 0));
+          const scopeLabel = row.project ? row.project.split(/[\\/]/).filter(Boolean).pop() ?? row.project : t("plugins.processGlobal");
+          const stateLabel =
+            row.status === "running"
+              ? `${t("plugins.processRunning")}${row.pid ? ` · pid ${row.pid}` : ""}`
+              : row.stopped
+                ? t("plugins.processStopped")
+                : t("plugins.processExited", { detail: row.signal ?? String(row.exitCode ?? 0) });
+          return (
+            <li key={key} className="plugin-process-row">
+              <div className="plugin-process-head">
+                <span className="plugin-process-meta">
+                  <span className={`plugin-process-dot${row.status === "running" ? " is-running" : crashed ? " is-failed" : ""}`} aria-hidden="true" />
+                  <strong>{row.id}</strong>
+                  <code>{row.program}</code>
+                  <span className="plugin-mark-quiet">{stateLabel}</span>
+                  <span className="plugin-mark-quiet">{scopeLabel}</span>
+                </span>
+                <span className="plugin-process-actions">
+                  {row.logs.length ? (
+                    <Button size="sm" variant="ghost" onClick={() => setExpanded((prev) => ({ ...prev, [key]: !open }))}>
+                      {open ? t("plugins.processHideLogs") : t("plugins.processShowLogs")}
+                    </Button>
+                  ) : null}
+                  {row.status === "running" ? (
+                    <Button size="sm" variant="danger" disabled={stopping === key} icon={stopping === key ? <Spinner size="sm" /> : <X size="sm" />} onClick={() => void stop(row)}>
+                      {t("plugins.processStop")}
+                    </Button>
+                  ) : null}
+                </span>
+              </div>
+              {open && row.logs.length ? <pre className="plugin-process-logs">{row.logs.join("\n")}</pre> : null}
+            </li>
+          );
+        })}
+      </ul>
+    </section>
+  );
+}
+
 /** What a key is, and the only hosts it is sent to. */
 export const keyNote = (plugin: { keyNotes: Record<string, Words>; keyHosts?: Record<string, string[]> }, key: string) =>
   [plugin.keyNotes[key] ? wordsIn(plugin.keyNotes[key]) : "", plugin.keyHosts?.[key]?.length ? t("plugins.keyHosts", { hosts: plugin.keyHosts[key].join(", ") }) : ""].filter(Boolean).join(" · ");
@@ -1267,6 +1392,7 @@ function PluginPage({ plugin, entries, projects, stars, local, inDiscover = fals
             />
           ) : null}
           <div className="plugin-tab" role="tabpanel" aria-label={t("plugins.about")} hidden={tab !== "about"}>
+            {!plugin.builtIn && !plugin.disabled ? <PluginProcessesSection plugin={plugin.name} local={local} /> : null}
             <TryList tries={tries} onTry={plugin.disabled || plugin.problems.length ? undefined : setTrying} />
             <AddsList
               entries={entries}

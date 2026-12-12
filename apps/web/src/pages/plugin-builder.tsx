@@ -13,7 +13,7 @@ import { PluginTile } from "../plugin-tile.tsx";
 import { publishProjects } from "../shell.tsx";
 import { Alert, Avatar, Button, Checkbox, Dialog, Empty, Field, Input, Loading, Select, Textarea, useConfirm } from "../ui/index.ts";
 import { PluginLogsDialog } from "./plugin-dialogs.tsx";
-import { AsksList, KeyField, keyNote, PluginOptions, TryProject, type Used, usedCommands, usesAi } from "./plugins.tsx";
+import { AsksList, KeyField, keyNote, PluginOptions, PluginProcessesSection, TryProject, type Used, usedCommands, usesAi } from "./plugins.tsx";
 
 type Client = ReturnType<typeof projectClient>;
 
@@ -273,6 +273,7 @@ export function PluginBuilder({
         ) : null}
         <div className="plugin-layout">
           <div className="plugin-main">
+            {plugin.linked ? <PluginProcessesSection plugin={plugin.name} local={local} /> : null}
             {plugin.linked ? (
               commands.length || !pages.length ? (
                 <section className="plugins-section" aria-label={t("pluginBuilder.commands")}>

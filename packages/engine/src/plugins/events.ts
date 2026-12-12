@@ -2,18 +2,16 @@
 // its files relative to the project, put on the stream once as `plugin.event` for the web UI to pass on to the pages
 // that asked. Of jobs, only those of entries that change something count: the pages call those that only read all
 // the time, and they leave nothing to hear about.
-import { type ChatFinishedEvent, type EngineEvent, type JobFinishedEvent, PLUGIN_EVENTS, type PluginEvent, type PluginEventData } from "@omg/protocol";
+import { type ChatFinishedEvent, type EngineEvent, type JobFinishedEvent, type PluginEventData } from "@omg/protocol";
 import type { EntryCatalog } from "../core/catalog.ts";
 import type { ModuleContext } from "../core/module.ts";
 import { relativePath } from "../core/relative.ts";
 import { findProject } from "../project/paths.ts";
 
-const isPluginEvent = (type: string): type is PluginEvent => (PLUGIN_EVENTS as readonly string[]).includes(type);
-
 /** Hears the engine's events and publishes those plugin pages may subscribe to. */
 export function pluginEvents(options: { catalog: EntryCatalog; publish: ModuleContext["publish"] }): (event: EngineEvent) => void {
   return (event) => {
-    if (!isPluginEvent(event.type)) return;
+    if (event.type !== "job.finished" && event.type !== "chat.finished") return;
     const type = event.type;
     let folder: string | undefined;
     let data: Record<string, unknown>;

@@ -206,7 +206,8 @@ Default-export an array of \`{ name, summary, description?, risk: "read" | "writ
 - \`host.fetch(url, init)\`: HTTPS fetch (localhost HTTP allowed), substituting \`{{secret:key}}\` on declared \`hosts\`.
 - \`host.save(file, bytes, { credit? })\` (under \`.ohmygame/media/plugins/<name>/\`) & \`host.write(file, bytes, { credit? })\` (project-relative): \`bytes\` is \`string | Uint8Array | ArrayBuffer\`; resolves to saved absolute path (\`credit: { source?, author?, license?, url? }\`).
 - \`host.read(file)\` → \`Uint8Array\`, \`host.list(folder)\` → \`string[]\`, \`host.project\` (project root path, undefined outside a project), \`host.data\` (persistent plugin data folder).
-- \`host.progress(text, fraction?)\`, \`host.signal\`, \`host.run(program, args, { timeoutMs?, background?, cwd? })\`, \`host.which(program)\`, \`host.call(entry, input)\`.
+- \`host.progress(text, fraction?)\`, \`host.signal\`, \`host.run(program, args, { timeoutMs?, background?, cwd? })\` (one-shot CLI or detached user GUI), \`host.which(program)\`, \`host.mcp(server, method, params)\` (stdio MCP), \`host.call(entry, input)\`.
+- \`host.process\`: engine-managed background processes for declared \`programs\` (tunnels, local workers, dev/multiplayer servers; scoped by entry \`scope\`): \`start(id, program, args?, { env?, cwd?, at?, replace?, ready?: { pattern?, port?, url?, timeoutMs? } })\`, \`stop(id)\`, \`get(id)\`, \`list()\`. Cleaned up automatically on disable, uninstall, project close, or engine stop.
 
 ## Pages
 
@@ -243,7 +244,7 @@ Three layout & style rules:
 - \`await omg.call("<plugin>_<entry>", input?, ({ message, fraction }) => ...)\` → \`{ text, data?, files?, links? }\` (full catalog name with \`-\` as \`_\`).
 - \`await omg.store.get(key?)\`, \`await omg.store.set(key, value)\`, \`await omg.store.remove(key)\` (shared with \`<host.data>/store.json\`, 1 MB max).
 - \`omg.state(summary, state?)\`: report current selection/view for \`omg panels\`.
-- \`omg.subscribe(["job.finished", "chat.finished"], ({ type, data }) => ...)\` → unsubscribe fn.
+- \`omg.subscribe(["job.finished", "chat.finished", "process.changed"], ({ type, data }) => ...)\` → unsubscribe fn.
 - \`await omg.file(path)\` → \`{ type, bytes }\`, \`await omg.fileUrl(path)\` → \`blob:\` URL (project files up to 20 MB).
 - \`await omg.attach({ name, imageUrl?, text? })\`, \`await omg.copy(text | { text?, imageUrl? })\`, \`omg.drag(el, () => item)\`, \`omg.menu(contextmenuEvent, [{ label, danger?, disabled?, onSelect }])\`.
 

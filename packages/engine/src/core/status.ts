@@ -14,6 +14,8 @@ export interface CoreOptions {
   update?: () => string | undefined;
   /** That version, when it is downloaded and waits to be put in place. */
   downloaded?: () => string | undefined;
+  /** Number of running engine-managed background processes (such as plugin `host.process` workers). */
+  activeProcesses?: () => number;
 }
 
 /** Running jobs other than the caller's own. */
@@ -40,6 +42,7 @@ export function coreEntries(options: CoreOptions): Entry[] {
       input: Type.Object({}),
       async run(_input, context) {
         const running = othersRunning(options.jobs, context.jobId);
+        const processesRunning = options.activeProcesses?.() ?? 0;
         const update = options.update?.();
         const downloaded = options.downloaded?.();
         const data = {
@@ -51,12 +54,14 @@ export function coreEntries(options: CoreOptions): Entry[] {
           ...(options.desktopRuntime ? { desktopRuntime: options.desktopRuntime } : {}),
           uptimeMs: Date.now() - options.startedAt,
           jobsRunning: running,
+          ...(processesRunning ? { processesRunning } : {}),
           home: context.home,
           cwd: context.cwd ?? null,
         };
         const lines = [
           `Engine ${options.version} · pid ${process.pid} · up ${duration(data.uptimeMs)}`,
           `Jobs running: ${running}`,
+          ...(processesRunning ? [`Plugin processes running: ${processesRunning}`] : []),
           `Home: ${context.home}`,
           ...(context.cwd ? [`Folder: ${context.cwd}`] : []),
           ...(update ? [`omg ${update} is available: omg update`] : []),

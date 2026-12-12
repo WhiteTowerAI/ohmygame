@@ -135,7 +135,8 @@ export async function startEngine(options: EngineOptions): Promise<RunningEngine
       changed: (event) => void events.publish("update.changed", event),
       ...(options.verifyCodesign === false ? { verifyCodesign: false } : {}),
     });
-    catalog.register(...coreEntries({ version: installedVersion(root), startedAt, jobs, ...(desktopRuntime ? { desktopRuntime } : {}), stop: () => void close(), update: updates.available, downloaded: updates.downloaded }));
+    const activeProcesses = () => modules.reduce((sum, mod) => sum + (mod.activeProcesses?.() ?? 0), 0);
+    catalog.register(...coreEntries({ version: installedVersion(root), startedAt, jobs, ...(desktopRuntime ? { desktopRuntime } : {}), stop: () => void close(), update: updates.available, downloaded: updates.downloaded, activeProcesses }));
     catalog.register(...updates.entries);
     catalog.register(...configEntries(config));
     catalog.register(...networkEntries());
@@ -146,8 +147,8 @@ export async function startEngine(options: EngineOptions): Promise<RunningEngine
       if (!options.idleTimeoutMs) return;
       clearTimeout(idleTimer);
       idleTimer = setTimeout(() => {
-        // A paired phone can't start the engine again: stay up for it.
-        if (jobs.running || (lan?.listening && lan.devices.list().length > 0)) touch();
+        // A paired phone can't start the engine again, and a managed plugin process expects to stay up until stopped.
+        if (jobs.running || activeProcesses() > 0 || (lan?.listening && lan.devices.list().length > 0)) touch();
         else void close();
       }, options.idleTimeoutMs);
       idleTimer.unref();

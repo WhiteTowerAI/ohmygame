@@ -48,12 +48,14 @@ export interface ContextMenuItem {
 
 /**
  * What happened, for a page that subscribed. `job.finished`: an entry that changes something finished; its `files`
- * are relative to the project. `chat.finished`: an agent's turn in a chat ended. A page outside a project hears every
+ * are relative to the project. `chat.finished`: an agent's turn in a chat ended. `process.changed`: one of this
+ * plugin's managed background processes (`host.process`) started or exited. A page outside a project hears every
  * project's, with `project`.
  */
 export type PageEvent =
   | { type: "job.finished"; data: { entry: string; status: "succeeded" | "failed" | "cancelled"; subject?: string; files: string[]; project?: string } }
-  | { type: "chat.finished"; data: { chat: string; project?: string } };
+  | { type: "chat.finished"; data: { chat: string; project?: string } }
+  | { type: "process.changed"; data: { id: string; program: string; status: "running" | "exited"; pid?: number; exitCode?: number | null; signal?: string | null; stopped?: boolean; project?: string } };
 
 export type PageRequest =
   /**

@@ -84,4 +84,4 @@ export interface ModuleContext {
 
 /** A part of the engine that adds entries and may own processes, such as plugins. */
 /** `closing` runs as the engine starts to close, before its running jobs are cancelled. */
-export type EngineModule = (context: ModuleContext) => { closing?(): void; stop(): Promise<void> };
+export type EngineModule = (context: ModuleContext) => { closing?(): void; stop(): Promise<void>; activeProcesses?(): number };
