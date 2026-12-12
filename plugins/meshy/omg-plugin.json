@@ -1,7 +1,7 @@
 {
   "name": "meshy",
   "displayName": "Meshy",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "description": {"en": "Meshy 3D models from a prompt or pictures, on your Meshy account", "zh-CN": "Meshy 用文字或图片生成 3D 模型，使用你的 Meshy 账号"},
   "try": [{"en": "Make a 3D model of a wooden barrel for the level.", "zh-CN": "给关卡做一个木桶的 3D 模型。"}],
   "icon": "assets/icon.svg",

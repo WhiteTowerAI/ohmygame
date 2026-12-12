@@ -2198,8 +2198,8 @@ describe("the media plugins: fal, OpenAI, Gemini, Meshy, Tripo, Hyper3D, MiniMax
     await expect(client().run("gemini_image", { prompt: "a ship" })).rejects.toMatchObject({ body: { code: "auth_required", next: "omg plugin config gemini apiKey <value>" } });
     await expect(client().run("fal_image", { prompt: "a ship" })).rejects.toMatchObject({ body: { code: "auth_required", next: "omg plugin config fal apiKey <value>" } });
     await expect(client().run("openai_image", { prompt: "a ship" })).rejects.toMatchObject({ body: { code: "auth_required", next: "omg plugin config openai apiKey <value>" } });
-    for (const name of ["meshy", "tripo", "hyper3d"]) {
-      expect((await client().run("plugin_add", { source: path.resolve(`plugins/${name}`) }, { yes: true })).text).toContain(`Installed ${name} 0.1.1: 1 entry`);
+    for (const [name, version] of [["meshy", "0.1.2"], ["tripo", "0.1.1"], ["hyper3d", "0.1.1"]]) {
+      expect((await client().run("plugin_add", { source: path.resolve(`plugins/${name}`) }, { yes: true })).text).toContain(`Installed ${name} ${version}: 1 entry`);
       await expect(client().run(`${name}_model`, { prompt: "a crate" })).rejects.toMatchObject({ body: { code: "auth_required", next: `omg plugin config ${name} apiKey <value>` } });
     }
     expect((await client().run("plugin_add", { source: path.resolve("plugins/minimax") }, { yes: true })).text).toContain("Installed minimax 0.1.1: 1 entry");
@@ -2297,35 +2297,50 @@ describe("the media plugins: fal, OpenAI, Gemini, Meshy, Tripo, Hyper3D, MiniMax
     expect(urls.at(-1)).toBe("PUT https://queue.fal.run/r/cancel");
   });
 
-  test("Meshy makes the shape, then paints it, from a prompt; pictures go as data URIs", async () => {
-    const tasks: Record<string, string[]> = { "https://api.meshy.ai/openapi/v2/text-to-3d/p1": ["IN_PROGRESS", "SUCCEEDED"], "https://api.meshy.ai/openapi/v2/text-to-3d/r1": ["SUCCEEDED"] };
+  test("Meshy makes and paints the model in one v2 task, from a prompt or pictures sent as data URIs", async () => {
+    const reads: Record<string, string[]> = { "https://api.meshy.ai/openapi/v2/tasks/t1": ["IN_PROGRESS", "SUCCEEDED"] };
     let dropped = false;
     const made = await sent("meshy", "model", { prompt: "a wooden crate", model: "meshy-6" }, (url, init) => {
-      if (url === "https://api.meshy.ai/openapi/v2/text-to-3d" && init.method === "POST") return json({ result: JSON.parse(String(init.body)).mode === "preview" ? "p1" : "r1" });
+      if (url === "https://api.meshy.ai/openapi/v2/text-to-3d" && init.method === "POST") return json({ id: "t1", status: "PENDING" });
       // One dropped status check doesn't lose the task.
-      if (url.endsWith("/p1") && !dropped) {
+      if (url.endsWith("/t1") && !dropped) {
         dropped = true;
         throw new TypeError("fetch failed");
       }
-      if (tasks[url]) return json({ status: tasks[url]!.shift(), progress: 50, model_urls: { glb: "https://assets.meshy.ai/1/model.glb" } });
+      if (reads[url]) return json({ id: "t1", status: reads[url]!.shift(), progress: 50, output: { model_urls: { glb: "https://assets.meshy.ai/1/model.glb" } } });
       return new Response(new Uint8Array([0x67, 0x6c, 0x54, 0x46]));
     });
     expect(made.failed).toBeUndefined();
-    expect(made.requests[0]).toEqual({ url: "https://api.meshy.ai/openapi/v2/text-to-3d", method: "POST", body: { mode: "preview", prompt: "a wooden crate", ai_model: "meshy-6", model_type: "standard", should_remesh: true, target_polycount: 30000, topology: "triangle" } });
-    expect(made.requests.find((request) => (request.body as { mode?: string } | undefined)?.mode === "refine")!.body).toEqual({ mode: "refine", preview_task_id: "p1", enable_pbr: false });
+    expect(made.requests[0]).toEqual({ url: "https://api.meshy.ai/openapi/v2/text-to-3d", method: "POST", body: { prompt: "a wooden crate", ai_model: "meshy-6", should_texture: true, texture_model: "meshy-7", enable_pbr: false, target_polycount: 30000, should_remesh: true, topology: "triangle" } });
+    expect(made.requests.filter((request) => request.method === "POST")).toHaveLength(1);
     expect(made.requests.at(-1)!.url).toBe("https://assets.meshy.ai/1/model.glb");
     expect(made.saved[0]).toMatch(/^meshy-6-\d+\.glb$/);
 
-    // Pictures: up to four for Meshy 6 and later, one for T2.5, which is low poly.
+    // Pictures: one goes to Image to 3D, two to four to Multi-Image to 3D; T2.5, which is low poly, takes one.
     const pictures = await sent("meshy", "model", { images: ["front.png", "back.png"], texture: false }, (url, init) =>
-      init.method === "POST" ? json({ result: "m1" }) : url.endsWith("/m1") ? json({ status: "FAILED", task_error: { message: "The picture has no object" } }) : json({}),
+      init.method === "POST" ? json({ id: "m1" }) : url.endsWith("/tasks/m1") ? json({ id: "m1", status: "FAILED", task_error: { message: "The picture has no object" } }) : json({}),
     );
-    expect(pictures.requests[0]).toMatchObject({ url: "https://api.meshy.ai/openapi/v1/multi-image-to-3d", body: { ai_model: "latest", should_texture: false, enable_pbr: false, image_urls: [expect.stringMatching(/^data:image\/png;base64,/), expect.any(String)] } });
+    expect(pictures.requests[0]).toEqual({ url: "https://api.meshy.ai/openapi/v2/multi-image-to-3d", method: "POST", body: { image_urls: [expect.stringMatching(/^data:image\/png;base64,/), expect.any(String)], ai_model: "latest", should_texture: false, target_polycount: 30000, should_remesh: true, topology: "triangle" } });
     expect(pictures.failed).toBe("Meshy: The picture has no object");
-    expect((await sent("meshy", "model", { images: ["a.png", "b.png"], model: "meshy-t2.5" }, () => json({}))).failed).toBe("Meshy T2.5 (low poly) takes one picture");
-    expect((await sent("meshy", "model", { prompt: "a crate", model: "meshy-t2.5", faces: 50_000 }, () => json({}))).failed).toBe("Meshy T2.5 (low poly) makes 100 to 30,000 faces");
-    expect((await sent("meshy", "model", { images: ["a.webp"] }, () => json({}))).failed).toBe("Meshy takes PNG or JPEG pictures, not a.webp");
+    const lowPoly = await sent("meshy", "model", { images: ["front.jpg"], model: "meshy-t2.5", textureModel: "meshy-n1" }, (_url, init) => (init.method === "POST" ? json({ id: "s1" }) : json({ id: "s1", status: "SUCCEEDED", output: { model_urls: {} } })));
+    expect(lowPoly.requests[0]).toEqual({ url: "https://api.meshy.ai/openapi/v2/image-to-3d", method: "POST", body: { image_url: expect.stringMatching(/^data:image\/jpeg;base64,/), ai_model: "meshy-t2.5", should_texture: true, texture_model: "meshy-n1", enable_pbr: false, target_polycount: 15000 } });
+    expect(lowPoly.failed).toBe("Meshy finished without a GLB");
+
+    // What a texture model can't do fails before a paid request.
+    const refused = async (input: Record<string, unknown>) => {
+      const result = await sent("meshy", "model", input, () => json({}));
+      expect(result.requests).toEqual([]);
+      return result.failed;
+    };
+    expect(await refused({ images: ["a.png", "b.png"], model: "meshy-t2.5" })).toBe("Meshy T2.5 (low poly) takes one picture");
+    expect(await refused({ prompt: "a crate", model: "meshy-t2.5", faces: 50_000 })).toBe("Meshy T2.5 (low poly) makes 100 to 30,000 faces");
+    expect(await refused({ images: ["a.webp"] })).toBe("Meshy takes PNG or JPEG pictures, not a.webp");
+    expect(await refused({ prompt: "a crate", textureModel: "meshy-n1", pbr: true })).toBe("Meshy N1 paints base color only; turn PBR off or choose Meshy 7");
+    expect(await refused({ images: ["a.png", "b.png"], textureModel: "meshy-6-lite" })).toBe("Meshy 6 Lite paints from one picture; choose Meshy 7 or Meshy N1 for several");
+    expect(await refused({ prompt: "a crate", model: "meshy-6-lite", textureModel: "meshy-n1" })).toBe("Meshy N1 paints a Meshy 6 Lite model only from a picture; give one or choose another texture model");
+    expect(await refused({ prompt: "a crate", model: "meshy-7" })).toBe("Meshy has no model meshy-7; it has latest, meshy-7.5, meshy-7.1, meshy-6, meshy-6-lite, meshy-t2.5");
     expect((await sent("meshy", "model", { prompt: "a crate" }, () => new Response("{}", { status: 401 }))).failed).toContain("Meshy turned the API key down");
+    expect((await sent("meshy", "model", { prompt: "a crate" }, () => new Response(JSON.stringify({ code: "moderation_blocked_nsfw", message: "The prompt was blocked by content moderation" }), { status: 403 }))).failed).toBe("Meshy: The prompt was blocked by content moderation");
   });
 
   test("Tripo uploads the pictures, makes the model from their tokens and downloads it", async () => {

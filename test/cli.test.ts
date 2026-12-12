@@ -943,7 +943,7 @@ describe("with the engine", () => {
     mkdirSync(crate);
     const here = (...args: string[]) => run({ home, cwd: crate }, args);
     expect(here("init").code).toBe(0);
-    for (const name of ["meshy", "tripo", "hyper3d"]) expect(omg("plugin", "add", name, "--yes")).toMatchObject({ code: 0, stdout: expect.stringContaining(`Installed ${name} 0.1.1`) });
+    for (const [name, version] of [["meshy", "0.1.2"], ["tripo", "0.1.1"], ["hyper3d", "0.1.1"]]) expect(omg("plugin", "add", name!, "--yes")).toMatchObject({ code: 0, stdout: expect.stringContaining(`Installed ${name} ${version}`) });
     const models = omg("models", "3d");
     expect(models.stdout).toContain("meshy/latest");
     expect(models.stdout).toContain("meshy/meshy-t2.5");
