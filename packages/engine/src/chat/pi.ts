@@ -8,7 +8,7 @@ import { spawnProgram, type Message } from "../core/process.ts";
 import { type McpForAgent, mcpServersObject, mcpVariables } from "../mcp/module.ts";
 import type { ChildProcess } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { replaceWith } from "../core/stored.ts";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -116,6 +116,17 @@ export function confirmExtension(pi: any): void {
     const question = { tool: name, ...(inProject ? { inProject: true } : {}), ...(defaultAllow ? { defaultAllow: true } : {}), ...(typeof input.command === "string" ? { command: input.command } : {}), ...(typeof input.path === "string" ? { path: input.path } : {}) };
     if (await ctx.ui.confirm("Allow this?", JSON.stringify(question))) return undefined;
     return { block: true, reason: "The person said no." };
+  });
+  pi.on("session_start", async (_event: any, ctx: any) => {
+    if (process.env.PI_OFFLINE || typeof ctx?.modelRegistry?.refresh !== "function") return;
+    const provider = process.env.OMG_PI_REFRESH_PROVIDER;
+    if (provider || process.env.OMG_PI_REFRESH_MODELS === "1") {
+      await ctx.modelRegistry
+        .refresh({ ...(provider ? { providers: [provider] } : {}), allowNetwork: true, force: Boolean(provider), signal: AbortSignal.timeout(12_000) })
+        .catch(() => {});
+    } else if (!process.env.VITEST) {
+      void ctx.modelRegistry.refresh({ allowNetwork: true, signal: AbortSignal.timeout(8_000) }).catch(() => {});
+    }
   });
   if (typeof pi.registerTool === "function") {
     pi.registerTool({
@@ -294,6 +305,8 @@ export function piDriver(options: PiOptions = {}): AgentDriver {
       return programVersion(program!, [...first, "--version"]);
     },
     models(start) {
+      const home = start.env.OMG_HOME ?? process.env.OMG_HOME ?? "";
+      if (!options.command && !process.env.OMG_PI && home) maybeRefreshPiCatalog(home);
       return asking(command(), start, async (request) => {
         const [listed, state] = await Promise.all([request({ type: "get_available_models" }), request({ type: "get_state" })]);
         const current = modelId(state.model);
@@ -368,14 +381,80 @@ export function piMcp(folder: string, servers: McpForAgent[]): Record<string, st
   return mcp.env;
 }
 
+const CATALOG_REFRESH_MS = 4 * 60 * 60 * 1000;
+const backgroundRefreshAt = new Map<string, number>();
+
+/**
+ * Triggers Pi's built-in remote catalog refresh (`pi.dev` → `<home>/pi/models-store.json`) and returns the
+ * provider's updated model ids. When `piProviderId` is set, forces an immediate refresh for that provider.
+ */
+export async function refreshPiCatalog(home: string, piProviderId?: string, signal?: AbortSignal): Promise<string[]> {
+  const cmd = piCommand();
+  if (!cmd || process.env.PI_OFFLINE) return [];
+  const folder = piFolder(home);
+  const start: Omit<StartOptions, "resume" | "model"> = { cwd: home, env: { OMG_HOME: home } };
+  const extraEnv: Record<string, string> = piProviderId ? { OMG_PI_REFRESH_PROVIDER: piProviderId } : { OMG_PI_REFRESH_MODELS: "1" };
+  return asking(
+    cmd,
+    start,
+    async (request) => {
+      const listed = await request({ type: "get_available_models" });
+      const models: Message[] = Array.isArray(listed.models) ? listed.models : [];
+      return models.flatMap((model) => {
+        if (typeof model.id !== "string" || !model.id) return [];
+        if (piProviderId && model.provider !== piProviderId) return [];
+        return [model.id];
+      });
+    },
+    { args: ["-e", extensionFile(folder)], env: extraEnv, signal },
+  );
+}
+
+/** Schedules a non-blocking background refresh of Pi's `pi.dev` catalog once per 4 hours per home. */
+function maybeRefreshPiCatalog(home: string): void {
+  if (process.env.PI_OFFLINE || process.env.VITEST) return;
+  const resolved = path.resolve(home);
+  const now = Date.now();
+  if (now - (backgroundRefreshAt.get(resolved) ?? 0) < CATALOG_REFRESH_MS) return;
+  const store = path.join(piFolder(resolved), "models-store.json");
+  try {
+    if (now - statSync(store).mtimeMs < CATALOG_REFRESH_MS) {
+      backgroundRefreshAt.set(resolved, now);
+      return;
+    }
+  } catch {
+    // No cached catalog yet: refresh in the background.
+  }
+  backgroundRefreshAt.set(resolved, now);
+  void refreshPiCatalog(resolved)
+    .then(() => providerKeys(resolved).changed("pi-catalog"))
+    .catch(() => {});
+}
+
 /** Runs `ask` against a short-lived Pi that keeps no session: no model request is made. */
-async function asking<T>([program, ...first]: string[], start: Omit<StartOptions, "resume" | "model">, ask: (request: (command: Message) => Promise<Message>) => Promise<T>): Promise<T> {
+async function asking<T>(
+  [program, ...first]: string[],
+  start: Omit<StartOptions, "resume" | "model">,
+  ask: (request: (command: Message) => Promise<Message>) => Promise<T>,
+  extra: { args?: string[]; env?: Record<string, string>; signal?: AbortSignal } = {},
+): Promise<T> {
   // Only listing: the person's MCP servers aren't started for it.
-  const child = spawnProgram(program!, [...first, "--mode", "rpc", "--no-session", "--no-mcp", ...skillArgs(start)], { cwd: start.cwd, env: { ...process.env, ...piEnv(start.env) }, stdio: ["pipe", "pipe", "pipe"] });
+  const child = spawnProgram(program!, [...first, "--mode", "rpc", "--no-session", "--no-mcp", ...(extra.args ?? []), ...skillArgs(start)], {
+    cwd: start.cwd,
+    env: { ...process.env, ...piEnv(start.env), ...extra.env },
+    stdio: ["pipe", "pipe", "pipe"],
+  });
   const session = new PiSession(child, program!, start, QUIET);
+  const onAbort = () => void session.close();
+  if (extra.signal?.aborted) {
+    await session.close();
+    throw new Error("Aborted");
+  }
+  extra.signal?.addEventListener("abort", onAbort, { once: true });
   try {
     return await ask((record) => session.request(record));
   } finally {
+    extra.signal?.removeEventListener("abort", onAbort);
     await session.close();
   }
 }

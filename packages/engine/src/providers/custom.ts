@@ -58,10 +58,17 @@ export interface CustomProvider {
   modelConfigs?: Record<string, CustomModelConfig>;
 }
 
+export interface BuiltInExtraModels {
+  models: string[];
+  modelConfigs?: Record<string, CustomModelConfig>;
+}
+
 export interface ProvidersState {
   custom: CustomProvider[];
   /** Built-in provider id -> custom Base URL override (for Pi language providers). */
   urls: Record<string, string>;
+  /** Built-in language provider id -> user-added extra models synced into Pi's models.json. */
+  extraModels: Record<string, BuiltInExtraModels>;
   /** Disabled provider ids (built-in, plugin, or custom): keys and models stay kept, not offered to agents/gen. */
   disabled: string[];
   /** Model ids hidden from pickers (`<owner>/<model>`), still shown in Settings › Providers to turn back on. */
@@ -77,7 +84,7 @@ export const isImageApi = (api: CustomApi) => api === "openai-images";
 /** The variable Pi reads a custom provider's key from. */
 export const keyVariable = (id: string) => `OMG_PROVIDER_KEY_${id.toUpperCase().replaceAll("-", "_")}`;
 
-const EMPTY_STATE: ProvidersState = { custom: [], urls: {}, disabled: [], hiddenModels: [] };
+const EMPTY_STATE: ProvidersState = { custom: [], urls: {}, extraModels: {}, disabled: [], hiddenModels: [] };
 
 const positiveInt = (value: unknown, min: number, max: number): number | undefined => {
   if (typeof value !== "number" || !Number.isFinite(value)) return undefined;
@@ -112,10 +119,10 @@ export function cleanModelConfig(raw: unknown, api?: CustomApi): CustomModelConf
 /** Keeps only non-empty model configs belonging to `models` (and clears all for image providers). */
 export function pruneModelConfigs(
   models: readonly string[],
-  api: CustomApi,
+  api?: CustomApi,
   configs?: Record<string, CustomModelConfig>,
 ): Record<string, CustomModelConfig> | undefined {
-  if (isImageApi(api) || !configs) return undefined;
+  if ((api && isImageApi(api)) || !configs) return undefined;
   const allowed = new Set(models);
   const kept: [string, CustomModelConfig][] = [];
   for (const [id, raw] of Object.entries(configs)) {
@@ -136,6 +143,9 @@ export function inferModelConfig(id: string): CustomModelConfig | undefined {
   }
   if (/^claude-3-5-(?:sonnet|haiku)/.test(bare)) {
     return { vision: true, contextWindow: 200_000, maxTokens: 8_192 };
+  }
+  if (/^gpt-6(?:[.-]|$)/.test(bare)) {
+    return { reasoning: true, vision: true, contextWindow: 400_000, maxTokens: 128_000 };
   }
   if (/^gpt-5(?:[.-]|$)/.test(bare)) {
     return { reasoning: true, vision: true, contextWindow: 400_000, maxTokens: 65_536 };
@@ -161,13 +171,94 @@ export function inferModelConfig(id: string): CustomModelConfig | undefined {
   return undefined;
 }
 
-/** Merges inferred defaults, endpoint metadata, and existing user config (existing models keep their current config untouched). */
+/** Canonical models.dev providers preferred when resolving a bare model id without an explicit provider hint. */
+const MODELS_DEV_PREFERRED = ["openai", "anthropic", "google", "deepseek", "xai", "mistral", "moonshotai", "minimax", "openrouter"];
+const MODELS_DEV_TTL_MS = 6 * 60 * 60 * 1000;
+const MODELS_DEV_DEFAULT_URL = "https://models.dev/api.json";
+
+type ModelsDevCatalog = Record<string, { models?: Record<string, Record<string, unknown>> }>;
+const modelsDevCache = new Map<string, { at: number; data: ModelsDevCatalog }>();
+
+async function fetchModelsDev(signal?: AbortSignal): Promise<ModelsDevCatalog | undefined> {
+  const url = process.env.OMG_MODELS_DEV_URL ?? (process.env.PI_OFFLINE || process.env.VITEST ? "off" : MODELS_DEV_DEFAULT_URL);
+  if (!url || url === "off") return undefined;
+  const cached = modelsDevCache.get(url);
+  if (cached && Date.now() - cached.at < MODELS_DEV_TTL_MS) return cached.data;
+  try {
+    const timeout = AbortSignal.timeout(4_000);
+    const response = await netFetch(url, {
+      headers: { accept: "application/json" },
+      signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
+    });
+    if (!response.ok) return undefined;
+    const data = (await response.json()) as ModelsDevCatalog;
+    if (!data || typeof data !== "object" || Array.isArray(data)) return undefined;
+    modelsDevCache.set(url, { at: Date.now(), data });
+    return data;
+  } catch {
+    return undefined;
+  }
+}
+
+function modelsDevEntryToConfig(raw: Record<string, unknown>, id: string, api: CustomApi): CustomModelConfig | undefined {
+  const out: CustomModelConfig = {};
+  if (typeof raw.name === "string" && raw.name.trim() && raw.name.trim() !== id) out.name = raw.name.trim();
+  if (typeof raw.reasoning === "boolean") out.reasoning = raw.reasoning;
+  const modalities = raw.modalities && typeof raw.modalities === "object" ? (raw.modalities as Record<string, unknown>) : undefined;
+  if (Array.isArray(modalities?.input)) {
+    const inputs = modalities.input.filter((item): item is string => typeof item === "string");
+    if (inputs.length) out.vision = inputs.includes("image");
+  }
+  const limit = raw.limit && typeof raw.limit === "object" ? (raw.limit as Record<string, unknown>) : undefined;
+  if (typeof limit?.context === "number") out.contextWindow = limit.context;
+  if (typeof limit?.output === "number") out.maxTokens = limit.output;
+  return cleanModelConfig(out, api);
+}
+
+/**
+ * Looks up real model capabilities (name, reasoning, vision, context/output limits) from models.dev for newly added
+ * models. Best-effort: returns `{}` offline or on timeout so model addition never blocks on external network access.
+ */
+export async function lookupModelsDev(
+  ids: readonly string[],
+  api: CustomApi,
+  providerHint?: string,
+  signal?: AbortSignal,
+): Promise<Record<string, CustomModelConfig>> {
+  if (!ids.length || isImageApi(api)) return {};
+  const catalog = await fetchModelsDev(signal);
+  if (!catalog) return {};
+  const mappedHint = providerHint === "moonshot" ? "moonshotai" : providerHint;
+  const searchOrder = [
+    ...(mappedHint && own(catalog, mappedHint) ? [mappedHint] : []),
+    ...MODELS_DEV_PREFERRED.filter((id) => id !== mappedHint && own(catalog, id)),
+    ...Object.keys(catalog).filter((id) => id !== mappedHint && !MODELS_DEV_PREFERRED.includes(id)),
+  ];
+  const found: Record<string, CustomModelConfig> = {};
+  for (const id of ids) {
+    const bare = id.includes("/") ? id.slice(id.lastIndexOf("/") + 1) : id;
+    let raw: Record<string, unknown> | undefined;
+    for (const providerId of searchOrder) {
+      const models = own(catalog, providerId)?.models;
+      if (!models || typeof models !== "object") continue;
+      raw = own(models, id) ?? own(models, bare);
+      if (raw) break;
+    }
+    if (!raw) continue;
+    const config = modelsDevEntryToConfig(raw, id, api);
+    if (config) found[id] = config;
+  }
+  return found;
+}
+
+/** Merges inferred defaults, models.dev metadata, endpoint metadata, and existing user config (existing models keep their current config untouched). */
 export function mergeModelConfigs(
   models: readonly string[],
   api: CustomApi,
   discovered: Record<string, CustomModelConfig> = {},
   existing: Record<string, CustomModelConfig> = {},
   knownModels?: ReadonlySet<string>,
+  catalog: Record<string, CustomModelConfig> = {},
 ): Record<string, CustomModelConfig> | undefined {
   if (isImageApi(api)) return undefined;
   const entries: [string, CustomModelConfig][] = [];
@@ -179,8 +270,9 @@ export function mergeModelConfigs(
     }
     const user = own(existing, id);
     const fromEndpoint = own(discovered, id);
-    const inferred = user ? undefined : inferModelConfig(id);
-    const combined = cleanModelConfig({ ...inferred, ...fromEndpoint, ...user }, api);
+    const fromCatalog = own(catalog, id);
+    const inferred = user || fromCatalog ? undefined : inferModelConfig(id);
+    const combined = cleanModelConfig({ ...inferred, ...fromCatalog, ...fromEndpoint, ...user }, api);
     if (combined) entries.push([id, combined]);
   }
   return entries.length ? Object.fromEntries(entries) : undefined;
@@ -219,13 +311,24 @@ const loadState = (home: string): Stored<ProvidersState> =>
   readStored(path.join(home, FILE), EMPTY_STATE, (value) => {
     if (value.version !== 1 || !Array.isArray(value.custom)) return undefined;
     const urls = value.urls && typeof value.urls === "object" && !Array.isArray(value.urls) ? (stringsOf(value.urls as Record<string, unknown>) ?? {}) : {};
+    const extraModels: Record<string, BuiltInExtraModels> = {};
+    if (value.extraModels && typeof value.extraModels === "object" && !Array.isArray(value.extraModels)) {
+      for (const [id, raw] of Object.entries(value.extraModels as Record<string, unknown>)) {
+        if (!raw || typeof raw !== "object" || Array.isArray(raw)) continue;
+        const entry = raw as { models?: unknown; modelConfigs?: Record<string, CustomModelConfig> };
+        const list = Array.isArray(entry.models) ? [...new Set(entry.models.filter((item): item is string => typeof item === "string" && item.trim().length > 0).map((item) => item.trim()))] : [];
+        if (!list.length) continue;
+        const modelConfigs = pruneModelConfigs(list, undefined, entry.modelConfigs);
+        extraModels[id] = { models: list, ...(modelConfigs ? { modelConfigs } : {}) };
+      }
+    }
     const disabled = Array.isArray(value.disabled) ? value.disabled.filter((item): item is string => typeof item === "string" && item.length > 0) : [];
     const hiddenModels = Array.isArray(value.hiddenModels) ? value.hiddenModels.filter((item): item is string => typeof item === "string" && item.length > 0) : [];
     const custom = (value.custom as CustomProvider[]).map((provider) => {
       const modelConfigs = pruneModelConfigs(provider.models ?? [], provider.api, provider.modelConfigs);
       return { id: provider.id, name: provider.name, url: provider.url, api: provider.api, models: provider.models, ...(modelConfigs ? { modelConfigs } : {}) };
     });
-    return { custom, urls, disabled, hiddenModels };
+    return { custom, urls, extraModels, disabled, hiddenModels };
   });
 
 export const readProvidersState = (home: string): ProvidersState => loadState(home).value;
@@ -240,7 +343,13 @@ export const readHiddenModels = (home: string): Set<string> => new Set(readProvi
 export function saveProvidersState(
   home: string,
   state: ProvidersState,
-  options: { dropped?: string[]; piUrls?: Record<string, string>; droppedPiUrls?: string[] } = {},
+  options: {
+    dropped?: string[];
+    piUrls?: Record<string, string>;
+    droppedPiUrls?: string[];
+    piExtras?: Record<string, { api: CustomApi; models: string[]; modelConfigs?: Record<string, CustomModelConfig> }>;
+    droppedPiExtras?: string[];
+  } = {},
 ): void {
   refuseUnreadable(loadState(home), path.join(home, FILE));
   const disabled = new Set(state.disabled);
@@ -272,11 +381,33 @@ export function saveProvidersState(
   for (const [piId, url] of Object.entries(options.piUrls ?? {})) {
     if (url) providers[piId] = { ...providers[piId], baseUrl: url };
   }
+  for (const piId of options.droppedPiExtras ?? []) {
+    const existing = providers[piId];
+    if (!existing) continue;
+    const { models: _removed, ...rest } = existing;
+    if (Object.keys(rest).length) providers[piId] = rest;
+    else delete providers[piId];
+  }
+  for (const [piId, extra] of Object.entries(options.piExtras ?? {})) {
+    if (!extra.models.length) continue;
+    providers[piId] = {
+      ...providers[piId],
+      models: extra.models.map((id) => ({ ...toPiModel(id, extra.api, own(extra.modelConfigs, id)), api: extra.api })),
+    };
+  }
   writeStored(piFile, { ...models, providers });
+  const cleanedExtras: Record<string, BuiltInExtraModels> = {};
+  for (const [id, extra] of Object.entries(state.extraModels)) {
+    const unique = [...new Set(extra.models.map((item) => item.trim()).filter(Boolean))];
+    if (!unique.length) continue;
+    const modelConfigs = pruneModelConfigs(unique, undefined, extra.modelConfigs);
+    cleanedExtras[id] = { models: unique, ...(modelConfigs ? { modelConfigs } : {}) };
+  }
   writeStored(path.join(home, FILE), {
     version: 1,
     custom: cleanedCustom,
     ...(Object.keys(state.urls).length ? { urls: state.urls } : {}),
+    ...(Object.keys(cleanedExtras).length ? { extraModels: cleanedExtras } : {}),
     ...(state.disabled.length ? { disabled: state.disabled } : {}),
     ...(state.hiddenModels.length ? { hiddenModels: state.hiddenModels } : {}),
   });
@@ -390,7 +521,7 @@ export async function discoverModels(
     models.push(rawId);
     const meta = extractModelConfig(item, api);
     if (meta) configEntries.push([rawId, meta]);
-    if (models.length >= 200) break;
+    if (models.length >= 500) break;
   }
   if (!models.length) throw new Error("it lists none");
   return { models, modelConfigs: Object.fromEntries(configEntries) };

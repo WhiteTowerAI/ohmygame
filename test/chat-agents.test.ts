@@ -12,6 +12,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test, vi 
 import { type AgentDriver, chatModule, claudeDriver, codexDriver, piCommand, piDriver, piFolder, projectModule, PROVIDERS, providersModule, skillsModule, startEngine, type RunningEngine } from "../packages/engine/src/index.ts";
 import { EngineCallError, EngineClient } from "../packages/client/src/index.ts";
 import { mcpServers } from "../packages/engine/src/mcp/module.ts";
+import { piHasKey } from "../packages/engine/src/providers/module.ts";
 import { CLAUDE_SIGNED_OUT, claudeCustomAuth, claudeLimits, describeTool, toolStep } from "../packages/engine/src/chat/claude.ts";
 import { codexCustomAuth, codexLimits } from "../packages/engine/src/chat/codex.ts";
 import { acpDriver } from "../packages/engine/src/chat/acp.ts";
@@ -1243,6 +1244,83 @@ describe("Pi", () => {
     await client.run("provider_remove", { provider: "fake-co" });
     expect(await ids()).not.toContain("fake-co/listed-1");
     expect(JSON.parse(readFileSync(path.join(temp, "home/pi/models.json"), "utf8")).providers).toEqual({ fake: expect.anything() });
+
+    // Built-in language providers accept extra models (e.g. newly released IDs) enriched from models.dev into Pi's models.json.
+    const catalogServer = http.createServer((_req, res) => {
+      res.setHeader("content-type", "application/json");
+      res.end(
+        JSON.stringify({
+          openai: {
+            models: {
+              "gpt-6.3-astra": {
+                name: "GPT-6.3 Astra",
+                reasoning: true,
+                modalities: { input: ["text", "image"] },
+                limit: { context: 1_050_000, output: 128_000 },
+              },
+            },
+          },
+        }),
+      );
+    });
+    await new Promise<void>((resolve) => catalogServer.listen(0, "127.0.0.1", resolve));
+    const catalogPort = (catalogServer.address() as { port: number }).port;
+    const prevCatalogUrl = process.env.OMG_MODELS_DEV_URL;
+    process.env.OMG_MODELS_DEV_URL = `http://127.0.0.1:${catalogPort}/api.json`;
+    try {
+      await client.run("provider_update", { provider: "openai", models: ["gpt-6.3-astra"] });
+      const piWithExtra = JSON.parse(readFileSync(path.join(temp, "home/pi/models.json"), "utf8")).providers;
+      expect(piWithExtra.openai).toEqual({
+        models: [
+          {
+            id: "gpt-6.3-astra",
+            api: "openai-responses",
+            name: "GPT-6.3 Astra",
+            reasoning: true,
+            input: ["text", "image"],
+            contextWindow: 1_050_000,
+            maxTokens: 128_000,
+          },
+        ],
+      });
+      // Built-in extra models alone do not count as a configured Pi key.
+      const isolatedHome = path.join(temp, "extra-only-home");
+      mkdirSync(path.join(isolatedHome, "pi"), { recursive: true });
+      writeFileSync(path.join(isolatedHome, "pi", "models.json"), JSON.stringify({ providers: { openai: piWithExtra.openai } }));
+      expect(piHasKey(isolatedHome)).toBe(false);
+
+      // Extra models on built-in providers can be edited with provider_model; openai-responses refuses thinkingFormat.
+      expect(
+        await client.run("provider_model", { provider: "openai", model: "gpt-6.3-astra", thinkingFormat: "deepseek" }).catch((cause: EngineCallError) => cause.body),
+      ).toMatchObject({ code: "invalid_input" });
+      await client.run("provider_model", { provider: "openai", model: "gpt-6.3-astra", maxTokens: 64_000 });
+      expect(JSON.parse(readFileSync(path.join(temp, "home/pi/models.json"), "utf8")).providers.openai.models[0]).toMatchObject({
+        id: "gpt-6.3-astra",
+        maxTokens: 64_000,
+      });
+
+      // Custom providers also enrich newly added models from models.dev.
+      await client.run("provider_add", { name: "Astra Proxy", url: model.url, models: ["gpt-6.3-astra"] });
+      expect(JSON.parse(readFileSync(path.join(temp, "home/pi/models.json"), "utf8")).providers["astra-proxy"].models).toEqual([
+        {
+          id: "gpt-6.3-astra",
+          name: "GPT-6.3 Astra",
+          reasoning: true,
+          input: ["text", "image"],
+          contextWindow: 1_050_000,
+          maxTokens: 128_000,
+        },
+      ]);
+      await client.run("provider_remove", { provider: "astra-proxy" });
+
+      // Clearing extra models removes the built-in entry from Pi's models.json.
+      await client.run("provider_update", { provider: "openai", models: [] });
+      expect(JSON.parse(readFileSync(path.join(temp, "home/pi/models.json"), "utf8")).providers.openai).toBeUndefined();
+    } finally {
+      if (prevCatalogUrl === undefined) delete process.env.OMG_MODELS_DEV_URL;
+      else process.env.OMG_MODELS_DEV_URL = prevCatalogUrl;
+      await new Promise<void>((resolve) => catalogServer.close(() => resolve()));
+    }
   });
 
   test("spending from a chat waits for the person there", async () => {
