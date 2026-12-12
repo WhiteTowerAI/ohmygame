@@ -11,7 +11,7 @@ import os from "node:os";
 import path from "node:path";
 import type { ChatAnswer, ChatChangedEvent, ChatQuestion, ChatQuestionAnswers, ChatCommand, ChatItem, ChatItemEvent, ChatModel, ChatPermissionMode, ChatQueued, ChatQueueEvent, ChatStatus, ChatStatusEvent, ChatStep, ChatSummary, ChatDeltaEvent, ChatFinishedEvent, ProjectChangedEvent } from "@omg/protocol";
 import { EngineError, fileProblem } from "../core/errors.ts";
-import { inheritedPath, refreshWindowsPath } from "../core/process.ts";
+import { inheritedPath, refreshUserPath } from "../core/process.ts";
 import type { ModuleContext } from "../core/module.ts";
 import { disabledProviderOwners, providerKeys } from "../providers/module.ts";
 import { KeepAwake } from "../core/keep-awake.ts";
@@ -312,7 +312,7 @@ export class Chats {
     const driver = this.#drivers[agent];
     if (!driver?.auth) return undefined;
     if (!this.installed(agent)) {
-      await refreshWindowsPath();
+      await refreshUserPath();
       if (!this.installed(agent)) return undefined;
     }
     const known = this.#auth.get(agent);

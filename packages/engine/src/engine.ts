@@ -17,7 +17,7 @@ import { Jobs } from "./core/jobs.ts";
 import { Devices, Lan, lanAddress, lanEntries } from "./lan/module.ts";
 import type { Check, EngineModule } from "./core/module.ts";
 import { networkEntries, useProxy } from "./core/network.ts";
-import { refreshWindowsPath } from "./core/process.ts";
+import { refreshUserPath, stopUserPathProbes } from "./core/process.ts";
 import { listenHttp, listenSteadily } from "./core/listen.ts";
 import { UiChoices } from "./core/ui.ts";
 import { EngineError } from "./core/errors.ts";
@@ -75,7 +75,7 @@ export class EngineRunningError extends Error {}
 /** Starts the engine: one per home, announced in `run/endpoint.json`. */
 export async function startEngine(options: EngineOptions): Promise<RunningEngine> {
   const { home } = options;
-  void refreshWindowsPath();
+  void refreshUserPath();
   mkdirSync(path.join(home, "run"), { recursive: true, mode: 0o700 });
   const releaseLock = acquireLock(path.join(home, LOCK_FILE));
   const token = randomBytes(32).toString("base64url");
@@ -350,6 +350,7 @@ export async function startEngine(options: EngineOptions): Promise<RunningEngine
       await lan?.stop().catch((cause: unknown) => log(`stopping LAN listener failed: ${cause instanceof Error ? cause.message : String(cause)}`));
       if (!relaunch) await updates?.installOnExit().catch((cause: unknown) => log(`install-on-exit failed: ${cause instanceof Error ? cause.message : String(cause)}`));
     } finally {
+      stopUserPathProbes();
       useProxy(undefined);
       if (server) {
         server.closeAllConnections();

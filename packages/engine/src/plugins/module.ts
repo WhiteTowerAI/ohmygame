@@ -35,7 +35,7 @@ import { pluginEvents } from "./events.ts";
 import { GitHubAccount } from "../github/account.ts";
 import { relativePath } from "../core/relative.ts";
 import { editedSince } from "../core/watch.ts";
-import { openFolder, refreshWindowsPath } from "../core/process.ts";
+import { openFolder, refreshUserPath } from "../core/process.ts";
 
 const GITHUB = /^([A-Za-z0-9-]+)\/([A-Za-z0-9._-]+)(?:@(.+))?$/;
 /** What a plugin's keys are and where each goes, for lists and previews. */
@@ -1267,7 +1267,7 @@ export function pluginsModule(): EngineModule {
         input: Type.Object({ all: Type.Optional(Type.Boolean({ description: "Also list the plugins that come with OhMyGame: the agents and model services, part of it, as installed (builtIn), the others as available" })) }),
         run: async (input, context) => {
           await busy;
-          await refreshWindowsPath();
+          await refreshUserPath();
           const project = context.cwd ? await findProject(context.cwd) : undefined;
           const starred = project ? projectPlugins(project) : [];
           const starredSet = new Set(starred);
@@ -1761,7 +1761,7 @@ export function pluginsModule(): EngineModule {
           await busy;
           const current = loaded.get(input.plugin);
           if (!current) throw new EngineError("not_found", `No plugin ${input.plugin}`, { next: "omg plugin list" });
-          await refreshWindowsPath();
+          await refreshUserPath();
           const manifest = await liveManifest(input.plugin, current.manifest);
           const where = (name: string) => programAt(input.plugin, name, manifest.programs[name]!);
           const set = (name: string) => pluginProgram(home, input.plugin, name);
@@ -1825,7 +1825,7 @@ export function pluginsModule(): EngineModule {
       const state = await readState();
       const names = Object.keys(state.plugins).sort();
       if (!names.length) return [{ name: "Plugins", status: "ok", detail: "none installed", code: "plugins.none" }];
-      await refreshWindowsPath();
+      await refreshUserPath();
       return names.map((name): Check => {
         const installed = state.plugins[name]!;
         const version = installed.version;

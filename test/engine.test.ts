@@ -13,7 +13,7 @@ import { packageName } from "../packages/engine/src/update/module.ts";
 import { EventLog } from "../packages/engine/src/core/events.ts";
 import { Jobs, KEEP_FINISHED } from "../packages/engine/src/core/jobs.ts";
 import { netFetch } from "../packages/engine/src/core/network.ts";
-import { execProgram, onPath, parseWindowsPath, refreshWindowsPath } from "../packages/engine/src/core/process.ts";
+import { execProgram, mergePath, onPath, parseShellPath, parseWindowsPath, refreshUserPath } from "../packages/engine/src/core/process.ts";
 import { ENGINE_VERSION } from "../packages/engine/src/core/version.ts";
 import { editedSince } from "../packages/engine/src/core/watch.ts";
 import { findProgram } from "../packages/engine/src/chat/driver.ts";
@@ -395,20 +395,99 @@ describe("program lookup", () => {
     expect(parseWindowsPath("")).toEqual([]);
   });
 
-  test.runIf(process.platform !== "win32")("POSIX PATH lookups preserve spaces at the end of a directory name", () => {
+  test("parseShellPath strips noisy shell output and mergePath orders GUI vs terminal PATHs cleanly", () => {
+    const marker = "__OMG_PATH_TEST__";
+    expect(parseShellPath(`Welcome to zsh!\n${marker}/opt/homebrew/bin:/Users/a/.bun/bin:/opt/homebrew/bin:${marker}\nbye\n`, marker)).toEqual([
+      "/opt/homebrew/bin",
+      "/Users/a/.bun/bin",
+    ]);
+    expect(parseShellPath("no markers here", marker)).toEqual([]);
+    expect(parseShellPath(`${marker}/only/one/marker`, marker)).toEqual([]);
+
+    // macOS/Linux GUI launch (bare system PATH): discovered user PATH goes first so Homebrew/fnm/nvm win.
+    expect(mergePath("/usr/bin:/bin:/usr/sbin:/sbin", ["/opt/homebrew/bin", "/Users/a/.fnm/bin", "/usr/bin"], "darwin")).toBe(
+      "/opt/homebrew/bin:/Users/a/.fnm/bin:/usr/bin:/bin:/usr/sbin:/sbin",
+    );
+    // Terminal launch: active process PATH stays first so e.g. `nvm use` wins.
+    expect(mergePath("/Users/a/.nvm/v20/bin:/usr/bin", ["/opt/homebrew/bin", "/Users/a/.nvm/v22/bin", "/usr/bin"], "darwin")).toBe(
+      "/Users/a/.nvm/v20/bin:/usr/bin:/opt/homebrew/bin:/Users/a/.nvm/v22/bin",
+    );
+    // Empty POSIX PATH segment (`:/usr/bin`) means CWD and must be preserved with its precedence.
+    expect(mergePath(":/usr/bin:/bin", ["/opt/homebrew/bin", "/usr/bin"], "darwin")).toBe(":/usr/bin:/bin:/opt/homebrew/bin");
+    // Windows: current PATH stays first, discovered entries deduplicated case-insensitively.
+    expect(mergePath("C:\\Tools;C:\\Windows\\System32", ["c:\\tools", "C:\\Users\\a\\AppData\\Roaming\\npm"], "win32")).toBe(
+      "C:\\Tools;C:\\Windows\\System32;C:\\Users\\a\\AppData\\Roaming\\npm",
+    );
+  });
+
+  test.runIf(process.platform !== "win32")("POSIX PATH lookups preserve spaces at the end of a directory name and skip non-executable shadow files", () => {
     const dir = path.join(home, "tools ");
     const executable = path.join(dir, "omg-space-test");
     mkdirSync(dir);
     writeFileSync(executable, "", { mode: 0o755 });
     expect(onPath("omg-space-test", { PATH: dir })).toBe(executable);
+
+    const shadowDir = path.join(home, "shadow");
+    const realDir = path.join(home, "real-bin");
+    mkdirSync(shadowDir);
+    mkdirSync(realDir);
+    writeFileSync(path.join(shadowDir, "fake-agent"), "", { mode: 0o644 });
+    const realAgent = path.join(realDir, "fake-agent");
+    writeFileSync(realAgent, "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+    expect(findProgram("fake-agent", undefined, [], { PATH: `${shadowDir}:${realDir}` })).toBe(realAgent);
+  });
+
+  test.runIf(process.platform !== "win32")("POSIX refreshUserPath probes the user's login shell and exposes discovered PATH to lookups and child processes", async () => {
+    const savedPath = process.env.PATH;
+    const savedShell = process.env.SHELL;
+    const shellDir = path.join(home, "fake-shell");
+    const userBin = path.join(home, "user-bin");
+    mkdirSync(shellDir);
+    mkdirSync(userBin);
+    const tool = path.join(userBin, "omg-probe-tool");
+    writeFileSync(tool, "#!/bin/sh\necho from-user-shell\n", { mode: 0o755 });
+    const fakeZsh = path.join(shellDir, "zsh");
+    // Simulates a noisy interactive login shell that also spawns a background job holding stdout open.
+    writeFileSync(fakeZsh, `#!/bin/sh\necho "noisy motd"\nsleep 12 &\nPATH="${userBin}:$PATH"\nexport PATH\nshift\n/bin/sh -c "$1"\n`, { mode: 0o755 });
+    const wrapper = path.join(home, "calls-probe-tool");
+    writeFileSync(wrapper, "#!/bin/sh\nomg-probe-tool\n", { mode: 0o755 });
+    try {
+      await refreshUserPath();
+      process.env.SHELL = fakeZsh;
+      process.env.PATH = "/usr/bin:/bin:/usr/sbin:/sbin";
+      const started = performance.now();
+      const refreshing = refreshUserPath({ force: true });
+      expect(refreshing).toBeDefined();
+      expect(refreshUserPath()).toBe(refreshing);
+      await refreshing;
+      expect(performance.now() - started).toBeLessThan(2_000);
+      expect(onPath("omg-probe-tool")).toBe(tool);
+
+      const found = await execProgram(wrapper, [], { cwd: home, env: { ...process.env } });
+      expect(found.code).toBe(0);
+      expect(found.stdout.trim()).toBe("from-user-shell");
+
+      const customPath = path.join(home, "empty-custom");
+      mkdirSync(customPath);
+      const custom = await execProgram(wrapper, [], { cwd: home, env: { ...process.env, PATH: customPath } });
+      expect(custom.code).not.toBe(0);
+    } finally {
+      if (savedPath === undefined) delete process.env.PATH;
+      else process.env.PATH = savedPath;
+      // Clear the temporary userBin out of cachedUserPath quickly without running the host's interactive rc files.
+      process.env.SHELL = "/bin/sh";
+      await refreshUserPath({ force: true });
+      if (savedShell === undefined) delete process.env.SHELL;
+      else process.env.SHELL = savedShell;
+    }
   });
 
   test.runIf(process.platform === "win32")("Windows looks up new registry entries and exposes them to a wrapper's child process", async () => {
     const saved = process.env.PATH;
     process.env.PATH = home;
     try {
-      const refreshing = refreshWindowsPath();
-      if (refreshing) expect(refreshWindowsPath()).toBe(refreshing);
+      const refreshing = refreshUserPath({ force: true });
+      if (refreshing) expect(refreshUserPath()).toBe(refreshing);
       await refreshing;
       expect(onPath("where")?.toLowerCase()).toMatch(/\\system32\\where\.exe$/);
 
