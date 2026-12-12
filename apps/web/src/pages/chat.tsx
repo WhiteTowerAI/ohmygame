@@ -789,19 +789,18 @@ export function ChatPane({ state, input, onOpenFile }: { state: ChatState; input
         {input}
       </div>
       {showLatest ? (
-        <Button
-          size="sm"
+        <IconButton
           className="chat-latest"
+          label={t("chat.latest")}
           style={{ bottom: lift + 12 }}
-          icon={<ArrowDown size="sm" />}
           onClick={() => {
             following.current = true;
             setBehind(false);
             body.current?.scrollTo({ top: body.current.scrollHeight, behavior: scrollMotion() });
           }}
         >
-          {t("chat.latest")}
-        </Button>
+          <ArrowDown size="sm" />
+        </IconButton>
       ) : null}
     </section>
   );

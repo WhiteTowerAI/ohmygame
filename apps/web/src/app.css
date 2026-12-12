@@ -3452,8 +3452,20 @@ a:not(:where(.markdown-content, .assistant-message, .user-message, .skill-markdo
   left: 50%;
   z-index: 4;
   transform: translateX(-50%);
+  border: 1px solid var(--color-border-strong);
+  border-radius: var(--radius-pill);
+  background: var(--color-surface-raised);
   box-shadow: var(--shadow-float);
   animation: chat-latest-in var(--duration-fast) var(--ease-out);
+}
+[data-appearance="light"] .agent-pane > .chat-latest {
+  background: var(--color-surface);
+}
+[data-appearance="light"] .agent-pane > .chat-latest:not(:disabled):hover {
+  background: var(--color-surface-raised);
+}
+[data-appearance="light"] .agent-pane > .chat-latest:not(:disabled):active {
+  background: color-mix(in srgb, var(--color-surface-raised) 95%, var(--color-text));
 }
 @keyframes chat-latest-in {
   from {
