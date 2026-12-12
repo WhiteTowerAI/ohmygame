@@ -265,6 +265,30 @@ const tabFromQuery = (): Tab | undefined => {
   return value === "discover" || value === "installed" || value === "mine" ? value : undefined;
 };
 
+/** Runs `plugin_update` for one installed plugin, asking for confirmation with its change summary when required. */
+async function runPluginUpdate(plugin: Installed, confirm: ReturnType<typeof useConfirm>[0]): Promise<boolean> {
+  let changes: Update | undefined;
+  try {
+    await engine.run("plugin_update", { name: plugin.name });
+  } catch (cause) {
+    if (!(cause instanceof ConfirmRequired)) throw cause;
+    changes = (cause.confirm.data as { updates: Update[] }).updates[0];
+  }
+  if (changes) {
+    const lines = [
+      ...(changes.secrets.length ? [t("plugins.updateKeys", { keys: changes.secrets.join(", ") })] : []),
+      ...Object.entries(changes.keyHosts).map(([key, hosts]) => t("plugins.updateKeyHosts", { key, hosts: hosts.join(", ") })),
+      ...(changes.programs.length ? [t("plugins.updateRuns", { programs: changes.programs.join(", ") })] : []),
+      ...(changes.uses.length ? [t("plugins.updateUses", { entries: changes.uses.join(", ") })] : []),
+      t("plugins.updateKeeps"),
+    ];
+    const description = lines.map((line) => <span key={line} className="plugin-update-line">{line}</span>);
+    if (!(await confirm({ title: t("plugins.updateTitle", { name: titleOf(plugin), from: changes.from, to: changes.to }), description, confirmLabel: t("plugins.update") }))) return false;
+    await engine.run("plugin_update", { name: plugin.name }, { yes: true });
+  }
+  return true;
+}
+
 export function Plugins({ selected }: { selected?: string }) {
   // What was read last shows at once (kept.ts) while it is read again.
   const [plugins, setPlugins] = useState(() => kept<Installed[]>("plugins"));
@@ -281,7 +305,9 @@ export function Plugins({ selected }: { selected?: string }) {
   const [query, setQuery] = useState("");
   const [viewing, setViewing] = useState<Viewing>();
   const [togglingPlugin, setTogglingPlugin] = useState<string>();
+  const [updatingPlugin, setUpdatingPlugin] = useState<string>();
   const [updatingAll, setUpdatingAll] = useState(false);
+  const [confirm, confirmDialog] = useConfirm();
   const { narrow } = useSidebarLayout();
   const local = isLocal();
 
@@ -378,6 +404,17 @@ export function Plugins({ selected }: { selected?: string }) {
     }
     await load();
     setUpdatingAll(false);
+  };
+  const updatePlugin = async (plugin: Installed) => {
+    setUpdatingPlugin(plugin.name);
+    setFailed(undefined);
+    try {
+      if (await runPluginUpdate(plugin, confirm)) await load();
+    } catch (cause) {
+      setFailed(failure(cause));
+    } finally {
+      setUpdatingPlugin(undefined);
+    }
   };
   const togglePlugin = async (name: string, enabled: boolean) => {
     setTogglingPlugin(name);
@@ -616,7 +653,17 @@ export function Plugins({ selected }: { selected?: string }) {
                         ) : null}
                       </span>
                     </button>
-                    {local && !plugin.builtIn ? (
+                    {local && plugin.update ? (
+                      <Button
+                        size="sm"
+                        variant="secondary"
+                        disabled={Boolean(updatingPlugin) || updatingAll}
+                        icon={updatingPlugin === plugin.name ? <Spinner size="sm" /> : undefined}
+                        onClick={() => void updatePlugin(plugin)}
+                      >
+                        {t("plugins.update")}
+                      </Button>
+                    ) : local && !plugin.builtIn ? (
                       <Switch
                         size="sm"
                         checked={!plugin.disabled}
@@ -868,6 +915,7 @@ export function Plugins({ selected }: { selected?: string }) {
         />
       ) : null}
       {sourcesOpen ? <PluginSourcesDialog onClose={() => setSourcesOpen(false)} onSaved={refresh} /> : null}
+      {confirmDialog}
     </PageFrame>
   );
 }
@@ -1272,26 +1320,7 @@ function PluginPage({ plugin, entries, projects, stars, local, inDiscover = fals
     setUpdating(true);
     setFailed(undefined);
     try {
-      let changes: Update | undefined;
-      try {
-        await engine.run("plugin_update", { name: plugin.name });
-      } catch (cause) {
-        if (!(cause instanceof ConfirmRequired)) throw cause;
-        changes = (cause.confirm.data as { updates: Update[] }).updates[0];
-      }
-      if (changes) {
-        const lines = [
-          ...(changes.secrets.length ? [t("plugins.updateKeys", { keys: changes.secrets.join(", ") })] : []),
-          ...Object.entries(changes.keyHosts).map(([key, hosts]) => t("plugins.updateKeyHosts", { key, hosts: hosts.join(", ") })),
-          ...(changes.programs.length ? [t("plugins.updateRuns", { programs: changes.programs.join(", ") })] : []),
-          ...(changes.uses.length ? [t("plugins.updateUses", { entries: changes.uses.join(", ") })] : []),
-          t("plugins.updateKeeps"),
-        ];
-        const description = lines.map((line) => <span key={line} className="plugin-update-line">{line}</span>);
-        if (!(await confirm({ title: t("plugins.updateTitle", { name: titleOf(plugin), from: changes.from, to: changes.to }), description, confirmLabel: t("plugins.update") }))) return;
-        await engine.run("plugin_update", { name: plugin.name }, { yes: true });
-      }
-      await onChanged();
+      if (await runPluginUpdate(plugin, confirm)) await onChanged();
     } catch (cause) {
       setFailed(failure(cause));
     } finally {

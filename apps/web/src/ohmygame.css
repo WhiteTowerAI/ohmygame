@@ -2078,8 +2078,10 @@
   background: var(--color-selected);
   color: var(--color-text);
 }
-.installed-plugin-row > .ui-button {
-  margin-inline-end: var(--space-1);
+.installed-plugin-row > .ui-button,
+.installed-plugin-row > .ui-switch {
+  flex: none;
+  margin-inline-end: var(--space-2);
 }
 .installed-plugin-open {
   display: flex;
