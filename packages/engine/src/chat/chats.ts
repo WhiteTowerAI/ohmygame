@@ -3,7 +3,7 @@
 // can answer the agent's questions. One agent process per chat, started when the chat is, stopped after a while
 // with nothing to do; the next message resumes the agent's own session.
 import { isOwnModel } from "../gateway/module.ts";
-import { OHMYGAME_PROVIDER, readHiddenModels } from "../providers/custom.ts";
+import { OHMYGAME_PROVIDER, readDisabledProviders, readHiddenModels } from "../providers/custom.ts";
 import { randomBytes } from "node:crypto";
 import { readdirSync, readFileSync, realpathSync, rmSync, statSync } from "node:fs";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
@@ -722,9 +722,12 @@ export class Chats {
       // Another model has levels of its own: it starts at its own unless the message says one.
       if (chat.meta.effort && message.effort === undefined) message = { ...message, effort: "default" };
     }
-    if (this.#drivers[chat.meta.agent]?.providerKeys && chat.meta.model?.includes("/")) {
+    if (chat.meta.model?.includes("/")) {
       const owner = chat.meta.model.slice(0, chat.meta.model.indexOf("/"));
-      if (disabledProviderOwners(this.#context.home, "pi").has(owner)) {
+      if (
+        (this.#drivers[chat.meta.agent]?.providerKeys && disabledProviderOwners(this.#context.home, "pi").has(owner)) ||
+        (owner === OHMYGAME_PROVIDER && readDisabledProviders(this.#context.home).has(OHMYGAME_PROVIDER))
+      ) {
         throw new EngineError("invalid_input", `Provider ${owner} is disabled in Settings › Providers. Enable it or choose another model.`);
       }
     }

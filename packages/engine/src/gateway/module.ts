@@ -19,7 +19,7 @@ import { EngineError } from "../core/errors.ts";
 import { netFetch } from "../core/network.ts";
 import { Secret } from "../core/secrets.ts";
 import { readStored, writeStored } from "../core/stored.ts";
-import { OHMYGAME_PROVIDER, piProvider, setPiProvider } from "../providers/custom.ts";
+import { OHMYGAME_PROVIDER, piProvider, readDisabledProviders, setPiProvider } from "../providers/custom.ts";
 
 /** Where the gateway answers on the engine's address. */
 export const GATEWAY_PATH = "/gateway";
@@ -160,7 +160,7 @@ function readSyncedModels(home: string): RelayModel[] {
  * Claude Code takes Anthropic Messages models, Codex takes OpenAI Responses models.
  */
 export function ownModels(home: string | undefined, family: "anthropic" | "openai"): ChatModel[] {
-  if (!home) return [];
+  if (!home || readDisabledProviders(home).has(OHMYGAME_PROVIDER)) return [];
   return readSyncedModels(home)
     .filter((model) => (family === "anthropic" ? supportsAnthropic(model) : supportsOpenAIResponses(model)))
     .map((model) => ({ id: `${OWN_MODEL_PREFIX}${model.id}`, title: model.id, description: "OhMyGame" }));

@@ -108,8 +108,22 @@ describe("with plugins", () => {
     expect(JSON.parse(readFileSync(path.join(game, "ohmygame.json"), "utf8")).gen).toEqual({ image: "pics/sketch", audio: "pics/beep" });
     await client().run("project_models", { clear: true });
 
-    // Turned off, Codex Image isn't a model at all.
+    // `off` turns off default generation (globally or per-project), while explicit --model and project overrides still work.
+    await client().run("config_set", { key: "gen.image", value: "off" });
+    expect((await client().run("models", { media: "image" })).text).toBe("image: (off)\n  codex/codex-image  Codex Image\n  pics/sketch\n  pics/paint");
+    expect((await client().run("models", { media: "image" })).data).toMatchObject({ media: [{ media: "image", off: true, computer: "off" }] });
+    await expect(client().run("gen_image", { prompt: "a ship" })).rejects.toMatchObject({ body: { code: "unavailable", message: expect.stringContaining("gen.image is off") } });
+    expect((await client().run("gen_image", { prompt: "a ship", model: "pics/sketch" })).data).toMatchObject({ model: "pics/sketch" });
+    await client().run("project_models", { media: "image", model: "pics/paint" });
+    expect((await client().run("gen_image", { prompt: "a ship" })).data).toMatchObject({ model: "pics/paint" });
+    expect((await client().run("models", { media: "image" })).data).toMatchObject({ media: [{ media: "image", project: "pics/paint", computer: "off" }] });
     await client().run("config_unset", { key: "gen.image" });
+    await client().run("project_models", { media: "image", model: "off" });
+    expect((await client().run("models", { media: "image" })).text).toBe("image: (off for this project)\n  codex/codex-image  Codex Image\n  pics/sketch\n  pics/paint");
+    await expect(client().run("gen_image", { prompt: "a ship" })).rejects.toMatchObject({ body: { code: "unavailable", message: expect.stringContaining("ohmygame.json is off") } });
+    await client().run("project_models", { clear: true });
+
+    // Turned off, Codex Image isn't a model at all.
     await client().run("config_set", { key: "gen.codex-image", value: "off" });
     expect((await client().run("models", { media: "image" })).text).toBe("image:\n  pics/sketch  (default)\n  pics/paint");
     await client().run("config_unset", { key: "gen.codex-image" });

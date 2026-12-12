@@ -189,27 +189,37 @@ function ProviderList() {
         {/* As OhMyGame's, a kind shows once some model makes it. */}
         {MEDIA.filter((media) => models?.[media]?.length || config.value(`gen.${media}`)).map((media) => {
           const list = models?.[media] ?? [];
-          const current = config.value(`gen.${media}`);
-          const automatic = list.find((model) => model.default);
+          const rawCurrent = config.value(`gen.${media}`);
+          const current = rawCurrent?.trim().toLowerCase() === "off" ? "off" : (rawCurrent ?? "");
+          const automatic = list.find((model) => model.default) ?? list[0];
           const options = [
             automatic
               ? { value: "", label: t("settings.automaticModel", { model: automatic.label ?? automatic.name }), icon: mark(automatic) }
               : { value: "", label: t("settings.automatic") },
+            { value: "off", label: t("settings.mediaOff") },
             ...list.map((model) => {
               const from = providers?.find((each) => each.id === model.name.split("/")[0] || each.plugin === model.name.split("/")[0]);
               return { value: model.name, label: model.label ?? model.name, description: from && nameOf(from), icon: mark(model) };
             }),
             // Set to one this page doesn't list (the app's, or a plugin since removed): still shown.
-            ...(current && !list.some((model) => model.name === current) ? [{ value: current, label: current }] : []),
+            ...(current && current !== "off" && !list.some((model) => model.name === current) ? [{ value: current, label: current }] : []),
           ];
           return (
             <Row key={media} compact title={t(`settings.media.${media}`)}>
-              <Select size="sm" label={t(`settings.media.${media}`)} value={current ?? ""} options={options} disabled={!models || (!list.length && !current)} onChange={(next) => void config.change(`gen.${media}`, next)} />
+              <Select size="sm" label={t(`settings.media.${media}`)} value={current} options={options} disabled={!models || (!list.length && !current)} onChange={(next) => void config.change(`gen.${media}`, next)} />
             </Row>
           );
         })}
       </Group>
   ) : null;
+  const toggleProvider = async (providerId: string, enabled: boolean) => {
+    try {
+      await engine.run("provider_enable", { provider: providerId, enabled });
+      await load();
+    } catch (cause) {
+      setFailed(failure(cause));
+    }
+  };
   // What OhMyGame brings without a key: the account's models, and Codex Image with Codex.
   const ownRow = own && (shown === "all" || shown === "language" || (shown === "added" && own.signedIn)) && found("OhMyGame");
   const codexRow = codexImage !== undefined && (shown === "all" || shown === "image" || (shown === "added" && codexImage)) && found("Codex Image");
@@ -217,7 +227,7 @@ function ProviderList() {
     ownRow || codexRow ? (
       <section className="settings-group" aria-label="OhMyGame">
         <div className="settings-card">
-          {ownRow ? <OwnModelsRow own={own} /> : null}
+          {ownRow ? <OwnModelsRow own={own} onToggle={local && own.signedIn ? (on) => void toggleProvider("ohmygame", on) : undefined} /> : null}
           {codexRow ? (
             <CodexImageRow
               on={codexImage}
@@ -231,14 +241,6 @@ function ProviderList() {
         </div>
       </section>
     ) : null;
-  const toggleProvider = async (providerId: string, enabled: boolean) => {
-    try {
-      await engine.run("provider_enable", { provider: providerId, enabled });
-      await load();
-    } catch (cause) {
-      setFailed(failure(cause));
-    }
-  };
   const toggleAgent = async (name: string, enabled: boolean) => {
     setTogglingAgent(name);
     try {
@@ -332,10 +334,11 @@ function ProviderList() {
 /** OhMyGame's own models, from the account signed in: no key, only signing in. */
 interface OwnModels {
   signedIn: boolean;
+  enabled?: boolean;
   models: string[];
 }
 
-function OwnModelsRow({ own }: { own: OwnModels }) {
+function OwnModelsRow({ own, onToggle }: { own: OwnModels; onToggle?: (enabled: boolean) => void }) {
   // The account's subscription plan and remaining included usage, when the cloud reports it.
   const [sub, setSub] = useState<AccountSubscription>();
   useEffect(() => {
@@ -349,16 +352,18 @@ function OwnModelsRow({ own }: { own: OwnModels }) {
       live = false;
     };
   }, [own.signedIn]);
+  const enabled = own.enabled !== false;
   const remaining = sub?.current && sub.quota ? Math.max(sub.quota.total - sub.quota.used, 0) : undefined;
-  const meta = !own.signedIn
+  const baseMeta = !own.signedIn
     ? t("settings.ownSignIn")
     : sub?.current
       ? [sub.current.plan_name, ...(own.models.length ? [t("settings.ownModels", { count: own.models.length })] : []), ...(remaining !== undefined ? [t("settings.ownBalance", { amount: money(remaining) })] : [])].join(" · ")
       : own.models.length
         ? t("settings.ownModels", { count: own.models.length })
         : t("settings.ownModelsNone");
+  const meta = own.signedIn && !enabled ? [baseMeta, t("settings.providerDisabled")].join(" · ") : baseMeta;
   return (
-    <div className="settings-row settings-provider-row">
+    <div className={`settings-row settings-provider-row${own.signedIn && !enabled ? " is-disabled" : ""}`}>
       <span className="settings-row-icon">
         <span className="settings-mark is-color" aria-hidden="true">
           <BrandLogo size={20} />
@@ -372,15 +377,18 @@ function OwnModelsRow({ own }: { own: OwnModels }) {
       </div>
       <div className="settings-row-control">
         {own.signedIn ? (
-          sub?.current || own.models.length ? (
-            <Button size="sm" variant="ghost" onClick={() => navigate("/settings/account")}>
-              {t("settings.account.manage")}
-            </Button>
-          ) : (
-            <Button size="sm" variant="secondary" onClick={() => navigate("/settings/account")}>
-              {t("settings.account.viewPlans")}
-            </Button>
-          )
+          <>
+            {onToggle ? <Switch checked={enabled} label={t("settings.providerEnableName", { name: "OhMyGame" })} onChange={onToggle} /> : null}
+            {sub?.current || own.models.length ? (
+              <Button size="sm" variant="ghost" onClick={() => navigate("/settings/account")}>
+                {t("settings.account.manage")}
+              </Button>
+            ) : (
+              <Button size="sm" variant="secondary" onClick={() => navigate("/settings/account")}>
+                {t("settings.account.viewPlans")}
+              </Button>
+            )}
+          </>
         ) : (
           <Button size="sm" onClick={openSignIn}>
             {t("sidebar.signIn")}

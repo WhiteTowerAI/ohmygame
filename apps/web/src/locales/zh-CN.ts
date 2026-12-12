@@ -600,6 +600,7 @@ const zhCN: typeof en = {
     models: "默认模型",
     automatic: "自动",
     automaticModel: "自动 · {{model}}",
+    mediaOff: "不使用",
     media: {
       image: "图片",
       video: "视频",

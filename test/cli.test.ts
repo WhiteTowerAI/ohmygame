@@ -2304,6 +2304,11 @@ describe("generating", () => {
     expect(models.stdout).toMatch(/^  codex\/codex-image  Codex Image  \(default\)$/m);
     expect(models.stdout).not.toContain("codex-cli/");
     expect(withCodex("gen", "image", "a ship", "--model", "codex/codex-image")).toMatchObject({ stderr: "", stdout: expect.stringMatching(/^Drew it with Codex Image:\n\.ohmygame\/media\/codex\/codex-.+\.png: 1 × 1 PNG, transparent background\.$/) });
+    expect(withCodex("project", "models", "image", "off")).toMatchObject({ code: 0, stdout: expect.stringMatching(/^image: off$/m) });
+    expect(withCodex("models", "image").stdout).toContain("image: (off for this project)");
+    expect(withCodex("gen", "image", "a ship")).toMatchObject({ code: 3, stderr: expect.stringContaining("Image generation is turned off") });
+    expect(withCodex("gen", "image", "a ship", "--model", "codex/codex-image").code).toBe(0);
+    expect(withCodex("project", "models", "image", "--clear").code).toBe(0);
 
     // The canvas: Next writes it and runs its nodes.
     const edits = [

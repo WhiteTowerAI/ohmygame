@@ -599,6 +599,7 @@ export default {
     models: "Default models",
     automatic: "Automatic",
     automaticModel: "Automatic · {{model}}",
+    mediaOff: "Don't use",
     media: {
       image: "Image",
       video: "Video",

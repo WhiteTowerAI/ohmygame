@@ -23,6 +23,10 @@ import { readHiddenModels } from "../providers/custom.ts";
 
 export const GEN_MEDIA = ["image", "video", "3d", "audio"] as const;
 export type GenMedia = (typeof GEN_MEDIA)[number];
+/** Reserved value for `gen.<media>` (and project `gen.<media>`) that turns off default generation. */
+export const MEDIA_OFF = "off";
+const isMediaOff = (value: string | undefined) => value?.trim().toLowerCase() === MEDIA_OFF;
+const MEDIA_TITLE: Record<GenMedia, string> = { image: "Image", video: "Video", "3d": "3D", audio: "Audio" };
 
 export interface Model {
   /** What --model takes. */
@@ -129,6 +133,11 @@ interface Choice {
 
 /** Which entry runs `model` (or the default set) for `media`, from `ours`, the models there are. */
 function choose(catalog: EntryCatalog, ours: Model[], media: GenMedia, model: string | undefined, set: Chosen | undefined): Choice {
+  if (!model && isMediaOff(set?.name)) {
+    const where = set!.project ? "Project Settings → Models" : "Settings → Providers";
+    const next = set!.project ? `omg project models ${media} --clear` : `omg config unset gen.${media}`;
+    throw new EngineError("unavailable", `${MEDIA_TITLE[media]} generation is turned off (${set!.from} is off). Choose a model in ${where} or pass --model.`, { next });
+  }
   const named = model ?? set?.name;
   const asked = named && own(named);
   const pick = (found: Model): Choice => {
@@ -555,15 +564,23 @@ export function generateModule(options: GenerateOptions = {}): EngineModule {
           const hidden = value.all ? readHiddenModels(home) : undefined;
           for (const media of value.media ? [value.media] : GEN_MEDIA) {
             const set = await chosenDefault(config, media, context.cwd);
-            const models = listed(media, Boolean(value.all)).map((model) => ({ ...model, node: nodeModel(model.name), default: !!set && model.name === own(set.name), ...(hidden?.has(model.name) ? { hidden: true } : {}) }));
+            const off = isMediaOff(set?.name);
+            const models = listed(media, Boolean(value.all)).map((model) => ({ ...model, node: nodeModel(model.name), default: !off && !!set && model.name === own(set.name), ...(hidden?.has(model.name) ? { hidden: true } : {}) }));
             if (!set && models.find((model) => !("hidden" in model))) models.find((model) => !("hidden" in model))!.default = true;
             // What it would be without the project's: for "this computer's" in a project's settings.
-            const computer = set?.project ? (config.get(`gen.${media}` as ConfigKey).value ?? models[0]?.name) : models.find((model) => model.default)?.name;
-            lists.push({ media, models, ...(set?.project ? { project: set.name } : {}), ...(computer ? { computer: own(computer) } : {}) });
+            const computerValue = config.get(`gen.${media}` as ConfigKey).value;
+            const computer = isMediaOff(computerValue) ? MEDIA_OFF : set?.project ? (computerValue ?? models.find((model) => !("hidden" in model))?.name) : off ? MEDIA_OFF : models.find((model) => model.default)?.name;
+            lists.push({
+              media,
+              models,
+              ...(off ? { off: true } : {}),
+              ...(set?.project ? { project: isMediaOff(set.name) ? MEDIA_OFF : set.name } : {}),
+              ...(computer ? { computer: computer === MEDIA_OFF ? MEDIA_OFF : own(computer) } : {}),
+            });
           }
           const text = lists
-            .map(({ media, models, project }) =>
-              [`${media}:`, ...(models.length ? models.map((model) => `  ${model.name}${model.label ? `  ${model.label}` : ""}${model.default ? (project ? "  (this project's default)" : "  (default)") : ""}`) : ["  none"])].join("\n"),
+            .map(({ media, models, project, off }) =>
+              [`${media}:${off ? ` (${project ? "off for this project" : "off"})` : ""}`, ...(models.length ? models.map((model) => `  ${model.name}${model.label ? `  ${model.label}` : ""}${model.default ? (project ? "  (this project's default)" : "  (default)") : ""}`) : ["  none"])].join("\n"),
             )
             .join("\n");
           return { text, data: { media: lists, ...(codex() ? { codexImage: codexOn() } : {}) } };
@@ -574,13 +591,13 @@ export function generateModule(options: GenerateOptions = {}): EngineModule {
         command: ["project", "models"],
         agents: false,
         summary: "Choose the models `omg gen` uses in this project",
-        description: `A project's own default for a kind of media, over this computer's (gen.<media>), kept in ${PROJECT_FILE} so it goes with the project. \`omg project models image openai/gpt-image-2\` sets one, \`--clear\` goes back to this computer's (all kinds when no media is named), and with nothing given it lists them. --model on \`omg gen\` still wins.`,
+        description: `A project's own default for a kind of media, over this computer's (gen.<media>), kept in ${PROJECT_FILE} so it goes with the project. \`omg project models image openai/gpt-image-2\` sets one, \`omg project models image off\` turns default generation off for this project, \`--clear\` goes back to this computer's (all kinds when no media is named), and with nothing given it lists them. --model on \`omg gen\` still wins.`,
         risk: "write",
         scope: "project",
         positional: ["media", "model"],
         input: Type.Object({
           media: Type.Optional(Type.Union(GEN_MEDIA.map((media) => Type.Literal(media)), { description: "The kind of media" })),
-          model: Type.Optional(Type.String({ minLength: 1, description: "The model, as `omg models <media>` names it" })),
+          model: Type.Optional(Type.String({ minLength: 1, description: "The model, as `omg models <media>` names it, or `off` to turn default generation off" })),
           clear: Type.Optional(Type.Boolean({ description: "Go back to this computer's default" })),
         }),
         async run(input, context) {
@@ -589,8 +606,8 @@ export function generateModule(options: GenerateOptions = {}): EngineModule {
           if (input.model && !input.media) throw new EngineError("invalid_input", "Name the kind of media before the model: `omg project models image <model>`.");
           if (input.model && input.clear) throw new EngineError("invalid_input", "Give a model or --clear, not both.");
           if (input.model || input.clear) {
-            // Checked before it's kept: a default that isn't a model fails every generation later.
-            const name = input.model ? choose(catalog, listed(input.media!), input.media!, input.model, undefined).model : undefined;
+            // Checked before it's kept: a default that isn't a model (or `off`) fails every generation later.
+            const name = input.model ? (isMediaOff(input.model) ? MEDIA_OFF : choose(catalog, listed(input.media!), input.media!, input.model, undefined).model) : undefined;
             await changeSettings(root, (settings) => {
               const gen = settings.gen && typeof settings.gen === "object" && !Array.isArray(settings.gen) ? { ...(settings.gen as Record<string, unknown>) } : {};
               for (const media of input.media ? [input.media] : GEN_MEDIA) delete gen[media];
@@ -603,7 +620,8 @@ export function generateModule(options: GenerateOptions = {}): EngineModule {
           }
           const chosen = await projectDefaults(root);
           const lines = GEN_MEDIA.map((media) => {
-            const computer = config.get(`gen.${media}` as ConfigKey).value ?? listed(media)[0]?.name;
+            const computerValue = config.get(`gen.${media}` as ConfigKey).value;
+            const computer = isMediaOff(computerValue) ? MEDIA_OFF : (computerValue ?? listed(media)[0]?.name);
             return `${media}: ${chosen[media] ?? `this computer's${computer ? ` (${computer})` : ""}`}`;
           });
           return { text: lines.join("\n"), data: { root, models: chosen } };
