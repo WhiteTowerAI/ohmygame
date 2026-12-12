@@ -86,6 +86,10 @@ interface ModelProvider {
   canBaseUrl?: boolean;
   /** Pi's provider: its language models are `<pi>/<model>`. */
   pi?: string;
+  /** Default wire API for a built-in Pi language provider. */
+  piApi?: Api;
+  /** User-added extra models for a built-in Pi language provider. */
+  extraModels?: { models: string[]; modelConfigs?: Record<string, CustomModelConfig> };
   plugin?: string;
   pluginKey?: string;
   /** One added by its address (`omg provider add`). */
@@ -513,6 +517,7 @@ export function ProviderDetail({ id, plugin, embedded = false, fallback, onChang
   const [from, setFrom] = useState<PluginRow>();
   const [failed, setFailed] = useState<string>();
   const [editingCustom, setEditingCustom] = useState(false);
+  const [addingBuiltInModels, setAddingBuiltInModels] = useState(false);
   const [configuringModel, setConfiguringModel] = useState<string>();
   const [refreshing, setRefreshing] = useState(false);
   const load = useCallback(async () => {
@@ -562,7 +567,7 @@ export function ProviderDetail({ id, plugin, embedded = false, fallback, onChang
     }
   };
   const refreshModels = async () => {
-    if (!provider.custom) return;
+    if (!provider.custom && !provider.pi) return;
     setRefreshing(true);
     try {
       const result = (await engine.run("provider_fetch_models", { provider: provider.id, refresh: true })).data as { added?: string[] };
@@ -585,6 +590,9 @@ export function ProviderDetail({ id, plugin, embedded = false, fallback, onChang
   };
   const kinds = provider.kinds.filter((kind) => kind === "language" || media[kind]?.length || !provider.set);
   const customLanguage = Boolean(provider.custom && provider.custom.api !== "openai-images");
+  const builtInLanguage = Boolean(provider.pi && !provider.custom);
+  const extraModelSet = builtInLanguage && provider.extraModels?.models.length ? new Set(provider.extraModels.models) : undefined;
+  const activeModelConfigs = customLanguage ? provider.custom?.modelConfigs : builtInLanguage ? provider.extraModels?.modelConfigs : undefined;
   return (
     <div className="settings-provider-detail">
       {editingCustom && provider.custom ? (
@@ -597,11 +605,22 @@ export function ProviderDetail({ id, plugin, embedded = false, fallback, onChang
           }}
         />
       ) : null}
-      {configuringModel && provider.custom && customLanguage ? (
+      {addingBuiltInModels && builtInLanguage ? (
+        <BuiltInModelsDialog
+          provider={provider}
+          existingBuiltIn={new Set((language ?? []).map((model) => model.name.slice(model.name.indexOf("/") + 1)).filter((modelId) => !extraModelSet?.has(modelId)))}
+          onClose={() => setAddingBuiltInModels(false)}
+          onSaved={async () => {
+            setAddingBuiltInModels(false);
+            await changed();
+          }}
+        />
+      ) : null}
+      {configuringModel && (customLanguage || (builtInLanguage && extraModelSet?.has(configuringModel))) ? (
         <CustomModelDialog
           provider={provider}
           model={configuringModel}
-          config={provider.custom.modelConfigs?.[configuringModel]}
+          config={activeModelConfigs?.[configuringModel]}
           onClose={() => setConfiguringModel(undefined)}
           onSaved={async () => {
             setConfiguringModel(undefined);
@@ -694,10 +713,17 @@ export function ProviderDetail({ id, plugin, embedded = false, fallback, onChang
         title={t("settings.providerModelsTitle")}
         bare
         actions={
-          provider.custom && local ? (
-            <Button size="sm" variant="ghost" icon={<RefreshCw size="sm" />} disabled={refreshing} onClick={() => void refreshModels()}>
-              {t("settings.providerRefreshModels")}
-            </Button>
+          local && (provider.custom || (builtInLanguage && configured && provider.enabled)) ? (
+            <>
+              {builtInLanguage ? (
+                <Button size="sm" variant="ghost" icon={<Plus size="sm" />} onClick={() => setAddingBuiltInModels(true)}>
+                  {t("settings.providerAddModel")}
+                </Button>
+              ) : null}
+              <Button size="sm" variant="ghost" icon={<RefreshCw size="sm" />} disabled={refreshing} onClick={() => void refreshModels()}>
+                {t("settings.providerRefreshModels")}
+              </Button>
+            </>
           ) : undefined
         }
       >
@@ -716,10 +742,11 @@ export function ProviderDetail({ id, plugin, embedded = false, fallback, onChang
             disabled={!provider.enabled && configured}
             current={kind === "language" ? undefined : config.value(`gen.${kind}`)}
             hiddenModels={hiddenModels}
-            customConfigs={kind === "language" && customLanguage ? provider.custom?.modelConfigs : undefined}
+            customConfigs={kind === "language" ? activeModelConfigs : undefined}
+            configurableIds={kind === "language" && builtInLanguage ? extraModelSet : undefined}
             onDefault={kind === "language" || !local ? undefined : (model) => void config.change(`gen.${kind}`, model).then(load)}
             onVisibility={local ? updateVisibility : undefined}
-            onConfigure={kind === "language" && customLanguage && local ? setConfiguringModel : undefined}
+            onConfigure={kind === "language" && (customLanguage || Boolean(extraModelSet?.size)) && local ? setConfiguringModel : undefined}
           />
         ))}
       </Group>
@@ -754,6 +781,7 @@ function ModelList({
   current,
   hiddenModels,
   customConfigs,
+  configurableIds,
   onDefault,
   onVisibility,
   onConfigure,
@@ -765,6 +793,7 @@ function ModelList({
   current?: string;
   hiddenModels: Set<string>;
   customConfigs?: Record<string, CustomModelConfig>;
+  configurableIds?: ReadonlySet<string>;
   onDefault?: (model: string) => void;
   onVisibility?: (hide: string[], show: string[]) => Promise<void>;
   onConfigure?: (modelId: string) => void;
@@ -882,7 +911,7 @@ function ModelList({
                     label={t("settings.providerShowModel", { name: model.label ?? id })}
                     onChange={(checked) => void change(checked ? [] : [model.name], checked ? [model.name] : [])}
                   />
-                ) : onConfigure ? (
+                ) : onConfigure && (!configurableIds || configurableIds.has(id)) ? (
                   <IconButton size="sm" label={t("settings.providerModelConfigure", { name: model.label ?? id })} onClick={() => onConfigure(id)}>
                     <SlidersHorizontal size="sm" />
                   </IconButton>
@@ -1130,7 +1159,166 @@ function parseTokenField(raw: string, min: number, max: number): number | "inval
   return parsed >= min && parsed <= max ? parsed : "invalid";
 }
 
-/** Configure per-model capabilities (reasoning depth, thinking format, vision, context & output limits) for a custom language provider. */
+/** Add or manage extra models on a built-in language provider (e.g. newly released models not yet in Pi's catalog). */
+function BuiltInModelsDialog({
+  provider,
+  existingBuiltIn,
+  onClose,
+  onSaved,
+}: {
+  provider: ModelProvider;
+  existingBuiltIn: ReadonlySet<string>;
+  onClose: () => void;
+  onSaved: () => Promise<void>;
+}) {
+  const form = useId();
+  const initial = provider.extraModels?.models ?? [];
+  const [known, setKnown] = useState<string[]>(initial);
+  const [selected, setSelected] = useState<Set<string>>(() => new Set(initial));
+  const [fetchedConfigs, setFetchedConfigs] = useState<Record<string, CustomModelConfig>>();
+  const [extraModel, setExtraModel] = useState("");
+  const [search, setSearch] = useState("");
+  const [fetching, setFetching] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [failed, setFailed] = useState<string>();
+
+  const addManual = () => {
+    const ids = extraModel
+      .split(/[\s,]+/)
+      .map((each) => each.trim())
+      .filter(Boolean);
+    if (!ids.length) return;
+    setKnown((prev) => [...new Set([...ids, ...prev])]);
+    setSelected((prev) => {
+      const next = new Set(prev);
+      for (const id of ids) next.add(id);
+      return next;
+    });
+    setExtraModel("");
+  };
+
+  const fetchAvailable = async () => {
+    setFetching(true);
+    setFailed(undefined);
+    try {
+      const result = (await engine.run("provider_fetch_models", { provider: provider.id })).data as {
+        models: string[];
+        modelConfigs?: Record<string, CustomModelConfig>;
+      };
+      const novel = result.models.filter((id) => !existingBuiltIn.has(id));
+      const pool = novel.length ? novel : result.models;
+      setKnown((prev) => [...new Set([...prev, ...pool])]);
+      if (result.modelConfigs) setFetchedConfigs((prev) => ({ ...prev, ...result.modelConfigs }));
+    } catch (cause) {
+      setFailed(failure(cause));
+    } finally {
+      setFetching(false);
+    }
+  };
+
+  const submit = async (event: FormEvent) => {
+    event.preventDefault();
+    const pending = extraModel
+      .split(/[\s,]+/)
+      .map((each) => each.trim())
+      .filter(Boolean);
+    const nextModels = [...new Set([...selected, ...pending])];
+    setBusy(true);
+    setFailed(undefined);
+    try {
+      await engine.run("provider_update", {
+        provider: provider.id,
+        models: nextModels,
+        ...(fetchedConfigs && Object.keys(fetchedConfigs).length ? { modelConfigs: fetchedConfigs } : {}),
+      });
+      await onSaved();
+    } catch (cause) {
+      setFailed(failure(cause));
+      setBusy(false);
+    }
+  };
+
+  const needle = search.trim().toLowerCase();
+  const shown = known.filter((id) => !needle || id.toLowerCase().includes(needle));
+  const title = nameOf(provider);
+
+  return (
+    <Dialog
+      open
+      onClose={onClose}
+      size="md"
+      title={t("settings.providerAddModelTitle", { name: title })}
+      footer={
+        <>
+          <Button variant="ghost" disabled={busy} onClick={onClose}>
+            {t("common.cancel")}
+          </Button>
+          <Button variant="primary" type="submit" form={form} disabled={busy}>
+            {t("common.save")}
+          </Button>
+        </>
+      }
+    >
+      <form id={form} className="provider-key-form" onSubmit={(event) => void submit(event)}>
+        <p className="ui-field-hint">{t("settings.providerAddModelHint", { name: title })}</p>
+        <div className="ui-field">
+          <div className="provider-fetch-head">
+            <span className="ui-field-label">{t("settings.providerModels")}</span>
+            <Button size="sm" variant="ghost" icon={<RefreshCw size="sm" />} disabled={busy || fetching} onClick={() => void fetchAvailable()}>
+              {fetching ? t("settings.providerFetchingModels") : t("settings.providerFetchModels")}
+            </Button>
+          </div>
+          <div className="provider-fetch-extra">
+            <Input
+              size="sm"
+              data-modal-initial-focus=""
+              value={extraModel}
+              onChange={(event) => setExtraModel(event.target.value)}
+              onKeyDown={(event) => {
+                if (event.key === "Enter" && !isComposing(event)) {
+                  event.preventDefault();
+                  addManual();
+                }
+              }}
+              placeholder={t("settings.providerAddModelPlaceholder")}
+              spellCheck={false}
+              disabled={busy}
+            />
+            <Button size="sm" icon={<Plus size="sm" />} disabled={busy || !extraModel.trim()} onClick={addManual}>
+              {t("settings.providerCustomAdd")}
+            </Button>
+          </div>
+          {known.length > 0 ? (
+            <div className="provider-fetch-picker">
+              {known.length > 8 ? <SearchInput size="sm" value={search} onChange={setSearch} placeholder={t("settings.providerSearchModels")} label={t("settings.providerSearchModels")} /> : null}
+              <div className="provider-fetch-list" role="group" aria-label={t("settings.providerModels")}>
+                {shown.map((modelId) => (
+                  <div key={modelId} className="provider-fetch-item">
+                    <Checkbox
+                      checked={selected.has(modelId)}
+                      label={modelId}
+                      onChange={(checked) =>
+                        setSelected((prev) => {
+                          const next = new Set(prev);
+                          if (checked) next.add(modelId);
+                          else next.delete(modelId);
+                          return next;
+                        })
+                      }
+                    />
+                  </div>
+                ))}
+              </div>
+            </div>
+          ) : null}
+          {failed ? <Alert tone="danger" title={failed} /> : null}
+        </div>
+      </form>
+    </Dialog>
+  );
+}
+
+/** Configure per-model capabilities (reasoning depth, thinking format, vision, context & output limits) for a custom or built-in extra language model. */
 function CustomModelDialog({
   provider,
   model,
@@ -1144,7 +1332,7 @@ function CustomModelDialog({
   onClose: () => void;
   onSaved: () => Promise<void>;
 }) {
-  const isOpenAiCompletions = provider.custom?.api === "openai-completions";
+  const isOpenAiCompletions = (provider.custom?.api ?? provider.piApi) === "openai-completions";
   const reasoningHintId = useId();
   const visionHintId = useId();
   const initialName = config?.name ?? "";

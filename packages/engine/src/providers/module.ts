@@ -10,9 +10,12 @@ import { bundledPlugins } from "../plugins/bundled.ts";
 import { type Words, wordsIn } from "../plugins/manifest.ts";
 import { Secret } from "../core/secrets.ts";
 import { parseStored, refuseUnreadable, stringsOf } from "../core/stored.ts";
+import { refreshPiCatalog } from "../chat/pi.ts";
 import {
+  type BuiltInExtraModels,
   CUSTOM_APIS,
   CUSTOM_THINKING_LEVELS,
+  type CustomApi,
   type CustomModelConfig,
   type CustomProvider,
   cleanModelConfig,
@@ -21,6 +24,7 @@ import {
   imageEntry,
   isImageApi,
   keyVariable,
+  lookupModelsDev,
   mergeModelConfigs,
   OHMYGAME_PROVIDER,
   piProvider,
@@ -41,31 +45,31 @@ export interface ProviderSpec {
   kinds: ProviderKind[];
   /** Where people make a key. */
   keyUrl: string;
-  /** Pi's provider and the environment variable it reads the key from. */
-  pi?: { provider: string; env: string };
+  /** Pi's provider, key env var, wire API, and default Base URL for model discovery and extra models. */
+  pi?: { provider: string; env: string; api: CustomApi; defaultUrl: string };
   /** The plugin that makes its media, and which of its secrets is this key. */
   plugin?: { name: string; secret: string; kinds: ProviderKind[] };
 }
 
 /** The list Settings shows, in its order: the ones most people have first. */
 export const PROVIDERS: ProviderSpec[] = [
-  { id: "openai", title: "OpenAI", kinds: ["language", "image"], keyUrl: "https://platform.openai.com/api-keys", pi: { provider: "openai", env: "OPENAI_API_KEY" }, plugin: { name: "openai", secret: "apiKey", kinds: ["image"] } },
-  { id: "anthropic", title: "Anthropic", kinds: ["language"], keyUrl: "https://console.anthropic.com/settings/keys", pi: { provider: "anthropic", env: "ANTHROPIC_API_KEY" } },
-  { id: "google", title: "Google Gemini", kinds: ["language", "image"], keyUrl: "https://aistudio.google.com/apikey", pi: { provider: "google", env: "GEMINI_API_KEY" }, plugin: { name: "gemini", secret: "apiKey", kinds: ["image"] } },
-  { id: "openrouter", title: "OpenRouter", kinds: ["language", "image", "video"], keyUrl: "https://openrouter.ai/settings/keys", pi: { provider: "openrouter", env: "OPENROUTER_API_KEY" }, plugin: { name: "openrouter", secret: "apiKey", kinds: ["image", "video"] } },
-  { id: "deepseek", title: "DeepSeek", kinds: ["language"], keyUrl: "https://platform.deepseek.com/api_keys", pi: { provider: "deepseek", env: "DEEPSEEK_API_KEY" } },
+  { id: "openai", title: "OpenAI", kinds: ["language", "image"], keyUrl: "https://platform.openai.com/api-keys", pi: { provider: "openai", env: "OPENAI_API_KEY", api: "openai-responses", defaultUrl: "https://api.openai.com/v1" }, plugin: { name: "openai", secret: "apiKey", kinds: ["image"] } },
+  { id: "anthropic", title: "Anthropic", kinds: ["language"], keyUrl: "https://console.anthropic.com/settings/keys", pi: { provider: "anthropic", env: "ANTHROPIC_API_KEY", api: "anthropic-messages", defaultUrl: "https://api.anthropic.com/v1" } },
+  { id: "google", title: "Google Gemini", kinds: ["language", "image"], keyUrl: "https://aistudio.google.com/apikey", pi: { provider: "google", env: "GEMINI_API_KEY", api: "google-generative-ai", defaultUrl: "https://generativelanguage.googleapis.com/v1beta" }, plugin: { name: "gemini", secret: "apiKey", kinds: ["image"] } },
+  { id: "openrouter", title: "OpenRouter", kinds: ["language", "image", "video"], keyUrl: "https://openrouter.ai/settings/keys", pi: { provider: "openrouter", env: "OPENROUTER_API_KEY", api: "openai-completions", defaultUrl: "https://openrouter.ai/api/v1" }, plugin: { name: "openrouter", secret: "apiKey", kinds: ["image", "video"] } },
+  { id: "deepseek", title: "DeepSeek", kinds: ["language"], keyUrl: "https://platform.deepseek.com/api_keys", pi: { provider: "deepseek", env: "DEEPSEEK_API_KEY", api: "openai-completions", defaultUrl: "https://api.deepseek.com/v1" } },
   { id: "fal", title: "fal", kinds: ["image", "video", "audio", "3d"], keyUrl: "https://fal.ai/dashboard/keys", plugin: { name: "fal", secret: "apiKey", kinds: ["image", "video", "audio", "3d"] } },
   { id: "volcengine", title: "Volcengine Ark", kinds: ["image", "video", "audio"], keyUrl: "https://console.volcengine.com/ark", plugin: { name: "volcengine", secret: "apiKey", kinds: ["image", "video", "audio"] } },
-  { id: "minimax", title: "MiniMax", kinds: ["language", "video"], keyUrl: "https://platform.minimax.io", pi: { provider: "minimax", env: "MINIMAX_API_KEY" }, plugin: { name: "minimax", secret: "apiKey", kinds: ["video"] } },
+  { id: "minimax", title: "MiniMax", kinds: ["language", "video"], keyUrl: "https://platform.minimax.io", pi: { provider: "minimax", env: "MINIMAX_API_KEY", api: "openai-completions", defaultUrl: "https://api.minimax.io/v1" }, plugin: { name: "minimax", secret: "apiKey", kinds: ["video"] } },
   { id: "elevenlabs", title: "ElevenLabs", kinds: ["audio"], keyUrl: "https://elevenlabs.io/app/settings/api-keys", plugin: { name: "elevenlabs", secret: "apiKey", kinds: ["audio"] } },
   { id: "fish-audio", title: "Fish Audio", kinds: ["audio"], keyUrl: "https://fish.audio/app/api-keys", plugin: { name: "fish-audio", secret: "apiKey", kinds: ["audio"] } },
   { id: "meshy", title: "Meshy", kinds: ["3d"], keyUrl: "https://www.meshy.ai/settings/api", plugin: { name: "meshy", secret: "apiKey", kinds: ["3d"] } },
   { id: "tripo", title: "Tripo", kinds: ["3d"], keyUrl: "https://platform.tripo3d.ai/api-keys", plugin: { name: "tripo", secret: "apiKey", kinds: ["3d"] } },
   { id: "hyper3d", title: "Hyper3D Rodin", kinds: ["3d"], keyUrl: "https://hyper3d.ai/api-dashboard", plugin: { name: "hyper3d", secret: "apiKey", kinds: ["3d"] } },
-  { id: "xai", title: "xAI", kinds: ["language"], keyUrl: "https://console.x.ai", pi: { provider: "xai", env: "XAI_API_KEY" } },
-  { id: "mistral", title: "Mistral", kinds: ["language"], keyUrl: "https://console.mistral.ai/api-keys", pi: { provider: "mistral", env: "MISTRAL_API_KEY" } },
-  { id: "groq", title: "Groq", kinds: ["language"], keyUrl: "https://console.groq.com/keys", pi: { provider: "groq", env: "GROQ_API_KEY" } },
-  { id: "moonshot", title: "Moonshot AI (Kimi)", kinds: ["language"], keyUrl: "https://platform.moonshot.ai/console/api-keys", pi: { provider: "moonshotai", env: "MOONSHOT_API_KEY" } },
+  { id: "xai", title: "xAI", kinds: ["language"], keyUrl: "https://console.x.ai", pi: { provider: "xai", env: "XAI_API_KEY", api: "openai-responses", defaultUrl: "https://api.x.ai/v1" } },
+  { id: "mistral", title: "Mistral", kinds: ["language"], keyUrl: "https://console.mistral.ai/api-keys", pi: { provider: "mistral", env: "MISTRAL_API_KEY", api: "openai-completions", defaultUrl: "https://api.mistral.ai/v1" } },
+  { id: "groq", title: "Groq", kinds: ["language"], keyUrl: "https://console.groq.com/keys", pi: { provider: "groq", env: "GROQ_API_KEY", api: "openai-completions", defaultUrl: "https://api.groq.com/openai/v1" } },
+  { id: "moonshot", title: "Moonshot AI (Kimi)", kinds: ["language"], keyUrl: "https://platform.moonshot.ai/console/api-keys", pi: { provider: "moonshotai", env: "MOONSHOT_API_KEY", api: "openai-completions", defaultUrl: "https://api.moonshot.ai/v1" } },
 ];
 
 /** The provider whose key a plugin's secret is, when it is one. */
@@ -153,10 +157,13 @@ export function piHasKey(home: string): boolean {
   );
 }
 
-/** Whether Pi's models.json has a provider with models of its own (written there by hand): a model Pi can chat with. */
+/** Whether Pi's models.json has a non-built-in provider with models of its own (written there by hand): a model Pi can chat with. */
 function piHasOwnModels(home: string): boolean {
   try {
-    return Object.values(readPiModels(home).providers ?? {}).some((provider) => Array.isArray((provider as { models?: unknown }).models) && ((provider as { models: unknown[] }).models.length > 0));
+    const builtInPi = new Set(PROVIDERS.flatMap((provider) => (provider.pi ? [provider.pi.provider] : [])));
+    return Object.entries(readPiModels(home).providers ?? {}).some(
+      ([id, provider]) => !builtInPi.has(id) && Array.isArray((provider as { models?: unknown }).models) && (provider as { models: unknown[] }).models.length > 0,
+    );
   } catch {
     return false;
   }
@@ -177,6 +184,10 @@ interface Listed {
   canBaseUrl?: boolean;
   /** Pi's provider, whose models (`<pi>/<model>`) are this one's language models. */
   pi?: string;
+  /** Default wire API for a built-in Pi language provider. */
+  piApi?: CustomApi;
+  /** User-added extra models for a built-in Pi language provider. */
+  extraModels?: BuiltInExtraModels;
   plugin?: string;
   pluginKey?: string;
   /** Added by an installed plugin that makes media, not one of OhMyGame's: its name in the plugin's own words. */
@@ -220,6 +231,20 @@ function piUrlMap(urls: Record<string, string>, disabled: Set<string>): Record<s
     if (!provider.pi) continue;
     const url = urls[provider.id];
     if (url && !disabled.has(provider.id)) mapped[provider.pi.provider] = url;
+  }
+  return mapped;
+}
+
+/** Maps built-in Pi providers that have active user-added extra models. */
+function piExtraMap(
+  extraModels: Record<string, BuiltInExtraModels>,
+  disabled: Set<string>,
+): Record<string, { api: CustomApi; models: string[]; modelConfigs?: Record<string, CustomModelConfig> }> {
+  const mapped: Record<string, { api: CustomApi; models: string[]; modelConfigs?: Record<string, CustomModelConfig> }> = {};
+  for (const provider of PROVIDERS) {
+    if (!provider.pi || disabled.has(provider.id)) continue;
+    const entry = extraModels[provider.id];
+    if (entry?.models.length) mapped[provider.pi.provider] = { api: provider.pi.api, models: entry.models, modelConfigs: entry.modelConfigs };
   }
   return mapped;
 }
@@ -284,9 +309,15 @@ function describeModelConfig(provider: string, model: string, config?: CustomMod
 export function providersModule(): EngineModule {
   return ({ home, catalog, log, account, publish }) => {
     const keys = providerKeys(home);
-    const saveState = (next: ReturnType<typeof readProvidersState>, dropped: string[] = [], droppedPiUrls: string[] = []) => {
+    const saveState = (next: ReturnType<typeof readProvidersState>, dropped: string[] = [], droppedPiUrls: string[] = [], droppedPiExtras: string[] = []) => {
       const disabled = new Set(next.disabled);
-      saveProvidersState(home, next, { dropped, piUrls: piUrlMap(next.urls, disabled), droppedPiUrls });
+      saveProvidersState(home, next, {
+        dropped,
+        piUrls: piUrlMap(next.urls, disabled),
+        droppedPiUrls,
+        piExtras: piExtraMap(next.extraModels, disabled),
+        droppedPiExtras,
+      });
     };
     const notify = (provider: string) => {
       keys.changed(provider);
@@ -323,6 +354,7 @@ export function providersModule(): EngineModule {
         const kinds = provider.kinds.filter((kind) => (kind === "language" ? provider.pi : plugin?.kinds.includes(kind)));
         if (!kinds.length) return [];
         const baseUrl = state.urls[provider.id];
+        const extra = provider.pi ? state.extraModels[provider.id] : undefined;
         return [
           {
             id: provider.id,
@@ -332,7 +364,8 @@ export function providersModule(): EngineModule {
             set: Boolean(set[provider.id]),
             enabled: !disabled.has(provider.id),
             ...(baseUrl ? { baseUrl } : {}),
-            ...(provider.pi ? { canBaseUrl: true, pi: provider.pi.provider } : {}),
+            ...(provider.pi ? { canBaseUrl: true, pi: provider.pi.provider, piApi: provider.pi.api } : {}),
+            ...(extra?.models.length ? { extraModels: extra } : {}),
             ...(plugin ? { plugin: plugin.name, pluginKey: plugin.secret } : {}),
           },
         ];
@@ -468,12 +501,15 @@ export function providersModule(): EngineModule {
           const commands = new Set(catalog.document().entries.filter((entry) => !custom.some((provider) => entry.command[0] === provider.id)).map((entry) => entry.command[0]));
           const id = same?.id ?? customId(input.name, (taken) => PROVIDERS.some((provider) => provider.id === taken) || custom.some((provider) => provider.id === taken) || commands.has(taken));
           const uniqueModels = [...new Set(models)];
+          const newlyAdded = same ? uniqueModels.filter((model) => !same.models.includes(model)) : uniqueModels;
+          const catalogConfigs = await lookupModelsDev(newlyAdded, api, undefined, context.signal);
           const modelConfigs = mergeModelConfigs(
             uniqueModels,
             api,
             { ...discoveredConfigs, ...input.modelConfigs },
             same?.modelConfigs,
             same ? new Set(same.models) : undefined,
+            catalogConfigs,
           );
           const provider: CustomProvider = { id, name: input.name.trim(), url, api, models: uniqueModels, ...(modelConfigs ? { modelConfigs } : {}) };
           saveState({ ...state, custom: [...custom.filter((each) => each.id !== id), provider] }, same && isImageApi(api) && !isImageApi(same.api) ? [id] : []);
@@ -489,7 +525,7 @@ export function providersModule(): EngineModule {
         name: "provider_update",
         command: ["provider", "update"],
         agents: false,
-        summary: "Edit a custom provider's name, address, API, key or models",
+        summary: "Edit a custom provider's settings, or manage extra models on a built-in language provider",
         risk: "secret",
         scope: "global",
         positional: ["provider"],
@@ -498,20 +534,57 @@ export function providersModule(): EngineModule {
           name: Type.Optional(Type.String({ minLength: 1, maxLength: 60, description: "New display name" })),
           url: Type.Optional(Type.String({ pattern: "^https?://", description: "New Base URL" })),
           api: Type.Optional(Type.Union(CUSTOM_APIS.map((api) => Type.Literal(api)), { description: "New API protocol" })),
-          models: Type.Optional(Type.Array(Type.String({ minLength: 1 }), { minItems: 1, description: "Model ids to use" })),
+          models: Type.Optional(Type.Array(Type.String({ minLength: 1 }), { description: "Model ids to use (empty clears extra models on a built-in provider)" })),
           modelConfigs: Type.Optional(Type.Record(Type.String(), CustomModelConfigSchema, { description: "Optional capability settings for newly added models" })),
           key: Type.Optional(Type.String({ description: "New key (omit to keep current; empty string clears)" })),
         }),
-        run: async (input) => {
+        run: async (input, context) => {
+          const before = readProvidersState(home);
+          const foundBefore = before.custom.find((each) => each.id === input.provider);
+          if (!foundBefore) {
+            const spec = PROVIDERS.find((each) => each.id === input.provider && each.pi);
+            if (!spec) throw new EngineError("not_found", `No custom or built-in language provider ${input.provider}.`, { next: "omg provider list" });
+            if (input.models === undefined) throw new EngineError("invalid_input", "Pass --models to update extra models on a built-in provider.");
+            const nextModels = [...new Set(input.models.map((each) => each.trim()).filter(Boolean))];
+            const currentBefore = before.extraModels[spec.id];
+            const added = currentBefore ? nextModels.filter((id) => !currentBefore.models.includes(id)) : nextModels;
+            const catalogConfigs = added.length ? await lookupModelsDev(added, spec.pi!.api, spec.id, context.signal) : {};
+            const state = readProvidersState(home);
+            const current = state.extraModels[spec.id];
+            const extraModels = { ...state.extraModels };
+            if (nextModels.length) {
+              const modelConfigs = mergeModelConfigs(
+                nextModels,
+                spec.pi!.api,
+                input.modelConfigs,
+                current?.modelConfigs,
+                current ? new Set(current.models) : undefined,
+                catalogConfigs,
+              );
+              extraModels[spec.id] = { models: nextModels, ...(modelConfigs ? { modelConfigs } : {}) };
+            } else {
+              delete extraModels[spec.id];
+            }
+            saveState({ ...state, extraModels }, [], [], !nextModels.length && current?.models.length ? [spec.pi!.provider] : []);
+            notify(spec.id);
+            return {
+              text: nextModels.length
+                ? `Updated ${spec.title} extra models: ${nextModels.length} model${nextModels.length === 1 ? "" : "s"}.`
+                : `Cleared extra models for ${spec.title}.`,
+              data: { provider: spec.id, models: nextModels, ...(extraModels[spec.id]?.modelConfigs ? { modelConfigs: extraModels[spec.id]!.modelConfigs } : {}) },
+            };
+          }
+          const nextApi = input.api ?? foundBefore.api;
+          const nextModels = input.models ? [...new Set(input.models.map((each) => each.trim()).filter(Boolean))] : foundBefore.models;
+          if (!nextModels.length) throw new EngineError("invalid_input", "Keep at least one model id.");
+          const added = nextModels.filter((id) => !foundBefore.models.includes(id));
+          const catalogConfigs = added.length ? await lookupModelsDev(added, nextApi, undefined, context.signal) : {};
           const state = readProvidersState(home);
           const found = state.custom.find((each) => each.id === input.provider);
           if (!found) throw new EngineError("not_found", `No custom provider ${input.provider}.`, { next: "omg provider list" });
-          const nextApi = input.api ?? found.api;
           const nextName = input.name?.trim() || found.name;
           const nextUrl = input.url ? cleanBaseUrl(input.url) : found.url;
-          const nextModels = input.models ? [...new Set(input.models.map((each) => each.trim()).filter(Boolean))] : found.models;
-          if (!nextModels.length) throw new EngineError("invalid_input", "Keep at least one model id.");
-          const modelConfigs = mergeModelConfigs(nextModels, nextApi, input.modelConfigs, found.modelConfigs, new Set(found.models));
+          const modelConfigs = mergeModelConfigs(nextModels, nextApi, input.modelConfigs, found.modelConfigs, new Set(found.models), catalogConfigs);
           const updated: CustomProvider = { id: found.id, name: nextName, url: nextUrl, api: nextApi, models: nextModels, ...(modelConfigs ? { modelConfigs } : {}) };
           saveState(
             { ...state, custom: state.custom.map((each) => (each.id === found.id ? updated : each)) },
@@ -529,33 +602,60 @@ export function providersModule(): EngineModule {
         name: "provider_fetch_models",
         command: ["provider", "fetch-models"],
         agents: false,
-        summary: "Fetch models listed by an endpoint, or refresh a custom provider's models",
+        summary: "Fetch models listed by an endpoint, or refresh a provider's models",
         risk: "secret",
         scope: "global",
         input: Type.Object({
-          provider: Type.Optional(Type.String({ minLength: 1, description: "Existing custom provider id to fetch from" })),
+          provider: Type.Optional(Type.String({ minLength: 1, description: "Existing custom or built-in language provider id to fetch from" })),
           url: Type.Optional(Type.String({ pattern: "^https?://", description: "Endpoint Base URL (when not naming an existing provider)" })),
           api: Type.Optional(Type.Union(CUSTOM_APIS.map((api) => Type.Literal(api)), { description: "API protocol (defaults to the existing provider's API, or openai-completions)" })),
           key: Type.Optional(Type.String({ description: "Optional API key for the endpoint" })),
-          refresh: Type.Optional(Type.Boolean({ default: false, description: "When true with --provider, merge newly discovered models into that provider" })),
+          refresh: Type.Optional(Type.Boolean({ default: false, description: "When true with --provider, refresh Pi's remote catalog (built-in) or merge newly discovered models (custom)" })),
         }),
         run: async (input, context) => {
           const before = readProvidersState(home);
           const existing = input.provider ? before.custom.find((each) => each.id === input.provider) : undefined;
-          if (input.provider && !existing) throw new EngineError("not_found", `No custom provider ${input.provider}.`, { next: "omg provider list" });
-          const rawUrl = input.url ?? existing?.url;
+          const builtIn = !existing && input.provider ? PROVIDERS.find((each) => each.id === input.provider && each.pi) : undefined;
+          if (input.provider && !existing && !builtIn) throw new EngineError("not_found", `No custom or built-in language provider ${input.provider}.`, { next: "omg provider list" });
+          if (builtIn && input.refresh) {
+            const prefix = `${builtIn.pi!.provider}/`;
+            const prior = ((await catalog.get("chat_models")?.run({ agent: "pi", all: true }, context).catch(() => undefined))?.data as { models?: { id: string }[] } | undefined)?.models ?? [];
+            const known = new Set(prior.filter((model) => model.id.startsWith(prefix)).map((model) => model.id.slice(prefix.length)));
+            const refreshed = await refreshPiCatalog(home, builtIn.pi!.provider, context.signal);
+            const added = refreshed.filter((id) => !known.has(id));
+            notify(builtIn.id);
+            return {
+              text: added.length ? `Found ${added.length} new model${added.length === 1 ? "" : "s"} for ${builtIn.title}.` : `No new models found for ${builtIn.title}.`,
+              data: { models: refreshed, added },
+            };
+          }
+          const builtInUrl = builtIn ? (before.urls[builtIn.id] ?? builtIn.pi!.defaultUrl) : undefined;
+          const rawUrl = input.url ?? existing?.url ?? builtInUrl;
           if (!rawUrl) throw new EngineError("invalid_input", "Give --provider or --url.");
           const url = cleanBaseUrl(rawUrl);
-          const api = input.api ?? existing?.api ?? "openai-completions";
+          const api = input.api ?? existing?.api ?? builtIn?.pi!.api ?? "openai-completions";
           // Only reuse a provider's saved key when fetching from that provider's own origin.
-          const key = input.key?.trim() || (existing && sameOrigin(url, existing.url) ? keys.get(existing.id) : undefined);
+          const savedOrigin = existing?.url ?? builtInUrl;
+          const key =
+            input.key?.trim() ||
+            (savedOrigin && sameOrigin(url, savedOrigin)
+              ? (existing ? keys.get(existing.id) : builtIn ? (keys.get(builtIn.id) ?? process.env[builtIn.pi!.env]) : undefined)
+              : undefined);
           let fetched: { models: string[]; modelConfigs: Record<string, CustomModelConfig> };
           try {
             fetched = await discoverModels(url, api, key, context.signal);
           } catch (cause) {
             throw new EngineError("failed", `Couldn't fetch models from ${url}: ${cause instanceof Error ? cause.message : String(cause)}`);
           }
-          const fetchedMeta = Object.keys(fetched.modelConfigs).length ? { modelConfigs: fetched.modelConfigs } : {};
+          const catalogConfigs = await lookupModelsDev(fetched.models, api, builtIn?.id, context.signal);
+          const mergedMeta: Record<string, CustomModelConfig> = {};
+          for (const id of fetched.models) {
+            const fromCatalog = Object.hasOwn(catalogConfigs, id) ? catalogConfigs[id] : undefined;
+            const fromEndpoint = Object.hasOwn(fetched.modelConfigs, id) ? fetched.modelConfigs[id] : undefined;
+            const combined = fromCatalog || fromEndpoint ? cleanModelConfig({ ...fromCatalog, ...fromEndpoint }, api) : undefined;
+            if (combined) mergedMeta[id] = combined;
+          }
+          const fetchedMeta = Object.keys(mergedMeta).length ? { modelConfigs: mergedMeta } : {};
           if (existing && input.refresh) {
             // Reload state after network I/O and verify the provider still exists at the same URL before merging.
             const latest = readProvidersState(home);
@@ -567,7 +667,7 @@ export function providersModule(): EngineModule {
             const added = fetched.models.filter((id) => !known.has(id));
             if (added.length) {
               const nextModels = [...current.models, ...added];
-              const modelConfigs = mergeModelConfigs(nextModels, current.api, fetched.modelConfigs, current.modelConfigs, known);
+              const modelConfigs = mergeModelConfigs(nextModels, current.api, fetched.modelConfigs, current.modelConfigs, known, catalogConfigs);
               const updated: CustomProvider = {
                 id: current.id,
                 name: current.name,
@@ -626,10 +726,17 @@ export function providersModule(): EngineModule {
         run: async (input) => {
           const state = readProvidersState(home);
           const found = state.custom.find((each) => each.id === input.provider);
-          if (!found) throw new EngineError("not_found", `No custom provider ${input.provider}.`, { next: "omg provider list" });
-          if (isImageApi(found.api)) throw new EngineError("invalid_input", `${found.name} is an image provider and does not have language model capability settings.`);
-          if (!found.models.includes(input.model)) throw new EngineError("not_found", `${found.name} has no model ${input.model}.`, { next: "omg provider list" });
-          const current = found.modelConfigs && Object.hasOwn(found.modelConfigs, input.model) ? found.modelConfigs[input.model] : undefined;
+          const builtIn = !found ? PROVIDERS.find((each) => each.id === input.provider && each.pi) : undefined;
+          const builtInExtra = builtIn ? state.extraModels[builtIn.id] : undefined;
+          if (!found && !builtIn) throw new EngineError("not_found", `No custom or built-in language provider ${input.provider}.`, { next: "omg provider list" });
+          if (found && isImageApi(found.api)) throw new EngineError("invalid_input", `${found.name} is an image provider and does not have language model capability settings.`);
+          const providerApi = found ? found.api : builtIn!.pi!.api;
+          const providerTitle = found ? found.name : builtIn!.title;
+          const providerId = found ? found.id : builtIn!.id;
+          const providerModels = found ? found.models : (builtInExtra?.models ?? []);
+          const providerConfigs = found ? found.modelConfigs : builtInExtra?.modelConfigs;
+          if (!providerModels.includes(input.model)) throw new EngineError("not_found", `${providerTitle} has no custom model ${input.model}.`, { next: "omg provider list" });
+          const current = providerConfigs && Object.hasOwn(providerConfigs, input.model) ? providerConfigs[input.model] : undefined;
           const changing =
             input.reset === true ||
             input.name !== undefined ||
@@ -640,12 +747,12 @@ export function providersModule(): EngineModule {
             input.contextWindow !== undefined ||
             input.maxTokens !== undefined;
           if (!changing) {
-            return { text: describeModelConfig(found.id, input.model, current), data: { provider: found.id, model: input.model, ...(current ? { config: current } : {}) } };
+            return { text: describeModelConfig(providerId, input.model, current), data: { provider: providerId, model: input.model, ...(current ? { config: current } : {}) } };
           }
           if (input.contextWindow !== undefined && input.contextWindow > 0 && input.contextWindow < 1024) {
             throw new EngineError("invalid_input", "Context window must be at least 1024 tokens, or 0 for default.");
           }
-          if (input.thinkingFormat !== undefined && input.thinkingFormat !== "auto" && found.api !== "openai-completions") {
+          if (input.thinkingFormat !== undefined && input.thinkingFormat !== "auto" && providerApi !== "openai-completions") {
             throw new EngineError("invalid_input", "Thinking format applies only to openai-completions providers.");
           }
           const next: CustomModelConfig = input.reset ? {} : { ...current };
@@ -691,23 +798,31 @@ export function providersModule(): EngineModule {
           if (next.contextWindow !== undefined && next.maxTokens !== undefined && next.maxTokens > next.contextWindow) {
             throw new EngineError("invalid_input", "Max output tokens cannot exceed the context window.");
           }
-          const cleaned = cleanModelConfig(next, found.api);
-          const nextEntries = Object.entries(found.modelConfigs ?? {}).filter(([key]) => key !== input.model);
+          const cleaned = cleanModelConfig(next, providerApi);
+          const nextEntries = Object.entries(providerConfigs ?? {}).filter(([key]) => key !== input.model);
           if (cleaned) nextEntries.push([input.model, cleaned]);
-          const pruned = pruneModelConfigs(found.models, found.api, Object.fromEntries(nextEntries));
-          const updated: CustomProvider = {
-            id: found.id,
-            name: found.name,
-            url: found.url,
-            api: found.api,
-            models: found.models,
-            ...(pruned ? { modelConfigs: pruned } : {}),
-          };
-          saveState({ ...state, custom: state.custom.map((each) => (each.id === found.id ? updated : each)) });
-          notify(found.id);
+          const pruned = pruneModelConfigs(providerModels, providerApi, Object.fromEntries(nextEntries));
+          if (found) {
+            const updated: CustomProvider = {
+              id: found.id,
+              name: found.name,
+              url: found.url,
+              api: found.api,
+              models: found.models,
+              ...(pruned ? { modelConfigs: pruned } : {}),
+            };
+            saveState({ ...state, custom: state.custom.map((each) => (each.id === found.id ? updated : each)) });
+          } else {
+            const extraModels = {
+              ...state.extraModels,
+              [builtIn!.id]: { models: providerModels, ...(pruned ? { modelConfigs: pruned } : {}) },
+            };
+            saveState({ ...state, extraModels });
+          }
+          notify(providerId);
           return {
-            text: `Updated ${describeModelConfig(found.id, input.model, cleaned)}`,
-            data: { provider: found.id, model: input.model, ...(cleaned ? { config: cleaned } : {}) },
+            text: `Updated ${describeModelConfig(providerId, input.model, cleaned)}`,
+            data: { provider: providerId, model: input.model, ...(cleaned ? { config: cleaned } : {}) },
           };
         },
       }),
@@ -763,7 +878,8 @@ export function providersModule(): EngineModule {
           else disabled.add(found.id);
           const spec = PROVIDERS.find((each) => each.id === found.id && each.pi);
           const droppedPiUrls = !input.enabled && spec && state.urls[spec.id] ? [spec.pi!.provider] : [];
-          saveState({ ...state, disabled: [...disabled] }, [], droppedPiUrls);
+          const droppedPiExtras = !input.enabled && spec && state.extraModels[spec.id]?.models.length ? [spec.pi!.provider] : [];
+          saveState({ ...state, disabled: [...disabled] }, [], droppedPiUrls, droppedPiExtras);
           notify(found.id);
           images();
           return { text: `${input.enabled ? "Enabled" : "Disabled"} ${found.title}.`, data: { provider: found.id, enabled: input.enabled } };

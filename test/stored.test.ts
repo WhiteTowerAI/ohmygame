@@ -30,7 +30,7 @@ const stores: [string, string, () => unknown][] = [
   ["settings", "config.json", () => new Config(home).set("mcp.server", "off")],
   ["provider keys", "provider-keys.json", () => new ProviderKeys(home).set("openai", "sk-test")],
   ["search keys", "search-keys.json", () => new WebSearch(home, new Config(home)).setKey("exa", "exa-test")],
-  ["custom providers", "providers.json", () => saveProvidersState(home, { custom: [], urls: {}, disabled: [], hiddenModels: [] })],
+  ["custom providers", "providers.json", () => saveProvidersState(home, { custom: [], urls: {}, extraModels: {}, disabled: [], hiddenModels: [] })],
   ["MCP servers", "mcp-servers.json", () => new McpServers(home).save([], {})],
   ["MCP servers' values", "mcp-secrets.json", () => new McpServers(home).save([], {})],
   ["scheduled messages", "chat-later.json", () => {
