@@ -152,17 +152,17 @@ export function piHasKey(home: string): boolean {
   return (
     PROVIDERS.some((provider) => provider.pi && !disabled.has(provider.id) && (keys[provider.id] || process.env[provider.pi.env])) ||
     readCustom(home).some((provider) => !isImageApi(provider.api) && !disabled.has(provider.id)) ||
-    Boolean(piProvider(home, OHMYGAME_PROVIDER)) ||
-    piHasOwnModels(home)
+    (!disabled.has(OHMYGAME_PROVIDER) && Boolean(piProvider(home, OHMYGAME_PROVIDER))) ||
+    piHasOwnModels(home, disabled)
   );
 }
 
 /** Whether Pi's models.json has a non-built-in provider with models of its own (written there by hand): a model Pi can chat with. */
-function piHasOwnModels(home: string): boolean {
+function piHasOwnModels(home: string, disabled: ReadonlySet<string>): boolean {
   try {
-    const builtInPi = new Set(PROVIDERS.flatMap((provider) => (provider.pi ? [provider.pi.provider] : [])));
+    const builtInPi = new Set([...PROVIDERS.flatMap((provider) => (provider.pi ? [provider.pi.provider] : [])), OHMYGAME_PROVIDER]);
     return Object.entries(readPiModels(home).providers ?? {}).some(
-      ([id, provider]) => !builtInPi.has(id) && Array.isArray((provider as { models?: unknown }).models) && (provider as { models: unknown[] }).models.length > 0,
+      ([id, provider]) => !builtInPi.has(id) && !disabled.has(id) && Array.isArray((provider as { models?: unknown }).models) && (provider as { models: unknown[] }).models.length > 0,
     );
   } catch {
     return false;
@@ -413,8 +413,11 @@ export function providersModule(): EngineModule {
             .join("\n");
           // OhMyGame's own models, paid from the account: no key, only signing in (gateway.ts keeps Pi's provider).
           const models = piProvider(home, OHMYGAME_PROVIDER)?.models;
-          const ohmygame = { signedIn: Boolean(account.user()), models: Array.isArray(models) ? models.map((model: { id: string }) => model.id) : [] };
-          const own = ohmygame.signedIn ? `OhMyGame's models from your account: ${ohmygame.models.length ? ohmygame.models.join(", ") : "none yet"}` : "OhMyGame's models: sign in to OhMyGame to use them (omg account login), no key needed";
+          const ohmygameEnabled = !state.disabled.includes(OHMYGAME_PROVIDER);
+          const ohmygame = { signedIn: Boolean(account.user()), enabled: ohmygameEnabled, models: Array.isArray(models) ? models.map((model: { id: string }) => model.id) : [] };
+          const own = ohmygame.signedIn
+            ? `OhMyGame's models from your account${ohmygameEnabled ? "" : " (disabled)"}: ${ohmygame.models.length ? ohmygame.models.join(", ") : "none yet"}`
+            : "OhMyGame's models: sign in to OhMyGame to use them (omg account login), no key needed";
           return { text: `${own}\n${text}`, data: { providers, hiddenModels: state.hiddenModels, keptIn: keys.keptIn, ohmygame } };
         },
       }),
@@ -870,6 +873,15 @@ export function providersModule(): EngineModule {
           enabled: Type.Boolean({ default: true, description: "Use --no-enabled to disable" }),
         }),
         run: async (input, context) => {
+          if (input.provider === OHMYGAME_PROVIDER) {
+            const state = readProvidersState(home);
+            const disabled = new Set(state.disabled);
+            if (input.enabled) disabled.delete(OHMYGAME_PROVIDER);
+            else disabled.add(OHMYGAME_PROVIDER);
+            saveState({ ...state, disabled: [...disabled] });
+            notify(OHMYGAME_PROVIDER);
+            return { text: `${input.enabled ? "Enabled" : "Disabled"} OhMyGame.`, data: { provider: OHMYGAME_PROVIDER, enabled: input.enabled } };
+          }
           const found = (await listed(context)).find((each) => each.id === input.provider);
           if (!found) throw new EngineError("not_found", `No provider ${input.provider}.`, { next: "omg provider list" });
           const state = readProvidersState(home);

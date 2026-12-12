@@ -13,6 +13,7 @@ import { replaceWith } from "../core/stored.ts";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import type { ChatCommand, ChatModel, ChatPermissionMode, ChatStep, ChatUsage } from "@omg/protocol";
+import { OHMYGAME_PROVIDER, readDisabledProviders } from "../providers/custom.ts";
 import { providerKeys } from "../providers/module.ts";
 import { GATEWAY_KEY_VARIABLE, gatewayAccess } from "../gateway/module.ts";
 import { builtinSkill, PROJECT_SKILLS } from "../skills/library.ts";
@@ -56,8 +57,9 @@ export function piCommand(env: NodeJS.ProcessEnv = process.env): string[] | unde
 /** Pi's settings folder: the engine's, so the person's own Pi isn't touched. */
 export const piFolder = (home: string) => path.join(home, "pi");
 
-/** The running engine's token as GATEWAY_KEY_VARIABLE; none when no engine runs there. */
+/** The running engine's token as GATEWAY_KEY_VARIABLE; cleared when OhMyGame's provider is disabled. */
 function gatewayKey(home: string): Record<string, string> {
+  if (readDisabledProviders(home).has(OHMYGAME_PROVIDER)) return { [GATEWAY_KEY_VARIABLE]: "" };
   const access = gatewayAccess(home);
   return access ? { [GATEWAY_KEY_VARIABLE]: access.token } : {};
 }

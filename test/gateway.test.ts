@@ -6,7 +6,9 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import { EngineClient } from "../packages/client/src/index.ts";
-import { canvasModule, generateModule, projectModule, startEngine, type RunningEngine } from "../packages/engine/src/index.ts";
+import { canvasModule, generateModule, projectModule, providersModule, startEngine, type RunningEngine } from "../packages/engine/src/index.ts";
+import { ownModels } from "../packages/engine/src/gateway/module.ts";
+import { piHasKey } from "../packages/engine/src/providers/module.ts";
 import { fakeCloud, FAKE_USER, RELAY_MODELS, type FakeCloud } from "./fakes.ts";
 
 let home: string;
@@ -315,5 +317,29 @@ describe("the account's subscription and usage", () => {
       const denied = await ask(bad, { method: "GET" });
       expect(denied.status).toBe(404);
     }
+  });
+
+  test("disabling the built-in ohmygame provider hides its language and media models without signing out", async () => {
+    signIn();
+    engine = await startEngine({ home, modules: [projectModule(), providersModule(), generateModule()] });
+    expect((await client().run("providers", {})).data).toMatchObject({ ohmygame: { signedIn: true, enabled: true } });
+    expect(piHasKey(home)).toBe(true);
+    expect(ownModels(home, "anthropic").map((model) => model.id)).toContain("ohmygame/claude-sonnet-4-5");
+    expect((await client().run("models", { media: "image" })).text).toContain("ohmygame/gpt-image-1");
+
+    const off = await client().run("provider_enable", { provider: "ohmygame", enabled: false });
+    expect(off.data).toEqual({ provider: "ohmygame", enabled: false });
+    expect((await client().run("providers", {})).data).toMatchObject({ ohmygame: { signedIn: true, enabled: false } });
+    expect(piHasKey(home)).toBe(false);
+    expect(ownModels(home, "anthropic")).toEqual([]);
+    expect(ownModels(home, "openai")).toEqual([]);
+    expect((await client().run("models", { media: "image" })).text).not.toContain("ohmygame/");
+    expect((await client().run("models", { media: "3d" })).text).not.toContain("ohmygame/");
+
+    // Re-enabling restores both language and media models without re-signing in.
+    await client().run("provider_enable", { provider: "ohmygame", enabled: true });
+    expect(piHasKey(home)).toBe(true);
+    expect(ownModels(home, "openai").map((model) => model.id)).toContain("ohmygame/gpt-5.1");
+    expect((await client().run("models", { media: "image" })).text).toContain("ohmygame/gpt-image-1");
   });
 });

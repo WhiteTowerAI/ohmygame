@@ -476,8 +476,8 @@ function ProjectModelsPanel({ project }: { project: Project }) {
     }
   };
   const labelOf = (list: MediaModels, name: string) => list.models.find((model) => model.name === name)?.label ?? name;
-  // A kind shows once some model makes it, or the project chose one since gone.
-  const shown = lists?.filter((list) => list.models.length || list.project);
+  // A kind shows once some model makes it, or a default / off override was set.
+  const shown = lists?.filter((list) => list.models.length || list.project || list.computer?.trim().toLowerCase() === "off");
   return (
     <>
       {failed ? <Alert tone="danger" title={failed} /> : null}
@@ -485,21 +485,30 @@ function ProjectModelsPanel({ project }: { project: Project }) {
       {shown?.length ? (
         <div className="project-models">
           <Group label={t("projectMenu.models")}>
-            {shown.map((list) => (
-              <Row key={list.media} compact title={t(`settings.media.${list.media}`)}>
-                <Select
-                  size="sm"
-                  label={t(`settings.media.${list.media}`)}
-                  value={list.project ?? ""}
-                  options={[
-                    { value: "", label: list.computer ? t("projectMenu.modelsComputer", { model: labelOf(list, list.computer) }) : t("settings.automatic"), ...(list.computer ? { icon: <ProviderMark provider={list.computer.split("/")[0]} /> } : {}) },
-                    ...list.models.map((model) => ({ value: model.name, label: model.label ?? model.name, icon: <ProviderMark provider={model.name.split("/")[0]} /> })),
-                    ...(list.project && !list.models.some((model) => model.name === list.project) ? [{ value: list.project, label: list.project }] : []),
-                  ]}
-                  onChange={(next) => void choose(list.media, next)}
-                />
-              </Row>
-            ))}
+            {shown.map((list) => {
+              const value = list.project?.trim().toLowerCase() === "off" ? "off" : (list.project ?? "");
+              const computerOff = list.computer?.trim().toLowerCase() === "off";
+              return (
+                <Row key={list.media} compact title={t(`settings.media.${list.media}`)}>
+                  <Select
+                    size="sm"
+                    label={t(`settings.media.${list.media}`)}
+                    value={value}
+                    options={[
+                      {
+                        value: "",
+                        label: list.computer ? t("projectMenu.modelsComputer", { model: computerOff ? t("settings.mediaOff") : labelOf(list, list.computer) }) : t("settings.automatic"),
+                        ...(list.computer && !computerOff ? { icon: <ProviderMark provider={list.computer.split("/")[0]} /> } : {}),
+                      },
+                      { value: "off", label: t("settings.mediaOff") },
+                      ...list.models.map((model) => ({ value: model.name, label: model.label ?? model.name, icon: <ProviderMark provider={model.name.split("/")[0]} /> })),
+                      ...(value && value !== "off" && !list.models.some((model) => model.name === value) ? [{ value, label: value }] : []),
+                    ]}
+                    onChange={(next) => void choose(list.media, next)}
+                  />
+                </Row>
+              );
+            })}
           </Group>
         </div>
       ) : null}

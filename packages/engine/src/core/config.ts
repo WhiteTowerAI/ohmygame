@@ -23,10 +23,10 @@ interface KeySpec {
 }
 
 export const CONFIG_KEYS = {
-  "gen.image": { description: "The model `omg gen image` uses when --model is left out, as `omg models image` names it" },
-  "gen.video": { description: "The model `omg gen video` uses when --model is left out" },
-  "gen.3d": { description: "The model `omg gen 3d` uses when --model is left out" },
-  "gen.audio": { description: "The model `omg gen audio` uses when --model is left out" },
+  "gen.image": { description: "The model `omg gen image` uses when --model is left out, as `omg models image` names it, or `off` to turn default generation off" },
+  "gen.video": { description: "The model `omg gen video` uses when --model is left out, or `off` to turn default generation off" },
+  "gen.3d": { description: "The model `omg gen 3d` uses when --model is left out, or `off` to turn default generation off" },
+  "gen.audio": { description: "The model `omg gen audio` uses when --model is left out, or `off` to turn default generation off" },
   "gen.codex-image": {
     description: "on (the default): Codex Image is one of the image models while Codex is installed; off: it isn't",
     check: (value: string) => (["on", "off"].includes(value) ? undefined : "gen.codex-image is on or off"),
