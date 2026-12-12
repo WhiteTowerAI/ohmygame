@@ -3452,9 +3452,6 @@ a:not(:where(.markdown-content, .assistant-message, .user-message, .skill-markdo
   left: 50%;
   z-index: 4;
   transform: translateX(-50%);
-  border: 1px solid var(--color-border-strong);
-  border-radius: var(--radius-pill);
-  background: var(--color-surface-raised);
   box-shadow: var(--shadow-float);
   animation: chat-latest-in var(--duration-fast) var(--ease-out);
 }
