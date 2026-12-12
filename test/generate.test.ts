@@ -286,6 +286,17 @@ describe("on the canvas", () => {
     // Nodes that read each other can't run.
     await client().run("canvas_edit", { edits: [{ op: "connect", from: "pose", to: "hero" }] });
     await expect(client().run("canvas_gen", { nodes: ["hero", "pose"] })).rejects.toMatchObject({ body: { code: "invalid_input", message: expect.stringContaining("read each other") } });
+    // Library reference paths resolve and run; a missing library asset reports a clear error.
+    mkdirSync(path.join(game, "refs"), { recursive: true });
+    writeFileSync(path.join(game, "refs/palette.png"), "png");
+    await client().run("canvas_edit", {
+      edits: [
+        { op: "add", type: "image", id: "styled", data: { prompt: "knight", model: { provider: "pics", id: "sketch" }, images: [{ type: "library", path: "refs/palette.png" }] } },
+        { op: "add", type: "image", id: "broken-ref", data: { prompt: "knight", model: { provider: "pics", id: "sketch" }, images: [{ type: "library", assetId: "missing-asset" }] } },
+      ],
+    });
+    expect((await client().run("canvas_gen", { nodes: ["styled"] })).text).toBe("styled: .ohmygame/media/plugins/pics/drawing.png");
+    await expect(client().run("canvas_gen", { nodes: ["broken-ref"] })).rejects.toMatchObject({ body: { message: expect.stringContaining("references a missing file") } });
   });
 });
 

@@ -226,12 +226,17 @@ export async function readAssets(root: string): Promise<Record<string, Asset>> {
   throw new EngineError("conflict", ".ohmygame/assets.json is from another version of OhMyGame or damaged, so it was left as it is.");
 }
 
-/** Records a project file (project-relative) and returns its id; a file already recorded keeps its id and name. */
+/** Records a project file (project-relative) and returns its id; a file already recorded keeps its id, name, and non-generic provenance. */
 export async function registerAsset(root: string, asset: Asset): Promise<string> {
   const assets = await readAssets(root);
   const known = Object.entries(assets).find(([, recorded]) => recorded.path === asset.path);
   const id = known?.[0] ?? randomUUID();
-  assets[id] = known ? { ...known[1], ...asset, name: known[1].name } : { ...asset, name: [...asset.name].slice(0, 200).join("") };
+  if (known) {
+    const origin = known[1].origin && known[1].origin !== "unknown" && asset.origin === "workspace" ? known[1].origin : (asset.origin ?? known[1].origin);
+    assets[id] = { ...known[1], ...asset, name: known[1].name, ...(origin ? { origin } : {}) };
+  } else {
+    assets[id] = { ...asset, name: [...asset.name].slice(0, 200).join("") };
+  }
   await writeJson(assetsFile(root), { version: 2, assets });
   return id;
 }

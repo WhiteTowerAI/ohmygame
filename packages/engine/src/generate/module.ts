@@ -37,6 +37,8 @@ export interface Model {
   entry: string;
   /** What can be set for it beyond the prompt and pictures (aspectRatio, seconds, its own inputs), as JSON Schema. */
   settings: Properties;
+  /** Maximum reference images the model accepts (0 when it takes none; undefined when unbounded). */
+  maxImages?: number;
   default?: boolean;
 }
 
@@ -79,8 +81,11 @@ export function entryModels(catalog: EntryCatalog, media: GenMedia): Model[] {
       const ids = named ?? [entry.command.slice(1).join("-")];
       const titles = new Map(properties.model?.anyOf?.map((option) => [option.const, option.title]));
       return ids.map((id) => {
-        const settings = Object.fromEntries(Object.entries(inputsOf(entry, named ? id : undefined)).filter(([key]) => !GIVEN.has(key)));
-        return { name: `${owner}/${id}`, ...(titles.get(id) ? { label: titles.get(id) } : {}), entry: entry.name, ...(entry.summary ? { description: entry.summary } : {}), settings };
+        const allInputs = inputsOf(entry, named ? id : undefined);
+        const imagesProp = allInputs.images as { maxItems?: number } | undefined;
+        const maxImages = imagesProp ? (typeof imagesProp.maxItems === "number" ? imagesProp.maxItems : undefined) : 0;
+        const settings = Object.fromEntries(Object.entries(allInputs).filter(([key]) => !GIVEN.has(key)));
+        return { name: `${owner}/${id}`, ...(titles.get(id) ? { label: titles.get(id) } : {}), entry: entry.name, ...(entry.summary ? { description: entry.summary } : {}), settings, ...(maxImages !== undefined ? { maxImages } : {}) };
       });
     });
 }
@@ -341,6 +346,7 @@ async function nodeRequest(root: string, board: Board, node: Json, assets: Recor
     const asset = typeof assetId === "string" ? assets[assetId] : undefined;
     if (asset) return [asset.path];
     if (lenient) return [];
+    if (reference.type === "library") throw new EngineError("not_found", `Node ${String(node.id)} references a missing file. Remove or replace that reference image.`);
     throw new EngineError("conflict", `Node ${String(node.id)} reads a node with nothing made yet. Generate that one first.`);
   });
   const params = (data.params ?? {}) as Json;
