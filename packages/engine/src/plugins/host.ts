@@ -12,7 +12,7 @@ import { askFirst } from "../core/consent.ts";
 import type { EntryCatalog } from "../core/catalog.ts";
 import { type CallContext, defineEntry, type Entry } from "../core/entry.ts";
 import { EngineError } from "../core/errors.ts";
-import { refreshWindowsPath } from "../core/process.ts";
+import { refreshUserPath } from "../core/process.ts";
 import type { ModuleContext } from "../core/module.ts";
 import { describeFetchError, netFetch } from "../core/network.ts";
 import { relativePath } from "../core/relative.ts";
@@ -212,7 +212,7 @@ export function pluginHost({ home, catalog, ask, readKeys, allowsAi, ownEntries,
               const program = programOf(home, name, wanted, declared);
               let found = findPrograms(program, data);
               if (!found.length) {
-                await refreshWindowsPath();
+                await refreshUserPath();
                 found = findPrograms(program, data);
               }
               if (!found.length) throw new EngineError("unavailable", `${name} needs ${wanted} (${wordsIn(program.about)}), and it isn't on this computer. Looked for: ${program.find.join(", ")}.`);
@@ -285,7 +285,7 @@ export function pluginHost({ home, catalog, ask, readKeys, allowsAi, ownEntries,
                 const read = () => (all ? findPrograms(programOf(home, name, program, known), data) : (programAt(name, program, known) ?? null));
                 const first = read();
                 if (all ? (first as string[]).length : first) return first;
-                await refreshWindowsPath();
+                await refreshUserPath();
                 return read();
               },
               read: async (file) => {

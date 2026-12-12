@@ -2,7 +2,7 @@
 // only inside the project, never through a symlink out of it. Deleting moves the file into the project's
 // `.ohmygame/trash/`, where it can be brought back for 7 days: the engine has no Electron to put it in the system's
 // trash, and a phone can undo it too. Opening in an editor is for the computer running the engine.
-import { onPath, openProgram, refreshWindowsPath } from "../core/process.ts";
+import { onPath, openProgram, refreshUserPath } from "../core/process.ts";
 import { spawnSync } from "node:child_process";
 import { constants, existsSync } from "node:fs";
 import { copyFile, lstat, mkdir, readdir, readFile, realpath, rename, rm, stat, writeFile } from "node:fs/promises";
@@ -275,7 +275,7 @@ export function fileEntries(): Entry[] {
       async run(input, context) {
         const root = await projectRoot(context.cwd ?? process.cwd());
         if (!input.path) {
-          await refreshWindowsPath();
+          await refreshUserPath();
           const editors = installedEditors();
           return { text: editors.length ? `Editors found: ${editors.map((editor) => `${editor.name} (--with ${editor.id})`).join(", ")}.` : "No editor OhMyGame knows was found; files open in their default app.", data: { root, editors } };
         }
@@ -289,7 +289,7 @@ export function fileEntries(): Entry[] {
         const way = input.with as Way;
         const editor = EDITORS.find((each) => each.id === way);
         if (editor && !installedEditors().some((each) => each.id === editor.id)) {
-          await refreshWindowsPath();
+          await refreshUserPath();
           if (!installedEditors().some((each) => each.id === editor.id)) throw new EngineError("not_found", `${editor.name} isn't installed here.`, { next: "omg file open" });
         }
         await launch(opener(way, real, info.isDirectory()));

@@ -129,10 +129,21 @@ pub fn find_agent(agent: &str, home: &Path) -> Option<PathBuf> {
     folders.push(home.join(".local/bin"));
     if agent == "claude" {
         folders.push(home.join(".claude/local"));
-    } else if agent == "opencode" {
-        folders.push(home.join(".opencode/bin"));
     }
-    folders.extend(["/opt/homebrew/bin", "/usr/local/bin"].map(PathBuf::from));
+    folders.push(home.join(".opencode/bin"));
+    #[cfg(windows)]
+    {
+        if let Some(local) = env::var_os("LOCALAPPDATA").filter(|value| !value.is_empty()) {
+            folders.push(PathBuf::from(local).join(name).join("bin"));
+        }
+        if let Some(roaming) = env::var_os("APPDATA").filter(|value| !value.is_empty()) {
+            folders.push(PathBuf::from(roaming).join("npm"));
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        folders.extend([home.join(".bun/bin"), home.join(".volta/bin"), home.join(".cargo/bin"), PathBuf::from("/opt/homebrew/bin"), PathBuf::from("/usr/local/bin")]);
+    }
     folders.into_iter().find_map(|folder| program_file(&folder.join(name)))
 }
 

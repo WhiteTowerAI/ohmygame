@@ -8,7 +8,7 @@ import { type ChatCommand, type ChatLaterEvent, type ChatModel, type ChatPermiss
 import { type Static, Type } from "typebox";
 import { defineEntry } from "../core/entry.ts";
 import { EngineError } from "../core/errors.ts";
-import { refreshWindowsPath } from "../core/process.ts";
+import { refreshUserPath } from "../core/process.ts";
 import type { EngineModule } from "../core/module.ts";
 import { projectRoot } from "../project/module.ts";
 import { piHasKey } from "../providers/module.ts";
@@ -308,7 +308,7 @@ export function chatModule(options: ChatOptions): EngineModule {
     for (const agent of chats.agents) void chats.auth(agent);
     // omg doctor: which agents are here, asked fresh as the chat page does.
     context.check(async () => {
-      await refreshWindowsPath();
+      await refreshUserPath();
       const agents = await Promise.all(Object.entries(chats.drivers).map(async ([id, driver]) => ({ id, driver, here: driver.installed?.() ?? true, signedIn: (await chats.auth(id))?.signedIn })));
       const here = agents.filter((agent) => agent.here).map((agent) => agent.driver.title);
       const missing = agents.filter((agent) => !agent.here);
@@ -450,7 +450,7 @@ export function chatModule(options: ChatOptions): EngineModule {
         scope: "global",
         input: Type.Object({}),
         async run() {
-          await refreshWindowsPath();
+          await refreshUserPath();
           const hidden = chats.hidden;
           const programs = agentPrograms(context.home);
           const found = await Promise.all(

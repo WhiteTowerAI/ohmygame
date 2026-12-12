@@ -1,8 +1,10 @@
 // Finding and starting the programs the engine runs (agents, plugins' programs, npm). On Windows a program is
 // `name` plus one of PATHEXT's extensions, and a `.cmd` or `.bat` (what npm installs) only starts through cmd.exe with
 // its arguments quoted for it, which cross-spawn does; elsewhere both are the plain thing.
+import { randomBytes } from "node:crypto";
 import type { ChildProcess, SpawnOptions } from "node:child_process";
 import { accessSync, constants, statSync } from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { execFile, spawn } from "node:child_process";
 import crossSpawn from "cross-spawn";
@@ -16,10 +18,31 @@ export const TAR = process.platform === "win32" ? path.join(process.env.SystemRo
 const POWERSHELL = process.platform === "win32" ? path.join(process.env.SystemRoot ?? "C:\\Windows", "System32", "WindowsPowerShell", "v1.0", "powershell.exe") : "powershell.exe";
 const WINDOWS_PROGRAM_EXTENSIONS = ".COM;.EXE;.BAT;.CMD";
 const WINDOWS_PATH_TTL_MS = 15_000;
+const POSIX_PATH_TTL_MS = 5 * 60_000;
+const SHELL_PROBE_TIMEOUT_MS = 5_000;
+const SHELL_FALLBACK_TIMEOUT_MS = 3_000;
+const SHELL_PROBE_MAX_BYTES = 256 * 1024;
+const POSIX_LOGIN_SHELLS = new Set(["zsh", "bash", "sh", "dash", "ksh", "ash"]);
+const SYSTEM_POSIX_PATHS = new Set(["/usr/bin", "/bin", "/usr/sbin", "/sbin"]);
 const execFileAsync = promisify(execFile);
-let cachedWindowsPath: string[] = [];
-let windowsPathReadAt = -Infinity;
-let windowsPathRefresh: Promise<void> | undefined;
+let cachedUserPath: string[] = [];
+let userPathReadAt = -Infinity;
+let userPathRefresh: Promise<void> | undefined;
+let pathProbeGeneration = 0;
+const activePathProbes = new Set<(force?: boolean) => void>();
+
+/** Terminates any in-flight POSIX shell PATH probes so engine shutdown never leaves detached children behind. */
+export function stopUserPathProbes(): void {
+  pathProbeGeneration++;
+  for (const stop of activePathProbes) stop(true);
+}
+
+const posixRawEntries = (value: string | undefined): string[] => (value ? value.split(":") : []);
+
+const isBarePosixPath = (value: string | undefined): boolean => {
+  const entries = posixRawEntries(value);
+  return !entries.length || entries.every((folder) => SYSTEM_POSIX_PATHS.has(folder));
+};
 
 /** Reads `name` from `env`, matching case-insensitively on Windows where plain env copies may hold `Path` or `LocalAppData`. */
 export function envValue(env: NodeJS.ProcessEnv, name: string, platform: NodeJS.Platform = process.platform): string | undefined {
@@ -48,34 +71,163 @@ export function parseWindowsPath(output: string): string[] {
   );
 }
 
-/** Coalesce registry reads. Lookups can use the last good result while a refresh is in flight. */
-export function refreshWindowsPath(): Promise<void> | undefined {
-  if (process.platform !== "win32") return undefined;
-  if (windowsPathRefresh) return windowsPathRefresh;
-  if (performance.now() - windowsPathReadAt < WINDOWS_PATH_TTL_MS) return undefined;
-  windowsPathRefresh = Promise.resolve()
+/** Extracts deduplicated PATH entries printed between two unique sentinel markers by a POSIX login shell. */
+export function parseShellPath(output: string, marker: string): string[] {
+  const start = output.indexOf(marker);
+  if (start === -1) return [];
+  const after = start + marker.length;
+  const end = output.indexOf(marker, after);
+  if (end === -1) return [];
+  const seen = new Set<string>();
+  return pathEntries(output.slice(after, end), "darwin").filter((folder) => {
+    if (seen.has(folder)) return false;
+    seen.add(folder);
+    return true;
+  });
+}
+
+/**
+ * Combines the process's current PATH with discovered user PATH entries (Windows registry or POSIX login shell).
+ * On macOS/Linux GUI launches where the process only inherited bare system paths (`/usr/bin:/bin:...`), discovered
+ * user entries go first so Homebrew/nvm/fnm/volta/bun take precedence over system stubs; in terminal launches the
+ * current process PATH stays first so active tool versions (e.g. `nvm use`) win.
+ */
+export function mergePath(current: string | undefined, discovered: readonly string[], platform: NodeJS.Platform = process.platform): string | undefined {
+  if (!discovered.length) return current;
+  const delimiter = platform === "win32" ? ";" : ":";
+  const keyOf = (folder: string) => (platform === "win32" ? folder.toLowerCase() : folder);
+  // Preserve empty POSIX PATH segments (e.g. `:/usr/bin` means current working directory).
+  const currentEntries = platform === "win32" ? pathEntries(current, platform) : posixRawEntries(current);
+  const preferDiscovered = platform !== "win32" && isBarePosixPath(current);
+  const ordered = preferDiscovered ? [...discovered, ...currentEntries] : [...currentEntries, ...discovered];
+  const seen = new Set<string>();
+  const merged = ordered.filter((folder) => {
+    const key = keyOf(folder);
+    if ((platform === "win32" && !folder) || seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
+  return merged.length ? merged.join(delimiter) : current;
+}
+
+function runShellProbe(shell: string, args: readonly string[], marker: string, timeoutMs: number): Promise<string[]> {
+  return new Promise((resolve) => {
+    let settled = false;
+    let child: ChildProcess | undefined;
+    let timer: NodeJS.Timeout | undefined;
+    const killGroup = (signal: NodeJS.Signals) => {
+      if (!child?.pid) return;
+      try {
+        process.kill(-child.pid, signal);
+      } catch {
+        try {
+          child.kill(signal);
+        } catch {
+          // Already exited.
+        }
+      }
+    };
+    const abort = (force = false) => finish([], force);
+    const finish = (entries: string[], force = false) => {
+      if (settled) return;
+      settled = true;
+      activePathProbes.delete(abort);
+      clearTimeout(timer);
+      child?.stdout?.destroy();
+      if (child?.pid) {
+        killGroup(force ? "SIGKILL" : "SIGTERM");
+        if (!force) setTimeout(() => killGroup("SIGKILL"), 200).unref();
+      }
+      resolve(entries);
+    };
+    activePathProbes.add(abort);
+    try {
+      child = spawn(shell, args, {
+        cwd: os.homedir(),
+        detached: true,
+        stdio: ["ignore", "pipe", "ignore"],
+        env: { ...process.env, TERM: "dumb", DISABLE_AUTO_UPDATE: "true", ZSH_DISABLE_COMPFIX: "true", OMG_PATH_PROBE: "1" },
+      });
+    } catch {
+      finish([]);
+      return;
+    }
+    let output = "";
+    child.stdout?.setEncoding("utf8").on("data", (chunk: string) => {
+      if (output.length < SHELL_PROBE_MAX_BYTES) output += chunk.slice(0, SHELL_PROBE_MAX_BYTES - output.length);
+      const parsed = parseShellPath(output, marker);
+      // Resolve as soon as both markers arrive instead of waiting for any background child holding stdout open.
+      if (parsed.length) finish(parsed);
+    });
+    timer = setTimeout(() => finish([]), timeoutMs);
+    timer.unref();
+    child.once("error", () => finish([]));
+    child.once("close", (code) => finish(code === 0 ? parseShellPath(output, marker) : []));
+    // Never keep an exiting engine alive waiting for a background shell probe.
+    child.unref();
+    (child.stdout as { unref?: () => void } | null)?.unref?.();
+  });
+}
+
+async function readPosixShellPath(generation: number): Promise<string[]> {
+  const fallback = process.platform === "darwin" ? "/bin/zsh" : "/bin/sh";
+  const candidate = process.env.SHELL;
+  const shell = candidate && path.isAbsolute(candidate) && runnable(candidate) ? candidate : fallback;
+  const base = path.basename(shell);
+  const marker = `__OMG_PATH_${randomBytes(6).toString("hex")}__`;
+  const supported = base === "fish" || POSIX_LOGIN_SHELLS.has(base);
+  const probeShell = supported ? shell : fallback;
+  const script = base === "fish" ? `printf '%s%s%s' '${marker}' (string join : $PATH) '${marker}'` : `printf '%s%s%s' '${marker}' "$PATH" '${marker}'`;
+  // Try interactive login first so ~/.zshrc / ~/.bashrc / fish interactive config additions (nvm, fnm, opencode, agy,
+  // bun) are included; if that times out or fails, fall back to a fast non-interactive login shell.
+  if (supported) {
+    const interactive = await runShellProbe(probeShell, ["-ilc", script], marker, SHELL_PROBE_TIMEOUT_MS);
+    if (interactive.length || generation !== pathProbeGeneration) return interactive;
+  }
+  if (generation !== pathProbeGeneration) return [];
+  return runShellProbe(probeShell, ["-lc", script], marker, SHELL_FALLBACK_TIMEOUT_MS);
+}
+
+/**
+ * Refreshes the cached user PATH from the OS (Windows registry, or POSIX login shell when the process only inherited
+ * bare GUI system paths such as `/usr/bin:/bin:/usr/sbin:/sbin`). Coalesced and TTL-throttled so concurrent lookups
+ * share one probe and keep using the last good result while a refresh is in flight.
+ */
+export function refreshUserPath(options?: { force?: boolean }): Promise<void> | undefined {
+  if (process.env.OMG_PATH_PROBE === "1") return undefined;
+  if (userPathRefresh) return userPathRefresh;
+  const ttl = process.platform === "win32" ? WINDOWS_PATH_TTL_MS : POSIX_PATH_TTL_MS;
+  if (!options?.force) {
+    if (process.platform !== "win32" && !isBarePosixPath(process.env.PATH)) return undefined;
+    if (performance.now() - userPathReadAt < ttl) return undefined;
+  }
+  const generation = pathProbeGeneration;
+  userPathRefresh = Promise.resolve()
     .then(async () => {
-      const { stdout } = await execFileAsync(
-        POWERSHELL,
-        ["-NoProfile", "-NonInteractive", "-Command", "[Console]::OutputEncoding=[Text.Encoding]::UTF8; [Environment]::GetEnvironmentVariable('Path','User'); [Environment]::GetEnvironmentVariable('Path','Machine')"],
-        { encoding: "utf8", timeout: 3_000, windowsHide: true },
-      );
-      cachedWindowsPath = parseWindowsPath(stdout);
+      if (process.platform === "win32") {
+        const { stdout } = await execFileAsync(
+          POWERSHELL,
+          ["-NoProfile", "-NonInteractive", "-Command", "[Console]::OutputEncoding=[Text.Encoding]::UTF8; [Environment]::GetEnvironmentVariable('Path','User'); [Environment]::GetEnvironmentVariable('Path','Machine')"],
+          { encoding: "utf8", timeout: SHELL_FALLBACK_TIMEOUT_MS, windowsHide: true },
+        );
+        const parsed = parseWindowsPath(stdout);
+        if (generation === pathProbeGeneration && parsed.length) cachedUserPath = parsed;
+      } else {
+        const parsed = await readPosixShellPath(generation);
+        if (generation === pathProbeGeneration && parsed.length) cachedUserPath = parsed;
+      }
     })
     .catch(() => {})
     .finally(() => {
-      windowsPathReadAt = performance.now();
-      windowsPathRefresh = undefined;
+      userPathReadAt = performance.now();
+      userPathRefresh = undefined;
     });
-  return windowsPathRefresh;
+  return userPathRefresh;
 }
 
-/** The inherited PATH, with new registry entries after the process's original entries. */
+/** The inherited PATH merged with discovered user PATH entries (Windows registry or POSIX login shell). */
 export function inheritedPath(): string | undefined {
-  const current = envValue(process.env, "PATH");
-  if (process.platform !== "win32" || !cachedWindowsPath.length) return current;
-  const seen = new Set(pathEntries(current, "win32").map((folder) => folder.toLowerCase()));
-  return [current, ...cachedWindowsPath.filter((folder) => !seen.has(folder.toLowerCase()))].filter(Boolean).join(";");
+  return mergePath(envValue(process.env, "PATH"), cachedUserPath);
 }
 
 /**
@@ -140,17 +292,15 @@ export function programAt(file: string, env: NodeJS.ProcessEnv = process.env, pl
  */
 export function spawnProgram(command: string, args: readonly string[], options: SpawnOptions): ChildProcess {
   let env = options.env;
-  if (process.platform === "win32") {
-    const current = envValue(process.env, "PATH");
-    const updated = cachedWindowsPath.length ? inheritedPath() : current;
-    const paths = Object.entries(env ?? process.env).filter(([key]) => key.toLowerCase() === "path");
-    // A copied environment inherits the process PATH. Leave a caller's different PATH alone.
-    const inherited = !env || env === process.env || (paths.length > 0 && paths.every(([, value]) => value === current));
-    const effective = inherited ? updated : envValue(env!, "PATH");
-    if ((inherited && updated !== current) || paths.length > 1) {
-      env = { ...(env ?? process.env), PATH: effective };
-      for (const [key] of paths) if (key !== "PATH") delete env[key];
-    }
+  const current = envValue(process.env, "PATH");
+  const updated = cachedUserPath.length ? inheritedPath() : current;
+  const paths = Object.entries(env ?? process.env).filter(([key]) => (process.platform === "win32" ? key.toLowerCase() === "path" : key === "PATH"));
+  // A copied environment inherits the process PATH. Leave a caller's different PATH alone.
+  const inherited = !env || env === process.env || (paths.length > 0 && paths.every(([, value]) => value === current));
+  const effective = inherited ? updated : envValue(env!, "PATH");
+  if ((inherited && updated !== current) || (process.platform === "win32" && paths.length > 1)) {
+    env = { ...(env ?? process.env), PATH: effective };
+    if (process.platform === "win32") for (const [key] of paths) if (key !== "PATH") delete env[key];
   }
   return crossSpawn(command, args, { windowsHide: !options.detached, ...options, ...(env ? { env } : {}) });
 }
@@ -215,8 +365,8 @@ export async function killProcessTree(child: ChildProcess, options: { detached?:
 }
 
 /**
- * Where `command` is on the PATH (plus `extra` folders before falling back to the live Windows registry PATH when
- * searching `process.env`).
+ * Where `command` is on the PATH (merged with the cached user PATH when searching `process.env`, then `extra`
+ * fallback folders).
  */
 export function onPath(
   command: string,
@@ -224,23 +374,21 @@ export function onPath(
   options: { extra?: readonly string[]; accept?: (file: string) => boolean; platform?: NodeJS.Platform } = {},
 ): string | undefined {
   const platform = options.platform ?? process.platform;
-  const folders = [...pathEntries(envValue(env, "PATH", platform), platform), ...(options.extra ?? [])];
-  const check = (folder: string) => {
-    const found = folder ? programIn(folder, command, env, platform) : undefined;
-    return found && (!options.accept || options.accept(found)) ? found : undefined;
-  };
+  const current = envValue(env, "PATH", platform);
+  const useLive = env === process.env && platform === process.platform;
+  if (useLive) void refreshUserPath();
+  const base = useLive && cachedUserPath.length ? mergePath(current, cachedUserPath, platform) : current;
+  const keyOf = (folder: string) => (platform === "win32" ? folder.toLowerCase() : folder);
+  const seen = new Set<string>();
+  const folders = [...pathEntries(base, platform), ...(options.extra ?? [])].filter((folder) => {
+    const key = keyOf(folder);
+    if (!folder || seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
   for (const folder of folders) {
-    const found = check(folder);
-    if (found) return found;
-  }
-  if (platform === "win32" && env === process.env) {
-    void refreshWindowsPath();
-    const seen = new Set(folders.filter(Boolean).map((folder) => folder.toLowerCase()));
-    for (const folder of cachedWindowsPath) {
-      if (seen.has(folder.toLowerCase())) continue;
-      const found = check(folder);
-      if (found) return found;
-    }
+    const found = programIn(folder, command, env, platform);
+    if (found && (!options.accept || options.accept(found))) return found;
   }
   return undefined;
 }
@@ -252,7 +400,7 @@ export function onPath(
 export async function openProgram(command: string, args: readonly string[]): Promise<void> {
   let found = onPath(command);
   if (!found) {
-    await refreshWindowsPath();
+    await refreshUserPath();
     found = onPath(command);
   }
   return new Promise((resolve, reject) => {
