@@ -1327,7 +1327,7 @@ export default {
     mentionPlugins: "Plugins",
     mentionSkills: "Skills",
     contextFull: "Context {{percent}}% full",
-    compact: "Compact",
+    compact: "Compact conversation",
     compactHint: "Summarize the chat so far to free up context",
     sendQueued: "Queue: goes when this turn ends",
     quote: "Quote",
