@@ -589,9 +589,9 @@ describe("with the engine", () => {
     expect(omg("new", "nothing", "--template", "unity")).toMatchObject({ code: 2, stderr: expect.stringContaining("There is no template unity; there are canvas, phaser, three.") });
     expect(existsSync(path.join(home, "nothing"))).toBe(false);
     // Home's kinds: no game yet, with notes for the agents.
-    expect(omg("new", "sketches", "--kind", "assets")).toMatchObject({ code: 0, stdout: "Made sketches, assets made on the canvas, without a game: .gitignore, AGENTS.md, CLAUDE.md, ohmygame.json." });
+    expect(omg("new", "sketches", "--kind", "assets")).toMatchObject({ code: 0, stdout: "Made sketches, assets made on the canvas, without a game: .gitignore, AGENTS.md, ohmygame.json." });
     expect(readFileSync(path.join(home, "sketches/AGENTS.md"), "utf8")).toContain("This project is for assets, not a game");
-    expect(readFileSync(path.join(home, "sketches/CLAUDE.md"), "utf8")).toBe("@AGENTS.md\n");
+    expect(existsSync(path.join(home, "sketches/CLAUDE.md"))).toBe(false);
     // Without a game page the preview says so, for the Game tab to show an empty state rather than Not found.
     expect(JSON.parse(run({ home, cwd: path.join(home, "sketches") }, ["preview", "--json"]).stdout).result.data).toMatchObject({ page: false });
     // A TapTap Maker project (from the old app) never has one: the preview says what it is, for the Game tab to say so.

@@ -36,7 +36,7 @@ export { changeSettings, findProject, PROJECT_FILE, PROJECT_FILE_TEXT, projectRo
 /**
  * The kinds of project Home starts (the web UI's cards): what each puts in the folder. A kind does its work once,
  * here: the project doesn't remember it, and the project page follows what is in the folder. Notes for agents go
- * in AGENTS.md, which Codex reads, and CLAUDE.md points Claude Code at it.
+ * in AGENTS.md.
  */
 export const STARTS: Record<string, { summary: string; template?: string; notes?: string; plugin?: true }> = {
   web: { summary: "a small playable web game to replace", template: DEFAULT_TEMPLATE },
@@ -65,7 +65,6 @@ const prefixed = (files: Record<string, string>, folder: string) => Object.fromE
 async function writeNotes(root: string, notes: string | undefined): Promise<void> {
   if (!notes) return;
   await writeFile(path.join(root, "AGENTS.md"), `# This project\n\n${notes}\n`);
-  await writeFile(path.join(root, "CLAUDE.md"), "@AGENTS.md\n");
 }
 
 /**

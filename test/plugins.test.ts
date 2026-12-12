@@ -882,7 +882,8 @@ describe("working on a plugin", () => {
     await start();
     const made = await client(home).run("project_new", { folder: "Lamp Maker", kind: "plugin" });
     const root = path.join(home, "Lamp Maker");
-    expect(made.data).toMatchObject({ kind: "plugin", files: expect.arrayContaining(["AGENTS.md", "CLAUDE.md", ".gitignore", "ohmygame.json", "plugin"]) });
+    expect(made.data).toMatchObject({ kind: "plugin", files: expect.arrayContaining(["AGENTS.md", ".gitignore", "ohmygame.json", "plugin"]) });
+    expect(existsSync(path.join(root, "CLAUDE.md"))).toBe(false);
     expect(readFileSync(path.join(root, ".gitignore"), "utf8")).toContain(".ohmygame/");
     expect(JSON.parse(readFileSync(path.join(root, "ohmygame.json"), "utf8"))).toEqual({ plugin: "plugin" });
     expect(JSON.parse(readFileSync(path.join(root, "plugin", "omg-plugin.json"), "utf8"))).toMatchObject({ name: "lamp-maker", pages: [{ id: "panel", place: "project" }] });
