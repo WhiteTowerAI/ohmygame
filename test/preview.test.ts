@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { setTimeout as delay } from "node:timers/promises";
 import { request as httpRequest } from "node:http";
@@ -391,6 +392,37 @@ describe("projects", () => {
     } finally {
       process.env.HOME = realHome;
     }
+
+    // Default .gitignore ignores local .ohmygame/* state and build/env clutter while keeping canvas boards and media.
+    const repo = path.join(home, "my game");
+    execFileSync("git", ["init", "-q"], { cwd: repo });
+    const ignored = [
+      ".ohmygame/checkpoints/abc",
+      ".ohmygame/chats/c1.jsonl",
+      ".ohmygame/playtest/1/1.png",
+      ".ohmygame/browser/screenshot.png",
+      ".ohmygame/jobs/j1.json",
+      ".ohmygame/trash/old.png",
+      ".ohmygame/share.json",
+      ".tmp/scratch.txt",
+      "node_modules/pkg/index.js",
+      "dist/index.html",
+      ".DS_Store",
+      ".env",
+      ".env.local",
+    ];
+    const keptInGit = [".ohmygame/canvas/board.json", ".ohmygame/media/gen/hero.png", ".ohmygame/assets.json", ".env.example", "game.js"];
+    const checkIgnore = execFileSync("git", ["check-ignore", "--stdin"], {
+      cwd: repo,
+      input: [...ignored, ...keptInGit].join("\n"),
+      encoding: "utf8",
+    })
+      .trim()
+      .split(/\r?\n/)
+      .filter(Boolean);
+    expect(checkIgnore).toEqual(ignored);
+    await client(home).run("project_new", { folder: "blank-general", kind: "general" });
+    expect(readFileSync(path.join(home, "blank-general", ".gitignore"), "utf8")).toBe(readFileSync(path.join(repo, ".gitignore"), "utf8"));
   }, 60_000);
 
   test("files and assets: the game's, and generated media apart", async () => {
