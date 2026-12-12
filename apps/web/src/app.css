@@ -1072,11 +1072,6 @@ textarea.prompt-editor {
   color: var(--color-text-secondary);
 }
 
-.installed-plugin-row > .ui-switch {
-  flex: none;
-  margin-inline-end: var(--space-2);
-}
-
 .plugins-rail-skeleton {
   display: flex;
   flex-direction: column;
