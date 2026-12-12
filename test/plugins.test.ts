@@ -2583,3 +2583,214 @@ describe("the media plugins: fal, OpenAI, Gemini, Meshy, Tripo, Hyper3D, MiniMax
     expect((await sent("gemini", "image", { prompt: "a ship", model: "gemini-3-pro-image" }, () => new Response(JSON.stringify({ error: { code: 400, message: "API key not valid. Please pass a valid API key.", status: "INVALID_ARGUMENT" } }), { status: 400 }))).failed).toContain("Gemini turned the API key down");
   });
 });
+
+describe("host.process managed background processes", () => {
+  const alive = (pid: number) => {
+    try {
+      process.kill(pid, 0);
+      return true;
+    } catch {
+      return false;
+    }
+  };
+
+  test("starts with ready probes (pattern, port, url), redacts logs, replaces cleanly, scopes global vs project, survives dev page edits, and cleans up on release/disable/shutdown", async () => {
+    const dir = path.join(home, "worker-plugin");
+    mkdirSync(path.join(dir, "pages"), { recursive: true });
+    writeFileSync(
+      path.join(dir, "omg-plugin.json"),
+      JSON.stringify({
+        name: "worker",
+        version: "0.1.0",
+        description: "Background process test plugin",
+        secrets: { apiKey: { about: "Test key", hosts: ["api.example.com"] } },
+        programs: { node: { about: "Bundled Node runtime", find: ["@node"] } },
+        entries: "./entries.mjs",
+        pages: [{ id: "panel", place: "project", file: "pages/panel.html", title: "Worker" }],
+      }),
+    );
+    writeFileSync(path.join(dir, "pages/panel.html"), "<!doctype html><p>v1</p>");
+    writeFileSync(
+      path.join(dir, "entries.mjs"),
+      `import net from "node:net";
+const freePort = () => new Promise((resolve, reject) => {
+  const s = net.createServer();
+  s.once("error", reject);
+  s.listen(0, "127.0.0.1", () => { const p = s.address().port; s.close(() => resolve(p)); });
+});
+const serverCode = \`
+  const http = require("node:http");
+  const port = Number(process.argv[1]);
+  const tag = process.argv[2] || "ok";
+  const server = http.createServer((_req, res) => { res.writeHead(200); res.end(tag); });
+  server.listen(port, "127.0.0.1", () => {
+    console.log("READY:" + port + ":" + tag);
+    console.error("token=" + (process.env.LEAK || ""));
+  });
+\`;
+export default [
+  {
+    name: "start_global",
+    summary: "Start a global worker",
+    risk: "write",
+    scope: "global",
+    input: { type: "object", properties: { id: { type: "string", default: "srv" }, mode: { type: "string", default: "url" }, replace: { type: "boolean", default: false }, tag: { type: "string", default: "v1" }, leak: { type: "string", default: "" } } },
+    async run(input, host) {
+      const port = await freePort();
+      const ready = input.mode === "pattern" ? { pattern: "READY:" + port } : input.mode === "port" ? { port } : { url: "http://127.0.0.1:" + port + "/health" };
+      const info = await host.process.start(input.id, "node", ["-e", serverCode, String(port), input.tag], { replace: input.replace, env: input.leak ? { LEAK: input.leak } : undefined, ready });
+      const fetched = await (await host.fetch("http://127.0.0.1:" + port)).text();
+      return { text: "started " + info.id, data: { info, port, fetched } };
+    },
+  },
+  {
+    name: "start_crash",
+    summary: "Start a worker that crashes immediately",
+    risk: "write",
+    scope: "global",
+    input: { type: "object", properties: {} },
+    async run(_input, host) {
+      await host.process.start("bad", "node", ["-e", "console.error('boom: missing model'); process.exit(2);"], { ready: { pattern: "NEVER" } });
+      return "unreachable";
+    },
+  },
+  {
+    name: "start_project",
+    summary: "Start a project-scoped worker",
+    risk: "write",
+    scope: "project",
+    input: { type: "object", properties: { id: { type: "string", default: "dev" } } },
+    async run(input, host) {
+      const port = await freePort();
+      const info = await host.process.start(input.id, "node", ["-e", serverCode, String(port), "proj"], { ready: { port } });
+      return { text: "started " + info.id, data: { info, port } };
+    },
+  },
+  {
+    name: "inspect",
+    summary: "Inspect global processes",
+    risk: "read",
+    scope: "global",
+    input: { type: "object", properties: { id: { type: "string" } } },
+    async run(input, host) {
+      const one = input.id ? await host.process.get(input.id) : null;
+      const all = await host.process.list();
+      return { text: String(all.length), data: { one, all } };
+    },
+  },
+  {
+    name: "stop_global",
+    summary: "Stop global process",
+    risk: "write",
+    scope: "global",
+    input: { type: "object", properties: { id: { type: "string", default: "srv" } } },
+    async run(input, host) {
+      const res = await host.process.stop(input.id);
+      return { text: String(res.stopped), data: res };
+    },
+  },
+];
+`,
+    );
+
+    const projectA = path.join(home, "ProjA");
+    const projectB = path.join(home, "ProjB");
+    mkdirSync(projectA, { recursive: true });
+    mkdirSync(projectB, { recursive: true });
+    writeFileSync(path.join(projectA, "ohmygame.json"), "{}");
+    writeFileSync(path.join(projectB, "ohmygame.json"), "{}");
+
+    engine = await startEngine({ home, modules: [projectModule(), pluginsModule()] });
+    const events: { event: string; plugin?: string; project?: string; data: Record<string, unknown> }[] = [];
+    const seenEvents = new AbortController();
+    const stream = fetch(`${engine.url}/v1/events`, { headers: { authorization: `Bearer ${engine.token}` }, signal: seenEvents.signal }).then(async (res) => {
+      const reader = res.body!.getReader();
+      const decoder = new TextDecoder();
+      let buf = "";
+      try {
+        while (true) {
+          const { value, done } = await reader.read();
+          if (done) break;
+          buf += decoder.decode(value, { stream: true });
+          const blocks = buf.split("\n\n");
+          buf = blocks.pop() ?? "";
+          for (const block of blocks) {
+            const dataLine = block.split("\n").find((line) => line.startsWith("data: "));
+            if (!dataLine) continue;
+            const parsed = JSON.parse(dataLine.slice(6)) as { type?: string; data?: { event: string; plugin?: string; project?: string; data: Record<string, unknown> } };
+            if (parsed.type === "plugin.event" && parsed.data?.event === "process.changed") events.push(parsed.data);
+          }
+        }
+      } catch {
+        // Stream aborted at end of test.
+      }
+    });
+
+    await client().run("plugin_dev", { folder: dir }, { yes: true });
+    await client().run("plugin_config", { plugin: "worker", key: "apiKey", value: "top-secret-worker-key-999" });
+
+    // 1. Start global worker with ready.url, verify live HTTP, status count, plugin_list badge, log redaction, and process.changed event.
+    const started = (await client().run("worker_start_global", { id: "srv", mode: "url", tag: "hello", leak: "top-secret-worker-key-999" })).data as { info: { pid: number; status: string; logs: string[] }; fetched: string };
+    expect(started.fetched).toBe("hello");
+    expect(started.info.status).toBe("running");
+    expect(alive(started.info.pid)).toBe(true);
+    expect(started.info.logs.join("\n")).toContain("[redacted]");
+    expect(started.info.logs.join("\n")).not.toContain("top-secret-worker-key-999");
+
+    expect((await client().run("status", {})).data).toMatchObject({ processesRunning: 1 });
+    const listed = (await client().run("plugin_list", {})).data as { plugins: { name: string; runningProcesses?: number }[] };
+    expect(listed.plugins.find((each) => each.name === "worker")?.runningProcesses).toBe(1);
+
+    // 2. Duplicate id without replace fails; replace: true stops old pid and starts new one with ready.pattern.
+    await expect(client().run("worker_start_global", { id: "srv", mode: "pattern" })).rejects.toMatchObject({ body: { message: expect.stringContaining('Process "srv" is already running') } });
+    const replaced = (await client().run("worker_start_global", { id: "srv", mode: "pattern", replace: true, tag: "v2" })).data as { info: { pid: number }; fetched: string };
+    expect(replaced.fetched).toBe("v2");
+    expect(replaced.info.pid).not.toBe(started.info.pid);
+    expect(alive(started.info.pid)).toBe(false);
+    expect(alive(replaced.info.pid)).toBe(true);
+
+    // 3. Early exit during ready rejects with stderr tail and keeps exited status inspectable.
+    await expect(client().run("worker_start_crash", {})).rejects.toMatchObject({ body: { message: expect.stringContaining("boom: missing model") } });
+    const crashed = (await client().run("worker_inspect", { id: "bad" })).data as { one: { status: string; exitCode: number; logs: string[] } };
+    expect(crashed.one).toMatchObject({ status: "exited", exitCode: 2 });
+    expect(crashed.one.logs.join("\n")).toContain("boom: missing model");
+
+    // 4. Editing a page file under plugin dev does NOT kill the running managed process.
+    writeFileSync(path.join(dir, "pages/panel.html"), "<!doctype html><p>v2</p>");
+    await new Promise((resolve) => setTimeout(resolve, 450));
+    expect(alive(replaced.info.pid)).toBe(true);
+
+    // 5. Project-scoped processes run independently in Project A and Project B (same id "dev"), and forgetting Project A stops only Project A's process.
+    const projA = (await client(projectA).run("worker_start_project", { id: "dev" })).data as { info: { pid: number; project: string } };
+    const projB = (await client(projectB).run("worker_start_project", { id: "dev" })).data as { info: { pid: number; project: string } };
+    expect(alive(projA.info.pid)).toBe(true);
+    expect(alive(projB.info.pid)).toBe(true);
+    expect((await client().run("plugin_processes", { plugin: "worker" })).text).toContain("worker  dev  node  running");
+    // Ambiguous stop without --project refuses when both projects run "dev".
+    await expect(client().run("plugin_process_stop", { plugin: "worker", id: "dev" })).rejects.toMatchObject({ body: { message: expect.stringContaining("pass --project") } });
+    // Stopping Project A's process leaves Project B and global running.
+    await client().run("plugin_process_stop", { plugin: "worker", id: "dev", project: projectA });
+    expect(alive(projA.info.pid)).toBe(false);
+    expect(alive(projB.info.pid)).toBe(true);
+    expect(alive(replaced.info.pid)).toBe(true);
+
+    // Disabling the plugin stops all remaining managed processes for it.
+    await client().run("plugin_enable", { name: "worker", enabled: false });
+    expect(alive(projB.info.pid)).toBe(false);
+    expect(alive(replaced.info.pid)).toBe(false);
+    expect(((await client().run("status", {})).data as { processesRunning?: number }).processesRunning).toBeUndefined();
+
+    // Re-enable, start one process, and confirm engine.stop() cleans it up.
+    await client().run("plugin_enable", { name: "worker", enabled: true });
+    const finalProc = (await client().run("worker_start_global", { id: "srv", mode: "port" })).data as { info: { pid: number } };
+    expect(alive(finalProc.info.pid)).toBe(true);
+    expect(events.some((ev) => ev.plugin === "worker" && ev.data.id === "srv" && ev.data.status === "running")).toBe(true);
+    expect(events.some((ev) => ev.plugin === "worker" && ev.data.id === "srv" && ev.data.status === "exited")).toBe(true);
+
+    seenEvents.abort();
+    await stream;
+    await engine.close();
+    engine = undefined;
+    expect(alive(finalProc.info.pid)).toBe(false);
+  });
+});

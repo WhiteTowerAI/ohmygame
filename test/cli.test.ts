@@ -1979,12 +1979,13 @@ describe("with the engine", () => {
         version: "0.1.0",
         description: "Spark test plugin",
         secrets: { apiKey: { about: "Spark key", hosts: ["api.example.com"] } },
+        programs: { node: { about: "Bundled Node runtime", find: ["@node"] } },
         entries: "entries.mjs",
       }),
     );
     writeFileSync(
       path.join(src, "entries.mjs"),
-      'export default [{ name: "ping", summary: "Ping", risk: "read", async run() { console.error("secret sk-spark1234567890abcdef"); return "pong"; } }];\n',
+      'export default [{ name: "ping", summary: "Ping", risk: "read", async run() { console.error("secret sk-spark1234567890abcdef"); return "pong"; } }, { name: "serve", summary: "Start background worker", risk: "write", async run(_input, host) { const p = await host.process.start("bg", "node", ["-e", "console.log(\'BG_READY\'); setInterval(() => {}, 60000);"], { ready: { pattern: "BG_READY" } }); return { text: "started " + p.id, data: p }; } }];\n',
     );
     const there = (...args: string[]) => run({ home: pluginHome }, args);
     try {
@@ -2004,6 +2005,15 @@ describe("with the engine", () => {
       expect(logs.stdout).toContain("[redacted]");
       expect(logs.stdout).not.toContain("sk-spark1234567890abcdef");
       expect(there("plugin", "logs", "spark", "--clear").code).toBe(0);
+
+      // Managed background processes via Rust CLI: start, inspect in status & `omg plugin processes`, then stop via `omg plugin process stop`.
+      expect(there("spark", "serve")).toMatchObject({ code: 0, stdout: "started bg" });
+      expect(there("status").stdout).toContain("Plugin processes running: 1");
+      const procs = there("plugin", "processes", "spark");
+      expect(procs.code).toBe(0);
+      expect(procs.stdout).toContain("spark  bg  node  running");
+      expect(there("plugin", "process", "stop", "spark", "bg")).toMatchObject({ code: 0, stdout: "Stopped spark/bg." });
+      expect(there("status").stdout).not.toContain("Plugin processes running:");
 
       expect(there("plugin", "enable", "spark", "--no-enabled", "--yes").code).toBe(0);
       expect(there("spark", "ping").code).not.toBe(0);

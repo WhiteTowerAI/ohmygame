@@ -2,7 +2,7 @@
 // plugin's own process (runner.ts), and what that process asks of `host` is done here: `fetch` with the plugin's keys
 // filled in for their hosts only, `save`, `write`, `read` and `list` inside the project, `run` and `mcp` for the
 // programs its manifest lists, and `call` for the entries it "uses".
-import { lstat, readdir, readFile, realpath, stat, writeFile } from "node:fs/promises";
+import { lstat, mkdir, readdir, readFile, realpath, stat, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import type { CallResult, Risk } from "@omg/protocol";
@@ -18,6 +18,7 @@ import { describeFetchError, netFetch } from "../core/network.ts";
 import { relativePath } from "../core/relative.ts";
 import { findProject, projectRoot, writeInside } from "../project/paths.ts";
 import { allowedHost, checkEntry, entryPrefix, type Manifest, type Program, wordsIn } from "./manifest.ts";
+import type { ManagedProcessInfo, ManagedProcesses } from "./processes.ts";
 import { environment, findProgram, findPrograms, programOf, runProgram } from "./programs.ts";
 import { type FetchAnswer, type FetchRequest, type PluginProcesses, type SaveCredit, toResult } from "./runner.ts";
 
@@ -27,7 +28,7 @@ export const CREDITS_FILE = "CREDITS.md";
 /** Licenses that ask for no credit. */
 const NO_CREDIT = /\bCC0\b|public domain|unlicense/i;
 
-export function pluginHost({ home, catalog, ask, readKeys, allowsAi, ownEntries }: { home: string; catalog: EntryCatalog; ask: ModuleContext["ask"]; readKeys: () => Record<string, Record<string, string>>; allowsAi: (plugin: string) => boolean; ownEntries: (plugin: string) => string[] }) {
+export function pluginHost({ home, catalog, ask, readKeys, allowsAi, ownEntries, processes }: { home: string; catalog: EntryCatalog; ask: ModuleContext["ask"]; readKeys: () => Record<string, Record<string, string>>; allowsAi: (plugin: string) => boolean; ownEntries: (plugin: string) => string[]; processes: ManagedProcesses }) {
   /**
    * Any https site, or this computer over http; a secret only to the hosts the manifest names for it. The plugin
    * only ever wrote placeholders, which are filled in here.
@@ -218,7 +219,10 @@ export function pluginHost({ home, catalog, ask, readKeys, allowsAi, ownEntries 
               return found;
             };
             // Its process may read and write the project's folder, by its real path as Node checks it.
-            const value = await runner.for(project ? await realpath(project) : undefined).run(spec.name, withDefaults(spec.input, input), {
+            const realProject = project ? await realpath(project) : undefined;
+            const processScope = spec.scope === "project" ? realProject : undefined;
+            const ownProcessInfo = ({ plugin: _plugin, ...rest }: ManagedProcessInfo) => rest;
+            const value = await runner.for(realProject).run(spec.name, withDefaults(spec.input, input), {
               signal: context.signal,
               ...(project ? { project } : {}),
               progress: context.progress,
@@ -248,6 +252,28 @@ export function pluginHost({ home, catalog, ask, readKeys, allowsAi, ownEntries 
                 return runProgram(executable, request, cwd, signal, (line) => context.progress(line));
               },
               mcp: async (request, signal) => runner.servers.ask(name, (await programPlaces("host.mcp", request.program))[0]!, request, project ?? os.tmpdir(), environment(request.env), signal),
+              processStart: async (request, signal) => {
+                const found = await programPlaces("host.process", request.program);
+                const at = request.at;
+                if (at !== undefined && !found.includes(at)) throw new Error(`host.process: ${at} isn't one of the places ${request.program} was found (${found.join(", ")})`);
+                const executable = at ?? found[0]!;
+                let cwd: string;
+                if (spec.scope === "project") {
+                  const root = inProject(processScope, "host.process", request.cwd ?? ".");
+                  cwd = request.cwd === undefined ? root : await folderInside(root, request.cwd, "host.process", "project");
+                } else {
+                  await mkdir(data, { recursive: true });
+                  cwd = request.cwd === undefined ? data : await folderInside(data, request.cwd, "host.process", "plugin data folder");
+                }
+                const started = await processes.start(name, processScope, executable, request, cwd, environment(request.env), signal);
+                return ownProcessInfo(started);
+              },
+              processStop: async (id) => processes.stop(name, processScope, id),
+              processGet: async (id) => {
+                const found = processes.get(name, processScope, id);
+                return found ? ownProcessInfo(found) : null;
+              },
+              processList: async () => processes.listScoped(name, processScope).map(ownProcessInfo),
               call: async (wanted, given) => {
                 const result = await hostCall(name, manifest, spec.risk, wanted, given, context, project);
                 saved.push(...(result.files ?? []));
@@ -326,11 +352,11 @@ export function withDefaults(schema: Record<string, unknown>, value: unknown): u
 }
 
 /** The folder `relative` under `root`, refusing one that isn't there or that a link leads out of. */
-async function folderInside(root: string, relative: string): Promise<string> {
+async function folderInside(root: string, relative: string, how = "host.run", label = "project"): Promise<string> {
   const real = await realpath(path.join(root, relative)).catch(() => undefined);
   const rootReal = await realpath(root);
-  if (!real || !(await stat(real)).isDirectory()) throw new Error(`host.run: there's no folder ${relative} in the project`);
-  if (real !== rootReal && !real.startsWith(`${rootReal}${path.sep}`)) throw new Error(`host.run: ${relative} is outside the project`);
+  if (!real || !(await stat(real)).isDirectory()) throw new Error(`${how}: there's no folder ${relative} in the ${label}`);
+  if (real !== rootReal && !real.startsWith(`${rootReal}${path.sep}`)) throw new Error(`${how}: ${relative} is outside the ${label}`);
   return real;
 }
 

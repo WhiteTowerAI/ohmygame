@@ -300,16 +300,18 @@ export function PluginPanel({ client, root, plugin, page: pageId, reloadKey = 0,
     };
   }, [client, plugin, shown, instance]);
 
-  // The events it asked for, in its project (any, for a page outside one).
+  // The events it asked for, in its project (any, for a page outside one; global plugin events reach both).
   useEffect(
     () =>
       onNewEvents((event) => {
         if (event.type !== "plugin.event") return;
-        const { event: type, project, data } = event.data as PluginEventData;
-        if (!heard.current.has(type) || (root && project !== root)) return;
-        frame.current?.contentWindow?.postMessage({ omg: "event", type, data: root ? data : { ...data, project } }, "*");
+        const { event: type, project, plugin: targetPlugin, data } = event.data as PluginEventData;
+        if (targetPlugin && targetPlugin !== plugin) return;
+        if (!heard.current.has(type)) return;
+        if (root && project && project !== root) return;
+        frame.current?.contentWindow?.postMessage({ omg: "event", type, data: root || !project ? data : { ...data, project } }, "*");
       }),
-    [root],
+    [plugin, root],
   );
 
   // The desktop shell's Edit › Undo and Redo (`omg-edit`) while the panel has focus: its own text fields', in the frame.

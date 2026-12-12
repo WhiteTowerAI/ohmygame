@@ -175,6 +175,46 @@ export function killProgram(child: ChildProcess, signal: NodeJS.Signals = "SIGTE
 }
 
 /**
+ * Stops `child` and its entire process tree, waiting for exit. On POSIX, pass `detached: true` only when `child` was
+ * spawned with `detached: true` (its own process group) so `-pid` signals the child group rather than the engine's.
+ */
+export async function killProcessTree(child: ChildProcess, options: { detached?: boolean; graceMs?: number } = {}): Promise<void> {
+  if (!child.pid || child.exitCode !== null || child.signalCode !== null) return;
+  const exited = new Promise<void>((resolve) => {
+    const done = () => resolve();
+    child.once("exit", done);
+    child.once("close", done);
+  });
+  if (process.platform === "win32") {
+    await killProgram(child);
+    await Promise.race([exited, new Promise((resolve) => setTimeout(resolve, options.graceMs ?? 3_000).unref())]);
+    return;
+  }
+  const send = (signal: NodeJS.Signals) => {
+    try {
+      if (options.detached && child.pid) process.kill(-child.pid, signal);
+      else child.kill(signal);
+    } catch {
+      // Already exited.
+    }
+  };
+  send("SIGTERM");
+  let timer: NodeJS.Timeout | undefined;
+  const timedOut = await Promise.race([
+    exited.then(() => false),
+    new Promise<boolean>((resolve) => {
+      timer = setTimeout(() => resolve(true), options.graceMs ?? 3_000);
+      timer.unref();
+    }),
+  ]);
+  clearTimeout(timer);
+  if (timedOut && child.exitCode === null && child.signalCode === null) {
+    send("SIGKILL");
+    await Promise.race([exited, new Promise((resolve) => setTimeout(resolve, 1_000).unref())]);
+  }
+}
+
+/**
  * Where `command` is on the PATH (plus `extra` folders before falling back to the live Windows registry PATH when
  * searching `process.env`).
  */

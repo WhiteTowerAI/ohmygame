@@ -264,9 +264,15 @@ A folder with `omg-plugin.json`: catalog entries (ES module written just like bu
 
 Plugins run in isolated Node child processes under `--permission` scoped to the plugin folder, `host.data`, and (for project calls) `host.project`, with an empty environment. Because Node does not block outbound sockets, secret substitution is the boundary: plugins write `{{secret:name}}`, and the engine injects the value strictly on requests matching that secret's `hosts` (re-checking every redirect hop), while unauthenticated requests may reach any HTTPS URL. Pages run in originless sandboxed iframes, and install previews require `--yes` after listing hosts, secrets, programs, and highest-risk entries.
 
-### Local binaries used by plugins must be declared in `programs` and spawned by the engine (2026-12-05)
+### Local binaries used by plugins must be declared in `programs` and spawned by the engine (2026-12-05, updated 12-12)
 
-`programs` declares binary names and lookup paths (`@node` for OhMyGame's bundled Node, `@data/<path>` for binaries downloaded into `host.data`), and `host.run` spawns them with array arguments (no shell), `OMG_*` stripped, timeouts, and cancellation. `host.mcp` manages stdio MCP servers on the plugin's behalf. `web` declares which marker file triggers a plugin's web build entry (such as Godot or Unity).
+`programs` declares binary names and lookup paths (`@node` for OhMyGame's bundled Node, `@data/<path>` for binaries downloaded into `host.data`), and the engine exposes three orthogonal process channels over it without adding new manifest permission fields or injecting secrets into child processes:
+
+- `host.run`: bounded one-shot CLI calls (array args, no shell, `OMG_*` stripped, timeouts, cancellation) or detached user-owned GUI launches (`background: true`).
+- `host.mcp`: idle-managed stdio MCP servers (reused per project and command line, stopped after 10 idle minutes).
+- `host.process` (added 2026-12-12, proven by SSH tunnel / local worker / multiplayer server workflows): engine-owned long-lived background processes (`start`, `stop`, `get`, `list`, up to 4 running per plugin) with optional startup readiness probing (`ready: { pattern | port | url, timeoutMs }`), 200-line redacted log tails, plugin-private `process.changed` page events, and cross-platform process-tree cleanup (POSIX process groups with `detached: true` + `-pid` kill; Windows hidden window + `taskkill /T /F`). Scope follows the calling entry's `scope` (`project` vs `global`), survives `plugin dev` page/code edits while stopping when `programs` change, projects release, plugins disable/uninstall, or the engine stops, stays visible and stoppable through `omg plugin processes` / `omg plugin process stop`, `omg status`, and the Plugins / Plugin Builder UI, and keeps the engine alive during idle timeouts without blocking `omg update`. Port allocation stays in standard plugin Node code (`node:net` works inside `--permission`) rather than adding engine-side port template DSLs.
+
+`web` declares which marker file triggers a plugin's web build entry (such as Godot or Unity).
 
 ### Plugins declare `minAppVersion` so older OhMyGame builds refuse to list or install incompatible releases (2026-12-09)
 
