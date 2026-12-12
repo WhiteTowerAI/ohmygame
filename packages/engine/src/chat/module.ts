@@ -11,13 +11,15 @@ import { EngineError } from "../core/errors.ts";
 import { refreshUserPath } from "../core/process.ts";
 import type { EngineModule } from "../core/module.ts";
 import { projectRoot } from "../project/module.ts";
+import { insideProjectFile } from "../project/edit.ts";
+import { chosenDesign } from "../project/paths.ts";
 import { piHasKey } from "../providers/module.ts";
 import { checkpointDiff, type FileDiff, history } from "./checkpoints.ts";
 import { unified } from "../core/line-diff.ts";
 import { type AgentAuth, type AgentInstall, IMAGE_TYPES } from "./driver.ts";
 import { CONTINUE, Later, laterTime } from "./later.ts";
 import { agentPrograms, programFromEnv, setProgram, useAgentPrograms } from "./agents.ts";
-import { mainDocument, readBoard, readDocument, readIndex } from "../canvas/store.ts";
+import { readBoard, readIndex } from "../canvas/store.ts";
 import { formatBytes } from "../share/pack.ts";
 import { ProjectRegistry } from "../project/registry.ts";
 import { dayIn, describeUsageRows, usageRows } from "./usage.ts";
@@ -63,33 +65,31 @@ async function canvasContext(root: string, board: string, selected: string[]): P
 }
 
 /**
- * The game's main design document, told when it is new to the agent or has changed since (renamed, rewritten or another
- * chosen), not every turn: the agent reads it when the work needs it.
+ * The game's main design document (`design` in ohmygame.json), told when it is new to the agent or has changed since
+ * (rewritten, renamed or another chosen), not every turn: the agent reads it directly when the work needs it.
  */
 async function designContext(chat: Chat): Promise<string> {
-  const index = await readIndex(chat.project).catch(() => undefined);
-  const id = index ? mainDocument(index) : undefined;
-  const document = id ? index!.documents.find((each) => each.id === id) : undefined;
-  const markdown = id ? await readDocument(chat.project, id) : undefined;
-  const now = document && markdown !== undefined ? `${document.id}:${document.title}:${createHash("sha256").update(markdown).digest("hex")}` : "";
+  const design = await chosenDesign(chat.project).catch(() => undefined);
+  const markdown = design ? await readFile(path.join(chat.project, design), "utf8").catch(() => undefined) : undefined;
+  const now = design && markdown !== undefined ? `${design}:${createHash("sha256").update(markdown).digest("hex")}` : "";
   const before = chat.designTold;
   if (now === (before ?? "")) return "";
   chat.designTold = now;
   if (!now) return "\n\n(This project has no main game design document now.)";
   const told = before ? "changed since you were last told; " : "";
-  return `\n\n(The game's main design document is "${oneLine(document!.title, 80)}", .ohmygame/canvas/documents/${document!.id}.md (${told}\`omg canvas documents --main\` reads it). Follow it where the work touches the game's design.)`;
+  return `\n\n(The game's main design document is "${design}" (${told}read it directly). Follow it where the work touches the game's design.)`;
 }
 
-/** A copy of a canvas document the person sent with the message, as it was when sent. */
-async function documentContext(root: string, id: string): Promise<{ context: string; title: string }> {
-  const index = await readIndex(root).catch(() => undefined);
-  const document = index?.documents.find((each) => each.id === id);
-  const markdown = document ? await readDocument(root, id) : undefined;
-  if (!document || markdown === undefined) throw new EngineError("not_found", `There is no document ${id}.`, { next: "omg canvas documents" });
-  const title = oneLine(document.title, 80);
+/** A copy of a project document file the person sent with the message, as it was when sent. */
+async function documentContext(root: string, docPath: string): Promise<{ context: string; title: string }> {
+  const { full, relative } = await insideProjectFile(root, docPath, false);
+  const info = await stat(full).catch(() => undefined);
+  if (!info || !info.isFile()) throw new EngineError("not_found", `There is no document ${relative}.`);
+  const markdown = await readFile(full, "utf8");
+  const title = oneLine(path.basename(relative).replace(/\.md$/i, "") || relative, 80);
   return {
     title,
-    context: `\n\n(The person sent the canvas document "${title}" (.ohmygame/canvas/documents/${id}.md) with this message; here it is as it was when sent. Their request comes first; leave the document as it is unless they want it changed, and read the file again before editing it.\n\n${markdown.length > MAX_DOCUMENT_CONTEXT ? `${markdown.slice(0, MAX_DOCUMENT_CONTEXT)}\n\n… (cut short; the file has the rest)` : markdown})`,
+    context: `\n\n(The person sent the document "${relative}" with this message; here it is as it was when sent. Their request comes first; leave the file as it is unless they want it changed, and read the file again before editing it.\n\n${markdown.length > MAX_DOCUMENT_CONTEXT ? `${markdown.slice(0, MAX_DOCUMENT_CONTEXT)}\n\n… (cut short; the file has the rest)` : markdown})`,
   };
 }
 const MAX_DOCUMENT_CONTEXT = 100_000;
@@ -637,7 +637,7 @@ export function chatModule(options: ChatOptions): EngineModule {
           elements: Type.Optional(Type.Array(PickedElement, { maxItems: MAX_ELEMENTS, description: "Elements the person picked in the game preview, which the message is about" })),
           skill: Type.Optional(Type.Boolean({ description: "Save what the chat worked out (in a new chat, the Skill its message describes) as a Skill in the project's .agents/skills; the reply lists the Skills written" })),
           style: Type.Optional(Type.Boolean({ description: "With --skill and --nodes: the Skill keeps the art style of the selected pictures" })),
-          document: Type.Optional(Type.String({ minLength: 1, maxLength: 100, description: "A canvas document (see `omg canvas documents`) to send a copy of with the message" })),
+          document: Type.Optional(Type.String({ minLength: 1, maxLength: 500, description: "A project document file (such as docs/design.md) to send a copy of with the message" })),
           plan: Type.Optional(Type.Boolean({ description: "Plan mode (Claude Code and Codex): the agent reads and plans, changes nothing, and proposes a plan; send again without it to have the plan carried out" })),
           mode: Type.Optional(Type.Union([Type.Literal("ask"), Type.Literal("accept-edits"), Type.Literal("auto"), Type.Literal("bypass")], { description: "Permission mode for this chat: ask, accept-edits, auto, or bypass" })),
           effort: Type.Optional(Type.String({ pattern: "^[a-z]{1,20}$", description: "How hard the model thinks: one of its levels (see `omg chat models`), or `default` for the agent's own; kept for the chat's later messages until the model changes" })),

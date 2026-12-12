@@ -60,6 +60,29 @@ export const chosenCover = (root: string, settings?: Record<string, unknown>) =>
 export const chosenIcon = (root: string, settings?: Record<string, unknown>) => chosenPicture(root, "icon", settings);
 
 /**
+ * The Markdown/document file ohmygame.json names as the game's main design document (`"design": "docs/design.md"`),
+ * as a normalized project-relative path when it exists inside the project (excluding `.ohmygame`, `.git`, `ohmygame.json`, and symlinks out).
+ */
+export async function chosenDesign(root: string, settings?: Record<string, unknown>): Promise<string | undefined> {
+  const raw = settings ? settings.design : await projectSetting(root, "design");
+  if (typeof raw !== "string") return undefined;
+  const cleaned = raw.trim().replace(/\\/g, "/").replace(/^\.\/+/, "").replace(/\/+$/, "");
+  if (!cleaned) return undefined;
+  const full = path.resolve(root, cleaned);
+  const relative = path.relative(root, full);
+  if (!relative || relative.startsWith("..") || path.isAbsolute(relative)) return undefined;
+  const normalized = relative.split(path.sep).join("/");
+  const top = normalized.split("/")[0]!;
+  if (top === ".ohmygame" || top === ".git" || normalized === PROJECT_FILE) return undefined;
+  const info = await lstat(full).catch(() => undefined);
+  if (!info || info.isDirectory() || info.isSymbolicLink()) return undefined;
+  const realRoot = await realpath(root).catch(() => root);
+  const realFile = await realpath(full).catch(() => undefined);
+  if (!realFile || !realFile.startsWith(`${realRoot}${path.sep}`)) return undefined;
+  return normalized;
+}
+
+/**
  * The library icon and background ohmygame.json chose (`"symbol": {"icon": "rocket", "tone": 2}`, `omg project icon
  * --symbol`), keeping only what this version knows: an icon or tone from a later one counts as not chosen.
  */
