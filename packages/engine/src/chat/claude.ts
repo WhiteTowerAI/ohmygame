@@ -277,6 +277,47 @@ export function withGateway(env: NodeJS.ProcessEnv, model: string | undefined): 
   return { ...rest, ANTHROPIC_BASE_URL: access.url, ANTHROPIC_AUTH_TOKEN: access.token, ANTHROPIC_DEFAULT_OPUS_MODEL: id, ANTHROPIC_DEFAULT_SONNET_MODEL: id, ANTHROPIC_DEFAULT_HAIKU_MODEL: id, ANTHROPIC_SMALL_FAST_MODEL: id };
 }
 
+const truthyFlag = (value: string | undefined) => /^(?:1|true)$/i.test(value?.trim() ?? "");
+
+function readClaudeSettings(file: string): { env?: Record<string, string>; apiKeyHelper?: string } {
+  try {
+    const parsed = JSON.parse(readFileSync(file, "utf8")) as { env?: unknown; apiKeyHelper?: unknown };
+    const env: Record<string, string> = {};
+    if (parsed.env && typeof parsed.env === "object" && !Array.isArray(parsed.env)) {
+      for (const [key, value] of Object.entries(parsed.env as Record<string, unknown>)) {
+        if (typeof value === "string") env[key] = value;
+      }
+    }
+    const apiKeyHelper = typeof parsed.apiKeyHelper === "string" && parsed.apiKeyHelper.trim() ? parsed.apiKeyHelper.trim() : undefined;
+    return { env, ...(apiKeyHelper ? { apiKeyHelper } : {}) };
+  } catch {
+    return {};
+  }
+}
+
+/**
+ * Checks whether Claude Code is configured to authenticate without `claude auth login`:
+ * `ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN`, `apiKeyHelper`, or Bedrock/Vertex/Foundry flags
+ * in `process.env` or `<configDir>/settings(.local).json`.
+ */
+export function claudeCustomAuth(
+  configDir: string | undefined,
+  env: NodeJS.ProcessEnv = process.env,
+): { signedIn: true; detail: string } | undefined {
+  const base = configDir ? readClaudeSettings(path.join(configDir, "settings.json")) : {};
+  const local = configDir ? readClaudeSettings(path.join(configDir, "settings.local.json")) : {};
+  const merged: Record<string, string | undefined> = { ...base.env, ...local.env };
+  for (const [key, value] of Object.entries(env)) {
+    if (value !== undefined) merged[key] = value;
+  }
+  if (truthyFlag(merged.CLAUDE_CODE_USE_BEDROCK)) return { signedIn: true, detail: "Bedrock" };
+  if (truthyFlag(merged.CLAUDE_CODE_USE_VERTEX)) return { signedIn: true, detail: "Vertex" };
+  if (truthyFlag(merged.CLAUDE_CODE_USE_FOUNDRY)) return { signedIn: true, detail: "Foundry" };
+  if (merged.ANTHROPIC_API_KEY?.trim() || merged.ANTHROPIC_AUTH_TOKEN?.trim()) return { signedIn: true, detail: "API key" };
+  if (local.apiKeyHelper || base.apiKeyHelper) return { signedIn: true, detail: "API key helper" };
+  return undefined;
+}
+
 /** From code.claude.com/docs/en/setup: the native installer. */
 export const CLAUDE_INSTALL: AgentInstall = {
   command: process.platform === "win32" ? "irm https://claude.ai/install.ps1 | iex" : "curl -fsSL https://claude.ai/install.sh | bash",
@@ -312,7 +353,11 @@ export function claudeDriver(options: ClaudeOptions = {}): AgentDriver {
           authMethod?: unknown;
         };
         if (typeof status.loggedIn !== "boolean") return undefined;
-        if (!status.loggedIn) return { signedIn: false };
+        if (!status.loggedIn) {
+          const configDir = process.env.CLAUDE_CONFIG_DIR ?? (options.command ? undefined : path.join(os.homedir(), ".claude"));
+          const env = options.command && !process.env.CLAUDE_CONFIG_DIR ? {} : process.env;
+          return claudeCustomAuth(configDir, env) ?? { signedIn: false };
+        }
         const str = (value: unknown) => (typeof value === "string" && value.trim() ? value.trim() : undefined);
         const account = str(status.email) ?? str(status.orgName);
         const sub = str(status.subscriptionType);

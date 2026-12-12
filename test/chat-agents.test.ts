@@ -12,8 +12,8 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test, vi 
 import { type AgentDriver, chatModule, claudeDriver, codexDriver, piCommand, piDriver, piFolder, projectModule, PROVIDERS, providersModule, skillsModule, startEngine, type RunningEngine } from "../packages/engine/src/index.ts";
 import { EngineCallError, EngineClient } from "../packages/client/src/index.ts";
 import { mcpServers } from "../packages/engine/src/mcp/module.ts";
-import { CLAUDE_SIGNED_OUT, claudeLimits, describeTool, toolStep } from "../packages/engine/src/chat/claude.ts";
-import { codexLimits } from "../packages/engine/src/chat/codex.ts";
+import { CLAUDE_SIGNED_OUT, claudeCustomAuth, claudeLimits, describeTool, toolStep } from "../packages/engine/src/chat/claude.ts";
+import { codexCustomAuth, codexLimits } from "../packages/engine/src/chat/codex.ts";
 import { acpDriver } from "../packages/engine/src/chat/acp.ts";
 import { pluginAgents } from "../packages/engine/src/chat/agents.ts";
 import { AgentProcess } from "../packages/engine/src/chat/driver.ts";
@@ -1702,6 +1702,66 @@ test("an agent that isn't signed in: the doctor, omg chat agents and the chat sa
   } finally {
     delete process.env.FAKE_CLAUDE_SIGNED_OUT;
     await running.close();
+    rmSync(temp, { recursive: true, force: true, maxRetries: 20 });
+  }
+});
+
+test("Codex and Claude Code recognize custom provider and API key configurations without CLI sign-in", async () => {
+  const temp = realpathSync(mkdtempSync(path.join(os.tmpdir(), "omg-custom-auth-")));
+  try {
+    // Codex: custom model_provider with requires_openai_auth = false.
+    const codexDir = path.join(temp, "codex");
+    mkdirSync(codexDir);
+    writeFileSync(
+      path.join(codexDir, "config.toml"),
+      [
+        'model = "custom-model-1"',
+        'model_provider = "custom" # inline comment',
+        "[model_providers.custom]",
+        'name = "My Proxy"',
+        'base_url = "https://proxy.example/v1"',
+        'wire_api = "responses"',
+        "requires_openai_auth = false",
+      ].join("\n"),
+    );
+    expect(await codexCustomAuth(codexDir, {})).toEqual({ signedIn: true, detail: "My Proxy" });
+
+    // Codex: custom provider using env_key only counts as configured when the env var is present.
+    writeFileSync(
+      path.join(codexDir, "config.toml"),
+      ['model_provider = "relay"', "[model_providers.relay]", 'base_url = "https://relay.example/v1"', 'env_key = "RELAY_API_KEY"'].join("\n"),
+    );
+    expect(await codexCustomAuth(codexDir, {})).toBeUndefined();
+    expect(await codexCustomAuth(codexDir, { OPENAI_API_KEY: "sk-unused" })).toBeUndefined();
+    expect(await codexCustomAuth(codexDir, { RELAY_API_KEY: "sk-relay" })).toEqual({ signedIn: true, detail: "relay" });
+
+    // Codex: custom provider using env_http_headers or default provider with OPENAI_API_KEY.
+    writeFileSync(
+      path.join(codexDir, "config.toml"),
+      ['model_provider = "hdr"', "[model_providers.hdr]", 'name = "Header Relay"', 'env_http_headers = { "X-Api-Key" = "HDR_KEY" }'].join("\n"),
+    );
+    expect(await codexCustomAuth(codexDir, {})).toBeUndefined();
+    expect(await codexCustomAuth(codexDir, { HDR_KEY: "secret" })).toEqual({ signedIn: true, detail: "Header Relay" });
+    rmSync(path.join(codexDir, "config.toml"));
+    expect(await codexCustomAuth(codexDir, {})).toBeUndefined();
+    expect(await codexCustomAuth(codexDir, { OPENAI_API_KEY: "sk-direct" })).toEqual({ signedIn: true, detail: "API key" });
+
+    // Claude Code: settings.json env token, apiKeyHelper, Bedrock/Vertex flags, and empty negative case.
+    const claudeDir = path.join(temp, "claude");
+    mkdirSync(claudeDir);
+    expect(claudeCustomAuth(claudeDir, {})).toBeUndefined();
+    writeFileSync(
+      path.join(claudeDir, "settings.json"),
+      JSON.stringify({ env: { ANTHROPIC_BASE_URL: "https://proxy.example", ANTHROPIC_AUTH_TOKEN: "tok-123" } }),
+    );
+    expect(claudeCustomAuth(claudeDir, {})).toEqual({ signedIn: true, detail: "API key" });
+    writeFileSync(path.join(claudeDir, "settings.json"), JSON.stringify({ apiKeyHelper: "/usr/local/bin/get-key" }));
+    expect(claudeCustomAuth(claudeDir, {})).toEqual({ signedIn: true, detail: "API key helper" });
+    writeFileSync(path.join(claudeDir, "settings.json"), JSON.stringify({ env: { CLAUDE_CODE_USE_BEDROCK: "1" } }));
+    expect(claudeCustomAuth(claudeDir, {})).toEqual({ signedIn: true, detail: "Bedrock" });
+    rmSync(path.join(claudeDir, "settings.json"));
+    expect(claudeCustomAuth(claudeDir, { ANTHROPIC_API_KEY: "sk-ant" })).toEqual({ signedIn: true, detail: "API key" });
+  } finally {
     rmSync(temp, { recursive: true, force: true, maxRetries: 20 });
   }
 });

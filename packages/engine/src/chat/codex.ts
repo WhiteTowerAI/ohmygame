@@ -9,6 +9,7 @@ import { GATEWAY_KEY_VARIABLE, gatewayAccess, isOwnModel, ownModels, relayModel 
 import type { ChildProcess } from "node:child_process";
 import { existsSync } from "node:fs";
 import { readFile } from "node:fs/promises";
+import os from "node:os";
 import path from "node:path";
 import { PROJECT_SKILLS, stageSkills } from "../skills/library.ts";
 import type { ChatCommand, ChatModel, ChatPermissionMode, ChatStep, ChatUsage } from "@omg/protocol";
@@ -196,6 +197,7 @@ function listModels(program: string, first: string[], start: Omit<StartOptions, 
     // default: that is the level a chat with none chosen thinks at, so the picker says it.
     const config = await request("config/read", { cwd: start.cwd }).catch(() => undefined);
     const configured = typeof config?.config?.model_reasoning_effort === "string" ? (config.config.model_reasoning_effort as string) : undefined;
+    const configuredModel = typeof config?.config?.model === "string" && config.config.model.trim() ? (config.config.model as string).trim() : undefined;
     const models: ChatModel[] = [];
     let cursor: string | undefined;
     for (let page = 0; page < 10; page++) {
@@ -215,6 +217,10 @@ function listModels(program: string, first: string[], start: Omit<StartOptions, 
       cursor = typeof listed.nextCursor === "string" && listed.nextCursor ? listed.nextCursor : undefined;
       if (!cursor) break;
     }
+    if (configuredModel && !models.some((model) => model.id === configuredModel)) {
+      for (const model of models) delete model.default;
+      models.unshift({ id: configuredModel, title: configuredModel, default: true });
+    }
     return models;
   });
 }
@@ -228,6 +234,124 @@ function levels(model: Message): unknown[] {
 function defaultEffort(model: Message, supported: unknown[], configured: string | undefined): { defaultEffort?: string } {
   if (configured && supported.includes(configured)) return { defaultEffort: configured };
   return typeof model.defaultReasoningEffort === "string" ? { defaultEffort: model.defaultReasoningEffort } : {};
+}
+
+/** Strips a TOML inline comment outside quoted strings. */
+function stripTomlComment(line: string): string {
+  let quote: '"' | "'" | undefined;
+  for (let index = 0; index < line.length; index++) {
+    const ch = line[index]!;
+    if (quote) {
+      if (ch === "\\" && quote === '"') index++;
+      else if (ch === quote) quote = undefined;
+    } else if (ch === '"' || ch === "'") {
+      quote = ch;
+    } else if (ch === "#") {
+      return line.slice(0, index);
+    }
+  }
+  return line;
+}
+
+/** Parses a quoted TOML string literal, returning undefined for non-string values. */
+function tomlString(raw: string): string | undefined {
+  const trimmed = raw.trim();
+  if (trimmed.startsWith('"') && trimmed.endsWith('"') && trimmed.length >= 2) {
+    try {
+      return JSON.parse(trimmed) as string;
+    } catch {
+      return trimmed.slice(1, -1);
+    }
+  }
+  if (trimmed.startsWith("'") && trimmed.endsWith("'") && trimmed.length >= 2) return trimmed.slice(1, -1);
+  return undefined;
+}
+
+/** Extracts string values from a single-line TOML inline table (`{ k = "v", ... }`). */
+function tomlInlineTableValues(raw: string): string[] {
+  const trimmed = raw.trim();
+  if (!trimmed.startsWith("{") || !trimmed.endsWith("}")) return [];
+  const inner = trimmed.slice(1, -1);
+  const values: string[] = [];
+  for (const part of inner.split(",")) {
+    const eq = part.indexOf("=");
+    if (eq < 0) continue;
+    const value = tomlString(part.slice(eq + 1));
+    if (value?.trim()) values.push(value.trim());
+  }
+  return values;
+}
+
+/**
+ * Checks whether Codex is configured to authenticate without `codex login`:
+ * a custom `model_provider` in `config.toml` (`requires_openai_auth = false`, a set `env_key`,
+ * `experimental_bearer_token`, or configured auth headers), or `OPENAI_API_KEY` for the default provider.
+ */
+export async function codexCustomAuth(
+  codexHome: string | undefined,
+  env: NodeJS.ProcessEnv = process.env,
+): Promise<{ signedIn: true; detail: string } | undefined> {
+  const text = codexHome ? await readFile(path.join(codexHome, "config.toml"), "utf8").catch(() => undefined) : undefined;
+  let section = "";
+  let selectedProvider: string | undefined;
+  const providers = new Map<
+    string,
+    { name?: string; requiresOpenaiAuth?: boolean; envKey?: string; bearerToken?: string; hasHttpHeaders?: boolean; envHeaderVars: string[] }
+  >();
+  if (text) {
+    for (const rawLine of text.split(/\r?\n/)) {
+      const line = stripTomlComment(rawLine).trim();
+      if (!line) continue;
+      const header = /^\[([^\]]+)\]$/.exec(line);
+      if (header) {
+        section = header[1]!.trim();
+        continue;
+      }
+      const eq = line.indexOf("=");
+      if (eq < 0) continue;
+      const key = line.slice(0, eq).trim();
+      const value = line.slice(eq + 1).trim();
+      if (!section) {
+        if (key === "model_provider") selectedProvider = tomlString(value);
+        continue;
+      }
+      const subtable = /^model_providers\.(.+?)\.(http_headers|env_http_headers)$/.exec(section);
+      if (subtable) {
+        const id = tomlString(subtable[1]!.trim()) ?? subtable[1]!.trim();
+        const entry = providers.get(id) ?? { envHeaderVars: [] };
+        const parsed = tomlString(value)?.trim();
+        if (subtable[2] === "http_headers" && parsed) entry.hasHttpHeaders = true;
+        else if (subtable[2] === "env_http_headers" && parsed) entry.envHeaderVars.push(parsed);
+        providers.set(id, entry);
+        continue;
+      }
+      const match = /^model_providers\.(.+)$/.exec(section);
+      if (!match) continue;
+      const rawId = match[1]!.trim();
+      const id = tomlString(rawId) ?? rawId;
+      const entry = providers.get(id) ?? { envHeaderVars: [] };
+      if (key === "name") entry.name = tomlString(value);
+      else if (key === "requires_openai_auth") entry.requiresOpenaiAuth = value === "true" ? true : value === "false" ? false : undefined;
+      else if (key === "env_key") entry.envKey = tomlString(value);
+      else if (key === "experimental_bearer_token") entry.bearerToken = tomlString(value);
+      else if (key === "http_headers" && tomlInlineTableValues(value).length > 0) entry.hasHttpHeaders = true;
+      else if (key === "env_http_headers") entry.envHeaderVars.push(...tomlInlineTableValues(value));
+      providers.set(id, entry);
+    }
+  }
+  if (selectedProvider) {
+    const custom = providers.get(selectedProvider);
+    if (!custom) return undefined;
+    const hasEnvKey = Boolean(custom.envKey && env[custom.envKey]?.trim());
+    const hasBearer = Boolean(custom.bearerToken?.trim());
+    const hasEnvHeader = custom.envHeaderVars.some((name) => Boolean(env[name]?.trim()));
+    if (custom.requiresOpenaiAuth === false || hasEnvKey || hasBearer || custom.hasHttpHeaders || hasEnvHeader) {
+      return { signedIn: true, detail: custom.name?.trim() || selectedProvider };
+    }
+    return undefined;
+  }
+  if (env.OPENAI_API_KEY?.trim()) return { signedIn: true, detail: "API key" };
+  return undefined;
 }
 
 /** From github.com/openai/codex: npm works wherever Node does (Homebrew: `brew install --cask codex`). */
@@ -251,7 +375,12 @@ export function codexDriver(options: CodexOptions = {}): AgentDriver {
       const [program, ...first] = options.command ?? [codexPath()];
       const said = await programOutput(program!, [...first, "login", "status"]);
       if (!said) return undefined;
-      if (/not logged in/i.test(said.text)) return { signedIn: false };
+      if (/not logged in/i.test(said.text)) {
+        const codexHome = process.env.CODEX_HOME ?? (options.command ? undefined : path.join(os.homedir(), ".codex"));
+        const env = options.command && !process.env.CODEX_HOME ? {} : process.env;
+        const custom = await codexCustomAuth(codexHome, env);
+        return custom ?? { signedIn: false };
+      }
       if (!/logged in/i.test(said.text)) return undefined;
       const detail = /chatgpt/i.test(said.text) ? "ChatGPT" : /api[\s_-]?key/i.test(said.text) ? "API key" : undefined;
       return { signedIn: true, ...(detail ? { detail } : {}) };

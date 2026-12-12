@@ -56,8 +56,10 @@ const env: Record<string, string | undefined> = {
   OMG_KEYCHAIN: "file",
   // The fake old daemon, whose models the canvas also runs, and a fake Codex for Codex Image.
   OMG_CODEX: path.join(work, "codex"),
+  CODEX_HOME: path.join(work, "codex-home"),
   // And a fake Claude Code: the pages ask every installed agent for its subscription windows.
   OMG_CLAUDE: path.join(work, "claude"),
+  CLAUDE_CONFIG_DIR: path.join(work, "claude-config"),
   // The fake TapTap Maker CLI's state (test/fixtures/fake-maker.mjs).
   FAKE_MAKER_STATE: path.join(work, "maker-state"),
   // Show in Finder runs this open (xdg-open elsewhere), which writes down what it was given instead.
