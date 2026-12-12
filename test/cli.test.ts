@@ -2127,7 +2127,24 @@ describe("with the engine", () => {
       there("stop", "--no-start");
       const claude = path.join(doctorHome, "claude");
       writeProgram(claude, path.join(root, "test/fixtures/fake-claude.ts"));
-      const signedOut = (...args: string[]) => run({ home: doctorHome, env: { ...env, OMG_CLAUDE: claude, FAKE_CLAUDE_SIGNED_OUT: "1" } }, args);
+      const signedOut = (...args: string[]) =>
+        run(
+          {
+            home: doctorHome,
+            env: {
+              ...env,
+              OMG_CLAUDE: claude,
+              FAKE_CLAUDE_SIGNED_OUT: "1",
+              CLAUDE_CONFIG_DIR: doctorHome,
+              ANTHROPIC_API_KEY: "",
+              ANTHROPIC_AUTH_TOKEN: "",
+              CLAUDE_CODE_USE_BEDROCK: "",
+              CLAUDE_CODE_USE_VERTEX: "",
+              CLAUDE_CODE_USE_FOUNDRY: "",
+            },
+          },
+          args,
+        );
       expect(signedOut("doctor").stdout.split("\n").slice(1, 5)).toEqual([
         "✗ Agents: Claude Code isn't signed in, so chats can't start",
         "  Sign in to Claude Code in a terminal, or sign in to OhMyGame to use its models.",
