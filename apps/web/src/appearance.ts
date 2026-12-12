@@ -5,7 +5,7 @@ import { keepChoice } from "./choices.ts";
 
 export type AppearanceChoice = "system" | "light" | "dark";
 export type Palette = "neutral" | "warm" | "contrast";
-export const APP_ICONS = ["blue", "black"] as const;
+export const APP_ICONS = ["black", "blue"] as const;
 export type AppIcon = (typeof APP_ICONS)[number];
 /** The chat's messages in the page's font or a serif (OhMyGame's tokens read data-chat-font). */
 export type ChatFont = "sans" | "serif";
@@ -44,7 +44,7 @@ export function setPalette(palette: Palette): void {
 }
 
 export function appIconChoice(): AppIcon {
-  return localStorage.getItem(APP_ICON_KEY) === "black" ? "black" : "blue";
+  return localStorage.getItem(APP_ICON_KEY) === "blue" ? "blue" : "black";
 }
 
 function tellShellAppIcon(icon: AppIcon): void {
@@ -53,7 +53,7 @@ function tellShellAppIcon(icon: AppIcon): void {
 }
 
 export function setAppIcon(icon: AppIcon): void {
-  keepChoice(APP_ICON_KEY, icon === "blue" ? null : icon);
+  keepChoice(APP_ICON_KEY, icon === "black" ? null : icon);
   tellShellAppIcon(icon);
 }
 
@@ -189,6 +189,6 @@ export function followAppearance(): void {
   });
   apply();
   applyChatFont();
-  if (inShell() && appIconChoice() !== "blue") tellShellAppIcon(appIconChoice());
+  if (inShell() && appIconChoice() !== "black") tellShellAppIcon(appIconChoice());
   if (zoomChoice() !== 100) applyZoomToShell(zoomChoice());
 }

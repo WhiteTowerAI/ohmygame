@@ -393,8 +393,8 @@ const zhCN: typeof en = {
     appIcon: "桌面图标",
     appIconHint: "用于桌面 Dock、任务栏与托盘图标。",
     appIcons: {
-      blue: "蓝色",
       black: "经典黑",
+      blue: "蓝色",
     },
     updates: "更新",
     instructions: "我的指令",

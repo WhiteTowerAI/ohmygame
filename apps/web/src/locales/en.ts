@@ -392,8 +392,8 @@ export default {
     appIcon: "Desktop icon",
     appIconHint: "Shown in the desktop dock, taskbar, and tray.",
     appIcons: {
-      blue: "Blue",
       black: "Classic",
+      blue: "Blue",
     },
     updates: "Updates",
     instructions: "My instructions",

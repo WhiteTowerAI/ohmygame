@@ -284,12 +284,12 @@ fn set_appearance(webview: tauri::Webview, app: AppHandle, appearance: &str) -> 
     Ok(())
 }
 
-const ICON_BLUE: &[u8] = include_bytes!("../icons/icon.png");
-const ICON_BLACK: &[u8] = include_bytes!("../icons/icon-black.png");
+const ICON_BLACK: &[u8] = include_bytes!("../icons/icon.png");
+const ICON_BLUE: &[u8] = include_bytes!("../icons/icon-blue.png");
 static APP_ICON: AtomicU8 = AtomicU8::new(0);
 
 fn icon_bytes(kind: u8) -> &'static [u8] {
-    if kind == 1 { ICON_BLACK } else { ICON_BLUE }
+    if kind == 1 { ICON_BLUE } else { ICON_BLACK }
 }
 
 #[cfg(not(target_os = "macos"))]
@@ -320,13 +320,13 @@ fn set_macos_dock_icon(bytes: &'static [u8]) {
     }
 }
 
-/// Switches the desktop app icon between the default blue and classic black variants.
+/// Switches the desktop app icon between the default classic black and blue variants.
 #[tauri::command]
 fn set_app_icon(webview: tauri::Webview, app: AppHandle, icon: &str) -> Result<(), String> {
     require_page(&webview)?;
     let kind: u8 = match icon {
-        "blue" => 0,
-        "black" => 1,
+        "black" => 0,
+        "blue" => 1,
         _ => return Err("Unknown app icon.".to_owned()),
     };
     APP_ICON.store(kind, Ordering::Relaxed);
