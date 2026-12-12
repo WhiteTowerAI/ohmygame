@@ -1328,7 +1328,7 @@ const zhCN: typeof en = {
     mentionPlugins: "插件",
     mentionSkills: "技能",
     contextFull: "上下文已用 {{percent}}%",
-    compact: "压缩",
+    compact: "压缩对话",
     compactHint: "把前面的对话总结一下，腾出上下文",
     sendQueued: "排队：这一轮结束后发",
     quote: "引用",

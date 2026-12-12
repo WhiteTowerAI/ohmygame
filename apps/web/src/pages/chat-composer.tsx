@@ -9,7 +9,7 @@ import { createPortal } from "react-dom";
 import { handlePasteFiles } from "../clipboard.ts";
 import { fileUrl, upload } from "../engine.ts";
 import { language, t } from "../i18n.ts";
-import { ArrowUp, Check, ChevronDown, Circle, ClipboardList, Clock, CornerDownRight, FileText, Hand, InfoCircle, Layers3, Skill as SkillMark, MousePointer2, Pencil, Plus, ShieldCheck, ShieldWarning, Spinner, Stop, Trash2, Upload, WandSparkles, X } from "../icons.ts";
+import { ArrowUp, Check, ChevronDown, Circle, ClipboardList, Clock, CornerDownRight, FileText, Hand, InfoCircle, Layers3, Minimize, Skill as SkillMark, MousePointer2, Pencil, Plus, ShieldCheck, ShieldWarning, Spinner, Stop, Trash2, Upload, WandSparkles, X } from "../icons.ts";
 import { PluginTile } from "../plugin-tile.tsx";
 import { DropdownMenu, Kbd } from "../ui/index.ts";
 import type { CanvasFocus } from "./canvas.tsx";
@@ -441,6 +441,8 @@ export function Composer({ state, busy, waiting = false, blocked, placeholder, f
   const turnTodo = turnTodos(state.items);
   const showTodos = Boolean(turnTodo?.todos.length) && (busy || todoDismissedFor !== turnTodo?.id);
   const hasDraft = Boolean(text.trim() || (savingSkill && savingSkill !== "make"));
+  const showCompact = state.canCompact && state.items.some((item) => item.kind === "user");
+  const contextPercent = showCompact ? lastContextPercent(state.items) : undefined;
 
   return (
     <div className="composer">
@@ -452,7 +454,6 @@ export function Composer({ state, busy, waiting = false, blocked, placeholder, f
           onDismiss={busy ? undefined : () => setTodoDismissedFor(turnTodo!.id)}
         />
       ) : null}
-      {!busy ? <ContextFull items={state.items} canCompact={state.canCompact} onCompact={() => void state.send("/compact").catch(() => {})} /> : null}
       <ScheduledMessages
         items={state.later}
         onEdit={(item) => {
@@ -585,6 +586,18 @@ export function Composer({ state, busy, waiting = false, blocked, placeholder, f
               items={[
                 { label: t("mediaPicker.fromAssets"), icon: <Layers3 size="sm" />, disabled: pictures.length >= MAX_PICTURES, onSelect: () => setPicking(true) },
                 { label: t("mediaPicker.fromComputer"), icon: <Upload size="sm" />, onSelect: () => picker.current?.click() },
+                ...(showCompact
+                  ? ([
+                      "separator",
+                      {
+                        label: t("chat.compact"),
+                        description: contextPercent !== undefined ? t("chat.contextFull", { percent: contextPercent }) : t("chat.compactHint"),
+                        icon: <Minimize size="sm" />,
+                        disabled: busy,
+                        onSelect: () => void state.send("/compact").catch(() => {}),
+                      },
+                    ] as const)
+                  : []),
               ]}
               trigger={(props) => (
                 <button {...props} className="icon-button composer-attach-button" type="button" aria-label={t("chat.addFiles")} title={t("chat.addFiles")}>
@@ -1035,29 +1048,11 @@ function turnTodos(items: ChatItem[]): { id: string; todos: ChatTodo[] } | undef
   return last?.kind === "todos" ? { id: last.id, todos: last.todos } : undefined;
 }
 
-/** How full the context is past which the box offers to compact it: agents compact by themselves later, mid-task. */
-const CONTEXT_FULL = 0.8;
-
-/** Only once the last turn left the context nearly full: how full, and Compact when the agent supports it. */
-function ContextFull({ items, canCompact, onCompact }: { items: ChatItem[]; canCompact: boolean; onCompact: () => void }) {
+/** Latest reported context fullness (0–100) for the current conversation, if the agent reports it. */
+function lastContextPercent(items: ChatItem[]): number | undefined {
   const last = items.findLast((item) => item.kind === "usage" || item.kind === "user");
   const context = last?.kind === "usage" ? last.usage.context : undefined;
-  if (!context || context.used / context.window < CONTEXT_FULL) return null;
-  return (
-    <div className="message-queue">
-      <div className="message-queue-row">
-        <Layers3 className="message-queue-marker" size="xs" aria-hidden="true" />
-        <span className="message-queue-text">{t("chat.contextFull", { percent: Math.min(100, Math.round((context.used / context.window) * 100)) })}</span>
-        {canCompact ? (
-          <div className="message-queue-actions is-shown">
-            <button type="button" onClick={onCompact} title={t("chat.compactHint")}>
-              <span>{t("chat.compact")}</span>
-            </button>
-          </div>
-        ) : null}
-      </div>
-    </div>
-  );
+  return context && context.window > 0 ? Math.min(100, Math.round((context.used / context.window) * 100)) : undefined;
 }
 
 /** The agent's progress through its to-do list, above the box while it works: one line, the whole list when opened. */
