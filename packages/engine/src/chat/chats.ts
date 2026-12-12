@@ -101,6 +101,10 @@ type TurnResult = { items: ChatItem[]; error?: string };
 interface Turn {
   /** Items added or changed during it, by id. */
   items: Map<string, ChatItem>;
+  /** When the turn started (epoch ms), used to detect media files created during this turn. */
+  startedAt: number;
+  /** When each running tool step began (epoch ms), keyed by item id. */
+  toolStarted: Map<string, number>;
   /** The person's message that started it, once added; and the agent's last mark for it. */
   user?: string;
   mark?: string;
@@ -741,6 +745,8 @@ export class Chats {
       chat.handoff = false;
       chat.turn = {
         items,
+        startedAt: Date.now(),
+        toolStarted: new Map(),
         progress,
         done: (error) => {
           clearTimeout(chat.turn?.stopTimer);
@@ -1476,7 +1482,10 @@ export class Chats {
           if (!live()) return;
           this.#flush(chat);
           const id = ours(item);
-          const files = status === "done" ? namedFiles(chat.project, [step?.target, detail]) : [];
+          if (status === "running" && chat.turn && !chat.turn.toolStarted.has(id)) chat.turn.toolStarted.set(id, Date.now());
+          const started = chat.turn?.toolStarted.get(id);
+          if (status !== "running") chat.turn?.toolStarted.delete(id);
+          const files = status === "done" ? producedMediaFiles(chat.project, step, detail, chat.turn?.startedAt, started) : [];
           const changed: ChatItem = { id, at: chat.items.get(id)?.at ?? now(), kind: "tool", title, status, ...(detail ? { detail: shortened(detail) } : {}), ...(step ? { step } : {}), ...(files.length ? { files } : {}) };
           this.#save(chat, changed);
           chat.turn?.progress(title);
@@ -1691,23 +1700,49 @@ const shortened = (text: string) => (text.length > DETAIL_LENGTH ? `${text.slice
 
 /** Pictures, models, sounds and videos a page can show. */
 const MEDIA = /\.(?:png|jpe?g|webp|gif|glb|gltf|mp3|wav|ogg|m4a|mp4|webm)$/i;
+/** Read-only step actions never produce new media artifacts. */
+const READ_ONLY_STEP_ACTIONS = new Set<ChatStep["action"]>(["read", "list", "search", "web_search", "web_fetch", "todo"]);
+/** Slack for filesystems with coarse mtime granularity. */
+const MTIME_SLACK_MS = 1_000;
+
+/** Whether a step collects output from async jobs started earlier in the same turn (e.g. `omg gen image --wait 0` + `omg job wait`). */
+function isJobWaitStep(step?: ChatStep): boolean {
+  if (!step) return false;
+  if (step.action === "mcp" && step.name === "job_wait") return true;
+  return step.action === "command" && /\bomg\s+job\s+wait\b/.test(step.target ?? "");
+}
 
 /**
- * The project's media files `texts` name (a step's target, what it returned): absolute, home-relative (`~/`) or
- * project-relative paths without spaces, that are files in the project. Project-relative, at most 8.
+ * Media files newly created or modified by a completed tool step (project-relative, at most 8).
+ * Skips read-only steps, untouched pre-existing files, empty files, and ephemeral internal folders
+ * (such as `.ohmygame/playtest/`, `.ohmygame/browser/`, `.ohmygame/chats/`, and `.tmp/`).
  */
-function namedFiles(project: string, texts: (string | undefined)[]): string[] {
+export function producedMediaFiles(
+  project: string,
+  step: ChatStep | undefined,
+  detail: string | undefined,
+  turnStartedAt?: number,
+  toolStartedAt?: number,
+): string[] {
+  if (step && READ_ONLY_STEP_ACTIONS.has(step.action)) return [];
+  const since = (isJobWaitStep(step) ? (turnStartedAt ?? toolStartedAt ?? Date.now()) : (toolStartedAt ?? turnStartedAt ?? Date.now())) - MTIME_SLACK_MS;
   const found = new Set<string>();
   // An agent may name the project by its real path (macOS's /private/var for /var).
   const roots = [project, realpathSync(project)];
-  for (const text of texts)
+  for (const text of [step?.target, detail])
     for (const word of text?.match(/[^\s"'`()<>[\]{},;]+/g) ?? []) {
       const named = word.replace(/[.:]+$/, "");
       if (found.size >= 8 || !MEDIA.test(named)) continue;
       const full = path.resolve(project, named.startsWith("~/") ? path.join(os.homedir(), named.slice(2)) : named);
       const relative = roots.map((root) => path.relative(root, full)).find((each) => each && !each.startsWith("..") && !path.isAbsolute(each));
-      if (!relative || !statSync(full, { throwIfNoEntry: false })?.isFile()) continue;
-      found.add(relative.split(path.sep).join("/"));
+      if (!relative) continue;
+      const normalized = relative.split(path.sep).join("/");
+      const lower = normalized.toLowerCase();
+      // Inside .ohmygame/, only .ohmygame/media/ holds generated assets; playtest/browser/chats/checkpoints are ephemeral or internal.
+      if ((lower.startsWith(".ohmygame/") && !lower.startsWith(".ohmygame/media/")) || lower.startsWith(".tmp/")) continue;
+      const st = statSync(full, { throwIfNoEntry: false });
+      if (!st?.isFile() || st.size === 0 || st.mtimeMs < since) continue;
+      found.add(normalized);
     }
   return [...found];
 }

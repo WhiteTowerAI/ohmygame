@@ -1019,9 +1019,20 @@ function AudioArtifactTile({ url, name, onOpen }: { url: string; name: string; o
 
 /** Files steps made, as tiles of one size: a picture or video itself, a model or sound by its kind and name; each opens. */
 function StepFiles({ files, root, onOpenFile }: { files: string[]; root: string; onOpenFile?: (file: string) => void }) {
+  const [failed, setFailed] = useState<ReadonlySet<string>>(() => new Set());
+  const markFailed = (file: string) =>
+    setFailed((prev) => {
+      const key = `${root}\0${file}`;
+      if (prev.has(key)) return prev;
+      const next = new Set(prev);
+      next.add(key);
+      return next;
+    });
+  const visible = files.filter((file) => !failed.has(`${root}\0${file}`));
+  if (!visible.length) return null;
   return (
     <div className="tool-artifact-strip">
-      {files.map((file) => {
+      {visible.map((file) => {
         const name = file.split("/").at(-1) ?? file;
         const url = fileUrl(root, file);
         const isPicture = PICTURE.test(file);
@@ -1037,10 +1048,10 @@ function StepFiles({ files, root, onOpenFile }: { files: string[]; root: string;
         }
         const Kind = isModel ? Box : isVideo ? Film : Music2;
         const tile = isPicture ? (
-          <img src={url} alt={name} loading="lazy" />
+          <img src={url} alt={name} loading="lazy" onError={() => markFailed(file)} />
         ) : isVideo ? (
           <>
-            <video src={url} muted preload="metadata" />
+            <video src={url} muted preload="metadata" onError={() => markFailed(file)} />
             <span className="tool-artifact-badge" aria-hidden="true">
               <Play size="xs" />
             </span>

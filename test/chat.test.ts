@@ -1,12 +1,13 @@
 // Chats (M6): entries, events and the record in .ohmygame/chats/, driven by the scripted fake agent.
 import { execFileSync } from "node:child_process";
-import { appendFileSync, chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 
 import { chatModule, fakeDriver, previewModule, projectModule, startEngine, type RunningEngine } from "../packages/engine/src/index.ts";
 import { EngineCallError, EngineClient } from "../packages/client/src/index.ts";
+import { producedMediaFiles } from "../packages/engine/src/chat/chats.ts";
 import { laterTime } from "../packages/engine/src/chat/later.ts";
 import { appendItem, createChat } from "../packages/engine/src/chat/store.ts";
 import { usageRows } from "../packages/engine/src/chat/usage.ts";
@@ -790,5 +791,46 @@ describe("chats", () => {
     expect(picture?.kind === "user" && picture.images?.length).toBe(1);
     expect((await fetch(new URL(picture?.kind === "user" ? picture.images![0]! : "", url))).status).toBe(404);
     expect((await fetch(new URL("ohmygame.json", url))).status).toBe(200);
+  });
+
+  test("producedMediaFiles attaches only newly created project media and skips reads, untouched files, and playtests", () => {
+    const put = (rel: string, bytes = "png", ageMs = 0) => {
+      const full = path.join(project, rel);
+      mkdirSync(path.dirname(full), { recursive: true });
+      writeFileSync(full, bytes);
+      if (ageMs) {
+        const at = new Date(Date.now() - ageMs);
+        utimesSync(full, at, at);
+      }
+      return full;
+    };
+    const oldAsset = put("assets/existing.png", "png", 60_000);
+    const freshMedia = put(".ohmygame/media/gen/hero.png", "png");
+    const freshAsset = put("assets/boss.png", "png");
+    const emptyAsset = put("assets/empty.png", "");
+    const playShot = put(".ohmygame/playtest/run-1/1.png", "png");
+    const browserShot = put(".ohmygame/browser/screenshot.png", "png");
+    const chatUpload = put(".ohmygame/chats/c1/files/a.png", "png");
+    const tmpScratch = put(".tmp/scratch.png", "png");
+
+    const now = Date.now();
+    // Read-only actions never attach media even if freshly written.
+    expect(producedMediaFiles(project, { action: "read", target: freshMedia }, freshAsset, now, now)).toEqual([]);
+    expect(producedMediaFiles(project, { action: "list", target: "assets" }, `${freshAsset} ${oldAsset}`, now, now)).toEqual([]);
+    expect(producedMediaFiles(project, { action: "search", target: "png" }, freshAsset, now, now)).toEqual([]);
+
+    // Commands/MCP tools skip pre-existing untouched files, empty files, playtest/browser/chats/.tmp screenshots,
+    // and keep newly created assets and .ohmygame/media/ outputs.
+    const detail = [oldAsset, freshMedia, freshAsset, emptyAsset, playShot, browserShot, chatUpload, tmpScratch].join("\n");
+    expect(producedMediaFiles(project, { action: "command", target: "omg gen image hero" }, detail, now - 5_000, now)).toEqual([
+      ".ohmygame/media/gen/hero.png",
+      "assets/boss.png",
+    ]);
+
+    // Async `omg job wait` picks up media created earlier in the same turn (after turnStartedAt, before toolStartedAt).
+    const asyncMedia = put(".ohmygame/media/gen/async.png", "png", 4_000);
+    expect(producedMediaFiles(project, { action: "command", target: "ls .ohmygame/media/gen" }, asyncMedia, now - 10_000, now)).toEqual([]);
+    expect(producedMediaFiles(project, { action: "command", target: "omg job wait j1" }, asyncMedia, now - 10_000, now)).toEqual([".ohmygame/media/gen/async.png"]);
+    expect(producedMediaFiles(project, { action: "mcp", server: "ohmygame", name: "job_wait" }, asyncMedia, now - 10_000, now)).toEqual([".ohmygame/media/gen/async.png"]);
   });
 });
