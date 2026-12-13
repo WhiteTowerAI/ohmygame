@@ -21,7 +21,7 @@ import { projectPath, useProjects } from "../shell.tsx";
 import { Button, Dialog } from "../ui/index.ts";
 import { fetchMentions, type Mention } from "./chat.tsx";
 import { ComposerMenu, PromptMentionMirror, mentionMenuRows } from "./chat-composer.tsx";
-import { lastModel, ModelPicker, pickerModels, useAgentModels, type PickerModel } from "./model-picker.tsx";
+import { lastModel, ModelPicker, pickerModels, useAgentModels, validSpeed, type PickerModel } from "./model-picker.tsx";
 import { NewProject, readProjectsFolder, suggestFolder, useProjectsFolder } from "./projects.tsx";
 import webGame from "../project-types/web-game.webp";
 import general from "../project-types/general.webp";
@@ -172,7 +172,7 @@ interface AgentRow {
 function useNewChatModel() {
   const [agents, setAgents] = useState<AgentRow[]>();
   const { models, load: loadLists } = useAgentModels(engine);
-  const [chosen, setPicked] = useState<{ agent: string; model: string; effort?: string }>();
+  const [chosen, setPicked] = useState<{ agent: string; model: string; effort?: string; speed?: string }>();
   useEffect(() => {
     void engine.run("agents", {}).then(
       (result) => setAgents((result.data as { agents: AgentRow[] }).agents),
@@ -182,7 +182,7 @@ function useNewChatModel() {
   const ready = (agents ?? []).filter((each) => each.installed && !each.hidden);
   // The agent set for new chats, on its model chosen last, as a new chat in a project starts.
   const last = chosen ? undefined : lastModel(ready.find((each) => each.default)?.name ?? ready[0]?.name);
-  const picked = chosen ?? (last && { agent: last.agent, model: last.id, effort: last.effort });
+  const picked = chosen ?? (last && { agent: last.agent, model: last.id, effort: last.effort, speed: last.speed });
   const agent = picked?.agent ?? ready.find((each) => each.default)?.name ?? ready[0]?.name;
   const load = () => loadLists(ready.map(({ name }) => name));
   // The button names the model: an agent whose models were never listed here has them asked now.
@@ -204,10 +204,25 @@ function useNewChatModel() {
     agent,
     model: picked?.model,
     effort: picked?.effort,
+    speed: validSpeed(value, picked?.speed),
     picker: { models: loaded.length || !pending ? loaded : undefined, failed: !loaded.length && lists.length > 0 && lists.every(({ list }) => list === "failed"), value },
     load,
-    pick: (option: PickerModel, level?: string) => setPicked({ agent: option.agent, model: option.id, ...(level && level !== option.defaultEffort ? { effort: level } : {}) }),
-    chooseEffort: (level: string) => value && setPicked({ agent: value.agent, model: value.id || (ownDefault ?? ""), ...(level !== value.defaultEffort ? { effort: level } : {}) }),
+    pick: (option: PickerModel, level?: string, chosenSpeed?: string) =>
+      setPicked({
+        agent: option.agent,
+        model: option.id,
+        ...(level && level !== option.defaultEffort ? { effort: level } : {}),
+        ...(chosenSpeed && chosenSpeed !== option.defaultSpeed ? { speed: chosenSpeed } : {}),
+      }),
+    chooseEffort: (level: string) => value && setPicked({ agent: value.agent, model: value.id || (ownDefault ?? ""), ...(level !== value.defaultEffort ? { effort: level } : {}), ...(picked?.speed ? { speed: picked.speed } : {}) }),
+    chooseSpeed: (tier: string) =>
+      value &&
+      setPicked({
+        agent: value.agent,
+        model: value.id || (ownDefault ?? ""),
+        ...(picked?.effort ? { effort: picked.effort } : {}),
+        ...(tier !== "default" ? { speed: tier } : {}),
+      }),
   };
 }
 
@@ -454,7 +469,7 @@ function NewGameDialog({
       const client = projectClient(made.root);
       const chat = (await client.run("chat_start", { ...(model.agent ? { agent: model.agent } : {}), ...(model.model ? { model: model.model } : {}) })).data as ChatSummary;
       // Its reply comes through the event stream once the project is open; the first message names the folder.
-      await client.call("chat_send", { text: message, chat: chat.id, ...(pictures.length ? { images: pictures.map((each) => each.url) } : {}), ...(model.effort ? { effort: model.effort } : {}) }, { wait: 0 });
+      await client.call("chat_send", { text: message, chat: chat.id, ...(pictures.length ? { images: pictures.map((each) => each.url) } : {}), ...(model.effort ? { effort: model.effort } : {}), ...(model.speed ? { speed: model.speed } : {}) }, { wait: 0 });
       draft = "";
       onClose();
       navigate(made.path);
@@ -714,7 +729,7 @@ function NewGameDialog({
             />
           </div>
           <div className="prompt-box-actions">
-            <ModelPicker placement="below" models={model.picker.models} failed={model.picker.failed} value={model.picker.value} effort={model.effort} disabled={!!busy || model.none} onOpen={model.load} onPick={model.pick} onEffort={model.chooseEffort} />
+            <ModelPicker placement="below" models={model.picker.models} failed={model.picker.failed} value={model.picker.value} effort={model.effort} speed={model.speed} disabled={!!busy || model.none} onOpen={model.load} onPick={model.pick} onEffort={model.chooseEffort} onSpeed={model.chooseSpeed} />
             <button className="icon-button send-button" type="submit" disabled={!text.trim() || !!busy || !projects || model.none} title={t("creator.create")} aria-label={t("creator.create")}>
               {busy === "send" ? <Spinner size="sm" /> : <ArrowUp size="sm" />}
             </button>

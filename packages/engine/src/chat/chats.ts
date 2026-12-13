@@ -76,6 +76,8 @@ export interface Outgoing {
   model?: string;
   /** An effort level for this turn and later ones; "default" for the agent's own. */
   effort?: string;
+  /** A speed tier for this turn and later ones (one of the model's `speeds`, or `"standard"`); "default" for the agent's own. */
+  speed?: string;
   context?: string;
   canvas?: { name: string; selected: number };
   elements?: string[];
@@ -719,8 +721,9 @@ export class Chats {
       if (chat.agent && !chat.turn && !this.#drivers[chat.meta.agent]?.providerKeys && isOwnModel(message.model) !== isOwnModel(chat.meta.model ?? undefined)) this.#letGo(chat);
       chat.meta.model = message.model;
       appendMeta(chat.project, chat.meta.id, { model: message.model });
-      // Another model has levels of its own: it starts at its own unless the message says one.
+      // Another model has levels and speed tiers of its own: it starts at its own unless the message says otherwise.
       if (chat.meta.effort && message.effort === undefined) message = { ...message, effort: "default" };
+      if (chat.meta.speed && message.speed === undefined) message = { ...message, speed: "default" };
     }
     if (chat.meta.model?.includes("/")) {
       const owner = chat.meta.model.slice(0, chat.meta.model.indexOf("/"));
@@ -735,6 +738,11 @@ export class Chats {
     if (effort !== undefined && effort !== (chat.meta.effort ?? null)) {
       chat.meta.effort = effort;
       appendMeta(chat.project, chat.meta.id, { effort });
+    }
+    const speed = message.speed === "default" ? null : message.speed;
+    if (speed !== undefined && speed !== (chat.meta.speed ?? null)) {
+      chat.meta.speed = speed;
+      appendMeta(chat.project, chat.meta.id, { speed });
     }
     if (!chat.meta.title) {
       chat.meta.title = oneLine(text, TITLE_LENGTH);
@@ -807,7 +815,7 @@ export class Chats {
     const skillsBefore = message.skill ? projectSkillFiles(chat.project) : undefined;
     // If the agent was already detached (e.g. stop forced close during snapshot), don't send to the dead session.
     if (chat.agent === agent) {
-      agent.session.send({ text: text + (message.context ?? "") + handoff, images, ...(files.length ? { files } : {}), ...(chat.meta.model ? { model: chat.meta.model } : {}), ...(chat.meta.effort ? { effort: chat.meta.effort } : {}), permission: permissionOf(chat.meta), ...(message.plan ? { plan: true } : {}) });
+      agent.session.send({ text: text + (message.context ?? "") + handoff, images, ...(files.length ? { files } : {}), ...(chat.meta.model ? { model: chat.meta.model } : {}), ...(chat.meta.effort ? { effort: chat.meta.effort } : {}), ...(chat.meta.speed ? { speed: chat.meta.speed } : {}), permission: permissionOf(chat.meta), ...(message.plan ? { plan: true } : {}) });
       // Stopped while the files were noted: the agent had nothing to stop then, so it is stopped now it has the message.
       if (signal.aborted || chat.turn?.stopWanted) this.stop(chat);
     }
@@ -898,9 +906,9 @@ export class Chats {
     this.#publishQueue(chat);
     const turn = chat.turn;
     const session = chat.agent?.session;
-    // A message in plan mode, or one that switches agent/model/effort or saves a Skill, makes a turn of its own.
+    // A message in plan mode, or one that switches agent/model/effort/speed or saves a Skill, makes a turn of its own.
     const { message } = waiting!;
-    const canSteer = Boolean(turn && session?.steer && !message.plan && !message.skill && !message.model && !message.effort && !(message.agent && message.agent !== chat.meta.agent));
+    const canSteer = Boolean(turn && session?.steer && !message.plan && !message.skill && !message.model && !message.effort && !message.speed && !(message.agent && message.agent !== chat.meta.agent));
     if (canSteer && turn && session?.steer) {
       const images = message.images ?? [];
       let recorded = false;
@@ -1113,6 +1121,7 @@ export class Chats {
       createdAt: now(),
       ...(chat.meta.model ? { model: chat.meta.model } : {}),
       ...(chat.meta.effort ? { effort: chat.meta.effort } : {}),
+      ...(chat.meta.speed ? { speed: chat.meta.speed } : {}),
       ...(chat.meta.auto ? { auto: true } : {}),
       ...(chat.meta.panel ? { panel: chat.meta.panel } : {}),
       ...(chat.allowed.size ? { allowed: [...chat.allowed] } : {}),
@@ -1177,7 +1186,7 @@ export class Chats {
     const from = chat.meta.agent;
     const items = [...chat.items.values()];
     const others: Record<string, AgentStay> = { ...chat.meta.others };
-    if (chat.meta.session && items.length) others[from] = { session: chat.meta.session, seen: items.at(-1)!.id, ...(chat.meta.model ? { model: chat.meta.model } : {}), ...(chat.meta.effort ? { effort: chat.meta.effort } : {}) };
+    if (chat.meta.session && items.length) others[from] = { session: chat.meta.session, seen: items.at(-1)!.id, ...(chat.meta.model ? { model: chat.meta.model } : {}), ...(chat.meta.effort ? { effort: chat.meta.effort } : {}), ...(chat.meta.speed ? { speed: chat.meta.speed } : {}) };
     const back = others[to];
     delete others[to];
     const folded = foldedItems(items);
@@ -1193,8 +1202,8 @@ export class Chats {
       if (since.some((each) => each.kind === "user")) handoff = handoffOf(since, BACK, changed.length ? `Files changed since: ${changed.slice(0, 50).join(", ")}${changed.length > 50 ? `, and ${changed.length - 50} more` : ""}. Read them again before relying on what you remember of them.` : "No project files changed since.", who, "What was said since you left");
     } else if (visible.some((each) => each.kind === "user")) handoff = handoffOf(visible, JOINED, AS_NOW, who);
     const resumed = back && chat.items.has(back.seen) ? back : undefined;
-    Object.assign(chat.meta, { session: resumed?.session ?? null, model: resumed?.model ?? null, effort: resumed?.effort ?? null, fork: null, handoff, others });
-    appendMeta(chat.project, chat.meta.id, { agent: to, session: chat.meta.session, model: chat.meta.model, effort: chat.meta.effort, fork: null, handoff, others });
+    Object.assign(chat.meta, { session: resumed?.session ?? null, model: resumed?.model ?? null, effort: resumed?.effort ?? null, speed: resumed?.speed ?? null, fork: null, handoff, others });
+    appendMeta(chat.project, chat.meta.id, { agent: to, session: chat.meta.session, model: chat.meta.model, effort: chat.meta.effort, speed: chat.meta.speed, fork: null, handoff, others });
     return this.#add(chat, { kind: "switched", agent: to, from });
   }
 
@@ -1755,10 +1764,10 @@ function queuedOf({ id, text, images, files, at }: ChatQueued): ChatQueued {
 }
 
 function summaryOf(project: string, meta: ChatMeta, updatedAt: string): ChatSummary {
-  const { id, agent, model, effort, title, createdAt, archived, panel } = meta;
+  const { id, agent, model, effort, speed, title, createdAt, archived, panel } = meta;
   const permission = permissionOf(meta);
   const auto = permission === "auto" || permission === "bypass";
-  return { id, project, agent, ...(model ? { model } : {}), ...(effort ? { effort } : {}), title, createdAt, updatedAt, status: "off", permission, ...(auto ? { auto: true as const } : {}), ...(archived ? { archivedAt: archived } : {}), ...(panel ? { panel } : {}) };
+  return { id, project, agent, ...(model ? { model } : {}), ...(effort ? { effort } : {}), ...(speed ? { speed } : {}), title, createdAt, updatedAt, status: "off", permission, ...(auto ? { auto: true as const } : {}), ...(archived ? { archivedAt: archived } : {}), ...(panel ? { panel } : {}) };
 }
 
 /**

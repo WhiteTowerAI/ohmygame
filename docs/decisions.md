@@ -94,7 +94,7 @@ Settings › Agents lists only agents currently installed on this machine, with 
 
 ### Every agent implements `AgentDriver`: required core plus optional capabilities (2026-12-04)
 
-Core contract: spawn/resume native session, send turn, stop, close, stream text/steps/confirmations/usage/turn-end, list models, report installation status/instructions/version, and run a toolless single-shot `answer` (used by plugins' `ai_answer`). Capabilities supported only by a subset of agents—slash commands, mid-turn `steer`, context compaction—are optional methods added together with their first real driver and caller (never empty stubs); the UI hides controls for capabilities a driver lacks.
+Core contract: spawn/resume native session, send turn, stop, close, stream text/steps/confirmations/usage/turn-end, list models, report installation status/instructions/version, and run a toolless single-shot `answer` (used by plugins' `ai_answer`). Capabilities supported only by a subset of agents—slash commands, mid-turn `steer`, context compaction, and model speed tiers (`ChatModel.speeds`, mapped from Codex `serviceTiers` via per-turn `serviceTierForTurn` and Claude Code `supportsFastMode` via live `apply_flag_settings` `fastMode` without restarting sessions)—are optional fields/methods added together with their first real driver and caller (never empty stubs); the UI hides controls for capabilities a driver lacks.
 
 ### Pi ships bundled with an isolated `<home>/pi` directory and OhMyGame's Skill (2026-12-05)
 

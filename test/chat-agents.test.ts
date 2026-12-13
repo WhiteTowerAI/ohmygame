@@ -612,6 +612,39 @@ describe.each(AGENTS)("$title", (agent) => {
     expect([texts(back.items).at(-1), back.chat.effort]).toEqual([`agent:Effort: ${agent.ownEffort}`, undefined]);
   });
 
+  test("a speed tier is kept for later messages; another model resets it, standard overrides defaults, and default goes back", async () => {
+    const { models } = (await client.run("chat_models", { agent: agent.name })).data as { models: ChatModel[] };
+    const firstTier = agent.name === "codex" ? "priority" : "fast";
+    if (agent.name === "codex") {
+      expect(models[0]?.speeds).toEqual([
+        { id: "priority", label: "Fast", description: "2x speed, increased usage" },
+        { id: "ultrafast", label: "Ultra Fast", description: "4x speed, higher usage" },
+      ]);
+      expect(models[1]?.speeds).toEqual([{ id: "priority", label: "Fast", description: "2x speed, increased usage" }]);
+    } else {
+      expect(models[0]?.speeds).toEqual([{ id: "fast", label: "Fast" }]);
+      expect(models[1]?.speeds).toBeUndefined();
+    }
+    expect(texts((await send("what speed")).items).at(-1)).toBe("agent:Speed: its own");
+    const set = (await client.run("chat_send", { text: "what speed", speed: firstTier })).data as Turn;
+    expect([texts(set.items).at(-1), set.chat.speed]).toEqual([`agent:Speed: ${firstTier}`, firstTier]);
+    expect(texts((await send("what speed now")).items).at(-1)).toBe(`agent:Speed: ${firstTier}`);
+    if (agent.name === "codex") {
+      const ultra = (await client.run("chat_send", { text: "what speed", speed: "ultrafast" })).data as Turn;
+      expect([texts(ultra.items).at(-1), ultra.chat.speed]).toEqual(["agent:Speed: ultrafast", "ultrafast"]);
+    }
+    // An unsupported tier is refused before it goes.
+    expect(await failure(client.run("chat_send", { text: "what speed", speed: "warp" }))).toMatchObject({ code: "invalid_input" });
+    // Switching models clears speed back to the new model's default.
+    const moved = (await client.run("chat_send", { text: "what speed", model: agent.models[1] })).data as Turn;
+    expect([texts(moved.items).at(-1), moved.chat.speed]).toEqual(["agent:Speed: its own", undefined]);
+    // Standard explicitly overrides an agent default (Codex sends serviceTierForTurn "default", Claude sends fastMode false); default clears it.
+    const std = (await client.run("chat_send", { text: "what speed", model: agent.models[0], speed: "standard" })).data as Turn;
+    expect([texts(std.items).at(-1), std.chat.speed]).toEqual([agent.name === "codex" ? "agent:Speed: default" : "agent:Speed: standard", "standard"]);
+    const back = (await client.run("chat_send", { text: "what speed", speed: "default" })).data as Turn;
+    expect([texts(back.items).at(-1), back.chat.speed]).toEqual(["agent:Speed: its own", undefined]);
+  });
+
   test("its questions with choices become a card; the answers or a skip go back to it", async () => {
     const asked = await sendAndAsk("choose a style", "questions");
     const card = asked.question as ChatItem & { kind: "questions" };
