@@ -6,7 +6,7 @@ import path from "node:path";
 import { createServer } from "node:http";
 import { createInterface } from "node:readline";
 import { afterAll, afterEach, beforeAll, describe, expect, test } from "vitest";
-import { claudeDriver, codexDriver, findWebKit, flagName, piDriver, writePicture, writeZip } from "../packages/engine/src/index.ts";
+import { claudeDriver, codexDriver, findWebKit, flagName, piDriver, readPicture, writePicture, writeZip } from "../packages/engine/src/index.ts";
 import { unzip } from "../packages/engine/src/core/zip.ts";
 import { TAR } from "../packages/engine/src/core/process.ts";
 import { packageName } from "../packages/engine/src/update/module.ts";
@@ -2298,7 +2298,7 @@ describe("generating", () => {
     rmSync(genHome, { recursive: true, force: true, maxRetries: 20 });
   });
 
-  test("models lists Next's own; --model picks one; the canvas runs its nodes", () => {
+  test("models lists Next's own; --model picks one; the canvas runs its nodes", async () => {
     const outside = withCodex("gen", "image", "a cat");
     expect(outside.code).toBe(1);
     expect(outside.stderr).toContain("next: omg init");
@@ -2313,6 +2313,16 @@ describe("generating", () => {
     expect(withCodex("gen", "image", "a ship")).toMatchObject({ code: 3, stderr: expect.stringContaining("Image generation is turned off") });
     expect(withCodex("gen", "image", "a ship", "--model", "codex/codex-image").code).toBe(0);
     expect(withCodex("project", "models", "image", "--clear").code).toBe(0);
+
+    // The CLI supplies the selection as JSON. Fake Codex draws a red frame around a blue square.
+    const source = path.join(game, "tile.png");
+    await writePicture(source, { width: 4, height: 4, data: new Uint8Array(64).fill(255) });
+    const region = JSON.stringify({ width: 4, height: 4, strokes: [{ tool: "brush", size: 1, points: [1, 1] }] });
+    expect(withCodex("image", "repaint", "tile.png", "Blue tile 4×4", "--region", region, "--model", "codex/codex-image")).toMatchObject({ code: 0, stdout: "Saved tile-repainted.png." });
+    const expected = new Uint8Array(64).fill(255);
+    expected.set([0, 0, 255, 255], 20);
+    expect((await readPicture(path.join(game, "tile-repainted.png"))).data).toEqual(expected);
+    expect((await readPicture(source)).data.every((channel) => channel === 255)).toBe(true);
 
     // The canvas: Next writes it and runs its nodes.
     const edits = [
