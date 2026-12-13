@@ -10,6 +10,7 @@ import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import { ConfirmRequired, EngineClient } from "../packages/client/src/index.ts";
 import { CHAT_HEADER, CWD_HEADER } from "../packages/protocol/src/index.ts";
 import { unzip } from "../packages/engine/src/core/zip.ts";
+import { encodePng } from "../packages/engine/src/image/cutout.ts";
 import { fakePluginIndex, type FakePluginIndex, linkIfAllowed, programFile, writeProgram } from "./fakes.ts";
 import { startFakeGitHub } from "./fixtures/fake-github.ts";
 import { TAR, tarFailure } from "../packages/engine/src/core/process.ts";
@@ -2192,10 +2193,15 @@ describe.skipIf(process.platform === "win32")("the Blender plugin", () => {
 describe("the media plugins: fal, OpenAI, Gemini, Meshy, Tripo, Hyper3D, MiniMax, Volcengine, OpenRouter, Fish Audio", () => {
   test("install from the repository's folders and ask for their keys before calling out", async () => {
     await start();
-    expect((await client().run("plugin_add", { source: path.resolve("plugins/fal") }, { yes: true })).text).toContain("Installed fal 0.1.1: 4 entries");
-    expect((await client().run("plugin_add", { source: path.resolve("plugins/openai") }, { yes: true })).text).toContain("Installed openai 0.1.2: 1 entry");
+    for (const name of ["fal", "openai"]) {
+      const source = path.resolve("plugins", name);
+      const { version } = JSON.parse(readFileSync(path.join(source, "omg-plugin.json"), "utf8")) as { version: string };
+      const entries = (await import(path.join(source, "entries.mjs"))).default as unknown[];
+      const installed = await client().run("plugin_add", { source }, { yes: true });
+      expect(installed.text).toContain(`Installed ${name} ${version}: ${entries.length} ${entries.length === 1 ? "entry" : "entries"}`);
+    }
     expect((await client().run("plugin_add", { source: path.resolve("plugins/gemini") }, { yes: true })).text).toContain("Installed gemini 0.1.1: 1 entry");
-    expect(await commands()).toEqual(expect.arrayContaining(["fal image", "fal video", "fal 3d", "fal sound", "openai image", "gemini image"]));
+    expect(await commands()).toEqual(expect.arrayContaining(["fal image", "fal layers", "fal video", "fal 3d", "fal sound", "openai image", "gemini image"]));
     await expect(client().run("gemini_image", { prompt: "a ship" })).rejects.toMatchObject({ body: { code: "auth_required", next: "omg plugin config gemini apiKey <value>" } });
     await expect(client().run("fal_image", { prompt: "a ship" })).rejects.toMatchObject({ body: { code: "auth_required", next: "omg plugin config fal apiKey <value>" } });
     await expect(client().run("openai_image", { prompt: "a ship" })).rejects.toMatchObject({ body: { code: "auth_required", next: "omg plugin config openai apiKey <value>" } });
@@ -2217,15 +2223,20 @@ describe("the media plugins: fal, OpenAI, Gemini, Meshy, Tripo, Hyper3D, MiniMax
   });
 
   /** Runs an entry of a plugin's module with a host that answers like the provider, and records what was sent. */
-  async function sent(plugin: string, entry: string, input: Record<string, unknown>, answer: (url: string, init: RequestInit) => Response) {
+  async function sent(plugin: string, entry: string, input: Record<string, unknown>, answer: (url: string, init: RequestInit) => Response, files: Record<string, Uint8Array> = {}) {
     const module = (await import(path.resolve(`plugins/${plugin}/entries.mjs`))) as { default: { name: string; run(input: unknown, host: unknown): Promise<unknown> }[] };
     const requests: { url: string; method: string; body?: unknown }[] = [];
     const saved: string[] = [];
+    const contents: Buffer[] = [];
     const host = {
       signal: new AbortController().signal,
       progress() {},
-      read: async () => new Uint8Array([0x89, 0x50, 0x4e, 0x47]),
-      save: async (file: string) => (saved.push(file), file),
+      read: async (file: string) => files[file] ?? new Uint8Array([0x89, 0x50, 0x4e, 0x47]),
+      save: async (file: string, bytes: Uint8Array | ArrayBuffer) => {
+        saved.push(file);
+        contents.push(Buffer.from(new Uint8Array(bytes)));
+        return file;
+      },
       fetch: async (url: string, init: RequestInit = {}) => {
         const body = typeof init.body === "string" ? JSON.parse(init.body) : init.body instanceof FormData ? Object.fromEntries([...init.body.keys()].map((key) => [key, init.body instanceof FormData ? init.body.getAll(key).length : 0])) : undefined;
         requests.push({ url, method: init.method ?? "GET", ...(body ? { body } : {}) });
@@ -2233,7 +2244,7 @@ describe("the media plugins: fal, OpenAI, Gemini, Meshy, Tripo, Hyper3D, MiniMax
       },
     };
     const result = await module.default.find((item) => item.name === entry)!.run(input, host).catch((cause: Error) => cause);
-    return { requests, saved, result, failed: result instanceof Error ? result.message : undefined };
+    return { requests, saved, contents, result, failed: result instanceof Error ? result.message : undefined };
   }
   const json = (value: unknown) => new Response(JSON.stringify(value), { headers: { "content-type": "application/json" } });
 
@@ -2273,6 +2284,43 @@ describe("the media plugins: fal, OpenAI, Gemini, Meshy, Tripo, Hyper3D, MiniMax
     expect(edit.failed).toBe("fal.ai HTTP 422: prompt: too long");
     expect(edit.requests[0]!.url).toBe("https://queue.fal.run/fal-ai/nano-banana/edit");
     expect((edit.requests[0]!.body as { image_urls: string[] }).image_urls[0]).toMatch(/^data:image\/png;base64,/);
+  });
+
+  test("fal layers saves each Qwen PNG in response order and never saves a partial download", async () => {
+    const model = "fal-ai/qwen-image-layered";
+    const submit = `https://queue.fal.run/${model}`;
+    const queue = `${submit}/requests/1`;
+    const urls = ["https://v3.fal.media/b.png?signature=1", "https://v3.fal.media/a.png"];
+    const back = encodePng({ width: 2, height: 1, data: Uint8Array.of(0, 0, 0, 255, 10, 20, 30, 255) });
+    const front = encodePng({ width: 2, height: 1, data: Uint8Array.of(20, 30, 10, 200, 10, 10, 10, 0) });
+    const run = (input: Record<string, unknown>, result: unknown, last: Response = new Response(new Uint8Array(front))) =>
+      sent("fal", "layers", { file: "art.png", ...input }, (url, init) => {
+        if (url === submit) return json({ status_url: `${queue}/status`, response_url: queue });
+        if (url === `${queue}/status`) return json({ status: "COMPLETED" });
+        if (url === queue) return json(result);
+        expect(new Headers(init.headers).has("authorization")).toBe(false);
+        return url === urls[0] ? new Response(new Uint8Array(back)) : last;
+      }, { "art.png": back });
+    const result = { images: urls.map((url) => ({ url })) };
+    const done = await run({ layers: 2, prompt: "A ship at sea" }, result);
+    expect(done.failed).toBeUndefined();
+    expect(done.requests[0]).toEqual({ method: "POST", url: submit, body: { image_url: `data:image/png;base64,${back.toString("base64")}`, num_layers: 2, prompt: "A ship at sea", output_format: "png" } });
+    expect(done.requests.map(({ url }) => url)).toEqual([submit, `${queue}/status`, queue, ...urls]);
+    expect(done.contents).toEqual([back, front]);
+    expect(done.saved).toEqual([expect.stringMatching(/^qwen-.+\/layer-01\.png$/), done.saved[0]!.replace("01.png", "02.png")]);
+    expect(done.result).toMatchObject({ data: { model, layers: 2 } });
+    const defaults = await run({}, result);
+    expect(defaults.requests[0]!.body).toMatchObject({ num_layers: 4, output_format: "png" });
+    expect(defaults.saved).toHaveLength(2);
+    expect(defaults.saved[0]).not.toBe(done.saved[0]);
+    expect(await run({ file: "bad.gif" }, result)).toMatchObject({ requests: [], failed: expect.any(String) });
+    expect(await run({}, { ...result, has_nsfw_concepts: [false, true] })).toMatchObject({ saved: [], failed: expect.stringContaining("blocked") });
+    expect(await run({}, { images: [] })).toMatchObject({ saved: [], failed: expect.any(String) });
+    expect(await run({}, { images: [{ url: "http://unsafe.example/art.png" }] })).toMatchObject({ saved: [], failed: expect.any(String) });
+    expect(await run({}, result, new Response("error", { status: 502 }))).toMatchObject({ saved: [], failed: expect.stringContaining("502") });
+    expect(await run({}, result, new Response("not a PNG"))).toMatchObject({ saved: [], failed: expect.stringContaining("PNG") });
+    const small = encodePng({ width: 1, height: 1, data: Uint8Array.of(0, 0, 0, 0) });
+    expect(await run({}, result, new Response(new Uint8Array(small)))).toMatchObject({ saved: [], failed: expect.stringContaining("dimensions") });
   });
 
   test("fal says what it refused, and takes a cancelled request off its queue", async () => {

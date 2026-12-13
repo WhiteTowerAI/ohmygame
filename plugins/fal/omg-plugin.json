@@ -1,7 +1,8 @@
 {
   "name": "fal",
   "displayName": "fal",
-  "version": "0.1.1",
+  "version": "0.1.2",
+  "minAppVersion": "0.0.0-beta.6",
   "description": {"en": "fal.ai pictures, video, 3D models and sound, on your fal.ai account", "zh-CN": "fal.ai 的图片、视频、3D 模型和声音，使用你的 fal.ai 账号"},
   "try": [{"en": "Make a looping 5-second video of the title screen's background.", "zh-CN": "把标题画面的背景做成一段 5 秒的循环视频。"}],
   "icon": "assets/icon.svg",

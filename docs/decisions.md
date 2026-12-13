@@ -254,6 +254,10 @@ Node parameter controls (aspect ratio, duration, model-specific options) render 
 
 Single-file transforms such as background removal declare `tool: { media, title }` on an ordinary catalog entry (decided 2026-12-09), surfacing in both canvas node context menus and the image viewer's bottom bar and placing outputs beside the source node—sharing one mechanism across built-in `image_cutout` and plugins without allowing custom plugin canvas node types.
 
+### Native layer decomposition uses a file tool (2026-12-13)
+
+Qwen-Image-Layered takes an existing picture and produces a set of aligned PNGs. A generation node displays only its first output. Registering `fal layers` as a paid file tool lets the canvas place every layer, keeps it out of the default image model list, and makes the upload and cost visible in the menu. The plugin checks the entire download set before saving any PNG and preserves the response order.
+
 ## Plugins and Skills
 
 ### Plugins are another frontend of the command catalog: entries, pages, and `uses` (2026-12-05)

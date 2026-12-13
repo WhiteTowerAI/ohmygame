@@ -1,4 +1,4 @@
-// fal.ai for OhMyGame Next: one entry per kind of media, each with a few of fal.ai's models. Every model goes through
+// fal.ai for OhMyGame Next: generators and tools for existing files. Every model goes through
 // fal.ai's queue: submit, follow its status, read the result, download the file. The engine adds the key to requests
 // for queue.fal.run; this code only writes the placeholder. Requests follow each model's schema on fal.ai
 // (fal.ai/models/<id>/api).
@@ -34,8 +34,8 @@ async function dataUri(host, file) {
   return `data:${type};base64,${Buffer.from(bytes).toString("base64")}`;
 }
 
-/** Runs `model` with `body` on fal.ai's queue and saves the file `pick` finds in its result as `name`. */
-async function run(host, model, body, pick, name) {
+/** A single submission can produce one file or a whole set of layers. */
+async function queued(host, model, body) {
   host.progress("Sending to fal.ai");
   const submitted = await host.fetch(QUEUE + model, { method: "POST", headers: { ...KEY, "content-type": "application/json" }, body: JSON.stringify(body), signal: host.signal });
   if (!submitted.ok) throw await refusal(submitted);
@@ -58,14 +58,51 @@ async function run(host, model, body, pick, name) {
   }
   const answer = await host.fetch(request.response_url, { headers: KEY, signal: host.signal });
   if (!answer.ok) throw await refusal(answer);
-  const url = pick(await answer.json());
+  return answer.json();
+}
+
+async function download(host, url) {
   if (typeof url !== "string" || !url.startsWith("https://")) throw new Error("fal.ai returned no file");
   host.progress("Downloading");
   const file = await host.fetch(url, { signal: host.signal });
   if (!file.ok) throw new Error(`Could not download fal.ai's file (HTTP ${file.status})`);
+  return file.arrayBuffer();
+}
+
+async function run(host, model, body, pick, name) {
+  const url = pick(await queued(host, model, body));
+  const bytes = await download(host, url);
   const extension = (/\.([a-z0-9]{2,4})(?:\?|$)/i.exec(url)?.[1] ?? "bin").toLowerCase();
-  await host.save(`${name}-${Date.now()}.${extension}`, await file.arrayBuffer());
+  await host.save(`${name}-${Date.now()}.${extension}`, bytes);
   return { text: `Made it with fal.ai ${model}:`, data: { model } };
+}
+
+const PNG = Buffer.from("89504e470d0a1a0a0000000d49484452", "hex");
+
+/** Collect and check every download before publishing the first layer. Never flatten or re-encode alpha. */
+async function saveLayers(host, result) {
+  const { images, has_nsfw_concepts: flagged } = result ?? {};
+  if (flagged?.some(Boolean)) throw new Error("fal.ai blocked this layer set. No layers were saved.");
+  if (!Array.isArray(images) || !images.length) throw new Error("fal.ai returned no layers");
+  const layers = [];
+  let total = 0;
+  let dimensions;
+  for (const layer of images) {
+    host.signal.throwIfAborted();
+    const png = Buffer.from(await download(host, layer?.url));
+    total += png.length;
+    if (total > 100 * 1024 * 1024) throw new Error("The layer set exceeds 100 MiB");
+    if (png.length < 57 || !png.subarray(0, PNG.length).equals(PNG) || !png.readUInt32BE(16) || !png.readUInt32BE(20))
+      throw new Error(`Layer ${layers.length + 1} is not a PNG`);
+    const size = png.subarray(16, 24);
+    if (dimensions && !dimensions.equals(size)) throw new Error("The layer dimensions don't match");
+    dimensions = size;
+    layers.push(png);
+  }
+  host.signal.throwIfAborted();
+  const folder = `qwen-${crypto.randomUUID()}`;
+  for (const [i, layer] of layers.entries()) await host.save(`${folder}/layer-${String(i + 1).padStart(2, "0")}.png`, layer);
+  return layers.length;
 }
 
 const prompt = { type: "string", minLength: 1, description: "What to make" };
@@ -101,6 +138,37 @@ export default [
       if (!input.images) return run(host, "fal-ai/nano-banana", body, (out) => out.images?.[0]?.url, "nano-banana");
       const image_urls = await Promise.all(input.images.map((file) => dataUri(host, file)));
       return run(host, "fal-ai/nano-banana/edit", { ...body, image_urls }, (out) => out.images?.[0]?.url, "nano-banana");
+    },
+  },
+  {
+    name: "layers",
+    summary: "Split an image into aligned PNG layers with Qwen-Image-Layered on fal.ai",
+    description: `Uploads one project picture to fal.ai. Saves every layer in model order with its transparency. ${PAYS}`,
+    risk: "paid",
+    scope: "project",
+    tool: { media: ["image"], title: { en: "Qwen layers · upload to fal (paid)", "zh-CN": "Qwen 智能拆层 · 上传至 fal（付费）" } },
+    positional: ["file"],
+    input: {
+      type: "object",
+      properties: {
+        file: { type: "string", minLength: 1, description: "A PNG, JPEG or WebP picture in the project" },
+        layers: { type: "integer", minimum: 1, maximum: 10, default: 4, description: "Number of layers to request" },
+        prompt: { ...prompt, description: "Optional caption describing the source picture" },
+      },
+      required: ["file"],
+    },
+    examples: [{ input: { file: "art/scene.png", layers: 3 }, about: "Separate a scene into three PNG layers" }],
+    async run(input, host) {
+      if (!/\.(png|jpe?g|webp)$/i.test(input.file)) throw new Error("Qwen layers needs a PNG, JPEG or WebP picture");
+      const model = "fal-ai/qwen-image-layered";
+      const result = await queued(host, model, {
+        image_url: await dataUri(host, input.file),
+        num_layers: input.layers ?? 4,
+        output_format: "png",
+        ...(input.prompt ? { prompt: input.prompt } : {}),
+      });
+      const layers = await saveLayers(host, result);
+      return { text: `Saved ${layers} PNG layer${layers === 1 ? "" : "s"} with Qwen-Image-Layered on fal.ai:`, data: { model, layers } };
     },
   },
   {

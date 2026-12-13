@@ -950,6 +950,17 @@ describe("with the engine", () => {
     const rodin = here("gen", "3d", "a wooden crate", "--model", "hyper3d/Sketch", "--options", '{"pose":true}', "--yes");
     expect(rodin.stderr).toContain("omg plugin config hyper3d apiKey <value>");
     for (const name of ["meshy", "tripo", "hyper3d"]) expect(omg("plugin", "remove", name, "--yes").code).toBe(0);
+    // Qwen returns a set of layers. It is a paid picture tool, never a default image generator.
+    expect(omg("plugin", "add", "fal", "--yes").code).toBe(0);
+    expect(JSON.parse(omg("schema", "fal", "layers").stdout)).toMatchObject({
+      risk: "paid", scope: "project", tool: { media: ["image"], title: { en: expect.stringContaining("paid"), "zh-CN": expect.stringContaining("付费") } },
+    });
+    expect(omg("models", "image").stdout).not.toContain("fal/layers");
+    const ship = path.join(root, "test/fixtures/art/a-player.png");
+    copyFileSync(ship, path.join(crate, "ship.png"));
+    expect(here("fal", "layers", "ship.png", "--layers", "11").code).toBe(2);
+    expect(here("fal", "layers", "ship.png", "--layers", "3", "--yes").stderr).toContain("omg plugin config fal apiKey <value>");
+    expect(omg("plugin", "remove", "fal", "--yes").code).toBe(0);
     // MiniMax's videos, each model also on its China service, and its own inputs through --options.
     expect(omg("plugin", "add", "minimax", "--yes").code).toBe(0);
     expect(omg("models", "video").stdout).toContain("minimax/MiniMax-H3-Max-cn");

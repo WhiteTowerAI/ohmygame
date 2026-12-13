@@ -59,6 +59,26 @@ export default [
 
 Setting `tool: { media: ["image"], title: { en: "Upscale", "zh-CN": "放大" } }` registers the entry as a file action (`media` accepts `"image"`, `"video"`, `"audio"`, and `"3d"`): it appears in the context menu of matching canvas nodes and in the bottom toolbar of the image viewer, runs against the selected file, and places output `files` next to the node. File tools take a project-relative string `file` input with all other inputs optional—matching the built-in background removal entry (`image_cutout`). Plugins using `tool` should set `minAppVersion`.
 
+### Native image layers with fal
+
+With the fal plugin installed and its key configured, choose **Qwen layers · upload to fal (paid)**
+from the [image viewer](assets/qwen-layers-light.webp) or a [picture node’s menu](assets/qwen-layers-dark.webp). Selecting this action uploads the
+source to fal.ai and starts a paid [Qwen-Image-Layered](https://fal.ai/models/fal-ai/qwen-image-layered/api)
+request for four layers. The original file stays in place. Each returned PNG
+appears as a separate asset. On the canvas the new nodes appear beside the source.
+
+The CLI takes a project-relative PNG, JPEG or WebP. Use `--layers` to request
+1–10 layers and `--prompt` to supply an optional caption.
+
+```sh
+omg fal layers art/scene.png --layers 3 --prompt "A ship at sea"
+```
+
+The command saves the full set in the order returned by fal under
+`.ohmygame/media/plugins/fal/qwen-<id>/`, starting with `layer-01.png`.
+It keeps the model’s dimensions and transparency. Check the fal dashboard
+before repeating a failed download because a new invocation starts another paid request.
+
 ### host
 
 - `host.fetch(url, init)`: standard `fetch` returning a `Response`, routed through the engine's proxy configuration. May request any HTTPS URL (plus `http` on loopback). Placeholders of the form `{{secret:apiKey}}` in headers or URLs are substituted by the engine on egress **only** when the target hostname matches that secret's `hosts`; cross-host redirects are followed with secrets stripped. Plugin code never sees raw secret values. Request bodies may be strings, byte arrays, or `FormData`.
