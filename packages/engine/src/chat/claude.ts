@@ -204,16 +204,25 @@ const CLAUDE_BUILT_INS = new Set(["compact", "context", "usage", "init", "code-r
 
 /** Claude Code's models, from its answer to `initialize`: no model request is made. */
 async function listModels(program: string, first: string[], start: Omit<StartOptions, "resume" | "model">): Promise<ChatModel[]> {
-  const listed: Message[] = (await initialize(program, first, start)).models ?? [];
+  const init = await initialize(program, first, start);
+  const listed: Message[] = init.models ?? [];
+  const disabledReason = typeof init.fast_mode_disabled_reason === "string" ? init.fast_mode_disabled_reason : undefined;
+  // Headless Claude Code reports `sdk_opt_in_required` until the client opts in via flag settings; other reasons (e.g. org policy) mean fast mode is unavailable.
+  const fastAllowed = !disabledReason || disabledReason === "sdk_opt_in_required";
+  const fastOn = init.fast_mode_state === "on";
   return listed
     .filter((model) => typeof model.value === "string" && typeof model.displayName === "string")
-    .map((model) => ({
-      id: model.value,
-      title: model.displayName,
-      ...(typeof model.description === "string" ? { description: model.description } : {}),
-      ...(model.value === "default" ? { default: true } : {}),
-      ...effortsOf(model.supportsEffort === false ? [] : model.supportedEffortLevels),
-    }));
+    .map((model) => {
+      const hasFast = fastAllowed && model.supportsFastMode === true;
+      return {
+        id: model.value,
+        title: model.displayName,
+        ...(typeof model.description === "string" ? { description: model.description } : {}),
+        ...(model.value === "default" ? { default: true } : {}),
+        ...effortsOf(model.supportsEffort === false ? [] : model.supportedEffortLevels),
+        ...(hasFast ? { speeds: [{ id: "fast", label: "Fast" }], ...(fastOn ? { defaultSpeed: "fast" } : {}) } : {}),
+      };
+    });
 }
 
 /** Its Skills and the person's commands, and the built-ins that work here, from its answer to `initialize`. */
@@ -452,6 +461,8 @@ class ClaudeSession {
   #mode: string;
   /** The effort level set on it; undefined: its own (it starts with no `--effort`, so clearing the overlay goes back there). */
   #effort: string | undefined;
+  /** The speed tier set on it (`"fast"`, `"standard"`, or undefined for its own). */
+  #speed: string | undefined;
   #busy = false;
   /** The session's cost so far (`costTotals`); undefined while it isn't known. */
   #costBefore: number | undefined;
@@ -504,10 +515,18 @@ class ClaudeSession {
     if (message.permission) this.#permission = message.permission;
     // Plan mode is Claude Code's own permission mode, for this turn; the next one restores the chat's permission mode.
     this.#setMode(message.plan ? "plan" : claudePermissionMode(this.#permission));
-    // The effort is a flag setting of this process only, as `--effort` would be; null takes it off again.
+    // Effort and fast mode are flag settings of this process only; null clears each overlay back to Claude Code's own setting.
+    const flagSettings: Record<string, unknown> = {};
     if (message.effort !== this.#effort) {
       this.#effort = message.effort;
-      this.#process.write({ type: "control_request", request_id: this.#id(), request: { subtype: "apply_flag_settings", settings: { effortLevel: message.effort ?? null } } });
+      flagSettings.effortLevel = message.effort ?? null;
+    }
+    if (message.speed !== this.#speed) {
+      this.#speed = message.speed;
+      flagSettings.fastMode = !isOwnModel(message.model ?? this.#start.model) ? (message.speed === "fast" ? true : message.speed === "standard" ? false : null) : null;
+    }
+    if (Object.keys(flagSettings).length) {
+      this.#process.write({ type: "control_request", request_id: this.#id(), request: { subtype: "apply_flag_settings", settings: flagSettings } });
     }
     const text = message.text + attachedNote(message, this.#cwd);
     const pictures = message.images.map((file) => ({ type: "image", source: { type: "base64", media_type: imageType(file), data: readFileSync(file).toString("base64") } }));

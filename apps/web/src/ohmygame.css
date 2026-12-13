@@ -9235,21 +9235,6 @@ summary.work-summary:hover {
 .file-content .workspace-code {
   flex: 1;
 }
-.file-content-markdown {
-  flex: 1;
-  min-height: 0;
-  padding: 20px 28px;
-  overflow: auto;
-  /* A file read as a document: the app's text size, with headings that stand out. */
-  font-size: var(--text-md);
-  line-height: 1.7;
-}
-.file-content-markdown h1 { margin-top: var(--space-4); font-size: var(--text-xl); }
-.file-content-markdown h2 { margin-top: var(--space-4); font-size: var(--text-lg); }
-.file-content-markdown :is(h1, h2, h3) { font-weight: var(--weight-semibold); }
-.file-content-markdown img {
-  max-width: 100%;
-}
 .assets-search {
   width: 200px;
   min-width: 0;

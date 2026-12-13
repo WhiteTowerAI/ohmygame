@@ -1,7 +1,6 @@
-// Writing the canvas's files in the old app's formats, in .ohmygame/canvas: index.json, boards/<id>.json,
-// documents/<id>.md and tables/<id>.json; the asset registry .ohmygame/assets.json and a record per generation in
-// .ohmygame/jobs/. Each file is written beside and renamed into place; one change at
-// a time per project, in this engine.
+// Writing the canvas's files in .ohmygame/canvas: index.json, boards/<id>.json, and tables/<id>.json;
+// the asset registry .ohmygame/assets.json and a record per generation in .ohmygame/jobs/.
+// Each file is written beside and renamed into place; one change at a time per project, in this engine.
 import { randomUUID } from "node:crypto";
 import { lstat, mkdir, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
@@ -16,7 +15,6 @@ const ID = /^[a-zA-Z0-9_-]{1,120}$/;
 export interface CanvasIndex {
   version: 1;
   boards: { id: string; name: string }[];
-  documents: { id: string; title: string }[];
   tables?: { id: string; title: string }[];
   [key: string]: unknown;
 }
@@ -84,7 +82,7 @@ const jobsFolder = (root: string) => path.join(root, ".ohmygame", "jobs");
 export async function readIndex(root: string): Promise<CanvasIndex | undefined> {
   const value = (await readJson(indexFile(root))) as CanvasIndex | undefined;
   if (value === undefined) return undefined;
-  if (value.version !== 1 || !Array.isArray(value.boards) || !Array.isArray(value.documents)) throw new EngineError("conflict", ".ohmygame/canvas/index.json isn't a canvas index this version knows.");
+  if (value.version !== 1 || !Array.isArray(value.boards)) throw new EngineError("conflict", ".ohmygame/canvas/index.json isn't a canvas index this version knows.");
   return value;
 }
 
@@ -95,7 +93,7 @@ export async function ensureIndex(root: string): Promise<CanvasIndex> {
   if (await lstat(path.join(root, CANVAS_FOLDER)).catch(() => undefined)) throw new EngineError("conflict", "The canvas folder has no index.json. Restore it before changing the canvas.");
   const id = randomUUID();
   await writeJson(boardFile(root, id), emptyBoard(id));
-  const index: CanvasIndex = { version: 1, boards: [{ id, name: "Untitled" }], documents: [] };
+  const index: CanvasIndex = { version: 1, boards: [{ id, name: "Untitled" }] };
   await writeJson(indexFile(root), index);
   return index;
 }
@@ -158,54 +156,24 @@ export async function readBoard(root: string, id: string): Promise<Board> {
 
 export const writeBoard = (root: string, id: string, board: Board) => writeJson(boardFile(root, id), { ...board, id });
 
-/** Puts `entries`' titles in the index list `key`: replacing a listed one's, adding the rest. */
-function withTitles(index: CanvasIndex, key: "documents" | "tables", entries: { id: string; title?: string }[]): CanvasIndex {
+/** Puts `entries`' titles in the index list `tables`: replacing a listed one's, adding the rest. */
+function withTableTitles(index: CanvasIndex, entries: { id: string; title?: string }[]): CanvasIndex {
   const titled = entries.filter((entry) => entry.title !== undefined);
   if (!titled.length) return index;
-  const listed = (index[key] ?? []).map((entry) => ({ ...entry }));
+  const listed = (index.tables ?? []).map((entry) => ({ ...entry }));
   for (const { id, title } of titled) {
     const found = listed.find((entry) => entry.id === id);
     if (found) found.title = title!;
     else listed.push({ id, title: title! });
   }
-  return { ...index, [key]: listed };
+  return { ...index, tables: listed };
 }
 
-/**
- * Writes documents' Markdown and tables' files, and puts their titles in the index: a new document's both, a changed
- * one's what changed.
- */
-export async function writeDocuments(root: string, index: CanvasIndex, documents: { id: string; title?: string; markdown?: string }[], tables: CanvasTable[] = []): Promise<void> {
-  for (const document of documents) if (document.markdown !== undefined) await writeAtomic(documentFile(root, document.id), document.markdown);
+/** Writes tables' files and records their titles in the index. */
+export async function writeTables(root: string, index: CanvasIndex, tables: CanvasTable[] = []): Promise<void> {
   for (const table of tables) await writeJson(tableFile(root, table.id), table);
-  let next = withTitles(withTitles(index, "documents", documents), "tables", tables);
-  // As OhMyGame does when it adds a document: the first one is the game's design until another is chosen.
-  if (next !== index && next.documents.length && !namedMain(next)) next = { ...next, mainDocumentId: next.documents[0]!.id };
+  const next = withTableTitles(index, tables);
   if (next !== index) await writeJson(indexFile(root), next);
-}
-
-const documentFile = (root: string, id: string) => path.join(root, CANVAS_FOLDER, "documents", `${id}.md`);
-const namedMain = (index: CanvasIndex) => (typeof index.mainDocumentId === "string" && index.documents.some((document) => document.id === index.mainDocumentId) ? index.mainDocumentId : undefined);
-
-/**
- * The game's main design document, OhMyGame's `mainDocumentId` in the index (both apps read and write it): the one it
- * names, or the first document when it names none.
- */
-export const mainDocument = (index: CanvasIndex): string | undefined => namedMain(index) ?? index.documents[0]?.id;
-
-/** Makes `id` the main design document. Call inside the canvas lock. */
-export async function setMainDocument(root: string, id: string): Promise<CanvasIndex> {
-  const index = await ensureIndex(root);
-  if (!index.documents.some((document) => document.id === id)) throw new EngineError("not_found", `There is no document ${id}.`, { next: "omg canvas documents" });
-  const next = { ...index, mainDocumentId: id };
-  await writeJson(indexFile(root), next);
-  return next;
-}
-
-/** Document `id`'s Markdown; undefined when its file is gone. */
-export async function readDocument(root: string, id: string): Promise<string | undefined> {
-  if (!/^[\w-]{1,100}$/.test(id)) return undefined;
-  return readFile(documentFile(root, id), "utf8").catch(() => undefined);
 }
 
 const tableFile = (root: string, id: string) => path.join(root, CANVAS_FOLDER, "tables", `${id}.json`);
@@ -254,6 +222,22 @@ export async function moveAssets(root: string, from: string, to: string): Promis
       moved = true;
     }
     if (moved) await writeJson(assetsFile(root), { version: 2, assets });
+    // Document and file nodes pointing to the moved path (or inside a moved folder) follow it across boards.
+    const index = await readIndex(root).catch(() => undefined);
+    if (!index) return;
+    for (const entry of index.boards) {
+      const board = await readBoard(root, entry.id).catch(() => undefined);
+      if (!board) continue;
+      let boardMoved = false;
+      for (const node of board.nodes) {
+        if (node.type !== "document" && node.type !== "file") continue;
+        const current = typeof node.data?.path === "string" ? node.data.path : undefined;
+        if (!current || (current !== from && !current.startsWith(`${from}/`))) continue;
+        node.data = { ...node.data, path: to + current.slice(from.length) };
+        boardMoved = true;
+      }
+      if (boardMoved) await writeBoard(root, entry.id, board);
+    }
   });
 }
 

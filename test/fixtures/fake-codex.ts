@@ -101,9 +101,11 @@ let experimental = false;
 const modes = new Map<string, { mode: string; model: string }>();
 /** Each thread's reasoning effort, once a turn set one; "high" before. */
 const efforts = new Map<string, string>();
+/** The per-turn service tier sent on the last `turn/start` for each thread. */
+const turnTiers = new Map<string, string | undefined>();
 const MODELS = [
-  { id: "gpt-6.2-sol", model: "gpt-6.2-sol", displayName: "GPT-6.2-Sol", description: "Fast, go-to model for coding and everyday work.", hidden: false, isDefault: true, defaultReasoningEffort: "medium", supportedReasoningEfforts: [{ reasoningEffort: "low", description: "Fast" }, { reasoningEffort: "medium", description: "Balanced" }, { reasoningEffort: "high", description: "Deep" }, { reasoningEffort: "xhigh", description: "Deeper" }] },
-  { id: "gpt-6.2-astra", model: "gpt-6.2-astra", displayName: "GPT-6.2-Astra", description: "Our most capable model for complex coding and professional work.", hidden: false, isDefault: false, defaultReasoningEffort: "low", supportedReasoningEfforts: [{ reasoningEffort: "low", description: "Fast" }, { reasoningEffort: "medium", description: "Balanced" }, { reasoningEffort: "high", description: "Deep" }, { reasoningEffort: "xhigh", description: "Deeper" }] },
+  { id: "gpt-6.2-sol", model: "gpt-6.2-sol", displayName: "GPT-6.2-Sol", description: "Fast, go-to model for coding and everyday work.", hidden: false, isDefault: true, defaultReasoningEffort: "medium", supportedReasoningEfforts: [{ reasoningEffort: "low", description: "Fast" }, { reasoningEffort: "medium", description: "Balanced" }, { reasoningEffort: "high", description: "Deep" }, { reasoningEffort: "xhigh", description: "Deeper" }], serviceTiers: [{ id: "priority", name: "Fast", description: "2x speed, increased usage" }, { id: "ultrafast", name: "Ultra Fast", description: "4x speed, higher usage" }], defaultServiceTier: null },
+  { id: "gpt-6.2-astra", model: "gpt-6.2-astra", displayName: "GPT-6.2-Astra", description: "Our most capable model for complex coding and professional work.", hidden: false, isDefault: false, defaultReasoningEffort: "low", supportedReasoningEfforts: [{ reasoningEffort: "low", description: "Fast" }, { reasoningEffort: "medium", description: "Balanced" }, { reasoningEffort: "high", description: "Deep" }, { reasoningEffort: "xhigh", description: "Deeper" }], serviceTiers: [{ id: "priority", name: "Fast", description: "2x speed, increased usage" }], defaultServiceTier: null },
   { id: "gpt-internal", model: "gpt-internal", displayName: "Hidden", hidden: true, isDefault: false },
 ];
 
@@ -169,6 +171,10 @@ async function turn(threadId: string, turnId: string, text: string, pictures: st
   }
   if (text.includes("what effort")) {
     say(threadId, turnId, `Effort: ${efforts.get(threadId) ?? "high"}`);
+    return done();
+  }
+  if (text.includes("what speed")) {
+    say(threadId, turnId, `Speed: ${turnTiers.get(threadId) ?? "its own"}`);
     return done();
   }
   if (text.includes("busy")) {
@@ -325,6 +331,7 @@ createInterface({ input: process.stdin }).on("line", (line) => {
       if (params.collaborationMode && typeof params.collaborationMode.settings?.model !== "string") return out({ id: message.id, error: { code: -32600, message: "collaborationMode.settings.model: missing field" } });
       if (params.effort !== undefined && !["low", "medium", "high", "xhigh"].includes(params.effort)) return out({ id: message.id, error: { code: -32600, message: `unknown variant \`${params.effort}\`` } });
       if (params.effort) efforts.set(params.threadId, params.effort);
+      turnTiers.set(params.threadId, typeof params.serviceTierForTurn === "string" ? params.serviceTierForTurn : undefined);
       if (params.collaborationMode) modes.set(params.threadId, { mode: params.collaborationMode.mode, model: params.collaborationMode.settings.model });
       const turnId = randomUUID();
       reply({ turn: { id: turnId, status: "inProgress", items: [] } });

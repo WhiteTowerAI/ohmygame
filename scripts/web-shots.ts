@@ -188,7 +188,7 @@ function seedCanvas(game: string) {
     data: { prompt, images: [], model: { provider: "codex-cli", id: "codex-image" }, params: { resolution: "1K", aspectRatio: "1:1" }, ...(assetId ? { assetId } : {}) },
   });
   const files = {
-    ".ohmygame/canvas/index.json": { version: 1, boards: [{ id: board, name: "Art" }], documents: [] },
+    ".ohmygame/canvas/index.json": { version: 1, boards: [{ id: board, name: "Art" }] },
     [`.ohmygame/canvas/boards/${board}.json`]: {
       version: 2, viewport: { width: 1280, height: 720 },
       nodes: [

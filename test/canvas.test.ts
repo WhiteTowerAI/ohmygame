@@ -5,7 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, expect, test } from "vitest";
 
-import { canvasModule, startEngine, type RunningEngine } from "../packages/engine/src/index.ts";
+import { canvasModule, projectModule, startEngine, type RunningEngine } from "../packages/engine/src/index.ts";
 import { EngineCallError, EngineClient } from "../packages/client/src/index.ts";
 import type { CanvasBoardData, CanvasChangedEvent, EngineEvent } from "../packages/protocol/src/index.ts";
 import { zipFiles } from "../apps/web/src/zip.ts";
@@ -52,7 +52,7 @@ beforeEach(async () => {
   project = path.join(temp, "game");
   mkdirSync(project);
   writeFileSync(path.join(project, "ohmygame.json"), "{}\n");
-  engine = await startEngine({ home: path.join(temp, "home"), modules: [canvasModule()] });
+  engine = await startEngine({ home: path.join(temp, "home"), modules: [projectModule(), canvasModule()] });
   client = new EngineClient({ url: engine.url, token: engine.token, cwd: project });
 });
 
@@ -110,56 +110,48 @@ test("reads a board whole: nodes, lines, the files they made, their latest runs 
   await expect(client.run("canvas_edit", { board: BOARD, edits: [{ op: "disconnect", from: "note", to: "enemy" }] })).rejects.toMatchObject({ body: { message: expect.stringContaining("Node enemy doesn't read node note") } });
 });
 
-test("a board's document nodes come with their documents' Markdown", async () => {
-  write(".ohmygame/canvas/index.json", { version: 1, boards: [{ id: BOARD, name: "Untitled" }], documents: [{ id: "design", title: "Design" }, { id: "gone", title: "Gone" }] });
-  write(".ohmygame/canvas/documents/design.md", "# Meteor Run\n\nDodge the rocks.");
-  const doc = (id: string, documentId: string) => ({ id, type: "document", position: { x: 0, y: 0 }, data: { documentId } });
-  write(`.ohmygame/canvas/boards/${BOARD}.json`, { version: 2, viewport: { width: 1280, height: 720 }, nodes: [doc("d1", "design"), doc("d2", "gone"), doc("d3", "../escape")], edges: [] });
-  expect((await board()).data.documents).toEqual({ design: { title: "Design", markdown: "# Meteor Run\n\nDodge the rocks." }, gone: { title: "Gone" } });
+test("a board's document nodes read project Markdown files directly, follow renames, and respect project_design", async () => {
+  write(".ohmygame/canvas/index.json", { version: 1, boards: [{ id: BOARD, name: "Untitled" }] });
+  write("docs/design.md", "# Meteor Run\n\nDodge the rocks.");
+  const doc = (id: string, filePath: string) => ({ id, type: "document", position: { x: 0, y: 0 }, data: { path: filePath } });
+  write(`.ohmygame/canvas/boards/${BOARD}.json`, { version: 2, viewport: { width: 1280, height: 720 }, nodes: [doc("d1", "docs/design.md"), doc("d2", "docs/gone.md"), doc("d3", "../escape.md")], edges: [] });
+  expect((await board()).data.documents).toEqual({
+    "docs/design.md": { markdown: "# Meteor Run\n\nDodge the rocks." },
+    "docs/gone.md": { missing: true },
+    "../escape.md": { missing: true },
+  });
 
-  // A new document, then each changed in place: its file and the index's title, which the node shows too.
-  const made = await edit([{ op: "add", type: "document", id: "d4", title: "Plan", markdown: "# Plan" }]);
-  expect(made.text).toContain('Added d4 (document "Plan")');
-  const planId = file(`.ohmygame/canvas/boards/${BOARD}.json`).nodes.find((node: { id: string }) => node.id === "d4").data.documentId;
-  await edit([
-    { op: "document", id: "d1", markdown: "# Meteor Run\n\nDodge the rocks. Grab the stars." },
-    { op: "document", id: "d4", title: " Levels " },
-    { op: "document", id: "d2", title: "Back", markdown: "Found again" },
-  ]);
-  expect(readFileSync(path.join(project, ".ohmygame/canvas/documents/design.md"), "utf8")).toBe("# Meteor Run\n\nDodge the rocks. Grab the stars.");
-  expect(readFileSync(path.join(project, `.ohmygame/canvas/documents/${planId}.md`), "utf8")).toBe("# Plan");
-  expect(file(".ohmygame/canvas/index.json").documents).toEqual([{ id: "design", title: "Design" }, { id: "gone", title: "Back" }, { id: planId, title: "Levels" }]);
-  const shown = await board();
-  expect(shown.data.board!.nodes.find((node) => node.id === "d4")?.title).toBe("Levels");
-  expect(shown.data.documents).toMatchObject({ design: { markdown: "# Meteor Run\n\nDodge the rocks. Grab the stars." }, gone: { title: "Back", markdown: "Found again" }, [planId]: { title: "Levels", markdown: "# Plan" } });
-  await expect(edit([{ op: "document", id: "d1" }])).rejects.toMatchObject({ body: { message: expect.stringContaining("document takes a title, markdown or both") } });
-  await expect(edit([{ op: "document", id: "d1", title: "  " }])).rejects.toMatchObject({ body: { message: expect.stringContaining("title is 1 to 200 characters") } });
-  await expect(edit([{ op: "document", id: "d3", markdown: "x" }])).rejects.toMatchObject({ body: { message: expect.stringContaining("isn't a document node") } });
-  await expect(edit([{ op: "update", id: "d1", markdown: "x" }])).rejects.toMatchObject({ body: { message: expect.stringContaining("update doesn't change markdown") } });
+  // Adding a document node references a project file path; writing the file updates what the board reads.
+  write("docs/plan.md", "# Plan");
+  const made = await edit([{ op: "add", type: "document", id: "d4", path: "docs/plan.md" }]);
+  expect(made.text).toContain("Added d4 (document)");
+  expect(file(`.ohmygame/canvas/boards/${BOARD}.json`).nodes.find((node: { id: string }) => node.id === "d4").data.path).toBe("docs/plan.md");
+  await client.run("file_write", { path: "docs/design.md", content: "# Meteor Run\n\nDodge the rocks. Grab the stars.", base: "# Meteor Run\n\nDodge the rocks." });
+  expect(readFileSync(path.join(project, "docs/design.md"), "utf8")).toBe("# Meteor Run\n\nDodge the rocks. Grab the stars.");
+  await expect(client.run("file_write", { path: "docs/design.md", content: "stale", base: "wrong" })).rejects.toMatchObject({ body: { code: "conflict" } });
+  await expect(edit([{ op: "add", type: "document" }])).rejects.toMatchObject({ body: { message: expect.stringContaining("project file path") } });
+  await expect(edit([{ op: "add", type: "document", path: ".ohmygame/secret.md" }])).rejects.toMatchObject({ body: { message: expect.stringContaining(".ohmygame") } });
+  await expect(edit([{ op: "add", type: "document", path: "docs/plan.md", markdown: "x" }])).rejects.toMatchObject({ body: { message: expect.stringContaining("omg file write") } });
 
-  // A very long one comes cut short, and says so: the page doesn't offer to edit it.
-  write(".ohmygame/canvas/documents/design.md", "x".repeat(250_000));
-  const long = (await board()).data.documents.design!;
+  // A very long document comes cut short, and says so.
+  write("docs/design.md", "x".repeat(250_000));
+  const long = (await board()).data.documents["docs/design.md"]!;
   expect(long.truncated).toBe(true);
   expect(long.markdown!.length).toBeLessThan(250_000);
 
-  // The main design document (OhMyGame's mainDocumentId): the first until another is chosen; read and changed by id.
-  expect(file(".ohmygame/canvas/index.json").mainDocumentId).toBe("design");
-  expect((await board()).data.mainDocument).toBe("design");
-  const listed = await client.run("canvas_documents", {});
-  expect(listed.text).toBe(`Documents (3):\n  design  "Design"  (main design) on board ${BOARD}\n  gone  "Back" on board ${BOARD}\n  ${planId}  "Levels" on board ${BOARD}`);
-  const changed = await client.run("canvas_document", { document: planId, title: "Game design", markdown: "# Levels\n\nThree.", main: true });
-  expect(changed.text).toBe(`Document ${planId} "Game design": renamed, saved, made the main design document.`);
-  expect(file(".ohmygame/canvas/index.json")).toMatchObject({ mainDocumentId: planId, documents: [{ id: "design" }, { id: "gone" }, { id: planId, title: "Game design" }] });
-  expect((await board()).data.mainDocument).toBe(planId);
-  const main = await client.run("canvas_documents", { main: true });
-  expect(main.text).toBe("# Game design\n\n# Levels\n\nThree.");
-  expect(main.data).toMatchObject({ main: planId, document: { id: planId, main: true, board: BOARD, node: "d4" } });
-  await expect(client.run("canvas_document", { document: "nope", main: true })).rejects.toMatchObject({ body: { code: "not_found" } });
-  await expect(client.run("canvas_document", { document: "design" })).rejects.toMatchObject({ body: { message: "Give --title, --markdown or --main." } });
-  // A main that names a document no longer there falls back to the first.
-  write(".ohmygame/canvas/index.json", { ...file(".ohmygame/canvas/index.json"), mainDocumentId: "removed" });
-  expect((await client.run("canvas_documents", {})).data).toMatchObject({ main: "design" });
+  // Main design document lives in ohmygame.json (`project_design`), and file_rename keeps both ohmygame.json and canvas nodes in sync.
+  expect((await board()).data.mainDocument).toBeUndefined();
+  await client.run("project_design", { path: "docs/plan.md" });
+  expect(file("ohmygame.json").design).toBe("docs/plan.md");
+  expect((await board()).data.mainDocument).toBe("docs/plan.md");
+  await client.run("file_rename", { path: "docs/plan.md", name: "game-design.md" });
+  expect(file("ohmygame.json").design).toBe("docs/game-design.md");
+  expect(file(`.ohmygame/canvas/boards/${BOARD}.json`).nodes.find((node: { id: string }) => node.id === "d4").data.path).toBe("docs/game-design.md");
+  expect((await board()).data.mainDocument).toBe("docs/game-design.md");
+  await client.run("project_design", { clear: true });
+  expect(file("ohmygame.json").design).toBeUndefined();
+  expect((await board()).data.mainDocument).toBeUndefined();
+  await expect(client.run("project_design", { path: "docs/nope.md" })).rejects.toMatchObject({ body: { code: "not_found" } });
 });
 
 test("tables: made from columns and rows, changed whole or in part, imported from CSV, read by agents", async () => {
@@ -308,7 +300,7 @@ test("canvas edit makes the canvas as the app does and changes a board, all or n
     { op: "connect", from: "ref", to: "hero" },
   ]);
   const index = file(".ohmygame/canvas/index.json");
-  expect(index).toMatchObject({ version: 1, boards: [{ name: "Untitled" }], documents: [] });
+  expect(index).toMatchObject({ version: 1, boards: [{ name: "Untitled" }] });
   const id = index.boards[0].id;
   expect(made.text).toBe(`Board ${id}: 5 edits applied.\nAdded note (text)\nAdded hero (image "Hero")\nAdded ref (asset)`);
   const board = file(`.ohmygame/canvas/boards/${id}.json`);
@@ -401,16 +393,17 @@ test("canvas import puts files on a board: media as their nodes, Markdown as a d
   const nodes = data.board!.nodes;
   expect(nodes.map((node) => [node.type, node.title, node.position])).toEqual([
     ["image", "hero", { x: 100, y: 50 }],
-    ["document", "notes", { x: 500, y: 50 }],
+    ["document", undefined, { x: 500, y: 50 }],
     ["audio", "jump", { x: 900, y: 50 }],
     ["model-3d", "robot", { x: 100, y: 530 }],
   ]);
   const path_ = (index: number) => data.assets[nodes[index]!.data.assetId as string]?.path;
-  // Copied beside what is there, the project's own file used where it is, the upload moved in.
-  expect([path_(0), path_(2), path_(3)]).toEqual([".ohmygame/media/imported/hero-2.png", "jump.wav", ".ohmygame/media/imported/robot.glb"]);
+  // Copied beside what is there, external Markdown copied into docs/, the project's own file used where it is, the upload moved in.
+  expect([path_(0), nodes[1]!.data.path, path_(2), path_(3)]).toEqual([".ohmygame/media/imported/hero-2.png", "docs/notes.md", "jump.wav", ".ohmygame/media/imported/robot.glb"]);
   expect(readFileSync(path.join(project, ".ohmygame/media/imported/hero-2.png"), "utf8")).toBe("png");
+  expect(readFileSync(path.join(project, "docs/notes.md"), "utf8")).toBe("# Plan\nA knight");
   expect(existsSync(upload)).toBe(false);
-  expect(Object.values(data.documents!)).toEqual([{ title: "notes", markdown: "# Plan\nA knight" }]);
+  expect(data.documents).toEqual({ "docs/notes.md": { markdown: "# Plan\nA knight" } });
 
   // Dropped onto the others, it goes to the nearest open space.
   const again = await client.run("canvas_import", { files: [path.join(outside, "hero.png")], x: 120, y: 60 });

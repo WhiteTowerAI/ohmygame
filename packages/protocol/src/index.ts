@@ -250,6 +250,8 @@ export interface ChatSummary {
   model?: string;
   /** How hard its model thinks, one of the model's `efforts`; the agent's own when absent. A new model starts at its own. */
   effort?: string;
+  /** Speed tier for its model (one of its `speeds`, or `"standard"`); the agent's own when absent. A new model starts at its own. */
+  speed?: string;
   title: string;
   createdAt: string;
   updatedAt: string;
@@ -289,6 +291,13 @@ export interface AgentLimit {
   resetsAt?: number;
 }
 
+/** A selectable speed tier offered by a model (e.g. Codex `priority`/`ultrafast`, Claude Code `fast`). */
+export interface ChatModelSpeed {
+  id: string;
+  label: string;
+  description?: string;
+}
+
 /** A model an agent offers, as `chat_models` lists them. */
 export interface ChatModel {
   /** The agent's own id for it, e.g. `sonnet` or `gpt-6.2-sol`. */
@@ -301,6 +310,10 @@ export interface ChatModel {
   efforts?: string[];
   /** The level it thinks at when none is chosen, when the agent says. */
   defaultEffort?: string;
+  /** Optional speed tiers offered by this model; absent when there is no choice. */
+  speeds?: ChatModelSpeed[];
+  /** The speed tier it runs at when none is chosen, when the agent says. */
+  defaultSpeed?: string;
 }
 
 /**
@@ -522,9 +535,9 @@ export interface CanvasBoardData {
   runs: Record<string, { status: "running" | "succeeded" | "failed" | "cancelled"; error?: string; at: string }>;
   /** Each node's versions: what its successful runs made, oldest first. Showing another sets the node's `data.assetId`. */
   versions: Record<string, { assetId: string; at: string }[]>;
-  /** The board's document nodes' documents, by document id: the title and the Markdown (absent when the file is gone; cut short, and `truncated`, when very long). */
-  documents: Record<string, { title: string; markdown?: string; truncated?: boolean }>;
-  /** The game's main design document's id (OhMyGame's `mainDocumentId`; the first document when none is chosen), on whichever board it is. */
+  /** The board's document nodes' files, by project-relative path: their Markdown (truncated when very long) or `missing` when the file is gone. */
+  documents: Record<string, { markdown?: string; truncated?: boolean; missing?: true }>;
+  /** The game's main design document's project-relative path (`design` in ohmygame.json), when set and present. */
   mainDocument?: string;
   /** The board's table nodes' tables, by table id (.ohmygame/canvas/tables/<id>.json); a file that can't be read is left out and said in `issues`. */
   tables: Record<string, CanvasTable>;

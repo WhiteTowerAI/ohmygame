@@ -9,13 +9,11 @@ import { lstat, open, readdir, readFile, rm } from "node:fs/promises";
 import path from "node:path";
 import { crc32, deflateRawSync } from "node:zlib";
 import { EngineError } from "../core/errors.ts";
-import { PROJECT_FILE } from "../project/paths.ts";
+import { chosenDesign, PROJECT_FILE } from "../project/paths.ts";
 
 /** The cloud takes deployments up to this size. */
 export const MAX_SHARE_BYTES = 100 * 1024 * 1024;
 const BUILD_FOLDERS = ["dist", "build", "out"];
-/** Agent instructions are about making the game, not part of it. */
-const AGENT_FILES = new Set(["AGENTS.md", "CLAUDE.md"]);
 
 export interface PackFile {
   /** Relative, with forward slashes. */
@@ -87,25 +85,29 @@ export async function gameContents(root: string, web?: { folder: string; command
     return { source: "unbuilt", folder: root, build, files: [], bytes: 0 };
   }
   if (!existsSync(path.join(root, "index.html"))) throw new EngineError("invalid_input", "This game has no index.html, so there is nothing to share yet.");
-  return { source: "files", folder: root, ...(await sized(root, true)) };
+  const design = await chosenDesign(root);
+  return { source: "files", folder: root, ...(await sized(root, true, design)) };
 }
 
-async function sized(folder: string, projectRoot: boolean): Promise<{ files: PackFile[]; bytes: number }> {
-  const files = await filesIn(folder, "", projectRoot);
+async function sized(folder: string, projectRoot: boolean, design?: string): Promise<{ files: PackFile[]; bytes: number }> {
+  const files = await filesIn(folder, "", projectRoot, design);
   return { files, bytes: files.reduce((total, file) => total + file.bytes, 0) };
 }
 
-/** Files that share from `folder`: no dotfiles (.git, .ohmygame, …), node_modules or symlinks; at the project's root, not its ohmygame.json or agent files. */
-async function filesIn(folder: string, relative: string, projectRoot: boolean): Promise<PackFile[]> {
+/** Files that share from `folder`: no dotfiles (.git, .ohmygame, …), node_modules or symlinks; at the project's root, not ohmygame.json, root Markdown files, docs/, or the project's main design document. */
+async function filesIn(folder: string, relative: string, projectRoot: boolean, design?: string): Promise<PackFile[]> {
   const files: PackFile[] = [];
   const names = (await readdir(path.join(folder, relative))).sort();
   for (const name of names) {
     if (name.startsWith(".") || name === "node_modules") continue;
-    if (projectRoot && !relative && (name === PROJECT_FILE || AGENT_FILES.has(name))) continue;
+    if (projectRoot && !relative && (name === PROJECT_FILE || name.toLowerCase().endsWith(".md"))) continue;
     const child = relative ? `${relative}/${name}` : name;
+    if (projectRoot && design && child === design) continue;
     const info = await lstat(path.join(folder, child));
-    if (info.isDirectory()) files.push(...(await filesIn(folder, child, projectRoot)));
-    else if (info.isFile()) files.push({ path: child, bytes: info.size });
+    if (info.isDirectory()) {
+      if (projectRoot && !relative && name === "docs") continue;
+      files.push(...(await filesIn(folder, child, projectRoot, design)));
+    } else if (info.isFile()) files.push({ path: child, bytes: info.size });
   }
   return files;
 }

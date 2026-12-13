@@ -30,7 +30,7 @@ export const RESIZABLE: Record<string, { width: number; height: number }> = {
 };
 
 export interface Edit {
-  op: "add" | "update" | "remove" | "group" | "connect" | "disconnect" | "document" | "table" | "restore";
+  op: "add" | "update" | "remove" | "group" | "connect" | "disconnect" | "table" | "restore";
   [key: string]: any;
 }
 
@@ -166,20 +166,9 @@ export function boardIssue(board: Board): string | undefined {
   return undefined;
 }
 
-export interface DocumentChange {
-  id: string;
-  title?: string;
-  markdown?: string;
-}
-
-/** Longer than this isn't a document to keep on a canvas. */
-const MAX_MARKDOWN = 1024 * 1024;
-
 export interface Prepared {
   board: Board;
   added: string[];
-  /** Documents to write with the board: the new document nodes' (title and Markdown) and the changed ones'. */
-  documents: DocumentChange[];
   /** Tables to write with the board, whole: the new table nodes' and the changed ones'. */
   tables: CanvasTable[];
 }
@@ -191,7 +180,6 @@ export async function applyEdits(board: Board, edits: Edit[], media: (file: stri
   const nodes: Json[] = structuredClone(board.nodes);
   let edges: Json[] = structuredClone(board.edges);
   const added: string[] = [];
-  const documents: Prepared["documents"] = [];
   const tables = new Map<string, CanvasTable>();
   const node = (id: unknown) => {
     const found = nodes.find((candidate) => candidate.id === id);
@@ -241,13 +229,16 @@ export async function applyEdits(board: Board, edits: Edit[], media: (file: stri
       const id = newId(edit.type, edit.id);
       let data = await resolveReferences(edit.type, mergePatch(defaults(edit.type), isObject(edit.data) ? edit.data : {}));
       if (edit.path && edit.type === "asset") data = { ...data, ...(await media(edit.path)) };
-      else if (edit.path && edit.type === "file") data = { ...data, path: edit.path };
-      else if (edit.path) throw fail(`Only asset and file nodes take a path; give a ${edit.type} node's inputs with connect`);
-      if (edit.type === "document" && data.documentId === undefined) {
-        const document = { id: randomUUID(), title: String(edit.title ?? "").trim() || "Untitled document", markdown: typeof edit.markdown === "string" ? edit.markdown : "" };
-        documents.push(document);
-        data = { ...data, documentId: document.id };
-      } else if (edit.markdown !== undefined) throw fail("Only a new document node takes markdown; change an existing one's with the document edit");
+      else if (edit.path && (edit.type === "file" || edit.type === "document")) data = { ...data, path: edit.path };
+      else if (edit.path) throw fail(`Only asset, file and document nodes take a path; give a ${edit.type} node's inputs with connect`);
+      if (edit.type === "document") {
+        const docPath = typeof data.path === "string" ? data.path.trim().replace(/\\/g, "/").replace(/^\.\/+/, "").replace(/\/+$/, "") : "";
+        if (!docPath || docPath.startsWith("..") || docPath.startsWith("/") || docPath.includes("/../") || docPath.endsWith("/..")) throw fail("A document node needs a project file path (e.g. docs/design.md)");
+        const top = docPath.split("/")[0]!;
+        if (top === ".ohmygame" || top === ".git" || docPath === "ohmygame.json") throw fail(`A document node can't reference ${top === ".ohmygame" || top === ".git" ? top : docPath}`);
+        data = { ...data, path: docPath };
+      }
+      if (edit.markdown !== undefined) throw fail("Document nodes reference project Markdown files; edit the file with `omg file write`");
       if (edit.type === "table" && data.tableId === undefined) {
         const table = changeTable(newTable(randomUUID(), String(edit.title ?? "").trim().slice(0, 200) || "Untitled table"), { columns: edit.columns, rows: edit.rows });
         tables.set(table.id, table);
@@ -323,24 +314,6 @@ export async function applyEdits(board: Board, edits: Edit[], media: (file: stri
       if (!field) throw fail(to.type === "plugin" ? `Name the input of plugin node ${to.id} to connect ${from.id} to` : `A ${to.type} node can't read a ${from.type === "asset" ? `${from.data.mediaType} asset` : from.type} node`);
       const patch = withSource(to, from, field);
       if (patch) update(to.id, { data: patch });
-    } else if (edit.op === "document") {
-      const current = node(edit.id);
-      const documentId = current.data?.documentId;
-      if (current.type !== "document" || typeof documentId !== "string" || !/^[\w-]{1,100}$/.test(documentId)) throw fail(`Node ${String(edit.id)} isn't a document node`);
-      if (edit.title === undefined && edit.markdown === undefined) throw fail("document takes a title, markdown or both");
-      const change: DocumentChange = { id: documentId };
-      if (edit.title !== undefined) {
-        const title = typeof edit.title === "string" ? edit.title.trim() : "";
-        if (!title || title.length > 200) throw fail("A document's title is 1 to 200 characters");
-        change.title = title;
-        // The node shows its own title before the document's.
-        update(current.id, { title });
-      }
-      if (edit.markdown !== undefined) {
-        if (typeof edit.markdown !== "string" || edit.markdown.length > MAX_MARKDOWN) throw fail("A document's markdown is text of at most 1 MB");
-        change.markdown = edit.markdown;
-      }
-      documents.push(change);
     } else if (edit.op === "table") {
       const current = node(edit.id);
       const tableId = current.data?.tableId;
@@ -369,10 +342,6 @@ export async function applyEdits(board: Board, edits: Edit[], media: (file: stri
         if (order.length !== nodes.length || new Set(order).size !== order.length || !nodes.every((candidate) => order.includes(candidate.id))) throw fail("restore's order names each node on the board once");
         nodes.sort((one, other) => order.indexOf(one.id) - order.indexOf(other.id));
       }
-      for (const document of (edit.documents ?? []) as unknown[]) {
-        if (!isObject(document) || typeof document.id !== "string" || !/^[\w-]{1,100}$/.test(document.id) || (document.title !== undefined && typeof document.title !== "string") || (document.markdown !== undefined && typeof document.markdown !== "string")) throw fail("restore's documents are {id, title?, markdown?}");
-        documents.push({ id: document.id, ...(document.title !== undefined ? { title: document.title } : {}), ...(document.markdown !== undefined ? { markdown: document.markdown } : {}) });
-      }
       for (const table of (edit.tables ?? []) as unknown[]) {
         if (!isTable(table)) throw fail("restore's tables are whole tables");
         tables.set(table.id, structuredClone(table));
@@ -382,18 +351,17 @@ export async function applyEdits(board: Board, edits: Edit[], media: (file: stri
   const next = { ...board, nodes, edges };
   const issue = boardIssue(next);
   if (issue) throw fail(issue);
-  return { board: next, added, documents, tables: [...tables.values()] };
+  return { board: next, added, tables: [...tables.values()] };
 }
 
-/** The documents and tables a change rewrote, as they were before it; new ones aren't here. */
+/** The tables a change rewrote, as they were before it; new ones aren't here. */
 export interface Previous {
-  documents: { id: string; title?: string; markdown?: string }[];
   tables: CanvasTable[];
 }
 
 /**
  * The edit that changes `after` back into `before`: a restore with the nodes the change removed or changed as they
- * were, the ones it added to remove, the nodes' order and lines when they changed, and the documents and tables it
+ * were, the ones it added to remove, the nodes' order and lines when they changed, and the tables it
  * rewrote. None when nothing changed. Applying it gives the one that redoes the change.
  */
 export function reverseEdits(before: Board, after: Board, previous: Previous): Edit[] {
@@ -404,7 +372,7 @@ export function reverseEdits(before: Board, after: Board, previous: Previous): E
   const order = before.nodes.map((node) => node.id as string);
   const reordered = !isDeepStrictEqual(order, after.nodes.map((node) => node.id));
   const lines = !isDeepStrictEqual(before.edges, after.edges);
-  if (!nodes.length && !remove.length && !reordered && !lines && !previous.documents.length && !previous.tables.length) return [];
+  if (!nodes.length && !remove.length && !reordered && !lines && !previous.tables.length) return [];
   return [
     {
       op: "restore",
@@ -412,7 +380,6 @@ export function reverseEdits(before: Board, after: Board, previous: Previous): E
       ...(remove.length ? { remove } : {}),
       ...(reordered ? { order } : {}),
       ...(lines ? { edges: before.edges } : {}),
-      ...(previous.documents.length ? { documents: previous.documents } : {}),
       ...(previous.tables.length ? { tables: previous.tables } : {}),
     },
   ];
