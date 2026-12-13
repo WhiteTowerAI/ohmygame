@@ -9,11 +9,13 @@ import { Type } from "typebox";
 import type { CanvasBoardData, CanvasChangedEvent, CanvasEdge, CanvasNode } from "@omg/protocol";
 import { defineEntry } from "../core/entry.ts";
 import { applyEdits, openSpot, RESIZABLE, reverseEdits, sourceIds, type Edit, type Previous } from "./edit.ts";
-import { type BoardChange, CANVAS_FOLDER, changeBoards, chooseBoard, ensureIndex, mainDocument, MAX_BOARDS, readAssets, readBoard, readDocument, readIndex, readJobs, readTable, registerAsset, setMainDocument, withCanvasLock, writeBoard, writeDocuments } from "./store.ts";
+import { type BoardChange, CANVAS_FOLDER, changeBoards, chooseBoard, ensureIndex, MAX_BOARDS, readAssets, readBoard, readIndex, readJobs, readTable, registerAsset, withCanvasLock, writeBoard, writeTables } from "./store.ts";
 import { tableFromDelimited, tableText } from "./table.ts";
 import { EngineError } from "../core/errors.ts";
 import type { EngineModule } from "../core/module.ts";
 import { IMPORTED_MEDIA } from "../project/contents.ts";
+import { insideProjectFile } from "../project/edit.ts";
+import { chosenDesign } from "../project/paths.ts";
 import { projectRoot } from "../project/module.ts";
 import { UPLOADS } from "../core/server.ts";
 import { unzip } from "../core/zip.ts";
@@ -117,15 +119,24 @@ export async function readCanvas(root: string, boardId?: string): Promise<Canvas
       }
   }
 
-  // The documents the board's document nodes show, with their Markdown (.ohmygame/canvas/documents/<id>.md).
-  const titles = new Map((Array.isArray(index.documents) ? index.documents : []).filter((document): document is Json => isObject(document) && typeof document.id === "string").map((document) => [document.id as string, typeof document.title === "string" ? document.title : ""]));
-  const named = typeof index.mainDocumentId === "string" && titles.has(index.mainDocumentId) ? index.mainDocumentId : titles.keys().next().value;
-  if (named) data.mainDocument = named;
+  // The board's document nodes read real project files directly by `data.path`.
+  const mainDesign = await chosenDesign(root);
+  if (mainDesign) data.mainDocument = mainDesign;
   for (const node of data.board.nodes) {
-    const id = node.type === "document" ? node.data.documentId : undefined;
-    if (typeof id !== "string" || id in data.documents || !/^[\w-]+$/.test(id)) continue;
-    const markdown = await readFile(path.join(root, CANVAS_FOLDER, "documents", `${id}.md`), "utf8").catch(() => undefined);
-    data.documents[id] = { title: titles.get(id) || id, ...(markdown === undefined ? {} : markdown.length > MAX_DOCUMENT ? { markdown: `${markdown.slice(0, MAX_DOCUMENT)}\n\n…`, truncated: true } : { markdown }) };
+    const file = node.type === "document" ? node.data.path : undefined;
+    if (typeof file !== "string" || file in data.documents) continue;
+    const checked = await insideProjectFile(root, file, false).catch(() => undefined);
+    if (!checked) {
+      data.documents[file] = { missing: true };
+      continue;
+    }
+    const info = await lstat(checked.full).catch(() => undefined);
+    if (!info || !info.isFile()) {
+      data.documents[file] = { missing: true };
+      continue;
+    }
+    const markdown = await readFile(checked.full, "utf8").catch(() => undefined);
+    data.documents[file] = markdown === undefined ? { missing: true } : markdown.length > MAX_DOCUMENT ? { markdown: `${markdown.slice(0, MAX_DOCUMENT)}\n\n…`, truncated: true } : { markdown };
   }
   // What the board's file nodes show: a file's size, a folder's count of files, or that it's gone.
   for (const node of data.board.nodes) {
@@ -198,7 +209,7 @@ function gist(node: Json): string {
   if (node.type === "group") return `group "${String(data.name)}"`;
   if (node.type === "asset") return `${String(data.mediaType)} asset`;
   if (node.type === "file") return `${data.directory ? "folder" : "file"} ${String(data.path)}`;
-  if (node.type === "document") return `document ${String(data.documentId)}`;
+  if (node.type === "document") return `document ${String(data.path ?? "")}`;
   if (node.type === "table") return `table ${String(data.tableId)}`;
   if (node.type === "plugin") return String(data.node);
   const model = data.model as { provider: string; id: string } | undefined;
@@ -256,20 +267,18 @@ async function summarize(root: string, input: { board?: string; nodes?: string[]
     if (missing.length) lines.push(`Not on this board: ${missing.join(", ")}`);
     else if (listed.length < board.nodes.length && !input.nodes) lines.push(`- … ${board.nodes.length - listed.length} more; \`omg canvas read --board ${entry.id}\` lists them all`);
   }
-  if (!only && index.documents.length) lines.push(`Documents: ${index.documents.map((document) => `${document.id} "${document.title}" (.ohmygame/canvas/documents/${document.id}.md)`).join("; ")}`);
   if (!only && index.tables?.length) lines.push(`Tables: ${index.tables.map((table) => `${table.id} "${table.title}" (.ohmygame/canvas/tables/${table.id}.json)`).join("; ")}`);
   return lines.join("\n");
 }
 
 const EDITS_HELP = [
   "Change a board with a list of edits, applied together: all of them or, when one fails, none. Makes the canvas when there is none. Says the ids of the nodes it added; with --json, also the edits that undo it (data.undo, none when nothing changed), which give back the ones that redo it. Edits don't generate: `omg canvas gen <node>` does.",
-  "- add: a node of a type (text, image, video, audio, model-3d, animate-3d, asset, file, document, table, group, plugin) with the data fields you set; the rest get their defaults, and one without a position goes beside the others. text: data.text. image, video, audio, model-3d: data.prompt, data.model {provider, id} (as `omg models` names it, split at the first /) and data.params (aspectRatio, resolution; duration for video); image/model-3d data.images and video data.references accept `{type: \"library\", path}` for project files. asset and file: path, a project file. document: title and markdown. table: title, columns and rows as the table edit takes them. group: title.",
+  "- add: a node of a type (text, image, video, audio, model-3d, animate-3d, asset, file, document, table, group, plugin) with the data fields you set; the rest get their defaults, and one without a position goes beside the others. text: data.text. image, video, audio, model-3d: data.prompt, data.model {provider, id} (as `omg models` names it, split at the first /) and data.params (aspectRatio, resolution; duration for video); image/model-3d data.images and video data.references accept `{type: \"library\", path}` for project files. asset, file and document: path, a project file (document nodes reference Markdown files such as docs/design.md). table: title, columns and rows as the table edit takes them. group: title.",
   "- update: title, description, position, width/height (text, document, table and group only), parentId, or data as a JSON Merge Patch (objects merge, null removes a key, lists are replaced).",
   "- remove: a node, with what other nodes read from it; what was in a removed group stays.",
-  "- document: id (a document node), title and/or markdown: renames the document or replaces its Markdown (.ohmygame/canvas/documents/<id>.md).",
   "- table: id (a table node) and any of title, columns, rows (.ohmygame/canvas/tables/<id>.json). columns: titles, or {id, title, type: text|number|boolean} (an id keeps that column and its cells). rows: lists of cells in column order, or {id, cells by column id}; they replace all the rows. csv: a CSV's or TSV's text in their place, its first row the column titles. `omg canvas read --nodes <id>` shows a table's cells; `--json` on canvas board gives its ids.",
   "- group: ids and a name; a new group sized around them. connect / disconnect: from and to: node `to` reads node `from`, as its prompt text, a reference picture or a source model.",
-  "- restore: what data.undo holds (whole nodes, ids to remove, the nodes' order, lines, documents and tables as they were); send it back as it came.",
+  "- restore: what data.undo holds (whole nodes, ids to remove, the nodes' order, lines and tables as they were); send it back as it came.",
 ].join("\n");
 
 const MEDIA_TYPES: Record<string, string> = { ".png": "image", ".jpg": "image", ".jpeg": "image", ".webp": "image", ".gif": "image", ".mp4": "video", ".webm": "video", ".mov": "video", ".mp3": "audio", ".wav": "audio", ".ogg": "audio", ".m4a": "audio", ".glb": "model", ".gltf": "model", ".fbx": "model", ".obj": "model" };
@@ -421,7 +430,7 @@ export function canvasModule(): EngineModule {
         scope: "project",
         input: Type.Object({
           board: Type.Optional(Type.String({ minLength: 1, maxLength: 100, description: "The board to change; the first when left out" })),
-          edits: Type.Array(Type.Object({ op: Type.Union(["add", "update", "remove", "group", "connect", "disconnect", "document", "table", "restore"].map((op) => Type.Literal(op))) }, { additionalProperties: true }), { minItems: 1, maxItems: 1000, description: "The edits, as JSON" }),
+          edits: Type.Array(Type.Object({ op: Type.Union(["add", "update", "remove", "group", "connect", "disconnect", "table", "restore"].map((op) => Type.Literal(op))) }, { additionalProperties: true }), { minItems: 1, maxItems: 1000, description: "The edits, as JSON" }),
         }),
         async run(input, call) {
           const root = await projectRoot(call.cwd ?? process.cwd());
@@ -441,23 +450,12 @@ export function canvasModule(): EngineModule {
             const before = await readBoard(root, boardId);
             const prepared = await applyEdits(before, input.edits as Edit[], media, (id) => readTable(root, id));
             // What the change rewrites, as it is now, to set it back.
-            const previous: Previous = { documents: [], tables: [] };
-            const changed = new Map<string, { title: boolean; markdown: boolean }>();
-            for (const change of prepared.documents) {
-              const seen = changed.get(change.id);
-              changed.set(change.id, { title: Boolean(seen?.title) || change.title !== undefined, markdown: Boolean(seen?.markdown) || change.markdown !== undefined });
-            }
-            for (const [id, fields] of changed) {
-              const known = index.documents.find((document) => document.id === id);
-              if (!known) continue;
-              const markdown = fields.markdown ? await readDocument(root, id) : undefined;
-              previous.documents.push({ id, ...(fields.title ? { title: known.title } : {}), ...(markdown !== undefined ? { markdown } : {}) });
-            }
+            const previous: Previous = { tables: [] };
             for (const table of prepared.tables) {
               const was = await readTable(root, table.id);
               if (was) previous.tables.push(was);
             }
-            await writeDocuments(root, index, prepared.documents, prepared.tables);
+            await writeTables(root, index, prepared.tables);
             await writeBoard(root, boardId, prepared.board);
             return { boardId, added: prepared.added, board: prepared.board, undo: reverseEdits(before, prepared.board, previous) };
           }).catch((cause: unknown) => {
@@ -507,84 +505,10 @@ export function canvasModule(): EngineModule {
         },
       }),
       defineEntry({
-        name: "canvas_documents",
-        command: ["canvas", "documents"],
-        summary: "List the canvas's documents and which is the game's main design; or read one",
-        description:
-          "Lists every document on the canvas's boards: its id, title, where it is, and the main design document, which agents read as the game's design (OhMyGame's `mainDocumentId` in .ohmygame/canvas/index.json; the first document when none is chosen). --document or --main gives that document's Markdown. `omg canvas document` changes one.",
-        risk: "read",
-        scope: "project",
-        input: Type.Object({
-          document: Type.Optional(Type.String({ minLength: 1, maxLength: 100, description: "Read this document" })),
-          main: Type.Optional(Type.Boolean({ description: "Read the main design document" })),
-        }),
-        async run(input, call) {
-          const root = await projectRoot(call.cwd ?? process.cwd());
-          const index = await readIndex(root);
-          const main = index ? mainDocument(index) : undefined;
-          // Where each document's node is, by the boards' order.
-          const placed = new Map<string, { board: string; node: string }>();
-          for (const board of index?.boards ?? []) {
-            for (const node of (await readBoard(root, board.id).catch(() => undefined))?.nodes ?? []) {
-              const id = (node.data as { documentId?: unknown } | undefined)?.documentId;
-              if (node.type === "document" && typeof id === "string" && !placed.has(id)) placed.set(id, { board: board.id, node: String(node.id) });
-            }
-          }
-          const documents = (index?.documents ?? []).map((document) => ({ ...document, ...(document.id === main ? { main: true } : {}), ...placed.get(document.id) }));
-          watching.watch(root);
-          const wanted = input.document ?? (input.main ? main : undefined);
-          if (input.document !== undefined || input.main) {
-            const found = documents.find((document) => document.id === wanted);
-            if (!found) throw new EngineError("not_found", input.main ? "This project has no documents yet." : `There is no document ${input.document}.`, { next: "omg canvas documents" });
-            const markdown = (await readDocument(root, found.id)) ?? "";
-            return { text: `# ${found.title}\n\n${markdown}`.trimEnd(), data: { documents, ...(main ? { main } : {}), document: { ...found, markdown } } };
-          }
-          if (!documents.length) return { text: "No documents on the canvas yet.", data: { documents } };
-          const lines = documents.map((document) => `  ${document.id}  "${document.title}"${document.main ? "  (main design)" : ""}${document.board ? ` on board ${document.board}` : ""}`);
-          return { text: [`Documents (${documents.length}):`, ...lines].join("\n"), data: { documents, ...(main ? { main } : {}) } };
-        },
-      }),
-      defineEntry({
-        name: "canvas_document",
-        command: ["canvas", "document"],
-        summary: "Change a canvas document: its title, its Markdown, or make it the game's main design",
-        description:
-          "Changes the document --document names (see `omg canvas documents`): --title renames it, --markdown replaces its text, --main makes it the main design document agents read as the game's design. With --base (the text the change was made from), a document changed since is left as it is and the call fails with conflict. To add a document, add a document node with `omg canvas edit`.",
-        risk: "write",
-        scope: "project",
-        positional: ["document"],
-        input: Type.Object({
-          document: Type.String({ minLength: 1, maxLength: 100, description: "Which document" }),
-          title: Type.Optional(Type.String({ minLength: 1, maxLength: 200, description: "Its new title" })),
-          markdown: Type.Optional(Type.String({ maxLength: 1024 * 1024, description: "Its new text, Markdown" })),
-          base: Type.Optional(Type.String({ maxLength: 1024 * 1024, description: "The text --markdown was made from: the change is refused if the document is no longer that" })),
-          main: Type.Optional(Type.Literal(true, { description: "Make it the main design document" })),
-        }),
-        async run(input, call) {
-          const root = await projectRoot(call.cwd ?? process.cwd());
-          if (input.title === undefined && input.markdown === undefined && !input.main) throw new EngineError("invalid_input", "Give --title, --markdown or --main.");
-          const title = input.title?.trim();
-          if (input.title !== undefined && !title) throw new EngineError("invalid_input", "A document's title can't be blank.");
-          const named = await withCanvasLock(root, async () => {
-            const index = await ensureIndex(root);
-            const found = index.documents.find((document) => document.id === input.document);
-            if (!found) throw new EngineError("not_found", `There is no document ${input.document}.`, { next: "omg canvas documents" });
-            if (input.base !== undefined && input.markdown !== undefined && ((await readDocument(root, found.id)) ?? "") !== input.base)
-              throw new EngineError("conflict", `Document ${input.document} changed since this edit began; read it again (omg canvas documents ${input.document}) and change that.`);
-            if (title !== undefined || input.markdown !== undefined) await writeDocuments(root, index, [{ id: found.id, ...(title !== undefined ? { title } : {}), ...(input.markdown !== undefined ? { markdown: input.markdown } : {}) }]);
-            if (input.main) await setMainDocument(root, found.id);
-            return title ?? found.title;
-          });
-          watching.watch(root);
-          const changes = [title !== undefined && "renamed", input.markdown !== undefined && "saved", input.main && "made the main design document"].filter(Boolean);
-          return { text: `Document ${input.document} "${named}": ${changes.join(", ")}.`, data: { document: input.document, title: named } };
-        },
-      }),
-      defineEntry({
         name: "canvas_import",
         command: ["canvas", "import"],
         summary: "Put files on a canvas board: pictures, videos, sounds and 3D models as their nodes, Markdown and text as documents, CSV and TSV as tables, anything else and folders as file nodes",
-        description: `Copies each file into the project's ${IMPORTED_MEDIA}/ (one already in the project stays where it is) and adds a node showing it, in rows from --x/--y or beside the other nodes; a .md or .txt file becomes a document node, a .csv or .tsv a table (its first row the column titles), any other file or a folder a file node (copied into .ohmygame/media/files/ unless it is in the project already). Running such a node later makes a new version of it. All the files come in, or none.`,
+        description: `Copies each file into the project's ${IMPORTED_MEDIA}/ (Markdown/text goes into docs/; one already in the project stays where it is) and adds a node showing it, in rows from --x/--y or beside the other nodes; a .md or .txt file becomes a document node referencing its project path, a .csv or .tsv a table (its first row the column titles), any other file or a folder a file node (copied into .ohmygame/media/files/ unless it is in the project already). Running a media node later makes a new version of it. All the files come in, or none.`,
         risk: "write",
         scope: "project",
         positional: ["files"],
@@ -633,8 +557,17 @@ export function canvasModule(): EngineModule {
               const edits: Edit[] = [];
               for (const [index, file] of files.entries()) {
                 const title = file.name.replace(/\.[^.]+$/, "").slice(0, 200) || file.name;
+                const inside = path.relative(root, file.source);
+                let relative = !file.uploaded && !inside.startsWith("..") && !path.isAbsolute(inside) ? inside : undefined;
                 if (file.type === "document") {
-                  edits.push({ op: "add", type: "document", title, markdown: await readFile(file.source, "utf8"), ...placed(index) } as Edit);
+                  if (!relative || !inside || relative.split(path.sep)[0] === ".ohmygame" || relative.split(path.sep)[0] === ".git") {
+                    const target = await freeName(path.join(root, "docs"), file.name);
+                    await mkdir(path.dirname(target), { recursive: true });
+                    copied.push(target);
+                    await copyFile(file.source, target);
+                    relative = path.relative(root, target);
+                  }
+                  edits.push({ op: "add", type: "document", path: relative.split(path.sep).join("/"), ...placed(index) } as Edit);
                   continue;
                 }
                 if (file.type === "table") {
@@ -648,8 +581,6 @@ export function canvasModule(): EngineModule {
                   edits.push({ op: "add", type: "table", title, ...parsed, ...placed(index) } as Edit);
                   continue;
                 }
-                const inside = path.relative(root, file.source);
-                let relative = !file.uploaded && !inside.startsWith("..") && !path.isAbsolute(inside) ? inside : undefined;
                 if (file.type === "file" || file.type === "folder") {
                   if (!relative || !inside) {
                     const target = await freeName(path.join(root, IMPORTED_FILES), file.name, file.type === "folder");
@@ -687,7 +618,7 @@ export function canvasModule(): EngineModule {
                 taken.push({ ...edit.position, ...(RESIZABLE[edit.type] ?? { width: 340, height: 420 }) });
               }
               const prepared = await applyEdits(current, edits, () => Promise.reject(new Error("unused")));
-              await writeDocuments(root, index, prepared.documents, prepared.tables);
+              await writeTables(root, index, prepared.tables);
               await writeBoard(root, boardId, prepared.board);
               return { boardId, added: prepared.added };
             });

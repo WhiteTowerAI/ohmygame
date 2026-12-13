@@ -5,7 +5,8 @@ import { createContext, type CSSProperties, memo, useContext, useEffect, useRef,
 import { fileOfUrl, isLocal, projectClient, useNow } from "../engine.ts";
 import { t } from "../i18n.ts";
 import { isComposing } from "../keys.ts";
-import { ArrowUp, Box, ChevronDown, ChevronLeft, ChevronRight, Eye, FileText, Film, Folder, type IconComponent, Image, Maximize, Music2, Package, Pencil, Plus, Scissors, SlidersHorizontal, Star, TriangleAlert, Type, X } from "../icons.ts";
+import { ArrowUp, Box, ChevronDown, ChevronLeft, ChevronRight, ExternalLink, Eye, FileText, Film, Folder, type IconComponent, Image, Maximize, Music2, Package, Pencil, Plus, Scissors, SlidersHorizontal, Star, StarBold, TriangleAlert, Type, X } from "../icons.ts";
+import { documentTitle } from "./design.tsx";
 import { Dialog, DropdownMenu, FilterChips, IconButton, Input, type MenuEntry, Popover, Spinner, Switch } from "../ui/index.ts";
 import { Markdown } from "../markdown.tsx";
 import { ModelView, viewable } from "./model-view.tsx";
@@ -52,9 +53,13 @@ export const Actions = createContext<{
   /** The tools for files (Remove background, plugins'), and running one on a node's file. */
   tools: MediaTool[];
   applyTool(node: string, tool: string, path: string): Promise<void>;
-  /** The game's main design document (OhMyGame's `mainDocumentId`), and making another one it. */
+  /** The game's main design document's project-relative path (`design` in ohmygame.json), and changing it. */
   mainDocument?: string;
-  setMain(document: string): Promise<void>;
+  setMain(filePath: string): Promise<void>;
+  /** Saves edited Markdown directly to the referenced project file (`file_write`). */
+  saveDocument(filePath: string, content: string): Promise<void>;
+  /** Opens a project Markdown file in the Design panel. */
+  openDesign?: (filePath: string) => void;
   /** Opens the project's default media models settings dialog on the Models tab. */
   openProjectModels?: () => void;
   /** Opens MediaPicker to attach library reference images to a media node (capped at `max`). */
@@ -581,36 +586,25 @@ export const TextNode = memo(function TextNode({ data: { node }, selected }: Nod
 });
 
 /**
- * A document: its Markdown to read, or to write once selected (the Pencil in its footer; an empty one opens writing).
- * The title is written in its label. Each is saved when the person leaves it, as one change to undo; what an agent
- * writes meanwhile shows unless the person is writing there.
+ * A document node referencing a real project Markdown file (`node.data.path`): renders its Markdown, edits inline
+ * through `file_write`, toggles main design document status, and jumps straight to the Design panel for full reading.
  */
 export const DocumentNode = memo(function DocumentNode({ data: { node, document }, selected }: NodeProps<Shown>) {
-  const { change, readOnly, root, mainDocument, setMain } = useContext(Actions);
-  const documentId = typeof node.data.documentId === "string" ? node.data.documentId : undefined;
-  const main = documentId !== undefined && documentId === mainDocument;
-  const title = node.title || document?.title || t("canvas.kind.document");
+  const { readOnly, root, mainDocument, setMain, saveDocument, openDesign } = useContext(Actions);
+  const filePath = typeof node.data.path === "string" ? node.data.path : undefined;
+  const main = filePath !== undefined && filePath === mainDocument;
+  const title = node.title || (filePath ? documentTitle(filePath) : t("canvas.kind.document"));
   const saved = document?.markdown ?? "";
-  // A very long document comes cut short, so it is only read here.
-  const editable = !readOnly && document?.markdown !== undefined && !document.truncated;
-  const [writing, setWriting] = useState(!saved.trim());
+  // A very long or missing document is read-only here.
+  const editable = !readOnly && Boolean(filePath) && document?.markdown !== undefined && !document.truncated && !document.missing;
+  const [writing, setWriting] = useState(Boolean(editable && !saved.trim()));
   const [draft, setDraft] = useState(saved);
-  const [name, setName] = useState(title);
   const editor = useRef<HTMLTextAreaElement>(null);
-  const titleInput = useRef<HTMLInputElement>(null);
   useEffect(() => {
     if (window.document.activeElement !== editor.current) setDraft(saved);
   }, [document, saved]);
-  useEffect(() => {
-    if (window.document.activeElement !== titleInput.current) setName(title);
-  }, [node, title]);
   const save = () => {
-    if (draft !== saved) void change([{ op: "document", id: node.id, markdown: draft }]);
-  };
-  const rename = () => {
-    const next = name.trim();
-    if (!next) setName(title);
-    else if (next !== title) void change([{ op: "document", id: node.id, title: next }]);
+    if (filePath && draft !== saved) void saveDocument(filePath, draft);
   };
   const editing = editable && selected && writing;
   return (
@@ -618,34 +612,18 @@ export const DocumentNode = memo(function DocumentNode({ data: { node, document 
       <Resizer node={node} selected={selected} />
       <header className="canvas-media-node-label canvas-node-label is-document">
         <FileText size={14} aria-hidden="true" />
-        {editable && selected ? (
-          <input
-            ref={titleInput}
-            className="canvas-document-title nodrag"
-            aria-label={t("canvas.documentTitle")}
-            value={name}
-            maxLength={200}
-            onChange={(event) => setName(event.target.value)}
-            onBlur={rename}
-            onKeyDown={(event) => {
-              if (isComposing(event)) return;
-              if (event.key === "Enter") event.currentTarget.blur();
-              else if (event.key === "Escape") {
-                setName(title);
-                requestAnimationFrame(() => titleInput.current?.blur());
-              }
-            }}
-          />
-        ) : (
-          <span title={title}>{title}</span>
-        )}
-        {/* As OhMyGame's: the main design document is marked; a selected other one can become it. */}
+        <span title={filePath ?? title}>{title}</span>
+        {filePath && !document?.missing && selected && openDesign ? (
+          <button type="button" className="canvas-node-open nodrag" aria-label={t("designDoc.openInDesign")} title={t("designDoc.openInDesign")} onClick={() => openDesign(filePath)}>
+            <ExternalLink size="xs" />
+          </button>
+        ) : null}
         {main ? (
           <span className="canvas-document-main" role="img" aria-label={t("canvasDoc.main")} title={t("canvasDoc.main")}>
-            <Star size="xs" />
+            <StarBold size="xs" />
           </span>
-        ) : documentId && document && selected && !readOnly ? (
-          <button type="button" className="canvas-node-open nodrag" aria-label={t("canvasDoc.setMain")} title={t("canvasDoc.setMain")} onClick={() => void setMain(documentId)}>
+        ) : filePath && !document?.missing && selected && !readOnly ? (
+          <button type="button" className="canvas-node-open nodrag" aria-label={t("canvasDoc.setMain")} title={t("canvasDoc.setMain")} onClick={() => void setMain(filePath)}>
             <Star size="xs" />
           </button>
         ) : null}
@@ -664,7 +642,7 @@ export const DocumentNode = memo(function DocumentNode({ data: { node, document 
           />
         ) : (
           <div className={`canvas-document-body${selected ? " nowheel" : ""}`}>
-            {document?.markdown === undefined ? (
+            {document?.missing || document?.markdown === undefined ? (
               <p className="is-placeholder">{t("canvas.documentMissing")}</p>
             ) : draft.trim() ? (
               <Markdown text={draft} root={root} />

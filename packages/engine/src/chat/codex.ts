@@ -12,7 +12,7 @@ import { readFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { PROJECT_SKILLS, stageSkills } from "../skills/library.ts";
-import type { ChatCommand, ChatModel, ChatPermissionMode, ChatStep, ChatUsage } from "@omg/protocol";
+import type { ChatCommand, ChatModel, ChatModelSpeed, ChatPermissionMode, ChatStep, ChatUsage } from "@omg/protocol";
 import { type AgentDriver, type AgentLimit, AgentProcess, agentQuestions, type DriverSink, findProgram, type StartOptions, type UserMessage, attachedNote, effortsOf, type AgentInstall, couldNotRun, isFound, programOutput, programVersion, runOnce, todoList, withInstructions } from "./driver.ts";
 import { commandPermissionKey, pathPermissionKey } from "./permissions.ts";
 import { relativePath } from "../core/relative.ts";
@@ -197,6 +197,7 @@ function listModels(program: string, first: string[], start: Omit<StartOptions, 
     // default: that is the level a chat with none chosen thinks at, so the picker says it.
     const config = await request("config/read", { cwd: start.cwd }).catch(() => undefined);
     const configured = typeof config?.config?.model_reasoning_effort === "string" ? (config.config.model_reasoning_effort as string) : undefined;
+    const configuredSpeed = typeof config?.config?.service_tier === "string" && config.config.service_tier.trim() ? (config.config.service_tier as string).trim() : undefined;
     const configuredModel = typeof config?.config?.model === "string" && config.config.model.trim() ? (config.config.model as string).trim() : undefined;
     const models: ChatModel[] = [];
     let cursor: string | undefined;
@@ -205,6 +206,7 @@ function listModels(program: string, first: string[], start: Omit<StartOptions, 
       for (const model of Array.isArray(listed.data) ? (listed.data as Message[]) : [])
         if (typeof model.id === "string" && !model.hidden) {
           const supported = levels(model);
+          const tiers = speedsOf(model.serviceTiers);
           models.push({
             id: model.id,
             title: typeof model.displayName === "string" ? model.displayName : model.id,
@@ -212,6 +214,8 @@ function listModels(program: string, first: string[], start: Omit<StartOptions, 
             ...(model.isDefault ? { default: true } : {}),
             ...effortsOf(supported),
             ...defaultEffort(model, supported, configured),
+            ...tiers,
+            ...(tiers.speeds ? defaultSpeed(model, tiers.speeds, configuredSpeed) : {}),
           });
         }
       cursor = typeof listed.nextCursor === "string" && listed.nextCursor ? listed.nextCursor : undefined;
@@ -234,6 +238,28 @@ function levels(model: Message): unknown[] {
 function defaultEffort(model: Message, supported: unknown[], configured: string | undefined): { defaultEffort?: string } {
   if (configured && supported.includes(configured)) return { defaultEffort: configured };
   return typeof model.defaultReasoningEffort === "string" ? { defaultEffort: model.defaultReasoningEffort } : {};
+}
+
+/** Selectable speed tiers a model reports in `model/list` (`serviceTiers`), e.g. `priority` (Fast) and `ultrafast`. */
+function speedsOf(raw: unknown): { speeds?: ChatModelSpeed[] } {
+  if (!Array.isArray(raw)) return {};
+  const seen = new Set<string>();
+  const speeds: ChatModelSpeed[] = [];
+  for (const tier of raw as Message[]) {
+    const id = typeof tier?.id === "string" ? tier.id.trim() : "";
+    if (!id || !/^[a-z0-9_-]{1,32}$/i.test(id) || /^(default|standard)$/i.test(id) || seen.has(id)) continue;
+    seen.add(id);
+    const label = typeof tier.name === "string" && tier.name.trim() ? tier.name.trim() : id;
+    const description = typeof tier.description === "string" && tier.description.trim() ? tier.description.trim() : undefined;
+    speeds.push({ id, label, ...(description ? { description } : {}) });
+  }
+  return speeds.length ? { speeds } : {};
+}
+
+/** The speed tier a thread on `model` starts at: the person's configured `service_tier` when supported, else the catalog default. */
+function defaultSpeed(model: Message, speeds: readonly ChatModelSpeed[], configured: string | undefined): { defaultSpeed?: string } {
+  const candidate = configured ?? (typeof model.defaultServiceTier === "string" ? model.defaultServiceTier.trim() : undefined);
+  return candidate && speeds.some((tier) => tier.id === candidate) ? { defaultSpeed: candidate } : {};
 }
 
 /** Strips a TOML inline comment outside quoted strings. */
@@ -554,11 +580,15 @@ class CodexSession {
         const effort = message.effort !== this.#effort ? (message.effort ?? this.#ownEffort) : undefined;
         const turnPermission = this.#permission;
         const permUpdate = turnPermission !== this.#appliedPermission ? codexPermission(turnPermission) : undefined;
+        // Per-turn speed tier: "standard" explicitly overrides a configured fast tier back to standard ("default" in Codex);
+        // omitted inherits the thread's own tier without modifying the person's config.
+        const serviceTierForTurn = !isOwnModel(message.model ?? this.#start.model) && message.speed ? (message.speed === "standard" ? "default" : message.speed) : undefined;
         const started = await this.#request("turn/start", {
           threadId,
           input,
           ...(message.model ? { model: relayModel(message.model) } : {}),
           ...(effort ? { effort } : {}),
+          ...(serviceTierForTurn ? { serviceTierForTurn } : {}),
           ...(permUpdate ? { approvalPolicy: permUpdate.approvalPolicy, sandboxPolicy: permUpdate.sandboxPolicy } : {}),
           ...collaboration,
         });

@@ -32,7 +32,7 @@ const moved = (path: string, from: string, to: string | undefined) => (path === 
 /** The editors on the computer running the engine, looked up once. */
 let editorsFound: Promise<{ id: string; name: string }[]> | undefined;
 
-export function useFileActions(root: string, { selected, onSelect, onChanged }: { selected: string | undefined; onSelect: (path: string | undefined) => void; onChanged: () => void }) {
+export function useFileActions(root: string, { selected, onSelect, onChanged, onRenamed }: { selected: string | undefined; onSelect: (path: string | undefined) => void; onChanged: () => void; onRenamed?: (from: string, to: string) => void }) {
   const client = useMemo(() => projectClient(root), [root]);
   const toast = useToast();
   const [confirm, confirmDialog] = useConfirm();
@@ -138,6 +138,7 @@ export function useFileActions(root: string, { selected, onSelect, onChanged }: 
             if (naming.kind === "rename") {
               const { path } = (await client.run("file_rename", { path: naming.target.path, name })).data as { path: string };
               if (selected) onSelect(moved(selected, naming.target.path, path));
+              onRenamed?.(naming.target.path, path);
             } else {
               const { path } = (await client.run("file_new", { path: naming.at ? `${naming.at}/${name}` : name, folder: naming.kind === "folder" })).data as { path: string };
               if (naming.kind === "file") onSelect(path);

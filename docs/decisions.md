@@ -94,7 +94,7 @@ Settings › Agents lists only agents currently installed on this machine, with 
 
 ### Every agent implements `AgentDriver`: required core plus optional capabilities (2026-12-04)
 
-Core contract: spawn/resume native session, send turn, stop, close, stream text/steps/confirmations/usage/turn-end, list models, report installation status/instructions/version, and run a toolless single-shot `answer` (used by plugins' `ai_answer`). Capabilities supported only by a subset of agents—slash commands, mid-turn `steer`, context compaction—are optional methods added together with their first real driver and caller (never empty stubs); the UI hides controls for capabilities a driver lacks.
+Core contract: spawn/resume native session, send turn, stop, close, stream text/steps/confirmations/usage/turn-end, list models, report installation status/instructions/version, and run a toolless single-shot `answer` (used by plugins' `ai_answer`). Capabilities supported only by a subset of agents—slash commands, mid-turn `steer`, context compaction, and model speed tiers (`ChatModel.speeds`, mapped from Codex `serviceTiers` via per-turn `serviceTierForTurn` and Claude Code `supportsFastMode` via live `apply_flag_settings` `fastMode` without restarting sessions)—are optional fields/methods added together with their first real driver and caller (never empty stubs); the UI hides controls for capabilities a driver lacks.
 
 ### Pi ships bundled with an isolated `<home>/pi` directory and OhMyGame's Skill (2026-12-05)
 
@@ -222,7 +222,7 @@ Matching the legacy web UI, there is no separate shares table under Settings ›
 
 ### Sharing packs via OhMyGame's deterministic built-in ZIP writer (2026-12-04)
 
-Static games pack the project root; projects with a `package.json` build script run the build and pack the build output folder. Excluded everywhere: dotfiles/dotfolders (`.ohmygame/`, `.git`, `.env`), `node_modules`, symlinks, and root `ohmygame.json`, `AGENTS.md`, `CLAUDE.md`. Missing dependencies fail with the exact install command rather than auto-mutating during share. The ~100-line deterministic ZIP writer uses fixed timestamps (identical files produce identical archives) with a 100 MB cap. Project exports omit chat transcripts by default.
+Static games pack the project root; projects with a `package.json` build script run the build and pack the build output folder. Excluded everywhere: dotfiles/dotfolders (`.ohmygame/`, `.git`, `.env`), `node_modules`, symlinks, and root `ohmygame.json`, root `*.md` files (`AGENTS.md`, `CLAUDE.md`, `README.md`, `DESIGN.md`, etc.), root `docs/`, and the project's configured `design` file. Missing dependencies fail with the exact install command rather than auto-mutating during share. The ~100-line deterministic ZIP writer uses fixed timestamps (identical files produce identical archives) with a 100 MB cap. Project exports omit chat transcripts by default.
 
 ### Game SDK ships on npm; sharing rewrites endpoints only inside the uploaded copy (2026-12-05)
 
@@ -236,9 +236,9 @@ Browser resolution order: `OMG_BROWSER`, downloaded Playwright headless shell, t
 
 The injected preview bridge forwards uncaught `error` and `unhandledrejection` events (up to 5 per page load) below the game viewport with one-click Copy and **Ask Agent to fix** (prefilling the chat composer rather than sending immediately; also offered when a build/server fails to start). Tablet and mobile presets in the Game **More** menu size the frame at true 1:1 CSS pixels (shrinking only if the panel is smaller) without CSS transform scaling so games see accurate viewport dimensions and the desktop shell's native game WebView tracks the exact rectangle. Imported folders/ZIPs no longer show a second runtime trust gate since the user already chose to import them.
 
-### Primary design document uses `mainDocumentId` and notifies the agent with its path only when changed (2026-12-06)
+### Design documents live as project Markdown files; `ohmygame.json`'s `design` sets the main document (2026-12-13)
 
-Stored as `mainDocumentId` in `.ohmygame/canvas/index.json`. Agents receive only its file path on the next turn when newly assigned, switched, or edited—never the full document inline unless the user clicks **Reference in chat**. Saving a visual style as a Skill instructs the agent to inspect reference images directly rather than running image-color heuristics in the engine.
+Documents are real project Markdown files (defaulting to `docs/` when created or imported from outside the project) rather than private UUID copies under `.ohmygame/canvas/documents/`. Canvas `document` nodes store only a project-relative `path` (following `file_rename` automatically alongside media assets), edits write through `omg file write` with `--base` conflict protection, and the Design panel, Code panel Markdown view, and Canvas document cards share the same files and Markdown reader/editor. The primary design document is stored as `design` in `ohmygame.json` (`omg project design <path>`); agents receive only its path on the next turn when newly assigned, switched, or edited—never the full document inline unless the user clicks **Reference in chat**. Saving a visual style as a Skill instructs the agent to inspect reference images directly rather than running image-color heuristics in the engine.
 
 ## Canvas
 
@@ -446,7 +446,7 @@ Custom shell menu items for Edit › Undo / Redo (`⌘Z` / `⇧⌘Z`) dispatch `
 
 ### Canvas undo/redo payloads are computed atomically by the engine (2026-12-09)
 
-`canvas edit` diffs the board before and after mutation under the same lock and returns an exact inverse `restore` operation (`data.undo`: full prior nodes, added node IDs to remove, node ordering, edges, and affected documents/tables by ID) applied verbatim without re-running `add`/`update` defaults or side effects; executing that undo returns the corresponding redo payload, shared identically across Web UI, CLI, and agents per board.
+`canvas edit` diffs the board before and after mutation under the same lock and returns an exact inverse `restore` operation (`data.undo`: full prior nodes, added node IDs to remove, node ordering, edges, and affected tables by ID) applied verbatim without re-running `add`/`update` defaults or side effects; executing that undo returns the corresponding redo payload, shared identically across Web UI, CLI, and agents per board.
 
 ### Windows file watchers filter read-only NTFS metadata notifications (2026-12-09)
 

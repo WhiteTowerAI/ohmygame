@@ -11,13 +11,15 @@ import { EngineError } from "../core/errors.ts";
 import { refreshUserPath } from "../core/process.ts";
 import type { EngineModule } from "../core/module.ts";
 import { projectRoot } from "../project/module.ts";
+import { insideProjectFile } from "../project/edit.ts";
+import { chosenDesign } from "../project/paths.ts";
 import { piHasKey } from "../providers/module.ts";
 import { checkpointDiff, type FileDiff, history } from "./checkpoints.ts";
 import { unified } from "../core/line-diff.ts";
 import { type AgentAuth, type AgentInstall, IMAGE_TYPES } from "./driver.ts";
 import { CONTINUE, Later, laterTime } from "./later.ts";
 import { agentPrograms, programFromEnv, setProgram, useAgentPrograms } from "./agents.ts";
-import { mainDocument, readBoard, readDocument, readIndex } from "../canvas/store.ts";
+import { readBoard, readIndex } from "../canvas/store.ts";
 import { formatBytes } from "../share/pack.ts";
 import { ProjectRegistry } from "../project/registry.ts";
 import { dayIn, describeUsageRows, usageRows } from "./usage.ts";
@@ -63,33 +65,31 @@ async function canvasContext(root: string, board: string, selected: string[]): P
 }
 
 /**
- * The game's main design document, told when it is new to the agent or has changed since (renamed, rewritten or another
- * chosen), not every turn: the agent reads it when the work needs it.
+ * The game's main design document (`design` in ohmygame.json), told when it is new to the agent or has changed since
+ * (rewritten, renamed or another chosen), not every turn: the agent reads it directly when the work needs it.
  */
 async function designContext(chat: Chat): Promise<string> {
-  const index = await readIndex(chat.project).catch(() => undefined);
-  const id = index ? mainDocument(index) : undefined;
-  const document = id ? index!.documents.find((each) => each.id === id) : undefined;
-  const markdown = id ? await readDocument(chat.project, id) : undefined;
-  const now = document && markdown !== undefined ? `${document.id}:${document.title}:${createHash("sha256").update(markdown).digest("hex")}` : "";
+  const design = await chosenDesign(chat.project).catch(() => undefined);
+  const markdown = design ? await readFile(path.join(chat.project, design), "utf8").catch(() => undefined) : undefined;
+  const now = design && markdown !== undefined ? `${design}:${createHash("sha256").update(markdown).digest("hex")}` : "";
   const before = chat.designTold;
   if (now === (before ?? "")) return "";
   chat.designTold = now;
   if (!now) return "\n\n(This project has no main game design document now.)";
   const told = before ? "changed since you were last told; " : "";
-  return `\n\n(The game's main design document is "${oneLine(document!.title, 80)}", .ohmygame/canvas/documents/${document!.id}.md (${told}\`omg canvas documents --main\` reads it). Follow it where the work touches the game's design.)`;
+  return `\n\n(The game's main design document is "${design}" (${told}read it directly). Follow it where the work touches the game's design.)`;
 }
 
-/** A copy of a canvas document the person sent with the message, as it was when sent. */
-async function documentContext(root: string, id: string): Promise<{ context: string; title: string }> {
-  const index = await readIndex(root).catch(() => undefined);
-  const document = index?.documents.find((each) => each.id === id);
-  const markdown = document ? await readDocument(root, id) : undefined;
-  if (!document || markdown === undefined) throw new EngineError("not_found", `There is no document ${id}.`, { next: "omg canvas documents" });
-  const title = oneLine(document.title, 80);
+/** A copy of a project document file the person sent with the message, as it was when sent. */
+async function documentContext(root: string, docPath: string): Promise<{ context: string; title: string }> {
+  const { full, relative } = await insideProjectFile(root, docPath, false);
+  const info = await stat(full).catch(() => undefined);
+  if (!info || !info.isFile()) throw new EngineError("not_found", `There is no document ${relative}.`);
+  const markdown = await readFile(full, "utf8");
+  const title = oneLine(path.basename(relative).replace(/\.md$/i, "") || relative, 80);
   return {
     title,
-    context: `\n\n(The person sent the canvas document "${title}" (.ohmygame/canvas/documents/${id}.md) with this message; here it is as it was when sent. Their request comes first; leave the document as it is unless they want it changed, and read the file again before editing it.\n\n${markdown.length > MAX_DOCUMENT_CONTEXT ? `${markdown.slice(0, MAX_DOCUMENT_CONTEXT)}\n\n… (cut short; the file has the rest)` : markdown})`,
+    context: `\n\n(The person sent the document "${relative}" with this message; here it is as it was when sent. Their request comes first; leave the file as it is unless they want it changed, and read the file again before editing it.\n\n${markdown.length > MAX_DOCUMENT_CONTEXT ? `${markdown.slice(0, MAX_DOCUMENT_CONTEXT)}\n\n… (cut short; the file has the rest)` : markdown})`,
   };
 }
 const MAX_DOCUMENT_CONTEXT = 100_000;
@@ -516,7 +516,7 @@ export function chatModule(options: ChatOptions): EngineModule {
         command: ["chat", "models"],
         agents: false,
         summary: "List the models a chat's agent offers",
-        description: "Asks the agent's own program (no model request, so no cost). Pass one to `omg chat start --model` or `omg chat send --model`, and one of its effort levels to `omg chat send --effort`.",
+        description: "Asks the agent's own program (no model request, so no cost). Pass one to `omg chat start --model` or `omg chat send --model`, one of its effort levels to `omg chat send --effort`, and one of its speed tiers to `omg chat send --speed`.",
         risk: "read",
         scope: "global",
         experimental: true,
@@ -533,7 +533,14 @@ export function chatModule(options: ChatOptions): EngineModule {
             if (cause instanceof EngineError) throw cause;
             throw new EngineError("unavailable", cause instanceof Error ? cause.message : String(cause));
           }
-          const text = models.length ? models.map((model) => `${model.id.padEnd(16)}  ${model.title}${model.default ? " (default)" : ""}${model.description ? `: ${model.description}` : ""}${model.efforts ? ` · effort ${model.efforts.map((level) => (level === model.defaultEffort ? `${level} (default)` : level)).join(", ")}` : ""}`).join("\n") : `${titleOf(agent)} lists no models.`;
+          const text = models.length
+            ? models
+                .map(
+                  (model) =>
+                    `${model.id.padEnd(16)}  ${model.title}${model.default ? " (default)" : ""}${model.description ? `: ${model.description}` : ""}${model.efforts ? ` · effort ${model.efforts.map((level) => (level === model.defaultEffort ? `${level} (default)` : level)).join(", ")}` : ""}${model.speeds?.length ? ` · speed ${model.speeds.map((tier) => (tier.id === model.defaultSpeed ? `${tier.id} (default)` : tier.id)).join(", ")}` : ""}`,
+                )
+                .join("\n")
+            : `${titleOf(agent)} lists no models.`;
           return { text, data: { agent, models } };
         },
       }),
@@ -637,10 +644,11 @@ export function chatModule(options: ChatOptions): EngineModule {
           elements: Type.Optional(Type.Array(PickedElement, { maxItems: MAX_ELEMENTS, description: "Elements the person picked in the game preview, which the message is about" })),
           skill: Type.Optional(Type.Boolean({ description: "Save what the chat worked out (in a new chat, the Skill its message describes) as a Skill in the project's .agents/skills; the reply lists the Skills written" })),
           style: Type.Optional(Type.Boolean({ description: "With --skill and --nodes: the Skill keeps the art style of the selected pictures" })),
-          document: Type.Optional(Type.String({ minLength: 1, maxLength: 100, description: "A canvas document (see `omg canvas documents`) to send a copy of with the message" })),
+          document: Type.Optional(Type.String({ minLength: 1, maxLength: 500, description: "A project document file (such as docs/design.md) to send a copy of with the message" })),
           plan: Type.Optional(Type.Boolean({ description: "Plan mode (Claude Code and Codex): the agent reads and plans, changes nothing, and proposes a plan; send again without it to have the plan carried out" })),
           mode: Type.Optional(Type.Union([Type.Literal("ask"), Type.Literal("accept-edits"), Type.Literal("auto"), Type.Literal("bypass")], { description: "Permission mode for this chat: ask, accept-edits, auto, or bypass" })),
           effort: Type.Optional(Type.String({ pattern: "^[a-z]{1,20}$", description: "How hard the model thinks: one of its levels (see `omg chat models`), or `default` for the agent's own; kept for the chat's later messages until the model changes" })),
+          speed: Type.Optional(Type.String({ pattern: "^[a-zA-Z0-9_-]{1,32}$", description: "Speed tier for the model: one of its `speeds` (see `omg chat models`, e.g. `priority`, `ultrafast`, `fast`), `standard` for normal speed, or `default` for the agent's own; kept until the model changes" })),
         }),
         async run(input, call) {
           const root = await project(call.cwd);
@@ -649,12 +657,16 @@ export function chatModule(options: ChatOptions): EngineModule {
           // Another agent for this chat: its models and levels are its own, from where the chat left it if it had it.
           const switching = found && input.agent && input.agent !== found.meta.agent ? input.agent : undefined;
           if (input.plan && !(named && chats.drivers[named]?.plans)) throw new EngineError("invalid_input", `${named ? titleOf(named) : "This agent"} has no plan mode; Claude Code and Codex do.`);
-          if (named && input.effort && input.effort !== "default") {
-            // Checked against the model's own levels when the agent lists them; when it can't, the agent itself says.
+          const checkEffort = Boolean(named && input.effort && input.effort !== "default");
+          const checkSpeed = Boolean(named && input.speed && input.speed !== "default" && input.speed !== "standard");
+          if (checkEffort || checkSpeed) {
+            // Checked against the model's own capabilities when the agent lists them; when it can't, the agent itself says.
             const model = input.model ?? (switching ? found?.meta.others?.[switching]?.model : found?.meta.model) ?? undefined;
-            const offered = (await Promise.resolve(named).then((agent) => chats.models(agent)).catch((): ChatModel[] => [])).find((each) => (model ? each.id === model : each.default));
-            if (offered && !offered.efforts?.includes(input.effort))
+            const offered = (await Promise.resolve(named!).then((agent) => chats.models(agent)).catch((): ChatModel[] => [])).find((each) => (model ? each.id === model : each.default));
+            if (checkEffort && offered && !offered.efforts?.includes(input.effort!))
               throw new EngineError("invalid_input", offered.efforts ? `${offered.title} thinks at ${offered.efforts.join(", ")}, or "default"; not ${input.effort}.` : `${offered.title} has no effort levels to choose from.`, { next: "omg chat models" });
+            if (checkSpeed && offered && !offered.speeds?.some((tier) => tier.id === input.speed))
+              throw new EngineError("invalid_input", offered.speeds?.length ? `${offered.title} offers speed ${offered.speeds.map((tier) => tier.id).join(", ")}, "standard", or "default"; not ${input.speed}.` : `${offered.title} has no speed tiers to choose from.`, { next: "omg chat models" });
           }
           const chat = found ?? chats.start(root, input.agent, "", input.model, undefined, input.mode as ChatPermissionMode | undefined);
           if (found && input.mode) chats.setMode(chat, input.mode as ChatPermissionMode);
@@ -667,7 +679,7 @@ export function chatModule(options: ChatOptions): EngineModule {
             const sent = input.document ? await documentContext(root, input.document) : undefined;
             const mentioned = mentionContext(input.text, call.home, root, catalog.document().entries, chat.meta.panel);
             const context = (await designContext(chat)) + mentioned + (sent?.context ?? "") + (canvas?.context ?? "") + (picked?.context ?? "") + (input.skill ? SAVE_SKILL + (input.style ? SAVE_STYLE : "") : "");
-            const outgoing: Outgoing = { text: input.text, ...(switching ? { agent: switching } : {}), images, ...(files.length ? { files } : {}), ...(input.model ? { model: input.model } : {}), ...(input.effort ? { effort: input.effort } : {}), ...(context ? { context } : {}), ...(canvas ? { canvas: canvas.canvas } : {}), ...(picked ? { elements: picked.elements } : {}), ...(input.skill ? { skill: true } : {}), ...(input.style ? { style: true } : {}), ...(sent ? { document: sent.title } : {}), ...(input.plan ? { plan: true } : {}) };
+            const outgoing: Outgoing = { text: input.text, ...(switching ? { agent: switching } : {}), images, ...(files.length ? { files } : {}), ...(input.model ? { model: input.model } : {}), ...(input.effort ? { effort: input.effort } : {}), ...(input.speed ? { speed: input.speed } : {}), ...(context ? { context } : {}), ...(canvas ? { canvas: canvas.canvas } : {}), ...(picked ? { elements: picked.elements } : {}), ...(input.skill ? { skill: true } : {}), ...(input.style ? { style: true } : {}), ...(sent ? { document: sent.title } : {}), ...(input.plan ? { plan: true } : {}) };
             return outgoing;
           };
           const turn = await chats.prepareAndSend(chat, prepare, (message) => call.progress(message), call.signal);

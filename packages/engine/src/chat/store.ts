@@ -22,6 +22,8 @@ export interface ChatMeta {
   model?: string | null;
   /** How hard the model thinks, one of its `efforts`; null or absent: the agent's own. */
   effort?: string | null;
+  /** Speed tier for the model (one of its `speeds`, or `"standard"`); null or absent: the agent's own. */
+  speed?: string | null;
   /** The next start makes a new session from another (`StartOptions.fork`); null once it has. */
   fork?: { session: string; through?: string; before?: string } | null;
   /** Told to the agent with the next message: the conversation so far, for a session that starts without it. */
@@ -49,6 +51,7 @@ export interface AgentStay {
   seen: string;
   model?: string;
   effort?: string;
+  speed?: string;
 }
 
 /**

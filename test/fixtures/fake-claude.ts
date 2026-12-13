@@ -70,6 +70,7 @@ const EFFORTS = ["low", "medium", "high", "xhigh", "max"];
 /** `--effort`, which a flag setting overlays; null in a flag setting goes back to it. */
 const flagEffort = args.includes("--effort") ? args[args.indexOf("--effort") + 1]! : undefined;
 let effort: string | undefined;
+let fastMode: boolean | undefined;
 const COMMANDS = [
   { name: "wave", description: "Waves back. Use when the person waves.", argumentHint: "" },
   { name: "compact", description: "Free up context by summarizing the conversation so far", argumentHint: "<optional custom summarization instructions>", builtin: true, hostLineRunsOwn: true },
@@ -87,8 +88,8 @@ if (pluginDir) {
     COMMANDS.push({ name: `${plugin}:${name}`, description: /description: (.*)/.exec(readFileSync(path.join(pluginDir, "skills", name, "SKILL.md"), "utf8"))?.[1] ?? "", argumentHint: "" });
 }
 const MODELS = [
-  { value: "default", resolvedModel: "claude-opus-5-5", displayName: "Default (recommended)", description: "Opus 5.5 · Best for everyday, complex tasks", supportsEffort: true, supportedEffortLevels: ["low", "medium", "high", "xhigh", "max"] },
-  { value: "sonnet", resolvedModel: "claude-sonnet-5-5", displayName: "Sonnet 5.5", description: "Most efficient for simpler tasks", supportsEffort: true, supportedEffortLevels: ["low", "medium", "high", "xhigh", "max"] },
+  { value: "default", resolvedModel: "claude-opus-5-5", displayName: "Default (recommended)", description: "Opus 5.5 · Best for everyday, complex tasks", supportsEffort: true, supportedEffortLevels: ["low", "medium", "high", "xhigh", "max"], supportsFastMode: true },
+  { value: "sonnet", resolvedModel: "claude-sonnet-5-5", displayName: "Sonnet 5.5", description: "Most efficient for simpler tasks", supportsEffort: true, supportedEffortLevels: ["low", "medium", "high", "xhigh", "max"], supportsFastMode: false },
 ];
 // `get_usage` on a subscription, as Claude Code 2.1.337 describes it: each window's percentage and ISO reset.
 const hence = (hours: number) => new Date(Date.now() + hours * 3600_000).toISOString();
@@ -149,6 +150,10 @@ async function turn(text: string, pictures: string[]): Promise<void> {
   }
   if (text.includes("what effort")) {
     say(`Effort: ${effort ?? flagEffort ?? "its own"}`);
+    return done();
+  }
+  if (text.includes("what speed")) {
+    say(`Speed: ${fastMode === true ? "fast" : fastMode === false ? "standard" : "its own"}`);
     return done();
   }
   if (text.includes("what mode")) {
@@ -237,12 +242,18 @@ createInterface({ input: process.stdin }).on("line", (line) => {
     if (message.request.subtype === "interrupt") interrupted = true;
     if (message.request.subtype === "set_model") model = message.request.model;
     if (message.request.subtype === "set_permission_mode") mode = message.request.mode;
-    if (message.request.subtype === "apply_flag_settings" && "effortLevel" in (message.request.settings ?? {})) {
-      const level = message.request.settings.effortLevel;
-      if (level !== null && !EFFORTS.includes(level)) return out({ type: "control_response", response: { subtype: "error", request_id: message.request_id, error: `invalid_effort_level: ${level}` } });
-      effort = level ?? undefined;
+    if (message.request.subtype === "apply_flag_settings") {
+      const settings = message.request.settings ?? {};
+      if ("effortLevel" in settings) {
+        const level = settings.effortLevel;
+        if (level !== null && !EFFORTS.includes(level)) return out({ type: "control_response", response: { subtype: "error", request_id: message.request_id, error: `invalid_effort_level: ${level}` } });
+        effort = level ?? undefined;
+      }
+      if ("fastMode" in settings) {
+        fastMode = settings.fastMode === null ? undefined : Boolean(settings.fastMode);
+      }
     }
-    const response = message.request.subtype === "initialize" ? { models: MODELS, commands: COMMANDS } : message.request.subtype === "set_model" ? { model } : message.request.subtype === "get_usage" ? USAGE : {};
+    const response = message.request.subtype === "initialize" ? { models: MODELS, commands: COMMANDS, fast_mode_state: "off", fast_mode_disabled_reason: "sdk_opt_in_required" } : message.request.subtype === "set_model" ? { model } : message.request.subtype === "get_usage" ? USAGE : {};
     out({ type: "control_response", response: { subtype: "success", request_id: message.request_id, response } });
     // An interrupt also answers a question still open, as Claude Code cancels it.
     if (interrupted)

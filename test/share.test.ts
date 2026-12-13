@@ -37,7 +37,8 @@ afterEach(async () => {
 describe("what shares", () => {
   test("a static game shares its folder, without tools, history, OhMyGame's files or symlinks", async () => {
     for (const file of ["index.html", "game.js", "assets/ship.png", "levels/AGENTS.md"]) write(file, "x");
-    for (const file of ["ohmygame.json", "AGENTS.md", "CLAUDE.md", ".ohmygame/media/generated/boss.png", ".ohmygame/playtests/a/1.png", ".git/HEAD", ".env", "node_modules/lib/index.js", "assets/.DS_Store"]) write(file, "x");
+    for (const file of ["ohmygame.json", "AGENTS.md", "CLAUDE.md", "README.md", "DESIGN.md", "docs/design.md", "notes/gdd.md", ".ohmygame/media/generated/boss.png", ".ohmygame/playtests/a/1.png", ".git/HEAD", ".env", "node_modules/lib/index.js", "assets/.DS_Store"]) write(file, "x");
+    write("ohmygame.json", JSON.stringify({ design: "notes/gdd.md" }));
     writeFileSync(path.join(home, "secret.txt"), "secret");
     linkIfAllowed(path.join(home, "secret.txt"), path.join(game, "leak.txt"));
     const contents = await gameContents(game);

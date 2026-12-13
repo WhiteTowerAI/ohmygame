@@ -3,7 +3,7 @@
 // entries agents use (`canvas edit`, `canvas gen`), so the agent and the person see each other's work.
 import "@xyflow/react/dist/base.css";
 import type { EngineClient } from "@omg/client";
-import type { CanvasBoardData, CanvasChangedEvent, CanvasNode } from "@omg/protocol";
+import type { CanvasBoardData, CanvasChangedEvent, CanvasNode, ProjectChangedEvent } from "@omg/protocol";
 import { Background, BackgroundVariant, BaseEdge, type Connection, type Edge, EdgeLabelRenderer, type EdgeProps, getBezierPath, NodeToolbar, Panel, Position, ReactFlow, ReactFlowProvider, useEdgesState, useNodesState, useNodesInitialized, useReactFlow, useNodesStore, useViewport, useViewportStore, type Viewport } from "@xyflow/react";
 import { createContext, memo, useCallback, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { fileOfUrl, fileUrl, onNewEvents, upload } from "../engine.ts";
@@ -11,7 +11,7 @@ import { t } from "../i18n.ts";
 import { Box, ChevronDown, Clipboard, Columns2, Copy, Download, FileText, Film, Hand, type IconComponent, Image, Layers3, Maximize, Minus, MousePointer2, Music2, Play, Plus, Skill, Redo2, Trash2, Type, Undo2, Upload, WandSparkles, WindowFrame, X } from "../icons.ts";
 import { download } from "../download.ts";
 import { shortcut } from "../command-menu.tsx";
-import { DropdownMenu, MenuAtPoint, type MenuEntry, Spinner, useConfirm } from "../ui/index.ts";
+import { Button, Dialog, DropdownMenu, Input, MenuAtPoint, type MenuEntry, Spinner, useConfirm } from "../ui/index.ts";
 import { BoardMenu, boardName } from "./canvas-boards.tsx";
 import { Actions, DocumentNode, FileNode, GEN_MEDIA, GroupNode, type MediaModel, MediaNode, type NodeInputs, type NodeMediaInput, OtherNode, type PortMenu, type Shown, TextNode, WIDTH } from "./canvas-nodes.tsx";
 import { TableNode } from "./canvas-table.tsx";
@@ -20,6 +20,8 @@ import { zipFiles } from "../zip.ts";
 import { pathName } from "../paths.ts";
 import { intoProject, MediaPicker, type Picked } from "./media-picker.tsx";
 import { type MediaTool, runTool, useMediaTools } from "../media-tools.ts";
+import { documentTitle, isMarkdownFile, sortMarkdownPaths } from "./design.tsx";
+import type { ProjectFile } from "./project.tsx";
 
 /** What "From assets" puts on the board at once, as many as canvas import takes. */
 const MAX_PICKED = 20;
@@ -148,9 +150,9 @@ function nodeInputs(node: CanvasNode, data: CanvasBoardData, root: string, byId:
     if (source?.type === "text") {
       prompt = { nodeId: source.id, title: source.title || t("canvas.kind.text"), kind: "text", text: typeof source.data.text === "string" ? source.data.text : "" };
     } else if (source?.type === "document") {
-      const docId = typeof source.data.documentId === "string" ? source.data.documentId : undefined;
-      const doc = docId ? data.documents?.[docId] : undefined;
-      prompt = { nodeId: source.id, title: source.title || doc?.title || t("canvas.kind.document"), kind: "document", text: doc?.markdown ?? "" };
+      const docPath = typeof source.data.path === "string" ? source.data.path : undefined;
+      const doc = docPath ? data.documents?.[docPath] : undefined;
+      prompt = { nodeId: source.id, title: source.title || (docPath ? documentTitle(docPath) : t("canvas.kind.document")), kind: "document", text: doc?.markdown ?? "" };
     }
   }
   const refList = (node.type === "video" ? fields.references : fields.images) as ({ type?: string; nodeId?: unknown; assetId?: unknown } | undefined)[] | undefined;
@@ -215,7 +217,7 @@ function toFlow(data: CanvasBoardData, root: string, before: Shown[]): Shown[] {
       ...(SIZED[node.type] ? { style: { width: node.width ?? SIZED[node.type]!.width, height: node.height ?? SIZED[node.type]!.height } } : {}),
       selected: old?.selected ?? false,
       dragging: old?.dragging ?? false,
-      data: { node, ...(asset ? (asset.missing ? { missing: asset.path } : { file: fileUrl(root, asset.path) }) : {}), ...(data.runs[node.id] ? { run: data.runs[node.id] } : {}), ...(data.versions[node.id] ? { versions: data.versions[node.id] } : {}), ...(typeof node.data.documentId === "string" && data.documents?.[node.data.documentId] ? { document: data.documents[node.data.documentId] } : {}), ...(typeof node.data.tableId === "string" && data.tables?.[node.data.tableId] ? { table: data.tables[node.data.tableId] } : {}), ...(typeof node.data.path === "string" && data.files?.[node.data.path] ? { stats: data.files[node.data.path] } : {}), ...(inputs ? { inputs } : {}) },
+      data: { node, ...(asset ? (asset.missing ? { missing: asset.path } : { file: fileUrl(root, asset.path) }) : {}), ...(data.runs[node.id] ? { run: data.runs[node.id] } : {}), ...(data.versions[node.id] ? { versions: data.versions[node.id] } : {}), ...(node.type === "document" && typeof node.data.path === "string" && data.documents?.[node.data.path] ? { document: data.documents[node.data.path] } : {}), ...(typeof node.data.tableId === "string" && data.tables?.[node.data.tableId] ? { table: data.tables[node.data.tableId] } : {}), ...(node.type === "file" && typeof node.data.path === "string" && data.files?.[node.data.path] ? { stats: data.files[node.data.path] } : {}), ...(inputs ? { inputs } : {}) },
     };
   });
 }
@@ -224,15 +226,15 @@ function toFlow(data: CanvasBoardData, root: string, before: Shown[]): Shown[] {
 export type CanvasFocus = { board: string; name: string; nodes: string[] } | undefined;
 
 /** `onSaveStyle`: "Save style as Skill" was picked for the selected pictures, which the chat then carries. */
-export function Canvas({ client, root, phone, onFocus, onSaveStyle, onOpenProjectModels }: { client: EngineClient; root: string; phone: boolean; onFocus?: (focus: CanvasFocus) => void; onSaveStyle?: () => void; onOpenProjectModels?: () => void }) {
+export function Canvas({ client, root, phone, files, onFocus, onSaveStyle, onOpenProjectModels, onOpenDesign, onChanged }: { client: EngineClient; root: string; phone: boolean; files?: ProjectFile[]; onFocus?: (focus: CanvasFocus) => void; onSaveStyle?: () => void; onOpenProjectModels?: () => void; onOpenDesign?: (path: string) => void; onChanged?: () => void }) {
   return (
     <ReactFlowProvider>
-      <Board client={client} root={root} phone={phone} onFocus={onFocus} onSaveStyle={onSaveStyle} onOpenProjectModels={onOpenProjectModels} />
+      <Board client={client} root={root} phone={phone} files={files} onFocus={onFocus} onSaveStyle={onSaveStyle} onOpenProjectModels={onOpenProjectModels} onOpenDesign={onOpenDesign} onChanged={onChanged} />
     </ReactFlowProvider>
   );
 }
 
-function Board({ client, root, phone, onFocus, onSaveStyle, onOpenProjectModels }: { client: EngineClient; root: string; phone: boolean; onFocus?: (focus: CanvasFocus) => void; onSaveStyle?: () => void; onOpenProjectModels?: () => void }) {
+function Board({ client, root, phone, files, onFocus, onSaveStyle, onOpenProjectModels, onOpenDesign, onChanged }: { client: EngineClient; root: string; phone: boolean; files?: ProjectFile[]; onFocus?: (focus: CanvasFocus) => void; onSaveStyle?: () => void; onOpenProjectModels?: () => void; onOpenDesign?: (path: string) => void; onChanged?: () => void }) {
   const [data, setData] = useState<CanvasBoardData>();
   const [boardId, setBoardId] = useState<string>();
   const [failed, setFailed] = useState<string>();
@@ -255,14 +257,27 @@ function Board({ client, root, phone, onFocus, onSaveStyle, onOpenProjectModels 
     }
   }, [client, boardId, root, say, setNodes, setEdges]);
 
+  const referencedPaths = useRef(new Set<string>());
+  referencedPaths.current = new Set(
+    (data?.board?.nodes ?? [])
+      .filter((node) => (node.type === "document" || node.type === "file") && typeof node.data.path === "string")
+      .map((node) => node.data.path as string),
+  );
+
   useEffect(() => {
     void load();
-    // Several writes land together (a node, its job, the registry): read once they settle.
+    // Several writes land together (a node, its job, the registry, or a linked Markdown file): read once they settle.
     let timer: ReturnType<typeof setTimeout> | undefined;
     const stop = onNewEvents((event) => {
-      if (event.type !== "canvas.changed") return;
-      const changed = event.data as CanvasChangedEvent;
-      if (changed.project !== root || (changed.board && boardId && changed.board !== boardId)) return;
+      if (event.type === "canvas.changed") {
+        const changed = event.data as CanvasChangedEvent;
+        if (changed.project !== root || (changed.board && boardId && changed.board !== boardId)) return;
+      } else if (event.type === "project.changed") {
+        const changed = event.data as ProjectChangedEvent;
+        if (changed.project !== root) return;
+        const relevant = changed.files.some((file) => file === "ohmygame.json" || referencedPaths.current.has(file));
+        if (!relevant) return;
+      } else return;
       clearTimeout(timer);
       timer = setTimeout(() => void load(), 60);
     });
@@ -453,7 +468,12 @@ function Board({ client, root, phone, onFocus, onSaveStyle, onOpenProjectModels 
   };
 
   // A new node: in the middle of the view, where the board was double-clicked, or beside a node and connected to it.
-  const add = async (type: AddType, at?: { x: number; y: number }, from?: PortMenu) => {
+  const [pickingDoc, setPickingDoc] = useState<{ at?: { x: number; y: number }; from?: PortMenu }>();
+  const markdownPaths = useMemo(
+    () => sortMarkdownPaths((files ?? []).map((file) => file.path).filter(isMarkdownFile), data?.mainDocument),
+    [files, data?.mainDocument],
+  );
+  const placeNode = async (type: AddType, extra: Record<string, unknown>, at?: { x: number; y: number }, from?: PortMenu) => {
     const width = SIZED[type]?.width ?? WIDTH;
     const anchor = from && flow.getNode(from.node);
     let position: { x: number; y: number };
@@ -473,11 +493,30 @@ function Board({ client, root, phone, onFocus, onSaveStyle, onOpenProjectModels 
       position = { x: center.x - width / 2, y: center.y };
     }
     const id = `${type}-${crypto.randomUUID().slice(0, 8)}`;
-    const title = type === "image" ? t("canvas.newImage") : type === "table" || type === "document" ? t(`canvas.kind.${type}`) : undefined;
-    const edits: unknown[] = [{ op: "add", id, type, ...(title ? { title } : {}), position: { x: Math.round(position.x), y: Math.round(position.y) }, ...(anchor?.parentId ? { parentId: anchor.parentId } : {}) }];
+    const edits: unknown[] = [{ op: "add", id, type, ...extra, position: { x: Math.round(position.x), y: Math.round(position.y) }, ...(anchor?.parentId ? { parentId: anchor.parentId } : {}) }];
     if (from) edits.push(from.port === "source" ? { op: "connect", from: from.node, to: id } : { op: "connect", from: id, to: from.node });
     const added = await change(edits);
     if (added?.length) setNodes((list) => list.map((node) => ({ ...node, selected: node.id === id })));
+  };
+  const createAndPlaceDocument = async (at?: { x: number; y: number }, from?: PortMenu) => {
+    try {
+      const target = markdownPaths.length ? "docs/untitled.md" : "docs/design.md";
+      const made = (await client.run("file_new", { path: target, free: true })).data as { path: string };
+      if (!markdownPaths.length && !data?.mainDocument) await client.run("project_design", { path: made.path });
+      onChanged?.();
+      await placeNode("document", { path: made.path }, at, from);
+    } catch (cause) {
+      say(cause);
+    }
+  };
+  const add = async (type: AddType, at?: { x: number; y: number }, from?: PortMenu) => {
+    if (type === "document") {
+      if (markdownPaths.length) setPickingDoc({ at, from });
+      else await createAndPlaceDocument(at, from);
+      return;
+    }
+    const title = type === "image" ? t("canvas.newImage") : type === "table" ? t(`canvas.kind.${type}`) : undefined;
+    await placeNode(type, title ? { title } : {}, at, from);
   };
   const addItems = (at?: { x: number; y: number }, from?: PortMenu): MenuEntry[] => {
     const anchor = from && saved(from.node);
@@ -559,14 +598,26 @@ function Board({ client, root, phone, onFocus, onSaveStyle, onOpenProjectModels 
 
   const mainDocument = data?.mainDocument;
   const setMain = useCallback(
-    async (document: string) => {
+    async (filePath: string) => {
       try {
-        await client.run("canvas_document", { document, main: true });
+        await client.run("project_design", { path: filePath });
+        await load();
       } catch (cause) {
         say(cause);
       }
     },
-    [client, say],
+    [client, load, say],
+  );
+  const saveDocument = useCallback(
+    async (filePath: string, content: string) => {
+      try {
+        await client.run("file_write", { path: filePath, content });
+        await load();
+      } catch (cause) {
+        say(cause);
+      }
+    },
+    [client, load, say],
   );
   const openPort = useCallback((menu: PortMenu) => setPortMenu(menu), []);
   const [pickingRefsFor, setPickingRefsFor] = useState<{ node: CanvasNode; max: number }>();
@@ -604,7 +655,7 @@ function Board({ client, root, phone, onFocus, onSaveStyle, onOpenProjectModels 
     },
     [root, placeBeside, say],
   );
-  const actions = useMemo(() => ({ boardId: current ?? "", root, readOnly: phone, change, run, models, loadModels, placeBeside, openPort, tools, applyTool, mainDocument, setMain, openProjectModels: onOpenProjectModels, pickReferences, removeLibraryReference }), [current, root, phone, change, run, models, loadModels, placeBeside, openPort, tools, applyTool, mainDocument, setMain, onOpenProjectModels, pickReferences, removeLibraryReference]);
+  const actions = useMemo(() => ({ boardId: current ?? "", root, readOnly: phone, change, run, models, loadModels, placeBeside, openPort, tools, applyTool, mainDocument, setMain, saveDocument, openDesign: onOpenDesign, openProjectModels: onOpenProjectModels, pickReferences, removeLibraryReference }), [current, root, phone, change, run, models, loadModels, placeBeside, openPort, tools, applyTool, mainDocument, setMain, saveDocument, onOpenDesign, onOpenProjectModels, pickReferences, removeLibraryReference]);
   // Dedicated edge hover/marker context so hovering a wire never re-renders canvas nodes.
   const markerPrefix = useId().replace(/:/g, "");
   const [hoveredEdge, setHoveredEdge] = useState<string>();
@@ -999,6 +1050,23 @@ function Board({ client, root, phone, onFocus, onSaveStyle, onOpenProjectModels 
             <span>{t("canvas.importing")}</span>
           </div>
         )}
+        {pickingDoc && (
+          <CanvasDocumentPicker
+            paths={markdownPaths}
+            main={mainDocument}
+            onClose={() => setPickingDoc(undefined)}
+            onPick={(docPath) => {
+              const target = pickingDoc;
+              setPickingDoc(undefined);
+              void placeNode("document", { path: docPath }, target.at, target.from);
+            }}
+            onCreate={() => {
+              const target = pickingDoc;
+              setPickingDoc(undefined);
+              void createAndPlaceDocument(target.at, target.from);
+            }}
+          />
+        )}
         {confirmDialog}
         {(failed || data?.issues.length) && (
           <div className="canvas-issues" role="status">
@@ -1139,6 +1207,43 @@ function ZoomMenu() {
         </button>
       )}
     />
+  );
+}
+
+function CanvasDocumentPicker({ paths, main, onClose, onPick, onCreate }: { paths: string[]; main?: string; onClose: () => void; onPick: (path: string) => void; onCreate: () => void }) {
+  const [query, setQuery] = useState("");
+  const term = query.trim().toLocaleLowerCase();
+  const shown = term ? paths.filter((item) => item.toLocaleLowerCase().includes(term)) : paths;
+  return (
+    <Dialog
+      open
+      onClose={onClose}
+      size="sm"
+      title={t("designDoc.pickDocument")}
+      footer={
+        <>
+          <Button onClick={onClose}>{t("common.cancel")}</Button>
+          <Button variant="primary" icon={<Plus size="sm" />} onClick={onCreate}>
+            {t("designDoc.newDocument")}
+          </Button>
+        </>
+      }
+    >
+      <div className="canvas-doc-picker">
+        <Input value={query} onChange={(event) => setQuery(event.target.value)} placeholder={t("designDoc.pickPlaceholder")} autoFocus />
+        <div className="canvas-doc-picker-list">
+          {shown.map((item) => (
+            <button key={item} type="button" className="canvas-doc-picker-item" onClick={() => onPick(item)}>
+              <FileText size="sm" aria-hidden="true" />
+              <span className="canvas-doc-picker-meta">
+                <span className="canvas-doc-picker-title">{documentTitle(item)}</span>
+                <span className="canvas-doc-picker-path">{item === main ? `${t("canvasDoc.main")} · ${item}` : item}</span>
+              </span>
+            </button>
+          ))}
+        </div>
+      </div>
+    </Dialog>
   );
 }
 

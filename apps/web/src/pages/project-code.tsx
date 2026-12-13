@@ -23,10 +23,10 @@ import {
 } from "../icons.ts";
 import { type FileTarget, useFileActions } from "./code-actions.tsx";
 import { ChangeCounts, DiffHunks, type FileDiff } from "../diff-view.tsx";
-import { DropdownMenu, Empty, IconButton, Loading, MenuAtPoint } from "../ui/index.ts";
+import { DropdownMenu, Empty, IconButton, Loading, MenuAtPoint, useToast } from "../ui/index.ts";
 import { ModelView, viewable } from "./model-view.tsx";
-import { Markdown } from "../markdown.tsx";
 import { saveTrimmed, videoFile, VideoTrimmer } from "../video-trimmer.tsx";
+import { CodeMarkdownView, type DesignReference } from "./design.tsx";
 import { type ProjectFile } from "./project.tsx";
 
 interface FolderNode {
@@ -62,7 +62,35 @@ function fileIcon(name: string): { icon: IconComponent; tone: string } {
  * The project's files, as OhMyGame's code panel: a folding tree with a filter on the left, the picked file on the right
  * (code with line numbers, Markdown read, media played, models turned). On a phone the file takes the panel, with a way back.
  */
-export function CodePanel({ root, files, folders, git, actions, selected, onSelect, onRefresh, narrow }: { root: string; files: ProjectFile[] | undefined; folders: string[]; git: GitState | undefined; actions: ReturnType<typeof useFileActions>; selected: string | undefined; onSelect: (path: string | undefined) => void; onRefresh: () => void; narrow: boolean }) {
+export function CodePanel({
+  root,
+  files,
+  folders,
+  git,
+  actions,
+  selected,
+  onSelect,
+  onRefresh,
+  narrow,
+  referenced,
+  onReference,
+  onQuote,
+  onOpenInDesign,
+}: {
+  root: string;
+  files: ProjectFile[] | undefined;
+  folders: string[];
+  git: GitState | undefined;
+  actions: ReturnType<typeof useFileActions>;
+  selected: string | undefined;
+  onSelect: (path: string | undefined) => void;
+  onRefresh: () => void;
+  narrow: boolean;
+  referenced?: string;
+  onReference?: (document: DesignReference | undefined) => void;
+  onQuote?: (text: string) => void;
+  onOpenInDesign?: (path: string) => void;
+}) {
   const [filter, setFilter] = useState("");
   // As OhMyGame's: in a Git repository, the files or what changed since the last commit.
   const [view, setView] = useState<"files" | "changes">("files");
@@ -296,7 +324,16 @@ export function CodePanel({ root, files, folders, git, actions, selected, onSele
                 />
               </div>
             )}
-            <FileView key={file.path} root={root} file={file} onOpen={(path) => onSelect(path)} />
+            <FileView
+              key={file.path}
+              root={root}
+              file={file}
+              onOpen={(path) => onSelect(path)}
+              referenced={referenced}
+              onReference={onReference}
+              onQuote={onQuote}
+              onOpenInDesign={onOpenInDesign}
+            />
           </>
         ) : (
           <Empty fill icon={<FolderOpen size="md" />} title={files.length ? t("files.pick") : t("files.none")} />
@@ -340,12 +377,31 @@ function FileVideo({ root, path, onSaved }: { root: string; path: string; onSave
   return <VideoTrimmer url={url} label={nameOf(path)} loadSource={load} onSave={async (video) => onSaved(await saveTrimmed(root, path, video))} />;
 }
 
-function FileView({ root, file, onOpen }: { root: string; file: ProjectFile; onOpen: (path: string) => void }) {
+function FileView({
+  root,
+  file,
+  onOpen,
+  referenced,
+  onReference,
+  onQuote,
+  onOpenInDesign,
+}: {
+  root: string;
+  file: ProjectFile;
+  onOpen: (path: string) => void;
+  referenced?: string;
+  onReference?: (document: DesignReference | undefined) => void;
+  onQuote?: (text: string) => void;
+  onOpenInDesign?: (path: string) => void;
+}) {
   const url = fileUrl(root, file.path);
   const media = MEDIA[extensionOf(file.path)];
+  const isMarkdown = extensionOf(file.path) === "md";
+  const client = useMemo(() => projectClient(root), [root]);
+  const toast = useToast();
   const [text, setText] = useState<{ content: string; truncated: boolean; binary: boolean } | "failed">();
   useEffect(() => {
-    if (media || viewable(file.path)) return;
+    if (media || viewable(file.path) || isMarkdown) return;
     let current = true;
     void fetch(url, { headers: { Range: `bytes=0-${TEXT_LIMIT - 1}` } })
       .then(async (response) => {
@@ -359,7 +415,7 @@ function FileView({ root, file, onOpen }: { root: string; file: ProjectFile; onO
     return () => {
       current = false;
     };
-  }, [url, media, file.path, file.size]);
+  }, [url, media, isMarkdown, file.path, file.size]);
   if (media)
     return (
       <div className="workspace-media-preview">
@@ -372,19 +428,25 @@ function FileView({ root, file, onOpen }: { root: string; file: ProjectFile; onO
         <ModelView url={url} label={nameOf(file.path)} />
       </div>
     );
+  if (isMarkdown) {
+    return (
+      <CodeMarkdownView
+        client={client}
+        root={root}
+        filePath={file.path}
+        referenced={referenced}
+        onReference={onReference}
+        onQuote={onQuote}
+        onOpenFile={onOpen}
+        onOpenInDesign={onOpenInDesign}
+        onFailed={(message) => toast({ title: t("designDoc.actionFailed"), description: message, tone: "danger" })}
+      />
+    );
+  }
   if (!text) return <Loading label={t("files.loading")} />;
   if (text === "failed") return <Empty fill tone="error" title={t("files.failed")} />;
   if (text.binary) return <Empty fill title={t("files.binary")} />;
   const note = text.truncated ? <p className="file-content-note">{t("files.truncated")}</p> : null;
-  if (extensionOf(file.path) === "md") {
-    const folder = file.path.includes("/") ? file.path.slice(0, file.path.lastIndexOf("/") + 1) : "";
-    return (
-      <div className="file-content-markdown scroll-on-hover">
-        <Markdown text={text.content} root={root} onFile={(path) => onOpen(`${folder}${path}`)} />
-        {note}
-      </div>
-    );
-  }
   return (
     <>
       <HighlightedCode path={file.path} content={text.content} />
