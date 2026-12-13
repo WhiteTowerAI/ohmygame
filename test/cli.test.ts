@@ -490,32 +490,27 @@ describe("with the engine", () => {
     }
     expect(run({ home, cwd: game }, ["image", "crop", "ship.png", "--left", "4", "--top", "4", "--width", "8", "--height", "8"]).stdout).toContain("Cropped to 8×8: ship-crop.png.");
     expect(run({ home, cwd: game }, ["image", "grid", "ship.png", "--columns", "2", "--rows", "2"]).stdout).toContain("Cut into 4 pieces of 8×8: ship-1.png to ship-4.png.");
-    // Files onto the canvas: several, by their paths.
+    // Files onto the canvas: several, by their paths (project Markdown files are referenced in place, never copied).
     writeFileSync(path.join(game, "notes.md"), "# Ship");
     const imported = run({ home, cwd: game }, ["canvas", "import", "ship-cutout.png", "notes.md"]);
     expect(imported).toMatchObject({ code: 0, stdout: expect.stringMatching(/added 2 nodes\.\nAdded image-\w+ \(image "ship-cutout\.png"\)\nAdded document-\w+ \(document "notes\.md"\)$/) });
-    // The document written again in place, as the page does when it is edited.
     const documentNode = /Added (document-\w+)/.exec(imported.stdout)![1]!;
-    const edited = run({ home, cwd: game }, ["canvas", "edit", "--input", JSON.stringify({ edits: [{ op: "document", id: documentNode, title: "Ship notes", markdown: "# Ship\n\nThree lives." }] })]);
-    expect(edited).toMatchObject({ code: 0, stdout: expect.stringContaining("1 edit applied.") });
-    const index = JSON.parse(readFileSync(path.join(game, ".ohmygame/canvas/index.json"), "utf8"));
-    expect(index.documents).toEqual([{ id: expect.any(String), title: "Ship notes" }]);
-    expect(readFileSync(path.join(game, ".ohmygame/canvas/documents", `${index.documents[0].id}.md`), "utf8")).toBe("# Ship\n\nThree lives.");
-    // --json gives the edits that undo a change, and the undo gives the ones that redo it.
+    // Editing the Markdown file through `omg file write` with --base optimistic locking, and setting it as main design.
+    expect(run({ home, cwd: game }, ["file", "write", "notes.md", "--content", "# Ship\n\nFour lives.", "--base", "# Ship"]).stdout).toBe("Saved notes.md.");
+    expect(readFileSync(path.join(game, "notes.md"), "utf8")).toBe("# Ship\n\nFour lives.");
+    expect(run({ home, cwd: game }, ["file", "write", "notes.md", "--content", "# Ship\n\nNine lives.", "--base", "# Ship"]).code).toBe(1);
+    expect(run({ home, cwd: game }, ["file", "write", "notes.md", "--content", "# Ship\n\nFive lives.", "--base", "# Ship\n\nFour lives."]).code).toBe(0);
+    expect(run({ home, cwd: game }, ["project", "design", "notes.md"]).stdout).toBe("Main design document set to notes.md.");
+    expect(run({ home, cwd: game }, ["project", "design"]).stdout).toBe("Main design document: notes.md");
+    // Renaming the Markdown file updates both ohmygame.json and the canvas document node.
+    expect(run({ home, cwd: game }, ["file", "rename", "notes.md", "ship-notes.md"]).code).toBe(0);
+    expect(run({ home, cwd: game }, ["project", "design"]).stdout).toBe("Main design document: ship-notes.md");
+    expect(run({ home, cwd: game }, ["canvas", "read", "--nodes", documentNode]).stdout).toContain("document ship-notes.md");
+    // --json gives the edits that undo a board change, and the undo gives the ones that redo it.
     const edits = (input: unknown[]) => JSON.parse(run({ home, cwd: game }, ["canvas", "edit", "--json", "--input", JSON.stringify({ edits: input })]).stdout).result.data.undo as unknown[];
-    const saved = () => [JSON.parse(readFileSync(path.join(game, ".ohmygame/canvas/index.json"), "utf8")).documents[0].title, readFileSync(path.join(game, ".ohmygame/canvas/documents", `${index.documents[0].id}.md`), "utf8")];
-    const redo = edits(edits([{ op: "document", id: documentNode, title: "Ship log", markdown: "# Log" }]));
-    expect(saved()).toEqual(["Ship notes", "# Ship\n\nThree lives."]);
+    const redo = edits(edits([{ op: "update", id: documentNode, position: { x: 20, y: 30 } }]));
     const undo = edits(redo);
-    expect(saved()).toEqual(["Ship log", "# Log"]);
     edits(undo);
-    expect(saved()).toEqual(["Ship notes", "# Ship\n\nThree lives."]);
-    // The only document is the game's main design, which agents read by its id or as --main.
-    expect(run({ home, cwd: game }, ["canvas", "documents", "--main"]).stdout).toBe("# Ship notes\n\n# Ship\n\nThree lives.");
-    expect(run({ home, cwd: game }, ["canvas", "document", index.documents[0].id, "--markdown", "# Ship\n\nFour lives."]).stdout).toBe(`Document ${index.documents[0].id} "Ship notes": saved.`);
-    // A change from a text that is no longer the document's is refused, so it can't write over the other change.
-    expect(run({ home, cwd: game }, ["canvas", "document", index.documents[0].id, "--markdown", "# Ship\n\nNine lives.", "--base", "# Ship\n\nThree lives."])).toMatchObject({ code: 1, stderr: expect.stringContaining("changed since this edit began") });
-    expect(run({ home, cwd: game }, ["canvas", "document", index.documents[0].id, "--markdown", "# Ship\n\nFive lives.", "--base", "# Ship\n\nFour lives."]).code).toBe(0);
     // A CSV as a table, which an agent reads by its node.
     writeFileSync(path.join(game, "waves.csv"), "Wave,Rocks\n1,5\n2,9\n");
     const table = run({ home, cwd: game }, ["canvas", "import", "waves.csv"]);

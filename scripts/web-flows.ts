@@ -1379,7 +1379,9 @@ try {
   if (noteNode().width) throw new Error("Undo didn't take the note's size back");
   step("Canvas: a selected node is sized by its corner, saved on letting go, and Undo takes it back");
 
-  omg(["canvas", "edit", "--input", JSON.stringify({ edits: [{ op: "add", type: "document", title: "Design", markdown: "# Slime Hop\n\n- Jump on slimes\n- **Three** lives", position: { x: after.x + 320, y: after.y - 60 } }] })], second);
+  mkdirSync(path.join(second, "docs"), { recursive: true });
+  writeFileSync(path.join(second, "docs/slime-hop.md"), "# Slime Hop\n\n- Jump on slimes\n- **Three** lives");
+  omg(["canvas", "edit", "--input", JSON.stringify({ edits: [{ op: "add", type: "document", path: "docs/slime-hop.md", position: { x: after.x + 320, y: after.y - 60 } }] })], second);
   const design = page.locator(".react-flow__node-document");
   await design.locator("h3:has-text('Slime Hop')").waitFor();
   await design.locator("strong:has-text('Three')").waitFor();
@@ -1391,12 +1393,10 @@ try {
   await page.waitForTimeout(300);
   await page.screenshot({ path: path.join(out, "canvas-document-dark.png") });
   await page.emulateMedia({ colorScheme: "light" });
-  step("Canvas: a document node shows its Markdown");
+  step("Canvas: a document node shows its project Markdown file");
 
-  // Written in place: the Pencil opens its Markdown, leaving saves the file, an agent's change waits while it is
-  // being written, Undo takes it back, and the title is renamed in its label.
-  const designId = () => boardOf().board!.nodes.find((node) => node.data.documentId !== undefined)!.data.documentId as string;
-  const designFile = () => path.join(second, ".ohmygame/canvas/documents", `${designId()}.md`);
+  // Written in place: the Pencil opens its Markdown, leaving saves the project file through `file_write`, and an agent's change waits while typing.
+  const designFile = () => path.join(second, "docs/slime-hop.md");
   const designText = () => readFileSync(designFile(), "utf8");
   await design.locator(".canvas-node-label").click();
   await design.locator("button[aria-label='Edit Markdown']").click();
@@ -1413,17 +1413,7 @@ try {
   await page.locator(".react-flow__pane").click({ position: { x: 400, y: 20 } });
   await until(() => designText().includes("**Five** lives"), "The document's Markdown wasn't saved");
   await design.locator("strong:has-text('Five')").waitFor();
-  await page.keyboard.press("ControlOrMeta+z");
-  await until(() => designText() === "# Slime Hop\n\nAn agent's version", "Undo didn't bring the document back");
-  await design.locator("p:has-text(\"An agent's version\")").waitFor();
-  await design.locator(".canvas-node-label").click();
-  await design.locator("input[aria-label='Document title']").fill("Slime Hop design");
-  await page.keyboard.press("Enter");
-  const designTitle = () => JSON.parse(readFileSync(path.join(second, ".ohmygame/canvas/index.json"), "utf8")).documents[0].title as string;
-  await until(() => designTitle() === "Slime Hop design", "The document's title wasn't saved");
-  await page.locator(".react-flow__pane").click({ position: { x: 400, y: 20 } });
-  await design.locator(".canvas-node-label span:has-text('Slime Hop design')").waitFor();
-  step("Canvas: a document is written and renamed in place, saved on leaving, waits for the writer, and Undo takes it back");
+  step("Canvas: a document node edits its project Markdown file in place and waits for the writer");
 
   // A table an agent made: a cell written in place (Enter saves and goes down), a row added, a column removed, Undo.
   omg(["canvas", "edit", "--input", JSON.stringify({ edits: [{ op: "add", type: "table", title: "Enemies", columns: ["Name", { title: "HP", type: "number" }], rows: [["Slime", 3], ["Bat", 2]], position: { x: after.x + 320, y: after.y + 380 } }] })], second);
@@ -1930,17 +1920,18 @@ try {
       }
       throw new Error(message);
     };
-    omg(["canvas", "edit", "--input", JSON.stringify({ edits: [{ op: "add", type: "document", title: "Meteor Run", markdown: "# Meteor Run\n\n## Goal\n\nDodge the rocks.\n\n## Controls\n\nArrows move the ship.\n\n### Power-ups\n\nStars give a shield." }] })], second);
-    const meteor = (JSON.parse(readFileSync(path.join(second, ".ohmygame/canvas/index.json"), "utf8")) as { documents: { id: string; title: string }[] }).documents.find((each) => each.title === "Meteor Run")!.id;
+    const meteorPath = "docs/meteor-run.md";
+    mkdirSync(path.join(second, "docs"), { recursive: true });
+    writeFileSync(path.join(second, meteorPath), "# Meteor Run\n\n## Goal\n\nDodge the rocks.\n\n## Controls\n\nArrows move the ship.\n\n### Power-ups\n\nStars give a shield.");
     await openPanel(page, "Design");
-    await page.click(".design-doc-picker");
-    await page.click("[role^=menuitem]:has-text('Meteor Run')");
+    await page.click(".design-doc-switcher");
+    await page.click("[role^=menuitem]:has-text('meteor-run')");
     await page.waitForSelector(".design-doc-outline-item:has-text('Power-ups')");
     const outline = await page.locator(".design-doc-outline-item").allInnerTexts();
     if (outline.join() !== "Goal,Controls,Power-ups") throw new Error(`The outline is ${outline.join(", ")}, not the document's three sections`);
     await page.click("button[aria-label='Document options'] >> visible=true");
     await page.click("[role^=menuitem]:has-text('Set as main design document')");
-    await waitUntil(() => JSON.parse(readFileSync(path.join(second, ".ohmygame/canvas/index.json"), "utf8")).mainDocumentId === meteor, "Meteor Run didn't become the main design document");
+    await waitUntil(() => JSON.parse(readFileSync(path.join(second, "ohmygame.json"), "utf8")).design === meteorPath, "meteor-run didn't become the main design document");
     for (const scheme of ["light", "dark"] as const) {
       await page.emulateMedia({ colorScheme: scheme });
       await page.waitForTimeout(300);
@@ -1961,14 +1952,14 @@ try {
     await waitUntil(async () => (await box.inputValue()).startsWith("> Dodge the rocks.\n\n"), "The picked text wasn't quoted in the box");
     await page.click("button[aria-label='Document options'] >> visible=true");
     await page.click("[role^=menuitem]:has-text('Reference in chat')");
-    await page.locator(".dock-area-left .composer-context:has-text('Meteor Run')").waitFor();
+    await page.locator(".dock-area-left .composer-context:has-text('meteor-run')").waitFor();
     await box.press("End");
     await box.pressSequentially("tighten this");
     await box.press("Enter");
-    await page.locator(".user-message-context:has-text('Meteor Run')").waitFor();
-    await page.locator(".assistant-message:has-text('The person sent the canvas document \"Meteor Run\"')").waitFor();
-    await page.locator(".assistant-message:has-text('main design document is \"Meteor Run\"')").waitFor();
-    if (await page.locator(".composer-context:has-text('Meteor Run')").count()) throw new Error("The document stayed for the next message");
+    await page.locator(".user-message-context:has-text('meteor-run')").waitFor();
+    await page.locator(".assistant-message:has-text('The person sent the document \"docs/meteor-run.md\"')").waitFor();
+    await page.locator(".assistant-message:has-text('main design document is \"docs/meteor-run.md\"')").waitFor();
+    if (await page.locator(".composer-context:has-text('meteor-run')").count()) throw new Error("The document stayed for the next message");
     // Text picked in the chat is quoted into the box too.
     await page.evaluate(`(() => {
       const reply = [...document.querySelectorAll(".dock-area-left .assistant-message p")].find((each) => each.textContent.startsWith("You said: "));
@@ -1987,16 +1978,16 @@ try {
     await box.press("Enter");
     await waitUntil(async () => /^@[\w-]+ $/.test(await box.inputValue()), "Picking from the @ menu didn't write the name");
     await box.fill("");
-    // Edited as Markdown, beside the page; saved to the canvas's file once typing pauses.
+    // Edited as Markdown, beside the page; saved to the project's file once typing pauses.
     await page.click("[role=radio]:has-text('Split') >> visible=true");
     await page.fill(".design-doc-source", "# Meteor Run\n\n## Goal\n\nDodge the rocks. Grab the stars.");
-    await waitUntil(() => readFileSync(path.join(second, `.ohmygame/canvas/documents/${meteor}.md`), "utf8").endsWith("Grab the stars."), "The edit wasn't saved");
+    await waitUntil(() => readFileSync(path.join(second, meteorPath), "utf8").endsWith("Grab the stars."), "The edit wasn't saved");
     await page.waitForSelector(".design-doc-text p:has-text('Grab the stars.')");
     await page.screenshot({ path: path.join(out, "design-split.png") });
     // Changed elsewhere (an agent) while the person writes: their save doesn't go over it; they pick which to keep.
-    const meteorText = () => readFileSync(path.join(second, `.ohmygame/canvas/documents/${meteor}.md`), "utf8");
+    const meteorText = () => readFileSync(path.join(second, meteorPath), "utf8");
     await page.click(".design-doc-source");
-    omg(["canvas", "document", meteor, "--markdown", "# Meteor Run\n\nThe agent's version."], second);
+    omg(["file", "write", meteorPath, "--content", "# Meteor Run\n\nThe agent's version."], second);
     await page.press(".design-doc-source", "ControlOrMeta+End");
     await page.keyboard.type(" Fast.");
     await page.locator(".design-doc-notice:has-text('changed elsewhere')").waitFor();

@@ -223,11 +223,6 @@
   font-size: var(--text-sm);
 }
 
-.file-content-markdown .file-content-note {
-  padding: var(--space-4) 0 0;
-  border-top: 0;
-}
-
 /* On a phone the file takes the panel; the header leads back to the tree. */
 .code-view:has(> .file-explorer[hidden]),
 .code-view:has(> .file-content[hidden]) {
@@ -2930,7 +2925,65 @@ a.project-row-open {
 }
 .design-doc-panel > .ui-empty,
 .design-doc-panel > .ui-spinner { margin: auto; }
+.dock-toolbar:has(.design-doc-tools) .dock-view-toolbar { min-width: 0; flex: 0 1 auto; }
 .design-doc-tools { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.design-doc-switcher {
+  display: inline-flex;
+  flex: 0 1 auto;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  max-width: 180px;
+  height: 26px;
+  padding: 0 8px;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
+  background: var(--color-surface);
+  color: var(--color-text);
+  font: inherit;
+  font-size: var(--text-sm);
+  font-weight: var(--weight-medium);
+  cursor: pointer;
+  transition: background var(--duration-fast) var(--ease-out), border-color var(--duration-fast) var(--ease-out);
+}
+.design-doc-switcher:hover { background: var(--color-hover); border-color: var(--color-border-strong); }
+.design-doc-switcher:focus-visible { outline: 2px solid var(--color-focus); outline-offset: 1px; }
+.design-doc-switcher > svg { flex: none; }
+.design-doc-switcher-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.design-doc-switcher-star { flex: none; color: var(--color-accent); }
+:is(.dock-area-left, .dock-area-right) .design-doc-switcher { max-width: none; padding: 0 6px; }
+:is(.dock-area-left, .dock-area-right) .design-doc-switcher-name { display: none; }
+.code-markdown-panel { height: 100%; }
+.code-markdown-bar {
+  display: flex;
+  flex: none;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  padding: var(--space-2) var(--space-3);
+  border-bottom: 1px solid var(--color-border);
+  background: var(--color-surface);
+}
+.code-markdown-actions { display: flex; align-items: center; gap: 4px; }
+.canvas-doc-picker { display: flex; flex-direction: column; gap: var(--space-2); }
+.canvas-doc-picker-list { display: flex; flex-direction: column; gap: 2px; max-height: 280px; overflow: auto; }
+.canvas-doc-picker-item {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  padding: 7px var(--space-2);
+  border: 0;
+  border-radius: var(--radius-md);
+  background: none;
+  color: var(--color-text);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.canvas-doc-picker-item:hover { background: var(--color-hover); }
+.canvas-doc-picker-meta { display: flex; flex-direction: column; min-width: 0; }
+.canvas-doc-picker-title { overflow: hidden; font-size: var(--text-sm); font-weight: var(--weight-medium); text-overflow: ellipsis; white-space: nowrap; }
+.canvas-doc-picker-path { overflow: hidden; color: var(--color-text-tertiary); font-size: var(--text-xs); text-overflow: ellipsis; white-space: nowrap; }
 .design-doc { display: flex; flex: 1; min-width: 0; min-height: 0; }
 /* Above the document, while the person picks which text to keep. */
 .design-doc-notice { flex: none; padding: var(--space-2) var(--space-3) 0; }
@@ -3034,6 +3087,7 @@ a.project-row-open {
   .design-doc.is-split .design-doc-source { box-shadow: inset 0 -1px 0 var(--color-border); }
 }
 /* The main design document's mark on its canvas node. */
+.canvas-media-node-label > .canvas-document-main,
 .canvas-document-main { display: grid; flex: 0 0 auto; place-items: center; width: 20px; height: 20px; color: var(--color-accent); }
 
 /* A plugin's Try it picker dialog (plugins.tsx); .plugin-prompt-list/.plugin-prompt come from ohmygame.css. */

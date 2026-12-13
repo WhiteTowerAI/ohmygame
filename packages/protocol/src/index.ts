@@ -522,9 +522,9 @@ export interface CanvasBoardData {
   runs: Record<string, { status: "running" | "succeeded" | "failed" | "cancelled"; error?: string; at: string }>;
   /** Each node's versions: what its successful runs made, oldest first. Showing another sets the node's `data.assetId`. */
   versions: Record<string, { assetId: string; at: string }[]>;
-  /** The board's document nodes' documents, by document id: the title and the Markdown (absent when the file is gone; cut short, and `truncated`, when very long). */
-  documents: Record<string, { title: string; markdown?: string; truncated?: boolean }>;
-  /** The game's main design document's id (OhMyGame's `mainDocumentId`; the first document when none is chosen), on whichever board it is. */
+  /** The board's document nodes' files, by project-relative path: their Markdown (truncated when very long) or `missing` when the file is gone. */
+  documents: Record<string, { markdown?: string; truncated?: boolean; missing?: true }>;
+  /** The game's main design document's project-relative path (`design` in ohmygame.json), when set and present. */
   mainDocument?: string;
   /** The board's table nodes' tables, by table id (.ohmygame/canvas/tables/<id>.json); a file that can't be read is left out and said in `issues`. */
   tables: Record<string, CanvasTable>;

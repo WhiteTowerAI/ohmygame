@@ -2105,7 +2105,6 @@ const zhCN: typeof en = {
     textLabel: "文字：{{title}}",
     documentMissing: "这个文档的文件不见了。",
     emptyDocument: "空文档",
-    documentTitle: "文档标题",
     documentMarkdown: "{{title}} 的 Markdown",
     documentView: "查看方式",
     editMarkdown: "编辑 Markdown",
@@ -2177,8 +2176,12 @@ const zhCN: typeof en = {
   designDoc: {
     label: "设计文档",
     documents: "文档",
+    agentDocs: "Agent 说明",
     switchDocument: "切换文档（{{title}}）",
     newDocument: "新建文档",
+    pickDocument: "将文档放到画布",
+    pickPlaceholder: "筛选 Markdown 文件…",
+    openInDesign: "在设计面板中打开",
     read: "阅读",
     edit: "编辑",
     split: "分栏",
@@ -2192,6 +2195,7 @@ const zhCN: typeof en = {
     insertPicture: "插入图片",
     askAgent: "让 Agent 写一份",
     actionFailed: "无法完成这个操作。",
+    clearMain: "取消主设计文档",
   },
   canvasDoc: {
     markdown: "文档 Markdown",

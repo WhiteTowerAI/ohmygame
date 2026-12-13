@@ -254,7 +254,13 @@ function Workspace({ project, projects, paid }: { project: ProjectInfo; projects
     loadFiles();
   }, [loadAssets, loadFiles]);
   const jobs = useGenerating(paid, project.root, loadContents);
-  const fileActions = useFileActions(project.root, { selected: codeFile, onSelect: setCodeFile, onChanged: loadContents });
+  const designRename = useRef<(from: string, to: string) => void>(() => {});
+  const fileActions = useFileActions(project.root, {
+    selected: codeFile,
+    onSelect: setCodeFile,
+    onChanged: loadContents,
+    onRenamed: (from, to) => designRename.current(from, to),
+  });
 
   // Asking for the preview again also rebuilds a game a plugin builds (Godot), so reloading asks first; what goes
   // wrong shows in the game panel, where the game would be.
@@ -613,23 +619,35 @@ function Workspace({ project, projects, paid }: { project: ProjectInfo; projects
     ownPluginState.link().catch((cause: unknown) => {
       toast({ title: t("pluginBuilder.problems"), description: cause instanceof Error ? cause.message : String(cause), tone: "danger" });
     });
-  const design = useDesign({
-    client,
-    root: project.root,
-    active: Boolean(areaOf(layout, "design")),
-    referenced: designReference?.id,
-    onReference: (document) => {
+  const handleReference = useCallback(
+    (document: DesignReference | undefined) => {
       setDesignReference(document);
       if (document && narrow) show("chat");
     },
-    onQuote: (text) => {
+    [narrow, show],
+  );
+  const handleQuote = useCallback(
+    (text: string) => {
       setQuote({ text, at: Date.now() });
       if (narrow) show("chat");
     },
+    [narrow, show],
+  );
+  const design = useDesign({
+    client,
+    root: project.root,
+    files,
+    actions: fileActions,
+    active: Boolean(areaOf(layout, "design")),
+    referenced: designReference?.path,
+    onReference: handleReference,
+    onQuote: handleQuote,
     onAskAgent: (text) => {
       void chat.send(text);
       if (narrow) show("chat");
     },
+    onOpenFile: openCodeFile,
+    onChanged: loadContents,
     // A reload failing because the folder went is said once, by the page that replaces this one: no toast over it.
     onFailed: (message) =>
       void listProjects().then(
@@ -640,6 +658,14 @@ function Workspace({ project, projects, paid }: { project: ProjectInfo; projects
         () => toast({ title: t("designDoc.actionFailed"), description: message, tone: "danger" }),
       ),
   });
+  designRename.current = design.followRename;
+  const openInDesign = useCallback(
+    (docPath: string) => {
+      design.openDocument(docPath);
+      show("design");
+    },
+    [design, show],
+  );
 
   const chatVisible = narrow ? phoneActive === "chat" : visiblePanels(layout, maximized).includes("chat");
   const prefillChat = (text: string) => {
@@ -680,8 +706,11 @@ function Workspace({ project, projects, paid }: { project: ProjectInfo; projects
           client={client}
           root={project.root}
           phone={narrow}
+          files={files}
           onFocus={setCanvasFocus}
           onOpenProjectModels={projectMenu.openModels}
+          onOpenDesign={openInDesign}
+          onChanged={loadContents}
           onSaveStyle={() => {
             setStyleAsked((count) => count + 1);
             if (!chatVisible) show("chat");
@@ -705,7 +734,23 @@ function Workspace({ project, projects, paid }: { project: ProjectInfo; projects
       />
     ),
     browser: () => <BrowserPanel root={project.root} client={client} />,
-    files: () => <CodePanel root={project.root} files={files} folders={folders} git={git} actions={fileActions} selected={codeFile} onSelect={setCodeFile} onRefresh={loadContents} narrow={narrow} />,
+    files: () => (
+      <CodePanel
+        root={project.root}
+        files={files}
+        folders={folders}
+        git={git}
+        actions={fileActions}
+        selected={codeFile}
+        onSelect={setCodeFile}
+        onRefresh={loadContents}
+        narrow={narrow}
+        referenced={designReference?.path}
+        onReference={handleReference}
+        onQuote={handleQuote}
+        onOpenInDesign={openInDesign}
+      />
+    ),
   };
   const toolbars: Partial<Record<PanelId, ReactNode>> = {
     chat: <ChatActions state={chat} />,

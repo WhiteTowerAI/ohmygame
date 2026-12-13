@@ -3,7 +3,7 @@
 // project when a bridged command first needs it.
 import { createReadStream, existsSync } from "node:fs";
 import { pipeline } from "node:stream/promises";
-import { mkdir, mkdtemp, readdir, readFile, realpath, rename, rm, stat, writeFile } from "node:fs/promises";
+import { lstat, mkdir, mkdtemp, readdir, readFile, realpath, rename, rm, stat, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { PROJECT_SYMBOLS, PROJECT_TONES, projectSymbol, type ProjectChangedEvent, type ProjectRenamedEvent, UNTITLED_PROJECT } from "@omg/protocol";
@@ -15,12 +15,12 @@ import { checkpointObject } from "../chat/checkpoints.ts";
 import type { EngineModule } from "../core/module.ts";
 import { MAX_FILES, projectAssets, projectFiles } from "./contents.ts";
 import { ProjectWatch } from "./watch.ts";
-import { fileEntries } from "./edit.ts";
+import { fileEntries, insideProjectFile } from "./edit.ts";
 import { gitEntries } from "./git.ts";
 import { UPLOADS } from "../core/server.ts";
 import { DAY_MS, exportProject, forgetUploads, startFrom } from "./archive.ts";
 import { copyExample, coverOf, DEFAULT_EXAMPLES_URL, exampleCatalog, settleExample } from "./examples.ts";
-import { changeSettings, chosenCover, chosenIcon, chosenSymbol, chosenTitle, COVER_IMAGE, findProject, MAX_PROJECT_TITLE, normalizeProjectTitle, PROJECT_FILE, PROJECT_FILE_TEXT, projectFileText, projectRoot } from "./paths.ts";
+import { changeSettings, chosenCover, chosenDesign, chosenIcon, chosenSymbol, chosenTitle, COVER_IMAGE, findProject, MAX_PROJECT_TITLE, normalizeProjectTitle, PROJECT_FILE, PROJECT_FILE_TEXT, projectFileText, projectRoot } from "./paths.ts";
 import { PLUGIN_NAME, wordsIn } from "../plugins/manifest.ts";
 import { knownPluginNames } from "../chat/agents.ts";
 import { pluginSkill, scaffold } from "../plugins/scaffold.ts";
@@ -507,6 +507,42 @@ export function projectModule(): EngineModule {
           });
           publish("project.changed", { project: root, files: [PROJECT_FILE] } satisfies ProjectChangedEvent);
           return { text: `Title set to ${title}.`, data: { root, title } };
+        },
+      }),
+      defineEntry({
+        name: "project_design",
+        command: ["project", "design"],
+        summary: "Read or set the project's main design document",
+        description: `Names a Markdown/document file in the project (for example docs/design.md) as the game's main design document, written as \`design\` in ${PROJECT_FILE}. Agents are told its path whenever it is set or changed. --clear unsets it. Without arguments, reports the current main design document.`,
+        risk: "write",
+        scope: "project",
+        positional: ["path"],
+        input: Type.Object({
+          path: Type.Optional(Type.String({ minLength: 1, description: "A document file inside the project, such as docs/design.md" })),
+          clear: Type.Boolean({ default: false, description: "Unset the main design document" }),
+        }),
+        async run(input, context) {
+          const root = await projectRoot(context.cwd ?? process.cwd());
+          if (input.path !== undefined && input.clear) throw new EngineError("invalid_input", "Give a file path or --clear, not both.");
+          if (input.clear) {
+            await changeSettings(root, (settings) => {
+              delete settings.design;
+            });
+            publish("project.changed", { project: root, files: [PROJECT_FILE] } satisfies ProjectChangedEvent);
+            return { text: "Cleared main design document.", data: { root, design: null } };
+          }
+          if (input.path === undefined) {
+            const current = await chosenDesign(root);
+            return { text: current ? `Main design document: ${current}` : "No main design document set.", data: { root, design: current ?? null } };
+          }
+          const { full, relative } = await insideProjectFile(root, input.path, false);
+          const info = await lstat(full).catch(() => undefined);
+          if (!info || info.isDirectory() || info.isSymbolicLink()) throw new EngineError("not_found", `There is no file ${relative} in the project.`);
+          await changeSettings(root, (settings) => {
+            settings.design = relative;
+          });
+          publish("project.changed", { project: root, files: [PROJECT_FILE] } satisfies ProjectChangedEvent);
+          return { text: `Main design document set to ${relative}.`, data: { root, design: relative } };
         },
       }),
       defineEntry({

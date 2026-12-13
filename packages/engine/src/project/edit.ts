@@ -3,6 +3,7 @@
 // `.ohmygame/trash/`, where it can be brought back for 7 days: the engine has no Electron to put it in the system's
 // trash, and a phone can undo it too. Opening in an editor is for the computer running the engine.
 import { onPath, openProgram, refreshUserPath } from "../core/process.ts";
+import { randomUUID } from "node:crypto";
 import { spawnSync } from "node:child_process";
 import { constants, existsSync } from "node:fs";
 import { copyFile, lstat, mkdir, readdir, readFile, realpath, rename, rm, stat, writeFile } from "node:fs/promises";
@@ -10,7 +11,8 @@ import path from "node:path";
 import { Type } from "typebox";
 import { defineEntry, type Entry } from "../core/entry.ts";
 import { EngineError } from "../core/errors.ts";
-import { PROJECT_FILE, projectRoot } from "./paths.ts";
+import { replaceFile } from "../core/stored.ts";
+import { changeSettings, PROJECT_FILE, projectRoot } from "./paths.ts";
 import { moveAssets, registerAsset, withCanvasLock } from "../canvas/store.ts";
 import { UPLOADS } from "../core/server.ts";
 import { assetKind, IMPORTED_MEDIA } from "./contents.ts";
@@ -31,10 +33,17 @@ export interface Deleted {
 
 const relativeOf = (root: string, file: string) => path.relative(root, file).split(path.sep).join("/");
 
+const MAX_WRITE_BYTES = 1024 * 1024;
+
 /**
  * `given` (relative to the project, forward or back slashes) as a full path inside `root`: not the project itself,
  * not outside it, not in .ohmygame or .git (but for generated media, when `media`), not ohmygame.json, and the folder it is in really inside (no symlink out).
  */
+export async function insideProjectFile(root: string, given: string, media = false): Promise<{ full: string; relative: string }> {
+  const full = await inside(root, given, media);
+  return { full, relative: relativeOf(root, full) };
+}
+
 async function inside(root: string, given: string, media = false): Promise<string> {
   const cleaned = given.trim().replace(/\\/g, "/").replace(/^\.\/+/, "").replace(/\/+$/, "");
   const full = path.resolve(root, cleaned);
@@ -175,6 +184,43 @@ export function fileEntries(): Entry[] {
       },
     }),
     defineEntry({
+      name: "file_write",
+      command: ["file", "write"],
+      agents: false,
+      summary: "Save UTF-8 text to a file in the project, refusing to overwrite a newer edit when --base is given",
+      description: "Writes text to a file inside the project (creating parent folders when needed), atomically. Refuses .ohmygame, .git, ohmygame.json, symlinks and directories. With --base (the text this edit started from), fails with conflict if the file on disk has changed meanwhile.",
+      risk: "write",
+      scope: "project",
+      positional: ["path"],
+      input: Type.Object({
+        path: Type.String({ minLength: 1, description: "The file, relative to the project, such as docs/design.md" }),
+        content: Type.String({ maxLength: MAX_WRITE_BYTES, description: "The file's full UTF-8 text" }),
+        base: Type.Optional(Type.String({ maxLength: MAX_WRITE_BYTES, description: "The text this edit started from; the save is refused with conflict if the file changed since" })),
+      }),
+      async run(input, context) {
+        const root = await projectRoot(context.cwd ?? process.cwd());
+        const full = await inside(root, input.path, false);
+        const relative = relativeOf(root, full);
+        const info = await lstat(full).catch(() => undefined);
+        if (info?.isSymbolicLink()) throw new EngineError("invalid_input", `${relative} is a symbolic link and isn't written from here.`);
+        if (info?.isDirectory()) throw new EngineError("invalid_input", `${relative} is a folder, not a file.`);
+        if (input.base !== undefined) {
+          const current = info ? await readFile(full, "utf8") : "";
+          if (current !== input.base) throw new EngineError("conflict", `${relative} changed since this edit began; read it again and change that.`);
+        }
+        await mkdir(path.dirname(full), { recursive: true });
+        const temporary = `${full}.${randomUUID()}.tmp`;
+        try {
+          await writeFile(temporary, input.content, { flag: "wx" });
+          await replaceFile(temporary, full);
+        } finally {
+          await rm(temporary, { force: true });
+        }
+        const bytes = Buffer.byteLength(input.content, "utf8");
+        return { text: `Saved ${relative}.`, data: { root, path: relative, bytes } };
+      },
+    }),
+    defineEntry({
       name: "file_rename",
       command: ["file", "rename"],
       agents: false,
@@ -198,8 +244,13 @@ export function fileEntries(): Entry[] {
         // Not over anything, not even a name that differs only in case on a case-insensitive disk.
         if (existsSync(to) && (await realpath(to)) !== (await realpath(from))) throw new EngineError("conflict", `${renamed} is already there; give another name.`);
         await rename(from, to);
-        // A picture on the canvas keeps showing under its new name.
+        // Media assets, canvas document/file nodes, and ohmygame.json's main design document follow the renamed path.
         await moveAssets(root, relative, renamed);
+        await changeSettings(root, (settings) => {
+          if (typeof settings.design !== "string") return;
+          const current = settings.design.trim().replace(/\\/g, "/").replace(/^\.\/+/, "").replace(/\/+$/, "");
+          if (current === relative || current.startsWith(`${relative}/`)) settings.design = renamed + current.slice(relative.length);
+        }).catch(() => {});
         return { text: `Renamed ${relative} to ${renamed}.`, data: { root, from: relative, path: renamed } };
       },
     }),

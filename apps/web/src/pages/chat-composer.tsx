@@ -75,8 +75,8 @@ export const focusLabel = (name: string, selected: number) => `${name}${selected
 /** Elements picked in the game, which go with the next message and leave with it. */
 /** What other panels put on the next message: the Design panel's document and quotes, the canvas's style Skill. */
 export interface Asks {
-  /** A canvas document the message carries whole. */
-  document?: { id: string; title: string };
+  /** A project document file the message carries whole. */
+  document?: { path: string; title: string };
   dropDocument: () => void;
   /** Text picked in a document, quoted into the box; a new `at` quotes again. */
   quote?: { text: string; at: number };
@@ -321,7 +321,7 @@ export function Composer({ state, busy, waiting = false, blocked, placeholder, f
       const elements = picks?.list ?? [];
       // Files go up first (PUT /v1/uploads); the message takes them from there.
       const files = await Promise.all(attached.map(async (each) => ({ path: await upload(each.file, each.file.name), name: each.file.name })));
-      await state.send(outgoing, await Promise.all(pictures.map((picture) => dataUrl(picture.file))), carried, elements, Boolean(savingSkill || saveSkillCommand), sendPlan, files, { ...(savingSkill === "style" ? { style: true } : {}), ...(asks?.document ? { document: asks.document.id } : {}) });
+      await state.send(outgoing, await Promise.all(pictures.map((picture) => dataUrl(picture.file))), carried, elements, Boolean(savingSkill || saveSkillCommand), sendPlan, files, { ...(savingSkill === "style" ? { style: true } : {}), ...(asks?.document ? { document: asks.document.path } : {}) });
       const targetKey = sendingKeyRef.current;
       unsent.delete(submittedKey);
       if (targetKey) unsent.delete(targetKey);

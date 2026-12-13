@@ -2104,7 +2104,6 @@ export default {
     textLabel: "Text: {{title}}",
     documentMissing: "This document's file is missing.",
     emptyDocument: "Empty document",
-    documentTitle: "Document title",
     documentMarkdown: "{{title}} Markdown",
     documentView: "View",
     editMarkdown: "Edit Markdown",
@@ -2176,8 +2175,12 @@ export default {
   designDoc: {
     label: "Design document",
     documents: "Documents",
+    agentDocs: "Agent notes",
     switchDocument: "Switch document ({{title}})",
     newDocument: "New document",
+    pickDocument: "Add document to canvas",
+    pickPlaceholder: "Filter Markdown files…",
+    openInDesign: "Open in Design panel",
     read: "Read",
     edit: "Edit",
     split: "Split",
@@ -2191,6 +2194,7 @@ export default {
     insertPicture: "Insert picture",
     askAgent: "Ask the agent to write one",
     actionFailed: "Could not complete this action.",
+    clearMain: "Unset main design document",
   },
   canvasDoc: {
     markdown: "Document Markdown",
