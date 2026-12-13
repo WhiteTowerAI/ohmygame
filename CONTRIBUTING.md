@@ -61,7 +61,7 @@ bun run dev --desktop  # the same in the desktop shell
 `bun run dev` builds the `omg` CLI (the first build takes a minute), starts the
 engine on the source and the web UI's dev server against it, and opens the page
 signed in; the page reloads as you edit it, and Ctrl-C stops both. Its data is
-in `omg-dev` in the system temp folder, kept between runs, never in your own
+in `~/.ohmygame-dev`, kept across restarts and reboots, never in your own
 `~/.ohmygame`; set `OMG_HOME` for another folder. Engine changes need a new
 run. To call the same engine from another terminal, set `OMG_HOME` to that
 folder and run `bun run omg <command>` (`bun run omg --help` lists every

@@ -347,6 +347,7 @@ describe("with the engine", () => {
       timeout: 30_000,
     });
     expect(attempt.status).toBe(1);
+    expect(attempt.stderr).toContain(`Home: ${home}`);
     expect(attempt.stderr).toContain("An engine is already running for this home");
     expect(pid()).toBe(original);
     expect(omg("status", "--no-start").code).toBe(0);
