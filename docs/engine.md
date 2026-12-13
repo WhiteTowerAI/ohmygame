@@ -12,7 +12,7 @@ plugins start, a local network address) and says how to fix what it lacks;
 keys taken out, to send with a problem report.
 
 From a checkout, `bun run dev` starts the engine on the source in a home of
-its own (`omg-dev` in the system temp folder, or `OMG_HOME`) and the web UI's
+its own (`~/.ohmygame-dev`, or `OMG_HOME`) and the web UI's
 dev server against it (`OMG_ENGINE_URL`), and opens the page signed in, with
 hot reload; `--desktop` opens it in the desktop shell, which shows the dev
 server (`OMG_DESKTOP_DEV_URL`) instead of the engine's page. Ctrl-C stops the

@@ -16,7 +16,8 @@ const { values } = parseArgs({ options: { desktop: { type: "boolean" } } });
 const repo = path.resolve(import.meta.dirname, "..");
 const exe = process.platform === "win32" ? ".exe" : "";
 const omg = path.join(repo, `crates/omg/target/debug/omg${exe}`);
-const home = path.resolve(process.env.OMG_HOME || path.join(os.tmpdir(), "omg-dev"));
+const configured = process.env.OMG_HOME?.trim();
+const home = path.resolve(configured ? configured.replace(/^~(?=$|[\\/])/, os.homedir()) : path.join(os.homedir(), ".ohmygame-dev"));
 mkdirSync(home, { recursive: true });
 const env = { ...process.env, OMG_HOME: home, OMG_KEYCHAIN: process.env.OMG_KEYCHAIN || "file", OMG_CLOUD_URL: process.env.OMG_CLOUD_URL || PRODUCTION_CLOUD };
 const say = (message: string) => process.stderr.write(`${message}\n`);
@@ -65,6 +66,7 @@ async function ready(child: ChildProcess, name: string): Promise<string> {
 process.on("SIGINT", () => void stop(0));
 process.on("SIGTERM", () => void stop(0));
 try {
+  say(`Home: ${home}`);
   say("Building omg");
   run("cargo", ["build", "-q", "--manifest-path", path.join(repo, "crates/omg/Cargo.toml")]);
 
