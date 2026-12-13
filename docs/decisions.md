@@ -242,6 +242,12 @@ Stored as `mainDocumentId` in `.ohmygame/canvas/index.json`. Agents receive only
 
 The legacy app stored canvas data in `<project>/canvas/`, leaking boards and design docs into static game uploads and colliding with games that had their own `canvas/` folder. Keeping it under `.ohmygame/canvas/` alongside media and chats excludes it from game shares and file trees while including it in project exports and per-turn chat undo checkpoints. Wire schemas match the legacy canvas format (boards, documents, tables, asset registry, generation records).
 
+### The image viewer edits selections in the original image coordinates (2026-12-12)
+
+The viewer in Assets and Canvas offers region tools when the engine lists their commands. Rectangles, brush strokes and eraser strokes use the same pixel coordinates at every display scale. Keeping the strokes until submission lets the user undo a mark without storing a full bitmap for each change. The viewer saves the results through the existing file placement flow. An empty selection requests automatic separation only in **Split into layers**.
+
+See [selecting an object for local erasure](assets/image-erase-light.webp) and [repainting a selection with a model](assets/image-repaint-dark.webp).
+
 ### Web canvas uses React Flow (2026-12-04)
 
 Carried over from the legacy editor; pan, zoom, edge routing, and multi-selection are not worth reimplementing from scratch.

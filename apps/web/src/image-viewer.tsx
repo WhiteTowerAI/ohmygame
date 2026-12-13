@@ -3,18 +3,25 @@
 // a grid, or run a tool on it (Remove background, a plugin's). A crop or grid is done by the engine (`omg image
 // crop|grid`), as new PNGs beside the picture; the caller gets their paths, a tool's files too. Only PNG and JPEG can be
 // cut, as the engine reads those.
-import { type PointerEvent, type ReactNode, useState } from "react";
+import { type PointerEvent, type ReactNode, useEffect, useState } from "react";
 import { copyText } from "./clipboard.ts";
 import { download } from "./download.ts";
 import { fileUrl, projectClient } from "./engine.ts";
+import { ImageRegion, type Stroke } from "./image-region.tsx";
 import { type MediaTool, runTool } from "./media-tools.ts";
-import { Copy, Download, LayoutGrid, MoreHorizontal, Scissors, Spinner, WandSparkles } from "./icons.ts";
+import { Copy, Download, Layers3, LayoutGrid, MoreHorizontal, Pencil, Scissors, Spinner, Trash2, Undo2, WandSparkles } from "./icons.ts";
 import { t } from "./i18n.ts";
-import { Button, Dialog, DropdownMenu, IconButton, Input, type MenuEntry, PIXEL_ART, Select, useToast } from "./ui/index.ts";
+import { Button, Dialog, DropdownMenu, IconButton, Input, type MenuEntry, PIXEL_ART, SegmentedControl, Select, Slider, useToast } from "./ui/index.ts";
 
 type Area = { left: number; top: number; width: number; height: number };
 type Point = { x: number; y: number };
-type Mode = "view" | "crop" | "grid";
+const REGION_TOOLS = [
+  { mode: "repaint", icon: WandSparkles },
+  { mode: "erase", icon: Pencil },
+  { mode: "layers", icon: Layers3 },
+] as const;
+type RegionMode = (typeof REGION_TOOLS)[number]["mode"];
+type Mode = "view" | "crop" | "grid" | RegionMode;
 
 const clamp = (value: number, min: number, max: number) => Math.max(min, Math.min(max, value));
 const HANDLES = ["nw", "n", "ne", "e", "se", "s", "sw", "w"] as const;
@@ -52,7 +59,29 @@ export function ImageDialog({ root, path, editable = true, tools = [], details, 
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string>();
   const [drag, setDrag] = useState<{ start: Point; area: Area; handle: string }>();
+  const [regions, setRegions] = useState<RegionMode[]>([]);
+  const [strokes, setStrokes] = useState<Stroke[]>([]);
+  const [tool, setTool] = useState<Stroke["tool"]>("brush");
+  const [diameter, setDiameter] = useState(1);
   const canCopy = window.isSecureContext && typeof ClipboardItem !== "undefined";
+  const canCrop = croppable(path);
+  const editing = mode !== "view" && mode !== "crop" && mode !== "grid";
+  const tooLarge = size.width * size.height > 16 * 1024 * 1024;
+  const maxDiameter = Math.min(1024, Math.max(size.width, size.height));
+  useEffect(() => {
+    if (!editable || !canCrop) return;
+    let current = true;
+    void projectClient(root).catalog().then((catalog) => {
+      if (current) setRegions(REGION_TOOLS.flatMap(({ mode }) => catalog.entries.some((entry) => entry.name === `image_${mode}`) ? [mode] : []));
+    }, () => {});
+    return () => { current = false; };
+  }, [root, editable, canCrop]);
+
+  const select = (next: Stroke[]) => {
+    if (!next.length && tool === "erase") setTool("brush");
+    setStrokes(next);
+    setError(undefined);
+  };
 
   const copy = async () => {
     try {
@@ -136,6 +165,13 @@ export function ImageDialog({ root, path, editable = true, tools = [], details, 
       return data.files ?? (data.file ? [data.file] : []);
     });
 
+  const edit = (options?: { model: string; prompt: string }) =>
+    make(async () => {
+      const region = strokes.length ? { region: { ...size, strokes } } : {};
+      const result = await projectClient(root).run(`image_${mode}`, { file: path, ...region, ...options }, { yes: true });
+      return result.files ?? [];
+    });
+
   const start = (next: Mode) => {
     setMode(next);
     setError(undefined);
@@ -143,16 +179,25 @@ export function ImageDialog({ root, path, editable = true, tools = [], details, 
     setCustom(false);
     setGrid({ columns: 2, rows: 2 });
     setArea({ left: 0, top: 0, ...size });
+    setTool("brush");
+    setDiameter(clamp(Math.round(Math.min(size.width, size.height) / 15), 1, 1024));
+    setStrokes([]);
   };
   const pieces = grid.columns * grid.rows;
   const count = (value: string) => clamp(Math.round(Number(value)) || 1, 1, MAX_PIECES);
-  const canCrop = croppable(path);
   const toolItems: MenuEntry[] = editable
     ? [
         ...(canCrop
           ? [
               { label: t("imageViewer.crop"), icon: <Scissors size="sm" />, onSelect: () => start("crop") },
               { label: t("imageViewer.grid"), icon: <LayoutGrid size="sm" />, onSelect: () => start("grid") },
+              ...REGION_TOOLS.filter(({ mode }) => regions.includes(mode)).map(({ mode, icon: Icon }) => ({
+                label: t(`imageViewer.${mode}`),
+                icon: <Icon size="sm" />,
+                disabled: tooLarge,
+                description: tooLarge ? t("imageViewer.regionTooLarge") : undefined,
+                onSelect: () => start(mode),
+              })),
             ]
           : []),
         ...(canCrop && tools.length ? ["separator" as const] : []),
@@ -166,7 +211,7 @@ export function ImageDialog({ root, path, editable = true, tools = [], details, 
 
   return (
     <Dialog open size="lg" title={name} onClose={() => !busy && onClose()} className="image-viewer-dialog">
-      <div className="image-viewer">
+      <div className={`image-viewer${editing ? " is-editing" : ""}`}>
         <div className="image-viewer-stage">
           <div
             className={`image-viewer-picture${size.width && Math.max(size.width, size.height) <= PIXEL_ART ? " is-pixelated" : ""}`}
@@ -174,6 +219,7 @@ export function ImageDialog({ root, path, editable = true, tools = [], details, 
             style={size.width ? { aspectRatio: `${size.width} / ${size.height}`, width: `min(100%, calc(var(--image-viewer-height) * ${size.width / size.height}))` } : undefined}
           >
             <img src={url} alt={name} draggable={false} onLoad={(event) => setSize({ width: event.currentTarget.naturalWidth, height: event.currentTarget.naturalHeight })} />
+            {editing && <ImageRegion {...size} strokes={strokes} onChange={select} tool={tool} size={diameter} disabled={busy} label={t("imageViewer.selection")} />}
             {mode === "crop" && size.width > 0 && (
               <svg
                 className="image-crop"
@@ -221,12 +267,39 @@ export function ImageDialog({ root, path, editable = true, tools = [], details, 
             )}
           </div>
         </div>
+        {editing && (
+          <fieldset className="image-region-tools" disabled={busy}>
+            <SegmentedControl<Stroke["tool"]>
+              label={t("imageViewer.selection")}
+              value={tool}
+              onChange={setTool}
+              options={[
+                { value: "brush", label: t("imageViewer.brush") },
+                { value: "rect", label: t("imageViewer.rectangle") },
+                { value: "erase", label: t("imageViewer.eraser"), disabled: !strokes.length },
+              ]}
+            />
+            {tool !== "rect" && (
+              <Slider label={t("imageViewer.diameter")} value={diameter} min={1} max={maxDiameter} onChange={setDiameter} format={(value) => `${value}px`} />
+            )}
+            <span className="image-viewer-spacer" />
+            <IconButton label={t("imageViewer.undo")} disabled={!strokes.length} onClick={() => select(strokes.slice(0, -1))}>
+              <Undo2 size="sm" />
+            </IconButton>
+            <IconButton label={t("imageViewer.clear")} disabled={!strokes.length} onClick={() => select([])}>
+              <Trash2 size="sm" />
+            </IconButton>
+          </fieldset>
+        )}
         {error && (
           <p className="image-viewer-error" role="alert">
             {error}
           </p>
         )}
         <div className="image-viewer-footer">
+          {editing && (
+            <RegionActions root={root} mode={mode} selected={!!strokes.length} busy={busy} onCancel={() => start("view")} onSave={edit} />
+          )}
           {mode === "view" && (
             <>
               <span className="image-viewer-size">{size.width > 0 && `${size.width} × ${size.height}`}</span>
@@ -309,6 +382,65 @@ export function ImageDialog({ root, path, editable = true, tools = [], details, 
         {mode === "view" && details}
       </div>
     </Dialog>
+  );
+}
+
+type ImageModel = { name: string; label?: string; maxImages?: number; default?: boolean };
+
+function RegionActions({ root, mode, selected, busy, onCancel, onSave }: {
+  root: string;
+  mode: RegionMode;
+  selected: boolean;
+  busy: boolean;
+  onCancel: () => void;
+  onSave: (options?: { model: string; prompt: string }) => Promise<void>;
+}) {
+  const [prompt, setPrompt] = useState("");
+  const [model, setModel] = useState("");
+  const [models, setModels] = useState<ImageModel[] | "failed">();
+  useEffect(() => {
+    if (mode !== "repaint") return;
+    let current = true;
+    void projectClient(root).run("models", { media: "image" }).then((result) => {
+      if (!current) return;
+      const list = (result.data as { media: { models: ImageModel[]; off?: boolean }[] }).media[0];
+      const available = list?.models.filter((item) => item.maxImages !== 0) ?? [];
+      setModels(available);
+      if (!list?.off) setModel(available.find((item) => item.default)?.name ?? "");
+    }, () => { if (current) setModels("failed"); });
+    return () => { current = false; };
+  }, [mode, root]);
+  const ready = (selected || mode === "layers") && (mode !== "repaint" || (model && prompt.trim()));
+  const label = t(`imageViewer.${mode}`);
+  return (
+    <>
+      <p className="image-region-hint">
+        {mode === "layers" && selected ? t("imageViewer.splitSelection") : t(`imageViewer.${mode}Hint`)}
+      </p>
+      {mode === "repaint" && (
+        <>
+          <Input className="image-region-prompt" aria-label={t("canvas.promptEditor")} placeholder={t("imageViewer.repaintPrompt")} value={prompt} disabled={busy} onChange={(event) => setPrompt(event.target.value)} />
+          {Array.isArray(models) && models.length ? (
+            <Select
+              label={t("canvas.model")}
+              placeholder={t("imageViewer.chooseModel")}
+              value={model}
+              onChange={setModel}
+              disabled={busy}
+              options={models.map((item) => ({ value: item.name, label: item.label ?? item.name }))}
+            />
+          ) : (
+            <span className="image-viewer-size" role="status">
+              {models === "failed" ? t("canvas.modelsFailed") : !models ? t("canvas.loadingModels") : t("imageViewer.noEditModel")}
+            </span>
+          )}
+        </>
+      )}
+      <Button disabled={busy} onClick={onCancel}>{t("common.cancel")}</Button>
+      <Button variant="primary" disabled={busy || !ready} icon={busy ? <Spinner size="sm" /> : undefined} onClick={() => void onSave(mode === "repaint" ? { model, prompt: prompt.trim() } : undefined)}>
+        {label}
+      </Button>
+    </>
   );
 }
 

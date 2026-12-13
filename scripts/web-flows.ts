@@ -1715,7 +1715,7 @@ try {
   await page.fill(".assets-search input", "slow1500");
   await page.locator(".assets .ui-media").first().click();
   await page.waitForSelector(".ui-dialog .asset-facts:has-text('slime, slow1500')");
-  await page.waitForSelector(".ui-dialog button:has-text('Crop')");
+  await page.getByRole("button", { name: "Image tools" }).waitFor();
   await page.waitForTimeout(300);
   await page.screenshot({ path: path.join(out, "asset-details.png") });
   await page.emulateMedia({ colorScheme: "dark" });
@@ -1864,8 +1864,12 @@ try {
       await sheetNode.locator("button[aria-label^='Open']").click();
       await page.waitForSelector(".ui-dialog .image-viewer-size:has-text('96 × 64')");
     };
+    const imageTool = async (name: string) => {
+      await page.getByRole("button", { name: "Image tools" }).click();
+      await page.getByRole("menuitem", { name, exact: true }).click();
+    };
     await openSheet();
-    await page.getByRole("button", { name: "Crop", exact: true }).click();
+    await imageTool("Crop");
     const box = (await page.locator(".ui-dialog .image-crop").boundingBox())!;
     await page.mouse.move(box.x + box.width * 0.25, box.y + box.height * 0.25);
     await page.mouse.down();
@@ -1885,7 +1889,7 @@ try {
     if (crop.readUInt32BE(16) !== 48 || crop.readUInt32BE(20) !== 32) throw new Error(`The crop is ${crop.readUInt32BE(16)}×${crop.readUInt32BE(20)}, not 48×32`);
 
     await openSheet();
-    await page.getByRole("button", { name: "Grid split" }).click();
+    await imageTool("Grid split");
     await page.waitForSelector(".ui-dialog .image-grid-lines line", { state: "attached" });
     await page.waitForTimeout(300);
     await page.screenshot({ path: path.join(out, "image-grid.png") });
@@ -1911,13 +1915,41 @@ try {
     const spriteNode = page.locator(".canvas-media-node", { has: page.locator("img[src*='sprite.png']") }).first();
     await spriteNode.waitFor();
     await spriteNode.locator("button[aria-label^='Open']").click();
-    await page.getByRole("button", { name: "Remove background" }).click();
+    await imageTool("Remove background");
     await page.waitForFunction(`document.querySelectorAll(".canvas-media-node img").length === ${before + 7}`, undefined, { timeout: 30_000 });
     if (!existsSync(path.join(work, "my-game-2/sprite-cutout.png"))) throw new Error("Remove background wrote no sprite-cutout.png");
     await spriteNode.click({ button: "right" });
     await page.click("[role=menuitem]:has-text('Remove background')");
     await page.waitForFunction(`document.querySelectorAll(".canvas-media-node img").length === ${before + 8}`, undefined, { timeout: 30_000 });
     step("Canvas: a picture opens full size, copies and downloads; a crop, a grid split and Remove background (in the viewer and on the node menu) are saved beside it as PNGs and nodes (light, dark, phone)");
+
+    // The viewer runs the region tools when the connected engine has them.
+    if (omg(["image", "--help"]).includes("image erase")) {
+      await spriteNode.locator("button[aria-label^='Open']").click();
+      await imageTool("Erase object");
+      const apply = page.getByRole("button", { name: "Erase object", exact: true });
+      if (await apply.isEnabled()) throw new Error("Erase is enabled without a selection");
+      const area = (await page.locator(".ui-dialog .image-region").boundingBox())!;
+      await page.getByRole("radio", { name: "Rectangle" }).click();
+      await page.mouse.move(area.x + area.width / 8, area.y + area.height / 8);
+      await page.mouse.down();
+      await page.mouse.move(area.x + area.width * 7 / 8, area.y + area.height * 7 / 8);
+      await page.mouse.up();
+      await page.getByRole("radio", { name: "Eraser" }).click();
+      await page.mouse.click(area.x + area.width / 3, area.y + area.height / 3);
+      await page.getByRole("button", { name: "Undo last stroke" }).click();
+      await page.screenshot({ path: path.join(out, "image-region.png") });
+      await apply.click();
+      await page.waitForFunction(`document.querySelectorAll(".canvas-media-node img").length === ${before + 9}`);
+      const second = path.join(work, "my-game-2");
+      if (!existsSync(path.join(second, "sprite-erased.png"))) throw new Error("Erase did not save a new copy");
+      await spriteNode.locator("button[aria-label^='Open']").click();
+      await imageTool("Split into layers");
+      await page.getByRole("button", { name: "Split into layers" }).click();
+      await page.waitForFunction(`document.querySelectorAll(".canvas-media-node img").length === ${before + 11}`);
+      for (const suffix of ["layer-1", "background"]) if (!existsSync(path.join(second, `sprite-${suffix}.png`))) throw new Error(`Missing ${suffix} layer`);
+      step("Canvas: selecting, undoing, erasing and separating a sprite add new pictures beside their sources");
+    }
   }
 
   {
