@@ -516,7 +516,7 @@ export function chatModule(options: ChatOptions): EngineModule {
         command: ["chat", "models"],
         agents: false,
         summary: "List the models a chat's agent offers",
-        description: "Asks the agent's own program (no model request, so no cost). Pass one to `omg chat start --model` or `omg chat send --model`, and one of its effort levels to `omg chat send --effort`.",
+        description: "Asks the agent's own program (no model request, so no cost). Pass one to `omg chat start --model` or `omg chat send --model`, one of its effort levels to `omg chat send --effort`, and one of its speed tiers to `omg chat send --speed`.",
         risk: "read",
         scope: "global",
         experimental: true,
@@ -533,7 +533,14 @@ export function chatModule(options: ChatOptions): EngineModule {
             if (cause instanceof EngineError) throw cause;
             throw new EngineError("unavailable", cause instanceof Error ? cause.message : String(cause));
           }
-          const text = models.length ? models.map((model) => `${model.id.padEnd(16)}  ${model.title}${model.default ? " (default)" : ""}${model.description ? `: ${model.description}` : ""}${model.efforts ? ` · effort ${model.efforts.map((level) => (level === model.defaultEffort ? `${level} (default)` : level)).join(", ")}` : ""}`).join("\n") : `${titleOf(agent)} lists no models.`;
+          const text = models.length
+            ? models
+                .map(
+                  (model) =>
+                    `${model.id.padEnd(16)}  ${model.title}${model.default ? " (default)" : ""}${model.description ? `: ${model.description}` : ""}${model.efforts ? ` · effort ${model.efforts.map((level) => (level === model.defaultEffort ? `${level} (default)` : level)).join(", ")}` : ""}${model.speeds?.length ? ` · speed ${model.speeds.map((tier) => (tier.id === model.defaultSpeed ? `${tier.id} (default)` : tier.id)).join(", ")}` : ""}`,
+                )
+                .join("\n")
+            : `${titleOf(agent)} lists no models.`;
           return { text, data: { agent, models } };
         },
       }),
@@ -641,6 +648,7 @@ export function chatModule(options: ChatOptions): EngineModule {
           plan: Type.Optional(Type.Boolean({ description: "Plan mode (Claude Code and Codex): the agent reads and plans, changes nothing, and proposes a plan; send again without it to have the plan carried out" })),
           mode: Type.Optional(Type.Union([Type.Literal("ask"), Type.Literal("accept-edits"), Type.Literal("auto"), Type.Literal("bypass")], { description: "Permission mode for this chat: ask, accept-edits, auto, or bypass" })),
           effort: Type.Optional(Type.String({ pattern: "^[a-z]{1,20}$", description: "How hard the model thinks: one of its levels (see `omg chat models`), or `default` for the agent's own; kept for the chat's later messages until the model changes" })),
+          speed: Type.Optional(Type.String({ pattern: "^[a-zA-Z0-9_-]{1,32}$", description: "Speed tier for the model: one of its `speeds` (see `omg chat models`, e.g. `priority`, `ultrafast`, `fast`), `standard` for normal speed, or `default` for the agent's own; kept until the model changes" })),
         }),
         async run(input, call) {
           const root = await project(call.cwd);
@@ -649,12 +657,16 @@ export function chatModule(options: ChatOptions): EngineModule {
           // Another agent for this chat: its models and levels are its own, from where the chat left it if it had it.
           const switching = found && input.agent && input.agent !== found.meta.agent ? input.agent : undefined;
           if (input.plan && !(named && chats.drivers[named]?.plans)) throw new EngineError("invalid_input", `${named ? titleOf(named) : "This agent"} has no plan mode; Claude Code and Codex do.`);
-          if (named && input.effort && input.effort !== "default") {
-            // Checked against the model's own levels when the agent lists them; when it can't, the agent itself says.
+          const checkEffort = Boolean(named && input.effort && input.effort !== "default");
+          const checkSpeed = Boolean(named && input.speed && input.speed !== "default" && input.speed !== "standard");
+          if (checkEffort || checkSpeed) {
+            // Checked against the model's own capabilities when the agent lists them; when it can't, the agent itself says.
             const model = input.model ?? (switching ? found?.meta.others?.[switching]?.model : found?.meta.model) ?? undefined;
-            const offered = (await Promise.resolve(named).then((agent) => chats.models(agent)).catch((): ChatModel[] => [])).find((each) => (model ? each.id === model : each.default));
-            if (offered && !offered.efforts?.includes(input.effort))
+            const offered = (await Promise.resolve(named!).then((agent) => chats.models(agent)).catch((): ChatModel[] => [])).find((each) => (model ? each.id === model : each.default));
+            if (checkEffort && offered && !offered.efforts?.includes(input.effort!))
               throw new EngineError("invalid_input", offered.efforts ? `${offered.title} thinks at ${offered.efforts.join(", ")}, or "default"; not ${input.effort}.` : `${offered.title} has no effort levels to choose from.`, { next: "omg chat models" });
+            if (checkSpeed && offered && !offered.speeds?.some((tier) => tier.id === input.speed))
+              throw new EngineError("invalid_input", offered.speeds?.length ? `${offered.title} offers speed ${offered.speeds.map((tier) => tier.id).join(", ")}, "standard", or "default"; not ${input.speed}.` : `${offered.title} has no speed tiers to choose from.`, { next: "omg chat models" });
           }
           const chat = found ?? chats.start(root, input.agent, "", input.model, undefined, input.mode as ChatPermissionMode | undefined);
           if (found && input.mode) chats.setMode(chat, input.mode as ChatPermissionMode);
@@ -667,7 +679,7 @@ export function chatModule(options: ChatOptions): EngineModule {
             const sent = input.document ? await documentContext(root, input.document) : undefined;
             const mentioned = mentionContext(input.text, call.home, root, catalog.document().entries, chat.meta.panel);
             const context = (await designContext(chat)) + mentioned + (sent?.context ?? "") + (canvas?.context ?? "") + (picked?.context ?? "") + (input.skill ? SAVE_SKILL + (input.style ? SAVE_STYLE : "") : "");
-            const outgoing: Outgoing = { text: input.text, ...(switching ? { agent: switching } : {}), images, ...(files.length ? { files } : {}), ...(input.model ? { model: input.model } : {}), ...(input.effort ? { effort: input.effort } : {}), ...(context ? { context } : {}), ...(canvas ? { canvas: canvas.canvas } : {}), ...(picked ? { elements: picked.elements } : {}), ...(input.skill ? { skill: true } : {}), ...(input.style ? { style: true } : {}), ...(sent ? { document: sent.title } : {}), ...(input.plan ? { plan: true } : {}) };
+            const outgoing: Outgoing = { text: input.text, ...(switching ? { agent: switching } : {}), images, ...(files.length ? { files } : {}), ...(input.model ? { model: input.model } : {}), ...(input.effort ? { effort: input.effort } : {}), ...(input.speed ? { speed: input.speed } : {}), ...(context ? { context } : {}), ...(canvas ? { canvas: canvas.canvas } : {}), ...(picked ? { elements: picked.elements } : {}), ...(input.skill ? { skill: true } : {}), ...(input.style ? { style: true } : {}), ...(sent ? { document: sent.title } : {}), ...(input.plan ? { plan: true } : {}) };
             return outgoing;
           };
           const turn = await chats.prepareAndSend(chat, prepare, (message) => call.progress(message), call.signal);

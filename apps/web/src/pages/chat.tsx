@@ -16,7 +16,7 @@ import { Alert, Button, Empty, IconButton, Loading } from "../ui/index.ts";
 import { scrollMotion } from "../ui/motion.ts";
 import type { CanvasFocus } from "./canvas.tsx";
 import { ChatHistory } from "./chat-history.tsx";
-import { lastModel, pickerModels, useAgentModels, type PickerModel } from "./model-picker.tsx";
+import { lastModel, pickerModels, useAgentModels, validSpeed, type PickerModel } from "./model-picker.tsx";
 import { Event, Thread, Question, Questions } from "./chat-thread.tsx";
 import { useTextPick } from "./text-pick.tsx";
 import { type Picks, type Asks, Composer } from "./chat-composer.tsx";
@@ -105,7 +105,7 @@ export function useChat(client: EngineClient, root: string, { fresh = false, ini
    * it is; effort "default": the agent's own.
    */
   /** A model chosen in the menu for the next message; `agent`: another agent's, which the chat moves to with it. */
-  const [picked, setPicked] = useState<{ chat?: string; agent?: string; model?: string; effort?: string }>();
+  const [picked, setPicked] = useState<{ chat?: string; agent?: string; model?: string; effort?: string; speed?: string }>();
   const { models, load: loadLists } = useAgentModels(client);
   const [commands, setCommands] = useState<Record<string, ChatCommand[] | "loading" | "failed">>({});
   /** Each agent's subscription windows, asked when the model menu opens (the engine asks its program once a minute). */
@@ -358,14 +358,15 @@ export function useChat(client: EngineClient, root: string, { fresh = false, ini
   // A new chat's agent is the one set for new chats; it starts on that agent's model chosen last, as the old app's did.
   const usual = ready.find((candidate) => candidate.default)?.name ?? ready[0]?.name ?? agents[0]?.name;
   const last = useMemo(() => (current || newAgent ? undefined : lastModel(usual)), [current, newAgent, usual, picked]);
-  const mine = picked && picked.chat === current ? picked : last && { agent: last.agent, model: last.id, effort: last.effort };
+  const mine = picked && picked.chat === current ? picked : last && { agent: last.agent, model: last.id, effort: last.effort, speed: last.speed };
   // Another agent's model chosen in a chat: the chat moves to it with the next message.
   const moving = chat && mine?.agent && mine.agent !== chat.agent ? mine.agent : undefined;
   const agent = moving ?? chat?.agent ?? newAgent ?? usual;
   const agentTitle = agents.find((candidate) => candidate.name === agent)?.title ?? agent ?? "the agent";
   const model = mine?.model ?? (moving ? undefined : chat?.model);
-  // Another model starts at its own effort, as the engine does it.
+  // Another model starts at its own effort and speed, as the engine does it.
   const effort = mine?.effort !== undefined ? (mine.effort === "default" ? undefined : mine.effort) : mine?.model && mine.model !== chat?.model ? undefined : chat?.effort;
+  const speed = mine?.speed !== undefined ? (mine.speed === "default" ? undefined : mine.speed) : mine?.model && mine.model !== chat?.model ? undefined : chat?.speed;
 
   // Listing starts the agent's program, so it waits until the menu is opened; the engine keeps the list a while. Every
   // ready agent's models are offered, so choosing one chooses its agent; in a chat, its own agent's come first.
@@ -392,6 +393,7 @@ export function useChat(client: EngineClient, root: string, { fresh = false, ini
   const ownModels = agent ? models[agent] : undefined;
   const ownList = Array.isArray(ownModels) ? ownModels : [];
   const shownModel = ownList.find((option) => option.id === model) ?? (model ? undefined : ownList.find((option) => option.default));
+  const shownSpeed = validSpeed(shownModel, speed);
   // Until the list is asked for (the menu opens), the chat's model by its id, or its agent on its default, as the
   // new-game dialog shows it: nothing is loading yet.
   const pickerValue = picker.models?.find((option) => option.agent === agent && option.id === shownModel?.id) ?? (agent ? { agent, id: model ?? "", title: model ?? agentTitle, group: agent, groupName: agentTitle } : undefined);
@@ -459,8 +461,9 @@ export function useChat(client: EngineClient, root: string, { fresh = false, ini
       // A model changed in the menu goes with the message, with its agent when that is another; the chat keeps them.
       const change = model && (moving || model !== chats?.find((candidate) => candidate.id === id)?.model) ? model : undefined;
       const level = mine?.effort;
+      const tier = mine?.speed === "default" ? "default" : validSpeed(shownModel, mine?.speed);
       // Its reply comes through the event stream; the job runs until the turn ends.
-      const response = await client.call("chat_send", { text, chat: id, ...(images.length ? { images } : {}), ...(files.length ? { files: files.map((file) => file.path), names: files.map((file) => file.name) } : {}), ...(moving ? { agent: moving } : {}), ...(change ? { model: change } : {}), ...(level ? { effort: level } : {}), ...(focus ? { board: focus.board, nodes: focus.nodes } : {}), ...(elements.length ? { elements } : {}), ...(skill ? { skill: true } : {}), ...(skill && extra.style ? { style: true } : {}), ...(extra.document ? { document: extra.document } : {}), ...(plan ? { plan: true } : {}) }, { wait: 0 });
+      const response = await client.call("chat_send", { text, chat: id, ...(images.length ? { images } : {}), ...(files.length ? { files: files.map((file) => file.path), names: files.map((file) => file.name) } : {}), ...(moving ? { agent: moving } : {}), ...(change ? { model: change } : {}), ...(level ? { effort: level } : {}), ...(tier ? { speed: tier } : {}), ...(focus ? { board: focus.board, nodes: focus.nodes } : {}), ...(elements.length ? { elements } : {}), ...(skill ? { skill: true } : {}), ...(skill && extra.style ? { style: true } : {}), ...(extra.document ? { document: extra.document } : {}), ...(plan ? { plan: true } : {}) }, { wait: 0 });
       if (!response.ok) {
         if ("error" in response) throw new EngineCallError(response.error);
         throw new Error("Could not send the message.");
@@ -470,7 +473,7 @@ export function useChat(client: EngineClient, root: string, { fresh = false, ini
         if (response.job.status === "failed" || failedJobs.current.delete(jobId)) reportJobFailure(jobId);
         else pendingJobs.current.add(jobId);
       }
-      if (change || level || moving) setChats((list) => list?.map((candidate) => (candidate.id === id ? { ...candidate, ...(moving ? { agent: moving } : {}), ...(change ? { model: change } : {}), ...(effort ? { effort } : { effort: undefined }) } : candidate)));
+      if (change || level || tier || moving) setChats((list) => list?.map((candidate) => (candidate.id === id ? { ...candidate, ...(moving ? { agent: moving } : {}), ...(change ? { model: change } : {}), ...(effort ? { effort } : { effort: undefined }), ...(shownSpeed ? { speed: shownSpeed } : { speed: undefined }) } : candidate)));
       setPicked(undefined);
       setSentCount((count) => count + 1);
     } catch (cause) {
@@ -547,15 +550,24 @@ export function useChat(client: EngineClient, root: string, { fresh = false, ini
     mentions,
     loadMentions,
     chooseModel: (id: string) => setPicked({ chat: current, model: id }),
-    /** A model from the picker, of this agent or (in a new chat) another, at the level it was last used at. */
-    pick: (option: PickerModel, level?: string) => {
+    /** A model from the picker, of this agent or (in a new chat) another, at the level and speed it was last used at. */
+    pick: (option: PickerModel, level?: string, chosenSpeed?: string) => {
       if (!chat) setNewAgent(option.agent);
       const other = chat && option.agent !== chat.agent ? { agent: option.agent } : {};
-      setPicked({ chat: current, ...other, model: option.id, ...(level ? { effort: level === option.defaultEffort ? "default" : level } : {}) });
+      setPicked({
+        chat: current,
+        ...other,
+        model: option.id,
+        ...(level ? { effort: level === option.defaultEffort ? "default" : level } : {}),
+        ...(chosenSpeed ? { speed: chosenSpeed === option.defaultSpeed ? "default" : chosenSpeed } : {}),
+      });
     },
     /** How hard the model thinks: one of its `efforts`, or "default" for the agent's own. */
     effort,
-    chooseEffort: (level: string) => setPicked({ chat: current, ...(mine?.agent ? { agent: mine.agent } : {}), ...(mine?.model ? { model: mine.model } : {}), effort: level }),
+    chooseEffort: (level: string) => setPicked({ chat: current, ...(mine?.agent ? { agent: mine.agent } : {}), ...(mine?.model ? { model: mine.model } : {}), ...(mine?.speed ? { speed: mine.speed } : {}), effort: level }),
+    /** Speed tier for the model: one of its `speeds`, "standard", or undefined for the agent's own. */
+    speed: shownSpeed,
+    chooseSpeed: (tier: string) => setPicked({ chat: current, ...(mine?.agent ? { agent: mine.agent } : {}), ...(mine?.model ? { model: mine.model } : {}), ...(mine?.effort ? { effort: mine.effort } : {}), speed: tier }),
     items,
     loadingChat,
     quote,

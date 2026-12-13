@@ -71,6 +71,8 @@ export interface UserMessage {
   plan?: boolean;
   /** How hard the model thinks for this turn and later ones, one of the model's `efforts`; the agent's own when absent. */
   effort?: string;
+  /** Speed tier for this turn and later ones (one of the model's `speeds`, or `"standard"`); the agent's own when absent. */
+  speed?: string;
   /** Permission mode for this turn and later ones; absent keeps the session's current mode. */
   permission?: ChatPermissionMode;
 }

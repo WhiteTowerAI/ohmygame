@@ -6,13 +6,13 @@
 import { type KeyboardEvent, type ReactNode, useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import type { EngineClient } from "@omg/client";
-import type { ChatModel } from "@omg/protocol";
+import type { ChatModel, ChatModelSpeed } from "@omg/protocol";
 import { navigate } from "../app.tsx";
 import { t } from "../i18n.ts";
 import { isComposing } from "../keys.ts";
-import { Check, ChevronDown, ChevronLeft, ChevronRight, Plug, Search, Settings } from "../icons.ts";
+import { Bolt, BoltBold, Check, ChevronDown, ChevronLeft, ChevronRight, Plug, Search, Settings } from "../icons.ts";
 import { PROVIDER_ICONS } from "../providers/icons.ts";
-import { Button, SegmentedControl } from "../ui/index.ts";
+import { Button, IconButton, SegmentedControl } from "../ui/index.ts";
 import { keepChoice } from "../choices.ts";
 
 /** A model as the picker lists it: which agent runs it, and the group it is listed under. */
@@ -25,6 +25,8 @@ export interface PickerModel {
   groupName: string;
   efforts?: string[];
   defaultEffort?: string;
+  speeds?: ChatModelSpeed[];
+  defaultSpeed?: string;
 }
 
 /** What Pi's ids start with, by the names the companies go by. */
@@ -56,6 +58,8 @@ export function pickerModels(agent: { name: string; title: string }, models: rea
       groupName: company ? (COMPANIES[company] ?? company) : agent.title,
       ...(model.efforts ? { efforts: model.efforts } : {}),
       ...(model.defaultEffort ? { defaultEffort: model.defaultEffort } : {}),
+      ...(model.speeds?.length ? { speeds: model.speeds } : {}),
+      ...(model.defaultSpeed ? { defaultSpeed: model.defaultSpeed } : {}),
     };
   });
 }
@@ -65,6 +69,24 @@ const EFFORT_LABELS = new Set(["off", "minimal", "low", "medium", "high", "xhigh
 /** An effort level in the page's language; one it doesn't know, as the agent says it. */
 export function effortLabel(level: string): string {
   return EFFORT_LABELS.has(level) ? t(`effort.${level}`) : level;
+}
+
+/** A speed tier's display label in the page's language; unknown tiers keep the agent's own name. */
+function speedLabel(tier: ChatModelSpeed): string {
+  const id = tier.id.toLowerCase();
+  const label = tier.label.toLowerCase();
+  if (id === "priority" || id === "fast" || label === "fast") return t("modelSelector.fast");
+  if (id === "ultrafast" || id === "ultra_fast" || id === "ultra-fast" || label === "ultra fast") return t("modelSelector.ultraFast");
+  return tier.label;
+}
+
+const isUltraSpeed = (id: string) => /ultra/i.test(id);
+
+/** Returns `speed` only when `model` still accepts it (`"standard"` overrides a fast default). */
+export function validSpeed(model: Pick<ChatModel, "speeds" | "defaultSpeed"> | undefined, speed: string | undefined): string | undefined {
+  if (!speed || !model) return speed;
+  if (speed === "standard") return model.defaultSpeed ? "standard" : undefined;
+  return model.speeds?.some((tier) => tier.id === speed) ? speed : undefined;
 }
 
 /** A group's logo, or its first letter for one without. */
@@ -87,6 +109,7 @@ export interface Recent {
   agent: string;
   id: string;
   effort?: string;
+  speed?: string;
 }
 
 function loadRecents(): Recent[] {
@@ -190,24 +213,28 @@ export function ModelPicker({
   failed = false,
   value,
   effort,
+  speed,
   placement = "above",
   disabled = false,
   extra,
   onOpen,
   onPick,
   onEffort,
+  onSpeed,
 }: {
   models: PickerModel[] | undefined;
   failed?: boolean;
   value: PickerModel | undefined;
   effort: string | undefined;
+  speed?: string;
   placement?: "above" | "below";
   disabled?: boolean;
   /** Below the card: the agent's subscription windows. */
   extra?: ReactNode;
   onOpen?: () => void;
-  onPick: (model: PickerModel, effort?: string) => void;
+  onPick: (model: PickerModel, effort?: string, speed?: string) => void;
   onEffort: (level: string) => void;
+  onSpeed?: (speed: string) => void;
 }) {
   const [open, setOpen] = useState(false);
   // It opens as a card; browsing or typing shows every model in the same popup.
@@ -228,15 +255,24 @@ export function ModelPicker({
   const canSelect = all.length > 0;
   const levels = value?.efforts ?? [];
   const level = effort ?? value?.defaultEffort;
+  const speeds = value?.speeds ?? [];
+  const effectiveSpeed = speed === "standard" ? undefined : (speed ?? value?.defaultSpeed);
+  const activeSpeed = effectiveSpeed ? speeds.find((tier) => tier.id === effectiveSpeed) : undefined;
   const listing = browsing || query !== "";
   /** A remembered level counts only while the model still offers it. */
   const offered = (model: PickerModel, remembered: string | undefined) => (remembered && model.efforts?.includes(remembered) ? remembered : undefined);
+  /** A remembered speed counts while the model still offers it (or `"standard"` to override a fast default). */
+  const offeredSpeed = (model: PickerModel, remembered: string | undefined) => validSpeed(model, remembered);
   const recentRows =
     open && canSelect && !listing
       ? recents
           .flatMap((entry) => {
             const model = same(entry, value) ? undefined : all.find((each) => same(each, entry));
-            return model ? [{ model, effort: offered(model, entry.effort) }] : [];
+            if (!model) return [];
+            const rememberedSpeed = offeredSpeed(model, entry.speed);
+            const shownSpeedId = rememberedSpeed === "standard" ? undefined : (rememberedSpeed ?? model.defaultSpeed);
+            const speedTier = shownSpeedId ? model.speeds?.find((tier) => tier.id === shownSpeedId) : undefined;
+            return [{ model, effort: offered(model, entry.effort), speed: rememberedSpeed, speedTier }];
           })
           .slice(0, RECENT_ROWS)
       : [];
@@ -280,22 +316,37 @@ export function ModelPicker({
     search.current?.focus();
   }
 
-  const currentEntry = (chosen = effort): Recent[] => (value ? [{ agent: value.agent, id: value.id, ...(chosen ? { effort: chosen } : {}) }] : []);
+  const currentEntry = (chosenEffort = effort, chosenSpeed = speed): Recent[] =>
+    value ? [{ agent: value.agent, id: value.id, ...(chosenEffort ? { effort: chosenEffort } : {}), ...(chosenSpeed ? { speed: chosenSpeed } : {}) }] : [];
 
-  /** A model comes back at the level it was last used at; the one it replaces is remembered with its own. */
-  function select(model: PickerModel, last = recents.find((entry) => same(entry, model))?.effort): void {
+  /** A model comes back at the level and speed it was last used at; the one it replaces is remembered with its own. */
+  function select(model: PickerModel, last = recents.find((entry) => same(entry, model))): void {
     if (!same(model, value)) {
-      const remembered = offered(model, last);
-      remember([{ agent: model.agent, id: model.id, ...(remembered ? { effort: remembered } : {}) }, ...currentEntry()]);
-      onPick(model, remembered);
+      const rememberedEffort = offered(model, last?.effort);
+      const rememberedSpeed = offeredSpeed(model, last?.speed);
+      remember([
+        { agent: model.agent, id: model.id, ...(rememberedEffort ? { effort: rememberedEffort } : {}), ...(rememberedSpeed ? { speed: rememberedSpeed } : {}) },
+        ...currentEntry(),
+      ]);
+      onPick(model, rememberedEffort, rememberedSpeed);
     }
     close(true);
   }
 
   function selectLevel(next: string): void {
     if (next !== level) {
-      remember(currentEntry(next));
+      remember(currentEntry(next, speed));
       onEffort(next);
+    }
+    close(true);
+  }
+
+  function selectSpeed(next: string | undefined): void {
+    if (activeSpeed?.id !== next) {
+      const stored = next ?? (value?.defaultSpeed ? "standard" : undefined);
+      const wire = next === value?.defaultSpeed ? "default" : (next ?? "standard");
+      remember(currentEntry(effort, stored));
+      onSpeed?.(wire);
     }
     close(true);
   }
@@ -307,7 +358,7 @@ export function ModelPicker({
       return;
     }
     const recent = recentRows[index];
-    if (recent) select(recent.model, recent.effort);
+    if (recent) select(recent.model, { agent: recent.model.agent, id: recent.model.id, effort: recent.effort, speed: recent.speed });
     else if (canSelect) browse();
   }
 
@@ -420,6 +471,16 @@ export function ModelPicker({
   }
 
   const levelText = levels.length > 1 && level ? effortLabel(level) : undefined;
+  const speedText = activeSpeed ? speedLabel(activeSpeed) : undefined;
+  const onlySpeed = speeds.length === 1 ? speeds[0] : undefined;
+  const fastHint = onlySpeed?.description ? `${speedLabel(onlySpeed)}: ${onlySpeed.description}` : t("modelSelector.fastHint");
+  const fastButton =
+    onlySpeed && onSpeed ? (
+      <IconButton size="sm" className="model-picker-fast" label={fastHint} active={Boolean(activeSpeed)} onClick={() => selectSpeed(activeSpeed ? undefined : onlySpeed.id)}>
+        {activeSpeed ? <BoltBold size="sm" /> : <Bolt size="sm" />}
+      </IconButton>
+    ) : null;
+  const triggerDescription = [levelText ? t("modelSelector.reasoning", { level: levelText }) : "", speedText ?? ""].filter(Boolean).join(", ") || undefined;
   return (
     <div className="model-selector">
       <button
@@ -427,17 +488,18 @@ export function ModelPicker({
         className="model-selector-trigger"
         type="button"
         aria-label={t("modelSelector.model")}
-        aria-description={levelText ? t("modelSelector.reasoning", { level: levelText }) : undefined}
+        aria-description={triggerDescription}
         aria-controls={open ? menuId : undefined}
         aria-expanded={open}
         aria-haspopup="dialog"
         disabled={disabled}
         onClick={toggle}
-        title={value ? `${value.groupName} · ${value.title}${levelText ? ` · ${levelText}` : ""}` : unavailable}
+        title={value ? `${value.groupName} · ${value.title}${levelText ? ` · ${levelText}` : ""}${speedText ? ` · ${speedText}` : ""}` : unavailable}
       >
         {value ? <ProviderMark provider={value.group} name={value.groupName} /> : null}
         <span className="model-selector-name">{value?.title ?? unavailable}</span>
         {levelText ? <span className="model-selector-reasoning-value">{levelText}</span> : null}
+        {activeSpeed ? <BoltBold className={`model-selector-fast${isUltraSpeed(activeSpeed.id) ? " is-ultra" : ""}`} aria-hidden="true" size="sm" /> : null}
         <ChevronDown className="model-selector-caret" aria-hidden="true" size="sm" />
       </button>
 
@@ -544,11 +606,40 @@ export function ModelPicker({
                 </>
               ) : (
                 <>
-                  {/* Only a model whose thinking can be set shows it; a level is one click and closes the card. */}
+                  {/* Thinking levels and optional speed tiers: single-tier fast sits cleanly with Thinking; multi-tier gets its own Speed row. */}
                   {levels.length > 1 ? (
                     <div className={`model-picker-thinking${levels.length > 4 ? " is-stacked" : ""}`}>
-                      <span className="model-picker-thinking-label">{t("modelSelector.thinking")}</span>
+                      {levels.length > 4 ? (
+                        <div className="model-picker-thinking-head">
+                          <span className="model-picker-thinking-label">{t("modelSelector.thinking")}</span>
+                          {fastButton}
+                        </div>
+                      ) : (
+                        <span className="model-picker-thinking-label">{t("modelSelector.thinking")}</span>
+                      )}
                       <SegmentedControl size="sm" label={t("modelSelector.thinking")} value={level ?? ""} onChange={selectLevel} options={levels.map((each) => ({ value: each, label: effortLabel(each) }))} />
+                      {levels.length <= 4 ? fastButton : null}
+                    </div>
+                  ) : fastButton ? (
+                    <div className="model-picker-thinking">
+                      <span className="model-picker-thinking-label">{speedLabel(onlySpeed!)}</span>
+                      <span className="model-picker-thinking-gap" />
+                      {fastButton}
+                    </div>
+                  ) : null}
+                  {speeds.length > 1 && onSpeed ? (
+                    <div className="model-picker-thinking">
+                      <span className="model-picker-thinking-label">{t("modelSelector.speed")}</span>
+                      <SegmentedControl
+                        size="sm"
+                        label={t("modelSelector.speed")}
+                        value={activeSpeed?.id ?? ""}
+                        onChange={(next) => selectSpeed(next || undefined)}
+                        options={[
+                          { value: "", label: t("modelSelector.speedStandard") },
+                          ...speeds.map((tier) => ({ value: tier.id, label: speedLabel(tier) })),
+                        ]}
+                      />
                     </div>
                   ) : null}
                   {canSelect ? (
@@ -560,6 +651,7 @@ export function ModelPicker({
                           <>
                             <ProviderMark provider={recent.model.group} name={recent.model.groupName} />
                             <span className="model-picker-item-name">{recent.model.title}</span>
+                            {recent.speedTier ? <BoltBold className={`model-selector-fast${isUltraSpeed(recent.speedTier.id) ? " is-ultra" : ""}`} size="xs" aria-label={speedLabel(recent.speedTier)} /> : null}
                             {recent.effort ? <span className="model-picker-item-level">{effortLabel(recent.effort)}</span> : null}
                           </>,
                           { title: recent.model.id },

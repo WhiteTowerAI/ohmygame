@@ -250,6 +250,8 @@ export interface ChatSummary {
   model?: string;
   /** How hard its model thinks, one of the model's `efforts`; the agent's own when absent. A new model starts at its own. */
   effort?: string;
+  /** Speed tier for its model (one of its `speeds`, or `"standard"`); the agent's own when absent. A new model starts at its own. */
+  speed?: string;
   title: string;
   createdAt: string;
   updatedAt: string;
@@ -289,6 +291,13 @@ export interface AgentLimit {
   resetsAt?: number;
 }
 
+/** A selectable speed tier offered by a model (e.g. Codex `priority`/`ultrafast`, Claude Code `fast`). */
+export interface ChatModelSpeed {
+  id: string;
+  label: string;
+  description?: string;
+}
+
 /** A model an agent offers, as `chat_models` lists them. */
 export interface ChatModel {
   /** The agent's own id for it, e.g. `sonnet` or `gpt-6.2-sol`. */
@@ -301,6 +310,10 @@ export interface ChatModel {
   efforts?: string[];
   /** The level it thinks at when none is chosen, when the agent says. */
   defaultEffort?: string;
+  /** Optional speed tiers offered by this model; absent when there is no choice. */
+  speeds?: ChatModelSpeed[];
+  /** The speed tier it runs at when none is chosen, when the agent says. */
+  defaultSpeed?: string;
 }
 
 /**

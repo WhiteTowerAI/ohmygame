@@ -1175,10 +1175,12 @@ function ModelSelector({ state }: { state: ChatState }) {
       failed={picker.failed}
       value={picker.value}
       effort={state.effort}
+      speed={state.speed}
       onOpen={state.loadModels}
       onPick={state.pick}
       // The model's own level is its default, so the agent goes on choosing it.
       onEffort={(level) => state.chooseEffort(level === picker.value?.defaultEffort ? "default" : level)}
+      onSpeed={state.chooseSpeed}
       // The subscription's windows, as OhMyGame's composer shows them: what's left before the agent stops.
       extra={state.limits.length && state.agent ? <AgentUsageInline limits={state.limits} agent={state.agent} compact /> : undefined}
     />

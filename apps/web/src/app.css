@@ -3943,6 +3943,30 @@ a:not(:where(.markdown-content, .assistant-message, .user-message, .skill-markdo
   margin: 0;
   box-shadow: none;
 }
+
+/* Model picker speed toggle and stacked thinking header. */
+.model-picker-thinking-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+}
+.model-picker-thinking.is-stacked .ui-segmented button {
+  padding: 0 5px;
+}
+.model-picker-thinking-gap {
+  flex: 1;
+}
+.model-picker-fast {
+  flex: none;
+}
+.model-selector-fast {
+  flex: none;
+  color: var(--color-text-tertiary);
+}
+.model-selector-fast.is-ultra {
+  color: var(--color-accent);
+}
 /* A model's settings for a canvas node: a name over its choices, number or switch. */
 .canvas-settings { display: grid; gap: var(--space-3); width: 264px; padding: var(--space-3); }
 .canvas-setting { display: grid; gap: 6px; font-size: 12px; color: var(--color-text-secondary); }
