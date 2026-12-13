@@ -184,6 +184,10 @@ Because Claude Code, Codex CLI, and Pi differ in browser capabilities (and Pi ha
 
 `cost` reports the target model and whether it is free for the current user: free runs (Codex Image, daily free 3D quota) execute without prompting, while paid confirmation cards name only the model (omitting noisy billing-source prose since per-vendor pricing varies externally).
 
+### Image edits keep the source pixel grid (2026-12-12)
+
+The image commands take selections in source pixels so every client can describe the same edit at any zoom. Erase and layer separation run locally. Repaint uses the generation catalog's model selection and paid approval rules. It gives the provider a native mask when declared, otherwise a visual guide, and copies only selected pixels into a new PNG. This last step keeps unrelated parts of a sprite sheet intact even if the provider redraws the whole image. Temporary references are removed after the call and never become canvas nodes.
+
 ### Prompts pass through unaltered; transparent backgrounds use local `omg image cutout` (2026-12-07)
 
 Rewriting prompts inside the engine risks degrading quality, and native transparency flags vary inconsistently across vendors and models. Generators pass prompts straight through; when transparency is needed, the agent asks for a solid background and runs `omg image cutout` locally (edge flood-fill with alpha unmixing near the background color, implemented in pure JS without native addons, replacing paid third-party background-removal APIs).

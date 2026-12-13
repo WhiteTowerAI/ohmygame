@@ -9,6 +9,9 @@ import { projectRoot } from "../project/module.ts";
 import { cropPicture, freeName, gridPieces, MAX_PIECES, writePictures } from "./crop.ts";
 import { cutout, readPicture, writePicture, type CutoutOptions } from "./cutout.ts";
 import { relativePath } from "../core/relative.ts";
+import { editSource, pictureFile, saveEdit } from "./edit.ts";
+import { eraseRegion, splitLayers } from "./layers.ts";
+import { RegionSchema } from "./region.ts";
 
 interface CutoutDone {
   file: string;
@@ -44,6 +47,37 @@ function describeCutout(done: CutoutDone, cwd: string): string {
 export function imageModule(): EngineModule {
   return ({ catalog }) => {
     catalog.register(
+      defineEntry({
+        name: "image_erase",
+        command: ["image", "erase"],
+        summary: "Remove a selection by filling it from the surrounding colors, locally",
+        description: "Interpolates color and transparency from either side of the selection. Best for flat backgrounds and gradients. Writes a new PNG next to the original.",
+        risk: "write",
+        scope: "project",
+        positional: ["file"],
+        input: Type.Object({ file: pictureFile, region: RegionSchema }),
+        async run(input, context) {
+          const cwd = context.cwd ?? process.cwd();
+          const { picture, stem, mask } = await editSource(input.file, cwd, input.region);
+          return saveEdit(cwd, stem, [{ suffix: "erased", picture: eraseRegion(picture, mask!) }]);
+        },
+      }),
+      defineEntry({
+        name: "image_layers",
+        command: ["image", "layers"],
+        summary: "Split sprites or a selection into aligned foreground and background PNGs",
+        description: "Finds separate sprites on a flat or transparent background. With --region, separates the selection as one foreground instead. Returns one full-size PNG per foreground, then the background with the gaps filled locally.",
+        risk: "write",
+        scope: "project",
+        positional: ["file"],
+        input: Type.Object({ file: pictureFile, region: Type.Optional(RegionSchema) }),
+        async run(input, context) {
+          const cwd = context.cwd ?? process.cwd();
+          const { picture, stem, mask } = await editSource(input.file, cwd, input.region);
+          const layers = splitLayers(picture, mask);
+          return saveEdit(cwd, stem, layers.map((layer, index) => ({ suffix: index === layers.length - 1 ? "background" : `layer-${index + 1}`, picture: layer })));
+        },
+      }),
       defineEntry({
         name: "image_cutout",
         command: ["image", "cutout"],

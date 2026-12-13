@@ -114,9 +114,8 @@ export function cutout(source: Picture, options: CutoutOptions = {}): CutoutResu
   return { picture, background: `#${background.map((value) => value.toString(16).padStart(2, "0")).join("")}`, removed: removed / (width * height) };
 }
 
-/** The most common color along the border, averaged within its bucket. Refuses a border with no main color. */
 /** Whether most of the picture's edge is fully transparent. */
-function transparentEdges({ width, height, data }: Picture): boolean {
+export function transparentEdges({ width, height, data }: Picture): boolean {
   let clear = 0;
   let all = 0;
   for (let x = 0; x < width; x++)
@@ -132,6 +131,7 @@ function transparentEdges({ width, height, data }: Picture): boolean {
   return clear > all / 2;
 }
 
+/** The most common color along the border, averaged within its bucket. Refuses a border with no main color. */
 function borderColor({ width, height, data }: Picture): [number, number, number] {
   const buckets = new Map<number, { count: number; sum: [number, number, number] }>();
   let total = 0;
@@ -234,21 +234,24 @@ function trim({ width, height, data }: Picture): Picture {
   return { width: right - left + 1, height: bottom - top + 1, data: out };
 }
 
-export async function readPicture(file: string): Promise<Picture> {
+export async function readPicture(file: string, maxPixels?: number): Promise<Picture> {
   const bytes = await readFile(file).catch(() => {
     throw new EngineError("invalid_input", `No such file: ${file}`);
   });
-  return decodePicture(bytes, path.basename(file));
+  return decodePicture(bytes, path.basename(file), maxPixels);
 }
 
 /** A PNG's or JPEG's pixels; `name` is what the error calls it. */
-export function decodePicture(bytes: Buffer, name: string): Picture {
+export function decodePicture(bytes: Buffer, name: string, maxPixels?: number): Picture {
   if (bytes.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]))) {
+    // Check IHDR before allocating the decoded pixels and any full-size masks or layers.
+    if (maxPixels && bytes.length >= 24 && bytes.readUInt32BE(16) * bytes.readUInt32BE(20) > maxPixels)
+      throw new EngineError("invalid_input", `${name} exceeds the ${maxPixels} pixel limit. Crop the image first.`);
     const png = PNG.sync.read(bytes);
     return { width: png.width, height: png.height, data: new Uint8Array(png.data) };
   }
   if (bytes[0] === 0xff && bytes[1] === 0xd8) {
-    const decoded = jpeg.decode(bytes, { useTArray: true, formatAsRGBA: true, maxMemoryUsageInMB: 512 });
+    const decoded = jpeg.decode(bytes, { useTArray: true, formatAsRGBA: true, maxMemoryUsageInMB: 512, ...(maxPixels ? { maxResolutionInMP: maxPixels / 1_000_000 } : {}) });
     return { width: decoded.width, height: decoded.height, data: decoded.data };
   }
   throw new EngineError("invalid_input", `${name} is not a PNG or JPEG picture.`);

@@ -236,6 +236,38 @@ follow, and `omg gen image` puts what it makes on a board. `omg canvas board` gi
 `canvas.changed` says when the project's canvas files change, whoever changed
 them.
 
+## Editing a picture
+
+The image commands write new PNGs beside the original PNG or JPEG in the project.
+They preserve its dimensions and origin. For a 64 × 64 sprite, these commands
+select a 16 × 16 square starting at (8, 8) and show three separate ways to use it.
+
+```sh
+region='{"width":64,"height":64,"strokes":[{"tool":"rect","size":1,"points":[8,8,24,24]}]}'
+omg image erase sprite.png --region "$region"
+omg image layers sprite.png --region "$region"
+omg image repaint sprite.png "Paint a green leaf" --region "$region"
+```
+
+Rectangles exclude their right and bottom edges. Brush strokes use `tool: "brush"`
+to add to the selection or `"erase"` to subtract, with a diameter in pixels and
+a list of alternating x and y coordinates. The engine applies strokes in order.
+Keep the selection smaller than the whole image. The limit is 16,777,216 pixels
+per image, 200 strokes and 16,000 points.
+
+- **Erase** fills the area locally from nearby pixels. It works best on solid colors and gradients.
+- **Layers** separates the selection from a locally filled background. Omit
+  `--region` to detect disconnected sprites on a solid or transparent background.
+  Foregrounds come first and the background last. Automatic detection allows up
+  to 12 foregrounds and 33,554,432 output pixels across all layers. Small specks
+  stay on the background. Touching sprites may need separate selections.
+- **Repaint** sends the picture to a model that accepts reference images and may
+  charge for the edit. Use `omg models image` to choose one with `--model`.
+  The provider receives an alpha mask when supported, a second reference showing
+  the selection otherwise, or a magenta highlight for a single-reference model.
+  Results must be PNG or JPEG. Only selected pixels are copied back. If the model
+  returns an unreadable result, check its saved file before paying for another run.
+
 ## Browser
 
 The engine runs one headless Chrome (the one playtests find) with its sign-ins

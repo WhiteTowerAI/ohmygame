@@ -11,6 +11,7 @@ import type { Config, ConfigKey } from "../core/config.ts";
 import { defineEntry, type CallContext, type Cost, type Entry } from "../core/entry.ts";
 import { EngineError } from "../core/errors.ts";
 import { readPicture } from "../image/cutout.ts";
+import { repaint, repaintInput } from "../image/repaint.ts";
 import type { EngineModule } from "../core/module.ts";
 import { codexFound, codexImageEntry, type CodexImageOptions } from "./codex-image.ts";
 import { CODEX_INSTALL } from "../chat/codex.ts";
@@ -183,7 +184,7 @@ const input = (media: GenMedia) =>
     node: Type.Optional(Type.String({ minLength: 1, maxLength: 120, description: "Make a new version of this canvas node instead of adding a node" })),
     title: Type.Optional(Type.String({ maxLength: 200, description: "The canvas node's title" })),
   });
-type GenInput = Static<ReturnType<typeof input>> & { aspectRatio?: string; resolution?: string; seconds?: number };
+type GenInput = Omit<Static<ReturnType<typeof input>>, "aspectRatio" | "resolution" | "seconds"> & { aspectRatio?: string; resolution?: string; seconds?: number };
 
 /** The node a run puts its file on, and what the canvas shows meanwhile. */
 interface Placing {
@@ -429,6 +430,42 @@ export function generateModule(options: GenerateOptions = {}): EngineModule {
     };
     catalog.register(
       codexImageEntry(options.codex),
+      defineEntry({
+        name: "image_repaint",
+        command: ["image", "repaint"],
+        summary: "Redraw a selection with an image model and keep the other pixels intact",
+        description: "Sends the picture and selection to a reference-capable model. Uses a native mask when supported, otherwise a visual guide. The model must return PNG or JPEG. Writes the selected pixels from the result to a new PNG next to the source.",
+        risk: "paid",
+        scope: "project",
+        positional: ["file", "prompt"],
+        input: repaintInput,
+        async cost(value, context) {
+          const { choice, call } = await prepare("image", { prompt: value.prompt, model: value.model, images: [value.file] }, context.cwd);
+          return choice.entry.cost ? choice.entry.cost(call, context) : { model: choice.model, free: false };
+        },
+        async run(value, context) {
+          await inProject(context.cwd);
+          const choice = await chooseFor("image", value.model, context.cwd);
+          const properties = inputsOf(choice.entry.descriptor, choice.id);
+          const refs = properties.images as { maxItems?: number } | undefined;
+          if (!refs || refs.maxItems === 0) throw new EngineError("invalid_input", `${choice.model} takes no reference pictures.`);
+          const native = (properties.mask as { type?: string } | undefined)?.type === "string";
+          const guide = native ? "native" : refs.maxItems === 1 ? "overlay" : "pair";
+          const result = await repaint(value, context, guide, async (prompt, images, mask, root) => {
+            const ratios = choices(properties.aspectRatio);
+            const distance = (ratio: string) => {
+              const [w, h] = ratio.split(":").map(Number);
+              return w && h ? Math.abs(Math.log((w * value.region.height) / (h * value.region.width))) : Infinity;
+            };
+            const closest = ratios?.toSorted((a, b) => distance(a) - distance(b))[0];
+            const aspectRatio = closest && Number.isFinite(distance(closest)) ? closest : undefined;
+            const call = entryInput(choice, { prompt, images, aspectRatio, ...(mask ? { options: { mask } } : {}) });
+            catalog.validate(choice.entry, call);
+            return (await choice.entry.run(call, { ...context, cwd: root })).files?.[0];
+          });
+          return { ...result, data: { ...result.data, model: choice.model } };
+        },
+      }),
       ...GEN_MEDIA.map((media) =>
         defineEntry({
           name: `gen_${media}`,

@@ -68,6 +68,41 @@ const client = (cwd = game) => new EngineClient({ url: engine!.url, token: engin
 const context = () => ({ home, cwd: game, signal: new AbortController().signal, progress: () => {} });
 
 describe("with plugins", () => {
+  test("repaint passes a native alpha mask or a reference guide, then keeps exactly the original pixels outside it", async () => {
+    const entry = (name: string, limit: number, native: boolean) => `{
+      name: "${name}", summary: "Repaint a selection", risk: "paid", scope: "project", provides: "image",
+      input: { type: "object", properties: {
+        prompt: { type: "string" }, images: { type: "array", items: { type: "string" }, maxItems: ${limit} },
+        ${native ? 'mask: { type: "string" }' : ""}
+      }, required: ["prompt", "images"] },
+      run: async (input, host) => {
+        if (input.prompt.includes("fail")) throw new Error("model failed");
+        await host.save("guide-${name}.png", await host.read(input.mask ?? input.images.at(-1)));
+        return { text: "Guide as result" };
+      }
+    }`;
+    writeFileSync(path.join(home, "pics", "entries.mjs"), `export default [${entry("alpha", 1, true)},${entry("pair", 2, false)},${entry("overlay", 1, false)}]`);
+    await start();
+    const source = sprite();
+    await writePicture(path.join(game, "sprite.png"), source);
+    const region = { width: 32, height: 32, strokes: [{ tool: "rect", size: 1, points: [12, 12, 18, 18] }] };
+    const input = { file: "sprite.png", region, prompt: "a green spot" };
+    const variants = { alpha: [0, 0, 0, 0], pair: [255, 255, 255, 255], overlay: [142, 30, 237, 255] };
+    for (const [key, rgba] of Object.entries(variants)) {
+      const model = `pics/${key}`;
+      const result = await client().run("image_repaint", { ...input, model });
+      expect(result.data).toMatchObject({ model });
+      expect(result.files).toHaveLength(1);
+      const edited = await readPicture(result.files![0]!);
+      const expected = source.data.slice();
+      for (let y = 12; y < 18; y++) for (let x = 12; x < 18; x++) expected.set(rgba, 4 * (y * 32 + x));
+      expect(edited.data).toEqual(expected);
+    }
+    await expect(client().run("image_repaint", { ...input, model: "pics/alpha", prompt: "fail" })).rejects.toThrow("model failed");
+    expect(readdirSync(path.join(game, ".ohmygame")).filter((name) => name.startsWith("repaint-"))).toEqual([]);
+    expect((await readPicture(path.join(game, input.file))).data).toEqual(source.data);
+  });
+
   test("models lists what plugins provide; gen runs the default or the one asked for", async () => {
     await start();
     const models = await client().run("models", { media: "image" });

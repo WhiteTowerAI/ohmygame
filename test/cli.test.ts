@@ -490,6 +490,10 @@ describe("with the engine", () => {
     }
     expect(run({ home, cwd: game }, ["image", "crop", "ship.png", "--left", "4", "--top", "4", "--width", "8", "--height", "8"]).stdout).toContain("Cropped to 8×8: ship-crop.png.");
     expect(run({ home, cwd: game }, ["image", "grid", "ship.png", "--columns", "2", "--rows", "2"]).stdout).toContain("Cut into 4 pieces of 8×8: ship-1.png to ship-4.png.");
+    const region = JSON.stringify({ width: 16, height: 16, strokes: [{ tool: "rect", size: 1, points: [4, 4, 12, 12] }] });
+    expect(run({ home, cwd: game }, ["image", "erase", "ship.png", "--region", region])).toMatchObject({ code: 0, stdout: "Saved ship-erased.png." });
+    expect(run({ home, cwd: game }, ["image", "layers", "ship.png"])).toMatchObject({ code: 0, stdout: "Saved ship-layer-1.png, ship-background.png." });
+    expect(run({ home, cwd: game }, ["image", "repaint", "ship.png", "a red sail", "--region", region, "--model", "missing/model"])).toMatchObject({ code: 1, stderr: expect.stringContaining("No image model missing/model") });
     // Files onto the canvas: several, by their paths.
     writeFileSync(path.join(game, "notes.md"), "# Ship");
     const imported = run({ home, cwd: game }, ["canvas", "import", "ship-cutout.png", "notes.md"]);
