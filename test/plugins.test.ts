@@ -10,6 +10,7 @@ import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import { ConfirmRequired, EngineClient } from "../packages/client/src/index.ts";
 import { CHAT_HEADER, CWD_HEADER } from "../packages/protocol/src/index.ts";
 import { unzip } from "../packages/engine/src/core/zip.ts";
+import { encodePng } from "../packages/engine/src/image/cutout.ts";
 import { fakePluginIndex, type FakePluginIndex, linkIfAllowed, programFile, writeProgram } from "./fakes.ts";
 import { startFakeGitHub } from "./fixtures/fake-github.ts";
 import { TAR, tarFailure } from "../packages/engine/src/core/process.ts";
@@ -2193,7 +2194,7 @@ describe("the media plugins: fal, OpenAI, Gemini, Meshy, Tripo, Hyper3D, MiniMax
   test("install from the repository's folders and ask for their keys before calling out", async () => {
     await start();
     expect((await client().run("plugin_add", { source: path.resolve("plugins/fal") }, { yes: true })).text).toContain("Installed fal 0.1.1: 4 entries");
-    expect((await client().run("plugin_add", { source: path.resolve("plugins/openai") }, { yes: true })).text).toContain("Installed openai 0.1.2: 1 entry");
+    expect((await client().run("plugin_add", { source: path.resolve("plugins/openai") }, { yes: true })).text).toContain("Installed openai 0.1.3: 1 entry");
     expect((await client().run("plugin_add", { source: path.resolve("plugins/gemini") }, { yes: true })).text).toContain("Installed gemini 0.1.1: 1 entry");
     expect(await commands()).toEqual(expect.arrayContaining(["fal image", "fal video", "fal 3d", "fal sound", "openai image", "gemini image"]));
     await expect(client().run("gemini_image", { prompt: "a ship" })).rejects.toMatchObject({ body: { code: "auth_required", next: "omg plugin config gemini apiKey <value>" } });
@@ -2217,14 +2218,14 @@ describe("the media plugins: fal, OpenAI, Gemini, Meshy, Tripo, Hyper3D, MiniMax
   });
 
   /** Runs an entry of a plugin's module with a host that answers like the provider, and records what was sent. */
-  async function sent(plugin: string, entry: string, input: Record<string, unknown>, answer: (url: string, init: RequestInit) => Response) {
+  async function sent(plugin: string, entry: string, input: Record<string, unknown>, answer: (url: string, init: RequestInit) => Response, files: Record<string, Uint8Array> = {}) {
     const module = (await import(path.resolve(`plugins/${plugin}/entries.mjs`))) as { default: { name: string; run(input: unknown, host: unknown): Promise<unknown> }[] };
     const requests: { url: string; method: string; body?: unknown }[] = [];
     const saved: string[] = [];
     const host = {
       signal: new AbortController().signal,
       progress() {},
-      read: async () => new Uint8Array([0x89, 0x50, 0x4e, 0x47]),
+      read: async (file: string) => files[file] ?? new Uint8Array([0x89, 0x50, 0x4e, 0x47]),
       save: async (file: string) => (saved.push(file), file),
       fetch: async (url: string, init: RequestInit = {}) => {
         const body = typeof init.body === "string" ? JSON.parse(init.body) : init.body instanceof FormData ? Object.fromEntries([...init.body.keys()].map((key) => [key, init.body instanceof FormData ? init.body.getAll(key).length : 0])) : undefined;
@@ -2561,7 +2562,34 @@ describe("the media plugins: fal, OpenAI, Gemini, Meshy, Tripo, Hyper3D, MiniMax
     expect(made.saved[0]).toMatch(/^gpt-image-2-\d+\.png$/);
     const edit = await sent("openai", "image", { prompt: "a ship", model: "gpt-image-2", images: ["a.png", "b.png"] }, () => json({ data: [{ b64_json: png }] }));
     expect(edit.requests[0]).toMatchObject({ url: "https://api.openai.com/v1/images/edits", body: { model: 1, "image[]": 2 } });
+    expect(edit.requests[0]!.body).not.toHaveProperty("mask");
     expect((await sent("openai", "image", { prompt: "a ship", model: "gpt-image-2" }, () => new Response(JSON.stringify({ error: { message: "bad key" } }), { status: 401 }))).failed).toContain("OpenAI turned the API key down");
+  });
+
+  test("OpenAI sends the mask separately, aligned to the first picture, and checks it before a paid request", async () => {
+    // A 2×1 RGB PNG without an alpha channel. Only the mask needs one.
+    const ship = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAIAAAABCAIAAAB7QOjdAAAAD0lEQVR4nGNgYGD4//8/AAYBAv4CsjmuAAAAAElFTkSuQmCC", "base64");
+    const mask = encodePng({ width: 2, height: 1, data: Uint8Array.of(0, 0, 0, 255, 0, 0, 0, 0) });
+    const swatch = encodePng({ width: 1, height: 1, data: Uint8Array.of(255, 0, 0, 255) });
+    const files = { "ship.png": ship, "sail.png": mask, "red.png": swatch, "large.png": Buffer.alloc(4 * 1024 * 1024) };
+    const input = { prompt: "Paint the sail red", model: "gpt-image-2", images: ["ship.png", "red.png"], mask: "sail.png" };
+    let uploaded: File | undefined;
+    const edit = await sent("openai", "image", input, (_url, init) => {
+      uploaded = (init.body as FormData).get("mask") as File;
+      return json({ data: [{ b64_json: ship.toString("base64") }] });
+    }, files);
+    expect(edit.failed).toBeUndefined();
+    expect(edit.requests).toMatchObject([{ url: "https://api.openai.com/v1/images/edits", body: { "image[]": 2, mask: 1 } }]);
+    expect(uploaded).toMatchObject({ type: "image/png", name: "mask.png" });
+    expect(Buffer.from(await uploaded!.arrayBuffer())).toEqual(mask);
+
+    const refused = (changes: Record<string, unknown>) => sent("openai", "image", { ...input, ...changes }, () => json({}), files);
+    expect(await refused({ images: undefined })).toMatchObject({ requests: [], failed: expect.stringContaining("--mask requires") });
+    expect(await refused({ mask: "large.png" })).toMatchObject({ requests: [], failed: expect.stringContaining("under 4 MB") });
+    expect(await refused({ mask: "broken.png" })).toMatchObject({ requests: [], failed: expect.stringContaining("must be a PNG") });
+    expect(await refused({ mask: "ship.png" })).toMatchObject({ requests: [], failed: expect.stringContaining("alpha channel") });
+    expect(await refused({ mask: "red.png" })).toMatchObject({ requests: [], failed: expect.stringContaining("2x1") });
+    expect(await refused({ images: ["broken.png"] })).toMatchObject({ requests: [], failed: expect.stringContaining("first picture") });
   });
 
   test("Gemini sends the prompt and pictures in one message and keeps the last picture that isn't a draft", async () => {
