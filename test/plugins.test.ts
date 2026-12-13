@@ -2193,8 +2193,13 @@ describe.skipIf(process.platform === "win32")("the Blender plugin", () => {
 describe("the media plugins: fal, OpenAI, Gemini, Meshy, Tripo, Hyper3D, MiniMax, Volcengine, OpenRouter, Fish Audio", () => {
   test("install from the repository's folders and ask for their keys before calling out", async () => {
     await start();
-    expect((await client().run("plugin_add", { source: path.resolve("plugins/fal") }, { yes: true })).text).toContain("Installed fal 0.1.1: 4 entries");
-    expect((await client().run("plugin_add", { source: path.resolve("plugins/openai") }, { yes: true })).text).toContain("Installed openai 0.1.3: 1 entry");
+    for (const name of ["fal", "openai"]) {
+      const source = path.resolve("plugins", name);
+      const { version } = JSON.parse(readFileSync(path.join(source, "omg-plugin.json"), "utf8")) as { version: string };
+      const entries = (await import(path.join(source, "entries.mjs"))).default as unknown[];
+      const installed = await client().run("plugin_add", { source }, { yes: true });
+      expect(installed.text).toContain(`Installed ${name} ${version}: ${entries.length} ${entries.length === 1 ? "entry" : "entries"}`);
+    }
     expect((await client().run("plugin_add", { source: path.resolve("plugins/gemini") }, { yes: true })).text).toContain("Installed gemini 0.1.1: 1 entry");
     expect(await commands()).toEqual(expect.arrayContaining(["fal image", "fal video", "fal 3d", "fal sound", "openai image", "gemini image"]));
     await expect(client().run("gemini_image", { prompt: "a ship" })).rejects.toMatchObject({ body: { code: "auth_required", next: "omg plugin config gemini apiKey <value>" } });
@@ -2222,11 +2227,16 @@ describe("the media plugins: fal, OpenAI, Gemini, Meshy, Tripo, Hyper3D, MiniMax
     const module = (await import(path.resolve(`plugins/${plugin}/entries.mjs`))) as { default: { name: string; run(input: unknown, host: unknown): Promise<unknown> }[] };
     const requests: { url: string; method: string; body?: unknown }[] = [];
     const saved: string[] = [];
+    const contents: Buffer[] = [];
     const host = {
       signal: new AbortController().signal,
       progress() {},
       read: async (file: string) => files[file] ?? new Uint8Array([0x89, 0x50, 0x4e, 0x47]),
-      save: async (file: string) => (saved.push(file), file),
+      save: async (file: string, bytes: Uint8Array | ArrayBuffer) => {
+        saved.push(file);
+        contents.push(Buffer.from(new Uint8Array(bytes)));
+        return file;
+      },
       fetch: async (url: string, init: RequestInit = {}) => {
         const body = typeof init.body === "string" ? JSON.parse(init.body) : init.body instanceof FormData ? Object.fromEntries([...init.body.keys()].map((key) => [key, init.body instanceof FormData ? init.body.getAll(key).length : 0])) : undefined;
         requests.push({ url, method: init.method ?? "GET", ...(body ? { body } : {}) });
@@ -2234,7 +2244,7 @@ describe("the media plugins: fal, OpenAI, Gemini, Meshy, Tripo, Hyper3D, MiniMax
       },
     };
     const result = await module.default.find((item) => item.name === entry)!.run(input, host).catch((cause: Error) => cause);
-    return { requests, saved, result, failed: result instanceof Error ? result.message : undefined };
+    return { requests, saved, contents, result, failed: result instanceof Error ? result.message : undefined };
   }
   const json = (value: unknown) => new Response(JSON.stringify(value), { headers: { "content-type": "application/json" } });
 
@@ -2582,6 +2592,7 @@ describe("the media plugins: fal, OpenAI, Gemini, Meshy, Tripo, Hyper3D, MiniMax
     expect(edit.requests).toMatchObject([{ url: "https://api.openai.com/v1/images/edits", body: { "image[]": 2, mask: 1 } }]);
     expect(uploaded).toMatchObject({ type: "image/png", name: "mask.png" });
     expect(Buffer.from(await uploaded!.arrayBuffer())).toEqual(mask);
+    expect(edit.contents).toEqual([ship]);
 
     const refused = (changes: Record<string, unknown>) => sent("openai", "image", { ...input, ...changes }, () => json({}), files);
     expect(await refused({ images: undefined })).toMatchObject({ requests: [], failed: expect.stringContaining("--mask requires") });
