@@ -1974,6 +1974,12 @@ test("Pi auth respects a disabled ohmygame provider, and explicit Pi catalog ref
     const freeTier = ((await client.run("agents", {})).data as { agents: { name: string; signedIn?: boolean; authDetail?: string; needs?: string }[] }).agents[0]!;
     expect(freeTier).toMatchObject({ name: "pi", signedIn: false, needs: "key" });
 
+    // An empty `ohmygame: { models: [] }` entry in pi/models.json must not falsely pass `piHasKey()` as "API key".
+    writeFileSync(path.join(piFolder(home), "models.json"), JSON.stringify({ providers: { ohmygame: { models: [] } } }));
+    expect(piHasKey(home)).toBe(false);
+    const emptyOhMyGame = ((await client.run("agents", {})).data as { agents: { name: string; signedIn?: boolean; authDetail?: string; needs?: string }[] }).agents[0]!;
+    expect(emptyOhMyGame).toMatchObject({ name: "pi", signedIn: false, needs: "key" });
+
     // Restoring subscription models marks Pi ready again; disabling OhMyGame provider falls back to piHasKey().
     cloud.relay.models = undefined;
     await client.run("account_subscription", { refresh: true });

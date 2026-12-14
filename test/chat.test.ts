@@ -914,6 +914,10 @@ describe("chats", () => {
               queueMicrotask(() => sink.exited("Claude Code quit (1): No conversation found with session ID: s1"));
               return;
             }
+            if (message.text === "later-invalid-session") {
+              sink.ended({ error: "API error: invalid session cookie from upstream tool" });
+              return;
+            }
             if (message.text.startsWith("hold")) {
               stopped = false;
               timer = setTimeout(() => {
@@ -986,6 +990,17 @@ describe("chats", () => {
     expect(sent.at(-1)).toContain("retry after branch");
     expect(sent.at(-1)).toContain("earlier agent session could not be resumed");
     expect(texts(recovered.items).at(-1)).toContain("Reply(alpha): retry after branch");
+
+    // Once a resumed/forked session has succeeded, a later unrelated error matching `invalid session` must NOT wipe chat.meta.session.
+    const branchedOk = ((await client.run("chat_branch", { chat: branched.id })).data as { chat: ChatSummary }).chat;
+    const okTurn = await send("fork succeeds", { chat: branchedOk.id });
+    expect(texts(okTurn.items).at(-1)).toContain("Reply(alpha): fork succeeds");
+    const startsBefore = forksSeen.length;
+    await expect(send("later-invalid-session", { chat: branchedOk.id })).rejects.toThrow("invalid session");
+    const afterUnrelatedError = await send("still same session", { chat: branchedOk.id });
+    expect(forksSeen.length).toBe(startsBefore);
+    expect(sent.at(-1)).toBe("still same session");
+    expect(texts(afterUnrelatedError.items).at(-1)).toContain("Reply(alpha): still same session");
 
     // 4. Stopping during a queued handoff (while switching agents before the next turn starts) marks the next turn to stop.
     const chat2 = ((await client.run("chat_start", { agent: "alpha" })).data as ChatSummary).id;

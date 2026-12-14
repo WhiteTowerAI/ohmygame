@@ -28,6 +28,7 @@ import {
   mergeModelConfigs,
   OHMYGAME_PROVIDER,
   piProvider,
+  piProviderHasModels,
   pruneModelConfigs,
   readCustom,
   readDisabledProviders,
@@ -152,7 +153,7 @@ export function piHasKey(home: string): boolean {
   return (
     PROVIDERS.some((provider) => provider.pi && !disabled.has(provider.id) && (keys[provider.id] || process.env[provider.pi.env])) ||
     readCustom(home).some((provider) => !isImageApi(provider.api) && !disabled.has(provider.id)) ||
-    (!disabled.has(OHMYGAME_PROVIDER) && Boolean(piProvider(home, OHMYGAME_PROVIDER))) ||
+    (!disabled.has(OHMYGAME_PROVIDER) && piProviderHasModels(home, OHMYGAME_PROVIDER)) ||
     piHasOwnModels(home, disabled)
   );
 }

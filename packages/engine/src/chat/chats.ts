@@ -1457,7 +1457,16 @@ export class Chats {
     const ours = (item: string) => ids.get(item) ?? ids.set(item, chat.takeId()).get(item)!;
     const forking = Boolean(chat.meta.fork);
     const resuming = Boolean(!forking && chat.meta.session);
-    const fallbackHandoff = (resuming || forking) && !chat.meta.handoff ? () => this.#handoffForLostResume(chat) ?? "" : undefined;
+    let pendingRestore = resuming || forking;
+    const resetLostRestore = () => {
+      pendingRestore = false;
+      const handoff = this.#handoffForLostResume(chat);
+      chat.meta.session = null;
+      chat.meta.fork = null;
+      chat.meta.handoff = handoff;
+      appendMeta(chat.project, chat.meta.id, { session: null, fork: null, handoff });
+    };
+    const fallbackHandoff = pendingRestore && !chat.meta.handoff ? () => this.#handoffForLostResume(chat) ?? "" : undefined;
     let session: DriverSession;
     try {
       session = driver.start(
@@ -1476,7 +1485,9 @@ export class Chats {
       },
       {
         session: (id) => {
-          if (!live() || (chat.meta.session === id && !chat.meta.fork)) return;
+          if (!live()) return;
+          pendingRestore = false;
+          if (chat.meta.session === id && !chat.meta.fork) return;
           // A fork is made once: from here on the chat resumes the new session.
           chat.meta.session = id;
           chat.meta.fork = null;
@@ -1562,13 +1573,11 @@ export class Chats {
           if (outcome.signedOut) this.#auth.set(chat.meta.agent, { at: Date.now(), value: { signedIn: false } });
           if (outcome.usage) this.#add(chat, { kind: "usage", usage: outcome.usage, agent: chat.meta.agent, ...(chat.meta.model ? { model: chat.meta.model } : {}) });
           if (chat.turn?.user && chat.turn.mark && chat.meta.session) this.#point(chat, { item: chat.turn.user, session: chat.meta.session, mark: chat.turn.mark });
-          if ((resuming || Boolean(chat.meta.fork)) && outcome.error && MISSING_SESSION.test(outcome.error)) {
-            const handoff = this.#handoffForLostResume(chat);
-            chat.meta.session = null;
-            chat.meta.fork = null;
-            chat.meta.handoff = handoff;
-            appendMeta(chat.project, chat.meta.id, { session: null, fork: null, handoff });
+          if (pendingRestore && outcome.error && MISSING_SESSION.test(outcome.error)) {
+            resetLostRestore();
             chat.restart = true;
+          } else if (!outcome.error) {
+            pendingRestore = false;
           }
           // Let go before the turn ends, so a queued message starts the agent again with the new settings.
           if (chat.restart) this.#letGo(chat);
@@ -1585,13 +1594,7 @@ export class Chats {
           this.#closeQuestions(chat);
           this.#finishRunningTools(chat, "failed");
           // If a resumed or forked native session disappeared (e.g. pruned or folder moved), clear it and prepare a handoff so the next retry recovers.
-          if ((resuming || forking) && error && MISSING_SESSION.test(error)) {
-            const handoff = this.#handoffForLostResume(chat);
-            chat.meta.session = null;
-            chat.meta.fork = null;
-            chat.meta.handoff = handoff;
-            appendMeta(chat.project, chat.meta.id, { session: null, fork: null, handoff });
-          }
+          if (pendingRestore && error && MISSING_SESSION.test(error)) resetLostRestore();
           if (error) this.#add(chat, { kind: "note", text: error, about: "error" });
           clearTimeout(chat.idle);
           this.#status(chat, "off");

@@ -468,6 +468,12 @@ export function piProvider(home: string, id: string): Record<string, unknown> | 
   }
 }
 
+/** Whether Pi's models.json has provider `id` with at least one model. */
+export function piProviderHasModels(home: string, id: string): boolean {
+  const provider = piProvider(home, id);
+  return Array.isArray(provider?.models) && provider.models.length > 0;
+}
+
 /** Puts Pi's provider `id` into models.json as `value`, or takes it out, leaving everything else as it is. */
 export function setPiProvider(home: string, id: string, value: Record<string, unknown> | undefined): void {
   const models = readPiModels(home);
