@@ -1728,6 +1728,56 @@ a.settings-nav-item {
   gap: var(--space-2);
 }
 
+.new-project-drop.is-batch {
+  flex-direction: column;
+  align-items: stretch;
+  gap: var(--space-2);
+  padding: var(--space-3);
+}
+
+.new-project-batch-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+}
+
+.new-project-batch-head strong {
+  color: var(--color-text);
+  font-weight: var(--weight-medium);
+}
+
+.new-project-batch-list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  max-height: 220px;
+  padding-top: var(--space-2);
+  overflow-y: auto;
+  border-top: 1px solid var(--color-border);
+}
+
+.new-project-batch-item {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-width: 0;
+}
+
+.new-project-batch-item > svg {
+  flex: none;
+}
+
+.new-project-batch-item .new-project-drop-text span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.new-project-batch-error {
+  color: var(--color-danger);
+}
+
 /* The project's name in its page's top bar opens the project's menu. */
 button.project-name:focus-visible {
   outline: 2px solid var(--color-focus);

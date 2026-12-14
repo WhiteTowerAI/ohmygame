@@ -11,6 +11,7 @@ fn main() {
         "community_window",
         "open_terminal",
         "pick_folder",
+        "pick_folders",
         "set_appearance",
         "set_app_icon",
         "set_zoom",

@@ -157,38 +157,193 @@ fn open_terminal(webview: tauri::Webview, command: String) -> Result<(), String>
     started.map(|_| ()).map_err(|cause| cause.to_string())
 }
 
-/// Opens the system folder picker and returns the chosen path, or None if cancelled.
-/// Runs on a blocking thread so the window stays responsive; `initial` is passed out-of-band (never interpolated).
-#[tauri::command]
-async fn pick_folder(webview: tauri::Webview, initial: Option<String>) -> Result<Option<String>, String> {
-    require_page(&webview)?;
-    let start = initial.and_then(|raw| {
+fn expand_initial_dir(initial: Option<String>) -> Option<PathBuf> {
+    initial.and_then(|raw| {
         let trimmed = raw.trim();
         let expanded = if let Some(rest) = trimmed.strip_prefix('~') {
-            std::env::var_os("HOME").map(|home| PathBuf::from(home).join(rest.trim_start_matches(['/', '\\'])))
+            std::env::var_os("HOME")
+                .or_else(|| std::env::var_os("USERPROFILE"))
+                .filter(|value| !value.is_empty())
+                .map(|home| PathBuf::from(home).join(rest.trim_start_matches(['/', '\\'])))
         } else if !trimmed.is_empty() {
             Some(PathBuf::from(trimmed))
         } else {
             None
         };
         expanded.filter(|path| path.is_dir())
-    });
-    tauri::async_runtime::spawn_blocking(move || pick_folder_blocking(start.as_deref()))
+    })
+}
+
+fn parse_picked_paths(raw: &str, delimiter: char, trim_trailing_slash: bool) -> Vec<String> {
+    let stripped = raw.strip_suffix("\r\n").or_else(|| raw.strip_suffix('\n')).unwrap_or(raw);
+    stripped
+        .split(delimiter)
+        .filter(|entry| !entry.is_empty())
+        .map(|entry| {
+            if trim_trailing_slash && entry.len() > 1 {
+                entry.trim_end_matches('/').to_owned()
+            } else {
+                entry.to_owned()
+            }
+        })
+        .collect()
+}
+
+/// Opens the system folder picker and returns the chosen path, or None if cancelled.
+/// Runs on a blocking thread so the window stays responsive; `initial` is passed out-of-band (never interpolated).
+#[tauri::command]
+async fn pick_folder(webview: tauri::Webview, initial: Option<String>) -> Result<Option<String>, String> {
+    require_page(&webview)?;
+    let start = expand_initial_dir(initial);
+    tauri::async_runtime::spawn_blocking(move || pick_folders_blocking(start.as_deref(), false).map(|mut paths| paths.pop()))
         .await
         .map_err(|cause| cause.to_string())?
 }
 
-fn pick_folder_blocking(initial: Option<&Path>) -> Result<Option<String>, String> {
+/// Opens the system folder picker with multi-selection enabled and returns all chosen paths (empty if cancelled).
+#[tauri::command]
+async fn pick_folders(webview: tauri::Webview, initial: Option<String>) -> Result<Vec<String>, String> {
+    require_page(&webview)?;
+    let start = expand_initial_dir(initial);
+    tauri::async_runtime::spawn_blocking(move || pick_folders_blocking(start.as_deref(), true))
+        .await
+        .map_err(|cause| cause.to_string())?
+}
+
+#[cfg(windows)]
+const WIN_FOLDER_PICKER_CS: &str = r#"
+using System;
+using System.Collections.Generic;
+using System.Runtime.InteropServices;
+
+public static class OmgFolderPicker {
+    [ComImport, Guid("DC1C5A9C-E88A-4dde-A5A1-60F82A20AEF7")]
+    private class DialogClass {}
+
+    [ComImport, Guid("d57c7288-d4ad-4768-be02-9d969532d960"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    private interface IOpenDialog {
+        [PreserveSig] int Show(IntPtr owner);
+        void SetFileTypes(uint count, IntPtr specs);
+        void SetFileTypeIndex(uint index);
+        void GetFileTypeIndex(out uint index);
+        void Advise(IntPtr events, out uint cookie);
+        void Unadvise(uint cookie);
+        void SetOptions(uint options);
+        void GetOptions(out uint options);
+        void SetDefaultFolder(IItem folder);
+        void SetFolder(IItem folder);
+        void GetFolder(out IItem folder);
+        void GetCurrentSelection(out IItem item);
+        void SetFileName([MarshalAs(UnmanagedType.LPWStr)] string name);
+        void GetFileName([MarshalAs(UnmanagedType.LPWStr)] out string name);
+        void SetTitle([MarshalAs(UnmanagedType.LPWStr)] string title);
+        void SetOkButtonLabel([MarshalAs(UnmanagedType.LPWStr)] string label);
+        void SetFileNameLabel([MarshalAs(UnmanagedType.LPWStr)] string label);
+        void GetResult(out IItem item);
+        void AddPlace(IItem item, int position);
+        void SetDefaultExtension([MarshalAs(UnmanagedType.LPWStr)] string ext);
+        void Close(int hr);
+        void SetClientGuid(ref Guid guid);
+        void ClearClientData();
+        void SetFilter(IntPtr filter);
+        void GetResults(out IItemArray items);
+        void GetSelectedItems(out IItemArray items);
+    }
+
+    [ComImport, Guid("43826d1e-e718-42ee-bc55-a1e261c37bfe"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    private interface IItem {
+        void BindToHandler(IntPtr bc, ref Guid bhid, ref Guid riid, out IntPtr result);
+        void GetParent(out IItem parent);
+        void GetDisplayName(uint sigdn, [MarshalAs(UnmanagedType.LPWStr)] out string name);
+        void GetAttributes(uint mask, out uint attrs);
+        void Compare(IItem other, uint hint, out int order);
+    }
+
+    [ComImport, Guid("b63ea76d-1f85-456f-a19c-48159efa858b"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    private interface IItemArray {
+        void BindToHandler(IntPtr bc, ref Guid bhid, ref Guid riid, out IntPtr result);
+        void GetPropertyStore(int flags, ref Guid riid, out IntPtr store);
+        void GetPropertyDescriptionList(IntPtr key, ref Guid riid, out IntPtr list);
+        void GetAttributes(int flags, uint mask, out uint attrs);
+        void GetCount(out uint count);
+        void GetItemAt(uint index, out IItem item);
+        void EnumItems(out IntPtr items);
+    }
+
+    [DllImport("shell32.dll", CharSet = CharSet.Unicode, PreserveSig = true)]
+    private static extern int SHCreateItemFromParsingName(string path, IntPtr bc, ref Guid riid, out IItem item);
+
+    public static string[] Pick(string initial, bool multiple) {
+        var dialog = (IOpenDialog)new DialogClass();
+        try {
+            uint options;
+            dialog.GetOptions(out options);
+            options |= 0x20u | 0x40u; // FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM
+            if (multiple) options |= 0x200u; // FOS_ALLOWMULTISELECT
+            dialog.SetOptions(options);
+            if (!string.IsNullOrEmpty(initial)) {
+                var iid = new Guid("43826d1e-e718-42ee-bc55-a1e261c37bfe");
+                IItem start;
+                if (SHCreateItemFromParsingName(initial, IntPtr.Zero, ref iid, out start) == 0 && start != null) {
+                    dialog.SetFolder(start);
+                    Marshal.ReleaseComObject(start);
+                }
+            }
+            if (dialog.Show(IntPtr.Zero) != 0) return new string[0];
+            var found = new List<string>();
+            IItemArray results;
+            dialog.GetResults(out results);
+            try {
+                uint count;
+                results.GetCount(out count);
+                for (uint i = 0; i < count; i++) {
+                    IItem item;
+                    results.GetItemAt(i, out item);
+                    try {
+                        string path;
+                        item.GetDisplayName(0x80058000u, out path);
+                        if (!string.IsNullOrEmpty(path)) found.Add(path);
+                    } finally {
+                        Marshal.ReleaseComObject(item);
+                    }
+                }
+            } finally {
+                Marshal.ReleaseComObject(results);
+            }
+            return found.ToArray();
+        } finally {
+            Marshal.ReleaseComObject(dialog);
+        }
+    }
+}
+"#;
+
+fn pick_folders_blocking(initial: Option<&Path>, multiple: bool) -> Result<Vec<String>, String> {
     #[cfg(target_os = "macos")]
     {
-        let script = "on run argv\n\
-            if (count of argv) > 0 then\n\
-                set chosen to choose folder default location (POSIX file (item 1 of argv))\n\
-            else\n\
-                set chosen to choose folder\n\
-            end if\n\
-            return POSIX path of chosen\n\
-        end run";
+        let script = if multiple {
+            "on run argv\n\
+                if (count of argv) > 0 then\n\
+                    set chosen to choose folder default location (POSIX file (item 1 of argv)) with multiple selections allowed\n\
+                else\n\
+                    set chosen to choose folder with multiple selections allowed\n\
+                end if\n\
+                set out to \"\"\n\
+                repeat with each in chosen\n\
+                    set out to out & (POSIX path of each) & (character id 0)\n\
+                end repeat\n\
+                return out\n\
+            end run"
+        } else {
+            "on run argv\n\
+                if (count of argv) > 0 then\n\
+                    set chosen to choose folder default location (POSIX file (item 1 of argv))\n\
+                else\n\
+                    set chosen to choose folder\n\
+                end if\n\
+                return POSIX path of chosen\n\
+            end run"
+        };
         let mut command = Command::new("osascript");
         command.args(["-e", script, "--"]);
         if let Some(dir) = initial {
@@ -198,26 +353,23 @@ fn pick_folder_blocking(initial: Option<&Path>) -> Result<Option<String>, String
         if !output.status.success() {
             let stderr = String::from_utf8_lossy(&output.stderr);
             if stderr.contains("-128") || stderr.to_lowercase().contains("cancel") {
-                return Ok(None);
+                return Ok(Vec::new());
             }
             return Err(stderr.trim().to_owned());
         }
-        let chosen = String::from_utf8_lossy(&output.stdout).trim().to_owned();
-        if chosen.is_empty() {
-            return Ok(None);
-        }
-        let clean = if chosen.len() > 1 { chosen.trim_end_matches('/').to_owned() } else { chosen };
-        Ok(Some(clean))
+        Ok(parse_picked_paths(&String::from_utf8_lossy(&output.stdout), '\0', true))
     }
     #[cfg(windows)]
     {
         let script = "[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; \
-            Add-Type -AssemblyName System.Windows.Forms; \
-            $d = New-Object System.Windows.Forms.FolderBrowserDialog; \
-            if ($env:OMG_PICK_INITIAL -and (Test-Path -LiteralPath $env:OMG_PICK_INITIAL)) { $d.SelectedPath = $env:OMG_PICK_INITIAL }; \
-            if ($d.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) { [Console]::Out.Write($d.SelectedPath) }";
+            Add-Type -TypeDefinition $env:OMG_PICK_CS; \
+            $multi = $env:OMG_PICK_MULTI -eq '1'; \
+            $init = if ($env:OMG_PICK_INITIAL -and (Test-Path -LiteralPath $env:OMG_PICK_INITIAL)) { $env:OMG_PICK_INITIAL } else { '' }; \
+            foreach ($p in [OmgFolderPicker]::Pick($init, $multi)) { [Console]::Out.Write($p); [Console]::Out.Write([char]0) }";
         let mut command = quiet("powershell.exe");
         command.args(["-NoProfile", "-NonInteractive", "-STA", "-Command", script]);
+        command.env("OMG_PICK_CS", WIN_FOLDER_PICKER_CS);
+        command.env("OMG_PICK_MULTI", if multiple { "1" } else { "0" });
         if let Some(dir) = initial {
             command.env("OMG_PICK_INITIAL", dir);
         } else {
@@ -227,26 +379,27 @@ fn pick_folder_blocking(initial: Option<&Path>) -> Result<Option<String>, String
         if !output.status.success() {
             return Err(String::from_utf8_lossy(&output.stderr).trim().to_owned());
         }
-        let chosen = String::from_utf8_lossy(&output.stdout).trim().to_owned();
-        Ok((!chosen.is_empty()).then_some(chosen))
+        Ok(parse_picked_paths(&String::from_utf8_lossy(&output.stdout), '\0', false))
     }
     #[cfg(not(any(target_os = "macos", windows)))]
     {
         let mut command = Command::new("zenity");
         command.args(["--file-selection", "--directory"]);
+        if multiple {
+            command.args(["--multiple", "--separator=\x1f"]);
+        }
         if let Some(dir) = initial {
             command.arg(format!("--filename={}/", dir.display()));
         }
         let output = command.output().map_err(|cause| cause.to_string())?;
         if !output.status.success() {
             if output.status.code() == Some(1) {
-                return Ok(None);
+                return Ok(Vec::new());
             }
             let stderr = String::from_utf8_lossy(&output.stderr).trim().to_owned();
             return Err(if stderr.is_empty() { "Folder picker failed.".to_owned() } else { stderr });
         }
-        let chosen = String::from_utf8_lossy(&output.stdout).trim().to_owned();
-        Ok((!chosen.is_empty()).then_some(chosen))
+        Ok(parse_picked_paths(&String::from_utf8_lossy(&output.stdout), '\x1f', true))
     }
 }
 
@@ -1181,6 +1334,7 @@ fn main() {
             community_window,
             open_terminal,
             pick_folder,
+            pick_folders,
             set_appearance,
             set_app_icon,
             set_zoom,
@@ -1232,5 +1386,31 @@ mod tests {
         assert_ne!(a, b);
         assert!(a.starts_with("ai.ohmygame.desktop.home"));
         assert_eq!(a.len(), "ai.ohmygame.desktop.home".len() + 16);
+    }
+
+    #[test]
+    fn parse_picked_paths_handles_single_multiple_spaces_and_root() {
+        assert_eq!(parse_picked_paths("/Users/pat/Games/my game/\n", '\0', true), vec!["/Users/pat/Games/my game"]);
+        assert_eq!(
+            parse_picked_paths("/Users/pat/Games/a/\0/Users/pat/Games/b /\0\n", '\0', true),
+            vec!["/Users/pat/Games/a", "/Users/pat/Games/b "]
+        );
+        assert_eq!(parse_picked_paths("/\n", '\0', true), vec!["/"]);
+        assert_eq!(parse_picked_paths("", '\0', true), Vec::<String>::new());
+        assert_eq!(
+            parse_picked_paths("C:\\Games\\a\0C:\\Games\\b\0", '\0', false),
+            vec!["C:\\Games\\a", "C:\\Games\\b"]
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_folder_picker_cs_compiles() {
+        let output = quiet("powershell.exe")
+            .args(["-NoProfile", "-NonInteractive", "-Command", "Add-Type -TypeDefinition $env:OMG_PICK_CS"])
+            .env("OMG_PICK_CS", WIN_FOLDER_PICKER_CS)
+            .output()
+            .expect("powershell.exe should run");
+        assert!(output.status.success(), "Add-Type failed: {}", String::from_utf8_lossy(&output.stderr));
     }
 }
