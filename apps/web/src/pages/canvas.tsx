@@ -3,17 +3,20 @@
 // entries agents use (`canvas edit`, `canvas gen`), so the agent and the person see each other's work.
 import "@xyflow/react/dist/base.css";
 import type { EngineClient } from "@omg/client";
-import type { CanvasBoardData, CanvasChangedEvent, CanvasNode, ProjectChangedEvent } from "@omg/protocol";
+import type { CanvasBoardData, CanvasChangedEvent, CanvasNode, JobFinishedEvent, ProjectChangedEvent } from "@omg/protocol";
 import { Background, BackgroundVariant, BaseEdge, type Connection, type Edge, EdgeLabelRenderer, type EdgeProps, getBezierPath, NodeToolbar, Panel, Position, ReactFlow, ReactFlowProvider, useEdgesState, useNodesState, useNodesInitialized, useReactFlow, useNodesStore, useViewport, useViewportStore, type Viewport } from "@xyflow/react";
 import { createContext, memo, useCallback, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { inShell } from "../appearance.ts";
+import { readDesktopClipboardFiles } from "../clipboard.ts";
 import { fileOfUrl, fileUrl, onNewEvents, upload } from "../engine.ts";
 import { t } from "../i18n.ts";
-import { Box, ChevronDown, Clipboard, Columns2, Copy, Download, FileText, Film, Hand, type IconComponent, Image, Layers3, Maximize, Minus, MousePointer2, Music2, Play, Plus, Skill, Redo2, Trash2, Type, Undo2, Upload, WandSparkles, WindowFrame, X } from "../icons.ts";
+import { isComposing } from "../keys.ts";
+import { Box, ChevronDown, Clipboard, Columns2, Copy, Download, FileText, Film, Hand, type IconComponent, Image, Layers3, Maximize, Minus, MousePointer2, Music2, Pencil, Play, Plus, Skill, Redo2, Trash2, Type, Undo2, Upload, WandSparkles, WindowFrame, X } from "../icons.ts";
 import { download } from "../download.ts";
 import { shortcut } from "../command-menu.tsx";
 import { Button, Dialog, DropdownMenu, Input, MenuAtPoint, type MenuEntry, Spinner, useConfirm } from "../ui/index.ts";
 import { BoardMenu, boardName } from "./canvas-boards.tsx";
-import { Actions, DocumentNode, FileNode, GEN_MEDIA, GroupNode, type MediaModel, MediaNode, type NodeInputs, type NodeMediaInput, OtherNode, type PortMenu, type Shown, TextNode, WIDTH } from "./canvas-nodes.tsx";
+import { Actions, DocumentNode, FileNode, GEN_MEDIA, GroupNode, type MediaModel, type MediaModelList, MediaNode, type NodeInputs, type NodeMediaInput, OtherNode, type PortMenu, type Shown, TextNode, WIDTH } from "./canvas-nodes.tsx";
 import { TableNode } from "./canvas-table.tsx";
 import { filesInEntry } from "../pick.ts";
 import { zipFiles } from "../zip.ts";
@@ -135,9 +138,31 @@ const readType = (node: CanvasNode) => (node.type === "asset" ? String(node.data
 const SIZED: Record<string, { width: number; height: number }> = { text: { width: WIDTH, height: 120 }, group: { width: 480, height: 320 }, document: { width: 320, height: 360 }, table: { width: 640, height: 360 } };
 
 /** Nodes copied on a canvas, pasted on any board of the same project (their files are that project's). */
-let copied: { root: string; nodes: CanvasNode[] } | undefined;
-/** A document's, a table's or a group's copy would share what it holds; those aren't copied. */
-const copyable = (node: CanvasNode) => !["document", "table", "group"].includes(node.type);
+let copied: { root: string; nodes: CanvasNode[]; fresh?: boolean } | undefined;
+/** A document's or a table's copy would share what it holds; those aren't copied. Groups copy with their children. */
+const copyable = (node: CanvasNode) => !["document", "table"].includes(node.type);
+
+/** Orders nodes so parent groups always precede their children (required by React Flow), keeping relative order when already valid. */
+function orderParentsFirst(list: CanvasNode[]): CanvasNode[] {
+  const positions = new Map(list.map((node, index) => [node.id, index]));
+  const needsOrder = list.some((node, index) => node.parentId !== undefined && (positions.get(node.parentId) ?? -1) > index);
+  if (!needsOrder) return list;
+  const byId = new Map(list.map((node) => [node.id, node]));
+  const ordered: CanvasNode[] = [];
+  const state = new Map<string, "visiting" | "done">();
+  const visit = (node: CanvasNode) => {
+    if (state.get(node.id)) return;
+    state.set(node.id, "visiting");
+    if (node.parentId) {
+      const parent = byId.get(node.parentId);
+      if (parent) visit(parent);
+    }
+    state.set(node.id, "done");
+    ordered.push(node);
+  };
+  for (const node of list) visit(node);
+  return ordered;
+}
 
 /** Resolved upstream prompt source, reference media, and source model for a media node. */
 function nodeInputs(node: CanvasNode, data: CanvasBoardData, root: string, byId: Map<string, CanvasNode>): NodeInputs | undefined {
@@ -202,7 +227,7 @@ function nodeInputs(node: CanvasNode, data: CanvasBoardData, root: string, byId:
 /** The board as React Flow draws it; what the person is dragging keeps the place they are giving it. */
 function toFlow(data: CanvasBoardData, root: string, before: Shown[]): Shown[] {
   const kept = new Map(before.map((node) => [node.id, node]));
-  const boardNodes = data.board?.nodes ?? [];
+  const boardNodes = orderParentsFirst(data.board?.nodes ?? []);
   const byId = new Map(boardNodes.map((node) => [node.id, node]));
   return boardNodes.map((node) => {
     const old = kept.get(node.id);
@@ -264,11 +289,44 @@ function Board({ client, root, phone, files, onFocus, onSaveStyle, onOpenProject
       .map((node) => node.data.path as string),
   );
 
+  const genJobs = useRef(new Set<string>());
+  const recentFailedJobs = useRef(new Set<string>());
+  const surfaceJobError = useCallback(
+    async (jobId: string) => {
+      try {
+        const state = await client.job(jobId, 0);
+        if ("error" in state) say(state.error.message);
+      } catch {
+        // Job may have expired or engine restarted.
+      }
+    },
+    [client, say],
+  );
+
   useEffect(() => {
     void load();
     // Several writes land together (a node, its job, the registry, or a linked Markdown file): read once they settle.
     let timer: ReturnType<typeof setTimeout> | undefined;
     const stop = onNewEvents((event) => {
+      if (event.type === "job.finished") {
+        const finished = event.data as JobFinishedEvent;
+        if (finished.entry !== "canvas_gen") return;
+        if (finished.status === "failed") {
+          if (genJobs.current.has(finished.id)) {
+            genJobs.current.delete(finished.id);
+            void surfaceJobError(finished.id);
+          } else {
+            recentFailedJobs.current.add(finished.id);
+            if (recentFailedJobs.current.size > 30) {
+              const first = recentFailedJobs.current.values().next().value;
+              if (first !== undefined) recentFailedJobs.current.delete(first);
+            }
+          }
+        } else {
+          genJobs.current.delete(finished.id);
+        }
+        return;
+      }
       if (event.type === "canvas.changed") {
         const changed = event.data as CanvasChangedEvent;
         if (changed.project !== root || (changed.board && boardId && changed.board !== boardId)) return;
@@ -285,7 +343,7 @@ function Board({ client, root, phone, files, onFocus, onSaveStyle, onOpenProject
       stop();
       clearTimeout(timer);
     };
-  }, [load, root, boardId]);
+  }, [load, root, boardId, surfaceJobError]);
 
   const current = data?.board?.id;
   const edit = useCallback(
@@ -307,8 +365,22 @@ function Board({ client, root, phone, files, onFocus, onSaveStyle, onOpenProject
   // steps go one at a time, so an answer that comes late lands in the history it was asked from, in order.
   type History = { undo: unknown[][]; redo: unknown[][] };
   const history = useRef<History>({ undo: [], redo: [] });
-  /** What ⌘C and ⌘V do, true when they did it; set below, once copying and pasting are. */
-  const clipboardKeys = useRef<{ copy: () => boolean; paste: () => boolean }>({ copy: () => false, paste: () => false });
+  /** Canvas keyboard and clipboard actions, true when handled; updated below once board helpers are ready. */
+  const shortcutKeys = useRef<{
+    copy: () => boolean;
+    pasteFresh: () => boolean;
+    pasteEvent: (event: ClipboardEvent) => void;
+    duplicate: () => boolean;
+    group: () => boolean;
+    ungroup: () => boolean;
+  }>({
+    copy: () => false,
+    pasteFresh: () => false,
+    pasteEvent: () => {},
+    duplicate: () => false,
+    group: () => false,
+    ungroup: () => false,
+  });
   const [steps, setSteps] = useState({ undo: 0, redo: 0 });
   const counted = useCallback(() => setSteps({ undo: history.current.undo.length, redo: history.current.redo.length }), []);
   const queue = useRef<Promise<unknown>>(Promise.resolve());
@@ -360,23 +432,45 @@ function Board({ client, root, phone, files, onFocus, onSaveStyle, onOpenProject
   }, [current, counted]);
   useEffect(() => {
     if (phone) return;
-    // Text fields undo their own typing; a canvas out of sight isn't the one meant.
+    // Text fields and dialogs keep their own editing shortcuts; a canvas out of sight isn't the one meant.
     // A frame (a plugin's panel) keeps its own.
-    const mine = (target: Element | null) => !target?.closest("input, textarea, [contenteditable], iframe") && Boolean(surface.current?.offsetParent);
+    const mine = (target: Element | null) => !target?.closest("input, textarea, [contenteditable], iframe, dialog, [role=dialog]") && Boolean(surface.current?.offsetParent);
     let keyed = 0;
-    // ⌘Z undoes, ⇧⌘Z redoes (Ctrl on Windows and Linux, where Ctrl+Y redoes too); ⌘C and ⌘V copy and paste nodes.
+    // ⌘Z undoes, ⇧⌘Z redoes (Ctrl on Windows and Linux, where Ctrl+Y redoes too); ⌘C/⌘V copy/paste; ⌘D duplicate; ⌘G/⇧⌘G group/ungroup.
     const onKey = (event: globalThis.KeyboardEvent) => {
       const key = event.key.toLowerCase();
-      if ((event.metaKey || event.ctrlKey) && !event.shiftKey && (key === "c" || key === "v") && mine(event.target as Element)) {
-        // Text selected on the page is the browser's to copy.
-        if (key === "c" ? clipboardKeys.current.copy() : clipboardKeys.current.paste()) event.preventDefault();
-        return;
+      if ((event.metaKey || event.ctrlKey) && !event.altKey && mine(event.target as Element)) {
+        if (!event.shiftKey && key === "c") {
+          // Text selected on the page is the browser's to copy.
+          if (shortcutKeys.current.copy()) event.preventDefault();
+          return;
+        }
+        if (!event.shiftKey && key === "v") {
+          // Fresh in-app node copy pastes directly; otherwise let the native `paste` event fire for OS clipboard images/files.
+          if (shortcutKeys.current.pasteFresh()) event.preventDefault();
+          return;
+        }
+        if (!event.shiftKey && key === "d") {
+          if (shortcutKeys.current.duplicate()) event.preventDefault();
+          return;
+        }
+        if (key === "g") {
+          if (event.shiftKey ? shortcutKeys.current.ungroup() : shortcutKeys.current.group()) event.preventDefault();
+          return;
+        }
       }
       const which = key === "z" ? (event.shiftKey ? "redo" : "undo") : key === "y" && event.ctrlKey && !event.shiftKey ? "redo" : undefined;
       if (!(event.metaKey || event.ctrlKey) || !which || !mine(event.target as Element)) return;
       event.preventDefault();
       keyed = Date.now();
       void step(which);
+    };
+    const onPaste = (event: ClipboardEvent) => {
+      if (event.defaultPrevented || !mine(event.target as Element)) return;
+      shortcutKeys.current.pasteEvent(event);
+    };
+    const onBlur = () => {
+      if (copied?.fresh) copied.fresh = false;
     };
     // The desktop shell's Edit › Undo and Redo (main.rs), which have the keys on macOS; once, when the page saw them too.
     const onEdit = (event: Event) => {
@@ -386,15 +480,19 @@ function Board({ client, root, phone, files, onFocus, onSaveStyle, onOpenProject
       if (Date.now() - keyed > 300) void step(which);
     };
     addEventListener("keydown", onKey);
+    addEventListener("paste", onPaste);
+    addEventListener("blur", onBlur);
     addEventListener("omg-edit", onEdit);
     return () => {
       removeEventListener("keydown", onKey);
+      removeEventListener("paste", onPaste);
+      removeEventListener("blur", onBlur);
       removeEventListener("omg-edit", onEdit);
     };
   }, [step, phone]);
 
-  const [mediaModels, setMediaModels] = useState<Record<string, MediaModel[] | "loading" | "failed">>({});
-  const models = useCallback((media: string) => mediaModels[media] ?? "loading", [mediaModels]);
+  const [mediaModels, setMediaModels] = useState<Record<string, MediaModelList>>({});
+  const models = useCallback((media: string): MediaModelList => mediaModels[media] ?? "loading", [mediaModels]);
   const asked = useRef(new Set<string>());
   // The latest request for each kind: an older answer arriving after it is dropped.
   const latest = useRef(new Map<string, number>());
@@ -407,9 +505,10 @@ function Board({ client, root, phone, files, onFocus, onSaveStyle, onOpenProject
       client.run("models", { media }).then(
         (result) => {
           if (latest.current.get(media) !== request) return;
-          const listed = (result.data as { media: { models: Listed[] }[] }).media[0]?.models ?? [];
+          const entry = (result.data as { media: { models: Listed[]; off?: boolean }[] }).media[0];
+          const listed = entry?.models ?? [];
           const shown = listed.map((model) => ({ ...model.node, name: model.label ?? model.name, settings: model.settings, ...(model.maxImages !== undefined ? { maxImages: model.maxImages } : {}), ...(model.default ? { default: true } : {}) }));
-          setMediaModels((list) => ({ ...list, [media]: shown }));
+          setMediaModels((list) => ({ ...list, [media]: { models: shown, ...(entry?.off ? { off: true } : {}) } }));
         },
         () => {
           if (latest.current.get(media) !== request) return;
@@ -432,33 +531,59 @@ function Board({ client, root, phone, files, onFocus, onSaveStyle, onOpenProject
     [loadModels],
   );
 
-  const run = useCallback(
-    async (node: string) => {
+  const startGen = useCallback(
+    async (nodeIds: string[]) => {
       if (!current) return;
       setFailed(undefined);
       try {
-        // A person's click is their yes; the node shows how it goes.
-        await client.call("canvas_gen", { board: current, nodes: [node] }, { wait: 0, yes: true });
+        // A person's click is their yes; the node shows how it goes, and batch-level errors surface via say().
+        const response = await client.call("canvas_gen", { board: current, nodes: nodeIds }, { wait: 0, yes: true });
+        if ("error" in response) {
+          say(response.error.message);
+        } else if ("confirm" in response) {
+          say(response.confirm.text);
+        } else if ("job" in response) {
+          if (response.job.status === "failed") {
+            say(response.job.error?.message ?? t("canvas.failed"));
+          } else if (response.job.status === "running") {
+            if (recentFailedJobs.current.has(response.job.id)) {
+              recentFailedJobs.current.delete(response.job.id);
+              void surfaceJobError(response.job.id);
+            } else {
+              genJobs.current.add(response.job.id);
+            }
+          }
+        }
       } catch (cause) {
         say(cause);
       }
     },
-    [client, current, say],
+    [client, current, say, surfaceJobError],
+  );
+
+  const run = useCallback((node: string) => startGen([node]), [startGen]);
+
+  const cancelRun = useCallback(
+    async (jobId: string) => {
+      try {
+        const response = await client.cancel(jobId);
+        if ("error" in response && response.error.code !== "cancelled") say(response.error.message);
+      } catch (cause) {
+        say(cause);
+      }
+    },
+    [client, say],
   );
 
   // Several nodes selected, or a group: the ones in it that make something run together, each after what it reads.
   const [confirm, confirmDialog] = useConfirm();
   const picked = new Set(nodes.filter((node) => node.selected).map((node) => node.id));
+  const multiSelected = picked.size > 1;
   const batch = nodes.filter((node) => GEN_MEDIA[node.data.node.type] && (picked.has(node.id) || (node.parentId !== undefined && picked.has(node.parentId))));
   const offerBatch = !phone && (batch.length > 1 || (batch.length === 1 && !picked.has(batch[0]!.id)));
   const runBatch = async (list = batch) => {
     if (!current || !(await confirm({ title: t("canvas.runSelectedTitle", { count: list.length }), description: t("canvas.runSelectedDescription"), confirmLabel: t("canvas.run") }))) return;
-    setFailed(undefined);
-    try {
-      await client.call("canvas_gen", { board: current, nodes: list.map((node) => node.id) }, { wait: 0, yes: true });
-    } catch (cause) {
-      say(cause);
-    }
+    await startGen(list.map((node) => node.id));
   };
   /** A node and the ones that read it, and those that read them: what runs again when it changed. */
   const following = (id: string) => {
@@ -609,19 +734,40 @@ function Board({ client, root, phone, files, onFocus, onSaveStyle, onOpenProject
     [client, load, say],
   );
   const saveDocument = useCallback(
-    async (filePath: string, content: string) => {
+    async (filePath: string, content: string, base?: string): Promise<"saved" | "conflict" | "failed"> => {
       try {
-        await client.run("file_write", { path: filePath, content });
+        await client.run("file_write", { path: filePath, content, ...(base !== undefined ? { base } : {}) });
         await load();
+        return "saved";
       } catch (cause) {
+        if ((cause as { body?: { code?: string } }).body?.code === "conflict") {
+          say(t("designDoc.conflict"));
+          await load();
+          return "conflict";
+        }
         say(cause);
+        return "failed";
       }
     },
     [client, load, say],
   );
+  const [renaming, setRenaming] = useState<CanvasNode>();
+  const renameNode = useCallback((node: CanvasNode) => setRenaming(node), []);
   const openPort = useCallback((menu: PortMenu) => setPortMenu(menu), []);
   const [pickingRefsFor, setPickingRefsFor] = useState<{ node: CanvasNode; max: number }>();
   const pickReferences = useCallback((node: CanvasNode, max: number) => setPickingRefsFor({ node, max }), []);
+  // Clear reference picker state if the target node disappears or reaches its reference cap.
+  useEffect(() => {
+    if (!pickingRefsFor) return;
+    const live = data?.board?.nodes.find((candidate) => candidate.id === pickingRefsFor.node.id);
+    if (!live) {
+      setPickingRefsFor(undefined);
+      return;
+    }
+    const field = live.type === "video" ? "references" : "images";
+    const count = Array.isArray(live.data[field]) ? live.data[field].length : 0;
+    if (pickingRefsFor.max - count <= 0) setPickingRefsFor(undefined);
+  }, [pickingRefsFor, data]);
   // Serialized read-modify-write against the latest board so quick clicks or concurrent edits never restore removed refs.
   const removeLibraryReference = useCallback(
     (nodeId: string, field: "images" | "references", assetId: string) => {
@@ -655,7 +801,7 @@ function Board({ client, root, phone, files, onFocus, onSaveStyle, onOpenProject
     },
     [root, placeBeside, say],
   );
-  const actions = useMemo(() => ({ boardId: current ?? "", root, readOnly: phone, change, run, models, loadModels, placeBeside, openPort, tools, applyTool, mainDocument, setMain, saveDocument, openDesign: onOpenDesign, openProjectModels: onOpenProjectModels, pickReferences, removeLibraryReference }), [current, root, phone, change, run, models, loadModels, placeBeside, openPort, tools, applyTool, mainDocument, setMain, saveDocument, onOpenDesign, onOpenProjectModels, pickReferences, removeLibraryReference]);
+  const actions = useMemo(() => ({ boardId: current ?? "", root, readOnly: phone, multiSelected, change, run, cancelRun, models, loadModels, placeBeside, openPort, tools, applyTool, mainDocument, setMain, saveDocument, renameNode, openDesign: onOpenDesign, openProjectModels: onOpenProjectModels, pickReferences, removeLibraryReference }), [current, root, phone, multiSelected, change, run, cancelRun, models, loadModels, placeBeside, openPort, tools, applyTool, mainDocument, setMain, saveDocument, renameNode, onOpenDesign, onOpenProjectModels, pickReferences, removeLibraryReference]);
   // Dedicated edge hover/marker context so hovering a wire never re-renders canvas nodes.
   const markerPrefix = useId().replace(/:/g, "");
   const [hoveredEdge, setHoveredEdge] = useState<string>();
@@ -685,25 +831,50 @@ function Board({ client, root, phone, files, onFocus, onSaveStyle, onOpenProject
   const [contextMenu, setContextMenu] = useState<{ x: number; y: number; at?: { x: number; y: number }; node?: Shown; edge?: Edge }>();
   // The board as its file has it.
   const saved = (id: string) => data?.board?.nodes.find((node) => node.id === id);
-  // Copies of nodes, selected; Undo takes them off. Beside the originals, or with the first where `at` says; in their
-  // group only while it is on this board. A copy reads the copy of a node copied with it, else the node on this board,
-  // else nothing.
+  // Expands selected ids to include all descendants of selected groups, filtered to copyable nodes in parent-first order.
+  const expandForCopy = (ids: string[]): CanvasNode[] => {
+    const boardNodes = data?.board?.nodes ?? [];
+    const included = new Set(ids);
+    let grew = true;
+    while (grew) {
+      grew = false;
+      for (const node of boardNodes) {
+        if (node.parentId && included.has(node.parentId) && !included.has(node.id)) {
+          included.add(node.id);
+          grew = true;
+        }
+      }
+    }
+    return orderParentsFirst(boardNodes.filter((node) => included.has(node.id) && copyable(node)));
+  };
+  // Copies of nodes (including groups with their children), selected; Undo takes them off. Beside the originals, or with
+  // the first root where `at` says; children keep relative coordinates inside their copied group. A copy reads the copy of
+  // a node copied with it, else the node on this board, else nothing.
   const place = async (originals: CanvasNode[], at?: { x: number; y: number }) => {
-    const first = originals[0];
-    if (!first) return;
-    const shift = at ? { x: at.x - first.position.x, y: at.y - first.position.y } : { x: 40, y: 40 };
-    const ids = new Map(originals.map((node) => [node.id, `${node.type}-${crypto.randomUUID().slice(0, 8)}`]));
-    const copies = originals.map(({ id, type, title, description, position, width, height, parentId, data: fields }) => {
-      const kept = parentId && !at && saved(parentId) ? parentId : undefined;
+    const ordered = orderParentsFirst(originals);
+    if (!ordered.length) return;
+    const ids = new Map(ordered.map((node) => [node.id, `${node.type}-${crypto.randomUUID().slice(0, 8)}`]));
+    const roots = ordered.filter((node) => !node.parentId || !ids.has(node.parentId));
+    const anchor = roots[0] ?? ordered[0]!;
+    const shift = at ? { x: at.x - anchor.position.x, y: at.y - anchor.position.y } : { x: 40, y: 40 };
+    const copies = ordered.map(({ id, type, title, description, position, width, height, parentId, data: fields }) => {
+      const copiedParent = parentId ? ids.get(parentId) : undefined;
+      const kept = copiedParent ?? (parentId && !at && saved(parentId) ? parentId : undefined);
+      const nextPos = copiedParent
+        ? { x: Math.round(position.x), y: Math.round(position.y) }
+        : { x: Math.round(position.x + shift.x), y: Math.round(position.y + shift.y) };
       const data = readsOn(fields, (read) => ids.get(read) ?? (saved(read) ? read : undefined));
-      return { op: "add", id: ids.get(id), type, position: { x: Math.round(position.x + shift.x), y: Math.round(position.y + shift.y) }, data, ...(title ? { title } : {}), ...(description ? { description } : {}), ...(width ? { width } : {}), ...(height ? { height } : {}), ...(kept ? { parentId: kept } : {}) };
+      return { op: "add", id: ids.get(id), type, position: nextPos, data, ...(title ? { title } : {}), ...(description ? { description } : {}), ...(width ? { width } : {}), ...(height ? { height } : {}), ...(kept ? { parentId: kept } : {}) };
     });
     const added = await change(copies);
-    if (added?.length) setNodes((list) => list.map((node) => ({ ...node, selected: added.includes(node.id) })));
+    if (added?.length) {
+      const rootIds = new Set(roots.map((node) => ids.get(node.id)!));
+      setNodes((list) => list.map((node) => ({ ...node, selected: rootIds.has(node.id) })));
+    }
   };
   const copy = (ids: string[]) => {
-    const chosen = ids.flatMap((id) => saved(id) ?? []).filter(copyable);
-    if (chosen.length) copied = { root, nodes: chosen };
+    const chosen = expandForCopy(ids);
+    if (chosen.length) copied = { root, nodes: chosen, fresh: true };
   };
   // Asked when used: a copy with the keyboard doesn't draw the page again.
   const pasteable = () => copied?.root === root;
@@ -714,30 +885,90 @@ function Board({ client, root, phone, files, onFocus, onSaveStyle, onOpenProject
     const box = surface.current?.getBoundingClientRect();
     void place(copied.nodes, at ?? (here ? undefined : flow.screenToFlowPosition({ x: (box?.left ?? 0) + (box?.width ?? 0) / 3, y: (box?.top ?? 0) + (box?.height ?? 0) / 3 })));
   };
-  clipboardKeys.current = {
+  /** Grouped nodes share a group, or none, before they are grouped. */
+  const groupable = (chosen: Shown[]) => chosen.length > 1 && chosen.every((node) => node.parentId === chosen[0]!.parentId && !chosen.some((other) => other.id === node.parentId));
+  shortcutKeys.current = {
     copy: () => {
       const chosen = nodes.filter((node) => node.selected);
       if (!chosen.length || document.getSelection()?.toString()) return false;
-      copy(chosen.map((node) => node.id));
+      const expanded = expandForCopy(chosen.map((node) => node.id));
+      if (!expanded.length) return false;
+      copied = { root, nodes: expanded, fresh: true };
       return true;
     },
-    paste: () => {
-      if (!pasteable()) return false;
+    pasteFresh: () => {
+      if (!pasteable() || !copied?.fresh) return false;
       paste();
       return true;
     },
+    pasteEvent: (event: ClipboardEvent) => {
+      const clipboard = event.clipboardData;
+      const webFiles = clipboard ? [...clipboard.files] : [];
+      if (webFiles.length) {
+        event.preventDefault();
+        if (copied) copied.fresh = false;
+        void importFiles(webFiles);
+        return;
+      }
+      const types = clipboard ? [...clipboard.types] : [];
+      const plain = clipboard?.getData("text/plain") ?? "";
+      if (inShell() && (types.includes("Files") || types.includes("text/uri-list") || (!plain && !pasteable()))) {
+        event.preventDefault();
+        void readDesktopClipboardFiles().then(
+          (nativeFiles) => {
+            if (nativeFiles.length) {
+              if (copied) copied.fresh = false;
+              void importFiles(nativeFiles);
+            } else if (pasteable()) {
+              paste();
+            }
+          },
+          (cause) => say(cause),
+        );
+        return;
+      }
+      if (pasteable()) {
+        event.preventDefault();
+        paste();
+      }
+    },
+    duplicate: () => {
+      const chosen = nodes.filter((node) => node.selected);
+      if (!chosen.length || !chosen.every((node) => copyable(node.data.node))) return false;
+      const expanded = expandForCopy(chosen.map((node) => node.id));
+      if (!expanded.length) return false;
+      void place(expanded);
+      return true;
+    },
+    group: () => {
+      const chosen = nodes.filter((node) => node.selected);
+      if (!groupable(chosen)) return false;
+      void change([{ op: "group", ids: chosen.map((node) => node.id), name: t("canvas.group") }]);
+      return true;
+    },
+    ungroup: () => {
+      const groups = nodes.filter((node) => node.selected && node.data.node.type === "group");
+      if (!groups.length) return false;
+      void change(groups.map((group) => ({ op: "remove", id: group.id })));
+      return true;
+    },
   };
-  /** Grouped nodes share a group, or none, before they are grouped. */
-  const groupable = (chosen: Shown[]) => chosen.length > 1 && chosen.every((node) => node.parentId === chosen[0]!.parentId && !chosen.some((other) => other.id === node.parentId));
   const attachReferences = async (target: CanvasNode, max: number, items: (Picked | File)[]) => {
     if (!items.length) return;
     setFailed(undefined);
     const log = history.current;
     try {
-      const paths = await Promise.all(items.map((item) => intoProject(root, item)));
+      const field = target.type === "video" ? "references" : "images";
+      // Verify the node still exists and has room before copying/uploading files into the project.
+      const precheck = (await client.run("canvas_board", current ? { board: current } : {})).data as CanvasBoardData;
+      const preNode = precheck.board?.nodes.find((candidate) => candidate.id === target.id);
+      if (!preNode) return;
+      const preExisting = Array.isArray(preNode.data[field]) ? (preNode.data[field] as Record<string, unknown>[]) : [];
+      const preRoom = Math.max(0, max - preExisting.length);
+      if (!preRoom) return;
+      const paths = await Promise.all(items.slice(0, preRoom).map((item) => intoProject(root, item)));
       await serial(async () => {
         const latest = (await client.run("canvas_board", current ? { board: current } : {})).data as CanvasBoardData;
-        const field = target.type === "video" ? "references" : "images";
         const currentNode = latest.board?.nodes.find((candidate) => candidate.id === target.id);
         if (!currentNode) return;
         const existing = Array.isArray(currentNode.data[field]) ? (currentNode.data[field] as Record<string, unknown>[]) : [];
@@ -795,15 +1026,16 @@ function Board({ client, root, phone, files, onFocus, onSaveStyle, onOpenProject
     const pictures = onSaveStyle && chosen.every((node) => node.data.node.type === "image" && node.data.file);
     return [
       ...running,
+      ...(one ? [{ label: t("canvas.rename"), icon: <Pencil size="sm" />, onSelect: () => renameNode(one.data.node) }] : []),
       ...(copies
         ? [
             { label: t("canvas.copy"), icon: <Copy size="sm" />, shortcut: shortcut("C"), onSelect: () => copy(chosen.map((node) => node.id)) },
-            { label: t("canvas.duplicate"), icon: <Layers3 size="sm" />, onSelect: () => void place(chosen.flatMap((node) => saved(node.id) ?? [])) },
+            { label: t("canvas.duplicate"), icon: <Layers3 size="sm" />, shortcut: shortcut("D"), onSelect: () => void place(expandForCopy(chosen.map((node) => node.id))) },
           ]
         : []),
-      ...(groupable(chosen) ? [{ label: t("canvas.group"), icon: <WindowFrame size="sm" />, onSelect: () => void change([{ op: "group", ids: chosen.map((node) => node.id), name: t("canvas.group") }]) }] : []),
+      ...(groupable(chosen) ? [{ label: t("canvas.group"), icon: <WindowFrame size="sm" />, shortcut: shortcut("G"), onSelect: () => void change([{ op: "group", ids: chosen.map((node) => node.id), name: t("canvas.group") }]) }] : []),
       // A group taken away leaves what it held where it was.
-      ...(one?.data.node.type === "group" ? [{ label: t("canvas.ungroup"), icon: <WindowFrame size="sm" />, onSelect: () => void change([{ op: "remove", id: one.id }]) }] : []),
+      ...(one?.data.node.type === "group" ? [{ label: t("canvas.ungroup"), icon: <WindowFrame size="sm" />, shortcut: shortcut("G", true), onSelect: () => void change([{ op: "remove", id: one.id }]) }] : []),
       ...usable.map((tool) => ({ label: tool.title, icon: <WandSparkles size="sm" />, onSelect: () => void applyTool(one!.id, tool.name, path!) })),
       ...(files.length ? [{ label: t("canvas.download"), icon: <Download size="sm" />, onSelect: () => files.forEach((file) => download(file, pathName(fileOfUrl(file) ?? "file"))) }] : []),
       ...(pictures ? [{ label: t("chat.saveStyleSkill"), icon: <Skill size="sm" />, onSelect: () => onSaveStyle() }] : []),
@@ -823,12 +1055,91 @@ function Board({ client, root, phone, files, onFocus, onSaveStyle, onOpenProject
   }, [current, named, selection, clicks, onFocus]);
   useEffect(() => () => onFocus?.(undefined), [onFocus]);
 
+  // Saves moved positions and reparents nodes dragged into or out of groups.
+  const handleNodeDragStop = (moved: Shown[]) => {
+    const all = flow.getNodes();
+    const byId = new Map(all.map((node) => [node.id, node]));
+    for (const node of moved) byId.set(node.id, node);
+    const movedIds = new Set(moved.map((node) => node.id));
+    const absPos = (id: string): { x: number; y: number } => {
+      let x = 0;
+      let y = 0;
+      const seen = new Set<string>();
+      for (let cursor = byId.get(id); cursor && !seen.has(cursor.id); cursor = cursor.parentId ? byId.get(cursor.parentId) : undefined) {
+        seen.add(cursor.id);
+        x += cursor.position.x;
+        y += cursor.position.y;
+      }
+      return { x, y };
+    };
+    const isDescendant = (candidateId: string, ancestorId: string): boolean => {
+      const seen = new Set<string>();
+      for (let cursor = byId.get(candidateId); cursor?.parentId && !seen.has(cursor.id); cursor = byId.get(cursor.parentId)) {
+        seen.add(cursor.id);
+        if (cursor.parentId === ancestorId) return true;
+      }
+      return false;
+    };
+    const depth = (id: string): number => {
+      let count = 0;
+      const seen = new Set<string>();
+      for (let cursor = byId.get(id); cursor?.parentId && !seen.has(cursor.id); cursor = byId.get(cursor.parentId)) {
+        seen.add(cursor.id);
+        count++;
+      }
+      return count;
+    };
+    const groups = all.filter((node) => node.data.node.type === "group" && !movedIds.has(node.id));
+    const edits = moved.map((node) => {
+      if (node.parentId && movedIds.has(node.parentId)) {
+        return { op: "update", id: node.id, position: { x: Math.round(node.position.x), y: Math.round(node.position.y) } };
+      }
+      const abs = absPos(node.id);
+      const width = node.measured?.width ?? SIZED[node.data.node.type]?.width ?? WIDTH;
+      const height = node.measured?.height ?? SIZED[node.data.node.type]?.height ?? WIDTH;
+      const cx = abs.x + width / 2;
+      const cy = abs.y + height / 2;
+      let targetGroup: Shown | undefined;
+      let bestDepth = -1;
+      for (const group of groups) {
+        if (group.id === node.id || isDescendant(group.id, node.id)) continue;
+        const gAbs = absPos(group.id);
+        const gw = group.measured?.width ?? group.data.node.width ?? SIZED.group!.width;
+        const gh = group.measured?.height ?? group.data.node.height ?? SIZED.group!.height;
+        if (cx >= gAbs.x && cx <= gAbs.x + gw && cy >= gAbs.y && cy <= gAbs.y + gh) {
+          const gDepth = depth(group.id);
+          if (gDepth >= bestDepth) {
+            bestDepth = gDepth;
+            targetGroup = group;
+          }
+        }
+      }
+      const nextParentId = targetGroup?.id ?? null;
+      const prevParentId = node.parentId ?? null;
+      if (nextParentId !== prevParentId) {
+        const parentAbs = targetGroup ? absPos(targetGroup.id) : { x: 0, y: 0 };
+        return {
+          op: "update",
+          id: node.id,
+          parentId: nextParentId,
+          position: { x: Math.round(abs.x - parentAbs.x), y: Math.round(abs.y - parentAbs.y) },
+        };
+      }
+      return { op: "update", id: node.id, position: { x: Math.round(node.position.x), y: Math.round(node.position.y) } };
+    });
+    if (edits.length) void change(edits);
+  };
+
   return (
     <Actions.Provider value={actions}>
       <EdgeContext.Provider value={edgeContext}>
       <div
         ref={surface}
         className="canvas-surface"
+        onPaste={(event) => {
+          if (phone || (event.target as Element).closest("input, textarea, [contenteditable], iframe, dialog, [role=dialog]")) return;
+          shortcutKeys.current.pasteEvent(event.nativeEvent);
+        }}
         onDragOver={(event) => {
           if (!carriesFiles(event)) return;
           event.preventDefault();
@@ -861,7 +1172,7 @@ function Board({ client, root, phone, files, onFocus, onSaveStyle, onOpenProject
           onNodesChange={onNodesChange}
           onEdgesChange={onEdgesChange}
           onNodeClick={() => setClicks((count) => count + 1)}
-          onNodeDragStop={(_event, _node, moved) => void change(moved.map((node) => ({ op: "update", id: node.id, position: { x: Math.round(node.position.x), y: Math.round(node.position.y) } })))}
+          onNodeDragStop={(_event, _node, moved) => handleNodeDragStop(moved)}
           onNodeContextMenu={(event, node) => {
             // A field being written in keeps the browser's own menu (cut, copy, paste).
             if (phone || (event.target as Element).closest("input:not([readonly]), textarea:not([readonly]), [contenteditable=true]")) return;
@@ -1006,8 +1317,10 @@ function Board({ client, root, phone, files, onFocus, onSaveStyle, onOpenProject
           />
         )}
         {pickingRefsFor && (() => {
-          const field = pickingRefsFor.node.type === "video" ? "references" : "images";
-          const currentList = (saved(pickingRefsFor.node.id) ?? pickingRefsFor.node).data[field];
+          const live = saved(pickingRefsFor.node.id);
+          if (!live) return null;
+          const field = live.type === "video" ? "references" : "images";
+          const currentList = live.data[field];
           const remaining = pickingRefsFor.max - (Array.isArray(currentList) ? currentList.length : 0);
           if (remaining <= 0) return null;
           return (
@@ -1019,9 +1332,10 @@ function Board({ client, root, phone, files, onFocus, onSaveStyle, onOpenProject
               multiple={{ max: remaining, action: (count) => t("mediaPicker.add", { count }) }}
               onClose={() => setPickingRefsFor(undefined)}
               onPick={(items) => {
-                const target = pickingRefsFor;
+                const target = live;
+                const max = pickingRefsFor.max;
                 setPickingRefsFor(undefined);
-                void attachReferences(target.node, target.max, items);
+                void attachReferences(target, max, items);
               }}
             />
           );
@@ -1064,6 +1378,21 @@ function Board({ client, root, phone, files, onFocus, onSaveStyle, onOpenProject
               const target = pickingDoc;
               setPickingDoc(undefined);
               void createAndPlaceDocument(target.at, target.from);
+            }}
+          />
+        )}
+        {renaming && (
+          <RenameNodeDialog
+            initial={nodeDisplayName(renaming, data)}
+            onClose={() => setRenaming(undefined)}
+            onSave={async (next) => {
+              const editOp =
+                renaming.type === "group"
+                  ? { op: "update", id: renaming.id, title: next, data: { name: next } }
+                  : renaming.type === "table"
+                    ? { op: "table", id: renaming.id, title: next }
+                    : { op: "update", id: renaming.id, title: next };
+              await change([editOp]);
             }}
           />
         )}
@@ -1230,7 +1559,7 @@ function CanvasDocumentPicker({ paths, main, onClose, onPick, onCreate }: { path
       }
     >
       <div className="canvas-doc-picker">
-        <Input value={query} onChange={(event) => setQuery(event.target.value)} placeholder={t("designDoc.pickPlaceholder")} autoFocus />
+        <Input value={query} onChange={(event) => setQuery(event.target.value)} placeholder={t("designDoc.pickPlaceholder")} />
         <div className="canvas-doc-picker-list">
           {shown.map((item) => (
             <button key={item} type="button" className="canvas-doc-picker-item" onClick={() => onPick(item)}>
@@ -1249,3 +1578,77 @@ function CanvasDocumentPicker({ paths, main, onClose, onPick, onCreate }: { path
 
 const NODE_TYPES = { media: MediaNode, text: TextNode, document: DocumentNode, table: TableNode, file: FileNode, group: GroupNode, other: OtherNode };
 const EDGE_TYPES = { default: CanvasEdge };
+
+function nodeDisplayName(node: CanvasNode, data?: CanvasBoardData): string {
+  if (node.title) return node.title;
+  if (node.type === "group") return (typeof node.data.name === "string" && node.data.name) || t("canvas.group");
+  if (node.type === "document") return typeof node.data.path === "string" ? documentTitle(node.data.path) : t("canvas.kind.document");
+  if (node.type === "file") {
+    const filePath = typeof node.data.path === "string" ? node.data.path : "";
+    return filePath.split("/").at(-1) || t(node.data.directory === true ? "canvas.folder" : "canvas.file");
+  }
+  if (node.type === "table") {
+    const tableId = typeof node.data.tableId === "string" ? node.data.tableId : undefined;
+    return (tableId && data?.tables?.[tableId]?.title) || t("canvas.kind.table");
+  }
+  if (node.type === "text") return t("canvas.kind.text");
+  const tone = node.type === "image" || node.type === "video" || node.type === "audio" ? node.type : "model";
+  return t(`canvas.kind.${tone}`);
+}
+
+function RenameNodeDialog({ initial, onClose, onSave }: { initial: string; onClose: () => void; onSave: (name: string) => Promise<void> }) {
+  const [name, setName] = useState(initial);
+  const [busy, setBusy] = useState(false);
+  const typed = name.trim();
+  const submit = async () => {
+    if (!typed) return;
+    setBusy(true);
+    try {
+      if (typed !== initial) await onSave(typed);
+      onClose();
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <Dialog
+      open
+      onClose={onClose}
+      size="sm"
+      title={t("canvas.renameNode")}
+      footer={
+        <>
+          <Button onClick={onClose}>{t("common.cancel")}</Button>
+          <Button variant="primary" type="submit" form="rename-canvas-node" disabled={busy || !typed}>
+            {t("common.save")}
+          </Button>
+        </>
+      }
+    >
+      <form
+        id="rename-canvas-node"
+        onSubmit={(event) => {
+          event.preventDefault();
+          void submit();
+        }}
+      >
+        <div className="ui-field">
+          <div className="ui-field-control">
+            <Input
+              aria-label={t("canvas.boardName")}
+              placeholder={t("canvas.boardName")}
+              maxLength={200}
+              value={name}
+              onChange={(event) => setName(event.target.value)}
+              onFocus={(event) => event.target.select()}
+              onKeyDown={(event) => {
+                if (event.key === "Enter" && isComposing(event)) event.preventDefault();
+              }}
+              spellCheck={false}
+            />
+          </div>
+        </div>
+      </form>
+    </Dialog>
+  );
+}

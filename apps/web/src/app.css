@@ -2618,6 +2618,35 @@ a.project-row-open {
 .canvas-node-trim:hover,
 .canvas-node-open:hover { background: var(--color-hover); color: var(--color-text); }
 
+.canvas-generation-cancel {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin-top: 4px;
+  padding: 4px 10px;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-full, 999px);
+  background: var(--color-surface-raised);
+  color: var(--color-text-secondary);
+  font: inherit;
+  font-size: var(--text-xs);
+  cursor: pointer;
+}
+
+.canvas-generation-cancel:hover:not(:disabled) {
+  background: var(--color-hover);
+  color: var(--color-text);
+}
+
+.canvas-generation-cancel:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+
+.canvas-chip.is-off {
+  color: var(--color-text-tertiary);
+}
+
 /* The media picker (media-picker.tsx): kinds, project and search on one row, then the files. */
 .media-picker { display: flex; flex-direction: column; gap: var(--space-3); min-height: 0; }
 .media-picker-toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); }

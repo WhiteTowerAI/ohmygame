@@ -175,7 +175,12 @@ export async function readCanvas(root: string, boardId?: string): Promise<Canvas
     if (typeof made === "string") (data.versions[node] ??= []).push({ assetId: made, at });
     const known = data.runs[node];
     if (known && known.at >= at) continue;
-    data.runs[node] = { status, at, ...(status === "failed" && typeof job.error === "string" ? { error: job.error } : {}) };
+    data.runs[node] = {
+      status,
+      at,
+      ...(status === "failed" && typeof job.error === "string" ? { error: job.error } : {}),
+      ...(status === "running" && typeof job.jobId === "string" ? { jobId: job.jobId } : {}),
+    };
   }
   for (const list of Object.values(data.versions)) list.sort((one, other) => one.at.localeCompare(other.at));
   return data;
@@ -560,7 +565,8 @@ export function canvasModule(): EngineModule {
                 const inside = path.relative(root, file.source);
                 let relative = !file.uploaded && !inside.startsWith("..") && !path.isAbsolute(inside) ? inside : undefined;
                 if (file.type === "document") {
-                  if (!relative || !inside || relative.split(path.sep)[0] === ".ohmygame" || relative.split(path.sep)[0] === ".git") {
+                  const top = relative?.split(path.sep)[0]?.toLowerCase();
+                  if (!relative || !inside || top === ".ohmygame" || top === ".git" || relative.split(path.sep).join("/").toLowerCase() === "ohmygame.json") {
                     const target = await freeName(path.join(root, "docs"), file.name);
                     await mkdir(path.dirname(target), { recursive: true });
                     copied.push(target);

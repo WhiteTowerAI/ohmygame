@@ -15,7 +15,7 @@ import type { EngineModule } from "../core/module.ts";
 import { codexFound, codexImageEntry, type CodexImageOptions } from "./codex-image.ts";
 import { CODEX_INSTALL } from "../chat/codex.ts";
 import { changeSettings, findProject, PROJECT_FILE, projectRoot, projectSetting } from "../project/module.ts";
-import { chooseBoard, finishRun, NODE_TYPE, readAssets, readBoard, readIndex, startRun, type Asset, type NodeRun } from "../canvas/store.ts";
+import { chooseBoard, finishRun, NODE_TYPE, readAssets, readBoard, readIndex, recordNodeFailure, startRun, type Asset, type NodeRun } from "../canvas/store.ts";
 import { insideProjectFile } from "../project/edit.ts";
 import type { Board, Json } from "../canvas/edit.ts";
 import { relativePath } from "../core/relative.ts";
@@ -250,7 +250,7 @@ async function runOnCanvas(media: GenMedia, choice: Choice, call: Record<string,
   let run: NodeRun | undefined;
   let note = "";
   try {
-    run = await startRun(root, { ...(value.board ? { board: value.board } : {}), ...(value.node ? { node: value.node } : {}), ...(value.title ? { title: value.title } : {}) }, NODE_TYPE[media], settings, value.prompt ?? "");
+    run = await startRun(root, { ...(value.board ? { board: value.board } : {}), ...(value.node ? { node: value.node } : {}), ...(value.title ? { title: value.title } : {}), ...(context.jobId ? { jobId: context.jobId } : {}) }, NODE_TYPE[media], settings, value.prompt ?? "");
   } catch (cause) {
     // Asked for a node that isn't there, or is busy: nothing is spent.
     if (value.node || value.board) throw cause;
@@ -531,6 +531,7 @@ export function generateModule(options: GenerateOptions = {}): EngineModule {
               const failed = before.filter((_, at) => settled[at]!.status === "rejected");
               if (failed.length) throw new Skipped(`skipped: ${failed.join(", ")} failed`);
               return slot(async () => {
+                if (context.signal.aborted) throw new EngineError("cancelled", "Cancelled");
                 // What ran first changed the board and the files it reads.
                 const now = before.length ? await readBoard(root, boardId) : board;
                 const node = now.nodes.find((candidate) => candidate.id === id)!;
@@ -538,11 +539,22 @@ export function generateModule(options: GenerateOptions = {}): EngineModule {
                 const was = board.nodes.find((candidate) => candidate.id === id)!;
                 if (JSON.stringify(node.data?.model) !== JSON.stringify(was.data?.model)) throw new Skipped("skipped: its model changed while the batch ran; run it again");
                 const media = NODE_MEDIA[node.type]!;
-                const request = await nodeRequest(root, now, node, await readAssets(root));
-                const choice = await chooseFor(media, request.model, context.cwd);
-                const asked = { ...fitted(choice, request), board: boardId, node: id };
-                const call = entryInput(choice, asked);
-                catalog.validate(choice.entry, call);
+                let choice: Choice;
+                let asked: GenInput;
+                let call: Record<string, unknown>;
+                try {
+                  const request = await nodeRequest(root, now, node, await readAssets(root));
+                  choice = await chooseFor(media, request.model, context.cwd);
+                  asked = { ...fitted(choice, request), board: boardId, node: id };
+                  call = entryInput(choice, asked);
+                  catalog.validate(choice.entry, call);
+                } catch (cause) {
+                  if (!context.signal.aborted) {
+                    await recordNodeFailure(root, boardId, node, message(cause), context.jobId).catch(() => {});
+                    publish("canvas.changed", { project: root, board: boardId });
+                  }
+                  throw cause;
+                }
                 const done = await onCanvas(media, choice, call, asked, { ...context, cwd: root }, { keep: true });
                 return (done.files ?? []).map((file) => relativePath(root, file)).join(", ") || done.text;
               });
