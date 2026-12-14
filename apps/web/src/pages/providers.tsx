@@ -227,7 +227,7 @@ function ProviderList() {
     ownRow || codexRow ? (
       <section className="settings-group" aria-label="OhMyGame">
         <div className="settings-card">
-          {ownRow ? <OwnModelsRow own={own} onToggle={local && own.signedIn ? (on) => void toggleProvider("ohmygame", on) : undefined} /> : null}
+          {ownRow ? <OwnModelsRow own={own} userId={user?.id} onToggle={local && own.signedIn ? (on) => void toggleProvider("ohmygame", on) : undefined} /> : null}
           {codexRow ? (
             <CodexImageRow
               on={codexImage}
@@ -338,20 +338,21 @@ interface OwnModels {
   models: string[];
 }
 
-function OwnModelsRow({ own, onToggle }: { own: OwnModels; onToggle?: (enabled: boolean) => void }) {
+function OwnModelsRow({ own, userId, onToggle }: { own: OwnModels; userId?: string; onToggle?: (enabled: boolean) => void }) {
   // The account's subscription plan and remaining included usage, when the cloud reports it.
   const [sub, setSub] = useState<AccountSubscription>();
   useEffect(() => {
-    if (!own.signedIn) return setSub(undefined);
+    setSub(undefined);
+    if (!own.signedIn || !userId) return;
     let live = true;
     engine.run("account_subscription", {}).then(
       (result) => live && setSub(result.data as AccountSubscription),
-      () => {},
+      () => live && setSub(undefined),
     );
     return () => {
       live = false;
     };
-  }, [own.signedIn]);
+  }, [own.signedIn, userId]);
   const enabled = own.enabled !== false;
   const remaining = sub?.current && sub.quota ? Math.max(sub.quota.total - sub.quota.used, 0) : typeof sub?.wallet_credits === "number" ? sub.wallet_credits : undefined;
   const baseMeta = !own.signedIn

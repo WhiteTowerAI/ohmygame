@@ -13,6 +13,11 @@ import { GitHubIcon, openSignIn, renameAccount, signOut, useUser } from "./accou
 import { failure, Group, Row } from "./settings.tsx";
 
 const DEFAULT_ACCOUNT_URL = "https://account.ohmygame.ai";
+const FOCUS_COOLDOWN_MS = 30_000;
+const BILLING_RETURN_MIN_MS = 2_000;
+const ACTIVATION_POLL_DELAYS_MS = [4_000, 8_000, 15_000, 30_000] as const;
+const ACTIVATION_MAX_ATTEMPTS = 12;
+const ACTIVATION_MAX_DURATION_MS = 120_000;
 
 interface CloudQuota {
   key?: string;
@@ -123,8 +128,10 @@ function formatReset(resetsAt?: string): string | undefined {
   return new Intl.DateTimeFormat(language(), { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" }).format(date);
 }
 
-function openExternal(url: string, openedByEngine: boolean): void {
-  if (!openedByEngine) window.open(url, "_blank", "noopener,noreferrer");
+/** Opens `url` in a new tab unless the engine already opened it; returns false when the browser blocked the popup. */
+function openExternal(url: string, openedByEngine: boolean): boolean {
+  if (openedByEngine) return true;
+  return window.open(url, "_blank", "noopener,noreferrer") !== null;
 }
 
 /** Inline display-name editor (pencil → input; Enter/Save submits `omg account rename`, Escape cancels). */
@@ -237,6 +244,9 @@ function PlansDialog({
   plansUrl,
   onOpenPortal,
   portalBusy,
+  portalError,
+  portalLink,
+  onCheckoutStarted,
 }: {
   open: boolean;
   onClose: () => void;
@@ -247,10 +257,14 @@ function PlansDialog({
   plansUrl: string;
   onOpenPortal: () => void;
   portalBusy: boolean;
+  portalError?: string;
+  portalLink?: string;
+  onCheckoutStarted: () => void;
 }) {
   const [plans, setPlans] = useState<AccountPlan[]>();
   const [error, setError] = useState<string>();
   const [checkingOut, setCheckingOut] = useState<string>();
+  const [checkoutLink, setCheckoutLink] = useState<string>();
 
   const refreshRef = useRef(onRefreshSubscription);
   refreshRef.current = onRefreshSubscription;
@@ -258,9 +272,13 @@ function PlansDialog({
   subStateRef.current = { subscriptionError, checking };
 
   useEffect(() => {
-    if (!open) return;
+    if (!open) {
+      setCheckoutLink(undefined);
+      return;
+    }
     let active = true;
     setError(undefined);
+    setCheckoutLink(undefined);
     if (subStateRef.current.subscriptionError && !subStateRef.current.checking) refreshRef.current();
     void engine
       .run("account_plans", {})
@@ -268,7 +286,13 @@ function PlansDialog({
         if (active) setPlans((result.data as { plans: AccountPlan[] }).plans);
       })
       .catch((cause) => {
-        if (active) setError(failure(cause));
+        if (!active) return;
+        if (errorCode(cause) === "not_found") {
+          setPlans([]);
+          setError(undefined);
+        } else {
+          setError(failure(cause));
+        }
       });
     return () => {
       active = false;
@@ -278,9 +302,11 @@ function PlansDialog({
   const startCheckout = async (planKey: string) => {
     setCheckingOut(planKey);
     setError(undefined);
+    setCheckoutLink(undefined);
     try {
       const data = (await engine.run("account_checkout", { plan: planKey, browser: isLocal() })).data as { url: string; opened: boolean };
-      openExternal(data.url, data.opened);
+      onCheckoutStarted();
+      if (!openExternal(data.url, data.opened)) setCheckoutLink(data.url);
     } catch (cause) {
       setError(failure(cause));
       // Sync subscription status immediately in case checkout failed because a subscription already exists or is activating.
@@ -325,6 +351,31 @@ function PlansDialog({
         </Alert>
       ) : null}
       {error ? <Alert tone="danger" title={error} /> : null}
+      {portalError ? <Alert tone="danger" title={portalError} /> : null}
+      {checkoutLink ? (
+        <Alert
+          tone="info"
+          title={t("settings.account.popupBlocked")}
+          action={
+            <a className="ui-button ui-button-primary ui-button-sm" href={checkoutLink} target="_blank" rel="noreferrer">
+              {t("settings.account.openCheckout")}
+              <ExternalLink size="xs" />
+            </a>
+          }
+        />
+      ) : null}
+      {portalLink ? (
+        <Alert
+          tone="info"
+          title={t("settings.account.popupBlocked")}
+          action={
+            <a className="ui-button ui-button-primary ui-button-sm" href={portalLink} target="_blank" rel="noreferrer">
+              {t("settings.account.openBilling")}
+              <ExternalLink size="xs" />
+            </a>
+          }
+        />
+      ) : null}
       {!plans ? (
         error ? null : <Loading />
       ) : (
@@ -462,10 +513,17 @@ function SubscriptionAndUsage({ onDashboardUrl }: { onDashboardUrl: (url: string
   const [usageError, setUsageError] = useState<string>();
   const [portalBusy, setPortalBusy] = useState(false);
   const [portalError, setPortalError] = useState<string>();
+  const [portalLink, setPortalLink] = useState<string>();
   const [plansOpen, setPlansOpen] = useState(false);
+  const [activationTimedOut, setActivationTimedOut] = useState(false);
   const alive = useRef(true);
   const subSeq = useRef(0);
   const usageSeq = useRef(0);
+  const pageRef = useRef(1);
+  const loadingRef = useRef({ sub: false, usage: false });
+  const lastLoadAtRef = useRef(0);
+  const billingOpenedAtRef = useRef(0);
+  const wasActivatingRef = useRef(false);
 
   useEffect(() => {
     alive.current = true;
@@ -477,6 +535,8 @@ function SubscriptionAndUsage({ onDashboardUrl }: { onDashboardUrl: (url: string
   const loadSubscription = useCallback(
     async (refreshModels = false) => {
       const requestId = ++subSeq.current;
+      loadingRef.current.sub = true;
+      lastLoadAtRef.current = Date.now();
       setSubLoading(true);
       setSubError(undefined);
       try {
@@ -489,23 +549,29 @@ function SubscriptionAndUsage({ onDashboardUrl }: { onDashboardUrl: (url: string
       } catch (cause) {
         if (!alive.current || requestId !== subSeq.current) return;
         if (errorCode(cause) === "not_found") {
+          setSubscription(undefined);
           setSubUnsupported(true);
           setSubError(undefined);
         } else {
           setSubError(failure(cause));
         }
       } finally {
-        if (alive.current && requestId === subSeq.current) setSubLoading(false);
+        if (alive.current && requestId === subSeq.current) {
+          loadingRef.current.sub = false;
+          setSubLoading(false);
+        }
       }
     },
     [onDashboardUrl],
   );
 
   const loadUsage = useCallback(
-    async (targetPage = 1) => {
+    async (targetPage = 1, options: { preservePages?: boolean } = {}) => {
       const requestId = ++usageSeq.current;
-      if (targetPage === 1) setUsageLoading(true);
-      else setLoadingMore(true);
+      loadingRef.current.usage = true;
+      lastLoadAtRef.current = Date.now();
+      if (targetPage === 1 && !options.preservePages) setUsageLoading(true);
+      else if (targetPage > 1) setLoadingMore(true);
       setUsageError(undefined);
       try {
         const result = await engine.run("account_usage", { page: targetPage });
@@ -513,13 +579,23 @@ function SubscriptionAndUsage({ onDashboardUrl }: { onDashboardUrl: (url: string
         const data = result.data as Usage;
         if (data.dashboardUrl) onDashboardUrl(data.dashboardUrl);
         setUsage((prev) => (targetPage === 1 ? data : { ...data, quotas: prev?.quotas ?? data.quotas }));
-        setLogs((prev) => (targetPage === 1 ? data.logs : [...prev, ...data.logs.filter((entry) => !prev.some((existing) => existing.id === entry.id))]));
-        setPage(targetPage);
+        setLogs((prev) => {
+          if (targetPage === 1 && options.preservePages) {
+            const incomingIds = new Set(data.logs.map((entry) => entry.id));
+            return [...data.logs, ...prev.filter((existing) => !incomingIds.has(existing.id))];
+          }
+          return targetPage === 1 ? data.logs : [...prev, ...data.logs.filter((entry) => !prev.some((existing) => existing.id === entry.id))];
+        });
+        if (!options.preservePages) {
+          pageRef.current = targetPage;
+          setPage(targetPage);
+        }
       } catch (cause) {
         if (!alive.current || requestId !== usageSeq.current) return;
         setUsageError(failure(cause));
       } finally {
         if (alive.current && requestId === usageSeq.current) {
+          loadingRef.current.usage = false;
           setUsageLoading(false);
           setLoadingMore(false);
         }
@@ -529,13 +605,15 @@ function SubscriptionAndUsage({ onDashboardUrl }: { onDashboardUrl: (url: string
   );
 
   const refreshSubscription = useCallback(() => {
+    setActivationTimedOut(false);
     void loadSubscription(true);
   }, [loadSubscription]);
 
   const refreshAll = useCallback(
-    (refreshModels = false) => {
+    (refreshModels = false, options: { preservePages?: boolean } = {}) => {
+      setActivationTimedOut(false);
       void loadSubscription(refreshModels);
-      void loadUsage(1);
+      void loadUsage(1, options);
     },
     [loadSubscription, loadUsage],
   );
@@ -544,27 +622,87 @@ function SubscriptionAndUsage({ onDashboardUrl }: { onDashboardUrl: (url: string
     refreshAll(false);
   }, [refreshAll]);
 
-  // Refresh subscription & relay models when returning from Stripe Checkout / Billing Portal.
+  // Refresh subscription & usage on window focus with a cooldown, skipping hidden/in-flight states and preserving pagination.
   useEffect(() => {
-    const onFocus = () => refreshAll(true);
+    const onFocus = () => {
+      if (document.hidden || loadingRef.current.sub || loadingRef.current.usage) return;
+      const now = Date.now();
+      const returnedFromBilling = billingOpenedAtRef.current > 0 && now - billingOpenedAtRef.current >= BILLING_RETURN_MIN_MS;
+      if (!returnedFromBilling && now - lastLoadAtRef.current < FOCUS_COOLDOWN_MS) return;
+      if (returnedFromBilling) billingOpenedAtRef.current = 0;
+      refreshAll(false, { preservePages: pageRef.current > 1 });
+    };
     addEventListener("focus", onFocus);
     return () => removeEventListener("focus", onFocus);
   }, [refreshAll]);
 
-  // Poll briefly while a newly paid Stripe subscription is activating in New API.
+  // Poll with bounded exponential backoff while a newly paid Stripe subscription is activating, paused while hidden.
   const activating = Boolean(subscription?.activation && !subscription.current);
   useEffect(() => {
-    if (!activating) return;
-    const timer = setInterval(() => void loadSubscription(true), 4_000);
-    return () => clearInterval(timer);
+    if (wasActivatingRef.current && subscription?.current) {
+      void loadUsage(1, { preservePages: pageRef.current > 1 });
+    }
+    wasActivatingRef.current = activating;
+  }, [activating, subscription?.current, loadUsage]);
+
+  useEffect(() => {
+    if (!activating) {
+      setActivationTimedOut(false);
+      return;
+    }
+    let cancelled = false;
+    let attempts = 0;
+    const startedAt = Date.now();
+    let timer: ReturnType<typeof setTimeout> | undefined;
+
+    const schedule = () => {
+      if (cancelled || document.hidden) return;
+      if (attempts >= ACTIVATION_MAX_ATTEMPTS || Date.now() - startedAt >= ACTIVATION_MAX_DURATION_MS) {
+        setActivationTimedOut(true);
+        return;
+      }
+      const delay = ACTIVATION_POLL_DELAYS_MS[Math.min(attempts, ACTIVATION_POLL_DELAYS_MS.length - 1)]!;
+      timer = setTimeout(async () => {
+        timer = undefined;
+        if (cancelled || document.hidden) return;
+        attempts += 1;
+        await loadSubscription(false);
+        schedule();
+      }, delay);
+    };
+
+    const onVisibility = () => {
+      if (document.hidden) {
+        if (timer !== undefined) {
+          clearTimeout(timer);
+          timer = undefined;
+        }
+      } else if (timer === undefined) {
+        schedule();
+      }
+    };
+
+    document.addEventListener("visibilitychange", onVisibility);
+    schedule();
+    return () => {
+      cancelled = true;
+      if (timer !== undefined) clearTimeout(timer);
+      document.removeEventListener("visibilitychange", onVisibility);
+    };
   }, [activating, loadSubscription]);
+
+  const markBillingOpened = useCallback(() => {
+    billingOpenedAtRef.current = Date.now();
+  }, []);
 
   const openPortal = async () => {
     setPortalBusy(true);
     setPortalError(undefined);
+    setPortalLink(undefined);
     try {
       const data = (await engine.run("account_billing", { browser: isLocal() })).data as { url: string; opened: boolean };
-      openExternal(data.url, data.opened);
+      markBillingOpened();
+      if (!openExternal(data.url, data.opened)) setPortalLink(data.url);
     } catch (cause) {
       setPortalError(failure(cause));
     } finally {
@@ -600,6 +738,8 @@ function SubscriptionAndUsage({ onDashboardUrl }: { onDashboardUrl: (url: string
           ? t("settings.account.endsOn", { date: renewalDate })
           : t("settings.account.renewsOn", { date: renewalDate });
   const refreshing = subLoading || usageLoading;
+  const hasLegacyBalance = Boolean(usage && typeof usage.summary.available_balance === "number");
+  const showSubscriptionGroup = !subUnsupported || usageLoading || hasLegacyBalance;
 
   return (
     <>
@@ -613,95 +753,119 @@ function SubscriptionAndUsage({ onDashboardUrl }: { onDashboardUrl: (url: string
         plansUrl={plansUrl}
         onOpenPortal={() => void openPortal()}
         portalBusy={portalBusy}
+        portalError={portalError}
+        portalLink={portalLink}
+        onCheckoutStarted={markBillingOpened}
       />
-      <Group
-        title={t("settings.subscription")}
-        actions={
-          <div className="settings-account-group-actions">
-            <IconButton size="sm" label={t("common.refresh")} disabled={refreshing || loadingMore} onClick={() => refreshAll(true)}>
-              <RefreshCw size="sm" className={refreshing ? "spin" : undefined} />
-            </IconButton>
-            {canPortal ? (
-              <Button size="sm" variant="secondary" disabled={portalBusy} onClick={() => void openPortal()}>
-                {portalBusy ? t("settings.account.openingPortal") : t("settings.account.manageBilling")}
+      {showSubscriptionGroup ? (
+        <Group
+          title={t("settings.subscription")}
+          actions={
+            <div className="settings-account-group-actions">
+              <IconButton size="sm" label={t("common.refresh")} disabled={refreshing || loadingMore} onClick={() => refreshAll(true)}>
+                <RefreshCw size="sm" className={refreshing ? "spin" : undefined} />
+              </IconButton>
+              {canPortal ? (
+                <Button size="sm" variant="secondary" disabled={portalBusy} onClick={() => void openPortal()}>
+                  {portalBusy ? t("settings.account.openingPortal") : t("settings.account.manageBilling")}
+                </Button>
+              ) : null}
+              {!subUnsupported ? (
+                <Button size="sm" variant={current ? "ghost" : "primary"} onClick={() => setPlansOpen(true)}>
+                  {t("settings.account.viewPlans")}
+                </Button>
+              ) : null}
+            </div>
+          }
+        >
+          {subError ? (
+            <Row title={t("settings.subscriptionFailed")} description={subError}>
+              <Button size="sm" variant="secondary" disabled={subLoading} onClick={() => void loadSubscription(true)}>
+                {t("common.retry")}
               </Button>
-            ) : null}
-            <Button size="sm" variant={current ? "ghost" : "primary"} onClick={() => setPlansOpen(true)}>
-              {t("settings.account.viewPlans")}
-            </Button>
-          </div>
-        }
-      >
-        {subError ? (
-          <Row title={t("settings.subscriptionFailed")} description={subError}>
-            <Button size="sm" variant="secondary" disabled={subLoading} onClick={() => void loadSubscription(true)}>
-              {t("common.retry")}
-            </Button>
-          </Row>
-        ) : null}
-        {portalError ? <Row title={t("settings.account.manageBilling")} description={portalError} /> : null}
-        {subLoading && !subscription && !subError && !subUnsupported ? (
-          <div className="settings-row">
-            <span className="settings-row-text">
-              <span>{t("common.loading")}</span>
-            </span>
-          </div>
-        ) : null}
-        {subscription ? (
-          <>
-            {current ? (
-              <Row title={current.plan_name} description={renewalHint}>
-                {currentPrice !== undefined && !granted ? (
-                  <span className="settings-credits-amount">
-                    {wholeMoney(currentPrice)} / {formatInterval(current.duration_unit, current.duration_value)}
-                  </span>
-                ) : null}
-              </Row>
-            ) : subscription.activation ? (
-              <Row title={t("settings.account.activating", { plan: subscription.activation.plan_name })} description={t("settings.account.activatingHint")}>
-                <Spinner size="sm" />
-              </Row>
-            ) : subscription.payment_issue ? null : (
-              <Row title={t("settings.account.notSubscribed")} description={t("settings.account.notSubscribedHint")} />
-            )}
-            {subscription.payment_issue ? (
-              <Row title={t("settings.account.paymentIssue", { status: subscription.payment_issue.status })} description={t("settings.account.paymentIssueHint")} />
-            ) : null}
-            {subQuota ? (
-              <Row
-                title={exhausted ? t("settings.account.includedUsageExhausted") : t("settings.account.includedUsage", { amount: money(remaining), total: money(subQuota.total) })}
-                description={[
-                  t("settings.account.includedUsageUsed", { used: money(subQuota.used), total: money(subQuota.total) }),
-                  ...(formatReset(subQuota.resets_at) ? [t("settings.account.quotaResets", { time: formatReset(subQuota.resets_at)! })] : []),
-                ].join(" · ")}
-              >
-                <div className="settings-quota-cell">
-                  <span className="settings-credits-amount">{Math.round(usedPct)}%</span>
-                  <span
-                    className={`cloud-quota-meter settings-quota-meter${exhausted || usedPct >= 95 ? " is-danger" : usedPct >= 80 ? " is-warning" : ""}`}
-                    role="meter"
-                    aria-label={t("settings.subscription")}
-                    aria-valuemin={0}
-                    aria-valuemax={subQuota.total}
-                    aria-valuenow={subQuota.used}
-                  >
-                    <span style={{ width: `${usedPct}%` }} />
-                  </span>
-                </div>
-              </Row>
-            ) : typeof subscription.wallet_credits === "number" ? (
-              <Row title={t("settings.balance")}>
-                <span className="settings-credits-amount is-balance">{money(subscription.wallet_credits)}</span>
-              </Row>
-            ) : null}
-          </>
-        ) : subUnsupported && usage && typeof usage.summary.available_balance === "number" ? (
-          // compat: since 0.0.0-beta.6, remove from 0.0.0-beta.8 and 2027-01-11. Older production cloud before /api/billing/subscription existed.
-          <Row title={t("settings.balance")}>
-            <span className="settings-credits-amount is-balance">{money(usage.summary.available_balance)}</span>
-          </Row>
-        ) : null}
-      </Group>
+            </Row>
+          ) : null}
+          {portalError ? <Row title={t("settings.account.manageBilling")} description={portalError} /> : null}
+          {portalLink ? (
+            <Row title={t("settings.account.manageBilling")} description={t("settings.account.popupBlocked")}>
+              <a className="ui-button ui-button-primary ui-button-sm" href={portalLink} target="_blank" rel="noreferrer">
+                {t("settings.account.openBilling")}
+                <ExternalLink size="xs" />
+              </a>
+            </Row>
+          ) : null}
+          {(subLoading && !subscription && !subError && !subUnsupported) || (subUnsupported && usageLoading && !usage) ? (
+            <div className="settings-row">
+              <span className="settings-row-text">
+                <span>{t("common.loading")}</span>
+              </span>
+            </div>
+          ) : null}
+          {subscription ? (
+            <>
+              {current ? (
+                <Row title={current.plan_name} description={renewalHint}>
+                  {currentPrice !== undefined && !granted ? (
+                    <span className="settings-credits-amount">
+                      {wholeMoney(currentPrice)} / {formatInterval(current.duration_unit, current.duration_value)}
+                    </span>
+                  ) : null}
+                </Row>
+              ) : subscription.activation ? (
+                <Row
+                  title={t("settings.account.activating", { plan: subscription.activation.plan_name })}
+                  description={activationTimedOut ? t("settings.account.activationDelayedHint") : t("settings.account.activatingHint")}
+                >
+                  {activationTimedOut ? (
+                    <Button size="sm" variant="secondary" disabled={subLoading} onClick={refreshSubscription}>
+                      {t("common.refresh")}
+                    </Button>
+                  ) : (
+                    <Spinner size="sm" />
+                  )}
+                </Row>
+              ) : subscription.payment_issue ? null : (
+                <Row title={t("settings.account.notSubscribed")} description={t("settings.account.notSubscribedHint")} />
+              )}
+              {subscription.payment_issue ? (
+                <Row title={t("settings.account.paymentIssue", { status: subscription.payment_issue.status })} description={t("settings.account.paymentIssueHint")} />
+              ) : null}
+              {subQuota ? (
+                <Row
+                  title={exhausted ? t("settings.account.includedUsageExhausted") : t("settings.account.includedUsage", { amount: money(remaining), total: money(subQuota.total) })}
+                  description={[
+                    t("settings.account.includedUsageUsed", { used: money(subQuota.used), total: money(subQuota.total) }),
+                    ...(formatReset(subQuota.resets_at) ? [t("settings.account.quotaResets", { time: formatReset(subQuota.resets_at)! })] : []),
+                  ].join(" · ")}
+                >
+                  <div className="settings-quota-cell">
+                    <span className="settings-credits-amount">{Math.round(usedPct)}%</span>
+                    <span
+                      className={`cloud-quota-meter settings-quota-meter${exhausted || usedPct >= 95 ? " is-danger" : usedPct >= 80 ? " is-warning" : ""}`}
+                      role="meter"
+                      aria-label={t("settings.subscription")}
+                      aria-valuemin={0}
+                      aria-valuemax={subQuota.total}
+                      aria-valuenow={subQuota.used}
+                    >
+                      <span style={{ width: `${usedPct}%` }} />
+                    </span>
+                  </div>
+                </Row>
+              ) : typeof subscription.wallet_credits === "number" ? (
+                <Row title={t("settings.balance")}>
+                  <span className="settings-credits-amount is-balance">{money(subscription.wallet_credits)}</span>
+                </Row>
+              ) : null}
+            </>
+          ) : subUnsupported && hasLegacyBalance ? (
+            // compat: since 0.0.0-beta.6, remove from 0.0.0-beta.8 and 2027-01-11. Older production cloud before /api/billing/subscription existed.
+            <Row title={t("settings.balance")}>
+              <span className="settings-credits-amount is-balance">{money(usage!.summary.available_balance!)}</span>
+            </Row>
+          ) : null}
+        </Group>
+      ) : null}
 
       {usage || usageError ? (
         <Group title={t("settings.usage30d")}>
@@ -778,7 +942,11 @@ function GitHubPublishing() {
   const [copied, setCopied] = useState(false);
   const [error, setError] = useState<string>();
 
+  const lastReadAt = useRef(0);
+  const pendingSignIn = Boolean(view?.signIn);
+
   const read = useCallback(() => {
+    lastReadAt.current = Date.now();
     void engine.run("github_status", {}).then(
       (result) => setView(result.data as GitHubView),
       () => {},
@@ -787,9 +955,17 @@ function GitHubPublishing() {
 
   useEffect(() => {
     read();
-    addEventListener("focus", read);
-    return () => removeEventListener("focus", read);
   }, [read]);
+
+  useEffect(() => {
+    const onFocus = () => {
+      if (document.hidden) return;
+      if (!pendingSignIn && Date.now() - lastReadAt.current < FOCUS_COOLDOWN_MS) return;
+      read();
+    };
+    addEventListener("focus", onFocus);
+    return () => removeEventListener("focus", onFocus);
+  }, [pendingSignIn, read]);
 
   // Poll while a device-code sign-in is pending.
   useEffect(() => {

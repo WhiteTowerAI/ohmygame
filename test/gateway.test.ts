@@ -7,7 +7,11 @@ import path from "node:path";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import { EngineClient } from "../packages/client/src/index.ts";
 import { canvasModule, generateModule, projectModule, providersModule, startEngine, type RunningEngine } from "../packages/engine/src/index.ts";
-import { ownModels } from "../packages/engine/src/gateway/module.ts";
+import { EntryCatalog } from "../packages/engine/src/core/catalog.ts";
+import { Config } from "../packages/engine/src/core/config.ts";
+import { Gateway, gatewayEntries, OHMYGAME_MEDIA_FILE, ownModels, parseRetryAfterMs, relayError } from "../packages/engine/src/gateway/module.ts";
+import { syncOhMyGameMedia } from "../packages/engine/src/generate/ohmygame.ts";
+import { OHMYGAME_PROVIDER, piProvider } from "../packages/engine/src/providers/custom.ts";
 import { piHasKey } from "../packages/engine/src/providers/module.ts";
 import { fakeCloud, FAKE_USER, RELAY_MODELS, type FakeCloud } from "./fakes.ts";
 
@@ -346,5 +350,316 @@ describe("the account's subscription and usage", () => {
     expect(piHasKey(home)).toBe(true);
     expect(ownModels(home, "openai").map((model) => model.id)).toContain("ohmygame/gpt-5.1");
     expect((await client().run("models", { media: "image" })).text).toContain("ohmygame/gpt-image-1");
+  });
+});
+
+describe("gateway races, caching, quotas, errors, and LAN locality", () => {
+  const makeAccount = (userId: string | undefined) => {
+    let current = userId ? { id: userId, name: userId } : undefined;
+    return {
+      setUser(next: string | undefined) {
+        current = next ? { id: next, name: next } : undefined;
+      },
+      user: () => current,
+      accessToken: async () => {
+        if (!current) throw new Error("not signed in");
+        return "access-1";
+      },
+    };
+  };
+
+  test("forget() ignores in-flight credential, model, Pi, and media syncs and removes persisted caches", async () => {
+    const config = new Config(home);
+    const account = makeAccount(FAKE_USER.id);
+    let releaseModels: (() => void) | undefined;
+    const modelsGate = new Promise<void>((resolve) => {
+      releaseModels = resolve;
+    });
+    let releaseCatalog: (() => void) | undefined;
+    const catalogGate = new Promise<void>((resolve) => {
+      releaseCatalog = resolve;
+    });
+    const interceptedFetch: typeof fetch = async (input, init) => {
+      const target = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+      if (target.endsWith("/relay/v1/models")) await modelsGate;
+      if (target.endsWith("/v1/cloud/catalog")) await catalogGate;
+      return fetch(input, init);
+    };
+    const gateway = new Gateway({ home, config, account, token: "engine-tok", fetch: interceptedFetch });
+    const catalog = new EntryCatalog("0.0.0-test");
+
+    // Start Pi and media syncs while signed in; they pause waiting on relay/catalog.
+    const piPromise = gateway.syncPi(home, "http://127.0.0.1:4321");
+    const mediaPromise = syncOhMyGameMedia(catalog, gateway);
+    await new Promise((resolve) => setTimeout(resolve, 40));
+
+    // Sign out mid-flight: forget() increments generation and clears all persisted files & Pi provider.
+    account.setUser(undefined);
+    gateway.forget();
+    releaseModels?.();
+    releaseCatalog?.();
+    expect(await piPromise).toBe(false);
+    expect(await mediaPromise).toEqual([]);
+
+    expect(existsSync(path.join(home, "relay.json"))).toBe(false);
+    expect(existsSync(path.join(home, "relay-models.json"))).toBe(false);
+    expect(existsSync(path.join(home, OHMYGAME_MEDIA_FILE))).toBe(false);
+    expect(piProvider(home, OHMYGAME_PROVIDER)).toBeUndefined();
+    expect(catalog.get("ohmygame_image")).toBeUndefined();
+    expect(catalog.get("ohmygame_3d")).toBeUndefined();
+  });
+
+  test("staggered 401 retries reuse an already-rotated relay key instead of re-trading twice", async () => {
+    const config = new Config(home);
+    const account = makeAccount(FAKE_USER.id);
+    const gateway = new Gateway({ home, config, account, token: "engine-tok" });
+    const first = await gateway.credential();
+    expect(first.apiKey).toBe("sk-relay-1");
+    expect(cloud.relay.credentials).toBe(1);
+
+    cloud.relay.key = "sk-relay-2";
+    const rotated = await gateway.credential(undefined, first.apiKey);
+    expect(rotated.apiKey).toBe("sk-relay-2");
+    expect(cloud.relay.credentials).toBe(2);
+
+    // A staggered caller still holding the old key reuses sk-relay-2 without hitting /api/credential again.
+    const reused = await gateway.credential(undefined, first.apiKey);
+    expect(reused.apiKey).toBe("sk-relay-2");
+    expect(cloud.relay.credentials).toBe(2);
+  });
+
+  test("persisted relay-models.json and ohmygame-media.json survive restart within TTL and bypass on --refresh", async () => {
+    signIn();
+    let catalogHits = 0;
+    let quotaHits = 0;
+    const countingFetch: typeof fetch = (input, init) => {
+      const target = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+      if (target.endsWith("/v1/cloud/catalog")) catalogHits++;
+      if (target.endsWith("/v1/me/quotas")) quotaHits++;
+      return fetch(input, init);
+    };
+    engine = await startEngine({ home, modules: [projectModule(), generateModule()], fetch: countingFetch });
+    for (let tries = 0; tries < 100 && !engine.catalog.get("ohmygame_3d"); tries++) await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(engine.catalog.get("ohmygame_image")).toBeDefined();
+    expect(engine.catalog.get("ohmygame_3d")).toBeDefined();
+    const modelHitsAfterFirst = cloud.relay.seen.filter((seen) => seen.path === "/models").length;
+    expect(modelHitsAfterFirst).toBe(1);
+    expect(catalogHits).toBe(1);
+    expect(quotaHits).toBe(1);
+
+    const savedRelay = JSON.parse(readFileSync(path.join(home, "relay-models.json"), "utf8")) as { user?: string; cloud?: string; syncedAt?: number };
+    expect(savedRelay.user).toBe(FAKE_USER.id);
+    expect(savedRelay.cloud).toBe(cloud.url);
+    expect(typeof savedRelay.syncedAt).toBe("number");
+    expect(existsSync(path.join(home, OHMYGAME_MEDIA_FILE))).toBe(true);
+
+    // Restart within TTL: models and media entries load from persisted caches with zero upstream requests.
+    await engine.close();
+    engine = await startEngine({ home, modules: [projectModule(), generateModule()], fetch: countingFetch });
+    for (let tries = 0; tries < 100 && !engine.catalog.get("ohmygame_3d"); tries++) await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(engine.catalog.get("ohmygame_image")).toBeDefined();
+    expect(engine.catalog.get("ohmygame_3d")).toBeDefined();
+    expect(cloud.relay.seen.filter((seen) => seen.path === "/models").length).toBe(modelHitsAfterFirst);
+    expect(catalogHits).toBe(1);
+    expect(quotaHits).toBe(1);
+
+    // Explicit --refresh bypasses persisted caches.
+    await client().run("gateway_status", { refresh: true });
+    expect(cloud.relay.seen.filter((seen) => seen.path === "/models").length).toBe(modelHitsAfterFirst + 1);
+    expect(catalogHits).toBe(2);
+    expect(quotaHits).toBe(2);
+  });
+
+  test("quotas() deduplicates in-flight calls, caches for TTL, and clears on forget/clearQuotas", async () => {
+    const config = new Config(home);
+    const account = makeAccount(FAKE_USER.id);
+    let quotaHits = 0;
+    const countingFetch: typeof fetch = async (input, init) => {
+      const target = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+      if (target.endsWith("/v1/me/quotas")) {
+        quotaHits++;
+        await new Promise((resolve) => setTimeout(resolve, 30));
+      }
+      return fetch(input, init);
+    };
+    const gateway = new Gateway({ home, config, account, token: "engine-tok", fetch: countingFetch });
+    const [a, b] = await Promise.all([gateway.quotas(), gateway.quotas()]);
+    expect(quotaHits).toBe(1);
+    expect(a).toHaveLength(1);
+    expect(b).toHaveLength(1);
+
+    // Second read within TTL hits cache.
+    await gateway.quotas();
+    expect(quotaHits).toBe(1);
+
+    // clearQuotas forces a fresh upstream request.
+    gateway.clearQuotas();
+    await gateway.quotas();
+    expect(quotaHits).toBe(2);
+  });
+
+  test("402, 429 (Retry-After), and post-retry 401 are handled cleanly in relayError, gateway.handle, and 3D job polling", async () => {
+    expect(parseRetryAfterMs("12")).toBe(12_000);
+    const err402 = relayError(402, { error: { message: "Payment required" } }, "https://account.ohmygame.ai");
+    expect(err402.code).toBe("failed");
+    expect(err402.retryable).toBe(false);
+    expect(err402.next).toBe("https://account.ohmygame.ai/billing");
+
+    const err429 = relayError(429, { error: { message: "Slow down" } }, "https://account.ohmygame.ai", "7");
+    expect(err429.code).toBe("unavailable");
+    expect(err429.retryable).toBe(true);
+    expect(err429.message).toContain("7s");
+
+    // Verify gateway.handle() surfaces 402, 429 (preserving Retry-After), and post-retry 401.
+    signIn();
+    let mode: "402" | "429" | "401-always" | "normal" = "normal";
+    const mockFetch: typeof fetch = async (input, init) => {
+      const target = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+      if (target.includes("/relay/v1/chat/completions")) {
+        if (mode === "402") return new Response(JSON.stringify({ error: { message: "Quota empty" } }), { status: 402, headers: { "content-type": "application/json" } });
+        if (mode === "429") return new Response(JSON.stringify({ error: { message: "Too many requests" } }), { status: 429, headers: { "content-type": "application/json", "retry-after": "5" } });
+        if (mode === "401-always") return new Response(JSON.stringify({ error: { message: "Bad key" } }), { status: 401, headers: { "content-type": "application/json" } });
+      }
+      return fetch(input, init);
+    };
+    engine = await startEngine({ home, modules: [], fetch: mockFetch });
+
+    mode = "402";
+    const res402 = await ask("/chat/completions", { body: { model: "gpt-5.1", messages: [{ role: "user", content: "Hi" }] } });
+    expect(res402.status).toBe(402);
+    expect(await res402.json()).toMatchObject({ type: "error", error: { type: "insufficient_quota" } });
+
+    mode = "429";
+    const res429 = await ask("/chat/completions", { body: { model: "gpt-5.1", messages: [{ role: "user", content: "Hi" }] } });
+    expect(res429.status).toBe(429);
+    expect(res429.headers.get("retry-after")).toBe("5");
+    expect(await res429.json()).toMatchObject({ type: "error", error: { type: "rate_limit_error" } });
+
+    mode = "401-always";
+    const res401 = await ask("/chat/completions", { body: { model: "gpt-5.1", messages: [{ role: "user", content: "Hi" }] } });
+    expect(res401.status).toBe(401);
+    expect(await res401.json()).toEqual({ type: "error", error: { type: "authentication_error", message: "OhMyGame's model relay didn't take the account's key. Run `omg account login`." } });
+    await engine.close();
+
+    // 3D job polling retries transient 429 (Retry-After: 0) instead of failing the job immediately.
+    const PNG = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==", "base64");
+    const root = path.join(home, "game-retry");
+    mkdirSync(root, { recursive: true });
+    writeFileSync(path.join(root, "ohmygame.json"), "{}\n");
+    writeFileSync(path.join(root, "ship.png"), PNG);
+    let injected429 = false;
+    const pollRetryFetch: typeof fetch = async (input, init) => {
+      const target = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+      if (!injected429 && /\/v1\/cloud\/jobs\/job-\d+$/.test(target)) {
+        injected429 = true;
+        return new Response(JSON.stringify({ message: "Rate limited" }), { status: 429, headers: { "content-type": "application/json", "retry-after": "0" } });
+      }
+      return fetch(input, init);
+    };
+    engine = await startEngine({ home, modules: [projectModule(), canvasModule(), generateModule()], fetch: pollRetryFetch });
+    for (let tries = 0; tries < 100 && !engine.catalog.get("ohmygame_3d"); tries++) await new Promise((resolve) => setTimeout(resolve, 20));
+    const inGame = new EngineClient({ url: engine.url, token: engine.token, cwd: root });
+    const made = await inGame.run("gen_3d", { images: ["ship.png"] }, { yes: true });
+    expect(injected429).toBe(true);
+    expect(made.text).toContain("Made it with Rodin Gen 2.5 Medium");
+  }, 30_000);
+
+  test("syncOhMyGameMedia preserves existing entries on transient errors and removes them on auth_required", async () => {
+    const config = new Config(home);
+    const account = makeAccount(FAKE_USER.id);
+    let failMode: "none" | "503" | "401" = "none";
+    const flakyFetch: typeof fetch = async (input, init) => {
+      const target = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+      if (failMode !== "none" && (target.includes("/relay/v1/models") || target.endsWith("/v1/cloud/catalog") || target.endsWith("/v1/me/quotas"))) {
+        return new Response(JSON.stringify({ error: { message: failMode } }), { status: Number(failMode), headers: { "content-type": "application/json" } });
+      }
+      return fetch(input, init);
+    };
+    const gateway = new Gateway({ home, config, account, token: "engine-tok", fetch: flakyFetch });
+    const catalog = new EntryCatalog("0.0.0-test");
+
+    expect(await syncOhMyGameMedia(catalog, gateway)).toEqual(["ohmygame_image", "ohmygame_3d"]);
+
+    // Transient 503 after cache invalidation preserves both entries.
+    failMode = "503";
+    gateway.clearModels();
+    expect(await syncOhMyGameMedia(catalog, gateway)).toEqual(["ohmygame_image", "ohmygame_3d"]);
+    expect(catalog.get("ohmygame_image")).toBeDefined();
+    expect(catalog.get("ohmygame_3d")).toBeDefined();
+
+    // auth_required removes them.
+    failMode = "401";
+    gateway.clearModels();
+    expect(await syncOhMyGameMedia(catalog, gateway)).toEqual([]);
+    expect(catalog.get("ohmygame_image")).toBeUndefined();
+    expect(catalog.get("ohmygame_3d")).toBeUndefined();
+  });
+
+  test("initial subscription read syncs models when active subscription disagrees with empty local snapshot", async () => {
+    // Engine starts signed in with no relay models yet, then user subscribes before the first account_subscription call.
+    cloud.subscription = { account_status: "unavailable", currency: "USD", current: null, payment_issue: null, activation: null, quota: null };
+    cloud.relay.models = [];
+    signIn();
+    engine = await startEngine({ home, modules: [projectModule(), canvasModule(), generateModule()] });
+    expect(engine.catalog.get("ohmygame_image")).toBeUndefined();
+
+    cloud.subscription = {
+      account_status: "active",
+      currency: "USD",
+      current: { plan_key: "7", plan_name: "Plus", price: 20, duration_unit: "month", duration_value: 1, status: "active", renews_at: "2027-01-05T00:00:00.000Z", cancel_at_period_end: false, managed_by: "stripe" },
+      payment_issue: null,
+      activation: null,
+      quota: { total: 30, used: 0, resets_at: "2027-01-05T00:00:00.000Z" },
+    };
+    cloud.relay.models = RELAY_MODELS;
+    await client().run("account_subscription", {});
+    expect(engine.catalog.get("ohmygame_image")).toBeDefined();
+  });
+
+  test("GET /api/usage attaches a timeout signal and gateway.cloud classifies timeouts as retryable unavailable", async () => {
+    const config = new Config(home);
+    const account = makeAccount(FAKE_USER.id);
+    let usageHadSignal = false;
+    const inspectingFetch: typeof fetch = async (input, init) => {
+      const target = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+      if (target.includes("/api/usage")) {
+        usageHadSignal = Boolean(init?.signal);
+      }
+      if (target.includes("/api/slow")) {
+        return new Promise((_resolve, reject) => {
+          init?.signal?.addEventListener("abort", () => reject(init.signal!.reason), { once: true });
+        });
+      }
+      return fetch(input, init);
+    };
+    const gateway = new Gateway({ home, config, account, token: "engine-tok", fetch: inspectingFetch });
+    const entries = gatewayEntries(gateway, () => "http://127.0.0.1:4321", { openBrowser: () => true, refreshModels: async () => {} });
+    const usageEntry = entries.find((entry) => entry.descriptor.name === "account_usage")!;
+    await usageEntry.run({}, { home, signal: new AbortController().signal, progress: () => {} });
+    expect(usageHadSignal).toBe(true);
+
+    await expect(gateway.cloud("/api/slow", {}, AbortSignal.timeout(25))).rejects.toMatchObject({ code: "unavailable", retryable: true });
+  });
+
+  test("account_checkout and account_billing never launch host browser when called over LAN (lan: true)", async () => {
+    const config = new Config(home);
+    const account = makeAccount(FAKE_USER.id);
+    const gateway = new Gateway({ home, config, account, token: "engine-tok" });
+    let openedUrls: string[] = [];
+    const entries = gatewayEntries(gateway, () => "http://127.0.0.1:4321", {
+      openBrowser: (target) => {
+        openedUrls.push(target);
+        return true;
+      },
+      refreshModels: async () => {},
+    });
+    const checkout = entries.find((entry) => entry.descriptor.name === "account_checkout")!;
+    const billing = entries.find((entry) => entry.descriptor.name === "account_billing")!;
+
+    const remoteCheckout = await checkout.run({ plan: "7", browser: true }, { home, signal: new AbortController().signal, progress: () => {}, lan: true });
+    const remoteBilling = await billing.run({ browser: true }, { home, signal: new AbortController().signal, progress: () => {}, lan: true });
+    expect(openedUrls).toEqual([]);
+    expect(remoteCheckout.data).toMatchObject({ opened: false });
+    expect(remoteBilling.data).toMatchObject({ opened: false });
   });
 });
