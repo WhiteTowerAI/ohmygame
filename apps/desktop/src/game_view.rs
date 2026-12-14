@@ -221,9 +221,15 @@ fn is_engine_origin(url: &Url) -> bool {
         .is_some_and(|engine| crate::same_origin(url, &engine))
 }
 
-/// Only non-loopback HTTPS URLs (never the engine's own origin) may open or stay inside an in-app sign-in popup.
+/// Only non-loopback HTTPS URLs (never the engine's own origin) may stay inside an in-app sign-in popup.
 fn allow_in_app_popup(url: &Url) -> bool {
     url.scheme() == "https" && !is_loopback_or_unspecified(url) && !is_engine_origin(url)
+}
+
+/// Blank-then-navigate sign-in popups (`window.open("", ...)` -> `popup.location = "https://..."`) may open on
+/// `about:blank`; any subsequent `http`/`https` navigation is still checked by `navigates(url, None)`.
+fn allow_new_window_popup(url: &Url) -> bool {
+    url.as_str() == "about:blank" || allow_in_app_popup(url)
 }
 
 /// Where a game's page may go: its frames anywhere on the web (except the engine's own origin), as in a browser's tab;
@@ -257,7 +263,7 @@ static POPUPS: AtomicU32 = AtomicU32::new(0);
 /// posts back to the game), closes when its page asks, and cannot spawn nested popups; any other external link opens in
 /// the browser. The popup can do no more than its opener (capabilities/game.json).
 pub fn new_window<R: Runtime>(app: &AppHandle<R>, url: Url, features: NewWindowFeatures) -> NewWindowResponse<R> {
-    if features.size().is_none() || !allow_in_app_popup(&url) {
+    if features.size().is_none() || !allow_new_window_popup(&url) {
         if !is_engine_origin(&url) {
             crate::open_in_browser(&url);
         }
@@ -743,6 +749,9 @@ mod tests {
         assert!(!allow_in_app_popup(&Url::parse("https://0.0.0.0:8443/sign-in").unwrap()));
         assert!(!allow_in_app_popup(&Url::parse("http://127.0.0.1:41234/v1/health").unwrap()));
         assert!(!allow_in_app_popup(&Url::parse("about:blank").unwrap()));
+        assert!(allow_new_window_popup(&Url::parse("about:blank").unwrap()));
+        assert!(!allow_new_window_popup(&Url::parse("about:srcdoc").unwrap()));
+        assert!(!allow_new_window_popup(&Url::parse("http://127.0.0.1:41234/v1/health").unwrap()));
         assert!(is_engine_origin(&Url::parse("http://127.0.0.1:41234/p/demo").unwrap()));
         assert!(!is_engine_origin(&Url::parse("http://localhost:41234/").unwrap()));
 

@@ -113,8 +113,15 @@ export function playwrightProxy(value: string | undefined = proxyInUse(), bypass
     return undefined;
   }
   const bypass = [...new Set([...LOOPBACK_BYPASS, ...bypassEntries])].join(",");
-  const username = url.username ? decodeURIComponent(url.username) : undefined;
-  const password = url.password ? decodeURIComponent(url.password) : undefined;
+  const decode = (part: string) => {
+    try {
+      return decodeURIComponent(part);
+    } catch {
+      return part;
+    }
+  };
+  const username = url.username ? decode(url.username) : undefined;
+  const password = url.password ? decode(url.password) : undefined;
   return {
     server: `${url.protocol}//${url.host}`,
     bypass,
@@ -178,7 +185,7 @@ export async function closeBrowser(browser: Browser, timeoutMs = 5_000): Promise
       proc?.kill?.("SIGKILL");
     } catch {}
   }
-  await browserProcess?.kill?.().catch(() => {});
+  if (browserProcess?.kill) await withTimeout(browserProcess.kill(), 2_000, "killing browser process").catch(() => {});
 }
 
 /** Starts the headless browser playtests use; fails as unavailable with how to get one. */

@@ -73,6 +73,7 @@ const RECORDER = `(() => {
       try { recorder.requestData(); } catch {}
       await new Promise((resolve) => setTimeout(resolve, 100));
     }
+    let finishStop = () => {};
     const stopped = new Promise((resolve) => {
       let settled = false;
       const done = () => {
@@ -81,6 +82,7 @@ const RECORDER = `(() => {
         clearTimeout(timer);
         resolve();
       };
+      finishStop = done;
       const timer = setTimeout(done, 5000);
       recorder.onstop = done;
       const previousError = recorder.onerror;
@@ -91,8 +93,10 @@ const RECORDER = `(() => {
     });
     try {
       if (recorder.state !== "inactive") recorder.stop();
+      else finishStop();
     } catch (cause) {
       recordError = String((cause && cause.message) || cause);
+      finishStop();
     }
     await stopped;
     const duration = performance.now() - began;

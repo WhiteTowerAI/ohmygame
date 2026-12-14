@@ -36,15 +36,19 @@ export function useGameRecording(game: GameLink, root: string, onSaved?: (path: 
   const type = useRef("video/webm");
   const statusNow = useRef(status);
   statusNow.current = status;
+  const setStatusNow = useCallback((next: Status) => {
+    statusNow.current = next;
+    setStatus(next);
+  }, []);
   const saved = useRef(onSaved);
   saved.current = onSaved;
 
   const ask = useCallback((action: "start" | "stop") => game.post({ ohmygame: "record", action }), [game]);
   const stop = useCallback(() => {
     if (statusNow.current !== "recording") return;
-    setStatus("stopping");
+    setStatusNow("stopping");
     ask("stop");
-  }, [ask]);
+  }, [ask, setStatusNow]);
   const failed = useCallback((description?: string) => toast({ title: t("gameRecording.failed"), ...(description ? { description } : {}), tone: "danger" }), [toast]);
 
   const save = useCallback(async () => {
@@ -53,11 +57,11 @@ export function useGameRecording(game: GameLink, root: string, onSaved?: (path: 
     bytes.current = 0;
     setStartedAt(undefined);
     if (!pieces.length) {
-      setStatus("idle");
+      setStatusNow("idle");
       failed(t("gameRecording.nothing"));
       return;
     }
-    setStatus("saving");
+    setStatusNow("saving");
     try {
       const mp4 = type.current.startsWith("video/mp4");
       const name = `recording-${stamp(new Date())}.${mp4 ? "mp4" : "webm"}`;
@@ -68,9 +72,9 @@ export function useGameRecording(game: GameLink, root: string, onSaved?: (path: 
     } catch (cause) {
       failed(cause instanceof Error ? cause.message : String(cause));
     } finally {
-      setStatus("idle");
+      setStatusNow("idle");
     }
-  }, [failed, root, toast]);
+  }, [failed, root, setStatusNow, toast]);
 
   useEffect(() =>
     game.listen((said) => {
@@ -80,7 +84,7 @@ export function useGameRecording(game: GameLink, root: string, onSaved?: (path: 
       if (data.ohmygame === "record-started" && now === "starting") {
         if (typeof data.mimeType === "string" && data.mimeType) type.current = data.mimeType;
         setStartedAt(Date.now());
-        setStatus("recording");
+        setStatusNow("recording");
       } else if (data.ohmygame === "record-data" && data.data instanceof Blob && (now === "recording" || now === "stopping")) {
         parts.current.push(data.data);
         bytes.current += data.data.size;
@@ -92,7 +96,7 @@ export function useGameRecording(game: GameLink, root: string, onSaved?: (path: 
           void save();
         } else {
           setStartedAt(undefined);
-          setStatus("idle");
+          setStatusNow("idle");
           failed(data.reason === "no-canvas" ? t("gameRecording.noCanvas") : data.reason === "unsupported" ? t("gameRecording.unsupported") : String(data.reason ?? ""));
         }
       } else if (data.ohmygame === "bridge" && (now === "recording" || now === "stopping")) {
@@ -100,7 +104,7 @@ export function useGameRecording(game: GameLink, root: string, onSaved?: (path: 
         void save();
       }
     }),
-  [failed, game, save, stop]);
+  [failed, game, save, setStatusNow, stop]);
 
   useEffect(() => {
     if (status !== "recording" || startedAt === undefined) return;
@@ -112,11 +116,12 @@ export function useGameRecording(game: GameLink, root: string, onSaved?: (path: 
     if (status !== "starting") return;
     const timer = setTimeout(() => {
       if (statusNow.current !== "starting") return;
-      setStatus("idle");
+      setStatusNow("idle");
+      ask("stop");
       failed();
     }, START_TIMEOUT_MS);
     return () => clearTimeout(timer);
-  }, [failed, status]);
+  }, [ask, failed, setStatusNow, status]);
 
   useEffect(() => {
     if (status !== "stopping") return;
@@ -134,7 +139,7 @@ export function useGameRecording(game: GameLink, root: string, onSaved?: (path: 
       if (statusNow.current !== "idle") return;
       parts.current = [];
       bytes.current = 0;
-      setStatus("starting");
+      setStatusNow("starting");
       ask("start");
     },
     stop,

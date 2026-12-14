@@ -685,6 +685,12 @@ describe("preview, playtest, recording, and browser hardening", () => {
       password: "p@ss",
       bypass: "localhost,127.0.0.1,::1,[::1],*.local,internal.test",
     });
+    expect(playwrightProxy("http://alice:p%ZZss@proxy.example:8080", [])).toEqual({
+      server: "http://proxy.example:8080",
+      username: "alice",
+      password: "p%ZZss",
+      bypass: "localhost,127.0.0.1,::1,[::1]",
+    });
 
     const signals: (NodeJS.Signals | undefined)[] = [];
     const hung = {
@@ -782,11 +788,22 @@ writeFileSync("dist/index.html", "<h1>single</h1>");
         window.__omgHost = { post(msg) { window.__messages.push({ type: msg.ohmygame, reason: msg.reason, size: msg.data?.size ?? 0 }); } };
       `);
       await page.goto(preview.url, { waitUntil: "load" });
+      // Video-only recording (no AudioContext taps yet) records cleanly without attaching a suspended mixer track.
       await page.evaluate(`dispatchEvent(new CustomEvent("omg-host", { detail: { ohmygame: "record", action: "start" } }))`);
       await page.waitForFunction(`window.__messages.some((m) => m.type === "record-started")`);
-      // Initialize two AudioContexts AFTER recording started; bridge mixes them without multi-track failure.
+      await page.waitForTimeout(300);
+      await page.evaluate(`dispatchEvent(new CustomEvent("omg-host", { detail: { ohmygame: "record", action: "stop" } }))`);
+      await page.waitForFunction(`window.__messages.some((m) => m.type === "record-stopped")`);
+      const videoOnly = await page.evaluate<{ type: string; size: number }[]>(`window.__messages`);
+      expect(videoOnly.some((m) => m.type === "record-data" && m.size > 0)).toBe(true);
+      expect(videoOnly.some((m) => m.type === "record-failed")).toBe(false);
+
+      // Multiple AudioContexts (pre-existing + created after recording starts) mix onto one track without multi-track failure.
+      await page.evaluate(`(() => { window.__messages.length = 0; window.startLateAudio(); })()`);
+      await page.evaluate(`dispatchEvent(new CustomEvent("omg-host", { detail: { ohmygame: "record", action: "start" } }))`);
+      await page.waitForFunction(`window.__messages.some((m) => m.type === "record-started")`);
       await page.evaluate(`window.startLateAudio()`);
-      await page.waitForTimeout(400);
+      await page.waitForTimeout(300);
       await page.evaluate(`dispatchEvent(new CustomEvent("omg-host", { detail: { ohmygame: "record", action: "stop" } }))`);
       await page.waitForFunction(`window.__messages.some((m) => m.type === "record-stopped")`);
       const messages = await page.evaluate<{ type: string; size: number }[]>(`window.__messages`);

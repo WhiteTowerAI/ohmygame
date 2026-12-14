@@ -63,6 +63,7 @@ export const BRIDGE = `(() => {
   }
   const RECORD_TYPES = ["video/mp4;codecs=avc1.42E01E,mp4a.40.2", "video/mp4", "video/webm;codecs=vp9,opus", "video/webm;codecs=vp8,opus", "video/webm"];
   let recorder;
+  let abortRecording;
   const largestCanvas = () => {
     let best, most = 0;
     for (const canvas of document.querySelectorAll("canvas")) {
@@ -89,7 +90,10 @@ export const BRIDGE = `(() => {
     let stream;
     let ended = false;
     const cleanup = () => {
-      if (recorder === own) recorder = undefined;
+      if (recorder === own) {
+        recorder = undefined;
+        abortRecording = undefined;
+      }
       if (stream) {
         for (const track of stream.getVideoTracks()) track.stop();
         if (mixed) for (const track of mixed.stream.getAudioTracks()) track.stop();
@@ -100,7 +104,9 @@ export const BRIDGE = `(() => {
       stream = canvas.captureStream(30);
       const AudioCtor = window.AudioContext || window.webkitAudioContext;
       let addedAudio = false;
-      if (AudioCtor) {
+      // Only attach a mixer audio track when the game already has Web Audio taps: an idle suspended
+      // MediaStreamAudioDestinationNode can stall MediaRecorder muxing on video-only games.
+      if (AudioCtor && taps.size > 0) {
         try {
           mixer = new AudioCtor();
           mixed = mixer.createMediaStreamDestination();
@@ -120,7 +126,7 @@ export const BRIDGE = `(() => {
           stopMixer();
         }
       }
-      if (!addedAudio) {
+      if (!addedAudio && taps.size > 0) {
         for (const tap of taps.values()) {
           const track = tap.stream.getAudioTracks()[0];
           if (track) { stream.addTrack(track); break; }
@@ -128,6 +134,10 @@ export const BRIDGE = `(() => {
       }
       const mimeType = RECORD_TYPES.find((type) => MediaRecorder.isTypeSupported(type));
       own = recorder = new MediaRecorder(stream, { ...(mimeType ? { mimeType } : {}), videoBitsPerSecond: 4000000 });
+      abortRecording = () => {
+        ended = true;
+        cleanup();
+      };
       own.ondataavailable = (event) => { if (event.data && event.data.size) tell({ type: "record-data", data: event.data }); };
       own.onerror = (event) => {
         if (ended) return;
@@ -218,6 +228,7 @@ export const BRIDGE = `(() => {
         try {
           recorder.stop();
         } catch (error) {
+          if (abortRecording) abortRecording();
           tell({ type: "record-failed", reason: String((error && error.message) || error) });
         }
       }
