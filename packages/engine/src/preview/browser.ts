@@ -203,8 +203,18 @@ export async function launchBrowser(engine: PlayEngine = "chromium"): Promise<Br
 }
 
 /** Starts the browser the Browser panel shows and agents browse with, keeping its sign-ins and cookies in `profile`. */
-export async function launchProfile(profile: string, viewport: { width: number; height: number }): Promise<BrowserContext> {
+export async function launchProfile(profile: string, viewport: { width: number; height: number }, deviceScaleFactor = 2): Promise<BrowserContext> {
   const executablePath = needBrowser("browsing");
   const proxy = playwrightProxy();
-  return chromium.launchPersistentContext(profile, { executablePath, headless: true, viewport, acceptDownloads: true, ...(proxy ? { proxy } : {}), args: GPU_ARGS }).catch(couldNotStart(executablePath));
+  return chromium
+    .launchPersistentContext(profile, {
+      executablePath,
+      headless: true,
+      viewport,
+      deviceScaleFactor,
+      acceptDownloads: true,
+      ...(proxy ? { proxy } : {}),
+      args: [`--force-device-scale-factor=${deviceScaleFactor}`, ...GPU_ARGS],
+    })
+    .catch(couldNotStart(executablePath));
 }

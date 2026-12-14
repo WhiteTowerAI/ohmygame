@@ -1573,22 +1573,43 @@ describe("with the engine", () => {
         expect(clicked.stdout).toContain(`Downloaded to ${path.join(home, "Downloads", name)}`);
         expect(readFileSync(path.join(home, "Downloads", name)).subarray(0, 4).toString("latin1")).toBe("PK\x05\x06");
       }
-      expect(JSON.parse((await inGame("browser", "state", "--json")).stdout).result.data).toMatchObject({ open: true, url: site, title: "Asset shop" });
-      // A second project shares the same browser without spawning a duplicate context.
+      expect(JSON.parse((await inGame("browser", "state", "--json")).stdout).result.data).toMatchObject({ open: true, url: site, title: "Asset shop", viewport: { width: 1280, height: 800 } });
+      // A second project shares the same browser without spawning a duplicate context, and honours its initial panel size.
       expect(omg("new", "shop-game-2").code).toBe(0);
       const game2 = realpathSync(path.join(home, "shop-game-2"));
-      const opened2 = await runAsync({ home, cwd: game2 }, ["browser", "open", site]);
+      const opened2 = await runAsync({ home, cwd: game2 }, ["browser", "open", site, "--width", "640", "--height", "480"]);
       expect(opened2.code).toBe(0);
       expect(opened2.stdout).toContain("Asset shop");
-      // What the panel shows: JPEG frames of the same tab, while someone watches.
+      expect(JSON.parse((await runAsync({ home, cwd: game2 }, ["browser", "state", "--json"])).stdout).result.data).toMatchObject({ open: true, viewport: { width: 640, height: 480 } });
+      // What the panel shows: 2x Retina JPEG frames of the same tab, while someone watches.
       const endpoint = JSON.parse(readFileSync(path.join(home, ENDPOINT_FILE), "utf8")) as Endpoint;
       const frames = new AbortController();
-      const response = await fetch(`${endpoint.url}/v1/browser-frames?${new URLSearchParams({ project: game })}`, { headers: { authorization: `Bearer ${endpoint.token}` }, signal: frames.signal });
+      const response = await fetch(`${endpoint.url}/v1/browser-frames?${new URLSearchParams({ project: game2 })}`, { headers: { authorization: `Bearer ${endpoint.token}` }, signal: frames.signal });
       expect(response.headers.get("content-type")).toBe("multipart/x-mixed-replace; boundary=frame");
       const reader = response.body!.getReader();
       let received = Buffer.alloc(0);
-      while (!received.includes(Buffer.from([0xff, 0xd8]))) received = Buffer.concat([received, (await reader.read()).value!]);
+      const jpegSize = (buffer: Buffer): { width: number; height: number } | undefined => {
+        const start = buffer.indexOf(Buffer.from([0xff, 0xd8]));
+        if (start < 0) return undefined;
+        for (let i = start + 2; i + 8 < buffer.length; ) {
+          if (buffer[i] !== 0xff) return undefined;
+          while (i < buffer.length && buffer[i] === 0xff) i++;
+          const marker = buffer[i++];
+          if (marker === undefined || marker === 0xd9) return undefined;
+          if (i + 2 > buffer.length) return undefined;
+          const len = buffer.readUInt16BE(i);
+          if (i + len > buffer.length) return undefined;
+          if ((marker >= 0xc0 && marker <= 0xc3) && len >= 7) return { height: buffer.readUInt16BE(i + 3), width: buffer.readUInt16BE(i + 5) };
+          i += len;
+        }
+        return undefined;
+      };
+      let dims: { width: number; height: number } | undefined;
+      while (!(dims = jpegSize(received))) received = Buffer.concat([received, (await reader.read()).value!]);
       expect(received.toString("latin1")).toContain("Content-Type: image/jpeg");
+      expect(dims).toEqual({ width: 1280, height: 960 });
+      expect(await runAsync({ home, cwd: game2 }, ["browser", "input", "--type", "resize", "--width", "500", "--height", "400"])).toMatchObject({ code: 0 });
+      expect(JSON.parse((await runAsync({ home, cwd: game2 }, ["browser", "state", "--json"])).stdout).result.data).toMatchObject({ viewport: { width: 500, height: 400 } });
       frames.abort();
       expect(await inGame("browser", "clear")).toMatchObject({ code: 0 });
       expect(existsSync(path.join(home, "browser"))).toBe(false);

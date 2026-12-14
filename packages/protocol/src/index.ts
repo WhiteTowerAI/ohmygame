@@ -661,6 +661,7 @@ export interface BrowserChangedEvent {
   url?: string;
   title?: string;
   canGoBack?: boolean;
+  viewport?: { width: number; height: number };
 }
 
 /**
