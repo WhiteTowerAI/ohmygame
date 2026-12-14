@@ -10,7 +10,7 @@ import type { EntryCatalog } from "../core/catalog.ts";
 import type { Config, ConfigKey } from "../core/config.ts";
 import { defineEntry, type CallContext, type Cost, type Entry } from "../core/entry.ts";
 import { EngineError } from "../core/errors.ts";
-import { readPicture } from "../image/cutout.ts";
+import { readPicture } from "../image/picture.ts";
 import type { EngineModule } from "../core/module.ts";
 import { codexFound, codexImageEntry, type CodexImageOptions } from "./codex-image.ts";
 import { CODEX_INSTALL } from "../chat/codex.ts";

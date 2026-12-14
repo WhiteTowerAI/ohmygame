@@ -1920,22 +1920,7 @@ try {
     await page.screenshot({ path: path.join(out, "image-viewer-phone.png") });
     await page.keyboard.press("Escape");
     await page.setViewportSize({ width: 1440, height: 900 });
-
-    // Tools for a picture, in the viewer and on the node's menu: a blue sprite on magenta loses the magenta.
-    const sprite = new Uint8Array(32 * 32 * 4);
-    for (let pixel = 0; pixel < 32 * 32; pixel++) sprite.set(pixel % 32 >= 8 && pixel % 32 < 24 && pixel >= 256 && pixel < 768 ? [30, 60, 220, 255] : [255, 0, 255, 255], pixel * 4);
-    await writePicture(path.join(work, "my-game-2/sprite.png"), { width: 32, height: 32, data: sprite });
-    omg(["canvas", "import", "sprite.png"], path.join(work, "my-game-2"));
-    const spriteNode = page.locator(".canvas-media-node", { has: page.locator("img[src*='sprite.png']") }).first();
-    await spriteNode.waitFor();
-    await spriteNode.locator("button[aria-label^='Open']").click();
-    await page.getByRole("button", { name: "Remove background" }).click();
-    await page.waitForFunction(`document.querySelectorAll(".canvas-media-node img").length === ${before + 7}`, undefined, { timeout: 30_000 });
-    if (!existsSync(path.join(work, "my-game-2/sprite-cutout.png"))) throw new Error("Remove background wrote no sprite-cutout.png");
-    await spriteNode.click({ button: "right" });
-    await page.click("[role=menuitem]:has-text('Remove background')");
-    await page.waitForFunction(`document.querySelectorAll(".canvas-media-node img").length === ${before + 8}`, undefined, { timeout: 30_000 });
-    step("Canvas: a picture opens full size, copies and downloads; a crop, a grid split and Remove background (in the viewer and on the node menu) are saved beside it as PNGs and nodes (light, dark, phone)");
+    step("Canvas: a picture opens full size, copies and downloads; a crop and a grid split are saved beside it as PNGs and nodes (light, dark, phone)");
   }
 
   {
@@ -2041,7 +2026,7 @@ try {
     // On the canvas: the main design document is marked; a picture's right-click asks for a style Skill.
     await openPanel(page, "Canvas");
     await page.locator(".canvas-document-node:has-text('Meteor Run') .canvas-document-main").waitFor();
-    await page.locator(".canvas-media-node", { has: page.locator("img[src*='sprite-cutout.png']") }).first().locator("img").click({ button: "right" });
+    await page.locator(".canvas-media-node", { has: page.locator("img[src*='sheet-crop.png']") }).first().locator("img").click({ button: "right" });
     await page.click("[role=menuitem]:has-text('Save style as Skill')");
     await page.locator(".dock-area-left .composer-context:has-text('Save style as Skill')").waitFor();
     await page.locator(".dock-area-left .composer-context:has-text('(1 selected)')").waitFor();

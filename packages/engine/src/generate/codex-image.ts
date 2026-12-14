@@ -12,7 +12,7 @@ import { CODEX_INSTALL, codexPath } from "../chat/codex.ts";
 import { AgentProcess, couldNotRun } from "../chat/driver.ts";
 import { defineEntry, type Entry } from "../core/entry.ts";
 import { EngineError } from "../core/errors.ts";
-import { cropMiddle, decodePicture, encodePng } from "../image/cutout.ts";
+import { cropMiddle, decodePicture, encodePng } from "../image/picture.ts";
 import { projectRoot } from "../project/module.ts";
 import { resolveProjectInput } from "../project/paths.ts";
 

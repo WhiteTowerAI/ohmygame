@@ -57,7 +57,7 @@ export default [
 
 `input` is a JSON Schema validated (with defaults applied) by the engine before `run` executes. Entries marked `agents: false` are reserved for the plugin's pages (such as saving page-internal files): they are excluded from agent MCP tool lists and omitted from panel-chat command summaries. `examples` (up to 10) power `omg plugin check`: every example's `input` is validated against the schema, and `risk: "read"` examples are executed live. Express model capabilities and limits (aspect ratios, durations, bounds) directly via JSON Schema `enum`, `minimum`, and `maximum` rather than custom metadata fields.
 
-Setting `tool: { media: ["image"], title: { en: "Upscale", "zh-CN": "放大" } }` registers the entry as a file action (`media` accepts `"image"`, `"video"`, `"audio"`, and `"3d"`): it appears in the context menu of matching canvas nodes and in the bottom toolbar of the image viewer, runs against the selected file, and places output `files` next to the node. File tools take a project-relative string `file` input with all other inputs optional—matching the built-in background removal entry (`image_cutout`). Plugins using `tool` should set `minAppVersion`.
+Setting `tool: { media: ["image"], title: { en: "Upscale", "zh-CN": "放大" } }` registers the entry as a file action (`media` accepts `"image"`, `"video"`, `"audio"`, and `"3d"`): it appears in the context menu of matching canvas nodes and in the bottom toolbar of the image viewer, runs against the selected file, and places output `files` next to the node. File tools take a project-relative string `file` input with all other inputs optional. Plugins using `tool` should set `minAppVersion`.
 
 ### host
 

@@ -1279,7 +1279,6 @@ const zhCN: typeof en = {
       generateVideo: { running: "正在生成视频", done: "生成了视频", doneMany: "生成了 {{count}} 段视频" },
       generate3d: { running: "正在生成 3D 模型", done: "生成了 3D 模型", doneMany: "生成了 {{count}} 个 3D 模型" },
       generateAudio: { running: "正在生成音频", done: "生成了音频", doneMany: "生成了 {{count}} 段音频" },
-      removeBackground: { running: "正在去除背景", done: "去除了背景", doneMany: "去除了 {{count}} 张图片的背景" },
       mediaModels: { running: "正在查看模型", done: "查看了模型", doneMany: "查看了模型" },
       canvasRead: { running: "正在读取画布", done: "读取了画布", doneMany: "读取了画布" },
       canvasEdit: { running: "正在修改画布", done: "修改了画布", doneMany: "修改了画布" },

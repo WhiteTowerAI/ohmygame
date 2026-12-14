@@ -58,7 +58,7 @@ export const Actions = createContext<{
   placeBeside(from: string, paths: string[]): Promise<void>;
   /** A port of node `node` was clicked at `x`, `y`: offers the nodes that can be added connected to it. */
   openPort(menu: PortMenu): void;
-  /** The tools for files (Remove background, plugins'), and running one on a node's file. */
+  /** Plugin tools for files, and running one on a node's file. */
   tools: MediaTool[];
   applyTool(node: string, tool: string, path: string): Promise<void>;
   /** The game's main design document's project-relative path (`design` in ohmygame.json), and changing it. */

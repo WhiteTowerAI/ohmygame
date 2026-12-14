@@ -30,9 +30,8 @@ words joined with `_` (`omg gen image` is `gen_image`, `omg job wait` is
   default can't do the job.
 - Generate: `omg gen image "pixel-art spaceship, side view" --aspect-ratio 1:1`.
   Also `omg gen audio`, `omg gen video`, `omg gen 3d`.
-- Local image tools (free, on this computer): `omg image cutout <file> --trim`
-  removes a plain one-color background; `omg image crop` and `omg image grid`
-  crop or slice sprite sheets.
+- Local image tools (free, on this computer): `omg image crop` and
+  `omg image grid` crop or slice sprite sheets.
 - Put the result where the game loads it with `--save-as`:
   `omg gen image "…" --save-as assets/ship.png`. The output names both files;
   the extension follows the real file type, so use the name it prints.

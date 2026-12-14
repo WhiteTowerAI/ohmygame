@@ -184,9 +184,9 @@ Because Claude Code, Codex CLI, and Pi differ in browser capabilities (and Pi ha
 
 `cost` reports the target model and whether it is free for the current user: free runs (Codex Image, daily free 3D quota) execute without prompting, while paid confirmation cards name only the model (omitting noisy billing-source prose since per-vendor pricing varies externally).
 
-### Prompts pass through unaltered; transparent backgrounds use local `omg image cutout` (2026-12-07)
+### Prompts pass through unaltered; no built-in background removal (2026-12-14)
 
-Rewriting prompts inside the engine risks degrading quality, and native transparency flags vary inconsistently across vendors and models. Generators pass prompts straight through; when transparency is needed, the agent asks for a solid background and runs `omg image cutout` locally (edge flood-fill with alpha unmixing near the background color, implemented in pure JS without native addons, replacing paid third-party background-removal APIs).
+Rewriting prompts inside the engine risks degrading quality, and native transparency flags vary inconsistently across vendors and models, so generators pass prompts straight through. The earlier built-in local flat-color flood-fill (`omg image cutout`) was removed because solid-color edge keying rarely holds up on real generated art; background removal belongs in dedicated models or plugins rather than engine heuristics.
 
 ### `--save-as` copies generated output into the project with the actual file extension (2026-12-04)
 
@@ -252,7 +252,7 @@ Marking every downstream node stale on upstream edits nagged users who only want
 
 Node parameter controls (aspect ratio, duration, model-specific options) render straight from each model's `omg models` input JSON Schema into `params`, omitting parameters unsupported when switching models, and enforcing model-conditional limits via standard JSON Schema `allOf` + `if`/`then`.
 
-Single-file transforms such as background removal declare `tool: { media, title }` on an ordinary catalog entry (decided 2026-12-09), surfacing in both canvas node context menus and the image viewer's bottom bar and placing outputs beside the source node—sharing one mechanism across built-in `image_cutout` and plugins without allowing custom plugin canvas node types.
+Single-file transforms declare `tool: { media, title }` on an ordinary catalog entry (decided 2026-12-09), surfacing in both canvas node context menus and the image viewer's bottom bar and placing outputs beside the source node—letting plugins add file actions without allowing custom plugin canvas node types.
 
 ## Plugins and Skills
 
