@@ -15,26 +15,18 @@ const RUN_NOTIFICATIONS = "omg.runNotifications";
 const RUN_SOUND = "omg.runSound";
 const CHAT_PERMISSION = "ohmygame:chat-permission";
 
-function read(key: string): string | null {
-  try {
-    return localStorage.getItem(key);
-  } catch {
-    return null;
-  }
-}
-
 const write = (key: string, value: string | undefined) => keepChoice(key, value ?? null);
 
-export const openTo = (): OpenTo => (read(OPEN_TO) === "last" ? "last" : "home");
+export const openTo = (): OpenTo => (readChoice(OPEN_TO) === "last" ? "last" : "home");
 export const setOpenTo = (value: OpenTo) => write(OPEN_TO, value === "home" ? undefined : value);
-export const sendKey = (): SendKey => (read(SEND_KEY) === "mod-enter" ? "mod-enter" : "enter");
+export const sendKey = (): SendKey => (readChoice(SEND_KEY) === "mod-enter" ? "mod-enter" : "enter");
 export const setSendKey = (value: SendKey) => write(SEND_KEY, value === "enter" ? undefined : value);
 
 /** On unless turned off, as OhMyGame's; the browser still has to allow it. */
-export const runNotifications = () => read(RUN_NOTIFICATIONS) !== "off";
+export const runNotifications = () => readChoice(RUN_NOTIFICATIONS) !== "off";
 export const setRunNotifications = (on: boolean) => write(RUN_NOTIFICATIONS, on ? undefined : "off");
 /** Off unless turned on, as OhMyGame's. */
-export const runSound = () => read(RUN_SOUND) === "on";
+export const runSound = () => readChoice(RUN_SOUND) === "on";
 export const setRunSound = (on: boolean) => write(RUN_SOUND, on ? "on" : undefined);
 
 export const IS_MAC = /Mac|iPhone|iPad/.test(navigator.platform);
@@ -48,7 +40,7 @@ export function sendsMessage(event: KeyEventLike & { key: string; shiftKey: bool
 /** The project opened last in this browser, by its name in the address. */
 export const rememberProject = (name: string) => write(LAST_PROJECT, name);
 export function forgetProject(name: string): void {
-  if (read(LAST_PROJECT) === name) write(LAST_PROJECT, undefined);
+  if (readChoice(LAST_PROJECT) === name) write(LAST_PROJECT, undefined);
 }
 
 /** Remembered chat permission mode override from the composer, or undefined to follow Settings › Agents. */
@@ -60,6 +52,6 @@ export const keepPermissionChoice = (mode: ChatPermissionMode | null) => keepCho
 
 /** Where the app starts when opened at /: the last project, when asked for and there was one. */
 export function startPath(): string | undefined {
-  const last = read(LAST_PROJECT);
+  const last = readChoice(LAST_PROJECT);
   return openTo() === "last" && last ? `/p/${encodeURIComponent(last)}` : undefined;
 }

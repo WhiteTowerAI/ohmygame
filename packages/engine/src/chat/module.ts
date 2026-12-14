@@ -486,6 +486,7 @@ export function chatModule(options: ChatOptions): EngineModule {
         name: "chat_program",
         command: ["chat", "program"],
         agents: false,
+        localOnly: true,
         summary: "Say where an agent's program is, when OhMyGame doesn't find it; without a path, look for it again",
         description: "For Claude Code, Codex and the agents plugins add (not Pi, which comes with OhMyGame). An OMG_<AGENT> variable the engine started with wins.",
         risk: "write",

@@ -1,5 +1,8 @@
 import type { CallResult, ConfirmBody, EntryDescriptor, Provides, Risk, Scope, Tool } from "@omg/protocol";
 import type { Static, TObject } from "typebox";
+import { EngineError } from "./errors.ts";
+
+export const LOCAL_ONLY_MESSAGE = "This action is only available on this computer.";
 
 /** What an entry gets besides its input. */
 export interface CallContext {
@@ -17,6 +20,11 @@ export interface CallContext {
   jobId?: string;
   /** True when the call came through the local network listener (a paired phone or tablet). */
   lan?: boolean;
+}
+
+/** Refuses a call from a paired LAN device for mutations that must run on this computer. */
+export function requireLocal(context: CallContext): void {
+  if (context.lan) throw new EngineError("invalid_input", LOCAL_ONLY_MESSAGE);
 }
 
 interface EntrySpecBase<S extends TObject> {

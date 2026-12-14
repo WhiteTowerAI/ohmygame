@@ -42,7 +42,7 @@ const tokenClient = (cwd?: string) => new EngineClient({ url: engine.url, token:
 async function signIn(): Promise<string> {
   const { data } = await tokenClient().run("web_open", { browser: false });
   const code = new URL((data as { url: string }).url).hash.slice(1);
-  const response = await fetch(`${engine.url}/v1/login`, { method: "POST", body: JSON.stringify({ code }) });
+  const response = await fetch(`${engine.url}/v1/login`, { method: "POST", headers: { "x-omg-web": "1" }, body: JSON.stringify({ code }) });
   expect(response.status).toBe(200);
   const cookie = response.headers.get("set-cookie")!;
   expect(cookie).toMatch(/^omg_session=[\w-]+; HttpOnly; SameSite=Strict; Path=\/; Max-Age=2592000$/);
@@ -89,12 +89,14 @@ describe("web UI", () => {
   test("a one-time code becomes a cookie that works once, and rejects cross-origin POST or non-loopback Host", async () => {
     const { data } = await tokenClient().run("web_open", { browser: false });
     const code = new URL((data as { url: string }).url).hash.slice(1);
-    const crossOrigin = await fetch(`${engine.url}/v1/login`, { method: "POST", headers: { origin: "https://evil.example" }, body: JSON.stringify({ code }) });
+    const crossOrigin = await fetch(`${engine.url}/v1/login`, { method: "POST", headers: { "x-omg-web": "1", origin: "https://evil.example" }, body: JSON.stringify({ code }) });
     expect(crossOrigin.status).toBe(401);
-    // Rejecting cross-origin must not burn the valid code.
-    const first = await fetch(`${engine.url}/v1/login`, { method: "POST", headers: { origin: engine.url }, body: JSON.stringify({ code }) });
+    const missingHeader = await fetch(`${engine.url}/v1/login`, { method: "POST", headers: { origin: engine.url }, body: JSON.stringify({ code }) });
+    expect(missingHeader.status).toBe(401);
+    // Rejecting cross-origin or missing X-OMG-Web must not burn the valid code.
+    const first = await fetch(`${engine.url}/v1/login`, { method: "POST", headers: { "x-omg-web": "1", origin: engine.url }, body: JSON.stringify({ code }) });
     expect(first.status).toBe(200);
-    const again = await fetch(`${engine.url}/v1/login`, { method: "POST", body: JSON.stringify({ code }) });
+    const again = await fetch(`${engine.url}/v1/login`, { method: "POST", headers: { "x-omg-web": "1" }, body: JSON.stringify({ code }) });
     expect(again.status).toBe(401);
     expect(((await again.json()) as { error: { message: string } }).error.message).toContain("omg open");
     // DNS rebinding against the loopback listener is refused.

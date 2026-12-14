@@ -1,7 +1,7 @@
 // Light or dark: the system's (as it changes), or one picked in Settings and kept for this computer's pages (choices.ts), and the palette of
 // greys (OhMyGame's: neutral, warm, high contrast), and the chat's font (default or serif). index.html applies the kept choices before the first paint, so a
 // page never flashes the other one; OhMyGame's tokens read data-appearance and data-palette. In the desktop shell the window's own title bar follows too.
-import { keepChoice } from "./choices.ts";
+import { keepChoice, readChoice } from "./choices.ts";
 
 export type AppearanceChoice = "system" | "light" | "dark";
 export type Palette = "neutral" | "warm" | "contrast";
@@ -29,12 +29,12 @@ export function onSystemAppearance(listener: () => void): () => void {
 }
 
 export function appearanceChoice(): AppearanceChoice {
-  const kept = localStorage.getItem(KEY);
+  const kept = readChoice(KEY);
   return kept === "light" || kept === "dark" ? kept : "system";
 }
 
 export function paletteChoice(): Palette {
-  const kept = localStorage.getItem(PALETTE_KEY);
+  const kept = readChoice(PALETTE_KEY);
   return kept === "warm" || kept === "contrast" ? kept : "neutral";
 }
 
@@ -44,7 +44,7 @@ export function setPalette(palette: Palette): void {
 }
 
 export function appIconChoice(): AppIcon {
-  return localStorage.getItem(APP_ICON_KEY) === "blue" ? "blue" : "black";
+  return readChoice(APP_ICON_KEY) === "blue" ? "blue" : "black";
 }
 
 function tellShellAppIcon(icon: AppIcon): void {
@@ -118,7 +118,7 @@ export function setAppearance(choice: AppearanceChoice): void {
 }
 
 export function chatFontChoice(): ChatFont {
-  return localStorage.getItem(CHAT_FONT_KEY) === "serif" ? "serif" : "sans";
+  return readChoice(CHAT_FONT_KEY) === "serif" ? "serif" : "sans";
 }
 
 export function setChatFont(font: ChatFont): void {
@@ -132,7 +132,7 @@ function applyChatFont(): void {
 }
 
 export function zoomChoice(): number {
-  const value = Number(localStorage.getItem(ZOOM_KEY));
+  const value = Number(readChoice(ZOOM_KEY));
   return (ZOOMS as readonly number[]).includes(value) ? value : 100;
 }
 

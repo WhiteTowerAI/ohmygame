@@ -9,6 +9,7 @@ import { CHAT_HEADER, CWD_HEADER, EVENTS_BOOT_HEADER, EVENTS_LATEST_HEADER, EVEN
 import { Default } from "typebox/value";
 import type { EntryCatalog } from "./catalog.ts";
 import { askFirst, asksInChat, type AskInChat, type PageCalls } from "./consent.ts";
+import { LOCAL_ONLY_MESSAGE } from "./entry.ts";
 import { EngineError, errorBody } from "./errors.ts";
 import type { EventLog } from "./events.ts";
 import type { UiChoices } from "./ui.ts";
@@ -16,7 +17,7 @@ import type { Jobs } from "./jobs.ts";
 import { CALLBACK_PATH, type Account } from "../account/module.ts";
 import type { Gateway } from "../gateway/module.ts";
 import { deviceCookie, type Lan } from "../lan/module.ts";
-import { sameOriginHeader, serveApp, sessionCookie, type WebAccess } from "./web.ts";
+import { browserMayAsk, serveApp, sessionCookie, type WebAccess } from "./web.ts";
 
 /** A read-only route a module adds under /v1/, behind the same sign-in as the rest. */
 export type RouteHandler = (url: URL, response: ServerResponse, request?: IncomingMessage) => Promise<void>;
@@ -82,7 +83,6 @@ export function createEngineServer(options: ServerOptions): Server {
   };
 
   return createServer((request, response) => {
-    options.onActivity?.();
     handle(request, response).catch((cause) => {
       if (!response.headersSent) send(response, statusOf(errorBody(cause)), { ok: false, error: errorBody(cause) });
       else response.destroy();
@@ -96,34 +96,51 @@ export function createEngineServer(options: ServerOptions): Server {
     if (options.lan ? request.headers.host !== options.lan.host : !isLoopbackHost(request.headers.host))
       return fail(response, new EngineError("not_found", "Unknown host"));
     if (parts[0] === "gateway" && options.gateway) {
+      options.onActivity?.();
       // A model's answer can stream for minutes: the engine isn't idle meanwhile.
       const busy = setInterval(() => options.onActivity?.(), HEARTBEAT_MS);
       response.on("close", () => clearInterval(busy));
       return options.gateway.handle(request, response, url);
     }
     const files = request.method === "GET" && parts[0] ? options.files?.get(parts[0]) : undefined;
-    if (files) return files(url, response, request);
+    if (files) {
+      options.onActivity?.();
+      return files(url, response, request);
+    }
     if (parts[0] !== "v1") {
-      if (request.method === "GET" && options.account && url.pathname.startsWith(CALLBACK_PATH)) return options.account.callback(url, response);
-      if (request.method === "GET" && (options.web || options.lan)) return serveApp(options.webDirectory, url.pathname, response, String(request.headers["accept-encoding"] ?? ""));
+      if (request.method === "GET" && options.account && url.pathname.startsWith(CALLBACK_PATH)) {
+        options.onActivity?.();
+        return options.account.callback(url, response);
+      }
+      if (request.method === "GET" && (options.web || options.lan)) {
+        options.onActivity?.();
+        return serveApp(options.webDirectory, url.pathname, response, String(request.headers["accept-encoding"] ?? ""));
+      }
       return fail(response, new EngineError("not_found", `No route ${url.pathname}`));
     }
-    if (request.method === "GET" && parts[1] === "health" && parts.length === 2)
+    if (request.method === "GET" && parts[1] === "health" && parts.length === 2) {
+      options.onActivity?.();
       return send(response, 200, { ok: true, protocolVersion: PROTOCOL_VERSION, pid: process.pid });
+    }
     if (request.method === "POST" && parts[1] === "login" && parts.length === 2 && options.web) {
-      if (!sameOriginHeader(request)) return fail(response, new EngineError("unauthorized", "Cross-origin sign-in is not allowed."));
+      if (!browserMayAsk(request)) return fail(response, new EngineError("unauthorized", "Cross-origin sign-in is not allowed."));
       const { code } = (await readJsonBody(request)) as { code?: unknown };
       const session = typeof code === "string" ? options.web.redeem(code) : undefined;
       if (!session) return fail(response, new EngineError("unauthorized", "This sign-in link was used or has expired. Run `omg open` for a new one."));
+      options.onActivity?.();
       response.setHeader("set-cookie", sessionCookie(session));
       return send(response, 200, { ok: true });
     }
     if (request.method === "POST" && parts[1] === "pair" && parts.length === 2 && options.lan) {
-      if (!sameOriginHeader(request)) return fail(response, new EngineError("unauthorized", "Cross-origin pairing is not allowed."));
+      if (!browserMayAsk(request)) return fail(response, new EngineError("unauthorized", "Cross-origin pairing is not allowed."));
       const { code } = (await readJsonBody(request)) as { code?: unknown };
-      if (typeof code !== "string" || !options.lan.codes.redeem(code))
+      if (typeof code !== "string" || !options.lan.codes.redeem(code)) {
+        response.once("finish", () => options.lan?.reconcileIdle());
         return fail(response, new EngineError("unauthorized", "This code was used, has expired or is wrong. Run `omg device pair` on the computer for a new one."));
+      }
+      options.onActivity?.();
       const { device, token } = options.lan.devices.add(request.headers["user-agent"]);
+      options.lan.reconcileIdle();
       // Kept before the phone gets its cookie, so an engine that restarts right after still knows it.
       await options.lan.devices.flush();
       response.setHeader("set-cookie", deviceCookie(token));
@@ -136,6 +153,7 @@ export function createEngineServer(options: ServerOptions): Server {
           ? new EngineError("unauthorized", "This device isn't paired. Run `omg device pair` on the computer and scan the code.")
           : new EngineError("unauthorized", "Missing or wrong engine token. The engine may have restarted; read its endpoint again.", { retryable: true }),
       );
+    options.onActivity?.();
 
     // Stamp every authenticated response with this boot's pre-request event watermark so browsers skip prior history on
     // their first SSE open without missing events emitted between initial reads and `pageSettled` (even on paired phones).
@@ -178,7 +196,7 @@ export function createEngineServer(options: ServerOptions): Server {
       entry = options.catalog.get(name);
     }
     if (!entry) return fail(response, new EngineError("not_found", `No entry ${name}`, { next: "omg help" }));
-    if (options.lan && entry.localOnly) return fail(response, new EngineError("invalid_input", "This action is only available on this computer."));
+    if (options.lan && entry.localOnly) return fail(response, new EngineError("invalid_input", LOCAL_ONLY_MESSAGE));
     const raw = await readBody(request);
     let input: unknown;
     try {
@@ -282,13 +300,21 @@ export function createEngineServer(options: ServerOptions): Server {
     let closed = false;
     let unsubscribe = () => {};
     let forget = () => {};
+    let stopRevoke = () => {};
     let heartbeat: NodeJS.Timeout | undefined;
     const cleanup = () => {
       if (closed) return;
       closed = true;
       forget();
+      stopRevoke();
       clearInterval(heartbeat);
       unsubscribe();
+    };
+    const dropIfRevoked = () => {
+      if (authorized(request)) return false;
+      cleanup();
+      response.end();
+      return true;
     };
     const safeWrite = (chunk: string) => {
       if (closed || response.destroyed || response.writableEnded) return cleanup();
@@ -313,8 +339,10 @@ export function createEngineServer(options: ServerOptions): Server {
     }
     unsubscribe = options.events.subscribe(write);
     forget = options.events.opened(() => response.destroy());
+    if (options.lan) stopRevoke = options.lan.devices.onRevoke(() => void dropIfRevoked());
     // A page that is open is in use: the engine doesn't stop for being idle while one listens.
     heartbeat = setInterval(() => {
+      if (dropIfRevoked()) return;
       safeWrite(": keep-alive\n\n");
       if (!closed) options.onActivity?.();
     }, HEARTBEAT_MS);
