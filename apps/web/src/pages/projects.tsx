@@ -631,7 +631,7 @@ function sourceDetail(item: Source): string {
  */
 export function NewProject({ projects, suggested, dropped, onClose }: { projects: Project[]; suggested: string; dropped?: Source[]; onClose: () => void }) {
   const parentDefault = pathParent(suggested);
-  const named = (chosen: Source) => `${parentDefault}/${slugOf(chosen.name)}`;
+  const named = (chosen: Source) => joinFolder(parentDefault, slugOf(chosen.name));
   const initial = dropped ? mergeSources([], dropped) : [];
   const [sources, setSources] = useState<Source[]>(initial);
   const [folder, setFolder] = useState(initial.length === 1 ? named(initial[0]!) : suggested);
@@ -667,11 +667,9 @@ export function NewProject({ projects, suggested, dropped, onClose }: { projects
 
   const addSources = (incoming: Source[]) => {
     if (!incoming.length) return;
-    setSources((current) => {
-      const next = mergeSources(current, incoming);
-      if (next.length === 1 && !renamed) setFolder(named(next[0]!));
-      return next;
-    });
+    const next = mergeSources(sources, incoming);
+    setSources(next);
+    if (next.length === 1 && !renamed) setFolder(named(next[0]!));
     if (!sources.length) setCopyLocal(false);
     setError(undefined);
     setItemErrors(new Map());
@@ -687,22 +685,20 @@ export function NewProject({ projects, suggested, dropped, onClose }: { projects
   };
 
   const removeSource = (target: Source) => {
-    setSources((current) => {
-      const next = current.filter((item) => item !== target);
-      if (next.length === 1 && !renamed) setFolder(named(next[0]!));
-      if (!next.length) {
-        setRenamed(false);
-        setFolder(suggested);
-        setCopyLocal(false);
-      }
-      return next;
-    });
+    const next = sources.filter((item) => item !== target);
+    setSources(next);
+    if (next.length === 1 && !renamed) setFolder(named(next[0]!));
+    if (!next.length) {
+      setRenamed(false);
+      setFolder(suggested);
+      setCopyLocal(false);
+    }
     setError(undefined);
     setItemErrors((current) => {
       if (!current.has(target)) return current;
-      const next = new Map(current);
-      next.delete(target);
-      return next;
+      const trimmed = new Map(current);
+      trimmed.delete(target);
+      return trimmed;
     });
   };
 
@@ -728,6 +724,14 @@ export function NewProject({ projects, suggested, dropped, onClose }: { projects
     else addSources(next);
   };
 
+  const importOne = async (item: Source, targetFolder: string): Promise<string> => {
+    if ("path" in item && !copyLocal) {
+      return ((await projectClient(item.path).run("project_init", {})).data as { root: string }).root;
+    }
+    const from = "path" in item ? item.path : await upload("zip" in item ? item.zip : await zipFiles(item.files));
+    return ((await engine.run("project_new", { folder: targetFolder, from })).data as { root: string }).root;
+  };
+
   const submit = async (event: FormEvent) => {
     event.preventDefault();
     if (!sources.length || allExisting) return;
@@ -740,18 +744,10 @@ export function NewProject({ projects, suggested, dropped, onClose }: { projects
       setBusy(true);
       setError(undefined);
       try {
-        if ("path" in single && !copyLocal) {
-          const opened = (await projectClient(single.path).run("project_init", {})).data as { root: string };
-          await listProjects().then(publishProjects, () => {});
-          onClose();
-          navigate(projectPath({ name: pathName(opened.root) }));
-          return;
-        }
-        const from = "path" in single ? single.path : await upload("zip" in single ? single.zip : await zipFiles(single.files));
-        const made = (await engine.run("project_new", { folder: folder.trim(), from })).data as { root: string };
+        const root = await importOne(single, folder.trim());
         await listProjects().then(publishProjects, () => {});
         onClose();
-        navigate(projectPath({ name: pathName(made.root) }));
+        navigate(projectPath({ name: pathName(root) }));
       } catch (cause) {
         setError(cause instanceof Error ? cause.message : String(cause));
         setBusy(false);
@@ -775,13 +771,7 @@ export function NewProject({ projects, suggested, dropped, onClose }: { projects
         continue;
       }
       try {
-        if ("path" in item && !copyLocal) {
-          await projectClient(item.path).run("project_init", {});
-        } else {
-          const target = joinFolder(parentFolder, uniqueSlug(item.name, taken));
-          const from = "path" in item ? item.path : await upload("zip" in item ? item.zip : await zipFiles(item.files));
-          await engine.run("project_new", { folder: target, from });
-        }
+        await importOne(item, joinFolder(parentFolder, uniqueSlug(item.name, taken)));
         imported++;
       } catch (cause) {
         failed.push({ item, message: cause instanceof Error ? cause.message : String(cause) });
