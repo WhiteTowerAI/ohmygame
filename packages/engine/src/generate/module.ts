@@ -22,9 +22,9 @@ import { sourceIds, type Board, type Json } from "../canvas/edit.ts";
 import { relativePath } from "../core/relative.ts";
 import { disabledProviderOwners } from "../providers/module.ts";
 import { readHiddenModels } from "../providers/custom.ts";
+import { GEN_MEDIA, type GenMedia, recordMediaUsage } from "./usage.ts";
 
-export const GEN_MEDIA = ["image", "video", "3d", "audio"] as const;
-export type GenMedia = (typeof GEN_MEDIA)[number];
+export { GEN_MEDIA, type GenMedia };
 /** Reserved value for `gen.<media>` (and project `gen.<media>`) that turns off default generation. */
 export const MEDIA_OFF = "off";
 const isMediaOff = (value: string | undefined) => value?.trim().toLowerCase() === MEDIA_OFF;
@@ -259,12 +259,14 @@ async function runOnCanvas(media: GenMedia, choice: Choice, call: Record<string,
     note = `\nNot put on the canvas: ${message(cause)}`;
   }
   let result: CallResult & { file?: string };
+  const startedAt = Date.now();
   try {
     result = await finish(await choice.entry.run(call, context), value, context);
   } catch (cause) {
     if (run) await finishRun(run, { error: message(cause), cancelled: context.signal.aborted }).catch(() => {});
     throw cause;
   }
+  recordMediaUsage(context.home, { project: root, media, model: choice.model, durationMs: Date.now() - startedAt });
   if (run) {
     await finishRun(run, result.file ? { file: result.file, prompt: value.prompt ?? "" } : { error: "The model named no file" }).catch((cause: unknown) => (note = `\nNot put on the canvas: ${message(cause)}`));
   }

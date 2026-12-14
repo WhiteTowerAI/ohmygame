@@ -14,7 +14,8 @@ import { projectRoot } from "../project/module.ts";
 import { insideProjectFile } from "../project/edit.ts";
 import { chosenDesign } from "../project/paths.ts";
 import { isOwnModel } from "../gateway/module.ts";
-import { OHMYGAME_PROVIDER, piProviderHasModels, readDisabledProviders } from "../providers/custom.ts";
+import { estimateTokenCost, lookupModelsDevCosts, type ModelCost, OHMYGAME_PROVIDER, piProviderHasModels, readDisabledProviders } from "../providers/custom.ts";
+import { mediaUsageRows } from "../generate/usage.ts";
 import { piHasKey } from "../providers/module.ts";
 import { checkpointDiff, type FileDiff, history } from "./checkpoints.ts";
 import { unified } from "../core/line-diff.ts";
@@ -24,7 +25,7 @@ import { agentPrograms, programFromEnv, setProgram, useAgentPrograms } from "./a
 import { readBoard, readIndex } from "../canvas/store.ts";
 import { formatBytes } from "../share/pack.ts";
 import { ProjectRegistry } from "../project/registry.ts";
-import { dayIn, describeUsageRows, usageRows } from "./usage.ts";
+import { dayIn, describeUsageRows, totalTokens, usageRows } from "./usage.ts";
 import { CHATS_FOLDER } from "./store.ts";
 import { pluginFolders } from "./agents.ts";
 import { listSkills } from "../skills/library.ts";
@@ -395,7 +396,7 @@ export function chatModule(options: ChatOptions): EngineModule {
           days: Type.Integer({ minimum: 0, maximum: 3660, default: 30, description: "How many days back the summary covers, today included; 0 for all" }),
           timeZone: Type.Optional(Type.String({ minLength: 1, maxLength: 64, description: "An IANA time zone, such as Asia/Shanghai" })),
         }),
-        async run(input) {
+        async run(input, call) {
           let today: string;
           try {
             today = dayIn(input.timeZone)(new Date());
@@ -407,10 +408,24 @@ export function chatModule(options: ChatOptions): EngineModule {
             projects.map((project) => project.root),
             input.timeZone,
           );
+          const needCost = [...new Set(rows.filter((row) => row.costUsd === 0 && totalTokens(row) > 0 && row.model).map((row) => row.model))];
+          if (needCost.length) {
+            const rates: Record<string, ModelCost> = await lookupModelsDevCosts(needCost, call.signal).catch(() => ({}));
+            for (const row of rows) {
+              const rate = row.model ? rates[row.model] : undefined;
+              if (row.costUsd === 0 && rate) {
+                row.costUsd = estimateTokenCost(row, rate);
+              }
+            }
+          }
+          const mediaRows = mediaUsageRows(context.home, input.timeZone);
           const display = (project: { name: string; title?: string }) => (project.title && project.title !== UNTITLED_PROJECT ? project.title : project.name);
           const names = Object.fromEntries(projects.map((project) => [project.root, display(project)]));
           const agents = Object.fromEntries(Object.entries(chats.drivers).map(([id, driver]) => [id, driver.title]));
-          return { text: describeUsageRows(rows, input.days, today, names, agents), data: { rows, today, projects: projects.map((project) => ({ root: project.root, name: display(project) })), agents } };
+          return {
+            text: describeUsageRows(rows, input.days, today, names, agents, mediaRows),
+            data: { rows, mediaRows, today, projects: projects.map((project) => ({ root: project.root, name: display(project) })), agents },
+          };
         },
       }),
       defineEntry({

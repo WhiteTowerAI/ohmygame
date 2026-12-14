@@ -10,7 +10,9 @@ import { EngineCallError, EngineClient } from "../packages/client/src/index.ts";
 import { producedMediaFiles } from "../packages/engine/src/chat/chats.ts";
 import { laterTime } from "../packages/engine/src/chat/later.ts";
 import { appendItem, createChat } from "../packages/engine/src/chat/store.ts";
-import { usageRows } from "../packages/engine/src/chat/usage.ts";
+import { describeUsageRows, usageRows } from "../packages/engine/src/chat/usage.ts";
+import { mediaUsageRows, recordMediaUsage } from "../packages/engine/src/generate/usage.ts";
+import { estimateTokenCost, lookupModelsDevCosts } from "../packages/engine/src/providers/custom.ts";
 import { MAX_FILES } from "../packages/engine/src/project/contents.ts";
 import type { ChatItem, ChatSummary, EngineEvent, JobState } from "../packages/protocol/src/index.ts";
 
@@ -738,7 +740,7 @@ describe("chats", () => {
     for (const wrong of ["0m", "400d", "25:00", "tomorrow"]) expect(() => laterTime(wrong, now, none)).toThrow(/isn't a time to send at/);
   });
 
-  test("usage adds up by day in the asked time zone, model and project; a turn's time leaves out waiting for an answer", () => {
+  test("usage adds up by day in the asked time zone, model and project; a turn's time leaves out waiting for an answer", async () => {
     createChat(project, { id: "u1", agent: "fake", title: "Usage", createdAt: "2026-12-05T15:00:00Z", model: "big" });
     const spent = { input: 100, output: 10, cacheRead: 50, cacheWrite: 0 };
     const items: ChatItem[] = [
@@ -764,6 +766,47 @@ describe("chats", () => {
       ["2026-12-06", project, "other", 100],
       ["2026-12-06", project, "fake", 100],
     ]);
+
+    // Media generation ledger groups by local day, skips malformed lines, and surfaces in describeUsageRows.
+    const homeDir = path.join(temp, "home");
+    recordMediaUsage(homeDir, { at: "2026-12-05T15:30:00Z", project, media: "image", model: "openai/gpt-image-1", durationMs: 4200 });
+    recordMediaUsage(homeDir, { at: "2026-12-05T15:40:00Z", project, media: "image", model: "openai/gpt-image-1", durationMs: 5800 });
+    recordMediaUsage(homeDir, { at: "2026-12-05T17:10:00Z", project, media: "3d", model: "ohmygame/Gen-2.5-Medium", durationMs: 12000 });
+    appendFileSync(path.join(homeDir, "media-usage.jsonl"), "{not-valid-json\n");
+    const mediaLondon = mediaUsageRows(homeDir, "Europe/London");
+    expect(mediaLondon).toEqual([
+      { date: "2026-12-05", project, media: "image", model: "openai/gpt-image-1", count: 2, durationMs: 10000 },
+      { date: "2026-12-05", project, media: "3d", model: "ohmygame/Gen-2.5-Medium", count: 1, durationMs: 12000 },
+    ]);
+    expect(mediaUsageRows(homeDir, "Asia/Shanghai").map((row) => [row.date, row.media, row.count])).toEqual([
+      ["2026-12-05", "image", 2],
+      ["2026-12-06", "3d", 1],
+    ]);
+    expect(describeUsageRows(usageRows([project], "Europe/London"), 30, "2026-12-05", { [project]: "demo" }, { fake: "Fake" }, mediaLondon)).toContain("Media: 2 images, 1 3D model.");
+
+    // models.dev cost lookup resolves stripped/ohmygame-prefixed IDs and estimates token API value.
+    expect(estimateTokenCost({ input: 500_000, output: 100_000, cacheRead: 1_000_000, cacheWrite: 0 }, { input: 3, output: 15, cacheRead: 0.3 })).toBe(3.3);
+    const { createServer } = await import("node:http");
+    const catalog = createServer((_req, res) => {
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(
+        JSON.stringify({
+          anthropic: { models: { "claude-sonnet-4-5": { cost: { input: 3, output: 15, cache_read: 0.3, cache_write: 3.75 } } } },
+        }),
+      );
+    });
+    await new Promise<void>((resolve) => catalog.listen(0, "127.0.0.1", resolve));
+    const prevUrl = process.env.OMG_MODELS_DEV_URL;
+    try {
+      const address = catalog.address() as { port: number };
+      process.env.OMG_MODELS_DEV_URL = `http://127.0.0.1:${address.port}/api.json`;
+      const costs = await lookupModelsDevCosts(["ohmygame/anthropic/claude-sonnet-4-5", "unknown-model"]);
+      expect(costs).toEqual({ "ohmygame/anthropic/claude-sonnet-4-5": { input: 3, output: 15, cacheRead: 0.3, cacheWrite: 3.75 } });
+    } finally {
+      if (prevUrl === undefined) delete process.env.OMG_MODELS_DEV_URL;
+      else process.env.OMG_MODELS_DEV_URL = prevUrl;
+      await new Promise<void>((resolve) => catalog.close(() => resolve()));
+    }
   });
 
   test("chats outlive the engine, a reply it cut short and messages left waiting are noted; the record skips a line cut short", async () => {

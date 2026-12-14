@@ -5,6 +5,7 @@ import path from "node:path";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import { EngineClient } from "../packages/client/src/index.ts";
 import { canvasModule, generateModule, pluginsModule, projectModule, providersModule, readPicture, startEngine, writePicture, type EngineModule, type RunningEngine } from "../packages/engine/src/index.ts";
+import { mediaUsageRows } from "../packages/engine/src/generate/usage.ts";
 import { fakeModel, linkIfAllowed } from "./fakes.ts";
 
 const codex = { command: [process.execPath, path.resolve(import.meta.dirname, "fixtures/fake-codex.ts")] };
@@ -83,6 +84,7 @@ describe("with plugins", () => {
     expect(first.text).toBe("Drew drawing.png\n.ohmygame/media/plugins/pics/drawing.png: 32 × 32 PNG, no transparency.");
     expect(first.data).toMatchObject({ model: "pics/sketch", prompt: "a ship", aspectRatio: null });
     expect(first.files).toEqual([path.join(game, ".ohmygame/media/plugins/pics/drawing.png")]);
+    expect(mediaUsageRows(home)).toEqual([expect.objectContaining({ project: game, media: "image", model: "pics/sketch", count: 1 })]);
     expect((await client().run("gen_image", { prompt: "a ship", model: "pics/paint", aspectRatio: "16:9" })).data).toMatchObject({ model: "pics/paint", aspectRatio: "16:9" });
     // Each model's settings, for the canvas: what one model alone allows comes from the entry's allOf.
     const settings = (name: string) => ((models.data as { media: { models: { name: string; settings: object }[] }[] }).media[0]!.models.find((model) => model.name === name)!.settings);
