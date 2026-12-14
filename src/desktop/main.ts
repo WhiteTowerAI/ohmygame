@@ -324,6 +324,7 @@ async function stopServices(): Promise<void> {
   agentPlaytests.close();
   gameRecorder.close();
   await Promise.all([daemon?.stop(), oauth.cancel()]);
+  await moveOver.dispose().catch(() => undefined);
   await clearExternalMcpApp?.().catch(() => undefined);
   await Promise.all([daemonLog.close(), mainLog.close()]);
 }
@@ -911,9 +912,9 @@ handle("ohmygame:move-over-install", (event) => {
   if (!mainWindow || event.sender !== mainWindow.webContents) throw new Error("Invalid move-over source");
   return moveOver.install();
 });
-handle("ohmygame:move-over-open", (event) => {
+handle("ohmygame:move-over-open", (event, setupAgents?: string[]) => {
   if (!mainWindow || event.sender !== mainWindow.webContents) throw new Error("Invalid move-over source");
-  moveOver.open();
+  return moveOver.open(Array.isArray(setupAgents) ? setupAgents : undefined);
 });
 // Settings → General: the main window says when an agent is working and the person wants no sleep.
 let keepAwakeBlocker: number | undefined;

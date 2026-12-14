@@ -31,7 +31,7 @@ import { randomUUID } from "node:crypto";
 import { PassThrough } from "node:stream";
 import { createReadStream, existsSync } from "node:fs";
 import { lstat, mkdtemp, readdir, realpath, rm } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import { OnboardingStore } from "./onboarding.js";
 import type { UpdateOnboardingRequest } from "../shared/onboarding.js";
 import path from "node:path";
@@ -97,7 +97,8 @@ import { AssetSearch } from "./asset-search.js";
 import { LIBRARY_UPLOAD_MAX_BYTES } from "../shared/media-files.js";
 import { registerProviderSettingsRoutes } from "./provider-settings-routes.js";
 import { CanvasError } from "./canvas-workspace.js";
-import { moveOver, newOmg } from "./move-over.js";
+import { classifyLegacyPlugins, exportLegacyBackupZip, moveOver, resolveOmgBinary, type MoveOverInstalledPlugin } from "./move-over.js";
+import type { MoveOverUiPrefs } from "../shared/move-over.js";
 import { readProjectAssets } from "./project-assets.js";
 import { projectToolMedia } from "./canvas-assets.js";
 import { gameDesignReference } from "./game-design-context.js";
@@ -686,6 +687,7 @@ export function createApp(options: AppOptions = {}) {
   const examples = new ExampleStore(options.examplesDirectory, dataDirectory, options.preparedExamplesDirectory);
   const localPublisher = options.localDebug ? new LocalPublisher() : undefined;
   const cloudModels = new CloudModelsClient(options.cloudApiUrl ?? options.publishApiUrl ?? process.env.CLOUD_API_URL ?? process.env.PUBLISH_API_URL ?? "http://127.0.0.1:43130", options.cloudFetch);
+  let cloudUserId: string | undefined;
   const publisher = localPublisher ?? new RemotePublisher({
     apiUrl: options.publishApiUrl ?? process.env.CLOUD_API_URL ?? process.env.PUBLISH_API_URL ?? "http://127.0.0.1:43130",
     fetch: options.publishFetch,
@@ -3550,11 +3552,25 @@ export function createApp(options: AppOptions = {}) {
     try { return await networkSettings.test(request.body); }
     catch (cause) { return reply.code(400).send({ error: cause instanceof Error ? cause.message : String(cause) }); }
   });
-  // beta.5.15: the projects and settings to the new OhMyGame once it is installed (move-over.ts).
-  app.post("/move-over", async (_request, reply) => {
-    const omg = newOmg();
-    if (!existsSync(omg)) return reply.code(409).send({ error: "The new OhMyGame isn't installed." });
+  // beta.5.15: the projects, chats and settings to the new OhMyGame once it is installed (move-over.ts).
+  const moveOverInstalledPlugins = async (): Promise<MoveOverInstalledPlugin[]> => {
+    await pluginServices.ready();
+    const installed: MoveOverInstalledPlugin[] = [];
+    for (const id of new Set(pluginServices.index.entries().map((entry) => entry.id))) {
+      const entry = pluginServices.index.get(id);
+      if (!entry || entry.source === "project" || bundledPluginEntry(entry.root)) continue;
+      installed.push({ id: entry.id, root: entry.root, official: entry.id.startsWith("ohmygame/") });
+    }
+    return installed;
+  };
+  app.post<{ Body: { omgPath?: string; uiPrefs?: MoveOverUiPrefs } | undefined }>("/move-over", async (request, reply) => {
+    const body = request.body && typeof request.body === "object" && !Array.isArray(request.body)
+      ? (request.body as Record<string, unknown>)
+      : undefined;
+    const omg = resolveOmgBinary(typeof body?.omgPath === "string" ? body.omgPath : undefined);
+    if (!omg) return reply.code(409).send({ error: "The new OhMyGame isn't installed." });
     const { settings } = networkSettings.get();
+    const uiPrefs = sanitizeMoveOverUiPrefs(body?.uiPrefs);
     try {
       return await moveOver({
         omg,
@@ -3567,7 +3583,26 @@ export function createApp(options: AppOptions = {}) {
           await readProjectAssets(project.workspacePath);
         },
         pluginSecrets: () => pluginServices.values.allSecrets(),
+        installedPlugins: await moveOverInstalledPlugins(),
+        mcpServers: connections.allForMoveOver(),
         ...(settings.mode === "manual" && settings.proxyUrl.trim() ? { proxy: settings.proxyUrl.trim() } : {}),
+        ...(settings.noProxy.trim() ? { proxyBypass: settings.noProxy.trim() } : {}),
+        ...(projects.location ? { projectsFolder: projects.location } : {}),
+        externalMcpEnabled: externalMcp.enabled,
+        ...(cloudUserId ? { publisherId: cloudUserId } : {}),
+        ...(uiPrefs ? { uiPrefs } : {}),
+      });
+    } catch (cause) {
+      return reply.code(500).send({ error: cause instanceof Error ? cause.message : String(cause) });
+    }
+  });
+  app.post("/move-over/backup", async (_request, reply) => {
+    try {
+      const { unmigratedPlugins } = classifyLegacyPlugins(await moveOverInstalledPlugins());
+      return await exportLegacyBackupZip({
+        outputPath: moveOverBackupPath(),
+        projects: projects.list(),
+        unmigratedPlugins,
       });
     } catch (cause) {
       return reply.code(500).send({ error: cause instanceof Error ? cause.message : String(cause) });
@@ -4685,6 +4720,7 @@ export function createApp(options: AppOptions = {}) {
     } }] } },
   }, async (request, reply) => {
     // Update identity immediately; cloud verification runs when catalogs are requested.
+    cloudUserId = options.localDebug ? undefined : request.body?.userId;
     void cloudModels.setSession(options.localDebug ? null : request.body);
     return reply.code(204).send();
   });
@@ -6004,4 +6040,39 @@ function configuredDefaultModel(cwd: string, agentDir: string): AgentModelRef | 
 /** What a project is, for matching plugins' `appliesTo`. */
 function projectKindOf(project: Pick<ProjectState, "type" | "pluginType">): ProjectKind {
   return { type: project.type, ...(project.pluginType ? { pluginType: { id: project.pluginType.id } } : {}) };
+}
+
+function sanitizeMoveOverUiPrefs(raw: unknown): MoveOverUiPrefs | undefined {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return undefined;
+  const input = raw as Record<string, unknown>;
+  const str = (key: string, max = 64) => {
+    const value = input[key];
+    return typeof value === "string" && value.trim() && value.trim().length <= max ? value.trim() : undefined;
+  };
+  const bool = (key: string) => (typeof input[key] === "boolean" ? (input[key] as boolean) : undefined);
+  const prefs: MoveOverUiPrefs = {
+    ...(str("language") ? { language: str("language") } : {}),
+    ...(str("appearance") ? { appearance: str("appearance") } : {}),
+    ...(str("palette") ? { palette: str("palette") } : {}),
+    ...(str("chatFont") ? { chatFont: str("chatFont") } : {}),
+    ...(str("openTo") ? { openTo: str("openTo") } : {}),
+    ...(str("sendKey") ? { sendKey: str("sendKey") } : {}),
+    ...(bool("runNotifications") !== undefined ? { runNotifications: bool("runNotifications") } : {}),
+    ...(bool("runSound") !== undefined ? { runSound: bool("runSound") } : {}),
+    ...(bool("keepAwake") !== undefined ? { keepAwake: bool("keepAwake") } : {}),
+    ...(bool("autoUpdate") !== undefined ? { autoUpdate: bool("autoUpdate") } : {}),
+  };
+  return Object.keys(prefs).length ? prefs : undefined;
+}
+
+function moveOverBackupPath(): string {
+  const home = homedir();
+  const directory = [path.join(home, "Downloads"), path.join(home, "Games")].find((candidate) => existsSync(candidate)) ?? home;
+  const now = new Date();
+  const date = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")}`;
+  const stem = `OhMyGame-v5-backup-${date}`;
+  for (let index = 1; ; index++) {
+    const candidate = path.join(directory, index === 1 ? `${stem}.zip` : `${stem}-${index}.zip`);
+    if (!existsSync(candidate) && !existsSync(`${candidate}.tmp`)) return candidate;
+  }
 }

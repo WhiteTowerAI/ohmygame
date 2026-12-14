@@ -1,27 +1,219 @@
 import { spawn } from "node:child_process";
-import { existsSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { accessSync, constants, createReadStream, createWriteStream, existsSync } from "node:fs";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { app } from "electron";
+import * as electron from "electron";
 import type { MoveOverState } from "../shared/move-over.js";
 
-/** Where the new OhMyGame's installers are: its own mirror, as in its README. */
-const MIRROR = "https://updates.ohmygame.ai/desktop/omg/latest";
+/** Where the new OhMyGame's releases live: R2 mirror first, GitHub releases fallback. */
+export const DEFAULT_MIRRORS = [
+  "https://updates.ohmygame.ai/desktop/omg/latest",
+  "https://github.com/WhiteTowerAI/ohmygame/releases/latest/download",
+] as const;
+
+export interface InstalledBeta6 {
+  appPath: string;
+  omgPath: string;
+}
+
+export interface MoveOverDesktopOptions {
+  mirrors?: readonly string[];
+  arch?: string;
+  fetcher?: typeof fetch;
+  run?: (command: string, args: string[], opts?: { timeoutMs?: number }) => Promise<void>;
+  spawnDetached?: (command: string, args: string[]) => void;
+  currentAppPath?: string;
+  stagingBase?: string;
+  quit?: () => void;
+  pid?: number;
+}
 
 /**
- * The new OhMyGame (beta.6 on) is a separate program. This puts it on the computer with its own installer and opens
- * it; this app and its data stay as they are, and the new one offers to bring the data over.
+ * Detached macOS handoff script invoked via `/bin/sh -c` with positional parameters:
+ *   $1 = legacy app PID to wait for
+ *   $2 = staged OhMyGame.app path
+ *   $3 = target OhMyGame.app path
+ *   $4 = staging directory to clean up
+ *   $5 = CLI bin directory (e.g. ~/.local/bin)
+ *   $6 = optional space-separated validated agent setup targets
+ */
+export const MAC_SWAP_SCRIPT = `
+set -u
+i=0
+while [ "$i" -lt 60 ] && kill -0 "$1" 2>/dev/null; do
+  sleep 0.5
+  i=$((i + 1))
+done
+if kill -0 "$1" 2>/dev/null; then exit 1; fi
+if [ -x /usr/bin/defaults ]; then
+  bid=$(/usr/bin/defaults read "$2/Contents/Info" CFBundleIdentifier 2>/dev/null || true)
+  if [ -n "$bid" ] && [ "$bid" != "ai.ohmygame.desktop" ]; then
+    exit 1
+  fi
+fi
+mkdir -p "$(dirname "$3")" || exit 1
+backup=""
+if [ -e "$3" ] || [ -L "$3" ]; then
+  backup="\${3}.v5-old.$$"
+  rm -rf "$backup"
+  mv "$3" "$backup" || exit 1
+fi
+if ! mv "$2" "$3"; then
+  rm -rf "$3" 2>/dev/null || true
+  [ -n "$backup" ] && mv "$backup" "$3" 2>/dev/null || true
+  exit 1
+fi
+[ -n "$backup" ] && rm -rf "$backup"
+if [ -n "\${5:-}" ]; then
+  mkdir -p "$5"
+  for name in omg ohmygame; do
+    link="$5/$name"
+    if [ ! -e "$link" ] && [ ! -L "$link" ]; then
+      ln -sf "$3/Contents/MacOS/omg" "$link"
+    elif [ -L "$link" ]; then
+      target=$(readlink "$link" 2>/dev/null || true)
+      case "$target" in
+        *OhMyGame.app* | */omg)
+          ln -sf "$3/Contents/MacOS/omg" "$link"
+          ;;
+      esac
+    fi
+  done
+fi
+if [ -n "\${6:-}" ]; then
+  for agent in $6; do
+    if [ "$agent" = "auto" ]; then
+      "$3/Contents/MacOS/omg" setup >/dev/null 2>&1 || true
+    else
+      "$3/Contents/MacOS/omg" setup "$agent" >/dev/null 2>&1 || true
+    fi
+  done
+fi
+rm -rf "$4"
+/usr/bin/open -n "$3"
+`.trim();
+
+const VALID_SETUP_AGENT = /^(auto|claude|codex|antigravity|opencode)$/;
+
+/**
+ * Detects an installed OhMyGame Beta 6 desktop bundle on macOS or Windows.
+ * On macOS, distinguishes Beta 6 from Electron 5.15 (same bundle ID and path) by checking for `Contents/MacOS/omg`.
+ */
+export function findInstalledBeta6(
+  home = os.homedir(),
+  platform: NodeJS.Platform = process.platform,
+  env: NodeJS.ProcessEnv = process.env,
+): InstalledBeta6 | undefined {
+  if (platform === "darwin") {
+    const candidates: string[] = [];
+    if (env.OMG_APPS_DIR) candidates.push(path.join(env.OMG_APPS_DIR, "OhMyGame.app"));
+    candidates.push("/Applications/OhMyGame.app", path.join(home, "Applications", "OhMyGame.app"));
+    for (const appPath of candidates) {
+      const omgPath = path.join(appPath, "Contents", "MacOS", "omg");
+      if (existsSync(omgPath)) return { appPath, omgPath };
+    }
+    return undefined;
+  }
+  if (platform === "win32") {
+    const localAppData = env.LOCALAPPDATA ?? path.join(home, "AppData", "Local");
+    const candidates: InstalledBeta6[] = [
+      {
+        appPath: path.join(localAppData, "OhMyGame", "ohmygame-desktop.exe"),
+        omgPath: path.join(localAppData, "OhMyGame", "bin", "omg.exe"),
+      },
+      {
+        appPath: path.join(localAppData, "omg", "bin", "omg-desktop.exe"),
+        omgPath: path.join(localAppData, "omg", "bin", "omg.exe"),
+      },
+    ];
+    for (const candidate of candidates) {
+      if (existsSync(candidate.appPath) && existsSync(candidate.omgPath)) return candidate;
+    }
+    return undefined;
+  }
+  return undefined;
+}
+
+/** Walks up from `execPath` to locate the enclosing macOS `.app` bundle, ignoring dev-mode `Electron.app`. */
+export function detectCurrentMacApp(execPath = process.execPath): string | undefined {
+  let dir = path.dirname(execPath);
+  while (true) {
+    if (dir.endsWith(".app") && path.basename(dir).toLowerCase() !== "electron.app") return dir;
+    const parent = path.dirname(dir);
+    if (parent === dir) return undefined;
+    dir = parent;
+  }
+}
+
+/** Resolves where the staged macOS Beta 6 `.app` bundle should be moved on launch. */
+export function resolveMacTargetApp(
+  currentAppPath: string | undefined,
+  home = os.homedir(),
+  env: NodeJS.ProcessEnv = process.env,
+): string {
+  if (env.OMG_APPS_DIR) return path.join(env.OMG_APPS_DIR, "OhMyGame.app");
+  if (currentAppPath && currentAppPath.endsWith(".app") && !currentAppPath.includes("/AppTranslocation/")) {
+    try {
+      accessSync(path.dirname(currentAppPath), constants.W_OK);
+      return currentAppPath;
+    } catch {
+      // Parent directory is not writable (e.g. read-only mount or root-owned /Applications); install for this user.
+    }
+  }
+  return path.join(home, "Applications", "OhMyGame.app");
+}
+
+interface StagedMacApp {
+  dir: string;
+  appPath: string;
+  omgPath: string;
+}
+
+/**
+ * The new OhMyGame (beta.6 on) is a separate program. This downloads, verifies and stages/installs it, then hands off
+ * cleanly to it while keeping this app's data intact for migration.
  */
 export class MoveOver {
   #state: MoveOverState;
   #listeners = new Set<(state: MoveOverState) => void>();
+  #staged?: StagedMacApp;
+  #opening = false;
+  readonly #mirrors: readonly string[];
+  readonly #arch: string;
+  readonly #fetcher: typeof fetch;
+  readonly #run: (command: string, args: string[], opts?: { timeoutMs?: number }) => Promise<void>;
+  readonly #spawnDetached: (command: string, args: string[]) => void;
+  readonly #currentAppPath?: string;
+  readonly #stagingBase: string;
+  readonly #quit: () => void;
+  readonly #pid: number;
 
   constructor(
     private readonly home = os.homedir(),
-    private readonly platform = process.platform,
-    private readonly env = process.env,
+    private readonly platform: NodeJS.Platform = process.platform,
+    private readonly env: NodeJS.ProcessEnv = process.env,
+    options: MoveOverDesktopOptions = {},
   ) {
-    this.#state = { status: this.#supported() ? (this.installed() ? "installed" : "ready") : "unsupported" };
+    this.#mirrors = options.mirrors ?? DEFAULT_MIRRORS;
+    this.#arch = options.arch ?? process.arch;
+    this.#fetcher = options.fetcher ?? defaultFetcher;
+    this.#run = options.run ?? run;
+    this.#spawnDetached = options.spawnDetached ?? defaultSpawnDetached;
+    this.#currentAppPath = options.currentAppPath ?? (this.platform === "darwin" ? detectCurrentMacApp() : undefined);
+    this.#stagingBase = path.resolve(options.stagingBase ?? os.tmpdir());
+    this.#quit = options.quit ?? (() => electron.app.quit());
+    this.#pid = options.pid ?? process.pid;
+
+    if (!this.#supported()) {
+      this.#state = { status: "unsupported" };
+    } else {
+      const detected = findInstalledBeta6(this.home, this.platform, this.env);
+      this.#state = detected
+        ? { status: "installed", appPath: detected.appPath, omgPath: detected.omgPath, staged: false }
+        : { status: "ready" };
+    }
   }
 
   state(): MoveOverState {
@@ -33,42 +225,193 @@ export class MoveOver {
     return () => this.#listeners.delete(listener);
   }
 
-  /** The new app as its installer leaves it. */
-  appPath(): string {
-    if (this.platform === "win32") return path.join(this.env.LOCALAPPDATA ?? path.join(this.home, "AppData", "Local"), "omg", "bin", "omg-desktop.exe");
-    return path.join(this.env.XDG_DATA_HOME ?? path.join(this.home, ".local", "share"), "omg", "OhMyGame.app");
+  /** Path to the installed (or staged) Beta 6 desktop application, if present. */
+  appPath(): string | undefined {
+    return this.#detected()?.appPath;
+  }
+
+  /** Path to the installed (or staged) Beta 6 `omg` CLI binary, if present. */
+  omgPath(): string | undefined {
+    return this.#detected()?.omgPath;
   }
 
   installed(): boolean {
-    return existsSync(this.appPath());
+    return this.#detected() !== undefined;
   }
 
-  /** Runs the new app's installer: the same command its README gives. */
+  /** Downloads, verifies SHA-256, and stages (macOS) or silently installs (Windows) OhMyGame Beta 6. */
   async install(): Promise<void> {
     if (this.#state.status === "installing" || this.#state.status === "unsupported") return;
-    this.#set({ status: "installing" });
-    const [command, args] =
-      this.platform === "win32"
-        ? ["powershell.exe", ["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", `irm ${MIRROR}/install.ps1 | iex`]]
-        : ["/bin/sh", ["-c", `curl -fsSL ${MIRROR}/install.sh | sh`]];
     try {
-      await run(command, args);
-      if (!this.installed()) throw new Error("The installer finished, but the new OhMyGame isn't there.");
-      this.#set({ status: "installed" });
+      if (this.platform === "win32") await this.#installWindows();
+      else await this.#installMac();
     } catch (cause) {
       this.#set({ status: "failed", message: cause instanceof Error ? cause.message : String(cause) });
     }
   }
 
   /**
-   * Opens the new app and quits this one. Both have the same app id, so on macOS `-n` starts the new one rather
-   * than bringing this one to the front.
+   * Opens Beta 6 and quits this legacy app.
+   * When a macOS staging install is ready, stops any staged engine and spawns a detached swap script that replaces the
+   * target bundle atomically once this process exits, then opens the swapped app.
    */
-  open(): void {
-    if (!this.installed()) return;
-    const child = this.platform === "win32" ? spawn(this.appPath(), [], { detached: true, stdio: "ignore" }) : spawn("/usr/bin/open", ["-n", this.appPath()], { detached: true, stdio: "ignore" });
-    child.unref();
-    setTimeout(() => app.quit(), 500);
+  async open(setupAgents?: string[]): Promise<void> {
+    if (this.#opening) return;
+    const detected = this.#detected();
+    if (!detected) return;
+    const sanitizedSetup = Array.from(
+      new Set((setupAgents ?? []).filter((agent): agent is string => typeof agent === "string" && VALID_SETUP_AGENT.test(agent))),
+    );
+    this.#opening = true;
+    try {
+      if (this.platform === "darwin" && this.#staged && existsSync(this.#staged.omgPath)) {
+        const staged = this.#staged;
+        await this.#run(staged.omgPath, ["stop", "--no-start"], { timeoutMs: 10_000 }).catch(() => {});
+        const targetApp = resolveMacTargetApp(this.#currentAppPath, this.home, this.env);
+        const binDir = this.env.OMG_BIN_DIR || path.join(this.home, ".local", "bin");
+        this.#spawnDetached("/bin/sh", [
+          "-c",
+          MAC_SWAP_SCRIPT,
+          "omg-swap",
+          String(this.#pid),
+          staged.appPath,
+          targetApp,
+          staged.dir,
+          binDir,
+          ...(sanitizedSetup.length > 0 ? [sanitizedSetup.join(" ")] : []),
+        ]);
+        this.#scheduleQuit(150);
+        return;
+      }
+      if (this.platform === "win32") {
+        this.#spawnDetached(detected.appPath, []);
+      } else {
+        this.#spawnDetached("/usr/bin/open", ["-n", detected.appPath]);
+      }
+      this.#scheduleQuit(300);
+    } catch (cause) {
+      this.#opening = false;
+      throw cause;
+    }
+  }
+
+  /** Stops any staged engine and removes its temp staging directory when quitting without handing off. */
+  async dispose(): Promise<void> {
+    if (this.#opening || !this.#staged) return;
+    const staged = this.#staged;
+    this.#staged = undefined;
+    await this.#run(staged.omgPath, ["stop", "--no-start"], { timeoutMs: 5_000 }).catch(() => {});
+    await rm(staged.dir, { recursive: true, force: true }).catch(() => {});
+  }
+
+  #scheduleQuit(delayMs: number): void {
+    setTimeout(() => this.#quit(), delayMs);
+    const reset = setTimeout(() => {
+      this.#opening = false;
+    }, 5_000);
+    reset.unref?.();
+  }
+
+  async #installMac(): Promise<void> {
+    const arch = this.#arch === "arm64" ? "arm64" : "x64";
+    await mkdir(this.#stagingBase, { recursive: true });
+    const stagingDir = await mkdtemp(path.join(this.#stagingBase, "ohmygame-upgrade-"));
+    try {
+      const { artifactPath } = await this.#downloadVerified(
+        `omg-darwin-${arch}.version`,
+        (version) => `OhMyGame-${version}-${arch}.app.tar.gz`,
+        stagingDir,
+      );
+      this.#set({ status: "installing", phase: "installing" });
+      await this.#run("/usr/bin/tar", ["-xzf", artifactPath, "-C", stagingDir]);
+      await rm(artifactPath, { force: true });
+
+      const appPath = path.join(stagingDir, "OhMyGame.app");
+      const omgPath = path.join(appPath, "Contents", "MacOS", "omg");
+      if (!existsSync(omgPath)) {
+        throw new Error("The downloaded archive does not contain OhMyGame.app/Contents/MacOS/omg.");
+      }
+      const previous = this.#staged;
+      this.#staged = { dir: stagingDir, appPath, omgPath };
+      if (previous && previous.dir !== stagingDir) {
+        await rm(previous.dir, { recursive: true, force: true }).catch(() => {});
+      }
+      this.#set({ status: "installed", appPath, omgPath, staged: true });
+    } catch (cause) {
+      await rm(stagingDir, { recursive: true, force: true }).catch(() => {});
+      throw cause;
+    }
+  }
+
+  async #installWindows(): Promise<void> {
+    await mkdir(this.#stagingBase, { recursive: true });
+    const workDir = await mkdtemp(path.join(this.#stagingBase, "ohmygame-upgrade-"));
+    try {
+      const { artifactPath } = await this.#downloadVerified(
+        "omg-win32-x64.version",
+        (version) => `OhMyGame-${version}-win-x64-setup.exe`,
+        workDir,
+      );
+      this.#set({ status: "installing", phase: "installing" });
+      await this.#run(artifactPath, ["/S"], { timeoutMs: 300_000 });
+    } finally {
+      await rm(workDir, { recursive: true, force: true }).catch(() => {});
+    }
+    const detected = findInstalledBeta6(this.home, this.platform, this.env);
+    if (!detected) {
+      throw new Error("The installer finished, but the new OhMyGame was not found.");
+    }
+    this.#set({ status: "installed", appPath: detected.appPath, omgPath: detected.omgPath, staged: false });
+  }
+
+  async #downloadVerified(
+    versionFile: string,
+    artifactNameFor: (version: string) => string,
+    workDir: string,
+  ): Promise<{ version: string; artifactPath: string }> {
+    let lastError: unknown;
+    for (const mirror of this.#mirrors) {
+      const base = mirror.replace(/\/+$/, "");
+      let artifactPath: string | undefined;
+      try {
+        this.#set({ status: "installing", phase: "downloading" });
+        const versionUrl = `${base}/${versionFile}`;
+        const versionRes = await this.#fetcher(versionUrl);
+        if (!versionRes.ok) throw new Error(`HTTP ${versionRes.status} fetching ${versionUrl}`);
+        const version = (await versionRes.text()).trim();
+        if (!isValidVersion(version)) throw new Error(`Invalid version in ${versionFile}.`);
+
+        const artifactName = artifactNameFor(version);
+        artifactPath = path.join(workDir, artifactName);
+        await rm(artifactPath, { force: true });
+        await downloadToFile(this.#fetcher, `${base}/${artifactName}`, artifactPath);
+
+        const shaUrl = `${base}/${artifactName}.sha256`;
+        const shaRes = await this.#fetcher(shaUrl);
+        if (!shaRes.ok) throw new Error(`HTTP ${shaRes.status} fetching ${shaUrl}`);
+        const shaText = await shaRes.text();
+
+        this.#set({ status: "installing", phase: "verifying" });
+        const expected = parseSha256(shaText);
+        if (!expected) throw new Error(`Invalid SHA-256 checksum for ${artifactName}.`);
+        const actual = await fileSha256(artifactPath);
+        if (actual !== expected) {
+          throw new Error(`SHA-256 mismatch for ${artifactName} (expected ${expected}, got ${actual}).`);
+        }
+        return { version, artifactPath };
+      } catch (cause) {
+        if (artifactPath) await rm(artifactPath, { force: true }).catch(() => {});
+        lastError = cause;
+      }
+    }
+    throw lastError ?? new Error("No download mirrors configured.");
+  }
+
+  #detected(): InstalledBeta6 | undefined {
+    if (this.#staged && existsSync(this.#staged.omgPath)) {
+      return { appPath: this.#staged.appPath, omgPath: this.#staged.omgPath };
+    }
+    return findInstalledBeta6(this.home, this.platform, this.env);
   }
 
   // The new desktop app is built for macOS and Windows; on Linux it runs in the browser (`omg open`).
@@ -82,18 +425,112 @@ export class MoveOver {
   }
 }
 
+const defaultFetcher: typeof fetch = (input, init) => {
+  if (typeof electron.net?.fetch === "function") {
+    return electron.net.fetch(input instanceof URL ? input.toString() : (input as string | Request), init as RequestInit);
+  }
+  return globalThis.fetch(input, init);
+};
+
+function defaultSpawnDetached(command: string, args: string[]): void {
+  const child = spawn(command, args, { detached: true, stdio: "ignore", windowsHide: true });
+  child.unref();
+}
+
+function isValidVersion(value: string): boolean {
+  return /^[A-Za-z0-9._-]+$/.test(value) && !value.includes("..");
+}
+
+function parseSha256(text: string): string | undefined {
+  const token = text.trim().split(/\s+/)[0]?.toLowerCase();
+  return token && /^[0-9a-f]{64}$/.test(token) ? token : undefined;
+}
+
+async function downloadToFile(fetcher: typeof fetch, url: string, destPath: string): Promise<void> {
+  const response = await fetcher(url);
+  if (!response.ok) throw new Error(`HTTP ${response.status} fetching ${url}`);
+  if (response.body) {
+    const output = createWriteStream(destPath);
+    let writeError: Error | undefined;
+    output.on("error", (error) => {
+      writeError = error;
+    });
+    const reader = response.body.getReader();
+    try {
+      while (true) {
+        if (writeError) throw writeError;
+        const { done, value } = await reader.read();
+        if (done) break;
+        if (writeError) throw writeError;
+        if (value && value.byteLength > 0 && !output.write(value)) {
+          await new Promise<void>((resolve, reject) => {
+            const onDrain = () => {
+              output.off("error", onError);
+              resolve();
+            };
+            const onError = (error: Error) => {
+              output.off("drain", onDrain);
+              reject(error);
+            };
+            output.once("drain", onDrain);
+            output.once("error", onError);
+          });
+        }
+      }
+      if (writeError) throw writeError;
+      await new Promise<void>((resolve, reject) => {
+        output.once("error", reject);
+        output.end(resolve);
+      });
+    } catch (cause) {
+      output.destroy();
+      await reader.cancel().catch(() => {});
+      throw cause;
+    }
+    return;
+  }
+  const data = Buffer.from(await response.arrayBuffer());
+  await writeFile(destPath, data);
+}
+
+function fileSha256(filePath: string): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const hash = createHash("sha256");
+    const input = createReadStream(filePath);
+    input.on("data", (chunk) => hash.update(chunk));
+    input.on("error", reject);
+    input.on("end", () => resolve(hash.digest("hex")));
+  });
+}
+
 /** Runs a command to its end; fails with the last lines it wrote to stderr. */
-function run(command: string, args: string[]): Promise<void> {
+function run(command: string, args: string[], opts?: { timeoutMs?: number }): Promise<void> {
   return new Promise((resolve, reject) => {
     const child = spawn(command, args, { stdio: ["ignore", "ignore", "pipe"], windowsHide: true });
     let stderr = "";
+    let timedOut = false;
+    const timer = opts?.timeoutMs
+      ? setTimeout(() => {
+          timedOut = true;
+          child.kill();
+        }, opts.timeoutMs)
+      : undefined;
     child.stderr.on("data", (chunk: Buffer) => {
       stderr = (stderr + chunk.toString()).slice(-2000);
     });
-    child.on("error", reject);
+    child.on("error", (error) => {
+      if (timer) clearTimeout(timer);
+      reject(error);
+    });
     child.on("close", (code) => {
-      if (code === 0) resolve();
-      else reject(new Error(stderr.trim().split("\n").slice(-3).join("\n") || `The installer stopped with code ${code}.`));
+      if (timer) clearTimeout(timer);
+      if (timedOut) {
+        reject(new Error(`Command timed out after ${opts!.timeoutMs}ms.`));
+      } else if (code === 0) {
+        resolve();
+      } else {
+        reject(new Error(stderr.trim().split("\n").slice(-3).join("\n") || `The installer stopped with code ${code}.`));
+      }
     });
   });
 }

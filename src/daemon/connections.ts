@@ -18,6 +18,7 @@ import {
 } from "../shared/plugins.js";
 import { PluginConfigurationError, type ConfigurationOwner, type PluginConfigurationStore } from "./plugin-configuration.js";
 import { isMcpServerDefinition, protectDefinitions, substitute } from "./mcp-definitions.js";
+import type { MoveOverMcpServer } from "./move-over.js";
 import type { EffectiveMcpConfig, PluginMcpHost } from "./plugin-mcp-host.js";
 
 /** Each connection's template is stored as this server of its owner. */
@@ -92,6 +93,31 @@ export class ConnectionService {
       }
     }
     return { mcpServers };
+  }
+
+  /** Every configured connection (enabled and disabled) with resolved secrets for move-over. Never send this to a plugin or the renderer. */
+  allForMoveOver(): MoveOverMcpServer[] {
+    const servers: MoveOverMcpServer[] = [];
+    for (const record of Object.values(this.#state.connections).sort((a, b) => a.displayName.localeCompare(b.displayName))) {
+      try {
+        const resolved = this.#resolve(record);
+        const args = Array.isArray(resolved.args) ? resolved.args.filter((arg): arg is string => typeof arg === "string") : undefined;
+        const env = stringRecord(resolved.env);
+        const headers = stringRecord(resolved.headers);
+        servers.push({
+          name: record.id,
+          ...(typeof resolved.command === "string" && resolved.command ? { command: resolved.command } : {}),
+          ...(args?.length ? { args } : {}),
+          ...(typeof resolved.url === "string" && resolved.url ? { url: resolved.url } : {}),
+          ...(env ? { env } : {}),
+          ...(headers ? { headers } : {}),
+          enabled: record.enabled,
+        });
+      } catch (cause) {
+        if (!(cause instanceof PluginConfigurationError) && !(cause instanceof ConnectionError)) throw cause;
+      }
+    }
+    return servers;
   }
 
   async create(input: CreateConnectionRequest): Promise<ConnectionSummary> {
@@ -301,6 +327,12 @@ function ownerOf(record: Pick<ConnectionRecord, "id">): ConfigurationOwner {
 function slug(value: string): string {
   const id = value.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 60).replace(/-+$/, "");
   return ID.test(id) ? id : "connection";
+}
+
+function stringRecord(value: unknown): Record<string, string> | undefined {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return undefined;
+  const entries = Object.entries(value).filter((entry): entry is [string, string] => typeof entry[1] === "string");
+  return entries.length ? Object.fromEntries(entries) : undefined;
 }
 
 const ConfigurationFieldSchema = Type.Object({

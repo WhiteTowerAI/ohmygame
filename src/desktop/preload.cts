@@ -222,7 +222,7 @@ if (process.isMainFrame) {
     moveOver: Object.freeze({
       state: () => ipcRenderer.invoke("ohmygame:move-over-state") as Promise<MoveOverState>,
       install: () => ipcRenderer.invoke("ohmygame:move-over-install") as Promise<void>,
-      open: () => ipcRenderer.invoke("ohmygame:move-over-open") as Promise<void>,
+      open: (setupAgents?: string[]) => ipcRenderer.invoke("ohmygame:move-over-open", setupAgents) as Promise<void>,
       onState: (listener: (state: MoveOverState) => void) => {
         const callback = (_event: Electron.IpcRendererEvent, state: MoveOverState) => listener(state);
         ipcRenderer.on("ohmygame:move-over-state", callback);
