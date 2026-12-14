@@ -610,9 +610,10 @@ export class Chats {
     this.#limitsAt.set(agent, Date.now());
   }
 
-  /** The agent's models, asked once in a while: listing starts the agent's program. Hidden models and disabled providers are omitted unless `all` is true. */
-  async models(agent: string, all = false): Promise<ChatModel[]> {
+  /** The agent's models, asked once in a while: listing starts the agent's program. Hidden models and disabled providers are omitted unless `all` is true; `refresh` bypasses the cache. */
+  async models(agent: string, all = false, refresh = false): Promise<ChatModel[]> {
     const driver = this.#driver(agent);
+    if (refresh) this.#models.delete(agent);
     let known = this.#models.get(agent);
     if (!known || Date.now() - known.at >= MODELS_TTL_MS) {
       const models = driver.models({ cwd: this.#context.home, env: { OMG_HOME: this.#context.home, ...agentPath() } });
@@ -622,9 +623,11 @@ export class Chats {
       models.catch(() => this.#models.delete(agent));
     }
     const raw = await known.models;
-    if (!driver.providerKeys) return raw;
-    const disabledPi = disabledProviderOwners(this.#context.home, "pi");
     const hidden = all ? undefined : readHiddenModels(this.#context.home);
+    if (!driver.providerKeys) {
+      return hidden?.size ? raw.filter((model) => !(isOwnModel(model.id) && hidden.has(model.id))) : raw;
+    }
+    const disabledPi = disabledProviderOwners(this.#context.home, "pi");
     return raw.filter((model) => {
       const owner = model.id.slice(0, model.id.indexOf("/"));
       if (owner && disabledPi.has(owner)) return false;

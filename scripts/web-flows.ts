@@ -3586,13 +3586,13 @@ try {
   }
   step("Project menu → Change icon: a default icon and background replace the picture in the sidebar; Reset goes back (dark, light, phone)");
 
-  // Settings › Account: who is signed in, their subscription and usage; what they shared is on their community page.
+  // Settings › Account: who is signed in, their subscription and free quotas; what they shared is on their community page.
   await page.goto(new URL("/settings/account", page.url()).href);
-  // The subscription: current plan, included quota left, last 30 days, and latest requests; View plans lists monthly tiers.
+  // The subscription: current plan, included quota left, and free daily 3D quota; View plans lists Free + monthly tiers.
   await page.waitForSelector("section[aria-label=Subscription] .settings-row:has-text('Plus'):has-text('$20 / month')");
   await page.waitForSelector("section[aria-label=Subscription] .settings-row:has-text('$25.50 of $30.00 left'):has-text('15%')");
-  await page.waitForSelector("section[aria-label='Usage (last 30 days)'] .settings-row:has-text('Last 30 days'):has-text('2 requests'):has-text('$0.04')");
-  await page.waitForSelector("section[aria-label='Usage (last 30 days)'] .settings-row:has-text('gpt-5.1'):has-text('1,200 in, 300 out'):has-text('$0.0042')");
+  await page.waitForSelector("section[aria-label='Daily free quotas'] .settings-row:has-text('3D generation')");
+  if (await page.locator("section[aria-label='Usage (last 30 days)']").count()) throw new Error("Settings › Account still shows redundant 30-day cloud usage");
   await page.click("section[aria-label=Subscription] button:has-text('View plans')");
   const plansDialog = page.locator(".ui-dialog:has-text('OhMyGame plans')");
   await plansDialog.locator("text=Free").waitFor();

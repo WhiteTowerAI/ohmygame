@@ -2,7 +2,7 @@
 // of the companies whose keys give OhMyGame its models (`omg provider list`), and installed plugins that make media.
 // Each opens a page of its own (/settings/providers/<id>): its key, its models and the plugin that makes its media.
 // A model service's plugin page shows the same page as its Settings.
-import { type FormEvent, type ReactNode, useCallback, useEffect, useId, useState } from "react";
+import { type FormEvent, type ReactNode, useCallback, useEffect, useId, useRef, useState } from "react";
 import { navigate } from "../app.tsx";
 import { BrandLogo } from "../brand/brand-logo.tsx";
 import { engine, isLocal, onNewEvents, pluginTitle } from "../engine.ts";
@@ -117,7 +117,7 @@ interface Listed {
 
 /** `detail`: one provider's page. */
 export function Providers({ detail }: { detail?: string }) {
-  return detail ? <ProviderDetail id={detail} /> : <ProviderList />;
+  return detail === "ohmygame" ? <OhMyGameProviderDetail /> : detail ? <ProviderDetail id={detail} /> : <ProviderList />;
 }
 
 function ProviderList() {
@@ -367,9 +367,9 @@ function OwnModelsRow({ own, userId, onToggle }: { own: OwnModels; userId?: stri
             ? t("settings.ownModels", { count: own.models.length })
             : t("settings.ownModelsNone");
   const meta = own.signedIn && !enabled ? [baseMeta, t("settings.providerDisabled")].join(" · ") : baseMeta;
-  const hasSubscription = Boolean(sub?.current || sub?.activation || sub?.payment_issue);
+  const open = () => navigate("/settings/providers/ohmygame");
   return (
-    <div className={`settings-row settings-provider-row${own.signedIn && !enabled ? " is-disabled" : ""}`}>
+    <div className={`settings-row settings-provider-row${own.signedIn ? " is-link" : ""}${own.signedIn && !enabled ? " is-disabled" : ""}`} onClick={own.signedIn ? open : undefined}>
       <span className="settings-row-icon">
         <span className="settings-mark is-color" aria-hidden="true">
           <BrandLogo size={20} />
@@ -381,19 +381,13 @@ function OwnModelsRow({ own, userId, onToggle }: { own: OwnModels; userId?: stri
         </strong>
         <span className="settings-meta">{meta}</span>
       </div>
-      <div className="settings-row-control">
+      <div className="settings-row-control" onClick={(event) => event.stopPropagation()}>
         {own.signedIn ? (
           <>
             {onToggle ? <Switch checked={enabled} label={t("settings.providerEnableName", { name: "OhMyGame" })} onChange={onToggle} /> : null}
-            {hasSubscription || own.models.length ? (
-              <Button size="sm" variant="ghost" onClick={() => navigate("/settings/account")}>
-                {t("settings.account.manage")}
-              </Button>
-            ) : (
-              <Button size="sm" variant="secondary" onClick={() => navigate("/settings/account")}>
-                {t("settings.account.viewPlans")}
-              </Button>
-            )}
+            <IconButton size="sm" label={t("settings.providerManage", { name: "OhMyGame" })} onClick={open}>
+              <SettingsMinimal size="md" />
+            </IconButton>
           </>
         ) : (
           <Button size="sm" onClick={openSignIn}>
@@ -401,6 +395,187 @@ function OwnModelsRow({ own, userId, onToggle }: { own: OwnModels; userId?: stri
           </Button>
         )}
       </div>
+    </div>
+  );
+}
+
+/** OhMyGame's own provider page (`/settings/providers/ohmygame`): subscription status, enable toggle, and synced models. */
+function OhMyGameProviderDetail() {
+  const local = isLocal();
+  const config = useConfig();
+  const toast = useToast();
+  const user = useUser();
+  const [own, setOwn] = useState<OwnModels>();
+  const [hiddenModels, setHiddenModels] = useState<Set<string>>(new Set());
+  const [media, setMedia] = useState<Record<string, PageModel[]>>({});
+  const [sub, setSub] = useState<AccountSubscription>();
+  const [failed, setFailed] = useState<string>();
+  const [refreshing, setRefreshing] = useState(false);
+  const seq = useRef(0);
+
+  const load = useCallback(async (): Promise<string[]> => {
+    const id = ++seq.current;
+    try {
+      const [offered, listed] = await Promise.all([engine.run("providers", {}), engine.run("models", { all: true })]);
+      if (id !== seq.current) return [];
+      const offeredData = offered.data as { ohmygame?: OwnModels; hiddenModels?: string[] };
+      const ownData = offeredData.ohmygame ?? { signedIn: Boolean(user), enabled: true, models: [] };
+      const nextMedia = Object.fromEntries(
+        (listed.data as { media: { media: string; models: PageModel[] }[] }).media.map((list) => [list.media, list.models.filter((model) => model.name.startsWith("ohmygame/"))]),
+      );
+      setOwn(ownData);
+      setHiddenModels(new Set(offeredData.hiddenModels ?? []));
+      setMedia(nextMedia);
+      setFailed(undefined);
+      if (ownData.signedIn && user?.id) {
+        engine.run("account_subscription", {}).then(
+          (result) => id === seq.current && setSub(result.data as AccountSubscription),
+          () => id === seq.current && setSub(undefined),
+        );
+      } else {
+        setSub(undefined);
+      }
+      return [...ownData.models.map((model) => `ohmygame/${model}`), ...Object.values(nextMedia).flat().map((model) => model.name)];
+    } catch (cause) {
+      if (id === seq.current) setFailed(failure(cause));
+      return [];
+    }
+  }, [user]);
+
+  useEffect(() => {
+    void load();
+    return () => {
+      seq.current += 1;
+    };
+  }, [load]);
+  useEffect(() => onNewEvents((event) => (event.type === "providers.changed" || event.type === "plugin.changed") && void load()), [load]);
+
+  const refreshModels = async () => {
+    setRefreshing(true);
+    setFailed(undefined);
+    const before = new Set([...(own?.models ?? []).map((id) => `ohmygame/${id}`), ...Object.values(media).flat().map((model) => model.name)]);
+    try {
+      await engine.run("account_subscription", { refresh: true });
+      const after = await load();
+      const added = after.filter((name) => !before.has(name)).length;
+      toast({ title: added ? t("settings.providerNewModels", { count: added }) : t("settings.providerNoNewModels") });
+    } catch (cause) {
+      toast({ title: t("settings.providerRefreshFailed"), description: failure(cause), tone: "danger" });
+    } finally {
+      setRefreshing(false);
+    }
+  };
+
+  const updateVisibility = async (hide: string[], show: string[]) => {
+    try {
+      const result = (await engine.run("provider_models", { ...(hide.length ? { hide } : {}), ...(show.length ? { show } : {}) })).data as { hiddenModels: string[] };
+      setHiddenModels(new Set(result.hiddenModels));
+    } catch (cause) {
+      setFailed(failure(cause));
+    }
+  };
+
+  if (!own) return failed ? <Alert tone="danger" title={failed} /> : <Loading />;
+
+  const enabled = own.enabled !== false;
+  const languageModels: PageModel[] = own.models.map((id) => ({ name: `ohmygame/${id}`, label: id }));
+  const mediaKinds = MEDIA.filter((kind) => (media[kind]?.length ?? 0) > 0);
+  const kinds: Kind[] = ["language", ...mediaKinds];
+  const totalModels = languageModels.length + mediaKinds.reduce((sum, kind) => sum + (media[kind]?.length ?? 0), 0);
+  const remaining = sub?.current && sub.quota ? Math.max(sub.quota.total - sub.quota.used, 0) : typeof sub?.wallet_credits === "number" ? sub.wallet_credits : undefined;
+  const subTitle = sub?.current
+    ? sub.current.plan_name
+    : sub?.activation
+      ? t("settings.account.activating", { plan: sub.activation.plan_name })
+      : sub?.payment_issue
+        ? t("settings.account.paymentIssue", { status: sub.payment_issue.status })
+        : t("settings.account.notSubscribed");
+  const subDescription = sub?.current
+    ? [remaining !== undefined ? t("settings.ownBalance", { amount: money(remaining) }) : undefined, totalModels ? t("settings.ownModels", { count: totalModels }) : undefined].filter(Boolean).join(" · ")
+    : sub?.activation
+      ? t("settings.account.activatingHint")
+      : sub?.payment_issue
+        ? t("settings.account.paymentIssueHint")
+        : t("settings.account.notSubscribedHint");
+  const hasSubscription = Boolean(sub?.current || sub?.activation || sub?.payment_issue);
+
+  return (
+    <div className="settings-provider-detail">
+      <header className="settings-detail-head">
+        <IconButton label={t("settings.nav.providers")} onClick={() => navigate("/settings/providers")}>
+          <ChevronLeft size="md" />
+        </IconButton>
+        <span className="settings-detail-mark">
+          <span className="settings-mark is-color" aria-hidden="true">
+            <BrandLogo size={24} />
+          </span>
+        </span>
+        <div className="settings-detail-title">
+          <h1>OhMyGame</h1>
+          <p className="settings-provider-details">
+            <span className="settings-meta">
+              {kinds.map((kind) => (
+                <span className="settings-cap" key={kind}>
+                  {t(`settings.providerKinds.${kind}`)}
+                </span>
+              ))}
+            </span>
+          </p>
+        </div>
+      </header>
+      {failed ? <Alert tone="danger" title={failed} /> : null}
+      <Group title={t("settings.providerConnection")}>
+        {!own.signedIn ? (
+          <Row title={t("settings.signedOut")} description={t("settings.ownSignIn")}>
+            <Button size="sm" variant="primary" onClick={openSignIn}>
+              {t("sidebar.signIn")}
+            </Button>
+          </Row>
+        ) : (
+          <>
+            {local ? (
+              <Row title={t("settings.providerEnabled")} description={enabled ? t("settings.providerAvailable") : t("settings.providerDisabled")}>
+                <Switch
+                  checked={enabled}
+                  label={t("settings.providerEnableName", { name: "OhMyGame" })}
+                  onChange={(on) => void engine.run("provider_enable", { provider: "ohmygame", enabled: on }).then(load, (cause) => setFailed(failure(cause)))}
+                />
+              </Row>
+            ) : null}
+            <Row title={subTitle} description={subDescription}>
+              <Button size="sm" variant={hasSubscription ? "ghost" : "primary"} onClick={() => navigate("/settings/account")}>
+                {hasSubscription ? t("settings.account.manage") : t("settings.account.viewPlans")}
+              </Button>
+            </Row>
+          </>
+        )}
+      </Group>
+      <Group
+        title={t("settings.providerModelsTitle")}
+        bare
+        actions={
+          own.signedIn ? (
+            <Button size="sm" variant="ghost" icon={<RefreshCw size="sm" className={refreshing ? "spin" : undefined} />} disabled={refreshing} onClick={() => void refreshModels()}>
+              {t("settings.providerRefreshModels")}
+            </Button>
+          ) : undefined
+        }
+      >
+        {kinds.map((kind) => (
+          <ModelList
+            key={kind}
+            kind={kind}
+            models={kind === "language" ? languageModels : media[kind]}
+            ready={own.signedIn && enabled}
+            disabled={own.signedIn && !enabled}
+            notReadyMessage={t("settings.ownSignIn")}
+            current={kind === "language" ? undefined : config.value(`gen.${kind}`)}
+            hiddenModels={hiddenModels}
+            onDefault={kind === "language" || !local ? undefined : (model) => void config.change(`gen.${kind}`, model).then(load)}
+            onVisibility={local ? updateVisibility : undefined}
+          />
+        ))}
+      </Group>
     </div>
   );
 }
@@ -793,6 +968,7 @@ function ModelList({
   models,
   ready,
   disabled,
+  notReadyMessage,
   current,
   hiddenModels,
   customConfigs,
@@ -805,6 +981,7 @@ function ModelList({
   models?: PageModel[];
   ready: boolean;
   disabled?: boolean;
+  notReadyMessage?: string;
   current?: string;
   hiddenModels: Set<string>;
   customConfigs?: Record<string, CustomModelConfig>;
@@ -873,7 +1050,7 @@ function ModelList({
         ) : !ready ? (
           <div className="settings-row">
             <span className="settings-row-text">
-              <span>{t("settings.providerModelsAfterKey")}</span>
+              <span>{notReadyMessage ?? t("settings.providerModelsAfterKey")}</span>
             </span>
           </div>
         ) : !models ? (

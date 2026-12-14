@@ -1,9 +1,9 @@
 // Settings › Account: signed-in identity (avatar + inline display-name edit), sign-in methods link, OhMyGame
-// subscription (plan, monthly included quota, Stripe Checkout / Portal), 30-day usage history, daily free 3D quotas,
+// subscription (plan, monthly included quota, Stripe Checkout / Portal), daily free 3D quotas,
 // and GitHub publishing account status.
 import { type FormEvent, useCallback, useEffect, useRef, useState } from "react";
 import { navigate } from "../app.tsx";
-import { ago, engine, isLocal } from "../engine.ts";
+import { engine, isLocal } from "../engine.ts";
 import { copyText } from "../clipboard.ts";
 import { language, t } from "../i18n.ts";
 import { isComposing } from "../keys.ts";
@@ -66,16 +66,6 @@ export interface AccountSubscription {
   quota?: { total: number; used: number; resets_at?: string } | null;
   /** compat: since 0.0.0-beta.6, remove from 0.0.0-beta.8 and 2027-01-11. Older production cloud exposes `wallet_credits` instead of `quota`. */
   wallet_credits?: number;
-  dashboardUrl?: string;
-  plansUrl?: string;
-  billingUrl?: string;
-}
-
-/** `omg account usage`: the cloud's `/api/usage`, plus optional free daily quotas. */
-interface Usage {
-  summary: { total_spend: number; available_balance?: number; total_requests: number; currency?: string; range_days?: number };
-  logs: { id: number | string; created_at: string; model: string; key_name?: string; prompt_tokens: number; completion_tokens: number; amount: number }[];
-  pagination?: { page: number; total: number; total_pages: number };
   quotas?: CloudQuota[];
   dashboardUrl?: string;
   plansUrl?: string;
@@ -499,18 +489,12 @@ function PlansDialog({
   );
 }
 
-/** Subscription plan, included monthly usage meter, 30-day usage history, and free daily 3D quotas. */
-function SubscriptionAndUsage({ onDashboardUrl }: { onDashboardUrl: (url: string) => void }) {
+/** Subscription plan, included monthly usage meter, and free daily 3D quotas. */
+function SubscriptionAndQuotas({ onDashboardUrl }: { onDashboardUrl: (url: string) => void }) {
   const [subscription, setSubscription] = useState<AccountSubscription>();
   const [subLoading, setSubLoading] = useState(true);
   const [subError, setSubError] = useState<string>();
   const [subUnsupported, setSubUnsupported] = useState(false);
-  const [usage, setUsage] = useState<Usage>();
-  const [logs, setLogs] = useState<Usage["logs"]>([]);
-  const [page, setPage] = useState(1);
-  const [usageLoading, setUsageLoading] = useState(true);
-  const [loadingMore, setLoadingMore] = useState(false);
-  const [usageError, setUsageError] = useState<string>();
   const [portalBusy, setPortalBusy] = useState(false);
   const [portalError, setPortalError] = useState<string>();
   const [portalLink, setPortalLink] = useState<string>();
@@ -518,12 +502,9 @@ function SubscriptionAndUsage({ onDashboardUrl }: { onDashboardUrl: (url: string
   const [activationTimedOut, setActivationTimedOut] = useState(false);
   const alive = useRef(true);
   const subSeq = useRef(0);
-  const usageSeq = useRef(0);
-  const pageRef = useRef(1);
-  const loadingRef = useRef({ sub: false, usage: false });
+  const loadingRef = useRef(false);
   const lastLoadAtRef = useRef(0);
   const billingOpenedAtRef = useRef(0);
-  const wasActivatingRef = useRef(false);
 
   useEffect(() => {
     alive.current = true;
@@ -535,7 +516,7 @@ function SubscriptionAndUsage({ onDashboardUrl }: { onDashboardUrl: (url: string
   const loadSubscription = useCallback(
     async (refreshModels = false) => {
       const requestId = ++subSeq.current;
-      loadingRef.current.sub = true;
+      loadingRef.current = true;
       lastLoadAtRef.current = Date.now();
       setSubLoading(true);
       setSubError(undefined);
@@ -557,47 +538,8 @@ function SubscriptionAndUsage({ onDashboardUrl }: { onDashboardUrl: (url: string
         }
       } finally {
         if (alive.current && requestId === subSeq.current) {
-          loadingRef.current.sub = false;
+          loadingRef.current = false;
           setSubLoading(false);
-        }
-      }
-    },
-    [onDashboardUrl],
-  );
-
-  const loadUsage = useCallback(
-    async (targetPage = 1, options: { preservePages?: boolean } = {}) => {
-      const requestId = ++usageSeq.current;
-      loadingRef.current.usage = true;
-      lastLoadAtRef.current = Date.now();
-      if (targetPage === 1 && !options.preservePages) setUsageLoading(true);
-      else if (targetPage > 1) setLoadingMore(true);
-      setUsageError(undefined);
-      try {
-        const result = await engine.run("account_usage", { page: targetPage });
-        if (!alive.current || requestId !== usageSeq.current) return;
-        const data = result.data as Usage;
-        if (data.dashboardUrl) onDashboardUrl(data.dashboardUrl);
-        setUsage((prev) => (targetPage === 1 ? data : { ...data, quotas: prev?.quotas ?? data.quotas }));
-        setLogs((prev) => {
-          if (targetPage === 1 && options.preservePages) {
-            const incomingIds = new Set(data.logs.map((entry) => entry.id));
-            return [...data.logs, ...prev.filter((existing) => !incomingIds.has(existing.id))];
-          }
-          return targetPage === 1 ? data.logs : [...prev, ...data.logs.filter((entry) => !prev.some((existing) => existing.id === entry.id))];
-        });
-        if (!options.preservePages) {
-          pageRef.current = targetPage;
-          setPage(targetPage);
-        }
-      } catch (cause) {
-        if (!alive.current || requestId !== usageSeq.current) return;
-        setUsageError(failure(cause));
-      } finally {
-        if (alive.current && requestId === usageSeq.current) {
-          loadingRef.current.usage = false;
-          setUsageLoading(false);
-          setLoadingMore(false);
         }
       }
     },
@@ -609,41 +551,27 @@ function SubscriptionAndUsage({ onDashboardUrl }: { onDashboardUrl: (url: string
     void loadSubscription(true);
   }, [loadSubscription]);
 
-  const refreshAll = useCallback(
-    (refreshModels = false, options: { preservePages?: boolean } = {}) => {
-      setActivationTimedOut(false);
-      void loadSubscription(refreshModels);
-      void loadUsage(1, options);
-    },
-    [loadSubscription, loadUsage],
-  );
-
   useEffect(() => {
-    refreshAll(false);
-  }, [refreshAll]);
+    void loadSubscription(false);
+  }, [loadSubscription]);
 
-  // Refresh subscription & usage on window focus with a cooldown, skipping hidden/in-flight states and preserving pagination.
+  // Refresh subscription on window focus with a cooldown, skipping hidden/in-flight states.
   useEffect(() => {
     const onFocus = () => {
-      if (document.hidden || loadingRef.current.sub || loadingRef.current.usage) return;
+      if (document.hidden || loadingRef.current) return;
       const now = Date.now();
       const returnedFromBilling = billingOpenedAtRef.current > 0 && now - billingOpenedAtRef.current >= BILLING_RETURN_MIN_MS;
       if (!returnedFromBilling && now - lastLoadAtRef.current < FOCUS_COOLDOWN_MS) return;
       if (returnedFromBilling) billingOpenedAtRef.current = 0;
-      refreshAll(returnedFromBilling, { preservePages: pageRef.current > 1 });
+      setActivationTimedOut(false);
+      void loadSubscription(returnedFromBilling);
     };
     addEventListener("focus", onFocus);
     return () => removeEventListener("focus", onFocus);
-  }, [refreshAll]);
+  }, [loadSubscription]);
 
   // Poll with bounded exponential backoff while a newly paid Stripe subscription is activating, paused while hidden.
   const activating = Boolean(subscription?.activation && !subscription.current);
-  useEffect(() => {
-    if (wasActivatingRef.current && subscription?.current) {
-      void loadUsage(1, { preservePages: pageRef.current > 1 });
-    }
-    wasActivatingRef.current = activating;
-  }, [activating, subscription?.current, loadUsage]);
 
   useEffect(() => {
     if (!activating) {
@@ -717,13 +645,9 @@ function SubscriptionAndUsage({ onDashboardUrl }: { onDashboardUrl: (url: string
     }
   };
 
-  const dashboardUrl = subscription?.dashboardUrl ?? usage?.dashboardUrl ?? DEFAULT_ACCOUNT_URL;
-  const plansUrl = subscription?.plansUrl ?? usage?.plansUrl ?? `${dashboardUrl}/plans`;
-  const count = usage?.summary.total_requests ?? 0;
-  const totalPages = usage?.pagination?.total_pages ?? 1;
-  const hasMore = page < totalPages;
-  const tokens = (value: number) => value.toLocaleString(language());
-  const quotas = Array.isArray(usage?.quotas) ? usage.quotas.filter((each) => each?.personal && each.personal.remaining !== null) : [];
+  const dashboardUrl = subscription?.dashboardUrl ?? DEFAULT_ACCOUNT_URL;
+  const plansUrl = subscription?.plansUrl ?? `${dashboardUrl}/plans`;
+  const quotas = Array.isArray(subscription?.quotas) ? subscription.quotas.filter((each) => each?.personal && each.personal.remaining !== null) : [];
   const current = subscription?.current;
   const currentPrice = current?.price ?? current?.monthly_credits;
   const granted = current?.managed_by === "admin";
@@ -744,9 +668,6 @@ function SubscriptionAndUsage({ onDashboardUrl }: { onDashboardUrl: (url: string
         : current.cancel_at_period_end
           ? t("settings.account.endsOn", { date: renewalDate })
           : t("settings.account.renewsOn", { date: renewalDate });
-  const refreshing = subLoading || usageLoading;
-  const hasLegacyBalance = Boolean(usage && typeof usage.summary.available_balance === "number");
-  const showSubscriptionGroup = !subUnsupported || usageLoading || hasLegacyBalance;
 
   return (
     <>
@@ -764,30 +685,28 @@ function SubscriptionAndUsage({ onDashboardUrl }: { onDashboardUrl: (url: string
         portalLink={portalLink}
         onCheckoutStarted={markBillingOpened}
       />
-      {showSubscriptionGroup ? (
+      {!subUnsupported ? (
         <Group
           title={t("settings.subscription")}
           actions={
             <div className="settings-account-group-actions">
-              <IconButton size="sm" label={t("common.refresh")} disabled={refreshing || loadingMore} onClick={() => refreshAll(true)}>
-                <RefreshCw size="sm" className={refreshing ? "spin" : undefined} />
+              <IconButton size="sm" label={t("common.refresh")} disabled={subLoading} onClick={refreshSubscription}>
+                <RefreshCw size="sm" className={subLoading ? "spin" : undefined} />
               </IconButton>
               {canPortal ? (
                 <Button size="sm" variant="secondary" disabled={portalBusy} onClick={() => void openPortal()}>
                   {portalBusy ? t("settings.account.openingPortal") : t("settings.account.manageBilling")}
                 </Button>
               ) : null}
-              {!subUnsupported ? (
-                <Button size="sm" variant={current ? "ghost" : "primary"} onClick={() => setPlansOpen(true)}>
-                  {t("settings.account.viewPlans")}
-                </Button>
-              ) : null}
+              <Button size="sm" variant={current ? "ghost" : "primary"} onClick={() => setPlansOpen(true)}>
+                {t("settings.account.viewPlans")}
+              </Button>
             </div>
           }
         >
           {subError ? (
             <Row title={t("settings.subscriptionFailed")} description={subError}>
-              <Button size="sm" variant="secondary" disabled={subLoading} onClick={() => void loadSubscription(true)}>
+              <Button size="sm" variant="secondary" disabled={subLoading} onClick={refreshSubscription}>
                 {t("common.retry")}
               </Button>
             </Row>
@@ -801,7 +720,7 @@ function SubscriptionAndUsage({ onDashboardUrl }: { onDashboardUrl: (url: string
               </a>
             </Row>
           ) : null}
-          {(subLoading && !subscription && !subError && !subUnsupported) || (subUnsupported && usageLoading && !usage) ? (
+          {subLoading && !subscription && !subError ? (
             <div className="settings-row">
               <span className="settings-row-text">
                 <span>{t("common.loading")}</span>
@@ -863,46 +782,6 @@ function SubscriptionAndUsage({ onDashboardUrl }: { onDashboardUrl: (url: string
                 <Row title={t("settings.balance")}>
                   <span className="settings-credits-amount is-balance">{money(subscription.wallet_credits)}</span>
                 </Row>
-              ) : null}
-            </>
-          ) : subUnsupported && hasLegacyBalance ? (
-            // compat: since 0.0.0-beta.6, remove from 0.0.0-beta.8 and 2027-01-11. Older production cloud before /api/billing/subscription existed.
-            <Row title={t("settings.balance")}>
-              <span className="settings-credits-amount is-balance">{money(usage!.summary.available_balance!)}</span>
-            </Row>
-          ) : null}
-        </Group>
-      ) : null}
-
-      {usage || usageError ? (
-        <Group title={t("settings.usage30d")}>
-          {usageError && !usage ? (
-            <Row title={t("settings.usage30d")} description={usageError}>
-              <Button size="sm" variant="secondary" disabled={usageLoading} onClick={() => void loadUsage(1)}>
-                {t("common.retry")}
-              </Button>
-            </Row>
-          ) : null}
-          {usage ? (
-            <>
-              <Row title={t("settings.spent")} description={count === 1 ? t("settings.oneRequest") : t("settings.requests", { count })}>
-                <span className="settings-credits-amount">{money(usage.summary.total_spend)}</span>
-              </Row>
-              {logs.map((log) => (
-                <Row
-                  key={log.id}
-                  title={log.model}
-                  description={[...(log.key_name ? [log.key_name] : []), ago(log.created_at), t("settings.tokensInOut", { input: tokens(log.prompt_tokens), output: tokens(log.completion_tokens) })].join(" · ")}
-                >
-                  <span className="settings-credits-amount">{money(log.amount)}</span>
-                </Row>
-              ))}
-              {hasMore ? (
-                <div className="settings-credits-more">
-                  <Button size="sm" variant="ghost" disabled={loadingMore} icon={loadingMore ? <Spinner size="sm" /> : undefined} onClick={() => void loadUsage(page + 1)}>
-                    {t("settings.account.loadMore")}
-                  </Button>
-                </div>
               ) : null}
             </>
           ) : null}
@@ -1095,7 +974,7 @@ export function Account() {
           </Row>
         </Group>
       ) : null}
-      {user ? <SubscriptionAndUsage key={user.id} onDashboardUrl={setDashboardUrl} /> : null}
+      {user ? <SubscriptionAndQuotas key={user.id} onDashboardUrl={setDashboardUrl} /> : null}
       <GitHubPublishing />
     </>
   );

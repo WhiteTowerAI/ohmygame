@@ -669,9 +669,10 @@ describe.each(AGENTS)("$title", (agent) => {
 
         process.env.FAKE_CLAUDE_FAST_MODE_STATE = "off";
         process.env.FAKE_CLAUDE_FAST_MODE_DISABLED_REASON = "org_disabled";
-        await engine.close();
-        await start();
-        const blocked = ((await client.run("chat_models", { agent: "claude" })).data as { models: ChatModel[] }).models;
+        // Cached list keeps the prior answer until `refresh: true` re-queries the agent's program.
+        const cached = ((await client.run("chat_models", { agent: "claude" })).data as { models: ChatModel[] }).models;
+        expect(cached[0]?.defaultSpeed).toBe("fast");
+        const blocked = ((await client.run("chat_models", { agent: "claude", refresh: true })).data as { models: ChatModel[] }).models;
         expect(blocked[0]?.speeds).toBeUndefined();
         expect(blocked[0]?.defaultSpeed).toBeUndefined();
       } finally {

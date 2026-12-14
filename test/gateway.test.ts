@@ -281,6 +281,9 @@ describe("the account's subscription and usage", () => {
     cloud.relay.models = RELAY_MODELS;
     const active = await client().run("account_subscription", {});
     expect(active.text).toBe("Plus · $25.50 of $30.00 left · renews 2027-01-05. Manage at https://account-staging.ohmygame.ai/billing.");
+    expect(active.data).toMatchObject({
+      quotas: [expect.objectContaining({ capability: "3d", availability: "ready" })],
+    });
     expect(engine.catalog.get("ohmygame_image")).toBeDefined();
 
     const portal = await client().run("account_billing", { browser: false });

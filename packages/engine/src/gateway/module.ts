@@ -967,13 +967,15 @@ export function gatewayEntries(gateway: Gateway, engineUrl: () => string, option
         refresh: Type.Optional(Type.Boolean({ description: "Refresh available OhMyGame models from the relay too" })),
       }),
       async run(input, context) {
-        const subscription = await gateway.subscription(context.signal);
+        const quotasPromise = gateway.quotas(AbortSignal.any([context.signal, AbortSignal.timeout(3_000)]), { fresh: Boolean(input.refresh) }).catch(() => undefined);
+        const [subscription, quotas] = await Promise.all([gateway.subscription(context.signal), quotasPromise]);
         await maybeSyncFor(subscription, Boolean(input.refresh));
         const dashboardUrl = gateway.accountUrl();
         return {
           text: describeSubscription(subscription, dashboardUrl),
           data: {
             ...subscription,
+            ...(quotas?.length ? { quotas } : {}),
             dashboardUrl,
             plansUrl: `${dashboardUrl}/plans`,
             billingUrl: `${dashboardUrl}/billing`,

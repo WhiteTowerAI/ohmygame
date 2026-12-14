@@ -528,12 +528,13 @@ export function chatModule(options: ChatOptions): EngineModule {
         input: Type.Object({
           agent: agentInput,
           all: Type.Optional(Type.Boolean({ default: false, description: "Include models hidden in Settings" })),
+          refresh: Type.Optional(Type.Boolean({ default: false, description: "Ask the agent's program again instead of using the cached list" })),
         }),
         async run(input) {
           const agent = input.agent ?? chats.defaultAgent ?? "";
           let models: ChatModel[];
           try {
-            models = await chats.models(agent, input.all);
+            models = await chats.models(agent, input.all, input.refresh);
           } catch (cause) {
             if (cause instanceof EngineError) throw cause;
             throw new EngineError("unavailable", cause instanceof Error ? cause.message : String(cause));
