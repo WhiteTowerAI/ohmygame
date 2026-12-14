@@ -35,6 +35,13 @@ static PENDING_NAVIGATE: Mutex<Option<&'static str>> = Mutex::new(None);
 static MAIN_LOADED: AtomicBool = AtomicBool::new(false);
 static SHOWING_MAIN: AtomicBool = AtomicBool::new(false);
 
+struct ClearFlag(&'static AtomicBool);
+impl Drop for ClearFlag {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::Release);
+    }
+}
+
 pub(crate) fn require_page(webview: &tauri::Webview) -> Result<(), String> {
     let label = webview.label();
     if label != MAIN && !label.starts_with("page-") {
@@ -776,20 +783,15 @@ fn show(app: &AppHandle) {
     let app = app.clone();
     // Starting the engine can take a moment: not on the main thread.
     std::thread::spawn(move || {
+        let guard = ClearFlag(&SHOWING_MAIN);
         let address = sign_in_address();
         let handle = app.clone();
-        if app
-            .run_on_main_thread(move || {
-                let result = make_main(&handle, address);
-                SHOWING_MAIN.store(false, Ordering::Release);
-                if let Err(cause) = result {
-                    eprintln!("Could not open the window: {cause}");
-                }
-            })
-            .is_err()
-        {
-            SHOWING_MAIN.store(false, Ordering::Release);
-        }
+        let _ = app.run_on_main_thread(move || {
+            let _guard = guard;
+            if let Err(cause) = make_main(&handle, address) {
+                eprintln!("Could not open the window: {cause}");
+            }
+        });
     });
 }
 
@@ -1368,6 +1370,43 @@ fn instance_id(identifier: &str, home: &str) -> String {
     format!("{identifier}.home{hash:016x}")
 }
 
+/// Listens for a session-local quit event (`Local\OhMyGameDesktopQuit_<pid>`) so the NSIS installer can ask a
+/// hidden-to-tray desktop shell to exit cleanly (flushing window state and removing its tray icon) without a force kill.
+#[cfg(windows)]
+fn watch_quit_event(app: AppHandle) {
+    use std::ffi::c_void;
+    use std::os::windows::ffi::OsStrExt;
+
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn CreateEventW(attrs: *const c_void, manual_reset: i32, initial_state: i32, name: *const u16) -> *mut c_void;
+        fn WaitForSingleObject(handle: *mut c_void, millis: u32) -> u32;
+        fn CloseHandle(handle: *mut c_void) -> i32;
+    }
+    const INFINITE: u32 = 0xffff_ffff;
+    const WAIT_OBJECT_0: u32 = 0;
+
+    let name: Vec<u16> = std::ffi::OsStr::new(&format!("Local\\OhMyGameDesktopQuit_{}", std::process::id()))
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect();
+    // SAFETY: `name` is NUL-terminated UTF-16; handle is checked for null and closed before exiting the thread.
+    let handle = unsafe { CreateEventW(std::ptr::null(), 1, 0, name.as_ptr()) };
+    if handle.is_null() {
+        return;
+    }
+    let raw = handle as usize;
+    std::thread::spawn(move || {
+        let handle = raw as *mut c_void;
+        // SAFETY: `handle` is owned by this thread until `CloseHandle` below.
+        let waited = unsafe { WaitForSingleObject(handle, INFINITE) };
+        unsafe { CloseHandle(handle) };
+        if waited == WAIT_OBJECT_0 {
+            app.exit(0);
+        }
+    });
+}
+
 // compat: since 0.0.0-beta.6, remove from 0.1.0 and 2027-06-01. Clear loopback notification denials WebView2 cached before the shell granted PermissionKind::Notifications.
 #[cfg(windows)]
 fn clear_denied_loopback_notifications() {
@@ -1447,7 +1486,10 @@ fn main() {
         ])
         .setup(|app| {
             #[cfg(windows)]
-            clear_denied_loopback_notifications();
+            {
+                clear_denied_loopback_notifications();
+                watch_quit_event(app.handle().clone());
+            }
             let icon = window_state::initial_app_icon();
             APP_ICON.store(icon, Ordering::Relaxed);
             #[cfg(target_os = "macos")]
@@ -1550,5 +1592,17 @@ mod tests {
         assert!(page_navigation_stays(&preview, &engine, false));
         assert!(page_navigation_stays(&community, &engine, false));
         assert!(!page_navigation_stays(&external, &engine, false));
+    }
+
+    #[test]
+    fn clear_flag_resets_show_guard_on_drop() {
+        static TEST_FLAG: AtomicBool = AtomicBool::new(false);
+        assert!(TEST_FLAG.compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire).is_ok());
+        assert!(TEST_FLAG.compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire).is_err());
+        {
+            let _guard = ClearFlag(&TEST_FLAG);
+            assert!(TEST_FLAG.load(Ordering::Acquire));
+        }
+        assert!(!TEST_FLAG.load(Ordering::Acquire));
     }
 }

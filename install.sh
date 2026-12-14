@@ -16,6 +16,7 @@
 set -eu
 
 MIRROR=https://updates.ohmygame.ai/desktop/omg/latest
+GITHUB=https://github.com/WhiteTowerAI/ohmygame/releases/latest/download
 DOWNLOAD=${OMG_DOWNLOAD_URL:-$MIRROR}
 DATA=${OMG_INSTALL_DIR:-${XDG_DATA_HOME:-$HOME/.local/share}/omg}
 BIN=${OMG_BIN_DIR:-$HOME/.local/bin}
@@ -46,26 +47,41 @@ detect_arch() {
 
 get() {
   if command -v curl >/dev/null 2>&1; then
-    curl -fsSL "$1" -o "$2"
+    curl -fsSL --connect-timeout 15 --speed-time 30 --speed-limit 1 "$1" -o "$2"
   elif command -v wget >/dev/null 2>&1; then
-    wget -q "$1" -O "$2"
+    if wget --help 2>&1 | grep -q -- '--tries'; then
+      wget -q --timeout=30 --tries=1 "$1" -O "$2"
+    else
+      wget -q -T 30 "$1" -O "$2"
+    fi
   else
     fail "Needs curl or wget."
   fi
 }
 
-fetch() {
-  case $DOWNLOAD in
-    http://* | https://*)
-      get "$DOWNLOAD/$1" "$2" && return
-      [ "$DOWNLOAD" = "$MIRROR" ] || fail "Could not download $DOWNLOAD/$1."
-      # The latest GitHub release has the same files.
-      say "Could not reach $MIRROR; trying GitHub."
-      DOWNLOAD=https://github.com/WhiteTowerAI/ohmygame/releases/latest/download
-      fetch "$1" "$2"
-      ;;
-    *) cp "$DOWNLOAD/$1" "$2" 2>/dev/null || fail "No $1 in $DOWNLOAD." ;;
+try_fetch() {
+  case $1 in
+    http://* | https://*) get "$1/$2" "$3" ;;
+    *) cp "$1/$2" "$3" 2>/dev/null ;;
   esac
+}
+
+fetch_error() {
+  case $1 in
+    http://* | https://*) printf 'Could not download %s/%s.' "$1" "$2" ;;
+    *) printf 'No %s in %s.' "$2" "$1" ;;
+  esac
+}
+
+valid_version() {
+  case $1 in
+    "" | *..* | *[!0-9A-Za-z._-]*) return 1 ;;
+  esac
+}
+
+verify_sha256() {
+  expected=$(cut -d ' ' -f 1 <"$2" | tr -d '\r\n' | tr 'A-F' 'a-f')
+  [ -n "$expected" ] && [ "$(sha256 "$1")" = "$expected" ]
 }
 
 sha256() {
@@ -157,6 +173,36 @@ uninstall() {
   say "Removed omg. Your games, and its settings and sign-in in ~/.ohmygame, are still there."
 }
 
+fetch_mac_from() {
+  src=$1
+  arch=$2
+  name=$3
+  work=$4
+  rm -f "$work/$name.version" "$work/archive.tar.gz" "$work/archive.tar.gz.sha256"
+  if ! try_fetch "$src" "$name.version" "$work/$name.version"; then
+    FETCH_ERR=$(fetch_error "$src" "$name.version")
+    return 1
+  fi
+  version=$(tr -d ' \t\r\n' <"$work/$name.version")
+  if ! valid_version "$version"; then
+    FETCH_ERR="Invalid version in $name.version."
+    return 1
+  fi
+  archive="OhMyGame-$version-$arch.app.tar.gz"
+  if ! try_fetch "$src" "$archive" "$work/archive.tar.gz"; then
+    FETCH_ERR=$(fetch_error "$src" "$archive")
+    return 1
+  fi
+  if ! try_fetch "$src" "$archive.sha256" "$work/archive.tar.gz.sha256"; then
+    FETCH_ERR=$(fetch_error "$src" "$archive.sha256")
+    return 1
+  fi
+  if ! verify_sha256 "$work/archive.tar.gz" "$work/archive.tar.gz.sha256"; then
+    FETCH_ERR="The download is damaged (its SHA-256 doesn't match). Nothing was changed."
+    return 1
+  fi
+}
+
 install_mac() {
   arch=$1
   name="omg-darwin-$arch"
@@ -165,15 +211,16 @@ install_mac() {
   trap 'rm -rf "$work"; exit 1' INT TERM
 
   say "Downloading OhMyGame for macOS ($arch)..."
-  fetch "$name.version" "$work/$name.version"
-  version=$(tr -d ' \t\r\n' <"$work/$name.version")
-  [ -n "$version" ] || fail "Empty $name.version."
-  archive="OhMyGame-$version-$arch.app.tar.gz"
-  fetch "$archive" "$work/$archive"
-  fetch "$archive.sha256" "$work/$archive.sha256"
-  expected=$(cut -d ' ' -f 1 <"$work/$archive.sha256")
-  [ "$(sha256 "$work/$archive")" = "$expected" ] || fail "The download is damaged (its SHA-256 doesn't match). Nothing was changed."
-  tar -xzf "$work/$archive" -C "$work"
+  if ! fetch_mac_from "$DOWNLOAD" "$arch" "$name" "$work"; then
+    if [ -z "${OMG_DOWNLOAD_URL:-}" ] && [ "$DOWNLOAD" = "$MIRROR" ]; then
+      # Re-fetch version, archive, and checksum together from GitHub so artifacts are never mixed across sources.
+      say "Could not reach $MIRROR; trying GitHub."
+      fetch_mac_from "$GITHUB" "$arch" "$name" "$work" || fail "$FETCH_ERR"
+    else
+      fail "$FETCH_ERR"
+    fi
+  fi
+  tar -xzf "$work/archive.tar.gz" -C "$work"
   [ -x "$work/$APP/Contents/MacOS/omg" ] || fail "The download has no $APP/Contents/MacOS/omg. Nothing was changed."
 
   stop_engine
@@ -201,6 +248,25 @@ install_mac() {
   path_hint
 }
 
+fetch_linux_from() {
+  src=$1
+  name=$2
+  work=$3
+  rm -f "$work/$name.tar.gz" "$work/$name.tar.gz.sha256"
+  if ! try_fetch "$src" "$name.tar.gz" "$work/$name.tar.gz"; then
+    FETCH_ERR=$(fetch_error "$src" "$name.tar.gz")
+    return 1
+  fi
+  if ! try_fetch "$src" "$name.tar.gz.sha256" "$work/$name.tar.gz.sha256"; then
+    FETCH_ERR=$(fetch_error "$src" "$name.tar.gz.sha256")
+    return 1
+  fi
+  if ! verify_sha256 "$work/$name.tar.gz" "$work/$name.tar.gz.sha256"; then
+    FETCH_ERR="The download is damaged (its SHA-256 doesn't match). Nothing was changed."
+    return 1
+  fi
+}
+
 install_linux() {
   arch=$1
   name="omg-linux-$arch"
@@ -209,10 +275,15 @@ install_linux() {
   trap 'rm -rf "$work"; exit 1' INT TERM
 
   say "Downloading $name..."
-  fetch "$name.tar.gz" "$work/$name.tar.gz"
-  fetch "$name.tar.gz.sha256" "$work/$name.tar.gz.sha256"
-  expected=$(cut -d ' ' -f 1 <"$work/$name.tar.gz.sha256")
-  [ "$(sha256 "$work/$name.tar.gz")" = "$expected" ] || fail "The download is damaged (its SHA-256 doesn't match). Nothing was changed."
+  if ! fetch_linux_from "$DOWNLOAD" "$name" "$work"; then
+    if [ -z "${OMG_DOWNLOAD_URL:-}" ] && [ "$DOWNLOAD" = "$MIRROR" ]; then
+      # Re-fetch archive and checksum together from GitHub so artifacts are never mixed across sources.
+      say "Could not reach $MIRROR; trying GitHub."
+      fetch_linux_from "$GITHUB" "$name" "$work" || fail "$FETCH_ERR"
+    else
+      fail "$FETCH_ERR"
+    fi
+  fi
   tar -xzf "$work/$name.tar.gz" -C "$work"
   [ -x "$work/$name/bin/omg" ] || fail "The download has no bin/omg. Nothing was changed."
 

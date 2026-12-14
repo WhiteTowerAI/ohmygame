@@ -18,8 +18,9 @@ import type { Config } from "../core/config.ts";
 import { defineEntry, type Entry } from "../core/entry.ts";
 import { EngineError } from "../core/errors.ts";
 import { ENGINE_VERSION } from "../core/version.ts";
-import { netFetch } from "../core/network.ts";
+import { netFetch, fetchErrorReason } from "../core/network.ts";
 import { TAR, tarFailure, tarPath } from "../core/process.ts";
+import { readStored, writeStored } from "../core/stored.ts";
 import { verifyMinisignFile } from "./minisign.ts";
 import type { UpdateChangedEvent } from "@omg/protocol";
 
@@ -29,6 +30,17 @@ const EXE = process.platform === "win32" ? ".exe" : "";
 const UPDATE_PREFIX = ".omg-update-";
 /** How often a running engine looks for a newer version. */
 const CHECK_EVERY_MS = 24 * 60 * 60_000;
+const METADATA_TIMEOUT_MS = 15_000;
+const DOWNLOAD_STALL_TIMEOUT_MS = 30_000;
+const VERSION_PATTERN = /^v?\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/;
+
+function assertValidVersion(version: string, label: string): string {
+  const trimmed = version.trim();
+  if (!VERSION_PATTERN.test(trimmed) || trimmed.includes("..")) {
+    throw new EngineError("failed", `${label} contains an invalid version.`);
+  }
+  return trimmed;
+}
 
 /** True when `root` is a self-contained macOS `OhMyGame.app` bundle. */
 export function isMacApp(root: string | undefined): root is string {
@@ -74,7 +86,7 @@ export function macUpdatePubkey(root: string | undefined): string | undefined {
 
 export const packageName = () => `omg-${process.platform}-${process.arch === "x64" ? "x64" : process.arch}`;
 /** Windows NSIS installer file name for `version`. */
-export const setupName = (version: string) => `OhMyGame-${version}-win-x64-setup.exe`;
+export const setupName = (version: string) => `OhMyGame-${assertValidVersion(version, "The update version")}-win-x64-setup.exe`;
 /** Whether `root` was installed by the Windows installer (has `uninstall.exe`), so updates go through it. */
 export const bySetup = (root: string): boolean => process.platform === "win32" && existsSync(path.join(root, "uninstall.exe"));
 
@@ -138,12 +150,41 @@ function nearby(host: string): boolean {
   return a === 127 || a === 10 || (a === 192 && b === 168) || (a === 172 && b >= 16 && b <= 31);
 }
 
+function withTimeout(signal: AbortSignal | undefined, timeoutMs: number): { signal: AbortSignal; reset: () => void; clear: () => void; timedOut: () => boolean } {
+  const controller = new AbortController();
+  let expired = false;
+  let timer: NodeJS.Timeout | undefined;
+  const onAbort = () => controller.abort(signal!.reason);
+  const reset = () => {
+    clearTimeout(timer);
+    timer = setTimeout(() => {
+      expired = true;
+      controller.abort(new DOMException(`Timed out after ${timeoutMs} ms`, "TimeoutError"));
+    }, timeoutMs);
+    timer.unref();
+  };
+  if (signal?.aborted) controller.abort(signal.reason);
+  else {
+    signal?.addEventListener("abort", onAbort, { once: true });
+    reset();
+  }
+  return {
+    signal: controller.signal,
+    reset,
+    clear: () => {
+      clearTimeout(timer);
+      signal?.removeEventListener("abort", onAbort);
+    },
+    timedOut: () => expired,
+  };
+}
+
 /** A file from an exact URL over HTTPS (or http nearby). */
 async function downloadUrl(url: string, signal?: AbortSignal): Promise<Response> {
   const parsed = new URL(url);
   if (parsed.protocol === "http:" && !nearby(parsed.hostname)) throw new EngineError("invalid_input", `Updates download over HTTPS, not ${parsed.origin}.`);
   const response = await netFetch(url, { ...(signal ? { signal } : {}), redirect: "follow" }).catch((cause: unknown) => {
-    throw new EngineError("unavailable", `Couldn't reach ${parsed.origin}: ${cause instanceof Error ? cause.message : String(cause)}`);
+    throw new EngineError("unavailable", `Couldn't reach ${parsed.origin}: ${fetchErrorReason(cause)}`);
   });
   if (response.url) {
     const finalUrl = new URL(response.url);
@@ -169,11 +210,12 @@ function inFolder(source: string, name: string): string {
   return file;
 }
 
-async function streamResponse(response: Response, label: string, target: string, signal?: AbortSignal, onProgress?: (fraction: number) => void): Promise<void> {
+async function streamResponse(response: Response, label: string, target: string, signal?: AbortSignal, onProgress?: (fraction: number) => void, onChunk?: () => void): Promise<void> {
   const total = Number(response.headers.get("content-length")) || 0;
   let received = 0;
   const counting = new Transform({
     transform(chunk: Buffer, _encoding, done) {
+      onChunk?.();
       received += chunk.length;
       if (total) onProgress?.(Math.min(received / total, 1));
       done(null, chunk);
@@ -183,15 +225,41 @@ async function streamResponse(response: Response, label: string, target: string,
   await pipeline(Readable.fromWeb(response.body as import("node:stream/web").ReadableStream), counting, createWriteStream(target), ...(signal ? [{ signal }] : []));
 }
 
+/** Downloads an exact URL with connect and per-chunk stall timeouts. */
+async function fetchUrlToFile(url: string, target: string, signal?: AbortSignal, onProgress?: (fraction: number) => void, timeoutMs = DOWNLOAD_STALL_TIMEOUT_MS): Promise<void> {
+  const timeout = withTimeout(signal, timeoutMs);
+  try {
+    const response = await downloadUrl(url, timeout.signal);
+    timeout.reset();
+    await streamResponse(response, url, target, timeout.signal, onProgress, timeout.reset);
+  } catch (cause) {
+    if (signal?.aborted) throw cause;
+    if (timeout.timedOut()) throw new EngineError("unavailable", `Timed out downloading from ${new URL(url).origin}.`);
+    throw cause;
+  } finally {
+    timeout.clear();
+  }
+}
+
 /** A file from the download place: fetched (saying how much of it has come, when its size is known), or read from a folder. */
-async function fetchFile(source: string, name: string, target: string, signal?: AbortSignal, onProgress?: (fraction: number) => void): Promise<void> {
+async function fetchFile(source: string, name: string, target: string, signal?: AbortSignal, onProgress?: (fraction: number) => void, timeoutMs = DOWNLOAD_STALL_TIMEOUT_MS): Promise<void> {
   if (!isUrl(source)) return copyFile(inFolder(source, name), target);
-  await streamResponse(await download(source, name, signal), `${source}/${name}`, target, signal, onProgress);
+  await fetchUrlToFile(`${source.replace(/\/+$/, "")}/${name}`, target, signal, onProgress, timeoutMs);
 }
 
 /** A small text file from the download place, kept in memory: nothing is left behind if the engine stops meanwhile. */
-async function readText(source: string, name: string, signal?: AbortSignal): Promise<string> {
-  return (isUrl(source) ? await (await download(source, name, signal)).text() : readFileSync(inFolder(source, name), "utf8")).trim();
+async function readText(source: string, name: string, signal?: AbortSignal, timeoutMs = METADATA_TIMEOUT_MS): Promise<string> {
+  if (!isUrl(source)) return readFileSync(inFolder(source, name), "utf8").trim();
+  const timeout = withTimeout(signal, timeoutMs);
+  try {
+    return (await (await download(source, name, timeout.signal)).text()).trim();
+  } catch (cause) {
+    if (signal?.aborted) throw cause;
+    if (timeout.timedOut()) throw new EngineError("unavailable", `Timed out reaching ${new URL(source).origin}.`);
+    throw cause;
+  } finally {
+    timeout.clear();
+  }
 }
 
 function sha256(file: string): Promise<string> {
@@ -225,10 +293,10 @@ function verifyCodesign(app: string): Promise<void> {
   });
 }
 
-async function readMacManifest(source: string, signal?: AbortSignal): Promise<{ version: string; entry: MacUpdatePlatform; file: string }> {
+async function readMacManifest(source: string, signal?: AbortSignal, timeoutMs = METADATA_TIMEOUT_MS): Promise<{ version: string; entry: MacUpdatePlatform; file: string }> {
   let parsed: unknown;
   try {
-    parsed = JSON.parse(await readText(source, "macos-update.json", signal));
+    parsed = JSON.parse(await readText(source, "macos-update.json", signal, timeoutMs));
   } catch (cause) {
     if (cause instanceof EngineError) throw cause;
     throw new EngineError("failed", "The macOS update manifest is invalid.");
@@ -237,7 +305,7 @@ async function readMacManifest(source: string, signal?: AbortSignal): Promise<{ 
     throw new EngineError("failed", "The macOS update manifest is invalid.");
   }
   const manifest = parsed as MacUpdateManifest;
-  const version = typeof manifest.version === "string" ? manifest.version.trim() : "";
+  const rawVersion = typeof manifest.version === "string" ? manifest.version.trim() : "";
   const key = macPlatformKey();
   const entry = manifest.platforms?.[key];
   let file = typeof entry?.file === "string" ? entry.file.trim() : "";
@@ -248,7 +316,8 @@ async function readMacManifest(source: string, signal?: AbortSignal): Promise<{ 
       throw new EngineError("failed", "The macOS update manifest contains an invalid URL.");
     }
   }
-  if (!version || !entry || !file) throw new EngineError("not_found", `No macOS update for ${key} in ${source}.`);
+  if (!rawVersion || !entry || !file) throw new EngineError("not_found", `No macOS update for ${key} in ${source}.`);
+  const version = assertValidVersion(rawVersion, "The macOS update manifest");
   if (file === "." || file === ".." || /[\\/]/.test(file) || path.basename(file) !== file) {
     throw new EngineError("failed", "The macOS update manifest contains an invalid file name.");
   }
@@ -256,14 +325,18 @@ async function readMacManifest(source: string, signal?: AbortSignal): Promise<{ 
 }
 
 /** The newest version for this computer's package, from the first of `sources` that answers, and that place. */
-export async function newest(sources: string[], signal?: AbortSignal, options: { macApp?: boolean } = {}): Promise<{ version: string; source: string }> {
+export async function newest(sources: string[], signal?: AbortSignal, options: { macApp?: boolean; timeoutMs?: number } = {}): Promise<{ version: string; source: string }> {
   let failure: unknown;
+  const timeoutMs = options.timeoutMs ?? METADATA_TIMEOUT_MS;
   for (const source of sources) {
     try {
-      const version = options.macApp ? (await readMacManifest(source, signal)).version : await readText(source, `${packageName()}.version`, signal);
+      const version = options.macApp
+        ? (await readMacManifest(source, signal, timeoutMs)).version
+        : assertValidVersion(await readText(source, `${packageName()}.version`, signal, timeoutMs), `${packageName()}.version`);
       return { version, source };
     } catch (cause) {
       signal?.throwIfAborted();
+      if (cause instanceof EngineError && cause.code === "invalid_input") throw cause;
       failure = cause;
     }
   }
@@ -279,27 +352,25 @@ export interface Staged {
   source?: string;
 }
 
-/** Downloads and checks the package and stages it beside `root` (unpacked for archives, or `setup.exe` for Windows installer copies); nothing in `root` changes. */
-export async function stageUpdate(
+async function stageFromSource(
   root: string,
+  parent: string,
   source: string,
   signal?: AbortSignal,
   onProgress?: (fraction: number) => void,
-  options: { verifyCodesign?: boolean } = {},
+  options: { verifyCodesign?: boolean; timeoutMs?: number } = {},
 ): Promise<Staged> {
   const macApp = isMacApp(root);
   const name = packageName();
   const fromSetup = bySetup(root);
-  // Beside `root` (outside `$INSTDIR` for NSIS too), so swaps stay on the same disk (including APFS external volumes on macOS) and each install/test stays isolated.
-  const parent = path.dirname(root);
-  // What an earlier update left: on Windows what it couldn't remove while it ran, or a download not put in place.
-  for (const entry of await readdir(parent)) if (entry.startsWith(UPDATE_PREFIX)) await rm(path.join(parent, entry), { recursive: true, force: true }).catch(() => {});
+  const metadataTimeoutMs = options.timeoutMs ?? METADATA_TIMEOUT_MS;
+  const downloadTimeoutMs = options.timeoutMs ?? DOWNLOAD_STALL_TIMEOUT_MS;
   const folder = await mkdtemp(path.join(parent, UPDATE_PREFIX));
   try {
     let version: string;
     const unpacked = path.join(folder, "unpacked");
     if (macApp) {
-      const manifest = await readMacManifest(source, signal);
+      const manifest = await readMacManifest(source, signal, metadataTimeoutMs);
       version = manifest.version;
       const archive = path.join(folder, "update.app.tar.gz");
       // Prefer an immutable same-origin versioned URL when the manifest gives one (R2), otherwise download from the
@@ -308,7 +379,7 @@ export async function stageUpdate(
       if (isUrl(source) && manifest.entry.url) {
         try {
           if (new URL(manifest.entry.url).origin === new URL(source).origin) {
-            await streamResponse(await downloadUrl(manifest.entry.url, signal), manifest.entry.url, archive, signal, onProgress);
+            await fetchUrlToFile(manifest.entry.url, archive, signal, onProgress, downloadTimeoutMs);
             downloaded = true;
           }
         } catch (cause) {
@@ -317,11 +388,11 @@ export async function stageUpdate(
           if (cause instanceof EngineError && cause.code === "invalid_input") throw cause;
         }
       }
-      if (!downloaded) await fetchFile(source, manifest.file, archive, signal, onProgress);
+      if (!downloaded) await fetchFile(source, manifest.file, archive, signal, onProgress, downloadTimeoutMs);
 
       const expectedSha =
         manifest.entry.sha256?.trim().toLowerCase() ||
-        (await readText(source, `${manifest.file}.sha256`, signal)
+        (await readText(source, `${manifest.file}.sha256`, signal, metadataTimeoutMs)
           .then((text) => text.split(/\s+/)[0]?.toLowerCase())
           .catch(() => undefined));
       const pubkey = macUpdatePubkey(root);
@@ -349,12 +420,14 @@ export async function stageUpdate(
       }
       if (process.platform === "darwin" && options.verifyCodesign !== false) await verifyCodesign(bundle);
     } else {
-      version = await readText(source, `${name}.version`, signal);
+      version = assertValidVersion(await readText(source, `${name}.version`, signal, metadataTimeoutMs), `${name}.version`);
       const artifact = fromSetup ? setupName(version) : `${name}.tar.gz`;
       const file = path.join(folder, fromSetup ? "setup.exe" : artifact);
-      await fetchFile(source, artifact, file, signal, onProgress);
-      const expected = (await readText(source, `${artifact}.sha256`, signal)).split(/\s+/)[0];
-      if ((await sha256(file)) !== expected) throw new EngineError("failed", "The download is damaged (its SHA-256 doesn't match). Nothing was changed.");
+      await fetchFile(source, artifact, file, signal, onProgress, downloadTimeoutMs);
+      const expected = (await readText(source, `${artifact}.sha256`, signal, metadataTimeoutMs)).split(/\s+/)[0]?.toLowerCase();
+      if (!expected || !/^[0-9a-f]{64}$/.test(expected) || (await sha256(file)) !== expected) {
+        throw new EngineError("failed", "The download is damaged (its SHA-256 doesn't match). Nothing was changed.");
+      }
       if (!fromSetup) {
         await mkdir(unpacked);
         await untar(file, unpacked);
@@ -371,6 +444,33 @@ export async function stageUpdate(
     await rm(folder, { recursive: true, force: true }).catch(() => {});
     throw cause;
   }
+}
+
+/** Downloads and checks the package and stages it beside `root` (unpacked for archives, or `setup.exe` for Windows installer copies); nothing in `root` changes. When multiple `sources` are given, each source is tried end-to-end (version, archive, checksum together) so failover never mixes artifacts across sources. */
+export async function stageUpdate(
+  root: string,
+  source: string | readonly string[],
+  signal?: AbortSignal,
+  onProgress?: (fraction: number) => void,
+  options: { verifyCodesign?: boolean; timeoutMs?: number } = {},
+): Promise<Staged> {
+  const candidates = typeof source === "string" ? [source] : [...source];
+  if (!candidates.length) throw new EngineError("invalid_input", "No update source configured.");
+  // Beside `root` (outside `$INSTDIR` for NSIS too), so swaps stay on the same disk (including APFS external volumes on macOS) and each install/test stays isolated.
+  const parent = path.dirname(root);
+  // What an earlier update left: on Windows what it couldn't remove while it ran, or a download not put in place.
+  for (const entry of await readdir(parent)) if (entry.startsWith(UPDATE_PREFIX)) await rm(path.join(parent, entry), { recursive: true, force: true }).catch(() => {});
+  let failure: unknown;
+  for (const candidate of candidates) {
+    try {
+      return await stageFromSource(root, parent, candidate, signal, onProgress, options);
+    } catch (cause) {
+      signal?.throwIfAborted();
+      if (cause instanceof EngineError && cause.code === "invalid_input") throw cause;
+      failure = cause;
+    }
+  }
+  throw failure;
 }
 
 const stagedRoot = (root: string, folder: string) => (isMacApp(root) ? path.join(folder, "unpacked", "OhMyGame.app") : path.join(folder, "unpacked", packageName()));
@@ -451,7 +551,7 @@ export async function installStaged(root: string, staged: Staged, options: { aft
 }
 
 /** Downloads and checks the package, then puts it in `root`'s place. Nothing in `root` changes until the new package is whole. */
-export async function applyUpdate(root: string, source: string, signal?: AbortSignal, options: { verifyCodesign?: boolean } = {}): Promise<string> {
+export async function applyUpdate(root: string, source: string | readonly string[], signal?: AbortSignal, options: { verifyCodesign?: boolean; timeoutMs?: number } = {}): Promise<string> {
   return installStaged(root, await stageUpdate(root, source, signal, undefined, options));
 }
 
@@ -495,6 +595,37 @@ export function updateEntries(options: {
     const chosen = config.get("update.url").value;
     return chosen ? [chosen] : DEFAULT_DOWNLOADS;
   };
+  const orderedSources = (preferred?: string): string[] => {
+    const all = sources();
+    return preferred && all.includes(preferred) ? [preferred, ...all.filter((each) => each !== preferred)] : all;
+  };
+  const checkFile = options.home ? path.join(options.home, "update-check.json") : undefined;
+  type CheckState = { checkedAt: number; source?: string; available?: string };
+  const readCheckState = () =>
+    checkFile
+      ? readStored<CheckState | undefined>(checkFile, undefined, (value) =>
+          value.version === 1 &&
+          typeof value.checkedAt === "number" &&
+          Number.isFinite(value.checkedAt) &&
+          (value.source === undefined || typeof value.source === "string") &&
+          (value.available === undefined || typeof value.available === "string")
+            ? {
+                checkedAt: value.checkedAt,
+                ...(value.source ? { source: value.source } : {}),
+                ...(value.available ? { available: value.available } : {}),
+              }
+            : undefined,
+        )
+      : { value: undefined };
+  const saveCheckState = (state: CheckState) => {
+    if (!checkFile) return;
+    try {
+      if (readCheckState().unreadable) return;
+      writeStored(checkFile, { version: 1, ...state });
+    } catch {
+      // Non-fatal: worst case the next restart checks again.
+    }
+  };
   let available: string | undefined;
   let foundSource: string | undefined;
   // A download an earlier run of the engine made and didn't put in place; once applied, reclaim it.
@@ -521,17 +652,17 @@ export function updateEntries(options: {
   const stageInBackground = () => {
     if (!root || config.get("update.auto").value !== "on" || !available || !foundSource || installing || autoDownload) return;
     if (staged?.version === available && staged.source === foundSource && existsSync(staged.folder)) return;
-    const version = available;
-    const source = foundSource;
+    const candidates = orderedSources(foundSource);
     const controller = new AbortController();
     autoDownload = controller;
-    const work = stageUpdate(root, source, controller.signal, undefined, options.verifyCodesign === false ? { verifyCodesign: false } : {})
+    const work = stageUpdate(root, candidates, controller.signal, undefined, options.verifyCodesign === false ? { verifyCodesign: false } : {})
       .then((ready) => {
-        if (controller.signal.aborted || config.get("update.auto").value !== "on" || available !== version || !sources().includes(source)) {
+        if (controller.signal.aborted || config.get("update.auto").value !== "on" || !newer(ready.version, current) || (ready.source && !sources().includes(ready.source))) {
           void rm(ready.folder, { recursive: true, force: true }).catch(() => {});
           return;
         }
-        offer({ available, staged: ready });
+        if (ready.source) foundSource = ready.source;
+        offer({ available: ready.version, staged: ready });
       })
       .catch((cause) => {
         if (!controller.signal.aborted) options.log(`auto-update download: ${cause instanceof Error ? cause.message : String(cause)}`);
@@ -548,7 +679,9 @@ export function updateEntries(options: {
     try {
       const found = await newest(sources(), undefined, { macApp });
       foundSource = found.source;
-      offer({ available: newer(found.version, current) ? found.version : undefined, staged });
+      const later = newer(found.version, current);
+      saveCheckState({ checkedAt: Date.now(), source: found.source, ...(later ? { available: found.version } : {}) });
+      offer({ available: later ? found.version : undefined, staged });
       stageInBackground();
     } catch (cause) {
       options.log(`update check: ${cause instanceof Error ? cause.message : String(cause)}`);
@@ -569,11 +702,32 @@ export function updateEntries(options: {
     }
   });
   // Only installed engines look by themselves: a source checkout updates with git.
+  let delayTimer: NodeJS.Timeout | undefined;
   let timer: NodeJS.Timeout | undefined;
-  if (root && !process.env.OMG_NO_UPDATE_CHECK) {
-    void look();
+  const scheduleInterval = () => {
     timer = setInterval(() => void look(), CHECK_EVERY_MS);
     timer.unref();
+  };
+  if (root && !process.env.OMG_NO_UPDATE_CHECK) {
+    const saved = readCheckState().value;
+    const elapsed = saved ? Date.now() - saved.checkedAt : Infinity;
+    const recent = elapsed >= 0 && elapsed < CHECK_EVERY_MS && (!saved?.source || sources().includes(saved.source));
+    if (recent) {
+      if (saved?.source) foundSource = saved.source;
+      if (saved?.available && newer(saved.available, current)) {
+        available = saved.available;
+        stageInBackground();
+      }
+      delayTimer = setTimeout(() => {
+        delayTimer = undefined;
+        void look();
+        scheduleInterval();
+      }, CHECK_EVERY_MS - elapsed);
+      delayTimer.unref();
+    } else {
+      void look();
+      scheduleInterval();
+    }
   }
   const entry = defineEntry({
     name: "update",
@@ -597,8 +751,11 @@ export function updateEntries(options: {
         if (!install || !root || !staged || !existsSync(staged.folder)) throw cause;
       }
       const latest = found?.version ?? staged!.version;
-      if (found) foundSource = found.source;
       const later = newer(latest, current);
+      if (found) {
+        foundSource = found.source;
+        saveCheckState({ checkedAt: Date.now(), source: found.source, ...(later ? { available: found.version } : {}) });
+      }
       offer({ available: later ? latest : undefined, staged });
       if (input.check || !later) {
         if (input.check && later) stageInBackground();
@@ -616,7 +773,7 @@ export function updateEntries(options: {
           context.progress(`Downloading omg ${latest}`, 0);
           const downloaded = await stageUpdate(
             root,
-            found.source,
+            orderedSources(found.source),
             context.signal,
             (fraction) => {
               const percent = Math.floor(fraction * 100);
@@ -628,7 +785,8 @@ export function updateEntries(options: {
             await rm(downloaded.folder, { recursive: true, force: true }).catch(() => {});
             throw new EngineError("failed", `Update source served version ${downloaded.version}, which is not newer than ${current}. Nothing was changed.`);
           }
-          offer({ available, staged: downloaded });
+          if (downloaded.source) foundSource = downloaded.source;
+          offer({ available: downloaded.version, staged: downloaded });
         }
         if (input.download) return { text: `Downloaded omg ${staged?.version ?? latest}. \`omg update\` puts it in place and starts the engine again.`, data: { current, latest: staged?.version ?? latest, downloaded: staged?.version ?? latest } };
         if (!staged || !newer(staged.version, current)) throw new EngineError("failed", `Staged update is not newer than ${current}. Nothing was changed.`);
@@ -683,6 +841,7 @@ export function updateEntries(options: {
       }
     },
     stop() {
+      clearTimeout(delayTimer);
       clearInterval(timer);
       autoDownload?.abort();
     },

@@ -79,6 +79,8 @@ pub fn run(agent: &str, args: &[String]) -> Result<i32, CliError> {
     let mut child = command.spawn().map_err(|cause| {
         CliError::new(Exit::Unavailable, format!("Could not run {title} ({}): {cause}", program(agent).display())).next(if agent == "claude" { "omg setup claude" } else { "omg setup codex" })
     })?;
+    // Ignore Ctrl-C in this wrapper after spawn so interactive `claude`/`codex` handles it instead of killing `omg`.
+    let _ignore_interrupt = IgnoreInterrupt::new();
     let (done, stop) = mpsc::channel::<()>();
     let awake_endpoint = endpoint.clone();
     let awake = std::thread::spawn(move || {
@@ -87,9 +89,75 @@ pub fn run(agent: &str, args: &[String]) -> Result<i32, CliError> {
         }
     });
     let status = child.wait().map_err(|cause| CliError::new(Exit::Failed, format!("{title} stopped: {cause}")))?;
+    drop(_ignore_interrupt);
     let _ = done.send(());
     let _ = awake.join();
     Ok(status.code().unwrap_or(1))
+}
+
+struct IgnoreInterrupt {
+    #[cfg(unix)]
+    previous: Option<usize>,
+    #[cfg(windows)]
+    active: bool,
+}
+
+impl IgnoreInterrupt {
+    fn new() -> Self {
+        #[cfg(unix)]
+        {
+            const SIGINT: i32 = 2;
+            const SIG_IGN: usize = 1;
+            const SIG_ERR: usize = usize::MAX;
+            extern "C" {
+                fn signal(sig: i32, handler: usize) -> usize;
+            }
+            // SAFETY: Setting SIGINT to SIG_IGN and saving the previous disposition is standard POSIX libc usage.
+            let prev = unsafe { signal(SIGINT, SIG_IGN) };
+            Self { previous: (prev != SIG_ERR).then_some(prev) }
+        }
+        #[cfg(windows)]
+        {
+            #[link(name = "kernel32")]
+            extern "system" {
+                fn SetConsoleCtrlHandler(handler: *const std::ffi::c_void, add: i32) -> i32;
+            }
+            // SAFETY: NULL handler with TRUE ignores CTRL_C_EVENT in this process until restored.
+            let ok = unsafe { SetConsoleCtrlHandler(std::ptr::null(), 1) } != 0;
+            Self { active: ok }
+        }
+        #[cfg(not(any(unix, windows)))]
+        {
+            Self {}
+        }
+    }
+}
+
+impl Drop for IgnoreInterrupt {
+    fn drop(&mut self) {
+        #[cfg(unix)]
+        if let Some(prev) = self.previous {
+            const SIGINT: i32 = 2;
+            extern "C" {
+                fn signal(sig: i32, handler: usize) -> usize;
+            }
+            // SAFETY: Restores the exact disposition previously returned by `signal(SIGINT, ...)`.
+            unsafe {
+                signal(SIGINT, prev);
+            }
+        }
+        #[cfg(windows)]
+        if self.active {
+            #[link(name = "kernel32")]
+            extern "system" {
+                fn SetConsoleCtrlHandler(handler: *const std::ffi::c_void, add: i32) -> i32;
+            }
+            // SAFETY: Re-enables default CTRL_C_EVENT handling for this process.
+            unsafe {
+                SetConsoleCtrlHandler(std::ptr::null(), 0);
+            }
+        }
+    }
 }
 
 /// `OMG_CLAUDE` / `OMG_CODEX`, else where `engine::find_agent` finds it on PATH or installer folders.
@@ -100,4 +168,22 @@ fn program(agent: &str) -> PathBuf {
         return engine::program_file(&path).unwrap_or(path);
     }
     engine::user_dir().and_then(|home| engine::find_agent(agent, &home)).unwrap_or_else(|| PathBuf::from(agent))
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ignore_interrupt_absorbs_sigint_while_active() {
+        extern "C" {
+            fn raise(sig: i32) -> i32;
+        }
+        const SIGINT: i32 = 2;
+        let guard = IgnoreInterrupt::new();
+        assert!(guard.previous.is_some());
+        // Process must survive SIGINT while the guard is active.
+        assert_eq!(unsafe { raise(SIGINT) }, 0);
+        drop(guard);
+    }
 }

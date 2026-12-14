@@ -3,11 +3,11 @@ import { mcpModule } from "./mcp/module.ts";
 import { browserModule } from "./browser/module.ts";
 import { searchModule } from "./search/module.ts";
 import { spawn } from "node:child_process";
-import { mkdirSync, openSync, renameSync, statSync } from "node:fs";
+import { closeSync, mkdirSync, openSync, renameSync, statSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { parseArgs } from "node:util";
-import { EngineRunningError, startEngine } from "./engine.ts";
+import { EngineRunningError, type RunningEngine, startEngine } from "./engine.ts";
 import { DEFAULT_PORT } from "./core/listen.ts";
 import { claudeDriver } from "./chat/claude.ts";
 import { codexDriver } from "./chat/codex.ts";
@@ -47,6 +47,31 @@ const idleMinutes = Number(values["idle-timeout"] ?? 0);
 async function main(): Promise<void> {
   const managed = process.send !== undefined;
   const testEntries = process.env.OMG_TEST_ENTRIES === "1";
+  let running: RunningEngine | undefined;
+  let shuttingDown = false;
+  let crashing = false;
+  const requestShutdown = (signal: NodeJS.Signals) => {
+    if (shuttingDown) {
+      process.stderr.write(`[${new Date().toISOString()}] received ${signal} again; forcing exit\n`);
+      process.exit(signal === "SIGINT" ? 130 : 143);
+    }
+    shuttingDown = true;
+    void running?.close();
+  };
+  for (const signal of ["SIGINT", "SIGTERM"] as const) process.on(signal, () => requestShutdown(signal));
+  const onFatal = (kind: string, cause: unknown) => {
+    if (crashing) return;
+    crashing = true;
+    const detail = cause instanceof Error ? (cause.stack ?? cause.message) : String(cause);
+    process.stderr.write(`[${new Date().toISOString()}] ${kind}: ${detail}\n`);
+    if (!running) {
+      process.exit(1);
+      return;
+    }
+    void Promise.race([running.close().catch(() => {}), new Promise<void>((resolve) => setTimeout(resolve, 5_000).unref())]).finally(() => process.exit(1));
+  };
+  process.on("uncaughtException", (cause) => onFatal("uncaughtException", cause));
+  process.on("unhandledRejection", (cause) => onFatal("unhandledRejection", cause));
   try {
     const engine = await startEngine({
       home,
@@ -57,8 +82,9 @@ async function main(): Promise<void> {
       testEntries,
       modules: [projectModule(), previewModule(), imageModule(), shareModule(), canvasModule(), pluginsModule(), skillsModule(), githubModule(), providersModule(), mcpModule(), searchModule(), browserModule(), generateModule(), chatModule({ drivers: { ...(testEntries ? { fake: fakeDriver } : {}), pi: piDriver(), claude: claudeDriver(), codex: codexDriver() }, more: pluginAgents })],
     });
+    running = engine;
     process.stdout.write(`omg engine listening on ${engine.url} (home ${home})\n`);
-    for (const signal of ["SIGINT", "SIGTERM"] as const) process.once(signal, () => void engine.close());
+    if (shuttingDown) void engine.close();
     if (managed) {
       if (!process.connected) void engine.close();
       else {
@@ -79,7 +105,11 @@ async function main(): Promise<void> {
       }
       const log = openSync(logFile, "a");
       const args = ["serve", "--home", path.resolve(home), ...(values.port ? ["--port", values.port] : []), ...(idleMinutes > 0 ? ["--idle-timeout", String(idleMinutes)] : [])];
-      spawn(engine.relaunch, args, { cwd: process.cwd(), detached: true, stdio: ["ignore", "ignore", log], windowsHide: true }).unref();
+      try {
+        spawn(engine.relaunch, args, { cwd: process.cwd(), detached: true, stdio: ["ignore", "ignore", log], windowsHide: true }).unref();
+      } finally {
+        closeSync(log);
+      }
     }
     process.exit(0);
   } catch (cause) {
@@ -91,4 +121,8 @@ async function main(): Promise<void> {
   }
 }
 
-void main();
+void main().catch((cause) => {
+  const detail = cause instanceof Error ? (cause.stack ?? cause.message) : String(cause);
+  process.stderr.write(`[${new Date().toISOString()}] engine failed to start: ${detail}\n`);
+  process.exit(1);
+});

@@ -384,31 +384,55 @@ function acquireLock(file: string): () => void {
   const claim = `${process.pid}\n`;
   // Write the PID to a temp file and hard-link it into place so a racing process never sees a 0-byte lock.
   const temporary = `${file}.${process.pid}.${randomBytes(4).toString("hex")}.tmp`;
+  const reclaim = `${file}.reclaim`;
   writeFileSync(temporary, claim, { mode: 0o600 });
+  const release = () => {
+    // Only remove the lock if it is still ours.
+    try {
+      if (readFileSync(file, "utf8").trim() === String(process.pid)) rmSync(file, { force: true });
+    } catch {
+      // Already gone.
+    }
+  };
   try {
-    for (let attempt = 0; attempt < 3; attempt++) {
+    for (let attempt = 0; attempt < 10; attempt++) {
       try {
         linkSync(temporary, file);
-        return () => {
-          // Only remove the lock if it is still ours.
+        return release;
+      } catch (cause) {
+        if ((cause as NodeJS.ErrnoException).code !== "EEXIST") throw cause;
+        const owner = readLockOwner(file);
+        if (owner === "missing") continue;
+        if (owner !== undefined && alive(owner)) throw new EngineRunningError(`An engine is already running for this home (pid ${owner}).`);
+        // Serialize stale-lock reclamation so two concurrent starters never unlink each other's fresh lock.
+        try {
+          linkSync(temporary, reclaim);
+        } catch (reclaimCause) {
+          if ((reclaimCause as NodeJS.ErrnoException).code !== "EEXIST") throw reclaimCause;
+          const reclaimer = readLockOwner(reclaim);
+          if (reclaimer !== "missing" && (reclaimer === undefined || !alive(reclaimer))) rmSync(reclaim, { force: true });
+          else sleepMs(25);
+          continue;
+        }
+        try {
+          const current = readLockOwner(file);
+          if (current !== "missing") {
+            if (current !== undefined && alive(current)) throw new EngineRunningError(`An engine is already running for this home (pid ${current}).`);
+            rmSync(file, { force: true });
+          }
           try {
-            if (readFileSync(file, "utf8").trim() === String(process.pid)) rmSync(file, { force: true });
+            linkSync(temporary, file);
+            return release;
+          } catch (takeCause) {
+            if ((takeCause as NodeJS.ErrnoException).code !== "EEXIST") throw takeCause;
+          }
+        } finally {
+          try {
+            if (readFileSync(reclaim, "utf8").trim() === String(process.pid)) rmSync(reclaim, { force: true });
           } catch {
             // Already gone.
           }
-        };
-      } catch (cause) {
-        if ((cause as NodeJS.ErrnoException).code !== "EEXIST") throw cause;
-        let text: string;
-        try {
-          text = readFileSync(file, "utf8").trim();
-        } catch (readCause) {
-          if ((readCause as NodeJS.ErrnoException).code === "ENOENT") continue;
-          throw readCause;
         }
-        const owner = Number(text);
-        if (owner && alive(owner)) throw new EngineRunningError(`An engine is already running for this home (pid ${owner}).`);
-        rmSync(file, { force: true });
       }
     }
   } finally {
@@ -417,7 +441,24 @@ function acquireLock(file: string): () => void {
   throw new EngineRunningError("Could not take the engine lock.");
 }
 
+function readLockOwner(file: string): number | "missing" | undefined {
+  let text: string;
+  try {
+    text = readFileSync(file, "utf8").trim();
+  } catch (cause) {
+    if ((cause as NodeJS.ErrnoException).code === "ENOENT") return "missing";
+    throw cause;
+  }
+  const owner = Number(text);
+  return Number.isInteger(owner) && owner > 0 ? owner : undefined;
+}
+
+function sleepMs(ms: number): void {
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+}
+
 function alive(pid: number): boolean {
+  if (!Number.isInteger(pid) || pid <= 0) return false;
   try {
     process.kill(pid, 0);
     return true;

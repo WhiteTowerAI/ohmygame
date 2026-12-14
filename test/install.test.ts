@@ -195,6 +195,55 @@ describe.skipIf(process.platform === "win32").each(shells)("install.sh in %s", (
     expect(install()).toMatchObject({ code: 1, stderr: `omg install: No ${name}.tar.gz in ${downloads}.\n` });
     expect(existsSync(path.join(home, ".local"))).toBe(false);
   });
+
+  test("fails over cleanly from mirror to GitHub with curl timeouts and consistent source pairing", () => {
+    // Mirror serves a newer version file (2.0.0) but fails on the archive; GitHub serves complete 1.1.0 with uppercase SHA-256.
+    const mirrorDir = path.join(temp, "mirror");
+    const githubDir = path.join(temp, "github");
+    mkdirSync(mirrorDir);
+    mkdirSync(githubDir);
+    makeMacPackage("1.1.0");
+    for (const file of [`omg-darwin-${arch}.version`, `OhMyGame-1.1.0-${arch}.app.tar.gz`, `OhMyGame-1.1.0-${arch}.app.tar.gz.sha256`]) {
+      copyFileSync(path.join(downloads, file), path.join(githubDir, file));
+    }
+    const ghSha = path.join(githubDir, `OhMyGame-1.1.0-${arch}.app.tar.gz.sha256`);
+    writeFileSync(ghSha, readFileSync(ghSha, "utf8").toUpperCase());
+    writeFileSync(path.join(mirrorDir, `omg-darwin-${arch}.version`), "2.0.0\n");
+
+    const curlArgsLog = path.join(temp, "curl-args.log");
+    writeFileSync(
+      path.join(temp, "curl"),
+      `#!/bin/sh
+echo "$*" >> "${curlArgsLog}"
+url=""
+out=""
+while [ $# -gt 0 ]; do
+  case "$1" in
+    -o) out="$2"; shift 2 ;;
+    http://*|https://*) url="$1"; shift ;;
+    *) shift ;;
+  esac
+done
+file=$(basename "$url")
+case "$url" in
+  https://updates.ohmygame.ai/*) [ -f "${mirrorDir}/$file" ] && cp "${mirrorDir}/$file" "$out" || exit 22 ;;
+  https://github.com/*) [ -f "${githubDir}/$file" ] && cp "${githubDir}/$file" "$out" || exit 22 ;;
+  *) exit 22 ;;
+esac
+`,
+      { mode: 0o755 },
+    );
+    writeFileSync(path.join(temp, "uname"), `#!/bin/sh\ncase "$1" in -s) echo Darwin ;; *) /usr/bin/uname "$@" ;; esac\n`, { mode: 0o755 });
+    const result = spawnSync(shell, [script], {
+      encoding: "utf8",
+      env: { HOME: home, PATH: `${temp}:/usr/bin:/bin`, SHELL: "/bin/zsh", TMPDIR: temp },
+    });
+    expect(result).toMatchObject({ status: 0, stdout: expect.stringContaining("trying GitHub") });
+    expect(result.stdout).toContain("Installed omg 1.1.0");
+    const curlCalls = readFileSync(curlArgsLog, "utf8");
+    expect(curlCalls).toContain("--connect-timeout 15");
+    expect(curlCalls).toContain("--speed-time 30");
+  });
 });
 
 describe.runIf(process.platform === "win32")("install.ps1", () => {
@@ -250,6 +299,16 @@ describe.runIf(process.platform === "win32")("install.ps1", () => {
     expect(install("-Uninstall")).toMatchObject({ status: 0, stdout: expect.stringContaining("Removed omg.") });
     expect(existsSync(old)).toBe(false);
     expect(existsSync(path.join(temp, "Programs", "OhMyGame.lnk"))).toBe(false);
+  }, 120_000);
+
+  test("falls back to x64 package on Windows ARM64 when no arm64 package is present", () => {
+    pack();
+    const result = spawnSync("powershell", ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", path.resolve(import.meta.dirname, "../install.ps1")], {
+      cwd: temp,
+      encoding: "utf8",
+      env: { ...process.env, PROCESSOR_ARCHITECTURE: "ARM64", OMG_DOWNLOAD_URL: downloads, OMG_INSTALL_DIR: "./omg/", OMG_KEEP_PATH: "1", OMG_HOME: path.join(home, ".ohmygame"), OMG_START_MENU: path.join(temp, "Programs") },
+    });
+    expect(result).toMatchObject({ status: 0, stdout: expect.stringContaining("omg-win32-x64") });
   }, 120_000);
 });
 
