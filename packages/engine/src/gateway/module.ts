@@ -261,10 +261,24 @@ export function parseRetryAfterMs(header: string | null | undefined): number | u
 
 const isTimeoutError = (cause: unknown): boolean => cause instanceof Error && cause.name === "TimeoutError";
 
-function retryAfterHint(retryAfter: string | null | undefined): string {
+export function retryAfterHint(retryAfter: string | null | undefined): string {
   const ms = parseRetryAfterMs(retryAfter);
   if (ms === undefined || ms <= 0) return "";
   return ` Try again in ${Math.max(1, Math.ceil(ms / 1000))}s.`;
+}
+
+function rateLimitError(response: Response, body: { error?: { message?: string } | string; message?: string } | undefined, subject = "requests"): EngineError {
+  const msg = cloudErrorMessage(body);
+  return new EngineError("unavailable", `OhMyGame's cloud is rate-limiting ${subject}${msg ? ` (${msg})` : ""}.${retryAfterHint(response.headers.get("retry-after"))}`, { retryable: true });
+}
+
+function fetchFailure(cause: unknown, signal: AbortSignal | undefined, target: string): EngineError {
+  if (cause instanceof EngineError) return cause;
+  if (signal?.aborted) {
+    if (isTimeoutError(signal.reason) || isTimeoutError(cause)) return new EngineError("unavailable", `${target} took too long to answer.`, { retryable: true });
+    return new EngineError("cancelled", "Cancelled.");
+  }
+  return new EngineError("unavailable", `Couldn't reach ${target} (${cause instanceof Error ? cause.message : String(cause)}).`, { retryable: true });
 }
 
 /** What a refusal from the relay says to people: subscription required, model unavailable, quota exhausted, rate limited, or the relay's own words. */
@@ -463,10 +477,7 @@ export class Gateway {
     }
     const body = (await response.json().catch(() => undefined)) as { data?: { base_url?: unknown; api_key?: unknown; dashboard_url?: unknown }; error?: { message?: string } | string; message?: string } | undefined;
     if (response.status === 401) throw new EngineError("auth_required", "OhMyGame's cloud didn't take the sign-in.", { next: "omg account login" });
-    if (response.status === 429) {
-      const msg = cloudErrorMessage(body);
-      throw new EngineError("unavailable", `OhMyGame's cloud is rate-limiting requests${msg ? ` (${msg})` : ""}.${retryAfterHint(response.headers.get("retry-after"))}`, { retryable: true });
-    }
+    if (response.status === 429) throw rateLimitError(response, body);
     if (!response.ok) {
       const msg = cloudErrorMessage(body);
       throw new EngineError("unavailable", `OhMyGame's cloud couldn't give a key for its models (${response.status}${msg ? `: ${msg}` : ""}).`, { retryable: true });
@@ -507,8 +518,7 @@ export class Gateway {
       }
       return response;
     } catch (cause) {
-      if (cause instanceof EngineError || signal?.aborted) throw cause;
-      throw new EngineError("unavailable", `Couldn't reach OhMyGame's model relay (${cause instanceof Error ? cause.message : String(cause)}).`);
+      throw fetchFailure(cause, signal, "OhMyGame's model relay");
     }
   }
 
@@ -518,11 +528,7 @@ export class Gateway {
     try {
       return await this.#fetch(`${cloud}${rest}`, { ...init, ...(signal ? { signal } : {}) });
     } catch (cause) {
-      if (signal?.aborted) {
-        if (isTimeoutError(signal.reason) || isTimeoutError(cause)) throw new EngineError("unavailable", "OhMyGame's cloud took too long to answer.", { retryable: true });
-        throw new EngineError("cancelled", "Cancelled.");
-      }
-      throw new EngineError("unavailable", `Couldn't reach OhMyGame's cloud (${cause instanceof Error ? cause.message : String(cause)}).`, { retryable: true });
+      throw fetchFailure(cause, signal, "OhMyGame's cloud");
     }
   }
 
@@ -533,12 +539,7 @@ export class Gateway {
     try {
       return await fetchWithTokenRetry(this.#account, send, { signal });
     } catch (cause) {
-      if (cause instanceof EngineError) throw cause;
-      if (signal?.aborted) {
-        if (isTimeoutError(signal.reason) || isTimeoutError(cause)) throw new EngineError("unavailable", "OhMyGame's cloud took too long to answer.", { retryable: true });
-        throw new EngineError("cancelled", "Cancelled.");
-      }
-      throw new EngineError("unavailable", `Couldn't reach OhMyGame's cloud (${cause instanceof Error ? cause.message : String(cause)}).`, { retryable: true });
+      throw fetchFailure(cause, signal, "OhMyGame's cloud");
     }
   }
 
@@ -562,10 +563,7 @@ export class Gateway {
     const body = (await response.json().catch(() => undefined)) as { data?: AccountSubscription; error?: { message?: string } | string; message?: string } | undefined;
     if (response.status === 401) throw new EngineError("auth_required", "OhMyGame's cloud didn't take the sign-in.", { next: "omg account login" });
     if (response.status === 404) throw new EngineError("not_found", "This OhMyGame cloud does not expose subscription status.");
-    if (response.status === 429) {
-      const msg = cloudErrorMessage(body);
-      throw new EngineError("unavailable", `OhMyGame's cloud is rate-limiting requests${msg ? ` (${msg})` : ""}.${retryAfterHint(response.headers.get("retry-after"))}`, { retryable: true });
-    }
+    if (response.status === 429) throw rateLimitError(response, body);
     if (!response.ok || !body?.data) {
       const msg = cloudErrorMessage(body);
       throw new EngineError("unavailable", `OhMyGame's cloud couldn't read subscription status (${response.status}${msg ? `: ${msg}` : ""}).`, { retryable: true });
@@ -601,10 +599,7 @@ export class Gateway {
       const msg = cloudErrorMessage(body);
       throw new EngineError("failed", msg ? `${msg.replace(/\.$/, "")}. Manage your plan at ${billingUrl}.` : `Your OhMyGame quota is unavailable. Manage your plan at ${billingUrl}.`, { next: billingUrl, retryable: false });
     }
-    if (response.status === 429) {
-      const msg = cloudErrorMessage(body);
-      throw new EngineError("unavailable", `OhMyGame's cloud is rate-limiting quota requests${msg ? ` (${msg})` : ""}.${retryAfterHint(response.headers.get("retry-after"))}`, { retryable: true });
-    }
+    if (response.status === 429) throw rateLimitError(response, body, "quota requests");
     if (!response.ok || !Array.isArray(body?.quotas)) {
       const msg = cloudErrorMessage(body);
       throw new EngineError(response.status >= 500 ? "unavailable" : "failed", `OhMyGame's cloud couldn't read quotas (${response.status}${msg ? `: ${msg}` : ""}).`, { retryable: response.status >= 500 });
@@ -627,6 +622,7 @@ export class Gateway {
     const response = await this.cloudPublic("/api/billing/plans", {}, signal);
     const body = (await response.json().catch(() => undefined)) as { data?: AccountPlan[]; error?: { message?: string } | string; message?: string } | undefined;
     if (response.status === 404) throw new EngineError("not_found", "This OhMyGame cloud does not expose subscription plans.");
+    if (response.status === 429) throw rateLimitError(response, body);
     if (!response.ok || !Array.isArray(body?.data)) {
       const msg = cloudErrorMessage(body);
       throw new EngineError("unavailable", `OhMyGame's cloud couldn't list plans (${response.status}${msg ? `: ${msg}` : ""}).`, { retryable: true });
@@ -640,7 +636,7 @@ export class Gateway {
     const msg = cloudErrorMessage(body);
     if (response.status === 401) throw new EngineError("auth_required", "OhMyGame's cloud didn't take the sign-in.", { next: "omg account login" });
     if (response.status === 400) throw new EngineError("invalid_input", msg ?? copy.badRequest);
-    if (response.status === 429) throw new EngineError("unavailable", `OhMyGame's cloud is rate-limiting requests${msg ? ` (${msg})` : ""}.${retryAfterHint(response.headers.get("retry-after"))}`, { retryable: true });
+    if (response.status === 429) throw rateLimitError(response, body);
     if (response.status === 503) throw new EngineError("unavailable", msg ?? copy.unavailable, { retryable: true });
     if (!response.ok) throw new EngineError("unavailable", `OhMyGame's cloud couldn't ${copy.fallback} (${response.status}${msg ? `: ${msg}` : ""}).`, { retryable: true });
     return stripePaymentUrl(body?.data?.url);
@@ -823,7 +819,7 @@ export class Gateway {
     const generation = this.#generation;
     const key = `${credential.cloud}\0${credential.user}\0${credential.apiKey}`;
     if (this.#models && this.#models.for === key && Date.now() - this.#models.at < this.#models.ttl) return this.#models.models;
-    if (!this.#modelsStale) {
+    if (!this.#models && !this.#modelsStale) {
       const stored = readStoredRelayModels(this.#home);
       if (stored && stored.user === credential.user && stored.cloud === credential.cloud && typeof stored.syncedAt === "number" && Date.now() - stored.syncedAt < PERSISTED_MODELS_TTL_MS) {
         this.#models = { at: stored.syncedAt, ttl: PERSISTED_MODELS_TTL_MS, for: key, models: stored.models };
@@ -1093,10 +1089,7 @@ export function gatewayEntries(gateway: Gateway, engineUrl: () => string, option
             }
           | undefined;
         if (response.status === 401) throw new EngineError("auth_required", "OhMyGame's cloud didn't take the sign-in.", { next: "omg account login" });
-        if (response.status === 429) {
-          const msg = cloudErrorMessage(body);
-          throw new EngineError("unavailable", `OhMyGame's cloud is rate-limiting usage requests${msg ? ` (${msg})` : ""}.${retryAfterHint(response.headers.get("retry-after"))}`, { retryable: true });
-        }
+        if (response.status === 429) throw rateLimitError(response, body, "usage requests");
         if (!response.ok || !body?.data?.summary) {
           const msg = cloudErrorMessage(body);
           throw new EngineError("unavailable", `OhMyGame's cloud couldn't say the usage (${response.status}${msg ? `: ${msg}` : ""}).`);

@@ -5,12 +5,13 @@
 import { createHash, randomUUID } from "node:crypto";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
+import { setTimeout as sleep } from "node:timers/promises";
 import { Type } from "typebox";
 import type { EntryCatalog } from "../core/catalog.ts";
 import { defineEntry, type Entry } from "../core/entry.ts";
 import { EngineError } from "../core/errors.ts";
 import { readStored, writeStored } from "../core/stored.ts";
-import { type CloudQuota, type Gateway, isImageModel, OHMYGAME_MEDIA_FILE, parseRetryAfterMs, relayError } from "../gateway/module.ts";
+import { type CloudQuota, type Gateway, isImageModel, OHMYGAME_MEDIA_FILE, parseRetryAfterMs, relayError, retryAfterHint } from "../gateway/module.ts";
 import { netFetch } from "../core/network.ts";
 import { projectRoot } from "../project/module.ts";
 import { pictureType } from "./codex-image.ts";
@@ -53,22 +54,6 @@ class RetryableCloudError extends EngineError {
 const stamp = () => new Date().toLocaleDateString("sv-SE");
 const hash = (bytes: Buffer) => createHash("sha256").update(bytes).digest("hex").slice(0, 10);
 
-function sleepWithSignal(ms: number, signal: AbortSignal): Promise<void> {
-  if (signal.aborted) return Promise.reject(signal.reason);
-  if (ms <= 0) return Promise.resolve();
-  return new Promise((resolve, reject) => {
-    const onAbort = () => {
-      clearTimeout(timer);
-      reject(signal.reason);
-    };
-    const timer = setTimeout(() => {
-      signal.removeEventListener("abort", onAbort);
-      resolve();
-    }, ms);
-    signal.addEventListener("abort", onAbort, { once: true });
-  });
-}
-
 async function cloudJson<T>(gateway: Gateway, rest: string, init: RequestInit = {}, signal?: AbortSignal): Promise<T> {
   const response = await gateway.cloud(rest, init, signal);
   const body = (await response.json().catch(() => undefined)) as { message?: unknown; error?: { message?: unknown } } | undefined;
@@ -82,9 +67,11 @@ async function cloudJson<T>(gateway: Gateway, rest: string, init: RequestInit = 
     }
     if (response.status === 429) {
       if (/quota.*exhausted|daily.*limit/i.test(said)) throw new EngineError("failed", said, { retryable: false });
-      const retryAfterMs = parseRetryAfterMs(response.headers.get("retry-after"));
-      const waitHint = retryAfterMs !== undefined && retryAfterMs > 0 ? ` Try again in ${Math.max(1, Math.ceil(retryAfterMs / 1000))}s.` : "";
-      throw new RetryableCloudError(`OhMyGame's free 3D is rate-limiting requests${said ? ` (${said})` : ""}.${waitHint}`, retryAfterMs);
+      const retryAfter = response.headers.get("retry-after");
+      throw new RetryableCloudError(
+        `OhMyGame's free 3D is rate-limiting requests${said ? ` (${said})` : ""}.${retryAfterHint(retryAfter)}`,
+        parseRetryAfterMs(retryAfter),
+      );
     }
     throw new EngineError(response.status >= 500 ? "unavailable" : "failed", `OhMyGame's free 3D refused it (${response.status}${said ? `: ${said}` : ""}).`);
   }
@@ -240,22 +227,25 @@ function threeDEntry(gateway: Gateway, models: CloudModel[]): Entry {
       context.progress(`${model.name} is starting`);
       let job: CloudJob;
       try {
-        job = await create();
-      } catch (cause) {
-        if (signal.aborted || (cause instanceof EngineError && cause.code !== "unavailable")) {
-          gateway.clearQuotas();
-          throw cause;
+        try {
+          job = await create();
+        } catch (cause) {
+          if (signal.aborted || (cause instanceof EngineError && cause.code !== "unavailable")) throw cause;
+          if (cause instanceof RetryableCloudError && cause.retryAfterMs) {
+            await sleep(Math.max(0, Math.min(60_000, cause.retryAfterMs)), undefined, { signal });
+          }
+          job = await create();
         }
-        job = await create();
+      } finally {
+        // Invalidate cached quota after attempting job submission so subsequent checks reflect any consumed credit.
+        gateway.clearQuotas();
       }
-      // Invalidate cached quota immediately after submitting a job so subsequent checks reflect the consumed credit.
-      gateway.clearQuotas();
       const started = Date.now();
       let consecutiveErrors = 0;
       let nextDelayMs = Math.max(1_000, Math.min(60_000, job.pollAfterMs ?? 5_000));
       while (job.status === "queued" || job.status === "running") {
         context.progress(`${model.name} is ${job.status === "queued" ? "waiting its turn" : "making it"} (${Math.round((Date.now() - started) / 1000)} s)`);
-        await sleepWithSignal(nextDelayMs, signal);
+        await sleep(nextDelayMs, undefined, { signal });
         try {
           job = await cloudJson<CloudJob>(gateway, `/v1/cloud/jobs/${encodeURIComponent(job.id)}`, {}, signal);
           consecutiveErrors = 0;
@@ -274,7 +264,7 @@ function threeDEntry(gateway: Gateway, models: CloudModel[]): Entry {
       if (response.status === 429 || response.status >= 500) {
         const retryMs = parseRetryAfterMs(response.headers.get("retry-after")) ?? 1_000;
         await response.body?.cancel().catch(() => {});
-        await sleepWithSignal(Math.max(0, Math.min(60_000, retryMs)), signal);
+        await sleep(Math.max(0, Math.min(60_000, retryMs)), undefined, { signal });
         response = await gateway.cloud(`/v1/cloud/jobs/${encodeURIComponent(job.id)}/result`, {}, signal);
       }
       if (!response.ok) throw new EngineError(response.status === 429 || response.status >= 500 ? "unavailable" : "failed", `Couldn't download the model (${response.status}).`);
@@ -308,21 +298,26 @@ function readStoredMedia(home: string): StoredMedia | undefined {
   }).value;
 }
 
+const lastSyncedGeneration = new WeakMap<Gateway, number>();
+
 /**
  * Puts OhMyGame's media entries in the catalog for the account signed in now, with the models it has: the relay's
  * image models, the cloud's free 3D models with quota left to use. Signed out, or nothing to offer: none. Preserves
- * existing catalog entries across transient errors, and ignores stale completions after sign-out or account switch.
+ * existing catalog entries across transient errors for the same gateway generation, and ignores stale completions
+ * after sign-out or account switch.
  */
 export async function syncOhMyGameMedia(catalog: EntryCatalog, gateway: Gateway, signal?: AbortSignal): Promise<string[]> {
   if (!gateway.signedIn()) {
+    lastSyncedGeneration.delete(gateway);
     catalog.replaceGroup(GROUP, []);
     return [];
   }
   const generation = gateway.generation();
   const user = gateway.userId();
   const cloud = gateway.cloudUrl();
-  const existingImage = catalog.get("ohmygame_image");
-  const existingThreeD = catalog.get("ohmygame_3d");
+  const sameGeneration = lastSyncedGeneration.get(gateway) === generation;
+  const existingImage = sameGeneration ? catalog.get("ohmygame_image") : undefined;
+  const existingThreeD = sameGeneration ? catalog.get("ohmygame_3d") : undefined;
 
   const cachedMedia =
     !gateway.mediaStale() && user && cloud
@@ -364,5 +359,6 @@ export async function syncOhMyGameMedia(catalog: EntryCatalog, gateway: Gateway,
   const entries = [...(nextImage ? [nextImage] : []), ...(nextThreeD ? [nextThreeD] : [])];
   const problems = catalog.replaceGroup(GROUP, entries);
   if (problems.length) throw new Error(problems.join("; "));
+  lastSyncedGeneration.set(gateway, generation);
   return entries.map((entry) => entry.descriptor.name);
 }

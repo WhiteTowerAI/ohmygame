@@ -630,7 +630,7 @@ function SubscriptionAndUsage({ onDashboardUrl }: { onDashboardUrl: (url: string
       const returnedFromBilling = billingOpenedAtRef.current > 0 && now - billingOpenedAtRef.current >= BILLING_RETURN_MIN_MS;
       if (!returnedFromBilling && now - lastLoadAtRef.current < FOCUS_COOLDOWN_MS) return;
       if (returnedFromBilling) billingOpenedAtRef.current = 0;
-      refreshAll(false, { preservePages: pageRef.current > 1 });
+      refreshAll(returnedFromBilling, { preservePages: pageRef.current > 1 });
     };
     addEventListener("focus", onFocus);
     return () => removeEventListener("focus", onFocus);
@@ -650,13 +650,15 @@ function SubscriptionAndUsage({ onDashboardUrl }: { onDashboardUrl: (url: string
       setActivationTimedOut(false);
       return;
     }
+    if (activationTimedOut) return;
     let cancelled = false;
+    let inFlight = false;
     let attempts = 0;
     const startedAt = Date.now();
     let timer: ReturnType<typeof setTimeout> | undefined;
 
     const schedule = () => {
-      if (cancelled || document.hidden) return;
+      if (cancelled || document.hidden || inFlight || timer !== undefined) return;
       if (attempts >= ACTIVATION_MAX_ATTEMPTS || Date.now() - startedAt >= ACTIVATION_MAX_DURATION_MS) {
         setActivationTimedOut(true);
         return;
@@ -666,7 +668,12 @@ function SubscriptionAndUsage({ onDashboardUrl }: { onDashboardUrl: (url: string
         timer = undefined;
         if (cancelled || document.hidden) return;
         attempts += 1;
-        await loadSubscription(false);
+        inFlight = true;
+        try {
+          await loadSubscription(false);
+        } finally {
+          inFlight = false;
+        }
         schedule();
       }, delay);
     };
@@ -677,7 +684,7 @@ function SubscriptionAndUsage({ onDashboardUrl }: { onDashboardUrl: (url: string
           clearTimeout(timer);
           timer = undefined;
         }
-      } else if (timer === undefined) {
+      } else {
         schedule();
       }
     };
@@ -689,7 +696,7 @@ function SubscriptionAndUsage({ onDashboardUrl }: { onDashboardUrl: (url: string
       if (timer !== undefined) clearTimeout(timer);
       document.removeEventListener("visibilitychange", onVisibility);
     };
-  }, [activating, loadSubscription]);
+  }, [activating, activationTimedOut, loadSubscription]);
 
   const markBillingOpened = useCallback(() => {
     billingOpenedAtRef.current = Date.now();
