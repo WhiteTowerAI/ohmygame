@@ -173,6 +173,17 @@ describe("before the engine runs", () => {
       expect(await runAsync({ home: other, cwd: moon, env }, ["share", "edit", "--title", "Moon Base", "--description", " Hop between craters. ", "--yes"])).toMatchObject({ code: 0, stdout: '"Moon Base" is updated in the community: https://ohmygame.example/g/moon-base' });
       expect([...cloud.games.values()].map((game) => [game.title, game.description, game.deployments.length])).toEqual([["Moon Base", "Hop between craters.", 1]]);
       expect(JSON.parse(readFileSync(path.join(moon, ".ohmygame", "share.json"), "utf8"))).toMatchObject({ title: "Moon Base", description: "Hop between craters." });
+      // Another project can take over publishing an existing cloud game with --game, and rename --game works from anywhere.
+      const moonGameId = [...cloud.games.keys()][0]!;
+      const moonCopy = path.join(other, "moon-copy");
+      mkdirSync(moonCopy);
+      writeFileSync(path.join(moonCopy, "index.html"), "<title>Moon Copy</title>");
+      writeFileSync(path.join(moonCopy, "ohmygame.json"), "{}");
+      expect(await runAsync({ home: other, cwd: moonCopy, env }, ["share", "publish", "--game", moonGameId])).toMatchObject({ code: 7, stdout: expect.stringContaining('Shares a new version of "Moon Base" as Pat Example, at https://ohmygame.example/g/moon-base.') });
+      expect(await runAsync({ home: other, cwd: moonCopy, env }, ["share", "publish", "--game", moonGameId, "--yes"])).toMatchObject({ code: 0, stdout: 'Shared a new version of "Moon Base" in OhMyGame\'s community: https://ohmygame.example/g/moon-base' });
+      expect(cloud.games.get(moonGameId)!.deployments).toHaveLength(2);
+      expect(JSON.parse(readFileSync(path.join(moonCopy, ".ohmygame", "share.json"), "utf8"))).toMatchObject({ gameId: moonGameId, title: "Moon Base" });
+      expect(await runAsync({ home: other, env }, ["share", "rename", "moon-outpost", "--game", moonGameId, "--yes"])).toMatchObject({ code: 0, stdout: '"Moon Base" is now at https://ohmygame.example/g/moon-outpost' });
       // Account display-name rename persists in the engine's session, accepts emoji ZWJ, and rejects reserved names; usage includes daily free quotas.
       expect(await runAsync({ home: other, env }, ["account", "rename", "Captain Pat 🧑‍🚀"])).toMatchObject({ code: 0, stdout: "Display name updated to Captain Pat 🧑‍🚀." });
       expect(JSON.parse((await runAsync({ home: other, env }, ["account", "status", "--json"])).stdout).result.data.user).toMatchObject({ id: FAKE_USER.id, name: "Captain Pat 🧑‍🚀" });

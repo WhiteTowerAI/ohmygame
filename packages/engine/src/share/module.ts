@@ -115,32 +115,49 @@ export function shareModule(options: { fetch?: typeof fetch } = {}): EngineModul
     };
     const cloudFailure = (cause: unknown) => (cause instanceof CloudError ? cause.toEngineError() : cause);
     const save = (root: string, state: Shared) => writeStoredAsync(stateFile(root), state);
+    const existingGame = async (gameId: string, signal: AbortSignal | undefined): Promise<CloudGame> => {
+      let existing: CloudGame | undefined;
+      try {
+        existing = await cloud.game(gameId, signal);
+      } catch (cause) {
+        throw cloudFailure(cause);
+      }
+      if (!existing) throw new EngineError("not_found", `You have no shared game ${gameId}.`, { next: "omg share list" });
+      return existing;
+    };
 
     /** What `share` would upload, for its preview. */
-    const preview = async (cwd: string | undefined, about: About = {}) => {
+    const preview = async (cwd: string | undefined, about: About = {}, gameId?: string, signal?: AbortSignal) => {
       const root = await projectRoot(cwd ?? process.cwd());
       const { url, user } = cloud.ready();
       const contents = await gameContents(root, await webBuildOf(home, catalog, root));
       const before = await earlier(root, user.id, url);
-      const title = about.title ?? before?.title ?? (await gameTitle(root));
-      const description = about.description ?? before?.description ?? "";
+      const existing = gameId ? await existingGame(gameId, signal) : undefined;
+      const sameBefore = existing ? (before?.gameId === existing.id ? before : undefined) : before;
+      const targetUrl = existing ? (existing.pageUrl ?? existing.playUrl) : before?.url;
+      const targetId = existing?.id ?? before?.gameId;
+      const targetName = existing?.name ?? before?.name;
+      const title = about.title ?? existing?.title ?? before?.title ?? (await gameTitle(root));
+      const description = about.description ?? existing?.description ?? before?.description ?? "";
       const cover = await shareCover(root);
       const coverLine = cover ? `Cover: ${path.relative(root, cover).split(path.sep).join("/")}` : "No cover: choose a picture in the project's assets, or playtest once (omg play).";
       const rooms = localMultiplayer(await readFile(path.join(contents.folder, "manifest.json"), "utf8").then((text) => JSON.parse(text) as unknown, () => undefined));
       const roomsLine = rooms ? [`Rooms for up to ${rooms.maxClients} players go online with it, on OhMyGame's game service.`] : [];
-      const head = before
-        ? `Shares a new version of "${title}" as ${who(user)}, at ${before.url}.`
+      const head = targetUrl
+        ? `Shares a new version of "${title}" as ${who(user)}, at ${targetUrl}.`
         : `Shares "${title}" as ${who(user)} in OhMyGame's community: anyone can find it and play it.`;
       return {
         text: [head, coverLine, ...roomsLine, describeContents(contents, root)].join("\n"),
-        data: { title, description, ...(before?.name ? { name: before.name } : {}), ...(before ? { sharedAt: before.sharedAt } : {}), ...(cover ? { coverFrom: (await chosenCover(root)) ? "chosen" : "playtest" } : {}), ...(rooms ? { multiplayer: { mode: rooms.mode, maxClients: rooms.maxClients } } : {}), ...(cover ? { cover: path.relative(root, cover).split(path.sep).join("/") } : {}), ...(before ? { url: before.url, gameId: before.gameId } : {}), source: contents.source, files: contents.files, bytes: contents.bytes, ...(contents.build ? { build: contents.build } : {}) },
+        data: { title, description, ...(targetName ? { name: targetName } : {}), ...(sameBefore ? { sharedAt: sameBefore.sharedAt } : {}), ...(cover ? { coverFrom: (await chosenCover(root)) ? "chosen" : "playtest" } : {}), ...(rooms ? { multiplayer: { mode: rooms.mode, maxClients: rooms.maxClients } } : {}), ...(cover ? { cover: path.relative(root, cover).split(path.sep).join("/") } : {}), ...(targetUrl && targetId ? { url: targetUrl, gameId: targetId } : {}), source: contents.source, files: contents.files, bytes: contents.bytes, ...(contents.build ? { build: contents.build } : {}) },
       };
     };
 
     /** Builds, packs and uploads the game as a new version, making the game first if needed, and lists it. */
-    const upload = async (cwd: string | undefined, context: CallContext, about: About = {}) => {
+    const upload = async (cwd: string | undefined, context: CallContext, about: About = {}, gameId?: string) => {
       const root = await projectRoot(cwd ?? process.cwd());
       const { url: cloudUrl, user } = cloud.ready();
+      const before = await earlier(root, user.id, cloudUrl);
+      const target = gameId ? await existingGame(gameId, context.signal) : undefined;
       const web = await ensureWebBuild(home, catalog, root, context);
       let contents = await gameContents(root, web);
       if (contents.build && !web) {
@@ -151,8 +168,8 @@ export function shareModule(options: { fetch?: typeof fetch } = {}): EngineModul
       const temporary = await mkdtemp(path.join(os.tmpdir(), "omg-share-"));
       let made: string | undefined;
       try {
-        const before = await earlier(root, user.id, cloudUrl);
-        let game = before ? await cloud.game(before.gameId, context.signal) : undefined;
+        let game = target ?? (before ? await cloud.game(before.gameId, context.signal) : undefined);
+        const sameBefore = before && game && before.gameId === game.id ? before : undefined;
         const again = !!game;
         const make = async () => cloud.createGame(about.title ?? (await gameTitle(root)), about.description ?? "", context.signal);
         // A game with the SDK's manifest names itself in it, so the game is made before it is packed.
@@ -183,7 +200,7 @@ export function shareModule(options: { fetch?: typeof fetch } = {}): EngineModul
         if (again && (about.title !== undefined || about.description !== undefined)) {
           shared = await cloud.updateGame(
             shared.id,
-            { title: about.title ?? shared.title, description: about.description ?? shared.description ?? game.description ?? before?.description ?? "" },
+            { title: about.title ?? shared.title, description: about.description ?? shared.description ?? game.description ?? sameBefore?.description ?? "" },
             context.signal,
           );
         }
@@ -192,10 +209,19 @@ export function shareModule(options: { fetch?: typeof fetch } = {}): EngineModul
         await cloud.setListing(shared.id, "listed", context.signal);
         made = undefined;
         const link = shared.pageUrl ?? shared.playUrl;
-        const description = shared.description ?? game.description ?? about.description ?? before?.description ?? "";
+        const description = shared.description ?? game.description ?? about.description ?? sameBefore?.description ?? "";
         const name = shared.name ?? game.name;
         const state: Shared = { version: 1, cloud: cloudUrl, publisherId: user.id, gameId: shared.id, title: shared.title, description, ...(name ? { name } : {}), url: link, sharedAt: deployment.publishedAt };
         await save(root, state);
+        if (gameId) {
+          // If another registered project on this computer still pointed at this game, unlink it so this project owns updates now.
+          const resolvedRoot = path.resolve(root);
+          for (const project of await ProjectRegistry.for(home).list()) {
+            if (project.missing || path.resolve(project.root) === resolvedRoot) continue;
+            const linked = await earlier(project.root, user.id, cloudUrl).catch(() => undefined);
+            if (linked?.gameId === shared.id) await rm(stateFile(project.root), { force: true }).catch(() => {});
+          }
+        }
         return { root, state, again, deployment, playUrl: shared.playUrl, files: contents.files.length, bytes: zip.bytes, cover: !!cover };
       } catch (cause) {
         // A game made for this upload that never got listed goes again: the next try starts clean, and nothing stays unlisted.
@@ -249,18 +275,18 @@ export function shareModule(options: { fetch?: typeof fetch } = {}): EngineModul
       return trimmed;
     };
 
-    /** The shared game `share edit` and `unshare` act on: named by its id from anywhere, else this project's. */
-    const sharedTarget = async (game: string | undefined, cwd: string | undefined, signal: AbortSignal | undefined): Promise<{ root?: string; gameId: string; title: string; url: string }> => {
+    /** The shared game `share edit`, `share rename` and `unshare` act on: named by its id from anywhere, else this project's. */
+    const sharedTarget = async (game: string | undefined, cwd: string | undefined, signal: AbortSignal | undefined): Promise<{ root?: string; gameId: string; title: string; url: string; name?: string }> => {
       if (!game) {
         const { root, before } = await sharedGame(cwd);
-        return { root, gameId: before.gameId, title: before.title, url: before.url };
+        return { root, gameId: before.gameId, title: before.title, url: before.url, ...(before.name ? { name: before.name } : {}) };
       }
       const { url, user } = cloud.ready();
       const local = (await sharedProjects(user.id, url)).get(game);
-      if (local) return { root: local.root, gameId: game, title: local.shared.title, url: local.shared.url };
+      if (local) return { root: local.root, gameId: game, title: local.shared.title, url: local.shared.url, ...(local.shared.name ? { name: local.shared.name } : {}) };
       const listed = (await myGames(signal)).find((each) => each.id === game);
       if (!listed) throw new EngineError("not_found", `You have no shared game ${game}.`, { next: "omg share list" });
-      return { gameId: game, title: listed.title, url: listed.pageUrl ?? listed.playUrl };
+      return { gameId: game, title: listed.title, url: listed.pageUrl ?? listed.playUrl, ...(listed.name ? { name: listed.name } : {}) };
     };
 
     /** The game `share edit` changes, and its title and description after: the cloud's now, where the input leaves one out. */
@@ -268,13 +294,7 @@ export function shareModule(options: { fetch?: typeof fetch } = {}): EngineModul
       const asked = aboutOf(input);
       if (asked.title === undefined && asked.description === undefined) throw new EngineError("invalid_input", "Nothing to change: give --title or --description.");
       const target = await sharedTarget(input.game, cwd, signal);
-      let now: CloudGame | undefined;
-      try {
-        now = await cloud.game(target.gameId, signal);
-      } catch (cause) {
-        throw cloudFailure(cause);
-      }
-      if (!now) throw new EngineError("not_found", `You have no shared game ${target.gameId}.`, { next: "omg share list" });
+      const now = await existingGame(target.gameId, signal);
       return { target, about: { title: asked.title ?? now.title, description: asked.description ?? now.description ?? "" } };
     };
 
@@ -287,16 +307,17 @@ export function shareModule(options: { fetch?: typeof fetch } = {}): EngineModul
         command: ["share", "publish"],
         summary: "Share the game in OhMyGame's community, with a link anyone can play",
         description:
-          "Uploads the game to OhMyGame and lists it in the community, where anyone can find and play it; there are no unlisted shares. Sharing again uploads a new version behind the same link. `omg share remove` takes it down. A static game shares its folder; a game with package.json is built first and shares dist/, build/ or out/. Never .ohmygame/, dotfiles, node_modules, ohmygame.json or agent files. Without --yes it lists what would go, without building or uploading.",
+          "Uploads the game to OhMyGame and lists it in the community, where anyone can find and play it; there are no unlisted shares. Sharing again uploads a new version behind the same link; pass --game <id> (from `omg share list`) to update an existing shared game from this project and link it here. `omg share remove` takes it down. A static game shares its folder; a game with package.json is built first and shares dist/, build/ or out/. Never .ohmygame/, dotfiles, node_modules, ohmygame.json or agent files. Without --yes it lists what would go, without building or uploading.",
         risk: "public",
         scope: "project",
         input: Type.Object({
+          game: Type.Optional(Type.String({ minLength: 1, description: "An existing shared game's id to update, as `omg share list` lists it; this project's by default" })),
           title: Type.Optional(Type.String({ minLength: 1, maxLength: 200, description: "Its title in the community; a new game takes the page's <title>, and one shared before keeps its own" })),
           description: Type.Optional(Type.String({ maxLength: 2000, description: "What the community shows under the title; one shared before keeps its own" })),
         }),
-        preview: (input, context) => preview(context.cwd, aboutOf(input)),
+        preview: (input, context) => preview(context.cwd, aboutOf(input), input.game, context.signal),
         async run(input, context) {
-          const uploaded = await upload(context.cwd, context, aboutOf(input));
+          const uploaded = await upload(context.cwd, context, aboutOf(input), input.game);
           return result(uploaded, uploaded.again ? "Shared a new version of" : "Shared");
         },
       }),
@@ -304,34 +325,38 @@ export function shareModule(options: { fetch?: typeof fetch } = {}): EngineModul
         name: "share_name",
         command: ["share", "rename"],
         summary: "Change the end of the shared game's page address",
-        description: `Gives the game this project shared a new page name, <site>/g/<name>. ${PAGE_NAME_RULES} The address it had keeps leading to it until it is renamed again. Without --yes it only checks that the name is free.`,
+        description: `Gives the game this project shared (or the one --game names, from anywhere; \`omg share list\` lists them) a new page name, <site>/g/<name>. ${PAGE_NAME_RULES} The address it had keeps leading to it until it is renamed again. Without --yes it only checks that the name is free.`,
         risk: "public",
         scope: "project",
         positional: ["name"],
-        input: Type.Object({ name: Type.String({ minLength: 1, maxLength: 64, description: "The new name" }) }),
+        input: Type.Object({
+          name: Type.String({ minLength: 1, maxLength: 64, description: "The new name" }),
+          game: Type.Optional(Type.String({ minLength: 1, description: "A shared game's id, as `omg share list` lists it; this project's by default" })),
+        }),
         async preview(input, context) {
-          const { before } = await sharedGame(context.cwd);
+          const target = await sharedTarget(input.game, context.cwd, context.signal);
           const name = input.name.trim().toLowerCase();
-          if (name === before.name) return { text: `"${before.title}" is already at ${before.url}.`, data: { name, url: before.url, available: true } };
+          const current = target.name ?? (await existingGame(target.gameId, context.signal)).name;
+          if (name === current) return { text: `"${target.title}" is already at ${target.url}.`, data: { name, url: target.url, available: true } };
           if (!PAGE_NAME.test(name)) throw new EngineError("invalid_input", PAGE_NAME_RULES);
           let answer: Awaited<ReturnType<Cloud["nameAvailability"]>>;
           try {
-            answer = await cloud.nameAvailability(name, before.gameId, context.signal);
+            answer = await cloud.nameAvailability(name, target.gameId, context.signal);
           } catch (cause) {
             throw cloudFailure(cause);
           }
           if (!answer.available)
             throw new EngineError(answer.reason === "taken" ? "conflict" : "invalid_input", answer.reason === "taken" ? "Another game has this name." : answer.reason === "reserved" ? "This name is reserved." : PAGE_NAME_RULES);
-          const url = pageAt(before.url, before.name, name);
-          return { text: `Moves "${before.title}" to ${url ?? `the page name ${name}`}; ${before.url} keeps leading to it until it is renamed again.`, data: { name, available: true, ...(url ? { url } : {}) } };
+          const url = pageAt(target.url, current, name);
+          return { text: `Moves "${target.title}" to ${url ?? `the page name ${name}`}; ${target.url} keeps leading to it until it is renamed again.`, data: { name, available: true, ...(url ? { url } : {}) } };
         },
         async run(input, context) {
-          const { root, before } = await sharedGame(context.cwd);
+          const target = await sharedTarget(input.game, context.cwd, context.signal);
           const name = input.name.trim().toLowerCase();
           if (!PAGE_NAME.test(name)) throw new EngineError("invalid_input", PAGE_NAME_RULES);
           let game: CloudGame;
           try {
-            game = await cloud.setName(before.gameId, name, context.signal);
+            game = await cloud.setName(target.gameId, name, context.signal);
           } catch (cause) {
             if (cause instanceof CloudError) {
               if (cause.cloudCode === "name_taken") throw new EngineError("conflict", "Another game has this name.");
@@ -340,9 +365,10 @@ export function shareModule(options: { fetch?: typeof fetch } = {}): EngineModul
             }
             throw cloudFailure(cause);
           }
-          const url = game.pageUrl ?? before.url;
-          await save(root, { ...before, name: game.name ?? name, url });
-          return { text: `"${before.title}" is now at ${url}`, links: [url], data: { gameId: before.gameId, name: game.name ?? name, url } };
+          const url = game.pageUrl ?? target.url;
+          const before = target.root ? await readShared(target.root) : undefined;
+          if (target.root && before) await save(target.root, { ...before, name: game.name ?? name, url });
+          return { text: `"${target.title}" is now at ${url}`, links: [url], data: { gameId: target.gameId, name: game.name ?? name, url } };
         },
       }),
       defineEntry({
