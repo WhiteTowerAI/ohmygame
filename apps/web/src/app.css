@@ -2570,7 +2570,10 @@ a.project-row-open {
 
 /* A touch screen has no hover: keep chat actions and history controls visible without colliding with titles. */
 @media (hover: none) {
-  .user-message-actions,
+  .user-message-actions {
+    opacity: 1;
+    pointer-events: auto;
+  }
   .assistant-response-footer button,
   .assistant-response-footer time {
     opacity: 1;
@@ -2637,19 +2640,33 @@ a.project-row-open {
 .canvas-node-trim:hover,
 .canvas-node-open:hover { background: var(--color-hover); color: var(--color-text); }
 
+.canvas-generation-timer {
+  font-variant-numeric: tabular-nums;
+}
+
 .canvas-generation-cancel {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  margin-top: 4px;
-  padding: 4px 10px;
-  border: 1px solid var(--color-border);
-  border-radius: var(--radius-full, 999px);
-  background: var(--color-surface-raised);
-  color: var(--color-text-secondary);
-  font: inherit;
-  font-size: var(--text-xs);
+  position: absolute;
+  top: 10px;
+  right: 10px;
+  display: grid;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  place-items: center;
+  border: 0;
+  border-radius: var(--radius-md);
+  background: transparent;
+  color: var(--color-text-tertiary);
   cursor: pointer;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity var(--duration-reveal) ease, background-color var(--duration-fast) ease, color var(--duration-fast) ease;
+}
+
+.canvas-media-stage:hover .canvas-generation-cancel,
+.canvas-generation-cancel:focus-visible {
+  opacity: 1;
+  pointer-events: auto;
 }
 
 .canvas-generation-cancel:hover:not(:disabled) {
@@ -2658,8 +2675,15 @@ a.project-row-open {
 }
 
 .canvas-generation-cancel:disabled {
-  opacity: 0.6;
+  opacity: 0.5;
   cursor: default;
+}
+
+@media (hover: none) {
+  .canvas-generation-cancel {
+    opacity: 1;
+    pointer-events: auto;
+  }
 }
 
 .canvas-chip.is-off {

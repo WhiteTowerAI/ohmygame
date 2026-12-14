@@ -8,6 +8,7 @@ import { copyText, useCopied } from "./clipboard.ts";
 import { t } from "./i18n.ts";
 import { Check, Copy, ExternalLink, Globe2 } from "./icons.ts";
 import { fileUrl } from "./engine.ts";
+import { blocks, type ListBlock } from "./markdown-blocks.ts";
 import { projectFile } from "./paths.ts";
 import { ContextMenu } from "./ui/index.ts";
 
@@ -30,78 +31,6 @@ function WebLink({ href, children }: { href: string; children: ReactNode }) {
       </a>
     </ContextMenu>
   );
-}
-
-type Block =
-  | { kind: "p"; lines: string[] }
-  | { kind: "h"; lines: string[]; level: number }
-  | { kind: "ul" | "ol"; items: string[] }
-  | { kind: "code"; lang?: string; lines: string[] }
-  | { kind: "quote"; lines: string[] }
-  | { kind: "hr" }
-  | { kind: "table"; headers: string[]; rows: string[][] };
-
-function parseTableRow(line: string): string[] | undefined {
-  const trimmed = line.trim();
-  if (!trimmed.includes("|")) return undefined;
-  const inner = trimmed.replace(/^\|/, "").replace(/\|$/, "");
-  const cells = inner.split("|").map((cell) => cell.trim());
-  return cells.length >= 2 ? cells : undefined;
-}
-
-const isTableDivider = (line: string): boolean => /^\s*\|?(?:\s*:?-{3,}:?\s*\|)+\s*:?-{3,}:?\s*\|?\s*$/.test(line);
-
-function blocks(text: string): Block[] {
-  const list: Block[] = [];
-  let fence: Extract<Block, { kind: "code" }> | undefined;
-  const rawLines = text.split("\n");
-  for (let i = 0; i < rawLines.length; i++) {
-    const line = rawLines[i]!;
-    if (fence) {
-      if (/^\s*```/.test(line)) fence = undefined;
-      else fence.lines.push(line);
-      continue;
-    }
-    const openFence = /^\s*```([\w.+-]*)\s*$/.exec(line);
-    if (openFence) {
-      fence = { kind: "code", ...(openFence[1] ? { lang: openFence[1] } : {}), lines: [] };
-      list.push(fence);
-      continue;
-    }
-    const last = list.at(-1);
-    const bullet = /^\s*[-*•]\s+(.*)$/.exec(line);
-    const numbered = /^\s*\d+[.)]\s+(.*)$/.exec(line);
-    const heading = /^\s*(#{1,6})\s+(.*)$/.exec(line);
-    const quote = /^\s*>\s?(.*)$/.exec(line);
-    const hr = /^\s*(?:[-*_]\s*){3,}$/.test(line);
-    const tableHeaders = i + 1 < rawLines.length && isTableDivider(rawLines[i + 1]!) ? parseTableRow(line) : undefined;
-    if (!line.trim()) list.push({ kind: "p", lines: [] });
-    else if (tableHeaders) {
-      i++;
-      const rows: string[][] = [];
-      while (i + 1 < rawLines.length) {
-        const nextRow = parseTableRow(rawLines[i + 1]!);
-        if (!nextRow) break;
-        rows.push(nextRow);
-        i++;
-      }
-      list.push({ kind: "table", headers: tableHeaders, rows });
-    } else if (hr) list.push({ kind: "hr" });
-    else if (quote) {
-      if (last?.kind === "quote") last.lines.push(quote[1]!);
-      else list.push({ kind: "quote", lines: [quote[1]!] });
-    } else if (bullet || numbered) {
-      const kind = bullet ? "ul" : "ol";
-      const item = (bullet ?? numbered)![1]!;
-      if (last?.kind === kind) last.items.push(item);
-      else list.push({ kind, items: [item] });
-    } else if (heading) list.push({ kind: "h", lines: [heading[2]!], level: heading[1]!.length });
-    // A line under a list item continues it.
-    else if ((last?.kind === "ul" || last?.kind === "ol") && /^\s+\S/.test(line)) last.items[last.items.length - 1] += ` ${line.trim()}`;
-    else if (last?.kind === "p") last.lines.push(line);
-    else list.push({ kind: "p", lines: [line] });
-  }
-  return list.filter((block) => block.kind === "code" || block.kind === "hr" || block.kind === "table" || ("lines" in block ? block.lines.length > 0 : block.items.length > 0));
 }
 
 type Files = { root?: string; baseDir?: string; knownFiles?: ReadonlySet<string>; open?: (file: string) => void };
@@ -262,6 +191,20 @@ const lines = (list: string[], files: Files) =>
     </Fragment>
   ));
 
+function renderList(block: ListBlock, files: Files, key: number): ReactNode {
+  const List = block.kind;
+  return (
+    <List key={key} {...(block.kind === "ol" && block.start !== undefined && block.start !== 1 ? { start: block.start } : {})}>
+      {block.items.map((item, at) => (
+        <li key={at}>
+          {lines(item.lines, files)}
+          {item.children.map((child, childIndex) => renderList(child, files, childIndex))}
+        </li>
+      ))}
+    </List>
+  );
+}
+
 /**
  * `root` and `onFile`: links to the project's files open them; without, they stay text. `baseDir`: folder of the
  * Markdown document inside `root` (e.g. `docs/`) so relative links and images resolve against it. `levels`: headings
@@ -317,16 +260,7 @@ export const Markdown = memo(function Markdown({
             </table>
           </div>
         ) : block.kind === "ul" || block.kind === "ol" ? (
-          (() => {
-            const List = block.kind;
-            return (
-              <List key={index}>
-                {block.items.map((item, at) => (
-                  <li key={at}>{inline(item, files)}</li>
-                ))}
-              </List>
-            );
-          })()
+          renderList(block, files, index)
         ) : block.kind === "h" ? (
           (() => {
             const Heading = levels ? (`h${Math.min(block.level, 3)}` as "h1" | "h2" | "h3") : "h3";

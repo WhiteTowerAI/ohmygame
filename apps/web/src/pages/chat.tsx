@@ -396,10 +396,11 @@ export function useChat(client: EngineClient, root: string, { fresh = false, ini
   // new-game dialog shows it: nothing is loading yet.
   const pickerValue = picker.models?.find((option) => option.agent === agent && option.id === shownModel?.id) ?? (agent ? { agent, id: model ?? "", title: model ?? agentTitle, group: agent, groupName: agentTitle } : undefined);
 
-  // Asked when "/" is typed, once for each agent while the page is open: Skills added later need a reload.
+  // Preloaded in the background for the active ready agent (and re-fetched after Skills/plugin changes) so `/` opens immediately.
   /** The installed plugins with commands, and the Skills on here, for the @ menu: read when it first opens. */
   const [mentions, setMentions] = useState<Mention[] | "loading" | "failed">();
   const mentionsSeq = useRef(0);
+  const commandsSeq = useRef(0);
   useEffect(
     () =>
       onNewEvents((event) => {
@@ -410,6 +411,7 @@ export function useChat(client: EngineClient, root: string, { fresh = false, ini
           (event.type === "skills.changed" && (!target || target === root));
         if (!hitsProject) return;
         mentionsSeq.current += 1;
+        commandsSeq.current += 1;
         setMentions(undefined);
         setCommands({});
       }),
@@ -430,12 +432,22 @@ export function useChat(client: EngineClient, root: string, { fresh = false, ini
   }, [client, mentions]);
   const loadCommands = useCallback(() => {
     if (!agent || commands[agent]) return;
-    setCommands((known) => ({ ...known, [agent]: "loading" }));
-    client.run("chat_commands", { agent }).then(
-      (result) => setCommands((known) => ({ ...known, [agent]: (result.data as { commands: ChatCommand[] }).commands })),
-      () => setCommands((known) => ({ ...known, [agent]: "failed" })),
+    const target = agent;
+    const seq = commandsSeq.current;
+    setCommands((known) => ({ ...known, [target]: "loading" }));
+    client.run("chat_commands", { agent: target }).then(
+      (result) => {
+        if (commandsSeq.current === seq) setCommands((known) => ({ ...known, [target]: (result.data as { commands: ChatCommand[] }).commands }));
+      },
+      () => {
+        if (commandsSeq.current === seq) setCommands((known) => ({ ...known, [target]: "failed" }));
+      },
     );
   }, [client, agent, commands]);
+  const agentReady = Boolean(agent && ready.some((candidate) => candidate.name === agent));
+  useEffect(() => {
+    if (agentReady && !commands[agent!]) loadCommands();
+  }, [agentReady, agent, commands, loadCommands]);
 
   /**
    * `images`: data: URLs; the engine keeps them in the chat's folder. `focus`: the canvas board it is about;

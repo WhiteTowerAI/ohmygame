@@ -637,13 +637,20 @@ export class Chats {
   }
 
   /** The `/` commands `agent` runs in `project`; none when its driver can't say. */
-  commands(agent: string, project: string): Promise<ChatCommand[]> {
+  async commands(agent: string, project: string): Promise<ChatCommand[]> {
     const driver = this.#driver(agent);
-    if (!driver.commands) return Promise.resolve([]);
+    if (!driver.commands) return [];
     const at = key(project, agent);
     const now = Date.now();
     const known = this.#commands.get(at);
     if (known && now - known.at < COMMANDS_TTL_MS) return known.commands;
+    // Reuse commands already reported by a live session for this project + agent (avoids cold-spawning an ACP CLI).
+    for (const chat of this.#chats.values()) {
+      if (chat.project === project && chat.meta.agent === agent && chat.agent && !chat.restart && chat.agent.session.commands) {
+        const live = await chat.agent.session.commands();
+        if (live) return live;
+      }
+    }
     for (const [cachedKey, cached] of this.#commands) {
       if (now - cached.at >= COMMANDS_TTL_MS) this.#commands.delete(cachedKey);
     }

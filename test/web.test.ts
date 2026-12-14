@@ -7,6 +7,7 @@ import path from "node:path";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import { formatTargetPath, pathName, pathParent, previewErrorFile, projectFile, slugOf, within } from "../apps/web/src/paths.ts";
 import { isComposing } from "../apps/web/src/keys.ts";
+import { blocks } from "../apps/web/src/markdown-blocks.ts";
 import { zipFiles } from "../apps/web/src/zip.ts";
 import { EngineClient } from "../packages/client/src/index.ts";
 import { saveCheckpoint, snapshot } from "../packages/engine/src/chat/checkpoints.ts";
@@ -364,6 +365,51 @@ describe("web UI", () => {
     expect(isComposing({ key: "Process", isComposing: false })).toBe(true);
     expect(isComposing({ key: "Escape", keyCode: 229, isComposing: false })).toBe(true);
     expect(isComposing({ key: "Escape", keyCode: 27, isComposing: false })).toBe(false);
+  });
+
+  test("Markdown blocks keep ordered list numbering across nested sub-lists, blank lines, and interruptions", () => {
+    // Ordered list with indented sub-bullets and blank lines stays one continuous <ol> with nested <ul> children.
+    expect(
+      blocks([
+        "1. First item",
+        "   - Sub note A",
+        "   - Sub note B",
+        "",
+        "2. Second item",
+        "   - Sub note C",
+        "3. Third item",
+      ].join("\n")),
+    ).toEqual([
+      {
+        kind: "ol",
+        items: [
+          { lines: ["First item"], children: [{ kind: "ul", items: [{ lines: ["Sub note A"], children: [] }, { lines: ["Sub note B"], children: [] }] }] },
+          { lines: ["Second item"], children: [{ kind: "ul", items: [{ lines: ["Sub note C"], children: [] }] }] },
+          { lines: ["Third item"], children: [] },
+        ],
+      },
+    ]);
+
+    // Unindented bullets or code blocks between numbered items preserve the resumed `start` number instead of resetting to 1.
+    expect(
+      blocks([
+        "1. First",
+        "- Flat note",
+        "2. Second",
+        "",
+        "```js",
+        "ok();",
+        "```",
+        "",
+        "3. Third",
+      ].join("\n")),
+    ).toEqual([
+      { kind: "ol", items: [{ lines: ["First"], children: [] }] },
+      { kind: "ul", items: [{ lines: ["Flat note"], children: [] }] },
+      { kind: "ol", start: 2, items: [{ lines: ["Second"], children: [] }] },
+      { kind: "code", lang: "js", lines: ["ok();"] },
+      { kind: "ol", start: 3, items: [{ lines: ["Third"], children: [] }] },
+    ]);
   });
 
   test("desktop WebKit movement shim restores coalesced movementX/Y without double-counting coalesced children", async () => {

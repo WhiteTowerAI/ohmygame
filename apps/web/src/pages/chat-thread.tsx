@@ -230,18 +230,19 @@ export function Thread({ state, onOpenFile }: { state: ChatState; onOpenFile?: (
           >
             {copied === item.id ? <Check size="sm" /> : <Copy size="sm" />}
           </button>
-          <button
-            type="button"
-            aria-label={t("chat.editMessage")}
-            title={t("chat.edit")}
-            disabled={busy}
-            onClick={() => {
-              setRetrying(undefined);
-              setEditing({ id: item.id, draft: item.text });
-            }}
-          >
-            <Pencil size="sm" />
-          </button>
+          {!busy && (
+            <button
+              type="button"
+              aria-label={t("chat.editMessage")}
+              title={t("chat.edit")}
+              onClick={() => {
+                setRetrying(undefined);
+                setEditing({ id: item.id, draft: item.text });
+              }}
+            >
+              <Pencil size="sm" />
+            </button>
+          )}
         </div>
       )}
       {retrying === item.id && (

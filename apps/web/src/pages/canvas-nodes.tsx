@@ -5,7 +5,7 @@ import { createContext, type CSSProperties, memo, useContext, useEffect, useRef,
 import { fileOfUrl, isLocal, projectClient, useNow } from "../engine.ts";
 import { t } from "../i18n.ts";
 import { isComposing } from "../keys.ts";
-import { ArrowUp, Ban, Box, ChevronDown, ChevronLeft, ChevronRight, ExternalLink, Eye, FileText, Film, Folder, type IconComponent, Image, Maximize, Music2, Package, Pencil, Plus, Scissors, SlidersHorizontal, Star, StarBold, TriangleAlert, Type, X } from "../icons.ts";
+import { ArrowUp, Ban, Box, ChevronDown, ChevronLeft, ChevronRight, ExternalLink, Eye, FileText, Film, Folder, type IconComponent, Image, Maximize, Music2, Package, Pencil, Plus, Scissors, SlidersHorizontal, Star, StarBold, Stop, TriangleAlert, Type, X } from "../icons.ts";
 import { documentTitle } from "./design.tsx";
 import { Dialog, DropdownMenu, FilterChips, IconButton, Input, type MenuEntry, Popover, Spinner, Switch } from "../ui/index.ts";
 import { Markdown } from "../markdown.tsx";
@@ -341,36 +341,46 @@ export const MediaNode = memo(function MediaNode({ data: { node, file, missing, 
         {running && <Generating at={run.at} jobId={!readOnly ? run.jobId : undefined} />}
       </div>
       {mediaHandles}
-      {selected && !multiSelected && !readOnly && <Form node={node} inputs={inputs} running={running} error={run?.status === "failed" ? run.error : undefined} />}
+      {selected && !multiSelected && !readOnly && <Form node={node} inputs={inputs} running={running} jobId={run?.jobId} error={run?.status === "failed" ? run.error : undefined} />}
     </div>
   );
 });
 
-function Generating({ at, jobId }: { at: string; jobId?: string }) {
+function useCancelRun(jobId?: string) {
   const { cancelRun } = useContext(Actions);
   const [cancelling, setCancelling] = useState(false);
+  const cancel = () => {
+    if (!jobId || cancelling) return;
+    setCancelling(true);
+    void cancelRun(jobId).finally(() => setCancelling(false));
+  };
+  return { cancelling, cancel };
+}
+
+function Generating({ at, jobId }: { at: string; jobId?: string }) {
+  const { cancelling, cancel } = useCancelRun(jobId);
   const now = useNow(true);
   const seconds = Math.max(0, Math.round((now - Date.parse(at)) / 1000));
   return (
     <div className="canvas-media-empty canvas-media-generation" role="status">
       <Spinner size={20} />
       <strong>{t("canvas.generating")}</strong>
-      <span>
+      <span className="canvas-generation-timer">
         {Math.floor(seconds / 60)}:{String(seconds % 60).padStart(2, "0")}
       </span>
       {jobId && (
         <button
           type="button"
           className="canvas-generation-cancel nodrag"
+          aria-label={t("common.cancel")}
+          title={t("common.cancel")}
           disabled={cancelling}
           onClick={(event) => {
             event.stopPropagation();
-            setCancelling(true);
-            void cancelRun(jobId).finally(() => setCancelling(false));
+            cancel();
           }}
         >
-          <X size="xs" aria-hidden="true" />
-          <span>{t("common.cancel")}</span>
+          {cancelling ? <Spinner size={12} /> : <X size="sm" aria-hidden="true" />}
         </button>
       )}
     </div>
@@ -378,8 +388,9 @@ function Generating({ at, jobId }: { at: string; jobId?: string }) {
 }
 
 /** Under a selected media node, as OhMyGame's: what to make, its inputs, model and shape, and Run. */
-function Form({ node, inputs, running, error }: { node: CanvasNode; inputs?: NodeInputs; running: boolean; error?: string }) {
+function Form({ node, inputs, running, jobId, error }: { node: CanvasNode; inputs?: NodeInputs; running: boolean; jobId?: string; error?: string }) {
   const { change, run, models, loadModels, openProjectModels, pickReferences, removeLibraryReference } = useContext(Actions);
+  const { cancelling, cancel } = useCancelRun(jobId);
   const saved = typeof node.data.prompt === "string" ? node.data.prompt : "";
   const [prompt, setPrompt] = useState(saved);
   useEffect(() => setPrompt(saved), [saved]);
@@ -534,20 +545,26 @@ function Form({ node, inputs, running, error }: { node: CanvasNode; inputs?: Nod
           />
         )}
         {shaped && <Settings node={node} settings={shaped.settings} />}
-        <button
-          type="button"
-          aria-label={isDefaultOff ? t("canvas.runDisabledOff") : t("canvas.run")}
-          title={isDefaultOff ? t("canvas.runDisabledOff") : t("canvas.run")}
-          data-tooltip={isDefaultOff ? t("canvas.runDisabledOff") : undefined}
-          disabled={running || !canRun || isDefaultOff}
-          onClick={async () => {
-            await save();
-            setExpanded(false);
-            await run(node.id);
-          }}
-        >
-          <ArrowUp size="md" />
-        </button>
+        {running && jobId ? (
+          <button type="button" aria-label={t("common.cancel")} title={t("common.cancel")} disabled={cancelling} onClick={cancel}>
+            {cancelling ? <Spinner size={14} /> : <Stop size="sm" />}
+          </button>
+        ) : (
+          <button
+            type="button"
+            aria-label={isDefaultOff ? t("canvas.runDisabledOff") : t("canvas.run")}
+            title={isDefaultOff ? t("canvas.runDisabledOff") : t("canvas.run")}
+            data-tooltip={isDefaultOff ? t("canvas.runDisabledOff") : undefined}
+            disabled={running || !canRun || isDefaultOff}
+            onClick={async () => {
+              await save();
+              setExpanded(false);
+              await run(node.id);
+            }}
+          >
+            <ArrowUp size="md" />
+          </button>
+        )}
       </div>
     </div>
   );

@@ -1500,6 +1500,12 @@ describe("ACP agent", () => {
     await client.run("chat_start", { agent: "fake" });
     expect(texts((await send("which model")).items).at(-1)).toBe("agent:Model: fake-fast");
     expect(requests("session/set_config_option")).toEqual([]);
+    // Slash commands reuse the live ACP session without spawning another subprocess.
+    const sessionsBefore = requests("session/new").length;
+    expect(((await client.run("chat_commands", { agent: "fake" })).data as { commands: unknown[] }).commands).toEqual(
+      expect.arrayContaining([{ name: "init", description: "Make AGENTS.md" }, { name: "review", description: "Review the changes", argument: "what to review" }]),
+    );
+    expect(requests("session/new").length).toBe(sessionsBefore);
 
     // Servers that require set_config_option before prompting (e.g. agy 1.5.28) recover transparently once per process.
     process.env.FAKE_ACP_REQUIRE_MODEL_SET = "1";
