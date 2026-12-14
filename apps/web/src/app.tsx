@@ -58,29 +58,70 @@ export function App() {
   useEffect(() => {
     if (authPage) return;
     let live = true;
+    let retryTimer: ReturnType<typeof setTimeout> | undefined;
+    let failures = 0;
+    let failed = false;
+    const scheduleRetry = () => {
+      if (!live || retryTimer) return;
+      const delay = Math.min(5_000, 500 * 2 ** failures++);
+      retryTimer = setTimeout(() => {
+        retryTimer = undefined;
+        loadCatalog();
+      }, delay);
+    };
     const loadCatalog = () => {
+      clearTimeout(retryTimer);
+      retryTimer = undefined;
       // Any signed-in read tells whether the cookie is still good: it lasts 30 days, across the engine's restarts.
-      // Signed out answers with an error body instead of entries.
+      // Signed out answers with an unauthorized error body instead of entries; transient network/restart errors retry.
       engine.catalog().then(
         (catalog) => {
           if (!live) return;
-          const ok = Array.isArray(catalog.entries);
-          setSignedIn(ok);
-          if (!ok) return;
-          const next = new Set(catalog.entries.filter((entry) => entry.risk === "paid").map((entry) => entry.name));
-          // Keep the Set reference stable when paid entries didn't change so downstream hooks like useGenerating don't re-run.
-          setPaid((current) => (current.size === next.size && [...next].every((name) => current.has(name)) ? current : next));
+          if (Array.isArray(catalog.entries)) {
+            failures = 0;
+            failed = false;
+            setSignedIn(true);
+            const next = new Set(catalog.entries.filter((entry) => entry.risk === "paid").map((entry) => entry.name));
+            // Keep the Set reference stable when paid entries didn't change so downstream hooks like useGenerating don't re-run.
+            setPaid((current) => (current.size === next.size && [...next].every((name) => current.has(name)) ? current : next));
+            return;
+          }
+          if ((catalog as { error?: { code?: string } }).error?.code === "unauthorized") {
+            failures = 0;
+            failed = false;
+            setSignedIn(false);
+            return;
+          }
+          failed = true;
+          scheduleRetry();
         },
-        () => live && setSignedIn((current) => (current === true ? true : false)),
+        () => {
+          if (!live) return;
+          failed = true;
+          scheduleRetry();
+        },
       );
     };
     loadCatalog();
+    const onRecover = () => {
+      if (!failed) return;
+      failures = 0;
+      loadCatalog();
+    };
+    addEventListener("focus", onRecover);
+    addEventListener("online", onRecover);
     const stopEvents = onNewEvents((event) => {
       if (event.type === "catalog.changed" || event.type === "plugin.changed") loadCatalog();
     });
-    const stopResync = onResync(loadCatalog);
+    const stopResync = onResync(() => {
+      failures = 0;
+      loadCatalog();
+    });
     return () => {
       live = false;
+      clearTimeout(retryTimer);
+      removeEventListener("focus", onRecover);
+      removeEventListener("online", onRecover);
       stopEvents();
       stopResync();
     };

@@ -3,7 +3,7 @@
 // to the computer's 127.0.0.1.
 import { type FormEvent, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import mark from "../brand/mark.svg";
-import { engine, isLocal, onNewEvents } from "../engine.ts";
+import { engine, isLocal, onNewEvents, onResync } from "../engine.ts";
 import { navigate } from "../app.tsx";
 import { t } from "../i18n.ts";
 import { Gamepad2, InfoCircle, LogIn, Settings, Spinner, UserRound, X } from "../icons.ts";
@@ -60,6 +60,7 @@ function refreshUser(force = false): Promise<void> {
 
 const onWindowFocus = () => void refreshUser();
 let stopAccountEvents: (() => void) | undefined;
+let stopAccountResync: (() => void) | undefined;
 
 /** Renames the signed-in account's display name via `omg account rename` and broadcasts it everywhere. */
 export async function renameAccount(name: string): Promise<User> {
@@ -73,7 +74,7 @@ export function useUser(): User | null | undefined {
   const [user, setUser] = useState(known);
   useEffect(() => {
     listeners.add(setUser);
-    // Ref-count the shared focus and SSE listeners so unmounting one consumer never drops them for the rest.
+    // Ref-count the shared focus, SSE, and resync listeners so unmounting one consumer never drops them for the rest.
     if (listeners.size === 1) {
       addEventListener("focus", onWindowFocus);
       stopAccountEvents = onNewEvents((event) => {
@@ -82,6 +83,7 @@ export function useUser(): User | null | undefined {
         if (data && "signedIn" in data) publishUser(data.user ?? null);
         else void refreshUser(true);
       });
+      stopAccountResync = onResync(() => void refreshUser(true));
     }
     // Another component may have asked between this one's render and now.
     if (known === undefined) void refreshUser();
@@ -92,6 +94,8 @@ export function useUser(): User | null | undefined {
         removeEventListener("focus", onWindowFocus);
         stopAccountEvents?.();
         stopAccountEvents = undefined;
+        stopAccountResync?.();
+        stopAccountResync = undefined;
       }
     };
   }, []);
@@ -221,6 +225,7 @@ export function SignInForm() {
   const [fallbackUrl, setFallbackUrl] = useState<string>();
   const waiting = useRef<AbortController>(undefined);
   const job = useRef<string>(undefined);
+  const lastSent = useRef<{ email: string; until: number }>(undefined);
 
   useEffect(() => {
     if (resendSeconds <= 0) return;
@@ -275,7 +280,21 @@ export function SignInForm() {
 
   const sendCode = (to: string) =>
     attempt("email", async () => {
-      await engine.run("account_login", { with: to });
+      try {
+        await engine.run("account_login", { with: to });
+      } catch (cause) {
+        const body = (cause as { body?: { code?: string; message?: string } }).body;
+        if (sentTo && body?.code === "unavailable" && body.message) {
+          const wait = /(?:in|after)\s+(\d+)\s*s(?:econds?)?/i.exec(body.message);
+          const seconds = wait ? Math.min(300, Math.max(1, Number(wait[1]))) : 0;
+          if (seconds > 0) {
+            lastSent.current = { email: to.toLowerCase(), until: Date.now() + seconds * 1000 };
+            setResendSeconds(seconds);
+          }
+        }
+        throw cause;
+      }
+      lastSent.current = { email: to.toLowerCase(), until: Date.now() + EMAIL_RESEND_SECONDS * 1000 };
       setSentTo(to);
       setCode("");
       setResendSeconds(EMAIL_RESEND_SECONDS);
@@ -283,6 +302,7 @@ export function SignInForm() {
 
   const submit = (event: FormEvent) => {
     event.preventDefault();
+    if (busy) return;
     if (sentTo)
       void attempt("code", async () => {
         await engine.run("account_login", { with: sentTo, code: code.trim() });
@@ -290,6 +310,13 @@ export function SignInForm() {
       });
     else {
       const to = email.trim();
+      const recent = lastSent.current;
+      if (recent && recent.email === to.toLowerCase() && recent.until > Date.now()) {
+        setSentTo(to);
+        setFailed(undefined);
+        setResendSeconds(Math.max(1, Math.ceil((recent.until - Date.now()) / 1000)));
+        return;
+      }
       void sendCode(to);
     }
   };
