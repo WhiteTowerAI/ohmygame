@@ -10,14 +10,14 @@ import { navigate } from "../app.tsx";
 import { inShell, shellInvoke } from "../appearance.ts";
 import { copyText } from "../clipboard.ts";
 import { isComposing } from "../keys.ts";
-import { engine, projectClient } from "../engine.ts";
+import { engine, projectClient, projectDisplayName } from "../engine.ts";
 import { GameIcon } from "../game-icon.tsx";
 import { language, t } from "../i18n.ts";
 import { ArrowLeft, Check, CircleStop, Copy, ExternalLink, Eye, FolderOpen, Gamepad2, Heart, Maximize, MessageCircle, MoreHorizontal, Pencil, Play, RefreshCw, Search, Share2, Spinner, Trash2, Upload } from "../icons.ts";
 import { keep, kept } from "../kept.ts";
 import { nativeGame, useNativeGame } from "../native-game.tsx";
 import { pathName } from "../paths.ts";
-import { follow, PageFrame, projectPath } from "../shell.tsx";
+import { follow, PageFrame, projectPath, useProjects } from "../shell.tsx";
 import { Badge, Button, Dialog, DropdownMenu, Empty, Field, FilterChips, IconButton, Input, type MenuEntry, SearchInput, Select, Skeleton, Textarea, useConfirm, useToast } from "../ui/index.ts";
 import { openSignIn, useUser } from "./account.tsx";
 import { GameLoader } from "./community-loader.tsx";
@@ -194,7 +194,10 @@ function useKeptRead<T>(key: string | undefined, read: () => Promise<T>, attempt
 
 /** A game changed on one page (a like, a comment, a republish), in what the others keep for this account, so they show it. */
 function changedEverywhere(account: string, game: Game) {
-  const merged = (each: Game) => (each.id === game.id ? { ...each, ...game, listed: game.listed ?? each.listed, project: game.project ?? each.project } : each);
+  const merged = (each: Game) => {
+    if (each.id === game.id) return { ...each, ...game, listed: game.listed ?? each.listed, project: game.project ?? each.project };
+    return game.project && each.project === game.project ? { ...each, project: undefined } : each;
+  };
   const list = kept<Game[]>(`community:${account}`);
   if (list) keep(`community:${account}`, list.map(merged));
   const creator = kept<Creator>(`creator:${account}:${game.authorId}`);
@@ -509,7 +512,10 @@ export function CommunityCreator({ id }: { id: string }) {
     update((profile) => ({
       ...profile,
       likes: profile.likes + (game.likes ?? 0) - (profile.games.find((each) => each.id === game.id)?.likes ?? 0),
-      games: profile.games.map((each) => (each.id === game.id ? { ...game, listed: game.listed ?? each.listed, project: game.project ?? each.project } : each)),
+      games: profile.games.map((each) => {
+        if (each.id === game.id) return { ...game, listed: game.listed ?? each.listed, project: game.project ?? each.project };
+        return game.project && each.project === game.project ? { ...each, project: undefined } : each;
+      }),
     }));
     if (account !== undefined) changedEverywhere(account, game);
   };
@@ -611,11 +617,13 @@ function useSharedProjects(on: boolean, account: string | undefined): Map<string
 
 /**
  * One's own game's menu, on its page and its card, as OhMyGame's (community-game-actions.tsx): edit its title and
- * description (`omg share edit`), open the project it came from, publish an update from it, and unpublish it (`omg share remove`).
+ * description (`omg share edit`), open the project it came from, publish an update from it (or pick a local project to
+ * take over updates), and unpublish it (`omg share remove`).
  */
 function OwnerMenu({ game, project, onChange, onGone }: { game: Game; project?: string; onChange: (game: Game) => void; onGone: () => void }) {
+  const account = useAccount();
   const [editing, setEditing] = useState(false);
-  const [publishing, setPublishing] = useState<{ title: string; description: string }>();
+  const [publishing, setPublishing] = useState<{ root: string; title: string; description: string }>();
   const [confirm, confirmDialog] = useConfirm();
   const toast = useToast();
   const unpublish = async () => {
@@ -653,27 +661,33 @@ function OwnerMenu({ game, project, onChange, onGone }: { game: Game; project?: 
             setEditing(false);
             onChange({ ...game, ...about });
           }}
-          onPublish={
-            project
-              ? (about) => {
-                  setEditing(false);
-                  setPublishing(about);
-                }
-              : undefined
-          }
+          onPublish={(root, about) => {
+            setEditing(false);
+            setPublishing({ root, ...about });
+          }}
         />
       ) : null}
-      {publishing && project ? (
+      {publishing ? (
         <Suspense fallback={null}>
           <LazyPublishDialog
-            client={projectClient(project)}
-            root={project}
-            expectedGameId={game.id}
+            client={projectClient(publishing.root)}
+            root={publishing.root}
+            targetGameId={game.id}
             initialEditing
             initialTitle={publishing.title}
             initialDescription={publishing.description}
             onClose={() => setPublishing(undefined)}
-            onPublished={(updated) => onChange({ ...game, title: updated.title, description: updated.description, url: updated.url, ...(updated.playUrl ? { playUrl: updated.playUrl } : {}), listed: true })}
+            onPublished={(updated) => {
+              if (account) {
+                const projectsKey = `shared-projects:${account}`;
+                const next = new Map(kept<Map<string, string>>(projectsKey));
+                for (const [id, mapped] of next) if (mapped === publishing.root) next.delete(id);
+                next.set(game.id, publishing.root);
+                keep(projectsKey, next);
+                keptAt.set(projectsKey, Date.now());
+              }
+              onChange({ ...game, title: updated.title, description: updated.description, url: updated.url, ...(updated.playUrl ? { playUrl: updated.playUrl } : {}), listed: true, project: publishing.root });
+            }}
             onRenamed={(renamed) => onChange({ ...game, url: renamed.url })}
           />
         </Suspense>
@@ -683,7 +697,7 @@ function OwnerMenu({ game, project, onChange, onGone }: { game: Game; project?: 
   );
 }
 
-/** Edit game: what the community shows for it; when the source project is here, lets you jump to it or publish an update directly. */
+/** Edit game: what the community shows for it; jumps to its local project or lets you pick one here to publish an update. */
 function EditGame({
   game,
   project,
@@ -695,9 +709,12 @@ function EditGame({
   project?: string;
   onClose: () => void;
   onSaved: (about: { title: string; description: string }) => void;
-  onPublish?: (about: { title: string; description: string }) => void;
+  onPublish?: (root: string, about: { title: string; description: string }) => void;
 }) {
   const form = useId();
+  const projects = useProjects();
+  const localProjects = (projects ?? []).filter((each) => !each.missing && !each.plugin);
+  const [pickedProject, setPickedProject] = useState("");
   const [title, setTitle] = useState(game.title);
   const [description, setDescription] = useState(game.description ?? "");
   const [busy, setBusy] = useState(false);
@@ -720,7 +737,7 @@ function EditGame({
       onClose={() => !busy && onClose()}
       size="md"
       title={t("community.editGame")}
-      description={project ? undefined : t("community.editHint")}
+      description={project || localProjects.length > 0 ? undefined : t("community.editHint")}
       footer={
         <>
           <Button disabled={busy} onClick={onClose}>
@@ -752,11 +769,31 @@ function EditGame({
               {t("community.openProject")}
             </Button>
             {onPublish ? (
-              <Button size="sm" variant="ghost" icon={<Upload size="sm" />} disabled={busy || !title.trim()} onClick={() => onPublish({ title: title.trim(), description: description.trim() })}>
+              <Button size="sm" variant="ghost" icon={<Upload size="sm" />} disabled={busy || !title.trim()} onClick={() => onPublish(project, { title: title.trim(), description: description.trim() })}>
                 {t("share.again")}
               </Button>
             ) : null}
           </div>
+        ) : onPublish && localProjects.length > 0 ? (
+          <Field label={t("community.updateFromProject")}>
+            {({ id }) => (
+              <div className="community-editor-relink">
+                <Select
+                  id={id}
+                  size="sm"
+                  label={t("community.updateFromProject")}
+                  placeholder={t("community.chooseProject")}
+                  value={pickedProject || undefined}
+                  disabled={busy}
+                  onChange={setPickedProject}
+                  options={localProjects.map((each) => ({ value: each.root, label: projectDisplayName(each) }))}
+                />
+                <Button size="sm" variant="ghost" icon={<Upload size="sm" />} disabled={busy || !pickedProject || !title.trim()} onClick={() => onPublish(pickedProject, { title: title.trim(), description: description.trim() })}>
+                  {t("share.again")}
+                </Button>
+              </div>
+            )}
+          </Field>
         ) : null}
         {failed ? (
           <p className="publish-error" role="alert">

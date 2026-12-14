@@ -56,6 +56,8 @@ export interface CommunityGame {
   id: string;
   title: string;
   description?: string;
+  /** The end of its page's address, `<site>/g/<name>`; older clouds leave it out. */
+  name?: string;
   playUrl: string;
   pageUrl?: string;
   coverUrl?: string;

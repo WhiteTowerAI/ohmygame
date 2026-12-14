@@ -265,6 +265,25 @@
   gap: var(--space-3);
 }
 
+.publish-target-field {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+}
+
+.publish-target-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+}
+
+.publish-target-row .ui-select {
+  flex: 1 1 auto;
+  min-width: 0;
+  max-width: 320px;
+}
+
 /* OhMyGame's 280px cover, which a phone's dialog can't fit beside the title. */
 .publication-summary > img {
   width: min(280px, 45%);
@@ -4768,6 +4787,18 @@ a:not(:where(.markdown-content, .assistant-message, .user-message, .skill-markdo
   flex-wrap: wrap;
   align-items: center;
   gap: var(--space-2);
+}
+
+.community-editor-relink {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.community-editor-relink .ui-select {
+  flex: 1 1 200px;
+  min-width: 0;
 }
 
 .community-share {

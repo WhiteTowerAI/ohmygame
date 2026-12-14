@@ -471,6 +471,42 @@ describe("omg share publish", () => {
     expect((await client(home).run("shares", {})).text).toBe("You haven't shared a game yet. `omg share publish` in a project shares it.");
   });
 
+  test("omg share publish --game and omg share rename --game update an existing cloud game without local share.json and transfer local ownership", async () => {
+    await client(home).run("project_new", { folder: "game" });
+    const replacement = path.join(home, "replacement");
+    await client(home).run("project_new", { folder: "replacement" });
+    writeFileSync(path.join(replacement, "index.html"), "<title>Fresh Build</title>");
+
+    // A cloud game created elsewhere (no local share.json): preview and update via --game, preserving its title/description unless overridden.
+    cloud.games.set("game-9", { id: "game-9", title: "Elsewhere", description: "Made on another laptop.", name: "elsewhere", deployments: [Buffer.from("old")], listed: true, updatedAt: "2026-01-01T00:00:00.000Z" });
+    await expect(client(replacement).run("share", { game: "game-missing" })).rejects.toMatchObject({ body: { code: "not_found", next: "omg share list" } });
+    await expect(client(replacement).run("share", { game: "game-missing" }, { yes: true })).rejects.toMatchObject({ body: { code: "not_found", next: "omg share list" } });
+    const preview = (await client(replacement).run("share", { game: "game-9" }).catch((cause: ConfirmRequired) => cause)) as ConfirmRequired;
+    expect(preview.confirm.text).toMatch(/^Shares a new version of "Elsewhere" as Pat Example, at https:\/\/ohmygame\.example\/g\/elsewhere\./);
+    expect(preview.confirm.data).toMatchObject({ gameId: "game-9", title: "Elsewhere", description: "Made on another laptop.", name: "elsewhere", url: "https://ohmygame.example/g/elsewhere" });
+
+    // Rename by --game works from anywhere without a local project.
+    await expect(client(home).run("share_name", { name: "elsewhere-v2", game: "game-9" })).rejects.toMatchObject({ confirm: { text: 'Moves "Elsewhere" to https://ohmygame.example/g/elsewhere-v2; https://ohmygame.example/g/elsewhere keeps leading to it until it is renamed again.' } });
+    expect((await client(home).run("share_name", { name: "elsewhere-v2", game: "game-9" }, { yes: true })).text).toBe('"Elsewhere" is now at https://ohmygame.example/g/elsewhere-v2');
+
+    // Publishing with --game updates that game and writes .ohmygame/share.json so subsequent publishes need no --game.
+    const updated = await client(replacement).run("share", { game: "game-9" }, { yes: true });
+    expect(updated.text).toBe('Shared a new version of "Elsewhere" in OhMyGame\'s community: https://ohmygame.example/g/elsewhere-v2');
+    expect(cloud.games.get("game-9")!.deployments).toHaveLength(2);
+    expect(cloud.games.get("game-9")).toMatchObject({ title: "Elsewhere", description: "Made on another laptop." });
+    expect(JSON.parse(readFileSync(path.join(replacement, ".ohmygame", "share.json"), "utf8"))).toMatchObject({ gameId: "game-9", name: "elsewhere-v2", url: "https://ohmygame.example/g/elsewhere-v2" });
+
+    // Taking over a game currently linked to another local project unlinks the old project so `share list` points to the new one.
+    await client(game).run("share", { game: "game-9", title: "Elsewhere Reborn" }, { yes: true });
+    expect(existsSync(path.join(replacement, ".ohmygame", "share.json"))).toBe(false);
+    expect(JSON.parse(readFileSync(path.join(game, ".ohmygame", "share.json"), "utf8"))).toMatchObject({ gameId: "game-9", title: "Elsewhere Reborn", description: "Made on another laptop." });
+    expect(((await client(home).run("shares", {})).data as { shares: { id: string; project?: string }[] }).shares).toEqual([expect.objectContaining({ id: "game-9", project: game })]);
+
+    // Renaming by --game from outside also updates the linked project's share.json.
+    await client(home).run("share_name", { name: "elsewhere-v3", game: "game-9" }, { yes: true });
+    expect(JSON.parse(readFileSync(path.join(game, ".ohmygame", "share.json"), "utf8"))).toMatchObject({ name: "elsewhere-v3", url: "https://ohmygame.example/g/elsewhere-v3" });
+  });
+
   test("a game the cloud won't list goes again, so no share stays unlisted", async () => {
     write("index.html", "<title>Moon Hop</title>");
     write("ohmygame.json", "{}");
