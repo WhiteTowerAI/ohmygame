@@ -406,7 +406,7 @@ const zhCN: typeof en = {
       contrastHint: "层次拉开，更清楚",
     },
     appIcon: "桌面图标",
-    appIconHint: "用于桌面 Dock、任务栏与托盘图标。",
+    appIconHint: "用于桌面 Dock 与任务栏图标。",
     appIcons: {
       black: "经典黑",
       blue: "蓝色",

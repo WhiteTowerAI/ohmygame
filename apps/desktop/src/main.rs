@@ -1,5 +1,5 @@
-//! OhMyGame's desktop shell (H8): starts the engine through `omg`, shows the engine's web UI in a window, and
-//! keeps an icon in the menu bar. Everything else belongs to the engine; the shell holds only what the OS gives.
+//! OhMyGame's desktop shell (H8): starts the engine through `omg` and shows the engine's web UI in a window.
+//! Everything else belongs to the engine; the shell holds only what the OS gives.
 //!
 //! `omg` is found from `OMG_BIN`, the package this app sits in, `~/.local/bin` (where install.sh links it; apps
 //! started from Finder don't get the shell's PATH) or `%LOCALAPPDATA%\omg\bin` (install.ps1's), or the PATH. With `OMG_DESKTOP_SMOKE=1` the shell prints the
@@ -22,9 +22,9 @@ use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicUsize, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 
+#[cfg(not(target_os = "macos"))]
 use tauri::image::Image;
 use tauri::menu::{Menu, MenuEvent, MenuItem, PredefinedMenuItem, Submenu};
-use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::webview::{NewWindowResponse, PageLoadEvent, PermissionKind, PermissionResponse};
 use tauri::{AppHandle, Manager, Theme, Url, UserAttentionType, WebviewUrl, WebviewWindowBuilder, WindowEvent};
 
@@ -512,9 +512,6 @@ fn set_app_icon(webview: tauri::Webview, app: AppHandle, icon: &str) -> Result<(
             for window in app.windows().into_values() {
                 let _ = window.set_icon(image.clone());
             }
-            if let Some(tray) = app.tray_by_id("ohmygame") {
-                let _ = tray.set_icon(Some(image));
-            }
         }
     }
     Ok(())
@@ -534,7 +531,7 @@ fn reveal_window(window: &tauri::Window) {
     let _ = window.set_focus();
 }
 
-/// Shows, unminimizes, and focuses the window (used when clicking a notification while the window is hidden to the tray).
+/// Shows, unminimizes, and focuses the window (used when clicking a notification while the window is hidden or minimized).
 #[tauri::command]
 fn focus_window(webview: tauri::Webview) -> Result<(), String> {
     require_page(&webview)?;
@@ -564,10 +561,6 @@ fn publish_badge(app: &AppHandle, count: u32) {
         if let Some(window) = app.get_window(MAIN) {
             let _ = window.set_badge_count(if count == 0 { None } else { Some(i64::from(count)) });
         }
-    }
-    if let Some(tray) = app.tray_by_id("ohmygame") {
-        let tip = if count == 0 { "OhMyGame".to_owned() } else { format!("OhMyGame ({count})") };
-        let _ = tray.set_tooltip(Some(tip));
     }
 }
 
@@ -608,7 +601,7 @@ fn update_webview_badge(app: &AppHandle, label: &str, count: Option<u32>) {
     publish_badge(app, total);
 }
 
-/// Updates the app-wide Dock badge (macOS) or taskbar overlay dot & tray tooltip (Windows).
+/// Updates the app-wide Dock badge (macOS) or taskbar overlay dot (Windows).
 #[tauri::command]
 fn set_badge(webview: tauri::Webview, app: AppHandle, count: u32) -> Result<(), String> {
     require_page(&webview)?;
@@ -803,11 +796,7 @@ fn make_main(app: &AppHandle, address: Result<Url, String>) -> tauri::Result<()>
     MAIN_LOADED.store(false, Ordering::Relaxed);
     let (url, engine) = match address {
         Ok(mut url) => {
-            if cfg!(windows) && smoke() && std::env::var_os("OMG_DESKTOP_SMOKE_TRAY").is_some() {
-                url.set_path("/v1/health");
-                url.set_query(None);
-                url.set_fragment(None);
-            } else if url.path() == "/login" && !url.query_pairs().any(|(key, _)| key == "then") {
+            if url.path() == "/login" && !url.query_pairs().any(|(key, _)| key == "then") {
                 if let Some(route) = take_pending_navigate() {
                     url.query_pairs_mut().append_pair("then", route);
                 }
@@ -839,19 +828,27 @@ fn make_main(app: &AppHandle, address: Result<Url, String>) -> tauri::Result<()>
     window_state::apply_bounds(&window, &bounds);
     frameless(&window);
     let _ = window.show();
-    // Closing hides it: the menu bar icon and the engine stay. Track bounds so restarts restore where the user left it.
+    // On macOS closing hides to the Dock; elsewhere it closes the shell (the engine keeps running until idle).
+    // Track bounds so restarts restore where the user left the window.
     let tracked = window.clone();
     let last_bounds = Mutex::new(Some(bounds));
     window.on_window_event(move |event| match event {
-        WindowEvent::CloseRequested { api, .. } => {
+        WindowEvent::CloseRequested {
+            #[cfg(target_os = "macos")]
+            api,
+            ..
+        } => {
             if let Ok(mut guard) = last_bounds.lock() {
                 window_state::record_window_bounds(&tracked, &mut guard, smoke(), true);
             } else {
                 window_state::flush_pending_bounds();
             }
-            api.prevent_close();
-            let _ = tracked.hide();
-            game_view::sync_window_views(&tracked.as_ref().window());
+            #[cfg(target_os = "macos")]
+            {
+                api.prevent_close();
+                let _ = tracked.hide();
+                game_view::sync_window_views(&tracked.as_ref().window());
+            }
         }
         WindowEvent::Moved(_) | WindowEvent::Resized(_) => {
             if let Ok(mut guard) = last_bounds.lock() {
@@ -875,8 +872,6 @@ fn page_window<'a>(app: &'a AppHandle, label: &str, url: WebviewUrl, engine: Opt
     let opener = app.clone();
     // The page's own drags (the sidebar's order, panels, files from Finder) are WebKit's and WebView2's: Tauri's
     // handler takes every drag for its file-drop event, which nothing here listens to, and the page sees none.
-    #[cfg(windows)]
-    let tray_started = std::sync::atomic::AtomicBool::new(false);
     let builder = new_window(app, label, url)
         .disable_drag_drop_handler()
         .on_navigation(move |url| {
@@ -959,28 +954,9 @@ fn page_window<'a>(app: &'a AppHandle, label: &str, url: WebviewUrl, engine: Opt
                 }
             }
             if smoke() && matches!(payload.event(), PageLoadEvent::Finished) {
-                #[cfg(windows)]
-                let tray = if std::env::var_os("OMG_DESKTOP_SMOKE_TRAY").is_some() {
-                    // A stable page leaves the smoke check as the only caller placing a game view.
-                    if window.label() != MAIN || payload.url().path() != "/v1/health" || !loopback(payload.url()) || tray_started.swap(true, Ordering::Relaxed) {
-                        return;
-                    }
-                    Some((window.as_ref().clone(), payload.url().clone()))
-                } else {
-                    None
-                };
                 println!("loaded {}", payload.url());
                 let app = window.app_handle().clone();
                 std::thread::spawn(move || {
-                    #[cfg(windows)]
-                    if let Some((page, address)) = tray {
-                        if let Err(cause) = game_view::smoke_tray(page, address) {
-                            eprintln!("Desktop tray smoke check failed: {cause}");
-                            app.exit(1);
-                            return;
-                        }
-                        println!("checked game view in the tray");
-                    }
                     // OMG_DESKTOP_SMOKE_HOLD: milliseconds more on screen, for a screenshot.
                     let hold = std::env::var("OMG_DESKTOP_SMOKE_HOLD").ok().and_then(|ms| ms.parse().ok()).unwrap_or(500);
                     std::thread::sleep(Duration::from_millis(hold));
@@ -1061,51 +1037,6 @@ fn frameless(window: &tauri::WebviewWindow) {
     if cfg!(windows) {
         let _ = window.hide_menu();
     }
-}
-
-fn tray(app: &AppHandle) -> tauri::Result<()> {
-    let zh = chinese();
-    let say = |en: &'static str, cn: &'static str| if zh { cn } else { en };
-    let open = MenuItem::with_id(app, "open", say("Open OhMyGame", "打开 OhMyGame"), true, None::<&str>)?;
-    let browser = MenuItem::with_id(app, "browser", say("Open in Browser", "在浏览器中打开"), true, None::<&str>)?;
-    let quit = MenuItem::with_id(app, "quit", say("Quit OhMyGame", "退出 OhMyGame"), true, None::<&str>)?;
-    let menu = Menu::with_items(app, &[&open, &browser, &PredefinedMenuItem::separator(app)?, &quit])?;
-    // macOS draws the template icon in the menu bar's colours; elsewhere the app's own icon.
-    let builder = TrayIconBuilder::with_id("ohmygame");
-    let builder = if cfg!(target_os = "macos") {
-        builder.icon_templated(Image::from_bytes(include_bytes!("../icons/tray.png"))?)
-    } else {
-        builder.icon(Image::from_bytes(icon_bytes(APP_ICON.load(Ordering::Relaxed)))?)
-    };
-    builder
-        .tooltip("OhMyGame")
-        .menu(&menu)
-        .show_menu_on_left_click(cfg!(target_os = "macos"))
-        .on_tray_icon_event(|tray, event| {
-            if !cfg!(target_os = "macos") {
-                match event {
-                    TrayIconEvent::Click { button: MouseButton::Left, button_state: MouseButtonState::Up, .. }
-                    | TrayIconEvent::DoubleClick { button: MouseButton::Left, .. } => show(tray.app_handle()),
-                    _ => {}
-                }
-            }
-        })
-        .on_menu_event(|app, event| match event.id().as_ref() {
-            "open" => show(app),
-            // `omg open` opens the default browser, signed in.
-            "browser" => {
-                std::thread::spawn(|| {
-                    if let Err(cause) = run_omg(&["open"]) {
-                        eprintln!("{cause}");
-                    }
-                });
-            }
-            // The engine keeps running for agents and phones; it stops itself when idle.
-            "quit" => app.exit(0),
-            _ => {}
-        })
-        .build(app)?;
-    Ok(())
 }
 
 /// The page zoom the View menu and Settings › Appearance set, in percent, as OhMyGame's (Electron's) steps.
@@ -1371,7 +1302,7 @@ fn instance_id(identifier: &str, home: &str) -> String {
 }
 
 /// Listens for a session-local quit event (`Local\OhMyGameDesktopQuit_<pid>`) so the NSIS installer can ask a
-/// hidden-to-tray desktop shell to exit cleanly (flushing window state and removing its tray icon) without a force kill.
+/// running desktop shell to exit cleanly (flushing window state) without a force kill.
 #[cfg(windows)]
 fn watch_quit_event(app: AppHandle) {
     use std::ffi::c_void;
@@ -1447,8 +1378,8 @@ fn clear_denied_loopback_notifications() {
 
 fn main() {
     let mut context = tauri::generate_context!();
-    // Opening it again brings back the shell already running on the same home (from the tray too), not a second
-    // window and tray icon, however close together the two starts. One on another OMG_HOME (`bun run dev`, the smoke
+    // Opening it again brings back the shell already running on the same home, not a second window,
+    // however close together the two starts. One on another OMG_HOME (`bun run dev`, the smoke
     // check) is another instance and runs beside it.
     if let Some(home) = own_home() {
         let id = instance_id(&context.config().identifier, &home);
@@ -1498,7 +1429,6 @@ fn main() {
             }
             game_view::keep_pointer();
             game_view::watch_escape(app.handle().clone());
-            tray(app.handle())?;
             show(app.handle());
             Ok(())
         })
