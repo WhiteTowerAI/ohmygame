@@ -163,6 +163,28 @@ describe("the gateway to OhMyGame's models", () => {
     expect(existsSync(kept)).toBe(false);
     expect((await ask("/models")).status).toBe(401);
   });
+
+  test("excludes image and other non-chat models from chat pickers even when they also advertise chat endpoints", async () => {
+    cloud.relay.models = [
+      ...RELAY_MODELS,
+      { id: "gemini-nano-banana-3-2k", owned_by: "openai", supported_endpoint_types: ["openai", "image-generation"] },
+      { id: "dual-image-responses", owned_by: "openai", supported_endpoint_types: ["openai-response", "anthropic", "image-generation"] },
+      { id: "veo-3", owned_by: "google", supported_endpoint_types: ["openai", "openai-video"] },
+      { id: "legacy-nano-banana-2k", owned_by: "openai" },
+    ];
+    signIn();
+    engine = await startEngine({ home, modules: [] });
+    const status = await client().run("gateway_status", {});
+    expect(status.data).toMatchObject({
+      chat: ["gpt-5.1", "claude-sonnet-4-5"],
+      anthropic: ["claude-sonnet-4-5"],
+      openai: ["gpt-5.1"],
+      image: ["gpt-image-1", "gemini-nano-banana-3-2k", "dual-image-responses", "legacy-nano-banana-2k"],
+    });
+    expect(ownModels(home, "openai").map((model) => model.id)).toEqual(["ohmygame/gpt-5.1"]);
+    expect(ownModels(home, "anthropic").map((model) => model.id)).toEqual(["ohmygame/claude-sonnet-4-5"]);
+    expect(piProvider(home, OHMYGAME_PROVIDER)?.models).toEqual([{ id: "gpt-5.1" }, { id: "claude-sonnet-4-5" }]);
+  });
 });
 
 describe("omg gen on the account: the relay's pictures and the cloud's free 3D", () => {

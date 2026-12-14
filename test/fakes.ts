@@ -220,7 +220,7 @@ export interface FakeCloud {
 }
 
 /** The relay's models: one for each format, and one that draws. */
-export const RELAY_MODELS = [
+export const RELAY_MODELS: { id: string; owned_by?: string; supported_endpoint_types?: string[] }[] = [
   { id: "gpt-5.1", owned_by: "openai", supported_endpoint_types: ["openai", "openai-response"] },
   { id: "claude-sonnet-4-5", owned_by: "anthropic", supported_endpoint_types: ["anthropic", "openai"] },
   { id: "gpt-image-1", owned_by: "openai", supported_endpoint_types: ["image-generation"] },
