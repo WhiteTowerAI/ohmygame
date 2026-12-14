@@ -4,7 +4,7 @@ import { createServer } from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
-import { formatTargetPath, pathName, pathParent, within } from "../apps/web/src/paths.ts";
+import { formatTargetPath, pathName, pathParent, previewErrorFile, projectFile, within } from "../apps/web/src/paths.ts";
 import { isComposing } from "../apps/web/src/keys.ts";
 import { zipFiles } from "../apps/web/src/zip.ts";
 import { EngineClient } from "../packages/client/src/index.ts";
@@ -198,6 +198,8 @@ describe("web UI", () => {
     expect(within("/games/ship", "/games/ship\\a.png")).toBeUndefined();
     expect(within("D:\\games\\ship", "D:\\games\\ship\\.ohmygame\\playtest\\1\\1.png")).toBe(".ohmygame/playtest/1/1.png");
     expect(within("D:\\games\\ship", "D:\\games\\ship/assets/a.png")).toBe("assets/a.png");
+    expect(within("D:\\games\\ship", "d:/Games/Ship/assets\\a.png")).toBe("assets/a.png");
+    expect(within("\\\\server\\games\\ship", "\\\\SERVER\\Games\\Ship/assets/a.png")).toBe("assets/a.png");
     expect(within("D:\\games\\ship", "D:\\games\\ship2\\a.png")).toBeUndefined();
     expect(pathName("D:\\games\\名字 QA\\ship")).toBe("ship");
     expect(pathParent("D:\\games\\名字 QA\\ship")).toBe("D:\\games\\名字 QA");
@@ -292,8 +294,31 @@ describe("web UI", () => {
     expect(formatTargetPath("src/data.js")).toEqual({ name: "data.js", dir: "src" });
     expect(formatTargetPath("../../.gemini/antigravity-cli/brain/SKILL.md")).toEqual({ name: "SKILL.md", dir: "…/brain" });
     expect(formatTargetPath("packages/engine/src/chat/acp.ts")).toEqual({ name: "acp.ts", dir: "…/src/chat" });
+    expect(formatTargetPath("C:\\Users\\pat\\project\\src\\game.js")).toEqual({ name: "game.js", dir: "…/src" });
     expect(formatTargetPath("a/one.js, b/two.js")).toEqual({ name: "one.js, two.js" });
     expect(formatTargetPath("AGENTS.md")).toEqual({ name: "AGENTS.md" });
+  });
+
+  test("markdown projectFile resolves baseDir relative links, preserves .ohmygame paths, and blocks escapes", () => {
+    const known = new Set(["assets/hero.png", "docs/design.md", "docs/notes.md", "README.md"]);
+    expect(projectFile("../assets/hero.png", "/game", "docs/")).toBe("assets/hero.png");
+    expect(projectFile("./notes.md", "/game", "docs/")).toBe("docs/notes.md");
+    expect(projectFile("notes.md", "/game", "docs/", known)).toBe("docs/notes.md");
+    expect(projectFile("assets/hero.png", "/game", "docs/", known)).toBe("assets/hero.png");
+    expect(projectFile(".ohmygame/media/gen/boss.png", "/game", "docs/")).toBe(".ohmygame/media/gen/boss.png");
+    expect(projectFile("../.ohmygame/media/gen/boss.png", "/game", "docs/")).toBe(".ohmygame/media/gen/boss.png");
+    expect(projectFile("../../secret.txt", "/game", "docs/")).toBeUndefined();
+    expect(projectFile("/game/src/main.js", "/game", "docs/")).toBe("src/main.js");
+    expect(projectFile("https://example.com/a.png", "/game", "docs/")).toBeUndefined();
+  });
+
+  test("previewErrorFile maps bridge locations back to project files", () => {
+    const files = [{ path: "game.js" }, { path: "src/Main.js" }];
+    expect(previewErrorFile("/game.js:42", files)).toBe("game.js");
+    expect(previewErrorFile("/src/main.js:12:5", files)).toBe("src/Main.js");
+    expect(previewErrorFile("/src/Main.js?t=1:12", files)).toBe("src/Main.js");
+    expect(previewErrorFile("/dist/bundle.js:1", files)).toBeUndefined();
+    expect(previewErrorFile("https://cdn.example/lib.js:1", files)).toBeUndefined();
   });
 
   test("IME composition keys are detected, including WebKit's keyCode 229 Enter after compositionend", () => {

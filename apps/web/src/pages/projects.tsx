@@ -1,6 +1,7 @@
 // The project list, as OhMyGame's Projects page (projects.tsx, project-card.tsx): a search, the sort, grid or list,
 // batch selection (export / remove from list), live agent working indicators, and "New project" above cards (or rows)
 // with the latest playtest's picture. Projects have no type here, so there is no type filter or column.
+import { UNTITLED_PROJECT } from "@omg/protocol";
 import { type DragEvent, type FormEvent, type MouseEvent, type ReactNode, useEffect, useRef, useState } from "react";
 import { navigate } from "../app.tsx";
 import { inShell, shellInvoke } from "../appearance.ts";
@@ -246,7 +247,8 @@ function useProjectsSelection(visible: Project[]) {
         const url = URL.createObjectURL(blob);
         const link = document.createElement("a");
         link.href = url;
-        link.download = `${projectDisplayName(project)}.zip`;
+        const base = (project.title && project.title !== UNTITLED_PROJECT ? project.title : project.name).replace(/[<>:"/\\|?*]/g, "_").trim() || project.name;
+        link.download = `${base}.zip`;
         link.click();
         setTimeout(() => URL.revokeObjectURL(url), 10_000);
         exported += 1;

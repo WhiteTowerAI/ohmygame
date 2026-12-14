@@ -103,7 +103,7 @@ describe("before the engine runs", () => {
       const env = { OMG_EXAMPLES_URL: examples.url };
       expect((await runAsync({ home: other, env }, ["examples"])).stdout).toContain("cloud-step-farm");
       const examplePlayed = JSON.parse((await runAsync({ home: other, env }, ["example", "play", "cloud-step-farm", "--json"])).stdout);
-      expect(examplePlayed.result.data).toMatchObject({ id: "cloud-step-farm", name: "Cloud Step Farm", url: expect.stringMatching(/^http:\/\/127\.0\.0\.1:\d+\/$/) });
+      expect(examplePlayed.result.data).toMatchObject({ id: "cloud-step-farm", name: "Cloud Step Farm", url: expect.stringMatching(/^http:\/\/localhost:\d+\/$/) });
       expect(await (await fetch(examplePlayed.result.data.url)).text()).toBe(page);
       expect(await runAsync({ home: other, env }, ["example", "play", "no-such-example"])).toMatchObject({ code: 1, stderr: expect.stringContaining("There is no example no-such-example") });
       expect(await runAsync({ home: other, env }, ["new", "farm", "--example", "cloud-step-farm"])).toMatchObject({ code: 0, stdout: expect.stringContaining("Made farm from the example Cloud Step Farm: index.html, ohmygame.json.") });
@@ -468,7 +468,7 @@ describe("with the engine", () => {
     writeFileSync(path.join(home, "index.html"), "<p>preview</p>");
     const preview = omg("preview");
     expect(preview.code).toBe(0);
-    expect(preview.stdout).toMatch(/^http:\/\/127\.0\.0\.1:\d+\/$/);
+    expect(preview.stdout).toMatch(/^http:\/\/localhost:\d+\/$/);
     expect(await (await fetch(preview.stdout)).text()).toContain("<p>preview</p>");
   });
 

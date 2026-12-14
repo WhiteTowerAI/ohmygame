@@ -47,6 +47,19 @@ describe("what shares", () => {
     expect(contents.bytes).toBe(4);
   });
 
+  test("excludes ohmygame.json, docs/, node_modules, and design document case-insensitively", async () => {
+    write("index.html", "x");
+    write("game.js", "x");
+    write("Notes/GDD.md", "# GDD");
+    write("DOCS/secret.txt", "doc");
+    write("NODE_MODULES/pkg/index.js", "dep");
+    write("README.MARKDOWN", "# Readme");
+    const caseInsensitive = existsSync(path.join(game, "notes/gdd.md"));
+    write("ohmygame.json", JSON.stringify({ design: caseInsensitive ? "notes/gdd.md" : "Notes/GDD.md" }));
+    const contents = await gameContents(game);
+    expect(contents.files.map((file) => file.path)).toEqual(["game.js", "index.html"]);
+  });
+
   test("a game with a build script shares its last build, and says so when there is none", async () => {
     write("index.html", "<script src=src/main.ts>");
     write("package.json", JSON.stringify({ scripts: { build: "node build.js" } }));

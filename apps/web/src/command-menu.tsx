@@ -1,6 +1,7 @@
 // The command menu, as OhMyGame's (command-menu.tsx): ⌘K (Ctrl+K elsewhere) or the sidebar's Search lists the
-// pages, the projects, the settings sections and a few actions; ⌘, opens Settings; ⌘N opens the new project dialog.
-import { useEffect, useState } from "react";
+// open project's panels, pages, projects, settings sections (including installed plugin pages) and a few actions;
+// ⌘, opens Settings; ⌘N opens the new project dialog; ⌘[ / ⌘] navigate history Back / Forward.
+import { useEffect, useRef, useState } from "react";
 import { navigate } from "./app.tsx";
 import { setAppearance } from "./appearance.ts";
 import { listProjects, type Project, projectDisplayName } from "./engine.ts";
@@ -9,6 +10,7 @@ import { isComposing } from "./keys.ts";
 import { CirclePlus, FolderWithFiles, House, Palette, Plug, Skill, UsersGroupRounded } from "./icons.ts";
 import { openNewGame } from "./pages/new-game.tsx";
 import { SETTINGS_NAV } from "./pages/settings.tsx";
+import { PluginPageIcon, pluginPagePath, pluginSection, usePluginPages } from "./plugin-pages.tsx";
 import { ProjectCover, projectPath } from "./shell.tsx";
 import { type Command, CommandMenu } from "./ui/index.ts";
 
@@ -29,6 +31,37 @@ export function shortcut(key: string, shift = false): string {
 /** A dialog in the way keeps its keys: the menu waits until it closes rather than open over it. */
 const otherModalOpen = () => !!document.querySelector('[aria-modal="true"]:not(.ui-command)');
 
+const isEditable = (target: EventTarget | null): boolean => {
+  if (!(target instanceof Element)) return false;
+  if (target.closest('input, textarea, select, [contenteditable=""], [contenteditable="true"], [contenteditable="plaintext-only"]')) return true;
+  return (target as HTMLElement).isContentEditable === true;
+};
+
+type CommandSource = { current: readonly Command[] };
+const extraSources = new Set<CommandSource>();
+const sourceListeners = new Set<() => void>();
+const notifySources = () => {
+  for (const listener of sourceListeners) listener();
+};
+
+/** Registers page-specific commands (such as an open project's panels) in the global ⌘K command menu while mounted. */
+export function useCommands(commands: readonly Command[]): void {
+  const source = useRef<CommandSource>({ current: commands });
+  source.current.current = commands;
+  useEffect(() => {
+    const entry = source.current;
+    extraSources.add(entry);
+    notifySources();
+    return () => {
+      extraSources.delete(entry);
+      notifySources();
+    };
+  }, []);
+  useEffect(() => {
+    if (sourceListeners.size > 0) notifySources();
+  }, [commands]);
+}
+
 const PAGES = [
   { path: "/", label: () => t("sidebar.home"), icon: House },
   { path: "/projects", label: () => t("sidebar.projects"), icon: FolderWithFiles },
@@ -40,6 +73,9 @@ const PAGES = [
 export function CommandMenuHost() {
   const [open, setOpen] = useState(false);
   const [projects, setProjects] = useState<Project[]>([]);
+  const [, setSourceTick] = useState(0);
+  const sidebarPluginPages = usePluginPages("sidebar") ?? [];
+  const settingsPluginPages = usePluginPages("settings") ?? [];
 
   useEffect(() => {
     const show = () => !otherModalOpen() && setOpen(true);
@@ -60,6 +96,10 @@ export function CommandMenuHost() {
         event.preventDefault();
         setOpen(false);
         if (!location.pathname.startsWith("/settings")) navigate("/settings/general");
+      } else if ((event.key === "[" || event.key === "]") && !isEditable(event.target) && !document.querySelector('[aria-modal="true"]')) {
+        event.preventDefault();
+        if (event.key === "[") history.back();
+        else history.forward();
       }
     };
     addEventListener(OPEN_EVENT, show);
@@ -69,6 +109,14 @@ export function CommandMenuHost() {
       removeEventListener("keydown", onKey);
     };
   }, []);
+
+  // Re-render while open if a mounted page updates its registered commands.
+  useEffect(() => {
+    if (!open) return;
+    const bump = () => setSourceTick((tick) => tick + 1);
+    sourceListeners.add(bump);
+    return () => void sourceListeners.delete(bump);
+  }, [open]);
 
   // The projects are read each time the menu opens, most recently used first.
   useEffect(() => {
@@ -81,9 +129,19 @@ export function CommandMenuHost() {
   }, [open]);
 
   const go = (path: string) => location.pathname !== path && navigate(path);
+  const extraCommands = open ? [...extraSources].flatMap((source) => source.current) : [];
   const commands: Command[] = open
     ? [
+        ...extraCommands,
         ...PAGES.map(({ path, label, icon: Icon }) => ({ id: `page-${path}`, group: t("commandMenu.goTo"), label: label(), keywords: path, icon: <Icon size={16} />, run: () => go(path) })),
+        ...sidebarPluginPages.map((page) => ({
+          id: `plugin-sidebar-${page.plugin}-${page.id}`,
+          group: t("commandMenu.goTo"),
+          label: page.title,
+          keywords: `${page.plugin} ${page.id} plugin`,
+          icon: <PluginPageIcon page={page} />,
+          run: () => go(pluginPagePath(page)),
+        })),
         { id: "new-project", group: t("commandMenu.goTo"), label: t("sidebar.newProject"), keywords: "new create", icon: <CirclePlus size="md" />, shortcut: shortcut("n"), run: () => openNewGame() },
         ...projects.map((project) => ({
           id: `project-${project.root}`,
@@ -101,6 +159,14 @@ export function CommandMenuHost() {
           icon: <Icon size={16} />,
           ...(section === "general" ? { shortcut: shortcut(",") } : {}),
           run: () => go(`/settings/${section}`),
+        })),
+        ...settingsPluginPages.map((page) => ({
+          id: `plugin-settings-${page.plugin}-${page.id}`,
+          group: t("commandMenu.settings"),
+          label: page.title,
+          keywords: `${page.plugin} ${page.id} plugin settings`,
+          icon: <PluginPageIcon page={page} />,
+          run: () => go(`/settings/${pluginSection(page)}`),
         })),
         {
           id: "toggle-appearance",

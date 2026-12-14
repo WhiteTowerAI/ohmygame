@@ -209,22 +209,27 @@ export async function registerAsset(root: string, asset: Asset): Promise<string>
   return id;
 }
 
-/** Records of `from` (a file, or a folder and what's in it; project-relative) follow it to `to`, so the canvas still finds them. */
-export async function moveAssets(root: string, from: string, to: string): Promise<void> {
-  await withCanvasLock(root, async () => {
+/** Records of `from` (a file, or a folder and what's in it; project-relative) follow it to `to`, so the canvas still finds them. Returns true when any asset record or board node changed. */
+export async function moveAssets(root: string, from: string, to: string): Promise<boolean> {
+  return withCanvasLock(root, async () => {
+    let changed = false;
     // A record this version can't read is left as it is.
     const assets = await readAssets(root).catch(() => undefined);
-    if (!assets) return;
-    let moved = false;
-    for (const asset of Object.values(assets)) {
-      if (asset.path !== from && !asset.path.startsWith(`${from}/`)) continue;
-      asset.path = to + asset.path.slice(from.length);
-      moved = true;
+    if (assets) {
+      let moved = false;
+      for (const asset of Object.values(assets)) {
+        if (asset.path !== from && !asset.path.startsWith(`${from}/`)) continue;
+        asset.path = to + asset.path.slice(from.length);
+        moved = true;
+      }
+      if (moved) {
+        await writeJson(assetsFile(root), { version: 2, assets });
+        changed = true;
+      }
     }
-    if (moved) await writeJson(assetsFile(root), { version: 2, assets });
     // Document and file nodes pointing to the moved path (or inside a moved folder) follow it across boards.
     const index = await readIndex(root).catch(() => undefined);
-    if (!index) return;
+    if (!index) return changed;
     for (const entry of index.boards) {
       const board = await readBoard(root, entry.id).catch(() => undefined);
       if (!board) continue;
@@ -236,8 +241,12 @@ export async function moveAssets(root: string, from: string, to: string): Promis
         node.data = { ...node.data, path: to + current.slice(from.length) };
         boardMoved = true;
       }
-      if (boardMoved) await writeBoard(root, entry.id, board);
+      if (boardMoved) {
+        await writeBoard(root, entry.id, board);
+        changed = true;
+      }
     }
+    return changed;
   });
 }
 

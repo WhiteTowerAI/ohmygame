@@ -4,9 +4,9 @@ import { navigate } from "../app.tsx";
 import { copyText } from "../clipboard.ts";
 import { nativeGame, useNativeGame } from "../native-game.tsx";
 import { ago, fileUrl, isLocal, listProjects, projectClient, useNow } from "../engine.ts";
-import { within } from "../paths.ts";
+import { previewErrorFile, within } from "../paths.ts";
 import { language, t } from "../i18n.ts";
-import { DangerCircle, Eye, FolderOpen, Image, MessageCircle, Pause, Play, Running, Search, Spinner, Upload, X } from "../icons.ts";
+import { ChevronLeft, ChevronRight, DangerCircle, Eye, FolderOpen, Image, MessageCircle, Pause, Play, Running, Search, Spinner, Upload, X } from "../icons.ts";
 import { publishProjects } from "../shell.tsx";
 import { Button, CategoryMark, ContextMenu, Empty, IconButton, MediaTile, SearchInput, Select, Tabs, useToast } from "../ui/index.ts";
 import { onceSeen } from "../seen.ts";
@@ -23,8 +23,47 @@ import { filesInEntry } from "../pick.ts";
 export const GAME_SIZES = { fit: undefined, tablet: [768, 1024], mobile: [375, 667], landscape: [667, 375] } as const;
 export type GameSize = keyof typeof GAME_SIZES;
 
-/** `error`: the preview didn't start; `crash`: the game's first error since it loaded. Both can go to the chat's agent to fix (`onFix`). */
-export function GamePanel({ title, preview, empty, reloads, size = "fit", error, onRetry, crash, onCrashClose, onFix, frame, picking, onMaker }: { title: string; preview?: string; empty: false | "empty" | "taptap-maker"; reloads: number; size?: GameSize; error?: string; onRetry: () => void; crash?: string; onCrashClose: () => void; onFix: (what: "start" | "crash", error: string) => void; frame: RefObject<HTMLIFrameElement | null>; picking: boolean; onMaker?: () => void }) {
+export { previewErrorFile };
+
+export interface GameRuntimeError {
+  /** Full error message (including `at <where>` when provided by the bridge). */
+  text: string;
+  /** Project-relative file path when `where` resolves to a file in the project. */
+  file?: string;
+}
+
+/** `error`: the preview didn't start; `crashes`: up to 5 runtime errors since the game loaded. Both can go to the chat's agent to fix (`onFix`). */
+export function GamePanel({
+  title,
+  preview,
+  empty,
+  reloads,
+  size = "fit",
+  error,
+  onRetry,
+  crashes = [],
+  onCrashClose,
+  onOpenFile,
+  onFix,
+  frame,
+  picking,
+  onMaker,
+}: {
+  title: string;
+  preview?: string;
+  empty: false | "empty" | "taptap-maker";
+  reloads: number;
+  size?: GameSize;
+  error?: string;
+  onRetry: () => void;
+  crashes?: readonly GameRuntimeError[];
+  onCrashClose: () => void;
+  onOpenFile?: (path: string) => void;
+  onFix: (what: "start" | "crash", error: string) => void;
+  frame: RefObject<HTMLIFrameElement | null>;
+  picking: boolean;
+  onMaker?: () => void;
+}) {
   // As OhMyGame's empty preview: where the game will be, and how to get one. A TapTap Maker game runs in Maker's own
   // window, from the TapTap Maker plugin's panel; without the plugin, the Plugins page adds it.
   if (empty && !error)
@@ -77,26 +116,65 @@ export function GamePanel({ title, preview, empty, reloads, size = "fit", error,
             {t("game.pickHint")}
           </span>
         ) : null}
-        {crash ? <GameError error={crash} onFix={() => onFix("crash", crash)} onClose={onCrashClose} /> : null}
+        {crashes.length ? (
+          <GameError
+            errors={crashes}
+            onFix={() => onFix("crash", crashes.map((item) => item.text).join("\n\n"))}
+            onOpenFile={onOpenFile}
+            onClose={onCrashClose}
+          />
+        ) : null}
       </div>
     </section>
   );
 }
 
-/** The game's error, under it (the desktop's game view would cover anything over it): the first line, copy, fix. */
-function GameError({ error, onFix, onClose }: { error: string; onFix: () => void; onClose: () => void }) {
+/** The game's runtime errors, under it (the desktop's game view would cover anything over it): pager when multiple, file jump, copy, fix. */
+function GameError({
+  errors,
+  onFix,
+  onOpenFile,
+  onClose,
+}: {
+  errors: readonly GameRuntimeError[];
+  onFix: () => void;
+  onOpenFile?: (path: string) => void;
+  onClose: () => void;
+}) {
   const toast = useToast();
+  const [index, setIndex] = useState(0);
+  const clamped = Math.min(index, errors.length - 1);
+  const active = errors[clamped]!;
+  const allText = errors.map((item) => item.text).join("\n\n");
   return (
     <div className="game-error" role="alert">
       <DangerCircle size="sm" aria-hidden="true" />
-      <span className="game-error-text" title={error}>
+      {errors.length > 1 ? (
+        <span className="game-error-pager">
+          <IconButton size="sm" label={t("game.previousError")} disabled={clamped === 0} onClick={() => setIndex(Math.max(0, clamped - 1))}>
+            <ChevronLeft size="xs" />
+          </IconButton>
+          <span className="game-error-count">
+            {clamped + 1}/{errors.length}
+          </span>
+          <IconButton size="sm" label={t("game.nextError")} disabled={clamped >= errors.length - 1} onClick={() => setIndex(Math.min(errors.length - 1, clamped + 1))}>
+            <ChevronRight size="xs" />
+          </IconButton>
+        </span>
+      ) : null}
+      <span className="game-error-text" title={active.text}>
         {t("game.crashed")}
-        <code>{error.split("\n")[0]}</code>
+        <code>{active.text.split("\n")[0]}</code>
       </span>
+      {active.file && onOpenFile ? (
+        <Button size="sm" variant="ghost" onClick={() => onOpenFile(active.file!)}>
+          {t("game.openFile")}
+        </Button>
+      ) : null}
       <Button
         size="sm"
         variant="ghost"
-        onClick={() => void copyText(error).then((copied) => copied && toast({ title: t("game.copied") }))}
+        onClick={() => void copyText(allText).then((copied) => copied && toast({ title: t("game.copied") }))}
       >
         {t("game.copyError")}
       </Button>

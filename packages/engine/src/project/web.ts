@@ -63,9 +63,9 @@ export async function ensureWebBuild(home: string, catalog: EntryCatalog, root: 
  * script (Vite and the like), what that build makes in dist/, build/ or out/, built again (dependencies installed
  * first when they aren't) when a project file changed since; else undefined, for a game that plays from its folder.
  */
-export async function ensurePlayable(home: string, catalog: EntryCatalog, root: string, context: CallContext): Promise<{ folder: string } | undefined> {
+export async function ensurePlayable(home: string, catalog: EntryCatalog, root: string, context: CallContext): Promise<{ folder: string; plugin?: true } | undefined> {
   const plugin = await ensureWebBuild(home, catalog, root, context);
-  if (plugin) return plugin;
+  if (plugin) return { ...plugin, plugin: true };
   const built = await builtFolder(root);
   if (!built || (await webBuildFresh(root, built))) return built;
   await buildGame(root, context.signal, { install: true, progress: context.progress });

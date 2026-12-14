@@ -598,6 +598,7 @@ export function projectModule(): EngineModule {
             return { text, data: { root, ...(chosen ? { cover: relative(chosen) } : {}), from: chosen ? "chosen" : cover ? "playtest" : "none" } };
           }
           const cover = await setPicture(root, cwd, "cover", input.image);
+          publish("project.changed", { project: root, files: [PROJECT_FILE] } satisfies ProjectChangedEvent);
           return { text: cover ? `The cover is now ${cover}.` : "The cover is the latest playtest's last screenshot again.", data: { root, ...(cover ? { cover } : {}), from: cover ? "chosen" : "playtest" } };
         },
       }),
@@ -647,6 +648,7 @@ export function projectModule(): EngineModule {
               settings.symbol = { ...(saved as object | undefined), ...(input.symbol ? { icon: input.symbol } : {}), ...(input.tone !== undefined ? { tone: input.tone } : {}) };
             }
           });
+          publish("project.changed", { project: root, files: [PROJECT_FILE] } satisfies ProjectChangedEvent);
           const now = await describe();
           return { ...now, text: now.text.replace(/^The icon is/, "The icon is now") };
         },
@@ -695,7 +697,7 @@ export function projectModule(): EngineModule {
         },
       }),
     );
-    catalog.register(...fileEntries(), ...gitEntries());
+    catalog.register(...fileEntries(publish), ...gitEntries());
     catalog.register(
       defineEntry({
         name: "project_assets",

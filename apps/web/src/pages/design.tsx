@@ -38,13 +38,24 @@ export interface DesignReference {
   title: string;
 }
 
-export const isMarkdownFile = (filePath: string) => !filePath.startsWith(".") && !filePath.includes("/.") && /\.md$/i.test(filePath);
+export const isMarkdownFile = (filePath: string) => !filePath.startsWith(".") && !filePath.includes("/.") && /\.(?:md|markdown)$/i.test(filePath);
 export const isAgentNote = (filePath: string) => filePath === "AGENTS.md" || filePath === "CLAUDE.md";
 
-/** Human-friendly display name for a Markdown path (stem without .md). */
+/** Human-friendly display name for a Markdown path (stem without .md/.markdown). */
 export function documentTitle(filePath: string): string {
   const base = filePath.slice(filePath.lastIndexOf("/") + 1);
-  return base.replace(/\.md$/i, "") || base;
+  return base.replace(/\.(?:md|markdown)$/i, "") || base;
+}
+
+/** Relative Markdown link from `fromFile` (e.g. `docs/design.md`) to project-relative `target`. */
+function relativeMarkdownPath(fromFile: string | undefined, target: string): string {
+  if (!fromFile || !fromFile.includes("/")) return target;
+  const fromParts = fromFile.split("/").slice(0, -1);
+  const toParts = target.split("/");
+  let common = 0;
+  while (common < fromParts.length && common < toParts.length - 1 && fromParts[common] === toParts[common]) common++;
+  const up = fromParts.length - common;
+  return [...Array(up).fill(".."), ...toParts.slice(common)].join("/");
 }
 
 /** Main design first, then project docs alphabetically, then agent notes (`AGENTS.md`) last. */
@@ -123,19 +134,29 @@ export function useMarkdownFile({
   const settle = (target: string, text?: string) =>
     setConflicts(({ [target]: _settled, ...rest }) => (text === undefined ? rest : { ...rest, [target]: text }));
 
+  const readSeq = useRef(0);
   const read = useCallback(
     async (target: string) => {
+      const seq = ++readSeq.current;
       try {
         const response = await fetch(fileUrl(root, target), { cache: "no-store" });
+        if (seq !== readSeq.current) return;
+        if (response.status === 404) {
+          bases.current.delete(target);
+          setLoaded((current) => (current?.path === target ? undefined : current));
+          if (!typing.current && saving.current !== target && pending.current?.path !== target) setDraft(undefined);
+          return;
+        }
         if (!response.ok) throw new Error(String(response.status));
         const content = await response.text();
+        if (seq !== readSeq.current) return;
         setLoaded({ path: target, text: content });
         if (!typing.current && saving.current !== target && pending.current?.path !== target) {
           bases.current.set(target, content);
           setDraft(undefined);
         }
       } catch (cause) {
-        say(cause);
+        if (seq === readSeq.current) say(cause);
       }
     },
     [root, say],
@@ -168,6 +189,7 @@ export function useMarkdownFile({
 
   useEffect(() => {
     if (!active || !filePath) {
+      readSeq.current++;
       if (!filePath) setLoaded(undefined);
       return;
     }
@@ -181,6 +203,7 @@ export function useMarkdownFile({
       reloadTimer = setTimeout(() => void read(filePath), 60);
     });
     return () => {
+      readSeq.current++;
       stop();
       clearTimeout(reloadTimer);
     };
@@ -207,7 +230,8 @@ export function useMarkdownFile({
       const current = shown.current.text;
       const at = Math.min(cursor.current ?? current.length, current.length);
       const name = target.slice(target.lastIndexOf("/") + 1).replace(/\.[^.]+$/, "");
-      const picture = `![${name}](${/[\s()]/.test(target) ? `<${target}>` : target})`;
+      const link = relativeMarkdownPath(into, target);
+      const picture = `![${name}](${/[\s()]/.test(link) ? `<${link}>` : link})`;
       const before = current.slice(0, at);
       edit(`${before}${before && !before.endsWith("\n") ? "\n\n" : ""}${picture}\n${current.slice(at)}`);
     } catch (cause) {
@@ -314,21 +338,27 @@ export function useDesign({
     }
   }, [client]);
 
+  const mainDesignRef = useRef(mainDesign);
+  mainDesignRef.current = mainDesign;
+
   useEffect(() => {
     if (!active) return;
     void loadMain();
     const stop = onNewEvents((event) => {
       if (event.type !== "project.changed") return;
       const changed = event.data as ProjectChangedEvent;
-      if (changed.project === root && changed.files.includes("ohmygame.json")) void loadMain();
+      if (changed.project === root && (changed.files.includes("ohmygame.json") || (mainDesignRef.current && changed.files.includes(mainDesignRef.current)))) void loadMain();
     });
     return stop;
   }, [active, loadMain, root]);
 
-  const documents = useMemo(
-    () => (files ? sortMarkdownPaths(files.map((file) => file.path).filter(isMarkdownFile), mainDesign) : undefined),
-    [files, mainDesign],
-  );
+  const knownFiles = useMemo(() => (files ? new Set(files.map((file) => file.path)) : undefined), [files]);
+  const documents = useMemo(() => {
+    if (!files) return undefined;
+    const paths = files.map((file) => file.path).filter(isMarkdownFile);
+    if (mainDesign && !paths.includes(mainDesign)) paths.push(mainDesign);
+    return sortMarkdownPaths(paths, mainDesign);
+  }, [files, mainDesign]);
   const contentDocs = useMemo(() => documents?.filter((filePath) => !isAgentNote(filePath)), [documents]);
   const agentDocs = useMemo(() => documents?.filter(isAgentNote), [documents]);
 
@@ -530,6 +560,7 @@ export function useDesign({
         text={file.text}
         root={root}
         folder={doc.includes("/") ? doc.slice(0, doc.lastIndexOf("/") + 1) : ""}
+        knownFiles={knownFiles}
         onEdit={file.edit}
         onCursor={file.setCursor}
         onTyping={file.setTyping}
@@ -569,6 +600,7 @@ export function CodeMarkdownView({
   client,
   root,
   filePath,
+  knownFiles,
   referenced,
   onReference,
   onQuote,
@@ -579,6 +611,7 @@ export function CodeMarkdownView({
   client: EngineClient;
   root: string;
   filePath: string;
+  knownFiles?: ReadonlySet<string>;
   referenced?: string;
   onReference?: (document: DesignReference | undefined) => void;
   onQuote?: (text: string) => void;
@@ -624,6 +657,7 @@ export function CodeMarkdownView({
         text={file.text}
         root={root}
         folder={folder}
+        knownFiles={knownFiles}
         onEdit={file.edit}
         onCursor={file.setCursor}
         onTyping={file.setTyping}
@@ -653,6 +687,7 @@ export function MarkdownDocument({
   text,
   root,
   folder = "",
+  knownFiles,
   onEdit,
   onCursor,
   onTyping,
@@ -663,6 +698,7 @@ export function MarkdownDocument({
   text?: string;
   root: string;
   folder?: string;
+  knownFiles?: ReadonlySet<string>;
   onEdit: (text: string) => void;
   onCursor: (at: number) => void;
   onTyping: (typing: boolean) => void;
@@ -722,7 +758,7 @@ export function MarkdownDocument({
       <div ref={page} className="design-doc-page" hidden={view === "edit"} onMouseUp={onQuote ? pick.onMouseUp : undefined} onScroll={follow}>
         <div className="design-doc-text">
           {text.trim() ? (
-            <Markdown text={text} root={root} levels {...(onFile ? { onFile: (target) => onFile(`${folder}${target}`) } : {})} />
+            <Markdown text={text} root={root} baseDir={folder || undefined} knownFiles={knownFiles} levels {...(onFile ? { onFile } : {})} />
           ) : (
             <p className="design-doc-blank">{t("canvas.emptyDocument")}</p>
           )}

@@ -328,6 +328,7 @@ export function CodePanel({
               key={file.path}
               root={root}
               file={file}
+              knownFiles={new Set(files.map((item) => item.path))}
               onOpen={(path) => onSelect(path)}
               referenced={referenced}
               onReference={onReference}
@@ -380,6 +381,7 @@ function FileVideo({ root, path, onSaved }: { root: string; path: string; onSave
 function FileView({
   root,
   file,
+  knownFiles,
   onOpen,
   referenced,
   onReference,
@@ -388,6 +390,7 @@ function FileView({
 }: {
   root: string;
   file: ProjectFile;
+  knownFiles?: ReadonlySet<string>;
   onOpen: (path: string) => void;
   referenced?: string;
   onReference?: (document: DesignReference | undefined) => void;
@@ -396,7 +399,8 @@ function FileView({
 }) {
   const url = fileUrl(root, file.path);
   const media = MEDIA[extensionOf(file.path)];
-  const isMarkdown = extensionOf(file.path) === "md";
+  const ext = extensionOf(file.path);
+  const isMarkdown = ext === "md" || ext === "markdown";
   const client = useMemo(() => projectClient(root), [root]);
   const toast = useToast();
   const [text, setText] = useState<{ content: string; truncated: boolean; binary: boolean } | "failed">();
@@ -434,6 +438,7 @@ function FileView({
         client={client}
         root={root}
         filePath={file.path}
+        knownFiles={knownFiles}
         referenced={referenced}
         onReference={onReference}
         onQuote={onQuote}

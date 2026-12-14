@@ -9,6 +9,7 @@ import { constants, existsSync } from "node:fs";
 import { copyFile, lstat, mkdir, readdir, readFile, realpath, rename, rm, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { Type } from "typebox";
+import type { CanvasChangedEvent, EventType, ProjectChangedEvent } from "@omg/protocol";
 import { defineEntry, type Entry } from "../core/entry.ts";
 import { EngineError } from "../core/errors.ts";
 import { replaceFile } from "../core/stored.ts";
@@ -49,19 +50,23 @@ async function inside(root: string, given: string, media = false): Promise<strin
   const full = path.resolve(root, cleaned);
   const relative = path.relative(root, full);
   if (!cleaned || !relative || relative.startsWith("..") || path.isAbsolute(relative)) throw new EngineError("invalid_input", `${given} isn't in the project.`);
-  const top = relative.split(path.sep)[0]!;
+  const segments = relative.split(path.sep);
+  const top = segments[0]!;
+  const topLower = top.toLowerCase();
   // Generated media may be copied (a trimmed video beside the one it came from), renamed, deleted and brought back.
-  const inMedia = media && relative.split(path.sep).slice(0, 2).join("/") === ".ohmygame/media" && relative.split(path.sep).length > 2;
-  if (OWN.has(top) && !inMedia) throw new EngineError("invalid_input", `${top} is kept by OhMyGame and Git; its files aren't changed from here.`);
-  if (relative === PROJECT_FILE) throw new EngineError("invalid_input", `${PROJECT_FILE} makes the folder a project; it isn't renamed or deleted from here.`);
+  const inMedia = media && segments.length > 2 && topLower === ".ohmygame" && segments[1]!.toLowerCase() === "media";
+  if (OWN.has(topLower) && !inMedia) throw new EngineError("invalid_input", `${top} is kept by OhMyGame and Git; its files aren't changed from here.`);
+  if (relative.toLowerCase() === PROJECT_FILE) throw new EngineError("invalid_input", `${PROJECT_FILE} makes the folder a project; it isn't renamed or deleted from here.`);
   // The nearest folder that is there must really be in the project, and not, through a link, in what it keeps.
   let folder = path.dirname(full);
   while (!existsSync(folder)) folder = path.dirname(folder);
   const real = path.relative(root, await realpath(folder));
   if (real.startsWith("..") || path.isAbsolute(real)) throw new EngineError("invalid_input", `${given} isn't in the project.`);
-  const [realTop = "", second] = real.split(path.sep);
-  const isOhmygameDir = folder === path.join(root, ".ohmygame") && real === ".ohmygame";
-  if (OWN.has(realTop) && !(inMedia && (isOhmygameDir || (realTop === ".ohmygame" && second === "media"))))
+  const [realTop = "", second = ""] = real.split(path.sep);
+  const realTopLower = realTop.toLowerCase();
+  const secondLower = second.toLowerCase();
+  const isOhmygameDir = folder.toLowerCase() === path.join(root, ".ohmygame").toLowerCase() && real.toLowerCase() === ".ohmygame";
+  if (OWN.has(realTopLower) && !(inMedia && (isOhmygameDir || (realTopLower === ".ohmygame" && secondLower === "media"))))
     throw new EngineError("invalid_input", `${realTop} is kept by OhMyGame and Git; its files aren't changed from here.`);
   return full;
 }
@@ -131,7 +136,7 @@ function launch([command, ...args]: string[]): Promise<void> {
   });
 }
 
-export function fileEntries(): Entry[] {
+export function fileEntries(publish?: (type: EventType, data: unknown) => void): Entry[] {
   return [
     defineEntry({
       name: "file_new",
@@ -244,13 +249,24 @@ export function fileEntries(): Entry[] {
         // Not over anything, not even a name that differs only in case on a case-insensitive disk.
         if (existsSync(to) && (await realpath(to)) !== (await realpath(from))) throw new EngineError("conflict", `${renamed} is already there; give another name.`);
         await rename(from, to);
-        // Media assets, canvas document/file nodes, and ohmygame.json's main design document follow the renamed path.
-        await moveAssets(root, relative, renamed);
+        // Media assets, canvas document/file nodes, and ohmygame.json's design/cover/icon follow the renamed path.
+        const canvasMoved = await moveAssets(root, relative, renamed);
+        if (canvasMoved) publish?.("canvas.changed", { project: root } satisfies CanvasChangedEvent);
+        let settingsChanged = false;
+        const relativeLower = relative.toLowerCase();
+        const prefixLower = `${relativeLower}/`;
         await changeSettings(root, (settings) => {
-          if (typeof settings.design !== "string") return;
-          const current = settings.design.trim().replace(/\\/g, "/").replace(/^\.\/+/, "").replace(/\/+$/, "");
-          if (current === relative || current.startsWith(`${relative}/`)) settings.design = renamed + current.slice(relative.length);
+          for (const key of ["design", "cover", "icon"] as const) {
+            if (typeof settings[key] !== "string") continue;
+            const current = settings[key].trim().replace(/\\/g, "/").replace(/^\.\/+/, "").replace(/\/+$/, "");
+            const currentLower = current.toLowerCase();
+            if (currentLower === relativeLower || currentLower.startsWith(prefixLower)) {
+              settings[key] = renamed + current.slice(relative.length);
+              settingsChanged = true;
+            }
+          }
         }).catch(() => {});
+        if (settingsChanged) publish?.("project.changed", { project: root, files: [PROJECT_FILE] } satisfies ProjectChangedEvent);
         return { text: `Renamed ${relative} to ${renamed}.`, data: { root, from: relative, path: renamed } };
       },
     }),

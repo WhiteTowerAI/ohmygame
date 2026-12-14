@@ -6,9 +6,10 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import { EngineClient } from "../packages/client/src/index.ts";
-import type { EngineEvent, PreviewChangedEvent, ProjectChangedEvent } from "../packages/protocol/src/index.ts";
+import type { CanvasChangedEvent, EngineEvent, PreviewChangedEvent, ProjectChangedEvent } from "../packages/protocol/src/index.ts";
 import { findWebKit, previewModule, projectModule, startEngine, writeZip, type RunningEngine } from "../packages/engine/src/index.ts";
 import { projectArchiveFiles } from "../packages/engine/src/project/archive.ts";
+import { chosenDesign } from "../packages/engine/src/project/paths.ts";
 import { fakeExamples, linkIfAllowed } from "./fakes.ts";
 
 let home: string;
@@ -45,16 +46,32 @@ afterEach(async () => {
 });
 
 describe("preview", () => {
-  test("serves the project folder found from a subfolder, and only that folder", async () => {
+  test("serves the project folder found from a subfolder on localhost, and only that folder", async () => {
     const { data } = await client(path.join(game, "src")).run("preview", {});
     const { url, root } = data as { url: string; root: string };
     expect(root).toBe(game);
+    expect(url).toMatch(/^http:\/\/localhost:\d+\/$/);
     expect(await get(url, "/")).toMatchObject({ status: 200, type: "text/html; charset=utf-8", body: '<script src="/__ohmygame/bridge.js"></script><h1>hi</h1>' });
     expect(await get(url, "/src/main.js")).toMatchObject({ status: 200, type: "text/javascript; charset=utf-8" });
     expect((await get(url, "/../secret.txt")).status).toBe(404);
     expect((await get(url, "/%2e%2e/secret.txt")).status).toBe(404);
     if (linkIfAllowed(path.join(home, "secret.txt"), path.join(game, "leak.txt"))) expect((await get(url, "/leak.txt")).status).toBe(404);
     expect((await get(url, "/missing.png")).status).toBe(404);
+  });
+
+  test("built web games (package.json scripts.build) still inject the preview bridge while static examples skip it", async () => {
+    const built = path.join(home, "vite-game");
+    mkdirSync(path.join(built, "dist"), { recursive: true });
+    writeFileSync(path.join(built, "ohmygame.json"), "{}");
+    writeFileSync(path.join(built, "package.json"), JSON.stringify({ scripts: { build: "node build.mjs" } }));
+    writeFileSync(path.join(built, "dist", "index.html"), "<h1>bundled</h1>");
+    const preview = (await client(built).run("preview", {})).data as { url: string; built?: true };
+    expect(preview.url).toMatch(/^http:\/\/localhost:\d+\/$/);
+    expect(preview.built).toBeUndefined();
+    expect(await (await fetch(preview.url)).text()).toBe('<script src="/__ohmygame/bridge.js"></script><h1>bundled</h1>');
+    const bridge = await fetch(new URL("/__ohmygame/bridge.js", preview.url));
+    expect(bridge.status).toBe(200);
+    expect(await bridge.text()).toContain("window.__omgBridge");
   });
 
   test("files are read fresh, the address stays the same, and --stop closes it", async () => {
@@ -301,13 +318,18 @@ describe("projects", () => {
       expect(existsSync(path.join(home, "examples", commit, "ember-route"))).toBe(false);
       await expect(client(home).run("project_new", { folder: "x", example: "nope" })).rejects.toMatchObject({ body: { code: "invalid_input", next: "omg examples" } });
 
-      // Built with Vite: plays its build at once, and builds again once a file changed.
+      // Static example_play skips the preview bridge.
+      const playedExample = (await client(home).run("example_play", { id: "circuit-craftsman" })).data as { url: string };
+      expect(await (await fetch(playedExample.url)).text()).toBe("<h1>built</h1>");
+      expect((await fetch(new URL("/__ohmygame/bridge.js", playedExample.url))).status).toBe(404);
+
+      // Built with Vite: plays its build at once (with the preview bridge), and builds again once a file changed.
       const circuit = path.join(home, "circuit");
       await client(home).run("project_new", { folder: circuit, example: "circuit-craftsman" });
-      expect(await (await fetch((await client(circuit).run("preview", {})).text)).text()).toBe("<h1>built</h1>");
+      expect(await (await fetch((await client(circuit).run("preview", {})).text)).text()).toBe('<script src="/__ohmygame/bridge.js"></script><h1>built</h1>');
       const later = new Date(Date.now() + 5000);
       utimesSync(path.join(circuit, "src/main.ts"), later, later);
-      expect(await (await fetch((await client(circuit).run("preview", {})).text)).text()).toBe("<h1>rebuilt</h1>");
+      expect(await (await fetch((await client(circuit).run("preview", {})).text)).text()).toBe('<script src="/__ohmygame/bridge.js"></script><h1>rebuilt</h1>');
     } finally {
       delete process.env.OMG_EXAMPLES_URL;
       await examples.close();
@@ -490,6 +512,78 @@ describe("projects", () => {
     writeFileSync(badUpload, "png");
     await expect(client(root).run("file_new", { path: ".ohmygame/bad.png", from: badUpload })).rejects.toMatchObject({ body: { code: "invalid_input" } });
     expect(existsSync(badUpload)).toBe(false);
+
+    // Case-insensitive guards block OHMYGAME.JSON, .OHMYGAME/*, and .GIT/* on all filesystems.
+    await expect(client(root).run("file_write", { path: "OHMYGAME.JSON", content: "{}" })).rejects.toMatchObject({ body: { code: "invalid_input" } });
+    await expect(client(root).run("file_delete", { path: "OHMYGAME.JSON" })).rejects.toMatchObject({ body: { code: "invalid_input" } });
+    await expect(client(root).run("file_write", { path: ".OHMYGAME/assets.json", content: "{}" })).rejects.toMatchObject({ body: { code: "invalid_input" } });
+    await expect(client(root).run("file_delete", { path: ".OHMYGAME/assets.json" })).rejects.toMatchObject({ body: { code: "invalid_input" } });
+    await expect(client(root).run("file_new", { path: ".GIT/hooks/pre-commit" })).rejects.toMatchObject({ body: { code: "invalid_input" } });
+
+    // chosenDesign guards case-insensitively and returns canonical on-disk casing.
+    mkdirSync(path.join(root, "Notes"), { recursive: true });
+    writeFileSync(path.join(root, "Notes", "GDD.md"), "# Design\n");
+    expect(await chosenDesign(root, { design: "OHMYGAME.JSON" })).toBeUndefined();
+    expect(await chosenDesign(root, { design: ".OHMYGAME/assets.json" })).toBeUndefined();
+    expect(await chosenDesign(root, { design: "Notes/GDD.md" })).toBe("Notes/GDD.md");
+    if (existsSync(path.join(root, "notes", "gdd.md"))) {
+      expect(await chosenDesign(root, { design: "notes/gdd.md" })).toBe("Notes/GDD.md");
+    }
+  });
+
+  test("project_cover, project_icon, and file_rename emit project.changed and canvas.changed and sync settings", async () => {
+    const root = path.join(home, "synced");
+    await client(home).run("project_new", { folder: "synced" });
+    mkdirSync(path.join(root, "art"), { recursive: true });
+    mkdirSync(path.join(root, "docs"), { recursive: true });
+    writeFileSync(path.join(root, "art", "cover.png"), "png");
+    writeFileSync(path.join(root, "art", "icon.png"), "png");
+    writeFileSync(path.join(root, "docs", "gdd.md"), "# GDD\n");
+    mkdirSync(path.join(root, ".ohmygame", "canvas", "boards"), { recursive: true });
+    writeFileSync(path.join(root, ".ohmygame", "canvas", "index.json"), JSON.stringify({ version: 1, boards: [{ id: "main", name: "Main" }] }));
+    writeFileSync(
+      path.join(root, ".ohmygame", "canvas", "boards", "main.json"),
+      JSON.stringify({ id: "main", version: 2, viewport: { width: 1280, height: 720 }, nodes: [{ id: "n1", type: "document", x: 0, y: 0, data: { path: "docs/gdd.md" } }], edges: [] }),
+    );
+
+    const projectEvents: ProjectChangedEvent[] = [];
+    const canvasEvents: CanvasChangedEvent[] = [];
+    const controller = new AbortController();
+    const listening = (async () => {
+      try {
+        for await (const event of client(root).events({ signal: controller.signal }) as AsyncIterable<EngineEvent>) {
+          if (event.type === "project.changed") projectEvents.push(event.data as ProjectChangedEvent);
+          else if (event.type === "canvas.changed") canvasEvents.push(event.data as CanvasChangedEvent);
+        }
+      } catch {}
+    })();
+    await delay(100);
+    projectEvents.length = 0;
+    canvasEvents.length = 0;
+
+    await client(root).run("project_cover", { image: "art/cover.png" });
+    await client(root).run("project_icon", { image: "art/icon.png" });
+    await client(root).run("project_design", { path: "docs/gdd.md" });
+    for (let tries = 0; tries < 50 && projectEvents.filter((e) => e.project === root && e.files.includes("ohmygame.json")).length < 3; tries++) await delay(10);
+    expect(projectEvents.filter((e) => e.project === root && e.files.includes("ohmygame.json")).length).toBeGreaterThanOrEqual(3);
+
+    // Rename art/ folder and docs/gdd.md: settings.cover, settings.icon, settings.design, and canvas node all follow, emitting events.
+    projectEvents.length = 0;
+    canvasEvents.length = 0;
+    await client(root).run("file_rename", { path: "art", name: "media" });
+    await client(root).run("file_rename", { path: "docs/gdd.md", name: "design.md" });
+    for (let tries = 0; tries < 50 && (!canvasEvents.some((e) => e.project === root) || projectEvents.filter((e) => e.project === root && e.files.includes("ohmygame.json")).length < 2); tries++) await delay(10);
+    expect(JSON.parse(readFileSync(path.join(root, "ohmygame.json"), "utf8"))).toMatchObject({
+      cover: "media/cover.png",
+      icon: "media/icon.png",
+      design: "docs/design.md",
+    });
+    expect(JSON.parse(readFileSync(path.join(root, ".ohmygame", "canvas", "boards", "main.json"), "utf8")).nodes[0].data.path).toBe("docs/design.md");
+    expect(canvasEvents.some((e) => e.project === root)).toBe(true);
+    expect(projectEvents.filter((e) => e.project === root && e.files.includes("ohmygame.json")).length).toBeGreaterThanOrEqual(2);
+
+    controller.abort();
+    await listening;
   });
 });
 
@@ -509,6 +603,10 @@ test("preview.changed says which of a previewed game's files changed, not the en
   events.length = 0;
   mkdirSync(path.join(game, ".ohmygame", "playtest"), { recursive: true });
   writeFileSync(path.join(game, ".ohmygame", "playtest", "1.png"), "x");
+  mkdirSync(path.join(game, "build"), { recursive: true });
+  mkdirSync(path.join(game, "out"), { recursive: true });
+  writeFileSync(path.join(game, "build", "index.html"), "<h1>build</h1>");
+  writeFileSync(path.join(game, "out", "index.html"), "<h1>out</h1>");
   await delay(700);
   expect(events).toEqual([]);
   writeFileSync(path.join(game, "src", "main.js"), "console.log(2)");
