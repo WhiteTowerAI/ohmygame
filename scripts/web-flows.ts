@@ -130,9 +130,9 @@ try {
   await page.mouse.move(700, 600);
   step("Tips: an icon button shows its name; a project's time shows none");
 
-  // ZIP or folder is the dialog's only way in now.
+  // Import project is the dialog's only way in now.
   await page.click("button:has-text('New project')");
-  await page.click("[role=menuitem]:has-text('ZIP or folder')");
+  await page.click("[role=menuitem]:has-text('Import project')");
   await page.waitForSelector(".ui-dialog .new-project-drop");
   await page.keyboard.press("Escape");
   // A ZIP dropped anywhere on the page opens the dialog with it.
@@ -3252,7 +3252,7 @@ try {
     // A new project is offered the folder Settings names.
     await page.goto(new URL("/projects", page.url()).href);
     await page.click("button:has-text('New project')");
-    await page.click("[role=menuitem]:has-text('ZIP or folder')");
+    await page.click("[role=menuitem]:has-text('Import project')");
     const offered = await page.getByRole("textbox", { name: "Folder" }).inputValue();
     if (path.dirname(offered) !== made) throw new Error(`New project offers ${offered}, not a folder in ${made}`);
     await page.keyboard.press("Escape");
