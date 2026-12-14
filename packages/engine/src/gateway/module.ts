@@ -38,9 +38,11 @@ export const OHMYGAME_MEDIA_FILE = "ohmygame-media.json";
 
 /** Endpoint types reported by New API `/v1/models` that serve chat completions/messages. */
 const CHAT_ENDPOINTS = new Set(["openai", "openai-response", "anthropic", "gemini"]);
+/** Endpoint types that mark a dedicated non-chat model even when the relay also exposes it on a chat route. */
+const NON_CHAT_ENDPOINTS = new Set(["image-generation", "openai-video", "video-generation", "embeddings", "rerank", "jina-rerank", "tts", "stt", "moderation"]);
 /** Fallback patterns when an older relay omits `supported_endpoint_types`. */
-const IMAGE_MODEL = /image|dall-e|seedream|flux|imagen|kolors/i;
-const NOT_CHAT = /image|dall-e|seedream|flux|imagen|kolors|embed|tts|whisper|moderation|sora|seedance|video|rerank|audio|speech|3d/i;
+const IMAGE_MODEL = /image|dall-e|seedream|flux|imagen|kolors|nano-banana/i;
+const NOT_CHAT = /embed|tts|whisper|moderation|sora|seedance|video|rerank|audio|speech|3d/i;
 
 const MAX_BODY_BYTES = 64 * 1024 * 1024;
 const CREDENTIAL_TIMEOUT_MS = 20_000;
@@ -141,18 +143,24 @@ export function isImageModel(model: RelayModel): boolean {
 }
 
 function isChatModel(model: RelayModel): boolean {
-  if (model.supported_endpoint_types?.length) return model.supported_endpoint_types.some((endpoint) => CHAT_ENDPOINTS.has(endpoint));
+  if (isImageModel(model)) return false;
+  if (model.supported_endpoint_types?.length) {
+    return (
+      !model.supported_endpoint_types.some((endpoint) => NON_CHAT_ENDPOINTS.has(endpoint)) &&
+      model.supported_endpoint_types.some((endpoint) => CHAT_ENDPOINTS.has(endpoint))
+    );
+  }
   return !NOT_CHAT.test(model.id);
 }
 
 function supportsAnthropic(model: RelayModel): boolean {
-  if (model.supported_endpoint_types?.length) return model.supported_endpoint_types.includes("anthropic");
-  return isChatModel(model) && /^claude/i.test(model.id);
+  if (!isChatModel(model)) return false;
+  return model.supported_endpoint_types?.length ? model.supported_endpoint_types.includes("anthropic") : /^claude/i.test(model.id);
 }
 
 function supportsOpenAIResponses(model: RelayModel): boolean {
-  if (model.supported_endpoint_types?.length) return model.supported_endpoint_types.includes("openai-response");
-  return isChatModel(model) && !/^claude/i.test(model.id);
+  if (!isChatModel(model)) return false;
+  return model.supported_endpoint_types?.length ? model.supported_endpoint_types.includes("openai-response") : !/^claude/i.test(model.id);
 }
 
 /** The engine running for `home`: its address and token, from its endpoint file; undefined when none runs there. */
