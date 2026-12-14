@@ -102,7 +102,7 @@ export class ProviderKeys {
 
   /** An empty value clears it. */
   set(id: string, value: string): void {
-    const stored = parseStored(this.#secret.read(), {}, stringsOf);
+    const stored = parseStored(this.#secret.read({ strict: true }), {}, stringsOf);
     refuseUnreadable(stored, `The provider keys (in ${this.keptIn})`);
     const all = { ...stored.value };
     if (value) all[id] = value;

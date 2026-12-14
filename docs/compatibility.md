@@ -24,7 +24,7 @@ Older versions of OhMyGame ignore unknown manifest fields, so newly added capabi
 - **Test every migration step** against a sample of the old data.
 - **Avoid needing migration when possible.** Store a stable key alongside user-facing text whose wording may change; never keep parameters for agents or plugins solely for legacy stored data.
 
-Inside the engine, use `packages/engine/src/core/stored.ts`: read with `readStored` / `parseStored` (treating unreadable data as empty while recording that it could not be read), guard writes with `refuseUnreadable`, and write atomically with `writeStored` (write beside the target, then rename). Build new stores the same way and add them to the table in `test/stored.test.ts`. Keychain secrets (key-value entries) have no `version`, but follow the same rule: never overwrite an entry that cannot be read. `config.json` files written before 2026-12-06 lack `version` and are read as version 1.
+Inside the engine, use `packages/engine/src/core/stored.ts`: read with `readStored` / `parseStored` (treating unreadable data as empty while recording that it could not be read), guard writes with `refuseUnreadable`, and write atomically with `writeStored` (write beside the target, then rename). Build new stores the same way and add them to the table in `test/stored.test.ts`. Keychain secrets (key-value entries) have no `version`, but follow the same rule: never overwrite an entry that cannot be read.
 
 Reading old formats without writing them back is a last resort, reserved for data we cannot or should not rewrite in place: historical chat transcripts, exported project archives on someone else's machine, and files owned by external programs.
 

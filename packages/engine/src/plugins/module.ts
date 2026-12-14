@@ -130,7 +130,7 @@ export function pluginsModule(): EngineModule {
     };
     const shared = providerKeys(home);
     /** Each plugin's own keys, as stored: what writes start from. */
-    const loadKeys = (): Stored<Record<string, Record<string, string>>> => parseStored(keys.read(), {}, stringMapsOf);
+    const loadKeys = (strict = false): Stored<Record<string, Record<string, string>>> => parseStored(keys.read({ strict }), {}, stringMapsOf);
     const ownKeys = () => loadKeys().value;
     let cachedSecrets: string[] | undefined;
     const collectSecrets = (): string[] => [
@@ -140,7 +140,7 @@ export function pluginsModule(): EngineModule {
     const secretCache = () => (cachedSecrets ??= collectSecrets());
     /** Keeps each plugin's own keys; refuses over ones it can't read. */
     const writeKeys = (all: Record<string, Record<string, string>>) => {
-      refuseUnreadable(loadKeys(), `The plugin keys (in ${keys.keptIn})`);
+      refuseUnreadable(loadKeys(true), `The plugin keys (in ${keys.keptIn})`);
       for (const name of Object.keys(all)) if (!Object.keys(all[name]!).length) delete all[name];
       if (Object.keys(all).length) keys.write(JSON.stringify(all));
       else keys.delete();

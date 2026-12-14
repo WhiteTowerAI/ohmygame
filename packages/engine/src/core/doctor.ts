@@ -32,7 +32,7 @@ export function redact(text: string, known: string[] = []): string {
   return clean
     .replace(/\beyJ[\w-]{8,}\.[\w-]{8,}\.[\w-]{8,}/g, "[removed]")
     .replace(/\b(Bearer|Basic)\s+[\w.~+/=-]{8,}/gi, "$1 [removed]")
-    .replace(/\b(sk|pk|rk|key|fal|xi|gsk|r8|xai)[-_][\w-]{16,}/g, "[removed]")
+    .replace(/\b(sk|pk|rk|key|fal|xi|gsk|r8|xai|msy|tsk)[-_][\w-]{16,}/g, "[removed]")
     .replace(/\b(AIza[\w-]{20,}|gh[pousr]_[\w]{20,}|github_pat_[\w]{20,})/g, "[removed]")
     .replace(/([a-z][a-z0-9+.-]*:\/\/[^/\s?#@:]*:)[^/\s?#@]+@/gi, "$1[removed]@")
     .replace(/([?&;\s"']?(?:access_token|refresh_token|token|api[_-]?key|apikey|key|secret|password|signature|sig|code)["']?\s*[=:]\s*["']?)[^\s&"',;}]{6,}/gi, "$1[removed]");
@@ -153,6 +153,7 @@ export function doctorEntry(doctor: Doctor): Entry {
       bundle: Type.Optional(Type.String({ minLength: 1, description: "A .zip to write the report, the engine's log and the settings into; not replaced if it exists" })),
     }),
     async run(input, context) {
+      if (context.lan && input.bundle) throw new EngineError("invalid_input", "Writing a diagnostic bundle is only available on this computer.");
       const { checks, problems, report } = await runChecks(doctor.checks);
       if (!input.bundle) return { text: report, data: { checks, problems } };
       const file = path.resolve(context.cwd ?? context.home, input.bundle.endsWith(".zip") ? input.bundle : `${input.bundle}.zip`);

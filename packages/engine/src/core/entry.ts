@@ -15,6 +15,8 @@ export interface CallContext {
   chat?: string;
   /** The job this call runs as; absent in previews. */
   jobId?: string;
+  /** True when the call came through the local network listener (a paired phone or tablet). */
+  lan?: boolean;
 }
 
 interface EntrySpecBase<S extends TObject> {

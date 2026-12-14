@@ -1,12 +1,13 @@
 // What the engine keeps, it never writes over when this version can't read it (docs/compatibility.md): each
 // store gets a file from another version and a damaged one, a change is refused or not written, and the file stays.
 import { spawn } from "node:child_process";
-import { mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import { Later } from "../packages/engine/src/chat/later.ts";
 import { Config } from "../packages/engine/src/core/config.ts";
+import { Secret } from "../packages/engine/src/core/secrets.ts";
 import { readCustom, saveProvidersState } from "../packages/engine/src/providers/custom.ts";
 import { Devices } from "../packages/engine/src/lan/module.ts";
 import { McpClients } from "../packages/engine/src/mcp/clients.ts";
@@ -99,3 +100,109 @@ test.runIf(process.platform === "win32")("a store held open for a moment is stil
   expect(JSON.parse(readFileSync(file, "utf8"))).toMatchObject({ version: 1 });
   expect(readdirSync(home)).toEqual(["plugins.json"]);
 }, 20_000);
+
+describe("secret store locking and fallback", () => {
+  const prevKeychain = process.env.OMG_KEYCHAIN;
+  const prevPath = process.env.PATH;
+
+  afterEach(() => {
+    if (prevKeychain === undefined) delete process.env.OMG_KEYCHAIN;
+    else process.env.OMG_KEYCHAIN = prevKeychain;
+    if (prevPath === undefined) delete process.env.PATH;
+    else process.env.PATH = prevPath;
+  });
+
+  test.skipIf(process.platform === "win32")("a locked keyring refuses multi-key writes without wiping existing secrets, and non-strict reads stay uncached", () => {
+    const bin = path.join(home, "bin");
+    mkdirSync(bin);
+    const kept = path.join(home, "keyring");
+    const lock = path.join(home, "locked");
+    writeFileSync(
+      path.join(bin, "secret-tool"),
+      `#!/bin/sh
+if [ -f "${lock}" ]; then
+  echo "GDBus.Error:org.freedesktop.Secret.Error.IsLocked: Cannot unlock collection" >&2
+  exit 1
+fi
+case "$1" in
+  store) cat > "${kept}" ;;
+  lookup) [ -f "${kept}" ] && cat "${kept}" || exit 1 ;;
+  clear) rm -f "${kept}" ;;
+esac
+`,
+    );
+    chmodSync(path.join(bin, "secret-tool"), 0o755);
+    process.env.PATH = `${bin}:${prevPath ?? ""}`;
+    process.env.OMG_KEYCHAIN = "secret-tool";
+
+    const providers = new ProviderKeys(home);
+    providers.set("openai", "sk-initial");
+    expect(providers.read()).toEqual({ openai: "sk-initial" });
+    expect(existsSync(path.join(home, "provider-keys.json"))).toBe(false);
+
+    // Lock the keyring: read-only stays non-throwing, strict writes refuse without creating a fallback file.
+    writeFileSync(lock, "1");
+    const lockedProviders = new ProviderKeys(home);
+    expect(lockedProviders.read()).toEqual({});
+    expect(() => lockedProviders.set("anthropic", "sk-second")).toThrow(/Couldn't read existing secrets/);
+    expect(() => providers.set("anthropic", "sk-second")).toThrow(/Couldn't read existing secrets/);
+    expect(() => new WebSearch(home, new Config(home)).setKey("exa", "exa-key")).toThrow(/Couldn't read existing secrets/);
+    expect(() => new McpServers(home).save([], {})).toThrow(/Couldn't read existing secrets/);
+    expect(existsSync(path.join(home, "provider-keys.json"))).toBe(false);
+    expect(JSON.parse(readFileSync(kept, "utf8"))).toEqual({ openai: "sk-initial" });
+
+    // Once unlocked, the earlier failed read was not cached and subsequent writes merge cleanly.
+    rmSync(lock);
+    expect(lockedProviders.read()).toEqual({ openai: "sk-initial" });
+    lockedProviders.set("anthropic", "sk-second");
+    expect(JSON.parse(readFileSync(kept, "utf8"))).toEqual({ openai: "sk-initial", anthropic: "sk-second" });
+  });
+
+  test.skipIf(process.platform === "win32")("an unusable keyring (no D-Bus or missing macOS keychain path) still falls back to the private file", () => {
+    const bin = path.join(home, "bin");
+    mkdirSync(bin);
+    writeFileSync(path.join(bin, "secret-tool"), '#!/bin/sh\necho "Cannot autolaunch D-Bus without X11 $DISPLAY" >&2\nexit 1\n');
+    chmodSync(path.join(bin, "secret-tool"), 0o755);
+    process.env.PATH = `${bin}:${prevPath ?? ""}`;
+    process.env.OMG_KEYCHAIN = "secret-tool";
+
+    const providers = new ProviderKeys(home);
+    providers.set("openai", "sk-fallback");
+    expect(providers.keptIn).toBe("a file only you can read");
+    expect(JSON.parse(readFileSync(path.join(home, "provider-keys.json"), "utf8"))).toEqual({ openai: "sk-fallback" });
+
+    if (process.platform === "darwin") {
+      const macHome = path.join(home, "mac-missing");
+      mkdirSync(macHome);
+      process.env.OMG_KEYCHAIN = path.join(macHome, "missing.keychain-db");
+      const macProviders = new ProviderKeys(macHome);
+      macProviders.set("google", "AIza-fallback");
+      expect(macProviders.keptIn).toBe("a file only you can read");
+      expect(JSON.parse(readFileSync(path.join(macHome, "provider-keys.json"), "utf8"))).toEqual({ google: "AIza-fallback" });
+    }
+  });
+
+  test("an unreadable secret file (non-ENOENT) refuses strict reads and overwrites without throwing on normal reads", () => {
+    process.env.OMG_KEYCHAIN = "file";
+    // A directory at the secret path triggers EISDIR on every platform (including Windows and root).
+    const dirSecretHome = path.join(home, "eisdir-home");
+    mkdirSync(path.join(dirSecretHome, "provider-keys.json"), { recursive: true });
+    const dirSecret = new Secret(dirSecretHome, "provider-keys.json", "provider keys");
+    expect(dirSecret.read()).toBeUndefined();
+    expect(() => dirSecret.read({ strict: true })).toThrow(/Couldn't read existing secrets/);
+
+    if (process.platform !== "win32" && process.getuid?.() !== 0) {
+      const file = path.join(home, "provider-keys.json");
+      writeFileSync(file, JSON.stringify({ openai: "sk-keep" }), { mode: 0o600 });
+      chmodSync(file, 0o000);
+      try {
+        const providers = new ProviderKeys(home);
+        expect(providers.read()).toEqual({});
+        expect(() => providers.set("anthropic", "sk-new")).toThrow(/Couldn't read existing secrets/);
+      } finally {
+        chmodSync(file, 0o600);
+      }
+      expect(JSON.parse(readFileSync(file, "utf8"))).toEqual({ openai: "sk-keep" });
+    }
+  });
+});

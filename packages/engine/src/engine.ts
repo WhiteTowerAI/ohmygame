@@ -165,6 +165,7 @@ export async function startEngine(options: EngineOptions): Promise<RunningEngine
     };
     const web = new WebAccess(home);
     const routes = new Map<string, RouteHandler>();
+    const localRoutes = new Map<string, RouteHandler>();
     const files = new Map<string, RouteHandler>();
     catalog.register(...webEntries(web, () => url));
     catalog.register(pluginShotEntry(catalog, web, () => url));
@@ -203,7 +204,7 @@ export async function startEngine(options: EngineOptions): Promise<RunningEngine
       void refreshModels();
     });
     catalog.register(...gatewayEntries(gateway, () => url, { openBrowser, refreshModels }));
-    server = createEngineServer({ ...shared, token, web, account, gateway, ui: new UiChoices(home) });
+    server = createEngineServer({ ...shared, token, web, account, gateway, ui: new UiChoices(home), localRoutes });
     const localLan: Lan = new Lan({
       devices: new Devices(home),
       makeServer: () => createEngineServer({ ...shared, lan: localLan }),
@@ -296,7 +297,7 @@ export async function startEngine(options: EngineOptions): Promise<RunningEngine
     });
     const doctor = { checks, config, version, home };
     catalog.register(doctorEntry(doctor), doctorLogsEntry(home));
-    routes.set("doctor-bundle", doctorBundleRoute(doctor));
+    localRoutes.set("doctor-bundle", doctorBundleRoute(doctor));
     writeCatalog();
     catalog.onChange = () => {
       writeCatalog();

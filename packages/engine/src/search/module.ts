@@ -70,7 +70,7 @@ export class WebSearch {
   }
 
   setKey(service: Service, value: string): void {
-    const stored = parseStored(this.#secret.read(), {}, stringsOf);
+    const stored = parseStored(this.#secret.read({ strict: true }), {}, stringsOf);
     refuseUnreadable(stored, `The search keys (in ${this.keptIn})`);
     const keys = { ...stored.value } as Keys;
     if (value) keys[service] = value;
