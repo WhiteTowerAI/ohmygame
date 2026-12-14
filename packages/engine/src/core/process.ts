@@ -227,34 +227,41 @@ export function parseRegValue(output: string, name: string): string | undefined 
   return value || undefined;
 }
 
-/** Discovers `<PackageRootFolder>\<relativeDir>` directories for installed Windows Store MSIX packages matching `prefix`. */
-async function readWindowsMsixDirs(prefix: string, relativeDir: string): Promise<string[]> {
+/**
+ * Discovers `<PackageRootFolder>\<relativeDir>` directories for installed Windows Store MSIX packages matching
+ * `prefix`. Returns `[]` when no matching package is installed (`reg.exe` exit code 1), or `undefined` on transient
+ * execution failures/timeouts so callers keep their last good cache.
+ */
+async function readWindowsMsixDirs(prefix: string, relativeDir: string): Promise<string[] | undefined> {
+  let stdout: string;
   try {
-    const { stdout } = await execFileAsync(REG, ["query", WINDOWS_MSIX_PACKAGES_KEY, "/f", prefix, "/k"], {
+    ({ stdout } = await execFileAsync(REG, ["query", WINDOWS_MSIX_PACKAGES_KEY, "/f", prefix, "/k"], {
       encoding: "utf8",
       timeout: SHELL_FALLBACK_TIMEOUT_MS,
       windowsHide: true,
-    });
-    const keys = parseRegSubkeys(stdout, prefix);
-    if (!keys.length) return [];
-    const dirs: string[] = [];
-    for (const key of keys) {
-      try {
-        const value = await execFileAsync(REG, ["query", key, "/v", "PackageRootFolder"], {
-          encoding: "utf8",
-          timeout: SHELL_FALLBACK_TIMEOUT_MS,
-          windowsHide: true,
-        });
-        const root = parseRegValue(value.stdout, "PackageRootFolder");
-        if (root) dirs.push(path.win32.join(root, relativeDir));
-      } catch {
-        // Skip unreadable or racing package entries.
-      }
-    }
-    return dirs;
-  } catch {
-    return [];
+    }));
+  } catch (cause) {
+    const error = cause as { code?: number | string; killed?: boolean };
+    return error.code === 1 && !error.killed ? [] : undefined;
   }
+  const keys = parseRegSubkeys(stdout, prefix);
+  if (!keys.length) return [];
+  const dirs: string[] = [];
+  let failed = false;
+  for (const key of keys) {
+    try {
+      const value = await execFileAsync(REG, ["query", key, "/v", "PackageRootFolder"], {
+        encoding: "utf8",
+        timeout: SHELL_FALLBACK_TIMEOUT_MS,
+        windowsHide: true,
+      });
+      const root = parseRegValue(value.stdout, "PackageRootFolder");
+      if (root) dirs.push(path.win32.join(root, relativeDir));
+    } catch {
+      failed = true;
+    }
+  }
+  return dirs.length || !failed ? dirs : undefined;
 }
 
 /** Cached `<PackageRootFolder>\app\resources` directories for Microsoft Store `OpenAI.Codex_*` packages on Windows. */
@@ -288,7 +295,7 @@ export function refreshUserPath(options?: { force?: boolean }): Promise<void> | 
         if (generation === pathProbeGeneration) {
           const parsed = pathResult ? parseWindowsPath(pathResult.stdout) : [];
           if (parsed.length) cachedUserPath = parsed;
-          cachedCodexStoreDirs = storeDirs;
+          if (storeDirs !== undefined) cachedCodexStoreDirs = storeDirs;
         }
       } else {
         const parsed = await readPosixShellPath(generation);
