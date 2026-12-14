@@ -413,6 +413,17 @@ describe("omg share publish", () => {
     const creator = await client(home).run("community_creator", { id: FAKE_USER.id });
     expect((creator.data as { games: { id: string; project?: string }[] }).games[0]).toMatchObject({ id: "game-1", project: game });
 
+    // Network errors on a signed-in public read must not trigger a duplicate anonymous request.
+    let attempts = 0;
+    const failingFetch: typeof fetch = async () => {
+      attempts++;
+      throw new TypeError("network down");
+    };
+    await engine!.close();
+    engine = await startEngine({ home, modules: [projectModule(), shareModule({ fetch: failingFetch })] });
+    await expect(client().run("community", {})).rejects.toMatchObject({ body: { code: "unavailable", retryable: true } });
+    expect(attempts).toBe(1);
+
     // Expired token with unreachable auth service: public community read falls back to anonymous instead of hard-failing.
     cloud.others.push({ id: "game-99", title: "Public Hop", author: "Sam", views: 5, likes: 1 });
     const account = JSON.parse(readFileSync(path.join(home, "account.json"), "utf8"));

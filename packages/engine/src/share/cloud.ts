@@ -218,11 +218,9 @@ export class Cloud {
             this.#account,
             async (token) => {
               inFetch = true;
-              try {
-                return await send(token);
-              } finally {
-                inFetch = false;
-              }
+              const res = await send(token);
+              inFetch = false;
+              return res;
             },
             { signal: options.signal, retry },
           );

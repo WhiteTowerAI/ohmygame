@@ -107,7 +107,7 @@ export function localMultiplayer(manifest: unknown): MultiplayerManifestConfig |
 export async function registerDeployment(
   gamesUrl: string,
   gameId: string,
-  auth: string | AccountAccess,
+  account: AccountAccess,
   local: MultiplayerManifestConfig,
   signal: AbortSignal | undefined,
   fetcher: typeof fetch = fetch,
@@ -124,7 +124,7 @@ export async function registerDeployment(
     });
   let response: Response;
   try {
-    response = typeof auth === "string" ? await send(auth) : await fetchWithTokenRetry(auth, send, { signal });
+    response = await fetchWithTokenRetry(account, send, { signal });
   } catch (cause) {
     if (cause instanceof EngineError) throw cause;
     if (signal?.aborted) throw new EngineError("cancelled", "Cancelled.");

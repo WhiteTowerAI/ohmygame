@@ -80,6 +80,11 @@ const PAGE_BATCH = 24;
 const keptAt = new Map<string, number>();
 const inFlight = new Map<string, Promise<unknown>>();
 
+/** Marks cached community reads stale so the next visit reloads fresh data from the cloud. */
+export function invalidateCommunityCache(): void {
+  keptAt.clear();
+}
+
 const count = (value: number) => new Intl.NumberFormat(language(), { notation: "compact", maximumFractionDigits: 1 }).format(value);
 const day = (value: string) => new Date(value).toLocaleDateString(language(), { year: "numeric", month: "short", day: "numeric" });
 const creatorPath = (id: string) => `/community/creators/${encodeURIComponent(id)}`;
@@ -134,8 +139,8 @@ function useAccount(): string | undefined {
  * Reads once the account is known (`key` names what and for whom), reusing fresh cached data across remounts and
  * deduplicating concurrent reads for the same key. `attempt > 0` forces a reload (retry, refresh, or stale tab return).
  */
-function useKeptRead<T>(key: string | undefined, read: () => Promise<T>, attempt: number, options: { skip?: boolean; ttlMs?: number } = {}) {
-  const { skip = false, ttlMs = REFRESH_AFTER_MS } = options;
+function useKeptRead<T>(key: string | undefined, read: () => Promise<T>, attempt: number, options: { skip?: boolean } = {}) {
+  const { skip = false } = options;
   const [value, setValue] = useState(() => (key ? kept<T>(key) : undefined));
   const [loading, setLoading] = useState(false);
   const [failed, setFailed] = useState<{ message: string; missing: boolean; unavailable: boolean }>();
@@ -149,7 +154,7 @@ function useKeptRead<T>(key: string | undefined, read: () => Promise<T>, attempt
       return;
     }
     const fetchedAt = keptAt.get(key);
-    if (attempt === 0 && cached !== undefined && fetchedAt !== undefined && Date.now() - fetchedAt < ttlMs) {
+    if (attempt === 0 && cached !== undefined && fetchedAt !== undefined && Date.now() - fetchedAt < REFRESH_AFTER_MS) {
       setLoading(false);
       return;
     }
@@ -180,7 +185,7 @@ function useKeptRead<T>(key: string | undefined, read: () => Promise<T>, attempt
     return () => {
       current = false;
     };
-  }, [key, attempt, skip, ttlMs]);
+  }, [key, attempt, skip]);
   const update = (change: (value: T) => T) => setValue((previous) => (previous === undefined || !key ? previous : keep(key, change(previous))));
   /** In place of what was read: one's own unlisted game, which only one's page has, edited. */
   const set = (next: T) => key && setValue(keep(key, next));
@@ -788,11 +793,12 @@ export function CommunityGame({ id }: { id: string }) {
     account === undefined
       ? undefined
       : (kept<Game[]>(`community:${account}`)?.find((each) => each.id === id) ?? kept<Creator>(`creator:${account}:${account}`)?.games.find((each) => each.id === id));
-  const unlisted = fallback?.listed === false;
+  const initial = (key ? kept<Game>(key) : undefined) ?? fallback;
+  const unlisted = initial?.listed === false;
   // The loading screen covers the player until its game's page has loaded (the frame's, or the shell's view's).
   const [loaded, setLoaded] = useState<string>();
-  const deferredPlayUrl = fallback?.playUrl;
-  const deferUntilLoad = Boolean(fallback) && !unlisted && attempt === 0 && loaded !== deferredPlayUrl;
+  const refreshedViewsFor = useRef<string | undefined>(undefined);
+  const deferUntilLoad = Boolean(initial) && !unlisted && attempt === 0;
   const { value: read, failed, set } = useKeptRead<Game>(
     key,
     async () => {
@@ -817,6 +823,13 @@ export function CommunityGame({ id }: { id: string }) {
     addEventListener("omg-game-loaded", heard);
     return () => removeEventListener("omg-game-loaded", heard);
   }, []);
+
+  // Refresh stats once after the game loads so the play server's new view count shows up (also for direct links and revisits within the cache TTL).
+  useEffect(() => {
+    if (!game || unlisted || account === undefined || loaded !== game.playUrl || refreshedViewsFor.current === game.playUrl) return;
+    refreshedViewsFor.current = game.playUrl;
+    setAttempt((value) => value + 1);
+  }, [game?.playUrl, loaded, unlisted, account]);
 
   // More games below comments: show cached community games immediately, or load a small batch if opened directly.
   useEffect(() => {

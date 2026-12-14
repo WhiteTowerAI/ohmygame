@@ -192,6 +192,7 @@ const WRITE_COALESCE_MS = 300;
 interface PendingWrite {
   owner: string;
   key: string;
+  latest?: LocalSave;
   timer?: ReturnType<typeof setTimeout>;
   waiters: { resolve: () => void; reject: (cause: unknown) => void }[];
   running?: Promise<void>;
@@ -209,7 +210,6 @@ export class CloudStorage implements GameStorage {
     private readonly player: CloudPlayer | undefined,
     private readonly storage: Storage | undefined,
     private readonly gameKey: string,
-    private readonly writeCoalesceMs = WRITE_COALESCE_MS,
   ) {
     this.cloud = !!config && !!player;
     if (this.cloud && typeof window !== "undefined") {
@@ -227,9 +227,12 @@ export class CloudStorage implements GameStorage {
     checkName(key, "save key");
     if (!this.cloud) return this.local("local", key)?.value as T | undefined;
     const owner = this.player!.owner();
+    const slot = `${owner}\0${key}`;
+    const pending = this.pending.get(slot);
+    if (pending?.latest) return pending.latest.value as T | undefined;
     const mine = this.local(owner, key);
     if (mine?.dirty) {
-      if (this.pending.has(`${owner}\0${key}`)) return mine.value as T | undefined;
+      if (pending) return mine.value as T | undefined;
       await this.send(owner, key, mine).catch((cause: unknown) => {
         if (!transient(cause)) throw cause;
       });
@@ -299,15 +302,17 @@ export class CloudStorage implements GameStorage {
   /** Flushes any pending coalesced writes immediately, without waiting for their debounce timers. */
   async flush(): Promise<void> {
     if (!this.cloud || !this.pending.size) return;
-    const runs: Promise<void>[] = [];
-    for (const [slot, entry] of [...this.pending]) {
+    const drain = async (slot: string, entry: PendingWrite) => {
+      if (entry.running) await entry.running.catch(() => {});
       if (entry.timer !== undefined) {
         clearTimeout(entry.timer);
         entry.timer = undefined;
       }
-      runs.push(this.runWrite(slot, entry));
-    }
-    await Promise.allSettled(runs);
+      if (this.pending.get(slot) === entry && (entry.running || entry.waiters.length)) {
+        await this.runWrite(slot, entry).catch(() => {});
+      }
+    };
+    await Promise.allSettled([...this.pending].map(([slot, entry]) => drain(slot, entry)));
   }
 
   sync(): Promise<void> {
@@ -337,6 +342,7 @@ export class CloudStorage implements GameStorage {
       entry = { owner, key, waiters: [] };
       this.pending.set(slot, entry);
     }
+    entry.latest = save;
     return new Promise<void>((resolve, reject) => {
       entry!.waiters.push({ resolve, reject });
       if (immediate) {
@@ -354,7 +360,7 @@ export class CloudStorage implements GameStorage {
   private scheduleWrite(slot: string, entry: PendingWrite): void {
     if (entry.running || entry.timer !== undefined) return;
     const elapsed = Date.now() - (this.lastSent.get(slot) ?? 0);
-    const delay = elapsed >= this.writeCoalesceMs ? 0 : this.writeCoalesceMs - elapsed;
+    const delay = elapsed >= WRITE_COALESCE_MS ? 0 : WRITE_COALESCE_MS - elapsed;
     entry.timer = setTimeout(() => {
       entry.timer = undefined;
       void this.runWrite(slot, entry);
@@ -364,8 +370,9 @@ export class CloudStorage implements GameStorage {
   private async runWrite(slot: string, entry: PendingWrite): Promise<void> {
     if (entry.running) return entry.running;
     const waiters = entry.waiters.splice(0);
-    const save = this.local(entry.owner, entry.key);
+    const save = entry.latest ?? this.local(entry.owner, entry.key);
     if (!save?.dirty) {
+      if (entry.latest === save) entry.latest = undefined;
       for (const waiter of waiters) waiter.resolve();
       if (!entry.waiters.length && entry.timer === undefined) this.pending.delete(slot);
       return;
@@ -374,8 +381,10 @@ export class CloudStorage implements GameStorage {
       this.lastSent.set(slot, Date.now());
       try {
         await this.send(entry.owner, entry.key, save);
+        if (entry.latest === save) entry.latest = undefined;
         for (const waiter of waiters) waiter.resolve();
       } catch (cause) {
+        if (entry.latest === save) entry.latest = undefined;
         if (unreachable(cause)) {
           for (const waiter of waiters) waiter.resolve();
         } else {

@@ -81,15 +81,10 @@ export class RateLimit {
       return ++entry.count <= limit;
     }
     if (entry) this.entries.delete(key);
-    if (this.entries.size >= this.maxEntries) {
-      for (const [id, item] of this.entries) {
-        if (item.until <= now) this.entries.delete(id);
-      }
-      while (this.entries.size >= this.maxEntries) {
-        const oldest = this.entries.keys().next().value;
-        if (oldest === undefined) break;
-        this.entries.delete(oldest);
-      }
+    while (this.entries.size >= this.maxEntries) {
+      const oldest = this.entries.keys().next().value;
+      if (oldest === undefined) break;
+      this.entries.delete(oldest);
     }
     entry = { count: 1, until: now + this.windowMs };
     this.entries.set(key, entry);

@@ -13,6 +13,7 @@ import { isComposing } from "../keys.ts";
 import { Check, ChevronRight, Copy, ExternalLink, Image, Pencil, Share2, Spinner, Upload, UsersGroupRounded, X } from "../icons.ts";
 import { Button, Dialog, DropdownMenu, Field, IconButton, Input, Switch, Textarea } from "../ui/index.ts";
 import { SignInForm, useUser } from "./account.tsx";
+import { invalidateCommunityCache } from "./community.tsx";
 import { intoProject, MediaPicker } from "./media-picker.tsx";
 
 interface PackFile {
@@ -175,6 +176,7 @@ export function PublishDialog({
     try {
       const { data } = await client.run("share", { title: typed, description: description.trim() }, { yes: true, wait: 0, onProgress: (job) => setBusy(job.progress?.message ?? t("share.sharing")) });
       const result = data as { gameId?: string; title: string; description: string; name?: string; url: string; playUrl?: string };
+      invalidateCommunityCache();
       setPreview((current) => current && { ...current, ...(result.gameId ? { gameId: result.gameId } : {}), title: result.title, description: result.description, ...(result.name ? { name: result.name } : {}), url: result.url, sharedAt: new Date().toISOString() });
       setEditing(false);
       setPublished(true);
@@ -567,6 +569,7 @@ function PageName({ client, url, name: current, onCancel, onRenamed }: { client:
     setFailed(undefined);
     try {
       const { data } = await client.run("share_name", { name }, { yes: true });
+      invalidateCommunityCache();
       onRenamed(data as { name: string; url: string });
     } catch (cause) {
       if (code(cause) === "conflict") setFailed(t("share.nameTaken"));
