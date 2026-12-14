@@ -52,7 +52,6 @@ function firstPage(extra: Record<string, string>): { page: string; appearances: 
   const result = spawnSync(shell, [], { env: { ...env, ...extra }, encoding: "utf8", timeout: 60_000 });
   if (result.status !== 0) throw new Error(`The shell failed (${result.status ?? result.signal}):\n${result.stderr}`);
   const lines = result.stdout.split("\n");
-  if (extra.OMG_DESKTOP_SMOKE_TRAY && !lines.some((line) => line.trimEnd() === "checked game view in the tray")) throw new Error("The shell did not finish the tray check.");
   const line = lines.find((text) => text.startsWith("loaded "));
   if (!line) throw new Error(`The shell loaded nothing (${result.status ?? result.signal}):\n${result.stdout}${result.stderr}`);
   const appearances = lines.filter((text) => text.startsWith("appearance ")).map((text) => text.slice("appearance ".length).trimEnd());
@@ -71,10 +70,6 @@ try {
   const missing = firstPage({ OMG_BIN: path.join(temp, "no-omg") }).page;
   if (!missing.includes("index.html?error=Could+not+run")) throw new Error(`Expected the shell's own error page, got ${missing}`);
   step("  without omg: its own page says so");
-  if (process.platform === "win32" && !values["no-build"]) {
-    firstPage({ OMG_BIN: omgBinary, OMG_DESKTOP_SMOKE_TRAY: "1" });
-    step("  the native game view hides and restores with the window");
-  }
   if (values.shot) await shot(values.shot);
 } finally {
   spawnSync(omgBinary, ["stop", "--no-start"], { env });

@@ -41,10 +41,10 @@ tries it in a temp home (not part of `bun run check`: Tauri's first build takes
 minutes).
 
 The desktop shell (`apps/desktop`, Tauri) runs `omg open` and shows the web UI
-in a window, with a menu bar or tray icon; closing the window keeps the icon,
-and the engine keeps running for agents and phones, while the hidden window's
-pages and game stop rendering. Opening the app again brings back the window
-already running on `~/.ohmygame` rather than a second one.
+in a window; closing the window hides it to the Dock on macOS (stopping hidden
+pages and games from rendering) and exits the shell on Windows and Linux, while
+the engine keeps running for agents and phones until idle. Opening the app again
+brings back the window already running on `~/.ohmygame` rather than a second one.
 
 `install.sh` installs for the current user (macOS and Linux) without admin
 rights: on macOS it installs the self-contained `OhMyGame.app` into

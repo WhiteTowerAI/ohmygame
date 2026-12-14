@@ -405,7 +405,7 @@ export default {
       contrastHint: "Layers pushed further apart",
     },
     appIcon: "Desktop icon",
-    appIconHint: "Shown in the desktop dock, taskbar, and tray.",
+    appIconHint: "Shown in the desktop dock and taskbar.",
     appIcons: {
       black: "Classic",
       blue: "Blue",
