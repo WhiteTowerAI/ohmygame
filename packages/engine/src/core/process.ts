@@ -17,6 +17,8 @@ import { EngineError } from "./errors.ts";
 /** Windows' own tar (10 1803 and later): a Git for Windows tar earlier on PATH takes `C:` for a remote host. */
 export const TAR = process.platform === "win32" ? path.join(process.env.SystemRoot ?? "C:\\Windows", "System32", "tar.exe") : "tar";
 const POWERSHELL = process.platform === "win32" ? path.join(process.env.SystemRoot ?? "C:\\Windows", "System32", "WindowsPowerShell", "v1.0", "powershell.exe") : "powershell.exe";
+const REG = process.platform === "win32" ? path.join(process.env.SystemRoot ?? "C:\\Windows", "System32", "reg.exe") : "reg.exe";
+const WINDOWS_MSIX_PACKAGES_KEY = "HKCU\\Software\\Classes\\Local Settings\\Software\\Microsoft\\Windows\\CurrentVersion\\AppModel\\Repository\\Packages";
 const WINDOWS_PROGRAM_EXTENSIONS = ".COM;.EXE;.BAT;.CMD";
 const WINDOWS_PATH_TTL_MS = 15_000;
 const POSIX_PATH_TTL_MS = 5 * 60_000;
@@ -27,6 +29,7 @@ const POSIX_LOGIN_SHELLS = new Set(["zsh", "bash", "sh", "dash", "ksh", "ash"]);
 const SYSTEM_POSIX_PATHS = new Set(["/usr/bin", "/bin", "/usr/sbin", "/sbin", "/usr/local/bin", "/usr/local/sbin"]);
 const execFileAsync = promisify(execFile);
 let cachedUserPath: string[] = [];
+let cachedCodexStoreDirs: string[] = [];
 let userPathReadAt = -Infinity;
 let userPathRefresh: Promise<void> | undefined;
 let pathProbeGeneration = 0;
@@ -191,6 +194,73 @@ async function readPosixShellPath(generation: number): Promise<string[]> {
 }
 
 /**
+ * Extracts full registry key paths whose leaf name starts with `prefix` (case-insensitive) from `reg.exe query /k`,
+ * sorted newest version first.
+ */
+export function parseRegSubkeys(output: string, prefix: string): string[] {
+  const lowerPrefix = prefix.toLowerCase();
+  const seen = new Set<string>();
+  const matches: string[] = [];
+  for (const raw of output.split(/[\r\n]+/)) {
+    const line = raw.trim();
+    const slash = line.lastIndexOf("\\");
+    if (slash === -1) continue;
+    const leaf = line.slice(slash + 1);
+    if (!leaf.toLowerCase().startsWith(lowerPrefix)) continue;
+    const key = line.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    matches.push(line);
+  }
+  return matches.sort((a, b) => {
+    const leafA = a.slice(a.lastIndexOf("\\") + 1);
+    const leafB = b.slice(b.lastIndexOf("\\") + 1);
+    return leafB.localeCompare(leafA, "en", { numeric: true });
+  });
+}
+
+/** Extracts the string value of `name` (`REG_SZ` / `REG_EXPAND_SZ`) from `reg.exe query /v` output. */
+export function parseRegValue(output: string, name: string): string | undefined {
+  const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const pattern = new RegExp(`^\\s*${escaped}\\s+REG_(?:EXPAND_)?SZ\\s+(.+)$`, "im");
+  const value = pattern.exec(output)?.[1]?.trim();
+  return value || undefined;
+}
+
+/** Discovers `<PackageRootFolder>\<relativeDir>` directories for installed Windows Store MSIX packages matching `prefix`. */
+async function readWindowsMsixDirs(prefix: string, relativeDir: string): Promise<string[]> {
+  try {
+    const { stdout } = await execFileAsync(REG, ["query", WINDOWS_MSIX_PACKAGES_KEY, "/f", prefix, "/k"], {
+      encoding: "utf8",
+      timeout: SHELL_FALLBACK_TIMEOUT_MS,
+      windowsHide: true,
+    });
+    const keys = parseRegSubkeys(stdout, prefix);
+    if (!keys.length) return [];
+    const dirs: string[] = [];
+    for (const key of keys) {
+      try {
+        const value = await execFileAsync(REG, ["query", key, "/v", "PackageRootFolder"], {
+          encoding: "utf8",
+          timeout: SHELL_FALLBACK_TIMEOUT_MS,
+          windowsHide: true,
+        });
+        const root = parseRegValue(value.stdout, "PackageRootFolder");
+        if (root) dirs.push(path.win32.join(root, relativeDir));
+      } catch {
+        // Skip unreadable or racing package entries.
+      }
+    }
+    return dirs;
+  } catch {
+    return [];
+  }
+}
+
+/** Cached `<PackageRootFolder>\app\resources` directories for Microsoft Store `OpenAI.Codex_*` packages on Windows. */
+export const codexStoreDirs = (): readonly string[] => cachedCodexStoreDirs;
+
+/**
  * Refreshes the cached user PATH from the OS (Windows registry, or POSIX login shell when the process only inherited
  * bare GUI system paths such as `/usr/bin:/bin:/usr/sbin:/sbin`). Coalesced and TTL-throttled so concurrent lookups
  * share one probe and keep using the last good result while a refresh is in flight.
@@ -207,13 +277,19 @@ export function refreshUserPath(options?: { force?: boolean }): Promise<void> | 
   userPathRefresh = Promise.resolve()
     .then(async () => {
       if (process.platform === "win32") {
-        const { stdout } = await execFileAsync(
-          POWERSHELL,
-          ["-NoProfile", "-NonInteractive", "-Command", "[Console]::OutputEncoding=[Text.Encoding]::UTF8; [Environment]::GetEnvironmentVariable('Path','User'); [Environment]::GetEnvironmentVariable('Path','Machine')"],
-          { encoding: "utf8", timeout: SHELL_FALLBACK_TIMEOUT_MS, windowsHide: true },
-        );
-        const parsed = parseWindowsPath(stdout);
-        if (generation === pathProbeGeneration && parsed.length) cachedUserPath = parsed;
+        const [pathResult, storeDirs] = await Promise.all([
+          execFileAsync(
+            POWERSHELL,
+            ["-NoProfile", "-NonInteractive", "-Command", "[Console]::OutputEncoding=[Text.Encoding]::UTF8; [Environment]::GetEnvironmentVariable('Path','User'); [Environment]::GetEnvironmentVariable('Path','Machine')"],
+            { encoding: "utf8", timeout: SHELL_FALLBACK_TIMEOUT_MS, windowsHide: true },
+          ).catch(() => undefined),
+          readWindowsMsixDirs("OpenAI.Codex_", "app\\resources"),
+        ]);
+        if (generation === pathProbeGeneration) {
+          const parsed = pathResult ? parseWindowsPath(pathResult.stdout) : [];
+          if (parsed.length) cachedUserPath = parsed;
+          cachedCodexStoreDirs = storeDirs;
+        }
       } else {
         const parsed = await readPosixShellPath(generation);
         if (generation === pathProbeGeneration && parsed.length) cachedUserPath = parsed;

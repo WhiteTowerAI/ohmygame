@@ -145,39 +145,210 @@ pub fn program_file(path: &Path) -> Option<PathBuf> {
     ["exe", "cmd", "bat", "com"].iter().map(|extension| path.with_extension(extension)).find(|file| file.is_file())
 }
 
+/// Compares strings with numeric runs ordered by value (`"2.1.10" > "2.1.2"`), matching JS `localeCompare(..., { numeric: true })`.
+#[cfg(any(target_os = "macos", windows, test))]
+fn natural_cmp(a: &str, b: &str) -> std::cmp::Ordering {
+    let (mut ai, mut bi) = (a.as_bytes(), b.as_bytes());
+    while !ai.is_empty() && !bi.is_empty() {
+        if ai[0].is_ascii_digit() && bi[0].is_ascii_digit() {
+            let an = ai.iter().take_while(|byte| byte.is_ascii_digit()).count();
+            let bn = bi.iter().take_while(|byte| byte.is_ascii_digit()).count();
+            let a_num = &ai[..an];
+            let b_num = &bi[..bn];
+            let a_trim = &a_num[a_num.iter().take_while(|&&byte| byte == b'0').count()..];
+            let b_trim = &b_num[b_num.iter().take_while(|&&byte| byte == b'0').count()..];
+            let ord = a_trim.len().cmp(&b_trim.len()).then_with(|| a_trim.cmp(b_trim));
+            if ord != std::cmp::Ordering::Equal {
+                return ord;
+            }
+            ai = &ai[an..];
+            bi = &bi[bn..];
+        } else {
+            let ord = ai[0].to_ascii_lowercase().cmp(&bi[0].to_ascii_lowercase());
+            if ord != std::cmp::Ordering::Equal {
+                return ord;
+            }
+            ai = &ai[1..];
+            bi = &bi[1..];
+        }
+    }
+    ai.len().cmp(&bi.len())
+}
+
+/// Subdirectories of `parent`, newest version name first; empty when absent or unreadable.
+#[cfg(any(target_os = "macos", windows, test))]
+fn versioned_subdirs(parent: &Path) -> Vec<PathBuf> {
+    let Ok(entries) = fs::read_dir(parent) else {
+        return Vec::new();
+    };
+    let mut names: Vec<String> = entries
+        .flatten()
+        .filter_map(|entry| {
+            let name = entry.file_name().into_string().ok()?;
+            if name.starts_with('.') {
+                return None;
+            }
+            let path = entry.path();
+            path.is_dir().then_some(name)
+        })
+        .collect();
+    names.sort_by(|a, b| natural_cmp(b, a));
+    names.into_iter().map(|name| parent.join(name)).collect()
+}
+
+/// Parses full registry key paths whose leaf name starts with `prefix` (case-insensitive) from `reg.exe query /k`, newest first.
+#[cfg(any(windows, test))]
+fn parse_reg_subkeys(output: &str, prefix: &str) -> Vec<String> {
+    let lower_prefix = prefix.to_ascii_lowercase();
+    let mut keys: Vec<String> = Vec::new();
+    for raw in output.lines() {
+        let line = raw.trim();
+        let Some((_, leaf)) = line.rsplit_once('\\') else {
+            continue;
+        };
+        if !leaf.to_ascii_lowercase().starts_with(&lower_prefix) {
+            continue;
+        }
+        if !keys.iter().any(|existing| existing.eq_ignore_ascii_case(line)) {
+            keys.push(line.to_owned());
+        }
+    }
+    keys.sort_by(|a, b| {
+        let leaf_a = a.rsplit_once('\\').map_or(a.as_str(), |(_, leaf)| leaf);
+        let leaf_b = b.rsplit_once('\\').map_or(b.as_str(), |(_, leaf)| leaf);
+        natural_cmp(leaf_b, leaf_a)
+    });
+    keys
+}
+
+/// Parses a `REG_SZ` / `REG_EXPAND_SZ` value named `name` from `reg.exe query /v` output.
+#[cfg(any(windows, test))]
+fn parse_reg_value(output: &str, name: &str) -> Option<String> {
+    for raw in output.lines() {
+        let trimmed = raw.trim();
+        let Some(rest) = trimmed.strip_prefix(name).or_else(|| {
+            let prefix = trimmed.get(..name.len())?;
+            prefix.eq_ignore_ascii_case(name).then(|| &trimmed[name.len()..])
+        }) else {
+            continue;
+        };
+        if !rest.starts_with(char::is_whitespace) {
+            continue;
+        }
+        let after_name = rest.trim_start();
+        let Some((kind, value)) = after_name.split_once(char::is_whitespace) else {
+            continue;
+        };
+        if kind.eq_ignore_ascii_case("REG_SZ") || kind.eq_ignore_ascii_case("REG_EXPAND_SZ") {
+            let value = value.trim();
+            if !value.is_empty() {
+                return Some(value.to_owned());
+            }
+        }
+    }
+    None
+}
+
+#[cfg(windows)]
+fn codex_store_dirs() -> Vec<PathBuf> {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x08000000;
+    const PACKAGES_KEY: &str = r"HKCU\Software\Classes\Local Settings\Software\Microsoft\Windows\CurrentVersion\AppModel\Repository\Packages";
+    let reg = env::var_os("SystemRoot").map(PathBuf::from).unwrap_or_else(|| PathBuf::from(r"C:\Windows")).join(r"System32\reg.exe");
+    let Ok(output) = Command::new(&reg).args(["query", PACKAGES_KEY, "/f", "OpenAI.Codex_", "/k"]).creation_flags(CREATE_NO_WINDOW).output() else {
+        return Vec::new();
+    };
+    if !output.status.success() {
+        return Vec::new();
+    }
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let mut dirs = Vec::new();
+    for key in parse_reg_subkeys(&stdout, "OpenAI.Codex_") {
+        let Ok(value) = Command::new(&reg).args(["query", &key, "/v", "PackageRootFolder"]).creation_flags(CREATE_NO_WINDOW).output() else {
+            continue;
+        };
+        if value.status.success() {
+            let text = String::from_utf8_lossy(&value.stdout);
+            if let Some(root) = parse_reg_value(&text, "PackageRootFolder") {
+                dirs.push(PathBuf::from(root).join("app").join("resources"));
+            }
+        }
+    }
+    dirs
+}
+
+/// An agent's saved path from Settings (`<OMG_HOME>/programs.json`), when present and version 1.
+fn saved_agent_program(omg_home: &Path, id: &str) -> Option<PathBuf> {
+    let text = fs::read_to_string(omg_home.join("programs.json")).ok()?;
+    let map: serde_json::Value = serde_json::from_str(&text).ok()?;
+    if map.get("version").and_then(serde_json::Value::as_u64) != Some(1) {
+        return None;
+    }
+    let path = map.get(id).and_then(serde_json::Value::as_str)?.trim();
+    (!path.is_empty()).then(|| PathBuf::from(path))
+}
+
 /// Where an agent's program is (`findProgram` in the engine's chat/driver.ts):
-/// its `OMG_` setting, the PATH, then the folders installers use.
-pub fn find_agent(agent: &str, home: &Path) -> Option<PathBuf> {
-    let (setting, name) = match agent {
-        "claude" => ("OMG_CLAUDE", "claude"),
-        "codex" => ("OMG_CODEX", "codex"),
-        "antigravity" | "agy" => ("OMG_ANTIGRAVITY", "agy"),
-        "opencode" => ("OMG_OPENCODE", "opencode"),
+/// its `OMG_` setting, Settings (`programs.json`), the PATH, common installers, then bundled desktop apps.
+pub fn find_agent(agent: &str, user_home: &Path) -> Option<PathBuf> {
+    let (id, setting, name) = match agent {
+        "claude" => ("claude", "OMG_CLAUDE", "claude"),
+        "codex" => ("codex", "OMG_CODEX", "codex"),
+        "antigravity" | "agy" => ("antigravity", "OMG_ANTIGRAVITY", "agy"),
+        "opencode" => ("opencode", "OMG_OPENCODE", "opencode"),
         _ => return None,
     };
     if let Some(chosen) = env::var_os(setting).filter(|value| !value.is_empty()) {
         return program_file(Path::new(&chosen));
     }
-    let mut folders: Vec<PathBuf> = env::var_os("PATH").map(|path| env::split_paths(&path).collect()).unwrap_or_default();
-    folders.push(home.join(".local/bin"));
-    if agent == "claude" {
-        folders.push(home.join(".claude/local"));
+    if let Some(saved) = saved_agent_program(&home(), id) {
+        return program_file(&saved);
     }
-    folders.push(home.join(".opencode/bin"));
+    let mut folders: Vec<PathBuf> = env::var_os("PATH").map(|path| env::split_paths(&path).collect()).unwrap_or_default();
+    folders.extend([
+        user_home.join(".local/bin"),
+        user_home.join(".opencode/bin"),
+        user_home.join(".bun/bin"),
+        user_home.join(".volta/bin"),
+        user_home.join(".cargo/bin"),
+    ]);
     #[cfg(windows)]
     {
         if let Some(local) = env::var_os("LOCALAPPDATA").filter(|value| !value.is_empty()) {
-            folders.push(PathBuf::from(local).join(name).join("bin"));
+            let local = PathBuf::from(local);
+            folders.push(local.join(name).join("bin"));
+            folders.push(local.join("pnpm"));
+            folders.push(local.join("Microsoft/WinGet/Links"));
         }
         if let Some(roaming) = env::var_os("APPDATA").filter(|value| !value.is_empty()) {
             folders.push(PathBuf::from(roaming).join("npm"));
         }
+        folders.push(user_home.join("scoop/shims"));
     }
     #[cfg(not(windows))]
     {
-        folders.extend([home.join(".bun/bin"), home.join(".volta/bin"), home.join(".cargo/bin"), PathBuf::from("/opt/homebrew/bin"), PathBuf::from("/usr/local/bin")]);
+        folders.extend([user_home.join(".local/share/pnpm"), PathBuf::from("/opt/homebrew/bin"), PathBuf::from("/usr/local/bin")]);
     }
-    folders.into_iter().find_map(|folder| program_file(&folder.join(name)))
+    if id == "claude" {
+        folders.push(user_home.join(".claude/local"));
+        #[cfg(target_os = "macos")]
+        folders.extend(versioned_subdirs(&user_home.join("Library/Application Support/Claude/claude-code")));
+        #[cfg(windows)]
+        if let Some(roaming) = env::var_os("APPDATA").filter(|value| !value.is_empty()) {
+            folders.extend(versioned_subdirs(&PathBuf::from(roaming).join("Claude/claude-code")));
+        }
+    } else if id == "codex" {
+        #[cfg(target_os = "macos")]
+        folders.extend([PathBuf::from("/Applications/Codex.app/Contents/Resources"), user_home.join("Applications/Codex.app/Contents/Resources")]);
+    }
+    if let Some(found) = folders.into_iter().find_map(|folder| program_file(&folder.join(name))) {
+        return Some(found);
+    }
+    #[cfg(windows)]
+    if id == "codex" {
+        return codex_store_dirs().into_iter().find_map(|folder| program_file(&folder.join(name)));
+    }
+    None
 }
 
 /// A file of the installed package (`bin/omg` + `lib/omg/...`, or a self-contained macOS `.app` bundle), found from
@@ -402,5 +573,50 @@ mod tests {
         let _ = cleaner.join();
         let _ = server.join();
         let _ = fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn parses_msix_registry_keys_and_values_newest_first() {
+        let keys_output = "\
+HKEY_CURRENT_USER\\Software\\Classes\\Local Settings\\Software\\Microsoft\\Windows\\CurrentVersion\\AppModel\\Repository\\Packages\\OpenAI.Codex_26.1209.2770.0_x64__2p2nqsd0c76g0
+HKEY_CURRENT_USER\\Software\\Classes\\Local Settings\\Software\\Microsoft\\Windows\\CurrentVersion\\AppModel\\Repository\\Packages\\OpenAI.Codex_26.1210.100.0_x64__2p2nqsd0c76g0
+HKEY_CURRENT_USER\\Software\\Classes\\Local Settings\\Software\\Microsoft\\Windows\\CurrentVersion\\AppModel\\Repository\\Packages\\openai.codex_26.1209.2770.0_x64__2p2nqsd0c76g0
+
+End of search: 3 match(es) found.
+";
+        let keys = parse_reg_subkeys(keys_output, "OpenAI.Codex_");
+        assert_eq!(
+            keys,
+            vec![
+                r"HKEY_CURRENT_USER\Software\Classes\Local Settings\Software\Microsoft\Windows\CurrentVersion\AppModel\Repository\Packages\OpenAI.Codex_26.1210.100.0_x64__2p2nqsd0c76g0",
+                r"HKEY_CURRENT_USER\Software\Classes\Local Settings\Software\Microsoft\Windows\CurrentVersion\AppModel\Repository\Packages\OpenAI.Codex_26.1209.2770.0_x64__2p2nqsd0c76g0",
+            ]
+        );
+
+        let value_output = "\
+HKEY_CURRENT_USER\\...\\OpenAI.Codex_26.1210.100.0_x64__2p2nqsd0c76g0
+    PackageRootFolder    REG_SZ    C:\\Program Files\\WindowsApps\\OpenAI.Codex_26.1210.100.0_x64__2p2nqsd0c76g0
+";
+        assert_eq!(
+            parse_reg_value(value_output, "PackageRootFolder").as_deref(),
+            Some(r"C:\Program Files\WindowsApps\OpenAI.Codex_26.1210.100.0_x64__2p2nqsd0c76g0")
+        );
+    }
+
+    #[test]
+    fn versioned_subdirs_and_saved_agent_program() {
+        let dir = temp_home("agent-discovery");
+        let root = dir.join("claude-code");
+        fs::create_dir_all(root.join("2.1.2")).unwrap();
+        fs::create_dir_all(root.join("2.1.10")).unwrap();
+        fs::create_dir_all(root.join(".hidden")).unwrap();
+        let ordered: Vec<String> = versioned_subdirs(&root).into_iter().map(|path| path.file_name().unwrap().to_string_lossy().into_owned()).collect();
+        assert_eq!(ordered, vec!["2.1.10", "2.1.2"]);
+
+        fs::write(dir.join("programs.json"), r#"{"version":1,"codex":"/custom/codex","claude":"  "}"#).unwrap();
+        assert_eq!(saved_agent_program(&dir, "codex"), Some(PathBuf::from("/custom/codex")));
+        assert_eq!(saved_agent_program(&dir, "claude"), None);
+        assert_eq!(saved_agent_program(&dir, "opencode"), None);
+        let _ = fs::remove_dir_all(&dir);
     }
 }

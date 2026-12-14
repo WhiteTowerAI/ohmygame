@@ -3,7 +3,7 @@
 // no model and no tool loop of its own (H9).
 import type { McpForAgent } from "../mcp/module.ts";
 import type { ChildProcess } from "node:child_process";
-import { existsSync } from "node:fs";
+import { existsSync, readdirSync } from "node:fs";
 import { randomBytes } from "node:crypto";
 import { mkdir, rm } from "node:fs/promises";
 import os from "node:os";
@@ -273,22 +273,51 @@ export interface AgentInstall {
 /** Whether `findProgram` found the program rather than falling back to its bare name. */
 export const isFound = (program: string): boolean => path.isAbsolute(program) && existsSync(program);
 
+/** The person's home folder from `env` (`USERPROFILE` on Windows, `HOME` elsewhere), else `os.homedir()`. */
+export function homeDir(env: NodeJS.ProcessEnv = process.env, platform: NodeJS.Platform = process.platform): string {
+  return envValue(env, platform === "win32" ? "USERPROFILE" : "HOME", platform) || os.homedir();
+}
+
+/** Subdirectories of `parent`, newest version name first; empty when `parent` is absent or unreadable. */
+export function versionedSubdirs(parent: string): string[] {
+  try {
+    return readdirSync(parent, { withFileTypes: true })
+      .filter((entry) => (entry.isDirectory() || entry.isSymbolicLink()) && !entry.name.startsWith("."))
+      .map((entry) => entry.name)
+      .sort((a, b) => b.localeCompare(a, "en", { numeric: true }))
+      .map((name) => path.join(parent, name));
+  } catch {
+    return [];
+  }
+}
+
 /**
  * An agent's program: `override` (an `OMG_…` setting), else the PATH (merged with the user's live registry or login
- * shell PATH when searching `process.env`), else common installer folders. The bare name when none is there.
+ * shell PATH when searching `process.env`), else common installer folders, then agent-specific fallbacks (`more`).
+ * The bare name when none is there.
  */
 export function findProgram(name: string, override: string | undefined, more: string[] = [], env: NodeJS.ProcessEnv = process.env, platform: NodeJS.Platform = process.platform): string {
   // On Windows `OMG_CLAUDE=C:\…\claude` names claude.cmd or claude.exe as well.
   if (override) return programIn(path.dirname(override), path.basename(override), env, platform) ?? override;
-  const home = os.homedir();
+  const home = homeDir(env, platform);
   const localAppData = envValue(env, "LOCALAPPDATA", platform);
   const appData = envValue(env, "APPDATA", platform);
   const extra = [
     path.join(home, ".local/bin"),
-    ...more,
+    path.join(home, ".opencode/bin"),
+    path.join(home, ".bun/bin"),
+    path.join(home, ".volta/bin"),
+    path.join(home, ".cargo/bin"),
     ...(platform === "win32"
-      ? [localAppData ? path.join(localAppData, name, "bin") : "", appData ? path.join(appData, "npm") : "", path.join(home, ".opencode/bin")]
-      : [path.join(home, ".opencode/bin"), path.join(home, ".bun/bin"), path.join(home, ".volta/bin"), path.join(home, ".cargo/bin"), "/opt/homebrew/bin", "/usr/local/bin"]),
+      ? [
+          localAppData ? path.join(localAppData, name, "bin") : "",
+          appData ? path.join(appData, "npm") : "",
+          localAppData ? path.join(localAppData, "pnpm") : "",
+          path.join(home, "scoop/shims"),
+          localAppData ? path.join(localAppData, "Microsoft/WinGet/Links") : "",
+        ]
+      : [path.join(home, ".local/share/pnpm"), "/opt/homebrew/bin", "/usr/local/bin"]),
+    ...more,
   ];
   return onPath(name, env, { extra, accept: (file) => runnable(file, env, platform), platform }) ?? name;
 }
