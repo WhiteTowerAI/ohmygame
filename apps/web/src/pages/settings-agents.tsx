@@ -10,7 +10,7 @@ import { ChevronLeft, ChevronRight, CircleCheck, CircleX, RefreshCw, TriangleAle
 import { Alert, Badge, Button, Collapsible, Empty, IconButton, Loading, Select, Switch, Textarea } from "../ui/index.ts";
 import { CopyCommand } from "./parts.tsx";
 import { AgentUsageInline, AgentUsageRows } from "./agent-usage.tsx";
-import type { AgentLimit } from "@omg/protocol";
+import type { AgentLimit, ChatModel } from "@omg/protocol";
 import { failure, Group, Row, SettingsMark, TextControl, useConfig } from "./settings.tsx";
 
 export interface Check {
@@ -318,6 +318,7 @@ function AgentPage({ agent, agents, limits, state }: { agent: AgentRow; agents: 
           <AgentUsageRows limits={limits} agent={agent.name} />
         </Group>
       ) : null}
+      {agent.installed && agent.needs !== "signIn" && agent.needs !== "key" ? <AgentModels agent={agent.name} /> : null}
       {hasOptions ? (
         <Group title={t("settings.agentOptions")}>
           {agent.identifyAsOhMyGame !== undefined ? (
@@ -343,6 +344,103 @@ function AgentPage({ agent, agents, limits, state }: { agent: AgentRow; agents: 
         </Group>
       ) : null}
     </div>
+  );
+}
+
+/** Models offered by an agent (`omg chat models`), with a manual refresh button that bypasses the engine's cache. */
+const FEW_AGENT_MODELS = 8;
+
+function AgentModels({ agent }: { agent: string }) {
+  const [models, setModels] = useState<ChatModel[]>();
+  const [loading, setLoading] = useState(true);
+  const [refreshing, setRefreshing] = useState(false);
+  const [error, setError] = useState<string>();
+  const [showAll, setShowAll] = useState(false);
+  const seq = useRef(0);
+
+  const load = useCallback(
+    async (refresh = false) => {
+      const id = ++seq.current;
+      if (refresh) setRefreshing(true);
+      else setLoading(true);
+      setError(undefined);
+      try {
+        const data = (await engine.run("chat_models", { agent, ...(refresh ? { refresh: true } : {}) })).data as { models: ChatModel[] };
+        if (id !== seq.current) return;
+        setModels(data.models);
+      } catch (cause) {
+        if (id !== seq.current) return;
+        setError(failure(cause));
+      } finally {
+        if (id === seq.current) {
+          setLoading(false);
+          setRefreshing(false);
+        }
+      }
+    },
+    [agent],
+  );
+
+  useEffect(() => {
+    setShowAll(false);
+    setModels(undefined);
+    void load(false);
+  }, [load]);
+
+  const list = models ?? [];
+  const shown = showAll ? list : list.slice(0, FEW_AGENT_MODELS);
+  return (
+    <Group
+      title={t("settings.providerModelsTitle")}
+      actions={
+        <Button size="sm" variant="ghost" icon={<RefreshCw size="sm" className={refreshing ? "spin" : undefined} />} disabled={loading || refreshing} onClick={() => void load(true)}>
+          {t("settings.providerRefreshModels")}
+        </Button>
+      }
+    >
+      {error ? <Alert tone="danger" title={error} /> : null}
+      {loading && !models ? (
+        <div className="settings-row">
+          <span className="settings-row-text">
+            <span>{t("common.loading")}</span>
+          </span>
+        </div>
+      ) : !list.length ? (
+        error ? null : (
+          <div className="settings-row">
+            <span className="settings-row-text">
+              <span>{t("settings.providerNoModels")}</span>
+            </span>
+          </div>
+        )
+      ) : (
+        <>
+          {shown.map((model) => {
+            const detail = [model.title !== model.id ? model.id : undefined, model.description].filter(Boolean).join(" · ");
+            return (
+              <Row
+                key={model.id}
+                compact
+                title={
+                  <>
+                    {model.title}
+                    {model.default ? <Badge tone="outline">{t("settings.agentDefault")}</Badge> : null}
+                  </>
+                }
+                description={detail || undefined}
+              />
+            );
+          })}
+          {!showAll && list.length > FEW_AGENT_MODELS ? (
+            <div className="settings-credits-more">
+              <Button size="sm" variant="ghost" onClick={() => setShowAll(true)}>
+                {t("settings.providerShowAll", { count: list.length })}
+              </Button>
+            </div>
+          ) : null}
+        </>
+      )}
+    </Group>
   );
 }
 
