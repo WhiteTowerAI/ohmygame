@@ -257,8 +257,6 @@ export class Account implements AccountAccess {
     }
     try {
       const session = await this.#ask("/auth/v1/token?grant_type=refresh_token", { refresh_token: stored.refreshToken });
-      this.#refreshBlockedUntil = 0;
-      this.#refreshFailures = 0;
       const current = this.#stored;
       if (!current || current.user.id !== stored.user.id) {
         throw new EngineError("auth_required", "Your sign-in has ended. Sign in again.", { next: "omg account login" });
@@ -266,6 +264,8 @@ export class Account implements AccountAccess {
       if (current.refreshToken !== stored.refreshToken) {
         return current.accessToken;
       }
+      this.#refreshBlockedUntil = 0;
+      this.#refreshFailures = 0;
       return this.#keep(session, { user: current.user, profileSyncedAt: current.profileSyncedAt }).accessToken;
     } catch (cause) {
       // The service said no (signed out elsewhere, or too old): forget it. A network failure keeps it for next time.
@@ -278,7 +278,7 @@ export class Account implements AccountAccess {
       const error = toEngineError(cause);
       if (error.code === "unavailable" && error.retryable && this.#stored?.user.id === stored.user.id && this.#stored?.refreshToken === stored.refreshToken) {
         this.#refreshFailures++;
-        const retryAfterMs = cause instanceof AuthServiceError && cause.retryAfterMs && cause.retryAfterMs > 0 ? cause.retryAfterMs : undefined;
+        const retryAfterMs = cause instanceof AuthServiceError ? cause.retryAfterMs : undefined;
         const delayMs = retryAfterMs ?? Math.min(REFRESH_BACKOFF_MAX_MS, REFRESH_BACKOFF_BASE_MS * 2 ** (this.#refreshFailures - 1));
         this.#refreshBlockedUntil = Date.now() + delayMs;
       }
@@ -328,8 +328,9 @@ export class Account implements AccountAccess {
       );
       if (!response.ok) return this.user();
       const body = (await response.json().catch(() => undefined)) as { data?: { displayName?: unknown; avatarUrl?: unknown } } | undefined;
-      const cloudName = typeof body?.data?.displayName === "string" && body.data.displayName.trim() ? body.data.displayName.trim() : undefined;
-      const cloudAvatar = safeAvatar(body?.data?.avatarUrl);
+      if (!body?.data) return this.user();
+      const cloudName = typeof body.data.displayName === "string" && body.data.displayName.trim() ? body.data.displayName.trim() : undefined;
+      const cloudAvatar = safeAvatar(body.data.avatarUrl);
       const latest = this.#stored;
       if (!latest || latest.user.id !== current.user.id) return this.user();
       const nextUser: AccountUser = { ...latest.user, ...(cloudName ? { name: cloudName } : {}), ...(cloudAvatar ? { avatarUrl: cloudAvatar } : {}) };
@@ -554,18 +555,19 @@ function parseRetryAfterMs(header: string | null): number | undefined {
   if (!trimmed) return undefined;
   if (/^\d+(?:\.\d+)?$/.test(trimmed)) {
     const seconds = Number(trimmed);
-    return Number.isFinite(seconds) && seconds >= 0 ? Math.min(Math.ceil(seconds * 1000), MAX_RETRY_AFTER_MS) : undefined;
+    return Number.isFinite(seconds) && seconds > 0 ? Math.min(Math.ceil(seconds * 1000), MAX_RETRY_AFTER_MS) : undefined;
   }
   const when = Date.parse(trimmed);
   if (!Number.isFinite(when)) return undefined;
-  return Math.min(Math.max(0, when - Date.now()), MAX_RETRY_AFTER_MS);
+  const delayMs = when - Date.now();
+  return delayMs > 0 ? Math.min(delayMs, MAX_RETRY_AFTER_MS) : undefined;
 }
 
 function toEngineError(cause: unknown): EngineError {
   if (cause instanceof EngineError) return cause;
   if (cause instanceof AuthServiceError) {
     if (cause.status === 429) {
-      const wait = cause.retryAfterMs && cause.retryAfterMs > 0 ? ` Try again in ${Math.max(1, Math.ceil(cause.retryAfterMs / 1000))}s.` : "";
+      const wait = cause.retryAfterMs ? ` Try again in ${Math.max(1, Math.ceil(cause.retryAfterMs / 1000))}s.` : "";
       return new EngineError("unavailable", `The sign-in service asks to wait: ${cause.message}${wait}`, { retryable: true });
     }
     if (cause.status >= 500) return new EngineError("unavailable", `The sign-in service failed: ${cause.message}`, { retryable: true });

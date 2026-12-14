@@ -60,7 +60,7 @@ export function App() {
     let live = true;
     let retryTimer: ReturnType<typeof setTimeout> | undefined;
     let failures = 0;
-    let failed = false;
+    let seq = 0;
     const scheduleRetry = () => {
       if (!live || retryTimer) return;
       const delay = Math.min(5_000, 500 * 2 ** failures++);
@@ -72,14 +72,14 @@ export function App() {
     const loadCatalog = () => {
       clearTimeout(retryTimer);
       retryTimer = undefined;
+      const id = ++seq;
       // Any signed-in read tells whether the cookie is still good: it lasts 30 days, across the engine's restarts.
       // Signed out answers with an unauthorized error body instead of entries; transient network/restart errors retry.
       engine.catalog().then(
         (catalog) => {
-          if (!live) return;
+          if (!live || id !== seq) return;
           if (Array.isArray(catalog.entries)) {
             failures = 0;
-            failed = false;
             setSignedIn(true);
             const next = new Set(catalog.entries.filter((entry) => entry.risk === "paid").map((entry) => entry.name));
             // Keep the Set reference stable when paid entries didn't change so downstream hooks like useGenerating don't re-run.
@@ -88,23 +88,20 @@ export function App() {
           }
           if ((catalog as { error?: { code?: string } }).error?.code === "unauthorized") {
             failures = 0;
-            failed = false;
             setSignedIn(false);
             return;
           }
-          failed = true;
           scheduleRetry();
         },
         () => {
-          if (!live) return;
-          failed = true;
+          if (!live || id !== seq) return;
           scheduleRetry();
         },
       );
     };
     loadCatalog();
     const onRecover = () => {
-      if (!failed) return;
+      if (!retryTimer) return;
       failures = 0;
       loadCatalog();
     };
