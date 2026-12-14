@@ -232,7 +232,8 @@ export class Previews {
     } else {
       port = await listenHttp(server, address);
     }
-    return { server, url: `http://${host}:${port}/` };
+    const formattedHost = host.includes(":") && !host.startsWith("[") ? `[${host}]` : host;
+    return { server, url: `http://${formattedHost}:${port}/` };
   }
 
   /** On the network, only paired devices, and only at this address (not another name resolving here). */

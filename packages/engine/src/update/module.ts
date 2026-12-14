@@ -733,6 +733,7 @@ export function updateEntries(options: {
     name: "update",
     command: ["update"],
     agents: false,
+    localOnly: true,
     summary: "Update omg to the newest version",
     description: `Downloads the newest package for this computer from where install.sh does (the update.url setting; OhMyGame's mirror, else the latest GitHub release, by default), checks its SHA-256 and puts it in place of this one once nothing else is running (it waits for chats and generations to finish); the engine then starts again with it. --download only downloads it, to put in place later. --check only says whether there is one. Your games and settings stay as they are.`,
     risk: "write",

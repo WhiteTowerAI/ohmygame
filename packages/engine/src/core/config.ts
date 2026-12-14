@@ -3,7 +3,7 @@ import { readFileSync, statSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { Type } from "typebox";
-import { defineEntry, type Entry } from "./entry.ts";
+import { defineEntry, requireLocal, type Entry } from "./entry.ts";
 import { EngineError } from "./errors.ts";
 import { bypassProblem, proxyProblem, shownProxy } from "./network.ts";
 import { readStored, refuseUnreadable, stringsOf, type Stored, writeStored } from "./stored.ts";
@@ -20,6 +20,8 @@ interface KeySpec {
   check?: (value: string) => string | undefined;
   /** The value as output shows it (a proxy's password hidden). */
   show?: (value: string) => string;
+  /** Only changeable on this computer, not from a paired LAN device. */
+  localOnly?: true;
 }
 
 export const CONFIG_KEYS = {
@@ -66,63 +68,77 @@ export const CONFIG_KEYS = {
     description: "OhMyGame's cloud (publish API) address, where `omg share publish` uploads",
     env: "OMG_CLOUD_URL",
     builtIn: true,
+    localOnly: true,
   },
   "auth.url": {
     description: "The sign-in service (Supabase Auth) address, e.g. https://<project>.supabase.co",
     env: "OMG_AUTH_URL",
     builtIn: true,
+    localOnly: true,
   },
   "auth.key": {
     description: "The sign-in service's public (publishable) key",
     env: "OMG_AUTH_KEY",
     builtIn: true,
+    localOnly: true,
   },
   "games.url": {
     description: "The game service shared games keep cloud saves and leaderboards on (the game SDK's `cloud`); https://games.ohmygame.ai/ when cloud.url is OhMyGame's own",
     env: "OMG_GAMES_URL",
     builtIn: true,
+    localOnly: true,
   },
   "examples.url": {
     description: "Where `omg new --example` downloads example games: a manifest per catalog commit and archives named by their SHA-256",
     env: "OMG_EXAMPLES_URL",
+    localOnly: true,
   },
   "update.url": {
     description: "Where `omg update` downloads new versions, as install.sh does: a URL or a folder with omg-<os>-<arch>.tar.gz, its .sha256 and .version",
     env: "OMG_DOWNLOAD_URL",
     builtIn: true,
+    localOnly: true,
   },
   "update.auto": {
     description: "on: download new versions in the background and install them when OhMyGame exits; off (the default): wait until you ask",
     check: (value: string) => (["on", "off"].includes(value) ? undefined : "update.auto is on or off"),
+    localOnly: true,
   },
   "network.proxy": {
     description: "A proxy for reaching the internet, http://host:port (or with user:password@): generation, the cloud, updates and downloads go through it, and agents and plugins' programs get it as HTTPS_PROXY",
     check: proxyProblem,
     show: shownProxy,
+    localOnly: true,
   },
   "network.bypass": {
     description: "Addresses that skip network.proxy, comma-separated (e.g. *.local, internal.example.com); localhost and 127.0.0.1 always skip it",
     check: bypassProblem,
+    localOnly: true,
   },
   "skills.url": {
     description: "The Skills market's address (a pointer to its index); `off` turns the market off",
     env: "OMG_SKILLS_URL",
+    localOnly: true,
   },
   "plugins.url": {
     description: "The plugin index's address (a pointer to its index), for Discover and `omg plugin add <owner/name>`; `off` turns it off",
     env: "OMG_PLUGINS_URL",
+    localOnly: true,
   },
   "plugins.download": {
     description: "Where plugins from the index download from first: auto (the mirror in mainland China's time zones, else GitHub), mirror or github; the other is tried next",
     check: (value: string) => (["auto", "mirror", "github"].includes(value) ? undefined : "plugins.download is auto, mirror or github"),
+    localOnly: true,
   },
   "projects.folder": {
     description: "Where new projects go when no folder is given: Home and Projects in the web UI; when unset, beside the newest project, else ~/Games",
     path: true,
+    localOnly: true,
   },
   "mcp.server": {
     description: "on (the default) lets outside agents use OhMyGame through `omg mcp`; off refuses their calls (a chat's own agents aren't affected)",
     check: (value: string) => (["on", "off"].includes(value) ? undefined : "mcp.server is on or off"),
+    localOnly: true,
   },
   "search.enabled": {
     description: "on (the default) lets `omg search` look things up on the web; off turns it off",
@@ -136,14 +152,16 @@ export const CONFIG_KEYS = {
     description: "on (the default): with search.provider auto, a search that fails asks the other one; off doesn't",
     check: (value: string) => (["on", "off"].includes(value) ? undefined : "search.fallback is on or off"),
   },
-  "search.customName": { description: "What to call search.customUrl's server; Custom MCP when unset" },
+  "search.customName": { description: "What to call search.customUrl's server; Custom MCP when unset", localOnly: true },
   "search.customUrl": {
     description: "A web search MCP server's address (streamable HTTP), for search.provider custom; its key is `omg search-key custom`",
     check: (value: string) => (/^https?:\/\/\S+$/.test(value) ? undefined : "search.customUrl is an http(s) address"),
+    localOnly: true,
   },
   "search.customTool": {
     description: "The search tool of search.customUrl's server; web_search when unset. It must take a string query",
     check: (value: string) => (/^[A-Za-z0-9_.-]{1,64}$/.test(value) ? undefined : "search.customTool is a tool's name"),
+    localOnly: true,
   },
   "files.historyDays": {
     description: "Clear each project's file history older than this many days (7, 30, 90 or 365), at most once a day, when its agents are done; unset keeps it all. Those turns can no longer be undone",
@@ -152,10 +170,12 @@ export const CONFIG_KEYS = {
   "power.keepAwake": {
     description: "on (the default) keeps macOS and Windows from sleeping while an agent works (the display may still sleep); off lets it sleep",
     check: (value: string) => (["on", "off"].includes(value) ? undefined : "power.keepAwake is on or off"),
+    localOnly: true,
   },
   "ui.sidebar": {
     description: "The web UI's sidebar entries in order, comma-separated, a leading - hiding one: home, projects, community, skills, plugins and plugin:<name>:<page>; ones left out show after, in their usual order",
     check: sidebarProblem,
+    localOnly: true,
   },
 } satisfies Record<string, KeySpec>;
 
@@ -289,6 +309,7 @@ export function configEntries(config: Config): Entry[] {
       input: Type.Object({ key, value: Type.String({ minLength: 1, description: "The new value" }) }),
       async run(input, context) {
         const spec = CONFIG_KEYS[input.key] as KeySpec;
+        if (spec.localOnly) requireLocal(context);
         // A folder typed with ~, as people do (the web page has no shell to expand it).
         const typed = spec.path && /^~(?=$|\/)/.test(input.value) ? path.join(os.homedir(), input.value.slice(1)) : input.value;
         const value = spec.path ? path.resolve(context.cwd ?? process.cwd(), typed) : typed;
@@ -311,7 +332,8 @@ export function configEntries(config: Config): Entry[] {
       scope: "global",
       positional: ["key"],
       input: Type.Object({ key }),
-      async run(input) {
+      async run(input, context) {
+        if ((CONFIG_KEYS[input.key] as KeySpec).localOnly) requireLocal(context);
         config.set(input.key, undefined);
         const { value, from } = config.get(input.key);
         return { text: from === "default" ? `${input.key} back to its default, ${value}` : `${input.key} removed`, data: { key: input.key } };

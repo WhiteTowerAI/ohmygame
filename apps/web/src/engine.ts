@@ -1,5 +1,5 @@
 // The page the engine served talks to that engine, signed in by its cookie.
-import { EngineClient } from "@omg/client";
+import { EngineCallError, EngineClient } from "@omg/client";
 import { type EngineEvent, EVENTS_BOOT_HEADER, EVENTS_LATEST_HEADER, type JobState, UNTITLED_PROJECT, WEB_HEADER } from "@omg/protocol";
 import { useEffect, useRef, useState } from "react";
 import { language, t, type Words, wordsIn } from "./i18n.ts";
@@ -127,9 +127,16 @@ export const pageSettled = pageLoaded.then(() => new Promise<void>((resolve) => 
 
 const listeners = new Set<(event: EngineEvent) => void>();
 const resyncs = new Set<() => void>();
+const unauthorizedListeners = new Set<() => void>();
 const seen: EngineEvent[] = [];
 let following = false;
 let liveAfter = 0;
+
+/** Called when the event stream is refused with HTTP 401 (expired or revoked session). Returns a function that stops listening. */
+export function onUnauthorized(listener: () => void): () => void {
+  unauthorizedListeners.add(listener);
+  return () => unauthorizedListeners.delete(listener);
+}
 
 /** Whether `event` is part of the initial/resync history replay rather than a live event. */
 export const isHistoricalEvent = (event: EngineEvent): boolean => event.id <= liveAfter;
@@ -154,6 +161,48 @@ export function onResync(listener: () => void): () => void {
 
 /** No event, not even the engine's keep-alive (every 15 s), for this long: the connection is gone (a sleep, the network). */
 const STALL_MS = 40_000;
+const INITIAL_BACKOFF_MS = 500;
+const MAX_BACKOFF_MS = 30_000;
+/** Minimum stream lifetime before resetting reconnect backoff, so rapid open/close loops still back off. */
+const STABLE_STREAM_MS = 5_000;
+
+const isPageActive = (): boolean =>
+  (typeof document === "undefined" || document.visibilityState !== "hidden") &&
+  (typeof navigator === "undefined" || navigator.onLine !== false);
+
+/** Waits until the page is visible and online before reconnecting the event stream. */
+function waitUntilActive(): Promise<void> {
+  if (isPageActive() || typeof window === "undefined") return Promise.resolve();
+  return new Promise<void>((resolve) => {
+    const check = () => {
+      if (!isPageActive()) return;
+      document.removeEventListener("visibilitychange", check);
+      window.removeEventListener("online", check);
+      resolve();
+    };
+    document.addEventListener("visibilitychange", check);
+    window.addEventListener("online", check);
+  });
+}
+
+/** Waits up to `ms`, waking early if the tab returns to the foreground or the network comes back online. */
+function waitBackoff(ms: number): Promise<boolean> {
+  if (typeof window === "undefined") return new Promise((resolve) => setTimeout(() => resolve(false), ms));
+  return new Promise<boolean>((resolve) => {
+    const finish = (woke: boolean) => {
+      clearTimeout(timer);
+      document.removeEventListener("visibilitychange", wake);
+      window.removeEventListener("online", wake);
+      resolve(woke);
+    };
+    const wake = () => {
+      if (isPageActive()) finish(true);
+    };
+    const timer = setTimeout(() => finish(false), ms);
+    document.addEventListener("visibilitychange", wake);
+    window.addEventListener("online", wake);
+  });
+}
 
 /**
  * Engine events: the ones the page has seen first (from the engine's recent ones on), then each as it comes. The
@@ -176,12 +225,20 @@ async function follow(): Promise<void> {
   let last = 0;
   let boot = "";
   for (let failures = 0; ; ) {
+    await waitUntilActive();
+    if (!listeners.size) {
+      following = false;
+      return;
+    }
+    let openedAt = 0;
+    let received = false;
+    let unauthorized = false;
     try {
       const stream = engine.events({
         since: last,
         stallMs: STALL_MS,
         onOpen: (opened) => {
-          failures = 0;
+          openedAt = Date.now();
           const first = !streamOpened;
           streamOpened = true;
           const restarted = boot !== "" && opened.boot !== boot;
@@ -197,6 +254,7 @@ async function follow(): Promise<void> {
         },
       });
       for await (const event of stream) {
+        received = true;
         if (event.id <= last) continue;
         last = event.id;
         seen.push(event);
@@ -204,11 +262,25 @@ async function follow(): Promise<void> {
         // A copy: a listener added by another one gets this event from the replay, not twice.
         for (const each of Array.from(listeners)) each(event);
       }
-    } catch {
-      // The engine is gone or unreachable for now.
+    } catch (cause) {
+      if (cause instanceof EngineCallError && cause.body.code === "unauthorized") unauthorized = true;
     }
-    // Ended: try again, at once the first time, then up to every 5 s.
-    await new Promise((resolve) => setTimeout(resolve, Math.min(5_000, 250 * 2 ** failures++)));
+    if (unauthorized) {
+      following = false;
+      streamOpened = false;
+      currentBoot = "";
+      baselineBoot = "";
+      baselineId = Number.POSITIVE_INFINITY;
+      seen.length = 0;
+      for (const each of Array.from(unauthorizedListeners)) each();
+      return;
+    }
+    if (received || (openedAt > 0 && Date.now() - openedAt >= STABLE_STREAM_MS)) failures = 0;
+    else failures++;
+    const cap = Math.min(MAX_BACKOFF_MS, INITIAL_BACKOFF_MS * 2 ** Math.min(failures, 6));
+    const delay = Math.round(cap * (0.5 + Math.random() * 0.5));
+    const woke = await waitBackoff(delay);
+    if (woke) failures = 0;
   }
 }
 

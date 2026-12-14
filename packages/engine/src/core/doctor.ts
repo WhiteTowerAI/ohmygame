@@ -7,7 +7,7 @@ import os from "node:os";
 import path from "node:path";
 import { Type } from "typebox";
 import { CONFIG_KEYS, type Config, type ConfigKey, shown } from "./config.ts";
-import { defineEntry, type Entry } from "./entry.ts";
+import { defineEntry, requireLocal, type Entry } from "./entry.ts";
 import { EngineError } from "./errors.ts";
 import type { Check } from "./module.ts";
 import { openProgram } from "./process.ts";
@@ -153,7 +153,7 @@ export function doctorEntry(doctor: Doctor): Entry {
       bundle: Type.Optional(Type.String({ minLength: 1, description: "A .zip to write the report, the engine's log and the settings into; not replaced if it exists" })),
     }),
     async run(input, context) {
-      if (context.lan && input.bundle) throw new EngineError("invalid_input", "Writing a diagnostic bundle is only available on this computer.");
+      if (input.bundle) requireLocal(context);
       const { checks, problems, report } = await runChecks(doctor.checks);
       if (!input.bundle) return { text: report, data: { checks, problems } };
       const file = path.resolve(context.cwd ?? context.home, input.bundle.endsWith(".zip") ? input.bundle : `${input.bundle}.zip`);

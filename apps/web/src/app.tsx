@@ -4,7 +4,7 @@
 import { useEffect, useState, useSyncExternalStore } from "react";
 import { CommandMenuHost } from "./command-menu.tsx";
 import { NewGameHost } from "./pages/new-game.tsx";
-import { engine, isLocal, onNewEvents, onResync, projectClient } from "./engine.ts";
+import { engine, isLocal, onNewEvents, onResync, onUnauthorized, projectClient } from "./engine.ts";
 import { SignInHost } from "./pages/account.tsx";
 import { Login } from "./pages/login.tsx";
 import { Home } from "./pages/home.tsx";
@@ -124,6 +124,12 @@ export function App() {
     };
   }, [authPage]);
 
+  // Stop SSE hammering and show the sign-in/pair gate immediately if the session or device is revoked.
+  useEffect(() => {
+    if (authPage) return;
+    return onUnauthorized(() => setSignedIn(false));
+  }, [authPage]);
+
   // A run's end alerts wherever the page is, once signed in (the event stream needs it).
   useEffect(() => (signedIn ? watchRuns() : undefined), [signedIn]);
   // This computer's choices, kept by the engine for all its pages; a phone keeps its own.
@@ -185,6 +191,8 @@ export function App() {
   const settingsSection = settings?.[1] && decodeURIComponent(settings[1]);
   rememberOutsideSettings(path);
   const replayingWelcome = path === "/welcome" && new URLSearchParams(location.search).get("replay") === "1";
+  // Wait for auth and engine UI choices before painting Home on a first local visit so Home doesn't flash before Onboarding.
+  if (isLocal() && path === "/" && !onboardingDone && (signedIn !== true || !choicesReady)) return null;
   const showOnboarding = isLocal() && (path === "/welcome" || (signedIn === true && choicesReady && path === "/" && !onboardingDone));
   if (showOnboarding) {
     return (

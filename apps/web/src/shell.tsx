@@ -8,7 +8,7 @@ import { openCommandMenu, shortcut } from "./command-menu.tsx";
 import { useSidebarEntries } from "./sidebar-entries.tsx";
 import { BrandLogo } from "./brand/brand-logo.tsx";
 import { projectSymbol, type ProjectChangedEvent, type ProjectRenamedEvent, type ProjectSymbol } from "@omg/protocol";
-import { fileUrl, isLocal, listProjects, onNewEvents, type Project, projectDisplayName } from "./engine.ts";
+import { fileUrl, isLocal, listProjects, onNewEvents, onResync, type Project, projectDisplayName } from "./engine.ts";
 import { PluginTile } from "./plugin-tile.tsx";
 import { t } from "./i18n.ts";
 import { pathName } from "./paths.ts";
@@ -148,23 +148,43 @@ function setCollapsed(collapsed: boolean): void {
 
 // The projects, shared by the sidebar and the page that lists them, so one request serves both.
 let projects: Project[] | undefined;
-const projectListeners = new Set<(projects: Project[]) => void>();
+let projectsError: string | undefined;
+const projectListeners = new Set<(state: { projects: Project[] | undefined; error: string | undefined }) => void>();
+
+function notifyProjects(): void {
+  const snapshot = { projects, error: projectsError };
+  for (const listener of projectListeners) listener(snapshot);
+}
 
 function publishProjects(list: Project[]): void {
   projects = list;
-  for (const listener of projectListeners) listener(list);
+  projectsError = undefined;
+  notifyProjects();
+}
+
+function publishProjectsError(cause: unknown): void {
+  if (projects !== undefined) return;
+  projectsError = cause instanceof Error ? cause.message : String(cause);
+  notifyProjects();
 }
 
 /** Forces a fresh project list read and publishes it unless superseded by a newer refresh. */
 export function refreshProjects(): Promise<Project[] | undefined> {
   const seq = ++projectsSeq;
   loadingProjects = undefined;
+  if (projects === undefined && projectsError !== undefined) {
+    projectsError = undefined;
+    notifyProjects();
+  }
   return listProjects().then(
     (list) => {
       if (seq === projectsSeq) publishProjects(list);
       return list;
     },
-    () => undefined,
+    (cause) => {
+      if (seq === projectsSeq) publishProjectsError(cause);
+      return undefined;
+    },
   );
 }
 
@@ -187,11 +207,21 @@ let loadingProjects: Promise<Project[]> | undefined;
 function loadProjectsOnce(): Promise<Project[]> {
   if (!loadingProjects) {
     const seq = ++projectsSeq;
+    if (projects === undefined && projectsError !== undefined) {
+      projectsError = undefined;
+      notifyProjects();
+    }
     const run = listProjects()
-      .then((list) => {
-        if (seq === projectsSeq) publishProjects(list);
-        return list;
-      })
+      .then(
+        (list) => {
+          if (seq === projectsSeq) publishProjects(list);
+          return list;
+        },
+        (cause) => {
+          if (seq === projectsSeq) publishProjectsError(cause);
+          throw cause;
+        },
+      )
       .finally(() => {
         if (loadingProjects === run) loadingProjects = undefined;
       });
@@ -200,10 +230,11 @@ function loadProjectsOnce(): Promise<Project[]> {
   return loadingProjects;
 }
 
-/** Keeps the project list in sync on folder renames (`project.renamed`) and `ohmygame.json` edits (e.g. `title`). */
+/** Keeps the project list in sync on folder renames (`project.renamed`), `ohmygame.json` edits, and engine resyncs. */
 function followRenames(): void {
   if (followingRenames) return;
   followingRenames = true;
+  onResync(() => void refreshProjects());
   onNewEvents((event) => {
     if (event.type === "project.changed") {
       const { files } = event.data as ProjectChangedEvent;
@@ -226,16 +257,20 @@ function followRenames(): void {
   });
 }
 
-export function useProjects(): Project[] | undefined {
-  const [list, setList] = useState(projects);
+export function useProjectsState(): { projects: Project[] | undefined; error: string | undefined; retry: () => void } {
+  const [state, setState] = useState(() => ({ projects, error: projectsError }));
   useEffect(() => {
     followRenames();
-    projectListeners.add(setList);
-    // A failed load leaves the list as it was; the next page tries again. Aborted loads (navigating away) fail too.
-    void loadProjectsOnce().catch(() => {});
-    return () => void projectListeners.delete(setList);
+    projectListeners.add(setState);
+    if (projects === undefined) void loadProjectsOnce().catch(() => {});
+    else setState({ projects, error: projectsError });
+    return () => void projectListeners.delete(setState);
   }, []);
-  return list;
+  return { projects: state.projects, error: state.error, retry: () => void refreshProjects() };
+}
+
+export function useProjects(): Project[] | undefined {
+  return useProjectsState().projects;
 }
 
 export function projectPath(project: { name: string }): string {

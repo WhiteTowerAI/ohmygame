@@ -7,7 +7,7 @@ import { inShell, shellInvoke } from "../appearance.ts";
 import { ago, engine, isProjectWorking, onNewEvents, type Project, projectClient, projectDisplayName, upload, useWorkingProjects } from "../engine.ts";
 import { language, t } from "../i18n.ts";
 import { Archive, Check, Download, FilePlus, FolderOpen, Import, LayoutGrid, List, MoreHorizontal, Plus, Search, Spinner, Trash2, X } from "../icons.ts";
-import { follow, PageFrame, PageHeader, ProjectCover, projectPath, refreshProjects, useProjects } from "../shell.tsx";
+import { follow, PageFrame, PageHeader, ProjectCover, projectPath, refreshProjects, useProjectsState } from "../shell.tsx";
 import { openSignIn } from "./account.tsx";
 import { useProjectMenu } from "./project-menu.tsx";
 import { Alert, Button, Checkbox, ContextMenu, Dialog, DropdownMenu, Empty, Field, IconButton, Input, Loading, SearchInput, SegmentedControl, Select, Tooltip, useToast } from "../ui/index.ts";
@@ -45,7 +45,7 @@ export interface ProjectSelection {
 }
 
 export function Projects({ paid }: { paid: Set<string> }) {
-  const projects = useProjects();
+  const { projects, error: projectsError, retry: retryProjects } = useProjectsState();
   const projectsFolder = useProjectsFolder();
   const working = useWorkingProjects();
   const alerts = useProjectAlerts();
@@ -143,7 +143,19 @@ export function Projects({ paid }: { paid: Set<string> }) {
           </div>
         ) : null}
         {!projects ? (
-          <Loading />
+          projectsError ? (
+            <Empty
+              fill
+              title={projectsError}
+              action={
+                <Button variant="primary" onClick={retryProjects}>
+                  {t("common.retry")}
+                </Button>
+              }
+            />
+          ) : (
+            <Loading />
+          )
         ) : projects.filter((project) => !project.plugin).length === 0 ? (
           <Empty fill art={<GameIcon name="controller" tone="neutral" size={40} />} title={t("projects.empty")} />
         ) : shown!.length === 0 ? (

@@ -6,7 +6,7 @@
 import { createHash } from "node:crypto";
 import { Type } from "typebox";
 import type { Config } from "../core/config.ts";
-import { defineEntry } from "../core/entry.ts";
+import { defineEntry, requireLocal } from "../core/entry.ts";
 import { EngineError } from "../core/errors.ts";
 import type { EngineModule } from "../core/module.ts";
 import { netFetch } from "../core/network.ts";
@@ -279,7 +279,8 @@ export function searchModule(): EngineModule {
           service: Type.Optional(Type.Union(SEARCH_SERVICES.map((service) => Type.Literal(service)), { description: "exa, parallel or custom" })),
           value: Type.Optional(Type.String({ description: "The key; an empty one clears it" })),
         }),
-        async run(input) {
+        async run(input, context) {
+          if (input.value !== undefined) requireLocal(context);
           const keys = search.keys();
           const set = Object.fromEntries(SEARCH_SERVICES.map((service) => [service, !!keys[service]])) as Record<Service, boolean>;
           if (!input.service) return { text: SEARCH_SERVICES.map((service) => `${service}  ${set[service] ? "set" : "not set"}`).join("\n"), data: { keys: set, keptIn: search.keptIn } };

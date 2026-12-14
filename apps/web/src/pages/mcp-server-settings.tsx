@@ -51,7 +51,7 @@ export function McpServer() {
       </Group>
       <Group title={t("mcpServer.mcpTitle")}>
         <Row title={t("mcpServer.title")} description={t("mcpServer.description")}>
-          <Switch label={t("mcpServer.title")} checked={enabled} onChange={(on) => void config.change("mcp.server", on ? "" : "off").then(load)} />
+          <Switch label={t("mcpServer.title")} checked={enabled} disabled={!local} onChange={(on) => void config.change("mcp.server", on ? "" : "off").then(load)} />
         </Row>
         {enabled && local && !data && !error ? (
           <div className="settings-row">

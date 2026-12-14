@@ -9,7 +9,7 @@ import { t, wordsIn } from "../i18n.ts";
 import { CircleHelp, Maximize, Pencil, Play, Plus, Spinner, X } from "../icons.ts";
 import { pathName } from "../paths.ts";
 import { PluginTile } from "../plugin-tile.tsx";
-import { PageFrame, projectPath, refreshProjects, useProjects } from "../shell.tsx";
+import { PageFrame, projectPath, refreshProjects, useProjectsState } from "../shell.tsx";
 import { Alert, Button, IconButton, Skeleton, Tooltip, useModal } from "../ui/index.ts";
 import { keep, kept } from "../kept.ts";
 import { shortcut } from "../command-menu.tsx";
@@ -21,7 +21,7 @@ import { useProjectAlerts } from "../run-alerts.ts";
 import { failure } from "./settings.tsx";
 
 export function Home() {
-  const projects = useProjects();
+  const { projects, error: projectsError, retry: retryProjects } = useProjectsState();
   const checks = useChecks();
   const working = useWorkingProjects();
   const alerts = useProjectAlerts();
@@ -35,6 +35,17 @@ export function Home() {
       <main className="home-page scroll-on-hover">
         <div className="home-body">
           <Missing checks={checks} />
+          {!projects && projectsError ? (
+            <Alert
+              tone="danger"
+              title={projectsError}
+              action={
+                <Button size="sm" onClick={retryProjects}>
+                  {t("common.retry")}
+                </Button>
+              }
+            />
+          ) : null}
           <section className="home-section home-new" aria-labelledby="home-new-heading">
             <header className="home-section-head">
               <h2 id="home-new-heading">{t("home.newGame")}</h2>

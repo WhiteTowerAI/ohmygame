@@ -36,7 +36,7 @@ import {
   X,
 } from "../icons.ts";
 import { framelessWindow, macWindow, windowsWindow } from "../appearance.ts";
-import { follow, PageFrame, refreshProjects, useProjects, useSidebarLayout } from "../shell.tsx";
+import { follow, PageFrame, refreshProjects, useProjectsState, useSidebarLayout } from "../shell.tsx";
 import { type ProjectNavChatContext, ProjectNavList } from "../project-list.tsx";
 import { useProjectMenu } from "./project-menu.tsx";
 import { useProjectPlugins } from "./project-plugins-dialog.tsx";
@@ -114,8 +114,23 @@ export interface ProjectFile {
 const RAIL_HIDDEN_KEY = "ohmygame:project-rail-hidden";
 
 export function Project({ name, paid }: { name: string; paid: Set<string> }) {
-  const projects = useProjects();
-  if (!projects) return null;
+  const { projects, error, retry } = useProjectsState();
+  if (!projects) {
+    if (!error) return null;
+    return (
+      <PageFrame active="projects">
+        <Empty
+          fill
+          title={error}
+          action={
+            <Button variant="primary" onClick={retry}>
+              {t("common.retry")}
+            </Button>
+          }
+        />
+      </PageFrame>
+    );
+  }
   const project = projects.find((candidate) => candidate.name === name && !candidate.missing);
   const gone = !project && projects.find((candidate) => candidate.name === name && candidate.missing);
   if (gone) return <FolderGone project={gone} />;

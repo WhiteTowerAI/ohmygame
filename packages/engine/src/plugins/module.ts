@@ -8,7 +8,7 @@ import os from "node:os";
 import path from "node:path";
 import { Type } from "typebox";
 import type { PluginEventData } from "@omg/protocol";
-import { type CallContext, defineEntry, type Entry } from "../core/entry.ts";
+import { type CallContext, defineEntry, requireLocal, type Entry } from "../core/entry.ts";
 import { EngineError } from "../core/errors.ts";
 import type { Check, EngineModule } from "../core/module.ts";
 import { changeSettings, chosenPlugin, findProject, PROJECT_FILE, projectPlugins, projectPluginsFrom, projectRoot } from "../project/paths.ts";
@@ -822,6 +822,7 @@ export function pluginsModule(): EngineModule {
       defineEntry({
         name: "plugin_add",
         command: ["plugin", "add"],
+        localOnly: true,
         summary: "Install a plugin that comes with OhMyGame (by name), from a folder, from the plugin index (owner/name) or from a GitHub release (owner/repo[@tag])",
         description: "Shows the keys the plugin keeps and where each goes, and installs it with --yes. owner/name comes from the plugin index when it has it (checked and signed; omg plugin market lists it), else from GitHub. Installing one with the same name replaces it, except that one from the index and one from elsewhere don't replace each other: remove the other first. omg plugin list --all lists the ones that come with OhMyGame.",
         risk: "write",
@@ -876,6 +877,7 @@ export function pluginsModule(): EngineModule {
       defineEntry({
         name: "plugin_update",
         command: ["plugin", "update"],
+        localOnly: true,
         summary: "Update plugins: the ones that come with OhMyGame to the version this OhMyGame has, a GitHub one to its latest release",
         description:
           "Without a name, updates every plugin that comes with OhMyGame and has a newer version here (after `omg update`, say); with one, also a plugin from GitHub, to its latest release. A plugin installed from a folder is updated by adding the folder again. Shows what changes (version, new keys or hosts a key goes to, programs) and updates with --yes; its keys and settings stay.",
@@ -919,6 +921,7 @@ export function pluginsModule(): EngineModule {
       defineEntry({
         name: "plugin_new",
         command: ["plugin", "new"],
+        localOnly: true,
         summary: "Make a new plugin to work on: a folder with its manifest and one entry, and a page or a Skill when asked",
         description:
           "The folder must not exist yet, or be empty; its name is the plugin's unless --name says otherwise (lowercase words joined by -). It gets omg-plugin.json, entries.mjs with one entry that only reads and an example, a README.md, and with --page a project panel built from OhMyGame's page components, with --skill a Skill. Then: omg plugin check <folder>, and omg plugin dev <folder> to use it while working on it. docs/plugins.md has the rest.",
@@ -953,6 +956,7 @@ export function pluginsModule(): EngineModule {
       defineEntry({
         name: "plugin_fork",
         command: ["plugin", "fork"],
+        localOnly: true,
         summary: "Copy an installed or built-in plugin into a local folder to customize it",
         description:
           "Copies an installed or built-in plugin's files (skipping hidden files, symlinks, and node_modules) into a new or empty folder so you can edit it and link it with `omg plugin dev <folder>`. Pass --name to fork under a new name (recommended when keeping a plugin-index copy installed; pages referencing the old command prefix need their names updated).",
@@ -1060,6 +1064,7 @@ export function pluginsModule(): EngineModule {
       defineEntry({
         name: "plugin_check",
         command: ["plugin", "check"],
+        localOnly: true,
         summary: "Check a plugin's folder as installing would, and run its entries' examples",
         description:
           "Checks omg-plugin.json, the files it names (entries module, pages, icon, templates, Skills), the entries the module exports, that what it \"uses\" is in this engine, and its size (at most 50 MB, hidden files and node_modules aside). Then each entry's \"examples\" are checked against its input, and those of entries that only read are run: in the project you're in for a project entry. Its code runs as an installed plugin's does, with the plugin's own keys if it is installed. Fails, listing every problem, when there are any. Installs nothing.",
@@ -1107,6 +1112,7 @@ export function pluginsModule(): EngineModule {
       defineEntry({
         name: "plugin_publish",
         command: ["plugin", "publish"],
+        localOnly: true,
         summary: "Publish a plugin's folder to GitHub from your account, as a release OhMyGame's plugin index can list",
         description:
           "Checks the folder as omg plugin check does (and stops at any problem), then puts its files (hidden ones and node_modules aside) in the public repository <your GitHub login>/<name> (--repository for another name), adds the ohmygame-plugin topic, and makes the release v<version> with the plugin packed as <name>-<version>.tar.gz. omg plugin add <login>/<repository> installs it from there; OhMyGame's plugin index lists it as <login>/<name>. A version is published once: raise \"version\" to publish again. A repository of that name that isn't this plugin is left alone. Needs omg github login.",
@@ -1195,6 +1201,7 @@ export function pluginsModule(): EngineModule {
       defineEntry({
         name: "plugin_dev",
         command: ["plugin", "dev"],
+        localOnly: true,
         summary: "Install a plugin's folder as it is, to work on it: saving a file loads it again",
         description:
           "Links the folder into the installed plugins instead of copying it, and loads the plugin again a moment after any of its files change (hidden ones and node_modules aside): its entries, pages and Skills follow the folder. Shows the keys it keeps and where each goes first, as omg plugin add does, and links with --yes. Replaces an installed plugin of the same name. omg plugin remove <name> unlinks it, keeping the folder.",
@@ -1494,6 +1501,7 @@ export function pluginsModule(): EngineModule {
       defineEntry({
         name: "plugin_remove",
         command: ["plugin", "remove"],
+        localOnly: true,
         summary: "Uninstall a plugin with its downloads and keys (or keep them with --keep-data)",
         risk: "write",
         scope: "global",
@@ -1542,6 +1550,7 @@ export function pluginsModule(): EngineModule {
         name: "plugin_enable",
         command: ["plugin", "enable"],
         agents: false,
+        localOnly: true,
         summary: "Enable or disable an installed plugin while keeping its files, data, and keys",
         risk: "write",
         scope: "global",
@@ -1739,17 +1748,20 @@ export function pluginsModule(): EngineModule {
         scope: "global",
         positional: ["plugin"],
         input: Type.Object({ plugin: Type.String({ minLength: 1 }), allow: Type.Optional(Type.Boolean({ description: "true lets it, false stops it" })) }),
-        run: (input) => exclusive(async () => {
-          const current = loaded.get(input.plugin);
-          if (!current) throw new EngineError("not_found", `No plugin ${input.plugin}`, { next: "omg plugin list" });
-          const title = current.manifest.displayName ? wordsIn(current.manifest.displayName) : input.plugin;
-          if (input.allow === undefined) {
-            const allowed = allowsAi(input.plugin);
-            return { text: allowed ? `${title} may use your AI.` : `${title} asks before it uses your AI.`, data: { plugin: input.plugin, allowed } };
-          }
-          await letUseAi(input.plugin, input.allow);
-          return { text: input.allow ? `${title} may use your AI now.` : `${title} asks again before it uses your AI.`, data: { plugin: input.plugin, allowed: input.allow } };
-        }),
+        run: (input, context) => {
+          if (input.allow !== undefined) requireLocal(context);
+          return exclusive(async () => {
+            const current = loaded.get(input.plugin);
+            if (!current) throw new EngineError("not_found", `No plugin ${input.plugin}`, { next: "omg plugin list" });
+            const title = current.manifest.displayName ? wordsIn(current.manifest.displayName) : input.plugin;
+            if (input.allow === undefined) {
+              const allowed = allowsAi(input.plugin);
+              return { text: allowed ? `${title} may use your AI.` : `${title} asks before it uses your AI.`, data: { plugin: input.plugin, allowed } };
+            }
+            await letUseAi(input.plugin, input.allow);
+            return { text: input.allow ? `${title} may use your AI now.` : `${title} asks again before it uses your AI.`, data: { plugin: input.plugin, allowed: input.allow } };
+          });
+        },
       }),
       defineEntry({
         name: "plugin_program",
@@ -1765,7 +1777,8 @@ export function pluginsModule(): EngineModule {
           program: Type.Optional(Type.String({ minLength: 1 })),
           path: Type.Optional(Type.String({ minLength: 1, description: "The program's absolute path (~ for home)" })),
         }),
-        run: async (input) => {
+        run: async (input, context) => {
+          if (input.program !== undefined) requireLocal(context);
           await busy;
           const current = loaded.get(input.plugin);
           if (!current) throw new EngineError("not_found", `No plugin ${input.plugin}`, { next: "omg plugin list" });
@@ -1797,7 +1810,8 @@ export function pluginsModule(): EngineModule {
           key: Type.Optional(Type.String({ minLength: 1 })),
           value: Type.Optional(Type.String({ description: "The key's value; an empty one clears it" })),
         }),
-        run: async (input) => {
+        run: async (input, context) => {
+          if (input.value !== undefined) requireLocal(context);
           await busy;
           let current = loaded.get(input.plugin);
           const shipped = !current && !(await readState()).plugins[input.plugin]

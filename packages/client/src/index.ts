@@ -139,7 +139,15 @@ export class EngineClient {
       headers: { ...this.#auth(), accept: "text/event-stream" },
       ...(options.signal ? { signal: options.signal } : {}),
     });
-    if (!response.ok || !response.body) throw new Error(`Event stream failed with HTTP ${response.status}`);
+    if (!response.ok || !response.body) {
+      const payload = (await response.json().catch(() => undefined)) as { error?: ErrorBody } | undefined;
+      if (payload?.error) throw new EngineCallError(payload.error);
+      throw new EngineCallError({
+        code: response.status === 401 ? "unauthorized" : "failed",
+        message: `Event stream failed with HTTP ${response.status}`,
+        retryable: response.status !== 401,
+      });
+    }
     options.onOpen?.({
       boot: response.headers.get(EVENTS_BOOT_HEADER) ?? "",
       oldest: Number(response.headers.get(EVENTS_OLDEST_HEADER) ?? 1) || 1,

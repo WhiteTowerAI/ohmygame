@@ -18,7 +18,7 @@ import { keep, kept } from "../kept.ts";
 import { PluginTile } from "../plugin-tile.tsx";
 import { readPermissionChoice, sendsMessage } from "../preferences.ts";
 import { pathName } from "../paths.ts";
-import { projectPath, refreshProjects, useProjects } from "../shell.tsx";
+import { projectPath, refreshProjects, useProjectsState } from "../shell.tsx";
 import { Button, Dialog } from "../ui/index.ts";
 import { fetchMentions, type Mention } from "./chat.tsx";
 import { ComposerMenu, PromptMentionMirror, mentionMenuRows } from "./chat-composer.tsx";
@@ -167,6 +167,7 @@ interface AgentRow {
   installed: boolean;
   default: boolean;
   hidden: boolean;
+  needs?: "signIn" | "key";
 }
 
 /** Every ready agent's models, as a new chat's picker lists them; asked once the picker opens. */
@@ -180,11 +181,13 @@ function useNewChatModel() {
       () => setAgents([]),
     );
   }, []);
-  const ready = (agents ?? []).filter((each) => each.installed && !each.hidden);
+  const ready = (agents ?? []).filter((each) => each.installed && !each.hidden && !each.needs);
   // The agent set for new chats, on its model chosen last, as a new chat in a project starts.
-  const last = chosen ? undefined : lastModel(ready.find((each) => each.default)?.name ?? ready[0]?.name);
+  const defaultReady = ready.find((each) => each.default)?.name ?? ready[0]?.name;
+  const savedLast = chosen ? undefined : lastModel(defaultReady);
+  const last = savedLast && ready.some((each) => each.name === savedLast.agent) ? savedLast : undefined;
   const picked = chosen ?? (last && { agent: last.agent, model: last.id, effort: last.effort, speed: last.speed });
-  const agent = picked?.agent ?? ready.find((each) => each.default)?.name ?? ready[0]?.name;
+  const agent = picked?.agent ?? defaultReady;
   const load = () => loadLists(ready.map(({ name }) => name));
   // The button names the model: an agent whose models were never listed here has them asked now.
   useEffect(() => {
@@ -200,7 +203,9 @@ function useNewChatModel() {
     ? (loaded.find((each) => each.agent === picked.agent && each.id === picked.model) ?? { agent: picked.agent, id: picked.model, title: picked.model, group: picked.agent, groupName: title })
     : (loaded.find((each) => each.agent === agent && each.id === ownDefault) ?? (agent ? { agent, id: "", title, group: agent, groupName: title } : undefined));
   return {
-    /** No agent at all: nothing can answer the message. */
+    /** Still checking which agents are ready. */
+    loading: agents === undefined,
+    /** No agent is ready: nothing can answer the message. */
     none: agents !== undefined && !ready.length,
     agent,
     model: picked?.model,
@@ -313,7 +318,7 @@ function NewGameHostActive({
   onImport: () => void;
   onCloseImport: () => void;
 }) {
-  const projects = useProjects();
+  const { projects, error: projectsError, retry: retryProjects } = useProjectsState();
   const projectsFolder = useProjectsFolder();
   const pluginTemplates = usePluginTemplates();
   return (
@@ -324,6 +329,8 @@ function NewGameHostActive({
           from={open.from}
           pluginTemplates={pluginTemplates}
           projects={projects}
+          projectsError={projectsError}
+          onRetryProjects={retryProjects}
           onChoice={onChoice}
           onClose={onCloseOpen}
           onImport={onImport}
@@ -377,6 +384,8 @@ function NewGameDialog({
   from,
   pluginTemplates,
   projects,
+  projectsError,
+  onRetryProjects,
   onChoice,
   onClose,
   onImport,
@@ -385,6 +394,8 @@ function NewGameDialog({
   from?: DOMRect;
   pluginTemplates: PluginTemplate[];
   projects: Project[] | undefined;
+  projectsError?: string;
+  onRetryProjects: () => void;
   onChoice: (choice: StartChoice) => void;
   onClose: () => void;
   onImport: () => void;
@@ -465,11 +476,12 @@ function NewGameDialog({
   const submit = async (event?: FormEvent) => {
     event?.preventDefault();
     const message = text.trim();
-    if (!message || busy || !projects || model.none) return;
+    if (!message || busy || !projects || model.loading || model.none) return;
     setBusy("send");
     setError(undefined);
+    let made: { root: string; path: string } | undefined;
     try {
-      const made = await makeProject(effective, projects);
+      made = await makeProject(effective, projects);
       const client = projectClient(made.root);
       const mode = readPermissionChoice();
       const chat = (await client.run("chat_start", { ...(model.agent ? { agent: model.agent } : {}), ...(model.model ? { model: model.model } : {}), ...(mode ? { mode } : {}) })).data as ChatSummary;
@@ -483,6 +495,10 @@ function NewGameDialog({
       onClose();
       navigate(made.path);
     } catch (cause) {
+      if (made) {
+        await engine.run("project_forget", { folder: made.root }).catch(() => {});
+        await refreshProjects().catch(() => {});
+      }
       fail(cause);
     }
   };
@@ -739,15 +755,23 @@ function NewGameDialog({
           </div>
           <div className="prompt-box-actions">
             <ModelPicker placement="below" models={model.picker.models} failed={model.picker.failed} value={model.picker.value} effort={model.effort} speed={model.speed} disabled={!!busy || model.none} onOpen={model.load} onPick={model.pick} onEffort={model.chooseEffort} onSpeed={model.chooseSpeed} />
-            <button className="icon-button send-button" type="submit" disabled={!text.trim() || !!busy || !projects || model.none} title={t("creator.create")} aria-label={t("creator.create")}>
+            <button className="icon-button send-button" type="submit" disabled={!text.trim() || !!busy || !projects || model.loading || model.none} title={t("creator.create")} aria-label={t("creator.create")}>
               {busy === "send" ? <Spinner size="sm" /> : <ArrowUp size="sm" />}
             </button>
           </div>
         </div>
       </form>
-      {error ? (
+      {error || (!projects && projectsError) ? (
         <p className="home-notice" role="alert">
-          {error}
+          {error ?? projectsError}
+          {!projects && projectsError ? (
+            <>
+              {" "}
+              <Button size="sm" variant="ghost" onClick={onRetryProjects}>
+                {t("common.retry")}
+              </Button>
+            </>
+          ) : null}
         </p>
       ) : null}
     </Dialog>

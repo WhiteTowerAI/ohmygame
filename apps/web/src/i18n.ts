@@ -3,7 +3,7 @@
 // agents stays English.
 import en from "./locales/en.ts";
 import zhCN from "./locales/zh-CN.ts";
-import { keepChoice } from "./choices.ts";
+import { keepChoice, readChoice } from "./choices.ts";
 
 type Tree = { [key: string]: string | Tree };
 export type Language = "en" | "zh-CN";
@@ -24,7 +24,7 @@ function systemLanguage(): Language {
 }
 
 export function languageChoice(): LanguageChoice {
-  const kept = localStorage.getItem(KEY);
+  const kept = readChoice(KEY);
   return kept === "en" || kept === "zh-CN" ? kept : "system";
 }
 
