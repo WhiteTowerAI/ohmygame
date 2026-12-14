@@ -409,7 +409,7 @@ function FileView({
   useEffect(() => {
     if (media || viewable(file.path) || isMarkdown) return;
     let current = true;
-    void fetch(url, { headers: { Range: `bytes=0-${TEXT_LIMIT - 1}` } })
+    void fetch(url, { cache: "no-store", headers: { Range: `bytes=0-${TEXT_LIMIT - 1}` } })
       .then(async (response) => {
         if (!response.ok) throw new Error(String(response.status));
         const bytes = new Uint8Array(await response.arrayBuffer());
@@ -421,7 +421,7 @@ function FileView({
     return () => {
       current = false;
     };
-  }, [url, media, isMarkdown, file.path, file.size]);
+  }, [url, media, isMarkdown, file.path, file.size, file.modifiedAt]);
   if (media)
     return (
       <div className="workspace-media-preview">

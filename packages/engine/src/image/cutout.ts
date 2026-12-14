@@ -7,7 +7,7 @@
 // unless `all` says otherwise. Kept pixels next to removed ones are edge
 // pixels: each gets alpha from how far it is from the background compared with
 // the solid sprite color beside it, and the background's tint taken out.
-import { readFile, writeFile } from "node:fs/promises";
+import { readFile, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
 import jpeg from "jpeg-js";
 import { PNG } from "pngjs";
@@ -234,7 +234,22 @@ function trim({ width, height, data }: Picture): Picture {
   return { width: right - left + 1, height: bottom - top + 1, data: out };
 }
 
+const MAX_IMAGE_FILE_BYTES = 100 * 1024 * 1024;
+const MAX_IMAGE_DIM = 16_384;
+const MAX_IMAGE_PIXELS = 64_000_000;
+
+function checkDimensions(width: number, height: number, name: string): void {
+  if (!Number.isInteger(width) || !Number.isInteger(height) || width < 1 || height < 1 || width > MAX_IMAGE_DIM || height > MAX_IMAGE_DIM || width * height > MAX_IMAGE_PIXELS) {
+    throw new EngineError("invalid_input", `${name} has unsupported dimensions (${width}×${height}).`);
+  }
+}
+
 export async function readPicture(file: string): Promise<Picture> {
+  const info = await stat(file).catch(() => {
+    throw new EngineError("invalid_input", `No such file: ${file}`);
+  });
+  if (!info.isFile()) throw new EngineError("invalid_input", `${path.basename(file)} is not a file.`);
+  if (info.size > MAX_IMAGE_FILE_BYTES) throw new EngineError("invalid_input", `${path.basename(file)} is larger than ${MAX_IMAGE_FILE_BYTES / 1024 ** 2} MB.`);
   const bytes = await readFile(file).catch(() => {
     throw new EngineError("invalid_input", `No such file: ${file}`);
   });
@@ -244,12 +259,28 @@ export async function readPicture(file: string): Promise<Picture> {
 /** A PNG's or JPEG's pixels; `name` is what the error calls it. */
 export function decodePicture(bytes: Buffer, name: string): Picture {
   if (bytes.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]))) {
-    const png = PNG.sync.read(bytes);
-    return { width: png.width, height: png.height, data: new Uint8Array(png.data) };
+    if (bytes.length < 24 || bytes.subarray(12, 16).toString("ascii") !== "IHDR") {
+      throw new EngineError("invalid_input", `${name} is a corrupt PNG picture.`);
+    }
+    checkDimensions(bytes.readUInt32BE(16), bytes.readUInt32BE(20), name);
+    try {
+      const png = PNG.sync.read(bytes);
+      checkDimensions(png.width, png.height, name);
+      return { width: png.width, height: png.height, data: new Uint8Array(png.data) };
+    } catch (cause) {
+      if (cause instanceof EngineError) throw cause;
+      throw new EngineError("invalid_input", `${name} is a corrupt PNG picture.`);
+    }
   }
   if (bytes[0] === 0xff && bytes[1] === 0xd8) {
-    const decoded = jpeg.decode(bytes, { useTArray: true, formatAsRGBA: true, maxMemoryUsageInMB: 512 });
-    return { width: decoded.width, height: decoded.height, data: decoded.data };
+    try {
+      const decoded = jpeg.decode(bytes, { useTArray: true, formatAsRGBA: true, maxResolutionInMP: MAX_IMAGE_PIXELS / 1_000_000, maxMemoryUsageInMB: 512 });
+      checkDimensions(decoded.width, decoded.height, name);
+      return { width: decoded.width, height: decoded.height, data: decoded.data };
+    } catch (cause) {
+      if (cause instanceof EngineError) throw cause;
+      throw new EngineError("invalid_input", `${name} is a corrupt JPEG picture.`);
+    }
   }
   throw new EngineError("invalid_input", `${name} is not a PNG or JPEG picture.`);
 }

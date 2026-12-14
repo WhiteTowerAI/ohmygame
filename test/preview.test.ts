@@ -10,6 +10,8 @@ import type { CanvasChangedEvent, EngineEvent, PreviewChangedEvent, ProjectChang
 import { findWebKit, previewModule, projectModule, startEngine, writeZip, type RunningEngine } from "../packages/engine/src/index.ts";
 import { projectArchiveFiles } from "../packages/engine/src/project/archive.ts";
 import { chosenDesign } from "../packages/engine/src/project/paths.ts";
+import { ProjectRegistry } from "../packages/engine/src/project/registry.ts";
+import { gitChanges, gitDiff } from "../packages/engine/src/project/git.ts";
 import { fakeExamples, linkIfAllowed } from "./fakes.ts";
 
 let home: string;
@@ -585,6 +587,75 @@ describe("projects", () => {
     controller.abort();
     await listening;
   });
+
+  test("file_write serializes concurrent base checks, file_new --free avoids EEXIST races, git stays inside project, and registry/rename stay race-free", async () => {
+    const root = path.join(home, "hardened");
+    await client(home).run("project_new", { folder: "hardened" });
+
+    // Concurrent file_write with the same base: exactly one succeeds and one conflicts.
+    writeFileSync(path.join(root, "doc.md"), "v0");
+    const writes = await Promise.allSettled([
+      client(root).run("file_write", { path: "doc.md", content: "v1-a", base: "v0" }),
+      client(root).run("file_write", { path: "doc.md", content: "v1-b", base: "v0" }),
+    ]);
+    expect(writes.filter((r) => r.status === "fulfilled")).toHaveLength(1);
+    expect(writes.filter((r) => r.status === "rejected")).toHaveLength(1);
+    const rejected = writes.find((r) => r.status === "rejected") as PromiseRejectedResult;
+    expect(rejected.reason).toMatchObject({ body: { code: "conflict" } });
+
+    // Concurrent file_new --free produces distinct files and folders with no EEXIST failure.
+    const madeFiles = await Promise.all(Array.from({ length: 4 }, () => client(root).run("file_new", { path: "docs/note.md", free: true })));
+    const filePaths = madeFiles.map((r) => (r.data as { path: string }).path);
+    expect(new Set(filePaths).size).toBe(4);
+    const madeFolders = await Promise.all(Array.from({ length: 3 }, () => client(root).run("file_new", { path: "levels", folder: true, free: true })));
+    const folderPaths = madeFolders.map((r) => (r.data as { path: string }).path);
+    expect(new Set(folderPaths).size).toBe(3);
+    // Creating with --free under an existing regular file parent fails cleanly instead of retrying EEXIST forever.
+    writeFileSync(path.join(root, "README.md"), "# hi\n");
+    await expect(client(root).run("file_new", { path: "README.md/note.md", free: true })).rejects.toMatchObject({ body: { code: "invalid_input" } });
+
+    // Git changes and diff do not read symlinks escaping the project.
+    execFileSync("git", ["init", "-q"], { cwd: root });
+    execFileSync("git", ["config", "user.email", "test@example.com"], { cwd: root });
+    execFileSync("git", ["config", "user.name", "Test"], { cwd: root });
+    execFileSync("git", ["add", "ohmygame.json"], { cwd: root });
+    execFileSync("git", ["commit", "-q", "-m", "init"], { cwd: root });
+    const outsideDir = path.join(home, "git-outside");
+    mkdirSync(outsideDir, { recursive: true });
+    writeFileSync(path.join(outsideDir, "secret.txt"), "top-secret-line\n");
+    if (linkIfAllowed(path.join(outsideDir, "secret.txt"), path.join(root, "leak.txt"))) {
+      const changes = await gitChanges(root);
+      expect(changes.available).toBe(true);
+      if (changes.available) {
+        const entry = changes.changes.find((c) => c.path === "leak.txt");
+        expect(entry?.added).toBeUndefined();
+      }
+      expect((await gitDiff(root, "leak.txt")).unsupported).toBe(true);
+    }
+    if (linkIfAllowed(outsideDir, path.join(root, "linkdir"))) {
+      await expect(gitDiff(root, "linkdir/secret.txt")).rejects.toThrow("isn't in the project");
+    }
+
+    // ProjectRegistry concurrent #load() keeps every concurrent record.
+    const regHome = path.join(home, "reg-race");
+    mkdirSync(regHome, { recursive: true });
+    const p1 = path.join(regHome, "p1");
+    const p2 = path.join(regHome, "p2");
+    mkdirSync(p1);
+    mkdirSync(p2);
+    writeFileSync(path.join(p1, "ohmygame.json"), "{}\n");
+    writeFileSync(path.join(p2, "ohmygame.json"), "{}\n");
+    const registry = new ProjectRegistry(regHome);
+    await Promise.all([registry.record(p1), registry.record(p2)]);
+    expect((await registry.list()).map((p) => p.root).sort()).toEqual([p1, p2].sort());
+
+    // project_rename does not leave the old path re-inserted by onCall.
+    const moved = (await client(root).run("project_rename", { name: "hardened-renamed" })).data as { root: string };
+    await delay(100);
+    const listed = ((await client(home).run("project_list", {})).data as { projects: { root: string }[] }).projects.map((p) => p.root);
+    expect(listed).toContain(moved.root);
+    expect(listed).not.toContain(root);
+  });
 });
 
 test("preview.changed says which of a previewed game's files changed, not the engine's own", async () => {
@@ -666,6 +737,16 @@ test("project.changed reports .ohmygame/media/ and game files without reloading 
   writeFileSync(path.join(noPreview, "sprites", "coin.png"), "png");
   for (let tries = 0; tries < 300 && !projectEvents.some((e) => e.project === noPreview && e.files.includes("sprites/coin.png")); tries++) await delay(10);
   expect(projectEvents.filter((e) => e.project === noPreview).flatMap((e) => e.files)).toContain("sprites/coin.png");
+
+  // Burst writes exceeding the 20-file cap set `truncated: true` so open Markdown docs still refresh.
+  projectEvents.length = 0;
+  mkdirSync(path.join(noPreview, "burst"), { recursive: true });
+  for (let i = 0; i < 25; i++) writeFileSync(path.join(noPreview, "burst", `f-${String(i).padStart(2, "0")}.txt`), `v${i}`);
+  for (let tries = 0; tries < 300 && !projectEvents.some((e) => e.project === noPreview && e.truncated); tries++) await delay(10);
+  const burstEvent = projectEvents.find((e) => e.project === noPreview && e.truncated);
+  expect(burstEvent).toBeDefined();
+  expect(burstEvent!.files).toHaveLength(20);
+  expect(burstEvent!.truncated).toBe(true);
 
   controller.abort();
   await listening;

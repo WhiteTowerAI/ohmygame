@@ -331,7 +331,9 @@ function Board({ client, root, phone, files, knownFiles, onFocus, onSaveStyle, o
       } else if (event.type === "project.changed") {
         const changed = event.data as ProjectChangedEvent;
         if (changed.project !== root) return;
-        const relevant = changed.files.some((file) => file === "ohmygame.json" || referencedPaths.current.has(file));
+        const relevant =
+          changed.files.includes("ohmygame.json") ||
+          (referencedPaths.current.size > 0 && (Boolean(changed.truncated) || changed.files.some((file) => referencedPaths.current.has(file))));
         if (!relevant) return;
       } else return;
       clearTimeout(timer);

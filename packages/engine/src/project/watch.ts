@@ -83,7 +83,7 @@ export class ProjectWatch {
       this.#pending.delete(root);
       const batch = [...files].sort().slice(0, 20);
       if (files.has(PROJECT_FILE) && !batch.includes(PROJECT_FILE)) batch[batch.length - 1] = PROJECT_FILE;
-      this.#publish({ project: root, files: batch });
+      this.#publish({ project: root, files: batch, ...(files.size > 20 ? { truncated: true as const } : {}) });
     }, SETTLE_MS);
     this.#pending.set(root, { timer, files });
   }

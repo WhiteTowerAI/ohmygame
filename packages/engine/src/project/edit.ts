@@ -12,7 +12,7 @@ import { Type } from "typebox";
 import type { CanvasChangedEvent, EventType, ProjectChangedEvent } from "@omg/protocol";
 import { defineEntry, type Entry } from "../core/entry.ts";
 import { EngineError } from "../core/errors.ts";
-import { replaceFile } from "../core/stored.ts";
+import { keyedLock, replaceFile } from "../core/stored.ts";
 import { changeSettings, PROJECT_FILE, projectRoot } from "./paths.ts";
 import { moveAssets, registerAsset, withCanvasLock } from "../canvas/store.ts";
 import { UPLOADS } from "../core/server.ts";
@@ -35,6 +35,7 @@ export interface Deleted {
 const relativeOf = (root: string, file: string) => path.relative(root, file).split(path.sep).join("/");
 
 const MAX_WRITE_BYTES = 1024 * 1024;
+const writeLock = keyedLock();
 
 /**
  * `given` (relative to the project, forward or back slashes) as a full path inside `root`: not the project itself,
@@ -59,7 +60,11 @@ async function inside(root: string, given: string, media = false): Promise<strin
   if (relative.toLowerCase() === PROJECT_FILE) throw new EngineError("invalid_input", `${PROJECT_FILE} makes the folder a project; it isn't renamed or deleted from here.`);
   // The nearest folder that is there must really be in the project, and not, through a link, in what it keeps.
   let folder = path.dirname(full);
-  while (!existsSync(folder)) folder = path.dirname(folder);
+  while (!existsSync(folder)) {
+    const parent = path.dirname(folder);
+    if (parent === folder) break;
+    folder = parent;
+  }
   const real = path.relative(root, await realpath(folder));
   if (real.startsWith("..") || path.isAbsolute(real)) throw new EngineError("invalid_input", `${given} isn't in the project.`);
   const [realTop = "", second = ""] = real.split(path.sep);
@@ -164,19 +169,42 @@ export function fileEntries(publish?: (type: EventType, data: unknown) => void):
           let full = await inside(root, input.path, !!input.from);
           checkName(path.basename(full));
           if (source && !(await stat(source).catch(() => undefined))?.isFile()) throw new EngineError("invalid_input", `There is no file ${input.from}.`);
+          try {
+            await mkdir(path.dirname(full), { recursive: true });
+          } catch (cause) {
+            const code = (cause as NodeJS.ErrnoException).code;
+            if (code === "EEXIST" || code === "ENOTDIR") throw new EngineError("invalid_input", `Can't create ${relativeOf(root, full)}: a parent path is not a folder.`);
+            throw cause;
+          }
+          const createAt = async (candidate: string): Promise<void> => {
+            if (input.folder) await mkdir(candidate);
+            else if (source) await copyFile(source, candidate, constants.COPYFILE_EXCL);
+            else await writeFile(candidate, "", { flag: "wx" });
+          };
           if (input.free) {
             const extension = input.folder ? "" : path.extname(full);
             const stem = full.slice(0, full.length - extension.length);
-            for (let number = 2; existsSync(full); number++) full = `${stem} ${number}${extension}`;
+            for (let number = 1; ; number++) {
+              const candidate = number === 1 ? full : `${stem} ${number}${extension}`;
+              try {
+                await createAt(candidate);
+                full = candidate;
+                break;
+              } catch (cause) {
+                if ((cause as NodeJS.ErrnoException).code === "EEXIST") continue;
+                throw cause;
+              }
+            }
+          } else {
+            if (existsSync(full)) throw new EngineError("conflict", `${relativeOf(root, full)} is already there; give another name.`);
+            try {
+              await createAt(full);
+            } catch (cause) {
+              if ((cause as NodeJS.ErrnoException).code === "EEXIST") throw new EngineError("conflict", `${relativeOf(root, full)} is already there; give another name.`);
+              throw cause;
+            }
           }
           const relative = relativeOf(root, full);
-          if (existsSync(full)) throw new EngineError("conflict", `${relative} is already there; give another name.`);
-          if (input.folder) await mkdir(full, { recursive: true });
-          else {
-            await mkdir(path.dirname(full), { recursive: true });
-            if (source) await copyFile(source, full, constants.COPYFILE_EXCL);
-            else await writeFile(full, "", { flag: "wx" });
-          }
           // Record imported media so the Assets panel shows Source: Uploaded (matching canvas_import).
           if (source && relative.startsWith(`${IMPORTED_MEDIA}/`) && assetKind(relative)) {
             await withCanvasLock(root, () => registerAsset(root, { name: path.basename(full), path: relative, origin: "uploaded" })).catch(() => {});
@@ -206,21 +234,23 @@ export function fileEntries(publish?: (type: EventType, data: unknown) => void):
         const root = await projectRoot(context.cwd ?? process.cwd());
         const full = await inside(root, input.path, false);
         const relative = relativeOf(root, full);
-        const info = await lstat(full).catch(() => undefined);
-        if (info?.isSymbolicLink()) throw new EngineError("invalid_input", `${relative} is a symbolic link and isn't written from here.`);
-        if (info?.isDirectory()) throw new EngineError("invalid_input", `${relative} is a folder, not a file.`);
-        if (input.base !== undefined) {
-          const current = info ? await readFile(full, "utf8") : "";
-          if (current !== input.base) throw new EngineError("conflict", `${relative} changed since this edit began; read it again and change that.`);
-        }
-        await mkdir(path.dirname(full), { recursive: true });
-        const temporary = `${full}.${randomUUID()}.tmp`;
-        try {
-          await writeFile(temporary, input.content, { flag: "wx" });
-          await replaceFile(temporary, full);
-        } finally {
-          await rm(temporary, { force: true });
-        }
+        await writeLock(full.toLowerCase(), async () => {
+          const info = await lstat(full).catch(() => undefined);
+          if (info?.isSymbolicLink()) throw new EngineError("invalid_input", `${relative} is a symbolic link and isn't written from here.`);
+          if (info?.isDirectory()) throw new EngineError("invalid_input", `${relative} is a folder, not a file.`);
+          if (input.base !== undefined) {
+            const current = info ? await readFile(full, "utf8") : "";
+            if (current !== input.base) throw new EngineError("conflict", `${relative} changed since this edit began; read it again and change that.`);
+          }
+          await mkdir(path.dirname(full), { recursive: true });
+          const temporary = `${full}.${randomUUID()}.tmp`;
+          try {
+            await writeFile(temporary, input.content, { flag: "wx" });
+            await replaceFile(temporary, full);
+          } finally {
+            await rm(temporary, { force: true });
+          }
+        });
         const bytes = Buffer.byteLength(input.content, "utf8");
         return { text: `Saved ${relative}.`, data: { root, path: relative, bytes } };
       },

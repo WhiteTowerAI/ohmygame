@@ -15,9 +15,10 @@ import type { EngineModule } from "../core/module.ts";
 import { codexFound, codexImageEntry, type CodexImageOptions } from "./codex-image.ts";
 import { CODEX_INSTALL } from "../chat/codex.ts";
 import { changeSettings, findProject, PROJECT_FILE, projectRoot, projectSetting } from "../project/module.ts";
+import { assertProjectOutput, canonicalCwd } from "../project/paths.ts";
 import { chooseBoard, finishRun, NODE_TYPE, readAssets, readBoard, readIndex, recordNodeFailure, startRun, type Asset, type NodeRun } from "../canvas/store.ts";
 import { insideProjectFile } from "../project/edit.ts";
-import type { Board, Json } from "../canvas/edit.ts";
+import { sourceIds, type Board, type Json } from "../canvas/edit.ts";
 import { relativePath } from "../core/relative.ts";
 import { disabledProviderOwners } from "../providers/module.ts";
 import { readHiddenModels } from "../providers/custom.ts";
@@ -211,15 +212,16 @@ function entryInput(choice: Choice, value: GenInput): Record<string, unknown> {
 }
 
 /** Copies `source` to `saveAs` in the project, keeping its real extension. */
-async function copyInto(source: string, saveAs: string, cwd: string, root: string): Promise<string> {
-  let target = path.resolve(cwd, saveAs);
-  if (!target.startsWith(`${root}${path.sep}`)) throw new EngineError("invalid_input", `--save-as must be inside the project (${root}); the result is at ${relativePath(cwd, source)}.`);
+async function copyInto(source: string, saveAs: string, cwd: string, root: string): Promise<{ file: string; base: string }> {
+  const base = await canonicalCwd(cwd);
+  let target = path.resolve(base, saveAs);
   const extension = path.extname(source);
   const named = path.extname(target);
   if (named.toLowerCase() !== extension.toLowerCase()) target = `${target.slice(0, target.length - named.length)}${extension}`;
+  await assertProjectOutput(root, target, "--save-as");
   await mkdir(path.dirname(target), { recursive: true });
   await copyFile(source, target);
-  return target;
+  return { file: target, base };
 }
 
 /**
@@ -231,9 +233,9 @@ async function finish(result: CallResult, value: GenInput, context: CallContext)
   if (!value.saveAs) return { ...result, ...(made ? { file: made } : {}) };
   const cwd = context.cwd ?? process.cwd();
   if (!made) return { ...result, text: `${result.text}\nThe model named no file, so nothing was copied to ${value.saveAs}.` };
-  const copy = await copyInto(made, value.saveAs, cwd, await projectRoot(cwd));
-  const note = path.extname(copy) !== path.extname(path.resolve(cwd, value.saveAs)) ? ` (the file is ${path.extname(made)})` : "";
-  return { ...result, text: `${result.text}\nCopied to ${relativePath(cwd, copy)}${note}.`, files: [...(result.files ?? []), copy], file: made };
+  const { file: copy, base } = await copyInto(made, value.saveAs, cwd, await projectRoot(cwd));
+  const note = path.extname(copy) !== path.extname(path.resolve(base, value.saveAs)) ? ` (the file is ${path.extname(made)})` : "";
+  return { ...result, text: `${result.text}\nCopied to ${relativePath(base, copy)}${note}.`, files: [...(result.files ?? []), copy], file: made };
 }
 
 const message = (cause: unknown) => (cause instanceof Error ? cause.message : String(cause));
@@ -294,12 +296,10 @@ async function describePicture(file: string | undefined, cwd: string): Promise<s
 /** The kind of media each node type makes. */
 const NODE_MEDIA: Record<string, GenMedia> = { image: "image", video: "video", audio: "audio", "model-3d": "3d" };
 
-/** The nodes a node reads (its text, its pictures) and the ones drawn into it with a line, each once. */
+/** The nodes a node reads (its text, its pictures, its source model) and the ones drawn into it with a line, each once. */
 function upstream(board: Board, id: string): string[] {
   const node = board.nodes.find((candidate) => candidate.id === id);
-  const data = (node?.data ?? {}) as Json;
-  const references = [data.promptSource, ...[data.images, data.references].flatMap((list) => (Array.isArray(list) ? list : []))] as (Json | undefined)[];
-  const read = references.flatMap((reference) => (reference?.type === "node" && typeof reference.nodeId === "string" ? [reference.nodeId as string] : []));
+  const read = node ? sourceIds(node) : [];
   const drawn = (board.edges as Json[]).flatMap((edge) => (edge.target === id && typeof edge.source === "string" ? [edge.source as string] : []));
   return [...new Set([...read, ...drawn])].filter((source) => source !== id);
 }
@@ -353,9 +353,23 @@ async function nodeRequest(root: string, board: Board, node: Json, assets: Recor
     if (reference.type === "library") throw new EngineError("not_found", `Node ${String(node.id)} references a missing file. Remove or replace that reference image.`);
     throw new EngineError("conflict", `Node ${String(node.id)} reads a node with nothing made yet. Generate that one first.`);
   });
+  const modelSource = data.source as Json | undefined;
+  let sourceFile: string | undefined;
+  if (modelSource && (modelSource.type === "node" || modelSource.type === "library")) {
+    const assetId = modelSource.type === "library" ? modelSource.assetId : byId.get(modelSource.nodeId)?.data?.assetId;
+    const asset = typeof assetId === "string" ? assets[assetId] : undefined;
+    if (asset) sourceFile = asset.path;
+    else if (!lenient) {
+      if (modelSource.type === "library") throw new EngineError("not_found", `Node ${String(node.id)} references a missing file. Remove or replace that source model.`);
+      throw new EngineError("conflict", `Node ${String(node.id)} reads a node with nothing made yet. Generate that one first.`);
+    }
+  }
   const params = (data.params ?? {}) as Json;
   // The model's own inputs are kept beside the ones every model may have, by their names.
-  const options = Object.fromEntries(Object.entries(params).filter(([key]) => !["aspectRatio", "resolution", "duration"].includes(key)));
+  const options = {
+    ...Object.fromEntries(Object.entries(params).filter(([key]) => !["aspectRatio", "resolution", "duration"].includes(key))),
+    ...(sourceFile ? { source: sourceFile } : {}),
+  };
   const model = data.model as { provider?: string; id?: string } | undefined;
   return {
     ...(prompt ? { prompt } : {}),
@@ -373,6 +387,7 @@ function fitted(choice: Choice, value: GenInput): GenInput {
   const properties = inputsOf(choice.entry.descriptor, choice.id);
   const fits = (key: string, item: unknown) => key in properties && (key === "images" || Value.Check(properties[key]!, item));
   const kept = { ...value } as Record<string, unknown>;
+  if (kept.prompt !== undefined && !("prompt" in properties)) delete kept.prompt;
   for (const key of ["aspectRatio", "resolution", "seconds", "images"]) if (kept[key] !== undefined && !fits(key, kept[key])) delete kept[key];
   if (value.options) kept.options = Object.fromEntries(Object.entries(value.options).filter(([key, item]) => fits(key, item)));
   return kept as GenInput;
@@ -534,7 +549,8 @@ export function generateModule(options: GenerateOptions = {}): EngineModule {
                 if (context.signal.aborted) throw new EngineError("cancelled", "Cancelled");
                 // What ran first changed the board and the files it reads.
                 const now = before.length ? await readBoard(root, boardId) : board;
-                const node = now.nodes.find((candidate) => candidate.id === id)!;
+                const node = now.nodes.find((candidate) => candidate.id === id);
+                if (!node) throw new Skipped("skipped: node was removed while the batch ran");
                 // The person said yes (or wasn't asked, it being free) to the models the nodes had when the batch began.
                 const was = board.nodes.find((candidate) => candidate.id === id)!;
                 if (JSON.stringify(node.data?.model) !== JSON.stringify(was.data?.model)) throw new Skipped("skipped: its model changed while the batch ran; run it again");

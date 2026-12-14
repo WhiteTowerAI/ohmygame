@@ -14,6 +14,7 @@ import { defineEntry, type Entry } from "../core/entry.ts";
 import { EngineError } from "../core/errors.ts";
 import { cropMiddle, decodePicture, encodePng } from "../image/cutout.ts";
 import { projectRoot } from "../project/module.ts";
+import { resolveProjectInput } from "../project/paths.ts";
 
 const TIMEOUT_MS = 5 * 60_000;
 const REQUEST_TIMEOUT_MS = 30_000;
@@ -218,11 +219,7 @@ export function codexImageEntry(options: CodexImageOptions = {}): Entry {
     async run(input, context) {
       const cwd = context.cwd ?? process.cwd();
       const root = await projectRoot(cwd);
-      const images = (input.images ?? []).map((file) => {
-        const full = path.resolve(cwd, file);
-        if (!full.startsWith(`${root}${path.sep}`)) throw new EngineError("invalid_input", `${file} is outside the project`);
-        return full;
-      });
+      const images = await Promise.all((input.images ?? []).map(async (file) => (await resolveProjectInput(root, cwd, file)).real));
       context.progress("Codex is drawing");
       // Codex picks the size from what it's asked; the shape goes in the request, as its own sizes.
       const shape = input.aspectRatio ? shapeFor(input.aspectRatio) : undefined;

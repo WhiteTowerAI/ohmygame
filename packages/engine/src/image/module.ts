@@ -3,9 +3,9 @@ import { mkdir } from "node:fs/promises";
 import path from "node:path";
 import { Type } from "typebox";
 import { defineEntry } from "../core/entry.ts";
-import { EngineError } from "../core/errors.ts";
 import type { EngineModule } from "../core/module.ts";
 import { projectRoot } from "../project/module.ts";
+import { assertProjectOutput, resolveProjectInput } from "../project/paths.ts";
 import { cropPicture, freeName, gridPieces, MAX_PIECES, writePictures } from "./crop.ts";
 import { cutout, readPicture, writePicture, type CutoutOptions } from "./cutout.ts";
 import { relativePath } from "../core/relative.ts";
@@ -21,10 +21,14 @@ interface CutoutDone {
   trimmedOnly?: boolean;
 }
 
-/** Removes `source`'s flat background into `target` (always a PNG). */
-async function cutoutFile(source: string, target: string, options: CutoutOptions = {}): Promise<CutoutDone> {
-  const renamed = path.extname(target).toLowerCase() !== ".png";
-  if (renamed) target = `${target.slice(0, target.length - path.extname(target).length)}.png`;
+function asPng(target: string): { file: string; renamed: boolean } {
+  const ext = path.extname(target);
+  const renamed = ext.toLowerCase() !== ".png";
+  return { file: renamed ? `${target.slice(0, target.length - ext.length)}.png` : target, renamed };
+}
+
+/** Removes `source`'s flat background into `target` (already verified as a `.png` inside the project). */
+async function cutoutFile(source: string, target: string, renamed: boolean, options: CutoutOptions = {}): Promise<CutoutDone> {
   const result = cutout(await readPicture(source), options);
   await mkdir(path.dirname(target), { recursive: true });
   await writePicture(target, result.picture);
@@ -65,11 +69,12 @@ export function imageModule(): EngineModule {
         async run(input, context) {
           const cwd = context.cwd ?? process.cwd();
           const root = await projectRoot(cwd);
-          const source = path.resolve(cwd, input.file);
-          const target = input.out ? path.resolve(cwd, input.out) : path.join(path.dirname(source), `${path.basename(source, path.extname(source))}-cutout.png`);
-          if (!target.startsWith(`${root}${path.sep}`)) throw new EngineError("invalid_input", `--out must be inside the project (${root}).`);
-          const done = await cutoutFile(source, target, { tolerance: input.tolerance, all: input.all, trim: input.trim, ...(input.maxSize ? { maxSize: input.maxSize } : {}) });
-          return { text: describeCutout(done, cwd), data: done, files: [done.file] };
+          const { full: source, real: sourceReal, base } = await resolveProjectInput(root, cwd, input.file);
+          const rawTarget = input.out ? path.resolve(base, input.out) : path.join(path.dirname(source), `${path.basename(source, path.extname(source))}-cutout.png`);
+          const { file: target, renamed } = asPng(rawTarget);
+          await assertProjectOutput(root, target, input.out ? "--out" : "The output file");
+          const done = await cutoutFile(sourceReal, target, renamed, { tolerance: input.tolerance, all: input.all, trim: input.trim, ...(input.maxSize ? { maxSize: input.maxSize } : {}) });
+          return { text: describeCutout(done, base), data: done, files: [done.file] };
         },
       }),
       defineEntry({
@@ -92,13 +97,14 @@ export function imageModule(): EngineModule {
         async run(input, context) {
           const cwd = context.cwd ?? process.cwd();
           const root = await projectRoot(cwd);
-          const source = path.resolve(cwd, input.file);
-          const target = input.out ? path.resolve(cwd, input.out) : freeName(path.join(path.dirname(source), `${path.basename(source, path.extname(source))}-crop.png`));
-          if (!target.startsWith(`${root}${path.sep}`)) throw new EngineError("invalid_input", `--out must be inside the project (${root}).`);
-          const picture = cropPicture(await readPicture(source), input);
+          const { full: source, real: sourceReal, base } = await resolveProjectInput(root, cwd, input.file);
+          const rawTarget = input.out ? path.resolve(base, input.out) : freeName(path.join(path.dirname(source), `${path.basename(source, path.extname(source))}-crop.png`));
+          const { file: target, renamed } = asPng(rawTarget);
+          await assertProjectOutput(root, target, input.out ? "--out" : "The output file");
+          const picture = cropPicture(await readPicture(sourceReal), input);
           await writePictures([{ file: target, picture }]);
-          const where = relativePath(cwd, target) || path.basename(target);
-          return { text: `Cropped to ${picture.width}×${picture.height}: ${where}.`, data: { file: target, width: picture.width, height: picture.height }, files: [target] };
+          const where = relativePath(base, target) || path.basename(target);
+          return { text: `Cropped to ${picture.width}×${picture.height}: ${where}${renamed ? ", saved as PNG" : ""}.`, data: { file: target, width: picture.width, height: picture.height, ...(renamed ? { renamed: true } : {}) }, files: [target] };
         },
       }),
       defineEntry({
@@ -117,9 +123,8 @@ export function imageModule(): EngineModule {
         async run(input, context) {
           const cwd = context.cwd ?? process.cwd();
           const root = await projectRoot(cwd);
-          const source = path.resolve(cwd, input.file);
-          if (!source.startsWith(`${root}${path.sep}`)) throw new EngineError("invalid_input", `The picture must be inside the project (${root}): the pieces go beside it.`);
-          const pieces = gridPieces(await readPicture(source), input.columns, input.rows);
+          const { full: source, real: sourceReal, base } = await resolveProjectInput(root, cwd, input.file);
+          const pieces = gridPieces(await readPicture(sourceReal), input.columns, input.rows);
           const stem = path.join(path.dirname(source), path.basename(source, path.extname(source)));
           const taken = new Set<string>();
           const files = pieces.map((picture, index) => {
@@ -127,9 +132,10 @@ export function imageModule(): EngineModule {
             taken.add(file);
             return { file, picture };
           });
+          for (const { file } of files) await assertProjectOutput(root, file, "The output file");
           await writePictures(files);
           const first = files[0]!;
-          const where = (file: string) => relativePath(cwd, file) || path.basename(file);
+          const where = (file: string) => relativePath(base, file) || path.basename(file);
           return {
             text: `Cut into ${files.length} pieces of ${first.picture.width}×${first.picture.height}: ${where(first.file)}${files.length > 1 ? ` to ${where(files.at(-1)!.file)}` : ""}.`,
             data: { files: files.map(({ file }) => file), width: first.picture.width, height: first.picture.height },

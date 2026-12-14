@@ -5,7 +5,7 @@ import { createServer } from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
-import { formatTargetPath, pathName, pathParent, previewErrorFile, projectFile, within } from "../apps/web/src/paths.ts";
+import { formatTargetPath, pathName, pathParent, previewErrorFile, projectFile, slugOf, within } from "../apps/web/src/paths.ts";
 import { isComposing } from "../apps/web/src/keys.ts";
 import { zipFiles } from "../apps/web/src/zip.ts";
 import { EngineClient } from "../packages/client/src/index.ts";
@@ -340,6 +340,16 @@ describe("web UI", () => {
     expect(previewErrorFile("/src/Main.js?t=1:12", files)).toBe("src/Main.js");
     expect(previewErrorFile("/dist/bundle.js:1", files)).toBeUndefined();
     expect(previewErrorFile("https://cdn.example/lib.js:1", files)).toBeUndefined();
+
+    // Imported ZIP/folder slugs never collapse to "-", ".", or "..".
+    expect(slugOf("我的游戏.zip")).toBe("my-game");
+    expect(slugOf("我的游戏")).toBe("my-game");
+    expect(slugOf("..zip")).toBe("my-game");
+    expect(slugOf("...zip")).toBe("my-game");
+    expect(slugOf(".")).toBe("my-game");
+    expect(slugOf("..")).toBe("my-game");
+    expect(slugOf("---.zip")).toBe("my-game");
+    expect(slugOf("Space Invaders!.zip")).toBe("Space-Invaders");
   });
 
   test("IME composition keys are detected, including WebKit's keyCode 229 Enter after compositionend", () => {

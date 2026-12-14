@@ -198,7 +198,7 @@ export function projectModule(): EngineModule {
     // Working in a project with any project command makes it known. Stopping waits for these, so none writes after.
     const noting = new Set<Promise<unknown>>();
     onCall((entry, cwd) => {
-      if (entry.scope !== "project" || !cwd) return;
+      if (entry.scope !== "project" || !cwd || entry.name === "project_rename") return;
       const note = findProject(cwd)
         .then((root) => (root ? remember(root) : undefined))
         .catch(() => {})
@@ -564,6 +564,7 @@ export function projectModule(): EngineModule {
           // Not over anything, not even a folder that differs only in case on a case-insensitive disk.
           if (existsSync(target) && (await realpath(target)) !== (await realpath(root))) throw new EngineError("conflict", `${target} is already there; give another name.`);
           await releaseProject(root, { moving: true });
+          await Promise.all(noting);
           await renameFolder(root, target);
           const moved = await realpath(target);
           await registry.move(root, moved);
@@ -670,6 +671,7 @@ export function projectModule(): EngineModule {
           const root = (await realpath(given).catch(() => given));
           if (!(await registry.has(root))) throw new EngineError("not_found", `${root} isn't on the projects list.`, { next: "omg project list" });
           await releaseProject(root);
+          await Promise.all(noting);
           await registry.forget(root);
           return { text: `Took ${path.basename(root)} off the list; ${root} is as it was.`, data: { root } };
         },

@@ -649,6 +649,8 @@ export interface ProjectChangedEvent {
   project: string;
   /** Up to 20, relative to the project. */
   files: string[];
+  /** Set when more than 20 files changed in the batch and the rest were omitted. */
+  truncated?: true;
 }
 
 /** `browser.changed`: a project's browser tab opened, went somewhere or closed (`browser_state`). */
