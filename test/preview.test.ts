@@ -610,6 +610,9 @@ describe("projects", () => {
     const madeFolders = await Promise.all(Array.from({ length: 3 }, () => client(root).run("file_new", { path: "levels", folder: true, free: true })));
     const folderPaths = madeFolders.map((r) => (r.data as { path: string }).path);
     expect(new Set(folderPaths).size).toBe(3);
+    // Creating with --free under an existing regular file parent fails cleanly instead of retrying EEXIST forever.
+    writeFileSync(path.join(root, "README.md"), "# hi\n");
+    await expect(client(root).run("file_new", { path: "README.md/note.md", free: true })).rejects.toMatchObject({ body: { code: "invalid_input" } });
 
     // Git changes and diff do not read symlinks escaping the project.
     execFileSync("git", ["init", "-q"], { cwd: root });

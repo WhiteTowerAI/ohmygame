@@ -60,7 +60,11 @@ async function inside(root: string, given: string, media = false): Promise<strin
   if (relative.toLowerCase() === PROJECT_FILE) throw new EngineError("invalid_input", `${PROJECT_FILE} makes the folder a project; it isn't renamed or deleted from here.`);
   // The nearest folder that is there must really be in the project, and not, through a link, in what it keeps.
   let folder = path.dirname(full);
-  while (!existsSync(folder)) folder = path.dirname(folder);
+  while (!existsSync(folder)) {
+    const parent = path.dirname(folder);
+    if (parent === folder) break;
+    folder = parent;
+  }
   const real = path.relative(root, await realpath(folder));
   if (real.startsWith("..") || path.isAbsolute(real)) throw new EngineError("invalid_input", `${given} isn't in the project.`);
   const [realTop = "", second = ""] = real.split(path.sep);
@@ -165,8 +169,14 @@ export function fileEntries(publish?: (type: EventType, data: unknown) => void):
           let full = await inside(root, input.path, !!input.from);
           checkName(path.basename(full));
           if (source && !(await stat(source).catch(() => undefined))?.isFile()) throw new EngineError("invalid_input", `There is no file ${input.from}.`);
+          try {
+            await mkdir(path.dirname(full), { recursive: true });
+          } catch (cause) {
+            const code = (cause as NodeJS.ErrnoException).code;
+            if (code === "EEXIST" || code === "ENOTDIR") throw new EngineError("invalid_input", `Can't create ${relativeOf(root, full)}: a parent path is not a folder.`);
+            throw cause;
+          }
           const createAt = async (candidate: string): Promise<void> => {
-            await mkdir(path.dirname(candidate), { recursive: true });
             if (input.folder) await mkdir(candidate);
             else if (source) await copyFile(source, candidate, constants.COPYFILE_EXCL);
             else await writeFile(candidate, "", { flag: "wx" });

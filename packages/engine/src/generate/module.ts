@@ -1,8 +1,7 @@
 // `omg gen <media>` and `omg models`: one way to generate, whoever does it. A model is an entry that `provides` the
 // media (a plugin's, or the engine's own), named `<plugin>/<model>`. `gen` picks the entry and does --save-as
 // itself, so providers only make the file. See docs/plugins.md, Generation.
-import { existsSync } from "node:fs";
-import { copyFile, lstat, mkdir, readFile, realpath } from "node:fs/promises";
+import { copyFile, mkdir, readFile } from "node:fs/promises";
 import path from "node:path";
 import type { CallResult, EntryDescriptor } from "@omg/protocol";
 import { Type, type Static } from "typebox";
@@ -16,6 +15,7 @@ import type { EngineModule } from "../core/module.ts";
 import { codexFound, codexImageEntry, type CodexImageOptions } from "./codex-image.ts";
 import { CODEX_INSTALL } from "../chat/codex.ts";
 import { changeSettings, findProject, PROJECT_FILE, projectRoot, projectSetting } from "../project/module.ts";
+import { assertProjectOutput, canonicalCwd } from "../project/paths.ts";
 import { chooseBoard, finishRun, NODE_TYPE, readAssets, readBoard, readIndex, recordNodeFailure, startRun, type Asset, type NodeRun } from "../canvas/store.ts";
 import { insideProjectFile } from "../project/edit.ts";
 import { sourceIds, type Board, type Json } from "../canvas/edit.ts";
@@ -212,26 +212,16 @@ function entryInput(choice: Choice, value: GenInput): Record<string, unknown> {
 }
 
 /** Copies `source` to `saveAs` in the project, keeping its real extension. */
-async function copyInto(source: string, saveAs: string, cwd: string, root: string): Promise<string> {
-  let target = path.resolve(cwd, saveAs);
-  if (!target.startsWith(`${root}${path.sep}`)) throw new EngineError("invalid_input", `--save-as must be inside the project (${root}); the result is at ${relativePath(cwd, source)}.`);
+async function copyInto(source: string, saveAs: string, cwd: string, root: string): Promise<{ file: string; base: string }> {
+  const base = await canonicalCwd(cwd);
+  let target = path.resolve(base, saveAs);
   const extension = path.extname(source);
   const named = path.extname(target);
   if (named.toLowerCase() !== extension.toLowerCase()) target = `${target.slice(0, target.length - named.length)}${extension}`;
-  const rootReal = await realpath(root).catch(() => root);
-  let folder = path.dirname(target);
-  while (!existsSync(folder)) folder = path.dirname(folder);
-  const realFolder = await realpath(folder);
-  if (realFolder !== rootReal && !realFolder.startsWith(`${rootReal}${path.sep}`)) {
-    throw new EngineError("invalid_input", `--save-as must be inside the project (${root}); the result is at ${relativePath(cwd, source)}.`);
-  }
-  const existing = await lstat(target).catch(() => undefined);
-  if (existing?.isSymbolicLink() || existing?.isDirectory()) {
-    throw new EngineError("invalid_input", `--save-as can't overwrite a symbolic link or folder.`);
-  }
+  await assertProjectOutput(root, target, "--save-as");
   await mkdir(path.dirname(target), { recursive: true });
   await copyFile(source, target);
-  return target;
+  return { file: target, base };
 }
 
 /**
@@ -243,9 +233,9 @@ async function finish(result: CallResult, value: GenInput, context: CallContext)
   if (!value.saveAs) return { ...result, ...(made ? { file: made } : {}) };
   const cwd = context.cwd ?? process.cwd();
   if (!made) return { ...result, text: `${result.text}\nThe model named no file, so nothing was copied to ${value.saveAs}.` };
-  const copy = await copyInto(made, value.saveAs, cwd, await projectRoot(cwd));
-  const note = path.extname(copy) !== path.extname(path.resolve(cwd, value.saveAs)) ? ` (the file is ${path.extname(made)})` : "";
-  return { ...result, text: `${result.text}\nCopied to ${relativePath(cwd, copy)}${note}.`, files: [...(result.files ?? []), copy], file: made };
+  const { file: copy, base } = await copyInto(made, value.saveAs, cwd, await projectRoot(cwd));
+  const note = path.extname(copy) !== path.extname(path.resolve(base, value.saveAs)) ? ` (the file is ${path.extname(made)})` : "";
+  return { ...result, text: `${result.text}\nCopied to ${relativePath(base, copy)}${note}.`, files: [...(result.files ?? []), copy], file: made };
 }
 
 const message = (cause: unknown) => (cause instanceof Error ? cause.message : String(cause));

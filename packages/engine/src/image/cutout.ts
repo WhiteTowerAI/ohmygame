@@ -274,7 +274,7 @@ export function decodePicture(bytes: Buffer, name: string): Picture {
   }
   if (bytes[0] === 0xff && bytes[1] === 0xd8) {
     try {
-      const decoded = jpeg.decode(bytes, { useTArray: true, formatAsRGBA: true, maxMemoryUsageInMB: 512 });
+      const decoded = jpeg.decode(bytes, { useTArray: true, formatAsRGBA: true, maxResolutionInMP: MAX_IMAGE_PIXELS / 1_000_000, maxMemoryUsageInMB: 512 });
       checkDimensions(decoded.width, decoded.height, name);
       return { width: decoded.width, height: decoded.height, data: decoded.data };
     } catch (cause) {

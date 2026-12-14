@@ -160,6 +160,16 @@ describe("omg image cutout", () => {
       await expect(client().run("image_crop", { file: "art/ship.png", left: 0, top: 0, width: 5, height: 5, out: "art/targetlink.png" })).rejects.toMatchObject({ body: { code: "invalid_input" } });
     }
 
+    // A symlinked working directory (such as macOS /var -> /private/var) still resolves project inputs and outputs cleanly.
+    const symlinkCwd = path.join(home, "game-link");
+    if (linkIfAllowed(game, symlinkCwd)) {
+      const symClient = new EngineClient({ url: engine.url, token: engine.token, cwd: symlinkCwd });
+      const symCutout = await symClient.run("image_cutout", { file: "art/ship.png", out: "art/sym-cutout.png" });
+      expect(symCutout.files).toEqual([path.join(game, "art", "sym-cutout.png")]);
+      const symCrop = await symClient.run("image_crop", { file: "art/ship.png", left: 0, top: 0, width: 8, height: 8, out: "art/sym-crop.png" });
+      expect(symCrop.files).toEqual([path.join(game, "art", "sym-crop.png")]);
+    }
+
     // Corrupt PNG, corrupt JPEG, and oversized PNG IHDR dimensions fail cleanly with invalid_input.
     const badPng = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52, 0x00, 0x00, 0x00, 0x10, 0x00, 0x00, 0x00, 0x10, 0xff]);
     const bombPng = Buffer.alloc(24);

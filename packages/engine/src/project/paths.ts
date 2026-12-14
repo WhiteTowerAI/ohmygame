@@ -1,6 +1,6 @@
 // Where projects are: a folder with ohmygame.json, found from any folder inside it.
 import { existsSync, readFileSync } from "node:fs";
-import { lstat, mkdir, readFile, realpath, writeFile } from "node:fs/promises";
+import { lstat, mkdir, readFile, realpath, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { PROJECT_SYMBOLS, PROJECT_TONES } from "@omg/protocol";
 import { EngineError } from "../core/errors.ts";
@@ -189,12 +189,51 @@ async function writeSettings(root: string, change: (settings: Record<string, unk
   await writeStoredAsync(file, settings);
 }
 
+/** Canonicalizes `cwd` so relative paths compare cleanly against `projectRoot(cwd)` even when `cwd` is symlinked (e.g. macOS `/var` -> `/private/var`). */
+export const canonicalCwd = (cwd: string): Promise<string> => realpath(cwd).catch(() => path.resolve(cwd));
+
+/** Resolves `file` (relative to `cwd`) and verifies both its path and `realpath` stay inside `root` as a regular file. */
+export async function resolveProjectInput(root: string, cwd: string, file: string): Promise<{ full: string; real: string; base: string }> {
+  const [rootReal, base] = await Promise.all([realpath(root).catch(() => root), canonicalCwd(cwd)]);
+  const full = path.resolve(base, file);
+  if (!full.startsWith(`${rootReal}${path.sep}`)) throw new EngineError("invalid_input", `${file} must be inside the project (${rootReal}).`);
+  const real = await realpath(full).catch(() => {
+    throw new EngineError("invalid_input", `No such file: ${file}`);
+  });
+  if (!real.startsWith(`${rootReal}${path.sep}`)) throw new EngineError("invalid_input", `${file} must be inside the project (${rootReal}).`);
+  if (!(await stat(real).catch(() => undefined))?.isFile()) throw new EngineError("invalid_input", `${file} is not a file.`);
+  return { full, real, base };
+}
+
+/** Verifies an output path `target` (resolved against a canonical base) stays inside `root` (even through symlinks) and won't overwrite a symlink or directory. */
+export async function assertProjectOutput(root: string, target: string, label: string): Promise<void> {
+  const rootReal = await realpath(root).catch(() => root);
+  if (!target.startsWith(`${rootReal}${path.sep}`)) throw new EngineError("invalid_input", `${label} must be inside the project (${rootReal}).`);
+  let folder = path.dirname(target);
+  while (!existsSync(folder)) {
+    const parent = path.dirname(folder);
+    if (parent === folder) break;
+    folder = parent;
+  }
+  const realFolder = await realpath(folder).catch(() => undefined);
+  if (!realFolder || (realFolder !== rootReal && !realFolder.startsWith(`${rootReal}${path.sep}`))) {
+    throw new EngineError("invalid_input", `${label} must be inside the project (${rootReal}).`);
+  }
+  const existing = await lstat(target).catch(() => undefined);
+  if (existing?.isSymbolicLink()) throw new EngineError("invalid_input", `${label} is a symbolic link and can't be overwritten.`);
+  if (existing?.isDirectory()) throw new EngineError("invalid_input", `${label} is a folder, not a file.`);
+}
+
 /** Writes `relative` under `root`, refusing a path that a link leads out of it. */
 export async function writeInside(root: string, relative: string, body: Uint8Array): Promise<string> {
   const target = path.join(root, relative);
   // Check the deepest folder that exists before making any.
   let existing = path.dirname(target);
-  while (!existsSync(existing)) existing = path.dirname(existing);
+  while (!existsSync(existing)) {
+    const parent = path.dirname(existing);
+    if (parent === existing) break;
+    existing = parent;
+  }
   const real = await realpath(existing);
   const rootReal = await realpath(root);
   if (real !== rootReal && !real.startsWith(`${rootReal}${path.sep}`)) throw new Error(`${relative} is outside the project`);
