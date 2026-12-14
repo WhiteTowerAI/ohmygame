@@ -226,10 +226,7 @@ fn parse_reg_subkeys(output: &str, prefix: &str) -> Vec<String> {
 fn parse_reg_value(output: &str, name: &str) -> Option<String> {
     for raw in output.lines() {
         let trimmed = raw.trim();
-        let Some(rest) = trimmed.strip_prefix(name).or_else(|| {
-            let prefix = trimmed.get(..name.len())?;
-            prefix.eq_ignore_ascii_case(name).then(|| &trimmed[name.len()..])
-        }) else {
+        let Some(rest) = trimmed.get(..name.len()).filter(|prefix| prefix.eq_ignore_ascii_case(name)).map(|_| &trimmed[name.len()..]) else {
             continue;
         };
         if !rest.starts_with(char::is_whitespace) {
@@ -329,26 +326,27 @@ pub fn find_agent(agent: &str, user_home: &Path) -> Option<PathBuf> {
     {
         folders.extend([user_home.join(".local/share/pnpm"), PathBuf::from("/opt/homebrew/bin"), PathBuf::from("/usr/local/bin")]);
     }
-    if id == "claude" {
-        folders.push(user_home.join(".claude/local"));
-        #[cfg(target_os = "macos")]
-        folders.extend(versioned_subdirs(&user_home.join("Library/Application Support/Claude/claude-code")));
-        #[cfg(windows)]
-        if let Some(roaming) = env::var_os("APPDATA").filter(|value| !value.is_empty()) {
-            folders.extend(versioned_subdirs(&PathBuf::from(roaming).join("Claude/claude-code")));
-        }
-    } else if id == "codex" {
-        #[cfg(target_os = "macos")]
-        folders.extend([PathBuf::from("/Applications/Codex.app/Contents/Resources"), user_home.join("Applications/Codex.app/Contents/Resources")]);
-    }
     if let Some(found) = folders.into_iter().find_map(|folder| program_file(&folder.join(name))) {
         return Some(found);
     }
-    #[cfg(windows)]
-    if id == "codex" {
-        return codex_store_dirs().into_iter().find_map(|folder| program_file(&folder.join(name)));
+    let mut bundled = Vec::new();
+    if id == "claude" {
+        bundled.push(user_home.join(".claude/local"));
+        #[cfg(target_os = "macos")]
+        bundled.extend(versioned_subdirs(&user_home.join("Library/Application Support/Claude/claude-code")));
+        #[cfg(windows)]
+        if let Some(roaming) = env::var_os("APPDATA").filter(|value| !value.is_empty()) {
+            bundled.extend(versioned_subdirs(&PathBuf::from(roaming).join("Claude/claude-code")));
+        }
     }
-    None
+    #[cfg(any(target_os = "macos", windows))]
+    if id == "codex" {
+        #[cfg(target_os = "macos")]
+        bundled.extend([PathBuf::from("/Applications/Codex.app/Contents/Resources"), user_home.join("Applications/Codex.app/Contents/Resources")]);
+        #[cfg(windows)]
+        bundled.extend(codex_store_dirs());
+    }
+    bundled.into_iter().find_map(|folder| program_file(&folder.join(name)))
 }
 
 /// A file of the installed package (`bin/omg` + `lib/omg/...`, or a self-contained macOS `.app` bundle), found from

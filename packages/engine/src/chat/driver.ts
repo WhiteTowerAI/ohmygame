@@ -293,10 +293,16 @@ export function versionedSubdirs(parent: string): string[] {
 
 /**
  * An agent's program: `override` (an `OMG_…` setting), else the PATH (merged with the user's live registry or login
- * shell PATH when searching `process.env`), else common installer folders, then agent-specific fallbacks (`more`).
+ * shell PATH when searching `process.env`), else common installer folders, then lazy agent-specific fallbacks (`more`).
  * The bare name when none is there.
  */
-export function findProgram(name: string, override: string | undefined, more: string[] = [], env: NodeJS.ProcessEnv = process.env, platform: NodeJS.Platform = process.platform): string {
+export function findProgram(
+  name: string,
+  override: string | undefined,
+  more: readonly string[] | (() => readonly string[]) = [],
+  env: NodeJS.ProcessEnv = process.env,
+  platform: NodeJS.Platform = process.platform,
+): string {
   // On Windows `OMG_CLAUDE=C:\…\claude` names claude.cmd or claude.exe as well.
   if (override) return programIn(path.dirname(override), path.basename(override), env, platform) ?? override;
   const home = homeDir(env, platform);
@@ -317,9 +323,16 @@ export function findProgram(name: string, override: string | undefined, more: st
           localAppData ? path.join(localAppData, "Microsoft/WinGet/Links") : "",
         ]
       : [path.join(home, ".local/share/pnpm"), "/opt/homebrew/bin", "/usr/local/bin"]),
-    ...more,
   ];
-  return onPath(name, env, { extra, accept: (file) => runnable(file, env, platform), platform }) ?? name;
+  const accept = (file: string) => runnable(file, env, platform);
+  const found = onPath(name, env, { extra, accept, platform });
+  if (found) return found;
+  for (const folder of typeof more === "function" ? more() : more) {
+    if (!folder) continue;
+    const candidate = programIn(folder, name, env, platform);
+    if (candidate && accept(candidate)) return candidate;
+  }
+  return name;
 }
 
 /** Picture types a chat takes, by extension; what agents' image inputs accept. */

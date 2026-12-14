@@ -31,17 +31,23 @@ export interface ClaudeOptions {
 
 /** Where Claude Code is: `OMG_CLAUDE`, the PATH, common installers, or Claude Desktop's bundled versions. */
 export function claudePath(env: NodeJS.ProcessEnv = process.env, platform: NodeJS.Platform = process.platform): string {
-  const home = homeDir(env, platform);
-  const desktopRoot =
-    platform === "darwin"
-      ? path.join(home, "Library/Application Support/Claude/claude-code")
-      : platform === "win32"
-        ? envValue(env, "APPDATA", platform)
-          ? path.join(envValue(env, "APPDATA", platform)!, "Claude/claude-code")
-          : ""
-        : "";
-  const more = [path.join(home, ".claude/local"), ...(desktopRoot ? versionedSubdirs(desktopRoot) : [])];
-  return findProgram("claude", envValue(env, "OMG_CLAUDE", platform), more, env, platform);
+  return findProgram(
+    "claude",
+    envValue(env, "OMG_CLAUDE", platform),
+    () => {
+      const home = homeDir(env, platform);
+      const appData = platform === "win32" ? envValue(env, "APPDATA", platform) : undefined;
+      const desktopRoot =
+        platform === "darwin"
+          ? path.join(home, "Library/Application Support/Claude/claude-code")
+          : appData
+            ? path.join(appData, "Claude/claude-code")
+            : "";
+      return [path.join(home, ".claude/local"), ...(desktopRoot ? versionedSubdirs(desktopRoot) : [])];
+    },
+    env,
+    platform,
+  );
 }
 
 /** One line a person reads for a tool call, e.g. "Ran omg play" or "Edited game.js". */

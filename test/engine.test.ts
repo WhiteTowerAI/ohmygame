@@ -415,6 +415,9 @@ describe("program lookup", () => {
     expect(findProgram("scoop-cli", undefined, [], winEnv, "win32")).toBe(path.join(scoopBin, "scoop-cli.exe"));
     expect(findProgram("winget-cli", undefined, [], winEnv, "win32")).toBe(path.join(wingetBin, "winget-cli.exe"));
     expect(findProgram("bun-cli", undefined, [], winEnv, "win32")).toBe(path.join(bunBin, "bun-cli.exe"));
+    let lazyCalls = 0;
+    expect(findProgram("bun-cli", undefined, () => (lazyCalls++, []), winEnv, "win32")).toBe(path.join(bunBin, "bun-cli.exe"));
+    expect(lazyCalls).toBe(0);
 
     // Windows Store MSIX registry parsing: newest package first, localized footer ignored, spaces preserved.
     const regKeys = [

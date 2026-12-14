@@ -3,7 +3,7 @@
 // command and file approvals become questions in the chat. Codex's sandbox can't reach the engine on 127.0.0.1,
 // so it uses OhMyGame through `omg mcp`, registered for this process with the chat's OMG_HOME and OMG_CHAT, so
 // spending and publishing ask in the chat as they do for Claude Code. The person's own Codex settings apply.
-import { codexStoreDirs, envValue, refreshUserPath, spawnProgram, type Message } from "../core/process.ts";
+import { codexStoreDirs, envValue, spawnProgram, type Message } from "../core/process.ts";
 import type { McpForAgent } from "../mcp/module.ts";
 import { GATEWAY_KEY_VARIABLE, gatewayAccess, isOwnModel, ownModels, relayModel } from "../gateway/module.ts";
 import type { ChildProcess } from "node:child_process";
@@ -42,14 +42,17 @@ export interface CodexOptions {
 
 /** Where Codex is: `OMG_CODEX`, the PATH, common installers, or bundled Codex desktop app locations. */
 export function codexPath(env: NodeJS.ProcessEnv = process.env, platform: NodeJS.Platform = process.platform): string {
-  const more: string[] = [];
-  if (platform === "darwin") {
-    more.push("/Applications/Codex.app/Contents/Resources", path.join(homeDir(env, platform), "Applications/Codex.app/Contents/Resources"));
-  } else if (platform === "win32" && env === process.env && platform === process.platform) {
-    void refreshUserPath();
-    more.push(...codexStoreDirs());
-  }
-  return findProgram("codex", envValue(env, "OMG_CODEX", platform), more, env, platform);
+  return findProgram(
+    "codex",
+    envValue(env, "OMG_CODEX", platform),
+    () => {
+      if (platform === "darwin") return ["/Applications/Codex.app/Contents/Resources", path.join(homeDir(env, platform), "Applications/Codex.app/Contents/Resources")];
+      if (platform === "win32" && env === process.env && platform === process.platform) return codexStoreDirs();
+      return [];
+    },
+    env,
+    platform,
+  );
 }
 
 /**
