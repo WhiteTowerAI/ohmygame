@@ -90,6 +90,12 @@ export class GuestIdentity implements IdentityProvider {
 
 /** Codes the service may send with an error; others become request_failed. */
 const SERVICE_CODES = new Set<OhMyGameErrorCode>(["quota_exceeded", "rate_limited", "conflict"]);
+const responseStatuses = new WeakMap<Error, number>();
+
+/** @internal HTTP status of a serviceRequest error, when the service answered. */
+export function responseStatus(cause: unknown): number | undefined {
+  return cause instanceof Error ? responseStatuses.get(cause) : undefined;
+}
 
 /**
  * @internal A request to the game service with its error body turned into an OhMyGameError.
@@ -111,13 +117,20 @@ export async function serviceRequest(serverUrl: string, path: string, options?: 
   }
   if (!response.ok && !accept.includes(response.status)) {
     const value: unknown = await response.json().catch(() => undefined);
-    const code = isRecord(value) && SERVICE_CODES.has(value.code as OhMyGameErrorCode) ? (value.code as OhMyGameErrorCode) : "request_failed";
-    throw new OhMyGameError(
+    const code =
+      isRecord(value) && SERVICE_CODES.has(value.code as OhMyGameErrorCode)
+        ? (value.code as OhMyGameErrorCode)
+        : response.status === 429
+          ? "rate_limited"
+          : "request_failed";
+    const error = new OhMyGameError(
       code,
       isRecord(value) && typeof value.error === "string"
         ? value.error.slice(0, 300)
         : `The game service request failed (${response.status}).`,
     );
+    responseStatuses.set(error, response.status);
+    throw error;
   }
   return response;
 }

@@ -144,8 +144,7 @@ export function shareModule(options: { fetch?: typeof fetch } = {}): EngineModul
       const web = await ensureWebBuild(home, catalog, root, context);
       let contents = await gameContents(root, web);
       if (contents.build && !web) {
-        context.progress(`Building: ${contents.build}`);
-        await buildGame(root, context.signal);
+        await buildGame(root, context.signal, { install: true, progress: context.progress });
         contents = await gameContents(root);
         if (contents.source === "unbuilt") throw new EngineError("failed", `${contents.build} finished without an index.html in dist/, build/ or out/.`);
       }
@@ -155,9 +154,6 @@ export function shareModule(options: { fetch?: typeof fetch } = {}): EngineModul
         const before = await earlier(root, user.id, cloudUrl);
         let game = before ? await cloud.game(before.gameId, context.signal) : undefined;
         const again = !!game;
-        // A new title or description goes first, with the other as it is: the cloud clears a description left out.
-        if (game && (about.title !== undefined || about.description !== undefined))
-          game = await cloud.updateGame(game.id, { title: about.title ?? game.title, description: about.description ?? game.description ?? before?.description ?? "" }, context.signal);
         const make = async () => cloud.createGame(about.title ?? (await gameTitle(root)), about.description ?? "", context.signal);
         // A game with the SDK's manifest names itself in it, so the game is made before it is packed.
         const sdk = contents.files.some((entry) => entry.path === "manifest.json");
@@ -169,9 +165,9 @@ export function shareModule(options: { fetch?: typeof fetch } = {}): EngineModul
           // Rooms set up on this computer go online with the game, registered as its publisher.
           const register = async (local: MultiplayerManifestConfig, gamesUrl: string) => {
             context.progress("Putting the rooms online");
-            return registerDeployment(gamesUrl, game!.id, await account.accessToken(context.signal), local, context.signal, options.fetch);
+            return registerDeployment(gamesUrl, game!.id, account, local, context.signal, options.fetch);
           };
-          replaced["manifest.json"] = (await sharedManifest(contents.folder, { id: game!.id, cloudUrl, gamesUrl: gameService(config.get("games.url").value, cloudUrl) }, register))!;
+          replaced["manifest.json"] = (await sharedManifest(contents.folder, { id: game!.id, cloudUrl, gamesUrl: gameService(config.get("games.url").value, cloudUrl), pageUrl: game!.pageUrl }, register))!;
         }
         // The cover goes where the cloud looks for it; without one (or a browser to draw it) the game still shares.
         const coverFile = await shareCover(root);
@@ -181,7 +177,16 @@ export function shareModule(options: { fetch?: typeof fetch } = {}): EngineModul
         const zip = { file, ...(await writeZip(contents.folder, files, file, undefined, replaced)) };
         if (!game) made = (game = await make()).id;
         context.progress(`Uploading ${formatBytes(zip.bytes)}`);
-        const { game: shared, deployment } = await cloud.deploy(game.id, zip, context.signal);
+        const { game: deployed, deployment } = await cloud.deploy(game.id, zip, context.signal);
+        let shared = deployed;
+        // Update live title or description only after the new version uploads, keeping the other as it is.
+        if (again && (about.title !== undefined || about.description !== undefined)) {
+          shared = await cloud.updateGame(
+            shared.id,
+            { title: about.title ?? shared.title, description: about.description ?? shared.description ?? game.description ?? before?.description ?? "" },
+            context.signal,
+          );
+        }
         // Every share is listed, again too: one shared before listing came in, or taken out on the website, goes back.
         context.progress("Listing");
         await cloud.setListing(shared.id, "listed", context.signal);
@@ -490,13 +495,22 @@ export function shareModule(options: { fetch?: typeof fetch } = {}): EngineModul
           const mine = !input.id || input.id === account.user()?.id;
           if (mine && !account.user()) throw new EngineError("auth_required", "Your games need you signed in to OhMyGame.", { next: "omg account login" });
           let profile: CloudProfile;
+          let local: Map<string, { root: string; shared: Shared }> | undefined;
           try {
-            profile = mine ? await cloud.myProfile(context.signal) : await cloud.author(input.id!, context.signal);
+            if (mine) {
+              const { url, user } = cloud.ready();
+              [profile, local] = await Promise.all([cloud.myProfile(context.signal), sharedProjects(user.id, url)]);
+            } else {
+              profile = await cloud.author(input.id!, context.signal);
+            }
           } catch (cause) {
             throw cause instanceof CloudError && cause.status === 404 ? new EngineError("not_found", `No one with the id ${input.id} has a game in the community.`, { next: "omg community" }) : cloudFailure(cause);
           }
           const games = profile.games
-            .map((game) => ({ ...communityGame({ ...game, author: profile.author, publishedAt: game.publishedAt ?? game.updatedAt }), ...(mine ? { listed: game.listingStatus === "listed" } : {}) }))
+            .map((game) => ({
+              ...communityGame({ ...game, author: profile.author, publishedAt: game.publishedAt ?? game.updatedAt }),
+              ...(mine ? { listed: game.listingStatus === "listed", ...(local?.has(game.id) ? { project: local.get(game.id)!.root } : {}) } : {}),
+            }))
             .sort((a, b) => (b.firstListedAt ?? b.publishedAt).localeCompare(a.firstListedAt ?? a.publishedAt));
           const name = profile.author.displayName || (mine ? "You" : input.id!);
           const text = [

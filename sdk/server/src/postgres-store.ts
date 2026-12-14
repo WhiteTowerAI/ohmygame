@@ -181,7 +181,8 @@ export class PostgresGameDataStore implements ServerStore {
   async touch(gameId: string, playerId: string, now: number) {
     await this.query(
       `INSERT INTO ohmygame_players VALUES ($1, $2, $3)
-       ON CONFLICT (game_id, player_id) DO UPDATE SET last_seen = GREATEST(ohmygame_players.last_seen, $3)`,
+       ON CONFLICT (game_id, player_id) DO UPDATE SET last_seen = EXCLUDED.last_seen
+       WHERE ohmygame_players.last_seen < EXCLUDED.last_seen`,
       [gameId, playerId, now],
     );
   }

@@ -150,7 +150,7 @@ export const multiplayerSetup = defineEntry({
       text: [
         `Set up ${config.mode} rooms for ${config.maxClients} players (${config.roomPolicy === "drop-in" ? "drop-in" : "invite or public"}): ${how}.`,
         `Added the game SDK (as \`omg sdk setup\` does) with its room client ${client}, and wrote "multiplayer" in ${relative(root, manifest)}.`,
-        `Use it: const game = await init({ allowLocalhost: true }) from ${sdkFolder}/client.js, then createMultiplayerClient(game, callbacks${own ? `, { rules }) with rules imported from ${relative(root, rulesFile!)}` : ")"} from ${client}. ${sdkFolder}/AGENT_GUIDE.md, "Multiplayer", has the client, rooms and limits.`,
+        `Use it: const game = await init({ allowLocalhost: ["localhost", "127.0.0.1", "[::1]"].includes(location.hostname) }) from ${sdkFolder}/client.js, then createMultiplayerClient(game, callbacks${own ? `, { rules }) with rules imported from ${relative(root, rulesFile!)}` : ")"} from ${client}. ${sdkFolder}/AGENT_GUIDE.md, "Multiplayer", has the client, rooms and limits.`,
         own ? `Test the rules with \`omg multiplayer test\`: ${RULES_TEST_FILES[0]} imports { test, simulateRoom } from ${relative(path.join(root, "server"), path.join(folder, "testing.js"))}.` : "",
         "Rooms run on this computer while the engine does. Each browser is one player; playtest players in separate browsers (a second tab is the same player).",
       ]

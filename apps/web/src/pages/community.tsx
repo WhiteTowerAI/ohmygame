@@ -43,6 +43,8 @@ interface Game {
   description?: string;
   /** On one's own page: whether the community lists it. */
   listed?: boolean;
+  /** On one's own page: the local project folder it was shared from, if on this computer. */
+  project?: string;
 }
 
 interface Creator {
@@ -71,9 +73,17 @@ const DEFAULT_FILTERS: Filters = { search: "", sort: "latest", period: "all" };
 /** The cloud's limit on a comment (COMMUNITY_COMMENT_MAX_LENGTH); the count shows from 100 before it. */
 const COMMENT_MAX = 500;
 const RELATED_GAMES_LIMIT = 10;
-/** How old the community list may get before returning to the window silently reloads it. */
-const REFRESH_AFTER_MS = 60_000;
+/** How old a cached community read may get before mount or returning to the window silently reloads it. */
+const REFRESH_AFTER_MS = 5 * 60_000;
 const PAGE_BATCH = 24;
+/** When each kept community key was last fetched, and any in-flight request for it, so remounts and concurrent callers reuse it. */
+const keptAt = new Map<string, number>();
+const inFlight = new Map<string, Promise<unknown>>();
+
+/** Marks cached community reads stale so the next visit reloads fresh data from the cloud. */
+export function invalidateCommunityCache(): void {
+  keptAt.clear();
+}
 
 const count = (value: number) => new Intl.NumberFormat(language(), { notation: "compact", maximumFractionDigits: 1 }).format(value);
 const day = (value: string) => new Date(value).toLocaleDateString(language(), { year: "numeric", month: "short", day: "numeric" });
@@ -126,25 +136,44 @@ function useAccount(): string | undefined {
 }
 
 /**
- * Reads once the account is known (`key` names what and for whom), and again when it changes or on a retry; what was
- * read last for the same key shows meanwhile. `update` changes it in place, as a like does.
+ * Reads once the account is known (`key` names what and for whom), reusing fresh cached data across remounts and
+ * deduplicating concurrent reads for the same key. `attempt > 0` forces a reload (retry, refresh, or stale tab return).
  */
-function useKeptRead<T>(key: string | undefined, read: () => Promise<T>, attempt: number) {
+function useKeptRead<T>(key: string | undefined, read: () => Promise<T>, attempt: number, options: { skip?: boolean } = {}) {
+  const { skip = false } = options;
   const [value, setValue] = useState(() => (key ? kept<T>(key) : undefined));
   const [loading, setLoading] = useState(false);
   const [failed, setFailed] = useState<{ message: string; missing: boolean; unavailable: boolean }>();
-  const loadedAt = useRef<number | undefined>(undefined);
   useEffect(() => {
     if (!key) return;
-    let current = true;
-    setValue(kept<T>(key));
+    const cached = kept<T>(key);
+    setValue(cached);
     setFailed(undefined);
+    if (skip) {
+      setLoading(false);
+      return;
+    }
+    const fetchedAt = keptAt.get(key);
+    if (attempt === 0 && cached !== undefined && fetchedAt !== undefined && Date.now() - fetchedAt < REFRESH_AFTER_MS) {
+      setLoading(false);
+      return;
+    }
+    let current = true;
     setLoading(true);
-    read().then(
+    let request = inFlight.get(key) as Promise<T> | undefined;
+    if (!request) {
+      const started = read().finally(() => {
+        if (inFlight.get(key) === started) inFlight.delete(key);
+      });
+      inFlight.set(key, started);
+      request = started;
+    }
+    request.then(
       (next) => {
+        keptAt.set(key, Date.now());
+        keep(key, next);
         if (!current) return;
-        loadedAt.current = Date.now();
-        setValue(keep(key, next));
+        setValue(next);
         setLoading(false);
       },
       (cause: Error & { body?: { code?: string; retryable?: boolean } }) => {
@@ -156,16 +185,16 @@ function useKeptRead<T>(key: string | undefined, read: () => Promise<T>, attempt
     return () => {
       current = false;
     };
-  }, [key, attempt]);
+  }, [key, attempt, skip]);
   const update = (change: (value: T) => T) => setValue((previous) => (previous === undefined || !key ? previous : keep(key, change(previous))));
   /** In place of what was read: one's own unlisted game, which only one's page has, edited. */
   const set = (next: T) => key && setValue(keep(key, next));
-  return { value, loading, failed, loadedAt, update, set };
+  return { value, loading, failed, update, set };
 }
 
 /** A game changed on one page (a like, a comment, a republish), in what the others keep for this account, so they show it. */
 function changedEverywhere(account: string, game: Game) {
-  const merged = (each: Game) => (each.id === game.id ? { ...each, ...game, listed: game.listed ?? each.listed } : each);
+  const merged = (each: Game) => (each.id === game.id ? { ...each, ...game, listed: game.listed ?? each.listed, project: game.project ?? each.project } : each);
   const list = kept<Game[]>(`community:${account}`);
   if (list) keep(`community:${account}`, list.map(merged));
   const creator = kept<Creator>(`creator:${account}:${game.authorId}`);
@@ -180,6 +209,7 @@ function goneEverywhere(account: string, game: Game) {
   const creator = kept<Creator>(`creator:${account}:${game.authorId}`);
   if (creator) keep(`creator:${account}:${game.authorId}`, { ...creator, likes: creator.likes - (game.likes ?? 0), games: creator.games.filter((each) => each.id !== game.id) });
   keep(`community-game:${account}:${game.id}`, undefined);
+  keptAt.delete(`community-game:${account}:${game.id}`);
 }
 
 // The list's filters and scroll stay while the app is open, as OhMyGame's.
@@ -197,22 +227,24 @@ export function Community() {
   const account = useAccount();
   const user = useUser();
   const [attempt, setAttempt] = useState(0);
-  const { value: games, loading, failed, loadedAt, update } = useKeptRead<Game[]>(account === undefined ? undefined : `community:${account}`, async () => ((await engine.run("community", {})).data as { games: Game[] }).games, attempt);
+  const key = account === undefined ? undefined : `community:${account}`;
+  const { value: games, loading, failed, update } = useKeptRead<Game[]>(key, async () => ((await engine.run("community", {})).data as { games: Game[] }).games, attempt);
   const [filters, setFilters] = useState(lastFilters);
   const section = useRef<HTMLElement>(null);
   useEffect(() => {
     lastFilters = filters;
   }, [filters]);
-  // Silently refresh when the window returns after a while.
+  // Silently refresh when the window returns after the cache goes stale.
   useEffect(() => {
     const refreshIfStale = () => {
-      if (document.visibilityState === "visible" && !loading && loadedAt.current && Date.now() - loadedAt.current > REFRESH_AFTER_MS) {
+      const fetchedAt = key ? keptAt.get(key) : undefined;
+      if (document.visibilityState === "visible" && !loading && fetchedAt !== undefined && Date.now() - fetchedAt > REFRESH_AFTER_MS) {
         setAttempt((value) => value + 1);
       }
     };
     document.addEventListener("visibilitychange", refreshIfStale);
     return () => document.removeEventListener("visibilitychange", refreshIfStale);
-  }, [loading, loadedAt]);
+  }, [key, loading]);
   // Back from a game, the list is where it was.
   useLayoutEffect(() => {
     const scroller = section.current?.closest(".sidebar-page");
@@ -460,12 +492,24 @@ export function CommunityCreator({ id }: { id: string }) {
   const account = useAccount();
   const [attempt, setAttempt] = useState(0);
   const [filters, setFilters] = useState<Filters>(DEFAULT_FILTERS);
-  const { value: creator, loading, failed, update } = useKeptRead<Creator>(account === undefined ? undefined : `creator:${account}:${id}`, async () => (await engine.run("community_creator", { id })).data as Creator, attempt);
+  const { value: creator, loading, failed, update } = useKeptRead<Creator>(
+    account === undefined ? undefined : `creator:${account}:${id}`,
+    async () => {
+      const data = (await engine.run("community_creator", { id })).data as Creator;
+      if (data.mine && account) {
+        const projectsKey = `shared-projects:${account}`;
+        keep(projectsKey, new Map(data.games.flatMap((each) => (each.project ? [[each.id, each.project] as const] : []))));
+        keptAt.set(projectsKey, Date.now());
+      }
+      return data;
+    },
+    attempt,
+  );
   const changed = (game: Game) => {
     update((profile) => ({
       ...profile,
       likes: profile.likes + (game.likes ?? 0) - (profile.games.find((each) => each.id === game.id)?.likes ?? 0),
-      games: profile.games.map((each) => (each.id === game.id ? { ...game, listed: game.listed ?? each.listed } : each)),
+      games: profile.games.map((each) => (each.id === game.id ? { ...game, listed: game.listed ?? each.listed, project: game.project ?? each.project } : each)),
     }));
     if (account !== undefined) changedEverywhere(account, game);
   };
@@ -475,7 +519,6 @@ export function CommunityCreator({ id }: { id: string }) {
     update((profile) => ({ ...profile, likes: profile.likes - (game.likes ?? 0), games: profile.games.filter((each) => each.id !== game.id) }));
     setFilters(DEFAULT_FILTERS);
   };
-  const projects = useSharedProjects(!!creator?.mine);
   const views = creator?.games.every((game) => game.views !== undefined) ? creator.games.reduce((sum, game) => sum + game.views!, 0) : undefined;
   const shown = creator ? filtered(creator.games, filters) : [];
   const page = useListPage(shown.length);
@@ -536,7 +579,7 @@ export function CommunityCreator({ id }: { id: string }) {
                 <>
                   <div className="community-grid">
                     {shown.slice(0, page.limit).map((game) => (
-                      <GameCard key={game.id} game={game} onChange={changed} maker={false} menu={creator.mine ? <OwnerMenu game={game} project={projects.get(game.id)} onChange={changed} onGone={() => gone(game)} /> : undefined} />
+                      <GameCard key={game.id} game={game} onChange={changed} maker={false} menu={creator.mine ? <OwnerMenu game={game} project={game.project} onChange={changed} onGone={() => gone(game)} /> : undefined} />
                     ))}
                   </div>
                   {page.more}
@@ -550,21 +593,20 @@ export function CommunityCreator({ id }: { id: string }) {
   );
 }
 
-/** Where one's shared games came from on this computer (`omg share list`), by game, for Open project. */
-function useSharedProjects(on: boolean): Map<string, string> {
-  const [projects, setProjects] = useState(() => new Map<string, string>());
-  useEffect(() => {
-    if (!on) return;
-    let live = true;
-    engine.run("shares", {}).then(
-      (result) => live && setProjects(new Map((result.data as { shares: { id: string; project?: string }[] }).shares.flatMap((each) => (each.project ? [[each.id, each.project] as const] : [])))),
-      () => {},
-    );
-    return () => {
-      live = false;
-    };
-  }, [on]);
-  return projects;
+const EMPTY_PROJECTS = new Map<string, string>();
+
+/** Where one's shared games came from on this computer (`omg share list`), cached per account for Open project. */
+function useSharedProjects(on: boolean, account: string | undefined): Map<string, string> {
+  const key = on && account ? `shared-projects:${account}` : undefined;
+  const { value } = useKeptRead<Map<string, string>>(
+    key,
+    async () => {
+      const result = await engine.run("shares", {});
+      return new Map((result.data as { shares: { id: string; project?: string }[] }).shares.flatMap((each) => (each.project ? [[each.id, each.project] as const] : [])));
+    },
+    0,
+  );
+  return value ?? EMPTY_PROJECTS;
 }
 
 /**
@@ -745,14 +787,29 @@ export function CommunityGame({ id }: { id: string }) {
   const account = useAccount();
   const [attempt, setAttempt] = useState(0);
   const key = account === undefined ? undefined : `community-game:${account}:${id}`;
-  const { value: read, failed, update, set } = useKeptRead<Game>(key, async () => ((await engine.run("community", { id })).data as { game: Game }).game, attempt);
-  // Opened from a list, the game shows at once from it while its page is read; one's own unlisted game, which the
-  // community doesn't have, only from one's page.
-  const game =
-    read ??
-    (account === undefined
+  // Opened from a list, the game shows at once from it; one's own unlisted game, which the community doesn't have, only
+  // from one's page.
+  const fallback =
+    account === undefined
       ? undefined
-      : (kept<Game[]>(`community:${account}`)?.find((each) => each.id === id) ?? kept<Creator>(`creator:${account}:${account}`)?.games.find((each) => each.id === id)));
+      : (kept<Game[]>(`community:${account}`)?.find((each) => each.id === id) ?? kept<Creator>(`creator:${account}:${account}`)?.games.find((each) => each.id === id));
+  const initial = (key ? kept<Game>(key) : undefined) ?? fallback;
+  const unlisted = initial?.listed === false;
+  // The loading screen covers the player until its game's page has loaded (the frame's, or the shell's view's).
+  const [loaded, setLoaded] = useState<string>();
+  const refreshedViewsFor = useRef<string | undefined>(undefined);
+  const deferUntilLoad = Boolean(initial) && !unlisted && attempt === 0;
+  const { value: read, failed, set } = useKeptRead<Game>(
+    key,
+    async () => {
+      const fresh = ((await engine.run("community", { id })).data as { game: Game }).game;
+      if (account !== undefined) changedEverywhere(account, fresh);
+      return fresh;
+    },
+    attempt,
+    { skip: unlisted || deferUntilLoad },
+  );
+  const game = read ?? fallback;
   const [related, setRelated] = useState<Game[]>(() =>
     account === undefined ? [] : (kept<Game[]>(`community:${account}`) ?? []).filter((each) => each.id !== id).slice(0, RELATED_GAMES_LIMIT),
   );
@@ -760,9 +817,6 @@ export function CommunityGame({ id }: { id: string }) {
   const [away, setAway] = useState(() => !!game && poppedOut.has(game.playUrl));
   const [windowFailed, setWindowFailed] = useState<string>();
   const [sharing, setSharing] = useState(false);
-  // The loading screen covers the player until its game's page has loaded (the frame's, or the shell's view's).
-  const [loaded, setLoaded] = useState<string>();
-  const refreshedViewsFor = useRef<string | undefined>(undefined);
 
   useEffect(() => {
     const heard = (event: Event) => setLoaded((event as CustomEvent<{ url: string }>).detail.url);
@@ -770,31 +824,12 @@ export function CommunityGame({ id }: { id: string }) {
     return () => removeEventListener("omg-game-loaded", heard);
   }, []);
 
-  // Refresh stats once after the game loads so the play server's new view count shows up without clobbering newer likes/comments.
+  // Refresh stats once after the game loads so the play server's new view count shows up (also for direct links and revisits within the cache TTL).
   useEffect(() => {
-    if (!game || loaded !== game.playUrl || refreshedViewsFor.current === game.playUrl) return;
+    if (!game || unlisted || account === undefined || loaded !== game.playUrl || refreshedViewsFor.current === game.playUrl) return;
     refreshedViewsFor.current = game.playUrl;
-    const gameId = game.id;
-    let active = true;
-    void engine
-      .run("community", { id: gameId })
-      .then((result) => {
-        if (!active) return;
-        const freshViews = (result.data as { game?: Game }).game?.views;
-        if (freshViews === undefined) return;
-        update((current) => {
-          const views = Math.max(freshViews, current.views ?? 0);
-          if (views === current.views) return current;
-          const next = { ...current, views };
-          if (account !== undefined) changedEverywhere(account, next);
-          return next;
-        });
-      })
-      .catch(() => {});
-    return () => {
-      active = false;
-    };
-  }, [game?.id, game?.playUrl, loaded, account]);
+    setAttempt((value) => value + 1);
+  }, [game?.playUrl, loaded, unlisted, account]);
 
   // More games below comments: show cached community games immediately, or load a small batch if opened directly.
   useEffect(() => {
@@ -873,7 +908,7 @@ export function CommunityGame({ id }: { id: string }) {
     if (account !== undefined) changedEverywhere(account, next);
   };
   const mine = !!account && game?.authorId === account;
-  const projects = useSharedProjects(mine);
+  const projects = useSharedProjects(mine && !game?.project, account);
 
   const openShare = () => {
     if (document.fullscreenElement) void document.exitFullscreen().catch(() => {});
@@ -977,7 +1012,7 @@ export function CommunityGame({ id }: { id: string }) {
                   {mine ? (
                     <OwnerMenu
                       game={game}
-                      project={projects.get(game.id)}
+                      project={game.project ?? projects.get(game.id)}
                       onChange={changed}
                       onGone={() => {
                         goneEverywhere(account, game);

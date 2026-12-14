@@ -707,6 +707,8 @@ export declare class MultiplayerClient<Game = unknown> {
     private messagesSent;
     private displayName?;
     private mergeTimer?;
+    private mergeBackoff;
+    private mergeVisibilityCleanup?;
     private aloneSince?;
     private merging;
     private connectionStatus;
