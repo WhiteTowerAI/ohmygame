@@ -55,7 +55,7 @@ export const PLUGIN_ART = pluginArt;
 export const kindName = (kind: Kind) => t(`projectType.${WORDS[kind]}`);
 export const kindHint = (kind: Kind) => t(`projectTypeDescription.${WORDS[kind]}`);
 /** What the chat's box asks for in a project just made of this kind. */
-export const kindPlaceholder = (kind: Kind) => t(`newGame.placeholder.${WORDS[kind]}`);
+const kindPlaceholder = (kind: Kind) => t(`newGame.placeholder.${WORDS[kind]}`);
 export const isKind = (value: string | null): value is Kind => value === "web" || value === "general" || value === "assets" || value === "plugin";
 
 let loadingTemplates: Promise<PluginTemplate[]> | undefined;

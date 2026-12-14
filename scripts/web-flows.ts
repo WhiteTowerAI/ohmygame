@@ -197,11 +197,11 @@ try {
   }
   await page.click(".new-game-dialog button:has-text('Blank project')");
   await page.waitForURL(/\/p\/my-game$/);
-  await page.waitForSelector("textarea[placeholder^='Describe your web game']");
+  await page.waitForSelector("textarea[placeholder='Ask anything…']");
   if (!existsSync(path.join(work, "my-game/index.html"))) throw new Error("The web game kind came without index.html");
   if (path.dirname(realpathSync(path.join(work, "my-game"))) !== realpathSync(work)) throw new Error("The project isn't beside the others");
   await page.screenshot({ path: path.join(out, "new-web-game.png") });
-  step("A kind's card opens the new project dialog; Blank project makes that kind beside the others and opens it, the chat asking for that kind of game (dark, light)");
+  step("A kind's card opens the new project dialog; Blank project makes that kind beside the others and opens it (dark, light)");
   // From the dialog with a message (the rail's + opens it on the kind used last): keeps its stable folder (`my-game-2`)
   // and updates its display title in `ohmygame.json` live when the agent sets it.
   await page.click(".project-rail .sidebar-app-new");

@@ -100,7 +100,7 @@ export interface Picks {
 const MAX_UNSENT = 50;
 const unsent = new Map<string, string>();
 
-export function Composer({ state, busy, waiting = false, blocked, placeholder, focus, picks, asks }: { state: ChatState; busy: boolean; waiting?: boolean; blocked?: boolean; placeholder?: string; focus?: CanvasFocus; picks?: Picks; asks?: Asks }) {
+export function Composer({ state, busy, waiting = false, blocked, autoFocus = false, focus, picks, asks }: { state: ChatState; busy: boolean; waiting?: boolean; blocked?: boolean; autoFocus?: boolean; focus?: CanvasFocus; picks?: Picks; asks?: Asks }) {
   // As OhMyGame's: the open board goes with each message until taken off. Only the focus taken off stays off: the canvas
   // says a new one for each board, selection or click on a node, so choosing the same nodes again brings it back.
   const [dismissed, setDismissed] = useState<CanvasFocus>();
@@ -190,11 +190,6 @@ export function Composer({ state, busy, waiting = false, blocked, placeholder, f
     });
     return () => cancelAnimationFrame(frame);
   }, [drafted, updateText]);
-  useEffect(() => {
-    if (!state.draft) return;
-    updateText(state.draft.text);
-    field.current?.focus();
-  }, [state.draft, updateText]);
   // Text picked in the Design panel or in the chat, quoted into the box.
   const quoteIn = useCallback(
     (quoted: { text: string } | undefined) => {
@@ -618,8 +613,8 @@ export function Composer({ state, busy, waiting = false, blocked, placeholder, f
               rows={1}
               value={text}
               className="prompt-editor"
-              placeholder={savingSkill ? t(savingSkill === "make" ? "chat.makeSkillPlaceholder" : "chat.saveSkillPlaceholder") : (placeholder ?? t(waiting ? "chat.waitingFollowUp" : busy ? "chat.followUp" : "chat.change"))}
-              autoFocus={placeholder !== undefined}
+              placeholder={savingSkill ? t(savingSkill === "make" ? "chat.makeSkillPlaceholder" : "chat.saveSkillPlaceholder") : t(waiting ? "chat.waitingFollowUp" : busy ? "chat.followUp" : state.items.length ? "chat.change" : "chat.start")}
+              autoFocus={autoFocus}
               aria-label={t("chat.message")}
               {...(menu.open ? { role: "combobox", "aria-expanded": true, "aria-controls": "chat-commands", "aria-autocomplete": "list" as const, ...(menu.rows[menu.selected] ? { "aria-activedescendant": `chat-command-${menu.selected}` } : {}) } : {})}
               onChange={(event) => {

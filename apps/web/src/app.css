@@ -3667,55 +3667,6 @@ a:not(:where(.markdown-content, .assistant-message, .user-message, .skill-markdo
   justify-content: center;
   min-height: 160px;
 }
-.chat-empty-state {
-  display: flex;
-  flex: 1;
-  flex-direction: column;
-  justify-content: center;
-  gap: var(--space-3);
-  min-height: 220px;
-  padding: var(--space-4) 0;
-}
-.chat-empty-title {
-  margin: 0;
-  color: var(--color-text);
-  font-size: var(--text-lg);
-  font-weight: var(--weight-medium);
-}
-.chat-empty-starters {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-}
-.chat-starter-chip {
-  display: flex;
-  width: 100%;
-  align-items: center;
-  padding: 8px 12px;
-  border: 1px solid var(--color-border);
-  border-radius: var(--radius-md);
-  background: var(--color-stage);
-  color: var(--color-text-secondary);
-  font: inherit;
-  font-size: var(--text-sm);
-  text-align: left;
-  cursor: pointer;
-  transition:
-    background var(--duration-fast) var(--ease-out),
-    border-color var(--duration-fast) var(--ease-out),
-    color var(--duration-fast) var(--ease-out);
-}
-.chat-starter-chip:hover {
-  border-color: var(--color-border-strong);
-  background: var(--color-hover);
-  color: var(--color-text);
-}
-.chat-empty-hint {
-  margin: 0;
-  color: var(--color-text-tertiary);
-  font-size: var(--text-xs);
-  line-height: 1.5;
-}
 .questionnaire-card {
   animation: ui-pop-in var(--duration-fast) var(--ease-out);
 }
