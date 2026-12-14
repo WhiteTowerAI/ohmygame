@@ -1,7 +1,7 @@
 // Files and keychain entries the engine keeps. One rule for all of them (docs/compatibility.md): what this
 // version can't read (from another version, or damaged) is read as empty and never written over.
 import { randomBytes } from "node:crypto";
-import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { mkdir, rename, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
@@ -62,12 +62,22 @@ export function refuseUnreadable(stored: Stored<unknown>, what: string): void {
   if (stored.unreadable) throw unreadableError(what);
 }
 
-/** Writes JSON whole or not at all: a temporary file, then a rename. */
-export function writeStored(file: string, value: unknown, mode?: number): void {
+/** Writes text whole or not at all: a temporary file, then a rename. */
+export function writeAtomicSync(file: string, text: string, mode?: number): void {
   mkdirSync(path.dirname(file), { recursive: true });
   const temporary = `${file}.${process.pid}.tmp`;
-  writeFileSync(temporary, `${JSON.stringify(value, null, 2)}\n`, mode === undefined ? undefined : { mode });
-  replaceWith(temporary, file);
+  writeFileSync(temporary, text, mode === undefined ? undefined : { mode });
+  try {
+    replaceWith(temporary, file);
+  } catch (cause) {
+    rmSync(temporary, { force: true });
+    throw cause;
+  }
+}
+
+/** Writes JSON whole or not at all: a temporary file, then a rename. */
+export function writeStored(file: string, value: unknown, mode?: number): void {
+  writeAtomicSync(file, `${JSON.stringify(value, null, 2)}\n`, mode);
 }
 
 /** `writeStored` for a caller that can wait: the engine goes on while Windows holds the file. */

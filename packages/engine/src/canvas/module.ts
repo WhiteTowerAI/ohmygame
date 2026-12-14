@@ -565,13 +565,16 @@ export function canvasModule(): EngineModule {
                 const inside = path.relative(root, file.source);
                 let relative = !file.uploaded && !inside.startsWith("..") && !path.isAbsolute(inside) ? inside : undefined;
                 if (file.type === "document") {
-                  const top = relative?.split(path.sep)[0]?.toLowerCase();
-                  if (!relative || !inside || top === ".ohmygame" || top === ".git" || relative.split(path.sep).join("/").toLowerCase() === "ohmygame.json") {
+                  const valid = relative ? await insideProjectFile(root, relative, false).catch(() => undefined) : undefined;
+                  const direct = valid && (await lstat(valid.full).catch(() => undefined))?.isFile() ? valid.relative : undefined;
+                  if (!direct) {
                     const target = await freeName(path.join(root, "docs"), file.name);
                     await mkdir(path.dirname(target), { recursive: true });
                     copied.push(target);
                     await copyFile(file.source, target);
                     relative = path.relative(root, target);
+                  } else {
+                    relative = direct;
                   }
                   edits.push({ op: "add", type: "document", path: relative.split(path.sep).join("/"), ...placed(index) } as Edit);
                   continue;

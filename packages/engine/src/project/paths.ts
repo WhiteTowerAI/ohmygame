@@ -59,6 +59,13 @@ export const chosenCover = (root: string, settings?: Record<string, unknown>) =>
 /** The picture ohmygame.json names as the project's icon (`"icon": "art/logo.png"`), as `chosenCover` reads the cover. */
 export const chosenIcon = (root: string, settings?: Record<string, unknown>) => chosenPicture(root, "icon", settings);
 
+/** Whether a normalized POSIX project-relative path points at OhMyGame/Git metadata (`.ohmygame`, `.git`, `ohmygame.json`). */
+export function isReservedProjectPath(relative: string): boolean {
+  const lower = relative.toLowerCase();
+  const top = lower.split("/")[0]!;
+  return top === ".ohmygame" || top === ".git" || lower === PROJECT_FILE;
+}
+
 /**
  * The Markdown/document file ohmygame.json names as the game's main design document (`"design": "docs/design.md"`),
  * as a normalized project-relative path when it exists inside the project (excluding `.ohmygame`, `.git`, `ohmygame.json`, and symlinks out).
@@ -71,17 +78,14 @@ export async function chosenDesign(root: string, settings?: Record<string, unkno
   const full = path.resolve(root, cleaned);
   const relative = path.relative(root, full);
   if (!relative || relative.startsWith("..") || path.isAbsolute(relative)) return undefined;
-  const normalized = relative.split(path.sep).join("/");
-  const top = normalized.split("/")[0]!.toLowerCase();
-  if (top === ".ohmygame" || top === ".git" || normalized.toLowerCase() === PROJECT_FILE) return undefined;
+  if (isReservedProjectPath(relative.split(path.sep).join("/"))) return undefined;
   const info = await lstat(full).catch(() => undefined);
   if (!info || info.isDirectory() || info.isSymbolicLink()) return undefined;
   const realRoot = await realpath(root).catch(() => root);
   const realFile = await realpath(full).catch(() => undefined);
   if (!realFile || !realFile.startsWith(`${realRoot}${path.sep}`)) return undefined;
   const canonical = path.relative(realRoot, realFile).split(path.sep).join("/");
-  const canonicalTop = canonical.split("/")[0]!.toLowerCase();
-  if (!canonical || canonical.startsWith("..") || canonicalTop === ".ohmygame" || canonicalTop === ".git" || canonical.toLowerCase() === PROJECT_FILE) return undefined;
+  if (isReservedProjectPath(canonical)) return undefined;
   return canonical;
 }
 

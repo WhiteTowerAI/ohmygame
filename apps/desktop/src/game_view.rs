@@ -61,12 +61,9 @@ fn showing<T>(change: impl FnOnce(&mut HashMap<String, Shown>) -> T) -> T {
     change(lock.get_or_insert_with(HashMap::new))
 }
 
-/// The view of the window `webview` (a page) is in; an error when a game's view asks.
-fn label_for(webview: &Webview) -> Result<String, String> {
-    if webview.label().starts_with(GAME) {
-        return Err("A game can't place its own view.".to_owned());
-    }
-    Ok(format!("{GAME}{}", webview.window().label()))
+/// The game view label for the window hosting `webview`.
+fn label_for(webview: &Webview) -> String {
+    format!("{GAME}{}", webview.window().label())
 }
 
 fn zoom() -> f64 {
@@ -79,7 +76,7 @@ fn zoom() -> f64 {
 #[tauri::command]
 pub fn game_place(webview: Webview, url: String, reload: u32, x: f64, y: f64, width: f64, height: f64, visible: bool) -> Result<(), String> {
     crate::require_page(&webview)?;
-    let label = label_for(&webview)?;
+    let label = label_for(&webview);
     let address: Url = url.parse().map_err(|_| format!("Not an address: {url}"))?;
     if !matches!(address.scheme(), "http" | "https") {
         return Err(format!("Not a web address: {url}"));
@@ -160,7 +157,8 @@ pub fn smoke_tray(page: Webview, address: Url) -> Result<(), String> {
     let place = || game_place(page.clone(), url.clone(), 0, 0., 0., 1., 1., true);
     let error = |cause: tauri::Error| cause.to_string();
     place()?;
-    let view = page.app_handle().get_webview(&label_for(&page)?).ok_or("The shell did not create a game view.")?;
+    let label = label_for(&page);
+    let view = page.app_handle().get_webview(&label).ok_or("The shell did not create a game view.")?;
     let check = |phase, expected| {
         let (send, receive) = std::sync::mpsc::channel();
         view.with_webview(move |platform| {
@@ -173,7 +171,6 @@ pub fn smoke_tray(page: Webview, address: Url) -> Result<(), String> {
         Ok(())
     };
     // The view shows once its page has loaded.
-    let label = label_for(&page)?;
     for _ in 0..50 {
         if showing(|map| map.get(&label).is_some_and(|shown| shown.loaded)) {
             break;
@@ -199,8 +196,8 @@ pub fn navigates(url: &Url, home: Option<&Url>) -> bool {
         "http" | "https" => !crate::webkit::main_frame() || home.is_none_or(|home| crate::same_origin(url, home)),
         _ => false,
     };
-    if !stays && crate::is_allowed_external_url(url) {
-        crate::open_in_browser(url.as_str());
+    if !stays {
+        crate::open_in_browser(url);
     }
     stays
 }
@@ -218,9 +215,7 @@ static POPUPS: AtomicU32 = AtomicU32::new(0);
 pub fn new_window<R: Runtime>(app: &AppHandle<R>, url: Url, features: NewWindowFeatures) -> NewWindowResponse<R> {
     // A popup may start blank (`window.open("", …)`) and be sent to its address once the game knows it.
     if features.size().is_none() || !matches!(url.scheme(), "http" | "https" | "about") {
-        if crate::is_allowed_external_url(&url) {
-            crate::open_in_browser(url.as_str());
-        }
+        crate::open_in_browser(&url);
         return NewWindowResponse::Deny;
     }
     let label = format!("popup-{}", POPUPS.fetch_add(1, Ordering::Relaxed));
@@ -276,7 +271,7 @@ fn builder(app: &AppHandle, label: &str, url: Url) -> WebviewBuilder<tauri::Wry>
 #[tauri::command]
 pub fn game_remove(webview: Webview) -> Result<(), String> {
     crate::require_page(&webview)?;
-    let label = label_for(&webview)?;
+    let label = label_for(&webview);
     remove(webview.app_handle(), &label);
     Ok(())
 }
@@ -309,7 +304,6 @@ fn filling<T>(change: impl FnOnce(&mut Option<Filling>) -> T) -> T {
 #[tauri::command]
 pub fn game_fullscreen(webview: Webview, on: bool) -> Result<(), String> {
     crate::require_page(&webview)?;
-    label_for(&webview)?;
     let window = webview.window();
     if on {
         let was = window.is_fullscreen().map_err(|cause| cause.to_string())?;
@@ -374,7 +368,7 @@ pub fn watch_escape(_app: tauri::AppHandle) {
 #[tauri::command]
 pub fn game_post(webview: Webview, message: serde_json::Value) -> Result<(), String> {
     crate::require_page(&webview)?;
-    let label = label_for(&webview)?;
+    let label = label_for(&webview);
     let Some(view) = webview.app_handle().get_webview(&label) else { return Ok(()) };
     view.eval(format!("dispatchEvent(new CustomEvent('omg-host', {{ detail: {message} }}))")).map_err(|cause| cause.to_string())
 }
@@ -393,7 +387,7 @@ pub fn game_tell(webview: Webview, message: serde_json::Value) -> Result<(), Str
 #[tauri::command]
 pub async fn game_capture(webview: Webview) -> Result<Response, String> {
     crate::require_page(&webview)?;
-    let label = label_for(&webview)?;
+    let label = label_for(&webview);
     let Some(view) = webview.app_handle().get_webview(&label) else {
         return Err("No game is showing.".to_owned());
     };

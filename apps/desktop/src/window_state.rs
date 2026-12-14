@@ -21,6 +21,10 @@ struct PendingSave {
     worker_started: bool,
 }
 
+/// Serializes all bounds file writes across `save_worker`, `flush_pending_bounds`, and immediate saves.
+/// Never acquired by `schedule_save` on the UI thread.
+static SAVE_IO: Mutex<()> = Mutex::new(());
+
 fn pending_save() -> &'static (Mutex<PendingSave>, Condvar) {
     static STATE: OnceLock<(Mutex<PendingSave>, Condvar)> = OnceLock::new();
     STATE.get_or_init(|| {
@@ -63,18 +67,28 @@ fn save_worker() {
             state = next;
             continue;
         }
-        state.deadline = None;
-        let bounds = state.bounds.take();
         drop(state);
+        let _io = SAVE_IO.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let bounds = {
+            let mut state = lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+            if state.deadline.is_some_and(|deadline| Instant::now() >= deadline) {
+                state.deadline = None;
+                state.bounds.take()
+            } else {
+                None
+            }
+        };
         if let (Some(bounds), Some(path)) = (bounds, bounds_path()) {
             save_bounds_to(&path, &bounds);
         }
+        drop(_io);
         state = lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     }
 }
 
 /// Flushes any pending debounced bounds write to disk synchronously.
 pub fn flush_pending_bounds() {
+    let _io = SAVE_IO.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     let (lock, _) = pending_save();
     let pending = {
         let mut state = lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
@@ -194,6 +208,7 @@ pub fn load_bounds_from(path: &Path) -> Option<WindowBounds> {
     })
 }
 
+/// Atomically writes `bounds` to `path`. Callers writing the shared desktop-window file must hold `SAVE_IO`.
 pub fn save_bounds_to(path: &Path, bounds: &WindowBounds) {
     if let Some(parent) = path.parent() {
         let _ = fs::create_dir_all(parent);
@@ -240,69 +255,55 @@ pub fn apply_bounds(window: &WebviewWindow, bounds: &WindowBounds) {
     }
 }
 
+fn next_window_bounds(window: &WebviewWindow, last: Option<WindowBounds>) -> Option<WindowBounds> {
+    if window.is_fullscreen().unwrap_or(false) || window.is_minimized().unwrap_or(false) {
+        return None;
+    }
+    if window.is_maximized().unwrap_or(false) {
+        // Keep the last normal size/position so unmaximizing after restart restores cleanly.
+        let mut kept = last?;
+        kept.maximized = true;
+        return Some(kept);
+    }
+    let scale = window.scale_factor().unwrap_or(1.0).max(0.5);
+    let (Ok(pos), Ok(size)) = (window.outer_position(), window.inner_size()) else {
+        return None;
+    };
+    let min_w = (MIN_WIDTH_LOGICAL * scale).round() as u32;
+    let min_h = (MIN_HEIGHT_LOGICAL * scale).round() as u32;
+    if size.width < min_w || size.height < min_h {
+        return None;
+    }
+    Some(WindowBounds {
+        x: pos.x,
+        y: pos.y,
+        width: size.width,
+        height: size.height,
+        maximized: false,
+    })
+}
+
 /// Records the main window's current physical normal bounds and maximized state (skipped in fullscreen/minimized/smoke runs).
 /// Pass `immediate = false` on high-frequency `Moved`/`Resized` events to debounce disk writes, and `immediate = true` on close.
 pub fn record_window_bounds(window: &WebviewWindow, last: &mut Option<WindowBounds>, smoke: bool, immediate: bool) {
     if smoke {
         return;
     }
-    if window.is_fullscreen().unwrap_or(false) || window.is_minimized().unwrap_or(false) {
+    let Some(next) = next_window_bounds(window, *last).filter(|next| *last != Some(*next)) else {
         if immediate {
             flush_pending_bounds();
         }
         return;
-    }
-    let maximized = window.is_maximized().unwrap_or(false);
-    let next = if maximized {
-        // Keep the last normal size/position so unmaximizing after restart restores cleanly.
-        let mut kept = match *last {
-            Some(existing) => existing,
-            None => {
-                if immediate {
-                    flush_pending_bounds();
-                }
-                return;
-            }
-        };
-        kept.maximized = true;
-        kept
-    } else {
-        let scale = window.scale_factor().unwrap_or(1.0).max(0.5);
-        let (Ok(pos), Ok(size)) = (window.outer_position(), window.inner_size()) else {
-            if immediate {
-                flush_pending_bounds();
-            }
-            return;
-        };
-        let min_w = (MIN_WIDTH_LOGICAL * scale).round() as u32;
-        let min_h = (MIN_HEIGHT_LOGICAL * scale).round() as u32;
-        if size.width < min_w || size.height < min_h {
-            if immediate {
-                flush_pending_bounds();
-            }
-            return;
-        }
-        WindowBounds {
-            x: pos.x,
-            y: pos.y,
-            width: size.width,
-            height: size.height,
-            maximized: false,
-        }
     };
-    if *last == Some(next) {
-        if immediate {
-            flush_pending_bounds();
-        }
-        return;
-    }
     *last = Some(next);
     if immediate {
-        let (lock, _) = pending_save();
-        let mut state = lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-        state.deadline = None;
-        state.bounds = None;
-        drop(state);
+        let _io = SAVE_IO.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        {
+            let (lock, _) = pending_save();
+            let mut state = lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+            state.deadline = None;
+            state.bounds = None;
+        }
         if let Some(path) = bounds_path() {
             save_bounds_to(&path, &next);
         }

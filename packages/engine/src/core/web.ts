@@ -115,11 +115,18 @@ export class WebAccess {
   }
 }
 
+/** Whether an Origin header, when present, matches this request's Host (case-insensitive). */
+export function sameOriginHeader(request: IncomingMessage): boolean {
+  const origin = request.headers.origin;
+  if (!origin) return true;
+  const host = request.headers.host;
+  return Boolean(host && origin.toLowerCase() === `http://${host.toLowerCase()}`);
+}
+
 /** The rules for a browser signed in by cookie, beyond the cookie itself. */
 export function browserMayAsk(request: IncomingMessage): boolean {
   // Same-origin only: an Origin, when sent, must be the address the page came from.
-  const origin = request.headers.origin;
-  if (origin && origin !== `http://${request.headers.host}`) return false;
+  if (!sameOriginHeader(request)) return false;
   // Changes need the header: a cross-site page can't send it without a CORS preflight the engine never approves.
   // Reads may come from <img>, which can't send it.
   return request.method === "GET" || request.headers[WEB_HEADER] === "1";
@@ -223,7 +230,7 @@ export function openBrowser(url: string): boolean {
     process.platform === "darwin"
       ? ["open", target]
       : process.platform === "win32"
-        ? ["rundll32.exe", "url.dll,FileProtocolHandler", target]
+        ? [path.join(process.env.SystemRoot ?? "C:\\Windows", "System32", "rundll32.exe"), "url.dll,FileProtocolHandler", target]
         : ["xdg-open", target];
   try {
     spawn(command!, args, { stdio: "ignore", detached: true, ...(process.platform === "win32" ? { windowsHide: true } : {}) })

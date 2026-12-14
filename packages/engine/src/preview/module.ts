@@ -204,7 +204,7 @@ export class Previews {
       this.#onRequest();
       // Web games (static or built via package.json) talk to the page showing them (bridge.ts); plugin builds and examples don't.
       const isStatic = this.#static.has(root);
-      const bridge = !isStatic && !this.#noBridge.has(root);
+      const bridge = !this.#noBridge.has(root);
       const pathname = (request.url ?? "/").split("?")[0];
       if (bridge && pathname === BRIDGE_PATH) {
         response.writeHead(200, { "content-type": "text/javascript; charset=utf-8", "cache-control": "no-store" });
@@ -218,6 +218,7 @@ export class Previews {
         request,
       }).catch(() => response.destroy());
     });
+    let host = address;
     let port: number;
     if (address === "localhost") {
       try {
@@ -225,12 +226,13 @@ export class Previews {
       } catch (cause) {
         const code = (cause as NodeJS.ErrnoException).code;
         if (code !== "EADDRNOTAVAIL" && code !== "EAFNOSUPPORT" && code !== "ENOTFOUND") throw cause;
-        port = await listenHttp(server, "127.0.0.1");
+        host = "127.0.0.1";
+        port = await listenHttp(server, host);
       }
     } else {
       port = await listenHttp(server, address);
     }
-    return { server, url: `http://${address}:${port}/` };
+    return { server, url: `http://${host}:${port}/` };
   }
 
   /** On the network, only paired devices, and only at this address (not another name resolving here). */

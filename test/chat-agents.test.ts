@@ -227,6 +227,16 @@ async function sendAndAsk(text: string, kind: "confirm" | "questions" = "confirm
   throw new Error("No question came");
 }
 
+/** Polls until the active chat exists and its turn is working, returning its id. */
+async function waitWorkingChat(): Promise<string> {
+  for (let tries = 0; tries < 500; tries++) {
+    const active = ((await client.run("chats")).data as { chats: ChatSummary[] }).chats[0];
+    if (active?.status === "working") return active.id;
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+  throw new Error("Chat never became working");
+}
+
 describe.each(AGENTS)("$title", (agent) => {
   async function start(command = [process.execPath, path.join(root, "test/fixtures", agent.fake)]) {
     const drivers: Record<string, AgentDriver> = { [agent.name]: agent.driver(command) };
@@ -728,7 +738,11 @@ describe.each(AGENTS)("$title", (agent) => {
     try {
       const turn = await client.call("chat_send", { text: "slow please" }, { wait: 0 });
       for (let tries = 0; tries < 500; tries++) {
-        if (texts(((await client.run("chat_show")).data as { items: ChatItem[] }).items).some((text) => text.startsWith("agent:"))) break;
+        const shown = await client.run("chat_show").catch((cause: { body?: { code?: string } }) => {
+          if (cause.body?.code === "not_found") return { data: { items: [] } };
+          throw cause;
+        });
+        if (texts((shown.data as { items: ChatItem[] }).items).some((text) => text.startsWith("agent:"))) break;
         await new Promise((resolve) => setTimeout(resolve, 20));
       }
       const queued = await client.call("chat_send", { text: "also this" }, { wait: 0 });
@@ -777,10 +791,7 @@ describe.each(AGENTS)("$title", (agent) => {
   test("always answers the same entry's other open questions too", async () => {
     // An agent starts several generations at once (H9): each asks, and one "always" covers them all.
     const turn = await client.call("chat_send", { text: "slow" }, { wait: 0 });
-    // The chat is listed once the job has started it.
-    let chats: ChatSummary[] = [];
-    for (let tries = 0; tries < 500 && !chats.length; tries++) chats = ((await client.run("chats")).data as { chats: ChatSummary[] }).chats;
-    const { id } = chats[0]!;
+    const id = await waitWorkingChat();
     const spend = (ms = 10) =>
       fetch(`${engine.url}/v1/call/test_slow`, {
         method: "POST",
@@ -822,7 +833,7 @@ describe.each(AGENTS)("$title", (agent) => {
 
     // Publishing still asks.
     const turn = await client.call("chat_send", { text: "slow" }, { wait: 0 });
-    const { id } = ((await client.run("chats")).data as { chats: ChatSummary[] }).chats[0]!;
+    const id = await waitWorkingChat();
     const published = fetch(`${engine.url}/v1/call/test_publish`, {
       method: "POST",
       headers: { authorization: `Bearer ${engine.token}`, "content-type": "application/json", "x-omg-cwd": encodeURIComponent(project), "x-omg-chat": id },
