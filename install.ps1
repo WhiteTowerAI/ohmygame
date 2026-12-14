@@ -25,7 +25,7 @@ $Mirror = "https://updates.ohmygame.ai/desktop/omg/latest"
 $GitHub = "https://github.com/WhiteTowerAI/ohmygame/releases/latest/download"
 $LocalBundle = -not $env:OMG_DOWNLOAD_URL -and $PSScriptRoot -and (Test-Path (Join-Path $PSScriptRoot "omg-win32-*.tar.gz"))
 $Download = if ($env:OMG_DOWNLOAD_URL) { $env:OMG_DOWNLOAD_URL } elseif ($LocalBundle) { $PSScriptRoot } else { $Mirror }
-$Sources = if (-not $env:OMG_DOWNLOAD_URL -and -not $LocalBundle) { @($Mirror, $GitHub) } else { @($Download) }
+[string[]]$Sources = if (-not $env:OMG_DOWNLOAD_URL -and -not $LocalBundle) { @($Mirror, $GitHub) } else { @($Download) }
 $Data = if ($env:OMG_INSTALL_DIR) { $env:OMG_INSTALL_DIR } else { Join-Path $env:LOCALAPPDATA "omg" }
 $Data = [IO.Path]::GetFullPath($ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Data))
 if ($Data -eq [IO.Path]::GetPathRoot($Data)) { throw "OMG_INSTALL_DIR must name a folder under the drive root." }
@@ -86,7 +86,7 @@ if ($Uninstall) {
 
 # Windows ARM64 runs x64 binaries under emulation when no native arm64 package is published.
 $isArm64 = $env:PROCESSOR_ARCHITECTURE -eq "ARM64" -or $env:PROCESSOR_ARCHITEW6432 -eq "ARM64"
-$arches = if ($isArm64) { @("arm64", "x64") } else { @("x64") }
+[string[]]$arches = if ($isArm64) { @("arm64", "x64") } else { @("x64") }
 $work = Join-Path ([IO.Path]::GetTempPath()) ("omg-install." + [Guid]::NewGuid().ToString("N").Substring(0, 8))
 New-Item -ItemType Directory $work | Out-Null
 try {

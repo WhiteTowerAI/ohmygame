@@ -691,9 +691,15 @@ describe("reliability and boundary hardening", () => {
         const results = await Promise.all([waitOutcome(a), waitOutcome(b)]);
         expect(results.filter((r) => r.started)).toHaveLength(1);
         expect(results.filter((r) => !r.started && r.code === 3)).toHaveLength(1);
+        // Stop the winning engine cleanly via the catalog (Windows kill("SIGTERM") is TerminateProcess and skips shutdown).
+        await (await connectLocal({ home: raceHome })).run("engine_stop", {});
+        await Promise.all([
+          new Promise<void>((resolve) => (a.exitCode !== null || a.signalCode !== null ? resolve() : a.once("exit", () => resolve()))),
+          new Promise<void>((resolve) => (b.exitCode !== null || b.signalCode !== null ? resolve() : b.once("exit", () => resolve()))),
+        ]);
       } finally {
-        a.kill("SIGTERM");
-        b.kill("SIGTERM");
+        if (a.exitCode === null && a.signalCode === null) a.kill();
+        if (b.exitCode === null && b.signalCode === null) b.kill();
         await Promise.all([
           new Promise<void>((resolve) => (a.exitCode !== null || a.signalCode !== null ? resolve() : a.once("exit", () => resolve()))),
           new Promise<void>((resolve) => (b.exitCode !== null || b.signalCode !== null ? resolve() : b.once("exit", () => resolve()))),
