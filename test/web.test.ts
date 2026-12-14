@@ -1,5 +1,6 @@
 // The engine as a web server: the app, browser sign-in, and GET /v1/files.
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { request as httpRequest } from "node:http";
 import { createServer } from "node:net";
 import os from "node:os";
 import path from "node:path";
@@ -10,6 +11,7 @@ import { zipFiles } from "../apps/web/src/zip.ts";
 import { EngineClient } from "../packages/client/src/index.ts";
 import { saveCheckpoint, snapshot } from "../packages/engine/src/chat/checkpoints.ts";
 import { streamFile } from "../packages/engine/src/core/files.ts";
+import { openBrowser } from "../packages/engine/src/core/web.ts";
 import { projectModule, startEngine, type RunningEngine } from "../packages/engine/src/index.ts";
 import { findWebKit, launchBrowser } from "../packages/engine/src/preview/browser.ts";
 
@@ -43,7 +45,7 @@ async function signIn(): Promise<string> {
   const response = await fetch(`${engine.url}/v1/login`, { method: "POST", body: JSON.stringify({ code }) });
   expect(response.status).toBe(200);
   const cookie = response.headers.get("set-cookie")!;
-  expect(cookie).toMatch(/^omg_session=[\w-]+; HttpOnly; SameSite=Strict; Path=\/$/);
+  expect(cookie).toMatch(/^omg_session=[\w-]+; HttpOnly; SameSite=Strict; Path=\/; Max-Age=2592000$/);
   return cookie.split(";")[0]!;
 }
 
@@ -84,14 +86,33 @@ describe("web UI", () => {
     }
   });
 
-  test("a one-time code becomes a cookie that works once", async () => {
+  test("a one-time code becomes a cookie that works once, and rejects cross-origin POST or non-loopback Host", async () => {
     const { data } = await tokenClient().run("web_open", { browser: false });
     const code = new URL((data as { url: string }).url).hash.slice(1);
-    const first = await fetch(`${engine.url}/v1/login`, { method: "POST", body: JSON.stringify({ code }) });
+    const crossOrigin = await fetch(`${engine.url}/v1/login`, { method: "POST", headers: { origin: "https://evil.example" }, body: JSON.stringify({ code }) });
+    expect(crossOrigin.status).toBe(401);
+    // Rejecting cross-origin must not burn the valid code.
+    const first = await fetch(`${engine.url}/v1/login`, { method: "POST", headers: { origin: engine.url }, body: JSON.stringify({ code }) });
     expect(first.status).toBe(200);
     const again = await fetch(`${engine.url}/v1/login`, { method: "POST", body: JSON.stringify({ code }) });
     expect(again.status).toBe(401);
     expect(((await again.json()) as { error: { message: string } }).error.message).toContain("omg open");
+    // DNS rebinding against the loopback listener is refused.
+    const rebound = await new Promise<number>((resolve, reject) => {
+      const req = httpRequest(`${engine.url}/v1/health`, { agent: false, headers: { host: "evil.example:4399" } }, (res) => {
+        res.resume();
+        res.on("end", () => resolve(res.statusCode ?? 0));
+      });
+      req.on("error", reject);
+      req.end();
+    });
+    expect(rebound).toBe(404);
+  });
+
+  test("openBrowser rejects non-http(s) URLs and malformed input", () => {
+    for (const bad of ["file:///etc/passwd", "javascript:alert(1)", "smb://host/share", "ms-msdt:/id", "data:text/html,hi", "mailto:test@example.com", "not a url"]) {
+      expect(openBrowser(bad)).toBe(false);
+    }
   });
 
   test("a page left open finds the engine again after it restarts: same port, same cookie", async () => {

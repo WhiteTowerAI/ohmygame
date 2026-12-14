@@ -219,8 +219,7 @@ mod mac {
     }
 
     fn say(en: &'static str, cn: &'static str) -> &'static str {
-        static CHINESE: OnceLock<bool> = OnceLock::new();
-        if *CHINESE.get_or_init(crate::chinese) {
+        if crate::chinese() {
             cn
         } else {
             en

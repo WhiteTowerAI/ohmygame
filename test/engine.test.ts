@@ -11,11 +11,14 @@ import { connectLocal } from "../packages/client/src/node.ts";
 import type { CallResponse, Catalog, Endpoint, EngineEvent } from "../packages/protocol/src/index.ts";
 import { packageName } from "../packages/engine/src/update/module.ts";
 import { EventLog } from "../packages/engine/src/core/events.ts";
+import { redact } from "../packages/engine/src/core/doctor.ts";
 import { Jobs, KEEP_FINISHED } from "../packages/engine/src/core/jobs.ts";
 import { netFetch } from "../packages/engine/src/core/network.ts";
 import { execProgram, mergePath, onPath, parseShellPath, parseWindowsPath, refreshUserPath } from "../packages/engine/src/core/process.ts";
+import { Secret } from "../packages/engine/src/core/secrets.ts";
 import { ENGINE_VERSION } from "../packages/engine/src/core/version.ts";
 import { editedSince } from "../packages/engine/src/core/watch.ts";
+import { unzip } from "../packages/engine/src/core/zip.ts";
 import { findProgram } from "../packages/engine/src/chat/driver.ts";
 import { fakeProxy } from "./fakes.ts";
 
@@ -404,9 +407,12 @@ describe("program lookup", () => {
     expect(parseShellPath("no markers here", marker)).toEqual([]);
     expect(parseShellPath(`${marker}/only/one/marker`, marker)).toEqual([]);
 
-    // macOS/Linux GUI launch (bare system PATH): discovered user PATH goes first so Homebrew/fnm/nvm win.
+    // macOS/Linux GUI launch (bare system PATH, including /usr/local/bin): discovered user PATH goes first so Homebrew/fnm/nvm win.
     expect(mergePath("/usr/bin:/bin:/usr/sbin:/sbin", ["/opt/homebrew/bin", "/Users/a/.fnm/bin", "/usr/bin"], "darwin")).toBe(
       "/opt/homebrew/bin:/Users/a/.fnm/bin:/usr/bin:/bin:/usr/sbin:/sbin",
+    );
+    expect(mergePath("/usr/local/bin:/usr/local/sbin:/usr/bin:/bin", ["/opt/homebrew/bin", "/usr/bin"], "darwin")).toBe(
+      "/opt/homebrew/bin:/usr/bin:/usr/local/bin:/usr/local/sbin:/bin",
     );
     // Terminal launch: active process PATH stays first so e.g. `nvm use` wins.
     expect(mergePath("/Users/a/.nvm/v20/bin:/usr/bin", ["/opt/homebrew/bin", "/Users/a/.nvm/v22/bin", "/usr/bin"], "darwin")).toBe(
@@ -594,6 +600,57 @@ describe("reliability and boundary hardening", () => {
       await recovered.close();
     } finally {
       rmSync(badHome, { recursive: true, force: true, maxRetries: 20 });
+    }
+  });
+
+  test("doctor redact strips URL userinfo, provider/GitHub tokens, and configured proxy passwords in bundles", async () => {
+    const sample = [
+      "proxy http://pat:s3cr3tPass@proxy.example:8080/ok",
+      "ssh://git@github.com/org/repo.git",
+      "google AIzaSyD1234567890abcdefghij1234567890",
+      "ghp_1234567890abcdefghijklmnopqrstuvwxyz",
+      "gho_1234567890abcdefghijklmnopqrstuvwxyz",
+      "github_pat_11ABCDEFG0123456789_abcdefghijklmnop",
+      "gsk_1234567890abcdef1234567890",
+      "xai-1234567890abcdef1234567890",
+      "r8_1234567890abcdef1234567890",
+    ].join("\n");
+    const clean = redact(sample);
+    expect(clean).toContain("proxy http://pat:[removed]@proxy.example:8080/ok");
+    expect(clean).toContain("ssh://git@github.com/org/repo.git");
+    for (const leaked of ["s3cr3tPass", "AIzaSyD", "ghp_", "gho_", "github_pat_", "gsk_", "xai-", "r8_"]) {
+      expect(clean).not.toContain(leaked);
+    }
+
+    // Doctor bundle also redacts a standalone occurrence of the configured network.proxy password.
+    await call("config_set", { key: "network.proxy", value: "http://pat:hunter2@127.0.0.1:8888" });
+    writeFileSync(path.join(home, "run/engine.log"), "proxy auth failed for hunter2\n", { flag: "a" });
+    try {
+      const bundle = path.join(home, "diag.zip");
+      expect((await call("doctor", { bundle })).status).toBe(200);
+      const out = path.join(home, "diag-out");
+      await unzip(readFileSync(bundle), out, { maxFiles: 10, maxBytes: 10_000_000 });
+      const log = readFileSync(path.join(out, "engine.log"), "utf8");
+      expect(log).toContain("proxy auth failed for [removed]");
+      expect(log).not.toContain("hunter2");
+    } finally {
+      await call("config_unset", { key: "network.proxy" });
+    }
+  });
+
+  test("Secret file store creates missing parent directories safely", () => {
+    const previous = process.env.OMG_KEYCHAIN;
+    process.env.OMG_KEYCHAIN = "file";
+    try {
+      const nestedHome = path.join(home, "nested", "secret-home");
+      const secret = new Secret(nestedHome, "token.txt");
+      secret.write("top-secret-value");
+      expect(secret.read()).toBe("top-secret-value");
+      secret.delete();
+      expect(secret.read()).toBeUndefined();
+    } finally {
+      if (previous === undefined) delete process.env.OMG_KEYCHAIN;
+      else process.env.OMG_KEYCHAIN = previous;
     }
   });
 });

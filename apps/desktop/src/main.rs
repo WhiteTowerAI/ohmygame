@@ -18,8 +18,8 @@ mod window_state;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::Mutex;
-use std::sync::atomic::{AtomicU8, AtomicU32, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicUsize, Ordering};
+use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 
 use tauri::image::Image;
@@ -31,6 +31,8 @@ use tauri::{AppHandle, Manager, Theme, Url, UserAttentionType, WebviewUrl, Webvi
 const MAIN: &str = "main";
 static WINDOWS: AtomicUsize = AtomicUsize::new(0);
 static ENGINE_ORIGIN: Mutex<Option<Url>> = Mutex::new(None);
+static PENDING_NAVIGATE: Mutex<Option<&'static str>> = Mutex::new(None);
+static MAIN_LOADED: AtomicBool = AtomicBool::new(false);
 
 pub(crate) fn require_page(webview: &tauri::Webview) -> Result<(), String> {
     let label = webview.label();
@@ -117,7 +119,18 @@ fn sign_in_address() -> Result<Url, String> {
     Ok(url)
 }
 
+/// External schemes allowed to be handed off to the OS default handler.
+pub(crate) fn is_allowed_external_url(url: &Url) -> bool {
+    matches!(url.scheme(), "http" | "https" | "mailto")
+}
+
 fn open_in_browser(url: &str) {
+    let Ok(parsed) = Url::parse(url) else {
+        return;
+    };
+    if !is_allowed_external_url(&parsed) {
+        return;
+    }
     let opener = if cfg!(target_os = "macos") {
         "open"
     } else if cfg!(windows) {
@@ -125,7 +138,7 @@ fn open_in_browser(url: &str) {
     } else {
         "xdg-open"
     };
-    let _ = Command::new(opener).arg(url).spawn();
+    let _ = Command::new(opener).arg(parsed.as_str()).spawn();
 }
 
 /// Relaunches this macOS `.app` bundle after the engine has replaced it in place.
@@ -699,6 +712,56 @@ fn same_origin(a: &Url, b: &Url) -> bool {
     a.scheme() == b.scheme() && a.host_str() == b.host_str() && a.port_or_known_default() == b.port_or_known_default()
 }
 
+/// Whether a navigation inside a page window stays in-place: the main frame is locked to the engine's own origin
+/// (plus internal `about`/`blob`/`data` documents), while subframes may also load loopback previews and community games.
+fn page_navigation_stays(url: &Url, engine: &Url, main_frame: bool) -> bool {
+    same_origin(url, engine)
+        || matches!(url.scheme(), "about" | "blob" | "data")
+        || (!main_frame && (loopback(url) || community_game(url)))
+}
+
+fn take_pending_navigate() -> Option<&'static str> {
+    PENDING_NAVIGATE.lock().ok().and_then(|mut guard| guard.take())
+}
+
+fn queue_pending_navigate(route: &'static str) {
+    if let Ok(mut guard) = PENDING_NAVIGATE.lock() {
+        *guard = Some(route);
+    }
+}
+
+fn navigate_page(page: &tauri::Webview, route: &str) {
+    let quoted = serde_json::to_string(route).unwrap_or_else(|_| "\"/\"".to_owned());
+    let _ = page.eval(format!(
+        "(() => {{ const to = {quoted}; if (location.pathname === '/login') {{ const u = new URL(location.href); u.searchParams.set('then', to); history.replaceState(null, '', u.pathname + u.search + u.hash); }} else {{ dispatchEvent(new CustomEvent('omg-navigate', {{ detail: to }})); }} }})()"
+    ));
+}
+
+fn navigate_or_queue(app: &AppHandle, route: &'static str) {
+    let windows = app.windows();
+    let focused = windows
+        .values()
+        .find(|window| window.is_focused().unwrap_or(false))
+        .filter(|window| window.label() == MAIN || window.label().starts_with("page-"));
+    if let Some(window) = focused {
+        if window.label() != MAIN || MAIN_LOADED.load(Ordering::Relaxed) {
+            if let Some(page) = app.get_webview(window.label()) {
+                navigate_page(&page, route);
+                return;
+            }
+        }
+    }
+    if app.get_window(MAIN).is_some() && MAIN_LOADED.load(Ordering::Relaxed) {
+        show(app);
+        if let Some(page) = app.get_webview(MAIN) {
+            navigate_page(&page, route);
+            return;
+        }
+    }
+    queue_pending_navigate(route);
+    show(app);
+}
+
 /// Shows the main window, making it (and starting the engine) when there is none.
 fn show(app: &AppHandle) {
     // A window with a game child is no longer a WebviewWindow in Tauri's lookup.
@@ -723,12 +786,17 @@ fn show(app: &AppHandle) {
 }
 
 fn make_main(app: &AppHandle, address: Result<Url, String>) -> tauri::Result<()> {
+    MAIN_LOADED.store(false, Ordering::Relaxed);
     let (url, engine) = match address {
         Ok(mut url) => {
             if cfg!(windows) && smoke() && std::env::var_os("OMG_DESKTOP_SMOKE_TRAY").is_some() {
                 url.set_path("/v1/health");
                 url.set_query(None);
                 url.set_fragment(None);
+            } else if url.path() == "/login" && !url.query_pairs().any(|(key, _)| key == "then") {
+                if let Some(route) = take_pending_navigate() {
+                    url.query_pairs_mut().append_pair("then", route);
+                }
             }
             (WebviewUrl::External(url.clone()), Some(url))
         }
@@ -763,7 +831,9 @@ fn make_main(app: &AppHandle, address: Result<Url, String>) -> tauri::Result<()>
     window.on_window_event(move |event| match event {
         WindowEvent::CloseRequested { api, .. } => {
             if let Ok(mut guard) = last_bounds.lock() {
-                window_state::record_window_bounds(&tracked, &mut guard, smoke());
+                window_state::record_window_bounds(&tracked, &mut guard, smoke(), true);
+            } else {
+                window_state::flush_pending_bounds();
             }
             api.prevent_close();
             let _ = tracked.hide();
@@ -771,10 +841,11 @@ fn make_main(app: &AppHandle, address: Result<Url, String>) -> tauri::Result<()>
         }
         WindowEvent::Moved(_) | WindowEvent::Resized(_) => {
             if let Ok(mut guard) = last_bounds.lock() {
-                window_state::record_window_bounds(&tracked, &mut guard, smoke());
+                window_state::record_window_bounds(&tracked, &mut guard, smoke(), false);
             }
         }
         WindowEvent::Destroyed => {
+            MAIN_LOADED.store(false, Ordering::Relaxed);
             update_webview_badge(tracked.app_handle(), tracked.label(), None);
         }
         _ => {}
@@ -802,12 +873,13 @@ fn page_window<'a>(app: &'a AppHandle, label: &str, url: WebviewUrl, engine: Opt
                 show(&retry);
                 return false;
             }
-            // Every frame's navigations come here, not only the window's: the game's preview is a frame on another of
-            // this computer's ports, a plugin's panel a srcdoc frame, a community game a frame from the cloud. Those
-            // stay; anything else (a link to a website) opens in the browser.
+            // Every frame's navigations come here, not only the window's: the main frame stays locked to the engine's
+            // own origin, while subframes may load loopback previews, srcdoc plugin panels, and community games.
             match &navigation_engine {
-                Some(engine) if !same_origin(url, engine) && !matches!(url.scheme(), "about" | "blob" | "data") && !loopback(url) && !community_game(url) => {
-                    open_in_browser(url.as_str());
+                Some(engine) if !page_navigation_stays(url, engine, webkit::main_frame()) => {
+                    if is_allowed_external_url(url) {
+                        open_in_browser(url.as_str());
+                    }
                     false
                 }
                 _ => true,
@@ -852,18 +924,29 @@ fn page_window<'a>(app: &'a AppHandle, label: &str, url: WebviewUrl, engine: Opt
                 }
             }
             _ => {
-                open_in_browser(url.as_str());
+                if is_allowed_external_url(&url) {
+                    open_in_browser(url.as_str());
+                }
                 NewWindowResponse::Deny
             }
         })
         .on_page_load(move |window, payload| {
             // A page loading anew starts without a game: the one the last page placed goes.
             if matches!(payload.event(), PageLoadEvent::Started) {
+                if window.label() == MAIN {
+                    MAIN_LOADED.store(false, Ordering::Relaxed);
+                }
                 game_view::remove(window.app_handle(), &format!("{}{}", game_view::GAME, window.label()));
             }
             if matches!(payload.event(), PageLoadEvent::Finished) {
                 // The page tells the shell its appearance once it knows the shell is there (appearance.ts).
                 let _ = window.eval("document.documentElement.dataset.shell = 'desktop'; dispatchEvent(new Event('omg-shell'));");
+                if window.label() == MAIN {
+                    MAIN_LOADED.store(true, Ordering::Relaxed);
+                    if let Some(route) = take_pending_navigate() {
+                        navigate_page(window.as_ref(), route);
+                    }
+                }
             }
             if smoke() && matches!(payload.event(), PageLoadEvent::Finished) {
                 #[cfg(windows)]
@@ -1020,34 +1103,50 @@ static ZOOM: AtomicU32 = AtomicU32::new(100);
 const ZOOMS: [u32; 13] = [50, 67, 75, 80, 90, 100, 110, 125, 150, 175, 200, 250, 300];
 
 /// Chinese when the system's first language is: the menu is the system's, so it follows the system, as OhMyGame's did.
-#[cfg(windows)]
-fn chinese() -> bool {
-    #[link(name = "kernel32")]
-    extern "system" {
-        fn GetUserDefaultUILanguage() -> u16;
+fn detect_chinese() -> bool {
+    #[cfg(windows)]
+    {
+        #[link(name = "kernel32")]
+        extern "system" {
+            fn GetUserDefaultUILanguage() -> u16;
+        }
+        const LANG_CHINESE: u16 = 0x04;
+        // SAFETY: takes nothing and only reads the user's setting.
+        (unsafe { GetUserDefaultUILanguage() } & 0x3ff) == LANG_CHINESE
     }
-    const LANG_CHINESE: u16 = 0x04;
-    // SAFETY: takes nothing and only reads the user's setting.
-    (unsafe { GetUserDefaultUILanguage() } & 0x3ff) == LANG_CHINESE
+    #[cfg(not(windows))]
+    {
+        Command::new("defaults")
+            .args(["read", "-g", "AppleLanguages"])
+            .output()
+            .is_ok_and(|output| String::from_utf8_lossy(&output.stdout).split('"').nth(1).is_some_and(|first| first.starts_with("zh")))
+    }
 }
 
-#[cfg(not(windows))]
 fn chinese() -> bool {
-    Command::new("defaults")
-        .args(["read", "-g", "AppleLanguages"])
-        .output()
-        .is_ok_and(|output| String::from_utf8_lossy(&output.stdout).split('"').nth(1).is_some_and(|first| first.starts_with("zh")))
+    static CHINESE: OnceLock<bool> = OnceLock::new();
+    *CHINESE.get_or_init(detect_chinese)
 }
 
 /// OhMyGame's application menu: the usual App, File, Edit and Window, and View with Reload (⌘R), the developer
-/// tools, zoom and full screen. On Windows, in the window: File with Quit, and View; the page edits text as it is.
+/// tools, zoom and full screen. On Windows, in the window: File with Settings, Close Window and Quit, and View; the page edits text as it is.
 fn app_menu(app: &AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
     let zh = chinese();
     let say = |en: &'static str, cn: &'static str| if zh { cn } else { en };
     let item = |id: &str, en: &'static str, cn: &'static str, keys: &str| MenuItem::with_id(app, id, say(en, cn), true, Some(keys));
     let separator = || PredefinedMenuItem::separator(app);
     if !cfg!(target_os = "macos") {
-        let file = Submenu::with_items(app, say("&File", "文件(&F)"), true, &[&item("quit", "Quit OhMyGame", "退出 OhMyGame", "Ctrl+Q")?])?;
+        let file = Submenu::with_items(
+            app,
+            say("&File", "文件(&F)"),
+            true,
+            &[
+                &item("settings", "Settings…", "设置…", "Ctrl+,")?,
+                &separator()?,
+                &item("close-window", "Close Window", "关闭窗口", "Ctrl+W")?,
+                &item("quit", "Quit OhMyGame", "退出 OhMyGame", "Ctrl+Q")?,
+            ],
+        )?;
         let view = Submenu::with_items(
             app,
             say("&View", "显示(&V)"),
@@ -1153,10 +1252,12 @@ fn force_reload(webview: &tauri::Webview) {
 /// What the App, Edit and View menus' own items do, to the window in front (or the main one).
 /// Resolves via `app.windows()` + `app.get_webview(label)` so windows hosting a native game child webview are found too.
 fn on_app_menu(app: &AppHandle, event: MenuEvent) {
-    #[cfg(target_os = "macos")]
     match event.id().as_ref() {
+        #[cfg(target_os = "macos")]
         "install-cli" => return mac_install::install_cli(app),
-        "check-updates" => show(app),
+        "settings" => return navigate_or_queue(app, "/settings"),
+        "check-updates" => return navigate_or_queue(app, "/settings/about?check=1"),
+        "quit" => return app.exit(0),
         _ => {}
     }
     let windows = app.windows();
@@ -1166,15 +1267,8 @@ fn on_app_menu(app: &AppHandle, event: MenuEvent) {
     let page = app.get_webview(window.label());
     let now = ZOOM.load(Ordering::Relaxed);
     match event.id().as_ref() {
-        "settings" => {
-            if let Some(page) = page {
-                let _ = page.eval("dispatchEvent(new CustomEvent('omg-navigate', { detail: '/settings' }))");
-            }
-        }
-        "check-updates" => {
-            if let Some(page) = page {
-                let _ = page.eval("dispatchEvent(new CustomEvent('omg-navigate', { detail: '/settings/about?check=1' }))");
-            }
+        "close-window" => {
+            let _ = window.close();
         }
         "reload" => {
             if let Some(page) = page {
@@ -1195,7 +1289,6 @@ fn on_app_menu(app: &AppHandle, event: MenuEvent) {
                 }
             }
         }
-        "quit" => app.exit(0),
         // `omg-edit` lets the page undo its own changes; one it doesn't take is the focused text field's.
         "undo" | "redo" => {
             if let Some(page) = page {
@@ -1347,6 +1440,12 @@ fn main() {
         .setup(|app| {
             #[cfg(windows)]
             clear_denied_loopback_notifications();
+            let icon = window_state::initial_app_icon();
+            APP_ICON.store(icon, Ordering::Relaxed);
+            #[cfg(target_os = "macos")]
+            if icon == 1 {
+                set_macos_dock_icon(icon_bytes(icon));
+            }
             game_view::keep_pointer();
             game_view::watch_escape(app.handle().clone());
             tray(app.handle())?;
@@ -1355,13 +1454,16 @@ fn main() {
         })
         .build(context)
         .expect("the desktop shell could not start");
-    app.run(|_app, _event| {
-        // Clicking the Dock icon brings the window back; after an in-place macOS bundle update, reopen the new app.
+    app.run(|_app, event| {
         #[cfg(target_os = "macos")]
-        match _event {
-            tauri::RunEvent::Reopen { .. } => show(_app),
-            tauri::RunEvent::Exit => mac_install::restart_on_exit(_app),
-            _ => {}
+        if let tauri::RunEvent::Reopen { .. } = event {
+            show(_app);
+            return;
+        }
+        if let tauri::RunEvent::Exit = event {
+            window_state::flush_pending_bounds();
+            #[cfg(target_os = "macos")]
+            mac_install::restart_on_exit(_app);
         }
     });
 }
@@ -1412,5 +1514,33 @@ mod tests {
             .output()
             .expect("powershell.exe should run");
         assert!(output.status.success(), "Add-Type failed: {}", String::from_utf8_lossy(&output.stderr));
+    }
+
+    #[test]
+    fn allowed_external_url_only_permits_http_https_and_mailto() {
+        for allowed in ["http://example.com", "https://ohmygame.ai/docs?a=1&b=2", "mailto:support@ohmygame.ai"] {
+            assert!(is_allowed_external_url(&Url::parse(allowed).unwrap()), "expected allowed: {allowed}");
+        }
+        for blocked in ["file:///etc/passwd", "smb://host/share", "ms-msdt:/id", "javascript:alert(1)", "about:blank", "data:text/html,hi"] {
+            assert!(!is_allowed_external_url(&Url::parse(blocked).unwrap()), "expected blocked: {blocked}");
+        }
+    }
+
+    #[test]
+    fn page_navigation_locks_main_frame_to_engine_origin_while_allowing_subframe_previews() {
+        let engine = Url::parse("http://127.0.0.1:4399/").unwrap();
+        let engine_page = Url::parse("http://127.0.0.1:4399/settings").unwrap();
+        let preview = Url::parse("http://127.0.0.1:51234/").unwrap();
+        let community = Url::parse("https://demo.ohmygame.zone/index.html").unwrap();
+        let external = Url::parse("https://example.com/").unwrap();
+
+        assert!(page_navigation_stays(&engine_page, &engine, true));
+        assert!(!page_navigation_stays(&preview, &engine, true));
+        assert!(!page_navigation_stays(&community, &engine, true));
+        assert!(!page_navigation_stays(&external, &engine, true));
+
+        assert!(page_navigation_stays(&preview, &engine, false));
+        assert!(page_navigation_stays(&community, &engine, false));
+        assert!(!page_navigation_stays(&external, &engine, false));
     }
 }

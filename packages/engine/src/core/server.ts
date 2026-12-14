@@ -90,8 +90,9 @@ export function createEngineServer(options: ServerOptions): Server {
   async function handle(request: IncomingMessage, response: ServerResponse): Promise<void> {
     const url = new URL(request.url ?? "/", "http://engine");
     const parts = url.pathname.split("/").filter(Boolean);
-    // On the network, only the address phones were given: a page on another name that resolves here (DNS rebinding) gets nothing.
-    if (options.lan && request.headers.host !== options.lan.host) return fail(response, new EngineError("not_found", "Unknown host"));
+    // Only known hosts: a page on another name that resolves here (DNS rebinding) gets nothing.
+    if (options.lan ? request.headers.host !== options.lan.host : !isLoopbackHost(request.headers.host))
+      return fail(response, new EngineError("not_found", "Unknown host"));
     if (parts[0] === "gateway" && options.gateway) {
       // A model's answer can stream for minutes: the engine isn't idle meanwhile.
       const busy = setInterval(() => options.onActivity?.(), HEARTBEAT_MS);
@@ -108,6 +109,7 @@ export function createEngineServer(options: ServerOptions): Server {
     if (request.method === "GET" && parts[1] === "health" && parts.length === 2)
       return send(response, 200, { ok: true, protocolVersion: PROTOCOL_VERSION, pid: process.pid });
     if (request.method === "POST" && parts[1] === "login" && parts.length === 2 && options.web) {
+      if (!sameOriginHeader(request)) return fail(response, new EngineError("unauthorized", "Cross-origin sign-in is not allowed."));
       const { code } = (await readJsonBody(request)) as { code?: unknown };
       const session = typeof code === "string" ? options.web.redeem(code) : undefined;
       if (!session) return fail(response, new EngineError("unauthorized", "This sign-in link was used or has expired. Run `omg open` for a new one."));
@@ -115,6 +117,7 @@ export function createEngineServer(options: ServerOptions): Server {
       return send(response, 200, { ok: true });
     }
     if (request.method === "POST" && parts[1] === "pair" && parts.length === 2 && options.lan) {
+      if (!sameOriginHeader(request)) return fail(response, new EngineError("unauthorized", "Cross-origin pairing is not allowed."));
       const { code } = (await readJsonBody(request)) as { code?: unknown };
       if (typeof code !== "string" || !options.lan.codes.redeem(code))
         return fail(response, new EngineError("unauthorized", "This code was used, has expired or is wrong. Run `omg device pair` on the computer for a new one."));
@@ -315,6 +318,17 @@ export function createEngineServer(options: ServerOptions): Server {
 }
 
 const LOADING_WAIT_MS = 30_000;
+
+/** Whether a Host header names this computer (127.0.0.1, localhost, or [::1], with optional port). */
+function isLoopbackHost(host: string | undefined): boolean {
+  return Boolean(host && /^(?:127\.0\.0\.1|localhost|\[::1\])(?::\d+)?$/i.test(host));
+}
+
+/** Whether an Origin header, when present, matches this request's Host. */
+function sameOriginHeader(request: IncomingMessage): boolean {
+  const origin = request.headers.origin;
+  return !origin || origin === `http://${request.headers.host}`;
+}
 
 function waitParameter(url: URL, fallback: number): number {
   const value = url.searchParams.get("wait");

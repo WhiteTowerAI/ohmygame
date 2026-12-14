@@ -3,6 +3,8 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::{Condvar, Mutex, OnceLock};
+use std::time::{Duration, Instant};
 
 use tauri::window::Color;
 use tauri::{AppHandle, PhysicalPosition, PhysicalSize, Theme, WebviewWindow};
@@ -11,6 +13,78 @@ const DEFAULT_WIDTH_LOGICAL: f64 = 1280.0;
 const DEFAULT_HEIGHT_LOGICAL: f64 = 820.0;
 const MIN_WIDTH_LOGICAL: f64 = 720.0;
 const MIN_HEIGHT_LOGICAL: f64 = 480.0;
+const SAVE_DEBOUNCE: Duration = Duration::from_millis(300);
+
+struct PendingSave {
+    bounds: Option<WindowBounds>,
+    deadline: Option<Instant>,
+    worker_started: bool,
+}
+
+fn pending_save() -> &'static (Mutex<PendingSave>, Condvar) {
+    static STATE: OnceLock<(Mutex<PendingSave>, Condvar)> = OnceLock::new();
+    STATE.get_or_init(|| {
+        (
+            Mutex::new(PendingSave {
+                bounds: None,
+                deadline: None,
+                worker_started: false,
+            }),
+            Condvar::new(),
+        )
+    })
+}
+
+fn schedule_save(bounds: WindowBounds) {
+    let (lock, notify) = pending_save();
+    let mut state = lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    state.bounds = Some(bounds);
+    state.deadline = Some(Instant::now() + SAVE_DEBOUNCE);
+    if !state.worker_started {
+        state.worker_started = true;
+        std::thread::spawn(save_worker);
+    }
+    notify.notify_one();
+}
+
+fn save_worker() {
+    let (lock, notify) = pending_save();
+    let mut state = lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    loop {
+        let Some(deadline) = state.deadline else {
+            state = notify.wait(state).unwrap_or_else(|poisoned| poisoned.into_inner());
+            continue;
+        };
+        let now = Instant::now();
+        if now < deadline {
+            let (next, _) = notify
+                .wait_timeout(state, deadline.saturating_duration_since(now))
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            state = next;
+            continue;
+        }
+        state.deadline = None;
+        let bounds = state.bounds.take();
+        drop(state);
+        if let (Some(bounds), Some(path)) = (bounds, bounds_path()) {
+            save_bounds_to(&path, &bounds);
+        }
+        state = lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    }
+}
+
+/// Flushes any pending debounced bounds write to disk synchronously.
+pub fn flush_pending_bounds() {
+    let (lock, _) = pending_save();
+    let pending = {
+        let mut state = lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        state.deadline = None;
+        state.bounds.take()
+    };
+    if let (Some(bounds), Some(path)) = (pending, bounds_path()) {
+        save_bounds_to(&path, &bounds);
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct WorkArea {
@@ -167,8 +241,15 @@ pub fn apply_bounds(window: &WebviewWindow, bounds: &WindowBounds) {
 }
 
 /// Records the main window's current physical normal bounds and maximized state (skipped in fullscreen/minimized/smoke runs).
-pub fn record_window_bounds(window: &WebviewWindow, last: &mut Option<WindowBounds>, smoke: bool) {
-    if smoke || window.is_fullscreen().unwrap_or(false) || window.is_minimized().unwrap_or(false) {
+/// Pass `immediate = false` on high-frequency `Moved`/`Resized` events to debounce disk writes, and `immediate = true` on close.
+pub fn record_window_bounds(window: &WebviewWindow, last: &mut Option<WindowBounds>, smoke: bool, immediate: bool) {
+    if smoke {
+        return;
+    }
+    if window.is_fullscreen().unwrap_or(false) || window.is_minimized().unwrap_or(false) {
+        if immediate {
+            flush_pending_bounds();
+        }
         return;
     }
     let maximized = window.is_maximized().unwrap_or(false);
@@ -176,18 +257,29 @@ pub fn record_window_bounds(window: &WebviewWindow, last: &mut Option<WindowBoun
         // Keep the last normal size/position so unmaximizing after restart restores cleanly.
         let mut kept = match *last {
             Some(existing) => existing,
-            None => return,
+            None => {
+                if immediate {
+                    flush_pending_bounds();
+                }
+                return;
+            }
         };
         kept.maximized = true;
         kept
     } else {
         let scale = window.scale_factor().unwrap_or(1.0).max(0.5);
         let (Ok(pos), Ok(size)) = (window.outer_position(), window.inner_size()) else {
+            if immediate {
+                flush_pending_bounds();
+            }
             return;
         };
         let min_w = (MIN_WIDTH_LOGICAL * scale).round() as u32;
         let min_h = (MIN_HEIGHT_LOGICAL * scale).round() as u32;
         if size.width < min_w || size.height < min_h {
+            if immediate {
+                flush_pending_bounds();
+            }
             return;
         }
         WindowBounds {
@@ -199,11 +291,23 @@ pub fn record_window_bounds(window: &WebviewWindow, last: &mut Option<WindowBoun
         }
     };
     if *last == Some(next) {
+        if immediate {
+            flush_pending_bounds();
+        }
         return;
     }
     *last = Some(next);
-    if let Some(path) = bounds_path() {
-        save_bounds_to(&path, &next);
+    if immediate {
+        let (lock, _) = pending_save();
+        let mut state = lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        state.deadline = None;
+        state.bounds = None;
+        drop(state);
+        if let Some(path) = bounds_path() {
+            save_bounds_to(&path, &next);
+        }
+    } else {
+        schedule_save(next);
     }
 }
 
@@ -215,6 +319,21 @@ pub fn parse_saved_appearance(raw: &str) -> Option<Theme> {
         Some("dark") => Some(Theme::Dark),
         _ => None,
     }
+}
+
+/// Reads the saved `omg.appIcon` choice from `<home>/ui.json` (`1` for `"blue"`, `0` for classic `"black"`).
+pub fn parse_saved_app_icon(raw: &str) -> u8 {
+    let Ok(value) = serde_json::from_str::<serde_json::Value>(raw) else {
+        return 0;
+    };
+    if value["values"]["omg.appIcon"].as_str() == Some("blue") { 1 } else { 0 }
+}
+
+/// Startup app icon kind (`0` = black, `1` = blue) from `<home>/ui.json`.
+pub fn initial_app_icon() -> u8 {
+    omg_home()
+        .and_then(|home| fs::read_to_string(home.join("ui.json")).ok())
+        .map_or(0, |raw| parse_saved_app_icon(&raw))
 }
 
 fn system_prefers_dark() -> bool {
@@ -303,5 +422,10 @@ mod tests {
         assert_eq!(parse_saved_appearance(r#"{"version":1,"values":{"omg.appearance":"light"}}"#), Some(Theme::Light));
         assert_eq!(parse_saved_appearance(r#"{"version":1,"values":{"omg.appearance":"dark"}}"#), Some(Theme::Dark));
         assert_eq!(parse_saved_appearance(r#"{"version":1,"values":{}}"#), None);
+
+        assert_eq!(parse_saved_app_icon(r#"{"version":1,"values":{"omg.appIcon":"blue"}}"#), 1);
+        assert_eq!(parse_saved_app_icon(r#"{"version":1,"values":{"omg.appIcon":"black"}}"#), 0);
+        assert_eq!(parse_saved_app_icon(r#"{"version":1,"values":{}}"#), 0);
+        assert_eq!(parse_saved_app_icon("not json"), 0);
     }
 }

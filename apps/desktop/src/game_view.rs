@@ -78,6 +78,7 @@ fn zoom() -> f64 {
 #[allow(clippy::too_many_arguments)]
 #[tauri::command]
 pub fn game_place(webview: Webview, url: String, reload: u32, x: f64, y: f64, width: f64, height: f64, visible: bool) -> Result<(), String> {
+    crate::require_page(&webview)?;
     let label = label_for(&webview)?;
     let address: Url = url.parse().map_err(|_| format!("Not an address: {url}"))?;
     if !matches!(address.scheme(), "http" | "https") {
@@ -198,7 +199,7 @@ pub fn navigates(url: &Url, home: Option<&Url>) -> bool {
         "http" | "https" => !crate::webkit::main_frame() || home.is_none_or(|home| crate::same_origin(url, home)),
         _ => false,
     };
-    if !stays {
+    if !stays && crate::is_allowed_external_url(url) {
         crate::open_in_browser(url.as_str());
     }
     stays
@@ -217,7 +218,9 @@ static POPUPS: AtomicU32 = AtomicU32::new(0);
 pub fn new_window<R: Runtime>(app: &AppHandle<R>, url: Url, features: NewWindowFeatures) -> NewWindowResponse<R> {
     // A popup may start blank (`window.open("", …)`) and be sent to its address once the game knows it.
     if features.size().is_none() || !matches!(url.scheme(), "http" | "https" | "about") {
-        crate::open_in_browser(url.as_str());
+        if crate::is_allowed_external_url(&url) {
+            crate::open_in_browser(url.as_str());
+        }
         return NewWindowResponse::Deny;
     }
     let label = format!("popup-{}", POPUPS.fetch_add(1, Ordering::Relaxed));
@@ -272,6 +275,7 @@ fn builder(app: &AppHandle, label: &str, url: Url) -> WebviewBuilder<tauri::Wry>
 /// Takes the window's game view away (the page left the project, or its game panel went).
 #[tauri::command]
 pub fn game_remove(webview: Webview) -> Result<(), String> {
+    crate::require_page(&webview)?;
     let label = label_for(&webview)?;
     remove(webview.app_handle(), &label);
     Ok(())
@@ -304,6 +308,7 @@ fn filling<T>(change: impl FnOnce(&mut Option<Filling>) -> T) -> T {
 /// The page fills the window with its game (`on`), which goes full screen, or stops (it left the page).
 #[tauri::command]
 pub fn game_fullscreen(webview: Webview, on: bool) -> Result<(), String> {
+    crate::require_page(&webview)?;
     label_for(&webview)?;
     let window = webview.window();
     if on {
@@ -368,6 +373,7 @@ pub fn watch_escape(_app: tauri::AppHandle) {
 /// A message from the page to the game's bridge.
 #[tauri::command]
 pub fn game_post(webview: Webview, message: serde_json::Value) -> Result<(), String> {
+    crate::require_page(&webview)?;
     let label = label_for(&webview)?;
     let Some(view) = webview.app_handle().get_webview(&label) else { return Ok(()) };
     view.eval(format!("dispatchEvent(new CustomEvent('omg-host', {{ detail: {message} }}))")).map_err(|cause| cause.to_string())
@@ -386,6 +392,7 @@ pub fn game_tell(webview: Webview, message: serde_json::Value) -> Result<(), Str
 /// The game's view as it looks now, a JPEG, for the page to show while a menu covers it.
 #[tauri::command]
 pub async fn game_capture(webview: Webview) -> Result<Response, String> {
+    crate::require_page(&webview)?;
     let label = label_for(&webview)?;
     let Some(view) = webview.app_handle().get_webview(&label) else {
         return Err("No game is showing.".to_owned());
