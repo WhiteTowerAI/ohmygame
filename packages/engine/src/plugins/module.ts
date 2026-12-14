@@ -11,7 +11,7 @@ import type { PluginEventData } from "@omg/protocol";
 import { type CallContext, defineEntry, type Entry } from "../core/entry.ts";
 import { EngineError } from "../core/errors.ts";
 import type { Check, EngineModule } from "../core/module.ts";
-import { changeSettings, chosenPlugin, findProject, projectPlugins, projectPluginsFrom, projectRoot } from "../project/paths.ts";
+import { changeSettings, chosenPlugin, findProject, PROJECT_FILE, projectPlugins, projectPluginsFrom, projectRoot } from "../project/paths.ts";
 import { pluginTemplates, templatesOf } from "../project/templates.ts";
 import { PROJECT_SKILLS, skillsOf } from "../skills/library.ts";
 import { PROVIDERS, providerKeys, sharedProvider } from "../providers/module.ts";
@@ -636,7 +636,9 @@ export function pluginsModule(): EngineModule {
           }
         }
         const runRoot = stageDir ? await realpath(stageDir) : resolved;
-        const runner = new PluginProcesses(manifest.name, runRoot, path.join(runRoot, manifest.entries), await realpath(data));
+        const realData = await realpath(data);
+        const runner = new PluginProcesses(manifest.name, runRoot, path.join(runRoot, manifest.entries), realData);
+        const checkProcesses = new ManagedProcesses({ redact: (text) => redactLog(text) });
         try {
           const specs = await runner.entries().catch((cause: unknown) => {
             const message = cause instanceof Error ? cause.message : String(cause);
@@ -644,7 +646,7 @@ export function pluginsModule(): EngineModule {
             problems.push(`Its entries module didn't load: ${message}${note}`);
             return [] as unknown[];
           });
-          const made = toEntries(manifest.name, manifest, runner, specs);
+          const made = toEntries(manifest.name, manifest, runner, specs, { data: realData, processes: checkProcesses });
           problems.push(...made.problems);
           entries = made.entries;
           const seen = new Set<string>();
@@ -694,6 +696,7 @@ export function pluginsModule(): EngineModule {
           }
         } finally {
           runner.stop();
+          await checkProcesses.stopAll();
           await rm(data, { recursive: true, force: true, maxRetries: 10 });
           if (stageDir) await rm(stageDir, { recursive: true, force: true, maxRetries: 10 });
         }
@@ -1604,6 +1607,9 @@ export function pluginsModule(): EngineModule {
           }
           let next: string[] = [];
           await changeSettings(root, (settings) => {
+            if (settings.plugins !== undefined && !Array.isArray(settings.plugins)) {
+              throw new EngineError("conflict", `"plugins" in ${PROJECT_FILE} isn't one this version reads, so it was left as it is.`);
+            }
             const existing = projectPluginsFrom(settings);
             next = input.starred ? (existing.includes(input.name) ? existing : [...existing, input.name]) : existing.filter((name) => name !== input.name);
             if (next.length) settings.plugins = next;
@@ -1689,12 +1695,14 @@ export function pluginsModule(): EngineModule {
           plugin: Type.String({ minLength: 1 }),
           id: Type.String({ minLength: 1 }),
           project: Type.Optional(Type.String({ minLength: 1, description: "Project folder, when the same id runs in multiple projects" })),
+          global: Type.Optional(Type.Boolean({ description: "Stop the global-scoped process when a project process shares the same id" })),
         }),
         run: async (input) => {
           const state = await readState();
           if (!state.plugins[input.plugin]) throw new EngineError("not_found", `No installed plugin ${input.plugin}`, { next: "omg plugin list" });
+          if (input.project && input.global) throw new EngineError("invalid_input", "Pass either --project or --global, not both.");
           const scope = input.project ? await realpath(input.project).catch(() => input.project) : undefined;
-          const result = await processes.stopById(input.plugin, input.id, scope);
+          const result = await processes.stopById(input.plugin, input.id, input.global ? { global: true } : scope ? { project: scope } : {});
           return {
             text: result.stopped ? `Stopped ${input.plugin}/${result.id}.` : `${input.plugin}/${result.id} is not running.`,
             data: { plugin: input.plugin, id: result.id, stopped: result.stopped, ...(result.project ? { project: result.project } : {}) },
@@ -1791,30 +1799,58 @@ export function pluginsModule(): EngineModule {
         }),
         run: async (input) => {
           await busy;
-          const current = loaded.get(input.plugin);
-          if (!current) throw new EngineError("not_found", `No plugin ${input.plugin}`, { next: "omg plugin list" });
-          const manifest = await liveManifest(input.plugin, current.manifest);
-          const mine = readKeys()[input.plugin] ?? {};
+          let current = loaded.get(input.plugin);
+          const shipped = !current && !(await readState()).plugins[input.plugin]
+            ? (await bundledPlugins()).find((each) => each.manifest.name === input.plugin && comesInstalled(each.manifest))
+            : undefined;
+          if (!current && !shipped) throw new EngineError("not_found", `No plugin ${input.plugin}`, { next: "omg plugin list" });
+          const manifest = current ? await liveManifest(input.plugin, current.manifest) : shipped!.manifest;
+          const savedOwn = readKeys()[input.plugin] ?? {};
+          const providerSet = shared.read();
+          const mine: Record<string, string> = { ...savedOwn };
+          if (!current) {
+            for (const key of Object.keys(manifest.secrets)) {
+              const sharedOne = sharedProvider(input.plugin, key);
+              if (sharedOne && providerSet[sharedOne.id]) mine[key] = providerSet[sharedOne.id]!;
+            }
+          }
           const listed = () => Object.entries(manifest.secrets).map(([key, { about }]) => `${key}  ${mine[key] ? "set" : "not set"}  ${wordsIn(about)}`);
           if (input.key === undefined)
             return { text: listed().join("\n") || `${input.plugin} keeps no keys`, data: { keys: Object.fromEntries(Object.keys(manifest.secrets).map((key) => [key, Boolean(mine[key])])) } };
           if (!(input.key in manifest.secrets))
             throw new EngineError("invalid_input", `${input.plugin} has no key ${input.key}; it has ${Object.keys(manifest.secrets).join(", ") || "none"}`);
           if (input.value === undefined) return { text: `${input.key} is ${mine[input.key] ? "set" : "not set"}`, data: { set: Boolean(mine[input.key]) } };
+          const value = input.value;
+          // Auto-install a bundled model-service plugin on its first saved key (matching `provider_key`).
+          let installedBundled = false;
+          if (value && !current && shipped) {
+            await exclusive(async () => {
+              if (loaded.get(input.plugin)) return;
+              const staged = await stage(input.plugin, undefined, false);
+              try {
+                await install(staged);
+                installedBundled = true;
+              } finally {
+                await staged.cleanup();
+              }
+            });
+            current = loaded.get(input.plugin);
+          }
           // A provider's key is kept once, for Pi and the plugin alike.
           const provider = sharedProvider(input.plugin, input.key);
           if (provider) {
-            shared.set(provider.id, input.value);
-            return { text: `${input.value ? "Set" : "Cleared"} ${input.plugin} ${input.key}, ${provider.title}'s key for every use (kept in ${shared.keptIn})`, data: { set: Boolean(input.value), keptIn: shared.keptIn, provider: provider.id } };
+            shared.set(provider.id, value);
+            if (installedBundled) publish("providers.changed", { provider: provider.id });
+            return { text: `${value ? "Set" : "Cleared"} ${input.plugin} ${input.key}, ${provider.title}'s key for every use (kept in ${shared.keptIn})`, data: { set: Boolean(value), keptIn: shared.keptIn, provider: provider.id, ...(installedBundled ? { installed: input.plugin } : {}) } };
           }
           const all = ownKeys();
           const own = all[input.plugin] ?? {};
-          if (input.value) own[input.key] = input.value;
+          if (value) own[input.key] = value;
           else delete own[input.key];
           all[input.plugin] = own;
           writeKeys(all);
-          if (current.entries.some((entryName) => catalog.get(entryName)?.descriptor.provides)) publish("providers.changed", { provider: input.plugin });
-          return { text: `${input.value ? "Set" : "Cleared"} ${input.plugin} ${input.key} (kept in ${keys.keptIn})`, data: { set: Boolean(input.value), keptIn: keys.keptIn } };
+          if (current?.entries.some((entryName) => catalog.get(entryName)?.descriptor.provides) || installedBundled) publish("providers.changed", { provider: input.plugin });
+          return { text: `${value ? "Set" : "Cleared"} ${input.plugin} ${input.key} (kept in ${keys.keptIn})`, data: { set: Boolean(value), keptIn: keys.keptIn, ...(installedBundled ? { installed: input.plugin } : {}) } };
         },
       }),
     );

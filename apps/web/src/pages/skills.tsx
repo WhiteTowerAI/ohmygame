@@ -292,8 +292,10 @@ export function Skills() {
 }
 
 /** One Skill, as OhMyGame's: its head with ⋯ (remove), About (its SKILL.md) and Files, and Information. */
+/** Claude-only `.claude/skills` items are read-only here: move, publish, and remove operate on `.agents/skills`. */
+const isClaudeOnly = (skill: Skill) => skill.agents.length === 1;
 /** One the person made or added from their own files, which they may publish: not from the market or someone's GitHub. */
-const isOwn = (skill: Skill) => (skill.scope === "global" || skill.scope === "project") && !skill.source?.startsWith("market:") && !skill.source?.startsWith("github:");
+const isOwn = (skill: Skill) => (skill.scope === "global" || skill.scope === "project") && !isClaudeOnly(skill) && !skill.source?.startsWith("market:") && !skill.source?.startsWith("github:");
 
 const githubRepoUrl = (source: string | undefined): string | undefined => {
   const match = source ? /^github:([\w.-]+\/[\w.-]+)/.exec(source) : null;
@@ -333,7 +335,9 @@ function SkillPage({
   const [updating, setUpdating] = useState(false);
   const client = useMemo(() => (root ? projectClient(root) : engine), [root]);
   const local = isLocal();
-  const removable = local && (skill.scope === "global" || skill.scope === "project");
+  const claudeOnly = isClaudeOnly(skill);
+  const manageable = local && (skill.scope === "global" || skill.scope === "project");
+  const removable = manageable && !claudeOnly;
   const detailed = shown?.skill ?? skill;
   // Drive update availability from the refreshed `skill_list` entry rather than a cached `skill_show` snapshot.
   const availableUpdate = skill.update;
@@ -438,16 +442,15 @@ function SkillPage({
             {t("skills.tryInProject")}
           </Button>
           {skill.scope === "plugin" ? <Button onClick={() => navigate(`/plugins/${encodeURIComponent(skill.plugin!)}`)}>{t("skills.openPlugin")}</Button> : null}
-          {removable ? (
+          {manageable ? (
             <DropdownMenu
               placement="bottom-end"
               items={[
                 ...(isOwn(skill) ? [{ label: t("skillPublish.action"), onSelect: () => setPublishing(true) }] : []),
-                ...(skill.scope === "project" ? [{ label: t("skills.moveToEveryProject"), onSelect: () => void share() }] : []),
-                ...(skill.scope === "global" && projects.length ? [{ label: t("skills.moveToProject"), onSelect: () => setMoving(true) }] : []),
+                ...(!claudeOnly && skill.scope === "project" ? [{ label: t("skills.moveToEveryProject"), onSelect: () => void share() }] : []),
+                ...(!claudeOnly && skill.scope === "global" && projects.length ? [{ label: t("skills.moveToProject"), onSelect: () => setMoving(true) }] : []),
                 { label: t("skills.showInFolder"), icon: <FolderOpen size="sm" />, onSelect: () => void openFolder() },
-                "separator",
-                { label: t("skills.remove"), icon: <Trash2 size="sm" />, danger: true, onSelect: () => void remove() },
+                ...(removable ? ["separator" as const, { label: t("skills.remove"), icon: <Trash2 size="sm" />, danger: true, onSelect: () => void remove() }] : []),
               ]}
               trigger={(props) => (
                 <IconButton {...props} label={t("skills.more", { name: skill.name })}>

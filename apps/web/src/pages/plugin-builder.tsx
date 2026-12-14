@@ -499,6 +499,7 @@ function kindOf(field: Schema): "text" | "number" | "boolean" | "enum" | "json" 
 interface Account {
   login?: string;
   signIn?: { code: string; url: string };
+  problem?: string;
 }
 
 /** Publishing to GitHub, as Skills publish: sign in with a code, then the repository and the release. */
@@ -532,6 +533,11 @@ function PublishPlugin({ client, plugin, onClose }: { client: Client; plugin: Va
     void copyText(signIn.code);
     window.open(signIn.url, "_blank", "noopener");
   };
+  const signOut = () =>
+    act(async () => {
+      await client.run("github_logout", {});
+      await read();
+    });
   const login = account?.login;
   const footer = published ? (
     <>
@@ -600,6 +606,9 @@ function PublishPlugin({ client, plugin, onClose }: { client: Client; plugin: Va
             <div className="plugin-publish-account">
               <Avatar name={login} size={28} />
               <span className="plugin-publish-login">{login}</span>
+              <Button variant="ghost" size="sm" disabled={busy} onClick={() => void signOut()}>
+                {t("skillPublish.signOut")}
+              </Button>
             </div>
             <dl className="plugin-publish-facts">
               <div>
@@ -617,7 +626,7 @@ function PublishPlugin({ client, plugin, onClose }: { client: Client; plugin: Va
             <p className="plugin-publish-note">{t("skillPublish.signInNote")}</p>
           </div>
         )}
-        {failed ? <Alert tone="danger" title={failed} /> : null}
+        {(failed ?? account?.problem) ? <Alert tone="danger" title={failed ?? account?.problem} /> : null}
       </div>
     </Dialog>
   );

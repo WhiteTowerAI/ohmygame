@@ -4,6 +4,7 @@ import type en from "./en.ts";
 const zhCN: typeof en = {
   common: {
     cancel: "取消",
+    done: "完成",
     save: "保存",
     clear: "清除",
     close: "关闭",
@@ -1083,11 +1084,13 @@ const zhCN: typeof en = {
     update: "更新",
     updateTo: "更新到 {{version}}",
     updateTitle: "把 {{name}} 从 {{from}} 更新到 {{to}}？",
+    updateAllTitle: "更新 {{count}} 个插件？",
     updateKeyHosts: "{{key}} 也会发往 {{hosts}}。",
     updateKeys: "新的密钥：{{keys}}。",
     updateUses: "新增使用 {{entries}}。",
     updateRuns: "新增运行 {{programs}}。",
     updateKeeps: "已填的密钥和设置都保留。",
+    updateAllKeeps: "已填的密钥和设置都保留。",
     panelFailed: "这个插件的面板没能打开",
     pageMissing: "没有这个页面",
     pageMissingHint: "{{plugin}} 已经没有这个页面了，或者没有安装。",

@@ -13,6 +13,7 @@ import { McpClients } from "../packages/engine/src/mcp/clients.ts";
 import { McpServers } from "../packages/engine/src/mcp/module.ts";
 import { ProviderKeys } from "../packages/engine/src/providers/module.ts";
 import { WebSearch } from "../packages/engine/src/search/module.ts";
+import { install as installSkill, installedIds, recordsAt } from "../packages/engine/src/skills/install.ts";
 import { WebAccess } from "../packages/engine/src/core/web.ts";
 import { writeStoredAsync } from "../packages/engine/src/core/stored.ts";
 
@@ -33,6 +34,7 @@ const stores: [string, string, () => unknown][] = [
   ["custom providers", "providers.json", () => saveProvidersState(home, { custom: [], urls: {}, extraModels: {}, disabled: [], hiddenModels: [] })],
   ["MCP servers", "mcp-servers.json", () => new McpServers(home).save([], {})],
   ["MCP servers' values", "mcp-secrets.json", () => new McpServers(home).save([], {})],
+  ["installed skills", "skills.json", () => installSkill(home, { scope: "global" }, { source: "local", skills: [], done() {} }, [], false)],
   ["scheduled messages", "chat-later.json", () => {
     const later = new Later(home, hooks);
     later.start();
@@ -74,10 +76,12 @@ describe.each([
   });
 
   test("reading one gives the empty value", () => {
-    for (const file of ["config.json", "provider-keys.json", "providers.json"]) writeFileSync(path.join(home, file), text);
+    for (const file of ["config.json", "provider-keys.json", "providers.json", "skills.json"]) writeFileSync(path.join(home, file), text);
     expect(new Config(home).get("mcp.server")).toMatchObject({ from: expect.not.stringMatching("file") });
     expect(new ProviderKeys(home).read()).toEqual({});
     expect(readCustom(home)).toEqual([]);
+    expect(recordsAt(home, { scope: "global" })).toEqual({});
+    expect(installedIds(home).size).toBe(0);
   });
 });
 

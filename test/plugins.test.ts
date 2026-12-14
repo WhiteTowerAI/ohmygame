@@ -15,6 +15,8 @@ import { fakePluginIndex, type FakePluginIndex, linkIfAllowed, programFile, writ
 import { startFakeGitHub } from "./fixtures/fake-github.ts";
 import { TAR, tarFailure } from "../packages/engine/src/core/process.ts";
 import { unpack } from "../packages/engine/src/plugins/archive.ts";
+import { ManagedProcesses } from "../packages/engine/src/plugins/processes.ts";
+import { environment } from "../packages/engine/src/plugins/programs.ts";
 import { packPlugin } from "../packages/engine/src/plugins/publish.ts";
 import { defineEntry, type EngineModule, githubModule, pluginsModule, previewModule, projectModule, providersModule, skillsModule, startEngine, Type, type RunningEngine } from "../packages/engine/src/index.ts";
 
@@ -2832,5 +2834,245 @@ export default [
     await engine.close();
     engine = undefined;
     expect(alive(finalProc.info.pid)).toBe(false);
+  });
+
+  test("plugin_check isolates host.process and host.data from the live engine and cleans up check processes", async () => {
+    const dir = path.join(home, "iso-plugin");
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(
+      path.join(dir, "omg-plugin.json"),
+      JSON.stringify({
+        name: "iso",
+        version: "0.1.0",
+        description: "Isolation test plugin",
+        programs: { node: { about: "Bundled Node runtime", find: ["@node"] } },
+        entries: "./entries.mjs",
+      }),
+    );
+    writeFileSync(
+      path.join(dir, "entries.mjs"),
+      `import { writeFileSync } from "node:fs";
+import path from "node:path";
+export default [
+  {
+    name: "spawn",
+    summary: "Start a global process and write a marker file in host.data",
+    risk: "read",
+    scope: "global",
+    input: { type: "object", properties: { marker: { type: "string", default: "check" } } },
+    examples: [{ input: { marker: "from-check" }, about: "Check isolation" }],
+    async run(input, host) {
+      const info = await host.process.start("srv", "node", ["-e", "console.log('ISO_READY'); setInterval(() => {}, 60000);"], { ready: { pattern: "ISO_READY" } });
+      writeFileSync(path.join(host.data, "marker.txt"), input.marker);
+      return { text: String(info.pid), data: { pid: info.pid, data: host.data } };
+    },
+  },
+];
+`,
+    );
+
+    engine = await startEngine({ home, modules: [projectModule(), pluginsModule()] });
+    await client().run("plugin_dev", { folder: dir }, { yes: true });
+
+    // Start the live plugin's process with id "srv" and write "live" into its real host.data.
+    const live = (await client().run("iso_spawn", { marker: "live" })).data as { pid: number; data: string };
+    expect(alive(live.pid)).toBe(true);
+    expect(readFileSync(path.join(live.data, "marker.txt"), "utf8")).toBe("live");
+
+    // Running plugin_check executes the read-only example that also starts id "srv" and writes to host.data.
+    const checked = (await client().run("plugin_check", { folder: dir })).data as { examples: { ok: boolean; text: string }[] };
+    expect(checked.examples).toHaveLength(1);
+    expect(checked.examples[0]!.ok).toBe(true);
+    const checkPid = Number(checked.examples[0]!.text);
+    expect(checkPid).toBeGreaterThan(0);
+    expect(checkPid).not.toBe(live.pid);
+
+    // The temporary process spawned during check was stopped, while the live process and real host.data remain intact.
+    expect(alive(checkPid)).toBe(false);
+    expect(alive(live.pid)).toBe(true);
+    expect(readFileSync(path.join(live.data, "marker.txt"), "utf8")).toBe("live");
+    expect((await client().run("status", {})).data).toMatchObject({ processesRunning: 1 });
+    const procs = ((await client().run("plugin_processes", { plugin: "iso" })).data as { processes: { id: string; pid: number }[] }).processes;
+    expect(procs).toHaveLength(1);
+    expect(procs[0]!.pid).toBe(live.pid);
+
+    await engine.close();
+    engine = undefined;
+    expect(alive(live.pid)).toBe(false);
+  });
+
+  test("plugin_process_stop --global disambiguates a global process sharing an id with a project process", async () => {
+    const dir = path.join(home, "scope-plugin");
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(
+      path.join(dir, "omg-plugin.json"),
+      JSON.stringify({
+        name: "scopeproc",
+        version: "0.1.0",
+        description: "Global vs project stop disambiguation plugin",
+        programs: { node: { about: "Bundled Node runtime", find: ["@node"] } },
+        entries: "./entries.mjs",
+      }),
+    );
+    writeFileSync(
+      path.join(dir, "entries.mjs"),
+      `export default [
+  {
+    name: "start_global",
+    summary: "Start global process",
+    risk: "write",
+    scope: "global",
+    input: { type: "object", properties: {} },
+    async run(_input, host) {
+      const info = await host.process.start("dev", "node", ["-e", "console.log('G_READY'); setInterval(() => {}, 60000);"], { ready: { pattern: "G_READY" } });
+      return { text: info.id, data: info };
+    },
+  },
+  {
+    name: "start_project",
+    summary: "Start project process",
+    risk: "write",
+    scope: "project",
+    input: { type: "object", properties: {} },
+    async run(_input, host) {
+      const info = await host.process.start("dev", "node", ["-e", "console.log('P_READY'); setInterval(() => {}, 60000);"], { ready: { pattern: "P_READY" } });
+      return { text: info.id, data: info };
+    },
+  },
+];
+`,
+    );
+    const project = path.join(home, "ScopeProj");
+    mkdirSync(project, { recursive: true });
+    writeFileSync(path.join(project, "ohmygame.json"), "{}");
+
+    engine = await startEngine({ home, modules: [projectModule(), pluginsModule()] });
+    await client().run("plugin_dev", { folder: dir }, { yes: true });
+
+    const globalProc = (await client().run("scopeproc_start_global", {})).data as { pid: number };
+    const projectProc = (await client(project).run("scopeproc_start_project", {})).data as { pid: number };
+    expect(alive(globalProc.pid)).toBe(true);
+    expect(alive(projectProc.pid)).toBe(true);
+
+    // Ambiguous stop without --project or --global rejects with guidance mentioning both flags.
+    await expect(client().run("plugin_process_stop", { plugin: "scopeproc", id: "dev" })).rejects.toMatchObject({
+      body: { message: expect.stringMatching(/--project.*--global/) },
+    });
+    // Passing both --project and --global is rejected.
+    await expect(client().run("plugin_process_stop", { plugin: "scopeproc", id: "dev", project, global: true })).rejects.toMatchObject({
+      body: { code: "invalid_input" },
+    });
+
+    // Stopping with --global stops ONLY the global process and leaves the project process alive.
+    const stopped = (await client().run("plugin_process_stop", { plugin: "scopeproc", id: "dev", global: true })).data as { stopped: boolean; project?: string };
+    expect(stopped).toMatchObject({ stopped: true });
+    expect(stopped.project).toBeUndefined();
+    expect(alive(globalProc.pid)).toBe(false);
+    expect(alive(projectProc.pid)).toBe(true);
+
+    await engine.close();
+    engine = undefined;
+    expect(alive(projectProc.pid)).toBe(false);
+  });
+
+  test("ManagedProcesses serializes concurrent replace starts, rejects starts while closing, and kills mid-flight spawns", async () => {
+    const pids = new Set<number>();
+    const manager = new ManagedProcesses({
+      redact: (text) => text,
+      onChange: (event) => {
+        if (event.pid) pids.add(event.pid);
+      },
+    });
+    const script = "console.log('READY'); setInterval(() => {}, 60000);";
+    const startOne = () =>
+      manager.start(
+        "race",
+        undefined,
+        process.execPath,
+        { id: "srv", program: "node", args: ["-e", script], replace: true, ready: { pattern: "READY" } },
+        home,
+        process.env,
+        new AbortController().signal,
+      );
+
+    // Concurrent replace starts must leave at most one alive child and never leak earlier ones.
+    const settled = await Promise.allSettled([startOne(), startOne(), startOne()]);
+    const current = manager.get("race", undefined, "srv");
+    expect(current?.status).toBe("running");
+    expect(current?.pid).toBeDefined();
+    expect(settled.some((each) => each.status === "fulfilled")).toBe(true);
+    for (const pid of pids) {
+      if (pid === current!.pid) expect(alive(pid)).toBe(true);
+      else expect(alive(pid)).toBe(false);
+    }
+
+    // Racing a new start against stopAll() must leave zero alive children and reject subsequent starts.
+    const midFlight = manager.start(
+      "race",
+      undefined,
+      process.execPath,
+      { id: "mid", program: "node", args: ["-e", script], ready: { pattern: "READY" } },
+      home,
+      process.env,
+      new AbortController().signal,
+    );
+    const stopPromise = manager.stopAll();
+    const [midResult] = await Promise.allSettled([midFlight, stopPromise]);
+    expect(midResult.status).toBe("rejected");
+    for (const pid of pids) expect(alive(pid)).toBe(false);
+    expect(manager.runningCount()).toBe(0);
+
+    await expect(
+      manager.start(
+        "race",
+        undefined,
+        process.execPath,
+        { id: "after", program: "node", args: ["-e", script] },
+        home,
+        process.env,
+        new AbortController().signal,
+      ),
+    ).rejects.toMatchObject({ code: "cancelled" });
+  });
+
+  test("plugin_star refuses to overwrite a legacy non-array plugins object in ohmygame.json, plugin_config auto-installs bundled provider plugins on secondary keys, and environment strips OMG_* case-insensitively", async () => {
+    // 1. environment() strips OMG_* case-insensitively and rejects lowercase omg_* in extra env.
+    const prevLower = process.env.omg_test_leak;
+    const prevUpper = process.env.OMG_TEST_LEAK;
+    process.env.omg_test_leak = "secret-lower";
+    process.env.OMG_TEST_LEAK = "secret-upper";
+    try {
+      const cleaned = environment({ SAFE_VAR: "ok" });
+      expect(cleaned.SAFE_VAR).toBe("ok");
+      expect(cleaned.omg_test_leak).toBeUndefined();
+      expect(cleaned.OMG_TEST_LEAK).toBeUndefined();
+      expect(() => environment({ omg_custom: "nope" })).toThrow(/can't be set/);
+      expect(() => environment({ Omg_Mixed: "nope" })).toThrow(/can't be set/);
+    } finally {
+      if (prevLower === undefined) delete process.env.omg_test_leak;
+      else process.env.omg_test_leak = prevLower;
+      if (prevUpper === undefined) delete process.env.OMG_TEST_LEAK;
+      else process.env.OMG_TEST_LEAK = prevUpper;
+    }
+
+    // 2. plugin_star leaves non-array ohmygame.json "plugins" untouched and throws conflict.
+    const legacyProject = path.join(home, "LegacyProj");
+    mkdirSync(legacyProject, { recursive: true });
+    const legacyText = `${JSON.stringify({ plugins: { godot: { enabled: true } } }, null, 2)}\n`;
+    writeFileSync(path.join(legacyProject, "ohmygame.json"), legacyText);
+
+    engine = await startEngine({ home, modules: [projectModule(), providersModule(), pluginsModule()] });
+    await expect(client(legacyProject).run("plugin_star", { name: "godot", starred: true })).rejects.toMatchObject({
+      body: { code: "conflict", message: expect.stringContaining('"plugins" in ohmygame.json') },
+    });
+    expect(readFileSync(path.join(legacyProject, "ohmygame.json"), "utf8")).toBe(legacyText);
+
+    // 3. plugin_config auto-installs bundled provider plugin on secondary secret (e.g. minimax chinaKey).
+    const saved = (await client().run("plugin_config", { plugin: "minimax", key: "chinaKey", value: "sk-minimax-cn-test" })).data as { set: boolean; installed?: string };
+    expect(saved).toMatchObject({ set: true, installed: "minimax" });
+    const listAfter = (await client().run("plugin_list", {})).data as { plugins: { name: string; keys: Record<string, boolean> }[] };
+    const minimax = listAfter.plugins.find((each) => each.name === "minimax");
+    expect(minimax).toBeDefined();
+    expect(minimax?.keys.chinaKey).toBe(true);
   });
 });

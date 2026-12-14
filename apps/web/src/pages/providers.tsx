@@ -562,10 +562,11 @@ export function ProviderDetail({ id, plugin, embedded = false, fallback, onChang
   if (provider === null) return embedded ? fallback : <Empty title={t("settings.providerMissing")} action={<Button onClick={() => navigate("/settings/providers")}>{t("settings.nav.providers")}</Button>} />;
   const name = nameOf(provider);
   const configured = provider.set || Boolean(provider.custom);
-  // The provider's own key (a plugin's one key is it), then the plugin's other keys once it is installed: a second
-  // region's, a service of its own. A plugin with no keys has no key to set.
+  // The provider's own key (a plugin's one key is it), then the plugin's other keys (e.g. second region or speech
+  // service; saving one on a bundled provider plugin auto-installs it, matching primary apiKey).
   const ownKey = !provider.plugin || Boolean(provider.pluginKey);
-  const pluginKeys = from && !from.builtIn ? Object.keys(from.keys).filter((key) => key !== provider.pluginKey) : [];
+  const pluginKeys = from ? Object.keys(from.keys).filter((key) => key !== provider.pluginKey) : [];
+  const hasPluginKey = pluginKeys.some((key) => from?.keys[key]);
   const removeCustom = async () => {
     try {
       await engine.run("provider_remove", { provider: provider.id });
@@ -668,7 +669,7 @@ export function ProviderDetail({ id, plugin, embedded = false, fallback, onChang
           ) : undefined
         }
       >
-        {configured && local ? (
+        {(configured || hasPluginKey) && local ? (
           <Row title={t("settings.providerEnabled")} description={provider.enabled ? t("settings.providerAvailable") : t("settings.providerDisabled")}>
             <Switch
               checked={provider.enabled}
@@ -746,8 +747,8 @@ export function ProviderDetail({ id, plugin, embedded = false, fallback, onChang
                   : language
                 : media[kind]
             }
-            ready={provider.enabled && configured}
-            disabled={!provider.enabled && configured}
+            ready={provider.enabled && (configured || (kind !== "language" && hasPluginKey))}
+            disabled={!provider.enabled && (configured || (kind !== "language" && hasPluginKey))}
             current={kind === "language" ? undefined : config.value(`gen.${kind}`)}
             hiddenModels={hiddenModels}
             customConfigs={kind === "language" ? activeModelConfigs : undefined}
