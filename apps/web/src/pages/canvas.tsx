@@ -9,7 +9,7 @@ import { createContext, memo, useCallback, useContext, useEffect, useId, useLayo
 import { handlePasteFiles } from "../clipboard.ts";
 import { fileOfUrl, fileUrl, onNewEvents, upload } from "../engine.ts";
 import { t } from "../i18n.ts";
-import { Box, ChevronDown, Clipboard, Columns2, Copy, Download, FileText, Film, Hand, type IconComponent, Image, Layers3, Maximize, Minus, MousePointer2, Music2, Pencil, Play, Plus, Skill, Redo2, Trash2, Type, Undo2, Upload, WandSparkles, WindowFrame, X } from "../icons.ts";
+import { Box, ChevronDown, Clipboard, Columns2, Copy, Download, FileText, Film, Hand, type IconComponent, Image, Layers3, Maximize, Minus, MousePointer2, Music2, Pencil, Play, Plus, Redo2, Scissors, Skill, Trash2, Type, Undo2, Upload, WandSparkles, WindowFrame } from "../icons.ts";
 import { download } from "../download.ts";
 import { shortcut } from "../command-menu.tsx";
 import { Button, Dialog, DropdownMenu, Input, MenuAtPoint, type MenuEntry, Spinner, useConfirm } from "../ui/index.ts";
@@ -800,16 +800,21 @@ function Board({ client, root, phone, files, knownFiles, onFocus, onSaveStyle, o
   const actions = useMemo(() => ({ boardId: current ?? "", root, knownFiles, readOnly: phone, multiSelected, change, run, cancelRun, models, loadModels, placeBeside, openPort, tools, applyTool, mainDocument, setMain, saveDocument, renameNode, openDesign: onOpenDesign, openProjectModels: onOpenProjectModels, pickReferences, removeLibraryReference }), [current, root, knownFiles, phone, multiSelected, change, run, cancelRun, models, loadModels, placeBeside, openPort, tools, applyTool, mainDocument, setMain, saveDocument, renameNode, onOpenDesign, onOpenProjectModels, pickReferences, removeLibraryReference]);
   // Dedicated edge hover/marker context so hovering a wire never re-renders canvas nodes.
   const markerPrefix = useId().replace(/:/g, "");
-  const [hoveredEdge, setHoveredEdge] = useState<string>();
-  const hoverClear = useRef<ReturnType<typeof setTimeout>>(undefined);
-  useEffect(() => () => clearTimeout(hoverClear.current), []);
-  const enterEdge = useCallback((id: string) => {
-    clearTimeout(hoverClear.current);
-    setHoveredEdge(id);
+  const [hoveredEdge, setHoveredEdge] = useState<{ id: string; ready: boolean }>();
+  const hoverTimer = useRef<ReturnType<typeof setTimeout>>(undefined);
+  useEffect(() => () => clearTimeout(hoverTimer.current), []);
+  const enterEdge = useCallback((id: string, immediate = false) => {
+    clearTimeout(hoverTimer.current);
+    if (immediate) {
+      setHoveredEdge({ id, ready: true });
+      return;
+    }
+    setHoveredEdge((current) => (current?.id === id && current.ready ? current : { id, ready: false }));
+    hoverTimer.current = setTimeout(() => setHoveredEdge((current) => (current?.id === id ? { id, ready: true } : current)), 300);
   }, []);
   const leaveEdge = useCallback(() => {
-    clearTimeout(hoverClear.current);
-    hoverClear.current = setTimeout(() => setHoveredEdge(undefined), 140);
+    clearTimeout(hoverTimer.current);
+    hoverTimer.current = setTimeout(() => setHoveredEdge(undefined), 250);
   }, []);
   const edgeContext = useMemo(
     () => ({
@@ -1380,7 +1385,7 @@ function Board({ client, root, phone, files, knownFiles, onFocus, onSaveStyle, o
 
 const CONNECTION_LINE_STYLE = { stroke: "var(--canvas-edge-color)", strokeWidth: 1.5 };
 
-const EdgeContext = createContext<{ hovered?: string; enter(id: string): void; leave(): void; arrow: string; arrowHover: string; arrowSelected: string }>({
+const EdgeContext = createContext<{ hovered?: { id: string; ready: boolean }; enter(id: string, immediate?: boolean): void; leave(): void; arrow: string; arrowHover: string; arrowSelected: string }>({
   enter() {},
   leave() {},
   arrow: "",
@@ -1393,18 +1398,18 @@ const CanvasEdge = memo(function CanvasEdge({ id, source, target, sourceX, sourc
   const { readOnly, change } = useContext(Actions);
   const { hovered, enter, leave, arrow, arrowHover, arrowSelected } = useContext(EdgeContext);
   const [edgePath, labelX, labelY] = getBezierPath({ sourceX, sourceY, sourcePosition, targetX, targetY, targetPosition });
-  const isHovered = hovered === id;
-  const showDelete = !readOnly && (Boolean(selected) || isHovered);
+  const isHovered = hovered?.id === id;
+  const showDelete = !readOnly && (Boolean(selected) || (isHovered && hovered.ready));
   const markerEnd = selected ? `url(#${arrowSelected})` : isHovered ? `url(#${arrowHover})` : `url(#${arrow})`;
   return (
     <>
-      <BaseEdge id={id} path={edgePath} className={isHovered ? "is-hovered" : undefined} markerEnd={markerEnd} interactionWidth={20} />
+      <BaseEdge id={id} path={edgePath} className={isHovered ? "is-hovered" : undefined} markerEnd={markerEnd} interactionWidth={24} />
       {showDelete && (
         <EdgeLabelRenderer>
           <div
             className="canvas-edge-actions nodrag nopan"
             style={{ transform: `translate(-50%, -50%) translate(${labelX}px, ${labelY}px) scale(var(--canvas-chrome-scale, 1))` }}
-            onMouseEnter={() => enter(id)}
+            onMouseEnter={() => enter(id, true)}
             onMouseLeave={leave}
           >
             <button
@@ -1412,12 +1417,13 @@ const CanvasEdge = memo(function CanvasEdge({ id, source, target, sourceX, sourc
               className="canvas-edge-delete"
               aria-label={t("canvas.disconnect")}
               title={t("canvas.disconnect")}
+              onFocus={() => enter(id, true)}
               onClick={(event) => {
                 event.stopPropagation();
                 void change([{ op: "disconnect", from: source, to: target }]);
               }}
             >
-              <X size={10} />
+              <Scissors size="md" aria-hidden="true" />
             </button>
           </div>
         </EdgeLabelRenderer>
