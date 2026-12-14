@@ -4,6 +4,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { navigate } from "../app.tsx";
 import { inShell, shellInvoke } from "../appearance.ts";
 import { engine, isLocal } from "../engine.ts";
+import { keepPermissionChoice } from "../preferences.ts";
 import { t } from "../i18n.ts";
 import { ChevronLeft, ChevronRight, CircleCheck, CircleX, RefreshCw, TriangleAlert } from "../icons.ts";
 import { Alert, Badge, Button, Collapsible, Empty, IconButton, Loading, Select, Switch, Textarea } from "../ui/index.ts";
@@ -209,7 +210,10 @@ function ChatSettings() {
           size="sm"
           label={t("settings.defaultPermission")}
           value={permissionValue}
-          onChange={(value) => void config.change("chat.permission", value)}
+          onChange={(value) => {
+            keepPermissionChoice(null);
+            void config.change("chat.permission", value);
+          }}
           options={[
             { value: "ask", label: t("permissionMode.ask") },
             { value: "accept-edits", label: t("permissionMode.acceptEdits") },

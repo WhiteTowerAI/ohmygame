@@ -36,7 +36,7 @@ function decodeBase64(base64: string): Uint8Array<ArrayBuffer> {
 }
 
 /** Reads regular files copied in Finder / Explorer via the desktop shell, propagating validation errors (e.g. size cap). */
-export async function readDesktopClipboardFiles(): Promise<File[]> {
+async function readDesktopClipboardFiles(): Promise<File[]> {
   if (!inShell()) return [];
   const raw = (await shellInvoke("read_clipboard_files")) as DesktopClipboardPayload[];
   if (!Array.isArray(raw) || !raw.length) return [];
@@ -49,26 +49,42 @@ export async function readDesktopClipboardFiles(): Promise<File[]> {
   });
 }
 
+type PasteEventLike = Pick<ClipboardEvent<HTMLElement> | globalThis.ClipboardEvent, "clipboardData" | "target" | "preventDefault">;
+
 /**
- * Handles file paste in composers:
- * - Ordinary text paste (no Files / text/uri-list in `clipboardData` and non-empty plain text) is never intercepted,
- *   so native selection, caret, and Undo work synchronously with zero IPC delay.
+ * Handles file paste in composers and the canvas:
+ * - Ordinary text paste (no Files / text/uri-list in `clipboardData` and non-empty plain text) is never intercepted
+ *   in composers, so native selection, caret, and Undo work synchronously with zero IPC delay.
  * - When `clipboardData` may carry files (Finder/Explorer copy or screenshot) in the desktop shell, reads native
  *   regular files first so non-image files (`.wav`, `.glb`, etc.) attach cleanly instead of filenames or icon thumbnails,
  *   surfacing size/count errors via `onError`.
+ * - Optional `onFallback` runs when no OS files were pasted (e.g. canvas in-app node paste), returning true if it
+ *   handled the paste synchronously so the event should be prevented.
  */
-export function handlePasteFiles(event: ClipboardEvent<HTMLElement>, onFiles: (files: File[]) => void, onError?: (message: string) => void): void {
-  const webFiles = [...event.clipboardData.files];
+export function handlePasteFiles(
+  event: PasteEventLike,
+  onFiles: (files: File[]) => void,
+  onError?: (message: string) => void,
+  onFallback?: () => boolean | void,
+): void {
+  const clipboard = event.clipboardData;
+  const webFiles = clipboard ? [...clipboard.files] : [];
   if (!inShell()) {
-    if (!webFiles.length) return;
-    event.preventDefault();
-    onFiles(webFiles);
+    if (webFiles.length) {
+      event.preventDefault();
+      onFiles(webFiles);
+      return;
+    }
+    if (onFallback?.()) event.preventDefault();
     return;
   }
-  const plain = event.clipboardData.getData("text/plain");
-  const types = [...event.clipboardData.types];
+  const plain = clipboard?.getData("text/plain") ?? "";
+  const types = clipboard ? [...clipboard.types] : [];
   const mightHaveFiles = webFiles.length > 0 || types.includes("Files") || types.includes("text/uri-list") || !plain;
-  if (!mightHaveFiles) return;
+  if (!mightHaveFiles) {
+    if (onFallback?.()) event.preventDefault();
+    return;
+  }
   const target = event.target as HTMLElement | null;
   event.preventDefault();
   void readDesktopClipboardFiles().then(
@@ -79,6 +95,10 @@ export function handlePasteFiles(event: ClipboardEvent<HTMLElement>, onFiles: (f
       }
       if (webFiles.length) {
         onFiles(webFiles);
+        return;
+      }
+      if (onFallback) {
+        onFallback();
         return;
       }
       if (plain && target && target.isConnected && document.activeElement === target) {

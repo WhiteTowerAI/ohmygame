@@ -1,7 +1,8 @@
 // Settings › General's choices, as OhMyGame's (general-preferences.ts): where the app opens,
 // which key sends a message, and whether a run's end notifies and sounds. This computer's pages share them; a phone
 // may want them differently and keeps its own (choices.ts).
-import { keepChoice } from "./choices.ts";
+import type { ChatPermissionMode } from "@omg/protocol";
+import { keepChoice, readChoice } from "./choices.ts";
 import { isComposing, type KeyEventLike } from "./keys.ts";
 
 export type OpenTo = "home" | "last";
@@ -12,6 +13,7 @@ const SEND_KEY = "omg.sendKey";
 const LAST_PROJECT = "omg.lastProject";
 const RUN_NOTIFICATIONS = "omg.runNotifications";
 const RUN_SOUND = "omg.runSound";
+const CHAT_PERMISSION = "ohmygame:chat-permission";
 
 function read(key: string): string | null {
   try {
@@ -48,6 +50,13 @@ export const rememberProject = (name: string) => write(LAST_PROJECT, name);
 export function forgetProject(name: string): void {
   if (read(LAST_PROJECT) === name) write(LAST_PROJECT, undefined);
 }
+
+/** Remembered chat permission mode override from the composer, or undefined to follow Settings › Agents. */
+export function readPermissionChoice(): ChatPermissionMode | undefined {
+  const saved = readChoice(CHAT_PERMISSION);
+  return saved === "ask" || saved === "accept-edits" || saved === "auto" || saved === "bypass" ? saved : undefined;
+}
+export const keepPermissionChoice = (mode: ChatPermissionMode | null) => keepChoice(CHAT_PERMISSION, mode);
 
 /** Where the app starts when opened at /: the last project, when asked for and there was one. */
 export function startPath(): string | undefined {

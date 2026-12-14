@@ -188,16 +188,45 @@ export function useAgentModels(client: Pick<EngineClient, "run">) {
     },
     [client],
   );
-  useEffect(
-    () =>
-      onNewEvents((event) => {
-        if (event.type !== "providers.changed" && event.type !== "account.changed" && event.type !== "plugin.changed") return;
-        if (event.type === "plugin.changed" && (event.data as { startup?: boolean })?.startup) return;
-        asked.current.clear();
-        if (tracked.current.size) load([...tracked.current]);
-      }),
-    [load],
-  );
+  useEffect(() => {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let invalidateAll = false;
+    const pendingAgents = new Set<string>();
+    const flush = () => {
+      timer = undefined;
+      const targets = invalidateAll ? [...tracked.current] : [...pendingAgents].filter((agent) => tracked.current.has(agent));
+      invalidateAll = false;
+      pendingAgents.clear();
+      if (!targets.length) return;
+      for (const agent of targets) asked.current.delete(agent);
+      load(targets);
+    };
+    const schedule = (only?: string) => {
+      if (only) pendingAgents.add(only);
+      else invalidateAll = true;
+      clearTimeout(timer);
+      timer = setTimeout(flush, 50);
+    };
+    const stop = onNewEvents((event) => {
+      if (event.type === "providers.changed") {
+        const data = event.data as { setting?: string; project?: string; provider?: string } | undefined;
+        if (data?.setting || data?.project) return;
+        schedule(data?.provider === "pi-catalog" ? "pi" : undefined);
+        return;
+      }
+      if (event.type === "account.changed") {
+        schedule();
+        return;
+      }
+      if (event.type === "plugin.changed" && !(event.data as { startup?: boolean })?.startup) {
+        schedule();
+      }
+    });
+    return () => {
+      stop();
+      clearTimeout(timer);
+    };
+  }, [load]);
   return { models, load };
 }
 

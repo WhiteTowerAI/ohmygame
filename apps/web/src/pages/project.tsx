@@ -8,7 +8,8 @@ import { navigate } from "../app.tsx";
 import { BrandLogo } from "../brand/brand-logo.tsx";
 import { GameRecordStatus, useGameRecording } from "../game-recording.tsx";
 import { gameLink } from "../native-game.tsx";
-import { engine, fileUrl, isHistoricalEvent, isLocal, listProjects, onEvents, onNewEvents, onResync, pageSettled, pluginTitle, type Project as ProjectInfo, projectClient, projectDisplayName, useGenerating } from "../engine.ts";
+import { engine, fileUrl, isHistoricalEvent, isLocal, onEvents, onNewEvents, onResync, pageSettled, pluginTitle, type Project as ProjectInfo, projectClient, projectDisplayName, useGenerating } from "../engine.ts";
+import { previewErrorFile } from "../paths.ts";
 import { t, wordsIn } from "../i18n.ts";
 import {
   ArrowLeft,
@@ -35,7 +36,7 @@ import {
   X,
 } from "../icons.ts";
 import { framelessWindow, macWindow, windowsWindow } from "../appearance.ts";
-import { follow, PageFrame, publishProjects, useProjects, useSidebarLayout } from "../shell.tsx";
+import { follow, PageFrame, refreshProjects, useProjects, useSidebarLayout } from "../shell.tsx";
 import { type ProjectNavChatContext, ProjectNavList } from "../project-list.tsx";
 import { useProjectMenu } from "./project-menu.tsx";
 import { useProjectPlugins } from "./project-plugins-dialog.tsx";
@@ -60,7 +61,7 @@ import { isKind, kindPlaceholder, openNewGame, startProject } from "./new-game.t
 import { PluginBuilder, useProjectPlugin } from "./plugin-builder.tsx";
 import { VideoDialog } from "../video-trimmer.tsx";
 import { type GitState, CodePanel, MEDIA, extensionOf } from "./project-code.tsx";
-import { GAME_SIZES, type GameSize, GamePanel, PlaytestPanel, AssetsPanel, previewErrorFile, useAssetImport } from "./project-panels.tsx";
+import { GAME_SIZES, type GameSize, GamePanel, PlaytestPanel, AssetsPanel, useAssetImport } from "./project-panels.tsx";
 import { BrowserPanel } from "./browser-panel.tsx";
 import { Browse } from "../markdown.tsx";
 import type { BrowserChangedEvent, ProjectChangedEvent } from "@omg/protocol";
@@ -137,7 +138,7 @@ function FolderGone({ project }: { project: ProjectInfo }) {
     try {
       await engine.run("project_forget", { folder: project.root }, { yes: true });
       forgetProject(project.name);
-      publishProjects(await listProjects());
+      await refreshProjects();
       navigate(back);
     } catch (cause) {
       toast({ title: t("projectMenu.forgetFailed"), description: cause instanceof Error ? cause.message : String(cause), tone: "danger" });
@@ -162,9 +163,6 @@ function FolderGone({ project }: { project: ProjectInfo }) {
   );
 }
 
-/** The folder of the open project can go while it is open: the list is read again when the page comes back, or a call fails. */
-const recheckProjects = () => void listProjects().then(publishProjects, () => {});
-
 function Workspace({ project, projects, paid }: { project: ProjectInfo; projects: ProjectInfo[]; paid: Set<string> }) {
   const client = useMemo(() => projectClient(project.root), [project.root]);
   // Plugin projects live in Plugins › Mine and don't take over "Open to: Last project".
@@ -188,13 +186,14 @@ function Workspace({ project, projects, paid }: { project: ProjectInfo; projects
   const [playError, setPlayError] = useState<string>();
   const [assets, setAssets] = useState<Asset[]>();
   const [files, setFiles] = useState<ProjectFile[]>();
+  const knownFiles = useMemo(() => (files ? new Set(files.map((file) => file.path)) : undefined), [files]);
   const [folders, setFolders] = useState<string[]>([]);
   const [git, setGit] = useState<GitState>();
   const [codeFile, setCodeFile] = useState<string>();
   const [failed, setFailed] = useState<string>();
   const fail = useCallback((cause: unknown) => {
     setFailed(cause instanceof Error ? cause.message : String(cause));
-    recheckProjects();
+    void refreshProjects();
   }, []);
   // Made just now from Home (`?kind=`): the asset kind opens on the canvas, and the chat's box asks for the kind's game.
   // "Try it" on the plugins page (`?try=`): a new chat, its words in the box, not sent.
@@ -540,7 +539,7 @@ function Workspace({ project, projects, paid }: { project: ProjectInfo; projects
   }, [assetsShown, loadAssets]);
   useEffect(() => {
     const onFocus = () => {
-      recheckProjects();
+      void refreshProjects();
       if (assetsShownRef.current) loadAssets();
     };
     window.addEventListener("focus", onFocus);
@@ -672,6 +671,7 @@ function Workspace({ project, projects, paid }: { project: ProjectInfo; projects
     client,
     root: project.root,
     files,
+    knownFiles,
     actions: fileActions,
     active: Boolean(areaOf(layout, "design")),
     referenced: designReference?.path,
@@ -685,13 +685,9 @@ function Workspace({ project, projects, paid }: { project: ProjectInfo; projects
     onChanged: loadContents,
     // A reload failing because the folder went is said once, by the page that replaces this one: no toast over it.
     onFailed: (message) =>
-      void listProjects().then(
-        (list) => {
-          publishProjects(list);
-          if (!list.find((each) => each.root === project.root)?.missing) toast({ title: t("designDoc.actionFailed"), description: message, tone: "danger" });
-        },
-        () => toast({ title: t("designDoc.actionFailed"), description: message, tone: "danger" }),
-      ),
+      void refreshProjects().then((list) => {
+        if (!list || !list.find((each) => each.root === project.root)?.missing) toast({ title: t("designDoc.actionFailed"), description: message, tone: "danger" });
+      }),
   });
   designRename.current = design.followRename;
   const openInDesign = useCallback(
@@ -757,6 +753,7 @@ function Workspace({ project, projects, paid }: { project: ProjectInfo; projects
           root={project.root}
           phone={narrow}
           files={files}
+          knownFiles={knownFiles}
           onFocus={setCanvasFocus}
           onOpenProjectModels={projectMenu.openModels}
           onOpenDesign={openInDesign}
@@ -788,6 +785,7 @@ function Workspace({ project, projects, paid }: { project: ProjectInfo; projects
       <CodePanel
         root={project.root}
         files={files}
+        knownFiles={knownFiles}
         folders={folders}
         git={git}
         actions={fileActions}

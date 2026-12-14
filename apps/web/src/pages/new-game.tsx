@@ -7,18 +7,18 @@
 // when the dialog closes.
 import { type DragEvent, type FormEvent, type KeyboardEvent, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { EngineCallError } from "@omg/client";
-import type { ChatPermissionMode, ChatSummary } from "@omg/protocol";
+import type { ChatSummary } from "@omg/protocol";
 import { navigate } from "../app.tsx";
 import { handlePasteFiles } from "../clipboard.ts";
-import { engine, listProjects, onNewEvents, projectClient, type Project } from "../engine.ts";
+import { engine, onNewEvents, projectClient, type Project } from "../engine.ts";
 import { language, t, type Words, wordsIn } from "../i18n.ts";
 import { ArrowUp, FilePlus, FolderOpen, GalleryWide, Gamepad2, Globe2, Lightbulb, Plus, Spinner, X } from "../icons.ts";
 import { isComposing } from "../keys.ts";
 import { keep, kept } from "../kept.ts";
 import { PluginTile } from "../plugin-tile.tsx";
-import { sendsMessage } from "../preferences.ts";
+import { readPermissionChoice, sendsMessage } from "../preferences.ts";
 import { pathName } from "../paths.ts";
-import { projectPath, publishProjects, useProjects } from "../shell.tsx";
+import { projectPath, refreshProjects, useProjects } from "../shell.tsx";
 import { Button, Dialog } from "../ui/index.ts";
 import { fetchMentions, type Mention } from "./chat.tsx";
 import { ComposerMenu, PromptMentionMirror, mentionMenuRows } from "./chat-composer.tsx";
@@ -28,7 +28,7 @@ import webGame from "../project-types/web-game.webp";
 import general from "../project-types/general.webp";
 import assetCanvas from "../project-types/asset-canvas.webp";
 import pluginArt from "../project-types/plugin.webp";
-import { keepChoice, readChoice } from "../choices.ts";
+import { keepChoice } from "../choices.ts";
 
 /** What a project starts as. The kind does its work when the project is made (`omg new --kind`): the project doesn't remember it. */
 export type Kind = "web" | "general" | "assets" | "plugin";
@@ -229,15 +229,16 @@ function useNewChatModel() {
 
 /** Makes a project of `choice` (built-in kind or plugin template): plugin projects live in `<home>/plugin-projects`, games beside the others. */
 async function makeProject(choice: StartChoice, projects: Project[]): Promise<{ root: string; path: string }> {
-  if ("template" in choice) {
-    const made = (await engine.run("project_new", { folder: suggestFolder(projects, await readProjectsFolder()), template: choice.template, autoName: true })).data as { root: string };
-    await listProjects().then(publishProjects, () => {});
-    return { root: made.root, path: projectPath({ name: pathName(made.root) }) };
-  }
-  const input = choice.kind === "plugin" ? { kind: choice.kind, autoName: true } : { folder: suggestFolder(projects, await readProjectsFolder()), kind: choice.kind, autoName: true };
+  const input =
+    "template" in choice
+      ? { folder: suggestFolder(projects, await readProjectsFolder()), template: choice.template, autoName: true }
+      : choice.kind === "plugin"
+        ? { kind: choice.kind, autoName: true }
+        : { folder: suggestFolder(projects, await readProjectsFolder()), kind: choice.kind, autoName: true };
   const made = (await engine.run("project_new", input)).data as { root: string };
-  await listProjects().then(publishProjects, () => {});
-  return { root: made.root, path: `${projectPath({ name: pathName(made.root) })}?kind=${choice.kind}` };
+  await refreshProjects();
+  const base = projectPath({ name: pathName(made.root) });
+  return { root: made.root, path: "template" in choice ? base : `${base}?kind=${choice.kind}` };
 }
 
 /** Makes a new game project from a named template (e.g. a plugin's template) and opens it. */
@@ -470,9 +471,7 @@ function NewGameDialog({
     try {
       const made = await makeProject(effective, projects);
       const client = projectClient(made.root);
-      const savedPermission = readChoice("ohmygame:chat-permission");
-      const mode: ChatPermissionMode | undefined =
-        savedPermission === "ask" || savedPermission === "accept-edits" || savedPermission === "auto" || savedPermission === "bypass" ? savedPermission : undefined;
+      const mode = readPermissionChoice();
       const chat = (await client.run("chat_start", { ...(model.agent ? { agent: model.agent } : {}), ...(model.model ? { model: model.model } : {}), ...(mode ? { mode } : {}) })).data as ChatSummary;
       // Its reply comes through the event stream once the project is open; the first message names the folder.
       const response = await client.call("chat_send", { text: message, chat: chat.id, ...(pictures.length ? { images: pictures.map((each) => each.url) } : {}), ...(model.effort ? { effort: model.effort } : {}), ...(model.speed ? { speed: model.speed } : {}) }, { wait: 0 });

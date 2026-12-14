@@ -1,7 +1,7 @@
 // The canvas's board menu, as OhMyGame's: pick a board, make one, and from each board's "…" rename, move or
 // delete it (`omg canvas boards`). The board list comes back by `canvas.changed`, as every canvas change does.
 import type { EngineClient } from "@omg/client";
-import { type KeyboardEvent, useEffect, useRef, useState } from "react";
+import { type KeyboardEvent, useEffect, useId, useRef, useState } from "react";
 import { t } from "../i18n.ts";
 import { isComposing } from "../keys.ts";
 import { ArrowDown, ArrowUp, Check, ChevronDown, Layers3, MoreHorizontal, Pencil, Plus, Trash2 } from "../icons.ts";
@@ -133,7 +133,7 @@ export function BoardMenu({ client, boards, current, onPick, onFailed }: {
         }
       />
       {naming && (
-        <NameBoard
+        <NameDialog
           initial={naming.name}
           title={t(naming.id ? "canvas.renameBoard" : "canvas.newBoard")}
           onClose={() => setNaming(undefined)}
@@ -149,7 +149,22 @@ export function BoardMenu({ client, boards, current, onPick, onFailed }: {
   );
 }
 
-function NameBoard({ initial, title, onClose, onSave }: { initial: string; title: string; onClose: () => void; onSave: (name: string) => Promise<void> }) {
+/** Shared single-field naming dialog for canvas boards and nodes. */
+export function NameDialog({
+  initial,
+  title,
+  maxLength = 120,
+  onClose,
+  onSave,
+}: {
+  initial: string;
+  title: string;
+  maxLength?: number;
+  onClose: () => void;
+  onSave: (name: string) => Promise<void>;
+}) {
+  const formId = useId();
+  const errorId = `${formId}-error`;
   const [name, setName] = useState(initial);
   const [busy, setBusy] = useState(false);
   const [failed, setFailed] = useState<string>();
@@ -174,14 +189,14 @@ function NameBoard({ initial, title, onClose, onSave }: { initial: string; title
       footer={
         <>
           <Button onClick={onClose}>{t("common.cancel")}</Button>
-          <Button variant="primary" type="submit" form="name-board" disabled={busy || !typed}>
+          <Button variant="primary" type="submit" form={formId} disabled={busy || !typed}>
             {t("common.save")}
           </Button>
         </>
       }
     >
       <form
-        id="name-board"
+        id={formId}
         onSubmit={(event) => {
           event.preventDefault();
           if (typed) void save();
@@ -192,9 +207,9 @@ function NameBoard({ initial, title, onClose, onSave }: { initial: string; title
             <Input
               aria-label={t("canvas.boardName")}
               placeholder={t("canvas.boardName")}
-              aria-describedby={failed ? "name-board-error" : undefined}
+              aria-describedby={failed ? errorId : undefined}
               aria-invalid={failed ? true : undefined}
-              maxLength={120}
+              maxLength={maxLength}
               value={name}
               onChange={(event) => setName(event.target.value)}
               onFocus={(event) => event.target.select()}
@@ -205,7 +220,7 @@ function NameBoard({ initial, title, onClose, onSave }: { initial: string; title
               spellCheck={false}
             />
             {failed ? (
-              <p id="name-board-error" className="ui-field-error">
+              <p id={errorId} className="ui-field-error">
                 {failed}
               </p>
             ) : null}

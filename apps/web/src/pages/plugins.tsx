@@ -274,40 +274,20 @@ function updatePermissionLines(changes: Update): string[] {
   ];
 }
 
-/** Runs `plugin_update` for one installed plugin, asking for confirmation with its change summary when required. */
-async function runPluginUpdate(plugin: Installed, confirm: ReturnType<typeof useConfirm>[0]): Promise<boolean> {
-  let changes: Update | undefined;
-  try {
-    await engine.run("plugin_update", { name: plugin.name });
-  } catch (cause) {
-    if (!(cause instanceof ConfirmRequired)) throw cause;
-    changes = (cause.confirm.data as { updates: Update[] }).updates[0];
-  }
-  if (changes) {
-    const lines = [...updatePermissionLines(changes), t("plugins.updateKeeps")];
-    const description = lines.map((line, index) => (
-      <span key={`${index}:${line}`} className="plugin-update-line">
-        {line}
-      </span>
-    ));
-    if (!(await confirm({ title: t("plugins.updateTitle", { name: titleOf(plugin), from: changes.from, to: changes.to }), description, confirmLabel: t("plugins.update") }))) return false;
-    await engine.run("plugin_update", { name: plugin.name }, { yes: true });
-  }
-  return true;
-}
-
-/** Runs `plugin_update` for all updatable plugins, previewing version and permission diffs before confirming. */
-async function runPluginUpdateAll(installed: Installed[], confirm: ReturnType<typeof useConfirm>[0]): Promise<boolean> {
+/** Runs `plugin_update` for one plugin or all updatable plugins, previewing version and permission diffs before confirming. */
+async function runPluginUpdate(target: Installed | Installed[], confirm: ReturnType<typeof useConfirm>[0]): Promise<boolean> {
+  const all = Array.isArray(target);
+  const input = all ? {} : { name: target.name };
   let pending: Update[] | undefined;
   try {
-    await engine.run("plugin_update", {});
+    await engine.run("plugin_update", input);
   } catch (cause) {
     if (!(cause instanceof ConfirmRequired)) throw cause;
     pending = (cause.confirm.data as { updates?: Update[] }).updates;
   }
   if (pending?.length) {
     const labelOf = (name: string) => {
-      const found = installed.find((each) => each.name === name);
+      const found = all ? target.find((each) => each.name === name) : target;
       return found ? titleOf(found) : name;
     };
     const single = pending.length === 1 ? pending[0]! : undefined;
@@ -329,7 +309,7 @@ async function runPluginUpdateAll(installed: Installed[], confirm: ReturnType<ty
       </span>
     ));
     if (!(await confirm({ title, description, confirmLabel: single ? t("plugins.update") : t("plugins.updateAll") }))) return false;
-    await engine.run("plugin_update", {}, { yes: true });
+    await engine.run("plugin_update", input, { yes: true });
   }
   return true;
 }
@@ -444,7 +424,7 @@ export function Plugins({ selected }: { selected?: string }) {
     setUpdatingAll(true);
     setFailed(undefined);
     try {
-      if (await runPluginUpdateAll(plugins ?? [], confirm)) await load();
+      if (await runPluginUpdate(plugins ?? [], confirm)) await load();
     } catch (cause) {
       setFailed(failure(cause));
     } finally {

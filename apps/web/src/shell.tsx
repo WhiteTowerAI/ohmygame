@@ -150,9 +150,22 @@ function setCollapsed(collapsed: boolean): void {
 let projects: Project[] | undefined;
 const projectListeners = new Set<(projects: Project[]) => void>();
 
-export function publishProjects(list: Project[]): void {
+function publishProjects(list: Project[]): void {
   projects = list;
   for (const listener of projectListeners) listener(list);
+}
+
+/** Forces a fresh project list read and publishes it unless superseded by a newer refresh. */
+export function refreshProjects(): Promise<Project[] | undefined> {
+  const seq = ++projectsSeq;
+  loadingProjects = undefined;
+  return listProjects().then(
+    (list) => {
+      if (seq === projectsSeq) publishProjects(list);
+      return list;
+    },
+    () => undefined,
+  );
 }
 
 /** Ensures the shared project list is loaded and kept in sync with live events. */
@@ -195,9 +208,7 @@ function followRenames(): void {
     if (event.type === "project.changed") {
       const { files } = event.data as ProjectChangedEvent;
       if (!files.includes("ohmygame.json")) return;
-      const seq = ++projectsSeq;
-      loadingProjects = undefined;
-      void listProjects().then((list) => seq === projectsSeq && publishProjects(list), () => {});
+      void refreshProjects();
       return;
     }
     if (event.type !== "project.renamed") return;

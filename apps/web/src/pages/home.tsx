@@ -4,12 +4,12 @@
 import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { navigate } from "../app.tsx";
-import { engine, isLocal, isProjectWorking, listProjects, type Project, useWorkingProjects } from "../engine.ts";
+import { engine, isLocal, isProjectWorking, type Project, useWorkingProjects } from "../engine.ts";
 import { t, wordsIn } from "../i18n.ts";
 import { CircleHelp, Maximize, Pencil, Play, Plus, Spinner, X } from "../icons.ts";
 import { pathName } from "../paths.ts";
 import { PluginTile } from "../plugin-tile.tsx";
-import { PageFrame, projectPath, publishProjects, useProjects } from "../shell.tsx";
+import { PageFrame, projectPath, refreshProjects, useProjects } from "../shell.tsx";
 import { Alert, Button, IconButton, Skeleton, Tooltip, useModal } from "../ui/index.ts";
 import { keep, kept } from "../kept.ts";
 import { shortcut } from "../command-menu.tsx";
@@ -166,7 +166,7 @@ function Examples({ projects }: { projects: Project[] | undefined }) {
     setFailed(undefined);
     try {
       const made = (await engine.run("project_new", { folder: suggestFolder(projects, await readProjectsFolder(), example.id), example: example.id, autoName: true })).data as { root: string };
-      await listProjects().then(publishProjects, () => {});
+      await refreshProjects();
       setPlaying(undefined);
       navigate(projectPath({ name: pathName(made.root) }));
     } catch (cause) {

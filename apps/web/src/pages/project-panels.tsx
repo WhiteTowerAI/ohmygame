@@ -3,11 +3,11 @@ import { type DragEvent, type ReactNode, type RefObject, useEffect, useRef, useS
 import { navigate } from "../app.tsx";
 import { copyText } from "../clipboard.ts";
 import { nativeGame, useNativeGame } from "../native-game.tsx";
-import { ago, fileUrl, isLocal, listProjects, projectClient, useNow } from "../engine.ts";
-import { previewErrorFile, within } from "../paths.ts";
+import { ago, fileUrl, isLocal, projectClient, useNow } from "../engine.ts";
+import { within } from "../paths.ts";
 import { language, t } from "../i18n.ts";
 import { ChevronLeft, ChevronRight, DangerCircle, Eye, FolderOpen, Image, MessageCircle, Pause, Play, Running, Search, Spinner, Upload, X } from "../icons.ts";
-import { publishProjects } from "../shell.tsx";
+import { refreshProjects } from "../shell.tsx";
 import { Button, CategoryMark, ContextMenu, Empty, IconButton, MediaTile, SearchInput, Select, Tabs, useToast } from "../ui/index.ts";
 import { onceSeen } from "../seen.ts";
 import { type ChatDropItem, clearActiveDrag, getActiveDrag, setActiveDrag } from "./chat-drop.ts";
@@ -22,8 +22,6 @@ import { filesInEntry } from "../pick.ts";
 /** Sizes to try the game at, as a tablet or a phone sees it, in CSS pixels; "fit" fills the panel. */
 export const GAME_SIZES = { fit: undefined, tablet: [768, 1024], mobile: [375, 667], landscape: [667, 375] } as const;
 export type GameSize = keyof typeof GAME_SIZES;
-
-export { previewErrorFile };
 
 export interface GameRuntimeError {
   /** Full error message (including `at <where>` when provided by the bridge). */
@@ -545,7 +543,7 @@ export function AssetsPanel({ root, cover, icon, assets, jobs, actions, onChange
   const setPicture = async (entry: "project_cover" | "project_icon", input: { image?: string; auto?: boolean; clear?: boolean }) => {
     try {
       await projectClient(root).run(entry, input);
-      publishProjects(await listProjects());
+      await refreshProjects();
     } catch (cause) {
       toast({ title: t("assets.coverFailed"), description: (cause as { body?: { message?: string } }).body?.message ?? String(cause), tone: "danger" });
     }

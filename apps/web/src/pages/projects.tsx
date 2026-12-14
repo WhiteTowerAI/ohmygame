@@ -1,14 +1,13 @@
 // The project list, as OhMyGame's Projects page (projects.tsx, project-card.tsx): a search, the sort, grid or list,
 // batch selection (export / remove from list), live agent working indicators, and "New project" above cards (or rows)
 // with the latest playtest's picture. Projects have no type here, so there is no type filter or column.
-import { UNTITLED_PROJECT } from "@omg/protocol";
 import { type DragEvent, type FormEvent, type MouseEvent, type ReactNode, useEffect, useRef, useState } from "react";
 import { navigate } from "../app.tsx";
 import { inShell, shellInvoke } from "../appearance.ts";
-import { ago, engine, isProjectWorking, listProjects, onNewEvents, type Project, projectClient, projectDisplayName, upload, useWorkingProjects } from "../engine.ts";
+import { ago, engine, isProjectWorking, onNewEvents, type Project, projectClient, projectDisplayName, upload, useWorkingProjects } from "../engine.ts";
 import { language, t } from "../i18n.ts";
 import { Archive, Check, Download, FilePlus, FolderOpen, Import, LayoutGrid, List, MoreHorizontal, Plus, Search, Spinner, Trash2, X } from "../icons.ts";
-import { follow, PageFrame, PageHeader, ProjectCover, projectPath, publishProjects, useProjects } from "../shell.tsx";
+import { follow, PageFrame, PageHeader, ProjectCover, projectPath, refreshProjects, useProjects } from "../shell.tsx";
 import { openSignIn } from "./account.tsx";
 import { useProjectMenu } from "./project-menu.tsx";
 import { Alert, Button, Checkbox, ContextMenu, Dialog, DropdownMenu, Empty, Field, IconButton, Input, Loading, SearchInput, SegmentedControl, Select, Tooltip, useToast } from "../ui/index.ts";
@@ -22,6 +21,22 @@ import type { Check as DoctorCheck } from "./settings-agents.tsx";
 import { GameIcon } from "../game-icon.tsx";
 import { keepChoice, useChoice } from "../choices.ts";
 import { useProjectAlerts } from "../run-alerts.ts";
+
+/** Extracts the server-chosen filename from a Content-Disposition header (`filename*` preferred over `filename`). */
+function downloadFilename(disposition: string | null, fallback: string): string {
+  if (disposition) {
+    const utf8 = /filename\*\s*=\s*UTF-8''([^;]+)/i.exec(disposition)?.[1];
+    if (utf8) {
+      try {
+        const decoded = decodeURIComponent(utf8.trim());
+        if (decoded) return decoded;
+      } catch {}
+    }
+    const quoted = /filename\s*=\s*"([^"]+)"/i.exec(disposition)?.[1] ?? /filename\s*=\s*([^;\s]+)/i.exec(disposition)?.[1];
+    if (quoted) return quoted;
+  }
+  return fallback;
+}
 
 export interface ProjectSelection {
   selecting: boolean;
@@ -247,8 +262,7 @@ function useProjectsSelection(visible: Project[]) {
         const url = URL.createObjectURL(blob);
         const link = document.createElement("a");
         link.href = url;
-        const base = (project.title && project.title !== UNTITLED_PROJECT ? project.title : project.name).replace(/[<>:"/\\|?*]/g, "_").trim() || project.name;
-        link.download = `${base}.zip`;
+        link.download = downloadFilename(response.headers.get("content-disposition"), `${project.name}.zip`);
         link.click();
         setTimeout(() => URL.revokeObjectURL(url), 10_000);
         exported += 1;
@@ -276,7 +290,7 @@ function useProjectsSelection(visible: Project[]) {
       }
       setWork({ kind: "remove", done: index + 1, total: targets.length });
     }
-    await listProjects().then(publishProjects, () => {});
+    await refreshProjects();
     setWork(undefined);
     const removed = targets.length - failed.length;
     if (removed) toast({ title: t("projects.removedMany", { count: removed }) });
@@ -747,7 +761,7 @@ export function NewProject({ projects, suggested, dropped, onClose }: { projects
       setError(undefined);
       try {
         const root = await importOne(single, folder.trim());
-        await listProjects().then(publishProjects, () => {});
+        await refreshProjects();
         onClose();
         navigate(projectPath({ name: pathName(root) }));
       } catch (cause) {
@@ -781,7 +795,7 @@ export function NewProject({ projects, suggested, dropped, onClose }: { projects
       done++;
       setProgress({ done, total });
     }
-    await listProjects().then(publishProjects, () => {});
+    await refreshProjects();
     setProgress(undefined);
     if (!failed.length) {
       onClose();

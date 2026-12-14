@@ -283,6 +283,7 @@ export function useDesign({
   client,
   root,
   files,
+  knownFiles: passedKnownFiles,
   actions,
   active = true,
   referenced,
@@ -297,6 +298,8 @@ export function useDesign({
   root: string;
   /** Project files already loaded by project.tsx. */
   files: ProjectFile[] | undefined;
+  /** Memoized set of project file paths shared across panels. */
+  knownFiles?: ReadonlySet<string>;
   actions: ReturnType<typeof useFileActions>;
   /** False while the Design panel is closed so edits don't trigger unused fetches. */
   active?: boolean;
@@ -352,7 +355,8 @@ export function useDesign({
     return stop;
   }, [active, loadMain, root]);
 
-  const knownFiles = useMemo(() => (files ? new Set(files.map((file) => file.path)) : undefined), [files]);
+  const ownKnownFiles = useMemo(() => (passedKnownFiles || !files ? undefined : new Set(files.map((file) => file.path))), [passedKnownFiles, files]);
+  const knownFiles = passedKnownFiles ?? ownKnownFiles;
   const documents = useMemo(() => {
     if (!files) return undefined;
     const paths = files.map((file) => file.path).filter(isMarkdownFile);
