@@ -585,7 +585,7 @@ export function Composer({ state, busy, waiting = false, blocked, autoFocus = fa
               <div key={picture.id} className="composer-image" title={picture.file.name}>
                 <img src={picture.url} alt={t("chat.picture", { number: number + 1 })} />
                 <button type="button" onClick={() => remove(picture.id)} title={t("chat.removePicture")} aria-label={t("chat.removePicture")}>
-                  <X size="xs" />
+                  <X size={10} />
                 </button>
               </div>
             ))}
