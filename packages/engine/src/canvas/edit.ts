@@ -37,6 +37,49 @@ export interface Edit {
 const isObject = (value: unknown): value is Json => typeof value === "object" && value !== null && !Array.isArray(value);
 const fail = (message: string) => new EngineError("invalid_input", message);
 
+/** Validates and normalizes a document node's project-relative file path. */
+function validateDocumentPath(raw: unknown): string {
+  const docPath = typeof raw === "string" ? raw.trim().replace(/\\/g, "/").replace(/^(\.\/)+/, "").replace(/\/+$/, "") : "";
+  if (
+    !docPath ||
+    /^[a-z]:/i.test(docPath) ||
+    docPath === "." ||
+    docPath.startsWith("/") ||
+    docPath.split("/").some((segment) => segment === "..")
+  ) {
+    throw fail("A document node needs a project file path (e.g. docs/design.md)");
+  }
+  const lower = docPath.toLowerCase();
+  const top = lower.split("/")[0]!;
+  if (top === ".ohmygame" || top === ".git" || lower === "ohmygame.json") {
+    throw fail(`A document node can't reference ${top === ".ohmygame" || top === ".git" ? docPath.split("/")[0]! : docPath}`);
+  }
+  return docPath;
+}
+
+/** Ensures parent groups precede their children in `nodes` (as the editor draws parents first), preserving relative order when valid. */
+function ensureParentsFirst(nodes: Json[]): void {
+  const index = new Map(nodes.map((item, at) => [item.id as string, at]));
+  const needsOrder = nodes.some((item, at) => typeof item.parentId === "string" && (index.get(item.parentId) ?? -1) > at);
+  if (!needsOrder) return;
+  const byId = new Map(nodes.map((item) => [item.id as string, item]));
+  const ordered: Json[] = [];
+  const state = new Map<string, "visiting" | "done">();
+  const visit = (item: Json) => {
+    const id = item.id as string;
+    if (state.get(id)) return;
+    state.set(id, "visiting");
+    if (typeof item.parentId === "string") {
+      const parent = byId.get(item.parentId);
+      if (parent) visit(parent);
+    }
+    state.set(id, "done");
+    ordered.push(item);
+  };
+  for (const item of nodes) visit(item);
+  nodes.splice(0, nodes.length, ...ordered);
+}
+
 /** RFC 7396: objects merge key by key, null removes a key, anything else replaces. */
 export function mergePatch(target: Json | undefined, patch: Json): Json {
   const value: Json = { ...target };
@@ -232,11 +275,7 @@ export async function applyEdits(board: Board, edits: Edit[], media: (file: stri
       else if (edit.path && (edit.type === "file" || edit.type === "document")) data = { ...data, path: edit.path };
       else if (edit.path) throw fail(`Only asset, file and document nodes take a path; give a ${edit.type} node's inputs with connect`);
       if (edit.type === "document") {
-        const docPath = typeof data.path === "string" ? data.path.trim().replace(/\\/g, "/").replace(/^\.\/+/, "").replace(/\/+$/, "") : "";
-        if (!docPath || docPath.startsWith("..") || docPath.startsWith("/") || docPath.includes("/../") || docPath.endsWith("/..")) throw fail("A document node needs a project file path (e.g. docs/design.md)");
-        const top = docPath.split("/")[0]!;
-        if (top === ".ohmygame" || top === ".git" || docPath === "ohmygame.json") throw fail(`A document node can't reference ${top === ".ohmygame" || top === ".git" ? top : docPath}`);
-        data = { ...data, path: docPath };
+        data = { ...data, path: validateDocumentPath(data.path) };
       }
       if (edit.markdown !== undefined) throw fail("Document nodes reference project Markdown files; edit the file with `omg file write`");
       if (edit.type === "table" && data.tableId === undefined) {
@@ -265,13 +304,20 @@ export async function applyEdits(board: Board, edits: Edit[], media: (file: stri
       const { op: _op, id: _id, ...fields } = edit;
       for (const key of Object.keys(fields)) if (!["title", "description", "data", "position", "width", "height", "parentId"].includes(key)) throw fail(`update doesn't change ${key}`);
       const patch: Json = { ...fields };
-      if (isObject(patch.data)) patch.data = await resolveReferences(current.type, patch.data);
-      if (edit.parentId !== undefined && edit.parentId !== (current.parentId ?? null)) {
+      if (isObject(patch.data)) {
+        patch.data = await resolveReferences(current.type, patch.data);
+        if (current.type === "document" && "path" in patch.data) {
+          patch.data = { ...patch.data, path: validateDocumentPath(patch.data.path) };
+        }
+      }
+      const reparented = edit.parentId !== undefined && edit.parentId !== (current.parentId ?? null);
+      if (reparented) {
         if (edit.parentId) node(edit.parentId);
         // Into or out of a group, a node stays where it is on screen unless the edit places it.
         if (!edit.position) patch.position = within(absolute(current), edit.parentId);
       }
       update(edit.id, patch);
+      if (reparented && edit.parentId) ensureParentsFirst(nodes);
     } else if (edit.op === "remove") {
       const current = node(edit.id);
       for (const reader of nodes) {

@@ -5,11 +5,11 @@ import { createContext, type CSSProperties, memo, useContext, useEffect, useRef,
 import { fileOfUrl, isLocal, projectClient, useNow } from "../engine.ts";
 import { t } from "../i18n.ts";
 import { isComposing } from "../keys.ts";
-import { ArrowUp, Box, ChevronDown, ChevronLeft, ChevronRight, ExternalLink, Eye, FileText, Film, Folder, type IconComponent, Image, Maximize, Music2, Package, Pencil, Plus, Scissors, SlidersHorizontal, Star, StarBold, TriangleAlert, Type, X } from "../icons.ts";
+import { ArrowUp, Ban, Box, ChevronDown, ChevronLeft, ChevronRight, ExternalLink, Eye, FileText, Film, Folder, type IconComponent, Image, Maximize, Music2, Package, Pencil, Plus, Scissors, SlidersHorizontal, Star, StarBold, TriangleAlert, Type, X } from "../icons.ts";
 import { documentTitle } from "./design.tsx";
 import { Dialog, DropdownMenu, FilterChips, IconButton, Input, type MenuEntry, Popover, Spinner, Switch } from "../ui/index.ts";
 import { Markdown } from "../markdown.tsx";
-import { ModelView, viewable } from "./model-view.tsx";
+import { ModelDialog, ModelView, viewable } from "./model-view.tsx";
 import { ImageDialog } from "../image-viewer.tsx";
 import type { MediaTool } from "../media-tools.ts";
 import { VideoDialog } from "../video-trimmer.tsx";
@@ -35,16 +35,22 @@ export interface NodeInputs {
 /** What a drawn node needs; the canvas's own node stays as the file has it. */
 export type Shown = Node<{ node: CanvasNode; file?: string; /** The project path of a file the node made that isn't there any more. */ missing?: string; stats?: CanvasBoardData["files"][string]; run?: CanvasBoardData["runs"][string]; versions?: CanvasBoardData["versions"][string]; document?: CanvasBoardData["documents"][string]; table?: CanvasTable; inputs?: NodeInputs }>;
 
+/** The models returned for a media kind, including whether default generation is turned off. */
+export type MediaModelList = { models: MediaModel[]; off?: boolean } | "loading" | "failed";
+
 /** The board's actions, for nodes to reach without passing them through React Flow's data. */
 export const Actions = createContext<{
   boardId: string;
   root: string;
   readOnly: boolean;
+  /** True when more than one node is selected (keeps individual node composers collapsed). */
+  multiSelected: boolean;
   /** Changes the board and remembers how to change it back; resolves to the ids it added, or undefined when it failed. */
   change(edits: unknown[]): Promise<string[] | undefined>;
   run(node: string): Promise<void>;
+  cancelRun(jobId: string): Promise<void>;
   /** The models a kind of node can run on, once `loadModels` has asked the engine. */
-  models(media: string): MediaModel[] | "loading" | "failed";
+  models(media: string): MediaModelList;
   loadModels(media: string): void;
   /** Puts files made from node `from` (a trimmed video, a crop, a grid's pieces; paths in the project) on the board beside it. */
   placeBeside(from: string, paths: string[]): Promise<void>;
@@ -56,8 +62,10 @@ export const Actions = createContext<{
   /** The game's main design document's project-relative path (`design` in ohmygame.json), and changing it. */
   mainDocument?: string;
   setMain(filePath: string): Promise<void>;
-  /** Saves edited Markdown directly to the referenced project file (`file_write`). */
-  saveDocument(filePath: string, content: string): Promise<void>;
+  /** Saves edited Markdown directly to the referenced project file (`file_write`), refusing stale overwrites with `base`. */
+  saveDocument(filePath: string, content: string, base?: string): Promise<"saved" | "conflict" | "failed">;
+  /** Opens the rename dialog for a node. */
+  renameNode(node: CanvasNode): void;
   /** Opens a project Markdown file in the Design panel. */
   openDesign?: (filePath: string) => void;
   /** Opens the project's default media models settings dialog on the Models tab. */
@@ -253,7 +261,7 @@ const MEDIA_ICON: Record<string, IconComponent> = { image: Image, video: Film, a
 
 /** Image, video, audio and 3D nodes, as OhMyGame's: a label above the picture, and under a selected one its form. */
 export const MediaNode = memo(function MediaNode({ data: { node, file, missing, run, versions, inputs }, selected }: NodeProps<Shown>) {
-  const { readOnly, change, root, placeBeside, tools } = useContext(Actions);
+  const { readOnly, multiSelected, change, root, placeBeside, tools, renameNode } = useContext(Actions);
   const [trimming, setTrimming] = useState(false);
   const [viewing, setViewing] = useState(false);
   const filePath = file ? fileOfUrl(file) : undefined;
@@ -272,7 +280,7 @@ export const MediaNode = memo(function MediaNode({ data: { node, file, missing, 
     <div className={`canvas-node canvas-media-node canvas-generation-media-node${selected ? " is-selected" : ""}`} style={{ "--canvas-media-width": `${WIDTH}px`, "--canvas-media-height": `${WIDTH}px` } as CSSProperties}>
       <header className={`canvas-media-node-label canvas-node-label is-${tone}`}>
         <Icon size={14} aria-hidden="true" />
-        <span title={label}>{label}</span>
+        <span title={label} onDoubleClick={!readOnly ? () => renameNode(node) : undefined}>{label}</span>
         {run?.status === "failed" && (
           <small className="canvas-node-status is-danger" role="status" data-tooltip={run.error}>
             {t("canvas.failed")}
@@ -296,6 +304,11 @@ export const MediaNode = memo(function MediaNode({ data: { node, file, missing, 
             <Maximize size="xs" />
           </button>
         )}
+        {tone === "model" && turnable && file && (
+          <button type="button" className="canvas-node-open nodrag" aria-label={t("canvas.openModel", { name: label })} title={t("canvas.openModel", { name: label })} onClick={() => setViewing(true)}>
+            <Maximize size="xs" />
+          </button>
+        )}
         {node.type === "video" && filePath && !readOnly && (
           <button type="button" className="canvas-node-trim nodrag" aria-label={t("videoTrim.trim")} title={t("videoTrim.trim")} onClick={() => setTrimming(true)}>
             <Scissors size="xs" />
@@ -303,7 +316,8 @@ export const MediaNode = memo(function MediaNode({ data: { node, file, missing, 
         )}
       </header>
       {trimming && filePath && <VideoDialog root={root} path={filePath} onClose={() => setTrimming(false)} onSaved={(saved) => (setTrimming(false), void placeBeside(node.id, [saved]))} />}
-      {viewing && filePath && <ImageDialog root={root} path={filePath} editable={!readOnly} tools={tools.filter((tool) => tool.media.includes("image"))} onClose={() => setViewing(false)} onSaved={(saved) => (setViewing(false), void placeBeside(node.id, saved))} />}
+      {viewing && node.type === "image" && filePath && <ImageDialog root={root} path={filePath} editable={!readOnly} tools={tools.filter((tool) => tool.media.includes("image"))} onClose={() => setViewing(false)} onSaved={(saved) => (setViewing(false), void placeBeside(node.id, saved))} />}
+      {viewing && tone === "model" && turnable && file && <ModelDialog url={file} name={label} onClose={() => setViewing(false)} />}
       <div className={`canvas-media-stage${running ? " is-generating" : ""}`}>
         {file && node.type === "image" && <img src={file} alt="" draggable={false} onDoubleClick={filePath ? () => setViewing(true) : undefined} />}
         {file && node.type === "video" && <video className="nodrag" src={file} controls preload="metadata" />}
@@ -322,15 +336,17 @@ export const MediaNode = memo(function MediaNode({ data: { node, file, missing, 
             <strong>{t(`canvas.none.${tone}`)}</strong>
           </div>
         )}
-        {running && <Generating at={run.at} />}
+        {running && <Generating at={run.at} jobId={!readOnly ? run.jobId : undefined} />}
       </div>
       {mediaHandles}
-      {selected && !readOnly && <Form node={node} inputs={inputs} running={running} error={run?.status === "failed" ? run.error : undefined} />}
+      {selected && !multiSelected && !readOnly && <Form node={node} inputs={inputs} running={running} error={run?.status === "failed" ? run.error : undefined} />}
     </div>
   );
 });
 
-function Generating({ at }: { at: string }) {
+function Generating({ at, jobId }: { at: string; jobId?: string }) {
+  const { cancelRun } = useContext(Actions);
+  const [cancelling, setCancelling] = useState(false);
   const now = useNow(true);
   const seconds = Math.max(0, Math.round((now - Date.parse(at)) / 1000));
   return (
@@ -340,6 +356,21 @@ function Generating({ at }: { at: string }) {
       <span>
         {Math.floor(seconds / 60)}:{String(seconds % 60).padStart(2, "0")}
       </span>
+      {jobId && (
+        <button
+          type="button"
+          className="canvas-generation-cancel nodrag"
+          disabled={cancelling}
+          onClick={(event) => {
+            event.stopPropagation();
+            setCancelling(true);
+            void cancelRun(jobId).finally(() => setCancelling(false));
+          }}
+        >
+          <X size="xs" aria-hidden="true" />
+          <span>{t("common.cancel")}</span>
+        </button>
+      )}
     </div>
   );
 }
@@ -360,11 +391,12 @@ function Form({ node, inputs, running, error }: { node: CanvasNode; inputs?: Nod
   useEffect(() => {
     if (media) loadModels(media);
   }, [media, loadModels]);
-  const list = media ? models(media) : [];
-  const options = Array.isArray(list) ? list : [];
+  const list = media ? models(media) : { models: [] };
+  const options = typeof list === "object" ? list.models : [];
+  const isDefaultOff = typeof list === "object" && Boolean(list.off) && !model;
   const chosen = options.find((option) => option.provider === model?.provider && option.id === model?.id);
   // A node without a model of its own runs with the default: its settings are that one's.
-  const shaped = chosen ?? (model ? undefined : options.find((option) => option.default));
+  const shaped = chosen ?? (model || isDefaultOff ? undefined : options.find((option) => option.default));
   const modelItems: MenuEntry[] = [
     ...(list === "loading"
       ? [{ label: t("canvas.loadingModels"), disabled: true }]
@@ -496,20 +528,25 @@ function Form({ node, inputs, running, error }: { node: CanvasNode; inputs?: Nod
         {media && (
           <DropdownMenu
             items={modelItems}
-            trigger={(props) => (
-              <button {...props} type="button" className="canvas-chip" aria-label={`${t("canvas.model")}: ${chosen?.name ?? model?.id ?? t("canvas.defaultModel")}`}>
-                <span>{chosen?.name ?? model?.id ?? t("canvas.defaultModel")}</span>
-                <ChevronDown size="xs" />
-              </button>
-            )}
+            trigger={(props) => {
+              const modelLabel = isDefaultOff ? t("canvas.modelOff") : (chosen?.name ?? model?.id ?? t("canvas.defaultModel"));
+              return (
+                <button {...props} type="button" className={`canvas-chip${isDefaultOff ? " is-off" : ""}`} aria-label={`${t("canvas.model")}: ${modelLabel}`}>
+                  {isDefaultOff && <Ban size="xs" aria-hidden="true" />}
+                  <span>{modelLabel}</span>
+                  <ChevronDown size="xs" />
+                </button>
+              );
+            }}
           />
         )}
         {shaped && <Settings node={node} settings={shaped.settings} />}
         <button
           type="button"
-          aria-label={t("canvas.run")}
-          title={t("canvas.run")}
-          disabled={running || !canRun}
+          aria-label={isDefaultOff ? t("canvas.runDisabledOff") : t("canvas.run")}
+          title={isDefaultOff ? t("canvas.runDisabledOff") : t("canvas.run")}
+          data-tooltip={isDefaultOff ? t("canvas.runDisabledOff") : undefined}
+          disabled={running || !canRun || isDefaultOff}
           onClick={async () => {
             await save();
             setExpanded(false);
@@ -544,7 +581,7 @@ function Form({ node, inputs, running, error }: { node: CanvasNode; inputs?: Nod
 
 /** A note on the board, as OhMyGame's: a selected one is written in place; leaving it saves (and Undo takes it back). */
 export const TextNode = memo(function TextNode({ data: { node }, selected }: NodeProps<Shown>) {
-  const { change, readOnly } = useContext(Actions);
+  const { change, readOnly, renameNode } = useContext(Actions);
   const saved = typeof node.data.text === "string" ? node.data.text : "";
   // An agent's instruction for a text not written yet.
   const hint = typeof node.data.instruction === "string" && node.data.instruction ? node.data.instruction : t("canvas.emptyText");
@@ -562,7 +599,7 @@ export const TextNode = memo(function TextNode({ data: { node }, selected }: Nod
       <Resizer node={node} selected={selected} />
       <header className="canvas-media-node-label canvas-node-label is-text">
         <Type size={14} aria-hidden="true" />
-        <span>{node.title || t("canvas.kind.text")}</span>
+        <span onDoubleClick={!readOnly ? () => renameNode(node) : undefined}>{node.title || t("canvas.kind.text")}</span>
       </header>
       <div className="canvas-text-output">
         {readOnly ? (
@@ -590,7 +627,7 @@ export const TextNode = memo(function TextNode({ data: { node }, selected }: Nod
  * through `file_write`, toggles main design document status, and jumps straight to the Design panel for full reading.
  */
 export const DocumentNode = memo(function DocumentNode({ data: { node, document }, selected }: NodeProps<Shown>) {
-  const { readOnly, root, mainDocument, setMain, saveDocument, openDesign } = useContext(Actions);
+  const { boardId, readOnly, root, mainDocument, setMain, saveDocument, renameNode, openDesign } = useContext(Actions);
   const filePath = typeof node.data.path === "string" ? node.data.path : undefined;
   const main = filePath !== undefined && filePath === mainDocument;
   const title = node.title || (filePath ? documentTitle(filePath) : t("canvas.kind.document"));
@@ -600,19 +637,66 @@ export const DocumentNode = memo(function DocumentNode({ data: { node, document 
   const [writing, setWriting] = useState(Boolean(editable && !saved.trim()));
   const [draft, setDraft] = useState(saved);
   const editor = useRef<HTMLTextAreaElement>(null);
+  const baseRef = useRef(saved);
+  const draftRef = useRef(saved);
+  const dirtyRef = useRef(false);
+  const savedRef = useRef(saved);
+  savedRef.current = saved;
+  const filePathRef = useRef(filePath);
+  filePathRef.current = filePath;
+  const editableRef = useRef(editable);
+  editableRef.current = editable;
+  const saveDocumentRef = useRef(saveDocument);
+  saveDocumentRef.current = saveDocument;
+
   useEffect(() => {
-    if (window.document.activeElement !== editor.current) setDraft(saved);
+    if (!dirtyRef.current) {
+      baseRef.current = saved;
+      draftRef.current = saved;
+      setDraft(saved);
+    }
   }, [document, saved]);
-  const save = () => {
-    if (filePath && draft !== saved) void saveDocument(filePath, draft);
+
+  const flush = () => {
+    if (!editableRef.current || !filePathRef.current || !dirtyRef.current) return;
+    const targetPath = filePathRef.current;
+    const content = draftRef.current;
+    const base = baseRef.current;
+    if (content === base) {
+      dirtyRef.current = false;
+      return;
+    }
+    dirtyRef.current = false;
+    void saveDocumentRef.current(targetPath, content, base).then((outcome) => {
+      if (outcome === "saved") {
+        baseRef.current = content;
+      } else if (outcome === "conflict") {
+        if (!dirtyRef.current) {
+          baseRef.current = savedRef.current;
+          draftRef.current = savedRef.current;
+          setDraft(savedRef.current);
+        }
+      } else if (draftRef.current === content) {
+        dirtyRef.current = true;
+      }
+    });
   };
+  const flushRef = useRef(flush);
+  flushRef.current = flush;
+
+  // Flush unsaved edits when leaving edit selection, switching boards, changing path, or unmounting.
+  useEffect(() => {
+    if (!selected) flushRef.current();
+  }, [selected]);
+  useEffect(() => () => flushRef.current(), [boardId, filePath]);
+
   const editing = editable && selected && writing;
   return (
     <div className={`canvas-node canvas-text-node canvas-document-node${selected ? " is-selected" : ""}`}>
       <Resizer node={node} selected={selected} />
       <header className="canvas-media-node-label canvas-node-label is-document">
         <FileText size={14} aria-hidden="true" />
-        <span title={filePath ?? title}>{title}</span>
+        <span title={filePath ?? title} onDoubleClick={!readOnly ? () => renameNode(node) : undefined}>{title}</span>
         {filePath && !document?.missing && selected && openDesign ? (
           <button type="button" className="canvas-node-open nodrag" aria-label={t("designDoc.openInDesign")} title={t("designDoc.openInDesign")} onClick={() => openDesign(filePath)}>
             <ExternalLink size="xs" />
@@ -637,8 +721,13 @@ export const DocumentNode = memo(function DocumentNode({ data: { node, document 
             spellCheck={false}
             value={draft}
             placeholder={t("canvas.emptyDocument")}
-            onChange={(event) => setDraft(event.target.value)}
-            onBlur={save}
+            onChange={(event) => {
+              const next = event.target.value;
+              draftRef.current = next;
+              dirtyRef.current = next !== baseRef.current;
+              setDraft(next);
+            }}
+            onBlur={flush}
           />
         ) : (
           <div className={`canvas-document-body${selected ? " nowheel" : ""}`}>
@@ -657,7 +746,15 @@ export const DocumentNode = memo(function DocumentNode({ data: { node, document 
               <button type="button" aria-label={t("canvas.editMarkdown")} aria-pressed={writing} onClick={() => setWriting(true)}>
                 <Pencil size={14} />
               </button>
-              <button type="button" aria-label={t("canvas.previewMarkdown")} aria-pressed={!writing} onClick={() => setWriting(false)}>
+              <button
+                type="button"
+                aria-label={t("canvas.previewMarkdown")}
+                aria-pressed={!writing}
+                onClick={() => {
+                  flush();
+                  setWriting(false);
+                }}
+              >
                 <Eye size={14} />
               </button>
             </div>
@@ -696,10 +793,13 @@ export function Resizer({ node, selected }: { node: CanvasNode; selected: boolea
 }
 
 export const GroupNode = memo(function GroupNode({ data: { node }, selected }: NodeProps<Shown>) {
+  const { readOnly, renameNode } = useContext(Actions);
   return (
     <div className={`canvas-group${selected ? " is-selected" : ""}`}>
       <Resizer node={node} selected={selected} />
-      <span className="canvas-group-name">{node.title || (node.data.name as string) || t("canvas.group")}</span>
+      <span className="canvas-group-name" onDoubleClick={!readOnly ? () => renameNode(node) : undefined}>
+        {node.title || (node.data.name as string) || t("canvas.group")}
+      </span>
     </div>
   );
 });
@@ -709,10 +809,10 @@ export const GroupNode = memo(function GroupNode({ data: { node }, selected }: N
  * kind, where it is and how big; this computer's page can show it in the file browser.
  */
 export const FileNode = memo(function FileNode({ data: { node, stats }, selected }: NodeProps<Shown>) {
-  const { root, readOnly } = useContext(Actions);
+  const { root, readOnly, renameNode } = useContext(Actions);
   const filePath = typeof node.data.path === "string" ? node.data.path : "";
   const folder = node.data.directory === true;
-  const name = filePath.split("/").at(-1) || t(folder ? "canvas.folder" : "canvas.file");
+  const name = node.title || filePath.split("/").at(-1) || t(folder ? "canvas.folder" : "canvas.file");
   const extension = folder ? "" : /\.([^./]+)$/.exec(name)?.[1]?.toUpperCase();
   const Icon = folder ? Folder : Package;
   const [failed, setFailed] = useState<string>();
@@ -728,7 +828,7 @@ export const FileNode = memo(function FileNode({ data: { node, stats }, selected
     <div className={`canvas-node canvas-media-node canvas-file-node${selected ? " is-selected" : ""}`} style={{ "--canvas-media-width": "300px", "--canvas-media-height": "150px" } as CSSProperties}>
       <header className="canvas-media-node-label canvas-node-label is-code">
         <Icon size={14} aria-hidden="true" />
-        <span title={name}>{name}</span>
+        <span title={name} onDoubleClick={!readOnly ? () => renameNode(node) : undefined}>{name}</span>
         {folder ? <small>{t("canvas.folder")}</small> : extension ? <small>{extension}</small> : null}
       </header>
       <div className="canvas-media-stage">

@@ -300,7 +300,22 @@ export class PluginProcess {
   }
 
   async run(entry: string, input: unknown, hooks: RunHooks): Promise<unknown> {
-    await this.entries();
+    if (hooks.signal.aborted) throw new EngineError("cancelled", "Cancelled");
+    await new Promise<void>((resolve, reject) => {
+      const onAbort = () => reject(new EngineError("cancelled", "Cancelled"));
+      hooks.signal.addEventListener("abort", onAbort, { once: true });
+      this.entries().then(
+        () => {
+          hooks.signal.removeEventListener("abort", onAbort);
+          resolve();
+        },
+        (cause) => {
+          hooks.signal.removeEventListener("abort", onAbort);
+          reject(cause);
+        },
+      );
+    });
+    if (hooks.signal.aborted) throw new EngineError("cancelled", "Cancelled");
     const child = this.#child!;
     const run = ++this.#nextRun;
     clearTimeout(this.#idle);

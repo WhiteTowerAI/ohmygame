@@ -31,6 +31,8 @@ export interface Asset {
 /** A generation as the app records it: what the canvas shows as running, failed or a node's versions. */
 export interface JobRecord {
   id: string;
+  /** The engine job id (`CallContext.jobId`) so frontends can cancel a running generation. */
+  jobId?: string;
   toolId: string;
   createdAt: string;
   status: "running" | "succeeded" | "failed" | "cancelled";
@@ -266,7 +268,7 @@ const TOOL_ID: Record<string, string> = { image: "generate-image", video: "gener
  * beside the others, making the canvas when there is none. `data` is the node's settings for a new node, merged
  * into an existing one. The node shows as generating until `finishRun`.
  */
-export async function startRun(root: string, target: { board?: string; node?: string; title?: string }, type: string, data: Json, prompt: string, by?: "agent"): Promise<NodeRun> {
+export async function startRun(root: string, target: { board?: string; node?: string; title?: string; jobId?: string }, type: string, data: Json, prompt: string, by?: "agent"): Promise<NodeRun> {
   return withCanvasLock(root, async () => {
     const index = await ensureIndex(root);
     const boardId = chooseBoard(index, target.board);
@@ -285,9 +287,31 @@ export async function startRun(root: string, target: { board?: string; node?: st
     }
     await writeBoard(root, boardId, board);
     const model = (node.data as Json).model as JobRecord["model"] | undefined;
-    const job: JobRecord = { id: randomUUID(), toolId: TOOL_ID[type] ?? "generate-image", createdAt: new Date().toISOString(), status: "running", title: prompt.slice(0, 200) || type, context: { boardId, nodeId: node.id }, ...(model ? { model } : {}), ...(by ? { by } : {}) };
+    const job: JobRecord = { id: randomUUID(), ...(target.jobId ? { jobId: target.jobId } : {}), toolId: TOOL_ID[type] ?? "generate-image", createdAt: new Date().toISOString(), status: "running", title: prompt.slice(0, 200) || type, context: { boardId, nodeId: node.id }, ...(model ? { model } : {}), ...(by ? { by } : {}) };
     await writeJob(root, job);
     return { root, boardId, nodeId: node.id, job };
+  });
+}
+
+/** Records a pre-flight failure on a node so the board shows why it didn't run, without clobbering an active run. */
+export async function recordNodeFailure(root: string, boardId: string, node: Json, error: string, jobId?: string): Promise<void> {
+  await withCanvasLock(root, async () => {
+    if ((await readJobs(root)).some((job) => job.status === "running" && job.context.boardId === boardId && job.context.nodeId === node.id)) return;
+    const data = (node.data ?? {}) as Json;
+    const model = data.model as JobRecord["model"] | undefined;
+    const prompt = typeof data.prompt === "string" ? data.prompt : "";
+    const job: JobRecord = {
+      id: randomUUID(),
+      ...(jobId ? { jobId } : {}),
+      toolId: TOOL_ID[node.type] ?? "generate-image",
+      createdAt: new Date().toISOString(),
+      status: "failed",
+      title: prompt.slice(0, 200) || String(node.type),
+      context: { boardId, nodeId: String(node.id) },
+      ...(model ? { model } : {}),
+      error,
+    };
+    await writeJob(root, job);
   });
 }
 

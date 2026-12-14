@@ -131,7 +131,21 @@ test("a board's document nodes read project Markdown files directly, follow rena
   await expect(client.run("file_write", { path: "docs/design.md", content: "stale", base: "wrong" })).rejects.toMatchObject({ body: { code: "conflict" } });
   await expect(edit([{ op: "add", type: "document" }])).rejects.toMatchObject({ body: { message: expect.stringContaining("project file path") } });
   await expect(edit([{ op: "add", type: "document", path: ".ohmygame/secret.md" }])).rejects.toMatchObject({ body: { message: expect.stringContaining(".ohmygame") } });
+  await expect(edit([{ op: "add", type: "document", path: ".OHMYGAME/secret.md" }])).rejects.toMatchObject({ body: { message: expect.stringContaining(".OHMYGAME") } });
+  await expect(edit([{ op: "add", type: "document", path: ".Git/config" }])).rejects.toMatchObject({ body: { message: expect.stringContaining(".Git") } });
+  await expect(edit([{ op: "add", type: "document", path: "OHMYGAME.JSON" }])).rejects.toMatchObject({ body: { message: expect.stringContaining("OHMYGAME.JSON") } });
+  await expect(edit([{ op: "add", type: "document", path: "C:/docs/design.md" }])).rejects.toMatchObject({ body: { message: expect.stringContaining("project file path") } });
+  await expect(edit([{ op: "add", type: "document", path: "c:\\docs\\design.md" }])).rejects.toMatchObject({ body: { message: expect.stringContaining("project file path") } });
   await expect(edit([{ op: "add", type: "document", path: "docs/plan.md", markdown: "x" }])).rejects.toMatchObject({ body: { message: expect.stringContaining("omg file write") } });
+  // Updating a document node's data.path enforces the exact same guards and normalization as add.
+  await expect(edit([{ op: "update", id: "d4", data: { path: ".OHMYGAME/secret.md" } }])).rejects.toMatchObject({ body: { message: expect.stringContaining(".OHMYGAME") } });
+  await expect(edit([{ op: "update", id: "d4", data: { path: ".Git/HEAD" } }])).rejects.toMatchObject({ body: { message: expect.stringContaining(".Git") } });
+  await expect(edit([{ op: "update", id: "d4", data: { path: "OHMYGAME.JSON" } }])).rejects.toMatchObject({ body: { message: expect.stringContaining("OHMYGAME.JSON") } });
+  await expect(edit([{ op: "update", id: "d4", data: { path: "C:/docs/plan.md" } }])).rejects.toMatchObject({ body: { message: expect.stringContaining("project file path") } });
+  await expect(edit([{ op: "update", id: "d4", data: { path: "../escape.md" } }])).rejects.toMatchObject({ body: { message: expect.stringContaining("project file path") } });
+  await expect(edit([{ op: "update", id: "d4", data: { path: null } }])).rejects.toMatchObject({ body: { message: expect.stringContaining("project file path") } });
+  await edit([{ op: "update", id: "d4", data: { path: "docs\\plan.md" } }]);
+  expect(file(`.ohmygame/canvas/boards/${BOARD}.json`).nodes.find((node: { id: string }) => node.id === "d4").data.path).toBe("docs/plan.md");
 
   // A very long document comes cut short, and says so.
   write("docs/design.md", "x".repeat(250_000));
@@ -345,6 +359,21 @@ test("canvas edit makes the canvas as the app does and changes a board, all or n
   // A node put back as it was, even when another of a different type took its id.
   await undo(await edit([{ op: "remove", id: "ref" }, { op: "add", type: "text", id: "ref", width: 300, data: { text: "x" } }]));
   expect(file(`.ohmygame/canvas/boards/${id}.json`)).toEqual(after);
+  // Reparenting a node into a group added after it keeps the parent before its child and converts coordinates cleanly.
+  await edit([
+    { op: "add", type: "text", id: "solo", position: { x: 250, y: 180 }, data: { text: "hi" } },
+    { op: "add", type: "group", id: "later-group", position: { x: 200, y: 100 }, width: 400, height: 300 },
+  ]);
+  const reparented = await edit([{ op: "update", id: "solo", parentId: "later-group" }]);
+  const withParent = file(`.ohmygame/canvas/boards/${id}.json`).nodes as { id: string; parentId?: string; position: { x: number; y: number } }[];
+  expect(withParent.findIndex((n) => n.id === "later-group")).toBeLessThan(withParent.findIndex((n) => n.id === "solo"));
+  expect(withParent.find((n) => n.id === "solo")).toMatchObject({ parentId: "later-group", position: { x: 50, y: 80 } });
+  // Reparenting out of the group restores top-level coordinates.
+  await edit([{ op: "update", id: "solo", parentId: null }]);
+  expect(file(`.ohmygame/canvas/boards/${id}.json`).nodes.find((n: { id: string }) => n.id === "solo")).toMatchObject({ position: { x: 250, y: 180 } });
+  expect(file(`.ohmygame/canvas/boards/${id}.json`).nodes.find((n: { id: string }) => n.id === "solo").parentId).toBeUndefined();
+  await undo(reparented);
+  await edit([{ op: "remove", id: "solo" }, { op: "remove", id: "later-group" }]);
   // Nothing but the canvas's own files was written, and no temporary file was left.
   expect(readdirSync(path.join(project, ".ohmygame/canvas/boards"))).toEqual([`${id}.json`]);
   expect(existsSync(path.join(project, ".ohmygame/canvas/documents"))).toBe(false);
@@ -410,6 +439,13 @@ test("canvas import puts files on a board: media as their nodes, Markdown as a d
   const moved = (await board()).data.board!.nodes.find((node) => node.id === (again.data as { added: string[] }).added[0])!;
   expect(moved.position).not.toEqual({ x: 120, y: 60 });
   await client.run("canvas_edit", { edits: [{ op: "remove", id: moved.id }] });
+
+  // Importing a document from inside .ohmygame (even with uppercase casing) copies it into docs/ rather than referencing internal storage.
+  write(".OHMYGAME/draft.md", "# Internal draft");
+  const internalDoc = await client.run("canvas_import", { files: [".OHMYGAME/draft.md"] });
+  const internalId = (internalDoc.data as { added: string[] }).added[0]!;
+  expect((await board()).data.board!.nodes.find((node) => node.id === internalId)?.data.path).toBe("docs/draft.md");
+  await client.run("canvas_edit", { edits: [{ op: "remove", id: internalId }] });
 
   // A page's folder that isn't a ZIP after all: nothing comes in, and what was copied before it goes again.
   const broken = path.join(temp, "home/uploads/9a9a.zip");

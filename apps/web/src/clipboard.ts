@@ -36,7 +36,7 @@ function decodeBase64(base64: string): Uint8Array<ArrayBuffer> {
 }
 
 /** Reads regular files copied in Finder / Explorer via the desktop shell, propagating validation errors (e.g. size cap). */
-async function readDesktopClipboardFiles(): Promise<File[]> {
+export async function readDesktopClipboardFiles(): Promise<File[]> {
   if (!inShell()) return [];
   const raw = (await shellInvoke("read_clipboard_files")) as DesktopClipboardPayload[];
   if (!Array.isArray(raw) || !raw.length) return [];

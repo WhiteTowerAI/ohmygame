@@ -298,6 +298,56 @@ describe("on the canvas", () => {
     expect((await client().run("canvas_gen", { nodes: ["styled"] })).text).toBe("styled: .ohmygame/media/plugins/pics/drawing.png");
     await expect(client().run("canvas_gen", { nodes: ["broken-ref"] })).rejects.toMatchObject({ body: { message: expect.stringContaining("references a missing file") } });
   });
+
+  test("canvas gen records pre-flight failures on the node and exposes jobId for cancelling running generations", async () => {
+    await start();
+    await client().run("canvas_edit", {
+      edits: [
+        { op: "add", type: "image", id: "no-model", data: { prompt: "a castle" } },
+        { op: "add", type: "image", id: "upstream-empty", data: { prompt: "source", model: { provider: "pics", id: "sketch" } } },
+        { op: "add", type: "image", id: "downstream", data: { prompt: "derived", model: { provider: "pics", id: "sketch" } } },
+        { op: "connect", from: "upstream-empty", to: "downstream" },
+        { op: "add", type: "image", id: "blank-prompt", data: { prompt: "", model: { provider: "pics", id: "sketch" } } },
+        { op: "add", type: "image", id: "slow-node", data: { prompt: "slow drawing", model: { provider: "pics", id: "sketch" } } },
+      ],
+    });
+
+    // Default turned off: pre-flight fails and writes a failed JobRecord visible in canvas_board.
+    await client().run("project_models", { media: "image", model: "off" });
+    await expect(client().run("canvas_gen", { nodes: ["no-model"] })).rejects.toMatchObject({ body: { code: "failed" } });
+    const afterOff = (await client().run("canvas_board", {})).data as { runs: Record<string, { status: string; error?: string; jobId?: string }> };
+    expect(afterOff.runs["no-model"]).toMatchObject({ status: "failed", error: expect.stringContaining("turned off") });
+    await client().run("project_models", { clear: true });
+
+    // Upstream ungenerated & invalid empty prompt both record failed JobRecords inline.
+    await expect(client().run("canvas_gen", { nodes: ["downstream"] })).rejects.toMatchObject({ body: { code: "failed" } });
+    await expect(client().run("canvas_gen", { nodes: ["blank-prompt"] })).rejects.toMatchObject({ body: { code: "failed" } });
+    const afterPre = (await client().run("canvas_board", {})).data as { runs: Record<string, { status: string; error?: string }> };
+    expect(afterPre.runs["downstream"]).toMatchObject({ status: "failed", error: expect.stringContaining("Generate that one first") });
+    expect(afterPre.runs["blank-prompt"]).toMatchObject({ status: "failed", error: expect.any(String) });
+
+    // Running generation exposes engine jobId in data.runs[nodeId], and client.cancel(jobId) stops it cleanly.
+    const started = await client().call("canvas_gen", { nodes: ["slow-node"] }, { wait: 0, yes: true });
+    if (!("job" in started)) throw new Error("expected a running job");
+    let runState: { status: string; jobId?: string } | undefined;
+    for (let attempt = 0; attempt < 100; attempt++) {
+      const boardData = (await client().run("canvas_board", {})).data as { runs: Record<string, { status: string; jobId?: string }> };
+      runState = boardData.runs["slow-node"];
+      if (runState?.status === "running" && runState.jobId) break;
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    }
+    expect(runState).toMatchObject({ status: "running", jobId: started.job.id });
+    await client().cancel(runState!.jobId!);
+    let afterCancel: { status: string; jobId?: string } | undefined;
+    for (let attempt = 0; attempt < 100; attempt++) {
+      const boardData = (await client().run("canvas_board", {})).data as { runs: Record<string, { status: string; jobId?: string }> };
+      afterCancel = boardData.runs["slow-node"];
+      if (afterCancel?.status === "cancelled") break;
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    }
+    expect(afterCancel).toMatchObject({ status: "cancelled" });
+    expect(afterCancel?.jobId).toBeUndefined();
+  });
 });
 
 describe("Codex Image", () => {

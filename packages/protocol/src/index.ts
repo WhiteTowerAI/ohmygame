@@ -532,7 +532,7 @@ export interface CanvasBoardData {
   /** The files the board's nodes made (their current versions), by asset id; `missing` when the file isn't in the project any more (the record stays, so an undo that puts it back shows it again). */
   assets: Record<string, { path: string; name: string; missing?: true }>;
   /** Each node's latest generation. */
-  runs: Record<string, { status: "running" | "succeeded" | "failed" | "cancelled"; error?: string; at: string }>;
+  runs: Record<string, { status: "running" | "succeeded" | "failed" | "cancelled"; error?: string; at: string; jobId?: string }>;
   /** Each node's versions: what its successful runs made, oldest first. Showing another sets the node's `data.assetId`. */
   versions: Record<string, { assetId: string; at: string }[]>;
   /** The board's document nodes' files, by project-relative path: their Markdown (truncated when very long) or `missing` when the file is gone. */
