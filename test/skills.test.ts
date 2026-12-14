@@ -401,29 +401,29 @@ describe("publishing", () => {
 
 describe("archive and market hardening", () => {
   test("fromGitHub rejects tar archives containing symlinks or path traversal before extracting", async () => {
-    // 1. Archive containing a symlink inside the tarball.
     const symSrc = path.join(temp, "sym-repo", "evil-1");
     skill(symSrc, "bad", "name: bad\ndescription: Bad skill");
+    let symTar: Buffer | undefined;
     if (linkIfAllowed("/etc/hosts", path.join(symSrc, "bad", "escape"))) {
       execFileSync(TAR, ["-czf", path.join(temp, "sym.tar.gz"), "-C", path.join(temp, "sym-repo"), "evil-1"]);
-      const symTar = readFileSync(path.join(temp, "sym.tar.gz"));
-      const origin = await serve({
-        "/repos/evil/sym/tarball": { body: symTar },
-        "/repos/evil/sym/releases/latest": { status: 404, body: "{}" },
-      });
-      process.env.OMG_GITHUB_API = origin;
+      symTar = readFileSync(path.join(temp, "sym.tar.gz"));
+    }
+    const travTar = makeRawTarGz("../escape.txt", "pwned");
+    const origin = await serve({
+      ...(symTar ? { "/repos/evil/sym/tarball": { body: symTar }, "/repos/evil/sym/releases/latest": { status: 404, body: "{}" } } : {}),
+      "/repos/evil/trav/tarball": { body: travTar },
+      "/repos/evil/trav/releases/latest": { status: 404, body: "{}" },
+    });
+    process.env.OMG_GITHUB_API = origin;
+
+    // 1. Archive containing a symlink inside the tarball.
+    if (symTar) {
       await expect(client().run("skill_add", { source: "github:evil/sym" }, { yes: true })).rejects.toMatchObject({
         body: { code: "invalid_input", message: expect.stringContaining("link") },
       });
     }
 
     // 2. Archive containing a `..` traversal path (crafted via a tar header with ../escape.txt).
-    const travTar = makeRawTarGz("../escape.txt", "pwned");
-    const origin2 = await serve({
-      "/repos/evil/trav/tarball": { body: travTar },
-      "/repos/evil/trav/releases/latest": { status: 404, body: "{}" },
-    });
-    process.env.OMG_GITHUB_API = origin2;
     await expect(client().run("skill_add", { source: "github:evil/trav" }, { yes: true })).rejects.toMatchObject({
       body: { code: "invalid_input", message: expect.stringContaining("unsafe path") },
     });

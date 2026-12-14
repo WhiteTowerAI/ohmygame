@@ -286,14 +286,17 @@ export class WebSearch {
     const { response } = await this.#postRpc(call, method, params, id, signal, timeout);
     if (!response.ok) {
       await response.body?.cancel().catch(() => {});
-      if (canInit && call.service === "custom" && (response.status === 400 || response.status === 404)) {
+      if (canInit && call.service === "custom" && (response.status === 400 || response.status === 404) && !timeout.aborted) {
+        let initialized = false;
         try {
           await this.#initCustomSession(call, signal, timeout);
-          return await this.#rpc(call, method, params, signal, timeout, false);
+          initialized = true;
         } catch (initCause) {
+          if (signal.aborted && !timeout.aborted) throw initCause;
           if (initCause instanceof SearchError && !initCause.retryable) throw initCause;
           // Fall through to report the original HTTP status if the server doesn't speak MCP initialize.
         }
+        if (initialized) return await this.#rpc(call, method, params, signal, timeout, false);
       }
       // A public endpoint refusing a request without a key may only be busy; with the person's key it is the key.
       const refused = (response.status === 401 || response.status === 403) && !call.keyed;
@@ -303,13 +306,14 @@ export class WebSearch {
     try {
       result = await this.#readRpcResponse(call, response, id, signal, timeout);
     } catch (cause) {
-      if (canInit && call.service === "custom" && !call.sessionId && cause instanceof SearchError) {
+      if (canInit && call.service === "custom" && !call.sessionId && cause instanceof SearchError && !timeout.aborted) {
         try {
           await this.#initCustomSession(call, signal, timeout);
-          return await this.#rpc(call, method, params, signal, timeout, false);
-        } catch {
+        } catch (initCause) {
+          if (signal.aborted && !timeout.aborted) throw initCause;
           throw cause;
         }
+        return await this.#rpc(call, method, params, signal, timeout, false);
       }
       throw cause;
     }

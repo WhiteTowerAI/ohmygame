@@ -7,6 +7,7 @@ import { killProcessTree, type Message, readRecords, recordLine, spawnProgram } 
 import type { ChildProcess } from "node:child_process";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
+import { withAbort } from "../account/module.ts";
 import { EngineError } from "../core/errors.ts";
 
 const PROTOCOL = "2025-06-18";
@@ -150,21 +151,7 @@ export class McpServers {
     clearTimeout(held.idle);
     held.busy++;
     try {
-      if (signal.aborted) throw new EngineError("cancelled", "Cancelled.");
-      await new Promise<void>((resolve, reject) => {
-        const onAbort = () => reject(new EngineError("cancelled", "Cancelled."));
-        signal.addEventListener("abort", onAbort, { once: true });
-        held.connection.ready.then(
-          () => {
-            signal.removeEventListener("abort", onAbort);
-            resolve();
-          },
-          (cause) => {
-            signal.removeEventListener("abort", onAbort);
-            reject(cause);
-          },
-        );
-      });
+      await withAbort(held.connection.ready, signal);
       const limit = Math.min(Math.max(Number(request.timeoutMs) || DEFAULT_CALL_MS, 1000), MAX_CALL_MS);
       return await held.connection.request(request.method, request.params ?? {}, AbortSignal.any([signal, AbortSignal.timeout(limit)]));
     } finally {

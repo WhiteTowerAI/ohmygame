@@ -655,8 +655,7 @@ export function pluginsModule(): EngineModule {
           const made = toEntries(manifest.name, manifest, runner, specs, {
             data: realData,
             processes: checkProcesses,
-            ownEntries: [],
-            ...(trusted ? {} : { secrets: () => ({}), allowPrograms: false, ignoreProgramOverrides: true, allowsAi: false, readOnlyCalls: true }),
+            untrusted: !trusted,
           });
           problems.push(...made.problems);
           entries = made.entries;

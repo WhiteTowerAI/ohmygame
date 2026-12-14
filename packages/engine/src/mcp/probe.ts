@@ -2,6 +2,7 @@
 // (`omg mcp-server auth` / `auth-complete`). Both reuse the engine's proxy (`netFetch`) and process helper.
 import { createHash, randomBytes } from "node:crypto";
 import { createServer, type Server } from "node:http";
+import { withAbort } from "../account/module.ts";
 import { EngineError } from "../core/errors.ts";
 import { listenHttp } from "../core/listen.ts";
 import { netFetch } from "../core/network.ts";
@@ -305,7 +306,6 @@ interface PendingAuth {
   timer: NodeJS.Timeout;
   abort: AbortController;
   completed?: boolean;
-  exchanging?: boolean;
   exchangePromise?: Promise<void>;
   error?: string;
   onAuthorized: (accessToken: string) => void;
@@ -507,7 +507,7 @@ export class McpOAuth {
         res.end("<!doctype html><title>OhMyGame</title><p>Authorization complete. You can close this tab and return to OhMyGame.</p>");
         return;
       }
-      if (active.exchanging) {
+      if (active.exchangePromise) {
         res.writeHead(409, { "Content-Type": "text/html; charset=utf-8" });
         res.end("<!doctype html><title>OhMyGame</title><p>Authorization is already being completed. Return to OhMyGame.</p>");
         return;
@@ -526,7 +526,6 @@ export class McpOAuth {
         res.end("<!doctype html><title>OhMyGame</title><p>Authorization failed. You can close this tab and try again in OhMyGame.</p>");
         return;
       }
-      active.exchanging = true;
       active.exchangePromise = exchangeCode(active, code, active.abort.signal)
         .then((token) => {
           if (this.#pending.get(name) !== active || active.abort.signal.aborted) {
@@ -536,19 +535,18 @@ export class McpOAuth {
           }
           active.onAuthorized(token);
           active.completed = true;
-          active.exchanging = false;
-          active.exchangePromise = undefined;
           active.error = undefined;
           res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
           res.end("<!doctype html><title>OhMyGame</title><p>Authorization complete. You can close this tab and return to OhMyGame.</p>");
           server.close();
         })
         .catch((cause) => {
-          active.exchanging = false;
-          active.exchangePromise = undefined;
-          if (this.#pending.get(name) === active) active.error = cause instanceof Error ? cause.message : String(cause);
+          if (this.#pending.get(name) === active && !active.abort.signal.aborted) active.error = cause instanceof Error ? cause.message : String(cause);
           res.writeHead(500, { "Content-Type": "text/html; charset=utf-8" });
           res.end("<!doctype html><title>OhMyGame</title><p>Could not complete authorization. Return to OhMyGame for details.</p>");
+        })
+        .finally(() => {
+          active.exchangePromise = undefined;
         });
     });
 
@@ -621,11 +619,14 @@ export class McpOAuth {
     const pending = this.#pending.get(name);
     if (!pending) throw new EngineError("invalid_input", "No pending authorization for this connection. Start authorization again.");
     if (pending.exchangePromise) {
-      await raceAbort(pending.exchangePromise, signal);
+      await withAbort(pending.exchangePromise, signal);
     }
     if (pending.completed) {
       this.#drop(name, pending.id);
       return;
+    }
+    if (this.#pending.get(name) !== pending || pending.abort.signal.aborted) {
+      throw new EngineError("conflict", "Authorization was superseded or cancelled.");
     }
     if (!callback?.trim()) {
       if (pending.error) throw new EngineError("failed", pending.error);
@@ -643,15 +644,6 @@ export class McpOAuth {
     const state = parsed.searchParams.get("state");
     if (!code) throw new EngineError("invalid_input", "The callback URL has no authorization code.");
     if (state !== pending.state) throw new EngineError("invalid_input", "The callback state does not match. Start authorization again.");
-    if (pending.exchanging) {
-      if (pending.exchangePromise) await raceAbort(pending.exchangePromise, signal);
-      if (pending.completed) {
-        this.#drop(name, pending.id);
-        return;
-      }
-      throw new EngineError("conflict", "Authorization is already being completed.");
-    }
-    pending.exchanging = true;
     let exchangeError: unknown;
     const work = (async () => {
       try {
@@ -665,12 +657,13 @@ export class McpOAuth {
         this.#drop(name, pending.id);
       } catch (cause) {
         exchangeError = cause;
-        if (this.#pending.get(name) === pending) pending.error = cause instanceof Error ? cause.message : String(cause);
-      } finally {
-        pending.exchanging = false;
-        pending.exchangePromise = undefined;
+        if (this.#pending.get(name) === pending && !(signal.aborted && !pending.abort.signal.aborted)) {
+          pending.error = cause instanceof Error ? cause.message : String(cause);
+        }
       }
-    })();
+    })().finally(() => {
+      pending.exchangePromise = undefined;
+    });
     pending.exchangePromise = work;
     await work;
     if (exchangeError) throw exchangeError;
@@ -683,22 +676,4 @@ export class McpOAuth {
       this.#drop(name);
     }
   }
-}
-
-function raceAbort(promise: Promise<void>, signal: AbortSignal): Promise<void> {
-  if (signal.aborted) return Promise.reject(new EngineError("cancelled", "Cancelled."));
-  return new Promise((resolve, reject) => {
-    const onAbort = () => reject(new EngineError("cancelled", "Cancelled."));
-    signal.addEventListener("abort", onAbort, { once: true });
-    promise.then(
-      () => {
-        signal.removeEventListener("abort", onAbort);
-        resolve();
-      },
-      (cause) => {
-        signal.removeEventListener("abort", onAbort);
-        reject(cause);
-      },
-    );
-  });
 }

@@ -143,12 +143,12 @@ function checkFolder(folder: string, name: string, boundary?: string): boolean {
 }
 
 /** The Skills in `root`, named as their SKILL.md says (else as their folder). */
-function skillsIn(root: string, boundary = root): FoundSkill[] {
+function skillsIn(root: string): FoundSkill[] {
   const found = findSkills(root).flatMap((folder) => {
     const read = readSkill(folder);
     const name = [read?.name, path.basename(folder)].find((each) => each && SKILL_NAME.test(each) && each.length <= SKILL_NAME_MAX);
     if (!name) return [];
-    return [{ name, description: read?.description ?? "", folder, scripts: checkFolder(folder, name, boundary) }];
+    return [{ name, description: read?.description ?? "", folder, scripts: checkFolder(folder, name, root) }];
   });
   const names = new Set<string>();
   return found.filter((skill) => !names.has(skill.name) && names.add(skill.name));

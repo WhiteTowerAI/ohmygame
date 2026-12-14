@@ -182,16 +182,12 @@ async function poll(deviceCode: string, interval: number, expiresAt: number, sig
       throw cause;
     }
     if (typeof answer.access_token === "string") return answer.access_token;
-    if (answer.error === "authorization_pending") {
-      if (Date.now() >= expiresAt) throw expired();
-      continue;
-    }
+    if (answer.error === "authorization_pending") continue;
     // GitHub says how long to wait from now on.
     if (answer.error === "slow_down") {
       const nextSeconds = Number(answer.interval);
       const nextMs = Number.isFinite(nextSeconds) && nextSeconds > 0 ? nextSeconds * 1000 : interval + 5_000;
       interval = Math.min(Math.max(nextMs, 1_000), MAX_POLL_INTERVAL_MS);
-      if (Date.now() >= expiresAt) throw expired();
     } else if (answer.error === "expired_token") throw expired();
     else if (answer.error === "access_denied") throw new Error("The sign-in was cancelled on GitHub.");
     else throw new Error(`GitHub didn't sign you in: ${answer.error_description ?? answer.error ?? "no token"}`);

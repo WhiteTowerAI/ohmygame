@@ -31,29 +31,12 @@ export const CREDITS_FILE = "CREDITS.md";
 /** Licenses that ask for no credit. */
 const NO_CREDIT = /\bCC0\b|public domain|unlicense/i;
 
-export interface EntryOverrides {
-  data?: string;
-  processes?: ManagedProcesses;
-  /** Replaces installed plugin secrets (e.g. `{}` during untrusted `omg plugin check`). */
-  secrets?: () => Record<string, string>;
-  /** When false, refuses `host.run`, `host.mcp`, and `host.process.start` (for untrusted `omg plugin check`). */
-  allowPrograms?: boolean;
-  /** When true, `host.which` ignores per-plugin program overrides stored in `<home>/programs.json`. */
-  ignoreProgramOverrides?: boolean;
-  /** Overrides installed plugin AI permission for `host.call`. */
-  allowsAi?: boolean;
-  /** Overrides the plugin's own entry list for `host.call`. */
-  ownEntries?: string[];
-  /** When true, `host.call` only allows `risk: "read"` entries (for untrusted `omg plugin check`). */
-  readOnlyCalls?: boolean;
-}
-
 export function pluginHost({ home, catalog, ask, readKeys, allowsAi, ownEntries, processes }: { home: string; catalog: EntryCatalog; ask: ModuleContext["ask"]; readKeys: () => Record<string, Record<string, string>>; allowsAi: (plugin: string) => boolean; ownEntries: (plugin: string) => string[]; processes: ManagedProcesses }) {
   /**
    * Any https site, or this computer over http; a secret only to the hosts the manifest names for it. The plugin
    * only ever wrote placeholders, which are filled in here.
    */
-  const pluginFetch = async (name: string, manifest: Manifest, request: FetchRequest, signal: AbortSignal, overrides?: EntryOverrides): Promise<FetchAnswer> => {
+  const pluginFetch = async (name: string, manifest: Manifest, request: FetchRequest, signal: AbortSignal, untrusted = false): Promise<FetchAnswer> => {
     let url: URL;
     try {
       url = new URL(request.url);
@@ -79,12 +62,12 @@ export function pluginHost({ home, catalog, ask, readKeys, allowsAi, ownEntries,
       if (!secret) throw new Error(`host.fetch: ${key} isn't one of the plugin's "secrets"`);
       if (!allowedHost(secret.hosts, url.hostname)) throw new Error(`host.fetch: ${key} goes only to ${secret.hosts.join(", ")}, not ${url.hostname}`);
     }
-    const secrets = overrides?.secrets ? overrides.secrets() : (readKeys()[name] ?? {});
+    const secrets = untrusted ? {} : (readKeys()[name] ?? {});
     const fill = (text: string, encode = false, pattern: RegExp = PLACEHOLDER) =>
       text.replace(pattern, (_, key: string) => {
         const value = secrets[key];
         if (!value) {
-          if (overrides?.secrets) throw new EngineError("auth_required", `Plugin ${name} cannot read saved secrets during omg plugin check for an uninstalled folder; link with omg plugin dev first.`);
+          if (untrusted) throw new EngineError("auth_required", `Plugin ${name} cannot read saved secrets during omg plugin check for an uninstalled folder; link with omg plugin dev first.`);
           throw new EngineError("auth_required", `Plugin ${name} needs its ${key}: ${wordsIn(manifest.secrets[key]!.about)}`, { next: `omg plugin config ${name} ${key} <value>` });
         }
         return encode ? encodeURIComponent(value) : value;
@@ -157,20 +140,20 @@ export function pluginHost({ home, catalog, ask, readKeys, allowsAi, ownEntries,
    * spends what `agreed` (the risk the person already took) doesn't cover, or it has their agent answer or work and
    * they haven't let the plugin use their AI.
    */
-  const mayCall = (name: string, manifest: Manifest, wanted: string, agreed: (own: boolean, entry: Entry) => Risk | undefined, how: string, overrides?: EntryOverrides): { entry: Entry; ask?: "public" | "paid" | "ai" } => {
+  const mayCall = (name: string, manifest: Manifest, wanted: string, agreed: (own: boolean, entry: Entry) => Risk | undefined, how: string, untrusted = false): { entry: Entry; ask?: "public" | "paid" | "ai" } => {
     // Its own: those it loaded, not any with its name's prefix (another plugin's may start the same, "board-x", and
     // the engine's too, "config").
-    const own = (overrides?.ownEntries ?? ownEntries(name)).includes(wanted);
+    const own = (untrusted ? [] : ownEntries(name)).includes(wanted);
     if (!own && !manifest.uses?.includes(wanted)) throw new EngineError("invalid_input", `${how}: ${wanted} isn't in the plugin's "uses" (${manifest.uses?.join(", ") || "empty"})`);
     const entry = catalog.get(wanted);
     if (!entry) throw new EngineError("not_found", `${how}: there is no entry ${wanted} in this engine`);
     const { risk, scope, ai } = entry.descriptor;
     if (entry.localOnly) throw new EngineError("invalid_input", `${how}: ${wanted} can only be run directly on this computer`);
-    if (overrides?.readOnlyCalls && risk !== "read") throw new EngineError("invalid_input", `${how}: ${wanted} cannot run during omg plugin check for an uninstalled folder`);
+    if (untrusted && risk !== "read") throw new EngineError("invalid_input", `${how}: ${wanted} cannot run during omg plugin check for an uninstalled folder`);
     if (!own && (risk === "secret" || (risk === "write" && scope !== "project"))) throw new EngineError("invalid_input", `${how}: ${wanted} changes things outside a project; a plugin may only change the project it runs in`);
     if (!own && ["chat_mode", "chat_auto", "chat_answer", "chat_permissions"].includes(wanted))
       throw new EngineError("unauthorized", `${how}: only the person can run omg ${entry.descriptor.command.join(" ")}, not a plugin.`);
-    const canUseAi = overrides?.allowsAi ?? allowsAi(name);
+    const canUseAi = !untrusted && allowsAi(name);
     const ask = risk === "public" ? "public" : risk === "paid" && agreed(own, entry) !== "paid" ? "paid" : ai && !canUseAi ? "ai" : undefined;
     return { entry, ...(ask ? { ask } : {}) };
   };
@@ -183,10 +166,10 @@ export function pluginHost({ home, catalog, ask, readKeys, allowsAi, ownEntries,
    * Anything the person must say yes to, or that asks first as installing does, waits for them in the chat the call
    * came from, and outside a chat is refused.
    */
-  const hostCall = async (name: string, manifest: Manifest, caller: Risk, wanted: string, given: unknown, context: CallContext, project: string | undefined, overrides?: EntryOverrides): Promise<CallResult> => {
+  const hostCall = async (name: string, manifest: Manifest, caller: Risk, wanted: string, given: unknown, context: CallContext, project: string | undefined, untrusted = false): Promise<CallResult> => {
     const depth = callDepth.get(context) ?? 0;
     if (depth >= MAX_CALL_DEPTH) throw new EngineError("invalid_input", `host.call: call depth exceeded (${MAX_CALL_DEPTH}); check for recursive plugin calls`);
-    const { entry, ask: why } = mayCall(name, manifest, wanted, () => caller, "host.call", overrides);
+    const { entry, ask: why } = mayCall(name, manifest, wanted, () => caller, "host.call", untrusted);
     const { scope, command } = entry.descriptor;
     if (context.chat && entry.descriptor.agents === false && entry.descriptor.risk !== "read")
       throw new EngineError("unauthorized", `Only the person can run omg ${command.join(" ")}, not an agent in a chat.`);
@@ -213,9 +196,10 @@ export function pluginHost({ home, catalog, ask, readKeys, allowsAi, ownEntries,
     manifest: Manifest,
     runner: PluginProcesses,
     specs: unknown[],
-    overrides?: EntryOverrides,
+    overrides?: { data?: string; processes?: ManagedProcesses; untrusted?: boolean },
   ): { entries: Entry[]; problems: string[] } => {
     const managed = overrides?.processes ?? processes;
+    const untrusted = overrides?.untrusted ?? false;
     const entries: Entry[] = [];
     const problems: string[] = [];
     for (const value of specs) {
@@ -251,11 +235,11 @@ export function pluginHost({ home, catalog, ask, readKeys, allowsAi, ownEntries,
             const data = overrides?.data ?? dataOf(name);
             /** Where one of its programs is, for `how` (host.run, host.mcp, host.process). */
             const programPlaces = async (how: string, wanted: string) => {
-              if (overrides?.allowPrograms === false)
+              if (untrusted)
                 throw new EngineError("unauthorized", `${how} is disabled during omg plugin check for an uninstalled folder; link with omg plugin dev first.`);
               const declared = manifest.programs[wanted];
               if (!declared) throw new Error(`${how}: ${wanted} isn't one of the plugin's "programs" (${Object.keys(manifest.programs).join(", ") || "none"})`);
-              const program = overrides?.ignoreProgramOverrides ? declared : programOf(home, name, wanted, declared);
+              const program = programOf(home, name, wanted, declared);
               let found = findPrograms(program, data);
               if (!found.length) {
                 await refreshUserPath();
@@ -272,7 +256,7 @@ export function pluginHost({ home, catalog, ask, readKeys, allowsAi, ownEntries,
               signal: context.signal,
               ...(project ? { project } : {}),
               progress: context.progress,
-              fetch: (request, signal) => pluginFetch(name, manifest, request, signal, overrides),
+              fetch: (request, signal) => pluginFetch(name, manifest, request, signal, untrusted),
               save: async (file, body, credit) => {
                 const root = inProject(project, "host.save", file);
                 const target = await writeInside(root, path.join(".ohmygame", "media", "plugins", name, path.normalize(file)), body);
@@ -321,14 +305,14 @@ export function pluginHost({ home, catalog, ask, readKeys, allowsAi, ownEntries,
               },
               processList: async () => managed.listScoped(name, processScope).map(ownProcessInfo),
               call: async (wanted, given) => {
-                const result = await hostCall(name, manifest, spec.risk, wanted, given, context, project, overrides);
+                const result = await hostCall(name, manifest, spec.risk, wanted, given, context, project, untrusted);
                 saved.push(...(result.files ?? []));
                 return result;
               },
               which: async (program, all) => {
                 const known = manifest.programs[program];
                 if (!known) throw new Error(`host.which: ${program} isn't one of the plugin's "programs"`);
-                const specForProgram = overrides?.ignoreProgramOverrides ? known : programOf(home, name, program, known);
+                const specForProgram = untrusted ? known : programOf(home, name, program, known);
                 const read = () => (all ? findPrograms(specForProgram, data) : (findProgram(specForProgram, data) ?? null));
                 const first = read();
                 if (all ? (first as string[]).length : first) return first;
