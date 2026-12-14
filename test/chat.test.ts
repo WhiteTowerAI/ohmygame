@@ -5,7 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 
-import { chatModule, fakeDriver, previewModule, projectModule, startEngine, type RunningEngine } from "../packages/engine/src/index.ts";
+import { chatModule, fakeDriver, previewModule, projectModule, startEngine, type AgentDriver, type RunningEngine } from "../packages/engine/src/index.ts";
 import { EngineCallError, EngineClient } from "../packages/client/src/index.ts";
 import { producedMediaFiles } from "../packages/engine/src/chat/chats.ts";
 import { laterTime } from "../packages/engine/src/chat/later.ts";
@@ -882,5 +882,146 @@ describe("chats", () => {
     expect(producedMediaFiles(project, { action: "command", target: "ls .ohmygame/media/gen" }, asyncMedia, now - 10_000, now)).toEqual([]);
     expect(producedMediaFiles(project, { action: "command", target: "omg job wait j1" }, asyncMedia, now - 10_000, now)).toEqual([".ohmygame/media/gen/async.png"]);
     expect(producedMediaFiles(project, { action: "mcp", server: "ohmygame", name: "job_wait" }, asyncMedia, now - 10_000, now)).toEqual([".ohmygame/media/gen/async.png"]);
+  });
+
+  test("sendNow runs slash commands as their own turn, stop catches a queued handoff, missing fork sessions recover with handoff, and failed limit polls preserve live limits", async () => {
+    await engine.close();
+    const steered: string[] = [];
+    const sent: string[] = [];
+    const forksSeen: unknown[] = [];
+    let releaseClose: (() => void) | undefined;
+    let pauseNextClose = false;
+    let inClose = false;
+    let failFirstFork = true;
+    const resetsAt = Math.floor(Date.now() / 1000) + 3600;
+    const driver = (name: string, slowClose = false): AgentDriver => ({
+      title: name,
+      steers: true,
+      forks: "through",
+      models: async () => [],
+      limits: async () => {
+        throw new Error("transient poll timeout");
+      },
+      start(options, sink) {
+        forksSeen.push(options.fork ?? null);
+        let timer: NodeJS.Timeout | undefined;
+        let stopped = false;
+        return {
+          send(message) {
+            sent.push(message.text);
+            if (options.fork && failFirstFork) {
+              failFirstFork = false;
+              queueMicrotask(() => sink.exited("Claude Code quit (1): No conversation found with session ID: s1"));
+              return;
+            }
+            if (message.text === "later-invalid-session") {
+              sink.ended({ error: "API error: invalid session cookie from upstream tool" });
+              return;
+            }
+            if (message.text.startsWith("hold")) {
+              stopped = false;
+              timer = setTimeout(() => {
+                if (!stopped) {
+                  sink.text("t", "done");
+                  sink.ended({});
+                }
+              }, 5_000);
+              return;
+            }
+            sink.session(`${name}-s1`);
+            sink.mark?.(`${name}-m1`);
+            sink.limits?.([{ id: `${name}/five_hour`, usedPercent: 42, windowMinutes: 300, resetsAt }]);
+            sink.text("r", `Reply(${name}): ${message.text}`);
+            sink.ended({});
+          },
+          async steer(message, accepted) {
+            steered.push(message.text);
+            accepted?.();
+            return true;
+          },
+          stop() {
+            stopped = true;
+            if (timer) {
+              clearTimeout(timer);
+              timer = undefined;
+              sink.ended({ stopped: true });
+            }
+          },
+          async close() {
+            if (slowClose && pauseNextClose) {
+              pauseNextClose = false;
+              inClose = true;
+              await new Promise<void>((resolve) => {
+                releaseClose = resolve;
+              });
+              inClose = false;
+            }
+          },
+        };
+      },
+    });
+    engine = await startEngine({
+      home: path.join(temp, "home"),
+      modules: [projectModule(), previewModule(), chatModule({ drivers: { alpha: driver("alpha", true), beta: driver("beta") } })],
+    });
+    client = new EngineClient({ url: engine.url, token: engine.token, cwd: project });
+
+    // 1. Slash command queued while busy must NOT steer; sendNow stops the turn and runs `/compact` as its own turn.
+    const held = await sendLater("hold first");
+    for (let tries = 0; tries < 100 && !sent.includes("hold first"); tries++) await new Promise((resolve) => setTimeout(resolve, 10));
+    const compactJob = await sendLater("/compact keep rules");
+    for (let tries = 0; tries < 100 && !((await client.run("chat_show")).data as Turn).chat.queued?.length; tries++) await new Promise((resolve) => setTimeout(resolve, 10));
+    const nowRes = (await client.run("chat_send_now", { id: "q1" })).data as { steered: boolean };
+    expect(nowRes.steered).toBe(false);
+    await finished(held);
+    await finished(compactJob);
+    expect(steered).toEqual([]);
+    expect(sent).toContain("/compact keep rules");
+
+    // 2. Failed limits poll preserves live turn-reported limits instead of wiping them.
+    const limits = (await client.run("chat_limits", { agent: "alpha" })).data as { agents: { limits: { id: string; usedPercent: number }[] }[] };
+    expect(limits.agents[0]?.limits).toEqual([expect.objectContaining({ id: "alpha/five_hour", usedPercent: 42 })]);
+
+    // 3. Branched chat whose native source session is missing recovers by clearing `fork` and injecting conversation handoff.
+    const branched = ((await client.run("chat_branch", {})).data as { chat: ChatSummary }).chat;
+    await expect(send("after branch", { chat: branched.id })).rejects.toThrow("No conversation found");
+    const recovered = await send("retry after branch", { chat: branched.id });
+    expect(forksSeen.at(-1)).toBeNull();
+    expect(sent.at(-1)).toContain("retry after branch");
+    expect(sent.at(-1)).toContain("earlier agent session could not be resumed");
+    expect(texts(recovered.items).at(-1)).toContain("Reply(alpha): retry after branch");
+
+    // Once a resumed/forked session has succeeded, a later unrelated error matching `invalid session` must NOT wipe chat.meta.session.
+    const branchedOk = ((await client.run("chat_branch", { chat: branched.id })).data as { chat: ChatSummary }).chat;
+    const okTurn = await send("fork succeeds", { chat: branchedOk.id });
+    expect(texts(okTurn.items).at(-1)).toContain("Reply(alpha): fork succeeds");
+    const startsBefore = forksSeen.length;
+    await expect(send("later-invalid-session", { chat: branchedOk.id })).rejects.toThrow("invalid session");
+    const afterUnrelatedError = await send("still same session", { chat: branchedOk.id });
+    expect(forksSeen.length).toBe(startsBefore);
+    expect(sent.at(-1)).toBe("still same session");
+    expect(texts(afterUnrelatedError.items).at(-1)).toContain("Reply(alpha): still same session");
+
+    // 4. Stopping during a queued handoff (while switching agents before the next turn starts) marks the next turn to stop.
+    const chat2 = ((await client.run("chat_start", { agent: "alpha" })).data as ChatSummary).id;
+    const turn1 = await sendLater("hold one", { chat: chat2 });
+    for (let tries = 0; tries < 100 && !sent.includes("hold one"); tries++) await new Promise((resolve) => setTimeout(resolve, 10));
+    const turn2 = await sendLater("hold two", { chat: chat2, agent: "beta" });
+    for (let tries = 0; tries < 100 && !((await client.run("chat_show", { chat: chat2 })).data as Turn).chat.queued?.length; tries++) await new Promise((resolve) => setTimeout(resolve, 10));
+    // Stop turn 1 so `#next` hands off turn 2 (`chat.handoff = true`) and enters `#switchAgent` (paused in slowClose).
+    pauseNextClose = true;
+    await client.run("chat_stop", { chat: chat2 });
+    await finished(turn1);
+    for (let tries = 0; tries < 100 && !inClose; tries++) await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(inClose).toBe(true);
+    try {
+      // Stop while turn 2 is in handoff (before turn 2 has created `chat.turn`).
+      expect((await client.run("chat_stop", { chat: chat2 })).data).toMatchObject({ stopped: true });
+    } finally {
+      releaseClose?.();
+    }
+    await finished(turn2);
+    const show2 = (await client.run("chat_show", { chat: chat2 })).data as Turn;
+    expect(show2.items.filter((item) => item.kind === "note" && item.about === "stopped").length).toBeGreaterThanOrEqual(2);
   });
 });

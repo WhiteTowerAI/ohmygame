@@ -12,7 +12,9 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test, vi 
 import { type AgentDriver, chatModule, claudeDriver, codexDriver, piCommand, piDriver, piFolder, projectModule, PROVIDERS, providersModule, skillsModule, startEngine, type RunningEngine } from "../packages/engine/src/index.ts";
 import { EngineCallError, EngineClient } from "../packages/client/src/index.ts";
 import { mcpServers } from "../packages/engine/src/mcp/module.ts";
-import { piHasKey } from "../packages/engine/src/providers/module.ts";
+import { piHasKey, providerKeys } from "../packages/engine/src/providers/module.ts";
+import { lookupModelsDev } from "../packages/engine/src/providers/custom.ts";
+import { maybeRefreshPiCatalog } from "../packages/engine/src/chat/pi.ts";
 import { CLAUDE_SIGNED_OUT, claudeCustomAuth, claudeLimits, describeTool, toolStep } from "../packages/engine/src/chat/claude.ts";
 import { codexCustomAuth, codexLimits } from "../packages/engine/src/chat/codex.ts";
 import { acpDriver } from "../packages/engine/src/chat/acp.ts";
@@ -1087,6 +1089,13 @@ describe("Pi", () => {
     expect(users()).toEqual(["hello", "changed", "from the last"]);
     await client.run("chat_send", { text: "and on", chat: hello.chat.id });
     expect(users()).toEqual(["hello", "changed", "and on"]);
+    // Missing source session file for a branched chat falls back cleanly to a fresh session with conversation handoff.
+    const orphaned = (await client.run("chat_branch", { chat: hello.chat.id })).data as { chat: ChatSummary };
+    rmSync(path.join(piFolder(path.join(temp, "home")), "sessions"), { recursive: true, force: true });
+    await client.run("chat_send", { text: "recovered branch", chat: orphaned.chat.id });
+    expect(users().at(-1)).toContain("recovered branch");
+    expect(users().at(-1)).toContain("earlier agent session could not be resumed");
+    expect(users().at(-1)).toContain("changed");
   });
 
   test("a message sent now goes into the turn running, which carries on", async () => {
@@ -1480,6 +1489,8 @@ describe("ACP agent", () => {
     expect(texts((await send("which model")).items).at(-1)).toBe("agent:Model: fake-smart");
     expect(texts(((await client.run("chat_send", { text: "which model now", model: "fake-fast" })).data as Turn).items).at(-1)).toBe("agent:Model: fake-fast");
     expect(texts(((await client.run("chat_send", { text: "what effort", effort: "high" })).data as Turn).items).at(-1)).toBe("agent:Effort: high");
+    // Resetting effort back to "default" restores the session's original default thought_level ("low").
+    expect(texts(((await client.run("chat_send", { text: "what effort", effort: "default" })).data as Turn).items).at(-1)).toBe("agent:Effort: low");
     expect(texts((await send("/review the art")).items).at(-1)).toBe("agent:You said: /review the art");
   });
 
@@ -1896,6 +1907,16 @@ test("Codex and Claude Code recognize custom provider and API key configurations
     rmSync(path.join(codexDir, "config.toml"));
     expect(await codexCustomAuth(codexDir, {})).toBeUndefined();
     expect(await codexCustomAuth(codexDir, { OPENAI_API_KEY: "sk-direct" })).toEqual({ signedIn: true, detail: "API key" });
+    // Explicit `model_provider = "openai"` (with or without a `[model_providers.openai]` override table) still honors OPENAI_API_KEY.
+    writeFileSync(path.join(codexDir, "config.toml"), 'model_provider = "openai"\n');
+    expect(await codexCustomAuth(codexDir, {})).toBeUndefined();
+    expect(await codexCustomAuth(codexDir, { OPENAI_API_KEY: "sk-direct" })).toEqual({ signedIn: true, detail: "API key" });
+    writeFileSync(
+      path.join(codexDir, "config.toml"),
+      ['model_provider = "openai"', "[model_providers.openai]", 'name = "OpenAI Proxy"', 'base_url = "https://proxy.example/v1"'].join("\n"),
+    );
+    expect(await codexCustomAuth(codexDir, {})).toBeUndefined();
+    expect(await codexCustomAuth(codexDir, { OPENAI_API_KEY: "sk-direct" })).toEqual({ signedIn: true, detail: "OpenAI Proxy" });
 
     // Claude Code: settings.json env token, apiKeyHelper, Bedrock/Vertex flags, and empty negative case.
     const claudeDir = path.join(temp, "claude");
@@ -1940,10 +1961,30 @@ test("Pi auth respects a disabled ohmygame provider, and explicit Pi catalog ref
   let running: RunningEngine | undefined;
   try {
     running = await startEngine({ home, modules: [projectModule(), providersModule(), chatModule({ drivers: { pi: piDriver() } })] });
+    // Wait for initial gateway `syncPi` so `pi/models.json` reflects the signed-in account's models.
+    await fetch(`${running.url}/v1/catalog?settle=3000`, { headers: { authorization: `Bearer ${running.token}` } });
     const client = new EngineClient({ url: running.url, token: running.token, cwd: game });
     const before = ((await client.run("agents", {})).data as { agents: { name: string; signedIn?: boolean; authDetail?: string; needs?: string }[] }).agents[0]!;
     expect(before).toMatchObject({ name: "pi", signedIn: true, authDetail: "OhMyGame" });
     expect(before.needs).toBeUndefined();
+
+    // Signed-in OhMyGame account with no active subscription (relay exposes 0 models) must NOT mark Pi ready.
+    cloud.relay.models = [];
+    await client.run("account_subscription", { refresh: true });
+    const freeTier = ((await client.run("agents", {})).data as { agents: { name: string; signedIn?: boolean; authDetail?: string; needs?: string }[] }).agents[0]!;
+    expect(freeTier).toMatchObject({ name: "pi", signedIn: false, needs: "key" });
+
+    // An empty `ohmygame: { models: [] }` entry in pi/models.json must not falsely pass `piHasKey()` as "API key".
+    writeFileSync(path.join(piFolder(home), "models.json"), JSON.stringify({ providers: { ohmygame: { models: [] } } }));
+    expect(piHasKey(home)).toBe(false);
+    const emptyOhMyGame = ((await client.run("agents", {})).data as { agents: { name: string; signedIn?: boolean; authDetail?: string; needs?: string }[] }).agents[0]!;
+    expect(emptyOhMyGame).toMatchObject({ name: "pi", signedIn: false, needs: "key" });
+
+    // Restoring subscription models marks Pi ready again; disabling OhMyGame provider falls back to piHasKey().
+    cloud.relay.models = undefined;
+    await client.run("account_subscription", { refresh: true });
+    const restored = ((await client.run("agents", {})).data as { agents: { name: string; signedIn?: boolean; authDetail?: string; needs?: string }[] }).agents[0]!;
+    expect(restored).toMatchObject({ name: "pi", signedIn: true, authDetail: "OhMyGame" });
 
     // Disabling the OhMyGame provider makes Pi fall through to piHasKey() instead of claiming OhMyGame sign-in.
     await client.run("provider_enable", { provider: "ohmygame", enabled: false });
@@ -1966,6 +2007,340 @@ test("Pi auth respects a disabled ohmygame provider, and explicit Pi catalog ref
     }
     await running?.close();
     await cloud.close();
+    rmSync(temp, { recursive: true, force: true, maxRetries: 20 });
+  }
+});
+
+test("hardening: Claude ask fallback avoids user race & remembers default; Pi steer/compact/stopped/handoff; Codex fork fallback & limits errors; catalog refresh & models.dev backoff", async () => {
+  const temp = realpathSync(mkdtempSync(path.join(os.tmpdir(), "omg-hardening-")));
+  const home = path.join(temp, "home");
+  const cwd = path.join(temp, "game");
+  mkdirSync(home, { recursive: true });
+  mkdirSync(cwd, { recursive: true });
+  const prevModelsDev = process.env.OMG_MODELS_DEV_URL;
+  let modelsDevServer: http.Server | undefined;
+  try {
+    // 1. Claude Code: rejecting `"manual"` falls back to `"default"` BEFORE `{ type: "user" }` is written, and remembers `"default"`.
+    const claudeScript = path.join(temp, "fake-claude-legacy.mjs");
+    writeFileSync(
+      claudeScript,
+      `import { createInterface } from "node:readline";
+const out = (m) => process.stdout.write(JSON.stringify(m) + "\\n");
+let mode = "bypassPermissions";
+const modesSeen = [];
+createInterface({ input: process.stdin }).on("line", (line) => {
+  const m = JSON.parse(line);
+  if (m.type === "control_request") {
+    if (m.request.subtype === "initialize") return out({ type: "control_response", response: { subtype: "success", request_id: m.request_id, response: { models: [], commands: [] } } });
+    if (m.request.subtype === "get_usage") return out({ type: "control_response", response: { subtype: "error", request_id: m.request_id, error: "temporary 503" } });
+    if (m.request.subtype === "set_permission_mode") {
+      modesSeen.push(m.request.mode);
+      if (m.request.mode === "manual") {
+        setTimeout(() => out({ type: "control_response", response: { subtype: "error", request_id: m.request_id, error: "invalid mode manual" } }), 25);
+        return;
+      }
+      mode = m.request.mode;
+      return out({ type: "control_response", response: { subtype: "success", request_id: m.request_id, response: {} } });
+    }
+    return out({ type: "control_response", response: { subtype: "success", request_id: m.request_id, response: {} } });
+  }
+  if (m.type === "user") {
+    out({ type: "assistant", session_id: "s1", message: { id: "m-" + modesSeen.length, role: "assistant", content: [{ type: "text", text: JSON.stringify({ mode, modesSeen }) }] } });
+    out({ type: "result", subtype: "success", is_error: false, session_id: "s1", total_cost_usd: 0 });
+  }
+});
+`,
+    );
+    const legacyClaude = claudeDriver({ command: [process.execPath, claudeScript] });
+    // Transient `get_usage` error rejects instead of silently returning [].
+    await expect(legacyClaude.limits!({ cwd, env: { OMG_HOME: home } })).rejects.toThrow("temporary 503");
+    let claudeText = "";
+    let claudeDone: (() => void) | undefined;
+    const claudeSession = legacyClaude.start(
+      { cwd, env: { OMG_HOME: home }, permission: "ask" },
+      {
+        session() {},
+        text(_id, delta) { claudeText += delta; },
+        tool() {},
+        confirm: async () => "no",
+        questions: async () => undefined,
+        ended() { claudeDone?.(); },
+        exited() {},
+      },
+    );
+    const runClaude = async (msg: { text: string; plan?: boolean }) => {
+      claudeText = "";
+      await new Promise<void>((resolve) => {
+        claudeDone = resolve;
+        claudeSession.send({ text: msg.text, images: [], ...(msg.plan ? { plan: true } : {}) });
+      });
+      return JSON.parse(claudeText) as { mode: string; modesSeen: string[] };
+    };
+    const t1 = await runClaude({ text: "first" });
+    expect(t1.mode).toBe("default");
+    expect(t1.modesSeen).toEqual(["manual", "default"]);
+    const t2 = await runClaude({ text: "plan", plan: true });
+    expect(t2.mode).toBe("plan");
+    const t3 = await runClaude({ text: "back to ask" });
+    expect(t3.mode).toBe("default");
+    // `"manual"` was never retried after being rejected once.
+    expect(t3.modesSeen).toEqual(["manual", "default", "plan", "default"]);
+    await claudeSession.close();
+
+    // 2. Codex: missing thread on `thread/fork` falls back to `thread/start` + `fallbackHandoff`; `limits()` rejects on transient 500 and returns [] on API-key auth error.
+    const codexScript = path.join(temp, "fake-codex-hardening.mjs");
+    writeFileSync(
+      codexScript,
+      `import { createInterface } from "node:readline";
+const out = (m) => process.stdout.write(JSON.stringify(m) + "\\n");
+createInterface({ input: process.stdin }).on("line", (line) => {
+  const m = JSON.parse(line);
+  if (m.method === "initialize") return out({ id: m.id, result: {} });
+  if (m.method === "thread/fork") return out({ id: m.id, error: { code: -32600, message: "thread not found" } });
+  if (m.method === "thread/start") return out({ id: m.id, result: { thread: { id: "fresh-thread" }, model: "gpt-5" } });
+  if (m.method === "turn/start") {
+    const text = (m.params.input ?? []).map((p) => p.text ?? "").join("");
+    out({ id: m.id, result: { turn: { id: "t1" } } });
+    out({ method: "item/agentMessage/delta", params: { itemId: "a1", delta: text } });
+    out({ method: "turn/completed", params: { turn: { id: "t1", status: "completed" } } });
+    return;
+  }
+  if (m.method === "account/rateLimits/read") {
+    const mode = process.env.FAKE_LIMIT_MODE;
+    if (mode === "apikey") return out({ id: m.id, error: { code: -32000, message: "ChatGPT authentication required" } });
+    return out({ id: m.id, error: { code: -32000, message: "HTTP 503 upstream unavailable" } });
+  }
+});
+`,
+    );
+    const testCodex = codexDriver({ command: [process.execPath, codexScript] });
+    await expect(testCodex.limits!({ cwd, env: { OMG_HOME: home, FAKE_LIMIT_MODE: "503" } })).rejects.toThrow("503");
+    expect(await testCodex.limits!({ cwd, env: { OMG_HOME: home, FAKE_LIMIT_MODE: "apikey" } })).toEqual([]);
+    let codexSessionId = "";
+    let codexText = "";
+    let codexDone: (() => void) | undefined;
+    const codexSession = testCodex.start(
+      { cwd, env: { OMG_HOME: home }, fork: { session: "missing-thread" }, fallbackHandoff: () => "\n\n(HANDOFF_SUMMARY)" },
+      {
+        session(id) { codexSessionId = id; },
+        text(_id, delta) { codexText += delta; },
+        tool() {},
+        confirm: async () => "no",
+        questions: async () => undefined,
+        ended() { codexDone?.(); },
+        exited() {},
+      },
+    );
+    await new Promise<void>((resolve) => {
+      codexDone = resolve;
+      codexSession.send({ text: "hello after fork", images: [] });
+    });
+    expect(codexSessionId).toBe("fresh-thread");
+    expect(codexText).toContain("hello after fork");
+    expect(codexText).toContain("HANDOFF_SUMMARY");
+    await codexSession.close();
+
+    // 3. Pi: `/compact` runs `set_model` first; `steer()` fails cleanly when not streaming / raced with `agent_settled` and calls `clear_queue`; `send()` catch honors `#stopped` and keeps `#resumeLost`.
+    const piScript = path.join(temp, "fake-pi-hardening.mjs");
+    writeFileSync(
+      piScript,
+      `import { createInterface } from "node:readline";
+const out = (m) => process.stdout.write(JSON.stringify(m) + "\\n");
+const order = [];
+let promptCount = 0;
+createInterface({ input: process.stdin }).on("line", (line) => {
+  const m = JSON.parse(line);
+  order.push(m.type);
+  if (m.type === "get_state") return out({ id: m.id, type: "response", command: m.type, success: true, data: { sessionId: "pi-1", model: { provider: "openai", id: "default" } } });
+  if (m.type === "set_model") return out({ id: m.id, type: "response", command: m.type, success: true, data: { provider: m.provider, id: m.modelId } });
+  if (m.type === "compact") return out({ id: m.id, type: "response", command: m.type, success: true, data: { order: [...order] } });
+  if (m.type === "get_fork_messages") return out({ id: m.id, type: "response", command: m.type, success: true, data: { messages: [] } });
+  if (m.type === "get_session_stats") return out({ id: m.id, type: "response", command: m.type, success: true, data: {} });
+  if (m.type === "clear_queue") return out({ id: m.id, type: "response", command: m.type, success: true, data: { steering: [], followUp: [] } });
+  if (m.type === "abort") return out({ id: m.id, type: "response", command: m.type, success: true });
+  if (m.type === "prompt") {
+    promptCount++;
+    if (m.message.includes("fail-once") && promptCount === 1) {
+      return out({ id: m.id, type: "response", command: m.type, success: false, error: "transient error" });
+    }
+    if (m.message.includes("hang-stop")) {
+      setTimeout(() => out({ id: m.id, type: "response", command: m.type, success: false, error: "aborted" }), 30);
+      return;
+    }
+    out({ id: m.id, type: "response", command: m.type, success: true, data: { disposition: "started" } });
+    out({ type: "agent_start" });
+    out({ type: "message_start", message: { role: "assistant" } });
+    out({ type: "message_update", assistantMessageEvent: { type: "text_delta", delta: m.message + " :: " + order.join(",") } });
+    if (m.message.includes("settle-on-steer")) return;
+    out({ type: "agent_settled", aborted: false });
+    return;
+  }
+  if (m.type === "steer") {
+    // Simulate turn settling right before Pi responds to steer.
+    out({ type: "agent_settled", aborted: false });
+    out({ id: m.id, type: "response", command: m.type, success: true, data: { disposition: "queued" } });
+    return;
+  }
+  out({ id: m.id, type: "response", command: m.type, success: true, data: {} });
+});
+`,
+    );
+    const testPi = piDriver({ command: [process.execPath, piScript] });
+    let piText = "";
+    let piOutcome: { stopped?: boolean; error?: string } | undefined;
+    let piDone: (() => void) | undefined;
+    const piSession = testPi.start(
+      { cwd, env: { OMG_HOME: home }, resume: "missing-pi-session", model: "openai/gpt-5", fallbackHandoff: () => "\n\n(PI_HANDOFF)" },
+      {
+        session() {},
+        text(_id, delta) { piText += delta; },
+        tool() {},
+        confirm: async () => "no",
+        questions: async () => undefined,
+        ended(outcome) { piOutcome = outcome; piDone?.(); },
+        exited() {},
+      },
+    );
+    // Compact runs set_model first.
+    await new Promise<void>((resolve) => {
+      piDone = resolve;
+      piSession.send({ text: "/compact", images: [] });
+    });
+    expect(piOutcome).toEqual({});
+    // Prompt failure preserves `#resumeLost` so the retry still delivers `PI_HANDOFF`.
+    await new Promise<void>((resolve) => {
+      piDone = resolve;
+      piSession.send({ text: "fail-once", images: [] });
+    });
+    expect(piOutcome?.error).toContain("transient error");
+    piText = "";
+    await new Promise<void>((resolve) => {
+      piDone = resolve;
+      piSession.send({ text: "retry-ok", images: [] });
+    });
+    expect(piText).toContain("PI_HANDOFF");
+    expect(piText.indexOf("set_model")).toBeLessThan(piText.indexOf("compact"));
+    // Stopping while `prompt` is in flight ends as `{ stopped: true }` instead of an error.
+    await new Promise<void>((resolve) => {
+      piDone = resolve;
+      piSession.send({ text: "hang-stop", images: [] });
+      setTimeout(() => piSession.stop(), 10);
+    });
+    expect(piOutcome).toEqual({ stopped: true });
+    // `steer()` when `agent_settled` races ahead of steer's response returns `false` and clears Pi's stale queue.
+    const turnDone = new Promise<void>((resolve) => {
+      piDone = resolve;
+    });
+    piText = "";
+    piSession.send({ text: "settle-on-steer", images: [] });
+    for (let tries = 0; tries < 50 && !piText.includes("settle-on-steer"); tries++) await new Promise((resolve) => setTimeout(resolve, 10));
+    let acceptedCalled = false;
+    const steeredOk = await piSession.steer!({ text: "late steer", images: [] }, () => {
+      acceptedCalled = true;
+    });
+    await turnDone;
+    expect(steeredOk).toBe(false);
+    expect(acceptedCalled).toBe(false);
+    // Next turn observes `clear_queue` in the command order.
+    piText = "";
+    await new Promise<void>((resolve) => {
+      piDone = resolve;
+      piSession.send({ text: "after-steer", images: [] });
+    });
+    expect(piText).toContain("clear_queue");
+    await piSession.close();
+
+    // 4. `maybeRefreshPiCatalog`: short retry backoff on failure, in-flight deduplication, and partial store updates still notify.
+    const piHome = path.join(temp, "pi-catalog-home");
+    mkdirSync(piFolder(piHome), { recursive: true });
+    const storeFile = path.join(piFolder(piHome), "models-store.json");
+    const changes: string[] = [];
+    const unwatch = providerKeys(piHome).onChange((id) => changes.push(id));
+    let clock = 10_000_000;
+    let refreshCalls = 0;
+    let releaseRefresh!: () => void;
+    const refreshGate = new Promise<void>((resolve) => {
+      releaseRefresh = resolve;
+    });
+    const firstRefresh = maybeRefreshPiCatalog(piHome, {
+      forceInTests: true,
+      now: () => clock,
+      refresh: async () => {
+        refreshCalls++;
+        // Partial update written before one provider fails.
+        writeFileSync(storeFile, JSON.stringify({ version: 1, providers: { openai: { models: ["gpt-5"] } } }));
+        await refreshGate;
+        throw new Error("one provider failed");
+      },
+    });
+    // Concurrent call while in-flight is deduplicated.
+    expect(maybeRefreshPiCatalog(piHome, { forceInTests: true, now: () => clock, refresh: async () => { refreshCalls++; } })).toBeUndefined();
+    releaseRefresh();
+    await firstRefresh;
+    expect(refreshCalls).toBe(1);
+    expect(changes).toEqual(["pi-catalog"]);
+    // Within 5-min retry backoff: skipped.
+    clock += 60_000;
+    expect(maybeRefreshPiCatalog(piHome, { forceInTests: true, now: () => clock, refresh: async () => { refreshCalls++; } })).toBeUndefined();
+    // After 6 min (< 4h): retries instead of being locked out for 4 hours even though the partial update touched models-store.json!
+    clock += 5 * 60_000;
+    await maybeRefreshPiCatalog(piHome, {
+      forceInTests: true,
+      now: () => clock,
+      refresh: async () => {
+        refreshCalls++;
+        writeFileSync(storeFile, JSON.stringify({ version: 1, providers: { openai: { models: ["gpt-5", "gpt-5.2"] } } }));
+      },
+    });
+    expect(refreshCalls).toBe(2);
+    expect(changes).toEqual(["pi-catalog", "pi-catalog"]);
+    // After full success, locked out for the normal 4h TTL.
+    clock += 60 * 60_000;
+    expect(maybeRefreshPiCatalog(piHome, { forceInTests: true, now: () => clock, refresh: async () => { refreshCalls++; } })).toBeUndefined();
+    unwatch();
+
+    // 5. `lookupModelsDev`: in-flight deduplication (decoupled from one caller's abort) + negative backoff on failure.
+    let hits = 0;
+    let status = 200;
+    let delayMs = 40;
+    modelsDevServer = http.createServer((_req, res) => {
+      hits++;
+      setTimeout(() => {
+        if (status !== 200) {
+          res.writeHead(status);
+          res.end("down");
+          return;
+        }
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(JSON.stringify({ openai: { models: { "gpt-5": { name: "GPT-5", reasoning: true, limit: { context: 400000, output: 65536 } } } } }));
+      }, delayMs);
+    });
+    await new Promise<void>((resolve) => modelsDevServer!.listen(0, "127.0.0.1", resolve));
+    const port = (modelsDevServer.address() as { port: number }).port;
+    process.env.OMG_MODELS_DEV_URL = `http://127.0.0.1:${port}/ok.json`;
+    const abortOne = new AbortController();
+    const p1 = lookupModelsDev(["gpt-5"], "openai-responses", "openai", abortOne.signal);
+    const p2 = lookupModelsDev(["gpt-5"], "openai-responses", "openai");
+    abortOne.abort();
+    expect(await p1).toEqual({});
+    expect(await p2).toEqual({ "gpt-5": { name: "GPT-5", reasoning: true, contextWindow: 400000, maxTokens: 65536 } });
+    expect(hits).toBe(1);
+
+    // Negative backoff on 503: second call returns {} immediately without hitting the server again.
+    status = 503;
+    delayMs = 5;
+    hits = 0;
+    process.env.OMG_MODELS_DEV_URL = `http://127.0.0.1:${port}/fail.json`;
+    expect(await lookupModelsDev(["gpt-5"], "openai-responses", "openai")).toEqual({});
+    expect(await lookupModelsDev(["gpt-5"], "openai-responses", "openai")).toEqual({});
+    expect(hits).toBe(1);
+  } finally {
+    if (prevModelsDev === undefined) delete process.env.OMG_MODELS_DEV_URL;
+    else process.env.OMG_MODELS_DEV_URL = prevModelsDev;
+    if (modelsDevServer) {
+      modelsDevServer.closeAllConnections();
+      await new Promise<void>((resolve) => modelsDevServer!.close(() => resolve()));
+    }
     rmSync(temp, { recursive: true, force: true, maxRetries: 20 });
   }
 });

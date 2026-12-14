@@ -365,7 +365,7 @@ export function piDriver(options: PiOptions = {}): AgentDriver {
       const mcp = piMcp(env.PI_CODING_AGENT_DIR!, start.mcp ?? []);
       const args = [...first, "--mode", "rpc", "--session-dir", sessions, ...(resume ? ["--session", resume] : []), "-e", extensionFile(env.PI_CODING_AGENT_DIR!), ...skillArgs(start), "--append-system-prompt", withInstructions(INSTRUCTIONS, start)];
       const child = spawnProgram(program!, args, { cwd: start.cwd, env: { ...process.env, ...env, ...mcp, OMG_WAIT: String(COMMAND_WAIT_S) }, stdio: ["pipe", "pipe", "pipe"] });
-      return new PiSession(child, program!, start, sink, Boolean(start.resume && !resume));
+      return new PiSession(child, program!, start, sink, Boolean(from && !resume), Boolean(resume));
     },
   };
 }
@@ -390,7 +390,9 @@ export function piMcp(folder: string, servers: McpForAgent[]): Record<string, st
 }
 
 const CATALOG_REFRESH_MS = 4 * 60 * 60 * 1000;
-const backgroundRefreshAt = new Map<string, number>();
+const CATALOG_RETRY_MS = 5 * 60 * 1000;
+const backgroundRefreshNextAt = new Map<string, number>();
+const backgroundRefreshInFlight = new Set<string>();
 
 /**
  * Triggers Pi's built-in remote catalog refresh (`pi.dev` → `<home>/pi/models-store.json`) and returns the
@@ -427,35 +429,56 @@ export async function refreshPiCatalog(home: string, piProviderId?: string, sign
   );
 }
 
-/** Schedules a non-blocking background refresh of Pi's `pi.dev` catalog once per 4 hours per home. */
-function maybeRefreshPiCatalog(home: string): void {
-  if (process.env.PI_OFFLINE || process.env.VITEST) return;
+/** Schedules a non-blocking background refresh of Pi's `pi.dev` catalog once per 4 hours per home (5 min retry after failure). */
+export function maybeRefreshPiCatalog(
+  home: string,
+  options: { refresh?: (resolvedHome: string) => Promise<unknown>; now?: () => number; forceInTests?: boolean } = {},
+): Promise<void> | undefined {
+  if (process.env.PI_OFFLINE || (!options.forceInTests && process.env.VITEST)) return undefined;
   const resolved = path.resolve(home);
-  const now = Date.now();
-  if (now - (backgroundRefreshAt.get(resolved) ?? 0) < CATALOG_REFRESH_MS) return;
+  const clock = options.now ?? Date.now;
+  const now = clock();
+  const scheduled = backgroundRefreshNextAt.get(resolved);
+  if (backgroundRefreshInFlight.has(resolved) || (scheduled !== undefined && now < scheduled)) return undefined;
   const store = path.join(piFolder(resolved), "models-store.json");
   let before: string | undefined;
   try {
-    if (now - statSync(store).mtimeMs < CATALOG_REFRESH_MS) {
-      backgroundRefreshAt.set(resolved, now);
-      return;
+    const mtime = statSync(store).mtimeMs;
+    if (scheduled === undefined && now - mtime < CATALOG_REFRESH_MS) {
+      backgroundRefreshNextAt.set(resolved, mtime + CATALOG_REFRESH_MS);
+      return undefined;
     }
     before = readFileSync(store, "utf8");
   } catch {
     // No cached catalog yet: refresh in the background.
   }
-  backgroundRefreshAt.set(resolved, now);
-  void refreshPiCatalog(resolved)
-    .then(() => {
-      let after: string | undefined;
-      try {
-        after = readFileSync(store, "utf8");
-      } catch {
-        after = undefined;
-      }
-      if (after !== undefined && after !== before) providerKeys(resolved).changed("pi-catalog");
-    })
-    .catch(() => {});
+  backgroundRefreshInFlight.add(resolved);
+  const notifyIfChanged = () => {
+    let after: string | undefined;
+    try {
+      after = readFileSync(store, "utf8");
+    } catch {
+      after = undefined;
+    }
+    if (after !== undefined && after !== before) providerKeys(resolved).changed("pi-catalog");
+  };
+  const run = options.refresh ?? ((target: string) => refreshPiCatalog(target));
+  return Promise.resolve()
+    .then(() => run(resolved))
+    .then(
+      () => {
+        backgroundRefreshNextAt.set(resolved, clock() + CATALOG_REFRESH_MS);
+        notifyIfChanged();
+      },
+      () => {
+        // Short retry backoff on offline/transient failures, while still surfacing any partial store updates.
+        backgroundRefreshNextAt.set(resolved, clock() + CATALOG_RETRY_MS);
+        notifyIfChanged();
+      },
+    )
+    .finally(() => {
+      backgroundRefreshInFlight.delete(resolved);
+    });
 }
 
 /** Runs `ask` against a short-lived Pi that keeps no session: no model request is made. */
@@ -505,6 +528,7 @@ class PiSession {
   readonly #folder: string;
   #effort: string | undefined;
   #busy = false;
+  #streaming = false;
   #usage: ChatUsage | undefined;
   #cost = 0;
   /** What the turn's last reply ended with, when it failed. */
@@ -523,7 +547,7 @@ class PiSession {
   refreshError: string | undefined;
   readonly #start: StartOptions;
 
-  constructor(child: ChildProcess, program: string, start: StartOptions, sink: DriverSink, resumeLost = false) {
+  constructor(child: ChildProcess, program: string, start: StartOptions, sink: DriverSink, resumeLost = false, hasSource = false) {
     this.#start = start;
     this.#resumeLost = resumeLost;
     this.#permission = start.permission ?? "accept-edits";
@@ -534,12 +558,13 @@ class PiSession {
     this.#process = new AgentProcess(child, { title: "Pi", notRun: (cause) => `Could not run Pi (${program}): ${cause.message}. Set OMG_PI to a \`pi\` program.`, record: (record) => this.#handle(record), exited: (why) => sink.exited(why) });
     // The new session is made before anything else is asked: Pi answers some commands while others still run.
     const fork = start.fork;
-    this.#forked = fork
-      ? this.request(fork.before ? { type: "fork", entryId: fork.before } : { type: "clone" }).then(
-          (done) => (done.cancelled ? "Pi didn't go back in its conversation." : undefined),
-          (cause: Error) => `Pi couldn't go back in its conversation: ${cause.message}`,
-        )
-      : Promise.resolve(undefined);
+    this.#forked =
+      fork && hasSource
+        ? this.request(fork.before ? { type: "fork", entryId: fork.before } : { type: "clone" }).then(
+            (done) => (done.cancelled ? this.#fallbackFromFork() : undefined),
+            () => this.#fallbackFromFork(),
+          )
+        : Promise.resolve(undefined);
     void this.#forked
       .then((failed) => (failed ? undefined : this.request({ type: "get_state" })))
       .then((state) => {
@@ -550,8 +575,20 @@ class PiSession {
       .catch(() => {});
   }
 
+  /** Falls back to a fresh Pi session with conversation handoff when native fork/clone cannot run. */
+  async #fallbackFromFork(): Promise<string | undefined> {
+    try {
+      await this.request({ type: "new_session" });
+      this.#resumeLost = true;
+      return undefined;
+    } catch (cause) {
+      return `Pi couldn't go back in its conversation: ${cause instanceof Error ? cause.message : String(cause)}`;
+    }
+  }
+
   send(message: UserMessage): void {
     this.#busy = true;
+    this.#streaming = false;
     this.#stopped = false;
     this.#turns++;
     this.#usage = undefined;
@@ -569,13 +606,25 @@ class PiSession {
           this.#busy = false;
           return this.#sink.ended({ stopped: true });
         }
+        // Pi takes commands in order, so both `/compact` and regular turns run on the requested model.
+        if (this.#want && this.#want !== this.#model) {
+          const switched = await this.request({ type: "set_model", ...splitModel(this.#want) }).catch((cause: Error) => {
+            throw new Error(`Pi couldn't switch to ${this.#want}: ${cause.message}`);
+          });
+          this.#model = modelId(switched) ?? this.#want;
+        }
+        if (this.#stopped) {
+          this.#busy = false;
+          return this.#sink.ended({ stopped: true });
+        }
         const compact = /^\/compact(?:\s+([\s\S]*))?$/i.exec(message.text.trim());
         if (compact) {
           const id = `${this.#prefix}-compact-${++this.#compactionId}`;
           const instructions = compact[1]?.trim();
           this.#sink.tool(id, "Summarized the conversation to free up context", "running", undefined, { action: "other" });
           try {
-            await this.request({ type: "compact", ...(instructions ? { customInstructions: instructions } : {}) });
+            // Compaction summarizes the whole context via the model and may legitimately exceed the 60s control RPC timeout.
+            await this.request({ type: "compact", ...(instructions ? { customInstructions: instructions } : {}) }, undefined, 0);
             this.#sink.tool(id, "Summarized the conversation to free up context", "done", undefined, { action: "other" });
             this.#busy = false;
             return this.#sink.ended({});
@@ -592,13 +641,6 @@ class PiSession {
           (data) => (Array.isArray(data.messages) ? data.messages.length : undefined),
           () => undefined,
         );
-        // Pi takes commands in order, so the turn runs on the new model.
-        if (this.#want && this.#want !== this.#model) {
-          const switched = await this.request({ type: "set_model", ...splitModel(this.#want) }).catch((cause: Error) => {
-            throw new Error(`Pi couldn't switch to ${this.#want}: ${cause.message}`);
-          });
-          this.#model = modelId(switched) ?? this.#want;
-        }
         // Its thinking level stays the session's: set when it changes, back to Pi's own default when cleared.
         const thinking = message.effort !== this.#effort ? (message.effort ?? ownThinking(this.#folder)) : undefined;
         if (thinking) await this.request({ type: "set_thinking_level", level: thinking });
@@ -608,12 +650,15 @@ class PiSession {
           return this.#sink.ended({ stopped: true });
         }
         const handoff = this.#resumeLost ? (this.#start.fallbackHandoff?.() ?? "") : "";
-        this.#resumeLost = false;
         const body = (this.#planning ? PLAN_ONLY : "") + message.text + handoff;
         const prompt = promptOf({ ...message, text: body }, this.#cwd);
-        await this.request({ type: "prompt", ...prompt });
+        const started = await this.request({ type: "prompt", ...prompt });
+        this.#resumeLost = false;
+        if (this.#busy && !this.#stopped && started?.disposition !== "handled") this.#streaming = true;
       } catch (cause) {
         this.#busy = false;
+        this.#streaming = false;
+        if (this.#stopped) return this.#sink.ended({ stopped: true });
         const said = cause instanceof Error ? cause.message : String(cause);
         // Pi without a key for any model points at its own terminal's /login.
         if (said.startsWith("No API key found")) return this.#sink.ended({ error: NO_MODEL });
@@ -624,10 +669,18 @@ class PiSession {
 
   /** Adds the person's message to the turn running: Pi reads it once the tools it is running finish. */
   async steer(message: UserMessage, accepted?: () => void): Promise<boolean> {
-    if (!this.#busy) return false;
+    if (!this.#busy || !this.#streaming || this.#stopped) return false;
+    const turn = this.#turns;
+    let ok = false;
     try {
-      await this.request({ type: "steer", ...promptOf(message, this.#cwd) }, accepted);
-      return true;
+      await this.request({ type: "steer", ...promptOf(message, this.#cwd) }, () => {
+        if (this.#busy && this.#streaming && !this.#stopped && this.#turns === turn) {
+          ok = true;
+          accepted?.();
+        }
+      });
+      if (!ok) void this.request({ type: "clear_queue" }).catch(() => {});
+      return ok;
     } catch {
       return false;
     }
@@ -640,6 +693,7 @@ class PiSession {
   stop(): void {
     if (!this.#busy) return;
     this.#stopped = true;
+    this.#streaming = false;
     void this.request({ type: "abort" }).catch(() => {});
   }
 
@@ -649,9 +703,9 @@ class PiSession {
   }
 
   /** Sends a command and resolves with its response's data; rejects with what Pi said when it refused. */
-  request(command: Message, onReply?: (result: Message) => void): Promise<Message> {
+  request(command: Message, onReply?: (result: Message) => void, timeout?: number): Promise<Message> {
     const id = `omg-${++this.#next}`;
-    return this.#process.request(id, { id, ...command }, command.type, undefined, onReply);
+    return this.#process.request(id, { id, ...command }, command.type, timeout, onReply);
   }
 
   #handle(record: Message): void {
@@ -660,6 +714,9 @@ class PiSession {
         this.#process.settle(record.id, record.success === false ? new Error(String(record.error ?? `Pi refused ${record.command}`)) : undefined, record.data);
         return;
       }
+      case "agent_start":
+        if (this.#busy && !this.#stopped) this.#streaming = true;
+        return;
       case "message_start":
         if (record.message?.role === "assistant") this.#message++;
         return;
@@ -726,6 +783,7 @@ class PiSession {
         return;
       case "agent_settled": {
         this.#busy = false;
+        this.#streaming = false;
         const planning = this.#planning;
         const planned = this.#planned;
         this.#planning = false;

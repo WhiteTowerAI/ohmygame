@@ -113,6 +113,9 @@ class AcpSession {
   /** A loaded session replays its conversation as updates, which the chat already has. */
   #loading = false;
   #config: ConfigOption[] = [];
+  /** The session's default `thought_level` as reported on open (or after switching models), and the override last applied. */
+  #ownThought: string | undefined;
+  #effort: string | undefined;
   /** Legacy ACP `modes` state (`session/set_mode`) for servers that report `modes` instead of `configOptions[mode]`. */
   #modes: { currentModeId?: string; availableModes: { id: string; name?: string }[] } | undefined;
   commands: ChatCommand[] = [];
@@ -188,6 +191,7 @@ class AcpSession {
       this.#resumeLost = Boolean(resume);
     }
     this.#setConfig(opened.configOptions);
+    this.#ownThought = this.#option("thought_level")?.currentValue;
     this.#setModes(opened.modes);
     if (!listing) this.#sink.session(this.#session!);
   }
@@ -340,8 +344,13 @@ class AcpSession {
     void (async () => {
       try {
         await this.ready;
-        if (await this.#choose("model", message.model)) this.#modelConfirmed = true;
-        await this.#choose("thought_level", message.effort);
+        if (await this.#choose("model", message.model)) {
+          this.#modelConfirmed = true;
+          this.#ownThought = this.#option("thought_level")?.currentValue;
+        }
+        const targetThought = message.effort ?? (this.#effort !== undefined ? this.#ownThought : undefined);
+        if (targetThought !== undefined) await this.#choose("thought_level", targetThought);
+        this.#effort = message.effort;
         const ownPlan = message.plan ? await this.#applyMode("plan") : (await this.#applyMode(this.#permission), false);
         this.#planning = Boolean(message.plan);
         this.#planned = "";
@@ -354,8 +363,6 @@ class AcpSession {
           this.#busy = false;
           return this.#sink.ended({ stopped: true });
         }
-        this.#fresh = false;
-        if (!control) this.#resumeLost = false;
         let answer: Message;
         try {
           answer = await this.#request("session/prompt", { sessionId: this.#session, prompt }, 0);
@@ -364,7 +371,9 @@ class AcpSession {
           // advertise a default model in configOptions without binding it until session/set_config_option runs.
           if (this.#modelConfirmed || this.#stopped || !/model not specified/i.test(cause instanceof Error ? cause.message : String(cause)) || !(await this.#choose("model", message.model, true))) throw cause;
           this.#modelConfirmed = true;
-          await this.#choose("thought_level", message.effort);
+          this.#ownThought = this.#option("thought_level")?.currentValue;
+          const retryThought = message.effort ?? this.#ownThought;
+          if (retryThought !== undefined) await this.#choose("thought_level", retryThought);
           await this.#applyMode(message.plan ? "plan" : this.#permission);
           if (this.#stopped) {
             this.#busy = false;
@@ -372,6 +381,8 @@ class AcpSession {
           }
           answer = await this.#request("session/prompt", { sessionId: this.#session, prompt }, 0);
         }
+        this.#fresh = false;
+        if (!control) this.#resumeLost = false;
         this.#modelConfirmed = true;
         this.#busy = false;
         const reason = answer.stopReason;
