@@ -150,6 +150,34 @@ try {
   if (await page.locator(".projects-drop-overlay").count()) throw new Error("The drop overlay stayed");
   await page.keyboard.press("Escape");
   step("Projects: ZIP or folder opens the dialog, and a ZIP dropped on the page opens it with that ZIP");
+  // Dropping several ZIPs at once opens the batch list and imports every project into the chosen parent folder.
+  const seedZip = path.join(work, "seed.zip");
+  omg(["export", "--file", seedZip], path.join(work, "first"));
+  const seedBase64 = readFileSync(seedZip).toString("base64");
+  const batchZips = await page.evaluateHandle(`(() => {
+    const raw = Uint8Array.from(atob(${JSON.stringify(seedBase64)}), (c) => c.charCodeAt(0));
+    const transfer = new DataTransfer();
+    transfer.items.add(new File([raw], "batch-alpha.zip", { type: "application/zip" }));
+    transfer.items.add(new File([raw], "batch-beta.zip", { type: "application/zip" }));
+    return transfer;
+  })()`);
+  await page.dispatchEvent(".projects-import-region", "drop", { dataTransfer: batchZips });
+  await page.waitForSelector(".ui-dialog .new-project-drop.is-batch:has-text('2 selected')");
+  await page.waitForSelector(".ui-dialog .new-project-batch-item:has-text('batch-alpha.zip')");
+  await page.waitForSelector(".ui-dialog .new-project-batch-item:has-text('batch-beta.zip')");
+  for (const scheme of ["dark", "light"] as const) {
+    await page.emulateMedia({ colorScheme: scheme });
+    await page.waitForTimeout(200);
+    await page.screenshot({ path: path.join(out, `projects-batch-import-${scheme}.png`) });
+  }
+  await page.emulateMedia({ colorScheme: "dark" });
+  await page.getByRole("button", { name: "Import 2 projects" }).click();
+  await page.waitForSelector(".ui-dialog", { state: "detached" });
+  await page.waitForSelector(".projects-grid .project-card:has-text('batch-alpha')");
+  await page.waitForSelector(".projects-grid .project-card:has-text('batch-beta')");
+  omg(["project", "forget", "--folder", path.join(work, "batch-alpha")]);
+  omg(["project", "forget", "--folder", path.join(work, "batch-beta")]);
+  step("Projects: dropping multiple ZIPs opens the batch list and imports all projects");
   // A project without a game page: the Game tab says where the game will be, not the server's Not found.
   omg(["new", "sketches", "--kind", "assets"]);
   await page.goto(new URL("/p/sketches", page.url()).href);
