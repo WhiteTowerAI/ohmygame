@@ -3,6 +3,7 @@
 export default {
   common: {
     cancel: "Cancel",
+    done: "Done",
     save: "Save",
     clear: "Clear",
     close: "Close",
@@ -1058,11 +1059,13 @@ export default {
     update: "Update",
     updateTo: "Update to {{version}}",
     updateTitle: "Update {{name}} {{from}} → {{to}}?",
+    updateAllTitle: "Update {{count}} plugins?",
     updateKeyHosts: "{{key}} now also goes to {{hosts}}.",
     updateKeys: "New keys: {{keys}}.",
     updateUses: "Now also uses {{entries}}.",
     updateRuns: "Now runs {{programs}}.",
     updateKeeps: "Its keys and settings stay.",
+    updateAllKeeps: "Their keys and settings stay.",
     panelFailed: "This plugin's panel didn't open",
     pageMissing: "This page isn't here",
     pageMissingHint: "{{plugin}} doesn't have it any more, or isn't installed.",

@@ -171,7 +171,14 @@ export function pluginHost({ home, catalog, ask, readKeys, allowsAi, ownEntries,
   /** Where a plugin's program is now: where the person pointed (`plugin_program`), else where its manifest says. */
   const programAt = (name: string, program: string, spec: Program) => findProgram(programOf(home, name, program, spec), dataOf(name));
 
-  const toEntries = (name: string, manifest: Manifest, runner: PluginProcesses, specs: unknown[]): { entries: Entry[]; problems: string[] } => {
+  const toEntries = (
+    name: string,
+    manifest: Manifest,
+    runner: PluginProcesses,
+    specs: unknown[],
+    overrides?: { data?: string; processes?: ManagedProcesses },
+  ): { entries: Entry[]; problems: string[] } => {
+    const managed = overrides?.processes ?? processes;
     const entries: Entry[] = [];
     const problems: string[] = [];
     for (const value of specs) {
@@ -204,7 +211,7 @@ export function pluginHost({ home, catalog, ask, readKeys, allowsAi, ownEntries,
           run: async (input, context) => {
             const project = context.cwd ? (spec.scope === "project" ? await projectRoot(context.cwd) : await findProject(context.cwd)) : undefined;
             const saved: string[] = [];
-            const data = dataOf(name);
+            const data = overrides?.data ?? dataOf(name);
             /** Where one of its programs is, for `how` (host.run, host.mcp). */
             const programPlaces = async (how: string, wanted: string) => {
               const declared = manifest.programs[wanted];
@@ -265,15 +272,15 @@ export function pluginHost({ home, catalog, ask, readKeys, allowsAi, ownEntries,
                   await mkdir(data, { recursive: true });
                   cwd = request.cwd === undefined ? data : await folderInside(data, request.cwd, "host.process", "plugin data folder");
                 }
-                const started = await processes.start(name, processScope, executable, request, cwd, environment(request.env), signal);
+                const started = await managed.start(name, processScope, executable, request, cwd, environment(request.env), signal);
                 return ownProcessInfo(started);
               },
-              processStop: async (id) => processes.stop(name, processScope, id),
+              processStop: async (id) => managed.stop(name, processScope, id),
               processGet: async (id) => {
-                const found = processes.get(name, processScope, id);
+                const found = managed.get(name, processScope, id);
                 return found ? ownProcessInfo(found) : null;
               },
-              processList: async () => processes.listScoped(name, processScope).map(ownProcessInfo),
+              processList: async () => managed.listScoped(name, processScope).map(ownProcessInfo),
               call: async (wanted, given) => {
                 const result = await hostCall(name, manifest, spec.risk, wanted, given, context, project);
                 saved.push(...(result.files ?? []));
@@ -282,7 +289,7 @@ export function pluginHost({ home, catalog, ask, readKeys, allowsAi, ownEntries,
               which: async (program, all) => {
                 const known = manifest.programs[program];
                 if (!known) throw new Error(`host.which: ${program} isn't one of the plugin's "programs"`);
-                const read = () => (all ? findPrograms(programOf(home, name, program, known), data) : (programAt(name, program, known) ?? null));
+                const read = () => (all ? findPrograms(programOf(home, name, program, known), data) : (findProgram(programOf(home, name, program, known), data) ?? null));
                 const first = read();
                 if (all ? (first as string[]).length : first) return first;
                 await refreshUserPath();

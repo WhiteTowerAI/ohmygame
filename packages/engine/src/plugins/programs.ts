@@ -91,8 +91,8 @@ export function findProgram(program: Program, data?: string, env: NodeJS.Process
 
 /** This person's environment without the engine's own variables, plus the run's. */
 export function environment(extra: Record<string, string> = {}): NodeJS.ProcessEnv {
-  for (const name of Object.keys(extra)) if (!name || /[=\0]/.test(name) || name.startsWith("OMG_")) throw new EngineError("invalid_input", `host.run: ${name} can't be set`);
-  const own = Object.fromEntries(Object.entries(process.env).filter(([name]) => !name.startsWith("OMG_")));
+  for (const name of Object.keys(extra)) if (!name || /[=\0]/.test(name) || name.toUpperCase().startsWith("OMG_")) throw new EngineError("invalid_input", `host.run: ${name} can't be set`);
+  const own = Object.fromEntries(Object.entries(process.env).filter(([name]) => !name.toUpperCase().startsWith("OMG_")));
   return { ...own, ...extra };
 }
 

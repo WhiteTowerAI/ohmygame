@@ -71,7 +71,7 @@ export function Onboarding({ replaying = false, onFinish, onClose }: { replaying
     if (step !== "connect") return;
     loadConnect();
     addEventListener("focus", loadConnect);
-    const stop = onNewEvents((event) => (event.type === "providers.changed" || event.type === "catalog.changed") && loadConnect());
+    const stop = onNewEvents((event) => (event.type === "providers.changed" || event.type === "catalog.changed" || event.type === "account.changed") && loadConnect());
     return () => {
       removeEventListener("focus", loadConnect);
       stop();

@@ -11,6 +11,7 @@ import path from "node:path";
 import { EngineError } from "../core/errors.ts";
 import { TAR, tarFailure, tarPath } from "../core/process.ts";
 import { netFetch } from "../core/network.ts";
+import { readStored, refuseUnreadable, type Stored, writeStored } from "../core/stored.ts";
 import { unzip } from "../core/zip.ts";
 import { globalSkills, PROJECT_SKILLS, readSkill, SKILL_NAME, SKILL_NAME_MAX } from "./library.ts";
 import { downloadSkill, MAX_SKILL_BYTES, type MarketIndex, type MarketSkill, withLinks } from "./market.ts";
@@ -266,49 +267,26 @@ const recordsFile = (home: string) => path.join(home, "skills.json");
 const placeKey = (place: Place) => (place.scope === "global" ? "global" : place.root);
 
 /** Where Skills came from; a file OhMyGame can't read is left as it is, and installing waits. */
-function readRecords(home: string): Records {
-  let text: string;
-  try {
-    text = readFileSync(recordsFile(home), "utf8");
-  } catch {
-    return { version: 1, places: {} };
-  }
-  const records = JSON.parse(text) as Records;
-  if (records.version !== 1 || typeof records.places !== "object") throw new EngineError("conflict", `${recordsFile(home)} is from a newer OhMyGame or damaged; it was left as it is`);
-  return records;
-}
-
-function writeRecords(home: string, records: Records): void {
-  const temporary = `${recordsFile(home)}.${process.pid}.tmp`;
-  writeFileSync(temporary, `${JSON.stringify(records, null, 2)}\n`);
-  renameSync(temporary, recordsFile(home));
+function loadRecords(home: string): Stored<Records> {
+  return readStored<Records>(recordsFile(home), { version: 1, places: {} }, (value) => {
+    if (value.version !== 1 || !value.places || typeof value.places !== "object" || Array.isArray(value.places)) return undefined;
+    return { version: 1, places: value.places as Record<string, Record<string, Record_>> };
+  });
 }
 
 /** Where an installed Skill came from, if OhMyGame installed it. */
 export function recordOf(home: string, place: Place, name: string): Record_ | undefined {
-  try {
-    return readRecords(home).places[placeKey(place)]?.[name];
-  } catch {
-    return undefined;
-  }
+  return loadRecords(home).value.places[placeKey(place)]?.[name];
 }
 
 /** All recorded Skills at `place`, by name. */
 export function recordsAt(home: string, place: Place): Record<string, Record_> {
-  try {
-    return { ...readRecords(home).places[placeKey(place)] };
-  } catch {
-    return {};
-  }
+  return { ...loadRecords(home).value.places[placeKey(place)] };
 }
 
 /** The market ids of the Skills OhMyGame installed from the market, anywhere. */
 export function installedIds(home: string): Set<string> {
-  try {
-    return new Set(Object.values(readRecords(home).places).flatMap((place) => Object.values(place).flatMap((record) => (record.id ? [record.id] : []))));
-  } catch {
-    return new Set();
-  }
+  return new Set(Object.values(loadRecords(home).value.places).flatMap((place) => Object.values(place).flatMap((record) => (record.id ? [record.id] : []))));
 }
 
 /** The Skills `names` asks for (all when absent) and the ones already there that installing them would replace. */
@@ -327,7 +305,9 @@ export function install(home: string, place: Place, staged: Staged, skills: Foun
   const folder = placeFolder(home, place);
   const there = skills.filter((skill) => existsSync(path.join(folder, skill.name)));
   if (there.length && !replace) throw new EngineError("conflict", `${there.map((skill) => skill.name).join(", ")} ${there.length === 1 ? "is" : "are"} already installed there`, { next: "add --replace to replace" });
-  const records = readRecords(home);
+  const stored = loadRecords(home);
+  refuseUnreadable(stored, recordsFile(home));
+  const records = stored.value;
   mkdirSync(folder, { recursive: true });
   for (const skill of skills) {
     // Copied beside it first, so a Skill is either the old one or the whole new one.
@@ -339,7 +319,7 @@ export function install(home: string, place: Place, staged: Staged, skills: Foun
     const sha256 = skill.id ? hashSkillFolder(installedFolder) : undefined;
     (records.places[placeKey(place)] ??= {})[skill.name] = { source: staged.source, ...(skill.id ? { id: skill.id, version: skill.version!, ...(sha256 ? { sha256 } : {}) } : {}), at: new Date().toISOString() };
   }
-  writeRecords(home, records);
+  writeStored(recordsFile(home), records);
   return skills.map((skill) => path.join(folder, skill.name));
 }
 
@@ -348,14 +328,10 @@ export function remove(home: string, place: Place, name: string): string {
   const folder = path.join(placeFolder(home, place), name);
   if (!SKILL_NAME.test(name) || !existsSync(path.join(folder, "SKILL.md"))) throw new EngineError("not_found", `No Skill ${name} ${place.scope === "global" ? "for every project" : "in this project"}`, { next: "omg skill list" });
   rmSync(folder, { recursive: true, force: true });
-  try {
-    const records = readRecords(home);
-    if (records.places[placeKey(place)]?.[name]) {
-      delete records.places[placeKey(place)]![name];
-      writeRecords(home, records);
-    }
-  } catch {
-    // A record OhMyGame can't read stays as it is.
+  const stored = loadRecords(home);
+  if (!stored.unreadable && stored.value.places[placeKey(place)]?.[name]) {
+    delete stored.value.places[placeKey(place)]![name];
+    writeStored(recordsFile(home), stored.value);
   }
   return folder;
 }
@@ -374,15 +350,14 @@ export function move(home: string, from: Place, to: Place, name: string, replace
   rmSync(target, { recursive: true, force: true });
   renameSync(temporary, target);
   rmSync(source, { recursive: true, force: true });
-  try {
-    const records = readRecords(home);
+  const stored = loadRecords(home);
+  if (!stored.unreadable) {
+    const records = stored.value;
     const record = records.places[placeKey(from)]?.[name];
     if (record) delete records.places[placeKey(from)]![name];
     if (record) (records.places[placeKey(to)] ??= {})[name] = record;
     else delete records.places[placeKey(to)]?.[name];
-    writeRecords(home, records);
-  } catch {
-    // A record OhMyGame can't read stays as it is.
+    writeStored(recordsFile(home), records);
   }
   return target;
 }
