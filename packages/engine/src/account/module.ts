@@ -17,6 +17,12 @@ export const CALLBACK_PATH = "/auth/callback/";
 /** Refreshed when less than this is left, so a call never starts with a token about to lapse. */
 const REFRESH_BEFORE_S = 120;
 const BROWSER_WAIT_MS = 5 * 60_000;
+const AUTH_TIMEOUT_MS = 20_000;
+const PROFILE_SYNC_TTL_MS = 6 * 60 * 60_000;
+const REFRESH_BACKOFF_BASE_MS = 2_000;
+const REFRESH_BACKOFF_MAX_MS = 60_000;
+const MAX_RETRY_AFTER_MS = 5 * 60_000;
+const KEYCHAIN_MISS_COOLDOWN_MS = 2_000;
 const PROVIDERS = ["github", "google"] as const;
 type Provider = (typeof PROVIDERS)[number];
 
@@ -74,6 +80,8 @@ interface Stored {
   /** Unix seconds. */
   expiresAt: number;
   user: AccountUser;
+  /** Unix milliseconds when `/api/profile` last succeeded. */
+  profileSyncedAt?: number;
 }
 
 /** What Supabase Auth answers with a session. */
@@ -89,7 +97,7 @@ interface AuthSession {
 export interface AccountAccess {
   user(): AccountUser | undefined;
   /** A current access token for the cloud, refreshed if needed (or when `refresh` is set); never to be shown. */
-  accessToken(signal?: AbortSignal, options?: { refresh?: boolean }): Promise<string>;
+  accessToken(signal?: AbortSignal, options?: { refresh?: boolean; failedToken?: string }): Promise<string>;
 }
 
 /**
@@ -102,11 +110,12 @@ export async function fetchWithTokenRetry(
   send: (token: string) => Promise<Response>,
   options?: { signal?: AbortSignal | undefined; retry?: boolean },
 ): Promise<Response> {
-  const response = await send(await account.accessToken(options?.signal));
+  const token = await account.accessToken(options?.signal);
+  const response = await send(token);
   if (response.status !== 401 || options?.retry === false) return response;
   let refreshed: string;
   try {
-    refreshed = await account.accessToken(options?.signal, { refresh: true });
+    refreshed = await account.accessToken(options?.signal, { refresh: true, failedToken: token });
   } catch (cause) {
     if (cause instanceof EngineError && (cause.code === "auth_required" || cause.code === "cancelled")) throw cause;
     return response;
@@ -128,8 +137,11 @@ export class Account implements AccountAccess {
   readonly #fetch: typeof fetch;
   /** Read from the keychain when first needed: asking it takes a few milliseconds the engine's start shouldn't wait for. */
   #loaded = false;
+  #lastMissAt = 0;
   #session: Stored | undefined;
   #refreshing: Promise<string> | undefined;
+  #refreshBlockedUntil = 0;
+  #refreshFailures = 0;
   readonly #callbacks = new Map<string, (query: URLSearchParams) => Promise<AccountUser>>();
 
   constructor(home: string, config: Config, fetcher: typeof fetch = netFetch) {
@@ -140,8 +152,16 @@ export class Account implements AccountAccess {
 
   get #stored(): Stored | undefined {
     if (!this.#loaded) {
-      this.#session = this.#read();
-      this.#loaded = true;
+      const now = Date.now();
+      if (this.#lastMissAt && now - this.#lastMissAt < KEYCHAIN_MISS_COOLDOWN_MS) return undefined;
+      const found = this.#read();
+      if (found) {
+        this.#session = found;
+        this.#loaded = true;
+        this.#lastMissAt = 0;
+      } else {
+        this.#lastMissAt = now;
+      }
     }
     return this.#session;
   }
@@ -154,7 +174,14 @@ export class Account implements AccountAccess {
   #read(): Stored | undefined {
     try {
       const value = JSON.parse(this.#secret.read() ?? "") as Partial<Stored>;
-      const ok = value.version === 1 && typeof value.service === "string" && typeof value.accessToken === "string" && typeof value.refreshToken === "string" && typeof value.expiresAt === "number" && typeof value.user?.id === "string";
+      const ok =
+        value.version === 1 &&
+        typeof value.service === "string" &&
+        typeof value.accessToken === "string" &&
+        typeof value.refreshToken === "string" &&
+        typeof value.expiresAt === "number" &&
+        typeof value.user?.id === "string" &&
+        (value.profileSyncedAt === undefined || typeof value.profileSyncedAt === "number");
       return ok ? (value as Stored) : undefined;
     } catch {
       return undefined;
@@ -162,9 +189,17 @@ export class Account implements AccountAccess {
   }
 
   #write(stored: Stored | undefined): void {
-    const before = this.#loaded ? this.#session?.user : this.#read()?.user;
+    const previous = this.#loaded ? this.#session : this.#read();
+    const before = previous?.user;
+    const sessionChanged = !stored || !previous || stored.user.id !== previous.user.id || stored.refreshToken !== previous.refreshToken;
     this.#session = stored;
     this.#loaded = true;
+    this.#lastMissAt = 0;
+    if (sessionChanged) {
+      this.#refreshing = undefined;
+      this.#refreshBlockedUntil = 0;
+      this.#refreshFailures = 0;
+    }
     if (!stored) this.#secret.delete();
     // Refresh tokens are used once: the new one must be kept before anything else happens.
     else this.#secret.write(JSON.stringify(stored));
@@ -197,52 +232,91 @@ export class Account implements AccountAccess {
     }
   }
 
-  async accessToken(signal?: AbortSignal, options?: { refresh?: boolean }): Promise<string> {
+  async accessToken(signal?: AbortSignal, options?: { refresh?: boolean; failedToken?: string }): Promise<string> {
     if (!this.user()) throw new EngineError("auth_required", "Not signed in.", { next: "omg account login" });
     const stored = this.#stored!;
-    if (!options?.refresh && stored.expiresAt - Date.now() / 1000 > REFRESH_BEFORE_S) return stored.accessToken;
+    const fresh = stored.expiresAt - Date.now() / 1000 > REFRESH_BEFORE_S;
+    if ((!options?.refresh || (options.failedToken && options.failedToken !== stored.accessToken)) && fresh) {
+      return stored.accessToken;
+    }
     // One refresh at a time: the refresh token works once, so don't let one caller's abort cancel a shared rotation.
-    this.#refreshing ??= this.#refresh(stored).finally(() => (this.#refreshing = undefined));
+    if (!this.#refreshing) {
+      const pending = this.#refresh(stored).finally(() => {
+        if (this.#refreshing === pending) this.#refreshing = undefined;
+      });
+      this.#refreshing = pending;
+    }
     return withAbort(this.#refreshing, signal);
   }
 
   async #refresh(stored: Stored): Promise<string> {
+    const remainingMs = this.#refreshBlockedUntil - Date.now();
+    if (remainingMs > 0) {
+      const seconds = Math.max(1, Math.ceil(remainingMs / 1000));
+      throw new EngineError("unavailable", `The sign-in service is busy; trying again in ${seconds}s.`, { retryable: true });
+    }
     try {
-      const session = await this.#ask("/auth/v1/token?grant_type=refresh_token", { refresh_token: stored.refreshToken }, AbortSignal.timeout(20_000));
+      const session = await this.#ask("/auth/v1/token?grant_type=refresh_token", { refresh_token: stored.refreshToken });
       const current = this.#stored;
       if (!current || current.user.id !== stored.user.id) {
         throw new EngineError("auth_required", "Your sign-in has ended. Sign in again.", { next: "omg account login" });
       }
-      return this.#keep(session, current.user).accessToken;
+      if (current.refreshToken !== stored.refreshToken) {
+        return current.accessToken;
+      }
+      this.#refreshBlockedUntil = 0;
+      this.#refreshFailures = 0;
+      return this.#keep(session, { user: current.user, profileSyncedAt: current.profileSyncedAt }).accessToken;
     } catch (cause) {
       // The service said no (signed out elsewhere, or too old): forget it. A network failure keeps it for next time.
       if (cause instanceof AuthServiceError && cause.status >= 400 && cause.status < 500 && cause.status !== 429) {
-        this.#write(undefined);
+        if (this.#stored?.user.id === stored.user.id && this.#stored?.refreshToken === stored.refreshToken) {
+          this.#write(undefined);
+        }
         throw new EngineError("auth_required", "Your sign-in has ended. Sign in again.", { next: "omg account login" });
       }
-      throw toEngineError(cause);
+      const error = toEngineError(cause);
+      if (error.code === "unavailable" && error.retryable && this.#stored?.user.id === stored.user.id && this.#stored?.refreshToken === stored.refreshToken) {
+        this.#refreshFailures++;
+        const retryAfterMs = cause instanceof AuthServiceError ? cause.retryAfterMs : undefined;
+        const delayMs = retryAfterMs ?? Math.min(REFRESH_BACKOFF_MAX_MS, REFRESH_BACKOFF_BASE_MS * 2 ** (this.#refreshFailures - 1));
+        this.#refreshBlockedUntil = Date.now() + delayMs;
+      }
+      throw error;
     }
   }
 
-  #keep(session: AuthSession, previous?: AccountUser): Stored {
+  #keep(session: AuthSession, previous?: { user: AccountUser; profileSyncedAt?: number }): Stored {
     if (!session.access_token || !session.refresh_token) throw new EngineError("failed", "The sign-in service answered without a session.");
     const fromAuth = session.user?.id ? toUser(session.user as { id: string }) : undefined;
-    // Preserve the cloud-synced display name and avatar across token refreshes for the same account so stale auth metadata never clobbers a rename.
-    const user =
-      fromAuth && previous && previous.id === fromAuth.id
-        ? { ...fromAuth, ...(previous.name ? { name: previous.name } : {}), ...(previous.avatarUrl ? { avatarUrl: previous.avatarUrl } : {}) }
-        : (fromAuth ?? previous);
+    // Preserve the cloud-synced display name, avatar, and sync timestamp across token refreshes for the same account so stale auth metadata never clobbers a rename.
+    const sameUser = Boolean(fromAuth && previous && previous.user.id === fromAuth.id);
+    const user = sameUser
+      ? { ...fromAuth!, ...(previous!.user.name ? { name: previous!.user.name } : {}), ...(previous!.user.avatarUrl ? { avatarUrl: previous!.user.avatarUrl } : {}) }
+      : (fromAuth ?? previous?.user);
     if (!user) throw new EngineError("failed", "The sign-in service answered without a user.");
     const expiresAt = session.expires_at ?? Math.floor(Date.now() / 1000) + (session.expires_in ?? 3600);
-    const stored: Stored = { version: 1, service: this.#service().url, accessToken: session.access_token, refreshToken: session.refresh_token, expiresAt, user };
+    const profileSyncedAt = sameUser || (!fromAuth && previous) ? previous?.profileSyncedAt : undefined;
+    const stored: Stored = {
+      version: 1,
+      service: this.#service().url,
+      accessToken: session.access_token,
+      refreshToken: session.refresh_token,
+      expiresAt,
+      user,
+      ...(profileSyncedAt !== undefined ? { profileSyncedAt } : {}),
+    };
     this.#write(stored);
     return stored;
   }
 
   /** Best-effort fetch of the Cloud profile (`GET /api/profile`) so Cloud display name and avatar stay in sync. */
-  async syncProfile(signal?: AbortSignal): Promise<AccountUser | undefined> {
+  async syncProfile(signal?: AbortSignal, options?: { force?: boolean }): Promise<AccountUser | undefined> {
     const current = this.#stored;
     if (!current || !this.user()) return undefined;
+    if (!options?.force && current.profileSyncedAt !== undefined && Date.now() - current.profileSyncedAt < PROFILE_SYNC_TTL_MS) {
+      return current.user;
+    }
     const cloudUrl = this.#config.get("cloud.url").value?.replace(/\/+$/, "");
     if (!cloudUrl) return current.user;
     try {
@@ -252,39 +326,41 @@ export class Account implements AccountAccess {
         (token) => this.#fetch(`${cloudUrl}/api/profile`, { headers: { authorization: `Bearer ${token}` }, signal: signal ? AbortSignal.any([signal, timeout]) : timeout }),
         { signal },
       );
-      if (!response.ok) return current.user;
+      if (!response.ok) return this.user();
       const body = (await response.json().catch(() => undefined)) as { data?: { displayName?: unknown; avatarUrl?: unknown } } | undefined;
-      const cloudName = typeof body?.data?.displayName === "string" && body.data.displayName.trim() ? body.data.displayName.trim() : undefined;
-      const cloudAvatar = safeAvatar(body?.data?.avatarUrl);
-      if (!cloudName && !cloudAvatar) return current.user;
+      if (!body?.data) return this.user();
+      const cloudName = typeof body.data.displayName === "string" && body.data.displayName.trim() ? body.data.displayName.trim() : undefined;
+      const cloudAvatar = safeAvatar(body.data.avatarUrl);
       const latest = this.#stored;
-      if (!latest || latest.user.id !== current.user.id) return current.user;
+      if (!latest || latest.user.id !== current.user.id) return this.user();
       const nextUser: AccountUser = { ...latest.user, ...(cloudName ? { name: cloudName } : {}), ...(cloudAvatar ? { avatarUrl: cloudAvatar } : {}) };
-      if (nextUser.name !== latest.user.name || nextUser.avatarUrl !== latest.user.avatarUrl) {
-        this.#write({ ...latest, user: nextUser });
-      }
+      this.#write({ ...latest, user: nextUser, profileSyncedAt: Date.now() });
       return nextUser;
     } catch {
-      return this.user() ?? current.user;
+      return this.user();
     }
   }
 
   /** A POST to the sign-in service; its error message, never a token, when it refuses. */
-  async #ask(pathname: string, body: unknown, signal?: AbortSignal, token?: string): Promise<AuthSession> {
+  async #ask(pathname: string, body: unknown, signal?: AbortSignal, token?: string, timeoutMs = AUTH_TIMEOUT_MS): Promise<AuthSession> {
     const { url, key } = this.#service();
+    const timeout = AbortSignal.timeout(timeoutMs);
+    const effectiveSignal = signal ? AbortSignal.any([signal, timeout]) : timeout;
     let response: Response;
+    let text: string;
     try {
       response = await this.#fetch(`${url}${pathname}`, {
         method: "POST",
         headers: { apikey: key, "content-type": "application/json", ...(token ? { authorization: `Bearer ${token}` } : {}) },
         body: JSON.stringify(body),
-        ...(signal ? { signal } : {}),
+        signal: effectiveSignal,
       });
+      text = await response.text();
     } catch (cause) {
       if (signal?.aborted) throw new EngineError("cancelled", "Cancelled.");
+      if (timeout.aborted) throw new EngineError("unavailable", "The sign-in service timed out.", { retryable: true });
       throw new EngineError("unavailable", `Couldn't reach the sign-in service (${cause instanceof Error ? cause.message : String(cause)}).`, { retryable: true });
     }
-    const text = await response.text();
     let parsed: Record<string, unknown> = {};
     try {
       parsed = text ? (JSON.parse(text) as Record<string, unknown>) : {};
@@ -293,7 +369,7 @@ export class Account implements AccountAccess {
     }
     if (!response.ok) {
       const said = [parsed.error_description, parsed.msg, parsed.message, parsed.error].find((value) => typeof value === "string") as string | undefined;
-      throw new AuthServiceError(response.status, said ?? `HTTP ${response.status}`);
+      throw new AuthServiceError(response.status, said ?? `HTTP ${response.status}`, parseRetryAfterMs(response.headers.get("retry-after")));
     }
     return parsed as AuthSession;
   }
@@ -310,7 +386,7 @@ export class Account implements AccountAccess {
   async verifyCode(email: string, code: string, signal?: AbortSignal): Promise<AccountUser> {
     try {
       const stored = this.#keep(await this.#ask("/auth/v1/verify", { type: "email", email, token: code }, signal));
-      return (await this.syncProfile(signal)) ?? stored.user;
+      return (await this.syncProfile(signal, { force: true })) ?? stored.user;
     } catch (cause) {
       if (cause instanceof AuthServiceError && (cause.status === 401 || cause.status === 403))
         throw new EngineError("unauthorized", "That code is wrong or has expired.", { next: `omg account login ${email}` });
@@ -349,11 +425,14 @@ export class Account implements AccountAccess {
           const code = answer.get("code");
           if (!code) throw new EngineError("failed", "The browser came back without a sign-in code.");
           const stored = this.#keep(await this.#ask("/auth/v1/token?grant_type=pkce", { auth_code: code, code_verifier: verifier }, options.signal));
-          const user = (await this.syncProfile(options.signal)) ?? stored.user;
+          const user = (await this.syncProfile(options.signal, { force: true })) ?? stored.user;
           finish(user);
           return user;
         } catch (cause) {
-          const error = cause instanceof AuthServiceError ? new EngineError("unauthorized", `The sign-in was refused: ${cause.message}`) : toEngineError(cause);
+          const error =
+            cause instanceof AuthServiceError && (cause.status === 400 || cause.status === 401 || cause.status === 403)
+              ? new EngineError("unauthorized", `The sign-in was refused: ${cause.message}`)
+              : toEngineError(cause);
           finish(error);
           throw error;
         }
@@ -376,7 +455,7 @@ export class Account implements AccountAccess {
         const user = await handler(url.searchParams);
         message = `Signed in to OhMyGame as ${user.name ?? user.email ?? "you"}. You can close this tab.`;
       } catch (cause) {
-        status = 401;
+        status = cause instanceof EngineError && cause.code === "unavailable" ? 503 : 401;
         message = `${cause instanceof Error ? cause.message : String(cause)} Start again from OhMyGame.`;
       }
     }
@@ -440,7 +519,7 @@ export class Account implements AccountAccess {
     const savedName = typeof body?.data?.displayName === "string" && body.data.displayName.trim() ? body.data.displayName.trim() : displayName;
     const savedAvatar = safeAvatar(body?.data?.avatarUrl);
     const nextUser: AccountUser = { ...current.user, name: savedName, ...(savedAvatar ? { avatarUrl: savedAvatar } : {}) };
-    this.#write({ ...current, user: nextUser });
+    this.#write({ ...current, user: nextUser, profileSyncedAt: Date.now() });
     return nextUser;
   }
 
@@ -448,30 +527,49 @@ export class Account implements AccountAccess {
   async signOut(): Promise<{ wasSignedIn: boolean; serviceReached: boolean }> {
     const stored = this.#stored;
     if (!stored) return { wasSignedIn: false, serviceReached: true };
+    this.#write(undefined);
     let serviceReached = true;
     try {
-      await this.#ask("/auth/v1/logout?scope=local", {}, AbortSignal.timeout(10_000), stored.accessToken);
+      await this.#ask("/auth/v1/logout?scope=local", {}, undefined, stored.accessToken, 10_000);
     } catch (cause) {
       // An expired token is already as good as signed out there.
       serviceReached = cause instanceof AuthServiceError;
     }
-    this.#write(undefined);
     return { wasSignedIn: true, serviceReached };
   }
 }
 
 class AuthServiceError extends Error {
   readonly status: number;
-  constructor(status: number, message: string) {
+  readonly retryAfterMs?: number;
+  constructor(status: number, message: string, retryAfterMs?: number) {
     super(message);
     this.status = status;
+    this.retryAfterMs = retryAfterMs;
   }
+}
+
+function parseRetryAfterMs(header: string | null): number | undefined {
+  if (!header) return undefined;
+  const trimmed = header.trim();
+  if (!trimmed) return undefined;
+  if (/^\d+(?:\.\d+)?$/.test(trimmed)) {
+    const seconds = Number(trimmed);
+    return Number.isFinite(seconds) && seconds > 0 ? Math.min(Math.ceil(seconds * 1000), MAX_RETRY_AFTER_MS) : undefined;
+  }
+  const when = Date.parse(trimmed);
+  if (!Number.isFinite(when)) return undefined;
+  const delayMs = when - Date.now();
+  return delayMs > 0 ? Math.min(delayMs, MAX_RETRY_AFTER_MS) : undefined;
 }
 
 function toEngineError(cause: unknown): EngineError {
   if (cause instanceof EngineError) return cause;
   if (cause instanceof AuthServiceError) {
-    if (cause.status === 429) return new EngineError("unavailable", `The sign-in service asks to wait: ${cause.message}`, { retryable: true });
+    if (cause.status === 429) {
+      const wait = cause.retryAfterMs ? ` Try again in ${Math.max(1, Math.ceil(cause.retryAfterMs / 1000))}s.` : "";
+      return new EngineError("unavailable", `The sign-in service asks to wait: ${cause.message}${wait}`, { retryable: true });
+    }
     if (cause.status >= 500) return new EngineError("unavailable", `The sign-in service failed: ${cause.message}`, { retryable: true });
     return new EngineError("failed", `The sign-in service refused: ${cause.message}`);
   }
@@ -588,7 +686,7 @@ export function accountEntries(account: Account, engineUrl: () => string, openBr
         refresh: Type.Optional(Type.Boolean({ description: "Refresh display name and avatar from OhMyGame's cloud" })),
       }),
       async run(input, context) {
-        const user = input.refresh ? await account.syncProfile(context.signal) : account.user();
+        const user = input.refresh ? await account.syncProfile(context.signal, { force: true }) : account.user();
         return user ? { text: `Signed in as ${describe(user)}.`, data: { signedIn: true, user, keptIn: account.keptIn } } : { text: "Not signed in. `omg account login` signs in.", data: { signedIn: false } };
       },
     }),
