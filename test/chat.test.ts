@@ -622,8 +622,13 @@ describe("chats", () => {
     expect(texts(recalled.items).at(-1)).toBe("agent:I remember: hello | recall");
 
     // A branch after the first turn: a new chat whose agent has that much; this one stays.
+    await client.run("chat_mode", { mode: "ask" });
     const branched = (await client.run("chat_branch", { item: again.items[1]!.id })).data as { chat: ChatSummary };
-    expect(branched.chat).toMatchObject({ title: "hello (branch)", status: "off" });
+    expect(branched.chat).toMatchObject({ title: "hello (branch)", status: "off", permission: "ask" });
+    expect(branched.chat.auto).toBeUndefined();
+    await client.run("chat_mode", { mode: "bypass" });
+    const bypassBranch = (await client.run("chat_branch", { item: again.items[1]!.id })).data as { chat: ChatSummary };
+    expect(bypassBranch.chat).toMatchObject({ permission: "bypass", auto: true });
     expect(texts((await send("recall branch", { chat: branched.chat.id })).items).at(-1)).toBe("agent:I remember: hello | recall branch");
     expect((await client.run("chat_show", { chat: recalled.chat.id })).text.split("\n").at(-1)).toBe("Fake agent: I remember: hello | recall");
 
@@ -680,6 +685,46 @@ describe("chats", () => {
     expect(limited).toMatchObject({ afterLimit: true, text: "Continue where you left off." });
     expect(Date.parse(limited.at) - Date.now()).toBeGreaterThan(3600_000);
     expect(Date.parse(limited.at) - Date.now()).toBeLessThan(3600_000 + 60_000);
+
+    // Sending a new message cancels a pending after-limit continuation; an unrelated error with a stale 100% window is NOT misclassified as a limit.
+    await client.run("config_set", { key: "chat.autoContinue", value: "on" }, { yes: true });
+    await client.run("chat_send", { text: "neterr" }).catch(() => undefined);
+    const afterNetErr = await shown();
+    expect(afterNetErr.items.findLast((item) => item.kind === "note")).toMatchObject({ text: "Connection reset by peer (502).", about: "error" });
+    expect(afterNetErr.later.some((item) => item.afterLimit)).toBe(false);
+
+    // On an OhMyGame relay model, an agent's own exhausted subscription window never classifies turns as `about: "limit"` or schedules autoContinue.
+    await client.run("chat_send", { text: "exhausted", model: "ohmygame/claude-sonnet" }).catch(() => undefined);
+    const afterOwnErr = await shown();
+    expect(afterOwnErr.items.findLast((item) => item.kind === "note")).toMatchObject({ text: "You've hit your usage limit.", about: "error" });
+    expect(afterOwnErr.later.some((item) => item.afterLimit)).toBe(false);
+
+    // With autoContinue on and the agent's own model, hitting a limit schedules continuation, which switching model/sending cancels.
+    await client.run("chat_send", { text: "exhausted", model: "big" }).catch(() => undefined);
+    expect((await shown()).later.some((item) => item.afterLimit)).toBe(true);
+    await send("back with another model", { model: "small" });
+    expect((await shown()).later.some((item) => item.afterLimit)).toBe(false);
+  });
+
+  test("slash control commands receive clean text without design, canvas, or handoff context and preserve designTold", async () => {
+    mkdirSync(path.join(project, "docs"), { recursive: true });
+    writeFileSync(path.join(project, "docs/design.md"), "# Game Design\nJump higher.\n");
+    writeFileSync(path.join(project, "ohmygame.json"), JSON.stringify({ design: "docs/design.md" }));
+    mkdirSync(path.join(project, ".ohmygame/canvas"), { recursive: true });
+    writeFileSync(path.join(project, ".ohmygame/canvas/index.json"), JSON.stringify({ version: 1, boards: [{ id: "b1", name: "Levels", createdAt: "2026-01-01T00:00:00Z", updatedAt: "2026-01-01T00:00:00Z" }] }));
+    writeFileSync(path.join(project, ".ohmygame/canvas/b1.json"), JSON.stringify({ version: 1, id: "b1", name: "Levels", nodes: [{ id: "n1", type: "text", title: "Note" }], edges: [] }));
+
+    // /compact and /review stay completely clean (no design doc or canvas context appended) and leave designTold untouched.
+    const compact = await send("/compact", { board: "b1", nodes: ["n1"] });
+    expect(texts(compact.items).at(-1)).toBe("agent:You said: /compact");
+    const review = await send("/review", { board: "b1", nodes: ["n1"] });
+    expect(texts(review.items).at(-1)).toBe("agent:You said: /review");
+
+    // The next normal message still gets the design doc note because /compact and /review didn't consume designTold.
+    const normal = await send("make the jump snappy", { board: "b1", nodes: ["n1"] });
+    const reply = texts(normal.items).at(-1)!;
+    expect(reply).toContain('The game\'s main design document is "docs/design.md"');
+    expect(reply).toContain('The person has canvas board "Levels"');
   });
 
   test("a time to send at: a duration (a plain number is hours), or a clock time's next turn", () => {
@@ -702,16 +747,21 @@ describe("chats", () => {
       { id: "c", at: "2026-12-05T15:31:00Z", kind: "agent", text: "done" },
       { id: "d", at: "2026-12-05T15:32:00Z", kind: "usage", usage: spent },
       { id: "e", at: "2026-12-05T17:00:00Z", kind: "user", text: "two" },
-      { id: "f", at: "2026-12-05T17:05:00Z", kind: "usage", usage: { ...spent, costUsd: 0.5 }, model: "small" },
+      { id: "f", at: "2026-12-05T17:05:00Z", kind: "usage", usage: { ...spent, costUsd: 0.5 }, agent: "other", model: "small" },
+      // Laptop slept 2 hours during a turn: single gap clamped at 15 min.
+      { id: "g", at: "2026-12-05T18:00:00Z", kind: "user", text: "three" },
+      { id: "h", at: "2026-12-05T20:00:00Z", kind: "usage", usage: spent, agent: "fake", model: "sleep" },
     ];
     for (const item of items) appendItem(project, "u1", item);
-    // 15:32Z and 17:05Z are the 5th in London and the 6th in Shanghai; the older turn counts under the chat's model.
-    expect(usageRows([project], "Europe/London").map((row) => [row.date, row.model, row.turns, row.durationMs, row.costUsd])).toEqual([
-      ["2026-12-05", "big", 1, 2 * 60_000, 0],
-      ["2026-12-05", "small", 1, 5 * 60_000, 0.5],
+    // 15:32Z and 17:05Z are the 5th in London and the 6th in Shanghai; older turns without `agent` fall back to chat.meta.agent.
+    expect(usageRows([project], "Europe/London").map((row) => [row.date, row.agent, row.model, row.turns, row.durationMs, row.costUsd])).toEqual([
+      ["2026-12-05", "fake", "big", 1, 2 * 60_000, 0],
+      ["2026-12-05", "other", "small", 1, 5 * 60_000, 0.5],
+      ["2026-12-05", "fake", "sleep", 1, 15 * 60_000, 0],
     ]);
     expect(usageRows([project], "Asia/Shanghai").map((row) => [row.date, row.project, row.agent, row.input])).toEqual([
       ["2026-12-05", project, "fake", 100],
+      ["2026-12-06", project, "other", 100],
       ["2026-12-06", project, "fake", 100],
     ]);
   });

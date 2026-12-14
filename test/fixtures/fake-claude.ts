@@ -253,7 +253,15 @@ createInterface({ input: process.stdin }).on("line", (line) => {
         fastMode = settings.fastMode === null ? undefined : Boolean(settings.fastMode);
       }
     }
-    const response = message.request.subtype === "initialize" ? { models: MODELS, commands: COMMANDS, fast_mode_state: "off", fast_mode_disabled_reason: "sdk_opt_in_required" } : message.request.subtype === "set_model" ? { model } : message.request.subtype === "get_usage" ? USAGE : {};
+    const fastState = process.env.FAKE_CLAUDE_FAST_MODE_STATE ?? "off";
+    const fastDisabled = process.env.FAKE_CLAUDE_FAST_MODE_DISABLED_REASON;
+    const initResponse = {
+      models: MODELS,
+      commands: COMMANDS,
+      fast_mode_state: fastState,
+      ...(fastDisabled !== "none" ? { fast_mode_disabled_reason: fastDisabled ?? "sdk_opt_in_required" } : {}),
+    };
+    const response = message.request.subtype === "initialize" ? initResponse : message.request.subtype === "set_model" ? { model } : message.request.subtype === "get_usage" ? USAGE : {};
     out({ type: "control_response", response: { subtype: "success", request_id: message.request_id, response } });
     // An interrupt also answers a question still open, as Claude Code cancels it.
     if (interrupted)

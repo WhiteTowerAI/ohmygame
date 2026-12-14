@@ -169,6 +169,7 @@ export const fakeDriver: AgentDriver = {
         sink.limits?.([{ id: "fake/five_hour", usedPercent: 100, windowMinutes: 300, resetsAt: Math.floor(Date.now() / 1000) + 3600 }]);
         return sink.ended({ error: "You've hit your usage limit." });
       }
+      if (text.includes("neterr")) return sink.ended({ error: "Connection reset by peer (502)." });
       if (text.includes("recall")) {
         sink.text(id, `I remember: ${history.map((each) => each.text.split("\n")[0]).join(" | ")}${text.includes("This chat went back") ? " (told what was said)" : ""}`);
         return sink.ended({});

@@ -4,7 +4,7 @@ import { isComposing } from "../keys.ts";
 import { sendsMessage } from "../preferences.ts";
 import { EngineCallError } from "@omg/client";
 import type { ChatCommand, ChatItem, ChatLater, ChatPermissionMode, ChatQueued, ChatTodo } from "@omg/protocol";
-import { type ClipboardEvent, type CSSProperties, type DragEvent, type FormEvent, type KeyboardEvent, type ReactNode, type RefObject, Fragment, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { type ClipboardEvent, type CSSProperties, type DragEvent, type FormEvent, type KeyboardEvent, type ReactNode, type RefObject, Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { handlePasteFiles } from "../clipboard.ts";
 import { fileUrl, upload } from "../engine.ts";
@@ -119,6 +119,11 @@ export function Composer({ state, busy, waiting = false, blocked, placeholder, f
   const draftKeyRef = useRef(draftKey);
   draftKeyRef.current = draftKey;
   const sendingKeyRef = useRef<string | undefined>(undefined);
+  const historyRef = useRef<{ index: number; draft: string } | null>(null);
+  const sentHistory = useMemo(
+    () => state.items.filter((item): item is ChatItem & { kind: "user" } => item.kind === "user" && Boolean(item.text.trim())).map((item) => item.text),
+    [state.items],
+  );
   const prevDraft = useRef({ root: state.root, chat: state.current, key: draftKey });
   useEffect(() => {
     const prev = prevDraft.current;
@@ -128,6 +133,7 @@ export function Composer({ state, busy, waiting = false, blocked, placeholder, f
         sendingKeyRef.current = draftKey;
         unsent.delete(prev.key);
       } else {
+        historyRef.current = null;
         setText(unsent.get(draftKey) ?? "");
         setPictures((list) => {
           list.forEach((picture) => URL.revokeObjectURL(picture.url));
@@ -328,6 +334,7 @@ export function Composer({ state, busy, waiting = false, blocked, placeholder, f
       picks?.sent(elements);
       if (asks?.document) asks.dropDocument();
       if (draftKeyRef.current === targetKey) {
+        historyRef.current = null;
         setSavingSkill(false);
         setText("");
         setPictures((list) => {
@@ -389,9 +396,59 @@ export function Composer({ state, busy, waiting = false, blocked, placeholder, f
         event.preventDefault();
         void state.unqueue(latest.id).then((ok) => {
           if (!ok) return;
+          historyRef.current = null;
           setText(latest.text);
           field.current?.focus();
         });
+        return;
+      }
+    }
+    // ArrowUp / ArrowDown cycle through sent prompts in this chat once the queue is empty, preserving any unsent draft.
+    if ((event.key === "ArrowUp" || event.key === "ArrowDown") && !isComposing(event) && !event.shiftKey && !event.metaKey && !event.ctrlKey && !event.altKey) {
+      const el = event.currentTarget;
+      const collapsed = el.selectionStart === el.selectionEnd;
+      if (event.key === "ArrowUp" && collapsed && sentHistory.length && !text.slice(0, el.selectionStart).includes("\n")) {
+        if (historyRef.current === null && el.selectionStart === 0) {
+          event.preventDefault();
+          const index = sentHistory.length - 1;
+          const recalled = sentHistory[index]!;
+          historyRef.current = { index, draft: text };
+          const pos = recalled.includes("\n") ? 0 : recalled.length;
+          setText(recalled);
+          setCaret(pos);
+          requestAnimationFrame(() => field.current?.setSelectionRange(pos, pos));
+          return;
+        }
+        if (historyRef.current !== null) {
+          event.preventDefault();
+          const nextIndex = Math.max(0, historyRef.current.index - 1);
+          if (nextIndex !== historyRef.current.index) {
+            const recalled = sentHistory[nextIndex]!;
+            historyRef.current = { ...historyRef.current, index: nextIndex };
+            const pos = recalled.includes("\n") ? 0 : recalled.length;
+            setText(recalled);
+            setCaret(pos);
+            requestAnimationFrame(() => field.current?.setSelectionRange(pos, pos));
+          }
+          return;
+        }
+      }
+      if (event.key === "ArrowDown" && collapsed && historyRef.current !== null && !text.slice(el.selectionEnd).includes("\n")) {
+        event.preventDefault();
+        const nextIndex = historyRef.current.index + 1;
+        if (nextIndex >= sentHistory.length) {
+          const saved = historyRef.current.draft;
+          historyRef.current = null;
+          setText(saved);
+          setCaret(saved.length);
+          requestAnimationFrame(() => field.current?.setSelectionRange(saved.length, saved.length));
+        } else {
+          const recalled = sentHistory[nextIndex]!;
+          historyRef.current = { ...historyRef.current, index: nextIndex };
+          setText(recalled);
+          setCaret(recalled.length);
+          requestAnimationFrame(() => field.current?.setSelectionRange(recalled.length, recalled.length));
+        }
         return;
       }
     }
@@ -443,6 +500,7 @@ export function Composer({ state, busy, waiting = false, blocked, placeholder, f
   const hasDraft = Boolean(text.trim() || (savingSkill && savingSkill !== "make"));
   const showCompact = state.canCompact && state.items.some((item) => item.kind === "user");
   const contextPercent = showCompact ? lastContextPercent(state.items) : undefined;
+  const contextHigh = contextPercent !== undefined && contextPercent >= 80;
 
   return (
     <div className="composer">
@@ -561,6 +619,7 @@ export function Composer({ state, busy, waiting = false, blocked, placeholder, f
               aria-label={t("chat.message")}
               {...(menu.open ? { role: "combobox", "aria-expanded": true, "aria-controls": "chat-commands", "aria-autocomplete": "list" as const, ...(menu.rows[menu.selected] ? { "aria-activedescendant": `chat-command-${menu.selected}` } : {}) } : {})}
               onChange={(event) => {
+                historyRef.current = null;
                 setText(event.target.value);
                 setCaret(event.target.selectionStart);
               }}
@@ -600,8 +659,19 @@ export function Composer({ state, busy, waiting = false, blocked, placeholder, f
                   : []),
               ]}
               trigger={(props) => (
-                <button {...props} className="icon-button composer-attach-button" type="button" aria-label={t("chat.addFiles")} title={t("chat.addFiles")}>
+                <button
+                  {...props}
+                  onClick={() => {
+                    if (!props["aria-expanded"] && !state.canCompact) state.loadCommands();
+                    props.onClick();
+                  }}
+                  className={`icon-button composer-attach-button${contextHigh ? " has-context-warning" : ""}`}
+                  type="button"
+                  aria-label={contextHigh ? `${t("chat.addFiles")} (${t("chat.contextFull", { percent: contextPercent })})` : t("chat.addFiles")}
+                  title={contextHigh ? `${t("chat.addFiles")} · ${t("chat.contextFull", { percent: contextPercent })}` : t("chat.addFiles")}
+                >
                   <Plus size="md" />
+                  {contextHigh ? <span className="composer-attach-dot" aria-hidden="true" /> : null}
                 </button>
               )}
             />

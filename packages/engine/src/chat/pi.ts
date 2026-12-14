@@ -5,6 +5,7 @@
 // OhMyGame's extension (`confirmExtension`) asks for the calls Codex would ask about, and they become questions in
 // the chat.
 import { spawnProgram, type Message } from "../core/process.ts";
+import { EngineError } from "../core/errors.ts";
 import { type McpForAgent, mcpServersObject, mcpVariables } from "../mcp/module.ts";
 import type { ChildProcess } from "node:child_process";
 import { randomBytes } from "node:crypto";
@@ -123,9 +124,14 @@ export function confirmExtension(pi: any): void {
     if (process.env.PI_OFFLINE || typeof ctx?.modelRegistry?.refresh !== "function") return;
     const provider = process.env.OMG_PI_REFRESH_PROVIDER;
     if (provider || process.env.OMG_PI_REFRESH_MODELS === "1") {
-      await ctx.modelRegistry
-        .refresh({ ...(provider ? { providers: [provider] } : {}), allowNetwork: true, force: Boolean(provider), signal: AbortSignal.timeout(12_000) })
-        .catch(() => {});
+      try {
+        const result = await ctx.modelRegistry.refresh({ ...(provider ? { providers: [provider] } : {}), allowNetwork: true, force: Boolean(provider), signal: AbortSignal.timeout(12_000) });
+        const err = provider ? result?.errors?.get?.(provider) : result?.errors?.values?.().next?.().value;
+        if (err) ctx.ui?.notify?.(`omg-refresh-error:${err instanceof Error ? err.message : String(err)}`, "error");
+        else if (result?.aborted) ctx.ui?.notify?.("omg-refresh-error:Catalog refresh timed out.", "error");
+      } catch (cause: any) {
+        ctx.ui?.notify?.(`omg-refresh-error:${cause?.message || String(cause)}`, "error");
+      }
     } else if (!process.env.VITEST) {
       void ctx.modelRegistry.refresh({ allowNetwork: true, signal: AbortSignal.timeout(8_000) }).catch(() => {});
     }
@@ -392,15 +398,24 @@ const backgroundRefreshAt = new Map<string, number>();
  */
 export async function refreshPiCatalog(home: string, piProviderId?: string, signal?: AbortSignal): Promise<string[]> {
   const cmd = piCommand();
-  if (!cmd || process.env.PI_OFFLINE) return [];
+  const explicit = Boolean(piProviderId);
+  if (!cmd) {
+    if (explicit) throw new EngineError("unavailable", "Pi isn't available to refresh models.");
+    return [];
+  }
+  if (process.env.PI_OFFLINE) {
+    if (explicit) throw new EngineError("failed", "Cannot refresh models while offline (PI_OFFLINE is set).");
+    return [];
+  }
   const folder = piFolder(home);
   const start: Omit<StartOptions, "resume" | "model"> = { cwd: home, env: { OMG_HOME: home } };
   const extraEnv: Record<string, string> = piProviderId ? { OMG_PI_REFRESH_PROVIDER: piProviderId } : { OMG_PI_REFRESH_MODELS: "1" };
   return asking(
     cmd,
     start,
-    async (request) => {
+    async (request, session) => {
       const listed = await request({ type: "get_available_models" });
+      if (session.refreshError) throw new EngineError("failed", `Couldn't refresh Pi's model catalog: ${session.refreshError}`);
       const models: Message[] = Array.isArray(listed.models) ? listed.models : [];
       return models.flatMap((model) => {
         if (typeof model.id !== "string" || !model.id) return [];
@@ -419,17 +434,27 @@ function maybeRefreshPiCatalog(home: string): void {
   const now = Date.now();
   if (now - (backgroundRefreshAt.get(resolved) ?? 0) < CATALOG_REFRESH_MS) return;
   const store = path.join(piFolder(resolved), "models-store.json");
+  let before: string | undefined;
   try {
     if (now - statSync(store).mtimeMs < CATALOG_REFRESH_MS) {
       backgroundRefreshAt.set(resolved, now);
       return;
     }
+    before = readFileSync(store, "utf8");
   } catch {
     // No cached catalog yet: refresh in the background.
   }
   backgroundRefreshAt.set(resolved, now);
   void refreshPiCatalog(resolved)
-    .then(() => providerKeys(resolved).changed("pi-catalog"))
+    .then(() => {
+      let after: string | undefined;
+      try {
+        after = readFileSync(store, "utf8");
+      } catch {
+        after = undefined;
+      }
+      if (after !== undefined && after !== before) providerKeys(resolved).changed("pi-catalog");
+    })
     .catch(() => {});
 }
 
@@ -437,7 +462,7 @@ function maybeRefreshPiCatalog(home: string): void {
 async function asking<T>(
   [program, ...first]: string[],
   start: Omit<StartOptions, "resume" | "model">,
-  ask: (request: (command: Message) => Promise<Message>) => Promise<T>,
+  ask: (request: (command: Message) => Promise<Message>, session: PiSession) => Promise<T>,
   extra: { args?: string[]; env?: Record<string, string>; signal?: AbortSignal } = {},
 ): Promise<T> {
   // Only listing: the person's MCP servers aren't started for it.
@@ -454,7 +479,7 @@ async function asking<T>(
   }
   extra.signal?.addEventListener("abort", onAbort, { once: true });
   try {
-    return await ask((record) => session.request(record));
+    return await ask((record) => session.request(record), session);
   } finally {
     extra.signal?.removeEventListener("abort", onAbort);
     await session.close();
@@ -495,6 +520,7 @@ class PiSession {
   #planning = false;
   #planned = "";
   #compactionId = 0;
+  refreshError: string | undefined;
   readonly #start: StartOptions;
 
   constructor(child: ChildProcess, program: string, start: StartOptions, sink: DriverSink, resumeLost = false) {
@@ -691,6 +717,10 @@ class PiSession {
       case "extension_ui_request":
         if (record.method === "confirm") return void this.#confirm(record);
         if (record.method === "input" && record.title === "ask_questions") return void this.#askQuestions(record);
+        if (record.method === "notify" && typeof record.message === "string" && record.message.startsWith("omg-refresh-error:")) {
+          this.refreshError = record.message.slice("omg-refresh-error:".length);
+          return;
+        }
         // Other dialogs (choices, text) need cards of their own; until then they are cancelled.
         if (["select", "input", "editor"].includes(record.method)) this.#process.write({ type: "extension_ui_response", id: record.id, cancelled: true });
         return;

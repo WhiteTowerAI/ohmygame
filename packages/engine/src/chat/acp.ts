@@ -12,7 +12,7 @@ import { fileURLToPath } from "node:url";
 import type { ChatAnswer, ChatCommand, ChatModel, ChatPermissionMode, ChatQuestion, ChatQuestionAnswers, ChatStep, ChatUsage } from "@omg/protocol";
 import type { AgentSpec } from "../plugins/manifest.ts";
 import { readSkill, stageSkills } from "../skills/library.ts";
-import { type AgentDriver, AgentProcess, type DriverSink, type StartOptions, type UserMessage, attachedNote, effortsOf, findProgram, imageType, isFound, programVersion, todoList, withInstructions } from "./driver.ts";
+import { type AgentDriver, AgentProcess, type DriverSink, type StartOptions, type UserMessage, attachedNote, effortsOf, findProgram, imageType, isFound, isSlashControlCommand, programVersion, todoList, withInstructions } from "./driver.ts";
 import { commandPermissionKey, isOhMyGameMcpTool, mcpPermissionKey, parseMcpTool, pathPermissionKey } from "./permissions.ts";
 import { relativePath } from "../core/relative.ts";
 
@@ -312,7 +312,7 @@ class AcpSession {
 
   setPermission(mode: ChatPermissionMode): void {
     this.#permission = mode;
-    if (!this.#busy && !this.#planning && this.#session) void this.#applyMode(mode).catch(() => {});
+    if (!this.#planning && this.#session) void this.#applyMode(mode).catch(() => {});
   }
 
   /** Sets a session option to `value` unless it already is (`force` confirms an unchanged default). Returns whether it sent a request. */
@@ -347,14 +347,15 @@ class AcpSession {
         this.#planned = "";
         this.#planFile = undefined;
         this.#costBefore = this.#cost?.amount ?? 0;
-        const prompt = await this.#prompt(message, this.#planning && !ownPlan);
+        const control = isSlashControlCommand(message.text);
+        const prompt = await this.#prompt(message, this.#planning && !ownPlan, control);
         // Stopped while the agent was starting or taking the settings: the message never goes.
         if (this.#stopped) {
           this.#busy = false;
           return this.#sink.ended({ stopped: true });
         }
         this.#fresh = false;
-        this.#resumeLost = false;
+        if (!control) this.#resumeLost = false;
         let answer: Message;
         try {
           answer = await this.#request("session/prompt", { sessionId: this.#session, prompt }, 0);
@@ -414,10 +415,10 @@ class AcpSession {
     };
   }
 
-  async #prompt(message: UserMessage, planOnly: boolean): Promise<Message[]> {
+  async #prompt(message: UserMessage, planOnly: boolean, control = false): Promise<Message[]> {
     const blocks: Message[] = [];
     if (this.#fresh) blocks.push({ type: "text", text: this.#instructions() });
-    const handoff = this.#resumeLost ? (this.#start.fallbackHandoff?.() ?? "") : "";
+    const handoff = !control && this.#resumeLost ? (this.#start.fallbackHandoff?.() ?? "") : "";
     const images = this.#capabilities.promptCapabilities?.image === true;
     blocks.push({ type: "text", text: (planOnly ? PLAN_ONLY : "") + message.text + attachedNote(message, this.#start.cwd) + handoff });
     if (images) for (const file of message.images) blocks.push({ type: "image", mimeType: imageType(file), data: (await readFile(file)).toString("base64") });

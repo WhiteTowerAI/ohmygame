@@ -1099,6 +1099,18 @@ function TurnError({ item, retry, state }: { item: ChatItem & { kind: "note" }; 
   const resets = item.resets ? new Intl.DateTimeFormat(language(), { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" }).format(Date.parse(item.resets)) : "";
   const scheduled = state.later.some((each) => each.afterLimit);
   const limitReset = kind === "limit" && item.resets && Date.parse(item.resets) > Date.now();
+  const urlMatch = /https:\/\/[^\s<>()]+/i.exec(item.text);
+  const externalUrl = urlMatch?.[0].replace(/[.,;:!?)]+$/, "");
+  const recovery: { label: string; to: string } | undefined =
+    kind === "signedOut"
+      ? { label: t("chat.openAgents"), to: state.agent ? `/settings/agents/${encodeURIComponent(state.agent)}` : "/settings/agents" }
+      : kind === "failed" && /no api key|provider .+ is disabled|settings [›→] providers|invalid.?api.?key|\b401\b|unauthorized/i.test(item.text)
+        ? { label: t("chat.openProviders"), to: "/settings/providers" }
+        : kind === "failed" && /proxy|econnrefused|enotfound|etimedout|econnreset|network|fetch failed|timed out|unable to connect|socket hang up/i.test(item.text)
+          ? { label: t("chat.openNetwork"), to: "/settings/network" }
+          : kind === "failed" && /isn't installed|could not run|enoent|program not found/i.test(item.text)
+            ? { label: t("chat.openAgents"), to: "/settings/agents" }
+            : undefined;
   return (
     <div className="agent-error-card" role="alert">
       <div className="agent-error-head">
@@ -1123,7 +1135,7 @@ function TurnError({ item, retry, state }: { item: ChatItem & { kind: "note" }; 
           </div>
         </dl>
       ) : null}
-      {retry || open ? (
+      {retry || open || recovery || externalUrl ? (
         <div className="agent-error-actions">
           {retry ? (
             <Button size="sm" variant="primary" icon={<RefreshCw size="sm" />} onClick={retry}>
@@ -1133,6 +1145,16 @@ function TurnError({ item, retry, state }: { item: ChatItem & { kind: "note" }; 
           {limitReset && retry ? (
             <Button size="sm" disabled={scheduled} onClick={() => void state.schedule("limit").catch(state.fail)}>
               {t(scheduled ? "chat.continuesAtReset" : "chat.continueAtReset")}
+            </Button>
+          ) : null}
+          {externalUrl ? (
+            <Button size="sm" variant="secondary" icon={<ExternalLink size="sm" />} onClick={() => window.open(externalUrl, "_blank", "noopener,noreferrer")}>
+              {t("chat.openBilling")}
+            </Button>
+          ) : null}
+          {recovery ? (
+            <Button size="sm" variant="secondary" onClick={() => navigate(recovery.to)}>
+              {recovery.label}
             </Button>
           ) : null}
           {open ? (

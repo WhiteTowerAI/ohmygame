@@ -197,12 +197,27 @@ export function Agents({ detail }: { detail?: string }) {
   );
 }
 
-/** How every chat goes: questions answered by themselves, and going on after a usage limit. */
+/** How every chat goes: default permission mode, questions answered by themselves, and going on after a usage limit. */
 function ChatSettings() {
   const config = useConfig();
+  const permissionValue = config.value("chat.permission") ?? (config.value("chat.auto") === "on" ? "auto" : "accept-edits");
   return (
     <Group title={t("settings.chats")}>
       {config.failed ? <Alert tone="danger" title={config.failed} /> : null}
+      <Row title={t("settings.defaultPermission")} description={t("settings.defaultPermissionHint")}>
+        <Select
+          size="sm"
+          label={t("settings.defaultPermission")}
+          value={permissionValue}
+          onChange={(value) => void config.change("chat.permission", value)}
+          options={[
+            { value: "ask", label: t("permissionMode.ask") },
+            { value: "accept-edits", label: t("permissionMode.acceptEdits") },
+            { value: "auto", label: t("permissionMode.auto") },
+            { value: "bypass", label: t("permissionMode.bypass") },
+          ]}
+        />
+      </Row>
       <Row title={t("settings.answerAfter")} description={t("settings.answerAfterHint")}>
         <Select
           size="sm"

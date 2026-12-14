@@ -135,6 +135,15 @@ export class Later {
     this.#hooks.changed(project, chat);
   }
 
+  /** Cancels pending after-limit continuation messages for `chat` once the person sends a message or switches model/agent. */
+  dropAfterLimit(project: string, chat: string): void {
+    const kept = this.#items.filter((item) => item.project !== project || item.chat !== chat || !item.afterLimit);
+    if (kept.length === this.#items.length) return;
+    this.#items = kept;
+    this.#save();
+    this.#hooks.changed(project, chat);
+  }
+
   /** Sends what came due. */
   #check(): void {
     const now = Date.now();
