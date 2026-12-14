@@ -354,6 +354,24 @@ describe("the account's subscription and usage", () => {
     expect(ownModels(home, "openai").map((model) => model.id)).toContain("ohmygame/gpt-5.1");
     expect((await client().run("models", { media: "image" })).text).toContain("ohmygame/gpt-image-1");
   });
+
+  test("an image model that also lists a chat endpoint stays out of the chat models (#1727)", async () => {
+    signIn();
+    // The relay exposes image models through both /v1/images/generations and /v1/chat/completions.
+    cloud.relay.models = [...RELAY_MODELS, { id: "gemini-nano-banana-3-2k", owned_by: "openai", supported_endpoint_types: ["openai", "image-generation"] }];
+    engine = await startEngine({ home, modules: [generateModule()] });
+    const status = (await client().run("gateway_status", {})).data as { chat: string[]; image: string[] };
+    expect(status.image).toContain("gemini-nano-banana-3-2k");
+    expect(status.chat).not.toContain("gemini-nano-banana-3-2k");
+    expect(status.chat).toEqual(["gpt-5.1", "claude-sonnet-4-5"]);
+    // Pi's `ohmygame` provider, which the chat model list is built from, gets the same chat models.
+    expect((piProvider(home, OHMYGAME_PROVIDER)?.models as { id: string }[] | undefined)?.map((model) => model.id)).toEqual(["gpt-5.1", "claude-sonnet-4-5"]);
+    // An older relay without endpoint types: the name fallback knows nano-banana is an image model.
+    cloud.relay.models = [...RELAY_MODELS, { id: "gemini-nano-banana-3", owned_by: "google" }] as typeof RELAY_MODELS;
+    const fallback = (await client().run("gateway_status", { refresh: true })).data as { chat: string[]; image: string[] };
+    expect(fallback.image).toContain("gemini-nano-banana-3");
+    expect(fallback.chat).not.toContain("gemini-nano-banana-3");
+  });
 });
 
 describe("gateway races, caching, quotas, errors, and LAN locality", () => {

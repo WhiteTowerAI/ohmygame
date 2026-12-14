@@ -39,8 +39,8 @@ export const OHMYGAME_MEDIA_FILE = "ohmygame-media.json";
 /** Endpoint types reported by New API `/v1/models` that serve chat completions/messages. */
 const CHAT_ENDPOINTS = new Set(["openai", "openai-response", "anthropic", "gemini"]);
 /** Fallback patterns when an older relay omits `supported_endpoint_types`. */
-const IMAGE_MODEL = /image|dall-e|seedream|flux|imagen|kolors/i;
-const NOT_CHAT = /image|dall-e|seedream|flux|imagen|kolors|embed|tts|whisper|moderation|sora|seedance|video|rerank|audio|speech|3d/i;
+const IMAGE_MODEL = /image|dall-e|seedream|flux|imagen|kolors|nano-banana/i;
+const NOT_CHAT = /image|dall-e|seedream|flux|imagen|kolors|nano-banana|embed|tts|whisper|moderation|sora|seedance|video|rerank|audio|speech|3d/i;
 
 const MAX_BODY_BYTES = 64 * 1024 * 1024;
 const CREDENTIAL_TIMEOUT_MS = 20_000;
@@ -141,6 +141,8 @@ export function isImageModel(model: RelayModel): boolean {
 }
 
 function isChatModel(model: RelayModel): boolean {
+  // The relay also serves image models through chat endpoints, so listing one doesn't make an image model a chat model.
+  if (isImageModel(model)) return false;
   if (model.supported_endpoint_types?.length) return model.supported_endpoint_types.some((endpoint) => CHAT_ENDPOINTS.has(endpoint));
   return !NOT_CHAT.test(model.id);
 }
