@@ -499,7 +499,6 @@ export function Composer({ state, busy, waiting = false, blocked, autoFocus = fa
   const hasDraft = Boolean(text.trim() || (savingSkill && savingSkill !== "make"));
   const showCompact = state.canCompact && state.items.some((item) => item.kind === "user");
   const contextPercent = showCompact ? lastContextPercent(state.items) : undefined;
-  const contextHigh = contextPercent !== undefined && contextPercent >= 80;
 
   return (
     <div className="composer">
@@ -663,13 +662,12 @@ export function Composer({ state, busy, waiting = false, blocked, autoFocus = fa
                     if (!props["aria-expanded"] && !state.canCompact) state.loadCommands();
                     props.onClick();
                   }}
-                  className={`icon-button composer-attach-button${contextHigh ? " has-context-warning" : ""}`}
+                  className="icon-button composer-attach-button"
                   type="button"
-                  aria-label={contextHigh ? `${t("chat.addFiles")} (${t("chat.contextFull", { percent: contextPercent })})` : t("chat.addFiles")}
-                  title={contextHigh ? `${t("chat.addFiles")} · ${t("chat.contextFull", { percent: contextPercent })}` : t("chat.addFiles")}
+                  aria-label={t("chat.addFiles")}
+                  title={t("chat.addFiles")}
                 >
                   <Plus size="md" />
-                  {contextHigh ? <span className="composer-attach-dot" aria-hidden="true" /> : null}
                 </button>
               )}
             />

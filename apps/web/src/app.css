@@ -3780,8 +3780,8 @@ a:not(:where(.markdown-content, .assistant-message, .user-message, .skill-markdo
   stroke-width: 1;
 }
 .canvas-edge-arrow.is-hovered {
-  fill: var(--color-ink);
-  stroke: var(--color-ink);
+  fill: var(--color-text-secondary);
+  stroke: var(--color-text-secondary);
 }
 .canvas-edge-arrow.is-selected {
   fill: var(--color-accent);
@@ -3794,7 +3794,7 @@ a:not(:where(.markdown-content, .assistant-message, .user-message, .skill-markdo
 }
 .canvas-flow .react-flow__edge:hover .react-flow__edge-path,
 .canvas-flow .react-flow__edge-path.is-hovered {
-  stroke: var(--color-ink);
+  stroke: var(--color-text-secondary);
   stroke-width: 2;
 }
 .canvas-flow .react-flow__edge.selected .react-flow__edge-path,
@@ -6068,21 +6068,4 @@ a:not(:where(.markdown-content, .assistant-message, .user-message, .skill-markdo
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-}
-
-/* Subtle warning dot on the composer `+` button once context fullness reaches 80%. */
-.composer-attach-button.has-context-warning {
-  position: relative;
-}
-
-.composer-attach-dot {
-  position: absolute;
-  top: 4px;
-  right: 4px;
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  background: var(--color-warning);
-  box-shadow: 0 0 0 1.5px var(--color-surface);
-  pointer-events: none;
 }
