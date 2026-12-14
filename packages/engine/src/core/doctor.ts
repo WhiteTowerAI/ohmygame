@@ -34,7 +34,7 @@ export function redact(text: string, known: string[] = []): string {
     .replace(/\b(Bearer|Basic)\s+[\w.~+/=-]{8,}/gi, "$1 [removed]")
     .replace(/\b(sk|pk|rk|key|fal|xi|gsk|r8|xai)[-_][\w-]{16,}/g, "[removed]")
     .replace(/\b(AIza[\w-]{20,}|gh[pousr]_[\w]{20,}|github_pat_[\w]{20,})/g, "[removed]")
-    .replace(/([a-z][a-z0-9+.-]*:\/\/[^/\s@:]+:)[^/\s@]+@/gi, "$1[removed]@")
+    .replace(/([a-z][a-z0-9+.-]*:\/\/[^/\s?#@:]*:)[^/\s?#@]+@/gi, "$1[removed]@")
     .replace(/([?&;\s"']?(?:access_token|refresh_token|token|api[_-]?key|apikey|key|secret|password|signature|sig|code)["']?\s*[=:]\s*["']?)[^\s&"',;}]{6,}/gi, "$1[removed]");
 }
 

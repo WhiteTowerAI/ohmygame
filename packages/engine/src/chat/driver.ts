@@ -298,7 +298,7 @@ export const IMAGE_TYPES: Record<string, string> = { ".png": "image/png", ".jpg"
 export const imageType = (file: string): string => IMAGE_TYPES[path.extname(file).toLowerCase()] ?? "image/png";
 
 /** Built-in slash control commands whose text must stay clean of implicit appended context (design doc, canvas, handoff). */
-const SLASH_CONTROL_COMMANDS = new Set(["compact", "review", "context", "usage", "init", "code-review", "simplify", "verify", "goal"]);
+const SLASH_CONTROL_COMMANDS = new Set(["compact", "review", "context", "usage", "init"]);
 export function isSlashControlCommand(text: string): boolean {
   const match = /^\/(\S+)(?:\s|$)/.exec(text.trim());
   return Boolean(match && SLASH_CONTROL_COMMANDS.has(match[1]!.toLowerCase()));

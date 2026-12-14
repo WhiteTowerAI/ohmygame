@@ -559,7 +559,8 @@ class CodexSession {
         // `/<skill> …` runs one of its Skills, as `$<skill> …` with the Skill attached does in Codex's own app.
         const trimmed = message.text.trim();
         const command = /^\/(\S+)\s*([\s\S]*)$/.exec(trimmed);
-        const builtIn = command && CODEX_BUILT_INS.some((each) => each.name === command[1]) ? command[1] : undefined;
+        const commandName = command?.[1]!.toLowerCase();
+        const builtIn = commandName && CODEX_BUILT_INS.some((each) => each.name === commandName) ? commandName : undefined;
         if (builtIn === "review" || builtIn === "compact") return await this.#runBuiltIn(threadId, builtIn, command![2]!.trim());
         const skill = command && !builtIn ? (await enabledSkills((method, params) => this.#request(method, params), this.#cwd).catch(() => [])).find((each) => each.name === command[1]) : undefined;
         if (this.#stopWanted) return this.#sink.ended({ stopped: true });

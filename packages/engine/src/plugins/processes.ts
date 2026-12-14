@@ -23,7 +23,7 @@ const LOOPBACK_HOSTS = new Set(["127.0.0.1", "localhost", "[::1]", "::1"]);
 export interface ProcessReady {
   /** Wait until a stdout/stderr line contains this text. */
   pattern?: string;
-  /** Wait until 127.0.0.1:<port> accepts TCP connections. */
+  /** Wait until 127.0.0.1:<port> or [::1]:<port> accepts TCP connections. */
   port?: number;
   /** Wait until this loopback http:// URL responds with status < 500. */
   url?: string;
@@ -192,6 +192,10 @@ export class ManagedProcesses {
     return promise;
   }
 
+  #serialized<T>(plugin: string, fn: () => Promise<T>): Promise<T> {
+    return this.#track(this.#lock(plugin, fn));
+  }
+
   /** Number of currently running managed processes (across all plugins, or for one plugin). */
   runningCount(plugin?: string): number {
     let count = 0;
@@ -219,129 +223,129 @@ export class ManagedProcesses {
 
     // Serialize spawn/replace per plugin so concurrent starts never overwrite `#records`,
     // bypass `MAX_RUNNING_PER_PLUGIN`, or leak detached children; release before `#waitReady`.
-    const record = await this.#track(
-      this.#lock(plugin, async () => {
-        if (this.#closing) throw new EngineError("cancelled", "Engine is stopping.");
-        signal.throwIfAborted();
-        const existing = this.#records.get(key);
-        if (existing?.status === "running") {
-          if (!request.replace) {
-            throw new EngineError("conflict", `Process "${id}" is already running (pid ${existing.pid}); stop it first or pass replace: true.`);
-          }
-          await this.#stopRecord(existing);
+    const record = await this.#serialized(plugin, async () => {
+      if (this.#closing) throw new EngineError("cancelled", "Engine is stopping.");
+      signal.throwIfAborted();
+      const existing = this.#records.get(key);
+      if (existing?.status === "running") {
+        if (!request.replace) {
+          throw new EngineError("conflict", `Process "${id}" is already running (pid ${existing.pid}); stop it first or pass replace: true.`);
         }
-        if (this.#closing) throw new EngineError("cancelled", "Engine is stopping.");
-        signal.throwIfAborted();
-        if (this.runningCount(plugin) >= MAX_RUNNING_PER_PLUGIN) {
-          throw new EngineError("invalid_input", `Plugin ${plugin} already has ${MAX_RUNNING_PER_PLUGIN} running background processes; stop one before starting another.`);
-        }
+        await this.#stopRecord(existing);
+      }
+      if (this.#closing) throw new EngineError("cancelled", "Engine is stopping.");
+      signal.throwIfAborted();
+      if (this.runningCount(plugin) >= MAX_RUNNING_PER_PLUGIN) {
+        throw new EngineError("invalid_input", `Plugin ${plugin} already has ${MAX_RUNNING_PER_PLUGIN} running background processes; stop one before starting another.`);
+      }
 
-        const detached = process.platform !== "win32";
-        const child = spawnProgram(executable, request.args, {
-          cwd,
-          env,
-          stdio: ["ignore", "pipe", "pipe"],
-          detached,
-        });
-        const startedAt = new Date().toISOString();
-        let resolveExit!: () => void;
-        const exitPromise = new Promise<void>((resolve) => {
-          resolveExit = resolve;
-        });
-        let spawned = false;
-        const markExited = (code: number | null, sig: NodeJS.Signals | null) => {
-          if (record.status === "exited") return;
-          record.status = "exited";
-          record.exitedAt = new Date().toISOString();
-          record.exitCode = code;
-          record.signal = sig;
-          record.lineListeners.clear();
-          this.#trimExited(plugin);
-          resolveExit();
-          if (spawned) {
-            const why = record.stopped ? "stopped" : sig ? `signal ${sig}` : `exit ${code ?? 0}`;
-            this.#onLog?.(plugin, !record.stopped && code && code !== 0 ? "error" : "info", `Process "${id}" exited (${why}).`);
-            this.#emit(record);
-          }
-        };
-        const record: ProcessRecord = {
-          key,
-          plugin,
-          id,
-          program: request.program,
-          ...(project ? { project } : {}),
-          child,
-          detached,
-          status: "running",
-          startedAt,
-          logs: [],
-          logBytes: 0,
-          lineListeners: new Set(),
-          exitPromise,
-          forceExit: () => markExited(child.exitCode, child.signalCode),
-        };
-
-        const appendLine = (stream: "stdout" | "stderr", raw: string) => {
-          const clean = this.#redact(raw);
-          if (!clean) return;
-          record.logs.push(clean);
-          record.logBytes += clean.length;
-          while (record.logs.length > MAX_LOG_LINES || record.logBytes > MAX_LOG_BYTES) {
-            const dropped = record.logs.shift();
-            if (dropped) record.logBytes -= dropped.length;
-          }
-          if (stream === "stderr") this.#onLog?.(plugin, "error", `[${id}] ${clean}`);
-          for (const listener of record.lineListeners) listener(clean);
-        };
-
-        const attach = (stream: NodeJS.ReadableStream | null, kind: "stdout" | "stderr") => {
-          if (!stream) return;
-          const lines = new Lines((line) => appendLine(kind, line));
-          stream.setEncoding("utf8");
-          stream.on("data", (chunk: string) => lines.push(chunk));
-          stream.on("end", () => lines.end());
-        };
-        attach(child.stdout, "stdout");
-        attach(child.stderr, "stderr");
-
-        const spawnOutcome = new Promise<void>((resolve, reject) => {
-          child.once("spawn", () => {
-            spawned = true;
-            record.pid = child.pid;
-            resolve();
-          });
-          child.once("error", (cause) => {
-            reject(new EngineError("failed", `Couldn't start ${path.basename(executable)}: ${cause.message}`));
-          });
-        });
-
-        // Wait for `close` (after stdout/stderr drain) so early-exit errors never miss the last stderr lines.
-        child.once("close", (code, sig) => markExited(code, sig));
-
-        try {
-          await spawnOutcome;
-        } catch (cause) {
-          resolveExit();
-          throw cause;
-        }
-
-        this.#records.set(key, record);
-        if (record.status === "exited") this.#trimExited(plugin);
-
-        if (this.#closing || signal.aborted) {
-          await this.#stopRecord(record);
-          if (this.#closing) {
-            if (this.#records.get(key) === record) this.#records.delete(key);
-            throw new EngineError("cancelled", "Engine is stopping.");
-          }
-          signal.throwIfAborted();
-        }
-
-        this.#onLog?.(plugin, "info", `Process "${id}" started (${request.program}, pid ${record.pid}).`);
+      const detached = process.platform !== "win32";
+      const child = spawnProgram(executable, request.args, {
+        cwd,
+        env,
+        stdio: ["ignore", "pipe", "pipe"],
+        detached,
+      });
+      const startedAt = new Date().toISOString();
+      let resolveExit!: () => void;
+      const exitPromise = new Promise<void>((resolve) => {
+        resolveExit = resolve;
+      });
+      let announced = false;
+      const emitExited = () => {
+        const why = record.stopped ? "stopped" : record.signal ? `signal ${record.signal}` : `exit ${record.exitCode ?? 0}`;
+        this.#onLog?.(plugin, !record.stopped && record.exitCode && record.exitCode !== 0 ? "error" : "info", `Process "${id}" exited (${why}).`);
         this.#emit(record);
-        return record;
-      }),
-    );
+      };
+      const markExited = (code: number | null, sig: NodeJS.Signals | null) => {
+        if (record.status === "exited") return;
+        record.status = "exited";
+        record.exitedAt = new Date().toISOString();
+        record.exitCode = code;
+        record.signal = sig;
+        record.lineListeners.clear();
+        this.#trimExited(plugin);
+        resolveExit();
+        if (announced) emitExited();
+      };
+      const record: ProcessRecord = {
+        key,
+        plugin,
+        id,
+        program: request.program,
+        ...(project ? { project } : {}),
+        child,
+        detached,
+        status: "running",
+        startedAt,
+        logs: [],
+        logBytes: 0,
+        lineListeners: new Set(),
+        exitPromise,
+        forceExit: () => markExited(child.exitCode, child.signalCode),
+      };
+
+      const appendLine = (stream: "stdout" | "stderr", raw: string) => {
+        const clean = this.#redact(raw);
+        if (!clean) return;
+        record.logs.push(clean);
+        record.logBytes += clean.length;
+        while (record.logs.length > MAX_LOG_LINES || record.logBytes > MAX_LOG_BYTES) {
+          const dropped = record.logs.shift();
+          if (dropped) record.logBytes -= dropped.length;
+        }
+        if (stream === "stderr") this.#onLog?.(plugin, "error", `[${id}] ${clean}`);
+        for (const listener of record.lineListeners) listener(clean);
+      };
+
+      const attach = (stream: NodeJS.ReadableStream | null, kind: "stdout" | "stderr") => {
+        if (!stream) return;
+        const lines = new Lines((line) => appendLine(kind, line));
+        stream.setEncoding("utf8");
+        stream.on("data", (chunk: string) => lines.push(chunk));
+        stream.on("end", () => lines.end());
+      };
+      attach(child.stdout, "stdout");
+      attach(child.stderr, "stderr");
+
+      const spawnOutcome = new Promise<void>((resolve, reject) => {
+        child.once("spawn", () => {
+          record.pid = child.pid;
+          resolve();
+        });
+        child.once("error", (cause) => {
+          reject(new EngineError("failed", `Couldn't start ${path.basename(executable)}: ${cause.message}`));
+        });
+      });
+
+      // Wait for `close` (after stdout/stderr drain) so early-exit errors never miss the last stderr lines.
+      child.once("close", (code, sig) => markExited(code, sig));
+
+      try {
+        await spawnOutcome;
+      } catch (cause) {
+        resolveExit();
+        throw cause;
+      }
+
+      this.#records.set(key, record);
+      if (record.status === "exited") this.#trimExited(plugin);
+
+      if (this.#closing || signal.aborted) {
+        await this.#stopRecord(record);
+        if (this.#closing) {
+          if (this.#records.get(key) === record) this.#records.delete(key);
+          throw new EngineError("cancelled", "Engine is stopping.");
+        }
+        signal.throwIfAborted();
+      }
+
+      announced = true;
+      this.#onLog?.(plugin, "info", `Process "${id}" started (${request.program}, pid ${record.pid}).`);
+      this.#emit({ ...record, status: "running" });
+      if (record.status === "exited") emitExited();
+      return record;
+    });
 
     if (ready && (ready.pattern !== undefined || ready.port !== undefined || ready.url !== undefined)) {
       await this.#waitReady(record, ready, signal);
@@ -359,14 +363,12 @@ export class ManagedProcesses {
   /** Stops one process by plugin, scope (`project` or undefined for global), and `id`. */
   async stop(plugin: string, project: string | undefined, id: string): Promise<{ id: string; stopped: boolean }> {
     const clean = validateId(id);
-    return this.#track(
-      this.#lock(plugin, async () => {
-        const record = this.#records.get(keyOf(plugin, project, clean));
-        if (!record || record.status !== "running") return { id: clean, stopped: false };
-        await this.#stopRecord(record);
-        return { id: clean, stopped: true };
-      }),
-    );
+    return this.#serialized(plugin, async () => {
+      const record = this.#records.get(keyOf(plugin, project, clean));
+      if (!record || record.status !== "running") return { id: clean, stopped: false };
+      await this.#stopRecord(record);
+      return { id: clean, stopped: true };
+    });
   }
 
   /** Stops a process for CLI/UI callers where `project` or `global` may be omitted when unambiguous. */
@@ -379,20 +381,18 @@ export class ManagedProcesses {
       const result = await this.stop(plugin, options.project || undefined, clean);
       return { ...result, ...(options.project ? { project: options.project } : {}) };
     }
-    return this.#track(
-      this.#lock(plugin, async () => {
-        const matches = [...this.#records.values()].filter((each) => each.plugin === plugin && each.id === clean && each.status === "running");
-        if (!matches.length) return { id: clean, stopped: false };
-        if (matches.length > 1) {
-          const places = matches.map((each) => each.project ?? "global").join(", ");
-          const hint = matches.some((each) => !each.project) ? "pass --project or --global to pick one" : "pass --project to pick one";
-          throw new EngineError("invalid_input", `${plugin} has multiple running "${clean}" processes (${places}); ${hint}.`);
-        }
-        const target = matches[0]!;
-        await this.#stopRecord(target);
-        return { id: clean, stopped: true, ...(target.project ? { project: target.project } : {}) };
-      }),
-    );
+    return this.#serialized(plugin, async () => {
+      const matches = [...this.#records.values()].filter((each) => each.plugin === plugin && each.id === clean && each.status === "running");
+      if (!matches.length) return { id: clean, stopped: false };
+      if (matches.length > 1) {
+        const places = matches.map((each) => each.project ?? "global").join(", ");
+        const hint = matches.some((each) => !each.project) ? "pass --project or --global to pick one" : "pass --project to pick one";
+        throw new EngineError("invalid_input", `${plugin} has multiple running "${clean}" processes (${places}); ${hint}.`);
+      }
+      const target = matches[0]!;
+      await this.#stopRecord(target);
+      return { id: clean, stopped: true, ...(target.project ? { project: target.project } : {}) };
+    });
   }
 
   /** Gets one process in `(plugin, project)` scope. */
@@ -422,61 +422,58 @@ export class ManagedProcesses {
 
   /** Stops all running processes bound to `project` (or a folder inside it). */
   async stopFor(project: string): Promise<void> {
-    const prefix = `${project}${path.sep}`;
-    const targets: ProcessRecord[] = [];
-    for (const record of this.#records.values()) {
-      if (!record.project) continue;
-      if (record.project !== project && !record.project.startsWith(prefix)) continue;
-      if (record.status === "running") targets.push(record);
-    }
-    await Promise.all(targets.map((record) => this.#stopRecord(record)));
+    const pending = [...this.#inFlight];
+    await this.#track(
+      (async () => {
+        if (pending.length) await Promise.allSettled(pending);
+        const prefix = `${project}${path.sep}`;
+        const targets: ProcessRecord[] = [];
+        for (const record of this.#records.values()) {
+          if (!record.project) continue;
+          if (record.project !== project && !record.project.startsWith(prefix)) continue;
+          if (record.status === "running") targets.push(record);
+        }
+        await Promise.all(targets.map((record) => this.#stopRecord(record)));
+      })(),
+    );
   }
 
   /** Stops and forgets all managed processes belonging to `plugin` (on disable, remove, or unload). */
   async stopPlugin(plugin: string): Promise<void> {
-    await this.#track(
-      this.#lock(plugin, async () => {
-        const targets: ProcessRecord[] = [];
-        for (const [key, record] of this.#records) {
-          if (record.plugin !== plugin) continue;
-          if (record.status === "running") targets.push(record);
-          else this.#records.delete(key);
-        }
-        await Promise.all(targets.map((record) => this.#stopRecord(record)));
-        for (const [key, record] of this.#records) {
-          if (record.plugin === plugin) this.#records.delete(key);
-        }
-      }),
-    );
+    await this.#serialized(plugin, async () => {
+      const targets: ProcessRecord[] = [];
+      for (const [key, record] of this.#records) {
+        if (record.plugin !== plugin) continue;
+        if (record.status === "running") targets.push(record);
+        else this.#records.delete(key);
+      }
+      await Promise.all(targets.map((record) => this.#stopRecord(record)));
+      for (const [key, record] of this.#records) {
+        if (record.plugin === plugin) this.#records.delete(key);
+      }
+    });
   }
 
   /** Stops running processes for `plugin` whose declared `program` was removed or changed on dev reload. */
   async stopPrograms(plugin: string, changedPrograms: ReadonlySet<string>): Promise<void> {
     if (!changedPrograms.size) return;
-    await this.#track(
-      this.#lock(plugin, async () => {
-        const targets: ProcessRecord[] = [];
-        for (const record of this.#records.values()) {
-          if (record.plugin === plugin && record.status === "running" && changedPrograms.has(record.program)) targets.push(record);
-        }
-        await Promise.all(targets.map((record) => this.#stopRecord(record)));
-      }),
-    );
+    await this.#serialized(plugin, async () => {
+      const targets: ProcessRecord[] = [];
+      for (const record of this.#records.values()) {
+        if (record.plugin === plugin && record.status === "running" && changedPrograms.has(record.program)) targets.push(record);
+      }
+      await Promise.all(targets.map((record) => this.#stopRecord(record)));
+    });
   }
 
   /** Stops every running managed process across all plugins (on engine shutdown). */
   async stopAll(): Promise<void> {
     this.#closing = true;
-    while (true) {
-      const targets = [...this.#records.values()].filter((record) => record.status === "running");
-      if (targets.length) await Promise.all(targets.map((record) => this.#stopRecord(record)));
-      if (!this.#inFlight.size) {
-        const leftover = [...this.#records.values()].filter((record) => record.status === "running");
-        if (!leftover.length) break;
-        continue;
-      }
+    while (this.#inFlight.size) {
       await Promise.allSettled(this.#inFlight);
     }
+    const targets = [...this.#records.values()].filter((record) => record.status === "running");
+    if (targets.length) await Promise.all(targets.map((record) => this.#stopRecord(record)));
     this.#records.clear();
   }
 

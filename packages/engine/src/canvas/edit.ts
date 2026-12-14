@@ -3,9 +3,11 @@
 // board as its file stores it, all applied or none. Connecting is a data reference on the node that reads; the
 // board's `edges` (lines the old app drew) go only when disconnected or with their nodes.
 import { randomUUID } from "node:crypto";
+import path from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import type { CanvasTable } from "@omg/protocol";
 import { EngineError } from "../core/errors.ts";
+import { isReservedProjectPath } from "../project/paths.ts";
 import { changeTable, isTable, newTable, tableFromDelimited } from "./table.ts";
 
 export type Json = Record<string, any>;
@@ -39,20 +41,21 @@ const fail = (message: string) => new EngineError("invalid_input", message);
 
 /** Validates and normalizes a document node's project-relative file path. */
 function validateDocumentPath(raw: unknown): string {
-  const docPath = typeof raw === "string" ? raw.trim().replace(/\\/g, "/").replace(/^(\.\/)+/, "").replace(/\/+$/, "") : "";
+  const trimmed = typeof raw === "string" ? raw.trim().replace(/\\/g, "/") : "";
   if (
-    !docPath ||
-    /^[a-z]:/i.test(docPath) ||
-    docPath === "." ||
-    docPath.startsWith("/") ||
-    docPath.split("/").some((segment) => segment === "..")
+    !trimmed ||
+    /^[a-z]:/i.test(trimmed) ||
+    trimmed.startsWith("/") ||
+    trimmed.split("/").some((segment) => segment === "..")
   ) {
     throw fail("A document node needs a project file path (e.g. docs/design.md)");
   }
-  const lower = docPath.toLowerCase();
-  const top = lower.split("/")[0]!;
-  if (top === ".ohmygame" || top === ".git" || lower === "ohmygame.json") {
-    throw fail(`A document node can't reference ${top === ".ohmygame" || top === ".git" ? docPath.split("/")[0]! : docPath}`);
+  const docPath = path.posix.normalize(trimmed).replace(/\/+$/, "");
+  if (!docPath || docPath === "." || docPath.startsWith("/") || docPath === ".." || docPath.startsWith("../")) {
+    throw fail("A document node needs a project file path (e.g. docs/design.md)");
+  }
+  if (isReservedProjectPath(docPath)) {
+    throw fail(`A document node can't reference ${docPath.split("/")[0]!}`);
   }
   return docPath;
 }

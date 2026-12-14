@@ -5,9 +5,9 @@
 // `secret-tool`), `file` for the file only, `secret-tool` for Secret Service anywhere, or the path of a macOS
 // keychain file. Tests and experiments use `file` or a keychain they made; never the person's login keychain.
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, rmSync } from "node:fs";
 import path from "node:path";
-import { replaceWith } from "./stored.ts";
+import { writeAtomicSync } from "./stored.ts";
 
 const SERVICE = "OhMyGame";
 const TIMEOUT_MS = 15_000;
@@ -42,15 +42,7 @@ class FileStore implements Store {
   }
 
   write(value: string) {
-    mkdirSync(path.dirname(this.file), { recursive: true });
-    const temporary = `${this.file}.${process.pid}.tmp`;
-    writeFileSync(temporary, value, { mode: 0o600 });
-    try {
-      replaceWith(temporary, this.file);
-    } catch (cause) {
-      rmSync(temporary, { force: true });
-      throw cause;
-    }
+    writeAtomicSync(this.file, value, 0o600);
   }
 
   delete() {

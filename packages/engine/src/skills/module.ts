@@ -195,7 +195,7 @@ export function skillsModule(): EngineModule {
           const text = skills.length
             ? skills
                 .map((skill) => {
-                  const where = (skill.plugin ? `comes with the plugin ${skill.plugin}` : SCOPE_WORDS[skill.scope]) + (skill.agents.length === 1 ? ", Claude Code only" : "");
+                  const where = (skill.plugin ? `comes with the plugin ${skill.plugin}` : SCOPE_WORDS[skill.scope]) + (skill.agents.length === 1 && skill.agents[0] === "claude" ? ", Claude Code only" : "");
                   const off = skill.off === "turned-off" ? " (off here)" : skill.off === "unstarred" ? " (plugin not starred here)" : skill.off === "shadowed" ? " (this project's own of the name instead)" : "";
                   return `${skill.name}  ${where}${off}${skill.description ? `\n  ${skill.description}` : ""}`;
                 })

@@ -33,6 +33,7 @@ static WINDOWS: AtomicUsize = AtomicUsize::new(0);
 static ENGINE_ORIGIN: Mutex<Option<Url>> = Mutex::new(None);
 static PENDING_NAVIGATE: Mutex<Option<&'static str>> = Mutex::new(None);
 static MAIN_LOADED: AtomicBool = AtomicBool::new(false);
+static SHOWING_MAIN: AtomicBool = AtomicBool::new(false);
 
 pub(crate) fn require_page(webview: &tauri::Webview) -> Result<(), String> {
     let label = webview.label();
@@ -120,15 +121,12 @@ fn sign_in_address() -> Result<Url, String> {
 }
 
 /// External schemes allowed to be handed off to the OS default handler.
-pub(crate) fn is_allowed_external_url(url: &Url) -> bool {
+fn is_allowed_external_url(url: &Url) -> bool {
     matches!(url.scheme(), "http" | "https" | "mailto")
 }
 
-fn open_in_browser(url: &str) {
-    let Ok(parsed) = Url::parse(url) else {
-        return;
-    };
-    if !is_allowed_external_url(&parsed) {
+pub(crate) fn open_in_browser(url: &Url) {
+    if !is_allowed_external_url(url) {
         return;
     }
     let opener = if cfg!(target_os = "macos") {
@@ -138,7 +136,7 @@ fn open_in_browser(url: &str) {
     } else {
         "xdg-open"
     };
-    let _ = Command::new(opener).arg(parsed.as_str()).spawn();
+    let _ = Command::new(opener).arg(url.as_str()).spawn();
 }
 
 /// Relaunches this macOS `.app` bundle after the engine has replaced it in place.
@@ -522,15 +520,18 @@ fn set_zoom(webview: tauri::Webview, app: AppHandle, percent: u32) -> Result<u32
     Ok(apply_zoom(&app, percent))
 }
 
+fn reveal_window(window: &tauri::Window) {
+    let _ = window.show();
+    let _ = window.unminimize();
+    game_view::sync_window_views(window);
+    let _ = window.set_focus();
+}
+
 /// Shows, unminimizes, and focuses the window (used when clicking a notification while the window is hidden to the tray).
 #[tauri::command]
 fn focus_window(webview: tauri::Webview) -> Result<(), String> {
     require_page(&webview)?;
-    let window = webview.window();
-    let _ = window.show();
-    let _ = window.unminimize();
-    game_view::sync_window_views(&window);
-    let _ = window.set_focus();
+    reveal_window(&webview.window());
     Ok(())
 }
 
@@ -766,10 +767,10 @@ fn navigate_or_queue(app: &AppHandle, route: &'static str) {
 fn show(app: &AppHandle) {
     // A window with a game child is no longer a WebviewWindow in Tauri's lookup.
     if let Some(window) = app.get_window(MAIN) {
-        let _ = window.show();
-        let _ = window.unminimize();
-        game_view::sync_window_views(&window);
-        let _ = window.set_focus();
+        reveal_window(&window);
+        return;
+    }
+    if SHOWING_MAIN.compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire).is_err() {
         return;
     }
     let app = app.clone();
@@ -777,15 +778,26 @@ fn show(app: &AppHandle) {
     std::thread::spawn(move || {
         let address = sign_in_address();
         let handle = app.clone();
-        let _ = app.run_on_main_thread(move || {
-            if let Err(cause) = make_main(&handle, address) {
-                eprintln!("Could not open the window: {cause}");
-            }
-        });
+        if app
+            .run_on_main_thread(move || {
+                let result = make_main(&handle, address);
+                SHOWING_MAIN.store(false, Ordering::Release);
+                if let Err(cause) = result {
+                    eprintln!("Could not open the window: {cause}");
+                }
+            })
+            .is_err()
+        {
+            SHOWING_MAIN.store(false, Ordering::Release);
+        }
     });
 }
 
 fn make_main(app: &AppHandle, address: Result<Url, String>) -> tauri::Result<()> {
+    if let Some(window) = app.get_window(MAIN) {
+        reveal_window(&window);
+        return Ok(());
+    }
     MAIN_LOADED.store(false, Ordering::Relaxed);
     let (url, engine) = match address {
         Ok(mut url) => {
@@ -877,9 +889,7 @@ fn page_window<'a>(app: &'a AppHandle, label: &str, url: WebviewUrl, engine: Opt
             // own origin, while subframes may load loopback previews, srcdoc plugin panels, and community games.
             match &navigation_engine {
                 Some(engine) if !page_navigation_stays(url, engine, webkit::main_frame()) => {
-                    if is_allowed_external_url(url) {
-                        open_in_browser(url.as_str());
-                    }
+                    open_in_browser(url);
                     false
                 }
                 _ => true,
@@ -924,9 +934,7 @@ fn page_window<'a>(app: &'a AppHandle, label: &str, url: WebviewUrl, engine: Opt
                 }
             }
             _ => {
-                if is_allowed_external_url(&url) {
-                    open_in_browser(url.as_str());
-                }
+                open_in_browser(&url);
                 NewWindowResponse::Deny
             }
         })

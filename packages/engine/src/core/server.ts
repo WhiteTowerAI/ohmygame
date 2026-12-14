@@ -16,7 +16,7 @@ import type { Jobs } from "./jobs.ts";
 import { CALLBACK_PATH, type Account } from "../account/module.ts";
 import type { Gateway } from "../gateway/module.ts";
 import { deviceCookie, type Lan } from "../lan/module.ts";
-import { serveApp, sessionCookie, type WebAccess } from "./web.ts";
+import { sameOriginHeader, serveApp, sessionCookie, type WebAccess } from "./web.ts";
 
 /** A read-only route a module adds under /v1/, behind the same sign-in as the rest. */
 export type RouteHandler = (url: URL, response: ServerResponse, request?: IncomingMessage) => Promise<void>;
@@ -322,12 +322,6 @@ const LOADING_WAIT_MS = 30_000;
 /** Whether a Host header names this computer (127.0.0.1, localhost, or [::1], with optional port). */
 function isLoopbackHost(host: string | undefined): boolean {
   return Boolean(host && /^(?:127\.0\.0\.1|localhost|\[::1\])(?::\d+)?$/i.test(host));
-}
-
-/** Whether an Origin header, when present, matches this request's Host. */
-function sameOriginHeader(request: IncomingMessage): boolean {
-  const origin = request.headers.origin;
-  return !origin || origin === `http://${request.headers.host}`;
 }
 
 function waitParameter(url: URL, fallback: number): number {

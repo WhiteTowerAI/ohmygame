@@ -1806,9 +1806,9 @@ export function pluginsModule(): EngineModule {
           if (!current && !shipped) throw new EngineError("not_found", `No plugin ${input.plugin}`, { next: "omg plugin list" });
           const manifest = current ? await liveManifest(input.plugin, current.manifest) : shipped!.manifest;
           const savedOwn = readKeys()[input.plugin] ?? {};
-          const providerSet = shared.read();
           const mine: Record<string, string> = { ...savedOwn };
           if (!current) {
+            const providerSet = shared.read();
             for (const key of Object.keys(manifest.secrets)) {
               const sharedOne = sharedProvider(input.plugin, key);
               if (sharedOne && providerSet[sharedOne.id]) mine[key] = providerSet[sharedOne.id]!;
@@ -1840,7 +1840,7 @@ export function pluginsModule(): EngineModule {
           const provider = sharedProvider(input.plugin, input.key);
           if (provider) {
             shared.set(provider.id, value);
-            if (installedBundled) publish("providers.changed", { provider: provider.id });
+            publish("providers.changed", { provider: provider.id });
             return { text: `${value ? "Set" : "Cleared"} ${input.plugin} ${input.key}, ${provider.title}'s key for every use (kept in ${shared.keptIn})`, data: { set: Boolean(value), keptIn: shared.keptIn, provider: provider.id, ...(installedBundled ? { installed: input.plugin } : {}) } };
           }
           const all = ownKeys();

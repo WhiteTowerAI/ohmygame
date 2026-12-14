@@ -606,6 +606,8 @@ describe("reliability and boundary hardening", () => {
   test("doctor redact strips URL userinfo, provider/GitHub tokens, and configured proxy passwords in bundles", async () => {
     const sample = [
       "proxy http://pat:s3cr3tPass@proxy.example:8080/ok",
+      "empty-user http://:secret@proxy:8080",
+      "query-at http://127.0.0.1:4399?email=alice@example.com",
       "ssh://git@github.com/org/repo.git",
       "google AIzaSyD1234567890abcdefghij1234567890",
       "ghp_1234567890abcdefghijklmnopqrstuvwxyz",
@@ -617,8 +619,10 @@ describe("reliability and boundary hardening", () => {
     ].join("\n");
     const clean = redact(sample);
     expect(clean).toContain("proxy http://pat:[removed]@proxy.example:8080/ok");
+    expect(clean).toContain("empty-user http://:[removed]@proxy:8080");
+    expect(clean).toContain("query-at http://127.0.0.1:4399?email=alice@example.com");
     expect(clean).toContain("ssh://git@github.com/org/repo.git");
-    for (const leaked of ["s3cr3tPass", "AIzaSyD", "ghp_", "gho_", "github_pat_", "gsk_", "xai-", "r8_"]) {
+    for (const leaked of ["s3cr3tPass", ":secret@", "AIzaSyD", "ghp_", "gho_", "github_pat_", "gsk_", "xai-", "r8_"]) {
       expect(clean).not.toContain(leaked);
     }
 
