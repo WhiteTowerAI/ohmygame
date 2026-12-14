@@ -173,6 +173,10 @@ export interface FakeCloud {
   };
   /** The account dashboard origin returned by `/api/credential` and `/api/billing/subscription`. */
   dashboardUrl: string;
+  /** Number of upstream `GET /api/billing/subscription` hits served. */
+  subscriptionReads: number;
+  /** Optional delay in ms on `GET /api/billing/subscription`, for testing in-flight deduplication. */
+  subscriptionDelayMs: number;
   /** The account's subscription state as `GET /api/billing/subscription` reports it. */
   subscription: {
     account_status: "active" | "unavailable";
@@ -456,6 +460,8 @@ export async function fakeCloud(): Promise<FakeCloud> {
       return json(200, { data: { id: FAKE_USER.id, displayName: name } });
     }
     if (request.method === "GET" && url.pathname === "/api/billing/subscription") {
+      fake.subscriptionReads += 1;
+      if (fake.subscriptionDelayMs > 0) await new Promise((resolve) => setTimeout(resolve, fake.subscriptionDelayMs));
       return json(200, { data: { ...fake.subscription, dashboard_url: fake.dashboardUrl } });
     }
     if (request.method === "POST" && url.pathname === "/api/billing/checkout") {
@@ -582,6 +588,8 @@ export async function fakeCloud(): Promise<FakeCloud> {
   const fake: FakeCloud = {
     url: await listen(server),
     dashboardUrl: "https://account.ohmygame.ai",
+    subscriptionReads: 0,
+    subscriptionDelayMs: 0,
     seen: [],
     games: new Map(),
     others: [],

@@ -2,6 +2,7 @@
 // subscription (plan, monthly included quota, Stripe Checkout / Portal), 30-day usage history, daily free 3D quotas,
 // and GitHub publishing account status.
 import { type FormEvent, useCallback, useEffect, useRef, useState } from "react";
+import { navigate } from "../app.tsx";
 import { ago, engine, isLocal } from "../engine.ts";
 import { copyText } from "../clipboard.ts";
 import { language, t } from "../i18n.ts";
@@ -33,6 +34,8 @@ interface AccountPlan {
   duration_unit?: string;
   duration_value?: number;
   quota?: number;
+  /** compat: since 0.0.0-beta.6, remove from 0.0.0-beta.8 and 2027-01-11. Older production cloud exposes `monthly_credits` instead of `quota`. */
+  monthly_credits?: number;
   models?: { id: string; multiplier: number }[];
   available: boolean;
 }
@@ -44,27 +47,30 @@ export interface AccountSubscription {
     plan_key: string;
     plan_name: string;
     price?: number;
+    /** compat: since 0.0.0-beta.6, remove from 0.0.0-beta.8 and 2027-01-11. Older production cloud exposes `monthly_credits` instead of `price`. */
+    monthly_credits?: number;
     duration_unit?: string;
     duration_value?: number;
     status: string;
     renews_at?: string;
     cancel_at_period_end: boolean;
-    managed_by: "stripe" | "admin";
+    managed_by?: "stripe" | "admin";
   } | null;
   payment_issue?: { status: "past_due" | "unpaid" | "incomplete"; plan_key: string; plan_name: string } | null;
   activation?: { plan_key: string; plan_name: string; since?: string } | null;
-  quota: { total: number; used: number; resets_at?: string } | null;
+  quota?: { total: number; used: number; resets_at?: string } | null;
+  /** compat: since 0.0.0-beta.6, remove from 0.0.0-beta.8 and 2027-01-11. Older production cloud exposes `wallet_credits` instead of `quota`. */
+  wallet_credits?: number;
   dashboardUrl?: string;
   plansUrl?: string;
   billingUrl?: string;
 }
 
-/** `omg account usage`: the cloud's `/api/usage`, plus subscription summary and optional free daily quotas. */
+/** `omg account usage`: the cloud's `/api/usage`, plus optional free daily quotas. */
 interface Usage {
   summary: { total_spend: number; available_balance?: number; total_requests: number; currency?: string; range_days?: number };
   logs: { id: number | string; created_at: string; model: string; key_name?: string; prompt_tokens: number; completion_tokens: number; amount: number }[];
   pagination?: { page: number; total: number; total_pages: number };
-  subscription?: AccountSubscription;
   quotas?: CloudQuota[];
   dashboardUrl?: string;
   plansUrl?: string;
@@ -73,6 +79,35 @@ interface Usage {
 
 /** Dollars as people read them: cents, and a little more for the small amounts one request costs. */
 export const money = (amount: number) => `$${amount !== 0 && Math.abs(amount) < 0.01 ? amount.toFixed(4) : amount.toFixed(2)}`;
+
+/** "$20", or "$19.99" when the amount has cents. */
+const wholeMoney = (amount: number) => money(amount).replace(/\.00$/, "");
+
+const errorCode = (cause: unknown) => (cause as { body?: { code?: string } } | undefined)?.body?.code;
+
+function formatInterval(unit?: string, value?: number): string {
+  const label =
+    unit === "day"
+      ? t("settings.account.planUnitDay")
+      : unit === "week"
+        ? t("settings.account.planUnitWeek")
+        : unit === "year"
+          ? t("settings.account.planUnitYear")
+          : t("settings.account.planUnitMonth");
+  return value && value > 1 ? `${value} ${label}` : label;
+}
+
+/** With three or more plans on sale, single out the middle one by price; otherwise none. */
+function recommendedPlanOf(plans: AccountPlan[]): AccountPlan | undefined {
+  const onSale = plans.filter((plan) => plan.available).sort((left, right) => left.price - right.price);
+  return onSale.length >= 3 ? onSale[Math.floor((onSale.length - 1) / 2)] : undefined;
+}
+
+/** Who a paid tier is for, by where it sits on price: cheapest for everyday, dearest for all-day. */
+function tierTagline(tier: number, count: number): string {
+  if (tier === 0) return t("settings.account.planTierEveryday");
+  return tier === count - 1 ? t("settings.account.planTierAllDay") : t("settings.account.planTierBigger");
+}
 
 function formatDate(iso?: string): string | undefined {
   if (!iso) return undefined;
@@ -191,11 +226,14 @@ function AccountName({ name }: { name: string }) {
   );
 }
 
-/** Modal listing available monthly plans with direct Stripe Checkout (no second sign-in required). */
+/** Modal listing Free + monthly plans (aligned grid modeled after account.ohmygame.ai) with direct Stripe Checkout. */
 function PlansDialog({
   open,
   onClose,
   subscription,
+  checking,
+  subscriptionError,
+  onRefreshSubscription,
   plansUrl,
   onOpenPortal,
   portalBusy,
@@ -203,6 +241,9 @@ function PlansDialog({
   open: boolean;
   onClose: () => void;
   subscription?: AccountSubscription;
+  checking: boolean;
+  subscriptionError?: string;
+  onRefreshSubscription: () => void;
   plansUrl: string;
   onOpenPortal: () => void;
   portalBusy: boolean;
@@ -211,10 +252,16 @@ function PlansDialog({
   const [error, setError] = useState<string>();
   const [checkingOut, setCheckingOut] = useState<string>();
 
+  const refreshRef = useRef(onRefreshSubscription);
+  refreshRef.current = onRefreshSubscription;
+  const subStateRef = useRef({ subscriptionError, checking });
+  subStateRef.current = { subscriptionError, checking };
+
   useEffect(() => {
     if (!open) return;
     let active = true;
     setError(undefined);
+    if (subStateRef.current.subscriptionError && !subStateRef.current.checking) refreshRef.current();
     void engine
       .run("account_plans", {})
       .then((result) => {
@@ -236,13 +283,20 @@ function PlansDialog({
       openExternal(data.url, data.opened);
     } catch (cause) {
       setError(failure(cause));
+      // Sync subscription status immediately in case checkout failed because a subscription already exists or is activating.
+      onRefreshSubscription();
     } finally {
       setCheckingOut(undefined);
     }
   };
 
-  const currentKey = subscription?.current?.plan_key;
+  const currentPlanKey = subscription?.current?.plan_key ?? subscription?.payment_issue?.plan_key ?? subscription?.activation?.plan_key;
+  const subscribed = currentPlanKey !== undefined;
   const granted = subscription?.current?.managed_by === "admin";
+  const activating = Boolean(subscription?.activation && !subscription.current);
+  const freeCurrent = !checking && !subscriptionError && Boolean(subscription) && !subscribed;
+  const tiers = plans ? [...plans].sort((left, right) => left.price - right.price) : [];
+  const recommendedPlan = !subscribed && plans ? recommendedPlanOf(plans) : undefined;
   return (
     <Dialog
       open={open}
@@ -257,63 +311,138 @@ function PlansDialog({
         </a>
       }
     >
+      {subscriptionError ? (
+        <Alert
+          tone="danger"
+          title={t("settings.subscriptionFailed")}
+          action={
+            <Button size="sm" variant="secondary" disabled={checking} onClick={onRefreshSubscription}>
+              {t("common.retry")}
+            </Button>
+          }
+        >
+          {subscriptionError}
+        </Alert>
+      ) : null}
       {error ? <Alert tone="danger" title={error} /> : null}
       {!plans ? (
         error ? null : <Loading />
-      ) : !plans.length ? (
-        <p className="settings-meta">{t("settings.account.plansEmpty")}</p>
       ) : (
-        <div className="settings-plans-list">
-          {plans.map((plan) => {
-            const isCurrent = plan.key === currentKey;
-            const hasAnother = Boolean(currentKey && !isCurrent);
-            const busy = checkingOut === plan.key;
-            return (
-              <div key={plan.key} className={`settings-plan-card${isCurrent ? " is-current" : ""}`}>
-                <div className="settings-plan-head">
-                  <div className="settings-plan-title">
-                    <strong>{plan.name}</strong>
-                    {isCurrent ? <Badge tone="success">{t("settings.account.planCurrent")}</Badge> : null}
-                  </div>
-                  <span className="settings-credits-amount">
-                    {money(plan.price).replace(/\.00$/, "")} / {plan.duration_unit ?? "month"}
-                  </span>
-                </div>
-                <div className="settings-plan-meta">
-                  {plan.quota ? <span>{t("settings.account.planQuota", { amount: money(plan.quota).replace(/\.00$/, "") })}</span> : null}
-                  {plan.models?.length ? (
-                    <details className="settings-plan-models">
-                      <summary>{t("settings.account.planModels", { count: plan.models.length })}</summary>
-                      <ul>
-                        {plan.models.map((model) => (
-                          <li key={model.id}>
-                            <code>{model.id}</code>
-                            <span>{model.multiplier}×</span>
-                          </li>
-                        ))}
-                      </ul>
-                    </details>
-                  ) : null}
-                </div>
-                <div className="settings-plan-action">
-                  {isCurrent && granted ? (
-                    <span className="settings-meta">{t("settings.account.grantedByOhMyGame")}</span>
-                  ) : isCurrent ? (
-                    <Button size="sm" variant="secondary" disabled={portalBusy || Boolean(checkingOut)} onClick={onOpenPortal}>
-                      {portalBusy ? t("settings.account.openingPortal") : t("settings.account.manageBilling")}
-                    </Button>
-                  ) : hasAnother ? (
-                    <span className="settings-meta">{t("settings.account.planAnotherActive")}</span>
-                  ) : (
-                    <Button size="sm" variant="primary" disabled={!plan.available || Boolean(checkingOut)} icon={busy ? <Spinner size="xs" /> : undefined} onClick={() => void startCheckout(plan.key)}>
-                      {busy ? t("settings.account.planOpeningCheckout") : !plan.available ? t("settings.account.planUnavailable") : t("settings.account.planSubscribe", { plan: plan.name })}
-                    </Button>
-                  )}
-                </div>
+        <>
+          <div className="settings-plans-grid">
+            <article className={`settings-plan-card is-free${freeCurrent ? " is-current" : ""}`} aria-current={freeCurrent || undefined}>
+              <header className="settings-plan-head">
+                <strong className="settings-plan-name">{t("settings.account.planFree")}</strong>
+                {freeCurrent ? <Badge tone="neutral">{t("settings.account.planCurrent")}</Badge> : null}
+                <p className="settings-plan-tagline">{t("settings.account.planFreeTagline")}</p>
+              </header>
+              <p className="settings-plan-price">
+                <span className="settings-plan-amount">{wholeMoney(0)}</span>
+              </p>
+              <ul className="settings-plan-features">
+                <li>{t("settings.account.planFreeApp")}</li>
+                <li>{t("settings.account.planFreeByok")}</li>
+              </ul>
+              <div className="settings-plan-action">
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  onClick={() => {
+                    onClose();
+                    navigate("/settings/providers");
+                  }}
+                >
+                  {t("settings.account.planFreeConfigure")}
+                </Button>
               </div>
-            );
-          })}
-        </div>
+            </article>
+            {plans.map((plan) => {
+              const isCurrent = plan.key === currentPlanKey;
+              const isRecommended = !isCurrent && plan.key === recommendedPlan?.key;
+              const busy = checkingOut === plan.key;
+              const tier = tiers.indexOf(plan);
+              const includedQuota = plan.quota ?? plan.monthly_credits;
+              const interval = formatInterval(plan.duration_unit, plan.duration_value);
+              return (
+                <article key={plan.key} className={`settings-plan-card${isCurrent ? " is-current" : ""}`} aria-current={isCurrent || undefined}>
+                  <header className="settings-plan-head">
+                    <strong className="settings-plan-name">{plan.name}</strong>
+                    {isCurrent ? (
+                      <Badge tone="neutral">{t("settings.account.planCurrent")}</Badge>
+                    ) : isRecommended ? (
+                      <span className="ui-badge settings-plan-badge-accent">{t("settings.account.planRecommended")}</span>
+                    ) : null}
+                    <p className="settings-plan-tagline">{tierTagline(tier, tiers.length)}</p>
+                  </header>
+                  <p className="settings-plan-price">
+                    <span className="settings-plan-amount">{wholeMoney(plan.price)}</span>
+                    <span className="settings-plan-interval"> / {interval}</span>
+                  </p>
+                  <ul className="settings-plan-features">
+                    {includedQuota ? <li>{t("settings.account.planQuota", { amount: wholeMoney(includedQuota) })}</li> : null}
+                    {plan.models?.length ? (
+                      <li>
+                        <details className="settings-plan-models">
+                          <summary>{t("settings.account.planModels", { count: plan.models.length })}</summary>
+                          <ul className="settings-plan-model-list">
+                            {plan.models.map((model) => (
+                              <li key={model.id}>
+                                <code>{model.id}</code>
+                                <span>{model.multiplier}×</span>
+                              </li>
+                            ))}
+                          </ul>
+                        </details>
+                      </li>
+                    ) : null}
+                    {plan.quota ? (
+                      <>
+                        <li>{t("settings.account.planMultiplierRule")}</li>
+                        <li>{t("settings.account.planResetRule")}</li>
+                      </>
+                    ) : plan.description ? (
+                      <li>{plan.description}</li>
+                    ) : null}
+                  </ul>
+                  <div className="settings-plan-action">
+                    {isCurrent && granted ? (
+                      <p className="settings-plan-status">{t("settings.account.grantedByOhMyGame")}</p>
+                    ) : isCurrent && activating ? (
+                      <p className="settings-plan-status">
+                        <Spinner size="xs" />
+                        {t("settings.account.activating", { plan: plan.name })}
+                      </p>
+                    ) : isCurrent ? (
+                      <Button size="sm" variant="secondary" disabled={portalBusy || Boolean(checkingOut)} onClick={onOpenPortal}>
+                        {portalBusy ? t("settings.account.openingPortal") : t("settings.account.manageBilling")}
+                      </Button>
+                    ) : subscribed ? (
+                      <p className="settings-plan-status">{t("settings.account.planAnotherActive")}</p>
+                    ) : (
+                      <Button
+                        size="sm"
+                        variant={!recommendedPlan || isRecommended ? "primary" : "secondary"}
+                        disabled={checking || Boolean(subscriptionError) || !plan.available || Boolean(checkingOut)}
+                        icon={busy ? <Spinner size="xs" /> : undefined}
+                        onClick={() => void startCheckout(plan.key)}
+                      >
+                        {checking
+                          ? t("settings.account.planChecking")
+                          : !plan.available
+                            ? t("settings.account.planUnavailable")
+                            : busy
+                              ? t("settings.account.planOpeningCheckout")
+                              : t("settings.account.planSubscribe", { plan: plan.name })}
+                      </Button>
+                    )}
+                  </div>
+                </article>
+              );
+            })}
+          </div>
+          {!plans.length ? <p className="settings-plans-note">{t("settings.account.plansEmpty")}</p> : null}
+          {plans.length && !subscribed ? <p className="settings-plans-note">{t("settings.account.planCancelAnytime")}</p> : null}
+        </>
       )}
     </Dialog>
   );
@@ -321,17 +450,22 @@ function PlansDialog({
 
 /** Subscription plan, included monthly usage meter, 30-day usage history, and free daily 3D quotas. */
 function SubscriptionAndUsage({ onDashboardUrl }: { onDashboardUrl: (url: string) => void }) {
+  const [subscription, setSubscription] = useState<AccountSubscription>();
+  const [subLoading, setSubLoading] = useState(true);
+  const [subError, setSubError] = useState<string>();
+  const [subUnsupported, setSubUnsupported] = useState(false);
   const [usage, setUsage] = useState<Usage>();
   const [logs, setLogs] = useState<Usage["logs"]>([]);
   const [page, setPage] = useState(1);
-  const [loading, setLoading] = useState(true);
+  const [usageLoading, setUsageLoading] = useState(true);
   const [loadingMore, setLoadingMore] = useState(false);
-  const [failed, setFailed] = useState<string>();
+  const [usageError, setUsageError] = useState<string>();
   const [portalBusy, setPortalBusy] = useState(false);
   const [portalError, setPortalError] = useState<string>();
   const [plansOpen, setPlansOpen] = useState(false);
   const alive = useRef(true);
-  const seq = useRef(0);
+  const subSeq = useRef(0);
+  const usageSeq = useRef(0);
 
   useEffect(() => {
     alive.current = true;
@@ -340,27 +474,53 @@ function SubscriptionAndUsage({ onDashboardUrl }: { onDashboardUrl: (url: string
     };
   }, []);
 
-  const load = useCallback(
-    async (targetPage = 1, refreshModels = false) => {
-      const requestId = ++seq.current;
-      if (targetPage === 1) setLoading(true);
-      else setLoadingMore(true);
-      setFailed(undefined);
+  const loadSubscription = useCallback(
+    async (refreshModels = false) => {
+      const requestId = ++subSeq.current;
+      setSubLoading(true);
+      setSubError(undefined);
       try {
-        const result = await engine.run("account_usage", { page: targetPage, ...(targetPage === 1 && refreshModels ? { refresh: true } : {}) });
-        if (!alive.current || requestId !== seq.current) return;
+        const result = await engine.run("account_subscription", refreshModels ? { refresh: true } : {});
+        if (!alive.current || requestId !== subSeq.current) return;
+        const data = result.data as AccountSubscription;
+        if (data.dashboardUrl) onDashboardUrl(data.dashboardUrl);
+        setSubscription(data);
+        setSubUnsupported(false);
+      } catch (cause) {
+        if (!alive.current || requestId !== subSeq.current) return;
+        if (errorCode(cause) === "not_found") {
+          setSubUnsupported(true);
+          setSubError(undefined);
+        } else {
+          setSubError(failure(cause));
+        }
+      } finally {
+        if (alive.current && requestId === subSeq.current) setSubLoading(false);
+      }
+    },
+    [onDashboardUrl],
+  );
+
+  const loadUsage = useCallback(
+    async (targetPage = 1) => {
+      const requestId = ++usageSeq.current;
+      if (targetPage === 1) setUsageLoading(true);
+      else setLoadingMore(true);
+      setUsageError(undefined);
+      try {
+        const result = await engine.run("account_usage", { page: targetPage });
+        if (!alive.current || requestId !== usageSeq.current) return;
         const data = result.data as Usage;
-        const dashboard = data.subscription?.dashboardUrl ?? data.dashboardUrl;
-        if (dashboard) onDashboardUrl(dashboard);
-        setUsage((prev) => (targetPage === 1 ? data : { ...data, quotas: prev?.quotas ?? data.quotas, subscription: prev?.subscription ?? data.subscription }));
+        if (data.dashboardUrl) onDashboardUrl(data.dashboardUrl);
+        setUsage((prev) => (targetPage === 1 ? data : { ...data, quotas: prev?.quotas ?? data.quotas }));
         setLogs((prev) => (targetPage === 1 ? data.logs : [...prev, ...data.logs.filter((entry) => !prev.some((existing) => existing.id === entry.id))]));
         setPage(targetPage);
       } catch (cause) {
-        if (!alive.current || requestId !== seq.current) return;
-        setFailed(failure(cause));
+        if (!alive.current || requestId !== usageSeq.current) return;
+        setUsageError(failure(cause));
       } finally {
-        if (alive.current && requestId === seq.current) {
-          setLoading(false);
+        if (alive.current && requestId === usageSeq.current) {
+          setUsageLoading(false);
           setLoadingMore(false);
         }
       }
@@ -368,25 +528,36 @@ function SubscriptionAndUsage({ onDashboardUrl }: { onDashboardUrl: (url: string
     [onDashboardUrl],
   );
 
+  const refreshSubscription = useCallback(() => {
+    void loadSubscription(true);
+  }, [loadSubscription]);
+
+  const refreshAll = useCallback(
+    (refreshModels = false) => {
+      void loadSubscription(refreshModels);
+      void loadUsage(1);
+    },
+    [loadSubscription, loadUsage],
+  );
+
   useEffect(() => {
-    void load(1);
-  }, [load]);
+    refreshAll(false);
+  }, [refreshAll]);
 
   // Refresh subscription & relay models when returning from Stripe Checkout / Billing Portal.
   useEffect(() => {
-    const onFocus = () => void load(1, true);
+    const onFocus = () => refreshAll(true);
     addEventListener("focus", onFocus);
     return () => removeEventListener("focus", onFocus);
-  }, [load]);
+  }, [refreshAll]);
 
   // Poll briefly while a newly paid Stripe subscription is activating in New API.
-  const subscription = usage?.subscription;
   const activating = Boolean(subscription?.activation && !subscription.current);
   useEffect(() => {
     if (!activating) return;
-    const timer = setInterval(() => void load(1, true), 4_000);
+    const timer = setInterval(() => void loadSubscription(true), 4_000);
     return () => clearInterval(timer);
-  }, [activating, load]);
+  }, [activating, loadSubscription]);
 
   const openPortal = async () => {
     setPortalBusy(true);
@@ -409,6 +580,7 @@ function SubscriptionAndUsage({ onDashboardUrl }: { onDashboardUrl: (url: string
   const tokens = (value: number) => value.toLocaleString(language());
   const quotas = Array.isArray(usage?.quotas) ? usage.quotas.filter((each) => each?.personal && each.personal.remaining !== null) : [];
   const current = subscription?.current;
+  const currentPrice = current?.price ?? current?.monthly_credits;
   const granted = current?.managed_by === "admin";
   const canPortal = Boolean((current && !granted) || subscription?.payment_issue);
   const subQuota = current ? subscription?.quota : null;
@@ -427,16 +599,27 @@ function SubscriptionAndUsage({ onDashboardUrl }: { onDashboardUrl: (url: string
         : current.cancel_at_period_end
           ? t("settings.account.endsOn", { date: renewalDate })
           : t("settings.account.renewsOn", { date: renewalDate });
+  const refreshing = subLoading || usageLoading;
 
   return (
     <>
-      <PlansDialog open={plansOpen} onClose={() => setPlansOpen(false)} subscription={subscription} plansUrl={plansUrl} onOpenPortal={() => void openPortal()} portalBusy={portalBusy} />
+      <PlansDialog
+        open={plansOpen}
+        onClose={() => setPlansOpen(false)}
+        subscription={subscription}
+        checking={subLoading && !subscription}
+        subscriptionError={subError}
+        onRefreshSubscription={refreshSubscription}
+        plansUrl={plansUrl}
+        onOpenPortal={() => void openPortal()}
+        portalBusy={portalBusy}
+      />
       <Group
         title={t("settings.subscription")}
         actions={
           <div className="settings-account-group-actions">
-            <IconButton size="sm" label={t("common.refresh")} disabled={loading || loadingMore} onClick={() => void load(1, true)}>
-              <RefreshCw size="sm" className={loading ? "spin" : undefined} />
+            <IconButton size="sm" label={t("common.refresh")} disabled={refreshing || loadingMore} onClick={() => refreshAll(true)}>
+              <RefreshCw size="sm" className={refreshing ? "spin" : undefined} />
             </IconButton>
             {canPortal ? (
               <Button size="sm" variant="secondary" disabled={portalBusy} onClick={() => void openPortal()}>
@@ -449,9 +632,15 @@ function SubscriptionAndUsage({ onDashboardUrl }: { onDashboardUrl: (url: string
           </div>
         }
       >
-        {failed ? <Row title={t("settings.subscriptionFailed")} description={failed} /> : null}
+        {subError ? (
+          <Row title={t("settings.subscriptionFailed")} description={subError}>
+            <Button size="sm" variant="secondary" disabled={subLoading} onClick={() => void loadSubscription(true)}>
+              {t("common.retry")}
+            </Button>
+          </Row>
+        ) : null}
         {portalError ? <Row title={t("settings.account.manageBilling")} description={portalError} /> : null}
-        {!subscription && !usage && !failed ? (
+        {subLoading && !subscription && !subError && !subUnsupported ? (
           <div className="settings-row">
             <span className="settings-row-text">
               <span>{t("common.loading")}</span>
@@ -462,9 +651,9 @@ function SubscriptionAndUsage({ onDashboardUrl }: { onDashboardUrl: (url: string
           <>
             {current ? (
               <Row title={current.plan_name} description={renewalHint}>
-                {current.price !== undefined && !granted ? (
+                {currentPrice !== undefined && !granted ? (
                   <span className="settings-credits-amount">
-                    {money(current.price).replace(/\.00$/, "")} / {current.duration_unit ?? "month"}
+                    {wholeMoney(currentPrice)} / {formatInterval(current.duration_unit, current.duration_value)}
                   </span>
                 ) : null}
               </Row>
@@ -472,7 +661,7 @@ function SubscriptionAndUsage({ onDashboardUrl }: { onDashboardUrl: (url: string
               <Row title={t("settings.account.activating", { plan: subscription.activation.plan_name })} description={t("settings.account.activatingHint")}>
                 <Spinner size="sm" />
               </Row>
-            ) : (
+            ) : subscription.payment_issue ? null : (
               <Row title={t("settings.account.notSubscribed")} description={t("settings.account.notSubscribedHint")} />
             )}
             {subscription.payment_issue ? (
@@ -500,36 +689,51 @@ function SubscriptionAndUsage({ onDashboardUrl }: { onDashboardUrl: (url: string
                   </span>
                 </div>
               </Row>
+            ) : typeof subscription.wallet_credits === "number" ? (
+              <Row title={t("settings.balance")}>
+                <span className="settings-credits-amount is-balance">{money(subscription.wallet_credits)}</span>
+              </Row>
             ) : null}
           </>
-        ) : usage && typeof usage.summary.available_balance === "number" ? (
-          // compat: since 0.0.0-beta.6, remove from 0.0.0-beta.8 and 2027-01-11. Older production cloud before monthly quota subscriptions.
+        ) : subUnsupported && usage && typeof usage.summary.available_balance === "number" ? (
+          // compat: since 0.0.0-beta.6, remove from 0.0.0-beta.8 and 2027-01-11. Older production cloud before /api/billing/subscription existed.
           <Row title={t("settings.balance")}>
             <span className="settings-credits-amount is-balance">{money(usage.summary.available_balance)}</span>
           </Row>
         ) : null}
       </Group>
 
-      {usage ? (
+      {usage || usageError ? (
         <Group title={t("settings.usage30d")}>
-          <Row title={t("settings.spent")} description={count === 1 ? t("settings.oneRequest") : t("settings.requests", { count })}>
-            <span className="settings-credits-amount">{money(usage.summary.total_spend)}</span>
-          </Row>
-          {logs.map((log) => (
-            <Row
-              key={log.id}
-              title={log.model}
-              description={[...(log.key_name ? [log.key_name] : []), ago(log.created_at), t("settings.tokensInOut", { input: tokens(log.prompt_tokens), output: tokens(log.completion_tokens) })].join(" · ")}
-            >
-              <span className="settings-credits-amount">{money(log.amount)}</span>
-            </Row>
-          ))}
-          {hasMore ? (
-            <div className="settings-credits-more">
-              <Button size="sm" variant="ghost" disabled={loadingMore} icon={loadingMore ? <Spinner size="sm" /> : undefined} onClick={() => void load(page + 1)}>
-                {t("settings.account.loadMore")}
+          {usageError && !usage ? (
+            <Row title={t("settings.usage30d")} description={usageError}>
+              <Button size="sm" variant="secondary" disabled={usageLoading} onClick={() => void loadUsage(1)}>
+                {t("common.retry")}
               </Button>
-            </div>
+            </Row>
+          ) : null}
+          {usage ? (
+            <>
+              <Row title={t("settings.spent")} description={count === 1 ? t("settings.oneRequest") : t("settings.requests", { count })}>
+                <span className="settings-credits-amount">{money(usage.summary.total_spend)}</span>
+              </Row>
+              {logs.map((log) => (
+                <Row
+                  key={log.id}
+                  title={log.model}
+                  description={[...(log.key_name ? [log.key_name] : []), ago(log.created_at), t("settings.tokensInOut", { input: tokens(log.prompt_tokens), output: tokens(log.completion_tokens) })].join(" · ")}
+                >
+                  <span className="settings-credits-amount">{money(log.amount)}</span>
+                </Row>
+              ))}
+              {hasMore ? (
+                <div className="settings-credits-more">
+                  <Button size="sm" variant="ghost" disabled={loadingMore} icon={loadingMore ? <Spinner size="sm" /> : undefined} onClick={() => void loadUsage(page + 1)}>
+                    {t("settings.account.loadMore")}
+                  </Button>
+                </div>
+              ) : null}
+            </>
           ) : null}
         </Group>
       ) : null}

@@ -76,6 +76,8 @@ interface AccountPlan {
   duration_unit?: string;
   duration_value?: number;
   quota?: number;
+  /** compat: since 0.0.0-beta.6, remove from 0.0.0-beta.8 and 2027-01-11. Older production cloud exposes `monthly_credits` instead of `quota`. */
+  monthly_credits?: number;
   models?: { id: string; multiplier: number }[];
   available: boolean;
 }
@@ -87,16 +89,20 @@ export interface AccountSubscription {
     plan_key: string;
     plan_name: string;
     price?: number;
+    /** compat: since 0.0.0-beta.6, remove from 0.0.0-beta.8 and 2027-01-11. Older production cloud exposes `monthly_credits` instead of `price`. */
+    monthly_credits?: number;
     duration_unit?: string;
     duration_value?: number;
     status: string;
     renews_at?: string;
     cancel_at_period_end: boolean;
-    managed_by: "stripe" | "admin";
+    managed_by?: "stripe" | "admin";
   } | null;
   payment_issue?: { status: "past_due" | "unpaid" | "incomplete"; plan_key: string; plan_name: string } | null;
   activation?: { plan_key: string; plan_name: string; since?: string } | null;
-  quota: { total: number; used: number; resets_at?: string } | null;
+  quota?: { total: number; used: number; resets_at?: string } | null;
+  /** compat: since 0.0.0-beta.6, remove from 0.0.0-beta.8 and 2027-01-11. Older production cloud exposes `wallet_credits` instead of `quota`. */
+  wallet_credits?: number;
   dashboard_url?: string;
 }
 
@@ -266,6 +272,7 @@ export class Gateway {
   #trading: Promise<Credential> | undefined;
   #models: { at: number; for: string; models: RelayModel[] } | undefined;
   #listing: Promise<RelayModel[]> | undefined;
+  #readingSubscription: { for: string; promise: Promise<AccountSubscription> } | undefined;
   #dashboardUrl: string | undefined;
 
   constructor(options: { home: string; config: Config; account: AccountAccess; token: string; fetch?: typeof fetch }) {
@@ -415,7 +422,20 @@ export class Gateway {
 
   /** Fetches the signed-in account's subscription status from `GET /api/billing/subscription`. */
   async subscription(signal?: AbortSignal): Promise<AccountSubscription> {
-    const response = await this.cloud("/api/billing/subscription", {}, signal);
+    const { cloud, user } = this.#signedIn();
+    const key = `${cloud}\0${user}`;
+    if (this.#readingSubscription?.for !== key) {
+      // Share one in-flight lookup across concurrent callers (`account_subscription` + `account_usage`), decoupled from one caller's abort.
+      const promise = this.#fetchSubscription().finally(() => {
+        if (this.#readingSubscription?.promise === promise) this.#readingSubscription = undefined;
+      });
+      this.#readingSubscription = { for: key, promise };
+    }
+    return withAbort(this.#readingSubscription.promise, signal);
+  }
+
+  async #fetchSubscription(): Promise<AccountSubscription> {
+    const response = await this.cloud("/api/billing/subscription", {}, AbortSignal.timeout(CREDENTIAL_TIMEOUT_MS));
     const body = (await response.json().catch(() => undefined)) as { data?: AccountSubscription; error?: { message?: string } | string; message?: string } | undefined;
     if (response.status === 401) throw new EngineError("auth_required", "OhMyGame's cloud didn't take the sign-in.", { next: "omg account login" });
     if (response.status === 404) throw new EngineError("not_found", "This OhMyGame cloud does not expose subscription status.");
@@ -478,6 +498,7 @@ export class Gateway {
   forget(): void {
     this.#credential = undefined;
     this.#models = undefined;
+    this.#readingSubscription = undefined;
     this.#dashboardUrl = undefined;
     this.#secret.delete();
     rmSync(path.join(this.#home, RELAY_MODELS_FILE), { force: true });
@@ -641,6 +662,8 @@ function describeSubscription(subscription: AccountSubscription, dashboardUrl: s
     if (quota) {
       const remaining = Math.max(quota.total - quota.used, 0);
       parts.push(`${money(remaining)} of ${money(quota.total)} left`);
+    } else if (typeof subscription.wallet_credits === "number") {
+      parts.push(`${money(subscription.wallet_credits)} left`);
     }
     const when = formatIsoDate(current.renews_at ?? quota?.resets_at);
     if (when) parts.push(current.managed_by === "admin" || current.cancel_at_period_end ? `ends ${when}` : `renews ${when}`);
@@ -717,7 +740,8 @@ export function gatewayEntries(gateway: Gateway, engineUrl: () => string, option
         const lines = plans.length
           ? [
               ...plans.map((plan) => {
-                const quota = plan.quota ? ` · ${money(plan.quota)}/mo included` : "";
+                const quotaAmount = plan.quota ?? plan.monthly_credits;
+                const quota = quotaAmount ? ` · ${money(quotaAmount)}/mo included` : "";
                 const count = plan.models?.length ? ` · ${plan.models.length} models` : "";
                 const status = plan.available ? "" : " (unavailable)";
                 return `  ${plan.key}  ${plan.name}  ${money(plan.price)}/${plan.duration_unit ?? "month"}${quota}${count}${status}`;
@@ -789,7 +813,7 @@ export function gatewayEntries(gateway: Gateway, engineUrl: () => string, option
         const subscriptionPromise =
           page === 1
             ? // compat: since 0.0.0-beta.6, remove from 0.0.0-beta.8 and 2027-01-11. Older production cloud before /api/billing/subscription existed returns 404.
-              gateway.subscription(AbortSignal.any([context.signal, AbortSignal.timeout(8000)])).catch(() => undefined)
+              gateway.subscription(AbortSignal.any([context.signal, AbortSignal.timeout(15_000)])).catch(() => undefined)
             : Promise.resolve(undefined);
         const quotasPromise =
           page === 1

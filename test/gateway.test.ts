@@ -282,7 +282,12 @@ describe("the account's subscription and usage", () => {
     const portal = await client().run("account_billing", { browser: false });
     expect(portal.data).toEqual({ url: "https://billing.stripe.com/p/session/bps_test_123", opened: false });
 
-    const usage = await client().run("account_usage", {});
+    // Concurrent `account_subscription` and `account_usage` share one upstream `/api/billing/subscription` request.
+    const hitsBefore = cloud.subscriptionReads;
+    cloud.subscriptionDelayMs = 40;
+    const [, usage] = await Promise.all([client().run("account_subscription", {}), client().run("account_usage", {})]);
+    cloud.subscriptionDelayMs = 0;
+    expect(cloud.subscriptionReads - hitsBefore).toBe(1);
     expect(usage.text).toBe(
       [
         "Plus · $25.50 of $30.00 left · renews 2027-01-05. Manage at https://account-staging.ohmygame.ai/billing.",
