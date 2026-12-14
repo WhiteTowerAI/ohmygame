@@ -39,19 +39,31 @@ struct Shown {
 /// Each view's, by its label.
 static SHOWING: Mutex<Option<HashMap<String, Shown>>> = Mutex::new(None);
 
-/// The bridge's way to the page (packages/engine/src/preview/bridge.ts): a recording's piece goes as base64.
+/// The bridge's way to the page (packages/engine/src/preview/bridge.ts): a recording's piece goes as base64,
+/// serialized in order so `record-stopped` never overtakes an in-flight `record-data` chunk.
 const HOST: &str = r#"(() => {
   const send = (message) => window.__TAURI_INTERNALS__.invoke("game_tell", { message }).catch(() => {});
+  let queue = Promise.resolve();
   window.__omgHost = {
     post(message) {
-      if (!(message && message.data instanceof Blob)) return send(message);
-      const blob = message.data;
-      blob.arrayBuffer().then((buffer) => {
-        const bytes = new Uint8Array(buffer);
-        let text = "";
-        for (let at = 0; at < bytes.length; at += 32768) text += String.fromCharCode(...bytes.subarray(at, at + 32768));
-        send({ ...message, data: { base64: btoa(text), type: blob.type } });
-      });
+      if (message && message.data instanceof Blob) {
+        const blob = message.data;
+        queue = queue
+          .then(() => blob.arrayBuffer())
+          .then((buffer) => {
+            const bytes = new Uint8Array(buffer);
+            let text = "";
+            for (let at = 0; at < bytes.length; at += 32768) text += String.fromCharCode(...bytes.subarray(at, at + 32768));
+            return send({ ...message, data: { base64: btoa(text), type: blob.type } });
+          })
+          .catch(() => {});
+        return;
+      }
+      if (message && (message.ohmygame === "record-stopped" || message.ohmygame === "record-failed")) {
+        queue = queue.then(() => send(message)).catch(() => {});
+        return;
+      }
+      send(message);
     },
   };
 })();"#;
@@ -187,16 +199,53 @@ pub fn smoke_tray(page: Webview, address: Url) -> Result<(), String> {
     game_remove(page)
 }
 
-/// Where a game's page may go: its frames anywhere on the web, as in a browser's tab; the page itself stays on its
-/// game's site (`home`), and another site opens in the browser, as in OhMyGame's Electron app. A popup (no `home`)
-/// goes anywhere, a sign-in's from site to site. Another kind of address (`mailto:`, an app's link) is the system's.
+fn is_loopback_or_unspecified(url: &Url) -> bool {
+    if crate::loopback(url) {
+        return true;
+    }
+    let Some(host) = url.host_str() else {
+        return true;
+    };
+    let bare = host.trim_matches(['[', ']']);
+    if bare.eq_ignore_ascii_case("localhost") || bare.to_ascii_lowercase().ends_with(".localhost") {
+        return true;
+    }
+    bare.parse::<std::net::IpAddr>().is_ok_and(|ip| ip.is_loopback() || ip.is_unspecified())
+}
+
+fn is_engine_origin(url: &Url) -> bool {
+    crate::ENGINE_ORIGIN
+        .lock()
+        .ok()
+        .and_then(|guard| guard.clone())
+        .is_some_and(|engine| crate::same_origin(url, &engine))
+}
+
+/// Only non-loopback HTTPS URLs (never the engine's own origin) may stay inside an in-app sign-in popup.
+fn allow_in_app_popup(url: &Url) -> bool {
+    url.scheme() == "https" && !is_loopback_or_unspecified(url) && !is_engine_origin(url)
+}
+
+/// Blank-then-navigate sign-in popups (`window.open("", ...)` -> `popup.location = "https://..."`) may open on
+/// `about:blank`; any subsequent `http`/`https` navigation is still checked by `navigates(url, None)`.
+fn allow_new_window_popup(url: &Url) -> bool {
+    url.as_str() == "about:blank" || allow_in_app_popup(url)
+}
+
+/// Where a game's page may go: its frames anywhere on the web (except the engine's own origin), as in a browser's tab;
+/// the page itself stays on its game's site (`home`), and another site opens in the browser, as in OhMyGame's Electron
+/// app. A popup (no `home`) stays on non-loopback HTTPS sign-in sites only. Another kind of address (`mailto:`, an app's
+/// link) is the system's.
 pub fn navigates(url: &Url, home: Option<&Url>) -> bool {
     let stays = match url.scheme() {
         "about" | "blob" | "data" => true,
-        "http" | "https" => !crate::webkit::main_frame() || home.is_none_or(|home| crate::same_origin(url, home)),
+        "http" | "https" => match home {
+            Some(home) => crate::same_origin(url, home) || (!crate::webkit::main_frame() && !is_engine_origin(url)),
+            None => allow_in_app_popup(url),
+        },
         _ => false,
     };
-    if !stays {
+    if !stays && !is_engine_origin(url) {
         crate::open_in_browser(url);
     }
     stays
@@ -210,23 +259,29 @@ fn home(label: &str) -> Option<Url> {
 static POPUPS: AtomicU32 = AtomicU32::new(0);
 
 /// A window a game's page opens: one it gives a size (`window.open(url, name, "width=…")`, as a sign-in's popup)
-/// opens in the shell, keeps its opener (the popup posts back to the game) and closes when its page asks; any other
-/// (a link's new tab) opens in the browser. The popup can do no more than its opener (capabilities/game.json).
+/// opens in the shell only for non-loopback HTTPS sign-in URLs (never the engine origin), keeps its opener (the popup
+/// posts back to the game), closes when its page asks, and cannot spawn nested popups; any other external link opens in
+/// the browser. The popup can do no more than its opener (capabilities/game.json).
 pub fn new_window<R: Runtime>(app: &AppHandle<R>, url: Url, features: NewWindowFeatures) -> NewWindowResponse<R> {
-    // A popup may start blank (`window.open("", …)`) and be sent to its address once the game knows it.
-    if features.size().is_none() || !matches!(url.scheme(), "http" | "https" | "about") {
-        crate::open_in_browser(&url);
+    if features.size().is_none() || !allow_new_window_popup(&url) {
+        if !is_engine_origin(&url) {
+            crate::open_in_browser(&url);
+        }
         return NewWindowResponse::Deny;
     }
     let label = format!("popup-{}", POPUPS.fetch_add(1, Ordering::Relaxed));
-    let opener = app.clone();
     // Made blank: WebKit and WebView2 load the address into it themselves (WebView2 refuses one already loading).
     let blank = Url::parse("about:blank").expect("about:blank is an address");
     let built = WebviewWindowBuilder::new(app, label, WebviewUrl::External(blank))
         .window_features(features)
         .title("OhMyGame")
         .on_navigation(|url| navigates(url, None))
-        .on_new_window(move |url, features| new_window(&opener, url, features))
+        .on_new_window(|url, _features| {
+            if !is_engine_origin(&url) {
+                crate::open_in_browser(&url);
+            }
+            NewWindowResponse::Deny
+        })
         .build();
     match built {
         Ok(window) => {
@@ -279,9 +334,9 @@ pub fn game_remove(webview: Webview) -> Result<(), String> {
 /// Takes `label`'s view away, if there is one.
 pub fn remove(app: &tauri::AppHandle, label: &str) {
     showing(|map| map.remove(label));
+    #[cfg(target_os = "macos")]
+    mac::forget_label(label);
     if let Some(view) = app.get_webview(label) {
-        #[cfg(target_os = "macos")]
-        mac::forget(&view);
         let _ = view.close();
     }
 }
@@ -332,10 +387,21 @@ fn left(app: &tauri::AppHandle, each: Filling, leave: bool) {
     }
 }
 
-/// The window left full screen (its own control, the View menu): the page stops filling it.
+/// Tracks fullscreen exit and cleans up view/fullscreen state when a window is destroyed.
 pub fn window_event(window: &tauri::Window, event: &tauri::WindowEvent) {
-    if !matches!(event, tauri::WindowEvent::Resized(_)) {
-        return;
+    match event {
+        tauri::WindowEvent::Destroyed => {
+            let label = format!("{GAME}{}", window.label());
+            showing(|map| map.remove(&label));
+            #[cfg(target_os = "macos")]
+            mac::forget_label(&label);
+            filling(|each| {
+                let _ = each.take_if(|filling| filling.window == window.label());
+            });
+            return;
+        }
+        tauri::WindowEvent::Resized(_) => {}
+        _ => return,
     }
     let fullscreen = window.is_fullscreen().unwrap_or(false);
     let ended = filling(|each| match each {
@@ -350,10 +416,28 @@ pub fn window_event(window: &tauri::Window, event: &tauri::WindowEvent) {
     }
 }
 
-/// Escape ends the game's full screen before the game sees the key, as in a browser; `false` when there is none.
+/// Escape ends the game's full screen before the game sees the key, as in a browser; `false` when there is none,
+/// when Escape belongs to another window, or while Pointer Lock is active (so Escape releases Pointer Lock first).
 #[cfg(target_os = "macos")]
-fn escape(app: &tauri::AppHandle) -> bool {
-    let Some(each) = filling(Option::take) else { return false };
+fn escape(app: &tauri::AppHandle, event_window: *mut std::ffi::c_void) -> bool {
+    let Some(window_label) = filling(|each| each.as_ref().map(|filling| filling.window.clone())) else {
+        return false;
+    };
+    if !event_window.is_null() {
+        if let Some(window) = app.get_window(&window_label) {
+            if let Ok(ns_window) = window.ns_window() {
+                if ns_window != event_window {
+                    return false;
+                }
+            }
+        }
+    }
+    if mac::pointer_locked(&window_label) {
+        return false;
+    }
+    let Some(each) = filling(|each| each.take_if(|filling| filling.window == window_label)) else {
+        return false;
+    };
     left(app, each, true);
     true
 }
@@ -410,7 +494,7 @@ pub async fn game_capture(webview: Webview) -> Result<Response, String> {
 
 #[cfg(target_os = "macos")]
 mod mac {
-    use std::collections::HashSet;
+    use std::collections::HashMap;
     use std::ffi::{c_char, c_void};
     use std::sync::mpsc::Sender;
     use std::sync::Mutex;
@@ -421,39 +505,63 @@ mod mac {
     use objc2::{class, msg_send, sel, MainThreadMarker};
     use objc2_web_kit::WKWebViewConfiguration;
 
-    /// Every key pressed in the app passes here first; Escape, while a game fills the window, ends that instead.
+    /// Every key pressed in the app passes here first; Escape, while a game fills the window (and is not holding
+    /// Pointer Lock), ends fullscreen instead.
     pub fn watch_escape(app: tauri::AppHandle) {
         const ESCAPE: u16 = 53;
         // NSEventMaskKeyDown
         const KEY_DOWN: u64 = 1 << 10;
+        // NSEventModifierFlagControl | NSEventModifierFlagOption | NSEventModifierFlagCommand
+        const MODIFIERS: usize = (1 << 18) | (1 << 19) | (1 << 20);
         let handler = RcBlock::new(move |event: *mut AnyObject| -> *mut AnyObject {
             let key: u16 = unsafe { msg_send![event, keyCode] };
-            if key == ESCAPE && super::escape(&app) {
-                std::ptr::null_mut()
-            } else {
-                event
+            let flags: usize = unsafe { msg_send![event, modifierFlags] };
+            if key == ESCAPE && (flags & MODIFIERS) == 0 {
+                let event_window: *mut AnyObject = unsafe { msg_send![event, window] };
+                if super::escape(&app, event_window.cast()) {
+                    return std::ptr::null_mut();
+                }
             }
+            event
         });
         unsafe {
             let _: *mut AnyObject = msg_send![class!(NSEvent), addLocalMonitorForEventsMatchingMask: KEY_DOWN, handler: &*handler];
         }
     }
 
-    /// The game views' WKWebViews, for the pointer (`keep_pointer`).
-    static VIEWS: Mutex<Option<HashSet<usize>>> = Mutex::new(None);
+    /// The game views' WKWebViews keyed by label, for the pointer (`keep_pointer`) and Pointer Lock tracking.
+    static VIEWS: Mutex<Option<HashMap<String, usize>>> = Mutex::new(None);
 
     pub fn remember(view: &tauri::Webview) {
-        let _ = view.with_webview(|platform| {
-            VIEWS.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).get_or_insert_with(HashSet::new).insert(platform.inner() as usize);
+        let label = view.label().to_owned();
+        let _ = view.with_webview(move |platform| {
+            VIEWS
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .get_or_insert_with(HashMap::new)
+                .insert(label, platform.inner() as usize);
         });
     }
 
-    pub fn forget(view: &tauri::Webview) {
-        let _ = view.with_webview(|platform| {
-            if let Some(views) = VIEWS.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).as_mut() {
-                views.remove(&(platform.inner() as usize));
-            }
-        });
+    pub fn forget_label(label: &str) {
+        let removed = VIEWS
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .as_mut()
+            .and_then(|views| views.remove(label));
+        if let Some(ptr) = removed {
+            crate::webkit::clear_pointer_lock(ptr);
+        }
+    }
+
+    pub fn pointer_locked(window_label: &str) -> bool {
+        let label = format!("{}{window_label}", super::GAME);
+        let ptr = VIEWS
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .as_ref()
+            .and_then(|views| views.get(&label).copied());
+        ptr.is_some_and(crate::webkit::is_pointer_locked)
     }
 
     /// Makes the view see-through, or not, keeping it drawn (WebKit stops drawing a hidden view).
@@ -597,7 +705,7 @@ mod mac {
             let mut responder: *mut AnyObject = msg_send![window, firstResponder];
             let view_class = class!(NSView);
             while !responder.is_null() {
-                if views.contains(&(responder as usize)) {
+                if views.values().any(|ptr| *ptr == responder as usize) {
                     return true;
                 }
                 let is_view: bool = msg_send![responder, isKindOfClass: view_class];
@@ -621,4 +729,33 @@ pub fn keep_pointer() {
 pub fn configure_window(_window: &tauri::WebviewWindow) {
     #[cfg(target_os = "macos")]
     mac::configure_window(_window);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn popup_boundary_allows_only_non_loopback_https() {
+        let mut guard = crate::ENGINE_ORIGIN.lock().unwrap_or_else(|p| p.into_inner());
+        let previous = guard.replace(Url::parse("http://127.0.0.1:41234/").unwrap());
+        drop(guard);
+
+        assert!(allow_in_app_popup(&Url::parse("https://accounts.example.com/authorize").unwrap()));
+        assert!(!allow_in_app_popup(&Url::parse("http://accounts.example.com/authorize").unwrap()));
+        assert!(!allow_in_app_popup(&Url::parse("https://localhost:8443/sign-in").unwrap()));
+        assert!(!allow_in_app_popup(&Url::parse("https://127.0.0.1:8443/sign-in").unwrap()));
+        assert!(!allow_in_app_popup(&Url::parse("https://[::1]:8443/sign-in").unwrap()));
+        assert!(!allow_in_app_popup(&Url::parse("https://0.0.0.0:8443/sign-in").unwrap()));
+        assert!(!allow_in_app_popup(&Url::parse("http://127.0.0.1:41234/v1/health").unwrap()));
+        assert!(!allow_in_app_popup(&Url::parse("about:blank").unwrap()));
+        assert!(allow_new_window_popup(&Url::parse("about:blank").unwrap()));
+        assert!(!allow_new_window_popup(&Url::parse("about:srcdoc").unwrap()));
+        assert!(!allow_new_window_popup(&Url::parse("http://127.0.0.1:41234/v1/health").unwrap()));
+        assert!(is_engine_origin(&Url::parse("http://127.0.0.1:41234/p/demo").unwrap()));
+        assert!(!is_engine_origin(&Url::parse("http://localhost:41234/").unwrap()));
+
+        let mut guard = crate::ENGINE_ORIGIN.lock().unwrap_or_else(|p| p.into_inner());
+        *guard = previous;
+    }
 }

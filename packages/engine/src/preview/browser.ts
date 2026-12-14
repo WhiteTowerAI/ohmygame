@@ -6,6 +6,7 @@ import os from "node:os";
 import path from "node:path";
 import { chromium, webkit, type Browser, type BrowserContext } from "playwright-core";
 import { EngineError } from "../core/errors.ts";
+import { bypassInUse, proxyInUse } from "../core/network.ts";
 
 export type PlayEngine = "chromium" | "webkit";
 
@@ -93,21 +94,117 @@ const couldNotStart = (where: string, next = BROWSER_HELP) => (cause: unknown) =
   throw new EngineError("unavailable", `Could not start the browser at ${where}: ${cause instanceof Error ? cause.message.split("\n")[0] : String(cause)}`, { next });
 };
 
+export interface PlaywrightProxy {
+  server: string;
+  bypass: string;
+  username?: string;
+  password?: string;
+}
+
+const LOOPBACK_BYPASS = ["localhost", "127.0.0.1", "::1", "[::1]"] as const;
+
+/** Translates OhMyGame's `network.proxy` and `network.bypass` into Playwright's proxy option, keeping loopback direct. */
+export function playwrightProxy(value: string | undefined = proxyInUse(), bypassEntries: readonly string[] = bypassInUse()): PlaywrightProxy | undefined {
+  if (!value) return undefined;
+  let url: URL;
+  try {
+    url = new URL(value);
+  } catch {
+    return undefined;
+  }
+  const bypass = [...new Set([...LOOPBACK_BYPASS, ...bypassEntries])].join(",");
+  const decode = (part: string) => {
+    try {
+      return decodeURIComponent(part);
+    } catch {
+      return part;
+    }
+  };
+  const username = url.username ? decode(url.username) : undefined;
+  const password = url.password ? decode(url.password) : undefined;
+  return {
+    server: `${url.protocol}//${url.host}`,
+    bypass,
+    ...(username ? { username } : {}),
+    ...(password ? { password } : {}),
+  };
+}
+
+/** Races `promise` against a timer so a hung browser call cannot stall the engine indefinitely. */
+export function withTimeout<T>(promise: Promise<T>, ms: number, label = "operation"): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timeout = new Promise<never>((_resolve, reject) => {
+    timer = setTimeout(() => reject(new Error(`${label} timed out after ${ms} ms`)), ms);
+    timer.unref();
+  });
+  return Promise.race([promise, timeout]).finally(() => clearTimeout(timer));
+}
+
+type BrowserInternal = Browser & {
+  process?: () => { pid?: number; kill?: (signal?: NodeJS.Signals) => boolean } | null;
+  _connection?: {
+    toImpl?: (target: unknown) => {
+      options?: {
+        browserProcess?: {
+          process?: { pid?: number; kill?: (signal?: NodeJS.Signals) => boolean };
+          kill?: () => Promise<void>;
+        };
+      };
+    } | undefined;
+  };
+};
+
+/** Closes a Playwright browser with a bounded timeout and SIGKILL fallback if the process hangs. */
+export async function closeBrowser(browser: Browser, timeoutMs = 5_000): Promise<void> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const hung = await Promise.race([
+    browser.close().then(
+      () => false,
+      () => false,
+    ),
+    new Promise<boolean>((resolve) => {
+      timer = setTimeout(() => resolve(true), timeoutMs);
+      timer.unref();
+    }),
+  ]);
+  clearTimeout(timer);
+  if (!hung) return;
+  const internal = browser as BrowserInternal;
+  const browserProcess = internal._connection?.toImpl?.(browser)?.options?.browserProcess;
+  const proc = internal.process?.() ?? browserProcess?.process;
+  if (proc?.pid) {
+    try {
+      process.kill(proc.pid, "SIGKILL");
+    } catch {
+      try {
+        proc.kill?.("SIGKILL");
+      } catch {}
+    }
+  } else {
+    try {
+      proc?.kill?.("SIGKILL");
+    } catch {}
+  }
+  if (browserProcess?.kill) await withTimeout(browserProcess.kill(), 2_000, "killing browser process").catch(() => {});
+}
+
 /** Starts the headless browser playtests use; fails as unavailable with how to get one. */
 export async function launchBrowser(engine: PlayEngine = "chromium"): Promise<Browser> {
+  const proxy = playwrightProxy();
   if (engine === "webkit") {
     const executablePath = findWebKit();
     if (!executablePath) throw new EngineError("unavailable", `Playwright's WebKit isn't installed for playtesting. ${WEBKIT_HELP}`, { next: WEBKIT_INSTALL });
     if (!existsSync(executablePath))
       throw new EngineError("unavailable", `OMG_WEBKIT is ${executablePath}, which isn't there.`, { next: "Point OMG_WEBKIT at Playwright's WebKit, or unset it." });
-    return webkit.launch({ executablePath, headless: true }).catch(couldNotStart(executablePath, WEBKIT_INSTALL));
+    return webkit.launch({ executablePath, headless: true, ...(proxy ? { proxy } : {}) }).catch(couldNotStart(executablePath, WEBKIT_INSTALL));
   }
   const executablePath = needBrowser("playtesting");
-  return chromium.launch({ executablePath, headless: true, args: ["--autoplay-policy=no-user-gesture-required", "--mute-audio", ...GPU_ARGS] }).catch(couldNotStart(executablePath));
+  return chromium.launch({ executablePath, headless: true, ...(proxy ? { proxy } : {}), args: ["--autoplay-policy=no-user-gesture-required", "--mute-audio", ...GPU_ARGS] }).catch(couldNotStart(executablePath));
 }
 
 /** Starts the browser the Browser panel shows and agents browse with, keeping its sign-ins and cookies in `profile`. */
 export async function launchProfile(profile: string, viewport: { width: number; height: number }): Promise<BrowserContext> {
   const executablePath = needBrowser("browsing");
-  return chromium.launchPersistentContext(profile, { executablePath, headless: true, viewport, acceptDownloads: true, args: GPU_ARGS }).catch(couldNotStart(executablePath));
+  const proxy = playwrightProxy();
+  return chromium.launchPersistentContext(profile, { executablePath, headless: true, viewport, acceptDownloads: true, ...(proxy ? { proxy } : {}), args: GPU_ARGS }).catch(couldNotStart(executablePath));
 }

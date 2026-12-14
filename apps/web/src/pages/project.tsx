@@ -288,22 +288,29 @@ function Workspace({ project, projects, paid }: { project: ProjectInfo; projects
   // wrong shows in the game panel, where the game would be.
   const [previewError, setPreviewError] = useState<string>();
   const [reloads, setReloads] = useState(0);
-  const loadPreview = useCallback(
-    () =>
-      client.run("preview", {}).then(
-        (result) => {
-          const { url, lanUrl, page, kind } = result.data as { url: string; lanUrl?: string; page?: boolean; kind?: "taptap-maker" };
-          setNoPage(page === false && (kind ?? "empty"));
-          // A paired phone can't reach this computer's localhost.
-          setPreview(isLocal() ? url : (lanUrl ?? url));
-          setPreviewLan(lanUrl);
-          setPreviewError(undefined);
-          setReloads((count) => count + 1);
-        },
-        (cause: unknown) => setPreviewError(cause instanceof Error ? cause.message : String(cause)),
-      ),
-    [client],
-  );
+  const previewSeq = useRef(0);
+  useEffect(() => () => {
+    previewSeq.current++;
+  }, []);
+  const loadPreview = useCallback(() => {
+    const seq = ++previewSeq.current;
+    return client.run("preview", {}).then(
+      (result) => {
+        if (seq !== previewSeq.current) return;
+        const { url, lanUrl, page, kind } = result.data as { url: string; lanUrl?: string; page?: boolean; kind?: "taptap-maker" };
+        setNoPage(page === false && (kind ?? "empty"));
+        // A paired phone can't reach this computer's localhost.
+        setPreview(isLocal() ? url : (lanUrl ?? url));
+        setPreviewLan(lanUrl);
+        setPreviewError(undefined);
+        setReloads((count) => count + 1);
+      },
+      (cause: unknown) => {
+        if (seq !== previewSeq.current) return;
+        setPreviewError(cause instanceof Error ? cause.message : String(cause));
+      },
+    );
+  }, [client]);
   // A plugin project (its ohmygame.json names the plugin's folder) opens on its first declared page or Plugin panel.
   const [pluginProject, setPluginProject] = useState(kind === "plugin" || Boolean(project.plugin));
   const ownPluginState = useProjectPlugin(client, project.root, project.pluginInfo?.name);

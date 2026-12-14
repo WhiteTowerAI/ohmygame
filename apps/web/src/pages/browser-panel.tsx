@@ -5,7 +5,7 @@ import type { EngineClient } from "@omg/client";
 import type { BrowserChangedEvent } from "@omg/protocol";
 import { type KeyboardEvent, type PointerEvent, useEffect, useRef, useState } from "react";
 import { copyText } from "../clipboard.ts";
-import { onEvents } from "../engine.ts";
+import { onEvents, onResync } from "../engine.ts";
 import { GameIcon } from "../game-icon.tsx";
 import { t } from "../i18n.ts";
 import { isComposing } from "../keys.ts";
@@ -24,6 +24,8 @@ export function BrowserPanel({ root, client }: { root: string; client: EngineCli
   const [editing, setEditing] = useState(false);
   const [opening, setOpening] = useState(false);
   const [size, setSize] = useState<{ width: number; height: number }>();
+  const [streamKey, setStreamKey] = useState(0);
+  const retryTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const view = useRef<HTMLDivElement>(null);
   const frame = useRef<HTMLImageElement>(null);
   const typing = useRef<HTMLTextAreaElement>(null);
@@ -38,20 +40,47 @@ export function BrowserPanel({ root, client }: { root: string; client: EngineCli
 
   useEffect(() => {
     let alive = true;
-    void client.run("browser_state").then(
-      (result) => alive && setState(result.data as State),
-      () => {},
-    );
+    const loadState = () =>
+      void client.run("browser_state").then(
+        (result) => alive && setState(result.data as State),
+        () => {},
+      );
+    loadState();
     const stop = onEvents((event) => {
       if (event.type !== "browser.changed") return;
       const { project, ...changed } = event.data as BrowserChangedEvent;
       if (project === root) setState(changed);
     });
+    const stopResync = onResync(() => {
+      loadState();
+      clearTimeout(retryTimer.current);
+      retryTimer.current = undefined;
+      setStreamKey((count) => count + 1);
+    });
     return () => {
       alive = false;
+      clearTimeout(retryTimer.current);
+      retryTimer.current = undefined;
       stop();
+      stopResync();
     };
   }, [client, root]);
+  useEffect(() => {
+    if (state.open) return;
+    clearTimeout(retryTimer.current);
+    retryTimer.current = undefined;
+  }, [state.open]);
+  const scheduleReconnect = () => {
+    if (!state.open || retryTimer.current !== undefined) return;
+    retryTimer.current = setTimeout(() => {
+      retryTimer.current = undefined;
+      setStreamKey((count) => count + 1);
+    }, 1000);
+  };
+  const clearReconnect = () => {
+    clearTimeout(retryTimer.current);
+    retryTimer.current = undefined;
+  };
   const url = state.url && state.url !== "about:blank" ? state.url : undefined;
   useEffect(() => {
     if (!editing) setAddress(url ?? "");
@@ -253,7 +282,15 @@ export function BrowserPanel({ root, client }: { root: string; client: EngineCli
       >
         {state.open && size ? (
           <>
-            <img ref={frame} className="browser-frame" src={`/v1/browser-frames?${new URLSearchParams({ project: root })}`} alt={state.title ?? ""} draggable={false} />
+            <img
+              ref={frame}
+              className="browser-frame"
+              src={`/v1/browser-frames?${new URLSearchParams({ project: root, s: String(streamKey) })}`}
+              alt={state.title ?? ""}
+              draggable={false}
+              onLoad={clearReconnect}
+              onError={scheduleReconnect}
+            />
             <textarea ref={typing} className="browser-typing" aria-label={t("browser.typeInPage")} onKeyDown={onKeyDown} onInput={(event) => !(event.nativeEvent as InputEvent).isComposing && onTyped()} onCompositionEnd={onTyped} />
           </>
         ) : !state.open ? (

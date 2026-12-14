@@ -4,7 +4,7 @@ import { mkdir, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import type { Page } from "playwright-core";
 import { EngineError } from "../core/errors.ts";
-import { launchBrowser, type PlayEngine } from "./browser.ts";
+import { closeBrowser, launchBrowser, type PlayEngine, withTimeout } from "./browser.ts";
 import { record } from "./record.ts";
 
 export const STEP_HELP =
@@ -14,6 +14,7 @@ export const PLAYERS_HELP =
 /** As many as OhMyGame's playtests had. */
 export const MAX_PLAYERS = 4;
 const MAX_STEP_WAIT_MS = 60_000;
+const READ_TIMEOUT_MS = 5_000;
 const KEEP_RUNS = 10;
 const REPORT = "report.json";
 const VIDEO = "recording.webm";
@@ -220,6 +221,7 @@ export async function play(options: PlayOptions): Promise<PlayReport> {
   const engine = options.engine ?? "chromium";
   if (players > 1 && options.record) throw new EngineError("invalid_input", "--record films one player; leave it out with --players.");
   if (engine === "webkit" && options.record) throw new EngineError("invalid_input", "--record uses Chromium; leave it out with --engine webkit.");
+  if (options.signal.aborted) throw new EngineError("cancelled", "Playtest cancelled");
   const runs = path.join(options.root, ".ohmygame", "playtest");
   const folder = path.join(runs, new Date().toISOString().replace(/[:.]/g, "-"));
   await mkdir(folder, { recursive: true });
@@ -235,7 +237,20 @@ export async function play(options: PlayOptions): Promise<PlayReport> {
     ...(players > 1 ? { players } : {}),
   };
   const browser = await launchBrowser(engine);
-  const abort = () => void browser.close();
+  let closingBrowser: Promise<void> | undefined;
+  const stopBrowser = () => (closingBrowser ??= closeBrowser(browser));
+  if (options.signal.aborted) {
+    await stopBrowser();
+    throw new EngineError("cancelled", "Playtest cancelled");
+  }
+  let disconnected = false;
+  browser.on("disconnected", () => {
+    if (!closingBrowser && !options.signal.aborted) {
+      disconnected = true;
+      if (report.errors.length < 50) report.errors.push("browser disconnected unexpectedly");
+    }
+  });
+  const abort = () => void stopBrowser();
   options.signal.addEventListener("abort", abort, { once: true });
   try {
     // With several players, the SDK's room client reports each page's room to the playtest (snapshot()).
@@ -253,6 +268,7 @@ export async function play(options: PlayOptions): Promise<PlayReport> {
       await page.addInitScript("window.__omgPlaytest = true");
       if (engine === "webkit" && player === 1) await page.addInitScript(WEBKIT_PROBE);
       page.on("pageerror", (error) => report.errors.length < 50 && report.errors.push(who + error.message));
+      page.on("crash", () => report.errors.length < 50 && report.errors.push(`${who}page crashed`));
       page.on("console", (message) => {
         // Already reported, with the path, under failed loads.
         if (message.text().startsWith("Failed to load resource")) return;
@@ -296,21 +312,23 @@ export async function play(options: PlayOptions): Promise<PlayReport> {
       }
     }
     for (let player = 1; player <= players; player++) await shot(player);
-    report.title = await pages[0]!.title();
+    report.title = await withTimeout(pages[0]!.title(), READ_TIMEOUT_MS, "reading page title").catch(() => "");
     const states = await Promise.all(
       pages.map((page, at) =>
-        page
-          .evaluate(() => {
+        withTimeout(
+          page.evaluate(() => {
             const hook = (globalThis as unknown as { __OHMYGAME_PLAYTEST__?: unknown }).__OHMYGAME_PLAYTEST__;
             // A function, an object with snapshot() (OhMyGame's playtest bridge, and the SDK's room client), or the state itself.
             const snapshot = typeof hook === "object" && hook !== null ? (hook as { snapshot?: unknown }).snapshot : undefined;
             const value = typeof hook === "function" ? (hook as () => unknown)() : typeof snapshot === "function" ? (snapshot as () => unknown).call(hook) : hook;
             return value === undefined ? undefined : JSON.parse(JSON.stringify(value));
-          })
-          .catch((cause: unknown) => {
-            report.errors.push(`${players > 1 ? `player ${at + 1}: ` : ""}__OHMYGAME_PLAYTEST__ could not be read: ${cause instanceof Error ? cause.message.split("\n")[0] : String(cause)}`);
-            return undefined;
           }),
+          READ_TIMEOUT_MS,
+          "reading __OHMYGAME_PLAYTEST__",
+        ).catch((cause: unknown) => {
+          report.errors.push(`${players > 1 ? `player ${at + 1}: ` : ""}__OHMYGAME_PLAYTEST__ could not be read: ${cause instanceof Error ? cause.message.split("\n")[0] : String(cause)}`);
+          return undefined;
+        }),
       ),
     );
     if (players > 1) {
@@ -334,10 +352,11 @@ export async function play(options: PlayOptions): Promise<PlayReport> {
   } catch (cause) {
     if (options.signal.aborted) throw new EngineError("cancelled", "Playtest cancelled");
     if (cause instanceof EngineError) throw cause;
+    if (disconnected) throw new EngineError("failed", "Playtest failed: browser disconnected unexpectedly");
     throw new EngineError("failed", `Playtest failed: ${cause instanceof Error ? cause.message.split("\n")[0] : String(cause)}`);
   } finally {
     options.signal.removeEventListener("abort", abort);
-    await browser.close().catch(() => {});
+    await stopBrowser();
   }
 }
 
@@ -352,9 +371,11 @@ interface RawDiagnostics {
 
 /** Reads the frame timing and WebKit compatibility signals collected by `WEBKIT_PROBE`. */
 async function readDiagnostics(page: Page): Promise<PlayDiagnostics | undefined> {
-  const raw = await page
-    .evaluate(() => (globalThis as unknown as { __omgDiagnostics?: { read(): RawDiagnostics } }).__omgDiagnostics?.read() ?? null)
-    .catch(() => null);
+  const raw = await withTimeout(
+    page.evaluate(() => (globalThis as unknown as { __omgDiagnostics?: { read(): RawDiagnostics } }).__omgDiagnostics?.read() ?? null),
+    READ_TIMEOUT_MS,
+    "reading diagnostics",
+  ).catch(() => null);
   if (!raw) return undefined;
   let fps = 0;
   if (raw.frames.length >= 2) {

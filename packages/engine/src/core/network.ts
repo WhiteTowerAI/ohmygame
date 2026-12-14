@@ -48,6 +48,9 @@ export function proxyProblem(value: string): string | undefined {
 /** The proxy the engine's requests go through now, if any. */
 export const proxyInUse = (): string | undefined => proxy;
 
+/** The hosts and suffixes that skip the proxy (in addition to loopback). */
+export const bypassInUse = (): readonly string[] => bypass;
+
 /** The address with its password hidden, for output. */
 export function shownProxy(value: string): string {
   try {

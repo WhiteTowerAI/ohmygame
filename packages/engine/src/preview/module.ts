@@ -108,7 +108,7 @@ export class Previews {
 
   async open(root: string, folder?: string, options: { bridge?: boolean } = {}): Promise<Preview> {
     this.#touch(root);
-    if (folder) this.#served.set(root, folder);
+    if (folder) this.#served.set(root, await realpath(folder).catch(() => folder));
     else this.#served.delete(root);
     if (options.bridge === false) this.#noBridge.add(root);
     else this.#noBridge.delete(root);
