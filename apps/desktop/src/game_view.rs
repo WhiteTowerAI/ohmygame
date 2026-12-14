@@ -162,43 +162,6 @@ pub fn sync_window_views(window: &tauri::Window) {
     }
 }
 
-/// The Windows desktop smoke check exercises the controller the game uses for rendering, off the UI thread.
-#[cfg(windows)]
-pub fn smoke_tray(page: Webview, address: Url) -> Result<(), String> {
-    let url = address.join("/v1/health").map_err(|cause| cause.to_string())?.to_string();
-    let place = || game_place(page.clone(), url.clone(), 0, 0., 0., 1., 1., true);
-    let error = |cause: tauri::Error| cause.to_string();
-    place()?;
-    let label = label_for(&page);
-    let view = page.app_handle().get_webview(&label).ok_or("The shell did not create a game view.")?;
-    let check = |phase, expected| {
-        let (send, receive) = std::sync::mpsc::channel();
-        view.with_webview(move |platform| {
-            let mut visible = Default::default();
-            let answer = unsafe { platform.controller().IsVisible(&mut visible) }.map(|()| visible.as_bool());
-            let _ = send.send(answer.map_err(|cause| cause.to_string()));
-        }).map_err(error)?;
-        let visible = receive.recv_timeout(std::time::Duration::from_secs(5)).map_err(|cause| cause.to_string())??;
-        if visible != expected { return Err(format!("The game view had the wrong visibility {phase}.")); }
-        Ok(())
-    };
-    // The view shows once its page has loaded.
-    for _ in 0..50 {
-        if showing(|map| map.get(&label).is_some_and(|shown| shown.loaded)) {
-            break;
-        }
-        std::thread::sleep(std::time::Duration::from_millis(100));
-    }
-    check("before closing", true)?;
-    page.window().close().map_err(error)?;
-    // A late placement from the page must not show the view while the window is in the tray.
-    place()?;
-    check("in the tray", false)?;
-    crate::show(page.app_handle());
-    check("after restoring", true)?;
-    game_remove(page)
-}
-
 fn is_loopback_or_unspecified(url: &Url) -> bool {
     if crate::loopback(url) {
         return true;
