@@ -4846,10 +4846,6 @@ body {
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
 }
-/* macOS WebKit disables CoreText stem darkening under antialiased, making light-mode CJK and UI text look thin. */
-[data-appearance="light"] body {
-  -webkit-font-smoothing: auto;
-}
 .desktop-macos,
 .desktop-macos body,
 .desktop-macos #root {
