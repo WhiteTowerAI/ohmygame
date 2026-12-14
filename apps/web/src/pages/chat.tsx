@@ -5,7 +5,8 @@ import { EngineCallError, type EngineClient } from "@omg/client";
 import type { AgentLimit, ChatAnswer, ChatQuestionAnswers, ChatChangedEvent, ChatCommand, ChatDeltaEvent, ChatItem, ChatItemEvent, ChatLater, ChatLaterEvent, ChatPermissionMode, ChatQueued, ChatQueueEvent, ChatStatus, ChatStatusEvent, ChatSummary, JobState } from "@omg/protocol";
 import { type ReactNode, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { navigate } from "../app.tsx";
-import { keepChoice, useChoice } from "../choices.ts";
+import { useChoiceValue } from "../choices.ts";
+import { keepPermissionChoice, readPermissionChoice } from "../preferences.ts";
 import { isHistoricalEvent, onEvents, onNewEvents } from "../engine.ts";
 import { type FileDiff } from "../diff-view.tsx";
 import { t, type Words, wordsIn } from "../i18n.ts";
@@ -125,9 +126,7 @@ export function useChat(client: EngineClient, root: string, { fresh = false, ini
   /** Plan mode, as OhMyGame's composer: on until turned off, for an agent that has one. */
   const [planning, setPlanning] = useState(false);
   const [defaultPermission, setDefaultPermission] = useState<ChatPermissionMode>("accept-edits");
-  const savedPermission = useChoice("ohmygame:chat-permission");
-  const rememberedPermission: ChatPermissionMode | undefined =
-    savedPermission === "ask" || savedPermission === "accept-edits" || savedPermission === "auto" || savedPermission === "bypass" ? savedPermission : undefined;
+  const rememberedPermission = useChoiceValue(readPermissionChoice);
   const fail = useCallback((cause: unknown) => setFailed(cause instanceof Error ? cause.message : String(cause)), []);
   const currentRef = useRef(current);
   currentRef.current = current;
@@ -485,7 +484,7 @@ export function useChat(client: EngineClient, root: string, { fresh = false, ini
   const permission: ChatPermissionMode = chat ? (chat.permission ?? (chat.auto ? "auto" : "accept-edits")) : (rememberedPermission ?? defaultPermission);
   const setPermission = (mode: ChatPermissionMode) => {
     setPlanning(false);
-    keepChoice("ohmygame:chat-permission", mode);
+    keepPermissionChoice(mode);
     if (!current) return;
     void client
       .run("chat_mode", { chat: current, mode })

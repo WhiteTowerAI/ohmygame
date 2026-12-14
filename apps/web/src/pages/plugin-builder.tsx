@@ -5,12 +5,12 @@
 import type { EntryDescriptor } from "@omg/protocol";
 import { Fragment, useCallback, useEffect, useRef, useState } from "react";
 import { copyText } from "../clipboard.ts";
-import { isLocal, listProjects, onNewEvents, pluginTitle, type projectClient } from "../engine.ts";
+import { isLocal, onNewEvents, pluginTitle, type projectClient } from "../engine.ts";
 import { t, type Words, wordsIn } from "../i18n.ts";
 import { CircleCheck, ExternalLink, Play, Plug, Spinner, Terminal, Upload, X } from "../icons.ts";
 import type { PagePlace } from "../plugin-pages.tsx";
 import { PluginTile } from "../plugin-tile.tsx";
-import { publishProjects } from "../shell.tsx";
+import { refreshProjects } from "../shell.tsx";
 import { Alert, Avatar, Button, Checkbox, Dialog, Empty, Field, Input, Loading, Select, Textarea, useConfirm } from "../ui/index.ts";
 import { PluginLogsDialog } from "./plugin-dialogs.tsx";
 import { AsksList, KeyField, keyNote, PluginOptions, PluginProcessesSection, TryProject, type Used, usedCommands, usesAi } from "./plugins.tsx";
@@ -85,7 +85,7 @@ export function useProjectPlugin(client: Client, root: string, initialName?: str
         setLastKnownName(found.name);
         const signature = `${found.name}\0${JSON.stringify(found.displayName ?? "")}\0${JSON.stringify(found.description)}\0${found.icon ?? ""}`;
         if (lastSignature.current !== undefined && lastSignature.current !== signature) {
-          void listProjects().then(publishProjects, () => {});
+          void refreshProjects();
         }
         lastSignature.current = signature;
       }

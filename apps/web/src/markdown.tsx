@@ -11,8 +11,6 @@ import { fileUrl } from "./engine.ts";
 import { projectFile } from "./paths.ts";
 import { ContextMenu } from "./ui/index.ts";
 
-export { projectFile };
-
 /** In a project: opens a web address in its Browser panel. */
 export const Browse = createContext<((url: string) => void) | undefined>(undefined);
 

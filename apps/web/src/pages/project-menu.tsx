@@ -5,7 +5,7 @@
 // own folder.
 import { type ReactNode, useEffect, useRef, useState } from "react";
 import { navigate } from "../app.tsx";
-import { engine, isLocal, listProjects, onNewEvents, type Project, projectClient, projectDisplayName } from "../engine.ts";
+import { engine, isLocal, onNewEvents, type Project, projectClient, projectDisplayName } from "../engine.ts";
 import { copyText } from "../clipboard.ts";
 import { t } from "../i18n.ts";
 import { isComposing } from "../keys.ts";
@@ -16,14 +16,13 @@ import { FileHistoryDialog } from "./file-history.tsx";
 import { intoProject, MediaPicker } from "./media-picker.tsx";
 import { useProjectPluginsPanel } from "./project-plugins-dialog.tsx";
 import { useProjectSkillsPanel } from "./project-skills-dialog.tsx";
-import { ProjectCover, projectPath, publishProjects, SYMBOL_ICONS } from "../shell.tsx";
+import { ProjectCover, projectPath, refreshProjects, SYMBOL_ICONS } from "../shell.tsx";
 import { PROJECT_SYMBOLS, PROJECT_TONES, projectSymbol, UNTITLED_PROJECT } from "@omg/protocol";
 import { Alert, Button, Checkbox, Dialog, Input, type MenuEntry, Select, Tabs, useConfirm, useToast } from "../ui/index.ts";
 import { ProviderMark } from "./model-picker.tsx";
 import { Group, Row } from "./settings.tsx";
 
 const failure = (cause: unknown) => (cause as { body?: { message?: string } }).body?.message ?? (cause instanceof Error ? cause.message : String(cause));
-const refresh = () => listProjects().then(publishProjects, () => {});
 /** The pictures `omg project icon` takes. */
 const ICON_FILE = /\.(png|jpe?g|webp|gif)$/i;
 
@@ -39,7 +38,7 @@ export async function forgetProjectWithConfirm(
   try {
     await engine.run("project_forget", { folder: project.root }, { yes: true });
     if (hereAt(project)) navigate(project.plugin ? "/plugins?tab=mine" : "/");
-    await refresh();
+    await refreshProjects();
     return true;
   } catch (cause) {
     toast({ title: t("projectMenu.forgetFailed"), description: failure(cause), tone: "danger" });
@@ -69,7 +68,7 @@ export function useProjectMenu(project: Project, open?: () => void): { menu: Men
           const nextTitle = `${[...project.title].slice(0, 60 - suffix.length).join("")}${suffix}`;
           await projectClient(made.root).run("project_title", { title: nextTitle }).catch(() => {});
         }
-        await refresh();
+        await refreshProjects();
         navigate(projectPath({ name: pathName(made.root) }));
         return;
       } catch (cause) {
@@ -237,7 +236,7 @@ function ProjectSettingsDialog({ project, initialTab, onClose }: { project: Proj
     setRenameError(undefined);
     try {
       await projectClient(project.root).run("project_title", { title: typed });
-      await refresh();
+      await refreshProjects();
       onClose();
     } catch (cause) {
       setRenameError(failure(cause));
@@ -249,7 +248,7 @@ function ProjectSettingsDialog({ project, initialTab, onClose }: { project: Proj
     setIconBusy(true);
     try {
       await projectClient(project.root).run("project_icon", input);
-      await refresh();
+      await refreshProjects();
     } catch (cause) {
       toast({ title: t("mediaPicker.iconFailed"), description: failure(cause), tone: "danger" });
     } finally {
@@ -262,7 +261,7 @@ function ProjectSettingsDialog({ project, initialTab, onClose }: { project: Proj
     try {
       const result = await projectClient(project.root).run("project_cover", input);
       setCoverFrom((result.data as { from?: "chosen" | "playtest" | "none" }).from);
-      await refresh();
+      await refreshProjects();
     } catch (cause) {
       toast({ title: t("mediaPicker.coverFailed"), description: failure(cause), tone: "danger" });
     } finally {
@@ -582,7 +581,7 @@ export function RenameProjectDialog({ project, onClose }: { project: Project; on
     setFailed(undefined);
     try {
       await projectClient(project.root).run("project_title", { title: typed });
-      await refresh();
+      await refreshProjects();
       onClose();
     } catch (cause) {
       setFailed(failure(cause));

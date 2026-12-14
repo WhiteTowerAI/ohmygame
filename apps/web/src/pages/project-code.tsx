@@ -26,7 +26,7 @@ import { ChangeCounts, DiffHunks, type FileDiff } from "../diff-view.tsx";
 import { DropdownMenu, Empty, IconButton, Loading, MenuAtPoint, useToast } from "../ui/index.ts";
 import { ModelView, viewable } from "./model-view.tsx";
 import { saveTrimmed, videoFile, VideoTrimmer } from "../video-trimmer.tsx";
-import { CodeMarkdownView, type DesignReference } from "./design.tsx";
+import { CodeMarkdownView, type DesignReference, isMarkdownFile } from "./design.tsx";
 import { type ProjectFile } from "./project.tsx";
 
 interface FolderNode {
@@ -65,6 +65,7 @@ function fileIcon(name: string): { icon: IconComponent; tone: string } {
 export function CodePanel({
   root,
   files,
+  knownFiles,
   folders,
   git,
   actions,
@@ -79,6 +80,7 @@ export function CodePanel({
 }: {
   root: string;
   files: ProjectFile[] | undefined;
+  knownFiles?: ReadonlySet<string>;
   folders: string[];
   git: GitState | undefined;
   actions: ReturnType<typeof useFileActions>;
@@ -91,6 +93,7 @@ export function CodePanel({
   onQuote?: (text: string) => void;
   onOpenInDesign?: (path: string) => void;
 }) {
+  const ownKnownFiles = useMemo(() => (knownFiles || !files ? undefined : new Set(files.map((item) => item.path))), [knownFiles, files]);
   const [filter, setFilter] = useState("");
   // As OhMyGame's: in a Git repository, the files or what changed since the last commit.
   const [view, setView] = useState<"files" | "changes">("files");
@@ -328,7 +331,7 @@ export function CodePanel({
               key={file.path}
               root={root}
               file={file}
-              knownFiles={new Set(files.map((item) => item.path))}
+              knownFiles={knownFiles ?? ownKnownFiles}
               onOpen={(path) => onSelect(path)}
               referenced={referenced}
               onReference={onReference}
@@ -399,8 +402,7 @@ function FileView({
 }) {
   const url = fileUrl(root, file.path);
   const media = MEDIA[extensionOf(file.path)];
-  const ext = extensionOf(file.path);
-  const isMarkdown = ext === "md" || ext === "markdown";
+  const isMarkdown = isMarkdownFile(file.path);
   const client = useMemo(() => projectClient(root), [root]);
   const toast = useToast();
   const [text, setText] = useState<{ content: string; truncated: boolean; binary: boolean } | "failed">();

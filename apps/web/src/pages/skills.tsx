@@ -293,7 +293,7 @@ export function Skills() {
 
 /** One Skill, as OhMyGame's: its head with ⋯ (remove), About (its SKILL.md) and Files, and Information. */
 /** Claude-only `.claude/skills` items are read-only here: move, publish, and remove operate on `.agents/skills`. */
-const isClaudeOnly = (skill: Skill) => skill.agents.length === 1;
+const isClaudeOnly = (skill: Skill) => skill.agents.length === 1 && skill.agents[0] === "claude";
 /** One the person made or added from their own files, which they may publish: not from the market or someone's GitHub. */
 const isOwn = (skill: Skill) => (skill.scope === "global" || skill.scope === "project") && !isClaudeOnly(skill) && !skill.source?.startsWith("market:") && !skill.source?.startsWith("github:");
 
@@ -520,7 +520,7 @@ function SkillPage({
                 <dd>{t("skills.scriptsHint")}</dd>
               </>
             ) : null}
-            {skill.agents.length === 1 ? (
+            {claudeOnly ? (
               <>
                 <dt>{t("skills.agents")}</dt>
                 <dd>{t("skills.claudeOnly")}</dd>

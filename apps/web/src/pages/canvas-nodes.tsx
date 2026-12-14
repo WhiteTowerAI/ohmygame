@@ -9,6 +9,7 @@ import { ArrowUp, Ban, Box, ChevronDown, ChevronLeft, ChevronRight, ExternalLink
 import { documentTitle } from "./design.tsx";
 import { Dialog, DropdownMenu, FilterChips, IconButton, Input, type MenuEntry, Popover, Spinner, Switch } from "../ui/index.ts";
 import { Markdown } from "../markdown.tsx";
+import { pathName, pathParent } from "../paths.ts";
 import { ModelDialog, ModelView, viewable } from "./model-view.tsx";
 import { ImageDialog } from "../image-viewer.tsx";
 import type { MediaTool } from "../media-tools.ts";
@@ -42,6 +43,7 @@ export type MediaModelList = { models: MediaModel[]; off?: boolean } | "loading"
 export const Actions = createContext<{
   boardId: string;
   root: string;
+  knownFiles?: ReadonlySet<string>;
   readOnly: boolean;
   /** True when more than one node is selected (keeps individual node composers collapsed). */
   multiSelected: boolean;
@@ -627,7 +629,7 @@ export const TextNode = memo(function TextNode({ data: { node }, selected }: Nod
  * through `file_write`, toggles main design document status, and jumps straight to the Design panel for full reading.
  */
 export const DocumentNode = memo(function DocumentNode({ data: { node, document }, selected }: NodeProps<Shown>) {
-  const { boardId, readOnly, root, mainDocument, setMain, saveDocument, renameNode, openDesign } = useContext(Actions);
+  const { boardId, readOnly, root, knownFiles, mainDocument, setMain, saveDocument, renameNode, openDesign } = useContext(Actions);
   const filePath = typeof node.data.path === "string" ? node.data.path : undefined;
   const main = filePath !== undefined && filePath === mainDocument;
   const title = node.title || (filePath ? documentTitle(filePath) : t("canvas.kind.document"));
@@ -636,30 +638,36 @@ export const DocumentNode = memo(function DocumentNode({ data: { node, document 
   const editable = !readOnly && Boolean(filePath) && document?.markdown !== undefined && !document.truncated && !document.missing;
   const [writing, setWriting] = useState(Boolean(editable && !saved.trim()));
   const [draft, setDraft] = useState(saved);
-  const editor = useRef<HTMLTextAreaElement>(null);
   const baseRef = useRef(saved);
   const draftRef = useRef(saved);
   const dirtyRef = useRef(false);
+  const inFlightRef = useRef(0);
+  const prevPathRef = useRef(filePath);
   const savedRef = useRef(saved);
   savedRef.current = saved;
   const filePathRef = useRef(filePath);
   filePathRef.current = filePath;
-  const editableRef = useRef(editable);
-  editableRef.current = editable;
   const saveDocumentRef = useRef(saveDocument);
   saveDocumentRef.current = saveDocument;
 
   useEffect(() => {
-    if (!dirtyRef.current) {
+    if (prevPathRef.current !== filePath) {
+      prevPathRef.current = filePath;
+      dirtyRef.current = false;
+      baseRef.current = saved;
+      draftRef.current = saved;
+      setDraft(saved);
+      return;
+    }
+    if (!dirtyRef.current && inFlightRef.current === 0) {
       baseRef.current = saved;
       draftRef.current = saved;
       setDraft(saved);
     }
-  }, [document, saved]);
+  }, [filePath, document, saved]);
 
-  const flush = () => {
-    if (!editableRef.current || !filePathRef.current || !dirtyRef.current) return;
-    const targetPath = filePathRef.current;
+  const flush = (targetPath = filePathRef.current) => {
+    if (!targetPath || !dirtyRef.current) return;
     const content = draftRef.current;
     const base = baseRef.current;
     if (content === base) {
@@ -667,11 +675,14 @@ export const DocumentNode = memo(function DocumentNode({ data: { node, document 
       return;
     }
     dirtyRef.current = false;
+    inFlightRef.current += 1;
     void saveDocumentRef.current(targetPath, content, base).then((outcome) => {
+      inFlightRef.current -= 1;
+      if (filePathRef.current !== targetPath) return;
       if (outcome === "saved") {
         baseRef.current = content;
       } else if (outcome === "conflict") {
-        if (!dirtyRef.current) {
+        if (!dirtyRef.current && inFlightRef.current === 0) {
           baseRef.current = savedRef.current;
           draftRef.current = savedRef.current;
           setDraft(savedRef.current);
@@ -688,7 +699,12 @@ export const DocumentNode = memo(function DocumentNode({ data: { node, document 
   useEffect(() => {
     if (!selected) flushRef.current();
   }, [selected]);
-  useEffect(() => () => flushRef.current(), [boardId, filePath]);
+  useEffect(() => {
+    const path = filePath;
+    return () => {
+      if (path) flushRef.current(path);
+    };
+  }, [boardId, filePath]);
 
   const editing = editable && selected && writing;
   return (
@@ -715,7 +731,6 @@ export const DocumentNode = memo(function DocumentNode({ data: { node, document 
       <div className="canvas-text-output">
         {editing ? (
           <textarea
-            ref={editor}
             className="canvas-text-editor canvas-document-editor nodrag nowheel"
             aria-label={t("canvas.documentMarkdown", { title })}
             spellCheck={false}
@@ -727,14 +742,19 @@ export const DocumentNode = memo(function DocumentNode({ data: { node, document 
               dirtyRef.current = next !== baseRef.current;
               setDraft(next);
             }}
-            onBlur={flush}
+            onBlur={() => flush()}
           />
         ) : (
           <div className={`canvas-document-body${selected ? " nowheel" : ""}`}>
             {document?.missing || document?.markdown === undefined ? (
               <p className="is-placeholder">{t("canvas.documentMissing")}</p>
             ) : draft.trim() ? (
-              <Markdown text={draft} root={root} />
+              <Markdown
+                text={draft}
+                root={root}
+                baseDir={filePath ? pathParent(filePath) || undefined : undefined}
+                knownFiles={knownFiles}
+              />
             ) : (
               <p className="is-placeholder">{t("canvas.emptyDocument")}</p>
             )}
@@ -812,8 +832,8 @@ export const FileNode = memo(function FileNode({ data: { node, stats }, selected
   const { root, readOnly, renameNode } = useContext(Actions);
   const filePath = typeof node.data.path === "string" ? node.data.path : "";
   const folder = node.data.directory === true;
-  const name = node.title || filePath.split("/").at(-1) || t(folder ? "canvas.folder" : "canvas.file");
-  const extension = folder ? "" : /\.([^./]+)$/.exec(name)?.[1]?.toUpperCase();
+  const name = node.title || pathName(filePath) || t(folder ? "canvas.folder" : "canvas.file");
+  const extension = folder ? "" : /\.([^./]+)$/.exec(pathName(filePath))?.[1]?.toUpperCase();
   const Icon = folder ? Folder : Package;
   const [failed, setFailed] = useState<string>();
   const reveal = async () => {

@@ -120,6 +120,12 @@ export function Composer({ state, busy, waiting = false, blocked, placeholder, f
   draftKeyRef.current = draftKey;
   const sendingKeyRef = useRef<string | undefined>(undefined);
   const historyRef = useRef<{ index: number; draft: string } | null>(null);
+  const [recallingHistory, setRecallingHistory] = useState(false);
+  const updateText = useCallback((next: string | ((prev: string) => string)) => {
+    historyRef.current = null;
+    setRecallingHistory(false);
+    setText(next);
+  }, []);
   const sentHistory = useMemo(
     () => state.items.filter((item): item is ChatItem & { kind: "user" } => item.kind === "user" && Boolean(item.text.trim())).map((item) => item.text),
     [state.items],
@@ -133,8 +139,7 @@ export function Composer({ state, busy, waiting = false, blocked, placeholder, f
         sendingKeyRef.current = draftKey;
         unsent.delete(prev.key);
       } else {
-        historyRef.current = null;
-        setText(unsent.get(draftKey) ?? "");
+        updateText(unsent.get(draftKey) ?? "");
         setPictures((list) => {
           list.forEach((picture) => URL.revokeObjectURL(picture.url));
           return [];
@@ -156,7 +161,7 @@ export function Composer({ state, busy, waiting = false, blocked, placeholder, f
     } else {
       unsent.delete(draftKey);
     }
-  }, [draftKey, state.root, state.current, text]);
+  }, [draftKey, state.root, state.current, text, updateText]);
   const field = useRef<HTMLTextAreaElement>(null);
   const formRef = useRef<HTMLFormElement>(null);
   const picker = useRef<HTMLInputElement>(null);
@@ -175,7 +180,7 @@ export function Composer({ state, busy, waiting = false, blocked, placeholder, f
   useEffect(() => {
     if (!drafted) return;
     const next = typeof drafted === "string" ? drafted : drafted.text;
-    setText(next);
+    updateText(next);
     // Focus after layout settles (e.g. when Chat was just unhidden) and move the caret to the end.
     const frame = requestAnimationFrame(() => {
       const el = field.current;
@@ -184,21 +189,24 @@ export function Composer({ state, busy, waiting = false, blocked, placeholder, f
       el.setSelectionRange(next.length, next.length);
     });
     return () => cancelAnimationFrame(frame);
-  }, [drafted]);
+  }, [drafted, updateText]);
   useEffect(() => {
     if (!state.draft) return;
-    setText(state.draft.text);
+    updateText(state.draft.text);
     field.current?.focus();
-  }, [state.draft]);
+  }, [state.draft, updateText]);
   // Text picked in the Design panel or in the chat, quoted into the box.
-  const quoteIn = (quoted: { text: string } | undefined) => {
-    if (!quoted) return;
-    const block = `${quoted.text.split("\n").map((line) => `> ${line}`).join("\n")}\n\n`;
-    setText((written) => (written.trim() ? `${written.trimEnd()}\n\n${block}` : block));
-    field.current?.focus();
-  };
-  useEffect(() => quoteIn(asks?.quote), [asks?.quote]);
-  useEffect(() => quoteIn(state.quote), [state.quote]);
+  const quoteIn = useCallback(
+    (quoted: { text: string } | undefined) => {
+      if (!quoted) return;
+      const block = `${quoted.text.split("\n").map((line) => `> ${line}`).join("\n")}\n\n`;
+      updateText((written) => (written.trim() ? `${written.trimEnd()}\n\n${block}` : block));
+      field.current?.focus();
+    },
+    [updateText],
+  );
+  useEffect(() => quoteIn(asks?.quote), [asks?.quote, quoteIn]);
+  useEffect(() => quoteIn(state.quote), [state.quote, quoteIn]);
   // Grows with what is written; the editor's own max-height caps it. Text put in before the box is on the page (it
   // waits in a detached holder until the chat panel takes it) is measured again once the box has its width.
   const fit = useCallback(() => {
@@ -243,7 +251,7 @@ export function Composer({ state, busy, waiting = false, blocked, placeholder, f
       if (converted.files.length) add(converted.files);
       if (converted.text) {
         const snippet = converted.text;
-        setText((written) => (written.trim() ? `${written.trimEnd()}\n${snippet}` : snippet));
+        updateText((written) => (written.trim() ? `${written.trimEnd()}\n${snippet}` : snippet));
       }
       field.current?.focus();
     } catch (cause) {
@@ -294,7 +302,7 @@ export function Composer({ state, busy, waiting = false, blocked, placeholder, f
         unsent.delete(submittedKey);
         if (targetKey) unsent.delete(targetKey);
         if (draftKeyRef.current === targetKey) {
-          setText("");
+          updateText("");
           setNotice(undefined);
         }
       } catch (cause) {
@@ -311,7 +319,7 @@ export function Composer({ state, busy, waiting = false, blocked, placeholder, f
     const planCommand = state.plans ? /^\/plan(?:\s+([\s\S]*))?$/i.exec(message) : null;
     if (planCommand && !planCommand[1]?.trim()) {
       state.setPlanning(!state.planning);
-      setText("");
+      updateText("");
       setNotice(undefined);
       return;
     }
@@ -334,9 +342,8 @@ export function Composer({ state, busy, waiting = false, blocked, placeholder, f
       picks?.sent(elements);
       if (asks?.document) asks.dropDocument();
       if (draftKeyRef.current === targetKey) {
-        historyRef.current = null;
         setSavingSkill(false);
-        setText("");
+        updateText("");
         setPictures((list) => {
           list.forEach((picture) => URL.revokeObjectURL(picture.url));
           return [];
@@ -355,25 +362,31 @@ export function Composer({ state, busy, waiting = false, blocked, placeholder, f
   const pick = (item: MenuCommand) => {
     if (item.builtin === "skill") {
       setSavingSkill("skill");
-      setText("");
-    } else if (item.builtin === "later") setText("/later ");
+      updateText("");
+    } else if (item.builtin === "later") updateText("/later ");
     else if (item.builtin === "plan") {
       state.setPlanning(!state.planning);
-      setText("");
+      updateText("");
     }
-    else setText(`/${item.name} `);
+    else updateText(`/${item.name} `);
     field.current?.focus();
   };
   // `@name ` in place of the `@` and the word typed after it.
   const mention = (name: string, from: number) => {
     const written = `@${name} `;
-    setText((before) => before.slice(0, from) + written + before.slice(caret));
+    updateText((before) => before.slice(0, from) + written + before.slice(caret));
     const end = from + written.length;
     setCaret(end);
     requestAnimationFrame(() => field.current?.setSelectionRange(end, end));
     field.current?.focus();
   };
-  const menu = useComposerMenu(text, caret, state, { command: pick, mention });
+  const menu = useComposerMenu(text, caret, state, { command: pick, mention }, recallingHistory);
+  const applyHistory = (value: string, pos: number, recalling: boolean) => {
+    setRecallingHistory(recalling);
+    setText(value);
+    setCaret(pos);
+    requestAnimationFrame(() => field.current?.setSelectionRange(pos, pos));
+  };
   // Clear stuck drop overlay if an internal/external drag ends outside the composer.
   useEffect(() => {
     const clearDrop = () => {
@@ -396,8 +409,7 @@ export function Composer({ state, busy, waiting = false, blocked, placeholder, f
         event.preventDefault();
         void state.unqueue(latest.id).then((ok) => {
           if (!ok) return;
-          historyRef.current = null;
-          setText(latest.text);
+          updateText(latest.text);
           field.current?.focus();
         });
         return;
@@ -413,41 +425,33 @@ export function Composer({ state, busy, waiting = false, blocked, placeholder, f
           const index = sentHistory.length - 1;
           const recalled = sentHistory[index]!;
           historyRef.current = { index, draft: text };
-          const pos = recalled.includes("\n") ? 0 : recalled.length;
-          setText(recalled);
-          setCaret(pos);
-          requestAnimationFrame(() => field.current?.setSelectionRange(pos, pos));
+          applyHistory(recalled, recalled.includes("\n") ? 0 : recalled.length, true);
           return;
         }
         if (historyRef.current !== null) {
           event.preventDefault();
-          const nextIndex = Math.max(0, historyRef.current.index - 1);
+          const currentIndex = Math.min(historyRef.current.index, sentHistory.length - 1);
+          const nextIndex = Math.max(0, currentIndex - 1);
           if (nextIndex !== historyRef.current.index) {
             const recalled = sentHistory[nextIndex]!;
             historyRef.current = { ...historyRef.current, index: nextIndex };
-            const pos = recalled.includes("\n") ? 0 : recalled.length;
-            setText(recalled);
-            setCaret(pos);
-            requestAnimationFrame(() => field.current?.setSelectionRange(pos, pos));
+            applyHistory(recalled, recalled.includes("\n") ? 0 : recalled.length, true);
           }
           return;
         }
       }
       if (event.key === "ArrowDown" && collapsed && historyRef.current !== null && !text.slice(el.selectionEnd).includes("\n")) {
         event.preventDefault();
-        const nextIndex = historyRef.current.index + 1;
+        const currentIndex = Math.min(historyRef.current.index, sentHistory.length - 1);
+        const nextIndex = currentIndex + 1;
         if (nextIndex >= sentHistory.length) {
           const saved = historyRef.current.draft;
           historyRef.current = null;
-          setText(saved);
-          setCaret(saved.length);
-          requestAnimationFrame(() => field.current?.setSelectionRange(saved.length, saved.length));
+          applyHistory(saved, saved.length, false);
         } else {
           const recalled = sentHistory[nextIndex]!;
           historyRef.current = { ...historyRef.current, index: nextIndex };
-          setText(recalled);
-          setCaret(recalled.length);
-          requestAnimationFrame(() => field.current?.setSelectionRange(recalled.length, recalled.length));
+          applyHistory(recalled, recalled.length, true);
         }
         return;
       }
@@ -518,7 +522,7 @@ export function Composer({ state, busy, waiting = false, blocked, placeholder, f
           // Back into the box as the command that sets it again (a missed one as plain text), as OhMyGame's.
           void state.unschedule(item.id).then((ok) => {
             if (!ok) return;
-            setText(item.missed ? item.text : `/later ${Math.max(1, Math.ceil((Date.parse(item.at) - Date.now()) / 60_000))}m ${item.text}`);
+            updateText(item.missed ? item.text : `/later ${Math.max(1, Math.ceil((Date.parse(item.at) - Date.now()) / 60_000))}m ${item.text}`);
             field.current?.focus();
           });
         }}
@@ -531,7 +535,7 @@ export function Composer({ state, busy, waiting = false, blocked, placeholder, f
           // Back into the box to change and send again; the old text there is kept below it.
           void state.unqueue(item.id).then((ok) => {
             if (!ok) return;
-            setText((written) => (written.trim() ? `${item.text}\n\n${written}` : item.text));
+            updateText((written) => (written.trim() ? `${item.text}\n\n${written}` : item.text));
             field.current?.focus();
           });
         }}
@@ -619,8 +623,7 @@ export function Composer({ state, busy, waiting = false, blocked, placeholder, f
               aria-label={t("chat.message")}
               {...(menu.open ? { role: "combobox", "aria-expanded": true, "aria-controls": "chat-commands", "aria-autocomplete": "list" as const, ...(menu.rows[menu.selected] ? { "aria-activedescendant": `chat-command-${menu.selected}` } : {}) } : {})}
               onChange={(event) => {
-                historyRef.current = null;
-                setText(event.target.value);
+                updateText(event.target.value);
                 setCaret(event.target.selectionStart);
               }}
               onFocus={() => menu.reopen()}
@@ -922,7 +925,7 @@ export function mentionMenuRows(mentions: Mention[], query: string, onPick: (nam
  * the caret is for the project's plugins and Skills, which the engine tells the agent about. Those that hold the word
  * come, ones starting with it first; arrows, Enter or Tab, Esc.
  */
-function useComposerMenu(text: string, caret: number, state: ChatState, picks: { command: (command: MenuCommand) => void; mention: (name: string, from: number) => void }) {
+function useComposerMenu(text: string, caret: number, state: ChatState, picks: { command: (command: MenuCommand) => void; mention: (name: string, from: number) => void }, suppress = false) {
   const slash = /^\/(\S*)$/.exec(text);
   const at = slash ? undefined : /(?:^|\s)@([\w-]*)$/.exec(text.slice(0, caret));
   const [closedFor, setClosedFor] = useState<string>();
@@ -962,7 +965,7 @@ function useComposerMenu(text: string, caret: number, state: ChatState, picks: {
     const from = caret - at[1]!.length - 1;
     rows = mentionMenuRows(Array.isArray(state.mentions) ? state.mentions : [], query, (name) => picks.mention(name, from));
   }
-  const open = Boolean(slash || at) && closedFor !== text;
+  const open = !suppress && Boolean(slash || at) && closedFor !== text;
   const index = Math.min(selected, Math.max(0, rows.length - 1));
   /** Handles the menu's keys; true when the key was its. */
   const onKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>): boolean => {

@@ -90,8 +90,8 @@ export function McpConnections() {
   const completeAuth = useCallback(
     async (name: string, auto = false) => {
       const current = authsRef.current[name];
-      if (!current || current.busy || checkingAuthRef.current.has(name)) return;
-      checkingAuthRef.current.add(name);
+      if (!current || current.busy || (auto && checkingAuthRef.current.has(name))) return;
+      if (auto) checkingAuthRef.current.add(name);
       const callback = auto ? "" : current.callback.trim();
       if (!auto) {
         setAuths((prev) => {
@@ -117,10 +117,11 @@ export function McpConnections() {
         if (auto && code === "invalid_input") return;
         setAuths((prev) => {
           const entry = prev[name];
-          return entry ? { ...prev, [name]: { ...entry, busy: false, error: failure(cause) } } : prev;
+          if (!entry || (auto && entry.busy)) return prev;
+          return { ...prev, [name]: { ...entry, ...(auto ? {} : { busy: false }), error: failure(cause) } };
         });
       } finally {
-        checkingAuthRef.current.delete(name);
+        if (auto) checkingAuthRef.current.delete(name);
       }
     },
     [load],
