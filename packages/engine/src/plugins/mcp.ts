@@ -93,6 +93,7 @@ class McpConnection {
   }
 
   close(): void {
+    this.#end(new EngineError("failed", "The MCP server stopped."));
     this.#child.stdin?.destroy();
     this.#child.stdout?.destroy();
     void killProcessTree(this.#child, { detached: this.#detached, graceMs: 1_500 }).catch(() => {});

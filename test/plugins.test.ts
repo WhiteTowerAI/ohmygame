@@ -3320,4 +3320,21 @@ rl.on("line", (line) => {
     while (alive(grandchildPid) && Date.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 25));
     expect(alive(grandchildPid)).toBe(false);
   });
+
+  test("stopping a plugin process rejects in-flight entry calls immediately instead of hanging", async () => {
+    const dir = path.join(home, "slow-reload");
+    writePlugin(
+      dir,
+      { name: "slowrun", version: "0.1.0", description: "Slow entry", entries: "./entries.mjs" },
+      `export default [{ name: "hang", summary: "Wait", risk: "read", async run() { await new Promise((r) => setTimeout(r, 30000)); return "done"; } }];`,
+    );
+    await start();
+    await client().run("plugin_dev", { folder: dir }, { yes: true });
+    const inFlight = client().run("slowrun_hang", {}).catch((cause: unknown) => cause);
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    const t0 = Date.now();
+    await client().run("plugin_enable", { name: "slowrun", enabled: false });
+    expect(await inFlight).toMatchObject({ body: { message: expect.stringContaining("stopped") } });
+    expect(Date.now() - t0).toBeLessThan(5_000);
+  });
 });
