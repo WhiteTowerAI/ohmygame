@@ -71,8 +71,8 @@ export class McpServers {
     return { servers: value, ...(unreadable ? { unreadable } : {}) };
   }
 
-  #loadValues(): Stored<Values> {
-    return parseStored(this.#secret.read(), {}, (value) => (Object.values(value).every((each) => each && typeof each === "object") ? (value as Values) : undefined));
+  #loadValues(strict = false): Stored<Values> {
+    return parseStored(this.#secret.read({ strict }), {}, (value) => (Object.values(value).every((each) => each && typeof each === "object") ? (value as Values) : undefined));
   }
 
   #values(): Values {
@@ -82,7 +82,7 @@ export class McpServers {
   /** Writes the connections and their values; refuses over a file it can't read. */
   save(servers: McpServer[], values: Values): void {
     if (this.#read().unreadable) throw unreadableError(this.#file);
-    refuseUnreadable(this.#loadValues(), `The MCP servers' values (in ${this.#secret.keptIn})`);
+    refuseUnreadable(this.#loadValues(true), `The MCP servers' values (in ${this.#secret.keptIn})`);
     writeStored(this.#file, { version: VERSION, servers });
     const kept = Object.fromEntries(Object.entries(values).filter(([name]) => servers.some((server) => server.name === name)));
     if (Object.keys(kept).length) this.#secret.write(JSON.stringify(kept));

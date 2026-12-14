@@ -616,13 +616,15 @@ describe("reliability and boundary hardening", () => {
       "gsk_1234567890abcdef1234567890",
       "xai-1234567890abcdef1234567890",
       "r8_1234567890abcdef1234567890",
+      "msy_1234567890abcdef1234567890",
+      "tsk_1234567890abcdef1234567890",
     ].join("\n");
     const clean = redact(sample);
     expect(clean).toContain("proxy http://pat:[removed]@proxy.example:8080/ok");
     expect(clean).toContain("empty-user http://:[removed]@proxy:8080");
     expect(clean).toContain("query-at http://127.0.0.1:4399?email=alice@example.com");
     expect(clean).toContain("ssh://git@github.com/org/repo.git");
-    for (const leaked of ["s3cr3tPass", ":secret@", "AIzaSyD", "ghp_", "gho_", "github_pat_", "gsk_", "xai-", "r8_"]) {
+    for (const leaked of ["s3cr3tPass", ":secret@", "AIzaSyD", "ghp_", "gho_", "github_pat_", "gsk_", "xai-", "r8_", "msy_", "tsk_"]) {
       expect(clean).not.toContain(leaked);
     }
 

@@ -107,7 +107,7 @@ jobs:
           name: omg-${{ matrix.platform }}
           path: |
             ${{ runner.temp }}/release/*.tar.gz
-            ${{ runner.temp }}/release/*.sha256
+            ${{ runner.temp }}/release/*.tar.gz.sha256
             ${{ runner.temp }}/release/*.version
             ${{ runner.temp }}/release/*.dmg
             ${{ runner.temp }}/release/*.sig

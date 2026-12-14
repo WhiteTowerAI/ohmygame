@@ -54,6 +54,8 @@ export interface ServerOptions {
   webDirectory?: string;
   /** GET /v1/<name> routes from modules. */
   routes?: Map<string, RouteHandler>;
+  /** GET /v1/<name> routes available on this computer's listener only. */
+  localRoutes?: Map<string, RouteHandler>;
   /** GET /<name>/… routes from modules that need no sign-in: files for sandboxed frames, behind a secret in the path. */
   files?: Map<string, RouteHandler>;
   /** Set for the local network listener: paired devices, and the Host they must use. */
@@ -160,7 +162,10 @@ export function createEngineServer(options: ServerOptions): Server {
       if (Object.keys(changed).length) options.events.publish("ui.changed", { values: changed });
       return send(response, 200, { ok: true, changed });
     }
-    const handler = request.method === "GET" && parts.length === 2 ? options.routes?.get(parts[1]!) : undefined;
+    const handler =
+      request.method === "GET" && parts.length === 2
+        ? (options.routes?.get(parts[1]!) ?? (options.lan ? undefined : options.localRoutes?.get(parts[1]!)))
+        : undefined;
     if (handler) return handler(url, response, request);
     return fail(response, new EngineError("not_found", `No route ${request.method} ${url.pathname}`));
   }
@@ -198,7 +203,7 @@ export function createEngineServer(options: ServerOptions): Server {
     const chat = typeof chatHeader === "string" && /^[a-z0-9]+$/.test(chatHeader) ? chatHeader : undefined;
     if (chat && (entry.descriptor.risk === "secret" || (entry.descriptor.agents === false && entry.descriptor.risk !== "read")))
       return fail(response, new EngineError("unauthorized", `Only the person can run omg ${entry.descriptor.command.join(" ")}, not an agent in a chat.`));
-    const base = { ...(cwd ? { cwd } : {}), ...(chat ? { chat } : {}), home: options.home };
+    const base = { ...(cwd ? { cwd } : {}), ...(chat ? { chat } : {}), ...(options.lan ? { lan: true } : {}), home: options.home };
     // A chat's own agents use `omg mcp` too; only those outside a chat are counted, or refused when it is off.
     const mcpHeader = request.headers[MCP_CLIENT_HEADER];
     if (!chat && typeof mcpHeader === "string" && mcpHeader) {

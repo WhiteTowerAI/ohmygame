@@ -1,6 +1,6 @@
 // Phones on the local network: pairing, device cookies, previews, unpairing.
 // 127.0.0.1 stands in for the network address.
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { request as httpRequest } from "node:http";
 import os from "node:os";
 import path from "node:path";
@@ -141,5 +141,24 @@ describe("pairing", () => {
       expect(response.status).toBe(400);
       expect(JSON.parse(response.body)).toMatchObject({ ok: false, error: { code: "invalid_input" } });
     }
+  });
+
+  test("doctor read works over LAN, while doctor --bundle and /v1/doctor-bundle are local-only", async () => {
+    const { lan, cookie } = await pair();
+    const read = await send(`${lan}/v1/call/doctor`, { method: "POST", headers: { cookie, "x-omg-web": "1" }, body: "{}" });
+    expect(read.status).toBe(200);
+    expect(JSON.parse(read.body)).toMatchObject({ ok: true, result: { data: { checks: expect.any(Array) } } });
+
+    const bundlePath = path.join(home, "lan-diag.zip");
+    const bundled = await send(`${lan}/v1/call/doctor`, { method: "POST", headers: { cookie, "x-omg-web": "1" }, body: JSON.stringify({ bundle: bundlePath }) });
+    expect(bundled.status).toBe(400);
+    expect(JSON.parse(bundled.body)).toMatchObject({ ok: false, error: { code: "invalid_input" } });
+    expect(existsSync(bundlePath)).toBe(false);
+
+    const lanDownload = await send(`${lan}/v1/doctor-bundle`, { headers: { cookie } });
+    expect(lanDownload.status).toBe(404);
+
+    const localDownload = await send(`${engine.url}/v1/doctor-bundle`, { headers: { authorization: `Bearer ${engine.token}` } });
+    expect(localDownload.status).toBe(200);
   });
 });
