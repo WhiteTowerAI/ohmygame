@@ -101,6 +101,50 @@ describe("applying an update", () => {
     expect(readdirSync(path.dirname(root))).toEqual(["omg"]);
   });
 
+  test("validates version before setupName and accepts uppercase SHA-256 digests", async () => {
+    expect(() => setupName("../evil")).toThrow("invalid version");
+    expect(() => setupName("<html>error</html>")).toThrow("invalid version");
+    expect(() => setupName("")).toThrow("invalid version");
+
+    publish("0.2.0");
+    const shaFile = path.join(release, `${packageName()}.tar.gz.sha256`);
+    writeFileSync(shaFile, readFileSync(shaFile, "utf8").toUpperCase());
+    expect(await applyUpdate(root, release)).toBe("0.2.0");
+    expect(readFileSync(path.join(root, "lib", "omg", "VERSION"), "utf8")).toBe("0.2.0\n");
+  });
+
+  test("times out hung sources and fails over archive downloads with consistent per-source pairing", async () => {
+    publish("0.2.0");
+    // Source 1 serves a newer .version (0.3.0) but stalls/502s on the archive; Source 2 serves complete 0.2.0.
+    const broken: Server = createServer((request, response) => {
+      if (request.url?.endsWith(".version")) return void response.writeHead(200).end("0.3.0\n");
+      // Hang on archive download to exercise timeout failover.
+    });
+    const fallback: Server = createServer((request, response) => {
+      const file = path.join(release, path.basename(request.url ?? ""));
+      if (!existsSync(file)) return void response.writeHead(404).end();
+      const bytes = readFileSync(file);
+      response.writeHead(200, { "content-length": bytes.length }).end(bytes);
+    });
+    await Promise.all([
+      new Promise<void>((resolve) => broken.listen(0, "127.0.0.1", resolve)),
+      new Promise<void>((resolve) => fallback.listen(0, "127.0.0.1", resolve)),
+    ]);
+    try {
+      const brokenUrl = `http://127.0.0.1:${(broken.address() as AddressInfo).port}`;
+      const fallbackUrl = `http://127.0.0.1:${(fallback.address() as AddressInfo).port}`;
+      const staged = await stageUpdate(root, [brokenUrl, fallbackUrl], undefined, undefined, { timeoutMs: 250 });
+      expect(staged.version).toBe("0.2.0");
+      expect(staged.source).toBe(fallbackUrl);
+      expect(await installStaged(root, staged)).toBe("0.2.0");
+    } finally {
+      broken.closeAllConnections();
+      broken.close();
+      fallback.closeAllConnections();
+      fallback.close();
+    }
+  });
+
   test("downloads over http from this computer or the local network, refuses http elsewhere, and takes the first place that answers", async () => {
     publish("0.3.0");
     const server: Server = createServer((request, response) => {
@@ -249,6 +293,41 @@ describe("omg update", () => {
     publish("9.0.0");
     await expect(new EngineClient({ url: source.url, token: source.token }).run("update", {})).rejects.toMatchObject({ body: { code: "invalid_input", message: expect.stringContaining("runs from the source repository") } });
     await source.close();
+  });
+
+  test("persists daily update-check timestamp so restarting within 24h does not re-query the update server", async () => {
+    publish("0.2.0");
+    let hits = 0;
+    const server: Server = createServer((request, response) => {
+      hits++;
+      const file = path.join(release, path.basename(request.url ?? ""));
+      if (!existsSync(file)) return void response.writeHead(404).end();
+      const bytes = readFileSync(file);
+      response.writeHead(200, { "content-length": bytes.length }).end(bytes);
+    });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const checkHome = path.join(temp, "daily-home");
+    try {
+      process.env.OMG_DOWNLOAD_URL = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+      const first = await startEngine({ home: checkHome, installRoot: root });
+      for (let i = 0; i < 40 && hits === 0; i++) await new Promise((resolve) => setTimeout(resolve, 25));
+      expect(hits).toBe(1);
+      // Wait for update-check.json to be written.
+      for (let i = 0; i < 40 && !existsSync(path.join(checkHome, "update-check.json")); i++) await new Promise((resolve) => setTimeout(resolve, 25));
+      expect(existsSync(path.join(checkHome, "update-check.json"))).toBe(true);
+      await first.close();
+
+      // Second start within 24 hours restores cached availability without hitting the network.
+      const second = await startEngine({ home: checkHome, installRoot: root });
+      await new Promise((resolve) => setTimeout(resolve, 150));
+      expect(hits).toBe(1);
+      const client = new EngineClient({ url: second.url, token: second.token });
+      expect((await client.run("status", {})).data).toMatchObject({ updateAvailable: "0.2.0" });
+      await second.close();
+    } finally {
+      server.closeAllConnections();
+      server.close();
+    }
   });
 });
 

@@ -659,4 +659,96 @@ describe("reliability and boundary hardening", () => {
       else process.env.OMG_KEYCHAIN = previous;
     }
   });
+
+  test("stale lock reclamation handles invalid PIDs and concurrent starters safely", async () => {
+    const raceHome = realpathSync(mkdtempSync(path.join(os.tmpdir(), "omg-lock-race-")));
+    mkdirSync(path.join(raceHome, "run"), { recursive: true });
+    try {
+      // Negative or garbage PIDs in the lock file must be treated as stale, never passed to process.kill(-1, 0).
+      writeFileSync(path.join(raceHome, "run/engine.lock"), "-1\n");
+      const recovered = await startEngine({ home: raceHome });
+      await recovered.close();
+
+      // Two concurrent processes racing on a stale lock must never both start an engine.
+      writeFileSync(path.join(raceHome, "run/engine.lock"), "999999\n");
+      const entry = path.resolve(import.meta.dirname, "../packages/engine/src/main.ts");
+      const { spawn } = await import("node:child_process");
+      const spawnEngine = () =>
+        spawn(process.execPath, [entry, "serve", "--home", raceHome, "--port", "0"], {
+          env: { ...process.env, OMG_NO_UPDATE_CHECK: "1" },
+          stdio: ["ignore", "pipe", "pipe"],
+        });
+      const a = spawnEngine();
+      const b = spawnEngine();
+      const waitOutcome = (child: ReturnType<typeof spawnEngine>) =>
+        new Promise<{ started: boolean; code: number | null }>((resolve) => {
+          let stdout = "";
+          child.stdout?.on("data", (chunk: Buffer) => {
+            stdout += String(chunk);
+            if (stdout.includes("omg engine listening")) resolve({ started: true, code: null });
+          });
+          child.once("exit", (code) => resolve({ started: false, code }));
+        });
+      try {
+        const results = await Promise.all([waitOutcome(a), waitOutcome(b)]);
+        expect(results.filter((r) => r.started)).toHaveLength(1);
+        expect(results.filter((r) => !r.started && r.code === 3)).toHaveLength(1);
+        // Stop the winning engine cleanly via the catalog (Windows kill("SIGTERM") is TerminateProcess and skips shutdown).
+        await (await connectLocal({ home: raceHome })).run("engine_stop", {});
+        await Promise.all([
+          new Promise<void>((resolve) => (a.exitCode !== null || a.signalCode !== null ? resolve() : a.once("exit", () => resolve()))),
+          new Promise<void>((resolve) => (b.exitCode !== null || b.signalCode !== null ? resolve() : b.once("exit", () => resolve()))),
+        ]);
+      } finally {
+        if (a.exitCode === null && a.signalCode === null) a.kill();
+        if (b.exitCode === null && b.signalCode === null) b.kill();
+        await Promise.all([
+          new Promise<void>((resolve) => (a.exitCode !== null || a.signalCode !== null ? resolve() : a.once("exit", () => resolve()))),
+          new Promise<void>((resolve) => (b.exitCode !== null || b.signalCode !== null ? resolve() : b.once("exit", () => resolve()))),
+        ]);
+      }
+      expect(existsSync(path.join(raceHome, "run/engine.lock"))).toBe(false);
+    } finally {
+      rmSync(raceHome, { recursive: true, force: true, maxRetries: 20 });
+    }
+  }, 15_000);
+
+  test.runIf(process.platform !== "win32")("execProgram cleans up POSIX process-group grandchildren on timeout and abort", async () => {
+    const pidFile = path.join(home, "grandchild.pid");
+    const started = performance.now();
+    const timedOut = await execProgram("/bin/sh", ["-c", `sleep 30 & echo $! > "${pidFile}"; wait`], { timeout: 250 });
+    expect(timedOut.code).toBeNull();
+    expect(performance.now() - started).toBeLessThan(3_000);
+    const grandchildPid = Number(readFileSync(pidFile, "utf8").trim());
+    expect(grandchildPid).toBeGreaterThan(0);
+    // Wait briefly for OS reaping, then confirm the grandchild is gone.
+    let aliveAfter = true;
+    for (let i = 0; i < 20; i++) {
+      try {
+        process.kill(grandchildPid, 0);
+        await new Promise((resolve) => setTimeout(resolve, 25));
+      } catch {
+        aliveAfter = false;
+        break;
+      }
+    }
+    expect(aliveAfter).toBe(false);
+
+    const pidFile2 = path.join(home, "grandchild2.pid");
+    const controller = new AbortController();
+    setTimeout(() => controller.abort(), 200);
+    await expect(execProgram("/bin/sh", ["-c", `sleep 30 & echo $! > "${pidFile2}"; wait`], { signal: controller.signal })).rejects.toThrow();
+    const grandchildPid2 = Number(readFileSync(pidFile2, "utf8").trim());
+    let aliveAfterAbort = true;
+    for (let i = 0; i < 20; i++) {
+      try {
+        process.kill(grandchildPid2, 0);
+        await new Promise((resolve) => setTimeout(resolve, 25));
+      } catch {
+        aliveAfterAbort = false;
+        break;
+      }
+    }
+    expect(aliveAfterAbort).toBe(false);
+  });
 });

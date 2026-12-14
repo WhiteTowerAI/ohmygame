@@ -22,8 +22,10 @@ $ErrorActionPreference = "Stop"
 
 # Run from a folder that has the package beside it (a downloaded build), that folder.
 $Mirror = "https://updates.ohmygame.ai/desktop/omg/latest"
-$Source = @{ Url = $null }
-$Source.Url = if ($env:OMG_DOWNLOAD_URL) { $env:OMG_DOWNLOAD_URL } elseif ($PSScriptRoot -and (Test-Path (Join-Path $PSScriptRoot "omg-win32-*.tar.gz"))) { $PSScriptRoot } else { $Mirror }
+$GitHub = "https://github.com/WhiteTowerAI/ohmygame/releases/latest/download"
+$LocalBundle = -not $env:OMG_DOWNLOAD_URL -and $PSScriptRoot -and (Test-Path (Join-Path $PSScriptRoot "omg-win32-*.tar.gz"))
+$Download = if ($env:OMG_DOWNLOAD_URL) { $env:OMG_DOWNLOAD_URL } elseif ($LocalBundle) { $PSScriptRoot } else { $Mirror }
+[string[]]$Sources = if (-not $env:OMG_DOWNLOAD_URL -and -not $LocalBundle) { @($Mirror, $GitHub) } else { @($Download) }
 $Data = if ($env:OMG_INSTALL_DIR) { $env:OMG_INSTALL_DIR } else { Join-Path $env:LOCALAPPDATA "omg" }
 $Data = [IO.Path]::GetFullPath($ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Data))
 if ($Data -eq [IO.Path]::GetPathRoot($Data)) { throw "OMG_INSTALL_DIR must name a folder under the drive root." }
@@ -37,20 +39,13 @@ $Shortcut = Join-Path $StartMenu "OhMyGame.lnk"
 # Run with -File (install.cmd), a thrown error still makes PowerShell exit with 1.
 function Fail($message) { throw "omg install: $message" }
 
-function Fetch($name, $target) {
-  $Download = $Source.Url
-  if ($Download -match "^https?://") {
-    try { Invoke-WebRequest -UseBasicParsing -Uri "$Download/$name" -OutFile $target } catch {
-      if ($Download -ne $Mirror) { Fail "Could not download $Download/$name." }
-      # The latest GitHub release has the same files.
-      Write-Host "Could not reach $Mirror; trying GitHub."
-      $Source.Url = "https://github.com/WhiteTowerAI/ohmygame/releases/latest/download"
-      Fetch $name $target
-    }
-  } elseif (Test-Path (Join-Path $Download $name)) {
-    Copy-Item (Join-Path $Download $name) $target
+function Try-FetchFile($src, $fileName, $target, $timeoutSec = 30) {
+  if ($src -match "^https?://") {
+    Invoke-WebRequest -UseBasicParsing -TimeoutSec $timeoutSec -Uri "$src/$fileName" -OutFile $target
+  } elseif (Test-Path (Join-Path $src $fileName)) {
+    Copy-Item (Join-Path $src $fileName) $target
   } else {
-    Fail "No $name in $Download."
+    throw "No $fileName in $src."
   }
 }
 
@@ -89,20 +84,41 @@ if ($Uninstall) {
   return
 }
 
-$arch = if ($env:PROCESSOR_ARCHITECTURE -eq "ARM64") { "arm64" } else { "x64" }
-$name = "omg-win32-$arch"
+# Windows ARM64 runs x64 binaries under emulation when no native arm64 package is published.
+$isArm64 = $env:PROCESSOR_ARCHITECTURE -eq "ARM64" -or $env:PROCESSOR_ARCHITEW6432 -eq "ARM64"
+[string[]]$arches = if ($isArm64) { @("arm64", "x64") } else { @("x64") }
 $work = Join-Path ([IO.Path]::GetTempPath()) ("omg-install." + [Guid]::NewGuid().ToString("N").Substring(0, 8))
 New-Item -ItemType Directory $work | Out-Null
 try {
-  Write-Output "Downloading $name..."
-  $archive = Join-Path $work "$name.tar.gz"
-  Fetch "$name.tar.gz" $archive
-  Fetch "$name.tar.gz.sha256" "$archive.sha256"
-  $expected = ((Get-Content "$archive.sha256" -Raw) -split "\s+")[0]
-  # .NET's own SHA-256: Get-FileHash's module may not load (Windows PowerShell started from PowerShell 7).
-  $stream = [IO.File]::OpenRead($archive)
-  try { $actual = -join ([Security.Cryptography.SHA256]::Create().ComputeHash($stream) | ForEach-Object { $_.ToString("x2") }) } finally { $stream.Dispose() }
-  if ($actual -ne $expected) { Fail "The download is damaged (its SHA-256 doesn't match). Nothing was changed." }
+  $name = $null
+  $lastError = $null
+  for ($i = 0; $i -lt $Sources.Count; $i++) {
+    $src = $Sources[$i]
+    if ($i -gt 0) { Write-Host "Could not reach $($Sources[$i - 1]); trying GitHub." }
+    foreach ($arch in $arches) {
+      $candidate = "omg-win32-$arch"
+      $candidateArchive = Join-Path $work "$candidate.tar.gz"
+      $candidateSha = "$candidateArchive.sha256"
+      Remove-Item -Force -ErrorAction SilentlyContinue $candidateArchive, $candidateSha
+      try {
+        Write-Output "Downloading $candidate..."
+        Try-FetchFile $src "$candidate.tar.gz" $candidateArchive 600
+        Try-FetchFile $src "$candidate.tar.gz.sha256" $candidateSha 30
+        $expected = (((Get-Content $candidateSha -Raw) -split "\s+")[0]).Trim().ToLowerInvariant()
+        # .NET's own SHA-256: Get-FileHash's module may not load (Windows PowerShell started from PowerShell 7).
+        $stream = [IO.File]::OpenRead($candidateArchive)
+        try { $actual = -join ([Security.Cryptography.SHA256]::Create().ComputeHash($stream) | ForEach-Object { $_.ToString("x2") }) } finally { $stream.Dispose() }
+        if (-not $expected -or $actual -ne $expected) { throw "The download is damaged (its SHA-256 doesn't match). Nothing was changed." }
+        $name = $candidate
+        break
+      } catch {
+        $lastError = $_.Exception.Message
+        Remove-Item -Force -ErrorAction SilentlyContinue $candidateArchive, $candidateSha
+      }
+    }
+    if ($name) { break }
+  }
+  if (-not $name) { Fail ($lastError -replace "^omg install:\s*", "") }
   # Windows' tar turns its arguments into the ANSI code page, so a temp folder under a Cyrillic user name on English
   # Windows, or a Chinese one on Russian Windows, comes out as "????" and nothing unpacks. Names relative to its own
   # working folder stay ASCII.

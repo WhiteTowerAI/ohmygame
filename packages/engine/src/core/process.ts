@@ -30,6 +30,7 @@ let userPathReadAt = -Infinity;
 let userPathRefresh: Promise<void> | undefined;
 let pathProbeGeneration = 0;
 const activePathProbes = new Set<(force?: boolean) => void>();
+const detachedChildren = new WeakSet<ChildProcess>();
 
 /** Terminates any in-flight POSIX shell PATH probes so engine shutdown never leaves detached children behind. */
 export function stopUserPathProbes(): void {
@@ -302,22 +303,45 @@ export function spawnProgram(command: string, args: readonly string[], options: 
     env = { ...(env ?? process.env), PATH: effective };
     if (process.platform === "win32") for (const [key] of paths) if (key !== "PATH") delete env[key];
   }
-  return crossSpawn(command, args, { windowsHide: !options.detached, ...options, ...(env ? { env } : {}) });
+  const child = crossSpawn(command, args, { windowsHide: !options.detached, ...options, ...(env ? { env } : {}) });
+  if (process.platform !== "win32" && options.detached) detachedChildren.add(child);
+  return child;
 }
 
 /**
  * Stops `child`. On Windows with everything it started: a `.cmd`'s program runs under cmd.exe, which `kill` alone
- * would stop and leave the program running (and its folder in use). Resolves once that is done.
+ * would stop and leave the program running (and its folder in use). On POSIX, signals the whole process group when
+ * `child` was spawned detached (its own group leader). Resolves once that is done.
  */
 export function killProgram(child: ChildProcess, signal: NodeJS.Signals = "SIGTERM"): Promise<void> {
-  if (process.platform !== "win32" || !child.pid || child.exitCode !== null || child.signalCode !== null) {
-    child.kill(signal);
+  if (!child.pid) return Promise.resolve();
+  if (process.platform !== "win32") {
+    if (detachedChildren.has(child)) {
+      try {
+        process.kill(-child.pid, signal);
+        return Promise.resolve();
+      } catch {
+        // Group already gone, or fall back to direct child.kill while still alive.
+      }
+    }
+    if (child.exitCode === null && child.signalCode === null) {
+      try {
+        child.kill(signal);
+      } catch {
+        // Already exited.
+      }
+    }
     return Promise.resolve();
   }
+  if (child.exitCode !== null || child.signalCode !== null) return Promise.resolve();
   return new Promise((resolve) => {
     const taskkill = spawn("taskkill", ["/pid", String(child.pid), "/T", "/F"], { stdio: "ignore", windowsHide: true });
     taskkill.once("error", () => {
-      child.kill(signal);
+      try {
+        child.kill(signal);
+      } catch {
+        // Already exited.
+      }
       resolve();
     });
     taskkill.once("close", () => resolve());
@@ -325,11 +349,22 @@ export function killProgram(child: ChildProcess, signal: NodeJS.Signals = "SIGTE
 }
 
 /**
- * Stops `child` and its entire process tree, waiting for exit. On POSIX, pass `detached: true` only when `child` was
- * spawned with `detached: true` (its own process group) so `-pid` signals the child group rather than the engine's.
+ * Stops `child` and its entire process tree, waiting for exit. On POSIX, signals `-pid` when `child` was spawned
+ * detached (its own process group) rather than the engine's group.
  */
 export async function killProcessTree(child: ChildProcess, options: { detached?: boolean; graceMs?: number } = {}): Promise<void> {
-  if (!child.pid || child.exitCode !== null || child.signalCode !== null) return;
+  const useGroup = options.detached ?? detachedChildren.has(child);
+  if (!child.pid) return;
+  if (child.exitCode !== null || child.signalCode !== null) {
+    if (process.platform !== "win32" && useGroup) {
+      try {
+        process.kill(-child.pid, "SIGTERM");
+      } catch {
+        // Group already gone.
+      }
+    }
+    return;
+  }
   const exited = new Promise<void>((resolve) => {
     const done = () => resolve();
     child.once("exit", done);
@@ -342,7 +377,7 @@ export async function killProcessTree(child: ChildProcess, options: { detached?:
   }
   const send = (signal: NodeJS.Signals) => {
     try {
-      if (options.detached && child.pid) process.kill(-child.pid, signal);
+      if (useGroup && child.pid) process.kill(-child.pid, signal);
       else child.kill(signal);
     } catch {
       // Already exited.
@@ -433,23 +468,56 @@ export interface Ran {
  * `timeout` kills it after that many milliseconds; output past `maxBuffer` bytes is dropped.
  */
 export function execProgram(command: string, args: readonly string[], options: SpawnOptions & { timeout?: number; maxBuffer?: number; input?: string } = {}): Promise<Ran> {
-  const { timeout, maxBuffer = 1024 * 1024, input, ...spawnOptions } = options;
+  const { timeout, maxBuffer = 1024 * 1024, input, signal, ...spawnOptions } = options;
+  if (signal?.aborted) {
+    const reason = signal.reason instanceof Error ? signal.reason : Object.assign(new Error("The operation was aborted"), { name: "AbortError" });
+    return Promise.reject(reason);
+  }
   return new Promise((resolve, reject) => {
-    const child = spawnProgram(command, args, { ...spawnOptions, stdio: ["pipe", "pipe", "pipe"] });
+    const detached = process.platform !== "win32" ? (spawnOptions.detached ?? true) : spawnOptions.detached;
+    const child = spawnProgram(command, args, { ...spawnOptions, ...(detached !== undefined ? { detached } : {}), stdio: ["pipe", "pipe", "pipe"] });
     let stdout = "";
     let stderr = "";
+    let settled = false;
+    let killTimer: NodeJS.Timeout | undefined;
+    const terminate = () => {
+      void killProgram(child, "SIGTERM");
+      killTimer ??= setTimeout(() => void killProgram(child, "SIGKILL"), 500);
+      killTimer.unref();
+    };
+    const cleanup = () => {
+      clearTimeout(timer);
+      signal?.removeEventListener("abort", onAbort);
+    };
+    const clearKill = () => clearTimeout(killTimer);
+    const onAbort = () => {
+      terminate();
+      if (settled) return;
+      settled = true;
+      cleanup();
+      const reason = signal?.reason instanceof Error ? signal.reason : Object.assign(new Error("The operation was aborted"), { name: "AbortError" });
+      reject(reason);
+    };
     child.stdout!.setEncoding("utf8").on("data", (chunk: string) => (stdout = (stdout + chunk).slice(0, maxBuffer)));
     child.stderr!.setEncoding("utf8").on("data", (chunk: string) => (stderr = (stderr + chunk).slice(0, maxBuffer)));
     child.stdin!.on("error", () => {});
     child.stdin!.end(input);
-    const timer = timeout ? setTimeout(() => void killProgram(child), timeout) : undefined;
+    const timer = timeout ? setTimeout(terminate, timeout) : undefined;
+    timer?.unref();
+    signal?.addEventListener("abort", onAbort, { once: true });
     child.once("error", (cause) => {
-      clearTimeout(timer);
+      clearKill();
+      if (settled) return;
+      settled = true;
+      cleanup();
       reject(cause);
     });
-    child.once("close", (code, signal) => {
-      clearTimeout(timer);
-      resolve({ stdout, stderr, code: signal ? null : code });
+    child.once("close", (code, closeSignal) => {
+      clearKill();
+      if (settled) return;
+      settled = true;
+      cleanup();
+      resolve({ stdout, stderr, code: closeSignal ? null : code });
     });
   });
 }

@@ -3,11 +3,12 @@
 use crate::output::{CliError, Exit};
 use crate::protocol::{Endpoint, ENDPOINT_FILE, LOCK_FILE, PROTOCOL_VERSION};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 use std::{env, fs};
 
 const START_TIMEOUT: Duration = Duration::from_secs(15);
+const MAX_LOCK_RESPAWNS: u32 = 3;
 /// An engine the CLI started stops itself after this many idle minutes.
 const AUTOSTART_IDLE_MINUTES: &str = "30";
 
@@ -57,6 +58,10 @@ pub fn healthy(endpoint: &Endpoint) -> bool {
 
 /// The running engine's endpoint, starting the engine first when `start` is set.
 pub fn connect(home: &Path, start: bool) -> Result<Endpoint, CliError> {
+    connect_with(home, start, START_TIMEOUT, || spawn(home))
+}
+
+fn connect_with(home: &Path, start: bool, timeout: Duration, mut start_engine: impl FnMut() -> Result<Child, CliError>) -> Result<Endpoint, CliError> {
     if let Some(endpoint) = read_endpoint(home) {
         if healthy(&endpoint) {
             return Ok(endpoint);
@@ -70,19 +75,47 @@ pub fn connect(home: &Path, start: bool) -> Result<Endpoint, CliError> {
     if env::var_os("OMG_CHAT").is_some_and(|chat| !chat.is_empty()) {
         return Err(CliError::new(Exit::Unavailable, "OhMyGame can't be reached from this sandbox.").next("the ohmygame MCP tools in this chat"));
     }
-    spawn(home)?;
-    let deadline = Instant::now() + START_TIMEOUT;
+    let mut child = Some(start_engine()?);
+    let mut respawns = 0u32;
+    let deadline = Instant::now() + timeout;
     while Instant::now() < deadline {
         if let Some(endpoint) = read_endpoint(home) {
             if healthy(&endpoint) {
                 return Ok(endpoint);
             }
         }
+        if let Some(active) = child.as_mut() {
+            if let Ok(Some(status)) = active.try_wait() {
+                if let Some(endpoint) = read_endpoint(home) {
+                    if healthy(&endpoint) {
+                        return Ok(endpoint);
+                    }
+                }
+                // Exit code 3 = EngineRunningError: either a peer starter won the lock, or a previous engine is still
+                // finishing shutdown. Wait for an endpoint or for the lock to clear before respawning.
+                if status.code() == Some(3) {
+                    child = None;
+                    continue;
+                }
+                let detail = match status.code() {
+                    Some(code) => format!("The engine exited before starting (code {code})."),
+                    None => "The engine stopped before starting.".to_owned(),
+                };
+                return Err(CliError::new(
+                    Exit::Unavailable,
+                    format!("{detail} See {}.", home.join("run/engine.log").display()),
+                ));
+            }
+        } else if !home.join(LOCK_FILE).exists() && respawns < MAX_LOCK_RESPAWNS {
+            respawns += 1;
+            child = Some(start_engine()?);
+            continue;
+        }
         std::thread::sleep(Duration::from_millis(40));
     }
     Err(CliError::new(
         Exit::Unavailable,
-        format!("The engine did not start within {} seconds. See {}.", START_TIMEOUT.as_secs(), home.join("run/engine.log").display()),
+        format!("The engine did not start within {} seconds. See {}.", timeout.as_secs(), home.join("run/engine.log").display()),
     ))
 }
 
@@ -227,7 +260,7 @@ fn keep_own_handles() {
 #[cfg(not(windows))]
 fn keep_own_handles() {}
 
-fn spawn(home: &Path) -> Result<(), CliError> {
+fn spawn(home: &Path) -> Result<Child, CliError> {
     fs::create_dir_all(home.join("run")).map_err(|cause| CliError::new(Exit::Unavailable, format!("Could not create {}: {cause}", home.display())))?;
     let log_path = home.join("run/engine.log");
     let rotate_lock = home.join("run/engine.log.lock");
@@ -285,6 +318,89 @@ fn spawn(home: &Path) -> Result<(), CliError> {
     }
     command.spawn().map_err(|cause| {
         CliError::new(Exit::Unavailable, format!("Could not start the engine with {}: {cause}", node())).next("Install Node.js 22 or later, or set OMG_NODE")
-    })?;
-    Ok(())
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    fn temp_home(tag: &str) -> PathBuf {
+        let stamp = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+        let dir = env::temp_dir().join(format!("omg-cli-engine-{tag}-{stamp}"));
+        fs::create_dir_all(dir.join("run")).unwrap();
+        dir
+    }
+
+    fn exit_child(code: i32) -> Child {
+        #[cfg(unix)]
+        let child = Command::new("/bin/sh").args(["-c", &format!("exit {code}")]).spawn().unwrap();
+        #[cfg(windows)]
+        let child = Command::new("cmd").args(["/C", &format!("exit /b {code}")]).spawn().unwrap();
+        child
+    }
+
+    fn stay_alive_child() -> Child {
+        #[cfg(unix)]
+        let child = Command::new("/bin/sh").args(["-c", "sleep 5"]).spawn().unwrap();
+        #[cfg(windows)]
+        let child = Command::new("cmd").args(["/C", "ping -n 6 127.0.0.1 >nul"]).spawn().unwrap();
+        child
+    }
+
+    #[test]
+    fn connect_detects_immediate_boot_failure_without_stalling() {
+        let home = temp_home("fail-fast");
+        let started = Instant::now();
+        let result = connect_with(&home, true, Duration::from_secs(10), || Ok(exit_child(1)));
+        let err = result.unwrap_err();
+        assert!(started.elapsed() < Duration::from_secs(2), "stalled for {:?}", started.elapsed());
+        assert!(err.message.contains("exited before starting (code 1)"), "unexpected error: {}", err.message);
+        let _ = fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn connect_respawns_after_exit_code_3_once_shutting_down_lock_clears() {
+        let home = temp_home("exit3-race");
+        let lock_path = home.join(LOCK_FILE);
+        fs::write(&lock_path, "999999\n").unwrap();
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = std::thread::spawn(move || {
+            if let Ok((mut stream, _)) = listener.accept() {
+                let mut buf = [0u8; 512];
+                let _ = stream.read(&mut buf);
+                let _ = stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok");
+            }
+        });
+
+        let lock_to_clear = lock_path.clone();
+        let cleaner = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(120));
+            let _ = fs::remove_file(lock_to_clear);
+        });
+
+        let mut attempts = 0u32;
+        let endpoint_file = home.join(ENDPOINT_FILE);
+        let result = connect_with(&home, true, Duration::from_secs(5), || {
+            attempts += 1;
+            if attempts == 1 {
+                Ok(exit_child(3))
+            } else {
+                let endpoint = format!(r#"{{"protocolVersion":{PROTOCOL_VERSION},"url":"http://127.0.0.1:{port}","token":"tok","pid":1,"startedAt":"2026-01-01T00:00:00Z"}}"#);
+                fs::write(&endpoint_file, endpoint).unwrap();
+                Ok(stay_alive_child())
+            }
+        });
+        let endpoint = result.expect("expected connect_with to respawn and connect");
+        assert_eq!(attempts, 2);
+        assert_eq!(endpoint.url, format!("http://127.0.0.1:{port}"));
+        let _ = cleaner.join();
+        let _ = server.join();
+        let _ = fs::remove_dir_all(&home);
+    }
 }
