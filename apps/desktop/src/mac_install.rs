@@ -63,6 +63,20 @@ fn same_real_path(a: &Path, b: &Path) -> bool {
     }
 }
 
+/// Whether a mismatched running engine is an idle, orphaned or same-bundle `.app` engine that can be safely stopped
+/// so launching a newly dragged `.app` starts the updated bundled engine cleanly.
+fn can_auto_stop_engine(status: &serde_json::Value, bundled_node: &Path, bundled_version: &str) -> bool {
+    if status["jobsRunning"].as_u64() != Some(0) || status["processesRunning"].as_u64().unwrap_or(0) != 0 {
+        return false;
+    }
+    let Some(runtime) = status["desktopRuntime"].as_str().filter(|path| !path.is_empty()) else {
+        return false;
+    };
+    let runtime_path = Path::new(runtime);
+    let version_differs = status["engineVersion"].as_str().is_some_and(|running| running != bundled_version);
+    !runtime_path.exists() || (version_differs && same_real_path(runtime_path, bundled_node))
+}
+
 /// A checkout or an earlier archive install can still be running against the same `OMG_HOME`.
 pub fn check_engine() -> Result<(), String> {
     // Respect explicit developer/test overrides (`OMG_BIN`).
@@ -80,11 +94,15 @@ pub fn check_engine() -> Result<(), String> {
         .map(|contents| contents.join("Resources/omg/VERSION"))
         .ok_or_else(|| "Could not locate OhMyGame's bundled version.".to_owned())?;
     let version = fs::read_to_string(version_path).map_err(|err| err.to_string())?;
+    let bundled_version = version.trim();
     if status["desktopRuntime"]
         .as_str()
         .is_some_and(|runtime| same_real_path(Path::new(runtime), &node))
-        && status["engineVersion"].as_str() == Some(version.trim())
+        && status["engineVersion"].as_str() == Some(bundled_version)
     {
+        return Ok(());
+    }
+    if can_auto_stop_engine(&status, &node, bundled_version) && super::run_omg(&["stop", "--no-start"]).is_ok() {
         return Ok(());
     }
     Err(if super::chinese() {
@@ -252,6 +270,67 @@ mod tests {
         fs::write(&real, "").unwrap();
         symlink(&real, &alias).unwrap();
         assert!(same_real_path(&real, &alias));
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn can_auto_stop_engine_allows_idle_replaced_or_orphaned_bundle_and_refuses_busy_or_live_other() {
+        let root = temp_dir("auto-stop");
+        let bundled_node = root.join("OhMyGame.app/Contents/MacOS/node");
+        let other_node = root.join("Other.app/Contents/MacOS/node");
+        let deleted_node = root.join("Deleted.app/Contents/MacOS/node");
+        fs::create_dir_all(bundled_node.parent().unwrap()).unwrap();
+        fs::create_dir_all(other_node.parent().unwrap()).unwrap();
+        fs::write(&bundled_node, "").unwrap();
+        fs::write(&other_node, "").unwrap();
+
+        // In-place DMG drag-upgrade over the same .app with idle older engine -> auto-stop allowed.
+        let replaced = serde_json::json!({
+            "desktopRuntime": bundled_node,
+            "engineVersion": "0.1.0",
+            "jobsRunning": 0,
+        });
+        assert!(can_auto_stop_engine(&replaced, &bundled_node, "0.2.0"));
+
+        // Orphaned engine whose previous .app no longer exists on disk -> auto-stop allowed.
+        let orphaned = serde_json::json!({
+            "desktopRuntime": deleted_node,
+            "engineVersion": "0.1.0",
+            "jobsRunning": 0,
+            "processesRunning": 0,
+        });
+        assert!(can_auto_stop_engine(&orphaned, &bundled_node, "0.2.0"));
+
+        // Busy jobs or plugin processes -> must refuse.
+        let busy_job = serde_json::json!({
+            "desktopRuntime": bundled_node,
+            "engineVersion": "0.1.0",
+            "jobsRunning": 1,
+        });
+        assert!(!can_auto_stop_engine(&busy_job, &bundled_node, "0.2.0"));
+        let busy_proc = serde_json::json!({
+            "desktopRuntime": bundled_node,
+            "engineVersion": "0.1.0",
+            "jobsRunning": 0,
+            "processesRunning": 1,
+        });
+        assert!(!can_auto_stop_engine(&busy_proc, &bundled_node, "0.2.0"));
+
+        // Source checkout or archive install (no desktopRuntime) -> must refuse.
+        let checkout = serde_json::json!({
+            "engineVersion": "0.1.0",
+            "jobsRunning": 0,
+        });
+        assert!(!can_auto_stop_engine(&checkout, &bundled_node, "0.2.0"));
+
+        // Another live .app at a different existing path -> must refuse.
+        let other_live = serde_json::json!({
+            "desktopRuntime": other_node,
+            "engineVersion": "0.1.0",
+            "jobsRunning": 0,
+        });
+        assert!(!can_auto_stop_engine(&other_live, &bundled_node, "0.2.0"));
+
         let _ = fs::remove_dir_all(&root);
     }
 }

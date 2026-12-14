@@ -134,7 +134,7 @@ export function readCookie(request: IncomingMessage, name: string): string | und
 }
 
 export function sessionCookie(session: string): string {
-  return `${SESSION_COOKIE}=${session}; HttpOnly; SameSite=Strict; Path=/`;
+  return `${SESSION_COOKIE}=${session}; HttpOnly; SameSite=Strict; Path=/; Max-Age=${SESSION_DAYS * 86_400}`;
 }
 
 /** The built web UI: OMG_WEB_DIR, else web/ beside the bundled engine, else apps/web/dist in this checkout. */
@@ -209,12 +209,26 @@ export async function serveApp(folder: string | undefined, pathname: string, res
   createReadStream(file).pipe(response);
 }
 
-/** Opens `url` in the person's browser, best effort. */
+/** Opens `url` in the person's browser, best effort. Only `http:` and `https:` URLs are allowed. */
 export function openBrowser(url: string): boolean {
-  const [command, ...args] =
-    process.platform === "darwin" ? ["open", url] : process.platform === "win32" ? ["cmd", "/c", "start", "", url] : ["xdg-open", url];
+  let parsed: URL;
   try {
-    spawn(command!, args, { stdio: "ignore", detached: true }).on("error", () => {}).unref();
+    parsed = new URL(url);
+  } catch {
+    return false;
+  }
+  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return false;
+  const target = parsed.toString();
+  const [command, ...args] =
+    process.platform === "darwin"
+      ? ["open", target]
+      : process.platform === "win32"
+        ? ["rundll32.exe", "url.dll,FileProtocolHandler", target]
+        : ["xdg-open", target];
+  try {
+    spawn(command!, args, { stdio: "ignore", detached: true, ...(process.platform === "win32" ? { windowsHide: true } : {}) })
+      .on("error", () => {})
+      .unref();
     return true;
   } catch {
     return false;

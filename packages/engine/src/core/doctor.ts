@@ -28,11 +28,13 @@ const rank = (check: Check) => {
 /** Text with anything that looks like a credential replaced; `known` are values to take out wherever they are. */
 export function redact(text: string, known: string[] = []): string {
   let clean = text;
-  for (const value of known) if (value.length >= 8) clean = clean.split(value).join("[removed]");
+  for (const value of known) if (value.length >= 6) clean = clean.split(value).join("[removed]");
   return clean
     .replace(/\beyJ[\w-]{8,}\.[\w-]{8,}\.[\w-]{8,}/g, "[removed]")
     .replace(/\b(Bearer|Basic)\s+[\w.~+/=-]{8,}/gi, "$1 [removed]")
-    .replace(/\b(sk|pk|rk|key|fal|xi)[-_][\w-]{16,}/g, "[removed]")
+    .replace(/\b(sk|pk|rk|key|fal|xi|gsk|r8|xai)[-_][\w-]{16,}/g, "[removed]")
+    .replace(/\b(AIza[\w-]{20,}|gh[pousr]_[\w]{20,}|github_pat_[\w]{20,})/g, "[removed]")
+    .replace(/([a-z][a-z0-9+.-]*:\/\/[^/\s@:]+:)[^/\s@]+@/gi, "$1[removed]@")
     .replace(/([?&;\s"']?(?:access_token|refresh_token|token|api[_-]?key|apikey|key|secret|password|signature|sig|code)["']?\s*[=:]\s*["']?)[^\s&"',;}]{6,}/gi, "$1[removed]");
 }
 
@@ -83,6 +85,21 @@ export async function runChecks(sources: CheckSource[]): Promise<{ checks: Check
 /** Writes the diagnostic zip at `file` (not replacing one): the report, the end of the log, the settings, redacted. */
 async function writeBundle(doctor: Doctor, report: string, file: string): Promise<string[]> {
   const endpoint = await readFile(path.join(doctor.home, "run/endpoint.json"), "utf8").then((text) => [String(JSON.parse(text).token ?? "")], () => []);
+  const proxySecrets: string[] = [];
+  const rawProxy = doctor.config.get("network.proxy").value;
+  if (rawProxy) {
+    try {
+      const parsed = new URL(rawProxy);
+      if (parsed.password) {
+        proxySecrets.push(parsed.password);
+        const decoded = decodeURIComponent(parsed.password);
+        if (decoded !== parsed.password) proxySecrets.push(decoded);
+      }
+    } catch {
+      // Ignore malformed proxy values; URL userinfo regex still redacts them.
+    }
+  }
+  const known = [...endpoint, ...proxySecrets];
   const settings = (Object.keys(CONFIG_KEYS) as ConfigKey[]).map((key) => {
     const { value, from } = doctor.config.get(key);
     return `${key} = ${shown(key, value) ?? "(unset)"}${from === "env" ? "  (from the environment)" : from === "default" ? "  (default)" : ""}`;
@@ -90,9 +107,9 @@ async function writeBundle(doctor: Doctor, report: string, file: string): Promis
   const log = await tail(path.join(doctor.home, "run/engine.log"), LOG_BYTES);
   const about = `OhMyGame ${doctor.version}, ${process.platform}-${process.arch}, Node ${process.versions.node}, ${new Date().toISOString()}`;
   const files: Record<string, string> = {
-    "doctor.txt": redact(`${about}\n\n${report}\n`, endpoint),
-    "settings.txt": redact(`${settings.join("\n")}\n`, endpoint),
-    ...(log ? { "engine.log": redact(log, endpoint) } : {}),
+    "doctor.txt": redact(`${about}\n\n${report}\n`, known),
+    "settings.txt": redact(`${settings.join("\n")}\n`, known),
+    ...(log ? { "engine.log": redact(log, known) } : {}),
   };
   const staging = await mkdtemp(path.join(os.tmpdir(), "omg-doctor-"));
   try {

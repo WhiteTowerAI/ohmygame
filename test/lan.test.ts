@@ -72,8 +72,10 @@ describe("pairing", () => {
     expect((await send(`${lan}/pair`)).body).toBe("<title>app</title>");
     expect((await send(`${lan}/v1/catalog`)).status).toBe(401);
     expect((await send(`${lan}/v1/catalog`, { headers: { authorization: `Bearer ${engine.token}` } })).status).toBe(401);
+    // Cross-origin pairing is refused without burning the code.
+    expect((await send(`${lan}/v1/pair`, { method: "POST", headers: { origin: "https://evil.example" }, body: JSON.stringify({ code }) })).status).toBe(401);
     // Typed in lower case without the dash still counts; used once only.
-    const paired = await send(`${lan}/v1/pair`, { method: "POST", body: JSON.stringify({ code: code.replace("-", "").toLowerCase() }) });
+    const paired = await send(`${lan}/v1/pair`, { method: "POST", headers: { origin: lan }, body: JSON.stringify({ code: code.replace("-", "").toLowerCase() }) });
     expect(paired.status).toBe(200);
     expect(JSON.parse(paired.body).device).toMatchObject({ name: "iPhone" });
     expect((await send(`${lan}/v1/pair`, { method: "POST", body: JSON.stringify({ code }) })).status).toBe(401);

@@ -1,33 +1,68 @@
 // /pair#<code> from the QR code `omg device pair` shows, or /pair to type the code.
-import { type FormEvent, useEffect, useState } from "react";
+import { type FormEvent, useEffect, useRef, useState } from "react";
 import { Spinner } from "../icons.ts";
 import { t } from "../i18n.ts";
 import { Button, Input } from "../ui/index.ts";
 import { Gate, WithCommand } from "./parts.tsx";
 
+type PairOutcome = { ok: true } | { ok: false; error: string };
+
+// Deduplicate the initial hash-code redemption across React StrictMode double-effects: the first mount clears
+// location.hash and redeems the one-time code, so a second effect run must share the same in-flight promise.
+let initialPair: { code: string; promise: Promise<PairOutcome> } | undefined;
+
+async function postPair(given: string): Promise<PairOutcome> {
+  try {
+    const response = await fetch("/v1/pair", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ code: given }) });
+    if (response.ok) return { ok: true };
+    const body = (await response.json().catch(() => ({}))) as { error?: { message?: string } };
+    return { ok: false, error: body.error?.message ?? t("gate.couldNotPair") };
+  } catch {
+    return { ok: false, error: t("gate.unreachable") };
+  }
+}
+
+function redeemInitial(given: string): Promise<PairOutcome> {
+  if (initialPair && initialPair.code === given) return initialPair.promise;
+  const promise = postPair(given).finally(() => {
+    if (initialPair?.promise === promise) initialPair = undefined;
+  });
+  initialPair = { code: given, promise };
+  return promise;
+}
+
 export function Pair({ onDone }: { onDone: () => void }) {
   const [code, setCode] = useState(() => decodeURIComponent(location.hash.slice(1)));
   const [busy, setBusy] = useState(false);
   const [failed, setFailed] = useState<string>();
+  const doneRef = useRef(onDone);
+  doneRef.current = onDone;
 
   const pair = async (given: string) => {
     setBusy(true);
     setFailed(undefined);
-    try {
-      const response = await fetch("/v1/pair", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ code: given }) });
-      if (response.ok) return onDone();
-      const body = (await response.json().catch(() => ({}))) as { error?: { message?: string } };
-      setFailed(body.error?.message ?? t("gate.couldNotPair"));
-    } catch {
-      setFailed(t("gate.unreachable"));
-    }
+    const outcome = await postPair(given);
+    if (outcome.ok) return doneRef.current();
+    setFailed(outcome.error);
     setBusy(false);
   };
 
   useEffect(() => {
     // The code is used once; keep it out of the history.
     history.replaceState(null, "", "/pair");
-    if (code) void pair(code);
+    if (!code) return;
+    let cancelled = false;
+    setBusy(true);
+    setFailed(undefined);
+    void redeemInitial(code).then((outcome) => {
+      if (cancelled) return;
+      if (outcome.ok) return doneRef.current();
+      setFailed(outcome.error);
+      setBusy(false);
+    });
+    return () => {
+      cancelled = true;
+    };
     // Only for the code the page opened with.
   }, []);
 
