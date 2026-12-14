@@ -3,13 +3,12 @@
 // GitHub (`github:owner/repo[@tag]`, a github.com address, or `owner/repo` the market doesn't know): a release, else
 // the repository as it is, or the folder an address names. A Skill goes to the engine's `skills/` (every project) or
 // a project's `.agents/skills/`, as the folder its name says. `skills.json` keeps where each came from.
-import { spawnSync } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
-import { cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { EngineError } from "../core/errors.ts";
-import { TAR, tarFailure, tarPath } from "../core/process.ts";
+import { extractTarGz } from "../core/process.ts";
 import { netFetch } from "../core/network.ts";
 import { readStored, refuseUnreadable, type Stored, writeStored } from "../core/stored.ts";
 import { unzip } from "../core/zip.ts";
@@ -113,15 +112,23 @@ export function isSkillModified(folder: string, recordedSha256: string | undefin
 }
 
 /** Refuses links and too much, anywhere in a Skill; says whether it has scripts. */
-function checkFolder(folder: string, name: string): boolean {
+function checkFolder(folder: string, name: string, boundary?: string): boolean {
   let files = 0;
   let bytes = 0;
   let scripts = false;
+  if (lstatSync(folder).isSymbolicLink()) throw new EngineError("invalid_input", `${name} is a link; Skills can't have links`);
+  const realRoot = realpathSync(folder);
+  const realBoundary = boundary ? realpathSync(boundary) : realRoot;
+  if (realRoot !== realBoundary && !realRoot.startsWith(`${realBoundary}${path.sep}`))
+    throw new EngineError("invalid_input", `${name} escapes its source folder`);
   const walk = (dir: string) => {
     for (const entry of readdirSync(dir)) {
       const full = path.join(dir, entry);
       const info = lstatSync(full);
-      if (info.isSymbolicLink()) throw new EngineError("invalid_input", `${name} has a link (${relativePath(folder, full)}); Skills can't have links`);
+      if (info.isSymbolicLink() || (!info.isFile() && !info.isDirectory()))
+        throw new EngineError("invalid_input", `${name} has a link (${relativePath(folder, full)}); Skills can't have links`);
+      const realFull = realpathSync(full);
+      if (!realFull.startsWith(`${realRoot}${path.sep}`)) throw new EngineError("invalid_input", `${name} has a path outside its folder`);
       if (info.isDirectory()) walk(full);
       else {
         files++;
@@ -136,12 +143,12 @@ function checkFolder(folder: string, name: string): boolean {
 }
 
 /** The Skills in `root`, named as their SKILL.md says (else as their folder). */
-function skillsIn(root: string): FoundSkill[] {
+function skillsIn(root: string, boundary = root): FoundSkill[] {
   const found = findSkills(root).flatMap((folder) => {
     const read = readSkill(folder);
     const name = [read?.name, path.basename(folder)].find((each) => each && SKILL_NAME.test(each) && each.length <= SKILL_NAME_MAX);
     if (!name) return [];
-    return [{ name, description: read?.description ?? "", folder, scripts: checkFolder(folder, name) }];
+    return [{ name, description: read?.description ?? "", folder, scripts: checkFolder(folder, name, boundary) }];
   });
   const names = new Set<string>();
   return found.filter((skill) => !names.has(skill.name) && names.add(skill.name));
@@ -158,7 +165,7 @@ async function fromGitHub(owner: string, repo: string, ref: string | undefined, 
   let tarball: string | undefined;
   let at = ref;
   if (release) {
-    const answer = await netFetch(`${api}/repos/${owner}/${repo}/releases/${ref ? `tags/${encodeURIComponent(ref)}` : "latest"}`, { headers: { accept: "application/vnd.github+json" } });
+    const answer = await netFetch(`${api}/repos/${owner}/${repo}/releases/${ref ? `tags/${encodeURIComponent(ref)}` : "latest"}`, { headers: { accept: "application/vnd.github+json" }, signal: AbortSignal.timeout(30_000) });
     if (answer.ok) {
       const body = (await answer.json()) as { tarball_url?: string; tag_name?: string };
       tarball = body.tarball_url;
@@ -166,21 +173,26 @@ async function fromGitHub(owner: string, repo: string, ref: string | undefined, 
     } else if (answer.status !== 404) throw new EngineError("unavailable", `GitHub answered ${answer.status} for ${owner}/${repo}`, { retryable: true });
   }
   tarball ??= `${api}/repos/${owner}/${repo}/tarball${at ? `/${encodeURIComponent(at)}` : ""}`;
-  const response = await netFetch(tarball);
+  const response = await netFetch(tarball, { signal: AbortSignal.timeout(120_000) });
   if (response.status === 404) throw new EngineError("not_found", `GitHub has no ${owner}/${repo}${at ? ` at ${at}` : ""}`);
   if (!response.ok) throw new EngineError("unavailable", `Downloading ${owner}/${repo} failed: ${response.status}`, { retryable: true });
   const bytes = Buffer.from(await response.arrayBuffer());
   if (bytes.length > MAX_SKILL_BYTES) throw new EngineError("invalid_input", `${owner}/${repo} is larger than 50 MB`);
-  writeFileSync(path.join(dir, "source.tar.gz"), bytes);
+  const archive = path.join(dir, "source.tar.gz");
+  writeFileSync(archive, bytes);
   const out = path.join(dir, "source");
   mkdirSync(out);
-  const result = spawnSync(TAR, ["-xzf", tarPath(out, path.join(dir, "source.tar.gz"))], { cwd: out, encoding: "utf8", windowsHide: true });
-  if (result.status !== 0) throw new EngineError("invalid_input", `${owner}/${repo} didn't unpack: ${tarFailure(result)}`);
-  const top = readdirSync(out, { withFileTypes: true });
-  let root = top.length === 1 && top[0]!.isDirectory() ? path.join(out, top[0]!.name) : out;
+  await extractTarGz(archive, out, { label: `${owner}/${repo}`, maxEntries: MAX_FILES * 2, maxBytes: MAX_SKILL_BYTES * 5 });
+  const realOut = realpathSync(out);
+  const top = readdirSync(realOut, { withFileTypes: true });
+  let root = top.length === 1 && top[0]!.isDirectory() ? path.join(realOut, top[0]!.name) : realOut;
   if (sub) {
     root = path.join(root, sub);
-    if (!root.startsWith(out + path.sep) || !existsSync(root)) throw new EngineError("not_found", `${owner}/${repo} has no ${sub}`);
+    if (!existsSync(root)) throw new EngineError("not_found", `${owner}/${repo} has no ${sub}`);
+    const realTarget = realpathSync(root);
+    if (realTarget !== realOut && !realTarget.startsWith(`${realOut}${path.sep}`))
+      throw new EngineError("not_found", `${owner}/${repo} has no ${sub}`);
+    root = realTarget;
   }
   return { root, source: `github:${owner}/${repo}${at ? `@${at}` : ""}${sub ? `/${sub}` : ""}` };
 }

@@ -4,9 +4,10 @@
 import { randomBytes } from "node:crypto";
 import type { ChildProcess, SpawnOptions } from "node:child_process";
 import { accessSync, constants, statSync } from "node:fs";
+import { lstat, readdir, realpath } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { execFile, spawn } from "node:child_process";
+import { execFile, spawn, spawnSync } from "node:child_process";
 import crossSpawn from "cross-spawn";
 import type { Readable } from "node:stream";
 import { StringDecoder } from "node:string_decoder";
@@ -246,6 +247,62 @@ export function tarFailure(result: { error?: Error; status: number | null; signa
   const said = result.stderr?.trim();
   if (said) return said;
   return result.signal ? `tar was stopped (${result.signal})` : `tar exited with code ${result.status} and said nothing`;
+}
+
+/**
+ * Safely extracts a `.tar.gz` archive into `out`: validates entry types (files and directories only; no symlinks,
+ * hardlinks, or special files), rejects absolute or `..` paths, enforces entry and unpacked-size limits, and verifies
+ * that every extracted path resolves inside `out`.
+ */
+export async function extractTarGz(
+  archive: string,
+  out: string,
+  options: { label?: string; maxEntries?: number; maxBytes?: number } = {},
+): Promise<void> {
+  const label = options.label ?? "The archive";
+  const maxEntries = options.maxEntries ?? 10_000;
+  const maxBytes = options.maxBytes ?? 250 * 1024 * 1024;
+  const archiveArg = tarPath(out, archive);
+  const listed = spawnSync(TAR, ["-tvzf", archiveArg], { cwd: out, encoding: "utf8", windowsHide: true, maxBuffer: 16 * 1024 * 1024 });
+  if (listed.status !== 0) throw new EngineError("invalid_input", `${label} didn't unpack: ${tarFailure(listed)}`);
+  const lines = listed.stdout.split(/\r?\n/).filter((line) => line.trim().length > 0);
+  if (lines.length > maxEntries) throw new EngineError("invalid_input", `${label} has more than ${maxEntries} entries`);
+  for (const line of lines) {
+    if (!/^[-d]/.test(line)) throw new EngineError("invalid_input", `${label} contains a link or special file, which isn't allowed`);
+  }
+  const names = spawnSync(TAR, ["-tzf", archiveArg], { cwd: out, encoding: "utf8", windowsHide: true, maxBuffer: 16 * 1024 * 1024 });
+  if (names.status !== 0) throw new EngineError("invalid_input", `${label} didn't unpack: ${tarFailure(names)}`);
+  const nameLines = names.stdout.split(/\r?\n/).filter((line) => line.length > 0);
+  if (nameLines.length !== lines.length) throw new EngineError("invalid_input", `${label} contains an unsafe path`);
+  for (const raw of nameLines) {
+    const clean = raw.replace(/^\.\//, "");
+    if (clean.startsWith("/") || /^[A-Za-z]:/.test(clean) || clean.split(/[\\/]/).includes(".."))
+      throw new EngineError("invalid_input", `${label} contains an unsafe path (${raw})`);
+  }
+  const result = spawnSync(TAR, ["-xzf", archiveArg], { cwd: out, encoding: "utf8", windowsHide: true });
+  if (result.status !== 0) throw new EngineError("invalid_input", `${label} didn't unpack: ${tarFailure(result)}`);
+  const realOut = await realpath(out);
+  const realPrefix = `${realOut}${path.sep}`;
+  let totalBytes = 0;
+  let totalEntries = 0;
+  const walk = async (dir: string): Promise<void> => {
+    for (const item of await readdir(dir, { withFileTypes: true })) {
+      const full = path.join(dir, item.name);
+      const info = await lstat(full);
+      if (info.isSymbolicLink() || (!info.isFile() && !info.isDirectory()))
+        throw new EngineError("invalid_input", `${label} contains a symlink or special file, which isn't allowed`);
+      const resolved = await realpath(full);
+      if (!resolved.startsWith(realPrefix)) throw new EngineError("invalid_input", `${label} escapes its extraction folder`);
+      totalEntries++;
+      if (totalEntries > maxEntries) throw new EngineError("invalid_input", `${label} has more than ${maxEntries} entries`);
+      if (info.isDirectory()) await walk(full);
+      else {
+        totalBytes += info.size;
+        if (totalBytes > maxBytes) throw new EngineError("invalid_input", `${label} unpacks larger than ${Math.round(maxBytes / (1024 * 1024))} MB`);
+      }
+    }
+  };
+  await walk(realOut);
 }
 
 /** The file `name` names in `folder`, if there is one (on Windows trying PATHEXT's extensions). */

@@ -1,12 +1,11 @@
 // A plugin's archive: downloading a GitHub release, unpacking a .tar.gz as installing does, and one hash for an
 // installed plugin's files.
-import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
-import { lstat, mkdir, readdir, readFile, writeFile } from "node:fs/promises";
+import { mkdir, readdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { EngineError } from "../core/errors.ts";
-import { TAR, tarFailure, tarPath } from "../core/process.ts";
+import { extractTarGz } from "../core/process.ts";
 import { netFetch } from "../core/network.ts";
 import { MANIFEST } from "./manifest.ts";
 
@@ -37,48 +36,12 @@ export async function unpack(bytes: Buffer, dir: string, label: string): Promise
   await writeFile(archive, bytes);
   const out = path.join(dir, "extracted");
   await mkdir(out);
-  const archiveArg = tarPath(out, archive);
-  // Inspect entries before unpacking so symlinks, hardlinks, absolute paths and `..` can never escape `out`.
-  const listed = spawnSync(TAR, ["-tvzf", archiveArg], { cwd: out, encoding: "utf8", windowsHide: true, maxBuffer: 16 * 1024 * 1024 });
-  if (listed.status !== 0) throw new EngineError("invalid_input", `The plugin's archive didn't unpack: ${tarFailure(listed)}`);
-  const lines = listed.stdout.split(/\r?\n/).filter((line) => line.trim().length > 0);
-  if (lines.length > MAX_ARCHIVE_ENTRIES) throw new EngineError("invalid_input", `The plugin's archive has more than ${MAX_ARCHIVE_ENTRIES} entries`);
-  for (const line of lines) {
-    if (!/^[-d]/.test(line)) throw new EngineError("invalid_input", `The plugin's archive contains a link or special file, which isn't allowed`);
-  }
-  const names = spawnSync(TAR, ["-tzf", archiveArg], { cwd: out, encoding: "utf8", windowsHide: true, maxBuffer: 16 * 1024 * 1024 });
-  if (names.status !== 0) throw new EngineError("invalid_input", `The plugin's archive didn't unpack: ${tarFailure(names)}`);
-  for (const raw of names.stdout.split(/\r?\n/).filter((line) => line.length > 0)) {
-    const clean = raw.replace(/^\.\//, "");
-    if (clean.startsWith("/") || /^[A-Za-z]:/.test(clean) || clean.split(/[\\/]/).includes(".."))
-      throw new EngineError("invalid_input", `The plugin's archive contains an unsafe path (${raw})`);
-  }
-  const result = spawnSync(TAR, ["-xzf", archiveArg], { cwd: out, encoding: "utf8", windowsHide: true });
-  if (result.status !== 0) throw new EngineError("invalid_input", `The plugin's archive didn't unpack: ${tarFailure(result)}`);
-  await verifyUnpackedTree(out);
+  await extractTarGz(archive, out, { label: "The plugin's archive", maxEntries: MAX_ARCHIVE_ENTRIES, maxBytes: MAX_UNPACKED });
   if (existsSync(path.join(out, MANIFEST))) return out;
   const top = await readdir(out, { withFileTypes: true });
   const only = top.length === 1 && top[0]!.isDirectory() ? path.join(out, top[0]!.name) : undefined;
   if (only && existsSync(path.join(only, MANIFEST))) return only;
   throw new EngineError("invalid_input", `${label}'s release has no ${MANIFEST} at its top`);
-}
-
-async function verifyUnpackedTree(root: string): Promise<void> {
-  let totalBytes = 0;
-  const walk = async (dir: string): Promise<void> => {
-    for (const item of await readdir(dir, { withFileTypes: true })) {
-      const full = path.join(dir, item.name);
-      const info = await lstat(full);
-      if (info.isSymbolicLink() || (!info.isFile() && !info.isDirectory()))
-        throw new EngineError("invalid_input", "The plugin's archive contains a symlink or special file, which isn't allowed");
-      if (info.isDirectory()) await walk(full);
-      else {
-        totalBytes += info.size;
-        if (totalBytes > MAX_UNPACKED) throw new EngineError("invalid_input", "The plugin's archive unpacks larger than 250 MB");
-      }
-    }
-  };
-  await walk(root);
 }
 
 /** One hash for a folder's files and their names, so an install can be checked later. */

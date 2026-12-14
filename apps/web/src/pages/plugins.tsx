@@ -158,7 +158,7 @@ interface Indexed {
 /** An index plugin as Discover's dialog shows it: the programs it runs are named, not looked for. */
 const fromIndex = (plugin: Indexed): Available => ({
   ...plugin,
-  source: plugin.id,
+  source: `market:${plugin.id}`,
   programs: (plugin.programs ?? []).map((name) => ({ name, about: "", found: true })),
 });
 
@@ -461,7 +461,7 @@ export function Plugins({ selected }: { selected?: string }) {
     const featuredIds = new Set(market.featured.map((id) => id.toLowerCase()));
     const isFeatured = (plugin: Listed) => {
       if (!featuredIds.size) return false;
-      const source = (plugin.available?.source ?? plugin.installed?.source.replace(/^market:/, "") ?? "").toLowerCase();
+      const source = (plugin.available?.source ?? plugin.installed?.source ?? "").replace(/^market:/, "").toLowerCase();
       return featuredIds.has(source) || featuredIds.has(plugin.name.toLowerCase());
     };
     const featuredRows = (rows = shown) => rows.filter(isFeatured);
@@ -1637,17 +1637,53 @@ export function TryProject({ label, description, words, query: start, exclude, o
   );
 }
 
+/** True when the archive-verified `plugin_add` preview matches every version and permission `AvailableDialog` already displayed. */
+function previewMatchesAvailable(preview: Preview | undefined, shown: Available): boolean {
+  if (!preview || preview.version !== shown.version || preview.replaces) return false;
+  if (preview.code && shown.code === false) return false;
+  const shownPrograms = new Set(shown.programs.map((program) => program.name));
+  if ((preview.programs ?? []).some((program) => !shownPrograms.has(program))) return false;
+  const shownUses = new Set((shown.uses ?? []).map((used) => used.name));
+  if ((preview.uses ?? []).some((used) => !shownUses.has(used.name))) return false;
+  for (const [key, hosts] of Object.entries(preview.keyHosts ?? {})) {
+    const allowed = shown.keyHosts[key];
+    if (!allowed) return false;
+    const allowedSet = new Set(allowed);
+    if (hosts.some((host) => !allowedSet.has(host))) return false;
+  }
+  return true;
+}
+
 /** A plugin that comes with OhMyGame and isn't installed, over Discover as OhMyGame's plugin dialog: what it is, adds and asks for, and Install. */
 function AvailableDialog({ plugin, local, hasNav, onPrev, onNext, onClose, onAdded }: { plugin: Available; local: boolean; hasNav?: boolean; onPrev?: () => void; onNext?: () => void; onClose: () => void; onAdded: (name: string) => Promise<void> }) {
   const [busy, setBusy] = useState(false);
   const [failed, setFailed] = useState<string>();
+  const [confirm, confirmDialog] = useConfirm();
   const missing = plugin.programs.filter((program) => !program.found).map((program) => program.name);
   const install = async () => {
     setBusy(true);
     setFailed(undefined);
+    const source = plugin.source ?? plugin.name;
     try {
-      // The dialog has shown what it reaches, runs and keeps: that is what `omg plugin add` asks before --yes.
-      await engine.run("plugin_add", { source: plugin.source ?? plugin.name }, { yes: true });
+      // Preview the actual archive manifest first so stale or altered index metadata can never bypass permission review.
+      try {
+        await engine.run("plugin_add", { source });
+      } catch (cause) {
+        if (!(cause instanceof ConfirmRequired)) throw cause;
+        const preview = cause.confirm.data as Preview | undefined;
+        if (!previewMatchesAvailable(preview, plugin)) {
+          const ok = await confirm({
+            title: `${preview ? titleOf(preview) : titleOf(plugin)} ${preview?.version ?? plugin.version}`,
+            description: cause.confirm.text,
+            confirmLabel: preview?.replaces ? t("plugins.replace", { version: preview.replaces }) : t("plugins.install"),
+          });
+          if (!ok) {
+            setBusy(false);
+            return;
+          }
+        }
+        await engine.run("plugin_add", { source }, { yes: true });
+      }
       await onAdded(plugin.name);
     } catch (cause) {
       setFailed(failure(cause));
@@ -1703,6 +1739,7 @@ function AvailableDialog({ plugin, local, hasNav, onPrev, onNext, onClose, onAdd
           <Information source={plugin.source ?? plugin.name} repository={plugin.repository} name={plugin.name} facts={{ categories: plugin.categories, keys: Object.keys(plugin.keyNotes).length }} version={plugin.version} stars={plugin.stars} />
         </div>
       </div>
+      {confirmDialog}
     </ModalPanel>
   );
 }

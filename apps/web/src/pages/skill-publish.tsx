@@ -48,14 +48,20 @@ export function SkillPublish({ name, project, choices, client, onClose }: { name
   const target = many ? repository.trim() : chosen[0]!;
   const ready = chosen.length > 0 && (!many || (/^[A-Za-z0-9._-]+$/.test(target) && title.trim().length > 0));
 
-  const read = () => client.run("github_status", {}).then((result) => setAccount(result.data as Account));
+  const read = () =>
+    client.run("github_status", {}).then((result) => {
+      const next = result.data as Account;
+      setAccount(next);
+      if (next.login) setFailed(undefined);
+      return next;
+    });
   useEffect(() => {
     read().catch((cause: unknown) => setFailed(failure(cause)));
   }, []);
   // The engine hears from GitHub when the code is entered; until then, ask it again.
   useEffect(() => {
     if (!waiting) return;
-    const timer = window.setInterval(() => void read().catch(() => {}), 2000);
+    const timer = window.setInterval(() => void read().catch((cause: unknown) => setFailed(failure(cause))), 2000);
     return () => window.clearInterval(timer);
   }, [waiting]);
 
@@ -66,6 +72,7 @@ export function SkillPublish({ name, project, choices, client, onClose }: { name
       await action();
     } catch (cause) {
       setFailed(failure(cause));
+      if ((cause as { body?: { code?: string } }).body?.code === "auth_required") await read().catch(() => {});
     } finally {
       setBusy(false);
     }

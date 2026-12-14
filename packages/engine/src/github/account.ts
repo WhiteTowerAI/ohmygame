@@ -6,11 +6,15 @@
 // OMG_GITHUB_API replaces https://api.github.com and OMG_GITHUB_LOGIN https://github.com, for tests' fake GitHub.
 import { setTimeout as delay } from "node:timers/promises";
 import { EngineError } from "../core/errors.ts";
+import { netFetch } from "../core/network.ts";
 import { Secret } from "../core/secrets.ts";
 
 /** WhiteTowerAI's OAuth App "OhMyGame Plugin Publisher". The device flow needs no secret. */
 const CLIENT_ID = "Ov23liAF11z3jirdi7hJ";
 const REQUEST_TIMEOUT_MS = 30_000;
+const MAX_EXPIRES_IN_SECONDS = 1_800;
+const MAX_POLL_INTERVAL_MS = 60_000;
+const MAX_POLL_ATTEMPTS = 600;
 
 const api = () => process.env.OMG_GITHUB_API || "https://api.github.com";
 const site = () => process.env.OMG_GITHUB_LOGIN || "https://github.com";
@@ -91,9 +95,11 @@ export class GitHubAccount {
     const answer = await post(`${site()}/login/device/code`, { client_id: CLIENT_ID, scope: "public_repo" });
     if (typeof answer.device_code !== "string" || typeof answer.user_code !== "string" || typeof answer.verification_uri !== "string")
       throw new EngineError("unavailable", `GitHub didn't start the sign-in: ${answer.error_description ?? answer.error ?? "no code"}`, { retryable: true });
-    const expiresIn = Number(answer.expires_in) || 900;
+    const rawExpires = Number(answer.expires_in);
+    const expiresIn = Number.isFinite(rawExpires) && rawExpires > 0 ? Math.min(rawExpires, MAX_EXPIRES_IN_SECONDS) : 900;
     const view = { code: answer.user_code, url: answer.verification_uri, expiresAt: new Date(Date.now() + expiresIn * 1000).toISOString() };
-    const interval = Number.isFinite(Number(answer.interval)) ? Number(answer.interval) * 1000 : 5000;
+    const rawInterval = Number(answer.interval);
+    const interval = Number.isFinite(rawInterval) && rawInterval >= 0 ? Math.min(rawInterval * 1000, MAX_POLL_INTERVAL_MS) : 5000;
     const signIn = {
       view,
       controller,
@@ -156,32 +162,50 @@ export class GitHubAccount {
 }
 
 async function poll(deviceCode: string, interval: number, expiresAt: number, signal: AbortSignal): Promise<string> {
-  for (;;) {
-    await delay(interval, undefined, { signal });
+  const expired = () => new Error("The code expired before it was entered on GitHub. Sign in again.");
+  for (let attempts = 0; attempts < MAX_POLL_ATTEMPTS; attempts++) {
+    const remaining = expiresAt - Date.now();
+    if (remaining <= 0) throw expired();
+    await delay(Math.min(interval, remaining), undefined, { signal });
+    if (Date.now() >= expiresAt) throw expired();
     let answer: Record<string, any>;
     try {
-      answer = await post(`${site()}/login/oauth/access_token`, { client_id: CLIENT_ID, device_code: deviceCode, grant_type: "urn:ietf:params:oauth:grant-type:device_code" });
+      answer = await post(
+        `${site()}/login/oauth/access_token`,
+        { client_id: CLIENT_ID, device_code: deviceCode, grant_type: "urn:ietf:params:oauth:grant-type:device_code" },
+        signal,
+      );
     } catch (cause) {
+      if (signal.aborted) throw cause;
       // The code still works after a failed request, until it expires.
       if (Date.now() < expiresAt) continue;
       throw cause;
     }
     if (typeof answer.access_token === "string") return answer.access_token;
-    if (answer.error === "authorization_pending") continue;
+    if (answer.error === "authorization_pending") {
+      if (Date.now() >= expiresAt) throw expired();
+      continue;
+    }
     // GitHub says how long to wait from now on.
-    if (answer.error === "slow_down") interval = (Number(answer.interval) || interval / 1000 + 5) * 1000;
-    else if (answer.error === "expired_token") throw new Error("The code expired before it was entered on GitHub. Sign in again.");
+    if (answer.error === "slow_down") {
+      const nextSeconds = Number(answer.interval);
+      const nextMs = Number.isFinite(nextSeconds) && nextSeconds > 0 ? nextSeconds * 1000 : interval + 5_000;
+      interval = Math.min(Math.max(nextMs, 1_000), MAX_POLL_INTERVAL_MS);
+      if (Date.now() >= expiresAt) throw expired();
+    } else if (answer.error === "expired_token") throw expired();
     else if (answer.error === "access_denied") throw new Error("The sign-in was cancelled on GitHub.");
     else throw new Error(`GitHub didn't sign you in: ${answer.error_description ?? answer.error ?? "no token"}`);
   }
+  throw expired();
 }
 
-async function post(url: string, form: Record<string, string>): Promise<Record<string, any>> {
-  const response = await fetch(url, {
+async function post(url: string, form: Record<string, string>, signal?: AbortSignal): Promise<Record<string, any>> {
+  const timeout = AbortSignal.timeout(REQUEST_TIMEOUT_MS);
+  const response = await netFetch(url, {
     method: "POST",
     headers: { accept: "application/json", "content-type": "application/x-www-form-urlencoded" },
     body: new URLSearchParams(form).toString(),
-    signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+    signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
   }).catch(unreachable);
   const body = (await response.json().catch(() => ({}))) as Record<string, any>;
   if (!response.ok && !body.error) throw new EngineError("unavailable", `GitHub answered the sign-in with HTTP ${response.status}`, { retryable: true });
@@ -190,7 +214,7 @@ async function post(url: string, form: Record<string, string>): Promise<Record<s
 
 function client(token: string): GitHubApi {
   const request = async (method: string, url: string, body?: unknown) => {
-    const response = await fetch(`${api()}${url}`, {
+    const response = await netFetch(`${api()}${url}`, {
       method,
       headers: {
         accept: "application/vnd.github+json",
@@ -209,7 +233,7 @@ function client(token: string): GitHubApi {
     return data;
   };
   const upload = async (url: string, bytes: Buffer, type: string) => {
-    const response = await fetch(url, {
+    const response = await netFetch(url, {
       method: "POST",
       headers: { accept: "application/vnd.github+json", "x-github-api-version": "2022-11-28", authorization: `Bearer ${token}`, "content-type": type },
       body: new Uint8Array(bytes),

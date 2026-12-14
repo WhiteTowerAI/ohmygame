@@ -14,20 +14,21 @@ export interface FakeRepo {
   html_url: string;
   head?: string;
   files: Map<string, Buffer>;
-  releases: { tag: string; commit?: string; assets: { name: string; type: string; bytes: Buffer }[] }[];
+  releases: { tag: string; commit?: string; assets: { id?: number; name: string; type: string; bytes: Buffer; state?: string }[] }[];
 }
 
 /**
  * `answers` are what the token endpoint says, one poll each; the last one repeats. Polls come every `interval`
  * seconds, at once by default.
  */
-export async function startFakeGitHub(login = "Octo", answers: Record<string, unknown>[] = [{ access_token: "gho_valid" }], interval = 0) {
+export async function startFakeGitHub(login = "Octo", answers: Record<string, unknown>[] = [{ access_token: "gho_valid" }], interval = 0, expiresIn = 900) {
   const repos = new Map<string, FakeRepo>();
   const objects = new Map<string, unknown>();
   let token = "gho_valid";
   // Right after an empty repository's first commit, GitHub still says it is empty.
   let settling = false;
   let next = 0;
+  let nextAssetId = 100;
   const sha = () => (++next).toString(16).padStart(40, "0");
   const requests: string[] = [];
   const json = (status: number, data: unknown) => ({ status, data });
@@ -45,7 +46,7 @@ export async function startFakeGitHub(login = "Octo", answers: Record<string, un
       const at = repo && !repo.private ? (latest[3] ? repo.releases.findIndex((each) => each.tag === decodeURIComponent(latest[3]!)) : repo.releases.length - 1) : -1;
       return repo && at >= 0 ? json(200, release(repo, at)) : json(404, { message: "Not Found" });
     }
-    if (url.pathname === "/login/device/code") return json(200, { device_code: "device", user_code: "ABCD-1234", verification_uri: "https://github.com/login/device", expires_in: 900, interval });
+    if (url.pathname === "/login/device/code") return json(200, { device_code: "device", user_code: "ABCD-1234", verification_uri: "https://github.com/login/device", expires_in: expiresIn, interval });
     if (url.pathname === "/login/oauth/access_token") return json(200, (answers.length > 1 ? answers.shift() : answers[0]) ?? { error: "expired_token" });
     if (authorization !== `Bearer ${token}`) return json(401, { message: "Bad credentials" });
     const route = `${method} ${url.pathname}`;
@@ -62,8 +63,8 @@ export async function startFakeGitHub(login = "Octo", answers: Record<string, un
       const name = url.searchParams.get("name");
       if (!target || !name) return json(404, { message: "Not Found" });
       if (target.assets.some((asset) => asset.name === name)) return json(422, { message: "Validation Failed", errors: [{ resource: "ReleaseAsset", code: "already_exists", field: "name" }] });
-      target.assets.push({ name, type, bytes: raw });
-      return json(201, { name, size: raw.length, content_type: type });
+      target.assets.push({ id: ++nextAssetId, name, type, bytes: raw, state: "uploaded" });
+      return json(201, { id: nextAssetId, name, size: raw.length, content_type: type, state: "uploaded" });
     }
     const [, owner, name, ...rest] = url.pathname.split("/").slice(1);
     const repo = repos.get(`${owner}/${name}`.toLowerCase());
@@ -131,6 +132,17 @@ export async function startFakeGitHub(login = "Octo", answers: Record<string, un
       repo.topics = body.names;
       return json(200, { names: body.names });
     }
+    if (method === "DELETE" && part.startsWith("releases/assets/")) {
+      const assetId = Number(part.slice("releases/assets/".length));
+      for (const rel of repo.releases) {
+        const index = rel.assets.findIndex((asset) => asset.id === assetId);
+        if (index >= 0) {
+          rel.assets.splice(index, 1);
+          return json(204, {});
+        }
+      }
+      return json(404, { message: "Not Found" });
+    }
     if (method === "POST" && part === "releases") {
       if (repo.releases.some((each) => each.tag === body.tag_name)) return json(422, { message: "Validation Failed", errors: [{ resource: "Release", code: "already_exists", field: "tag_name" }] });
       repo.releases.push({ tag: body.tag_name, commit: body.target_commitish, assets: [] });
@@ -153,7 +165,13 @@ export async function startFakeGitHub(login = "Octo", answers: Record<string, un
     tag_name: repo.releases[id]!.tag,
     html_url: `${repo.html_url}/releases/tag/${repo.releases[id]!.tag}`,
     upload_url: `${origin}/uploads/repos/${repo.full_name}/releases/${id}/assets{?name,label}`,
-    assets: repo.releases[id]!.assets.map((asset) => ({ name: asset.name, size: asset.bytes.length, browser_download_url: `${origin}/download/${repo.full_name}/${repo.releases[id]!.tag}/${encodeURIComponent(asset.name)}` })),
+    assets: repo.releases[id]!.assets.map((asset) => ({
+      ...(asset.id !== undefined ? { id: asset.id } : {}),
+      name: asset.name,
+      size: asset.bytes.length,
+      ...(asset.state ? { state: asset.state } : {}),
+      browser_download_url: `${origin}/download/${repo.full_name}/${repo.releases[id]!.tag}/${encodeURIComponent(asset.name)}`,
+    })),
   });
 
   const server = createServer((request, response) => {

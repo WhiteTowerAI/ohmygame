@@ -24,16 +24,36 @@ import { type FetchAnswer, type FetchRequest, type PluginProcesses, type SaveCre
 
 const MAX_RESPONSE = 100 * 1024 * 1024;
 const PLACEHOLDER = /\{\{secret:([a-zA-Z][a-zA-Z0-9]*)\}\}/g;
+const HAS_PLACEHOLDER = /\{\{secret:([a-zA-Z][a-zA-Z0-9]*)\}\}/;
+const URL_PLACEHOLDER = /(?:(?:\{|%7[Bb]){2})secret(?::|%3[Aa])([a-zA-Z][a-zA-Z0-9]*)(?:(?:\}|%7[Dd]){2})/g;
+const HAS_URL_PLACEHOLDER = /(?:(?:\{|%7[Bb]){2})secret(?::|%3[Aa])([a-zA-Z][a-zA-Z0-9]*)(?:(?:\}|%7[Dd]){2})/;
 export const CREDITS_FILE = "CREDITS.md";
 /** Licenses that ask for no credit. */
 const NO_CREDIT = /\bCC0\b|public domain|unlicense/i;
+
+export interface EntryOverrides {
+  data?: string;
+  processes?: ManagedProcesses;
+  /** Replaces installed plugin secrets (e.g. `{}` during untrusted `omg plugin check`). */
+  secrets?: () => Record<string, string>;
+  /** When false, refuses `host.run`, `host.mcp`, and `host.process.start` (for untrusted `omg plugin check`). */
+  allowPrograms?: boolean;
+  /** When true, `host.which` ignores per-plugin program overrides stored in `<home>/programs.json`. */
+  ignoreProgramOverrides?: boolean;
+  /** Overrides installed plugin AI permission for `host.call`. */
+  allowsAi?: boolean;
+  /** Overrides the plugin's own entry list for `host.call`. */
+  ownEntries?: string[];
+  /** When true, `host.call` only allows `risk: "read"` entries (for untrusted `omg plugin check`). */
+  readOnlyCalls?: boolean;
+}
 
 export function pluginHost({ home, catalog, ask, readKeys, allowsAi, ownEntries, processes }: { home: string; catalog: EntryCatalog; ask: ModuleContext["ask"]; readKeys: () => Record<string, Record<string, string>>; allowsAi: (plugin: string) => boolean; ownEntries: (plugin: string) => string[]; processes: ManagedProcesses }) {
   /**
    * Any https site, or this computer over http; a secret only to the hosts the manifest names for it. The plugin
    * only ever wrote placeholders, which are filled in here.
    */
-  const pluginFetch = async (name: string, manifest: Manifest, request: FetchRequest, signal: AbortSignal): Promise<FetchAnswer> => {
+  const pluginFetch = async (name: string, manifest: Manifest, request: FetchRequest, signal: AbortSignal, overrides?: EntryOverrides): Promise<FetchAnswer> => {
     let url: URL;
     try {
       url = new URL(request.url);
@@ -42,31 +62,45 @@ export function pluginHost({ home, catalog, ask, readKeys, allowsAi, ownEntries,
     }
     const reachable = (target: URL) => target.protocol === "https:" || (target.protocol === "http:" && ["127.0.0.1", "localhost", "[::1]"].includes(target.hostname));
     if (!reachable(url)) throw new Error(`host.fetch only uses https (${url.origin})`);
-    if (PLACEHOLDER.test(url.hash) || PLACEHOLDER.test(url.username) || PLACEHOLDER.test(url.password))
+    if (
+      HAS_URL_PLACEHOLDER.test(url.hash) ||
+      HAS_URL_PLACEHOLDER.test(url.username) ||
+      HAS_URL_PLACEHOLDER.test(url.password) ||
+      HAS_URL_PLACEHOLDER.test(`${url.username}:${url.password}`)
+    )
       throw new Error("host.fetch: secrets may only appear in headers or query parameters");
-    const used = new Set([url.href, ...Object.values(request.headers).map(String)].flatMap((text) => [...text.matchAll(PLACEHOLDER)].map((match) => match[1]!)));
+    const urlParts = [url.pathname, url.search, ...[...url.searchParams.entries()].flat()];
+    const used = new Set([
+      ...urlParts.flatMap((text) => [...text.matchAll(URL_PLACEHOLDER)].map((match) => match[1]!)),
+      ...Object.values(request.headers).map(String).flatMap((text) => [...text.matchAll(PLACEHOLDER)].map((match) => match[1]!)),
+    ]);
     for (const key of used) {
       const secret = manifest.secrets[key];
       if (!secret) throw new Error(`host.fetch: ${key} isn't one of the plugin's "secrets"`);
       if (!allowedHost(secret.hosts, url.hostname)) throw new Error(`host.fetch: ${key} goes only to ${secret.hosts.join(", ")}, not ${url.hostname}`);
     }
-    const secrets = readKeys()[name] ?? {};
-    const fill = (text: string, encode = false) =>
-      text.replace(PLACEHOLDER, (_, key: string) => {
+    const secrets = overrides?.secrets ? overrides.secrets() : (readKeys()[name] ?? {});
+    const fill = (text: string, encode = false, pattern: RegExp = PLACEHOLDER) =>
+      text.replace(pattern, (_, key: string) => {
         const value = secrets[key];
-        if (!value) throw new EngineError("auth_required", `Plugin ${name} needs its ${key}: ${wordsIn(manifest.secrets[key]!.about)}`, { next: `omg plugin config ${name} ${key} <value>` });
+        if (!value) {
+          if (overrides?.secrets) throw new EngineError("auth_required", `Plugin ${name} cannot read saved secrets during omg plugin check for an uninstalled folder; link with omg plugin dev first.`);
+          throw new EngineError("auth_required", `Plugin ${name} needs its ${key}: ${wordsIn(manifest.secrets[key]!.about)}`, { next: `omg plugin config ${name} ${key} <value>` });
+        }
         return encode ? encodeURIComponent(value) : value;
       });
     const withSecrets = Object.fromEntries(Object.entries(request.headers).map(([key, value]) => [key, fill(String(value))]));
-    const plain = Object.fromEntries(Object.entries(request.headers).filter(([, value]) => !String(value).match(PLACEHOLDER)));
+    const plain = Object.fromEntries(Object.entries(request.headers).filter(([, value]) => !HAS_PLACEHOLDER.test(String(value))));
     // Redirects are followed here, so every hop is checked and a secret goes on only to its own hosts.
     const keepsSecrets = (target: URL) => [...used].every((key) => allowedHost(manifest.secrets[key]!.hosts, target.hostname));
     let target = new URL(url.href);
-    if (PLACEHOLDER.test(target.search)) {
-      const entries = [...target.searchParams.entries()].map(([key, value]) => [fill(key), fill(value)] as const);
-      target.search = entries.map(([key, value]) => `${encodeURIComponent(key)}=${encodeURIComponent(value)}`).join("&");
+    const searchEntries = [...target.searchParams.entries()];
+    if (searchEntries.some(([key, value]) => HAS_URL_PLACEHOLDER.test(key) || HAS_URL_PLACEHOLDER.test(value))) {
+      const filled = searchEntries.map(([key, value]) => [fill(key, false, URL_PLACEHOLDER), fill(value, false, URL_PLACEHOLDER)] as const);
+      target.search = filled.map(([key, value]) => `${encodeURIComponent(key)}=${encodeURIComponent(value)}`).join("&");
     }
-    if (PLACEHOLDER.test(target.pathname)) target.pathname = fill(target.pathname, true);
+    const hadPathSecret = HAS_URL_PLACEHOLDER.test(target.pathname);
+    if (hadPathSecret) target.pathname = fill(target.pathname, true, URL_PLACEHOLDER);
     if (!keepsSecrets(target)) throw new Error(`host.fetch: secret host check failed for ${target.hostname}`);
     let method = request.method.toUpperCase();
     let body: Uint8Array | undefined = request.body;
@@ -106,8 +140,9 @@ export function pluginHost({ home, catalog, ask, readKeys, allowsAi, ownEntries,
         throw new Error(describeFetchError(target, cause));
       }
       if (bytes.length > MAX_RESPONSE) throw new Error("host.fetch: the response is larger than 100 MB");
-      // The public part of the address only: secrets in the query or fragment never come back to the plugin.
+      // The public part of the address only: secrets in the query, path, or fragment never come back to the plugin.
       const shown = new URL(target);
+      if (hadPathSecret && shown.origin === url.origin) shown.pathname = url.pathname;
       shown.search = "";
       shown.hash = "";
       shown.username = "";
@@ -122,19 +157,21 @@ export function pluginHost({ home, catalog, ask, readKeys, allowsAi, ownEntries,
    * spends what `agreed` (the risk the person already took) doesn't cover, or it has their agent answer or work and
    * they haven't let the plugin use their AI.
    */
-  const mayCall = (name: string, manifest: Manifest, wanted: string, agreed: (own: boolean, entry: Entry) => Risk | undefined, how: string): { entry: Entry; ask?: "public" | "paid" | "ai" } => {
+  const mayCall = (name: string, manifest: Manifest, wanted: string, agreed: (own: boolean, entry: Entry) => Risk | undefined, how: string, overrides?: EntryOverrides): { entry: Entry; ask?: "public" | "paid" | "ai" } => {
     // Its own: those it loaded, not any with its name's prefix (another plugin's may start the same, "board-x", and
     // the engine's too, "config").
-    const own = ownEntries(name).includes(wanted);
+    const own = (overrides?.ownEntries ?? ownEntries(name)).includes(wanted);
     if (!own && !manifest.uses?.includes(wanted)) throw new EngineError("invalid_input", `${how}: ${wanted} isn't in the plugin's "uses" (${manifest.uses?.join(", ") || "empty"})`);
     const entry = catalog.get(wanted);
     if (!entry) throw new EngineError("not_found", `${how}: there is no entry ${wanted} in this engine`);
     const { risk, scope, ai } = entry.descriptor;
     if (entry.localOnly) throw new EngineError("invalid_input", `${how}: ${wanted} can only be run directly on this computer`);
+    if (overrides?.readOnlyCalls && risk !== "read") throw new EngineError("invalid_input", `${how}: ${wanted} cannot run during omg plugin check for an uninstalled folder`);
     if (!own && (risk === "secret" || (risk === "write" && scope !== "project"))) throw new EngineError("invalid_input", `${how}: ${wanted} changes things outside a project; a plugin may only change the project it runs in`);
     if (!own && ["chat_mode", "chat_auto", "chat_answer", "chat_permissions"].includes(wanted))
       throw new EngineError("unauthorized", `${how}: only the person can run omg ${entry.descriptor.command.join(" ")}, not a plugin.`);
-    const ask = risk === "public" ? "public" : risk === "paid" && agreed(own, entry) !== "paid" ? "paid" : ai && !allowsAi(name) ? "ai" : undefined;
+    const canUseAi = overrides?.allowsAi ?? allowsAi(name);
+    const ask = risk === "public" ? "public" : risk === "paid" && agreed(own, entry) !== "paid" ? "paid" : ai && !canUseAi ? "ai" : undefined;
     return { entry, ...(ask ? { ask } : {}) };
   };
 
@@ -146,10 +183,10 @@ export function pluginHost({ home, catalog, ask, readKeys, allowsAi, ownEntries,
    * Anything the person must say yes to, or that asks first as installing does, waits for them in the chat the call
    * came from, and outside a chat is refused.
    */
-  const hostCall = async (name: string, manifest: Manifest, caller: Risk, wanted: string, given: unknown, context: CallContext, project: string | undefined): Promise<CallResult> => {
+  const hostCall = async (name: string, manifest: Manifest, caller: Risk, wanted: string, given: unknown, context: CallContext, project: string | undefined, overrides?: EntryOverrides): Promise<CallResult> => {
     const depth = callDepth.get(context) ?? 0;
     if (depth >= MAX_CALL_DEPTH) throw new EngineError("invalid_input", `host.call: call depth exceeded (${MAX_CALL_DEPTH}); check for recursive plugin calls`);
-    const { entry, ask: why } = mayCall(name, manifest, wanted, () => caller, "host.call");
+    const { entry, ask: why } = mayCall(name, manifest, wanted, () => caller, "host.call", overrides);
     const { scope, command } = entry.descriptor;
     if (context.chat && entry.descriptor.agents === false && entry.descriptor.risk !== "read")
       throw new EngineError("unauthorized", `Only the person can run omg ${command.join(" ")}, not an agent in a chat.`);
@@ -176,7 +213,7 @@ export function pluginHost({ home, catalog, ask, readKeys, allowsAi, ownEntries,
     manifest: Manifest,
     runner: PluginProcesses,
     specs: unknown[],
-    overrides?: { data?: string; processes?: ManagedProcesses },
+    overrides?: EntryOverrides,
   ): { entries: Entry[]; problems: string[] } => {
     const managed = overrides?.processes ?? processes;
     const entries: Entry[] = [];
@@ -212,11 +249,13 @@ export function pluginHost({ home, catalog, ask, readKeys, allowsAi, ownEntries,
             const project = context.cwd ? (spec.scope === "project" ? await projectRoot(context.cwd) : await findProject(context.cwd)) : undefined;
             const saved: string[] = [];
             const data = overrides?.data ?? dataOf(name);
-            /** Where one of its programs is, for `how` (host.run, host.mcp). */
+            /** Where one of its programs is, for `how` (host.run, host.mcp, host.process). */
             const programPlaces = async (how: string, wanted: string) => {
+              if (overrides?.allowPrograms === false)
+                throw new EngineError("unauthorized", `${how} is disabled during omg plugin check for an uninstalled folder; link with omg plugin dev first.`);
               const declared = manifest.programs[wanted];
               if (!declared) throw new Error(`${how}: ${wanted} isn't one of the plugin's "programs" (${Object.keys(manifest.programs).join(", ") || "none"})`);
-              const program = programOf(home, name, wanted, declared);
+              const program = overrides?.ignoreProgramOverrides ? declared : programOf(home, name, wanted, declared);
               let found = findPrograms(program, data);
               if (!found.length) {
                 await refreshUserPath();
@@ -233,7 +272,7 @@ export function pluginHost({ home, catalog, ask, readKeys, allowsAi, ownEntries,
               signal: context.signal,
               ...(project ? { project } : {}),
               progress: context.progress,
-              fetch: (request, signal) => pluginFetch(name, manifest, request, signal),
+              fetch: (request, signal) => pluginFetch(name, manifest, request, signal, overrides),
               save: async (file, body, credit) => {
                 const root = inProject(project, "host.save", file);
                 const target = await writeInside(root, path.join(".ohmygame", "media", "plugins", name, path.normalize(file)), body);
@@ -258,7 +297,7 @@ export function pluginHost({ home, catalog, ask, readKeys, allowsAi, ownEntries,
                 const cwd = request.options.cwd === undefined ? (project ?? os.tmpdir()) : await folderInside(inProject(project, "host.run", request.options.cwd), request.options.cwd);
                 return runProgram(executable, request, cwd, signal, (line) => context.progress(line));
               },
-              mcp: async (request, signal) => runner.servers.ask(name, (await programPlaces("host.mcp", request.program))[0]!, request, project ?? os.tmpdir(), environment(request.env), signal),
+              mcp: async (request, signal) => runner.servers.ask(name, (await programPlaces("host.mcp", request.program))[0]!, request, realProject ?? os.tmpdir(), environment(request.env), signal),
               processStart: async (request, signal) => {
                 const found = await programPlaces("host.process", request.program);
                 const at = request.at;
@@ -282,14 +321,15 @@ export function pluginHost({ home, catalog, ask, readKeys, allowsAi, ownEntries,
               },
               processList: async () => managed.listScoped(name, processScope).map(ownProcessInfo),
               call: async (wanted, given) => {
-                const result = await hostCall(name, manifest, spec.risk, wanted, given, context, project);
+                const result = await hostCall(name, manifest, spec.risk, wanted, given, context, project, overrides);
                 saved.push(...(result.files ?? []));
                 return result;
               },
               which: async (program, all) => {
                 const known = manifest.programs[program];
                 if (!known) throw new Error(`host.which: ${program} isn't one of the plugin's "programs"`);
-                const read = () => (all ? findPrograms(programOf(home, name, program, known), data) : (findProgram(programOf(home, name, program, known), data) ?? null));
+                const specForProgram = overrides?.ignoreProgramOverrides ? known : programOf(home, name, program, known);
+                const read = () => (all ? findPrograms(specForProgram, data) : (findProgram(specForProgram, data) ?? null));
                 const first = read();
                 if (all ? (first as string[]).length : first) return first;
                 await refreshUserPath();
