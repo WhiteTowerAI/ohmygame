@@ -3780,8 +3780,8 @@ a:not(:where(.markdown-content, .assistant-message, .user-message, .skill-markdo
   stroke-width: 1;
 }
 .canvas-edge-arrow.is-hovered {
-  fill: var(--color-text-secondary);
-  stroke: var(--color-text-secondary);
+  fill: var(--color-ink);
+  stroke: var(--color-ink);
 }
 .canvas-edge-arrow.is-selected {
   fill: var(--color-accent);
@@ -3794,7 +3794,7 @@ a:not(:where(.markdown-content, .assistant-message, .user-message, .skill-markdo
 }
 .canvas-flow .react-flow__edge:hover .react-flow__edge-path,
 .canvas-flow .react-flow__edge-path.is-hovered {
-  stroke: var(--color-text-secondary);
+  stroke: var(--color-ink);
   stroke-width: 2;
 }
 .canvas-flow .react-flow__edge.selected .react-flow__edge-path,
@@ -3807,27 +3807,32 @@ a:not(:where(.markdown-content, .assistant-message, .user-message, .skill-markdo
   position: absolute;
   top: 0;
   left: 0;
-  z-index: 5;
+  z-index: 1100;
   pointer-events: all;
 }
 .canvas-edge-delete {
   display: grid;
-  width: 20px;
-  height: 20px;
+  width: 28px;
+  height: 28px;
   padding: 0;
   place-items: center;
-  border: 1px solid var(--color-border-strong);
+  border: 1px solid var(--color-border);
   border-radius: 50%;
   background: var(--color-surface-raised);
   color: var(--color-text-secondary);
   box-shadow: var(--shadow-float);
   cursor: pointer;
-  transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease;
+  transition: border-color var(--duration-fast), color var(--duration-fast);
 }
-.canvas-edge-delete:hover {
+:root[data-appearance="light"] .canvas-edge-delete {
+  background: var(--color-surface);
+}
+:root[data-appearance="light"] .canvas-edge-delete:not(:hover, :focus-visible) {
+  border-color: transparent;
+}
+.canvas-edge-delete:is(:hover, :focus-visible) {
   border-color: var(--color-danger);
-  background: var(--color-danger);
-  color: var(--color-on-ink);
+  color: var(--color-danger);
 }
 .canvas-edge-delete:focus-visible {
   outline: 2px solid var(--color-focus);
