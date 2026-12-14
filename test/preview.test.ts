@@ -1,13 +1,17 @@
 import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { setTimeout as delay } from "node:timers/promises";
-import { request as httpRequest } from "node:http";
+import { createServer, request as httpRequest } from "node:http";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import { EngineClient } from "../packages/client/src/index.ts";
 import type { CanvasChangedEvent, EngineEvent, PreviewChangedEvent, ProjectChangedEvent } from "../packages/protocol/src/index.ts";
 import { findWebKit, previewModule, projectModule, startEngine, writeZip, type RunningEngine } from "../packages/engine/src/index.ts";
+import { browserModule } from "../packages/engine/src/browser/module.ts";
+import { closeBrowser, launchBrowser, playwrightProxy } from "../packages/engine/src/preview/browser.ts";
+import { play } from "../packages/engine/src/preview/play.ts";
+import { Previews } from "../packages/engine/src/preview/module.ts";
 import { projectArchiveFiles } from "../packages/engine/src/project/archive.ts";
 import { chosenDesign } from "../packages/engine/src/project/paths.ts";
 import { fakeExamples, linkIfAllowed } from "./fakes.ts";
@@ -669,4 +673,170 @@ test("project.changed reports .ohmygame/media/ and game files without reloading 
 
   controller.abort();
   await listening;
+});
+
+describe("preview, playtest, recording, and browser hardening", () => {
+  test("playwrightProxy forwards credentials and bypasses loopback, and closeBrowser force-kills hung browsers", async () => {
+    expect(playwrightProxy(undefined, [])).toBeUndefined();
+    expect(playwrightProxy("not a url", [])).toBeUndefined();
+    expect(playwrightProxy("http://alice:p%40ss@proxy.example:8080", ["*.local", "internal.test"])).toEqual({
+      server: "http://proxy.example:8080",
+      username: "alice",
+      password: "p@ss",
+      bypass: "localhost,127.0.0.1,::1,[::1],*.local,internal.test",
+    });
+
+    const signals: (NodeJS.Signals | undefined)[] = [];
+    const hung = {
+      close: () => new Promise<void>(() => {}),
+      process: () => ({
+        kill: (signal?: NodeJS.Signals) => {
+          signals.push(signal);
+          return true;
+        },
+      }),
+    };
+    await closeBrowser(hung as unknown as Parameters<typeof closeBrowser>[0], 25);
+    expect(signals).toEqual(["SIGKILL"]);
+  });
+
+  test("play aborts immediately when signal is already aborted", async () => {
+    const controller = new AbortController();
+    controller.abort();
+    await expect(
+      play({
+        url: "http://localhost:1/",
+        root: game,
+        steps: [],
+        width: 320,
+        height: 240,
+        settleMs: 0,
+        signal: controller.signal,
+        progress: () => {},
+      }),
+    ).rejects.toMatchObject({ code: "cancelled" });
+  });
+
+  test("ensurePlayable single-flights concurrent builds and Previews.open canonicalizes symlinked folders", async () => {
+    const built = path.join(home, "single-flight-game");
+    mkdirSync(built, { recursive: true });
+    writeFileSync(path.join(built, "ohmygame.json"), "{}");
+    writeFileSync(path.join(built, "package.json"), JSON.stringify({ scripts: { build: "node build.mjs" } }));
+    writeFileSync(
+      path.join(built, "build.mjs"),
+      `import { appendFileSync, mkdirSync, writeFileSync } from "node:fs";
+await new Promise((resolve) => setTimeout(resolve, 250));
+appendFileSync("builds.log", "1\\n");
+mkdirSync("dist", { recursive: true });
+writeFileSync("dist/index.html", "<h1>single</h1>");
+`,
+    );
+    const [a, b] = await Promise.all([client(built).run("preview", {}), client(built).run("preview", {})]);
+    expect((a.data as { url: string }).url).toBe((b.data as { url: string }).url);
+    expect(readFileSync(path.join(built, "builds.log"), "utf8").trim().split("\n")).toHaveLength(1);
+    expect(await (await fetch((a.data as { url: string }).url)).text()).toContain("<h1>single</h1>");
+
+    // Previews.open canonicalizes symlinked build folders so serveFile's root containment check passes.
+    const realTarget = path.join(home, "real-dist");
+    mkdirSync(realTarget, { recursive: true });
+    writeFileSync(path.join(realTarget, "index.html"), "<h1>symlinked</h1>");
+    const linkFolder = path.join(home, "link-dist");
+    if (linkIfAllowed(realTarget, linkFolder)) {
+      const previews = new Previews();
+      try {
+        const opened = await previews.open(game, linkFolder);
+        expect(await (await fetch(opened.url)).text()).toContain("<h1>symlinked</h1>");
+      } finally {
+        await previews.closeAll();
+      }
+    }
+  }, 30_000);
+
+  test("preview bridge reports record-failed on captureStream error and records AudioContexts created after start", async () => {
+    writeFileSync(
+      path.join(game, "index.html"),
+      `<!doctype html><canvas id="c" width="160" height="120"></canvas>
+<script>
+  const c = document.getElementById("c");
+  const ctx = c.getContext("2d");
+  let tick = 0;
+  setInterval(() => { ctx.fillStyle = tick++ % 2 ? "#4af" : "#f84"; ctx.fillRect(0, 0, 160, 120); }, 30);
+  window.startLateAudio = () => {
+    const a1 = new AudioContext();
+    const osc1 = a1.createOscillator();
+    osc1.connect(a1.destination);
+    osc1.start();
+    const a2 = new AudioContext();
+    const osc2 = a2.createOscillator();
+    osc2.connect(a2.destination);
+    osc2.start();
+  };
+</script>`,
+    );
+    const preview = (await client().run("preview", {})).data as { url: string };
+    const browser = await launchBrowser();
+    try {
+      const page = await browser.newPage();
+      await page.addInitScript(`
+        window.__messages = [];
+        window.__omgHost = { post(msg) { window.__messages.push({ type: msg.ohmygame, reason: msg.reason, size: msg.data?.size ?? 0 }); } };
+      `);
+      await page.goto(preview.url, { waitUntil: "load" });
+      await page.evaluate(`dispatchEvent(new CustomEvent("omg-host", { detail: { ohmygame: "record", action: "start" } }))`);
+      await page.waitForFunction(`window.__messages.some((m) => m.type === "record-started")`);
+      // Initialize two AudioContexts AFTER recording started; bridge mixes them without multi-track failure.
+      await page.evaluate(`window.startLateAudio()`);
+      await page.waitForTimeout(400);
+      await page.evaluate(`dispatchEvent(new CustomEvent("omg-host", { detail: { ohmygame: "record", action: "stop" } }))`);
+      await page.waitForFunction(`window.__messages.some((m) => m.type === "record-stopped")`);
+      const messages = await page.evaluate<{ type: string; size: number }[]>(`window.__messages`);
+      expect(messages.some((m) => m.type === "record-data" && m.size > 0)).toBe(true);
+      expect(messages.some((m) => m.type === "record-failed")).toBe(false);
+
+      // A captureStream failure emits record-failed cleanly instead of throwing uncaught.
+      await page.evaluate(`(() => {
+        window.__messages.length = 0;
+        const canvas = document.getElementById("c");
+        canvas.captureStream = () => {
+          throw new DOMException("tainted", "SecurityError");
+        };
+        dispatchEvent(new CustomEvent("omg-host", { detail: { ohmygame: "record", action: "start" } }));
+      })()`);
+      const failed = await page.evaluate<{ type: string; reason?: string }[]>(`window.__messages`);
+      expect(failed).toContainEqual(expect.objectContaining({ type: "record-failed", reason: "tainted" }));
+    } finally {
+      await closeBrowser(browser);
+    }
+  }, 60_000);
+
+  test("browser adopts target=_blank noopener pages into the active project tab and closes them on back", async () => {
+    const site = createServer((req, res) => {
+      res.writeHead(200, { "content-type": "text/html; charset=utf-8" });
+      if (req.url === "/popup") res.end("<title>Popup</title><p>Opened in new tab</p>");
+      else res.end('<title>Start</title><a href="/popup" target="_blank" rel="noopener">Open Popup</a>');
+    });
+    await new Promise<void>((resolve) => site.listen(0, "127.0.0.1", () => resolve()));
+    const { port } = site.address() as { port: number };
+    const siteUrl = `http://127.0.0.1:${port}/`;
+    const browserEngine = await startEngine({ home: path.join(home, "browser-home"), modules: [projectModule(), browserModule()] });
+    const browserClient = new EngineClient({ url: browserEngine.url, token: browserEngine.token, cwd: game });
+    try {
+      const opened = await browserClient.run("browser_open", { url: siteUrl });
+      const refMatch = /link "Open Popup" \[ref=(e\d+)\]/.exec(opened.text);
+      expect(refMatch).toBeTruthy();
+      await browserClient.run("browser_act", { action: "click", ref: refMatch![1] });
+      let state = (await browserClient.run("browser_state", {})).data as { open: boolean; url?: string; title?: string; canGoBack?: boolean };
+      for (let tries = 0; tries < 30 && state.url !== `${siteUrl}popup`; tries++) {
+        await delay(100);
+        state = (await browserClient.run("browser_state", {})).data as { open: boolean; url?: string; title?: string; canGoBack?: boolean };
+      }
+      expect(state).toMatchObject({ open: true, url: `${siteUrl}popup`, title: "Popup", canGoBack: true });
+      await browserClient.run("browser_input", { type: "back" });
+      const afterBack = (await browserClient.run("browser_state", {})).data as { open: boolean; url?: string; title?: string };
+      expect(afterBack).toMatchObject({ open: true, url: siteUrl, title: "Start" });
+    } finally {
+      await browserEngine.close();
+      site.close();
+    }
+  }, 60_000);
 });

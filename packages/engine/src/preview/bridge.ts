@@ -10,13 +10,33 @@ export const BRIDGE = `(() => {
   if (window.__omgBridge || window.__omgPlaytest || (window.parent === window && !host)) return;
   window.__omgBridge = true;
   const tell = (message) => (host ? host.post({ ohmygame: message.type, ...message }) : window.parent.postMessage({ ohmygame: message.type, ...message }, "*"));
-  // Recording what the person plays, when the page asks: the largest canvas, and the sound the game sends to a Web
-  // Audio destination, which a tap beside each destination hears (set up before the game's own scripts run).
+  // Recording what the person plays, when the page asks: the largest canvas, and the sound the game sends to any Web
+  // Audio destination (including AudioContexts created after recording starts), mixed onto one audio track so
+  // MediaRecorder never fails on multiple audio tracks.
   const taps = new Map();
+  let rawConnect;
+  let mixer;
+  let mixed;
+  let wiredTaps = new WeakSet();
+  const wakeMixer = () => {
+    if (mixer && mixer.state === "suspended") mixer.resume().catch(() => {});
+  };
+  const wireTap = (tap) => {
+    if (!tap || !mixer || !mixed || wiredTaps.has(tap)) return;
+    try {
+      const source = mixer.createMediaStreamSource(tap.stream);
+      if (rawConnect) rawConnect.call(source, mixed);
+      else source.connect(mixed);
+      wiredTaps.add(tap);
+      wakeMixer();
+    } catch {}
+  };
   if (window.AudioNode && AudioNode.prototype.connect) {
     const connect = AudioNode.prototype.connect;
+    rawConnect = connect;
     const disconnect = AudioNode.prototype.disconnect;
     const tapOf = (context) => {
+      if (context === mixer) return undefined;
       if (!taps.has(context)) {
         try { taps.set(context, context.createMediaStreamDestination()); } catch { return undefined; }
       }
@@ -26,7 +46,10 @@ export const BRIDGE = `(() => {
       const result = connect.call(this, target, ...rest);
       try {
         const tap = target && target === this.context.destination ? tapOf(this.context) : undefined;
-        if (tap) connect.call(this, tap, rest[0] || 0);
+        if (tap) {
+          connect.call(this, tap, rest[0] || 0);
+          wireTap(tap);
+        }
       } catch {}
       return result;
     };
@@ -48,28 +71,82 @@ export const BRIDGE = `(() => {
     }
     return best;
   };
+  const stopMixer = () => {
+    window.removeEventListener("pointerdown", wakeMixer, true);
+    window.removeEventListener("keydown", wakeMixer, true);
+    const active = mixer;
+    mixer = undefined;
+    mixed = undefined;
+    wiredTaps = new WeakSet();
+    if (active) active.close().catch(() => {});
+  };
   const startRecording = () => {
     if (recorder) return;
     const canvas = largestCanvas();
     if (!canvas) return tell({ type: "record-failed", reason: "no-canvas" });
     if (!canvas.captureStream || !window.MediaRecorder) return tell({ type: "record-failed", reason: "unsupported" });
     let own;
-    const stream = canvas.captureStream(30);
+    let stream;
+    let ended = false;
+    const cleanup = () => {
+      if (recorder === own) recorder = undefined;
+      if (stream) {
+        for (const track of stream.getVideoTracks()) track.stop();
+        if (mixed) for (const track of mixed.stream.getAudioTracks()) track.stop();
+      }
+      stopMixer();
+    };
     try {
-      for (const tap of taps.values()) for (const track of tap.stream.getAudioTracks()) stream.addTrack(track);
+      stream = canvas.captureStream(30);
+      const AudioCtor = window.AudioContext || window.webkitAudioContext;
+      let addedAudio = false;
+      if (AudioCtor) {
+        try {
+          mixer = new AudioCtor();
+          mixed = mixer.createMediaStreamDestination();
+          wiredTaps = new WeakSet();
+          for (const tap of taps.values()) wireTap(tap);
+          const audioTrack = mixed.stream.getAudioTracks()[0];
+          if (audioTrack) {
+            stream.addTrack(audioTrack);
+            addedAudio = true;
+            window.addEventListener("pointerdown", wakeMixer, true);
+            window.addEventListener("keydown", wakeMixer, true);
+            wakeMixer();
+          } else {
+            stopMixer();
+          }
+        } catch {
+          stopMixer();
+        }
+      }
+      if (!addedAudio) {
+        for (const tap of taps.values()) {
+          const track = tap.stream.getAudioTracks()[0];
+          if (track) { stream.addTrack(track); break; }
+        }
+      }
       const mimeType = RECORD_TYPES.find((type) => MediaRecorder.isTypeSupported(type));
       own = recorder = new MediaRecorder(stream, { ...(mimeType ? { mimeType } : {}), videoBitsPerSecond: 4000000 });
+      own.ondataavailable = (event) => { if (event.data && event.data.size) tell({ type: "record-data", data: event.data }); };
+      own.onerror = (event) => {
+        if (ended) return;
+        ended = true;
+        cleanup();
+        tell({ type: "record-failed", reason: String((event && event.error && event.error.message) || "MediaRecorder error") });
+      };
+      own.onstop = () => {
+        if (ended) return;
+        ended = true;
+        cleanup();
+        tell({ type: "record-stopped", mimeType: own.mimeType });
+      };
+      own.start(1000);
     } catch (error) {
-      for (const track of stream.getVideoTracks()) track.stop();
+      ended = true;
+      cleanup();
       return tell({ type: "record-failed", reason: String((error && error.message) || error) });
     }
-    own.ondataavailable = (event) => { if (event.data && event.data.size) tell({ type: "record-data", data: event.data }); };
-    own.onstop = () => {
-      if (recorder === own) recorder = undefined;
-      for (const track of stream.getVideoTracks()) track.stop();
-      tell({ type: "record-stopped", mimeType: own.mimeType });
-    };
-    own.start(1000);
     tell({ type: "record-started", mimeType: own.mimeType });
   };
   let picking = false;
@@ -137,7 +214,13 @@ export const BRIDGE = `(() => {
     if (data.ohmygame === "pick") setPicking(data.active === true);
     if (data.ohmygame === "record") {
       if (data.action === "start") startRecording();
-      else if (recorder && recorder.state !== "inactive") recorder.stop();
+      else if (recorder && recorder.state !== "inactive") {
+        try {
+          recorder.stop();
+        } catch (error) {
+          tell({ type: "record-failed", reason: String((error && error.message) || error) });
+        }
+      }
     }
   };
   // The game's own errors as the person plays it, for the page to show: what was thrown, the first few.

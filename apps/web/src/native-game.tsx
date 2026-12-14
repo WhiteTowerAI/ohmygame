@@ -76,9 +76,20 @@ export function useNativeGame(element: RefObject<HTMLElement | null>, url: strin
   useLayoutEffect(() => {
     if (!url) return;
     let animation = 0;
+    let hideTimer: ReturnType<typeof setTimeout> | undefined;
+    let hideFrame1 = 0;
+    let hideFrame2 = 0;
     let last = "";
     let shown = false;
     let disposed = false;
+    const cancelHide = () => {
+      clearTimeout(hideTimer);
+      hideTimer = undefined;
+      cancelAnimationFrame(hideFrame1);
+      hideFrame1 = 0;
+      cancelAnimationFrame(hideFrame2);
+      hideFrame2 = 0;
+    };
     // The view can only hide whole, so a still of the game stands in while a menu covers it. It is taken as the
     // person presses whatever opens the menu, so it is ready when the menu appears; the view hides once it painted.
     let early: { at: number; still: Promise<string | undefined> } | undefined;
@@ -104,13 +115,14 @@ export function useNativeGame(element: RefObject<HTMLElement | null>, url: strin
       early = { at: performance.now(), still: takeStill() };
     };
     const update = () => {
-      if (!element.current) return;
+      if (disposed || !element.current) return;
       const place = placement(element.current, true);
       const serialized = JSON.stringify([place, reloadNow.current]);
       if (serialized === last) return;
+      cancelHide();
       last = serialized;
       const send = () => {
-        if (last === serialized) void invoke("game_place", { url, reload: reloadNow.current, ...place }).catch(() => {});
+        if (!disposed && last === serialized) void invoke("game_place", { url, reload: reloadNow.current, ...place }).catch(() => {});
       };
       const covered = shown && !place.visible;
       shown = place.visible;
@@ -121,9 +133,20 @@ export function useNativeGame(element: RefObject<HTMLElement | null>, url: strin
       const pending = fresh && early ? early.still : takeStill();
       early = undefined;
       // Hide the view once the still is on screen, a frame after it renders.
-      const hide = () => requestAnimationFrame(() => requestAnimationFrame(send));
+      const hide = () => {
+        if (disposed || last !== serialized) return;
+        hideFrame1 = requestAnimationFrame(() => {
+          hideFrame1 = 0;
+          if (disposed || last !== serialized) return;
+          hideFrame2 = requestAnimationFrame(() => {
+            hideFrame2 = 0;
+            send();
+          });
+        });
+      };
       let late = false;
-      const timer = setTimeout(() => {
+      hideTimer = setTimeout(() => {
+        hideTimer = undefined;
         late = true;
         hide();
       }, STILL_WAIT_MS);
@@ -132,7 +155,8 @@ export function useNativeGame(element: RefObject<HTMLElement | null>, url: strin
           if (each) URL.revokeObjectURL(each);
           return;
         }
-        clearTimeout(timer);
+        clearTimeout(hideTimer);
+        hideTimer = undefined;
         if (each) showStill(each);
         hide();
       });
@@ -162,6 +186,7 @@ export function useNativeGame(element: RefObject<HTMLElement | null>, url: strin
     update();
     return () => {
       disposed = true;
+      cancelHide();
       if (early) discard(early.still);
       cancelAnimationFrame(animation);
       resize.disconnect();

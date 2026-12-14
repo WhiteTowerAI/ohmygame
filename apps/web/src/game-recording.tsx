@@ -12,9 +12,12 @@ import { Button, useToast } from "./ui/index.ts";
 /** A recording stops by itself after this long, or this large; what was recorded is kept. */
 const MAX_MS = 10 * 60_000;
 const MAX_BYTES = 500 * 1024 * 1024;
+/** If the game bridge never confirms start/stop, recover the UI instead of sticking disabled forever. */
+const START_TIMEOUT_MS = 5_000;
+const STOP_TIMEOUT_MS = 5_000;
 export const RECORDINGS = ".ohmygame/media/recordings";
 
-type Status = "idle" | "starting" | "recording" | "saving";
+type Status = "idle" | "starting" | "recording" | "stopping" | "saving";
 
 export interface GameRecording {
   status: Status;
@@ -37,6 +40,11 @@ export function useGameRecording(game: GameLink, root: string, onSaved?: (path: 
   saved.current = onSaved;
 
   const ask = useCallback((action: "start" | "stop") => game.post({ ohmygame: "record", action }), [game]);
+  const stop = useCallback(() => {
+    if (statusNow.current !== "recording") return;
+    setStatus("stopping");
+    ask("stop");
+  }, [ask]);
   const failed = useCallback((description?: string) => toast({ title: t("gameRecording.failed"), ...(description ? { description } : {}), tone: "danger" }), [toast]);
 
   const save = useCallback(async () => {
@@ -73,27 +81,51 @@ export function useGameRecording(game: GameLink, root: string, onSaved?: (path: 
         if (typeof data.mimeType === "string" && data.mimeType) type.current = data.mimeType;
         setStartedAt(Date.now());
         setStatus("recording");
-      } else if (data.ohmygame === "record-data" && data.data instanceof Blob && now === "recording") {
+      } else if (data.ohmygame === "record-data" && data.data instanceof Blob && (now === "recording" || now === "stopping")) {
         parts.current.push(data.data);
         bytes.current += data.data.size;
-        if (bytes.current >= MAX_BYTES) ask("stop");
-      } else if (data.ohmygame === "record-stopped" && now === "recording") {
+        if (now === "recording" && bytes.current >= MAX_BYTES) stop();
+      } else if (data.ohmygame === "record-stopped" && (now === "recording" || now === "stopping")) {
         void save();
-      } else if (data.ohmygame === "record-failed" && now === "starting") {
-        setStatus("idle");
-        failed(data.reason === "no-canvas" ? t("gameRecording.noCanvas") : data.reason === "unsupported" ? t("gameRecording.unsupported") : String(data.reason ?? ""));
-      } else if (data.ohmygame === "bridge" && now === "recording") {
+      } else if (data.ohmygame === "record-failed" && (now === "starting" || now === "recording" || now === "stopping")) {
+        if (now !== "starting" && parts.current.length) {
+          void save();
+        } else {
+          setStartedAt(undefined);
+          setStatus("idle");
+          failed(data.reason === "no-canvas" ? t("gameRecording.noCanvas") : data.reason === "unsupported" ? t("gameRecording.unsupported") : String(data.reason ?? ""));
+        }
+      } else if (data.ohmygame === "bridge" && (now === "recording" || now === "stopping")) {
         // The game's page loaded again: its recorder is gone; what came before is kept.
         void save();
       }
     }),
-  [ask, failed, game, save]);
+  [failed, game, save, stop]);
 
   useEffect(() => {
     if (status !== "recording" || startedAt === undefined) return;
-    const timer = setTimeout(() => ask("stop"), Math.max(0, startedAt + MAX_MS - Date.now()));
+    const timer = setTimeout(stop, Math.max(0, startedAt + MAX_MS - Date.now()));
     return () => clearTimeout(timer);
-  }, [ask, startedAt, status]);
+  }, [startedAt, status, stop]);
+
+  useEffect(() => {
+    if (status !== "starting") return;
+    const timer = setTimeout(() => {
+      if (statusNow.current !== "starting") return;
+      setStatus("idle");
+      failed();
+    }, START_TIMEOUT_MS);
+    return () => clearTimeout(timer);
+  }, [failed, status]);
+
+  useEffect(() => {
+    if (status !== "stopping") return;
+    const timer = setTimeout(() => {
+      if (statusNow.current !== "stopping") return;
+      void save();
+    }, STOP_TIMEOUT_MS);
+    return () => clearTimeout(timer);
+  }, [save, status]);
 
   return {
     status,
@@ -105,7 +137,7 @@ export function useGameRecording(game: GameLink, root: string, onSaved?: (path: 
       setStatus("starting");
       ask("start");
     },
-    stop: () => ask("stop"),
+    stop,
   };
 }
 
@@ -118,7 +150,7 @@ export function GameRecordStatus({ recording }: { recording: GameRecording }) {
     const timer = setInterval(() => setNow(Date.now()), 1000);
     return () => clearInterval(timer);
   }, [recording.status]);
-  if (recording.status === "saving" || recording.status === "starting")
+  if (recording.status === "saving" || recording.status === "starting" || recording.status === "stopping")
     return (
       <Button size="sm" variant="ghost" className="preview-record-button" disabled icon={<Spinner size="sm" />}>
         {recording.status === "saving" ? t("gameRecording.saving") : null}

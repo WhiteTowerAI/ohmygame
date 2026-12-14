@@ -2,7 +2,7 @@
 // Godot plugin makes in .ohmygame/build/web. The preview, `omg play` and `omg share publish` use that folder, and build it
 // first when the project changed since the last build.
 import { existsSync } from "node:fs";
-import { readdir, stat } from "node:fs/promises";
+import { readdir, realpath, stat } from "node:fs/promises";
 import path from "node:path";
 import type { EntryCatalog } from "../core/catalog.ts";
 import type { CallContext } from "../core/entry.ts";
@@ -58,12 +58,27 @@ export async function ensureWebBuild(home: string, catalog: EntryCatalog, root: 
   return build;
 }
 
-/**
- * What the preview and `omg play` serve: a plugin's build (as above), else, for a game with a package.json build
- * script (Vite and the like), what that build makes in dist/, build/ or out/, built again (dependencies installed
- * first when they aren't) when a project file changed since; else undefined, for a game that plays from its folder.
- */
-export async function ensurePlayable(home: string, catalog: EntryCatalog, root: string, context: CallContext): Promise<{ folder: string; plugin?: true } | undefined> {
+const building = new Map<string, Promise<{ folder: string; plugin?: true } | undefined>>();
+
+function waitWithSignal<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> {
+  if (signal.aborted) return Promise.reject(new EngineError("cancelled", "Build cancelled"));
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = () => reject(new EngineError("cancelled", "Build cancelled"));
+    signal.addEventListener("abort", onAbort, { once: true });
+    promise.then(
+      (value) => {
+        signal.removeEventListener("abort", onAbort);
+        resolve(value);
+      },
+      (cause) => {
+        signal.removeEventListener("abort", onAbort);
+        reject(cause);
+      },
+    );
+  });
+}
+
+async function ensurePlayableOnce(home: string, catalog: EntryCatalog, root: string, context: CallContext): Promise<{ folder: string; plugin?: true } | undefined> {
   const plugin = await ensureWebBuild(home, catalog, root, context);
   if (plugin) return { ...plugin, plugin: true };
   const built = await builtFolder(root);
@@ -72,4 +87,30 @@ export async function ensurePlayable(home: string, catalog: EntryCatalog, root: 
   const after = await builtFolder(root);
   if (!after || !existsSync(path.join(after.folder, "index.html"))) throw new EngineError("failed", `${built.build} finished without an index.html in dist/, build/ or out/.`);
   return after;
+}
+
+/**
+ * What the preview and `omg play` serve: a plugin's build (as above), else, for a game with a package.json build
+ * script (Vite and the like), what that build makes in dist/, build/ or out/, built again (dependencies installed
+ * first when they aren't) when a project file changed since; else undefined, for a game that plays from its folder.
+ * Concurrent calls for the same project share a single in-flight build so parallel previews/playtests never race.
+ */
+export async function ensurePlayable(home: string, catalog: EntryCatalog, root: string, context: CallContext): Promise<{ folder: string; plugin?: true } | undefined> {
+  const key = await realpath(root).catch(() => path.resolve(root));
+  while (true) {
+    const existing = building.get(key);
+    if (!existing) break;
+    try {
+      return await waitWithSignal(existing, context.signal);
+    } catch (cause) {
+      if (context.signal.aborted) throw cause;
+      if (cause instanceof EngineError && cause.code === "cancelled") continue;
+      throw cause;
+    }
+  }
+  const run = ensurePlayableOnce(home, catalog, root, context).finally(() => {
+    if (building.get(key) === run) building.delete(key);
+  });
+  building.set(key, run);
+  return run;
 }

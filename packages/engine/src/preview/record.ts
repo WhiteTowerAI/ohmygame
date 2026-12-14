@@ -4,12 +4,15 @@
 // browser is muted). A recording stops growing at MAX_SECONDS or MAX_BYTES; the playtest goes on.
 import { writeFile } from "node:fs/promises";
 import type { Browser, CDPSession, Page } from "playwright-core";
+import { withTimeout } from "./browser.ts";
 
 const MAX_SECONDS = 60;
 const MAX_BYTES = 50 * 1024 * 1024;
 /** At most this many frames a second reach the encoder; a busier game skips some. */
 const FRAME_RATE = 30;
 const BITRATE = 4_000_000;
+const FLUSH_TIMEOUT_MS = 5_000;
+const FINISH_TIMEOUT_MS = 15_000;
 
 // Runs in the blank page: `frame(jpeg)` draws one, `finish()` returns the WebM as base64. A string, as the engine
 // has no DOM types.
@@ -26,24 +29,34 @@ const RECORDER = `(() => {
   const recorder = new MediaRecorder(stream, { mimeType: type, videoBitsPerSecond: BITRATE });
   const parts = [];
   let bytes = 0;
+  let recordError = "";
   recorder.ondataavailable = (event) => {
     if (event.data.size && bytes < MAX_BYTES) {
       parts.push(event.data);
       bytes += event.data.size;
     }
   };
+  recorder.onerror = (event) => {
+    recordError = String((event && event.error && event.error.message) || "MediaRecorder error");
+  };
   let began = 0;
   let drawing = Promise.resolve();
   let drawn = 0;
   window.__frame = (data) => {
     drawing = drawing.then(async () => {
+      if (recordError) return;
       const bytes = Uint8Array.from(atob(data), (char) => char.charCodeAt(0));
       const picture = await createImageBitmap(new Blob([bytes], { type: "image/jpeg" }));
       context.drawImage(picture, 0, 0, canvas.width, canvas.height);
       picture.close();
       if (recorder.state === "inactive") {
         began = performance.now();
-        recorder.start(1000);
+        try {
+          recorder.start(1000);
+        } catch (cause) {
+          recordError = String((cause && cause.message) || cause);
+          return;
+        }
       }
       track.requestFrame();
       drawn++;
@@ -52,23 +65,42 @@ const RECORDER = `(() => {
   };
   window.__finish = async () => {
     await drawing;
-    if (recorder.state === "inactive") return { video: "", duration: 0, drawn };
+    if (recorder.state === "inactive") return { video: "", duration: 0, drawn, ...(recordError ? { error: recordError } : {}) };
     // A busy machine's encoder may have given nothing yet: ask for what it has, with the last picture again, until it
     // has given some (3 s at most), so a short playtest isn't an empty video.
-    for (let tries = 0; drawn && !bytes && tries < 30; tries++) {
+    for (let tries = 0; drawn && !bytes && !recordError && recorder.state !== "inactive" && tries < 30; tries++) {
       track.requestFrame();
-      recorder.requestData();
+      try { recorder.requestData(); } catch {}
       await new Promise((resolve) => setTimeout(resolve, 100));
     }
-    const stopped = new Promise((resolve) => (recorder.onstop = resolve));
-    recorder.stop();
+    const stopped = new Promise((resolve) => {
+      let settled = false;
+      const done = () => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        resolve();
+      };
+      const timer = setTimeout(done, 5000);
+      recorder.onstop = done;
+      const previousError = recorder.onerror;
+      recorder.onerror = (event) => {
+        if (previousError) previousError(event);
+        done();
+      };
+    });
+    try {
+      if (recorder.state !== "inactive") recorder.stop();
+    } catch (cause) {
+      recordError = String((cause && cause.message) || cause);
+    }
     await stopped;
     const duration = performance.now() - began;
     const blob = new Blob(parts, { type: "video/webm" });
     const buffer = new Uint8Array(await blob.arrayBuffer());
     let text = "";
     for (let at = 0; at < buffer.length; at += 0x8000) text += String.fromCharCode(...buffer.subarray(at, at + 0x8000));
-    return { video: btoa(text), duration, drawn };
+    return { video: btoa(text), duration, drawn, ...(recordError ? { error: recordError } : {}) };
   };
 })()`;
 
@@ -89,20 +121,44 @@ export async function record(browser: Browser, page: Page, width: number, height
   let last = 0;
   let frames = 0;
   let stopped = false;
+  let crashed = false;
+  let inFlight = false;
   let pending: string | undefined;
   let flushTimer: ReturnType<typeof setTimeout> | undefined;
   let sending = Promise.resolve();
+  recorder.on("crash", () => {
+    crashed = true;
+    stopped = true;
+    pending = undefined;
+    if (flushTimer) {
+      clearTimeout(flushTimer);
+      flushTimer = undefined;
+    }
+  });
   const push = (data: string) => {
     last = Date.now();
     frames++;
-    sending = sending.then(() => recorder.evaluate((encoded) => (globalThis as unknown as { __frame(data: string): Promise<void> }).__frame(encoded), data)).catch(() => {});
+    inFlight = true;
+    sending = withTimeout(
+      recorder.evaluate((encoded) => (globalThis as unknown as { __frame(data: string): Promise<void> }).__frame(encoded), data),
+      FLUSH_TIMEOUT_MS,
+      "encoding video frame",
+    )
+      .catch(() => {})
+      .finally(() => {
+        inFlight = false;
+        if (stopped || crashed || pending === undefined) return;
+        const wait = minGap - (Date.now() - last);
+        if (wait <= 0) flush();
+        else if (!flushTimer) flushTimer = setTimeout(flush, Math.ceil(wait));
+      });
   };
   const flush = () => {
     if (flushTimer) {
       clearTimeout(flushTimer);
       flushTimer = undefined;
     }
-    if (pending === undefined) return;
+    if (pending === undefined || inFlight || crashed) return;
     const data = pending;
     pending = undefined;
     push(data);
@@ -110,7 +166,12 @@ export async function record(browser: Browser, page: Page, width: number, height
   session.on("Page.screencastFrame", (frame: { data: string; sessionId: number }) => {
     void session.send("Page.screencastFrameAck", { sessionId: frame.sessionId }).catch(() => {});
     const now = Date.now();
-    if (stopped || now - started > MAX_SECONDS * 1000) return;
+    if (stopped || crashed || now - started > MAX_SECONDS * 1000) return;
+    if (inFlight) {
+      // Bound backpressure: keep only the newest frame while the current encode is in flight.
+      pending = frame.data;
+      return;
+    }
     const wait = minGap - (now - last);
     if (wait <= 0) {
       if (flushTimer) {
@@ -129,15 +190,31 @@ export async function record(browser: Browser, page: Page, width: number, height
   return {
     async finish(file) {
       stopped = true;
+      if (flushTimer) {
+        clearTimeout(flushTimer);
+        flushTimer = undefined;
+      }
       await session.send("Page.stopScreencast").catch(() => {});
-      flush();
-      await sending;
       try {
+        if (crashed || recorder.isClosed()) return { saved: false, why: "the recorder page crashed" };
+        await withTimeout(sending, FLUSH_TIMEOUT_MS, "flushing video frame").catch(() => {});
+        if (!crashed && !recorder.isClosed() && pending !== undefined) {
+          const finalFrame = pending;
+          pending = undefined;
+          push(finalFrame);
+          await withTimeout(sending, FLUSH_TIMEOUT_MS, "flushing final video frame").catch(() => {});
+        }
         if (!frames) return { saved: false, why: "the game showed no frames" };
-        const { video, duration, drawn } = await recorder.evaluate(() => (globalThis as unknown as { __finish(): Promise<{ video: string; duration: number; drawn: number }> }).__finish());
+        const finished = await withTimeout(
+          recorder.evaluate(() => (globalThis as unknown as { __finish(): Promise<{ video: string; duration: number; drawn: number; error?: string }> }).__finish()),
+          FINISH_TIMEOUT_MS,
+          "finishing recording",
+        ).catch((cause: unknown) => ({ error: cause instanceof Error ? cause.message : String(cause) }));
+        if (!("video" in finished)) return { saved: false, why: finished.error };
+        const { video, duration, drawn, error } = finished;
         const bytes = Buffer.from(video, "base64");
         // The browser can encode nothing at all; an empty file isn't a video. The counts say where it stopped.
-        if (!bytes.length) return { saved: false, why: `the browser encoded none of its ${frames} frames (${drawn} drawn)` };
+        if (!bytes.length) return { saved: false, why: error ? `the browser recorder failed: ${error}` : `the browser encoded none of its ${frames} frames (${drawn} drawn)` };
         await writeFile(file, withDuration(bytes, duration));
         return { saved: true };
       } finally {
