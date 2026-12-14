@@ -472,16 +472,14 @@ describe("with the engine", () => {
     expect(await (await fetch(preview.stdout)).text()).toContain("<p>preview</p>");
   });
 
-  test("omg new makes a project; image cutout, project assets and playtests work in it", async () => {
+  test("omg new makes a project; image tools, project assets and playtests work in it", async () => {
     expect(omg("new", "my-game")).toMatchObject({ code: 0, stdout: expect.stringContaining("Next: cd my-game && omg play") });
     const game = path.join(home, "my-game");
     const data = new Uint8Array(16 * 16 * 4);
     for (let pixel = 0; pixel < 256; pixel++) data.set(pixel % 16 > 3 && pixel % 16 < 12 && pixel > 64 && pixel < 192 ? [0, 0, 255, 255] : [255, 0, 255, 255], pixel * 4);
     await writePicture(path.join(game, "ship.png"), { width: 16, height: 16, data });
-    const cut = run({ home, cwd: game }, ["image", "cutout", "ship.png", "--trim"]);
-    expect(cut).toMatchObject({ code: 0, stdout: expect.stringContaining("Removed the #ff00ff background") });
-    expect(cut.stdout).toContain("ship-cutout.png, 8×8.");
-    expect(run({ home, cwd: game }, ["project", "assets"]).stdout).toMatch(/In the game \(2\):\n {2}ship-cutout\.png {2}image/);
+    expect(run({ home, cwd: game }, ["image", "crop", "ship.png", "--left", "4", "--top", "4", "--width", "8", "--height", "8"]).stdout).toContain("Cropped to 8×8: ship-crop.png.");
+    expect(run({ home, cwd: game }, ["project", "assets"]).stdout).toMatch(/In the game \(2\):\n {2}ship-crop\.png {2}image/);
     expect(run({ home, cwd: game }, ["playtests"]).stdout).toBe("No playtests yet. `omg play` runs one.");
     expect(run({ home, cwd: game }, ["play", "--engine", "webkit", "--record"])).toMatchObject({ code: 2, stderr: expect.stringContaining("--record uses Chromium") });
     if (findWebKit()) {
@@ -489,12 +487,11 @@ describe("with the engine", () => {
       expect(webkitPlay.result.data).toMatchObject({ engine: "webkit", title: "my-game", errors: [], diagnostics: { fps: expect.any(Number), maxStallMs: expect.any(Number) } });
       expect(webkitPlay.result.text).toContain('Played "my-game" in WebKit');
     }
-    expect(run({ home, cwd: game }, ["image", "crop", "ship.png", "--left", "4", "--top", "4", "--width", "8", "--height", "8"]).stdout).toContain("Cropped to 8×8: ship-crop.png.");
     expect(run({ home, cwd: game }, ["image", "grid", "ship.png", "--columns", "2", "--rows", "2"]).stdout).toContain("Cut into 4 pieces of 8×8: ship-1.png to ship-4.png.");
     // Files onto the canvas: several, by their paths (project Markdown files are referenced in place, never copied).
     writeFileSync(path.join(game, "notes.md"), "# Ship");
-    const imported = run({ home, cwd: game }, ["canvas", "import", "ship-cutout.png", "notes.md"]);
-    expect(imported).toMatchObject({ code: 0, stdout: expect.stringMatching(/added 2 nodes\.\nAdded image-\w+ \(image "ship-cutout\.png"\)\nAdded document-\w+ \(document "notes\.md"\)$/) });
+    const imported = run({ home, cwd: game }, ["canvas", "import", "ship-crop.png", "notes.md"]);
+    expect(imported).toMatchObject({ code: 0, stdout: expect.stringMatching(/added 2 nodes\.\nAdded image-\w+ \(image "ship-crop\.png"\)\nAdded document-\w+ \(document "notes\.md"\)$/) });
     const documentNode = /Added (document-\w+)/.exec(imported.stdout)![1]!;
     // Editing the Markdown file through `omg file write` with --base optimistic locking, and setting it as main design.
     expect(run({ home, cwd: game }, ["file", "write", "notes.md", "--content", "# Ship\n\nFour lives.", "--base", "# Ship"]).stdout).toBe("Saved notes.md.");
@@ -868,7 +865,6 @@ describe("with the engine", () => {
     expect(providers().map((provider) => provider.id)).not.toContain("pics");
     expect(omg("plugin", "add", pics, "--yes")).toMatchObject({ code: 0, stdout: expect.stringContaining("Entry turn is a tool, so it takes the file as a string \"file\" and needs nothing else") });
     expect(JSON.parse(omg("schema", "pics", "flip").stdout)).toMatchObject({ tool: { media: ["image"], title: { en: "Flip", "zh-CN": "翻转" } } });
-    expect(JSON.parse(omg("schema", "image", "cutout").stdout)).toMatchObject({ tool: { media: ["image"], title: { en: "Remove background" } } });
     expect(providers().find((provider) => provider.id === "pics")).toEqual({ id: "pics", title: "Pics", displayName: { en: "Pics", "zh-CN": "图片" }, kinds: ["image"], set: false, enabled: true, plugin: "pics", pluginKey: "token" });
     expect(omg("provider", "list").stdout).toMatch(/pics +not set +Pics: image/);
     expect(omg("provider", "key", "pics", "pics-secret")).toMatchObject({ code: 0, stdout: expect.stringContaining("Set pics token") });

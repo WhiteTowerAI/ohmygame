@@ -1,5 +1,5 @@
-// Tools for a file on the canvas (a picture, a video, a sound): the entries that say so with `tool`, the engine's own
-// (Remove background) and plugins'. Each takes the file and answers what it made, which goes beside it.
+// Tools for a file on the canvas (a picture, a video, a sound): entries that declare `tool` (provided by plugins).
+// Each takes the file and answers what it made, which goes beside it.
 import type { Tool } from "@omg/protocol";
 import { useEffect, useState } from "react";
 import { onNewEvents, projectClient } from "./engine.ts";

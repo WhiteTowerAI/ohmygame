@@ -1278,7 +1278,6 @@ export default {
       generateVideo: { running: "Generating a video", done: "Generated a video", doneMany: "Generated {{count}} videos" },
       generate3d: { running: "Generating a 3D model", done: "Generated a 3D model", doneMany: "Generated {{count}} 3D models" },
       generateAudio: { running: "Generating audio", done: "Generated audio", doneMany: "Generated {{count}} audio clips" },
-      removeBackground: { running: "Removing a background", done: "Removed a background", doneMany: "Removed {{count}} backgrounds" },
       mediaModels: { running: "Checking the models", done: "Checked the models", doneMany: "Checked the models" },
       canvasRead: { running: "Reading the canvas", done: "Read the canvas", doneMany: "Read the canvas" },
       canvasEdit: { running: "Editing the canvas", done: "Edited the canvas", doneMany: "Edited the canvas" },

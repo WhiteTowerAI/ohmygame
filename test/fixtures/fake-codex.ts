@@ -32,7 +32,7 @@ import { randomUUID } from "node:crypto";
 import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { createInterface } from "node:readline";
-import { encodePng } from "../../packages/engine/src/image/cutout.ts";
+import { encodePng } from "../../packages/engine/src/image/picture.ts";
 
 type Message = Record<string, any>;
 const args = process.argv.slice(2);
