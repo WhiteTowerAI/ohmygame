@@ -6,9 +6,9 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import { ConfirmRequired, EngineClient } from "../packages/client/src/index.ts";
-import { fakeCloud, FAKE_USER, type FakeCloud, linkIfAllowed } from "./fakes.ts";
+import { fakeAuth, fakeCloud, FAKE_USER, type FakeCloud, linkIfAllowed } from "./fakes.ts";
 import { buildGame, gameContents, previewModule, projectModule, shareModule, startEngine, writePicture, writeZip, type RunningEngine } from "../packages/engine/src/index.ts";
-import { gameService } from "../packages/engine/src/share/sdk.ts";
+import { gameService, PRODUCTION_CLOUD, sharedManifest } from "../packages/engine/src/share/sdk.ts";
 
 let home: string;
 let game: string;
@@ -332,6 +332,96 @@ describe("omg share publish", () => {
     expect(gameService(undefined, "https://cloud.ohmygame.ai/")).toBe("https://games.ohmygame.ai/");
     expect(gameService(undefined, "https://cloud.example.test")).toBeUndefined();
     expect(gameService("http://games.example.test", "https://cloud.ohmygame.ai")).toBeUndefined();
+  });
+
+  test("sharedManifest includes hostOrigins for HTTPS clouds and embedding page origins", async () => {
+    write("manifest.json", JSON.stringify({ name: "Moon" }));
+    const prod = JSON.parse((await sharedManifest(game, { id: "g1", cloudUrl: PRODUCTION_CLOUD, gamesUrl: "https://games.ohmygame.ai/" }))!.toString("utf8"));
+    expect(prod.account).toEqual({ issuer: PRODUCTION_CLOUD, hostOrigins: [PRODUCTION_CLOUD, "https://ohmygame.ai", "https://www.ohmygame.ai"] });
+    const custom = JSON.parse((await sharedManifest(game, { id: "g1", cloudUrl: "https://api.example.test", pageUrl: "https://play.example.test/g/g1" }))!.toString("utf8"));
+    expect(custom.account).toEqual({ issuer: "https://api.example.test", hostOrigins: ["https://api.example.test", "https://play.example.test"] });
+  });
+
+  test("republish does not mutate live metadata before artifact upload succeeds, and retries 401 on deploy and room registration", async () => {
+    const auth = await fakeAuth();
+    try {
+      process.env.OMG_AUTH_URL = auth.url;
+      // Start with an initial token that createGame accepts; registerDeployment and deploy each hit a 401 and rotate.
+      const account = { version: 1, service: auth.url, accessToken: "initial-1", refreshToken: "refresh-0", expiresAt: Math.floor(Date.now() / 1000) + 3600, user: { id: FAKE_USER.id, name: FAKE_USER.name } };
+      writeFileSync(path.join(home, "account.json"), JSON.stringify(account), { mode: 0o600 });
+      let failDeploy = false;
+      let rejectFirstDeploy401 = true;
+      let rejectFirstRegister401 = true;
+      const seenAuth: string[] = [];
+      const fetcher: typeof fetch = async (input, init) => {
+        const url = new URL(input instanceof Request ? input.url : String(input));
+        const bearer = new Headers(init?.headers).get("authorization") ?? "";
+        if (url.host === "games.example.test") {
+          seenAuth.push(`register:${bearer}`);
+          if (rejectFirstRegister401) {
+            rejectFirstRegister401 = false;
+            return Response.json({ error: "expired" }, { status: 401 });
+          }
+          const body = JSON.parse(String(init?.body)) as Record<string, unknown>;
+          const gameId = url.pathname.split("/")[3]!;
+          return Response.json({ enabled: true, protocolVersion: 1, authPolicy: "guest-or-account", serverUrl: "https://games.example.test", gameId, deploymentId: "d-gomoku-2", ...body }, { status: 201 });
+        }
+        if (url.pathname.endsWith("/deployments") && init?.method === "POST") {
+          if (failDeploy) return Response.json({ error: { message: "upload broke" } }, { status: 500 });
+          seenAuth.push(`deploy:${bearer}`);
+          if (rejectFirstDeploy401) {
+            rejectFirstDeploy401 = false;
+            return Response.json({ error: { message: "expired" } }, { status: 401 });
+          }
+          const headers = new Headers(init.headers);
+          headers.set("authorization", "Bearer access-1");
+          return fetch(input, { ...init, headers });
+        }
+        if (url.origin === cloud.url && bearer.startsWith("Bearer ")) {
+          const headers = new Headers(init?.headers);
+          headers.set("authorization", "Bearer access-1");
+          return fetch(input, { ...init, headers });
+        }
+        return fetch(input, init);
+      };
+      await engine!.close();
+      engine = await startEngine({ home, modules: [projectModule(), shareModule({ fetch: fetcher })] });
+      await client(home).run("project_new", { folder: "game" });
+      await client().run("multiplayer_setup", { rules: "gomoku" });
+      process.env.OMG_GAMES_URL = "https://games.example.test";
+      try {
+        await client().run("share", { title: "Original Title" }, { yes: true });
+        expect(seenAuth).toEqual(["register:Bearer access-1", "register:Bearer access-2", "deploy:Bearer access-2", "deploy:Bearer access-3"]);
+        expect(cloud.games.get("game-1")!.title).toBe("Original Title");
+        // Failing deployment must not update the live title first.
+        failDeploy = true;
+        await expect(client().run("share", { title: "Broken New Title" }, { yes: true })).rejects.toMatchObject({ body: { message: "upload broke" } });
+        expect(cloud.games.get("game-1")!.title).toBe("Original Title");
+        expect(cloud.seen.filter((request) => request.method === "PUT" && request.path === "/v1/games/game-1")).toHaveLength(0);
+      } finally {
+        delete process.env.OMG_GAMES_URL;
+      }
+    } finally {
+      await auth.close();
+    }
+  });
+
+  test("community_creator includes local project path for own games, and public community reads fall back to anonymous when auth fails", async () => {
+    write("index.html", "<title>Moon Hop</title>");
+    write("ohmygame.json", "{}");
+    await client().run("share", {}, { yes: true });
+    const creator = await client(home).run("community_creator", { id: FAKE_USER.id });
+    expect((creator.data as { games: { id: string; project?: string }[] }).games[0]).toMatchObject({ id: "game-1", project: game });
+
+    // Expired token with unreachable auth service: public community read falls back to anonymous instead of hard-failing.
+    cloud.others.push({ id: "game-99", title: "Public Hop", author: "Sam", views: 5, likes: 1 });
+    const account = JSON.parse(readFileSync(path.join(home, "account.json"), "utf8"));
+    writeFileSync(path.join(home, "account.json"), JSON.stringify({ ...account, accessToken: "stale", expiresAt: Math.floor(Date.now() / 1000) - 60 }));
+    await engine!.close();
+    engine = await startEngine({ home, modules: [projectModule(), shareModule()] });
+    const listed = await client().run("community", {});
+    expect(listed.text).toContain("Public Hop  by Sam");
+    expect(cloud.seen.at(-1)).toEqual({ method: "GET", path: "/v1/community/games" });
   });
 
   test("unshare deletes the game from the cloud and forgets it here", async () => {

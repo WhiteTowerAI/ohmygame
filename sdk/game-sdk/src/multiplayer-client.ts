@@ -202,6 +202,8 @@ export class MultiplayerClient<Game = unknown> {
   private messagesSent = { second: 0, count: 0 };
   private displayName?: string;
   private mergeTimer?: ReturnType<typeof setTimeout>;
+  private mergeBackoff = 0;
+  private mergeVisibilityCleanup?: () => void;
   private aloneSince?: number;
   private merging = false;
   private connectionStatus: MultiplayerConnectionStatus = "idle";
@@ -322,12 +324,9 @@ export class MultiplayerClient<Game = unknown> {
     } catch {
       /* A broken save never prevents a new room. */
     }
-    // Joining waits for this player's token and a connection to the service. Both start
-    // while the player is still on the menu, so a join is left with matchmaking and the
-    // room's own WebSocket.
+    // Warm the TLS/HTTP connection while the player is on the menu; guest tokens wait until a join actually needs one.
     if (!options.transport) {
       preconnect(this.endpoint());
-      void this.token().catch(() => {});
     }
     // In OhMyGame's playtests, the agent reads each page's room without the game writing a snapshot.
     this.withdrawPlaytest = offerPlaytestSnapshot(() => this.playtestState());
@@ -775,8 +774,26 @@ export class MultiplayerClient<Game = unknown> {
   private scheduleMerge(): void {
     if (this.options.manifest.roomPolicy !== "drop-in" || this.disposed) return;
     clearTimeout(this.mergeTimer);
-    const interval = this.options.mergeCheckMs ?? 5000;
+    this.mergeTimer = undefined;
+    if (typeof document !== "undefined" && !this.mergeVisibilityCleanup) {
+      const onVisibility = () => {
+        if (!document.hidden && this.room && !this.disposed) {
+          this.mergeBackoff = 0;
+          this.scheduleMerge();
+        } else if (document.hidden) {
+          clearTimeout(this.mergeTimer);
+          this.mergeTimer = undefined;
+        }
+      };
+      document.addEventListener("visibilitychange", onVisibility);
+      this.mergeVisibilityCleanup = () => document.removeEventListener("visibilitychange", onVisibility);
+    }
+    if (typeof document !== "undefined" && document.hidden) return;
+    const base = this.options.mergeCheckMs ?? 5000;
+    const cap = Math.max(base, 60_000);
+    const interval = Math.min(cap, base * 2 ** Math.min(this.mergeBackoff, 4));
     this.mergeTimer = setTimeout(() => {
+      this.mergeTimer = undefined;
       void this.checkMerge().finally(() => {
         if (this.room) this.scheduleMerge();
       });
@@ -785,6 +802,9 @@ export class MultiplayerClient<Game = unknown> {
   private stopMerge(): void {
     clearTimeout(this.mergeTimer);
     this.mergeTimer = undefined;
+    this.mergeVisibilityCleanup?.();
+    this.mergeVisibilityCleanup = undefined;
+    this.mergeBackoff = 0;
     this.aloneSince = undefined;
   }
   private alone(): boolean {
@@ -793,8 +813,10 @@ export class MultiplayerClient<Game = unknown> {
   }
   private async checkMerge(): Promise<void> {
     if (this.merging || this.busy || this.disposed || !this.room || this.status !== "connected") return;
+    if (typeof document !== "undefined" && document.hidden) return;
     if (!this.alone()) {
       this.aloneSince = undefined;
+      this.mergeBackoff = 0;
       return;
     }
     this.aloneSince ??= Date.now();
@@ -806,9 +828,14 @@ export class MultiplayerClient<Game = unknown> {
         .filter((room) => room.roomId !== here && room.clients > 0 && room.clients < room.maxClients)
         .sort((left, right) => right.clients - left.clients)[0];
     } catch {
+      this.mergeBackoff = Math.min(this.mergeBackoff + 1, 4);
       return; // An unreachable room list leaves the player where they are.
     }
-    if (!target || this.room?.roomId !== here || !this.alone()) return;
+    if (!target || this.room?.roomId !== here || !this.alone()) {
+      if (!target) this.mergeBackoff = Math.min(this.mergeBackoff + 1, 4);
+      return;
+    }
+    this.mergeBackoff = 0;
     this.merging = true;
     try {
       const displayName = this.displayName;

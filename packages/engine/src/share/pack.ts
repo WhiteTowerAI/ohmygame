@@ -7,9 +7,12 @@ import { createHash } from "node:crypto";
 import { createReadStream, existsSync } from "node:fs";
 import { lstat, open, readdir, readFile, rm } from "node:fs/promises";
 import path from "node:path";
-import { crc32, deflateRawSync } from "node:zlib";
+import { promisify } from "node:util";
+import { crc32, deflateRaw } from "node:zlib";
 import { EngineError } from "../core/errors.ts";
 import { chosenDesign, PROJECT_FILE } from "../project/paths.ts";
+
+const deflateRawAsync = promisify(deflateRaw);
 
 /** The cloud takes deployments up to this size. */
 export const MAX_SHARE_BYTES = 100 * 1024 * 1024;
@@ -183,7 +186,7 @@ export async function writeZip(folder: string, files: PackFile[], out: string, m
     for (const file of files) {
       const data = replaced[file.path] ?? (await readWhole(path.join(folder, ...file.path.split("/"))));
       const store = STORED.has(path.extname(file.path).toLowerCase());
-      const body = store ? data : deflateRawSync(data, { level: 6 });
+      const body = store ? data : await deflateRawAsync(data, { level: 6 });
       const name = Buffer.from(file.path, "utf8");
       const checksum = crc32(data);
       const local = Buffer.alloc(30);

@@ -757,4 +757,80 @@ describe("owner rooms connected straight between pages", () => {
     without.update(["a", "b"]);
     if (!without.available) expect(without.status()).toEqual({});
   });
+
+  it("defers guest token requests until joining and pauses drop-in room polling when hidden", async () => {
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockResolvedValue(Response.json([]));
+    try {
+      const idle = new MultiplayerClient({ manifest });
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      expect(fetchSpy).not.toHaveBeenCalled();
+      idle.dispose();
+
+      // Drop-in room polling pauses while document.hidden is true and resumes when visible.
+      const listeners = new Set<() => void>();
+      let hidden = true;
+      vi.stubGlobal("document", {
+        get hidden() {
+          return hidden;
+        },
+        addEventListener: (event: string, fn: () => void) => {
+          if (event === "visibilitychange") listeners.add(fn);
+        },
+        removeEventListener: (event: string, fn: () => void) => {
+          if (event === "visibilitychange") listeners.delete(fn);
+        },
+      });
+      const handlers = new Map<string, (value: unknown) => void>();
+      const room = {
+        roomId: "r-alone",
+        reconnectionToken: "rt",
+        reconnection: { minUptime: 0, enabled: true },
+        onMessage: (type: string, fn: (value: unknown) => void) => void handlers.set(type, fn),
+        onDrop: () => {},
+        onReconnect: () => {},
+        onError: () => {},
+        onLeave: () => {},
+        removeAllListeners: () => {},
+        send: () => {},
+        leave: async () => {},
+      } as unknown as Room;
+      const transport = new Client(manifest.serverUrl);
+      vi.spyOn(transport, "joinOrCreate").mockResolvedValue(room);
+      const dropIn: MultiplayerManifestConfig = { ...manifest, mode: "realtime", adapterId: "roam", roomPolicy: "drop-in" };
+      const client = new MultiplayerClient({
+        manifest: dropIn,
+        transport,
+        identity: { getToken: async () => "tok" },
+        mergeCheckMs: 15,
+      });
+      await client.quickPlay();
+      handlers.get("ready")?.({ playerId: "p1", tickMs: 100 });
+      handlers.get("snapshot")?.({
+        roomId: "r-alone",
+        gameId: dropIn.gameId,
+        deploymentId: dropIn.deploymentId,
+        mode: dropIn.mode,
+        sequence: 1,
+        serverTime: new Date().toISOString(),
+        state: {
+          phase: "playing",
+          ownerId: "",
+          currentPlayerId: "",
+          winnerPlayerId: "",
+          turnDeadline: 0,
+          players: [{ playerId: "p1", displayName: "P1", connected: true, x: 0, y: 0 }],
+        },
+      });
+      await new Promise((resolve) => setTimeout(resolve, 60));
+      expect(fetchSpy).not.toHaveBeenCalled();
+      // Becoming visible resumes drop-in room polling.
+      hidden = false;
+      for (const fn of listeners) fn();
+      await vi.waitFor(() => expect(fetchSpy).toHaveBeenCalled());
+      client.dispose();
+    } finally {
+      vi.unstubAllGlobals();
+      fetchSpy.mockRestore();
+    }
+  });
 });

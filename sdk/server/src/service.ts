@@ -39,6 +39,11 @@ export interface MultiplayerServerOptions {
   /** Cloud saves and leaderboards. Without it the service offers rooms only. */
   gameData?: GameDataOptions;
   /**
+   * Whether the service allows new rooms and room lookups for this game. Defaults to
+   * gameData.allowGame when configured, or every game otherwise.
+   */
+  allowGame?(gameId: string): boolean | Promise<boolean>;
+  /**
    * Local development only, with allowLocalhost: a stand-in account service where anyone
    * signs in as a test player, and a page per game showing its saves and leaderboards at
    * /dev/games/:gameId. See local-accounts.ts.
@@ -56,25 +61,39 @@ export interface MultiplayerServerOptions {
   registration?: DeploymentRegistrationOptions;
 }
 
-/** Fixed windows are bounded and also used for WebSocket upgrades. */
-class RateLimit {
-  private readonly entries = new Map<
-    string,
-    { count: number; until: number }
-  >();
+/** Fixed windows are bounded with LRU eviction so high-cardinality traffic never fails closed globally. */
+export class RateLimit {
+  private readonly entries = new Map<string, { count: number; until: number }>();
+  private readonly maxEntries: number;
+  private readonly windowMs: number;
+
+  constructor(maxEntries = 10_000, windowMs = 60_000) {
+    this.maxEntries = maxEntries;
+    this.windowMs = windowMs;
+  }
+
   take(key: string, limit: number): boolean {
     const now = Date.now();
     let entry = this.entries.get(key);
-    if (!entry || entry.until <= now) {
-      if (this.entries.size >= 10_000) {
-        for (const [id, item] of this.entries)
-          if (item.until <= now) this.entries.delete(id);
-        if (this.entries.size >= 10_000) return false;
-      }
-      entry = { count: 0, until: now + 60_000 };
+    if (entry && entry.until > now) {
+      this.entries.delete(key);
       this.entries.set(key, entry);
+      return ++entry.count <= limit;
     }
-    return ++entry.count <= limit;
+    if (entry) this.entries.delete(key);
+    if (this.entries.size >= this.maxEntries) {
+      for (const [id, item] of this.entries) {
+        if (item.until <= now) this.entries.delete(id);
+      }
+      while (this.entries.size >= this.maxEntries) {
+        const oldest = this.entries.keys().next().value;
+        if (oldest === undefined) break;
+        this.entries.delete(oldest);
+      }
+    }
+    entry = { count: 1, until: now + this.windowMs };
+    this.entries.set(key, entry);
+    return entry.count <= limit;
   }
 }
 
@@ -121,6 +140,11 @@ export function createMultiplayerServer(options: MultiplayerServerOptions) {
   const restoring = new Map<string, StoredRoom>();
   const rate = new RateLimit();
   const activeRooms = new Set<string>();
+  const allowGame = options.allowGame ?? options.gameData?.allowGame;
+  const isGameAllowed = async (gameId: string): Promise<boolean> => {
+    if (!allowGame) return true;
+    return Boolean(await allowGame(gameId));
+  };
   const transport = new WebSocketTransport({
     // A hosting player's answers carry the room's state, and its views for each seat.
     maxPayload: HOST_MESSAGE_MAX_BYTES + 16 * 1024,
@@ -257,6 +281,15 @@ export function createMultiplayerServer(options: MultiplayerServerOptions) {
           response.status(404).json({ error: "Deployment not found." });
           return;
         }
+        try {
+          if (!(await isGameAllowed(config.gameId))) {
+            response.status(404).json({ error: "Game not found." });
+            return;
+          }
+        } catch {
+          response.status(503).json({ error: "The service cannot check this game right now. Try again shortly." });
+          return;
+        }
         if (config.roomPolicy === "invite-only") {
           response.json([]);
           return;
@@ -323,6 +356,15 @@ export function createMultiplayerServer(options: MultiplayerServerOptions) {
         );
         if (!config) {
           response.status(404).json({ error: "Room not found." });
+          return;
+        }
+        try {
+          if (!(await isGameAllowed(config.gameId))) {
+            response.status(404).json({ error: "Room not found." });
+            return;
+          }
+        } catch {
+          response.status(503).json({ error: "The service cannot check this game right now. Try again shortly." });
           return;
         }
         try {
@@ -407,6 +449,8 @@ export function createMultiplayerServer(options: MultiplayerServerOptions) {
         const identity = await auth.authenticate(token, config);
         if (!rate.take(`player:${identity.userId}`, 60))
           throw new Error("Too many room requests.");
+        if (!(await isGameAllowed(config.gameId)))
+          throw new Error("This game is not published.");
         // A reconnection keeps the auth, so the room speaks the same version to it again.
         return { ...identity, protocolVersion } satisfies RoomIdentity;
       }

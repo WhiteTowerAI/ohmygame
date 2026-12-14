@@ -15,8 +15,9 @@ guides describe the service side.
   it sets up or publishes a game. **Never edit `multiplayer`, `account` or
   `cloud` in it by hand**: publishing replaces them and checks that the build and
   the registered deployment match. Ship `public/manifest.json` in the build output.
-- Pass `allowLocalhost: true` to `init()` only in local playtests, never in a
-  published build.
+- Pass `allowLocalhost: true` to `init()` only in local playtests (for example
+  `allowLocalhost: ["localhost", "127.0.0.1", "[::1]"].includes(location.hostname)`),
+  never unconditionally in a published build.
 - The SDK runs in browsers (and WebViews). It does not run in Node, mini-program
   or native runtimes.
 - Every error the SDK throws or reports is an `OhMyGameError`. Branch on

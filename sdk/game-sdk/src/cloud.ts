@@ -12,7 +12,7 @@ import {
   type ScoreResult,
 } from "./cloud-protocol.js";
 import { isOhMyGameError, OhMyGameError } from "./errors.js";
-import { GuestIdentity, serviceRequest, type IdentityProvider } from "./identity.js";
+import { GuestIdentity, responseStatus, serviceRequest, type IdentityProvider } from "./identity.js";
 import { isRecord } from "./multiplayer-protocol.js";
 
 /**
@@ -180,20 +180,47 @@ function checkName(value: string, what: string): string {
 function unreachable(cause: unknown): boolean {
   return isOhMyGameError(cause, "offline") || isOhMyGameError(cause, "timeout");
 }
+/** A transient failure (offline, timeout, 429 or 5xx): keep the local save dirty for later sync instead of deleting it. */
+function transient(cause: unknown): boolean {
+  if (unreachable(cause) || isOhMyGameError(cause, "rate_limited")) return true;
+  const status = responseStatus(cause);
+  return status !== undefined && (status === 429 || status >= 500);
+}
+
+const WRITE_COALESCE_MS = 300;
+
+interface PendingWrite {
+  owner: string;
+  key: string;
+  timer?: ReturnType<typeof setTimeout>;
+  waiters: { resolve: () => void; reject: (cause: unknown) => void }[];
+  running?: Promise<void>;
+}
 
 /** @internal */
 export class CloudStorage implements GameStorage {
   readonly cloud: boolean;
   private syncing?: Promise<void>;
+  private readonly pending = new Map<string, PendingWrite>();
+  private readonly lastSent = new Map<string, number>();
 
   constructor(
     private readonly config: CloudConfig | undefined,
     private readonly player: CloudPlayer | undefined,
     private readonly storage: Storage | undefined,
     private readonly gameKey: string,
+    private readonly writeCoalesceMs = WRITE_COALESCE_MS,
   ) {
     this.cloud = !!config && !!player;
-    if (this.cloud && typeof window !== "undefined") window.addEventListener("online", () => void this.sync().catch(() => {}));
+    if (this.cloud && typeof window !== "undefined") {
+      window.addEventListener("online", () => void this.sync().catch(() => {}));
+      window.addEventListener("pagehide", () => void this.flush().catch(() => {}));
+    }
+    if (this.cloud && typeof document !== "undefined") {
+      document.addEventListener("visibilitychange", () => {
+        if (document.visibilityState === "hidden") void this.flush().catch(() => {});
+      });
+    }
   }
 
   async get<T = unknown>(key: string): Promise<T | undefined> {
@@ -202,8 +229,9 @@ export class CloudStorage implements GameStorage {
     const owner = this.player!.owner();
     const mine = this.local(owner, key);
     if (mine?.dirty) {
+      if (this.pending.has(`${owner}\0${key}`)) return mine.value as T | undefined;
       await this.send(owner, key, mine).catch((cause: unknown) => {
-        if (!unreachable(cause)) throw cause;
+        if (!transient(cause)) throw cause;
       });
       return mine.value as T | undefined;
     }
@@ -251,7 +279,7 @@ export class CloudStorage implements GameStorage {
   async remove(key: string): Promise<void> {
     checkName(key, "save key");
     if (!this.cloud) return this.forget("local", key);
-    await this.write(key, { deleted: true, dirty: true });
+    await this.write(key, { deleted: true, dirty: true }, true);
   }
 
   async keys(): Promise<string[]> {
@@ -268,12 +296,30 @@ export class CloudStorage implements GameStorage {
     }
   }
 
+  /** Flushes any pending coalesced writes immediately, without waiting for their debounce timers. */
+  async flush(): Promise<void> {
+    if (!this.cloud || !this.pending.size) return;
+    const runs: Promise<void>[] = [];
+    for (const [slot, entry] of [...this.pending]) {
+      if (entry.timer !== undefined) {
+        clearTimeout(entry.timer);
+        entry.timer = undefined;
+      }
+      runs.push(this.runWrite(slot, entry));
+    }
+    await Promise.allSettled(runs);
+  }
+
   sync(): Promise<void> {
     if (!this.cloud) return Promise.resolve();
     this.syncing ??= (async () => {
       try {
+        await this.flush();
         const owner = this.player!.owner();
-        for (const key of this.dirtyKeys(owner)) await this.send(owner, key, this.local(owner, key)!);
+        for (const key of this.dirtyKeys(owner)) {
+          const save = this.local(owner, key);
+          if (save?.dirty) await this.send(owner, key, save);
+        }
       } finally {
         this.syncing = undefined;
       }
@@ -281,19 +327,72 @@ export class CloudStorage implements GameStorage {
     return this.syncing;
   }
 
-  /** Keeps the change here first, then tells the service; out of reach, it waits for sync. */
-  private async write(key: string, save: LocalSave): Promise<void> {
+  /** Keeps the change here first, then coalesces rapid writes to the same key before sending to the service. */
+  private write(key: string, save: LocalSave, immediate = false): Promise<void> {
     const owner = this.player!.owner();
     this.keep(owner, key, save);
-    try {
-      await this.send(owner, key, save);
-    } catch (cause) {
-      if (!unreachable(cause)) {
-        // The service refused it and keeps its own copy, which the next read brings back; the game hears why.
-        this.forget(owner, key);
-        throw cause;
-      }
+    const slot = `${owner}\0${key}`;
+    let entry = this.pending.get(slot);
+    if (!entry) {
+      entry = { owner, key, waiters: [] };
+      this.pending.set(slot, entry);
     }
+    return new Promise<void>((resolve, reject) => {
+      entry!.waiters.push({ resolve, reject });
+      if (immediate) {
+        if (entry!.timer !== undefined) {
+          clearTimeout(entry!.timer);
+          entry!.timer = undefined;
+        }
+        if (!entry!.running) void this.runWrite(slot, entry!);
+      } else {
+        this.scheduleWrite(slot, entry!);
+      }
+    });
+  }
+
+  private scheduleWrite(slot: string, entry: PendingWrite): void {
+    if (entry.running || entry.timer !== undefined) return;
+    const elapsed = Date.now() - (this.lastSent.get(slot) ?? 0);
+    const delay = elapsed >= this.writeCoalesceMs ? 0 : this.writeCoalesceMs - elapsed;
+    entry.timer = setTimeout(() => {
+      entry.timer = undefined;
+      void this.runWrite(slot, entry);
+    }, delay);
+  }
+
+  private async runWrite(slot: string, entry: PendingWrite): Promise<void> {
+    if (entry.running) return entry.running;
+    const waiters = entry.waiters.splice(0);
+    const save = this.local(entry.owner, entry.key);
+    if (!save?.dirty) {
+      for (const waiter of waiters) waiter.resolve();
+      if (!entry.waiters.length && entry.timer === undefined) this.pending.delete(slot);
+      return;
+    }
+    const run = (async () => {
+      this.lastSent.set(slot, Date.now());
+      try {
+        await this.send(entry.owner, entry.key, save);
+        for (const waiter of waiters) waiter.resolve();
+      } catch (cause) {
+        if (unreachable(cause)) {
+          for (const waiter of waiters) waiter.resolve();
+        } else {
+          // Never delete the local save on transient errors (429/5xx): keep it dirty so progress is preserved.
+          if (!transient(cause) && JSON.stringify(this.local(entry.owner, entry.key)) === JSON.stringify(save)) {
+            this.forget(entry.owner, entry.key);
+          }
+          for (const waiter of waiters) waiter.reject(cause);
+        }
+      }
+    })().finally(() => {
+      entry.running = undefined;
+      if (entry.waiters.length) this.scheduleWrite(slot, entry);
+      else if (entry.timer === undefined) this.pending.delete(slot);
+    });
+    entry.running = run;
+    return run;
   }
   private async send(owner: string, key: string, save: LocalSave): Promise<void> {
     if (save.deleted) {

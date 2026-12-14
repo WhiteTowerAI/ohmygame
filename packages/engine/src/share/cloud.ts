@@ -167,18 +167,19 @@ export class Cloud {
 
   /** Uploads a zip as the game's new version; the same zip again is answered with the same deployment. */
   deploy(gameId: string, zip: { file: string; bytes: number; sha256: string }, signal?: AbortSignal): Promise<{ game: CloudGame; deployment: CloudDeployment }> {
-    return (async () => {
-      const form = new FormData();
-      form.set("metadata", JSON.stringify({ artifactSha256: zip.sha256, artifactBytes: zip.bytes }));
-      form.set("artifact", await openAsBlob(zip.file, { type: "application/zip" }), "game.zip");
-      return this.#request<{ game: CloudGame; deployment: CloudDeployment }>(`/v1/games/${encodeURIComponent(gameId)}/deployments`, {
-        method: "POST",
-        body: form,
-        idempotencyKey: `deploy-${gameId}-${zip.sha256}`,
-        signal,
-        timeoutMs: UPLOAD_TIMEOUT_MS,
-      });
-    })();
+    const metadata = JSON.stringify({ artifactSha256: zip.sha256, artifactBytes: zip.bytes });
+    return this.#request<{ game: CloudGame; deployment: CloudDeployment }>(`/v1/games/${encodeURIComponent(gameId)}/deployments`, {
+      method: "POST",
+      body: async () => {
+        const form = new FormData();
+        form.set("metadata", metadata);
+        form.set("artifact", await openAsBlob(zip.file, { type: "application/zip" }), "game.zip");
+        return form;
+      },
+      idempotencyKey: `deploy-${gameId}-${zip.sha256}`,
+      signal,
+      timeoutMs: UPLOAD_TIMEOUT_MS,
+    });
   }
 
   async setListing(id: string, status: "listed" | "unlisted", signal?: AbortSignal): Promise<void> {
@@ -190,25 +191,52 @@ export class Cloud {
   }
 
   /** `anonymous`: the cloud answers without a sign-in, so one is sent only when there is one. */
-  async #request<T>(pathname: string, options: { method?: string; json?: unknown; body?: FormData; idempotencyKey?: string; signal?: AbortSignal | undefined; timeoutMs?: number; anonymous?: boolean } = {}): Promise<T> {
+  async #request<T>(pathname: string, options: { method?: string; json?: unknown; body?: FormData | (() => Promise<FormData>); idempotencyKey?: string; signal?: AbortSignal | undefined; timeoutMs?: number; anonymous?: boolean } = {}): Promise<T> {
     const url = options.anonymous ? this.url() : this.ready().url;
     const authenticated = !options.anonymous || Boolean(this.#account.user());
-    const send = (token?: string) => {
+    const retry = !options.body || typeof options.body === "function";
+    const send = async (token?: string) => {
       const headers: Record<string, string> = {};
       if (token) headers.authorization = `Bearer ${token}`;
       if (options.json !== undefined) headers["content-type"] = "application/json";
       if (options.idempotencyKey) headers["idempotency-key"] = options.idempotencyKey;
+      const body = options.json !== undefined ? JSON.stringify(options.json) : typeof options.body === "function" ? await options.body() : options.body;
       const timeout = AbortSignal.timeout(options.timeoutMs ?? 60_000);
       return this.#fetch(`${url}${pathname}`, {
         method: options.method ?? "GET",
         headers,
-        ...(options.json !== undefined ? { body: JSON.stringify(options.json) } : options.body ? { body: options.body } : {}),
+        ...(body !== undefined ? { body } : {}),
         signal: options.signal ? AbortSignal.any([options.signal, timeout]) : timeout,
       });
     };
     let response: Response;
     try {
-      response = authenticated ? await fetchWithTokenRetry(this.#account, send, { signal: options.signal, retry: !options.body }) : await send();
+      if (authenticated && options.anonymous) {
+        let inFetch = false;
+        try {
+          response = await fetchWithTokenRetry(
+            this.#account,
+            async (token) => {
+              inFetch = true;
+              try {
+                return await send(token);
+              } finally {
+                inFetch = false;
+              }
+            },
+            { signal: options.signal, retry },
+          );
+        } catch (cause) {
+          if (options.signal?.aborted || (cause instanceof EngineError && cause.code === "cancelled") || inFetch) throw cause;
+          response = await send();
+        }
+        if (response.status === 401) {
+          await response.body?.cancel().catch(() => {});
+          response = await send();
+        }
+      } else {
+        response = authenticated ? await fetchWithTokenRetry(this.#account, send, { signal: options.signal, retry }) : await send();
+      }
     } catch (cause) {
       if (cause instanceof EngineError) throw cause;
       if (options.signal?.aborted) throw new EngineError("cancelled", "Cancelled.");

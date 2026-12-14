@@ -8,6 +8,7 @@ import { SAVE_MAX_BYTES, SAVE_MAX_KEYS, SCORE_SUBMITS_PER_MINUTE } from "@ohmyga
 import { ConflictError, createMultiplayerServer, MemoryGameDataStore, publishedGameCheck, QuotaError, type ServerStore } from "@ohmygame/server";
 import { PostgresGameDataStore } from "@ohmygame/server/postgres";
 import { GUEST_RENEWAL_MS, GUEST_TOKEN_MS, MultiplayerAuth } from "../server/src/auth.js";
+import { RateLimit } from "../server/src/service.js";
 
 /** Set to a disposable database, such as postgres://localhost:5432/ohmygame_test, to run the Postgres store too. */
 const POSTGRES_URL = process.env.OHMYGAME_TEST_POSTGRES_URL;
@@ -349,5 +350,104 @@ describe("published game check", () => {
     const cached = publishedGameCheck("https://api.example.test", { fetch: (async () => new Response(null, { status: 200 })) as typeof fetch });
     expect(await cached("g3")).toBe(true);
     await expect(publishedGameCheck("https://api.example.test", { fetch: (async () => new Response(null, { status: 500 })) as typeof fetch })("g4")).rejects.toThrow("registry");
+
+    // Concurrent requests for the same uncached game deduplicate into a single upstream lookup.
+    let calls = 0;
+    const dedup = publishedGameCheck("https://api.example.test", {
+      fetch: (async () => {
+        calls++;
+        await new Promise((resolve) => setTimeout(resolve, 15));
+        return new Response(null, { status: 200 });
+      }) as typeof fetch,
+    });
+    expect(await Promise.all([dedup("g5"), dedup("g5"), dedup("g5"), dedup("g5")])).toEqual([true, true, true, true]);
+    expect(calls).toBe(1);
+  });
+
+  it("evicts oldest RateLimit entries instead of failing closed globally when full", () => {
+    const limiter = new RateLimit(3, 60_000);
+    expect(limiter.take("a", 2)).toBe(true);
+    expect(limiter.take("b", 2)).toBe(true);
+    expect(limiter.take("c", 2)).toBe(true);
+    // Keep "a" hot via LRU hit; "b" becomes oldest and is evicted when "d" arrives.
+    expect(limiter.take("a", 2)).toBe(true);
+    expect(limiter.take("a", 2)).toBe(false);
+    expect(limiter.take("d", 2)).toBe(true);
+    expect(limiter.take("a", 2)).toBe(false);
+  });
+
+  it("skips store.touch on read-only GETs, throttles write touches, and blocks rooms for unpublished games", async () => {
+    const dir = await mkdtemp(path.join(tmpdir(), "ohmygame-touch-unpub-"));
+    const inner = new MemoryGameDataStore();
+    let touches = 0;
+    const store: ServerStore = {
+      getSave: (...args) => inner.getSave(...args),
+      listSaves: (...args) => inner.listSaves(...args),
+      putSave: (...args) => inner.putSave(...args),
+      deleteSave: (...args) => inner.deleteSave(...args),
+      submitScore: (...args) => inner.submitScore(...args),
+      addScore: (...args) => inner.addScore(...args),
+      topScores: (...args) => inner.topScores(...args),
+      playerScore: (...args) => inner.playerScore(...args),
+      touch: async (...args) => {
+        touches++;
+        return inner.touch(...args);
+      },
+      mergeGuest: (...args) => inner.mergeGuest(...args),
+      deletePlayer: (...args) => inner.deletePlayer(...args),
+      prune: (...args) => inner.prune(...args),
+      close: () => inner.close(),
+    };
+    const published = new Set(["roomgame"]);
+    const srv = createMultiplayerServer({
+      deployments: [{
+        enabled: true,
+        gameId: "roomgame",
+        deploymentId: "v1",
+        adapterId: "owner",
+        mode: "realtime",
+        tickMs: 100,
+        serverUrl: "http://127.0.0.1:43130",
+        protocolVersion: 1,
+        authPolicy: "guest-or-account",
+        roomPolicy: "invite-or-public",
+        maxClients: 2,
+        reconnectSeconds: 5,
+      }],
+      auth: { guestSecret: "a".repeat(32) },
+      databasePath: path.join(dir, "rooms.sqlite"),
+      host: "127.0.0.1",
+      port: 0,
+      allowLocalhost: true,
+      logger: false,
+      gameData: { store, allowGame: (id) => published.has(id) },
+    });
+    await srv.start();
+    try {
+      const origin = `http://127.0.0.1:${srv.port}`;
+      const token = ((await (await fetch(`${origin}/v1/guests`, { method: "POST" })).json()) as { token: string }).token;
+      const auth = { Authorization: `Bearer ${token}` };
+      // Read-only GETs never execute store.touch.
+      expect((await fetch(`${origin}/v1/games/roomgame/saves`, { headers: auth })).status).toBe(200);
+      expect((await fetch(`${origin}/v1/games/roomgame/saves/missing`, { headers: auth })).status).toBe(404);
+      expect((await fetch(`${origin}/v1/games/roomgame/leaderboards/points`, { headers: auth })).status).toBe(200);
+      expect((await fetch(`${origin}/v1/games/roomgame/leaderboards/points/me`, { headers: auth })).status).toBe(404);
+      expect(touches).toBe(0);
+      // Multiple rapid writes touch only once within the throttle interval.
+      expect((await fetch(`${origin}/v1/games/roomgame/saves/a`, { method: "PUT", headers: { ...auth, "Content-Type": "application/json" }, body: JSON.stringify({ value: 1 }) })).status).toBe(200);
+      expect((await fetch(`${origin}/v1/games/roomgame/saves/b`, { method: "PUT", headers: { ...auth, "Content-Type": "application/json" }, body: JSON.stringify({ value: 2 }) })).status).toBe(200);
+      expect(touches).toBe(1);
+      // Published game can list and create rooms.
+      expect((await fetch(`${origin}/v1/games/roomgame/rooms?deploymentId=v1`)).status).toBe(200);
+      expect((await fetch(`${origin}/v1/games/roomgame/rooms`, { method: "POST", headers: { ...auth, "Content-Type": "application/json" }, body: JSON.stringify({ gameId: "roomgame", deploymentId: "v1", protocolVersion: 1, creationKey: crypto.randomUUID() }) })).status).toBe(201);
+      // Once unpublished, room list, resolve, and room creation/join are refused.
+      published.delete("roomgame");
+      expect((await fetch(`${origin}/v1/games/roomgame/rooms?deploymentId=v1`)).status).toBe(404);
+      expect((await fetch(`${origin}/v1/rooms/resolve`, { method: "POST", headers: { ...auth, "Content-Type": "application/json" }, body: JSON.stringify({ gameId: "roomgame", deploymentId: "v1", roomCode: "ABCD" }) })).status).toBe(404);
+      expect((await fetch(`${origin}/v1/games/roomgame/rooms`, { method: "POST", headers: { ...auth, "Content-Type": "application/json" }, body: JSON.stringify({ gameId: "roomgame", deploymentId: "v1", protocolVersion: 1, creationKey: crypto.randomUUID() }) })).status).toBe(403);
+    } finally {
+      await srv.stop();
+      await rm(dir, { recursive: true, force: true });
+    }
   });
 });

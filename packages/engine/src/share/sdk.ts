@@ -8,6 +8,7 @@ import { access, copyFile, mkdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { Type } from "typebox";
 import { isMultiplayerManifestConfig, type MultiplayerManifestConfig } from "@ohmygame/game-sdk/protocol";
+import { fetchWithTokenRetry, type AccountAccess } from "../account/module.ts";
 import { defineEntry } from "../core/entry.ts";
 import { EngineError } from "../core/errors.ts";
 import { projectRoot } from "../project/paths.ts";
@@ -63,8 +64,8 @@ export const gameSdkSetup = defineEntry({
     return {
       text: [
         `Added the game SDK: ${client}, its guide ${relative(path.join(sdk, "AGENT_GUIDE.md"))}${made ? `, and ${relative(manifest)}` : ` (kept ${relative(manifest)})`}.`,
-        `Use it: import { init } from ${client} (relative to the importing file); const game = await init({ allowLocalhost: true }); then game.storage.set/get, game.leaderboard, game.auth. The guide has the rules and limits.`,
-        "Pass allowLocalhost: true as written: the preview's manifest names the game service on this computer (test accounts: any name signs in; everything is gone when the engine stops), and `omg share publish` replaces it with OhMyGame's in the shared copy, so the same code runs in both. Don't edit cloud or account in manifest.json.",
+        `Use it: import { init } from ${client} (relative to the importing file); const game = await init({ allowLocalhost: ["localhost", "127.0.0.1", "[::1]"].includes(location.hostname) }); then game.storage.set/get, game.leaderboard, game.auth. The guide has the rules and limits.`,
+        "Keep that allowLocalhost check as written: the preview's manifest names the game service on this computer (test accounts: any name signs in; everything is gone when the engine stops), and `omg share publish` replaces it with OhMyGame's in the shared copy, so the same code runs locally while published builds accept HTTPS only. Don't edit cloud or account in manifest.json.",
       ].join("\n"),
       data: { client, guide: relative(path.join(sdk, "AGENT_GUIDE.md")), manifest: relative(manifest), madeManifest: made },
     };
@@ -106,22 +107,27 @@ export function localMultiplayer(manifest: unknown): MultiplayerManifestConfig |
 export async function registerDeployment(
   gamesUrl: string,
   gameId: string,
-  accessToken: string,
+  auth: string | AccountAccess,
   local: MultiplayerManifestConfig,
   signal: AbortSignal | undefined,
   fetcher: typeof fetch = fetch,
 ): Promise<MultiplayerManifestConfig> {
   const { mode, adapterId, maxClients, roomPolicy, reconnectSeconds, tickMs } = local;
-  let response: Response;
-  try {
-    response = await fetcher(new URL(`v1/games/${encodeURIComponent(gameId)}/deployments`, gamesUrl), {
+  const payload = JSON.stringify({ mode, adapterId, maxClients, roomPolicy, reconnectSeconds, ...(tickMs === undefined ? {} : { tickMs }) });
+  const send = (token: string) =>
+    fetcher(new URL(`v1/games/${encodeURIComponent(gameId)}/deployments`, gamesUrl), {
       method: "POST",
-      headers: { "content-type": "application/json", authorization: `Bearer ${accessToken}` },
-      body: JSON.stringify({ mode, adapterId, maxClients, roomPolicy, reconnectSeconds, ...(tickMs === undefined ? {} : { tickMs }) }),
+      headers: { "content-type": "application/json", authorization: `Bearer ${token}` },
+      body: payload,
       redirect: "error",
       signal: AbortSignal.any([AbortSignal.timeout(15_000), ...(signal ? [signal] : [])]),
     });
+  let response: Response;
+  try {
+    response = typeof auth === "string" ? await send(auth) : await fetchWithTokenRetry(auth, send, { signal });
   } catch (cause) {
+    if (cause instanceof EngineError) throw cause;
+    if (signal?.aborted) throw new EngineError("cancelled", "Cancelled.");
     throw new EngineError("unavailable", `OhMyGame's game service couldn't be reached to put the game's rooms online: ${cause instanceof Error ? cause.message : String(cause)}`);
   }
   const value: unknown = await response.json().catch(() => undefined);
@@ -142,7 +148,7 @@ export async function registerDeployment(
  */
 export async function sharedManifest(
   folder: string,
-  game: { id: string; cloudUrl: string; gamesUrl?: string },
+  game: { id: string; cloudUrl: string; gamesUrl?: string; pageUrl?: string },
   register?: (local: MultiplayerManifestConfig, gamesUrl: string) => Promise<MultiplayerManifestConfig>,
 ): Promise<Buffer | undefined> {
   let manifest: Record<string, unknown>;
@@ -168,6 +174,24 @@ export async function sharedManifest(
     manifest.multiplayer = await register(rooms, game.gamesUrl);
   }
   if (game.gamesUrl) manifest.cloud = { serverUrl: game.gamesUrl, gameId: game.id };
-  if (game.cloudUrl.startsWith("https://")) manifest.account = { issuer: game.cloudUrl.replace(/\/+$/, "") };
+  if (game.cloudUrl.startsWith("https://")) {
+    const issuer = game.cloudUrl.replace(/\/+$/, "");
+    const origins = new Set<string>();
+    try {
+      origins.add(new URL(issuer).origin);
+    } catch {}
+    if (game.pageUrl) {
+      try {
+        const page = new URL(game.pageUrl);
+        if (page.protocol === "https:") origins.add(page.origin);
+      } catch {}
+    }
+    if (issuer === PRODUCTION_CLOUD) {
+      origins.add("https://ohmygame.ai");
+      origins.add("https://www.ohmygame.ai");
+    }
+    const hostOrigins = [...origins];
+    manifest.account = hostOrigins.length > 1 ? { issuer, hostOrigins } : { issuer };
+  }
   return Buffer.from(`${JSON.stringify(manifest, null, 2)}\n`);
 }
