@@ -85,10 +85,11 @@ export interface Project {
 export const pluginTitle = (plugin: { name: string; displayName?: Words }): string =>
   plugin.displayName ? wordsIn(plugin.displayName) : plugin.name;
 
-/** Human-facing label for a project: ohmygame.json `title` (localized when still untitled), else plugin manifest displayName, else folder name. */
+/** Human-facing label for a project: plugin manifest displayName for plugin projects, else ohmygame.json `title` (localized when still untitled), else folder name. */
 export const projectDisplayName = (project: Pick<Project, "name" | "title" | "plugin" | "pluginInfo">): string => {
+  if (project.plugin && project.pluginInfo) return pluginTitle(project.pluginInfo);
   if (project.title) return project.title === UNTITLED_PROJECT ? t("projects.untitled") : project.title;
-  return project.plugin && project.pluginInfo ? pluginTitle(project.pluginInfo) : project.name;
+  return project.name;
 };
 
 /** Sends a file to the engine (PUT /v1/uploads) and returns where it keeps it, for an entry such as `project_new --from`. */

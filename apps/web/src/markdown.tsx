@@ -8,8 +8,10 @@ import { copyText, useCopied } from "./clipboard.ts";
 import { t } from "./i18n.ts";
 import { Check, Copy, ExternalLink, Globe2 } from "./icons.ts";
 import { fileUrl } from "./engine.ts";
-import { within } from "./paths.ts";
+import { projectFile } from "./paths.ts";
 import { ContextMenu } from "./ui/index.ts";
+
+export { projectFile };
 
 /** In a project: opens a web address in its Browser panel. */
 export const Browse = createContext<((url: string) => void) | undefined>(undefined);
@@ -104,20 +106,7 @@ function blocks(text: string): Block[] {
   return list.filter((block) => block.kind === "code" || block.kind === "hr" || block.kind === "table" || ("lines" in block ? block.lines.length > 0 : block.items.length > 0));
 }
 
-/** A link's file in the project, relative to it: not a URL, not outside the project. */
-export function projectFile(target: string, root?: string): string | undefined {
-  let file = target.replace(/^<|>$/g, "").replace(/[#?].*$/, "");
-  try {
-    file = decodeURIComponent(file);
-  } catch {}
-  if (file.startsWith("file://")) file = file.slice(7);
-  if (root) file = within(root, file) ?? file;
-  file = file.replace(/^\.\//, "");
-  if (!file || /^[a-z][a-z0-9+.-]*:/i.test(file) || file.startsWith("/") || file.split("/").includes("..")) return undefined;
-  return file;
-}
-
-type Files = { root?: string; open?: (file: string) => void };
+type Files = { root?: string; baseDir?: string; knownFiles?: ReadonlySet<string>; open?: (file: string) => void };
 
 /** Finds the closing `**` for a bold span starting at `from`, skipping inline `code` spans. */
 function findBoldEnd(text: string, from: number): number {
@@ -184,7 +173,7 @@ function inline(text: string, files: Files, inStrong = false): ReactNode[] {
       );
     else if (bang) {
       // Only the project's own pictures: one from the web would tell its site the page was read.
-      const file = files.root ? projectFile(href!, files.root) : undefined;
+      const file = files.root ? projectFile(href!, files.root, files.baseDir, files.knownFiles) : undefined;
       parts.push(
         file ? (
           files.open ? (
@@ -206,7 +195,7 @@ function inline(text: string, files: Files, inStrong = false): ReactNode[] {
         </WebLink>,
       );
     else {
-      const file = files.open ? projectFile(href!, files.root) : undefined;
+      const file = files.open ? projectFile(href!, files.root, files.baseDir, files.knownFiles) : undefined;
       parts.push(
         file ? (
           <a
@@ -276,11 +265,26 @@ const lines = (list: string[], files: Files) =>
   ));
 
 /**
- * `root` and `onFile`: links to the project's files open them; without, they stay text. `levels`: headings keep their
- * level (h1 to h3), for a document read whole; otherwise each is a plain h3, as a chat reply's.
+ * `root` and `onFile`: links to the project's files open them; without, they stay text. `baseDir`: folder of the
+ * Markdown document inside `root` (e.g. `docs/`) so relative links and images resolve against it. `levels`: headings
+ * keep their level (h1 to h3), for a document read whole; otherwise each is a plain h3, as a chat reply's.
  */
-export const Markdown = memo(function Markdown({ text, root, onFile, levels }: { text: string; root?: string; onFile?: (file: string) => void; levels?: boolean }) {
-  const files: Files = { root, open: onFile };
+export const Markdown = memo(function Markdown({
+  text,
+  root,
+  baseDir,
+  knownFiles,
+  onFile,
+  levels,
+}: {
+  text: string;
+  root?: string;
+  baseDir?: string;
+  knownFiles?: ReadonlySet<string>;
+  onFile?: (file: string) => void;
+  levels?: boolean;
+}) {
+  const files: Files = { root, baseDir, knownFiles, open: onFile };
   return (
     // OhMyGame's markdown-content styles the plain elements.
     <div className="markdown-content">

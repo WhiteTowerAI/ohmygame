@@ -378,7 +378,7 @@ try {
     await desktop.waitForFunction(`window.__shellCalls.some(([command]) => command === "game_place")`);
     const bounds = (await box.boundingBox())!;
     const first = (await placed())!;
-    if (!first.visible || !first.url?.startsWith("http://127.0.0.1:") || Math.abs(first.x! - bounds.x) > 1 || Math.abs(first.y! - bounds.y) > 1 || Math.abs(first.width! - bounds.width) > 1 || Math.abs(first.height! - bounds.height) > 1)
+    if (!first.visible || !first.url?.startsWith("http://localhost:") || Math.abs(first.x! - bounds.x) > 1 || Math.abs(first.y! - bounds.y) > 1 || Math.abs(first.width! - bounds.width) > 1 || Math.abs(first.height! - bounds.height) > 1)
       throw new Error(`The game's view went to ${JSON.stringify(first)}, not over its panel at ${JSON.stringify(bounds)}`);
     // A menu over the game hides the view, with a still of it standing in; closing the menu shows it again.
     await desktop.evaluate(`dispatchEvent(new CustomEvent("omg-game", { detail: { ohmygame: "bridge" } }))`);

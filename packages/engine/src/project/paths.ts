@@ -72,14 +72,17 @@ export async function chosenDesign(root: string, settings?: Record<string, unkno
   const relative = path.relative(root, full);
   if (!relative || relative.startsWith("..") || path.isAbsolute(relative)) return undefined;
   const normalized = relative.split(path.sep).join("/");
-  const top = normalized.split("/")[0]!;
-  if (top === ".ohmygame" || top === ".git" || normalized === PROJECT_FILE) return undefined;
+  const top = normalized.split("/")[0]!.toLowerCase();
+  if (top === ".ohmygame" || top === ".git" || normalized.toLowerCase() === PROJECT_FILE) return undefined;
   const info = await lstat(full).catch(() => undefined);
   if (!info || info.isDirectory() || info.isSymbolicLink()) return undefined;
   const realRoot = await realpath(root).catch(() => root);
   const realFile = await realpath(full).catch(() => undefined);
   if (!realFile || !realFile.startsWith(`${realRoot}${path.sep}`)) return undefined;
-  return normalized;
+  const canonical = path.relative(realRoot, realFile).split(path.sep).join("/");
+  const canonicalTop = canonical.split("/")[0]!.toLowerCase();
+  if (!canonical || canonical.startsWith("..") || canonicalTop === ".ohmygame" || canonicalTop === ".git" || canonical.toLowerCase() === PROJECT_FILE) return undefined;
+  return canonical;
 }
 
 /**

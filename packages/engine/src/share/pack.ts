@@ -98,14 +98,16 @@ async function sized(folder: string, projectRoot: boolean, design?: string): Pro
 async function filesIn(folder: string, relative: string, projectRoot: boolean, design?: string): Promise<PackFile[]> {
   const files: PackFile[] = [];
   const names = (await readdir(path.join(folder, relative))).sort();
+  const designLower = design?.toLowerCase();
   for (const name of names) {
-    if (name.startsWith(".") || name === "node_modules") continue;
-    if (projectRoot && !relative && (name === PROJECT_FILE || name.toLowerCase().endsWith(".md"))) continue;
+    const lower = name.toLowerCase();
+    if (name.startsWith(".") || lower === "node_modules") continue;
+    if (projectRoot && !relative && (lower === PROJECT_FILE || lower.endsWith(".md") || lower.endsWith(".markdown"))) continue;
     const child = relative ? `${relative}/${name}` : name;
-    if (projectRoot && design && child === design) continue;
+    if (projectRoot && designLower && child.toLowerCase() === designLower) continue;
     const info = await lstat(path.join(folder, child));
     if (info.isDirectory()) {
-      if (projectRoot && !relative && name === "docs") continue;
+      if (projectRoot && !relative && lower === "docs") continue;
       files.push(...(await filesIn(folder, child, projectRoot, design)));
     } else if (info.isFile()) files.push({ path: child, bytes: info.size });
   }

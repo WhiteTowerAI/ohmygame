@@ -576,11 +576,15 @@ export function ProjectNavList({
           onSelect: () => void toggleProjectPin(menu.project.root),
         },
         "separator",
-        {
-          label: t("projectMenu.rename"),
-          icon: <Pencil size="sm" />,
-          onSelect: () => setRenaming(menu.project),
-        },
+        ...(!menu.project.plugin
+          ? [
+              {
+                label: t("projectMenu.rename"),
+                icon: <Pencil size="sm" />,
+                onSelect: () => setRenaming(menu.project),
+              },
+            ]
+          : []),
         isLocal()
           ? { label: t("projectMenu.openFolder"), icon: <FolderOpen size="sm" />, onSelect: () => void openFolder(menu.project) }
           : { label: t("projectMenu.copyPath"), icon: <Copy size="sm" />, onSelect: () => void copyPath(menu.project) },

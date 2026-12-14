@@ -1,4 +1,4 @@
-// Previews: the engine serves a project's folder on 127.0.0.1 so a browser,
+// Previews: the engine serves a project's folder on localhost (isolated from the engine's 127.0.0.1 session cookie) so a browser,
 // `omg play` or a phone (later) can open the game. One server per project. A game a plugin builds for the web
 // (project/web.ts) is served from its build, made first when the project changed.
 import { existsSync, type FSWatcher, watch } from "node:fs";
@@ -37,7 +37,7 @@ interface Listening {
 }
 
 /** Not the game: the engine's and tools' own folders. A plugin's build lands in .ohmygame, so it can't loop. */
-const NOT_THE_GAME = /^(?:\.ohmygame|\.git|\.godot|\.vite|node_modules|dist)(?:[\\/]|$)/;
+const NOT_THE_GAME = /^(?:\.ohmygame|\.git|\.godot|\.vite|node_modules|dist|build|out)(?:[\\/]|$)/;
 const SETTLE_MS = 400;
 /** Cap on open preview HTTP servers / recursive watchers across long uptimes; oldest unused previews close first. */
 const MAX_PREVIEWS = 16;
@@ -50,6 +50,8 @@ export class Previews {
   readonly #used = new Map<string, number>();
   /** What each project's preview serves, when not the project's folder. */
   readonly #served = new Map<string, string>();
+  /** Keys served without the preview bridge (static examples and plugin web builds such as Godot). */
+  readonly #noBridge = new Set<string>();
   /** Keys served as static read-only previews (example games): no bridge, no SDK manifest, no watcher. */
   readonly #static = new Set<string>();
   readonly #onRequest: () => void;
@@ -82,7 +84,9 @@ export class Previews {
     if (this.#servers.has(key)) return;
     let pending = this.#opening.get(key);
     if (!pending) {
-      pending = this.#listen(key, "127.0.0.1")
+      // Serve previews on `localhost` rather than `127.0.0.1` so untrusted game pages never share the engine's
+      // `omg_session` cookie domain or site (RFC 6265 cookies are host-scoped, not port-scoped).
+      pending = this.#listen(key, "localhost")
         .then((listening) => {
           this.#servers.set(key, listening);
           return listening;
@@ -102,10 +106,12 @@ export class Previews {
     for (const key of candidates.slice(0, excess)) await this.close(key);
   }
 
-  async open(root: string, folder?: string): Promise<Preview> {
+  async open(root: string, folder?: string, options: { bridge?: boolean } = {}): Promise<Preview> {
     this.#touch(root);
     if (folder) this.#served.set(root, folder);
     else this.#served.delete(root);
+    if (options.bridge === false) this.#noBridge.add(root);
+    else this.#noBridge.delete(root);
     await this.#ensureServer(root);
     this.#watch(root);
     await this.#openOnLan(root);
@@ -118,6 +124,7 @@ export class Previews {
     this.#touch(key);
     const canonical = await realpath(folder).catch(() => folder);
     this.#static.add(key);
+    this.#noBridge.add(key);
     this.#served.set(key, canonical);
     await this.#ensureServer(key);
     await this.#openOnLan(key);
@@ -128,7 +135,7 @@ export class Previews {
   get(root: string): Preview | undefined {
     const known = this.#servers.get(root);
     const lan = this.#lanServers.get(root);
-    return known && { url: known.url, root, ...(lan ? { lanUrl: lan.url } : {}), ...(this.#served.has(root) ? { built: true as const } : {}) };
+    return known && { url: known.url, root, ...(lan ? { lanUrl: lan.url } : {}), ...(this.#noBridge.has(root) ? { built: true as const } : {}) };
   }
 
   list(): Preview[] {
@@ -145,6 +152,7 @@ export class Previews {
     this.#servers.delete(root);
     this.#used.delete(root);
     this.#served.delete(root);
+    this.#noBridge.delete(root);
     this.#static.delete(root);
     const watching = this.#watchers.get(root);
     clearTimeout(watching?.timer);
@@ -194,9 +202,9 @@ export class Previews {
       }
       this.#touch(root);
       this.#onRequest();
-      // The game as the project has it talks to the page showing it (bridge.ts); a plugin's build or example doesn't.
+      // Web games (static or built via package.json) talk to the page showing them (bridge.ts); plugin builds and examples don't.
       const isStatic = this.#static.has(root);
-      const bridge = !isStatic && !this.#served.has(root);
+      const bridge = !isStatic && !this.#noBridge.has(root);
       const pathname = (request.url ?? "/").split("?")[0];
       if (bridge && pathname === BRIDGE_PATH) {
         response.writeHead(200, { "content-type": "text/javascript; charset=utf-8", "cache-control": "no-store" });
@@ -210,7 +218,18 @@ export class Previews {
         request,
       }).catch(() => response.destroy());
     });
-    const port = await listenHttp(server, address);
+    let port: number;
+    if (address === "localhost") {
+      try {
+        port = await listenHttp(server, "localhost");
+      } catch (cause) {
+        const code = (cause as NodeJS.ErrnoException).code;
+        if (code !== "EADDRNOTAVAIL" && code !== "EAFNOSUPPORT" && code !== "ENOTFOUND") throw cause;
+        port = await listenHttp(server, "127.0.0.1");
+      }
+    } else {
+      port = await listenHttp(server, address);
+    }
     return { server, url: `http://${address}:${port}/` };
   }
 
@@ -328,7 +347,7 @@ export function previewModule(): EngineModule {
             return { text: stopped ? `Stopped the preview of ${root}.` : "No preview was running for this project.", data: { stopped, root } };
           }
           const build = await ensurePlayable(home, catalog, root, context);
-          const preview = await previews.open(root, build?.folder);
+          const preview = await previews.open(root, build?.folder, { bridge: !build?.plugin });
           // No page to open yet (an assets project, a game not made yet): a page says so instead of showing Not found.
           const page = existsSync(path.join(build?.folder ?? root, "index.html"));
           if (page) return { text: preview.url, data: { ...preview, page } };
@@ -364,7 +383,7 @@ export function previewModule(): EngineModule {
           const steps = parseSteps(input.step ?? [], input.players);
           const root = await projectRoot(context.cwd ?? process.cwd());
           const build = await ensurePlayable(home, catalog, root, context);
-          const preview = await previews.open(root, build?.folder);
+          const preview = await previews.open(root, build?.folder, { bridge: !build?.plugin });
           const report = await play({
             url: new URL(input.path.replace(/^\/*/, ""), preview.url).href,
             root,

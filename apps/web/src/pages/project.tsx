@@ -12,8 +12,10 @@ import { engine, fileUrl, isHistoricalEvent, isLocal, listProjects, onEvents, on
 import { t, wordsIn } from "../i18n.ts";
 import {
   ArrowLeft,
+  Check,
   ChevronDown,
   Circle,
+  Copy,
   Globe2,
   MoreHorizontal,
   MousePointer2,
@@ -26,6 +28,7 @@ import {
   RefreshCw,
   Running,
   Share2,
+  Smartphone,
   Spinner,
   TriangleAlert,
   Upload,
@@ -37,15 +40,16 @@ import { type ProjectNavChatContext, ProjectNavList } from "../project-list.tsx"
 import { useProjectMenu } from "./project-menu.tsx";
 import { useProjectPlugins } from "./project-plugins-dialog.tsx";
 import { useFileActions } from "./code-actions.tsx";
-import { Button, Dialog, DropdownMenu, Empty, IconButton, Loading, Tooltip, useToast } from "../ui/index.ts";
+import { Button, type Command, Dialog, DropdownMenu, Empty, IconButton, Input, Loading, Skeleton, Tooltip, useToast } from "../ui/index.ts";
+import { useCopied } from "../clipboard.ts";
 import { ImageDialog } from "../image-viewer.tsx";
 import { useMediaTools } from "../media-tools.ts";
-import { openCommandMenu } from "../command-menu.tsx";
+import { openCommandMenu, useCommands } from "../command-menu.tsx";
 import { AccountMenu } from "./account.tsx";
 import { ChatActions, ChatInput, ChatPane, chatTitle, MAX_PICKS, type PickedElement, useChat } from "./chat.tsx";
 import { waitsForAnswer } from "./chat-thread.tsx";
 import type { CanvasFocus } from "./canvas.tsx";
-import { type DesignReference, useDesign } from "./design.tsx";
+import { type DesignReference, documentTitle, useDesign } from "./design.tsx";
 import { ModelDialog, viewable } from "./model-view.tsx";
 import { PluginPanel } from "./plugin-panel.tsx";
 import { PluginLogsDialog } from "./plugin-dialogs.tsx";
@@ -56,7 +60,7 @@ import { isKind, kindPlaceholder, openNewGame, startProject } from "./new-game.t
 import { PluginBuilder, useProjectPlugin } from "./plugin-builder.tsx";
 import { VideoDialog } from "../video-trimmer.tsx";
 import { type GitState, CodePanel, MEDIA, extensionOf } from "./project-code.tsx";
-import { GAME_SIZES, type GameSize, GamePanel, PlaytestPanel, AssetsPanel, useAssetImport } from "./project-panels.tsx";
+import { GAME_SIZES, type GameSize, GamePanel, PlaytestPanel, AssetsPanel, previewErrorFile, useAssetImport } from "./project-panels.tsx";
 import { BrowserPanel } from "./browser-panel.tsx";
 import { Browse } from "../markdown.tsx";
 import type { BrowserChangedEvent, ProjectChangedEvent } from "@omg/protocol";
@@ -69,6 +73,7 @@ const Share = lazy(async () => {
   await Promise.race([pageSettled, clicked]);
   return { default: (await import("./share.tsx")).Share };
 });
+const LazyQr = lazy(async () => ({ default: (await import("./share.tsx")).Qr }));
 // React Flow and the canvas load when the canvas is first opened.
 const Canvas = lazy(async () => ({ default: (await import("./canvas.tsx")).Canvas }));
 
@@ -173,6 +178,8 @@ function Workspace({ project, projects, paid }: { project: ProjectInfo; projects
   const [narrowRailOpen, setNarrowRailOpen] = useState(false);
   const railHidden = narrow ? !narrowRailOpen : desktopRailHidden;
   const [preview, setPreview] = useState<string>();
+  const [previewLan, setPreviewLan] = useState<string>();
+  const [phoneQrOpen, setPhoneQrOpen] = useState(false);
   // The project has no game page yet (an assets project, a game not made yet), or never will here (TapTap Maker).
   const [noPage, setNoPage] = useState<false | "empty" | "taptap-maker">(false);
   // The playtests kept (the last ten), newest first.
@@ -254,13 +261,28 @@ function Workspace({ project, projects, paid }: { project: ProjectInfo; projects
     loadFiles();
   }, [loadAssets, loadFiles]);
   const jobs = useGenerating(paid, project.root, loadContents);
+  const [designReference, setDesignReference] = useState<DesignReference>();
   const designRename = useRef<(from: string, to: string) => void>(() => {});
   const fileActions = useFileActions(project.root, {
     selected: codeFile,
     onSelect: setCodeFile,
     onChanged: loadContents,
-    onRenamed: (from, to) => designRename.current(from, to),
+    onRenamed: (from, to) => {
+      designRename.current(from, to);
+      setDesignReference((current) => {
+        if (!current) return current;
+        if (current.path === from || current.path.startsWith(`${from}/`)) {
+          const nextPath = to + current.path.slice(from.length);
+          return { path: nextPath, title: documentTitle(nextPath) };
+        }
+        return current;
+      });
+    },
   });
+  useEffect(() => {
+    if (!files) return;
+    setDesignReference((current) => (current && !files.some((file) => file.path === current.path) ? undefined : current));
+  }, [files]);
 
   // Asking for the preview again also rebuilds a game a plugin builds (Godot), so reloading asks first; what goes
   // wrong shows in the game panel, where the game would be.
@@ -272,8 +294,9 @@ function Workspace({ project, projects, paid }: { project: ProjectInfo; projects
         (result) => {
           const { url, lanUrl, page, kind } = result.data as { url: string; lanUrl?: string; page?: boolean; kind?: "taptap-maker" };
           setNoPage(page === false && (kind ?? "empty"));
-          // A paired phone can't reach this computer's 127.0.0.1.
+          // A paired phone can't reach this computer's localhost.
           setPreview(isLocal() ? url : (lanUrl ?? url));
+          setPreviewLan(lanUrl);
           setPreviewError(undefined);
           setReloads((count) => count + 1);
         },
@@ -560,11 +583,16 @@ function Workspace({ project, projects, paid }: { project: ProjectInfo; projects
         // Every document the game loads says so first, a reload from inside the game too: its errors start clean.
         if (data.ohmygame === "bridge") {
           setPickable(true);
-          setGameError(undefined);
+          setGameErrors([]);
         }
         if (data.ohmygame === "game-error" && typeof (data as { message?: unknown }).message === "string" && (data as { message: string }).message.trim()) {
           const { message, where } = data as { message: string; where?: unknown };
-          setGameError((shown) => shown ?? `${message}${typeof where === "string" && !message.includes(where) ? `\n    at ${where}` : ""}`);
+          const whereText = typeof where === "string" && where.trim() ? where.trim() : undefined;
+          const text = `${message}${whereText && !message.includes(whereText) ? `\n    at ${whereText}` : ""}`;
+          setGameErrors((list) => {
+            if (list.length >= 5 || list.some((item) => item.text === text)) return list;
+            return [...list, { text, ...(whereText ? { where: whereText } : {}) }];
+          });
         }
         if (data.ohmygame !== "picked" || !pickingNow.current) return;
         setPicking(false);
@@ -580,7 +608,7 @@ function Workspace({ project, projects, paid }: { project: ProjectInfo; projects
     if (gameMounted) return;
     setPickable(false);
     setPicking(false);
-    setGameError(undefined);
+    setGameErrors([]);
   }, [gameMounted]);
   useEffect(() => {
     game.post({ ohmygame: "pick", active: picking });
@@ -591,18 +619,25 @@ function Workspace({ project, projects, paid }: { project: ProjectInfo; projects
   }, [picking]);
   // The size the game is tried at (More › Size), while the page is open.
   const [gameSize, setGameSize] = useState<GameSize>("fit");
-  // The game's first error since it loaded, under the game; a page loading anew starts clean.
-  const [gameError, setGameError] = useState<string>();
+  // Up to 5 runtime errors since the game loaded, under the game; a page loading anew starts clean.
+  const [gameErrors, setGameErrors] = useState<{ text: string; where?: string }[]>([]);
+  const resolvedGameErrors = useMemo(
+    () =>
+      gameErrors.map((item) => {
+        const file = previewErrorFile(item.where, files);
+        return { text: item.text, ...(file ? { file } : {}) };
+      }),
+    [files, gameErrors],
+  );
   // A page loading anew says again whether it can pick.
   useEffect(() => {
     setPickable(false);
     setPicking(false);
-    setGameError(undefined);
+    setGameErrors([]);
   }, [preview, reloads]);
   // The Design panel, as OhMyGame's: a document the next message carries whole, text picked in it quoted into the box,
   // and "Save style as Skill" asked from the canvas, which the box puts on the next message.
   const toast = useToast();
-  const [designReference, setDesignReference] = useState<DesignReference>();
   const [quote, setQuote] = useState<{ text: string; at: number }>();
   const [attached, setAttached] = useState<{ id: number; item: ChatDropItem }>();
   const attachSeq = useRef(0);
@@ -698,7 +733,22 @@ function Workspace({ project, projects, paid }: { project: ProjectInfo; projects
     ),
     chat: () => <ChatPane state={chat} input={chatInputNode} onOpenFile={openFile} />,
     game: () => (
-      <GamePanel title={projectDisplayName(project)} preview={noPage ? undefined : preview} empty={noPage} reloads={reloads} size={gameSize} error={previewError} onRetry={() => void loadPreview()} crash={gameError} onCrashClose={() => setGameError(undefined)} onFix={askToFix} frame={gameFrame} picking={picking} {...(makerPage ? { onMaker: () => show(`plugin:${makerPage.plugin}:${makerPage.id}`) } : {})} />
+      <GamePanel
+        title={projectDisplayName(project)}
+        preview={noPage ? undefined : preview}
+        empty={noPage}
+        reloads={reloads}
+        size={gameSize}
+        error={previewError}
+        onRetry={() => void loadPreview()}
+        crashes={resolvedGameErrors}
+        onCrashClose={() => setGameErrors([])}
+        onOpenFile={openCodeFile}
+        onFix={askToFix}
+        frame={gameFrame}
+        picking={picking}
+        {...(makerPage ? { onMaker: () => show(`plugin:${makerPage.plugin}:${makerPage.id}`) } : {})}
+      />
     ),
     canvas: () => (
       <Suspense fallback={<Loading />}>
@@ -804,6 +854,7 @@ function Workspace({ project, projects, paid }: { project: ProjectInfo; projects
             // As OhMyGame's: recording in the More menu, once the game's page can record (its bridge said so).
             ...(pickable && preview && !noPage && recording.status === "idle" ? [{ label: t("gameRecording.start"), icon: <Circle size="md" />, onSelect: recording.start }] : []),
             ...(preview && !noPage ? [{ label: t("game.openInBrowser"), icon: <ExternalLink size="md" />, onSelect: () => void open(preview, "_blank", "noreferrer") }] : []),
+            ...(preview && !noPage && previewLan ? [{ label: t("game.playOnPhone"), icon: <Smartphone size="sm" />, onSelect: () => setPhoneQrOpen(true) }] : []),
             "separator",
             { heading: t("game.size") },
             ...(Object.keys(GAME_SIZES) as GameSize[]).map((id) => ({ label: t(`game.sizes.${id}`), checked: gameSize === id, radio: true, onSelect: () => setGameSize(id) })),
@@ -933,6 +984,20 @@ function Workspace({ project, projects, paid }: { project: ProjectInfo; projects
     ),
   ];
   homes.current = new Map(registry.flatMap((panel) => (panel.home ? [[panel.id, panel.home] as const] : [])));
+  const panelCommandsKey = registry.map((panel) => `${panel.id}:${panel.title}`).join("\0");
+  const panelCommands = useMemo<Command[]>(
+    () =>
+      registry.map((panel) => ({
+        id: `panel-${panel.id}`,
+        group: t("commandMenu.panels"),
+        label: panel.title,
+        keywords: `${panel.id} panel`,
+        icon: panel.icon,
+        run: () => showRef.current(panel.id),
+      })),
+    [panelCommandsKey],
+  );
+  useCommands(panelCommands);
   // A link's "Open in the Browser panel": the panel comes to the front, showing the page.
   const browse = useRef((_url: string) => {});
   browse.current = (url) => {
@@ -1026,6 +1091,7 @@ function Workspace({ project, projects, paid }: { project: ProjectInfo; projects
           onChanged={() => void ownPluginState.reload()}
         />
       ) : null}
+      {phoneQrOpen && previewLan ? <PhonePreviewQrDialog url={previewLan} onClose={() => setPhoneQrOpen(false)} /> : null}
       <div className="project-body">
         {(projectPlugins.missing.length > 0 || projectPlugins.disabled.length > 0) && pluginNoticeDismissed !== noticeKey
           ? (() => {
@@ -1206,5 +1272,32 @@ export function useOpenFile(
 function PictureDialog(props: { root: string; path: string; details: ReactNode; onClose: () => void; onSaved: (paths: string[]) => void }) {
   const tools = useMediaTools(props.root);
   return <ImageDialog {...props} tools={tools.filter((tool) => tool.media.includes("image"))} />;
+}
+
+/** Local network QR code and copyable address for playing the current preview on a paired phone. */
+function PhonePreviewQrDialog({ url, onClose }: { url: string; onClose: () => void }) {
+  const { copied, copy } = useCopied();
+  return (
+    <Dialog open size="sm" title={t("game.playOnPhone")} description={t("game.playOnPhoneHint")} onClose={onClose}>
+      <div className="community-share">
+        <Input
+          readOnly
+          value={url}
+          aria-label={t("share.link")}
+          onFocus={(event) => event.currentTarget.select()}
+          suffix={
+            <IconButton size="sm" label={copied ? t("share.linkCopied") : t("share.copyLink")} onClick={() => void copy(url)}>
+              {copied ? <Check size="sm" /> : <Copy size="sm" />}
+            </IconButton>
+          }
+        />
+        <div className="share-qr">
+          <Suspense fallback={<Skeleton width={148} height={148} radius={8} />}>
+            <LazyQr text={url} size={148} />
+          </Suspense>
+        </div>
+      </div>
+    </Dialog>
+  );
 }
 

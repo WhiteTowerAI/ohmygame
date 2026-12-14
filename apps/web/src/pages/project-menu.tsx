@@ -181,13 +181,41 @@ function ProjectSettingsDialog({ project, initialTab, onClose }: { project: Proj
   const [iconBusy, setIconBusy] = useState(false);
   const [coverBusy, setCoverBusy] = useState(false);
   const [coverFrom, setCoverFrom] = useState<"chosen" | "playtest" | "none">();
+  const [savedRules, setSavedRules] = useState<string[]>([]);
+  const [clearingRules, setClearingRules] = useState(false);
   const toast = useToast();
   const shown = projectSymbol(project.name, project.symbol);
   const ownPicture = Boolean(project.icon);
   const [symbolsExpanded, setSymbolsExpanded] = useState(() => !ownPicture && PROJECT_SYMBOLS.indexOf(shown.icon) >= COMPACT_SYMBOLS);
   const typed = name.trim();
   const currentTitle = editableTitle(project);
-  const dirtyName = Boolean(typed) && typed !== currentTitle;
+  const dirtyName = !project.plugin && Boolean(typed) && typed !== currentTitle;
+
+  useEffect(() => {
+    let live = true;
+    void projectClient(project.root)
+      .run("chat_permissions", {})
+      .then(
+        (result) => live && setSavedRules((result.data as { rules?: string[] }).rules ?? []),
+        () => {},
+      );
+    return () => {
+      live = false;
+    };
+  }, [project.root]);
+
+  const clearSavedRules = async () => {
+    setClearingRules(true);
+    try {
+      await projectClient(project.root).run("chat_permissions", { clear: true });
+      setSavedRules([]);
+      toast({ title: t("projectMenu.approvalsCleared") });
+    } catch (cause) {
+      toast({ title: t("projectMenu.approvalsClearFailed"), description: failure(cause), tone: "danger" });
+    } finally {
+      setClearingRules(false);
+    }
+  };
 
   useEffect(() => {
     if (project.plugin) return;
@@ -281,41 +309,52 @@ function ProjectSettingsDialog({ project, initialTab, onClose }: { project: Proj
       </div>
       {tab === "general" ? (
         <div className="project-settings-body">
-          <form
-            className="ui-field"
-            onSubmit={(event) => {
-              event.preventDefault();
-              void saveName();
-            }}
-          >
-            <label htmlFor="project-settings-name" className="ui-field-label">
-              {t("projectMenu.name")}
-            </label>
-            <div className="project-settings-name">
-              <Input
-                id="project-settings-name"
-                data-modal-initial-focus={tab === "general" ? "" : undefined}
-                aria-describedby={renameError ? "project-settings-name-error" : undefined}
-                aria-invalid={renameError ? true : undefined}
-                placeholder={t("projects.untitled")}
-                value={name}
-                onChange={(event) => setName(event.target.value)}
-                onFocus={(event) => event.target.select()}
-                onKeyDown={(event) => {
-                  if (event.key === "Enter" && isComposing(event)) event.preventDefault();
-                }}
-                spellCheck={false}
-              />
-              <Button variant="primary" type="submit" disabled={renaming || !dirtyName}>
-                {t("common.save")}
-              </Button>
+          {project.plugin ? (
+            <div className="project-settings-media-row">
+              <div className="project-settings-media-copy">
+                <span className="ui-field-label">{t("projectMenu.name")}</span>
+                <span className="project-settings-media-hint">
+                  {projectDisplayName(project)} · {t("projectMenu.pluginNameHint")}
+                </span>
+              </div>
             </div>
-            {renameError ? (
-              <p id="project-settings-name-error" className="ui-field-error">
-                {renameError}
-              </p>
-            ) : null}
-          </form>
+          ) : (
+            <form
+              className="ui-field"
+              onSubmit={(event) => {
+                event.preventDefault();
+                void saveName();
+              }}
+            >
+              <label htmlFor="project-settings-name" className="ui-field-label">
+                {t("projectMenu.name")}
+              </label>
+              <div className="project-settings-name">
+                <Input
+                  id="project-settings-name"
+                  data-modal-initial-focus={tab === "general" ? "" : undefined}
+                  aria-describedby={renameError ? "project-settings-name-error" : undefined}
+                  aria-invalid={renameError ? true : undefined}
+                  placeholder={t("projects.untitled")}
+                  value={name}
+                  onChange={(event) => setName(event.target.value)}
+                  onFocus={(event) => event.target.select()}
+                  onKeyDown={(event) => {
+                    if (event.key === "Enter" && isComposing(event)) event.preventDefault();
+                  }}
+                  spellCheck={false}
+                />
+                <Button variant="primary" type="submit" disabled={renaming || !dirtyName}>
+                  {t("common.save")}
+                </Button>
+              </div>
+              {renameError ? (
+                <p id="project-settings-name-error" className="ui-field-error">
+                  {renameError}
+                </p>
+              ) : null}
+            </form>
+          )}
           {!project.plugin ? (
             <>
               <div className="project-settings-icon">
@@ -390,6 +429,23 @@ function ProjectSettingsDialog({ project, initialTab, onClose }: { project: Proj
               </div>
             </>
           ) : null}
+          {savedRules.length > 0 ? (
+            <div className="project-settings-cover">
+              <div className="project-settings-media-row">
+                <div className="project-settings-media-copy">
+                  <span className="ui-field-label">{t("projectMenu.approvals")}</span>
+                  <span className="project-settings-media-hint">
+                    {t(savedRules.length === 1 ? "projectMenu.approvalsCountOne" : "projectMenu.approvalsCount", { count: savedRules.length })}
+                  </span>
+                </div>
+                <div className="project-settings-icon-actions">
+                  <Button size="sm" variant="ghost" disabled={clearingRules} onClick={() => void clearSavedRules()}>
+                    {t("projectMenu.clearApprovals")}
+                  </Button>
+                </div>
+              </div>
+            </div>
+          ) : null}
         </div>
       ) : (
         <ProjectModelsPanel project={project} />
@@ -415,7 +471,6 @@ function ExportDialog({ project, onClose }: { project: Project; onClose: () => v
   const download = () => {
     const link = document.createElement("a");
     link.href = `/v1/project-export?${new URLSearchParams({ root: project.root, ...(ours ? (chats ? { chats: "1" } : {}) : { game: "1" }) })}`;
-    link.download = `${projectDisplayName(project)}.zip`;
     link.click();
     onClose();
   };
