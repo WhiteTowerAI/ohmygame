@@ -108,6 +108,7 @@ export interface Asset {
 export interface ProjectFile {
   path: string;
   size: number;
+  modifiedAt?: string;
 }
 
 const RAIL_HIDDEN_KEY = "ohmygame:project-rail-hidden";

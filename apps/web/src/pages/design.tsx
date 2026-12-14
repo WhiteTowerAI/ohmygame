@@ -29,6 +29,8 @@ interface Heading {
 
 /** Typing is saved once it pauses this long, and when the editor is left. */
 const SAVE_AFTER_MS = 600;
+/** Largest Markdown file read in full (matches `file_write`'s 1 MB limit); larger files open read-only, truncated. */
+const MAX_MARKDOWN_BYTES = 1024 * 1024;
 /** What the agent is asked when there is no design document yet. */
 const WRITE_ONE = "Write a game design document in docs/design.md for this project and set it as the main design document with `omg project design docs/design.md`.";
 
@@ -114,8 +116,8 @@ export function useMarkdownFile({
   active?: boolean;
   onFailed: (message: string) => void;
 }) {
-  const [loaded, setLoaded] = useState<{ path: string; text: string }>();
-  const [draft, setDraft] = useState<string>();
+  const [loaded, setLoaded] = useState<{ path: string; text: string; truncated?: boolean }>();
+  const [draft, setDraft] = useState<{ path: string; text: string }>();
   const [conflicts, setConflicts] = useState<Record<string, string>>({});
   const [picking, setPicking] = useState(false);
 
@@ -124,12 +126,14 @@ export function useMarkdownFile({
   const say = useCallback((cause: unknown) => failed.current(cause instanceof Error ? cause.message : String(cause)), []);
 
   const typing = useRef(false);
-  const saving = useRef<string | undefined>(undefined);
+  const savingCounts = useRef(new Map<string, number>());
+  const writeQueue = useRef<Promise<void>>(Promise.resolve());
   const bases = useRef(new Map<string, string>());
   const pending = useRef<{ path: string; text: string } | undefined>(undefined);
   const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const cursor = useRef<number | undefined>(undefined);
 
+  const isSaving = (target: string) => (savingCounts.current.get(target) ?? 0) > 0;
   const conflict = filePath && conflicts[filePath] !== undefined ? { path: filePath, text: conflicts[filePath]! } : undefined;
   const settle = (target: string, text?: string) =>
     setConflicts(({ [target]: _settled, ...rest }) => (text === undefined ? rest : { ...rest, [target]: text }));
@@ -139,21 +143,37 @@ export function useMarkdownFile({
     async (target: string) => {
       const seq = ++readSeq.current;
       try {
-        const response = await fetch(fileUrl(root, target), { cache: "no-store" });
+        const response = await fetch(fileUrl(root, target), { cache: "no-store", headers: { Range: `bytes=0-${MAX_MARKDOWN_BYTES - 1}` } });
         if (seq !== readSeq.current) return;
         if (response.status === 404) {
           bases.current.delete(target);
           setLoaded((current) => (current?.path === target ? undefined : current));
-          if (!typing.current && saving.current !== target && pending.current?.path !== target) setDraft(undefined);
+          if (!typing.current && !isSaving(target) && pending.current?.path !== target) {
+            setDraft((current) => (current?.path === target ? undefined : current));
+          }
+          return;
+        }
+        if (response.status === 416) {
+          setLoaded({ path: target, text: "" });
+          if (!typing.current && !isSaving(target) && pending.current?.path !== target) {
+            bases.current.set(target, "");
+            setDraft((current) => (current?.path === target ? undefined : current));
+          }
           return;
         }
         if (!response.ok) throw new Error(String(response.status));
-        const content = await response.text();
+        const bytes = new Uint8Array(await response.arrayBuffer());
         if (seq !== readSeq.current) return;
-        setLoaded({ path: target, text: content });
-        if (!typing.current && saving.current !== target && pending.current?.path !== target) {
+        const rangeTotal = response.status === 206 ? Number(response.headers.get("content-range")?.split("/")[1]) : NaN;
+        const truncated = (Number.isFinite(rangeTotal) && rangeTotal > MAX_MARKDOWN_BYTES) || bytes.length > MAX_MARKDOWN_BYTES;
+        const content = new TextDecoder().decode(truncated ? bytes.subarray(0, MAX_MARKDOWN_BYTES) : bytes);
+        setLoaded({ path: target, text: content, ...(truncated ? { truncated: true } : {}) });
+        if (truncated) {
+          bases.current.delete(target);
+          setDraft((current) => (current?.path === target ? undefined : current));
+        } else if (!typing.current && !isSaving(target) && pending.current?.path !== target) {
           bases.current.set(target, content);
-          setDraft(undefined);
+          setDraft((current) => (current?.path === target ? undefined : current));
         }
       } catch (cause) {
         if (seq === readSeq.current) say(cause);
@@ -163,29 +183,36 @@ export function useMarkdownFile({
   );
 
   const flush = useCallback(
-    async (force = false) => {
+    (force = false) => {
       clearTimeout(timer.current);
       const save = pending.current;
       pending.current = undefined;
-      if (!save) return;
-      saving.current = save.path;
-      const from = force ? undefined : bases.current.get(save.path);
-      try {
-        await client.run("file_write", { path: save.path, content: save.text, ...(from !== undefined ? { base: from } : {}) });
-        bases.current.set(save.path, save.text);
-        setLoaded((current) => (current?.path === save.path ? { path: save.path, text: save.text } : current));
-        settle(save.path);
-      } catch (cause) {
-        if ((cause as { body?: { code?: string } }).body?.code === "conflict") settle(save.path, save.text);
-        else say(cause);
-      } finally {
-        saving.current = undefined;
-      }
+      if (!save) return writeQueue.current;
+      savingCounts.current.set(save.path, (savingCounts.current.get(save.path) ?? 0) + 1);
+      const run = async () => {
+        const from = force ? undefined : bases.current.get(save.path);
+        try {
+          await client.run("file_write", { path: save.path, content: save.text, ...(from !== undefined ? { base: from } : {}) });
+          bases.current.set(save.path, save.text);
+          setLoaded((current) => (current?.path === save.path ? { path: save.path, text: save.text } : current));
+          settle(save.path);
+        } catch (cause) {
+          if ((cause as { body?: { code?: string } }).body?.code === "conflict") settle(save.path, save.text);
+          else say(cause);
+        } finally {
+          const left = (savingCounts.current.get(save.path) ?? 1) - 1;
+          if (left > 0) savingCounts.current.set(save.path, left);
+          else savingCounts.current.delete(save.path);
+        }
+      };
+      const next = writeQueue.current.then(run, run);
+      writeQueue.current = next.catch(() => {});
+      return next;
     },
     [client, say],
   );
 
-  useEffect(() => () => void flush(), [flush]);
+  useEffect(() => () => void flush(), [filePath, flush]);
 
   useEffect(() => {
     if (!active || !filePath) {
@@ -198,7 +225,7 @@ export function useMarkdownFile({
     const stop = onNewEvents((event) => {
       if (event.type !== "project.changed") return;
       const changed = event.data as ProjectChangedEvent;
-      if (changed.project !== root || !changed.files.includes(filePath)) return;
+      if (changed.project !== root || (!changed.truncated && !changed.files.includes(filePath))) return;
       clearTimeout(reloadTimer);
       reloadTimer = setTimeout(() => void read(filePath), 60);
     });
@@ -209,20 +236,24 @@ export function useMarkdownFile({
     };
   }, [active, filePath, read, root]);
 
+  const truncated = Boolean(loaded && loaded.path === filePath && loaded.truncated);
+
   const edit = (text: string) => {
-    if (!filePath) return;
-    setDraft(text);
+    if (!filePath || truncated) return;
+    setDraft({ path: filePath, text });
     if (conflict) return settle(filePath, text);
     pending.current = { path: filePath, text };
     clearTimeout(timer.current);
     timer.current = setTimeout(() => void flush(), SAVE_AFTER_MS);
   };
 
-  const text = conflict?.text ?? draft ?? (loaded && loaded.path === filePath ? loaded.text : undefined);
+  const currentDraft = draft && draft.path === filePath ? draft.text : undefined;
+  const text = conflict?.text ?? currentDraft ?? (loaded && loaded.path === filePath ? loaded.text : undefined);
   const shown = useRef({ path: filePath, text: text ?? "" });
   shown.current = { path: filePath, text: text ?? "" };
 
   const insertPicture = async (item: Parameters<typeof intoProject>[1]) => {
+    if (truncated) return;
     const into = filePath;
     try {
       const target = await intoProject(root, item);
@@ -248,7 +279,7 @@ export function useMarkdownFile({
   const useTheirs = () => {
     if (!conflict) return;
     settle(conflict.path);
-    setDraft(undefined);
+    setDraft((current) => (current?.path === conflict.path ? undefined : current));
     void read(conflict.path);
   };
 
@@ -259,6 +290,7 @@ export function useMarkdownFile({
 
   return {
     text,
+    truncated,
     conflict,
     picking,
     setPicking,
@@ -350,7 +382,7 @@ export function useDesign({
     const stop = onNewEvents((event) => {
       if (event.type !== "project.changed") return;
       const changed = event.data as ProjectChangedEvent;
-      if (changed.project === root && (changed.files.includes("ohmygame.json") || (mainDesignRef.current && changed.files.includes(mainDesignRef.current)))) void loadMain();
+      if (changed.project === root && (changed.truncated || changed.files.includes("ohmygame.json") || (mainDesignRef.current && changed.files.includes(mainDesignRef.current)))) void loadMain();
     });
     return stop;
   }, [active, loadMain, root]);
@@ -481,8 +513,8 @@ export function useDesign({
         )}
         items={pickerItems}
       />
-      <SegmentedControl<DocumentView> size="sm" label={t("canvasDoc.view")} value={view} onChange={setView} options={views} />
-      {view !== "read" ? (
+      {!file.truncated ? <SegmentedControl<DocumentView> size="sm" label={t("canvasDoc.view")} value={view} onChange={setView} options={views} /> : null}
+      {!file.truncated && view !== "read" ? (
         <IconButton size="sm" label={t("designDoc.insertPicture")} onClick={() => file.setPicking(true)}>
           <Image size="md" />
         </IconButton>
@@ -560,8 +592,9 @@ export function useDesign({
     content = (
       <MarkdownDocument
         key={doc}
-        view={view}
+        view={file.truncated ? "read" : view}
         text={file.text}
+        truncated={file.truncated}
         root={root}
         folder={doc.includes("/") ? doc.slice(0, doc.lastIndexOf("/") + 1) : ""}
         knownFiles={knownFiles}
@@ -630,9 +663,9 @@ export function CodeMarkdownView({
   return (
     <div className="design-doc-panel code-markdown-panel">
       <div className="code-markdown-bar">
-        <SegmentedControl<DocumentView> size="sm" label={t("canvasDoc.view")} value={view} onChange={setView} options={views} />
+        {!file.truncated ? <SegmentedControl<DocumentView> size="sm" label={t("canvasDoc.view")} value={view} onChange={setView} options={views} /> : <span />}
         <div className="code-markdown-actions">
-          {view !== "read" ? (
+          {!file.truncated && view !== "read" ? (
             <IconButton size="sm" label={t("designDoc.insertPicture")} onClick={() => file.setPicking(true)}>
               <Image size="md" />
             </IconButton>
@@ -657,8 +690,9 @@ export function CodeMarkdownView({
       {file.conflict ? <ConflictNotice onUseTheirs={file.useTheirs} onKeepMine={file.keepMine} /> : null}
       <MarkdownDocument
         key={filePath}
-        view={view}
+        view={file.truncated ? "read" : view}
         text={file.text}
+        truncated={file.truncated}
         root={root}
         folder={folder}
         knownFiles={knownFiles}
@@ -689,6 +723,7 @@ export function CodeMarkdownView({
 export function MarkdownDocument({
   view,
   text,
+  truncated = false,
   root,
   folder = "",
   knownFiles,
@@ -700,6 +735,7 @@ export function MarkdownDocument({
 }: {
   view: DocumentView;
   text?: string;
+  truncated?: boolean;
   root: string;
   folder?: string;
   knownFiles?: ReadonlySet<string>;
@@ -766,6 +802,7 @@ export function MarkdownDocument({
           ) : (
             <p className="design-doc-blank">{t("canvas.emptyDocument")}</p>
           )}
+          {truncated ? <p className="file-content-note">{t("files.truncated")}</p> : null}
         </div>
         {onQuote ? pick.button : null}
       </div>

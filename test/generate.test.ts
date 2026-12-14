@@ -5,7 +5,7 @@ import path from "node:path";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import { EngineClient } from "../packages/client/src/index.ts";
 import { canvasModule, generateModule, pluginsModule, projectModule, providersModule, readPicture, startEngine, writePicture, type EngineModule, type RunningEngine } from "../packages/engine/src/index.ts";
-import { fakeModel } from "./fakes.ts";
+import { fakeModel, linkIfAllowed } from "./fakes.ts";
 
 const codex = { command: [process.execPath, path.resolve(import.meta.dirname, "fixtures/fake-codex.ts")] };
 let home: string;
@@ -30,6 +30,9 @@ export default [
   { name: "beep", summary: "Make a beep", risk: "paid", scope: "project", provides: "audio",
     input: { type: "object", properties: { prompt: { type: "string" } }, required: ["prompt"] },
     run: async (_, host) => ({ text: "Beeped", files: [await host.save("beep.txt", "beep")] }) },
+  { name: "mesh", summary: "Make a 3D mesh from pictures or another mesh (no prompt)", risk: "paid", scope: "project", provides: "3d",
+    input: { type: "object", properties: { images: { type: "array", items: { type: "string" } }, source: { type: "string" } }, additionalProperties: false },
+    run: async (input, host) => ({ text: "Meshed", data: { images: input.images ?? [], source: input.source ?? null }, files: [await host.save(input.source ? "remesh.glb" : "mesh.glb", "glb")] }) },
 ];
 `;
 
@@ -348,6 +351,46 @@ describe("on the canvas", () => {
     expect(afterCancel).toMatchObject({ status: "cancelled" });
     expect(afterCancel?.jobId).toBeUndefined();
   });
+
+  test("canvas gen strips prompt for promptless 3D models, orders/detects cycles via data.source, and skips mid-batch deleted nodes", async () => {
+    await start();
+    mkdirSync(path.join(game, "refs"), { recursive: true });
+    writeFileSync(path.join(game, "refs/ref.png"), "png");
+    await client().run("canvas_edit", {
+      edits: [
+        { op: "add", type: "model-3d", id: "m1", data: { prompt: "ignored prompt", model: { provider: "pics", id: "mesh" }, images: [{ type: "library", path: "refs/ref.png" }] } },
+        { op: "add", type: "model-3d", id: "m2", data: { prompt: "also ignored", model: { provider: "pics", id: "mesh" } } },
+        { op: "connect", from: "m1", to: "m2" },
+      ],
+    });
+    // m2 listed first still waits for m1 via data.source, strips prompt on both, and receives m1's mesh as source.
+    const ran = await client().run("canvas_gen", { nodes: ["m2", "m1"] });
+    expect(ran.text.split("\n")).toEqual([
+      "m2: .ohmygame/media/plugins/pics/remesh.glb",
+      "m1: .ohmygame/media/plugins/pics/mesh.glb",
+    ]);
+
+    // data.source cycle is detected by runOrder.
+    await client().run("canvas_edit", { edits: [{ op: "connect", from: "m2", to: "m1" }] });
+    await expect(client().run("canvas_gen", { nodes: ["m1", "m2"] })).rejects.toMatchObject({ body: { code: "invalid_input", message: expect.stringContaining("read each other") } });
+
+    // A downstream node removed while its upstream node runs is skipped cleanly instead of crashing.
+    await client().run("canvas_edit", {
+      edits: [
+        { op: "add", type: "image", id: "up", data: { prompt: "held a while", model: { provider: "pics", id: "sketch" } } },
+        { op: "add", type: "image", id: "down", data: { prompt: "after it", model: { provider: "pics", id: "sketch" } } },
+        { op: "connect", from: "up", to: "down" },
+      ],
+    });
+    const batch = client().run("canvas_gen", { nodes: ["up", "down"] });
+    const jobs = path.join(game, ".ohmygame/jobs");
+    while (!(existsSync(jobs) && readdirSync(jobs).some((name) => name.endsWith(".json") && readFileSync(path.join(jobs, name), "utf8").includes('"running"')))) await new Promise((resolve) => setTimeout(resolve, 10));
+    await client().run("canvas_edit", { edits: [{ op: "remove", id: "down" }] });
+    expect((await batch).text.split("\n")).toEqual([
+      "up: .ohmygame/media/plugins/pics/drawing.png",
+      "down: skipped: node was removed while the batch ran",
+    ]);
+  });
 });
 
 describe("Codex Image", () => {
@@ -381,6 +424,13 @@ describe("Codex Image", () => {
     expect([cropped.width, cropped.height, [...cropped.data.subarray(0, 4)], [...cropped.data.subarray(4 * 5, 4 * 6)]]).toEqual([1536, 864, [255, 0, 0, 255], [0, 0, 255, 255]]);
     expect((await client().run("gen_image", { prompt: "a tower", aspectRatio: "9:16" })).text).toMatch(/^Drew it with Codex Image at 2:3 \(1024×1536\) and cropped the middle to 9:16 \(864×1536\):\n.+: 864 × 1536 PNG, no transparency\.$/);
     await expect(client().run("gen_image", { prompt: "a sky", aspectRatio: "7:3" })).rejects.toMatchObject({ body: { message: expect.stringMatching(/^codex\/codex-image takes aspect ratio 1:1, 3:2, 2:3, 16:9, .+, not 7:3\.$/) } });
+    // Symlink reference images escaping the project and directory paths are refused.
+    const outsideImg = path.join(home, "outside.png");
+    writeFileSync(outsideImg, "png");
+    if (linkIfAllowed(outsideImg, path.join(game, "art/escape.png"))) {
+      await expect(client().run("gen_image", { prompt: "a ship", images: ["art/escape.png"] })).rejects.toMatchObject({ body: { code: "invalid_input" } });
+    }
+    await expect(client().run("gen_image", { prompt: "a ship", images: ["art"] })).rejects.toMatchObject({ body: { code: "invalid_input" } });
   });
 
   test("says why when Codex makes no picture, is too old, or isn't there", async () => {

@@ -4,7 +4,7 @@
 // (src/daemon/agent-runtimes/codex-image-provider.ts), so the same Codex versions work.
 import { type Message, spawnProgram } from "../core/process.ts";
 import { createHash } from "node:crypto";
-import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, realpath, rm, stat, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { Type } from "typebox";
@@ -218,11 +218,19 @@ export function codexImageEntry(options: CodexImageOptions = {}): Entry {
     async run(input, context) {
       const cwd = context.cwd ?? process.cwd();
       const root = await projectRoot(cwd);
-      const images = (input.images ?? []).map((file) => {
-        const full = path.resolve(cwd, file);
-        if (!full.startsWith(`${root}${path.sep}`)) throw new EngineError("invalid_input", `${file} is outside the project`);
-        return full;
-      });
+      const rootReal = await realpath(root).catch(() => root);
+      const images = await Promise.all(
+        (input.images ?? []).map(async (file) => {
+          const full = path.resolve(cwd, file);
+          if (!full.startsWith(`${root}${path.sep}`)) throw new EngineError("invalid_input", `${file} is outside the project`);
+          const real = await realpath(full).catch(() => {
+            throw new EngineError("invalid_input", `No such file: ${file}`);
+          });
+          if (!real.startsWith(`${rootReal}${path.sep}`)) throw new EngineError("invalid_input", `${file} is outside the project`);
+          if (!(await stat(real).catch(() => undefined))?.isFile()) throw new EngineError("invalid_input", `${file} is not a file`);
+          return real;
+        }),
+      );
       context.progress("Codex is drawing");
       // Codex picks the size from what it's asked; the shape goes in the request, as its own sizes.
       const shape = input.aspectRatio ? shapeFor(input.aspectRatio) : undefined;

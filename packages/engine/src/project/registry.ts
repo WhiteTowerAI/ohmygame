@@ -128,6 +128,7 @@ export class ProjectRegistry {
 
   readonly #file: string;
   #records: Map<string, ProjectRecord> | undefined;
+  #loading: Promise<Map<string, ProjectRecord>> | undefined;
   /** The file is there but this version can't read it: never write over it. */
   #unreadable = false;
   #writing: Promise<void> = Promise.resolve();
@@ -136,14 +137,20 @@ export class ProjectRegistry {
     this.#file = path.join(home, FILE);
   }
 
-  async #load(): Promise<Map<string, ProjectRecord>> {
-    if (this.#records) return this.#records;
-    const text = await readFile(this.#file, "utf8").catch(() => undefined);
-    const { value: records, unreadable } = parseStored(text, [] as ProjectRecord[], (document) =>
-      document.version === 1 && Array.isArray(document.projects) ? (document.projects as ProjectRecord[]) : undefined);
-    this.#unreadable = Boolean(unreadable);
-    this.#records = new Map(records.map((record) => [record.root, record]));
-    return this.#records;
+  #load(): Promise<Map<string, ProjectRecord>> {
+    if (this.#records) return Promise.resolve(this.#records);
+    if (this.#loading) return this.#loading;
+    this.#loading = (async () => {
+      const text = await readFile(this.#file, "utf8").catch(() => undefined);
+      const { value: records, unreadable } = parseStored(text, [] as ProjectRecord[], (document) =>
+        document.version === 1 && Array.isArray(document.projects) ? (document.projects as ProjectRecord[]) : undefined);
+      this.#unreadable = Boolean(unreadable);
+      this.#records = new Map(records.map((record) => [record.root, record]));
+      return this.#records;
+    })().finally(() => {
+      this.#loading = undefined;
+    });
+    return this.#loading;
   }
 
   #save(records: Map<string, ProjectRecord>): Promise<void> {

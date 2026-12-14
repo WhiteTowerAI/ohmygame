@@ -1,11 +1,13 @@
 // Image tools that run on this computer (packages/engine/src/image/).
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import jpeg from "../packages/engine/node_modules/jpeg-js/index.js";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import { EngineClient } from "../packages/client/src/index.ts";
 import { cutout, imageModule, readPicture, startEngine, writePicture, type Picture, type RunningEngine } from "../packages/engine/src/index.ts";
+import { decodePicture } from "../packages/engine/src/image/cutout.ts";
+import { linkIfAllowed } from "./fakes.ts";
 
 const MAGENTA = [255, 0, 255];
 const BLUE = [30, 60, 220];
@@ -123,5 +125,54 @@ describe("omg image cutout", () => {
     expect([last.width, last.height, at(last, 4, 0)]).toEqual([14, 15, at(scene(), 30, 15)]);
     expect(readFileSync(path.join(game, "art", "ship.png"))).toEqual(before);
     await expect(client().run("image_grid", { file: "art/ship.png", columns: 10, rows: 10 })).rejects.toMatchObject({ body: { code: "invalid_input" } });
+  });
+
+  test("confines input and output paths inside the project (including symlinks), enforces .png on crop --out, and rejects corrupt/oversized images cleanly", async () => {
+    await writePicture(path.join(game, "art", "ship.png"), scene());
+    const outsideDir = path.join(home, "outside");
+    mkdirSync(outsideDir, { recursive: true });
+    const outsidePng = path.join(outsideDir, "secret.png");
+    await writePicture(outsidePng, scene());
+
+    // Input outside project is refused for cutout, crop, and grid.
+    await expect(client().run("image_cutout", { file: "../outside/secret.png" })).rejects.toMatchObject({ body: { code: "invalid_input" } });
+    await expect(client().run("image_crop", { file: "../outside/secret.png", left: 0, top: 0, width: 5, height: 5 })).rejects.toMatchObject({ body: { code: "invalid_input" } });
+    await expect(client().run("image_grid", { file: "../outside/secret.png", columns: 2, rows: 2 })).rejects.toMatchObject({ body: { code: "invalid_input" } });
+
+    // image_crop --out normalizes non-.png extensions to .png.
+    const cropped = await client().run("image_crop", { file: "art/ship.png", left: 0, top: 0, width: 10, height: 10, out: "art/part.jpg" });
+    expect(cropped.files).toEqual([path.join(game, "art", "part.png")]);
+    expect(cropped.text).toBe("Cropped to 10×10: art/part.png, saved as PNG.");
+    expect(existsSync(path.join(game, "art", "part.jpg"))).toBe(false);
+    expect((await readPicture(path.join(game, "art", "part.png"))).width).toBe(10);
+
+    // Symlink escape on input file, output directory, and output target are refused.
+    if (linkIfAllowed(outsidePng, path.join(game, "art", "escaped.png"))) {
+      await expect(client().run("image_cutout", { file: "art/escaped.png" })).rejects.toMatchObject({ body: { code: "invalid_input" } });
+      await expect(client().run("image_crop", { file: "art/escaped.png", left: 0, top: 0, width: 5, height: 5 })).rejects.toMatchObject({ body: { code: "invalid_input" } });
+      await expect(client().run("image_grid", { file: "art/escaped.png", columns: 2, rows: 2 })).rejects.toMatchObject({ body: { code: "invalid_input" } });
+    }
+    if (linkIfAllowed(outsideDir, path.join(game, "art", "outlink"))) {
+      await expect(client().run("image_cutout", { file: "art/ship.png", out: "art/outlink/leak.png" })).rejects.toMatchObject({ body: { code: "invalid_input" } });
+      await expect(client().run("image_crop", { file: "art/ship.png", left: 0, top: 0, width: 5, height: 5, out: "art/outlink/leak.png" })).rejects.toMatchObject({ body: { code: "invalid_input" } });
+    }
+    if (linkIfAllowed(outsidePng, path.join(game, "art", "targetlink.png"))) {
+      await expect(client().run("image_crop", { file: "art/ship.png", left: 0, top: 0, width: 5, height: 5, out: "art/targetlink.png" })).rejects.toMatchObject({ body: { code: "invalid_input" } });
+    }
+
+    // Corrupt PNG, corrupt JPEG, and oversized PNG IHDR dimensions fail cleanly with invalid_input.
+    const badPng = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52, 0x00, 0x00, 0x00, 0x10, 0x00, 0x00, 0x00, 0x10, 0xff]);
+    const bombPng = Buffer.alloc(24);
+    Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]).copy(bombPng, 0);
+    bombPng.writeUInt32BE(13, 8);
+    bombPng.write("IHDR", 12, "ascii");
+    bombPng.writeUInt32BE(20_000, 16);
+    bombPng.writeUInt32BE(20_000, 20);
+    const badJpeg = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x01]);
+    expect(() => decodePicture(badPng, "bad.png")).toThrow("corrupt PNG");
+    expect(() => decodePicture(bombPng, "bomb.png")).toThrow("unsupported dimensions");
+    expect(() => decodePicture(badJpeg, "bad.jpg")).toThrow("corrupt JPEG");
+    writeFileSync(path.join(game, "art", "corrupt.png"), badPng);
+    await expect(client().run("image_cutout", { file: "art/corrupt.png" })).rejects.toMatchObject({ body: { code: "invalid_input" } });
   });
 });

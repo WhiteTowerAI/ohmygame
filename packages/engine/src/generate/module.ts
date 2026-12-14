@@ -1,7 +1,8 @@
 // `omg gen <media>` and `omg models`: one way to generate, whoever does it. A model is an entry that `provides` the
 // media (a plugin's, or the engine's own), named `<plugin>/<model>`. `gen` picks the entry and does --save-as
 // itself, so providers only make the file. See docs/plugins.md, Generation.
-import { copyFile, mkdir, readFile } from "node:fs/promises";
+import { existsSync } from "node:fs";
+import { copyFile, lstat, mkdir, readFile, realpath } from "node:fs/promises";
 import path from "node:path";
 import type { CallResult, EntryDescriptor } from "@omg/protocol";
 import { Type, type Static } from "typebox";
@@ -17,7 +18,7 @@ import { CODEX_INSTALL } from "../chat/codex.ts";
 import { changeSettings, findProject, PROJECT_FILE, projectRoot, projectSetting } from "../project/module.ts";
 import { chooseBoard, finishRun, NODE_TYPE, readAssets, readBoard, readIndex, recordNodeFailure, startRun, type Asset, type NodeRun } from "../canvas/store.ts";
 import { insideProjectFile } from "../project/edit.ts";
-import type { Board, Json } from "../canvas/edit.ts";
+import { sourceIds, type Board, type Json } from "../canvas/edit.ts";
 import { relativePath } from "../core/relative.ts";
 import { disabledProviderOwners } from "../providers/module.ts";
 import { readHiddenModels } from "../providers/custom.ts";
@@ -217,6 +218,17 @@ async function copyInto(source: string, saveAs: string, cwd: string, root: strin
   const extension = path.extname(source);
   const named = path.extname(target);
   if (named.toLowerCase() !== extension.toLowerCase()) target = `${target.slice(0, target.length - named.length)}${extension}`;
+  const rootReal = await realpath(root).catch(() => root);
+  let folder = path.dirname(target);
+  while (!existsSync(folder)) folder = path.dirname(folder);
+  const realFolder = await realpath(folder);
+  if (realFolder !== rootReal && !realFolder.startsWith(`${rootReal}${path.sep}`)) {
+    throw new EngineError("invalid_input", `--save-as must be inside the project (${root}); the result is at ${relativePath(cwd, source)}.`);
+  }
+  const existing = await lstat(target).catch(() => undefined);
+  if (existing?.isSymbolicLink() || existing?.isDirectory()) {
+    throw new EngineError("invalid_input", `--save-as can't overwrite a symbolic link or folder.`);
+  }
   await mkdir(path.dirname(target), { recursive: true });
   await copyFile(source, target);
   return target;
@@ -294,12 +306,10 @@ async function describePicture(file: string | undefined, cwd: string): Promise<s
 /** The kind of media each node type makes. */
 const NODE_MEDIA: Record<string, GenMedia> = { image: "image", video: "video", audio: "audio", "model-3d": "3d" };
 
-/** The nodes a node reads (its text, its pictures) and the ones drawn into it with a line, each once. */
+/** The nodes a node reads (its text, its pictures, its source model) and the ones drawn into it with a line, each once. */
 function upstream(board: Board, id: string): string[] {
   const node = board.nodes.find((candidate) => candidate.id === id);
-  const data = (node?.data ?? {}) as Json;
-  const references = [data.promptSource, ...[data.images, data.references].flatMap((list) => (Array.isArray(list) ? list : []))] as (Json | undefined)[];
-  const read = references.flatMap((reference) => (reference?.type === "node" && typeof reference.nodeId === "string" ? [reference.nodeId as string] : []));
+  const read = node ? sourceIds(node) : [];
   const drawn = (board.edges as Json[]).flatMap((edge) => (edge.target === id && typeof edge.source === "string" ? [edge.source as string] : []));
   return [...new Set([...read, ...drawn])].filter((source) => source !== id);
 }
@@ -353,9 +363,23 @@ async function nodeRequest(root: string, board: Board, node: Json, assets: Recor
     if (reference.type === "library") throw new EngineError("not_found", `Node ${String(node.id)} references a missing file. Remove or replace that reference image.`);
     throw new EngineError("conflict", `Node ${String(node.id)} reads a node with nothing made yet. Generate that one first.`);
   });
+  const modelSource = data.source as Json | undefined;
+  let sourceFile: string | undefined;
+  if (modelSource && (modelSource.type === "node" || modelSource.type === "library")) {
+    const assetId = modelSource.type === "library" ? modelSource.assetId : byId.get(modelSource.nodeId)?.data?.assetId;
+    const asset = typeof assetId === "string" ? assets[assetId] : undefined;
+    if (asset) sourceFile = asset.path;
+    else if (!lenient) {
+      if (modelSource.type === "library") throw new EngineError("not_found", `Node ${String(node.id)} references a missing file. Remove or replace that source model.`);
+      throw new EngineError("conflict", `Node ${String(node.id)} reads a node with nothing made yet. Generate that one first.`);
+    }
+  }
   const params = (data.params ?? {}) as Json;
   // The model's own inputs are kept beside the ones every model may have, by their names.
-  const options = Object.fromEntries(Object.entries(params).filter(([key]) => !["aspectRatio", "resolution", "duration"].includes(key)));
+  const options = {
+    ...Object.fromEntries(Object.entries(params).filter(([key]) => !["aspectRatio", "resolution", "duration"].includes(key))),
+    ...(sourceFile ? { source: sourceFile } : {}),
+  };
   const model = data.model as { provider?: string; id?: string } | undefined;
   return {
     ...(prompt ? { prompt } : {}),
@@ -373,6 +397,7 @@ function fitted(choice: Choice, value: GenInput): GenInput {
   const properties = inputsOf(choice.entry.descriptor, choice.id);
   const fits = (key: string, item: unknown) => key in properties && (key === "images" || Value.Check(properties[key]!, item));
   const kept = { ...value } as Record<string, unknown>;
+  if (kept.prompt !== undefined && !("prompt" in properties)) delete kept.prompt;
   for (const key of ["aspectRatio", "resolution", "seconds", "images"]) if (kept[key] !== undefined && !fits(key, kept[key])) delete kept[key];
   if (value.options) kept.options = Object.fromEntries(Object.entries(value.options).filter(([key, item]) => fits(key, item)));
   return kept as GenInput;
@@ -534,7 +559,8 @@ export function generateModule(options: GenerateOptions = {}): EngineModule {
                 if (context.signal.aborted) throw new EngineError("cancelled", "Cancelled");
                 // What ran first changed the board and the files it reads.
                 const now = before.length ? await readBoard(root, boardId) : board;
-                const node = now.nodes.find((candidate) => candidate.id === id)!;
+                const node = now.nodes.find((candidate) => candidate.id === id);
+                if (!node) throw new Skipped("skipped: node was removed while the batch ran");
                 // The person said yes (or wasn't asked, it being free) to the models the nodes had when the batch began.
                 const was = board.nodes.find((candidate) => candidate.id === id)!;
                 if (JSON.stringify(node.data?.model) !== JSON.stringify(was.data?.model)) throw new Skipped("skipped: its model changed while the batch ran; run it again");

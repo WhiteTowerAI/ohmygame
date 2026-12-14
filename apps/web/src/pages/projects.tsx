@@ -13,7 +13,7 @@ import { useProjectMenu } from "./project-menu.tsx";
 import { Alert, Button, Checkbox, ContextMenu, Dialog, DropdownMenu, Empty, Field, IconButton, Input, Loading, SearchInput, SegmentedControl, Select, Tooltip, useToast } from "../ui/index.ts";
 import { openNewGame } from "./new-game.tsx";
 import { filesInEntry, filesInPicked } from "../pick.ts";
-import { pathName, pathParent, within } from "../paths.ts";
+import { pathName, pathParent, slugOf, within } from "../paths.ts";
 import { type PickedFile, zipFiles } from "../zip.ts";
 import { Generating } from "./parts.tsx";
 
@@ -600,8 +600,6 @@ async function droppedSources(transfer: DataTransfer): Promise<Source[] | string
 }
 
 const fileSize = (bytes: number) => (bytes < 1024 * 1024 ? `${Math.max(1, Math.round(bytes / 1024))} KB` : `${(bytes / 1024 / 1024).toFixed(1)} MB`);
-
-const slugOf = (name: string) => name.replace(/\.zip$/i, "").replace(/[^\w.-]+/g, "-") || "my-game";
 
 const joinFolder = (parent: string, name: string) => {
   const trimmed = parent.trim();

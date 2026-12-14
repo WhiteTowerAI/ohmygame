@@ -566,3 +566,21 @@ test("canvas edit resolves library reference paths on media nodes, preserves ass
   const undoneRefs = undone.board!.nodes.find((node) => node.id === "shot")!.data.images as { type: string; assetId: string }[];
   expect(undoneRefs.map((entry) => undone.assets[entry.assetId]?.path)).toEqual(["art/hero.png"]);
 });
+
+test("failed canvas import leaves no orphan entries in assets.json and cleans up copied files", async () => {
+  const outside = path.join(temp, "external.png");
+  writeFileSync(outside, "png-bytes");
+  const badTsv = path.join(temp, "broken.tsv");
+  writeFileSync(badTsv, 'a\t"unclosed');
+
+  await expect(client.run("canvas_import", { files: [outside, badTsv] })).rejects.toMatchObject({ body: { code: "invalid_input" } });
+  expect(existsSync(path.join(project, ".ohmygame/assets.json"))).toBe(false);
+  expect(existsSync(path.join(project, ".ohmygame/media/imported/external.png"))).toBe(false);
+
+  // Also when importing onto a nonexistent board after copying a media file.
+  seed();
+  const beforeAssets = readFileSync(path.join(project, ".ohmygame/assets.json"), "utf8");
+  await expect(client.run("canvas_import", { files: [outside], board: "no-such-board" })).rejects.toMatchObject({ body: { code: "not_found" } });
+  expect(readFileSync(path.join(project, ".ohmygame/assets.json"), "utf8")).toBe(beforeAssets);
+  expect(existsSync(path.join(project, ".ohmygame/media/imported/external.png"))).toBe(false);
+});

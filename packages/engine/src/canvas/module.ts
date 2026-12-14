@@ -560,6 +560,7 @@ export function canvasModule(): EngineModule {
           try {
             const { boardId, added } = await withCanvasLock(root, async () => {
               const edits: Edit[] = [];
+              const pendingAssets: { editIndex: number; name: string; path: string }[] = [];
               for (const [index, file] of files.entries()) {
                 const title = file.name.replace(/\.[^.]+$/, "").slice(0, 200) || file.name;
                 const inside = path.relative(root, file.source);
@@ -613,8 +614,8 @@ export function canvasModule(): EngineModule {
                   copied.push(target);
                   relative = path.relative(root, target);
                 }
-                const assetId = await registerAsset(root, { name: file.name, path: relative.split(path.sep).join("/"), origin: "uploaded" });
-                edits.push({ op: "add", type: file.type, title, data: { assetId }, ...placed(index) } as Edit);
+                pendingAssets.push({ editIndex: edits.length, name: file.name, path: relative.split(path.sep).join("/") });
+                edits.push({ op: "add", type: file.type, title, data: {}, ...placed(index) } as Edit);
               }
               const index = await ensureIndex(root);
               const boardId = chooseBoard(index, input.board);
@@ -627,6 +628,12 @@ export function canvasModule(): EngineModule {
                 taken.push({ ...edit.position, ...(RESIZABLE[edit.type] ?? { width: 340, height: 420 }) });
               }
               const prepared = await applyEdits(current, edits, () => Promise.reject(new Error("unused")));
+              for (const entry of pendingAssets) {
+                const assetId = await registerAsset(root, { name: entry.name, path: entry.path, origin: "uploaded" });
+                const nodeId = prepared.added[entry.editIndex]!;
+                const node = prepared.board.nodes.find((candidate) => candidate.id === nodeId);
+                if (node) node.data = { ...node.data, assetId };
+              }
               await writeTables(root, index, prepared.tables);
               await writeBoard(root, boardId, prepared.board);
               return { boardId, added: prepared.added };

@@ -6,6 +6,15 @@ const lastSeparator = (path: string): number => windowsPath(path) ? Math.max(pat
 export const pathName = (path: string): string => path.slice(lastSeparator(path) + 1);
 export const pathParent = (path: string): string => path.slice(0, Math.max(0, lastSeparator(path)));
 
+/** Safe folder slug derived from an imported ZIP or folder name; falls back to `my-game` for non-ASCII or dot-only names. */
+export function slugOf(name: string): string {
+  const cleaned = name
+    .replace(/\.zip$/i, "")
+    .replace(/[^\w.-]+/g, "-")
+    .replace(/^[-.]+|[-.]+$/g, "");
+  return cleaned && cleaned !== "." && cleaned !== ".." ? cleaned : "my-game";
+}
+
 /** `file`'s path inside `root`, with `/` between folders; undefined when it isn't inside. */
 export function within(root: string, file: string): string | undefined {
   const windows = windowsPath(root);

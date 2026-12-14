@@ -132,6 +132,7 @@ export async function gitChanges(root: string): Promise<GitChanges> {
     const change = match && changes.get(match[3]!);
     if (change && match[1] !== "-") Object.assign(change, { added: Number(match[1]), removed: Number(match[2]) });
   }
+  const rootReal = await realpath(root).catch(() => root);
   let truncated = false;
   for (const file of untracked.toString().split("\0")) {
     if (!file || own(file) || changes.has(file)) continue;
@@ -140,10 +141,14 @@ export async function gitChanges(root: string): Promise<GitChanges> {
       break;
     }
     const change: GitChange = { path: file, change: "added", untracked: true };
-    const bytes = (await lstat(path.join(root, file)).catch(() => undefined))?.size ?? Infinity;
-    if (bytes <= MAX_BYTES) {
-      const shown = compareBytes(change, undefined, await readFile(path.join(root, file)).catch(() => undefined));
-      if (shown.hunks) Object.assign(change, { added: shown.added, removed: 0 });
+    const full = path.join(root, file);
+    const info = await lstat(full).catch(() => undefined);
+    if (info?.isFile() && info.size <= MAX_BYTES) {
+      const real = await realpath(full).catch(() => undefined);
+      if (real && real.startsWith(`${rootReal}${path.sep}`)) {
+        const shown = compareBytes(change, undefined, await readFile(real).catch(() => undefined));
+        if (shown.hunks) Object.assign(change, { added: shown.added, removed: 0 });
+      }
     }
     changes.set(file, change);
   }
@@ -164,12 +169,18 @@ export async function gitDiff(root: string, given: string): Promise<FileDiff & {
   const info = await lstat(full).catch(() => undefined);
   const change: "added" | "modified" | "removed" = entry && info ? "modified" : entry ? "removed" : "added";
   const head = repo.head ? { head: repo.head } : {};
-  if ((entry && entry[1] !== "100644" && entry[1] !== "100755") || info?.isSymbolicLink() || info?.isDirectory()) return { path: relative, change, added: 0, removed: 0, bytes: {}, unsupported: true, ...head };
+  if ((entry && entry[1] !== "100644" && entry[1] !== "100755") || (info && !info.isFile())) return { path: relative, change, added: 0, removed: 0, bytes: {}, unsupported: true, ...head };
   if (!entry && !info) throw new EngineError("not_found", `There is no ${relative} in the project or its last commit.`);
+  let real: string | undefined;
+  if (info) {
+    const rootReal = await realpath(root).catch(() => root);
+    real = await realpath(full).catch(() => undefined);
+    if (!real || !real.startsWith(`${rootReal}${path.sep}`)) throw new EngineError("invalid_input", `${given} isn't in the project.`);
+  }
   const beforeSize = entry ? Number((await git(root, ["cat-file", "-s", entry[3]!])).toString().trim()) : 0;
   if (beforeSize > MAX_BYTES || (info?.size ?? 0) > MAX_BYTES) return { path: relative, change, added: 0, removed: 0, large: true, bytes: { ...(entry ? { before: beforeSize } : {}), ...(info ? { after: info.size } : {}) }, ...head };
   const before = entry ? await git(root, ["cat-file", "blob", entry[3]!]) : undefined;
-  const after = info ? await readFile(full) : undefined;
+  const after = real ? await readFile(real) : undefined;
   return { ...compareBytes({ path: relative, change }, before, after), change, ...head };
 }
 
