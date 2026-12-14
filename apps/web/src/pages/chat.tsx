@@ -114,7 +114,6 @@ export function useChat(client: EngineClient, root: string, { fresh = false, ini
   const [items, setItems] = useState<ChatItem[]>([]);
   /** Text picked in the chat, quoted into the box; a new `at` quotes again. */
   const [quote, setQuote] = useState<{ text: string; at: number }>();
-  const [draft, setDraft] = useState<{ text: string; at: number }>();
   const [loadingChat, setLoadingChat] = useState(false);
   const [status, setStatus] = useState<ChatStatus>("off");
   /** Messages waiting for the agent's turn to end. */
@@ -571,8 +570,6 @@ export function useChat(client: EngineClient, root: string, { fresh = false, ini
     loadingChat,
     quote,
     quoteText: (text: string) => setQuote({ text, at: Date.now() }),
-    draft,
-    seedDraft: (text: string) => setDraft({ text, at: Date.now() }),
     status,
     stopping,
     failed,
@@ -750,7 +747,6 @@ export function ChatPane({ state, input, onOpenFile }: { state: ChatState; input
     );
   if (!state.ready.length && !chats.length) return <NoAgent agents={agents} onCheck={state.checkAgain} />;
   const showLatest = behind && items.length > 0;
-  const starters = [t("chat.starterPlaytest"), t("chat.starterPolish"), t("chat.starterFeature")];
   return (
     <section className="agent-pane" aria-label={t("panels.chat")}>
       <div
@@ -780,18 +776,6 @@ export function ChatPane({ state, input, onOpenFile }: { state: ChatState; input
             <div className="chat-empty-loading">
               <Loading />
             </div>
-          ) : !failed ? (
-            <div className="chat-empty-state">
-              <p className="chat-empty-title">{t("chat.emptyTitle")}</p>
-              <div className="chat-empty-starters">
-                {starters.map((prompt) => (
-                  <button key={prompt} type="button" className="chat-starter-chip" onClick={() => state.seedDraft(prompt)}>
-                    {prompt}
-                  </button>
-                ))}
-              </div>
-              <p className="chat-empty-hint">{t("chat.emptyHint")}</p>
-            </div>
           ) : null}
           {failed && <Event icon={DangerCircle} error wrap text={failed} />}
         </div>
@@ -819,7 +803,7 @@ export function ChatPane({ state, input, onOpenFile }: { state: ChatState; input
 }
 
 /** The question waiting for an answer and the composer, which the chat panel and the floating bar take turns to hold. */
-export function ChatInput({ state, placeholder, focus, picks, asks }: { state: ChatState; placeholder?: string; focus?: CanvasFocus; picks?: Picks; asks?: Asks }) {
+export function ChatInput({ state, autoFocus, focus, picks, asks }: { state: ChatState; autoFocus?: boolean; focus?: CanvasFocus; picks?: Picks; asks?: Asks }) {
   const { items, status, agentTitle } = state;
   const busy = status === "working" || status === "waiting";
   const isWaiting = status === "waiting";
@@ -833,7 +817,7 @@ export function ChatInput({ state, placeholder, focus, picks, asks }: { state: C
     <>
       {waiting ? <Question item={waiting} agentTitle={agentTitle} more={open.length - 1} onAnswer={state.answer} /> : asking ? <Questions key={`${state.current ?? ""}:${asking.id}`} chatId={state.current ?? ""} item={asking} onAnswer={state.answerQuestions} onHold={state.holdQuestions} /> : null}
       {agent && needs ? <AgentSetup agent={agent} needs={needs} onCheck={state.checkAgain} /> : null}
-      <Composer state={state} busy={busy} waiting={isWaiting} blocked={Boolean(needs)} placeholder={items.length ? undefined : placeholder} focus={focus} picks={picks} asks={asks} />
+      <Composer state={state} busy={busy} waiting={isWaiting} blocked={Boolean(needs)} autoFocus={Boolean(autoFocus && !items.length)} focus={focus} picks={picks} asks={asks} />
     </>
   );
 }

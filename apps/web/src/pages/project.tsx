@@ -57,7 +57,7 @@ import { PluginLogsDialog } from "./plugin-dialogs.tsx";
 import type { ChatDropItem } from "./chat-drop.ts";
 import { addPanel, type AreaId, areaOf, BUILT_INS, builtInPanel, defaultLayout, Dock, hasOwnLayout, isOwnPagePanel, isPluginPanel, type Layout, loadLayout, ownPageId, ownPagePanel, pageOfPanel, type PanelDef, type PanelId, pluginPanel, saveLayout, showPanel, visiblePanels } from "./panels.tsx";
 import { usePluginPages } from "../plugin-pages.tsx";
-import { isKind, kindPlaceholder, openNewGame, startProject } from "./new-game.tsx";
+import { isKind, openNewGame, startProject } from "./new-game.tsx";
 import { PluginBuilder, useProjectPlugin } from "./plugin-builder.tsx";
 import { VideoDialog } from "../video-trimmer.tsx";
 import { type GitState, CodePanel, MEDIA, extensionOf } from "./project-code.tsx";
@@ -341,8 +341,7 @@ function Workspace({ project, projects, paid }: { project: ProjectInfo; projects
     // Once, as it opened; changes are saved as they are made.
   }, [firstOpen, pluginProject, ownPlugin !== undefined, project.root]);
   const [phoneActive, setPhoneActive] = useState<PanelId>(openChatOnLoad ? "chat" : front);
-  // What the chat asks for: the kind it was made as, and a plugin project's whenever it opens.
-  const chatKind = kind ?? (pluginProject ? "plugin" : undefined);
+  const focusChatOnOpen = Boolean(kind || pluginProject);
   const seenOwnPages = useRef<{ root: string; ids: Set<string> } | undefined>(undefined);
   useEffect(() => {
     if (!ownPlugin) return;
@@ -711,7 +710,7 @@ function Workspace({ project, projects, paid }: { project: ProjectInfo; projects
   const chatInputNode = (
     <ChatInput
       state={chat}
-      placeholder={chatKind && kindPlaceholder(chatKind)}
+      autoFocus={focusChatOnOpen}
       focus={canvasShown ? canvasFocus : undefined}
       picks={{ list: picks, remove: (index) => setPicks((list) => list.filter((_, at) => at !== index)), sent: (sent) => setPicks((list) => list.filter((pick) => !sent.includes(pick))) }}
       asks={{ document: designReference, dropDocument: () => setDesignReference(undefined), quote, attach: attached, style: styleAsked, ...(starter ? { draft: starter } : tried ? { draft: tried } : {}), ...(makingSkill && !chat.current ? { skill: true } : {}) }}
