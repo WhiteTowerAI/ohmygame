@@ -252,14 +252,22 @@ function initialize(program: string, first: string[], start: Omit<StartOptions, 
       void killProgram(child).finally(() => (error ? reject(error) : resolve(answer!)));
     };
     let listed: Message | undefined;
-    const timer = setTimeout(() => (listed ? finish(undefined, listed) : finish(new Error("Claude Code didn't list its models in time."))), MODELS_TIMEOUT_MS);
+    const timer = setTimeout(
+      () => finish(new Error(listed ? "Claude Code didn't read usage limits in time." : "Claude Code didn't list its models in time.")),
+      MODELS_TIMEOUT_MS,
+    );
     child.once("error", (cause) => finish(new Error(couldNotRun("Claude Code", program, cause, CLAUDE_INSTALL, "OMG_CLAUDE"))));
     child.stdin!.on("error", () => {});
     child.stderr!.on("data", (chunk: Buffer) => (stderr = (stderr + chunk.toString()).slice(-1_000)));
     child.once("exit", (code) => finish(new Error(`Claude Code quit (${code}) before listing its models${stderr.trim() ? `: ${stderr.trim().split("\n").at(-1)}` : "."}`)));
     readRecords(child.stdout!, (message) => {
       if (message.type !== "control_response") return;
-      if (message.response?.request_id === "usage" && listed) return finish(undefined, { ...listed, ...(message.response.subtype === "success" ? { usage: message.response.response ?? {} } : {}) });
+      if (message.response?.request_id === "usage" && listed) {
+        if (message.response.subtype !== "success") {
+          return finish(new Error(String(message.response.error ?? "Claude Code couldn't read usage limits.")));
+        }
+        return finish(undefined, { ...listed, usage: message.response.response ?? {} });
+      }
       if (message.response?.request_id !== "models") return;
       if (message.response.subtype !== "success") return finish(new Error(String(message.response.error ?? "Claude Code couldn't list its models.")));
       const answer: Message = message.response.response ?? {};
@@ -457,8 +465,12 @@ class ClaudeSession {
   readonly #tools = new Map<string, { title: string; step: ChatStep }>();
   /** Messages whose text was streamed. Their complete copy counts blocks differently (no thinking), so it is skipped whole. */
   readonly #streamed = new Set<string>();
-  /** Pending `set_permission_mode` control requests, so `"manual"` can fall back to `"default"` on older Claude CLIs. */
-  readonly #modeRequests = new Map<string, string>();
+  /** Pending `"manual"` permission-mode probes, so `"manual"` can fall back to `"default"` before sending a turn. */
+  readonly #modeRequests = new Map<string, { mode: string; done: () => void }>();
+  /** Resolved ask mode for this process; flips to `"default"` once `"manual"` is rejected by an older Claude CLI. */
+  #askMode: "manual" | "default" = "manual";
+  #modeReady: Promise<void> | undefined;
+  #gone = false;
   #message = "";
   #model: string | undefined;
   #permission: ChatPermissionMode;
@@ -497,10 +509,24 @@ class ClaudeSession {
     this.#mode = this.#permission === "ask" ? "" : claudePermissionMode(this.#permission);
     const from = start.fork?.session ?? start.resume;
     this.#costBefore = from === undefined ? 0 : costTotals.get(from);
-    this.#process = new AgentProcess(child, { title: "Claude Code", notRun: (cause) => couldNotRun("Claude Code", program, cause, CLAUDE_INSTALL, "OMG_CLAUDE"), record: (message) => this.#handle(message), exited: (why) => sink.exited(why) });
+    this.#process = new AgentProcess(child, {
+      title: "Claude Code",
+      notRun: (cause) => couldNotRun("Claude Code", program, cause, CLAUDE_INSTALL, "OMG_CLAUDE"),
+      record: (message) => this.#handle(message),
+      exited: (why) => {
+        this.#gone = true;
+        for (const pending of this.#modeRequests.values()) pending.done();
+        this.#modeRequests.clear();
+        sink.exited(why);
+      },
+    });
     this.#process.write({ type: "control_request", request_id: this.#id(), request: { subtype: "initialize" } });
     // Explicitly enforce Ask mode immediately after initialize so a user's global Claude defaultMode (e.g. auto/bypass) can't leak in.
-    if (this.#permission === "ask") this.#setMode("manual");
+    if (this.#permission === "ask") this.#setMode(this.#claudeMode("ask"));
+  }
+
+  #claudeMode(mode: ChatPermissionMode): string {
+    return mode === "ask" ? this.#askMode : claudePermissionMode(mode);
   }
 
   send(message: UserMessage): void {
@@ -519,7 +545,7 @@ class ClaudeSession {
     }
     if (message.permission) this.#permission = message.permission;
     // Plan mode is Claude Code's own permission mode, for this turn; the next one restores the chat's permission mode.
-    this.#setMode(message.plan ? "plan" : claudePermissionMode(this.#permission));
+    this.#setMode(message.plan ? "plan" : this.#claudeMode(this.#permission));
     // Effort and fast mode are flag settings of this process only; null clears each overlay back to Claude Code's own setting.
     const flagSettings: Record<string, unknown> = {};
     if (message.effort !== this.#effort) {
@@ -535,19 +561,49 @@ class ClaudeSession {
     }
     const text = message.text + attachedNote(message, this.#cwd);
     const pictures = message.images.map((file) => ({ type: "image", source: { type: "base64", media_type: imageType(file), data: readFileSync(file).toString("base64") } }));
-    this.#process.write({ type: "user", message: { role: "user", content: pictures.length ? [{ type: "text", text }, ...pictures] : text } });
+    const userRecord: Message = { type: "user", message: { role: "user", content: pictures.length ? [{ type: "text", text }, ...pictures] : text } };
+    if (this.#mode === "manual" && this.#modeReady) {
+      const wait = this.#modeReady;
+      void wait.then(() => {
+        if (this.#gone) return;
+        if (this.#stopping) {
+          this.#busy = false;
+          this.#stopping = false;
+          this.#sink.ended({ stopped: true });
+          return;
+        }
+        this.#process.write(userRecord);
+      });
+      return;
+    }
+    this.#process.write(userRecord);
   }
 
   setPermission(mode: ChatPermissionMode): void {
     this.#permission = mode;
-    if (this.#mode !== "plan") this.#setMode(claudePermissionMode(mode));
+    if (this.#mode !== "plan") this.#setMode(this.#claudeMode(mode));
   }
 
   #setMode(mode: string): void {
     if (mode === this.#mode) return;
     this.#mode = mode;
     const id = this.#id();
-    this.#modeRequests.set(id, mode);
+    if (mode === "manual") {
+      let resolve!: () => void;
+      const ready = new Promise<void>((r) => (resolve = r));
+      const finish = () => {
+        clearTimeout(timer);
+        if (this.#modeReady === ready) this.#modeReady = undefined;
+        resolve();
+      };
+      const timer = setTimeout(() => {
+        this.#modeRequests.delete(id);
+        finish();
+      }, 5_000);
+      timer.unref();
+      this.#modeReady = ready;
+      this.#modeRequests.set(id, { mode, done: finish });
+    }
     this.#process.write({ type: "control_request", request_id: id, request: { subtype: "set_permission_mode", mode } });
   }
 
@@ -663,14 +719,19 @@ class ClaudeSession {
         return;
       case "control_response": {
         const response = message.response ?? {};
-        const requested = typeof response.request_id === "string" ? this.#modeRequests.get(response.request_id) : undefined;
-        if (requested) {
-          this.#modeRequests.delete(response.request_id);
+        const id = typeof response.request_id === "string" ? response.request_id : undefined;
+        const pending = id ? this.#modeRequests.get(id) : undefined;
+        if (pending) {
+          this.#modeRequests.delete(id!);
           // Older Claude Code versions use `"default"` where newer versions use `"manual"`.
-          if (response.subtype === "error" && requested === "manual") {
-            this.#mode = "default";
-            this.#process.write({ type: "control_request", request_id: this.#id(), request: { subtype: "set_permission_mode", mode: "default" } });
+          if (response.subtype === "error" && pending.mode === "manual") {
+            this.#askMode = "default";
+            if (this.#mode === "manual") {
+              this.#mode = "default";
+              this.#process.write({ type: "control_request", request_id: this.#id(), request: { subtype: "set_permission_mode", mode: "default" } });
+            }
           }
+          pending.done();
         }
         return;
       }

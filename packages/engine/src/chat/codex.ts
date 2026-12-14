@@ -367,12 +367,16 @@ export async function codexCustomAuth(
   }
   if (selectedProvider) {
     const custom = providers.get(selectedProvider);
-    if (!custom) return undefined;
-    const hasEnvKey = Boolean(custom.envKey && env[custom.envKey]?.trim());
-    const hasBearer = Boolean(custom.bearerToken?.trim());
-    const hasEnvHeader = custom.envHeaderVars.some((name) => Boolean(env[name]?.trim()));
-    if (custom.requiresOpenaiAuth === false || hasEnvKey || hasBearer || custom.hasHttpHeaders || hasEnvHeader) {
-      return { signedIn: true, detail: custom.name?.trim() || selectedProvider };
+    if (custom) {
+      const hasEnvKey = Boolean(custom.envKey && env[custom.envKey]?.trim());
+      const hasBearer = Boolean(custom.bearerToken?.trim());
+      const hasEnvHeader = custom.envHeaderVars.some((name) => Boolean(env[name]?.trim()));
+      if (custom.requiresOpenaiAuth === false || hasEnvKey || hasBearer || custom.hasHttpHeaders || hasEnvHeader) {
+        return { signedIn: true, detail: custom.name?.trim() || selectedProvider };
+      }
+    }
+    if (selectedProvider === "openai" && env.OPENAI_API_KEY?.trim()) {
+      return { signedIn: true, detail: custom?.name?.trim() || "API key" };
     }
     return undefined;
   }
@@ -422,8 +426,13 @@ export function codexDriver(options: CodexOptions = {}): AgentDriver {
     },
     limits(start) {
       const [program, ...first] = options.command ?? [codexPath()];
-      // Signed in with an API key, there is no account to read: no windows.
-      return asking(program!, first, start, "usage limits", (request) => request("account/rateLimits/read", {}).then(codexLimits, () => []));
+      // Signed in with an API key, there is no ChatGPT subscription to read: no windows; transient errors propagate so live limits stay.
+      return asking(program!, first, start, "usage limits", (request) =>
+        request("account/rateLimits/read", {}).then(codexLimits, (cause: Error) => {
+          if (/chatgpt|api[\s_-]?key|not logged in|auth.*required|unauthorized/i.test(cause.message)) return [];
+          throw cause;
+        }),
+      );
     },
     answer(answer) {
       const [program, ...first] = options.command ?? [codexPath()];
@@ -521,18 +530,15 @@ class CodexSession {
     const { approvalPolicy, sandbox } = codexPermission(this.#permission);
     const settings = { cwd: start.cwd, approvalPolicy, sandbox, developerInstructions: withInstructions(INSTRUCTIONS, start), ...(start.model ? { model: relayModel(start.model) } : {}) };
     let thread: Message | undefined;
-    // Going back: a new thread with the old one's turns through the one named. Failing that, nothing is started: a
-    // thread without them would carry on as if the conversation hadn't happened.
+    // Going back: a new thread with the old one's turns through the one named; if the source thread is gone, start fresh with handoff.
     if (start.fork) {
-      thread = await this.#request("thread/fork", { threadId: start.fork.session, ...(start.fork.through ? { lastTurnId: start.fork.through } : {}), ...settings, excludeTurns: true }).catch((cause: Error) => {
-        throw new Error(`Codex couldn't go back in its conversation: ${cause.message}`);
-      });
+      thread = await this.#request("thread/fork", { threadId: start.fork.session, ...(start.fork.through ? { lastTurnId: start.fork.through } : {}), ...settings, excludeTurns: true }).catch(() => undefined);
     } else if (start.resume) thread = await this.#request("thread/resume", { threadId: start.resume, ...settings, excludeTurns: true }).catch(() => undefined);
     // A thread Codex no longer has starts over; the chat's record keeps what was said.
     if (!thread) {
       thread = await this.#request("thread/start", settings);
       this.#total = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 };
-      this.#resumeLost = Boolean(start.resume);
+      this.#resumeLost = Boolean(start.resume || start.fork);
     }
     const id = String(thread.thread?.id ?? "");
     if (!id) throw new Error("Codex started no thread.");
@@ -565,7 +571,6 @@ class CodexSession {
         const skill = command && !builtIn ? (await enabledSkills((method, params) => this.#request(method, params), this.#cwd).catch(() => [])).find((each) => each.name === command[1]) : undefined;
         if (this.#stopWanted) return this.#sink.ended({ stopped: true });
         const handoff = !builtIn && this.#resumeLost ? (this.#start.fallbackHandoff?.() ?? "") : "";
-        if (!builtIn) this.#resumeLost = false;
         const text = (builtIn === "init" ? `${INIT_PROMPT}${command![2]!.trim() ? `\n\n${command![2]!.trim()}` : ""}` : skill ? `$${trimmed.slice(1)}` : message.text) + attachedNote(message, this.#cwd) + handoff;
         const input = [{ type: "text", text, text_elements: [] }, ...(skill ? [{ type: "skill", name: skill.name, path: skill.path }] : []), ...message.images.map((file) => ({ type: "localImage", path: file }))];
         this.#base = this.#total;
@@ -594,6 +599,7 @@ class CodexSession {
           ...(permUpdate ? { approvalPolicy: permUpdate.approvalPolicy, sandboxPolicy: permUpdate.sandboxPolicy } : {}),
           ...collaboration,
         });
+        if (!builtIn) this.#resumeLost = false;
         this.#mode = mode;
         this.#effort = message.effort;
         this.#appliedPermission = turnPermission;
@@ -604,6 +610,7 @@ class CodexSession {
         }
         if (this.#stopWanted) this.stop();
       } catch (cause) {
+        if (this.#stopWanted) return this.#sink.ended({ stopped: true });
         this.#sink.ended({ error: `Codex couldn't take the message: ${cause instanceof Error ? cause.message : String(cause)}` });
       }
     })();

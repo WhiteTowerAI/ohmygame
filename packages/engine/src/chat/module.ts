@@ -14,7 +14,7 @@ import { projectRoot } from "../project/module.ts";
 import { insideProjectFile } from "../project/edit.ts";
 import { chosenDesign } from "../project/paths.ts";
 import { isOwnModel } from "../gateway/module.ts";
-import { OHMYGAME_PROVIDER, readDisabledProviders } from "../providers/custom.ts";
+import { OHMYGAME_PROVIDER, piProvider, readDisabledProviders } from "../providers/custom.ts";
 import { piHasKey } from "../providers/module.ts";
 import { checkpointDiff, type FileDiff, history } from "./checkpoints.ts";
 import { unified } from "../core/line-diff.ts";
@@ -343,7 +343,9 @@ export function chatModule(options: ChatOptions): EngineModule {
       if (!chats.installed(name)) return undefined;
       if (chats.drivers[name]?.providerKeys) {
         const user = context.account.user();
-        if (user && !readDisabledProviders(context.home).has(OHMYGAME_PROVIDER)) {
+        const ohmygame = piProvider(context.home, OHMYGAME_PROVIDER);
+        const hasOhMyGameModels = Array.isArray(ohmygame?.models) && ohmygame.models.length > 0;
+        if (user && hasOhMyGameModels && !readDisabledProviders(context.home).has(OHMYGAME_PROVIDER)) {
           const account = user.email || user.name;
           return { signedIn: true, ...(account ? { account } : {}), detail: "OhMyGame" };
         }

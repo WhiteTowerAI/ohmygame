@@ -50,6 +50,8 @@ const LIMITS_TTL_MS = 60_000;
 const COMMANDS_TTL_MS = 30_000;
 /** Error phrases indicating an agent turn actually failed due to a usage/rate limit (rather than an unrelated network or 403 error). */
 const LIMIT_ERROR = /\b(?:rate.?limit|usage.?limit|quota|too many requests|429|limit reached|out of (?:extra )?usage|hit your .*limit|weekly limit|5.?hour limit|resets? (?:at|in))\b/i;
+/** Error phrases indicating a resumed or forked native session no longer exists on disk. */
+const MISSING_SESSION = /no conversation found|session.*not found|could not resume|could not fork|cannot fork|couldn't go back|invalid session|resume-session-at/i;
 
 export interface ChatOptions {
   /** The agents chats can use, by name; the first is the default. */
@@ -585,11 +587,15 @@ export class Chats {
     const driver = this.#driver(agent);
     const asked = this.#limitsAsked.get(agent);
     if (driver.limits && (!asked || Date.now() - asked.at > LIMITS_TTL_MS)) {
+      const startedAt = Date.now();
       const asking = driver.limits({ cwd: this.#context.home, env: { OMG_HOME: this.#context.home, ...agentPath() } }).then(
-        (limits) => this.#reportLimits(agent, limits, true),
+        (limits) => {
+          if ((this.#limitsAt.get(agent) ?? 0) > startedAt) return;
+          this.#reportLimits(agent, limits, true);
+        },
         (cause: unknown) => this.#context.log(`${agent}: usage limits not read: ${cause instanceof Error ? cause.message : String(cause)}`),
       );
-      this.#limitsAsked.set(agent, { at: Date.now(), asking });
+      this.#limitsAsked.set(agent, { at: startedAt, asking });
     }
     await this.#limitsAsked.get(agent)?.asking;
     const at = this.#limitsAt.get(agent);
@@ -598,6 +604,7 @@ export class Chats {
 
   /** Windows an agent reported: all it has (`whole`), or some, each replacing its own. */
   #reportLimits(agent: string, limits: AgentLimit[], whole: boolean): void {
+    if (!whole && !limits.length) return;
     const known = whole ? [] : (this.#limits.get(agent) ?? []).filter((limit) => !limits.some((each) => each.id === limit.id));
     this.#limits.set(agent, [...known, ...limits]);
     this.#limitsAt.set(agent, Date.now());
@@ -881,6 +888,7 @@ export class Chats {
 
   /** After a turn: lets the next queued message go. */
   #next(chat: Chat): void {
+    if (chat.handoff && !chat.preparing) chat.stopPrepared = false;
     chat.handoff = false;
     if (chat.turn || chat.settling) return;
     const next = chat.queue.shift();
@@ -917,21 +925,32 @@ export class Chats {
     this.#publishQueue(chat);
     const turn = chat.turn;
     const session = chat.agent?.session;
-    // A message in plan mode, or one that switches agent/model/effort/speed or saves a Skill, makes a turn of its own.
+    // A slash command, a message in plan mode, or one that switches agent/model/effort/speed or saves a Skill, makes a turn of its own.
     const { message } = waiting!;
-    const canSteer = Boolean(turn && session?.steer && !message.plan && !message.skill && !message.model && !message.effort && !message.speed && !(message.agent && message.agent !== chat.meta.agent));
+    const canSteer = Boolean(
+      turn &&
+        !turn.stopWanted &&
+        session?.steer &&
+        !/^\s*\//.test(message.text) &&
+        !message.plan &&
+        !message.skill &&
+        !message.model &&
+        !message.effort &&
+        !message.speed &&
+        !(message.agent && message.agent !== chat.meta.agent),
+    );
     if (canSteer && turn && session?.steer) {
       const images = message.images ?? [];
       let recorded = false;
       const record = () => {
-        if (recorded) return;
+        if (recorded || chat.turn !== turn) return;
         recorded = true;
         this.#flush(chat);
         this.#add(chat, { kind: "user", text: message.text, ...(waiting!.images ? { images: waiting!.images } : {}), ...(waiting!.files ? { files: waiting!.files } : {}), ...(message.canvas ? { canvas: message.canvas } : {}), ...(message.elements ? { elements: message.elements } : {}), ...(message.document ? { document: message.document } : {}), steered: true });
       };
       // The reply and the turn's later events can arrive in one read: record at the reply, before those events run.
       const steered = await session.steer({ text: message.text + (message.context ?? ""), images, ...(message.files?.length ? { files: message.files } : {}) }, record).catch(() => false);
-      if (steered || recorded) {
+      if (recorded || (steered && chat.turn === turn)) {
         record();
         waiting!.release(turn.whole);
         return { queued: queuedOf(waiting!), steered: true };
@@ -1254,7 +1273,7 @@ export class Chats {
   /** Stops the current turn; questions still open are answered no, and a hung agent is closed after a grace timeout. */
   stop(chat: Chat): boolean {
     if (!chat.turn || !chat.agent) {
-      if (!chat.preparing) return false;
+      if (!chat.preparing && !chat.handoff) return false;
       chat.stopPrepared = true;
       return true;
     }
@@ -1436,14 +1455,15 @@ export class Chats {
     chat.agent = handle;
     chat.restart = false;
     const ours = (item: string) => ids.get(item) ?? ids.set(item, chat.takeId()).get(item)!;
-    const resuming = Boolean(!chat.meta.fork && chat.meta.session);
-    const fallbackHandoff = resuming && !chat.meta.handoff ? () => this.#handoffForLostResume(chat) ?? "" : undefined;
+    const forking = Boolean(chat.meta.fork);
+    const resuming = Boolean(!forking && chat.meta.session);
+    const fallbackHandoff = (resuming || forking) && !chat.meta.handoff ? () => this.#handoffForLostResume(chat) ?? "" : undefined;
     let session: DriverSession;
     try {
       session = driver.start(
       {
         cwd: chat.project,
-        ...(chat.meta.fork ? { fork: chat.meta.fork } : chat.meta.session ? { resume: chat.meta.session, ...(fallbackHandoff ? { fallbackHandoff } : {}) } : {}),
+        ...(chat.meta.fork ? { fork: chat.meta.fork, ...(fallbackHandoff ? { fallbackHandoff } : {}) } : chat.meta.session ? { resume: chat.meta.session, ...(fallbackHandoff ? { fallbackHandoff } : {}) } : {}),
         ...(chat.meta.model ? { model: chat.meta.model } : {}),
         permission: permissionOf(chat.meta),
         ohmygameTools: () => this.#ohmygameTools(),
@@ -1542,6 +1562,14 @@ export class Chats {
           if (outcome.signedOut) this.#auth.set(chat.meta.agent, { at: Date.now(), value: { signedIn: false } });
           if (outcome.usage) this.#add(chat, { kind: "usage", usage: outcome.usage, agent: chat.meta.agent, ...(chat.meta.model ? { model: chat.meta.model } : {}) });
           if (chat.turn?.user && chat.turn.mark && chat.meta.session) this.#point(chat, { item: chat.turn.user, session: chat.meta.session, mark: chat.turn.mark });
+          if ((resuming || Boolean(chat.meta.fork)) && outcome.error && MISSING_SESSION.test(outcome.error)) {
+            const handoff = this.#handoffForLostResume(chat);
+            chat.meta.session = null;
+            chat.meta.fork = null;
+            chat.meta.handoff = handoff;
+            appendMeta(chat.project, chat.meta.id, { session: null, fork: null, handoff });
+            chat.restart = true;
+          }
           // Let go before the turn ends, so a queued message starts the agent again with the new settings.
           if (chat.restart) this.#letGo(chat);
           else this.#status(chat, "idle");
@@ -1556,12 +1584,13 @@ export class Chats {
           chat.agent = undefined;
           this.#closeQuestions(chat);
           this.#finishRunningTools(chat, "failed");
-          // If a resumed native session disappeared (e.g. pruned or folder moved), clear it and prepare a handoff so the next retry recovers.
-          if (resuming && error && /no conversation found|session.*not found|could not resume|invalid session/i.test(error)) {
+          // If a resumed or forked native session disappeared (e.g. pruned or folder moved), clear it and prepare a handoff so the next retry recovers.
+          if ((resuming || forking) && error && MISSING_SESSION.test(error)) {
             const handoff = this.#handoffForLostResume(chat);
             chat.meta.session = null;
+            chat.meta.fork = null;
             chat.meta.handoff = handoff;
-            appendMeta(chat.project, chat.meta.id, { session: null, handoff });
+            appendMeta(chat.project, chat.meta.id, { session: null, fork: null, handoff });
           }
           if (error) this.#add(chat, { kind: "note", text: error, about: "error" });
           clearTimeout(chat.idle);

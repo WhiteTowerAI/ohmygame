@@ -174,30 +174,62 @@ export function inferModelConfig(id: string): CustomModelConfig | undefined {
 /** Canonical models.dev providers preferred when resolving a bare model id without an explicit provider hint. */
 const MODELS_DEV_PREFERRED = ["openai", "anthropic", "google", "deepseek", "xai", "mistral", "moonshotai", "minimax", "openrouter"];
 const MODELS_DEV_TTL_MS = 6 * 60 * 60 * 1000;
+const MODELS_DEV_RETRY_MS = 5 * 60 * 1000;
 const MODELS_DEV_DEFAULT_URL = "https://models.dev/api.json";
 
 type ModelsDevCatalog = Record<string, { models?: Record<string, Record<string, unknown>> }>;
 const modelsDevCache = new Map<string, { at: number; data: ModelsDevCatalog }>();
+const modelsDevFailedAt = new Map<string, number>();
+const modelsDevInFlight = new Map<string, Promise<ModelsDevCatalog | undefined>>();
 
 async function fetchModelsDev(signal?: AbortSignal): Promise<ModelsDevCatalog | undefined> {
   const url = process.env.OMG_MODELS_DEV_URL ?? (process.env.PI_OFFLINE || process.env.VITEST ? "off" : MODELS_DEV_DEFAULT_URL);
   if (!url || url === "off") return undefined;
+  const now = Date.now();
   const cached = modelsDevCache.get(url);
-  if (cached && Date.now() - cached.at < MODELS_DEV_TTL_MS) return cached.data;
-  try {
-    const timeout = AbortSignal.timeout(4_000);
-    const response = await netFetch(url, {
-      headers: { accept: "application/json" },
-      signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
-    });
-    if (!response.ok) return undefined;
-    const data = (await response.json()) as ModelsDevCatalog;
-    if (!data || typeof data !== "object" || Array.isArray(data)) return undefined;
-    modelsDevCache.set(url, { at: Date.now(), data });
-    return data;
-  } catch {
-    return undefined;
+  if (cached && now - cached.at < MODELS_DEV_TTL_MS) return cached.data;
+  const failedAt = modelsDevFailedAt.get(url);
+  if (failedAt !== undefined && now - failedAt < MODELS_DEV_RETRY_MS) return cached?.data;
+  if (signal?.aborted) return cached?.data;
+  let pending = modelsDevInFlight.get(url);
+  if (!pending) {
+    // Decouple the shared catalog fetch from any single caller's abort signal so concurrent callers reuse one request.
+    pending = (async () => {
+      try {
+        const response = await netFetch(url, {
+          headers: { accept: "application/json" },
+          signal: AbortSignal.timeout(4_000),
+        });
+        if (!response.ok) {
+          modelsDevFailedAt.set(url, Date.now());
+          return cached?.data;
+        }
+        const data = (await response.json()) as ModelsDevCatalog;
+        if (!data || typeof data !== "object" || Array.isArray(data)) {
+          modelsDevFailedAt.set(url, Date.now());
+          return cached?.data;
+        }
+        modelsDevFailedAt.delete(url);
+        modelsDevCache.set(url, { at: Date.now(), data });
+        return data;
+      } catch {
+        modelsDevFailedAt.set(url, Date.now());
+        return cached?.data;
+      } finally {
+        if (modelsDevInFlight.get(url) === pending) modelsDevInFlight.delete(url);
+      }
+    })();
+    modelsDevInFlight.set(url, pending);
   }
+  if (!signal) return pending;
+  return new Promise<ModelsDevCatalog | undefined>((resolve) => {
+    const onAbort = () => resolve(cached?.data);
+    signal.addEventListener("abort", onAbort, { once: true });
+    void pending.then((data) => {
+      signal.removeEventListener("abort", onAbort);
+      resolve(data);
+    });
+  });
 }
 
 function modelsDevEntryToConfig(raw: Record<string, unknown>, id: string, api: CustomApi): CustomModelConfig | undefined {
