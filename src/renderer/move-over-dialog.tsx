@@ -1,26 +1,33 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import type { MoveOverBackupResult, MoveOverState, MoveOverUiPrefs } from "../shared/move-over.js";
+import type { MoveOverBackupResult, MoveOverReport, MoveOverState, MoveOverUiPrefs } from "../shared/move-over.js";
 import { exportMoveOverBackup, moveOverData } from "./api.js";
 import { readAppearance, readChatFont, readPalette } from "./appearance.js";
+import { BrandLogo } from "./brand-logo.js";
 import { readGeneralPreferences } from "./general-preferences.js";
-import { readLanguagePreference, t } from "./i18n.js";
+import {
+  applyLanguagePreference,
+  language,
+  readLanguagePreference,
+  t,
+  type UiLanguage,
+} from "./i18n.js";
 import { Spinner } from "./icons.js";
-import { Alert, Button, Dialog } from "./ui/index.js";
+import { Alert, Button, SegmentedControl } from "./ui/index.js";
+import { WindowDragRegion } from "./window-drag-region.js";
+import "./move-over-dialog.css";
 
 /** Where the new OhMyGame is offered when this app can't install it (Linux, or the installer failed). */
 const WEBSITE = "https://ohmygame.ai";
+const TIP_KEYS = ["engine", "plugins", "skills", "agents", "lan"] as const;
+const TIP_INTERVAL_MS = 4_500;
+
+type MovingState = "moving" | "opening" | { report?: MoveOverReport; failed: string[] };
 
 function collectUiPrefs(): MoveOverUiPrefs {
   const general = readGeneralPreferences();
-  let appearance: string | undefined;
-  try {
-    appearance = readAppearance();
-  } catch {
-    // Storage unavailable.
-  }
   return {
     language: readLanguagePreference(),
-    ...(appearance ? { appearance } : {}),
+    appearance: readAppearance(),
     palette: readPalette(),
     chatFont: readChatFont(),
     openTo: general.openTo,
@@ -32,65 +39,68 @@ function collectUiPrefs(): MoveOverUiPrefs {
   };
 }
 
+function shortPath(fullPath: string): string {
+  const parts = fullPath.split(/[\\/]/).filter(Boolean);
+  return parts.length <= 2 ? fullPath : parts.slice(-2).join("/");
+}
+
+function readySummary(report: MoveOverReport | undefined): string {
+  if (!report) return t("moveOver.readyFallback");
+  const parts: string[] = [];
+  if (report.projects.length > 0) parts.push(t("moveOver.summaryProjects", { count: report.projects.length }));
+  if (report.chats > 0) parts.push(t("moveOver.summaryChats", { count: report.chats }));
+  const extras = report.keys.length + report.providers.length + report.plugins.length + report.skills.length + report.mcpServers.length;
+  if (extras > 0) parts.push(t("moveOver.summarySettings"));
+  return parts.length > 0 ? t("moveOver.readySummary", { items: parts.join(t("moveOver.summaryJoin")) }) : t("moveOver.readyFallback");
+}
+
 /**
- * beta.5.15: automatically installs the new OhMyGame, migrates projects, chats, keys, settings and official plugins
- * (move-over.ts in the daemon), and opens it. "Later" cancels handoff for this session so this app stays usable.
+ * beta.5.15: serene full-window one-time upgrade takeover screen. Automatically downloads/verifies Beta 6,
+ * losslessly migrates projects, docs, chats, keys, plugins and settings, and launches Beta 6.
  */
 export function MoveOverDialog() {
   const moveOver = window.ohMyGameDesktop?.moveOver;
   const [state, setState] = useState<MoveOverState>();
-  const [open, setOpen] = useState(true);
-  // Bringing the data over, then what didn't come; opening waits until it has been read.
-  const [moving, setMoving] = useState<"moving" | { failed: string[]; archivePath?: string; pendingSetup?: string[] }>();
+  const [uiLang, setUiLang] = useState<UiLanguage>(() => language);
+  const [moving, setMoving] = useState<MovingState>();
   const [backup, setBackup] = useState<"exporting" | MoveOverBackupResult | { error: string }>();
-  const cancelledRef = useRef(false);
+  const [tipIndex, setTipIndex] = useState(0);
+
   const autoStartedRef = useRef(false);
   const runningRef = useRef(false);
 
-  const runPipeline = useCallback(
-    async (mode: "install" | "migrate", omgPath?: string) => {
+  const runUpgrade = useCallback(
+    async (initialState: MoveOverState) => {
       if (!moveOver || runningRef.current) return;
       runningRef.current = true;
-      cancelledRef.current = false;
       try {
-        let targetOmgPath = omgPath;
-        if (mode === "install") {
-          setMoving(undefined);
+        let current = initialState;
+        if (current.status === "ready" || current.status === "failed") {
           await moveOver.install();
-          if (cancelledRef.current) return;
-          const latest = await moveOver.state().catch(() => undefined);
-          if (latest) setState(latest);
-          if (cancelledRef.current || latest?.status !== "installed") return;
-          targetOmgPath = latest.omgPath;
+          current = await moveOver.state();
+          setState(current);
         }
+        if (current.status !== "installed") return;
+
         setMoving("moving");
-        let pendingSetup: string[] | undefined;
+        let report: MoveOverReport;
         try {
-          const report = await moveOverData({ omgPath: targetOmgPath, uiPrefs: collectUiPrefs() });
-          pendingSetup = report.pendingSetup;
-          if (cancelledRef.current) {
-            setMoving(undefined);
-            return;
-          }
-          if (report.failed.length > 0 || report.archivePath) {
-            setMoving({
-              failed: report.failed,
-              archivePath: report.archivePath,
-              pendingSetup: report.pendingSetup,
-            });
-          } else {
-            setMoving(undefined);
-            await moveOver.open(report.pendingSetup);
-          }
+          report = await moveOverData({ omgPath: current.omgPath, uiPrefs: collectUiPrefs() });
         } catch (cause) {
-          if (cancelledRef.current) {
-            setMoving(undefined);
-            return;
-          }
-          setMoving({
-            failed: [cause instanceof Error ? cause.message : String(cause)],
-            pendingSetup,
-          });
+          setMoving({ failed: [cause instanceof Error ? cause.message : String(cause)] });
+          return;
+        }
+
+        if (report.failed.length > 0 || report.archivePath) {
+          setMoving({ report, failed: report.failed });
+          return;
+        }
+
+        setMoving("opening");
+        try {
+          await moveOver.open(report.pendingSetup);
+        } catch (cause) {
+          setMoving({ report, failed: [cause instanceof Error ? cause.message : String(cause)] });
         }
       } finally {
         runningRef.current = false;
@@ -102,165 +112,267 @@ export function MoveOverDialog() {
   useEffect(() => {
     if (!moveOver) return;
     let active = true;
-    const unsubscribe = moveOver.onState((next) => {
-      if (active) setState(next);
-    });
     void moveOver.state().then((initial) => {
       if (!active) return;
       setState(initial);
-      if (autoStartedRef.current || cancelledRef.current) return;
-      if (initial.status === "ready") {
+      if (
+        !autoStartedRef.current &&
+        (initial.status === "ready" || initial.status === "installed")
+      ) {
         autoStartedRef.current = true;
-        void runPipeline("install");
-      } else if (initial.status === "installed") {
-        autoStartedRef.current = true;
-        void runPipeline("migrate", initial.omgPath);
+        void runUpgrade(initial);
       }
     }, () => {});
+    const unsubscribe = moveOver.onState((next) => {
+      if (active) setState(next);
+    });
     return () => {
       active = false;
       unsubscribe();
     };
-  }, [moveOver, runPipeline]);
+  }, [moveOver, runUpgrade]);
+
+  const isInstalling = state?.status === "installing";
+  const isMoving = moving === "moving";
+  const isOpening = moving === "opening";
+  const isBusy = isInstalling || isMoving || isOpening;
+
+  useEffect(() => {
+    if (!isBusy) return;
+    const timer = window.setInterval(() => {
+      setTipIndex((index) => (index + 1) % TIP_KEYS.length);
+    }, TIP_INTERVAL_MS);
+    return () => window.clearInterval(timer);
+  }, [isBusy]);
 
   if (!moveOver || !state) return null;
 
-  const defer = () => {
-    cancelledRef.current = true;
-    setOpen(false);
-  };
   const website = () => void window.ohMyGameDesktop?.openExternal(WEBSITE).catch(() => {});
-  const handleOpen = async (pendingSetup?: string[]) => {
+
+  const handleLanguage = (next: UiLanguage) => {
+    setUiLang(applyLanguagePreference(next));
+  };
+
+  const handleRetry = () => {
+    setMoving(undefined);
+    void runUpgrade(state);
+  };
+
+  const migrationResult = typeof moving === "object" ? moving : undefined;
+
+  const handleOpen = async () => {
+    setMoving("opening");
     try {
-      await moveOver.open(pendingSetup);
+      await moveOver.open(migrationResult?.report?.pendingSetup);
     } catch (cause) {
       const message = cause instanceof Error ? cause.message : String(cause);
-      setMoving((prev) =>
-        prev && prev !== "moving"
-          ? { ...prev, failed: prev.failed.includes(message) ? prev.failed : [...prev.failed, message] }
-          : { failed: [message], pendingSetup },
-      );
+      setMoving({
+        ...(migrationResult?.report ? { report: migrationResult.report } : {}),
+        failed: [...(migrationResult?.failed ?? []), message],
+      });
     }
   };
-  const handleExportBackup = async () => {
+
+  const handleBackup = async () => {
     if (backup === "exporting") return;
     setBackup("exporting");
     try {
-      setBackup(await exportMoveOverBackup());
+      const result = await exportMoveOverBackup();
+      setBackup(result);
     } catch (cause) {
       setBackup({ error: cause instanceof Error ? cause.message : String(cause) });
     }
   };
 
-  const busy = moving === "moving" || state.status === "installing";
-  const migrationResult = moving && moving !== "moving" ? moving : undefined;
-  const progressLabel =
-    moving === "moving"
-      ? t("moveOver.moving")
-      : state.status === "installing" && state.phase === "downloading"
-        ? t("moveOver.downloading")
-        : state.status === "installing" && state.phase === "verifying"
-          ? t("moveOver.verifying")
-          : t("moveOver.installing");
+  const hasInstallFailure = state.status === "failed";
+  const hasMigrationErrors = Boolean(migrationResult && migrationResult.failed.length > 0);
+  const isReadyToOpen = Boolean(migrationResult && !hasMigrationErrors);
+  const isUnsupported = state.status === "unsupported";
 
-  const primary = busy ? (
-    <Button variant="primary" disabled icon={<Spinner size="sm" />}>
-      {progressLabel}
-    </Button>
-  ) : migrationResult ? (
-    <Button variant="primary" onClick={() => void handleOpen(migrationResult.pendingSetup)}>
-      {t("moveOver.open")}
-    </Button>
-  ) : state.status === "installed" ? (
-    <Button variant="primary" onClick={() => void runPipeline("migrate", state.omgPath)}>
-      {t("moveOver.open")}
-    </Button>
-  ) : state.status === "failed" ? (
-    <Button variant="primary" onClick={() => void runPipeline("install")}>
-      {t("moveOver.retry")}
-    </Button>
-  ) : state.status === "ready" ? (
-    <Button variant="primary" onClick={() => void runPipeline("install")}>
-      {t("moveOver.install")}
-    </Button>
-  ) : (
-    <Button variant="primary" onClick={website}>
-      {t("moveOver.website")}
-    </Button>
-  );
+  let barPercent = 12;
+  let indeterminate = false;
+  let barState: "active" | "done" = "active";
+  let caption = t("moveOver.preparing");
 
-  const backupResult = backup && backup !== "exporting" ? backup : undefined;
-  const hasBody = state.status === "failed" || Boolean(migrationResult) || Boolean(backupResult) || !busy;
+  if (isUnsupported) {
+    caption = t("moveOver.linux");
+  } else if (hasInstallFailure) {
+    caption = t("moveOver.failed", { message: state.message });
+  } else if (isInstalling) {
+    if (state.phase === "verifying") {
+      barPercent = 62;
+      caption = t("moveOver.verifying");
+    } else if (state.phase === "installing") {
+      barPercent = 72;
+      caption = t("moveOver.installing");
+    } else if (state.totalBytes && state.totalBytes > 0 && state.receivedBytes !== undefined) {
+      const fraction = Math.min(1, state.receivedBytes / state.totalBytes);
+      barPercent = Math.max(5, Math.round(fraction * 58));
+      caption = t("moveOver.downloadingPercent", { percent: Math.round(fraction * 100) });
+    } else {
+      indeterminate = true;
+      caption = t("moveOver.downloading");
+    }
+  } else if (isMoving) {
+    indeterminate = true;
+    caption = t("moveOver.moving");
+  } else if (isOpening) {
+    barState = "done";
+    barPercent = 100;
+    caption = t("moveOver.opening");
+  } else if (migrationResult) {
+    caption = readySummary(migrationResult.report);
+  }
+
+  const title = isUnsupported
+    ? t("moveOver.title")
+    : hasInstallFailure || hasMigrationErrors
+      ? t("moveOver.titlePaused")
+      : isReadyToOpen || isOpening
+        ? t("moveOver.titleReady")
+        : t("moveOver.titleUpgrading");
+
+  const showBackup = !isBusy && !isUnsupported;
+  const archivePath = migrationResult?.report?.archivePath;
+  const activeTip = TIP_KEYS[tipIndex]!;
 
   return (
-    <Dialog
-      open={open}
-      onClose={defer}
-      size="sm"
-      title={t("moveOver.title")}
-      description={state.status === "unsupported" ? t("moveOver.linux") : t("moveOver.description")}
-      footer={
-        <>
-          <Button variant="ghost" onClick={defer}>
-            {t("moveOver.later")}
-          </Button>
-          {state.status === "failed" ? (
-            <Button variant="secondary" onClick={website}>
-              {t("moveOver.website")}
-            </Button>
-          ) : null}
-          {migrationResult && migrationResult.failed.length > 0 ? (
-            <Button
-              variant="secondary"
-              onClick={() => void runPipeline("migrate", state.status === "installed" ? state.omgPath : undefined)}
-            >
-              {t("moveOver.retry")}
-            </Button>
-          ) : null}
-          {primary}
-        </>
-      }
-    >
-      {hasBody ? (
-        <>
-          {state.status === "failed" ? <Alert tone="danger" title={t("moveOver.failed", { message: state.message })} /> : null}
-          {migrationResult && migrationResult.failed.length > 0 ? (
+    <div className="move-over-screen" role="dialog" aria-modal="true" aria-labelledby="move-over-title" data-lang={uiLang}>
+      <header className="move-over-topbar">
+        <WindowDragRegion />
+        <div className="move-over-lang">
+          <SegmentedControl<UiLanguage>
+            size="sm"
+            label={t("moveOver.languageLabel")}
+            value={uiLang}
+            onChange={handleLanguage}
+            options={[
+              { value: "en", label: "English" },
+              { value: "zh-CN", label: "中文" },
+            ]}
+          />
+        </div>
+      </header>
+
+      <main className="move-over-stage">
+        <div className="move-over-logo">
+          <BrandLogo size={56} />
+        </div>
+
+        <div className="move-over-heading">
+          <h1 id="move-over-title" className="move-over-title">
+            {title}
+          </h1>
+          <p className="move-over-caption">{caption}</p>
+        </div>
+
+        {isBusy ? (
+          <div
+            className="move-over-track"
+            role="progressbar"
+            aria-label={t("moveOver.progressLabel")}
+            aria-valuenow={indeterminate ? undefined : barPercent}
+            aria-valuemin={0}
+            aria-valuemax={100}
+          >
+            <div
+              className="move-over-bar"
+              data-state={barState}
+              data-indeterminate={indeterminate ? "true" : "false"}
+              style={indeterminate ? undefined : { width: `${barPercent}%` }}
+            />
+          </div>
+        ) : null}
+
+        {hasMigrationErrors ? (
+          <div className="move-over-error">
             <Alert tone="danger" title={t("moveOver.leftBehind")}>
               <ul className="move-over-left">
-                {migrationResult.failed.map((line, index) => (
-                  <li key={`${index}-${line}`}>{line}</li>
+                {migrationResult!.failed.map((line, index) => (
+                  <li key={`${index}:${line}`}>{line}</li>
                 ))}
               </ul>
             </Alert>
-          ) : null}
-          {migrationResult?.archivePath ? (
-            <Alert tone="info" title={t("moveOver.archiveSaved")}>
-              {migrationResult.archivePath}
-            </Alert>
-          ) : null}
-          {backupResult ? (
-            "error" in backupResult ? (
-              <Alert tone="danger" title={t("moveOver.backupFailed", { message: backupResult.error })} />
+          </div>
+        ) : null}
+
+        {!isBusy ? (
+          <div className="move-over-actions">
+            {isUnsupported ? (
+              <Button variant="primary" size="md" onClick={website}>
+                {t("moveOver.website")}
+              </Button>
+            ) : migrationResult ? (
+              <>
+                {hasMigrationErrors ? (
+                  <Button variant="secondary" size="md" onClick={handleRetry}>
+                    {t("moveOver.retry")}
+                  </Button>
+                ) : null}
+                <Button variant="primary" size="md" onClick={() => void handleOpen()}>
+                  {t("moveOver.open")}
+                </Button>
+              </>
+            ) : hasInstallFailure ? (
+              <Button variant="primary" size="md" onClick={handleRetry}>
+                {t("moveOver.retry")}
+              </Button>
             ) : (
-              <Alert tone="success" title={t("moveOver.backupSaved")}>
-                {backupResult.path}
-              </Alert>
-            )
+              <Button variant="primary" size="md" onClick={handleRetry}>
+                {state.status === "installed" ? t("moveOver.open") : t("moveOver.install")}
+              </Button>
+            )}
+          </div>
+        ) : null}
+
+        {archivePath ? (
+          <p className="move-over-footnote" title={archivePath}>
+            {t("moveOver.archiveFootnote")} <code>{shortPath(archivePath)}</code>
+          </p>
+        ) : null}
+
+        {backup && backup !== "exporting" && "path" in backup ? (
+          <p className="move-over-footnote" data-tone="success" title={backup.path}>
+            {t("moveOver.backupFootnote")} <code>{shortPath(backup.path)}</code>
+          </p>
+        ) : null}
+
+        {backup && backup !== "exporting" && "error" in backup ? (
+          <div className="move-over-error">
+            <Alert tone="danger" title={t("moveOver.backupFailed", { message: backup.error })} />
+          </div>
+        ) : null}
+      </main>
+
+      {isBusy ? (
+        <p className="move-over-tip" key={`${uiLang}:${activeTip}`} aria-live="polite">
+          {t(`moveOver.tips.${activeTip}`)}
+        </p>
+      ) : null}
+
+      {!isUnsupported ? (
+        <footer className="move-over-footer">
+          {showBackup ? (
+            <>
+              <Button
+                variant="ghost"
+                size="sm"
+                disabled={backup === "exporting"}
+                icon={backup === "exporting" ? <Spinner size="sm" /> : undefined}
+                onClick={() => void handleBackup()}
+              >
+                {t(backup === "exporting" ? "moveOver.exportingBackup" : "moveOver.exportBackup")}
+              </Button>
+              <span className="move-over-dot" aria-hidden="true">
+                ·
+              </span>
+            </>
           ) : null}
-          {!busy ? (
-            <Button
-              variant="ghost"
-              size="sm"
-              disabled={backup === "exporting"}
-              icon={backup === "exporting" ? <Spinner size="sm" /> : undefined}
-              style={{ alignSelf: "flex-start" }}
-              onClick={() => void handleExportBackup()}
-            >
-              {t(backup === "exporting" ? "moveOver.exportingBackup" : "moveOver.exportBackup")}
-            </Button>
-          ) : null}
-        </>
-      ) : undefined}
-    </Dialog>
+          <Button variant="ghost" size="sm" onClick={website}>
+            {t("moveOver.manualDownload")}
+          </Button>
+        </footer>
+      ) : null}
+    </div>
   );
 }

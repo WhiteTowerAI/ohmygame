@@ -2,7 +2,7 @@
 export type MoveOverState =
   | { status: "unsupported" }
   | { status: "ready" }
-  | { status: "installing"; phase?: "downloading" | "verifying" | "installing" }
+  | { status: "installing"; phase?: "downloading" | "verifying" | "installing"; receivedBytes?: number; totalBytes?: number }
   | { status: "installed"; appPath: string; omgPath: string; staged?: boolean }
   | { status: "failed"; message: string };
 

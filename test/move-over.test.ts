@@ -468,6 +468,15 @@ describe("direct download, failover, staging, NSIS & macOS atomic swap", () => {
     expect(requestedUrls.some((u) => u.startsWith("https://r2.example.test/"))).toBe(true);
     expect(requestedUrls.some((u) => u.startsWith("https://gh.example.test/"))).toBe(true);
     expect(states.some((s) => s.status === "installing" && s.phase === "downloading")).toBe(true);
+    expect(
+      states.some(
+        (s) =>
+          s.status === "installing" &&
+          s.phase === "downloading" &&
+          s.receivedBytes === archiveBytes.byteLength &&
+          s.totalBytes === archiveBytes.byteLength,
+      ),
+    ).toBe(true);
     expect(states.some((s) => s.status === "installing" && s.phase === "verifying")).toBe(true);
     expect(states.some((s) => s.status === "installing" && s.phase === "installing")).toBe(true);
 

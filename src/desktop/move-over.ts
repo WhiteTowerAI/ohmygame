@@ -196,7 +196,8 @@ export class MoveOver {
     private readonly env: NodeJS.ProcessEnv = process.env,
     options: MoveOverDesktopOptions = {},
   ) {
-    this.#mirrors = options.mirrors ?? DEFAULT_MIRRORS;
+    const overrideMirror = this.env.OMG_DOWNLOAD_URL?.trim();
+    this.#mirrors = options.mirrors ?? (overrideMirror ? [overrideMirror] : DEFAULT_MIRRORS);
     this.#arch = options.arch ?? process.arch;
     this.#fetcher = options.fetcher ?? defaultFetcher;
     this.#run = options.run ?? run;
@@ -384,7 +385,14 @@ export class MoveOver {
         const artifactName = artifactNameFor(version);
         artifactPath = path.join(workDir, artifactName);
         await rm(artifactPath, { force: true });
-        await downloadToFile(this.#fetcher, `${base}/${artifactName}`, artifactPath);
+        await downloadToFile(this.#fetcher, `${base}/${artifactName}`, artifactPath, (receivedBytes, totalBytes) => {
+          this.#set({
+            status: "installing",
+            phase: "downloading",
+            receivedBytes,
+            ...(totalBytes !== undefined ? { totalBytes } : {}),
+          });
+        });
 
         const shaUrl = `${base}/${artifactName}.sha256`;
         const shaRes = await this.#fetcher(shaUrl);
@@ -446,9 +454,16 @@ function parseSha256(text: string): string | undefined {
   return token && /^[0-9a-f]{64}$/.test(token) ? token : undefined;
 }
 
-async function downloadToFile(fetcher: typeof fetch, url: string, destPath: string): Promise<void> {
+async function downloadToFile(
+  fetcher: typeof fetch,
+  url: string,
+  destPath: string,
+  onProgress?: (receivedBytes: number, totalBytes?: number) => void,
+): Promise<void> {
   const response = await fetcher(url);
   if (!response.ok) throw new Error(`HTTP ${response.status} fetching ${url}`);
+  const headerLength = Number(response.headers.get("content-length"));
+  const totalBytes = Number.isFinite(headerLength) && headerLength > 0 ? headerLength : undefined;
   if (response.body) {
     const output = createWriteStream(destPath);
     let writeError: Error | undefined;
@@ -456,28 +471,40 @@ async function downloadToFile(fetcher: typeof fetch, url: string, destPath: stri
       writeError = error;
     });
     const reader = response.body.getReader();
+    let receivedBytes = 0;
+    let lastEmit = 0;
+    onProgress?.(0, totalBytes);
     try {
       while (true) {
         if (writeError) throw writeError;
         const { done, value } = await reader.read();
         if (done) break;
         if (writeError) throw writeError;
-        if (value && value.byteLength > 0 && !output.write(value)) {
-          await new Promise<void>((resolve, reject) => {
-            const onDrain = () => {
-              output.off("error", onError);
-              resolve();
-            };
-            const onError = (error: Error) => {
-              output.off("drain", onDrain);
-              reject(error);
-            };
-            output.once("drain", onDrain);
-            output.once("error", onError);
-          });
+        if (value && value.byteLength > 0) {
+          receivedBytes += value.byteLength;
+          const now = Date.now();
+          if (onProgress && now - lastEmit >= 120) {
+            lastEmit = now;
+            onProgress(receivedBytes, totalBytes);
+          }
+          if (!output.write(value)) {
+            await new Promise<void>((resolve, reject) => {
+              const onDrain = () => {
+                output.off("error", onError);
+                resolve();
+              };
+              const onError = (error: Error) => {
+                output.off("drain", onDrain);
+                reject(error);
+              };
+              output.once("drain", onDrain);
+              output.once("error", onError);
+            });
+          }
         }
       }
       if (writeError) throw writeError;
+      onProgress?.(receivedBytes, totalBytes ?? receivedBytes);
       await new Promise<void>((resolve, reject) => {
         output.once("error", reject);
         output.end(resolve);
@@ -490,6 +517,7 @@ async function downloadToFile(fetcher: typeof fetch, url: string, destPath: stri
     return;
   }
   const data = Buffer.from(await response.arrayBuffer());
+  onProgress?.(data.byteLength, totalBytes ?? data.byteLength);
   await writeFile(destPath, data);
 }
 
