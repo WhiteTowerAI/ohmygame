@@ -3261,7 +3261,10 @@ try {
     await page.click("[role=option]:has-text('Home')");
     await page.click("[role=radiogroup][aria-label='Send messages with'] [role=radio]:has-text('Enter') >> nth=0");
     await page.click(".settings-row:has-text('Project location') button:has-text('Clear')");
-    await page.waitForSelector(".settings-row:has-text('Beside the newest project')");
+    await page.waitForFunction(`(() => {
+      const text = document.querySelector(".settings-row .settings-folder-path")?.textContent ?? "";
+      return text.length > 0 && text !== ${JSON.stringify(made)};
+    })()`);
     step("Settings → General: Open to the last project and ⌘/Ctrl+Enter to send, kept in the browser; Project location is projects.folder, where a new project is offered; Keep the computer awake turns off and on; automatic file history clearing asks before it starts (light, dark, phone)");
   }
 

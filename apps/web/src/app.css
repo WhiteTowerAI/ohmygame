@@ -1472,6 +1472,21 @@ button.project-skill-row.project-skill-open {
   font-size: var(--text-sm);
 }
 
+.settings-folder-path {
+  display: inline-block;
+  max-width: 240px;
+  overflow: hidden;
+  color: var(--color-text-secondary);
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.settings-row:has(.settings-key) .settings-folder-path {
+  display: none;
+}
+
 /* Settings' sections are links here (each has its address). */
 a.settings-nav-item {
   text-decoration: none;
@@ -1540,8 +1555,12 @@ a.settings-nav-item {
   }
 
   /* A key or a folder takes the row's width under its name. */
-  .settings-row:has(.settings-key, .settings-key-state) .settings-row-text {
+  .settings-row:has(.settings-key, .settings-key-state, .settings-folder-path) .settings-row-text {
     flex-basis: 100%;
+  }
+
+  .settings-folder-path {
+    max-width: 100%;
   }
 
   .settings-row:has(.settings-key) .settings-row-control {
