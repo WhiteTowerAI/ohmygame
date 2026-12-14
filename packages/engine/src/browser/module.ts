@@ -18,9 +18,12 @@ import { launchProfile, withTimeout } from "../preview/browser.ts";
 import { findProject, writeInside } from "../project/paths.ts";
 
 const VIEWPORT = { width: 1280, height: 800 };
+const DPR = 2;
 const IDLE_MS = 10 * 60_000;
-const FPS = 10;
-const QUALITY = 70;
+const FPS = 20;
+const QUALITY = 88;
+const MAX_FRAME_WIDTH = 3840;
+const MAX_FRAME_HEIGHT = 2160;
 /** Longer snapshots are cut: a page's whole text would fill an agent's context. */
 const MAX_SNAPSHOT = 24_000;
 const LOAD_MS = 8_000;
@@ -49,6 +52,15 @@ export interface BrowserState {
   url?: string;
   title?: string;
   canGoBack?: boolean;
+  viewport?: { width: number; height: number };
+}
+
+function frameSizeFor(viewport: { width: number; height: number }): { width: number; height: number } {
+  const scale = Math.min(DPR, MAX_FRAME_WIDTH / viewport.width, MAX_FRAME_HEIGHT / viewport.height);
+  return {
+    width: Math.max(2, Math.round(viewport.width * scale)),
+    height: Math.max(2, Math.round(viewport.height * scale)),
+  };
 }
 
 /** A URL from what was typed: a web address as it is, an address without its scheme, else a search for the words. */
@@ -79,7 +91,7 @@ class SharedBrowser {
 
   #open(): Promise<BrowserContext> {
     if (this.#context) return this.#context;
-    const opening: Promise<BrowserContext> = this.#closing.then(() => launchProfile(this.#profile, VIEWPORT)).then(
+    const opening: Promise<BrowserContext> = this.#closing.then(() => launchProfile(this.#profile, VIEWPORT, DPR)).then(
       (context) => {
         context.on("close", () => {
           // Only this run's: a browser opened again since has its own tabs.
@@ -214,7 +226,7 @@ class SharedBrowser {
     const page = this.page(tab);
     const title = await page.title().catch(() => "");
     const history = await page.evaluate<number>("history.length").catch(() => 1);
-    return { open: true, url: page.url(), title, canGoBack: history > 1 || tab.pages.length > 1 };
+    return { open: true, url: page.url(), title, canGoBack: history > 1 || tab.pages.length > 1, viewport: tab.viewport };
   }
 
   #tell(project: string): void {
@@ -277,36 +289,50 @@ class SharedBrowser {
       if (tab.streamed) await tab.streamed.screencast.stop().catch(() => {});
       tab.streamed = undefined;
       if (!wanted || wanted.isClosed()) return;
-      await wanted.screencast
+      const pushFrame = (data: Buffer) => {
+        tab.frame = data;
+        let dropped = false;
+        for (const viewer of tab.viewers) {
+          if (!send(viewer, data)) {
+            tab.viewers.delete(viewer);
+            dropped = true;
+          }
+        }
+        if (dropped && !tab.viewers.size) this.#sync(tab);
+      };
+      let received = false;
+      const started = await wanted.screencast
         .start({
           fps: FPS,
           quality: QUALITY,
-          // Frames at the page's own size, so the panel maps a click to where it was aimed.
-          size: tab.viewport,
+          // Retina physical pixels, keeping the viewport's aspect ratio; the panel maps clicks via state.viewport.
+          size: frameSizeFor(tab.viewport),
           onFrame: ({ data }) => {
-            tab.frame = data;
-            let dropped = false;
-            for (const viewer of tab.viewers) {
-              if (!send(viewer, data)) {
-                tab.viewers.delete(viewer);
-                dropped = true;
-              }
-            }
-            if (dropped && !tab.viewers.size) this.#sync(tab);
+            received = true;
+            pushFrame(data);
           },
         })
         .then(
-          () => (tab.streamed = wanted),
-          () => {},
+          () => true,
+          () => false,
         );
+      if (!started) return;
+      tab.streamed = wanted;
+      // Static pages may not composite a new screencast frame after a resize; push one fresh frame immediately.
+      if (again && !received && tab.viewers.size && !wanted.isClosed()) {
+        const shot = await wanted.screenshot({ type: "jpeg", quality: QUALITY, timeout: 3_000 }).catch(() => undefined);
+        if (shot && !received && tab.streamed === wanted) pushFrame(shot);
+      }
     });
   }
 
   /** The panel's size: the tab's pages show at it. */
-  async resize(tab: Tab, width: number, height: number): Promise<void> {
+  async resize(project: string, tab: Tab, width: number, height: number): Promise<void> {
     if (tab.viewport.width === width && tab.viewport.height === height) return;
     tab.viewport = { width, height };
+    tab.frame = undefined;
     await Promise.all(tab.pages.map((page) => page.setViewportSize(tab.viewport).catch(() => {})));
+    this.#tell(project);
     this.#sync(tab, true);
   }
 
@@ -419,9 +445,14 @@ export function browserModule(): EngineModule {
         risk: "read",
         scope: "project",
         positional: ["url"],
-        input: Type.Object({ url: Type.String({ minLength: 1, maxLength: 4000, description: "A web address, or words to search for" }) }),
+        input: Type.Object({
+          url: Type.String({ minLength: 1, maxLength: 4000, description: "A web address, or words to search for" }),
+          width: Type.Optional(Type.Integer({ minimum: 200, maximum: 3840, description: "Initial viewport width in CSS pixels" })),
+          height: Type.Optional(Type.Integer({ minimum: 150, maximum: 2160, description: "Initial viewport height in CSS pixels" })),
+        }),
         async run(input, call) {
-          const { page } = await tabFor(call);
+          const { project, tab, page } = await tabFor(call);
+          if (input.width && input.height) await browser.resize(project, tab, input.width, input.height);
           await page.goto(addressOf(input.url), { waitUntil: "domcontentloaded", timeout: 30_000 }).catch((cause: unknown) => {
             throw new EngineError("unavailable", `Couldn't open ${input.url}: ${cause instanceof Error ? cause.message.split("\n")[0] : String(cause)}`);
           });
@@ -525,11 +556,12 @@ export function browserModule(): EngineModule {
           height: Type.Optional(Type.Integer({ minimum: 150, maximum: 2160 })),
         }),
         async run(input, call) {
-          const tab = await browser.tab(await projectOf(call), false);
+          const project = await projectOf(call);
+          const tab = await browser.tab(project, false);
           if (!tab) return { text: "No page is open." };
           if (input.type === "resize") {
             if (!input.width || !input.height) throw new EngineError("invalid_input", "resize needs width and height.");
-            await withTimeout(browser.resize(tab, input.width, input.height), INPUT_MS, "browser resize").catch((cause: unknown) => {
+            await withTimeout(browser.resize(project, tab, input.width, input.height), INPUT_MS, "browser resize").catch((cause: unknown) => {
               throw new EngineError("unavailable", cause instanceof Error ? cause.message : String(cause));
             });
             return { text: `The page shows at ${input.width}×${input.height}.` };

@@ -90,14 +90,21 @@ export function BrowserPanel({ root, client }: { root: string; client: EngineCli
     const element = view.current;
     if (!element) return;
     let timer: ReturnType<typeof setTimeout> | undefined;
+    let measured = false;
+    const apply = (width: number, height: number) => {
+      measured = true;
+      setSize((current) => (current?.width === width && current.height === height ? current : { width, height }));
+    };
     const sizes = new ResizeObserver(([entry]) => {
-      const width = Math.round(entry!.contentRect.width);
-      const height = Math.round(entry!.contentRect.height);
+      const width = Math.min(3840, Math.round(entry!.contentRect.width));
+      const height = Math.min(2160, Math.round(entry!.contentRect.height));
       clearTimeout(timer);
-      if (width < 200 || height < 150) return setSize(undefined);
-      timer = setTimeout(() => {
-        setSize((current) => (current?.width === width && current.height === height ? current : { width, height }));
-      }, 150);
+      if (width < 200 || height < 150) {
+        measured = false;
+        return setSize(undefined);
+      }
+      if (!measured) return apply(width, height);
+      timer = setTimeout(() => apply(width, height), 80);
     });
     sizes.observe(element);
     return () => {
@@ -115,7 +122,7 @@ export function BrowserPanel({ root, client }: { root: string; client: EngineCli
     setOpening(true);
     setEditing(false);
     try {
-      await client.run("browser_open", { url: typed.trim() });
+      await client.run("browser_open", { url: typed.trim(), ...(size ? { width: size.width, height: size.height } : {}) });
     } catch (cause) {
       toast({ title: t("browser.openFailed"), description: cause instanceof Error ? cause.message : String(cause), tone: "danger" });
     } finally {
@@ -124,15 +131,21 @@ export function BrowserPanel({ root, client }: { root: string; client: EngineCli
   };
 
   /**
-   * Where on the page a pointer is, in its CSS pixels. Frames come at the page's own size, whoever sized it last (this
-   * panel, or the same project's panel on a phone), and show here to fit.
+   * Where on the page a pointer is, in its CSS pixels. Frames arrive at Retina (2x) resolution for the tab's current
+   * viewport (`state.viewport`) and fit inside the panel via `object-fit: contain`.
    */
   const pointAt = (event: { clientX: number; clientY: number }) => {
     const image = frame.current;
     const box = image?.getBoundingClientRect();
     if (!image || !box || !image.naturalWidth) return { x: 0, y: 0 };
-    const scale = Math.min(box.width / image.naturalWidth, box.height / image.naturalHeight);
-    return { x: Math.round((event.clientX - box.left) / scale), y: Math.round((event.clientY - box.top) / scale) };
+    const pageW = state.viewport?.width ?? image.naturalWidth;
+    const pageH = state.viewport?.height ?? image.naturalHeight;
+    const scale = Math.min(box.width / pageW, box.height / pageH);
+    if (!scale) return { x: 0, y: 0 };
+    return {
+      x: Math.min(pageW, Math.max(0, Math.round((event.clientX - box.left) / scale))),
+      y: Math.min(pageH, Math.max(0, Math.round((event.clientY - box.top) / scale))),
+    };
   };
   const button = (event: PointerEvent) => (event.button === 2 ? "right" : event.button === 1 ? "middle" : "left");
   const moved = useRef(0);
