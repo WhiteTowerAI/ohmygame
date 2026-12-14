@@ -44,6 +44,13 @@ function checkTitle(name: string): string {
 const MARKS = { ok: CircleCheck, warn: TriangleAlert, fail: CircleX };
 const SEVERITY: Record<Check["status"], number> = { fail: 0, warn: 1, ok: 2 };
 
+export interface ProgramCandidate {
+  value: string;
+  path: string;
+  source: "path" | "desktop";
+  version?: string;
+}
+
 export interface AgentRow {
   name: string;
   title: string;
@@ -62,6 +69,7 @@ export interface AgentRow {
   program?: string | null;
   programSet?: string | null;
   programFixed?: boolean;
+  programCandidates?: ProgramCandidate[];
   identifyAsOhMyGame?: boolean;
 }
 
@@ -261,7 +269,9 @@ function AgentPage({ agent, agents, limits, state }: { agent: AgentRow; agents: 
     }
   };
   // A program set in Settings may not be on the PATH: sign in with it.
-  const signIn = agent.programSet ? agent.install?.signIn.replace(/^\S+/, agent.programSet) : agent.install?.signIn;
+  const signInTarget = agent.programSet ? (agent.program ?? (agent.programSet === "desktop" ? undefined : agent.programSet)) : undefined;
+  const quotedTarget = signInTarget && /\s/.test(signInTarget) ? `"${signInTarget}"` : signInTarget;
+  const signIn = quotedTarget ? agent.install?.signIn.replace(/^\S+/, quotedTarget) : agent.install?.signIn;
   const hasOptions = agent.identifyAsOhMyGame !== undefined || agent.program !== undefined;
   return (
     <div className="settings-agent-detail">
@@ -318,7 +328,7 @@ function AgentPage({ agent, agents, limits, state }: { agent: AgentRow; agents: 
           <AgentUsageRows limits={limits} agent={agent.name} />
         </Group>
       ) : null}
-      {agent.installed && agent.needs !== "signIn" && agent.needs !== "key" ? <AgentModels agent={agent.name} /> : null}
+      {agent.installed && agent.needs !== "signIn" && agent.needs !== "key" ? <AgentModels key={`${agent.name}:${agent.program ?? ""}`} agent={agent.name} /> : null}
       {hasOptions ? (
         <Group title={t("settings.agentOptions")}>
           {agent.identifyAsOhMyGame !== undefined ? (
@@ -332,10 +342,8 @@ function AgentPage({ agent, agents, limits, state }: { agent: AgentRow; agents: 
               description={agent.programFixed ? t("settings.agentProgramEnv", { name: `OMG_${agent.name.toUpperCase().replaceAll("-", "_")}` }) : (agent.program ?? t("settings.agentNotFound"))}
             >
               {isLocal() && !agent.programFixed ? (
-                <TextControl
-                  label={t("settings.agentProgram")}
-                  placeholder={`/usr/local/bin/${agent.name}`}
-                  value={agent.programSet ?? undefined}
+                <ProgramControl
+                  agent={agent}
                   onChange={(next) => run(() => engine.run("chat_program", next ? { agent: agent.name, path: next } : { agent: agent.name }, { yes: true }))}
                 />
               ) : null}
@@ -344,6 +352,85 @@ function AgentPage({ agent, agents, limits, state }: { agent: AgentRow; agents: 
         </Group>
       ) : null}
     </div>
+  );
+}
+
+const CUSTOM_PROGRAM = "__custom__";
+
+/** Labels a discovered candidate by its source and version (e.g. "Desktop app · v0.177.1"). */
+function candidateLabel(candidate: ProgramCandidate): string {
+  const source = candidate.source === "desktop" ? t("settings.agentProgramDesktop") : t("settings.agentProgramCli");
+  const version = shortVersion(candidate.version);
+  return version ? `${source} · ${version}` : source;
+}
+
+/** Program selector when multiple installations are discovered, or a plain path control otherwise. */
+function ProgramControl({ agent, onChange }: { agent: AgentRow; onChange: (next: string) => Promise<void> }) {
+  const candidates = agent.programCandidates;
+  const [editingCustom, setEditingCustom] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const placeholder = `/usr/local/bin/${agent.name}`;
+
+  if (!candidates || candidates.length < 2) {
+    return <TextControl label={t("settings.agentProgram")} placeholder={placeholder} value={agent.programSet ?? undefined} onChange={onChange} />;
+  }
+
+  const matched = agent.programSet
+    ? candidates.find((candidate) => candidate.value === agent.programSet || (candidate.source === "path" && agent.program && candidate.path === agent.program))
+    : undefined;
+  const isCustom = Boolean(agent.programSet && !matched);
+
+  const commit = async (next: string) => {
+    setBusy(true);
+    try {
+      await onChange(next);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  if (editingCustom) {
+    return (
+      <TextControl
+        label={t("settings.agentProgram")}
+        placeholder={placeholder}
+        value={isCustom ? (agent.programSet ?? undefined) : undefined}
+        startEditing
+        onDone={() => setEditingCustom(false)}
+        onChange={commit}
+      />
+    );
+  }
+
+  const selected = !agent.programSet ? "" : matched ? matched.value : CUSTOM_PROGRAM;
+  const options = [
+    { value: "", label: t("settings.agentProgramAuto"), description: candidateLabel(candidates[0]!) },
+    ...candidates.map((candidate) => ({ value: candidate.value, label: candidateLabel(candidate), description: candidate.path })),
+    { value: CUSTOM_PROGRAM, label: t("settings.agentProgramCustom"), ...(isCustom && agent.programSet ? { description: agent.programSet } : {}) },
+  ];
+
+  return (
+    <>
+      <Select
+        size="sm"
+        label={t("settings.agentProgram")}
+        disabled={busy}
+        value={selected}
+        options={options}
+        onChange={(next) => {
+          if (next === CUSTOM_PROGRAM) {
+            setEditingCustom(true);
+            return;
+          }
+          if (next !== selected) void commit(next);
+        }}
+      />
+      {isCustom ? (
+        <Button size="sm" variant="ghost" disabled={busy} onClick={() => setEditingCustom(true)}>
+          {t("settings.change")}
+        </Button>
+      ) : null}
+    </>
   );
 }
 

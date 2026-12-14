@@ -283,9 +283,31 @@ export function KeyControl({ label, set, local, onSave }: { label: string; set: 
  * A setting typed in its row (the app's folder, the proxy), then saved; cleared to stop using it. `prefill` off starts
  * the field empty: the proxy's value comes with its password hidden, and saving that would lose the password.
  */
-export function TextControl({ label, placeholder, value, prefill = true, secret = false, onChange }: { label: string; placeholder: string; value?: string; prefill?: boolean; secret?: boolean; onChange: (next: string) => Promise<void> }) {
-  const [editing, setEditing] = useState(false);
-  const [typed, setTyped] = useState("");
+export function TextControl({
+  label,
+  placeholder,
+  value,
+  prefill = true,
+  secret = false,
+  startEditing = false,
+  onDone,
+  onChange,
+}: {
+  label: string;
+  placeholder: string;
+  value?: string;
+  prefill?: boolean;
+  secret?: boolean;
+  startEditing?: boolean;
+  onDone?: () => void;
+  onChange: (next: string) => Promise<void>;
+}) {
+  const [editing, setEditing] = useState(startEditing);
+  const [typed, setTyped] = useState(startEditing && prefill ? (value ?? "") : "");
+  const close = () => {
+    setEditing(false);
+    onDone?.();
+  };
   if (!editing)
     return (
       <>
@@ -304,14 +326,14 @@ export function TextControl({ label, placeholder, value, prefill = true, secret 
       className="settings-key"
       onSubmit={(event) => {
         event.preventDefault();
-        void onChange(typed.trim()).then(() => setEditing(false));
+        void onChange(typed.trim()).then(close);
       }}
     >
       <Input size="sm" aria-label={label} type={secret ? "password" : undefined} autoComplete={secret ? "off" : undefined} value={typed} onChange={(event) => setTyped(event.target.value)} placeholder={placeholder} spellCheck={false} autoFocus />
       <Button size="sm" type="submit" disabled={!typed.trim()}>
         {t("plugins.save")}
       </Button>
-      <Button size="sm" variant="ghost" onClick={() => setEditing(false)}>
+      <Button size="sm" variant="ghost" onClick={close}>
         {t("common.cancel")}
       </Button>
     </form>

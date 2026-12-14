@@ -19,7 +19,8 @@ import { Secret } from "../packages/engine/src/core/secrets.ts";
 import { ENGINE_VERSION } from "../packages/engine/src/core/version.ts";
 import { editedSince } from "../packages/engine/src/core/watch.ts";
 import { unzip } from "../packages/engine/src/core/zip.ts";
-import { findProgram, versionedSubdirs } from "../packages/engine/src/chat/driver.ts";
+import { claudePrograms } from "../packages/engine/src/chat/claude.ts";
+import { DESKTOP_PROGRAM, findProgram, findPrograms, versionedSubdirs } from "../packages/engine/src/chat/driver.ts";
 import { Config } from "../packages/engine/src/core/config.ts";
 import { McpOAuth, probeMcpServer } from "../packages/engine/src/mcp/probe.ts";
 import { WebSearch } from "../packages/engine/src/search/module.ts";
@@ -451,6 +452,25 @@ describe("program lookup", () => {
     mkdirSync(pathClaudeDir, { recursive: true });
     writeFileSync(path.join(pathClaudeDir, "claude.cmd"), "");
     expect(claudePath({ ...winEnv, Path: pathClaudeDir }, "win32")).toBe(path.join(pathClaudeDir, "claude.cmd"));
+
+    // Multi-candidate discovery lists distinct PATH and desktop-bundled installs; "desktop" resolves desktop directly and follows updates.
+    const dupPath = `${pathClaudeDir};${pathClaudeDir.toUpperCase()}`;
+    expect(claudePrograms({ ...winEnv, Path: dupPath }, "win32")).toEqual([
+      { value: path.join(pathClaudeDir, "claude.cmd"), path: path.join(pathClaudeDir, "claude.cmd"), source: "path" },
+      { value: DESKTOP_PROGRAM, path: path.join(claudeVersions, "2.1.10", "claude.exe"), source: "desktop" },
+    ]);
+    expect(findProgram("claude", DESKTOP_PROGRAM, () => versionedSubdirs(claudeVersions), { ...winEnv, Path: pathClaudeDir }, "win32")).toBe(
+      path.join(claudeVersions, "2.1.10", "claude.exe"),
+    );
+    mkdirSync(path.join(claudeVersions, "2.1.12"), { recursive: true });
+    writeFileSync(path.join(claudeVersions, "2.1.12", "claude.exe"), "");
+    expect(findProgram("claude", DESKTOP_PROGRAM, () => versionedSubdirs(claudeVersions), { ...winEnv, Path: pathClaudeDir }, "win32")).toBe(
+      path.join(claudeVersions, "2.1.12", "claude.exe"),
+    );
+    expect(findPrograms("claude", () => versionedSubdirs(claudeVersions), { ...winEnv, Path: pathClaudeDir }, "win32")).toEqual([
+      { value: path.join(pathClaudeDir, "claude.cmd"), path: path.join(pathClaudeDir, "claude.cmd"), source: "path" },
+      { value: DESKTOP_PROGRAM, path: path.join(claudeVersions, "2.1.12", "claude.exe"), source: "desktop" },
+    ]);
 
     // Explicit PATH beats bundled Codex.app on macOS; without PATH/system copies, ~/Applications/Codex.app is found.
     const macHome = path.join(home, "mac-home");

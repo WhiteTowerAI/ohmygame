@@ -285,6 +285,36 @@ fn saved_agent_program(omg_home: &Path, id: &str) -> Option<PathBuf> {
     (!path.is_empty()).then(|| PathBuf::from(path))
 }
 
+/// Desktop-app-bundled CLI folders for `id` (evaluated lazily, or directly when `programs.json`/`OMG_<AGENT>` is `"desktop"`).
+fn desktop_agent_dirs(id: &str, user_home: &Path) -> Vec<PathBuf> {
+    let mut bundled = Vec::new();
+    if id == "claude" {
+        #[cfg(target_os = "macos")]
+        bundled.extend(versioned_subdirs(&user_home.join("Library/Application Support/Claude/claude-code")));
+        #[cfg(windows)]
+        if let Some(roaming) = env::var_os("APPDATA").filter(|value| !value.is_empty()) {
+            bundled.extend(versioned_subdirs(&PathBuf::from(roaming).join("Claude/claude-code")));
+        }
+    }
+    #[cfg(any(target_os = "macos", windows))]
+    if id == "codex" {
+        #[cfg(target_os = "macos")]
+        bundled.extend([PathBuf::from("/Applications/Codex.app/Contents/Resources"), user_home.join("Applications/Codex.app/Contents/Resources")]);
+        #[cfg(windows)]
+        bundled.extend(codex_store_dirs());
+    }
+    #[cfg(not(target_os = "macos"))]
+    let _ = user_home;
+    bundled
+}
+
+fn resolve_agent_override(chosen: &Path, name: &str, desktop: impl FnOnce() -> Vec<PathBuf>) -> Option<PathBuf> {
+    if chosen == Path::new("desktop") {
+        return desktop().into_iter().find_map(|folder| program_file(&folder.join(name)));
+    }
+    program_file(chosen)
+}
+
 /// Where an agent's program is (`findProgram` in the engine's chat/driver.ts):
 /// its `OMG_` setting, Settings (`programs.json`), the PATH, common installers, then bundled desktop apps.
 pub fn find_agent(agent: &str, user_home: &Path) -> Option<PathBuf> {
@@ -296,14 +326,17 @@ pub fn find_agent(agent: &str, user_home: &Path) -> Option<PathBuf> {
         _ => return None,
     };
     if let Some(chosen) = env::var_os(setting).filter(|value| !value.is_empty()) {
-        return program_file(Path::new(&chosen));
+        return resolve_agent_override(Path::new(&chosen), name, || desktop_agent_dirs(id, user_home));
     }
     if let Some(saved) = saved_agent_program(&home(), id) {
-        return program_file(&saved);
+        return resolve_agent_override(&saved, name, || desktop_agent_dirs(id, user_home));
     }
     let mut folders: Vec<PathBuf> = env::var_os("PATH").map(|path| env::split_paths(&path).collect()).unwrap_or_default();
+    folders.push(user_home.join(".local/bin"));
+    if id == "claude" {
+        folders.push(user_home.join(".claude/local"));
+    }
     folders.extend([
-        user_home.join(".local/bin"),
         user_home.join(".opencode/bin"),
         user_home.join(".bun/bin"),
         user_home.join(".volta/bin"),
@@ -329,24 +362,7 @@ pub fn find_agent(agent: &str, user_home: &Path) -> Option<PathBuf> {
     if let Some(found) = folders.into_iter().find_map(|folder| program_file(&folder.join(name))) {
         return Some(found);
     }
-    let mut bundled = Vec::new();
-    if id == "claude" {
-        bundled.push(user_home.join(".claude/local"));
-        #[cfg(target_os = "macos")]
-        bundled.extend(versioned_subdirs(&user_home.join("Library/Application Support/Claude/claude-code")));
-        #[cfg(windows)]
-        if let Some(roaming) = env::var_os("APPDATA").filter(|value| !value.is_empty()) {
-            bundled.extend(versioned_subdirs(&PathBuf::from(roaming).join("Claude/claude-code")));
-        }
-    }
-    #[cfg(any(target_os = "macos", windows))]
-    if id == "codex" {
-        #[cfg(target_os = "macos")]
-        bundled.extend([PathBuf::from("/Applications/Codex.app/Contents/Resources"), user_home.join("Applications/Codex.app/Contents/Resources")]);
-        #[cfg(windows)]
-        bundled.extend(codex_store_dirs());
-    }
-    bundled.into_iter().find_map(|folder| program_file(&folder.join(name)))
+    desktop_agent_dirs(id, user_home).into_iter().find_map(|folder| program_file(&folder.join(name)))
 }
 
 /// A file of the installed package (`bin/omg` + `lib/omg/...`, or a self-contained macOS `.app` bundle), found from
@@ -615,6 +631,26 @@ HKEY_CURRENT_USER\\...\\OpenAI.Codex_26.1210.100.0_x64__2p2nqsd0c76g0
         assert_eq!(saved_agent_program(&dir, "codex"), Some(PathBuf::from("/custom/codex")));
         assert_eq!(saved_agent_program(&dir, "claude"), None);
         assert_eq!(saved_agent_program(&dir, "opencode"), None);
+
+        // "desktop" resolves to the newest runnable desktop-bundled binary and follows newer versioned directories.
+        let exe_name = if cfg!(windows) { "claude.exe" } else { "claude" };
+        let v10 = root.join("2.1.10").join(exe_name);
+        fs::write(&v10, "").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&v10, fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        assert_eq!(resolve_agent_override(Path::new("desktop"), "claude", || versioned_subdirs(&root)), Some(v10));
+        let v12 = root.join("2.1.12").join(exe_name);
+        fs::create_dir_all(root.join("2.1.12")).unwrap();
+        fs::write(&v12, "").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&v12, fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        assert_eq!(resolve_agent_override(Path::new("desktop"), "claude", || versioned_subdirs(&root)), Some(v12));
         let _ = fs::remove_dir_all(&dir);
     }
 }

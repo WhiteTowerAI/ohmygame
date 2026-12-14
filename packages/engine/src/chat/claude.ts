@@ -12,7 +12,7 @@ import os from "node:os";
 import path from "node:path";
 import { stageSkills } from "../skills/library.ts";
 import type { ChatCommand, ChatModel, ChatPermissionMode, ChatStep, ChatUsage } from "@omg/protocol";
-import { type AgentDriver, type AgentLimit, AgentProcess, agentQuestions, type DriverSink, findProgram, homeDir, type StartOptions, type UserMessage, attachedNote, effortsOf, imageType, type AgentInstall, couldNotRun, isFound, programOutput, programVersion, runOnce, todoList, versionedSubdirs, withInstructions } from "./driver.ts";
+import { type AgentDriver, type AgentLimit, AgentProcess, agentQuestions, type DriverSink, findProgram, findPrograms, homeDir, type ProgramCandidate, type StartOptions, type UserMessage, attachedNote, effortsOf, imageType, type AgentInstall, couldNotRun, isFound, programOutput, programVersion, runOnce, todoList, versionedSubdirs, withInstructions } from "./driver.ts";
 import { commandPermissionKey, isOhMyGameMcpTool, mcpPermissionKey, parseMcpTool, pathPermissionKey } from "./permissions.ts";
 import { relativePath } from "../core/relative.ts";
 
@@ -29,25 +29,21 @@ export interface ClaudeOptions {
   command?: string[];
 }
 
+function claudeDesktopDirs(env: NodeJS.ProcessEnv, platform: NodeJS.Platform): readonly string[] {
+  const home = homeDir(env, platform);
+  const appData = platform === "win32" ? envValue(env, "APPDATA", platform) : undefined;
+  const desktopRoot = platform === "darwin" ? path.join(home, "Library/Application Support/Claude/claude-code") : appData ? path.join(appData, "Claude/claude-code") : "";
+  return desktopRoot ? versionedSubdirs(desktopRoot) : [];
+}
+
 /** Where Claude Code is: `OMG_CLAUDE`, the PATH, common installers, or Claude Desktop's bundled versions. */
 export function claudePath(env: NodeJS.ProcessEnv = process.env, platform: NodeJS.Platform = process.platform): string {
-  return findProgram(
-    "claude",
-    envValue(env, "OMG_CLAUDE", platform),
-    () => {
-      const home = homeDir(env, platform);
-      const appData = platform === "win32" ? envValue(env, "APPDATA", platform) : undefined;
-      const desktopRoot =
-        platform === "darwin"
-          ? path.join(home, "Library/Application Support/Claude/claude-code")
-          : appData
-            ? path.join(appData, "Claude/claude-code")
-            : "";
-      return [path.join(home, ".claude/local"), ...(desktopRoot ? versionedSubdirs(desktopRoot) : [])];
-    },
-    env,
-    platform,
-  );
+  return findProgram("claude", envValue(env, "OMG_CLAUDE", platform), () => claudeDesktopDirs(env, platform), env, platform);
+}
+
+/** All discovered Claude Code installations (PATH/standalone CLIs and Claude Desktop bundled versions). */
+export function claudePrograms(env: NodeJS.ProcessEnv = process.env, platform: NodeJS.Platform = process.platform): ProgramCandidate[] {
+  return findPrograms("claude", () => claudeDesktopDirs(env, platform), env, platform);
 }
 
 /** One line a person reads for a tool call, e.g. "Ran omg play" or "Edited game.js". */
@@ -377,8 +373,9 @@ export function claudeDriver(options: ClaudeOptions = {}): AgentDriver {
     install: CLAUDE_INSTALL,
     installed: () => Boolean(options.command) || isFound(claudePath()),
     program: () => options.command?.[0] ?? claudePath(),
-    version() {
-      const [program, ...first] = options.command ?? [claudePath()];
+    programs: () => (options.command ? [] : claudePrograms()),
+    version(target) {
+      const [program, ...first] = target ? [target] : (options.command ?? [claudePath()]);
       return programVersion(program!, [...first, "--version"], { ...process.env, ...claudeClientEnvironment() });
     },
     async auth() {

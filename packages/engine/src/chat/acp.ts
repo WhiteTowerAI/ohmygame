@@ -12,7 +12,7 @@ import { fileURLToPath } from "node:url";
 import type { ChatAnswer, ChatCommand, ChatModel, ChatPermissionMode, ChatQuestion, ChatQuestionAnswers, ChatStep, ChatUsage } from "@omg/protocol";
 import type { AgentSpec } from "../plugins/manifest.ts";
 import { readSkill, stageSkills } from "../skills/library.ts";
-import { type AgentDriver, AgentProcess, type DriverSink, type StartOptions, type UserMessage, attachedNote, effortsOf, findProgram, imageType, isFound, isSlashControlCommand, programVersion, todoList, withInstructions } from "./driver.ts";
+import { type AgentDriver, AgentProcess, type DriverSink, type StartOptions, type UserMessage, attachedNote, effortsOf, findProgram, findPrograms, imageType, isFound, isSlashControlCommand, programVersion, todoList, withInstructions } from "./driver.ts";
 import { commandPermissionKey, isOhMyGameMcpTool, mcpPermissionKey, parseMcpTool, pathPermissionKey } from "./permissions.ts";
 import { relativePath } from "../core/relative.ts";
 
@@ -46,7 +46,8 @@ export function acpDriver(spec: AgentSpec, options: { program?: string } = {}): 
     ...(spec.install ? { install: spec.install } : {}),
     installed: () => isFound(program()),
     program,
-    version: () => programVersion(program(), ["--version"]),
+    programs: () => (options.program ? [] : findPrograms(spec.command!)),
+    version: (target) => programVersion(target ?? program(), ["--version"]),
     async models(start) {
       return (await listed(program(), args, title, start)).models;
     },

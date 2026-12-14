@@ -8,7 +8,7 @@ import { type ChatCommand, type ChatLaterEvent, type ChatModel, type ChatPermiss
 import { type Static, Type } from "typebox";
 import { defineEntry } from "../core/entry.ts";
 import { EngineError } from "../core/errors.ts";
-import { refreshUserPath } from "../core/process.ts";
+import { refreshUserPath, sameProgramKey } from "../core/process.ts";
 import type { EngineModule } from "../core/module.ts";
 import { projectRoot } from "../project/module.ts";
 import { insideProjectFile } from "../project/edit.ts";
@@ -18,7 +18,7 @@ import { OHMYGAME_PROVIDER, piProviderHasModels, readDisabledProviders } from ".
 import { piHasKey } from "../providers/module.ts";
 import { checkpointDiff, type FileDiff, history } from "./checkpoints.ts";
 import { unified } from "../core/line-diff.ts";
-import { type AgentAuth, type AgentInstall, IMAGE_TYPES, isSlashControlCommand } from "./driver.ts";
+import { type AgentAuth, type AgentInstall, DESKTOP_PROGRAM, IMAGE_TYPES, isSlashControlCommand } from "./driver.ts";
 import { CONTINUE, Later, laterTime } from "./later.ts";
 import { agentPrograms, programFromEnv, setProgram, useAgentPrograms } from "./agents.ts";
 import { readBoard, readIndex } from "../canvas/store.ts";
@@ -461,11 +461,35 @@ export function chatModule(options: ChatOptions): EngineModule {
             chats.agents.map(async (name) => {
               const driver = chats.drivers[name];
               const installed = chats.installed(name);
-              const version = installed ? await driver?.version?.().catch(() => undefined) : undefined;
-              const auth = await authOf(name);
+              const activeProgram = installed ? driver?.program?.() : undefined;
+              const fixed = programFromEnv(name);
+              const versionPromise = installed ? driver?.version?.().catch(() => undefined) : Promise.resolve(undefined);
+              const authPromise = authOf(name);
+              const rawCandidates = fixed ? [] : (driver?.programs?.() ?? []);
+              const activeKey = activeProgram ? sameProgramKey(activeProgram) : undefined;
+              const candidatesPromise =
+                rawCandidates.length > 1
+                  ? Promise.all(
+                      rawCandidates.map(async (candidate) => {
+                        const candidateVersion =
+                          activeKey && sameProgramKey(candidate.path) === activeKey
+                            ? await versionPromise
+                            : await driver?.version?.(candidate.path).catch(() => undefined);
+                        return { ...candidate, ...(candidateVersion ? { version: candidateVersion } : {}) };
+                      }),
+                    )
+                  : Promise.resolve(undefined);
+              const [version, auth, programCandidates] = await Promise.all([versionPromise, authPromise, candidatesPromise]);
               const needs = await needsOf(name, auth);
               // Where its program is, and whether Settings may say (`chat_program`): not when the environment does.
-              const program = driver?.program ? { program: installed ? driver.program() : null, programSet: programs[name] ?? null, programFixed: programFromEnv(name) } : {};
+              const program = driver?.program
+                ? {
+                    program: activeProgram ?? null,
+                    programSet: programs[name] ?? null,
+                    programFixed: fixed,
+                    ...(programCandidates ? { programCandidates } : {}),
+                  }
+                : {};
               const client = name === "claude" ? { identifyAsOhMyGame: chats.identifyClaudeAsOhMyGame } : {};
               const authInfo = auth ? { signedIn: auth.signedIn, ...(auth.account ? { account: auth.account } : {}), ...(auth.detail ? { authDetail: auth.detail } : {}) } : {};
               return { name, title: titleOf(name), installed, hidden: hidden.has(name), ...(version ? { version } : {}), ...(driver?.install ? { install: driver.install } : {}), ...(needs ? { needs } : {}), ...authInfo, ...program, ...client };
@@ -487,17 +511,33 @@ export function chatModule(options: ChatOptions): EngineModule {
         command: ["chat", "program"],
         agents: false,
         localOnly: true,
-        summary: "Say where an agent's program is, when OhMyGame doesn't find it; without a path, look for it again",
-        description: "For Claude Code, Codex and the agents plugins add (not Pi, which comes with OhMyGame). An OMG_<AGENT> variable the engine started with wins.",
+        summary: "Say where an agent's program is, when OhMyGame doesn't find it or more than one is installed; without a path, look for it again",
+        description: 'For Claude Code, Codex and the agents plugins add (not Pi, which comes with OhMyGame). Pass an absolute path (~ for home), or "desktop" for the agent\'s desktop app CLI. An OMG_<AGENT> variable the engine started with wins.',
         risk: "write",
         scope: "global",
         positional: ["agent", "path"],
-        input: Type.Object({ agent: Type.String({ minLength: 1, description: "The agent, as `omg chat agents` names it" }), path: Type.Optional(Type.String({ minLength: 1, description: "The program's absolute path (~ for home)" })) }),
+        input: Type.Object({
+          agent: Type.String({ minLength: 1, description: "The agent, as `omg chat agents` names it" }),
+          path: Type.Optional(Type.String({ minLength: 1, description: 'The program\'s absolute path (~ for home), or "desktop" for its desktop app CLI' })),
+        }),
         async run(input) {
-          if (!chats.drivers[input.agent]?.program) throw new EngineError("invalid_input", `${input.agent} has no program to point to; \`omg chat agents\` lists the agents.`);
+          const driver = chats.drivers[input.agent];
+          if (!driver?.program) throw new EngineError("invalid_input", `${input.agent} has no program to point to; \`omg chat agents\` lists the agents.`);
+          if (input.path?.trim() === DESKTOP_PROGRAM) {
+            await refreshUserPath();
+            if (!driver.programs?.().some((candidate) => candidate.value === DESKTOP_PROGRAM)) {
+              throw new EngineError("invalid_input", `${titleOf(input.agent)} has no desktop app CLI on this computer.`);
+            }
+          }
           const typed = setProgram(context.home, input.agent, input.path);
+          chats.programChanged(input.agent);
           const title = titleOf(input.agent);
-          return { text: typed ? `${title} runs ${typed}.` : `${title} is looked for again on this computer.`, data: { agent: input.agent, program: typed ?? null } };
+          const resolved = driver.installed?.() ? driver.program() : null;
+          const shown = typed === DESKTOP_PROGRAM ? (resolved ?? typed) : typed;
+          return {
+            text: shown ? `${title} runs ${shown}.` : `${title} is looked for again on this computer.`,
+            data: { agent: input.agent, program: typed ?? null, ...(resolved ? { resolved } : {}) },
+          };
         },
       }),
       defineEntry({

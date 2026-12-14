@@ -484,6 +484,7 @@
 .ui-option-text small {
   /* One long description wraps instead of widening the whole list. */
   contain: inline-size;
+  overflow-wrap: anywhere;
   color: var(--color-text-tertiary);
   font-size: var(--text-xs);
 }

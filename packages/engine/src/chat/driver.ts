@@ -8,7 +8,7 @@ import { randomBytes } from "node:crypto";
 import { mkdir, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { envValue, execProgram, killProgram, type Message, onPath, programIn, readRecords, recordLine, runnable } from "../core/process.ts";
+import { allOnPath, envValue, execProgram, killProgram, type Message, onPath, programIn, readRecords, recordLine, runnable, sameProgramKey } from "../core/process.ts";
 import type { AgentLimit, ChatAnswer, ChatCommand, ChatModel, ChatPermissionMode, ChatQuestion, ChatQuestionAnswers, ChatStep, ChatTodo, ChatUsage } from "@omg/protocol";
 import { relativePath } from "../core/relative.ts";
 
@@ -189,10 +189,12 @@ export interface AgentDriver {
   installed?(): boolean;
   /** Where its program is (`OMG_<AGENT>`, else found on the PATH): one a person can point elsewhere in Settings. */
   program?(): string;
+  /** All discovered installations (PATH/standalone CLIs and desktop-bundled apps) so Settings can offer a choice. */
+  programs?(): ProgramCandidate[];
   /** How a person gets it: the official install command, the page that explains it, and how to sign in after. */
   install?: AgentInstall;
-  /** The installed version as the program says it (`--version`); undefined when it can't tell. */
-  version?(): Promise<string | undefined>;
+  /** The installed version as the program says it (`--version`); pass `program` to probe a specific candidate. */
+  version?(program?: string): Promise<string | undefined>;
   /**
    * Whether its program is signed in (and which account/method, when reported), as the program itself says (no model
    * request; its credential files are never read); undefined when it can't tell. Signed out, it still runs OhMyGame's
@@ -291,25 +293,26 @@ export function versionedSubdirs(parent: string): string[] {
   }
 }
 
-/**
- * An agent's program: `override` (an `OMG_…` setting), else the PATH (merged with the user's live registry or login
- * shell PATH when searching `process.env`), else common installer folders, then lazy agent-specific fallbacks (`more`).
- * The bare name when none is there.
- */
-export function findProgram(
-  name: string,
-  override: string | undefined,
-  more: readonly string[] | (() => readonly string[]) = [],
-  env: NodeJS.ProcessEnv = process.env,
-  platform: NodeJS.Platform = process.platform,
-): string {
-  // On Windows `OMG_CLAUDE=C:\…\claude` names claude.cmd or claude.exe as well.
-  if (override) return programIn(path.dirname(override), path.basename(override), env, platform) ?? override;
+/** Logical override value selecting the agent's desktop-bundled CLI (follows Store/desktop app version updates). */
+export const DESKTOP_PROGRAM = "desktop";
+
+/** One discovered installation of an agent's CLI. */
+export interface ProgramCandidate {
+  /** Value to save via `chat_program`: `"desktop"` for a desktop-bundled app (follows updates), else the file path. */
+  value: string;
+  /** Actual resolved executable path on disk. */
+  path: string;
+  /** Whether this installation came from PATH/standalone installers or a bundled desktop app. */
+  source: "path" | "desktop";
+}
+
+function installerFolders(name: string, env: NodeJS.ProcessEnv, platform: NodeJS.Platform): string[] {
   const home = homeDir(env, platform);
   const localAppData = envValue(env, "LOCALAPPDATA", platform);
   const appData = envValue(env, "APPDATA", platform);
-  const extra = [
+  return [
     path.join(home, ".local/bin"),
+    ...(name === "claude" ? [path.join(home, ".claude/local")] : []),
     path.join(home, ".opencode/bin"),
     path.join(home, ".bun/bin"),
     path.join(home, ".volta/bin"),
@@ -324,15 +327,68 @@ export function findProgram(
         ]
       : [path.join(home, ".local/share/pnpm"), "/opt/homebrew/bin", "/usr/local/bin"]),
   ];
-  const accept = (file: string) => runnable(file, env, platform);
-  const found = onPath(name, env, { extra, accept, platform });
-  if (found) return found;
-  for (const folder of typeof more === "function" ? more() : more) {
+}
+
+function findInFolders(
+  name: string,
+  folders: readonly string[] | (() => readonly string[]),
+  env: NodeJS.ProcessEnv,
+  platform: NodeJS.Platform,
+  accept: (file: string) => boolean,
+): string | undefined {
+  for (const folder of typeof folders === "function" ? folders() : folders) {
     if (!folder) continue;
     const candidate = programIn(folder, name, env, platform);
     if (candidate && accept(candidate)) return candidate;
   }
-  return name;
+  return undefined;
+}
+
+/**
+ * An agent's program: `override` (an `OMG_…` setting, or `"desktop"` for the bundled desktop app), else the PATH
+ * (merged with the user's live registry or login shell PATH when searching `process.env`), else common installer
+ * folders, then lazy desktop-bundled fallbacks (`desktop`). The bare name when none is there.
+ */
+export function findProgram(
+  name: string,
+  override: string | undefined,
+  desktop: readonly string[] | (() => readonly string[]) = [],
+  env: NodeJS.ProcessEnv = process.env,
+  platform: NodeJS.Platform = process.platform,
+): string {
+  const accept = (file: string) => runnable(file, env, platform);
+  if (override === DESKTOP_PROGRAM) return findInFolders(name, desktop, env, platform, accept) ?? name;
+  // On Windows `OMG_CLAUDE=C:\…\claude` names claude.cmd or claude.exe as well.
+  if (override) return programIn(path.dirname(override), path.basename(override), env, platform) ?? override;
+  const extra = installerFolders(name, env, platform);
+  const found = onPath(name, env, { extra, accept, platform });
+  if (found) return found;
+  return findInFolders(name, desktop, env, platform, accept) ?? name;
+}
+
+/**
+ * All distinct runnable installations of `name` across PATH/standalone installers and desktop-bundled locations,
+ * in default precedence order.
+ */
+export function findPrograms(
+  name: string,
+  desktop: readonly string[] | (() => readonly string[]) = [],
+  env: NodeJS.ProcessEnv = process.env,
+  platform: NodeJS.Platform = process.platform,
+): ProgramCandidate[] {
+  const accept = (file: string) => runnable(file, env, platform);
+  const extra = installerFolders(name, env, platform);
+  const seen = new Set<string>();
+  const candidates: ProgramCandidate[] = [];
+  for (const file of allOnPath(name, env, { extra, accept, platform })) {
+    seen.add(sameProgramKey(file, platform));
+    candidates.push({ value: file, path: file, source: "path" });
+  }
+  const bundled = findInFolders(name, desktop, env, platform, accept);
+  if (bundled && !seen.has(sameProgramKey(bundled, platform))) {
+    candidates.push({ value: DESKTOP_PROGRAM, path: bundled, source: "desktop" });
+  }
+  return candidates;
 }
 
 /** Picture types a chat takes, by extension; what agents' image inputs accept. */

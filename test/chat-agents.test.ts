@@ -19,10 +19,10 @@ import { CLAUDE_SIGNED_OUT, claudeCustomAuth, claudeLimits, describeTool, toolSt
 import { codexCustomAuth, codexLimits } from "../packages/engine/src/chat/codex.ts";
 import { acpDriver } from "../packages/engine/src/chat/acp.ts";
 import { pluginAgents } from "../packages/engine/src/chat/agents.ts";
-import { AgentProcess } from "../packages/engine/src/chat/driver.ts";
+import { AgentProcess, DESKTOP_PROGRAM, findProgram, findPrograms, isFound, programVersion } from "../packages/engine/src/chat/driver.ts";
 import * as processes from "../packages/engine/src/core/process.ts";
 import type { AgentLimit, ChatItem, ChatModel, ChatSummary, JobState } from "../packages/protocol/src/index.ts";
-import { FAKE_USER, fakeCloud, type FakeModel, fakeModel, linkIfAllowed } from "./fakes.ts";
+import { FAKE_USER, fakeCloud, type FakeModel, fakeModel, linkIfAllowed, writeProgram } from "./fakes.ts";
 
 const root = path.resolve(import.meta.dirname, "..");
 /** A one-pixel PNG. */
@@ -1828,7 +1828,75 @@ test("omg chat agents says which agents are here and their versions; chat.agent 
     expect(await client.run("chat_program", { agent: "other", path: path.join(temp, "nothing") }, { yes: true }).catch((error: { body: unknown }) => error.body)).toMatchObject({ code: "invalid_input" });
     await client.run("chat_program", { agent: "other" }, { yes: true });
     expect(((await client.run("agents", {})).data as { agents: { name: string }[] }).agents.find((agent) => agent.name === "other")).toMatchObject({ installed: false, programSet: null });
+    expect(await client.run("chat_program", { agent: "other", path: DESKTOP_PROGRAM }, { yes: true }).catch((error: { body: unknown }) => error.body)).toMatchObject({ code: "invalid_input" });
   } finally {
+    await running.close();
+    rmSync(temp, { recursive: true, force: true, maxRetries: 20 });
+  }
+});
+
+test("omg chat agents lists multiple discovered installations and chat program switches between them", async () => {
+  const temp = realpathSync(mkdtempSync(path.join(os.tmpdir(), "omg-multi-program-")));
+  const pathDir = path.join(temp, "path-bin");
+  const desktopDir = path.join(temp, "desktop-bin");
+  mkdirSync(pathDir);
+  mkdirSync(desktopDir);
+  const cliBin = writeProgram(path.join(pathDir, "multi"), 'console.log("multi-cli 1.0.0");');
+  const desktopBin = writeProgram(path.join(desktopDir, "multi"), 'console.log("multi-cli 2.0.0");');
+  const env: NodeJS.ProcessEnv = { PATH: pathDir, HOME: temp, USERPROFILE: temp, LOCALAPPDATA: temp, APPDATA: temp };
+  const resolve = () => findProgram("multi", process.env.OMG_MULTI, [desktopDir], env) ?? "multi";
+  let modelCalls = 0;
+  const driver: AgentDriver = {
+    title: "Multi",
+    installed: () => isFound(resolve()),
+    program: () => resolve(),
+    programs: () => findPrograms("multi", [desktopDir], env),
+    version: (target) => programVersion(target ?? resolve(), ["--version"]),
+    async models() {
+      modelCalls++;
+      const active = resolve();
+      return [{ id: active === desktopBin ? "m-2" : "m-1", title: active === desktopBin ? "Model 2" : "Model 1", default: true }];
+    },
+    start() {
+      throw new Error("unused");
+    },
+    answer() {
+      throw new Error("unused");
+    },
+  };
+  const running = await startEngine({ home: path.join(temp, "home"), modules: [projectModule(), providersModule(), chatModule({ drivers: { multi: driver } })] });
+  try {
+    const client = new EngineClient({ url: running.url, token: running.token, cwd: temp });
+    const initial = ((await client.run("agents", {})).data as { agents: Record<string, unknown>[] }).agents[0]!;
+    expect(initial).toMatchObject({
+      name: "multi",
+      installed: true,
+      version: "multi-cli 1.0.0",
+      program: cliBin,
+      programSet: null,
+      programCandidates: [
+        { value: cliBin, path: cliBin, source: "path", version: "multi-cli 1.0.0" },
+        { value: DESKTOP_PROGRAM, path: desktopBin, source: "desktop", version: "multi-cli 2.0.0" },
+      ],
+    });
+    expect(((await client.run("chat_models", { agent: "multi" })).data as { models: ChatModel[] }).models[0]?.id).toBe("m-1");
+    expect(modelCalls).toBe(1);
+
+    // Switching to "desktop" updates the active binary, persists "desktop", and invalidates cached models.
+    const switched = await client.run("chat_program", { agent: "multi", path: DESKTOP_PROGRAM }, { yes: true });
+    expect(switched.data).toEqual({ agent: "multi", program: DESKTOP_PROGRAM, resolved: desktopBin });
+    const afterDesktop = ((await client.run("agents", {})).data as { agents: Record<string, unknown>[] }).agents[0]!;
+    expect(afterDesktop).toMatchObject({ version: "multi-cli 2.0.0", program: desktopBin, programSet: DESKTOP_PROGRAM });
+    expect(((await client.run("chat_models", { agent: "multi" })).data as { models: ChatModel[] }).models[0]?.id).toBe("m-2");
+    expect(modelCalls).toBe(2);
+
+    // Clearing returns to automatic precedence (PATH first).
+    await client.run("chat_program", { agent: "multi" }, { yes: true });
+    const afterReset = ((await client.run("agents", {})).data as { agents: Record<string, unknown>[] }).agents[0]!;
+    expect(afterReset).toMatchObject({ version: "multi-cli 1.0.0", program: cliBin, programSet: null });
+    expect(((await client.run("chat_models", { agent: "multi" })).data as { models: ChatModel[] }).models[0]?.id).toBe("m-1");
+  } finally {
+    delete process.env.OMG_MULTI;
     await running.close();
     rmSync(temp, { recursive: true, force: true, maxRetries: 20 });
   }

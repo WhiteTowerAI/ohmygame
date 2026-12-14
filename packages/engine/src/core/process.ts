@@ -3,7 +3,7 @@
 // its arguments quoted for it, which cross-spawn does; elsewhere both are the plain thing.
 import { randomBytes } from "node:crypto";
 import type { ChildProcess, SpawnOptions } from "node:child_process";
-import { accessSync, constants, statSync } from "node:fs";
+import { accessSync, constants, realpathSync, statSync } from "node:fs";
 import { lstat, readdir, realpath } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -539,6 +539,21 @@ export async function killProcessTree(child: ChildProcess, options: { detached?:
   }
 }
 
+function searchFolders(env: NodeJS.ProcessEnv, extra: readonly string[] | undefined, platform: NodeJS.Platform): string[] {
+  const current = envValue(env, "PATH", platform);
+  const useLive = env === process.env && platform === process.platform;
+  if (useLive) void refreshUserPath();
+  const base = useLive && cachedUserPath.length ? mergePath(current, cachedUserPath, platform) : current;
+  const keyOf = (folder: string) => (platform === "win32" ? folder.toLowerCase() : folder);
+  const seen = new Set<string>();
+  return [...pathEntries(base, platform), ...(extra ?? [])].filter((folder) => {
+    const key = keyOf(folder);
+    if (!folder || seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
+}
+
 /**
  * Where `command` is on the PATH (merged with the cached user PATH when searching `process.env`, then `extra`
  * fallback folders).
@@ -549,23 +564,42 @@ export function onPath(
   options: { extra?: readonly string[]; accept?: (file: string) => boolean; platform?: NodeJS.Platform } = {},
 ): string | undefined {
   const platform = options.platform ?? process.platform;
-  const current = envValue(env, "PATH", platform);
-  const useLive = env === process.env && platform === process.platform;
-  if (useLive) void refreshUserPath();
-  const base = useLive && cachedUserPath.length ? mergePath(current, cachedUserPath, platform) : current;
-  const keyOf = (folder: string) => (platform === "win32" ? folder.toLowerCase() : folder);
-  const seen = new Set<string>();
-  const folders = [...pathEntries(base, platform), ...(options.extra ?? [])].filter((folder) => {
-    const key = keyOf(folder);
-    if (!folder || seen.has(key)) return false;
-    seen.add(key);
-    return true;
-  });
-  for (const folder of folders) {
+  for (const folder of searchFolders(env, options.extra, platform)) {
     const found = programIn(folder, command, env, platform);
     if (found && (!options.accept || options.accept(found))) return found;
   }
   return undefined;
+}
+
+/** Canonical path key for deduplicating executables (follows symlinks; case-insensitive on Windows). */
+export function sameProgramKey(file: string, platform: NodeJS.Platform = process.platform): string {
+  let resolved = file;
+  try {
+    resolved = realpathSync(file);
+  } catch {
+    resolved = path.resolve(file);
+  }
+  return platform === "win32" ? resolved.toLowerCase() : resolved;
+}
+
+/** Every distinct runnable `command` on the PATH and `extra` folders, in search order. */
+export function allOnPath(
+  command: string,
+  env: NodeJS.ProcessEnv = process.env,
+  options: { extra?: readonly string[]; accept?: (file: string) => boolean; platform?: NodeJS.Platform } = {},
+): string[] {
+  const platform = options.platform ?? process.platform;
+  const seen = new Set<string>();
+  const matches: string[] = [];
+  for (const folder of searchFolders(env, options.extra, platform)) {
+    const found = programIn(folder, command, env, platform);
+    if (!found || (options.accept && !options.accept(found))) continue;
+    const key = sameProgramKey(found, platform);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    matches.push(found);
+  }
+  return matches;
 }
 
 /**

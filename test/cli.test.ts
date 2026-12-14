@@ -2199,6 +2199,63 @@ describe("with the engine", () => {
     }
   });
 
+  test("omg chat agents discovers multiple installations and omg chat program switches between them", () => {
+    const there = path.join(home, "multi-program");
+    const oldDir = path.join(there, "cli-old");
+    const newDir = path.join(there, "cli-new");
+    const userHome = path.join(there, "user");
+    mkdirSync(oldDir, { recursive: true });
+    mkdirSync(newDir, { recursive: true });
+    mkdirSync(userHome, { recursive: true });
+    const fakeBody = (version: string) =>
+      `if (process.argv[2] === "--version") console.log(${JSON.stringify(version)}); else console.log(JSON.stringify({ loggedIn: true }));`;
+    const oldClaude = writeProgram(path.join(oldDir, "claude"), fakeBody("1.0.0 (Claude Code)"));
+    const desktopDir =
+      process.platform === "win32"
+        ? path.join(userHome, "roaming", "Claude", "claude-code", "2.0.0")
+        : process.platform === "darwin"
+          ? path.join(userHome, "Library", "Application Support", "Claude", "claude-code", "2.0.0")
+          : newDir;
+    mkdirSync(desktopDir, { recursive: true });
+    const secondClaude = writeProgram(path.join(desktopDir, "claude"), fakeBody("2.0.0 (Claude Code)"));
+    const secondValue = process.platform === "win32" || process.platform === "darwin" ? "desktop" : secondClaude;
+    const secondSource = process.platform === "win32" || process.platform === "darwin" ? "desktop" : "path";
+    const pathValue = process.platform === "linux" ? `${oldDir}${path.delimiter}${newDir}` : oldDir;
+    const env: Record<string, string> = {
+      ...noPluginAgents(there),
+      OMG_CODEX: path.join(there, "no-codex"),
+      PATH: pathValue,
+      HOME: userHome,
+      USERPROFILE: userHome,
+      APPDATA: path.join(userHome, "roaming"),
+      LOCALAPPDATA: path.join(userHome, "local"),
+    };
+    const options = { home: there, env };
+    const getClaude = () => {
+      const result = run(options, ["chat", "agents", "--json"]);
+      expect(result.code).toBe(0);
+      return (JSON.parse(result.stdout).result.data.agents as Record<string, unknown>[]).find((agent) => agent.name === "claude")!;
+    };
+    try {
+      const before = getClaude();
+      expect(before).toMatchObject({ installed: true, program: oldClaude, version: "1.0.0 (Claude Code)", programSet: null });
+      expect(before.programCandidates).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({ value: oldClaude, path: oldClaude, source: "path", version: "1.0.0 (Claude Code)" }),
+          expect.objectContaining({ value: secondValue, path: secondClaude, source: secondSource, version: "2.0.0 (Claude Code)" }),
+        ]),
+      );
+
+      expect(run(options, ["chat", "program", "claude", secondValue]).code).toBe(0);
+      expect(getClaude()).toMatchObject({ installed: true, program: secondClaude, version: "2.0.0 (Claude Code)", programSet: secondValue });
+
+      expect(run(options, ["chat", "program", "claude"]).code).toBe(0);
+      expect(getClaude()).toMatchObject({ installed: true, program: oldClaude, version: "1.0.0 (Claude Code)", programSet: null });
+    } finally {
+      run(options, ["stop", "--no-start"]);
+    }
+  });
+
   test("omg device pair shows a QR code and a code; omg device list lists none until one pairs", () => {
     const paired = omg("device", "pair");
     expect(paired).toMatchObject({ code: 0, stdout: expect.stringMatching(/█[\s\S]*open http:\/\/127\.0\.0\.1:\d+\/pair and type [2-9A-Z]{4}-[2-9A-Z]{4}\./) });

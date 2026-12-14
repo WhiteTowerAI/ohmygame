@@ -10,7 +10,7 @@ import { EngineError } from "../core/errors.ts";
 import { programAt } from "../core/process.ts";
 import { readStored, refuseUnreadable, stringsOf, writeStored } from "../core/stored.ts";
 import { acpDriver, agentSetting } from "./acp.ts";
-import type { AgentDriver } from "./driver.ts";
+import { DESKTOP_PROGRAM, type AgentDriver } from "./driver.ts";
 
 const MANIFEST = "omg-plugin.json";
 /** After Pi, Claude Code and Codex (the engine's own). */
@@ -104,12 +104,16 @@ export const pluginProgram = (home: string, plugin: string, program: string): st
 export const programFromEnv = (agent: string) => started.has(agentSetting(agent));
 
 /**
- * Saves where a program is, as the person typed it (an absolute path, ~ for home; undefined: look for it again), by an
- * agent's id or `<plugin>/<program>`; an agent's drivers use it as `OMG_<AGENT>`. Returns the path saved.
+ * Saves where a program is, as the person typed it (an absolute path, ~ for home, `"desktop"` for a desktop-bundled
+ * agent CLI, or undefined to look for it again), by an agent's id or `<plugin>/<program>`; an agent's drivers use it
+ * as `OMG_<AGENT>`. Returns the value saved.
  */
 export function setProgram(home: string, key: string, typed: string | undefined): string | undefined {
-  const file = typed?.trim().replace(/^~(?=$|[\\/])/, os.homedir());
-  if (file !== undefined && !(path.isAbsolute(file) && programAt(file))) throw new EngineError("invalid_input", `${typed} isn't a program on this computer: give the absolute path of its file.`);
+  const trimmed = typed?.trim();
+  const isDesktop = !key.includes("/") && trimmed === DESKTOP_PROGRAM;
+  const file = isDesktop ? DESKTOP_PROGRAM : trimmed?.replace(/^~(?=$|[\\/])/, os.homedir());
+  if (file !== undefined && !isDesktop && !(path.isAbsolute(file) && programAt(file)))
+    throw new EngineError("invalid_input", `${typed} isn't a program on this computer: give the absolute path of its file.`);
   const stored = readPrograms(home);
   refuseUnreadable(stored, programsFile(home));
   const programs = { ...stored.value };

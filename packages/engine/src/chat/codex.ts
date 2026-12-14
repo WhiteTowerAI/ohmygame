@@ -13,7 +13,7 @@ import os from "node:os";
 import path from "node:path";
 import { PROJECT_SKILLS, stageSkills } from "../skills/library.ts";
 import type { ChatCommand, ChatModel, ChatModelSpeed, ChatPermissionMode, ChatStep, ChatUsage } from "@omg/protocol";
-import { type AgentDriver, type AgentLimit, AgentProcess, agentQuestions, type DriverSink, findProgram, homeDir, type StartOptions, type UserMessage, attachedNote, effortsOf, type AgentInstall, couldNotRun, isFound, programOutput, programVersion, runOnce, todoList, withInstructions } from "./driver.ts";
+import { type AgentDriver, type AgentLimit, AgentProcess, agentQuestions, type DriverSink, findProgram, findPrograms, homeDir, type ProgramCandidate, type StartOptions, type UserMessage, attachedNote, effortsOf, type AgentInstall, couldNotRun, isFound, programOutput, programVersion, runOnce, todoList, withInstructions } from "./driver.ts";
 import { commandPermissionKey, pathPermissionKey } from "./permissions.ts";
 import { relativePath } from "../core/relative.ts";
 
@@ -40,19 +40,20 @@ export interface CodexOptions {
   command?: string[];
 }
 
+function codexDesktopDirs(env: NodeJS.ProcessEnv, platform: NodeJS.Platform): readonly string[] {
+  if (platform === "darwin") return ["/Applications/Codex.app/Contents/Resources", path.join(homeDir(env, platform), "Applications/Codex.app/Contents/Resources")];
+  if (platform === "win32" && env === process.env && platform === process.platform) return codexStoreDirs();
+  return [];
+}
+
 /** Where Codex is: `OMG_CODEX`, the PATH, common installers, or bundled Codex desktop app locations. */
 export function codexPath(env: NodeJS.ProcessEnv = process.env, platform: NodeJS.Platform = process.platform): string {
-  return findProgram(
-    "codex",
-    envValue(env, "OMG_CODEX", platform),
-    () => {
-      if (platform === "darwin") return ["/Applications/Codex.app/Contents/Resources", path.join(homeDir(env, platform), "Applications/Codex.app/Contents/Resources")];
-      if (platform === "win32" && env === process.env && platform === process.platform) return codexStoreDirs();
-      return [];
-    },
-    env,
-    platform,
-  );
+  return findProgram("codex", envValue(env, "OMG_CODEX", platform), () => codexDesktopDirs(env, platform), env, platform);
+}
+
+/** All discovered Codex installations (PATH/standalone CLIs and bundled Codex desktop app). */
+export function codexPrograms(env: NodeJS.ProcessEnv = process.env, platform: NodeJS.Platform = process.platform): ProgramCandidate[] {
+  return findPrograms("codex", () => codexDesktopDirs(env, platform), env, platform);
 }
 
 /**
@@ -409,8 +410,9 @@ export function codexDriver(options: CodexOptions = {}): AgentDriver {
     install: CODEX_INSTALL,
     installed: () => Boolean(options.command) || isFound(codexPath()),
     program: () => options.command?.[0] ?? codexPath(),
-    version() {
-      const [program, ...first] = options.command ?? [codexPath()];
+    programs: () => (options.command ? [] : codexPrograms()),
+    version(target) {
+      const [program, ...first] = target ? [target] : (options.command ?? [codexPath()]);
       return programVersion(program!, [...first, "--version"]);
     },
     async auth() {
