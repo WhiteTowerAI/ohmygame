@@ -596,6 +596,75 @@ export async function openFolder(folder: string): Promise<void> {
   });
 }
 
+const TRASH_TIMEOUT_MS = 15_000;
+
+/**
+ * Moves `folder` to the operating system's Trash / Recycle Bin without ever falling back to permanent deletion.
+ * Uses native OS primitives: `/usr/bin/trash` (macOS 14+) or Finder AppleScript on macOS, .NET
+ * `FileSystem.DeleteDirectory(..., SendToRecycleBin)` via PowerShell on Windows, and `gio` / `kioclient5` /
+ * `trash-put` on Linux.
+ */
+export async function trashFolder(folder: string): Promise<void> {
+  if (process.platform === "darwin") {
+    try {
+      if (runnable("/usr/bin/trash")) {
+        await execFileAsync("/usr/bin/trash", [folder], { encoding: "utf8", timeout: TRASH_TIMEOUT_MS });
+      } else {
+        await execFileAsync(
+          "/usr/bin/osascript",
+          ["-e", "on run argv", "-e", 'tell application "Finder" to delete POSIX file (item 1 of argv)', "-e", "end run", "--", folder],
+          { encoding: "utf8", timeout: TRASH_TIMEOUT_MS },
+        );
+      }
+      return;
+    } catch (cause) {
+      const detail = (cause as { stderr?: string }).stderr?.trim() || (cause instanceof Error ? cause.message : String(cause));
+      throw new EngineError("unavailable", `Could not move ${path.basename(folder)} to the Trash (${detail}). Remove it from the list only, or delete the folder manually.`);
+    }
+  }
+  if (process.platform === "win32") {
+    const script =
+      "Add-Type -AssemblyName Microsoft.VisualBasic; [Microsoft.VisualBasic.FileIO.FileSystem]::DeleteDirectory($env:OMG_TRASH_TARGET, 'OnlyErrorDialogs', 'SendToRecycleBin')";
+    for (let tries = 0; ; tries++) {
+      try {
+        await execFileAsync(POWERSHELL, ["-NoProfile", "-NonInteractive", "-Command", script], {
+          env: { ...process.env, OMG_TRASH_TARGET: folder },
+          encoding: "utf8",
+          timeout: TRASH_TIMEOUT_MS,
+          windowsHide: true,
+        });
+        return;
+      } catch (cause) {
+        const detail = (cause as { stderr?: string }).stderr?.trim() || (cause instanceof Error ? cause.message : String(cause));
+        const busy = /used by another process|being used|EBUSY|EPERM|EACCES|IOException/i.test(detail);
+        if (!busy || tries >= 15) {
+          throw new EngineError("unavailable", `Could not move ${path.basename(folder)} to the Recycle Bin (${detail}). Remove it from the list only, or delete the folder manually.`);
+        }
+        await new Promise((resolve) => setTimeout(resolve, 150));
+      }
+    }
+  }
+  const tool: [string, string[]] | undefined = onPath("gio")
+    ? [onPath("gio")!, ["trash", folder]]
+    : onPath("kioclient5")
+      ? [onPath("kioclient5")!, ["move", folder, "trash:/"]]
+      : onPath("trash-put")
+        ? [onPath("trash-put")!, [folder]]
+        : undefined;
+  if (!tool) {
+    throw new EngineError(
+      "unavailable",
+      "No system trash command (gio, kioclient5, or trash-put) is available on this computer. Remove the project from the list only, or delete the folder manually.",
+    );
+  }
+  try {
+    await execFileAsync(tool[0], tool[1], { encoding: "utf8", timeout: TRASH_TIMEOUT_MS });
+  } catch (cause) {
+    const detail = (cause as { stderr?: string }).stderr?.trim() || (cause instanceof Error ? cause.message : String(cause));
+    throw new EngineError("unavailable", `Could not move ${path.basename(folder)} to the Trash (${detail}). Remove it from the list only, or delete the folder manually.`);
+  }
+}
+
 export interface Ran {
   stdout: string;
   stderr: string;

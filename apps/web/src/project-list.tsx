@@ -9,10 +9,10 @@ import { copyText } from "./clipboard.ts";
 import { ago, isLocal, isProjectWorking, onNewEvents, onResync, type Project, projectClient, projectDisplayName, useWorkingProjects } from "./engine.ts";
 import { t } from "./i18n.ts";
 import { Check, Copy, FolderOpen, MessageSquarePlus, Pencil, Pin, Plus, Spinner, Trash2 } from "./icons.ts";
-import { forgetProjectWithConfirm, RenameProjectDialog } from "./pages/project-menu.tsx";
+import { ForgetProjectDialog, RenameProjectDialog } from "./pages/project-menu.tsx";
 import { useProjectAlerts } from "./run-alerts.ts";
 import { ProjectCover, follow, projectPath } from "./shell.tsx";
-import { IconButton, MenuAtPoint, type MenuEntry, useAnchoredPosition, useConfirm, useToast } from "./ui/index.ts";
+import { IconButton, MenuAtPoint, type MenuEntry, useAnchoredPosition, useToast } from "./ui/index.ts";
 
 const PINNED_KEY = "ohmygame:pinned-projects";
 const ORDER_KEY = "ohmygame:project-order";
@@ -561,7 +561,7 @@ export function ProjectNavList({
   );
 
   const [renaming, setRenaming] = useState<Project>();
-  const [confirm, confirmDialog] = useConfirm();
+  const [forgetting, setForgetting] = useState<Project>();
 
   const menuEntries: MenuEntry[] = menu
     ? [
@@ -593,7 +593,7 @@ export function ProjectNavList({
           label: t("projectMenu.forget"),
           icon: <Trash2 size="sm" />,
           danger: true,
-          onSelect: () => void forgetProjectWithConfirm(menu.project, confirm, toast),
+          onSelect: () => setForgetting(menu.project),
         },
       ]
     : [];
@@ -738,7 +738,7 @@ export function ProjectNavList({
       ) : null}
       <MenuAtPoint point={menu ? { x: menu.x, y: menu.y } : undefined} onClose={() => setMenu(undefined)} items={menuEntries} />
       {renaming ? <RenameProjectDialog project={renaming} onClose={() => setRenaming(undefined)} /> : null}
-      {confirmDialog}
+      {forgetting ? <ForgetProjectDialog project={forgetting} onClose={() => setForgetting(undefined)} /> : null}
     </>
   );
 }

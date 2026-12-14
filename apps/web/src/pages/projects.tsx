@@ -200,6 +200,7 @@ export function Projects({ paid }: { paid: Set<string> }) {
 function useProjectsSelection(visible: Project[]) {
   const [selected, setSelected] = useState<Set<string>>(() => new Set());
   const [confirmRemove, setConfirmRemove] = useState(false);
+  const [trashChosen, setTrashChosen] = useState(false);
   const [work, setWork] = useState<{ kind: "export" | "remove"; done: number; total: number }>();
   const lastToggled = useRef<string | undefined>(undefined);
   const toast = useToast();
@@ -291,12 +292,14 @@ function useProjectsSelection(visible: Project[]) {
 
   const removeChosen = async () => {
     const targets = chosen;
+    const withTrash = trashChosen;
     const failed: Project[] = [];
     setConfirmRemove(false);
+    setTrashChosen(false);
     setWork({ kind: "remove", done: 0, total: targets.length });
     for (const [index, project] of targets.entries()) {
       try {
-        await engine.run("project_forget", { folder: project.root }, { yes: true });
+        await engine.run("project_forget", { folder: project.root, ...(withTrash && !project.missing ? { trash: true } : {}) }, { yes: true });
       } catch {
         failed.push(project);
       }
@@ -338,7 +341,16 @@ function useProjectsSelection(visible: Project[]) {
       <Button size="sm" icon={work?.kind === "export" ? <Spinner size="sm" /> : <Download size="sm" />} disabled={!!work || !exportableCount} onClick={() => void exportChosen()}>
         {t("projects.exportSelected")}
       </Button>
-      <Button size="sm" className="projects-selection-remove" icon={work?.kind === "remove" ? <Spinner size="sm" /> : <Trash2 size="sm" />} disabled={!!work} onClick={() => setConfirmRemove(true)}>
+      <Button
+        size="sm"
+        className="projects-selection-remove"
+        icon={work?.kind === "remove" ? <Spinner size="sm" /> : <Trash2 size="sm" />}
+        disabled={!!work}
+        onClick={() => {
+          setTrashChosen(false);
+          setConfirmRemove(true);
+        }}
+      >
         {t("projects.removeSelected")}
       </Button>
       <IconButton size="sm" label={t("projects.clearSelection")} disabled={!!work} onClick={exit}>
@@ -347,22 +359,41 @@ function useProjectsSelection(visible: Project[]) {
     </div>
   ) : null;
 
+  const presentChosen = chosen.filter((project) => !project.missing);
+  const recycleBin = presentChosen.some((project) => /^[A-Za-z]:[\\/]/.test(project.root)) || /Win/.test(navigator.platform);
+  const closeConfirmRemove = () => {
+    setConfirmRemove(false);
+    setTrashChosen(false);
+  };
   const dialogs = confirmRemove ? (
     <Dialog
       open
-      onClose={() => setConfirmRemove(false)}
+      onClose={closeConfirmRemove}
       size="sm"
       title={t("projects.removeManyTitle", { count: chosen.length })}
       footer={
         <>
-          <Button onClick={() => setConfirmRemove(false)}>{t("common.cancel")}</Button>
-          <Button variant="primary" onClick={() => void removeChosen()}>
-            {t("projectMenu.forgetConfirm")}
+          <Button onClick={closeConfirmRemove}>{t("common.cancel")}</Button>
+          <Button variant={trashChosen && presentChosen.length ? "danger" : "primary"} onClick={() => void removeChosen()}>
+            {trashChosen && presentChosen.length ? t(recycleBin ? "projectMenu.moveToRecycleBin" : "projectMenu.moveToTrash") : t("projectMenu.forgetConfirm")}
           </Button>
         </>
       }
     >
-      <p className="projects-remove-note">{t("projects.removeManyKeepsFolders", { count: chosen.length })}</p>
+      <p className="projects-remove-note">
+        {trashChosen && presentChosen.length
+          ? t(recycleBin ? "projects.removeManyRecycleBin" : "projects.removeManyTrash", { count: presentChosen.length })
+          : t("projects.removeManyKeepsFolders", { count: chosen.length })}
+      </p>
+      {presentChosen.length ? (
+        <div className="project-forget-option">
+          <Checkbox
+            checked={trashChosen}
+            onChange={setTrashChosen}
+            label={t(recycleBin ? "projects.alsoRecycleBin" : "projects.alsoTrash", { count: presentChosen.length })}
+          />
+        </div>
+      ) : null}
     </Dialog>
   ) : null;
 

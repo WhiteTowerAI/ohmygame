@@ -18,7 +18,7 @@ import { useProjectPluginsPanel } from "./project-plugins-dialog.tsx";
 import { useProjectSkillsPanel } from "./project-skills-dialog.tsx";
 import { ProjectCover, projectPath, refreshProjects, SYMBOL_ICONS } from "../shell.tsx";
 import { PROJECT_SYMBOLS, PROJECT_TONES, projectSymbol, UNTITLED_PROJECT } from "@omg/protocol";
-import { Alert, Button, Checkbox, Dialog, Input, type MenuEntry, Select, Tabs, useConfirm, useToast } from "../ui/index.ts";
+import { Alert, Button, Checkbox, Dialog, Input, type MenuEntry, Select, Tabs, useToast } from "../ui/index.ts";
 import { ProviderMark } from "./model-picker.tsx";
 import { Group, Row } from "./settings.tsx";
 
@@ -28,22 +28,63 @@ const ICON_FILE = /\.(png|jpe?g|webp|gif)$/i;
 
 const hereAt = (project: Project) => decodeURIComponent(location.pathname) === decodeURIComponent(projectPath(project));
 
-/** Removes a project from OhMyGame's list after confirmation, navigating away if it is currently open. */
-export async function forgetProjectWithConfirm(
-  project: Project,
-  confirm: (options: { title: string; description: string; confirmLabel: string }) => Promise<boolean>,
-  toast: (options: { title: string; description?: string; tone?: "danger" }) => void,
-): Promise<boolean> {
-  if (!(await confirm({ title: t("projectMenu.forgetTitle", { name: projectDisplayName(project) }), description: t("projectMenu.forgetDescription", { path: project.root }), confirmLabel: t("projectMenu.forgetConfirm") }))) return false;
-  try {
-    await engine.run("project_forget", { folder: project.root }, { yes: true });
-    if (hereAt(project)) navigate(project.plugin ? "/plugins?tab=mine" : "/");
-    await refreshProjects();
-    return true;
-  } catch (cause) {
-    toast({ title: t("projectMenu.forgetFailed"), description: failure(cause), tone: "danger" });
-    return false;
-  }
+const isWindowsPath = (root: string) => /^[A-Za-z]:[\\/]/.test(root) || /Win/.test(navigator.platform);
+
+/** Confirmation dialog for removing a project from OhMyGame, with an explicit opt-in checkbox to also move its folder to the OS Trash. */
+export function ForgetProjectDialog({ project, onClose }: { project: Project; onClose: () => void }) {
+  const [trash, setTrash] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const toast = useToast();
+  const recycleBin = isWindowsPath(project.root);
+  const canTrash = !project.missing;
+  const description = project.missing
+    ? t("projectMenu.forgetMissingDescription", { path: project.root })
+    : trash
+      ? t(recycleBin ? "projectMenu.forgetRecycleBinDescription" : "projectMenu.forgetTrashDescription")
+      : t("projectMenu.forgetDescription");
+  const submit = async () => {
+    setBusy(true);
+    try {
+      await engine.run("project_forget", { folder: project.root, ...(canTrash && trash ? { trash: true } : {}) }, { yes: true });
+      if (hereAt(project)) navigate(project.plugin ? "/plugins?tab=mine" : "/");
+      await refreshProjects();
+      onClose();
+    } catch (cause) {
+      toast({ title: t("projectMenu.forgetFailed"), description: failure(cause), tone: "danger" });
+      setBusy(false);
+    }
+  };
+  return (
+    <Dialog
+      open
+      onClose={busy ? () => {} : onClose}
+      size="sm"
+      title={t("projectMenu.forgetTitle", { name: projectDisplayName(project) })}
+      footer={
+        <>
+          <Button disabled={busy} onClick={onClose}>
+            {t("common.cancel")}
+          </Button>
+          <Button variant={canTrash && trash ? "danger" : "primary"} disabled={busy} onClick={() => void submit()}>
+            {canTrash && trash ? t(recycleBin ? "projectMenu.moveToRecycleBin" : "projectMenu.moveToTrash") : t("projectMenu.forgetConfirm")}
+          </Button>
+        </>
+      }
+    >
+      <p className="projects-remove-note">{description}</p>
+      {canTrash ? (
+        <div className="project-forget-option">
+          <Checkbox
+            checked={trash}
+            disabled={busy}
+            onChange={setTrash}
+            label={t(recycleBin ? "projectMenu.alsoRecycleBin" : "projectMenu.alsoTrash")}
+            description={project.root}
+          />
+        </div>
+      ) : null}
+    </Dialog>
+  );
 }
 
 /** `open` is a card's: its menu opens and pins the project too. */
@@ -52,9 +93,9 @@ export function useProjectMenu(project: Project, open?: () => void): { menu: Men
   const [extensionsTab, setExtensionsTab] = useState<"plugins" | "skills">();
   const [history, setHistory] = useState(false);
   const [exporting, setExporting] = useState(false);
+  const [forgetting, setForgetting] = useState(false);
   const pinnedRoots = usePinnedProjects();
   const pinned = isProjectPinned(project.root, pinnedRoots);
-  const [confirm, confirmDialog] = useConfirm();
   const toast = useToast();
 
   const duplicate = async () => {
@@ -77,8 +118,6 @@ export function useProjectMenu(project: Project, open?: () => void): { menu: Men
     }
   };
 
-  const forget = () => forgetProjectWithConfirm(project, confirm, toast);
-
   const openFolder = async () => {
     try {
       await projectClient(project.root).run("project_reveal", { file: "." });
@@ -93,7 +132,7 @@ export function useProjectMenu(project: Project, open?: () => void): { menu: Men
     else toast({ title: t("common.copyFailed"), description: project.root, tone: "danger" });
   };
 
-  const forgetItem: MenuEntry = { label: t("projectMenu.forget"), icon: <Trash2 size="sm" />, danger: true, onSelect: () => void forget() };
+  const forgetItem: MenuEntry = { label: t("projectMenu.forget"), icon: <Trash2 size="sm" />, danger: true, onSelect: () => setForgetting(true) };
   // A project whose folder is gone can only leave the list.
   const menu: MenuEntry[] = project.missing ? [forgetItem] : [
     ...(open
@@ -122,7 +161,7 @@ export function useProjectMenu(project: Project, open?: () => void): { menu: Men
       {extensionsTab ? <ProjectExtensionsDialog project={project} initialTab={extensionsTab} onClose={() => setExtensionsTab(undefined)} /> : null}
       {history ? <FileHistoryDialog project={project} onClose={() => setHistory(false)} /> : null}
       {exporting ? <ExportDialog project={project} onClose={() => setExporting(false)} /> : null}
-      {confirmDialog}
+      {forgetting ? <ForgetProjectDialog project={project} onClose={() => setForgetting(false)} /> : null}
     </>
   );
   return { menu, dialogs, openPlugins: () => setExtensionsTab("plugins"), openModels: () => setSettingsTab("models") };
