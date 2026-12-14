@@ -2,6 +2,7 @@
 // every known project's chats, added up by day, project, agent and model. A turn's time runs from the person's
 // message to the agent's end, leaving out what it waited for an answer to a question.
 import type { ChatItem } from "@omg/protocol";
+import { GEN_MEDIA, type MediaUsageRow } from "../generate/usage.ts";
 import { listChats } from "./store.ts";
 
 export interface UsageTotals {
@@ -83,13 +84,34 @@ function turnTimes(items: ChatItem[]): Map<string, number> {
 const count = (amount: number) => (amount < 1000 ? String(amount) : amount < 1_000_000 ? `${Number((amount / 1000).toFixed(1))}k` : `${Number((amount / 1_000_000).toFixed(1))}M`);
 const plural = (amount: number, word: string) => `${amount} ${word}${amount === 1 ? "" : "s"}`;
 
-/** `omg chat usage`'s text: the period's totals, then the models and projects that used the most. */
-export function describeUsageRows(rows: UsageRow[], days: number, today: string, names: Record<string, string>, agents: Record<string, string>): string {
-  if (!rows.length) return "No usage yet: it is added up from what agents report at the end of each turn in a chat.";
+/** `omg chat usage`'s text: the period's totals, media generations, then the models and projects that used the most. */
+export function describeUsageRows(
+  rows: UsageRow[],
+  days: number,
+  today: string,
+  names: Record<string, string>,
+  agents: Record<string, string>,
+  mediaRows: readonly MediaUsageRow[] = [],
+): string {
   const from = days ? new Date(Date.parse(`${today}T00:00:00Z`) - (days - 1) * 86_400_000).toISOString().slice(0, 10) : "";
   const period = days ? `Last ${plural(days, "day")}` : "All time";
+  const shownMedia = mediaRows.filter((row) => row.date >= from && row.date <= today);
+  const mediaCounts = new Map<string, number>();
+  for (const row of shownMedia) mediaCounts.set(row.media, (mediaCounts.get(row.media) ?? 0) + row.count);
+  const mediaLabels: Record<string, [string, string]> = { image: ["image", "images"], video: ["video", "videos"], "3d": ["3D model", "3D models"], audio: ["audio", "audio clips"] };
+  const mediaLine = mediaCounts.size
+    ? `Media: ${GEN_MEDIA
+        .filter((kind) => mediaCounts.has(kind))
+        .map((kind) => {
+          const amount = mediaCounts.get(kind)!;
+          const [one, many] = mediaLabels[kind]!;
+          return `${amount} ${amount === 1 ? one : many}`;
+        })
+        .join(", ")}.`
+    : undefined;
+  if (!rows.length && !mediaRows.length) return "No usage yet: it is added up from what agents report at the end of each turn in a chat.";
   const shown = rows.filter((row) => row.date >= from && row.date <= today);
-  if (!shown.length) return `${period}: no usage. \`omg chat usage --days 0\` adds up all of it.`;
+  if (!shown.length) return mediaLine ? `${period}: ${mediaLine}` : `${period}: no usage. \`omg chat usage --days 0\` adds up all of it.`;
   const totals = shown.reduce((sum, row) => addTotals(sum, row), emptyTotals());
   const all = totalTokens(totals);
   const top = (key: (row: UsageRow) => string) => {
@@ -106,6 +128,7 @@ export function describeUsageRows(rows: UsageRow[], days: number, today: string,
   const time = minutes < 60 ? `${minutes} min` : `${Math.floor(minutes / 60)} h ${minutes % 60} min`;
   return [
     `${period}: ${count(all)} tokens over ${plural(totals.turns, "turn")} on ${plural(new Set(shown.map((row) => row.date)).size, "day")}; ${count(read)} in${read ? ` (${Math.round((totals.cacheRead / read) * 100)}% from cache)` : ""}, ${count(totals.output)} out; ${time} of agent time${totals.costUsd ? `; $${totals.costUsd.toFixed(2)} at API prices` : ""}.`,
+    ...(mediaLine ? [mediaLine] : []),
     "By model:",
     ...top((row) => `${agents[row.agent] ?? row.agent} · ${row.model || "default model"}`),
     "By project:",

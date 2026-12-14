@@ -3624,7 +3624,7 @@ button.skills-open-row:hover::before,
 }
 .usage-totals {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(128px, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(104px, 1fr));
   gap: var(--space-4);
   padding: var(--space-4);
 }
