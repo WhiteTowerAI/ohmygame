@@ -38,6 +38,8 @@ import { useConfig, Group, Row, TextControl, failure } from "./settings.tsx";
 import { checkUpdate, downloadUpdate, installUpdate, retryUpdate, useUpdate } from "../update.tsx";
 import { GitHubIcon } from "./account.tsx";
 import { Diagnostics } from "./settings-agents.tsx";
+import { useProjects } from "../shell.tsx";
+import { defaultProjectsFolder } from "./projects.tsx";
 
 export function General() {
   const language = useChoiceValue(languageChoice);
@@ -72,13 +74,15 @@ export function General() {
     { value: "zh-CN", label: LANGUAGE_NAMES["zh-CN"] },
   ];
   const folder = config.value("projects.folder");
+  const projects = useProjects();
+  const currentFolder = folder ?? defaultProjectsFolder(projects);
   const local = isLocal();
   const [pickingFolder, setPickingFolder] = useState(false);
   const [pickerUnavailable, setPickerUnavailable] = useState(false);
   const pickFolder = async () => {
     setPickingFolder(true);
     try {
-      const chosen = (await shellInvoke("pick_folder", { initial: folder ?? null })) as string | null;
+      const chosen = (await shellInvoke("pick_folder", { initial: currentFolder })) as string | null;
       if (chosen) await config.change("projects.folder", chosen);
     } catch {
       // Picker unavailable on this OS (e.g. missing zenity): fall back to manual text entry.
@@ -127,16 +131,21 @@ export function General() {
         </Row>
       </Group>
       <Group title={t("settings.general.projects")}>
-        <Row title={t("settings.general.projectLocation")} description={folder ?? t("settings.general.projectLocationDefault")}>
-          {local && folder ? (
-            <Button size="sm" variant="ghost" disabled={pickingFolder} onClick={() => void config.change("projects.folder", "")}>
-              {t("settings.general.projectLocationReset")}
-            </Button>
-          ) : null}
+        <Row title={t("settings.general.projectLocation")} description={t("settings.general.projectLocationHint")}>
+          <Tooltip content={currentFolder}>
+            <span className="settings-folder-path">{currentFolder}</span>
+          </Tooltip>
           {local && desktop && !pickerUnavailable ? (
-            <Button size="sm" disabled={pickingFolder} onClick={() => void pickFolder()}>
-              {t("settings.change")}
-            </Button>
+            <>
+              {folder ? (
+                <Button size="sm" variant="ghost" disabled={pickingFolder} onClick={() => void config.change("projects.folder", "")}>
+                  {t("settings.general.projectLocationReset")}
+                </Button>
+              ) : null}
+              <Button size="sm" disabled={pickingFolder} onClick={() => void pickFolder()}>
+                {t("settings.change")}
+              </Button>
+            </>
           ) : local ? (
             <TextControl label={t("settings.general.projectLocation")} placeholder="~/Games" value={folder} onChange={(next) => config.change("projects.folder", next)} />
           ) : null}

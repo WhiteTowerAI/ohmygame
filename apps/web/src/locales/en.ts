@@ -287,7 +287,7 @@ export default {
       sendModEnterHint: "{{mod}} + Enter sends, Enter starts a new line.",
       projects: "Projects",
       projectLocation: "Project location",
-      projectLocationDefault: "Beside the newest project, or ~/Games",
+      projectLocationHint: "Where new projects are created.",
       projectLocationReset: "Restore default",
       system: "System",
       keepAwake: "Keep the computer awake",

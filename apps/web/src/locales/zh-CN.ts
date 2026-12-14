@@ -288,7 +288,7 @@ const zhCN: typeof en = {
       sendModEnterHint: "{{mod}} + Enter 发送，Enter 换行。",
       projects: "项目",
       projectLocation: "项目位置",
-      projectLocationDefault: "最新项目的旁边，没有就是 ~/Games",
+      projectLocationHint: "新建项目的默认保存位置。",
       projectLocationReset: "恢复默认",
       system: "系统",
       keepAwake: "运行时保持唤醒",

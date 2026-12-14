@@ -576,10 +576,15 @@ export function useProjectsFolder(): string | undefined {
   return folder;
 }
 
+/** Where new projects go when `projects.folder` is unset: beside the newest game project, else `~/Games`. */
+export function defaultProjectsFolder(projects?: Project[]): string {
+  const latest = projects?.find((project) => !project.missing && !project.plugin);
+  return latest ? pathParent(latest.root) : "~/Games";
+}
+
 /** In the folder Settings names, else beside the newest game project, else ~/Games; named `base`, numbered while taken. */
 export function suggestFolder(projects: Project[], folder?: string, base = "my-game"): string {
-  const latest = projects.find((project) => !project.missing && !project.plugin);
-  const parent = folder ?? (latest ? pathParent(latest.root) : "~/Games");
+  const parent = folder ?? defaultProjectsFolder(projects);
   const taken = new Set(projects.map((project) => project.name));
   let name = base;
   for (let number = 2; taken.has(name); number++) name = `${base}-${number}`;
@@ -736,6 +741,24 @@ export function NewProject({ projects, suggested, dropped, onClose }: { projects
     try {
       const picked = (await shellInvoke("pick_folders", { initial: parentFolder.trim() || null })) as string[];
       if (picked.length) addSources(picked.map((dir) => ({ name: pathName(dir) || "game", path: dir })));
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : String(cause));
+    }
+  };
+
+  const desktop = inShell();
+  const pickDestinationFolder = async () => {
+    try {
+      const initial = batch ? parentFolder.trim() : pathParent(folder.trim()) || parentFolder.trim();
+      const picked = (await shellInvoke("pick_folder", { initial: initial || null })) as string | null;
+      if (!picked) return;
+      if (batch) {
+        setParentFolder(picked);
+      } else {
+        const leaf = pathName(folder.trim()) || (single ? slugOf(single.name) : "my-game");
+        setRenamed(true);
+        setFolder(joinFolder(picked, leaf));
+      }
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : String(cause));
     }
@@ -978,20 +1001,27 @@ export function NewProject({ projects, suggested, dropped, onClose }: { projects
         {needsDestination ? (
           <Field label={batch ? t("newProject.destinationFolder") : t("newProject.folder")} error={error}>
             {(field) => (
-              <Input
-                {...field}
-                disabled={busy}
-                value={destinationValue}
-                onChange={(event) => {
-                  if (batch) {
-                    setParentFolder(event.target.value);
-                  } else {
-                    setRenamed(true);
-                    setFolder(event.target.value);
-                  }
-                }}
-                spellCheck={false}
-              />
+              <div className="plugin-add-source-row">
+                <Input
+                  {...field}
+                  disabled={busy}
+                  value={destinationValue}
+                  onChange={(event) => {
+                    if (batch) {
+                      setParentFolder(event.target.value);
+                    } else {
+                      setRenamed(true);
+                      setFolder(event.target.value);
+                    }
+                  }}
+                  spellCheck={false}
+                />
+                {desktop ? (
+                  <Button variant="secondary" icon={<FolderOpen size="sm" />} disabled={busy} onClick={() => void pickDestinationFolder()}>
+                    {t("newProject.chooseFolder")}
+                  </Button>
+                ) : null}
+              </div>
             )}
           </Field>
         ) : error ? (
