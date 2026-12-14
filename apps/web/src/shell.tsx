@@ -168,10 +168,12 @@ function publishProjectsError(cause: unknown): void {
   notifyProjects();
 }
 
-/** Forces a fresh project list read and publishes it unless superseded by a newer refresh. */
-export function refreshProjects(): Promise<Project[] | undefined> {
+let followingRenames = false;
+let projectsSeq = 0;
+let loadingProjects: Promise<Project[]> | undefined;
+
+function fetchProjects(): Promise<Project[]> {
   const seq = ++projectsSeq;
-  loadingProjects = undefined;
   if (projects === undefined && projectsError !== undefined) {
     projectsError = undefined;
     notifyProjects();
@@ -183,9 +185,15 @@ export function refreshProjects(): Promise<Project[] | undefined> {
     },
     (cause) => {
       if (seq === projectsSeq) publishProjectsError(cause);
-      return undefined;
+      throw cause;
     },
   );
+}
+
+/** Forces a fresh project list read and publishes it unless superseded by a newer refresh. */
+export function refreshProjects(): Promise<Project[] | undefined> {
+  loadingProjects = undefined;
+  return fetchProjects().catch(() => undefined);
 }
 
 /** Ensures the shared project list is loaded and kept in sync with live events. */
@@ -200,31 +208,11 @@ export function projectLabelForRoot(root: string): string {
   return known ? projectDisplayName(known) : pathName(root);
 }
 
-let followingRenames = false;
-let projectsSeq = 0;
-
-let loadingProjects: Promise<Project[]> | undefined;
 function loadProjectsOnce(): Promise<Project[]> {
   if (!loadingProjects) {
-    const seq = ++projectsSeq;
-    if (projects === undefined && projectsError !== undefined) {
-      projectsError = undefined;
-      notifyProjects();
-    }
-    const run = listProjects()
-      .then(
-        (list) => {
-          if (seq === projectsSeq) publishProjects(list);
-          return list;
-        },
-        (cause) => {
-          if (seq === projectsSeq) publishProjectsError(cause);
-          throw cause;
-        },
-      )
-      .finally(() => {
-        if (loadingProjects === run) loadingProjects = undefined;
-      });
+    const run = fetchProjects().finally(() => {
+      if (loadingProjects === run) loadingProjects = undefined;
+    });
     loadingProjects = run;
   }
   return loadingProjects;
@@ -262,8 +250,8 @@ export function useProjectsState(): { projects: Project[] | undefined; error: st
   useEffect(() => {
     followRenames();
     projectListeners.add(setState);
-    if (projects === undefined) void loadProjectsOnce().catch(() => {});
-    else setState({ projects, error: projectsError });
+    setState((current) => (current.projects === projects && current.error === projectsError ? current : { projects, error: projectsError }));
+    void loadProjectsOnce().catch(() => {});
     return () => void projectListeners.delete(setState);
   }, []);
   return { projects: state.projects, error: state.error, retry: () => void refreshProjects() };

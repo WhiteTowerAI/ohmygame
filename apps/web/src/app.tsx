@@ -20,7 +20,7 @@ import { Community, CommunityCreator, CommunityGame } from "./pages/community.ts
 import { watchRuns } from "./run-alerts.ts";
 import { SignedOut } from "./pages/signed-out.tsx";
 import { Onboarding } from "./pages/onboarding.tsx";
-import { followChoices, keepChoice, keepChoicesHere } from "./choices.ts";
+import { followChoices, keepChoice, keepChoicesHere, readChoice } from "./choices.ts";
 
 function usePath(): string {
   return useSyncExternalStore(
@@ -38,13 +38,7 @@ export function navigate(to: string): void {
 }
 
 const ONBOARDING_KEY = "omg.onboarding";
-const readOnboardingDone = () => {
-  try {
-    return localStorage.getItem(ONBOARDING_KEY) === "done";
-  } catch {
-    return false;
-  }
-};
+const readOnboardingDone = () => readChoice(ONBOARDING_KEY) === "done";
 
 export function App() {
   const path = usePath();

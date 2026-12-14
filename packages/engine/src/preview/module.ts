@@ -11,7 +11,7 @@ import { defineEntry } from "../core/entry.ts";
 import { EngineError } from "../core/errors.ts";
 import { serveFile } from "../core/files.ts";
 import { listenHttp } from "../core/listen.ts";
-import type { LanAccess } from "../lan/module.ts";
+import { formatHost, type LanAccess } from "../lan/module.ts";
 import type { EngineModule } from "../core/module.ts";
 import { editedSince } from "../core/watch.ts";
 import { BROWSER_HELP, findBrowser } from "./browser.ts";
@@ -232,8 +232,7 @@ export class Previews {
     } else {
       port = await listenHttp(server, address);
     }
-    const formattedHost = host.includes(":") && !host.startsWith("[") ? `[${host}]` : host;
-    return { server, url: `http://${formattedHost}:${port}/` };
+    return { server, url: `http://${formatHost(host, port)}/` };
   }
 
   /** On the network, only paired devices, and only at this address (not another name resolving here). */

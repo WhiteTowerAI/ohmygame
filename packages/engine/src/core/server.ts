@@ -17,7 +17,7 @@ import type { Jobs } from "./jobs.ts";
 import { CALLBACK_PATH, type Account } from "../account/module.ts";
 import type { Gateway } from "../gateway/module.ts";
 import { deviceCookie, type Lan } from "../lan/module.ts";
-import { browserMayAsk, sameOriginHeader, serveApp, sessionCookie, type WebAccess } from "./web.ts";
+import { browserMayAsk, serveApp, sessionCookie, type WebAccess } from "./web.ts";
 
 /** A read-only route a module adds under /v1/, behind the same sign-in as the rest. */
 export type RouteHandler = (url: URL, response: ServerResponse, request?: IncomingMessage) => Promise<void>;
@@ -123,22 +123,22 @@ export function createEngineServer(options: ServerOptions): Server {
       return send(response, 200, { ok: true, protocolVersion: PROTOCOL_VERSION, pid: process.pid });
     }
     if (request.method === "POST" && parts[1] === "login" && parts.length === 2 && options.web) {
-      if (!sameOriginHeader(request)) return fail(response, new EngineError("unauthorized", "Cross-origin sign-in is not allowed."));
-      options.onActivity?.();
+      if (!browserMayAsk(request)) return fail(response, new EngineError("unauthorized", "Cross-origin sign-in is not allowed."));
       const { code } = (await readJsonBody(request)) as { code?: unknown };
       const session = typeof code === "string" ? options.web.redeem(code) : undefined;
       if (!session) return fail(response, new EngineError("unauthorized", "This sign-in link was used or has expired. Run `omg open` for a new one."));
+      options.onActivity?.();
       response.setHeader("set-cookie", sessionCookie(session));
       return send(response, 200, { ok: true });
     }
     if (request.method === "POST" && parts[1] === "pair" && parts.length === 2 && options.lan) {
       if (!browserMayAsk(request)) return fail(response, new EngineError("unauthorized", "Cross-origin pairing is not allowed."));
-      options.onActivity?.();
       const { code } = (await readJsonBody(request)) as { code?: unknown };
       if (typeof code !== "string" || !options.lan.codes.redeem(code)) {
-        options.lan.reconcileIdle();
+        response.once("finish", () => options.lan?.reconcileIdle());
         return fail(response, new EngineError("unauthorized", "This code was used, has expired or is wrong. Run `omg device pair` on the computer for a new one."));
       }
+      options.onActivity?.();
       const { device, token } = options.lan.devices.add(request.headers["user-agent"]);
       options.lan.reconcileIdle();
       // Kept before the phone gets its cookie, so an engine that restarts right after still knows it.
@@ -318,7 +318,6 @@ export function createEngineServer(options: ServerOptions): Server {
     };
     const safeWrite = (chunk: string) => {
       if (closed || response.destroyed || response.writableEnded) return cleanup();
-      if (dropIfRevoked()) return;
       if (response.writableLength > MAX_SSE_BUFFER_BYTES) {
         cleanup();
         response.destroy();
@@ -343,6 +342,7 @@ export function createEngineServer(options: ServerOptions): Server {
     if (options.lan) stopRevoke = options.lan.devices.onRevoke(() => void dropIfRevoked());
     // A page that is open is in use: the engine doesn't stop for being idle while one listens.
     heartbeat = setInterval(() => {
+      if (dropIfRevoked()) return;
       safeWrite(": keep-alive\n\n");
       if (!closed) options.onActivity?.();
     }, HEARTBEAT_MS);

@@ -1,4 +1,5 @@
 // /login#<code>: trade the one-time code for the session cookie, then drop it from the address (?then= stays, app.tsx).
+import { WEB_HEADER } from "@omg/protocol";
 import { useEffect, useRef, useState } from "react";
 import { t } from "../i18n.ts";
 import { Gate, WithCommand } from "./parts.tsx";
@@ -16,7 +17,7 @@ function redeemOnce(): Promise<Outcome> {
   const run = (async (): Promise<Outcome> => {
     try {
       if (code) {
-        const response = await fetch("/v1/login", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ code }) });
+        const response = await fetch("/v1/login", { method: "POST", headers: { "content-type": "application/json", [WEB_HEADER]: "1" }, body: JSON.stringify({ code }) });
         if (response.ok) return "ok";
       }
       // If the link was already redeemed or bookmarked while this browser still holds a valid session cookie, proceed.

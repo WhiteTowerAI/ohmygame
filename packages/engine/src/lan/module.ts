@@ -338,6 +338,7 @@ export class Lan implements LanAccess {
     this.#port = port;
     this.devices.port = this.#port;
     for (const listener of this.#listeners) listener();
+    if (this.codes.nextExpiry() !== undefined) this.reconcileIdle();
     return this.url!;
   }
 
@@ -349,6 +350,10 @@ export class Lan implements LanAccess {
   refresh(): Promise<void> {
     return this.#serialize(async () => {
       if (!this.#server && this.devices.list().length === 0) return;
+      if (this.devices.list().length === 0 && this.codes.nextExpiry() === undefined) {
+        if (this.#server) await this.#stopUnlocked();
+        return;
+      }
       const address = this.#findAddress()?.replace(/^\[|\]$/g, "");
       if (!address) {
         if (this.#server) await this.#stopUnlocked();
@@ -443,9 +448,9 @@ export function lanEntries(lan: Lan): Entry[] {
       risk: "read",
       scope: "global",
       input: Type.Object({}),
-      async run() {
+      async run(_input, context) {
         const devices = lan.devices.list();
-        if (devices.length) await lan.refresh().catch(() => {});
+        if (devices.length && !context.lan) await lan.refresh().catch(() => {});
         const lines = devices.map((device) => `${device.name}  paired ${since(device.pairedAt)}, last used ${since(device.lastSeenAt)}  (${device.id})`);
         const where = lan.url ? `Listening on ${lan.url}.` : devices.length ? "Not listening: no local network." : "";
         const text = devices.length ? [...lines, where].join("\n") : "No paired devices. `omg device pair` pairs a phone.";
