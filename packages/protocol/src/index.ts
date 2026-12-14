@@ -438,9 +438,10 @@ export type ChatItem = { id: string; at: string } & (
     }
   /**
    * What a turn spent, as its agent reported it, after the turn; a turn the agent reported nothing for has none.
+   * `agent`: which agent ran the turn (absent in older chats, which fall back to the chat's agent);
    * `model`: the model the chat had picked, by the agent's id; absent for the agent's default and in older chats.
    */
-  | { kind: "usage"; usage: ChatUsage; model?: string }
+  | { kind: "usage"; usage: ChatUsage; agent?: string; model?: string }
   /**
    * The chat went back to before user item `from` (`chat_edit`): the items from `from` up to this one are folded, kept
    * to read but no longer the conversation, and their file changes were undone. `edited`: the message was changed;

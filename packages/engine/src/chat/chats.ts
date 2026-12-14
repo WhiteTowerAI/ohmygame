@@ -20,7 +20,7 @@ import { PROJECT_FILE } from "../project/paths.ts";
 import { activeProjectPlugins, PROJECT_SKILLS, readSkill, sessionSkills } from "../skills/library.ts";
 import { stagingFolder } from "../skills/module.ts";
 import { applyCheckpoint, checkpointDiff, clearHistory, diff, forgetProjectHashes, saveCheckpoint, snapshot, type Snapshot } from "./checkpoints.ts";
-import { type AgentDriver, type AgentLimit, type DriverSession } from "./driver.ts";
+import { type AgentDriver, type AgentLimit, type DriverSession, isSlashControlCommand } from "./driver.ts";
 import { LIMIT_MARGIN_MS } from "./later.ts";
 import { appendItem, appendMeta, appendTurn, chatExists, createChat, deleteChat, handoffOf, listChats, readChat, type AgentStay, type ChatMeta, type TurnPoint } from "./store.ts";
 import { addProjectPermission, clearProjectPermissions, permissionOf, readProjectPermissions } from "./permissions.ts";
@@ -48,6 +48,8 @@ const MODELS_TTL_MS = 10 * 60_000;
 const LIMITS_TTL_MS = 60_000;
 /** Commands change as the person adds Skills, so they are asked again sooner. */
 const COMMANDS_TTL_MS = 30_000;
+/** Error phrases indicating an agent turn actually failed due to a usage/rate limit (rather than an unrelated network or 403 error). */
+const LIMIT_ERROR = /\b(?:rate.?limit|usage.?limit|quota|too many requests|429|limit reached|out of (?:extra )?usage|hit your .*limit|weekly limit|5.?hour limit|resets? (?:at|in))\b/i;
 
 export interface ChatOptions {
   /** The agents chats can use, by name; the first is the default. */
@@ -112,6 +114,8 @@ interface Turn {
   mark?: string;
   /** The turn is running in read-only plan mode: never auto-approve spending or publishing. */
   plan?: boolean;
+  /** The agent reported an exhausted usage window during this turn. */
+  limitHit?: boolean;
   /** Stop was asked for before the agent had the message: it is stopped as soon as it has it. */
   stopWanted?: boolean;
   /** Escalation timer that forces a hung agent closed if cooperative cancel never finishes. */
@@ -283,6 +287,7 @@ export class Chats {
     const drivers = this.#drivers;
     for (const [agent, driver] of Object.entries(drivers)) if (driver.providerKeys || id === OHMYGAME_PROVIDER) this.#models.delete(agent);
     this.#restartAgents((agent) => drivers[agent]?.providerKeys === true);
+    if (id === "pi-catalog") this.#context.publish("providers.changed", { provider: "pi-catalog" });
   }
 
   /** Every agent chats can use now: the engine's own, then the ones plugins declare. */
@@ -357,6 +362,8 @@ export class Chats {
 
   /** A turn ended at its agent's usage limit with chat.autoContinue on: the module sets a message for when it resets. */
   onLimit?: (chat: Chat, at: number) => void;
+  /** The person sent a message or switched model/agent: clear any pending after-limit continuation for this chat. */
+  onClearLimit?: (chat: Chat) => void;
 
   /** What to do about an agent that isn't installed: its official install command, then signing in. */
   #notInstalled(agent: string): EngineError {
@@ -749,6 +756,7 @@ export class Chats {
       appendMeta(chat.project, chat.meta.id, { title: chat.meta.title });
     }
     this.#ensureAgent(chat);
+    this.onClearLimit?.(chat);
     clearTimeout(chat.idle);
     let whole!: (result: TurnResult) => void;
     const finished = new Promise<TurnResult>((resolve) => {
@@ -800,8 +808,10 @@ export class Chats {
       chat.turn.plan = Boolean(message.plan);
     }
     this.#point(chat, { item: user.id, ...(chat.meta.session ? { session: chat.meta.session } : {}) });
-    // A session started again without the conversation (chat_edit) is told it with the first message.
-    const handoff = chat.meta.handoff ?? "";
+    // A session started again without the conversation (chat_edit) is told it with the first message;
+    // keep slash control commands (`/compact`, `/review`, …) clean without consuming handoff.
+    const control = isSlashControlCommand(text);
+    const handoff = control ? "" : (chat.meta.handoff ?? "");
     if (handoff) {
       chat.meta.handoff = null;
       appendMeta(chat.project, chat.meta.id, { handoff: null });
@@ -862,6 +872,7 @@ export class Chats {
       };
       signal.addEventListener("abort", cancel, { once: true });
       chat.queue.push(waiting);
+      this.onClearLimit?.(chat);
       placed?.();
       this.#publishQueue(chat);
       progress(`Queued as ${waiting.id}: it goes when ${chat.queue.length === 1 ? "the agent's turn ends" : "the messages before it are done"} (omg chat unqueue ${waiting.id} --chat ${chat.meta.id} takes it out).`);
@@ -1114,6 +1125,8 @@ export class Chats {
     const kept = next < 0 ? visible : visible.slice(0, next);
     if (!kept.some((each) => each.kind === "user")) throw new EngineError("invalid_input", "There is nothing to branch from before the first message.");
     const from = this.#carryOn(chat, kept, next < 0 ? undefined : visible[next]!.id);
+    const permission = permissionOf(chat.meta);
+    const auto = permission === "auto" || permission === "bypass";
     const meta = createChat(chat.project, {
       id: randomBytes(4).toString("hex"),
       agent: chat.meta.agent,
@@ -1122,7 +1135,8 @@ export class Chats {
       ...(chat.meta.model ? { model: chat.meta.model } : {}),
       ...(chat.meta.effort ? { effort: chat.meta.effort } : {}),
       ...(chat.meta.speed ? { speed: chat.meta.speed } : {}),
-      ...(chat.meta.auto ? { auto: true } : {}),
+      permission,
+      ...(auto ? { auto: true } : {}),
       ...(chat.meta.panel ? { panel: chat.meta.panel } : {}),
       ...(chat.allowed.size ? { allowed: [...chat.allowed] } : {}),
       ...from,
@@ -1455,7 +1469,12 @@ export class Chats {
         mark: (mark) => {
           if (live() && chat.turn) chat.turn.mark = mark;
         },
-        limits: (limits) => this.#reportLimits(chat.meta.agent, limits, false),
+        limits: (limits) => {
+          this.#reportLimits(chat.meta.agent, limits, false);
+          if (live() && chat.turn && limits.some((limit) => limit.usedPercent >= 100 && limit.resetsAt !== undefined && limit.resetsAt * 1000 > Date.now())) {
+            chat.turn.limitHit = true;
+          }
+        },
         text: (item, delta) => {
           if (!live()) return;
           const id = ours(item);
@@ -1510,21 +1529,24 @@ export class Chats {
           this.#closeQuestions(chat);
           this.#finishRunningTools(chat, outcome.stopped || outcome.error ? "failed" : "done");
           if (outcome.stopped && !chat.closing) this.#add(chat, { kind: "note", text: "Stopped.", about: "stopped" });
+          // At a usage limit only on the agent's own subscription (never OhMyGame relay models) and when the turn itself
+          // hit a limit (or reported a limit-related error), so stale cached 100% windows never misclassify network/403 errors.
+          const limitResets =
+            outcome.error && !outcome.signedOut && !isOwnModel(chat.meta.model ?? undefined) && (chat.turn?.limitHit || LIMIT_ERROR.test(outcome.error))
+              ? this.limitAt(chat.meta.agent)
+              : undefined;
           if (outcome.error) {
-            // At a usage limit when the agent said one is full: the page offers to go on once it resets.
-            const resets = outcome.signedOut ? undefined : this.limitAt(chat.meta.agent);
-            this.#add(chat, { kind: "note", text: outcome.error, about: outcome.signedOut ? "signedOut" : resets ? "limit" : "error", ...(resets ? { resets: new Date(resets).toISOString() } : {}) });
+            this.#add(chat, { kind: "note", text: outcome.error, about: outcome.signedOut ? "signedOut" : limitResets ? "limit" : "error", ...(limitResets ? { resets: new Date(limitResets).toISOString() } : {}) });
           }
           // Known at once, not at the next minute's asking: the composer says how to sign in.
           if (outcome.signedOut) this.#auth.set(chat.meta.agent, { at: Date.now(), value: { signedIn: false } });
-          if (outcome.usage) this.#add(chat, { kind: "usage", usage: outcome.usage, ...(chat.meta.model ? { model: chat.meta.model } : {}) });
+          if (outcome.usage) this.#add(chat, { kind: "usage", usage: outcome.usage, agent: chat.meta.agent, ...(chat.meta.model ? { model: chat.meta.model } : {}) });
           if (chat.turn?.user && chat.turn.mark && chat.meta.session) this.#point(chat, { item: chat.turn.user, session: chat.meta.session, mark: chat.turn.mark });
           // Let go before the turn ends, so a queued message starts the agent again with the new settings.
           if (chat.restart) this.#letGo(chat);
           else this.#status(chat, "idle");
           // Cut short by the limit, not a turn that finished as a window filled up.
-          const resets = outcome.error && !outcome.stopped && this.#context.config.get("chat.autoContinue").value === "on" ? this.limitAt(chat.meta.agent) : undefined;
-          if (resets !== undefined) this.onLimit?.(chat, resets);
+          if (limitResets !== undefined && !outcome.stopped && this.#context.config.get("chat.autoContinue").value === "on") this.onLimit?.(chat, limitResets);
           chat.turn?.done(outcome.error);
           if (chat.agent) this.#idleLater(chat);
         },

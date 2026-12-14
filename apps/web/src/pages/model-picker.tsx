@@ -8,6 +8,7 @@ import { createPortal } from "react-dom";
 import type { EngineClient } from "@omg/client";
 import type { ChatModel, ChatModelSpeed } from "@omg/protocol";
 import { navigate } from "../app.tsx";
+import { onNewEvents } from "../engine.ts";
 import { t } from "../i18n.ts";
 import { isComposing } from "../keys.ts";
 import { Bolt, BoltBold, Check, ChevronDown, ChevronLeft, ChevronRight, Plug, Search, Settings } from "../icons.ts";
@@ -154,14 +155,20 @@ function storedModels(): Record<string, ChatModel[]> {
 export function useAgentModels(client: Pick<EngineClient, "run">) {
   const [models, setModels] = useState<Record<string, ChatModel[] | "loading" | "failed">>(storedModels);
   const asked = useRef(new Set<string>());
+  const tracked = useRef(new Set<string>());
+  const seq = useRef(new Map<string, number>());
   const load = useCallback(
     (agents: readonly string[]) => {
       for (const agent of agents) {
+        tracked.current.add(agent);
         if (asked.current.has(agent)) continue;
         asked.current.add(agent);
+        const token = (seq.current.get(agent) ?? 0) + 1;
+        seq.current.set(agent, token);
         setModels((known) => (Array.isArray(known[agent]) ? known : { ...known, [agent]: "loading" }));
         client.run("chat_models", { agent }).then(
           (result) => {
+            if (seq.current.get(agent) !== token) return;
             const list = (result.data as { models: ChatModel[] }).models;
             if (!list.length) asked.current.delete(agent);
             setModels((known) => ({ ...known, [agent]: list }));
@@ -172,6 +179,7 @@ export function useAgentModels(client: Pick<EngineClient, "run">) {
             }
           },
           () => {
+            if (seq.current.get(agent) !== token) return;
             asked.current.delete(agent);
             setModels((known) => (Array.isArray(known[agent]) ? known : { ...known, [agent]: "failed" }));
           },
@@ -179,6 +187,16 @@ export function useAgentModels(client: Pick<EngineClient, "run">) {
       }
     },
     [client],
+  );
+  useEffect(
+    () =>
+      onNewEvents((event) => {
+        if (event.type !== "providers.changed" && event.type !== "account.changed" && event.type !== "plugin.changed") return;
+        if (event.type === "plugin.changed" && (event.data as { startup?: boolean })?.startup) return;
+        asked.current.clear();
+        if (tracked.current.size) load([...tracked.current]);
+      }),
+    [load],
   );
   return { models, load };
 }

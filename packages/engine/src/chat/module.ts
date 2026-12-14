@@ -13,10 +13,12 @@ import type { EngineModule } from "../core/module.ts";
 import { projectRoot } from "../project/module.ts";
 import { insideProjectFile } from "../project/edit.ts";
 import { chosenDesign } from "../project/paths.ts";
+import { isOwnModel } from "../gateway/module.ts";
+import { OHMYGAME_PROVIDER, readDisabledProviders } from "../providers/custom.ts";
 import { piHasKey } from "../providers/module.ts";
 import { checkpointDiff, type FileDiff, history } from "./checkpoints.ts";
 import { unified } from "../core/line-diff.ts";
-import { type AgentAuth, type AgentInstall, IMAGE_TYPES } from "./driver.ts";
+import { type AgentAuth, type AgentInstall, IMAGE_TYPES, isSlashControlCommand } from "./driver.ts";
 import { CONTINUE, Later, laterTime } from "./later.ts";
 import { agentPrograms, programFromEnv, setProgram, useAgentPrograms } from "./agents.ts";
 import { readBoard, readIndex } from "../canvas/store.ts";
@@ -304,6 +306,7 @@ export function chatModule(options: ChatOptions): EngineModule {
     chats.onLimit = (chat, at) => {
       if (!later.list(chat.project, chat.meta.id).some((item) => item.afterLimit && !item.missed)) later.add(chat.project, chat.meta.id, CONTINUE, at, true);
     };
+    chats.onClearLimit = (chat) => later.dropAfterLimit(chat.project, chat.meta.id);
     // Whether Claude Code and Codex are signed in, known before the first chat picks its agent.
     for (const agent of chats.agents) void chats.auth(agent);
     // omg doctor: which agents are here, asked fresh as the chat page does.
@@ -340,7 +343,7 @@ export function chatModule(options: ChatOptions): EngineModule {
       if (!chats.installed(name)) return undefined;
       if (chats.drivers[name]?.providerKeys) {
         const user = context.account.user();
-        if (user) {
+        if (user && !readDisabledProviders(context.home).has(OHMYGAME_PROVIDER)) {
           const account = user.email || user.name;
           return { signedIn: true, ...(account ? { account } : {}), detail: "OhMyGame" };
         }
@@ -420,6 +423,7 @@ export function chatModule(options: ChatOptions): EngineModule {
         experimental: true,
         input: Type.Object({ archived: Type.Optional(Type.Boolean({ description: "List the archived chats instead" })), panel: panelInput }),
         async run(input, call) {
+          await refreshUserPath();
           const list = chats.list(await project(call.cwd), input.archived ?? false, input.panel);
           const text = list.length
             ? list.map((chat) => `${chat.id}  ${chat.agent.padEnd(8)}  ${chat.status.padEnd(7)}  ${localTime(chat.updatedAt)}  ${chat.title || "(no messages)"}`).join("\n")
@@ -671,14 +675,16 @@ export function chatModule(options: ChatOptions): EngineModule {
           const chat = found ?? chats.start(root, input.agent, "", input.model, undefined, input.mode as ChatPermissionMode | undefined);
           if (found && input.mode) chats.setMode(chat, input.mode as ChatPermissionMode);
           const prepare = async (): Promise<Outgoing> => {
+            const control = isSlashControlCommand(input.text);
             const images = input.images?.length ? await savePictures(root, chat.meta.id, call.cwd ?? root, input.images) : [];
             const files = input.files?.length ? await saveFiles(root, chat.meta.id, call.cwd ?? root, call.home, input.files, input.names ?? [], images) : [];
-            const canvas = input.board ? await canvasContext(root, input.board, input.nodes ?? []) : undefined;
+            const canvas = !control && input.board ? await canvasContext(root, input.board, input.nodes ?? []) : undefined;
             const picked = input.elements?.length ? elementContext(input.elements) : undefined;
             if (input.style && !(input.skill && input.nodes?.length)) throw new EngineError("invalid_input", "--style goes with --skill and the pictures' --nodes.");
             const sent = input.document ? await documentContext(root, input.document) : undefined;
-            const mentioned = mentionContext(input.text, call.home, root, catalog.document().entries, chat.meta.panel);
-            const context = (await designContext(chat)) + mentioned + (sent?.context ?? "") + (canvas?.context ?? "") + (picked?.context ?? "") + (input.skill ? SAVE_SKILL + (input.style ? SAVE_STYLE : "") : "");
+            const mentioned = control ? "" : mentionContext(input.text, call.home, root, catalog.document().entries, chat.meta.panel);
+            const design = control ? "" : await designContext(chat);
+            const context = design + mentioned + (sent?.context ?? "") + (canvas?.context ?? "") + (picked?.context ?? "") + (input.skill ? SAVE_SKILL + (input.style ? SAVE_STYLE : "") : "");
             const outgoing: Outgoing = { text: input.text, ...(switching ? { agent: switching } : {}), images, ...(files.length ? { files } : {}), ...(input.model ? { model: input.model } : {}), ...(input.effort ? { effort: input.effort } : {}), ...(input.speed ? { speed: input.speed } : {}), ...(context ? { context } : {}), ...(canvas ? { canvas: canvas.canvas } : {}), ...(picked ? { elements: picked.elements } : {}), ...(input.skill ? { skill: true } : {}), ...(input.style ? { style: true } : {}), ...(sent ? { document: sent.title } : {}), ...(input.plan ? { plan: true } : {}) };
             return outgoing;
           };
@@ -760,7 +766,7 @@ export function chatModule(options: ChatOptions): EngineModule {
         async run(input, call) {
           const root = await project(call.cwd);
           const chat = (input.chat === undefined && input.agent !== undefined ? undefined : chats.find(root, input.chat)) ?? chats.start(root, input.agent);
-          const { at, afterLimit } = laterTime(input.when, Date.now(), () => chats.limitAt(chat.meta.agent));
+          const { at, afterLimit } = laterTime(input.when, Date.now(), () => (isOwnModel(chat.meta.model ?? undefined) ? undefined : chats.limitAt(chat.meta.agent)));
           const item = later.add(chat.project, chat.meta.id, input.text?.trim() || CONTINUE, at, afterLimit);
           return { text: `${describeLater(item)} (omg chat unschedule ${item.id} takes it out)`, data: { later: item, chat: chat.summary() } };
         },

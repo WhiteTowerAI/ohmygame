@@ -46,22 +46,35 @@ export function dayIn(timeZone: string | undefined): (time: Date) => string {
   return (time) => format.format(time);
 }
 
-/** Each turn's time: from the message that started it to its usage, less the waits for an answer. */
+/** Largest single gap between consecutive turn items counted as active work (caps laptop sleep / idle stalls). */
+const MAX_TURN_GAP_MS = 15 * 60_000;
+
+/** Each turn's time: from the message that started it to its usage, less waits for answers and idle/sleep gaps over 15 min. */
 function turnTimes(items: ChatItem[]): Map<string, number> {
   const times = new Map<string, number>();
-  let start: number | undefined;
-  let waited = 0;
-  for (const [index, item] of items.entries()) {
+  let active = 0;
+  let last: number | undefined;
+  let waiting = false;
+  for (const item of items) {
     const at = Date.parse(item.at);
+    if (Number.isNaN(at)) continue;
     if (item.kind === "user") {
-      start = at;
-      waited = 0;
-    } else if (item.kind === "confirm" || item.kind === "questions") {
-      const next = items[index + 1];
-      if (next) waited += Math.max(0, Date.parse(next.at) - at);
-    } else if (item.kind === "usage" && start !== undefined) {
-      times.set(item.id, Math.max(0, at - start - waited));
-      start = undefined;
+      active = 0;
+      last = at;
+      waiting = false;
+      continue;
+    }
+    if (last === undefined) continue;
+    if (!waiting) active += Math.min(MAX_TURN_GAP_MS, Math.max(0, at - last));
+    last = at;
+    if (item.kind === "confirm" || item.kind === "questions") {
+      waiting = true;
+    } else {
+      waiting = false;
+      if (item.kind === "usage") {
+        times.set(item.id, active);
+        last = undefined;
+      }
     }
   }
   return times;
@@ -111,11 +124,12 @@ export function usageRows(projects: string[], timeZone?: string): UsageRow[] {
         if (item.kind !== "usage") continue;
         const at = new Date(item.at);
         if (Number.isNaN(at.getTime())) continue;
-        // Turns before models were noted on them count under the chat's model now.
+        // Turns before agents/models were noted on them count under the chat's current agent/model.
+        const agent = item.agent ?? chat.meta.agent;
         const model = item.model ?? chat.meta.model ?? "";
         const date = day(at);
-        const key = JSON.stringify([date, project, chat.meta.agent, model]);
-        const row = rows.get(key) ?? rows.set(key, { date, project, agent: chat.meta.agent, model, ...emptyTotals() }).get(key)!;
+        const key = JSON.stringify([date, project, agent, model]);
+        const row = rows.get(key) ?? rows.set(key, { date, project, agent, model, ...emptyTotals() }).get(key)!;
         addTotals(row, { ...item.usage, costUsd: item.usage.costUsd ?? 0, turns: 1, durationMs: times.get(item.id) ?? 0 });
       }
     }

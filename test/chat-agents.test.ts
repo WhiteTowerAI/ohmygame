@@ -643,6 +643,32 @@ describe.each(AGENTS)("$title", (agent) => {
     expect([texts(std.items).at(-1), std.chat.speed]).toEqual([agent.name === "codex" ? "agent:Speed: default" : "agent:Speed: standard", "standard"]);
     const back = (await client.run("chat_send", { text: "what speed", speed: "default" })).data as Turn;
     expect([texts(back.items).at(-1), back.chat.speed]).toEqual(["agent:Speed: its own", undefined]);
+    if (agent.name === "claude") {
+      // #1680: Claude Code's initialize fast_mode_state and fast_mode_disabled_reason must survive into listModels().
+      const prevState = process.env.FAKE_CLAUDE_FAST_MODE_STATE;
+      const prevDisabled = process.env.FAKE_CLAUDE_FAST_MODE_DISABLED_REASON;
+      try {
+        process.env.FAKE_CLAUDE_FAST_MODE_STATE = "on";
+        process.env.FAKE_CLAUDE_FAST_MODE_DISABLED_REASON = "none";
+        await engine.close();
+        await start();
+        const enabled = ((await client.run("chat_models", { agent: "claude" })).data as { models: ChatModel[] }).models;
+        expect(enabled[0]).toMatchObject({ speeds: [{ id: "fast", label: "Fast" }], defaultSpeed: "fast" });
+
+        process.env.FAKE_CLAUDE_FAST_MODE_STATE = "off";
+        process.env.FAKE_CLAUDE_FAST_MODE_DISABLED_REASON = "org_disabled";
+        await engine.close();
+        await start();
+        const blocked = ((await client.run("chat_models", { agent: "claude" })).data as { models: ChatModel[] }).models;
+        expect(blocked[0]?.speeds).toBeUndefined();
+        expect(blocked[0]?.defaultSpeed).toBeUndefined();
+      } finally {
+        if (prevState === undefined) delete process.env.FAKE_CLAUDE_FAST_MODE_STATE;
+        else process.env.FAKE_CLAUDE_FAST_MODE_STATE = prevState;
+        if (prevDisabled === undefined) delete process.env.FAKE_CLAUDE_FAST_MODE_DISABLED_REASON;
+        else process.env.FAKE_CLAUDE_FAST_MODE_DISABLED_REASON = prevDisabled;
+      }
+    }
   });
 
   test("its questions with choices become a card; the answers or a skip go back to it", async () => {
@@ -1719,6 +1745,9 @@ test("usage limits read as OhMyGame reads them: Claude Code's windows and Codex'
     { id: "claude/seven_day", usedPercent: 40, windowMinutes: 10080 },
   ]);
   expect(claudeLimits({ rateLimitType: "five_hour", utilization: 1, resetsAt: 1800000000 })).toEqual([{ id: "claude/five_hour", usedPercent: 100, windowMinutes: 300, resetsAt: 1800000000 }]);
+  expect(claudeLimits({ status: "rejected", rateLimitType: "five_hour", resetsAt: 1800000000 })).toEqual([{ id: "claude/five_hour", usedPercent: 100, windowMinutes: 300, resetsAt: 1800000000 }]);
+  expect(claudeLimits({ status: "rejected", resetsAt: 1800000000 })).toEqual([{ id: "claude/limit", usedPercent: 100, resetsAt: 1800000000 }]);
+  expect(claudeLimits({ status: "rejected" })).toEqual([]);
   expect(claudeLimits({ status: "allowed" })).toEqual([]);
   expect(codexLimits({ rateLimits: { primary: { usedPercent: 100, windowDurationMins: 300, resetsAt: 1800000000 }, secondary: { usedPercent: 12 } } })).toEqual([
     { id: "codex/primary", usedPercent: 100, windowMinutes: 300, resetsAt: 1800000000 },
@@ -1873,6 +1902,59 @@ test("Codex and Claude Code recognize custom provider and API key configurations
     rmSync(path.join(claudeDir, "settings.json"));
     expect(claudeCustomAuth(claudeDir, { ANTHROPIC_API_KEY: "sk-ant" })).toEqual({ signedIn: true, detail: "API key" });
   } finally {
+    rmSync(temp, { recursive: true, force: true, maxRetries: 20 });
+  }
+});
+
+test("Pi auth respects a disabled ohmygame provider, and explicit Pi catalog refresh propagates offline errors", async () => {
+  const temp = realpathSync(mkdtempSync(path.join(os.tmpdir(), "omg-pi-auth-refresh-")));
+  const home = path.join(temp, "home");
+  const game = path.join(temp, "game");
+  mkdirSync(game);
+  writeFileSync(path.join(game, "ohmygame.json"), "{}\n");
+  const cloud = await fakeCloud();
+  const prev = { cloud: process.env.OMG_CLOUD_URL, auth: process.env.OMG_AUTH_URL, key: process.env.OMG_AUTH_KEY, offline: process.env.PI_OFFLINE, openai: process.env.OPENAI_API_KEY, anthropic: process.env.ANTHROPIC_API_KEY, gemini: process.env.GEMINI_API_KEY };
+  process.env.OMG_CLOUD_URL = cloud.url;
+  process.env.OMG_AUTH_URL = "http://auth.invalid";
+  process.env.OMG_AUTH_KEY = "key";
+  delete process.env.OPENAI_API_KEY;
+  delete process.env.ANTHROPIC_API_KEY;
+  delete process.env.GEMINI_API_KEY;
+  mkdirSync(home, { recursive: true });
+  writeFileSync(
+    path.join(home, "account.json"),
+    JSON.stringify({ version: 1, service: "http://auth.invalid", accessToken: "access-1", refreshToken: "refresh-1", expiresAt: Math.floor(Date.now() / 1000) + 3600, user: { id: FAKE_USER.id, name: FAKE_USER.name } }),
+    { mode: 0o600 },
+  );
+  let running: RunningEngine | undefined;
+  try {
+    running = await startEngine({ home, modules: [projectModule(), providersModule(), chatModule({ drivers: { pi: piDriver() } })] });
+    const client = new EngineClient({ url: running.url, token: running.token, cwd: game });
+    const before = ((await client.run("agents", {})).data as { agents: { name: string; signedIn?: boolean; authDetail?: string; needs?: string }[] }).agents[0]!;
+    expect(before).toMatchObject({ name: "pi", signedIn: true, authDetail: "OhMyGame" });
+    expect(before.needs).toBeUndefined();
+
+    // Disabling the OhMyGame provider makes Pi fall through to piHasKey() instead of claiming OhMyGame sign-in.
+    await client.run("provider_enable", { provider: "ohmygame", enabled: false });
+    const disabled = ((await client.run("agents", {})).data as { agents: { name: string; signedIn?: boolean; authDetail?: string; needs?: string }[] }).agents[0]!;
+    expect(disabled).toMatchObject({ name: "pi", signedIn: false, needs: "key" });
+
+    // Adding an API key for another provider marks Pi ready via API key.
+    await client.run("provider_key", { provider: "openai", value: "sk-test-key" });
+    const withKey = ((await client.run("agents", {})).data as { agents: { name: string; signedIn?: boolean; authDetail?: string; needs?: string }[] }).agents[0]!;
+    expect(withKey).toMatchObject({ name: "pi", signedIn: true, authDetail: "API key" });
+    expect(withKey.needs).toBeUndefined();
+
+    // Explicit catalog refresh fails loudly when offline instead of silently returning [].
+    process.env.PI_OFFLINE = "1";
+    expect(await failure(client.run("provider_fetch_models", { provider: "openai", refresh: true }))).toMatchObject({ code: "failed", message: expect.stringContaining("offline") });
+  } finally {
+    for (const [k, v] of [["OMG_CLOUD_URL", prev.cloud], ["OMG_AUTH_URL", prev.auth], ["OMG_AUTH_KEY", prev.key], ["PI_OFFLINE", prev.offline], ["OPENAI_API_KEY", prev.openai], ["ANTHROPIC_API_KEY", prev.anthropic], ["GEMINI_API_KEY", prev.gemini]] as const) {
+      if (v === undefined) delete process.env[k];
+      else process.env[k] = v;
+    }
+    await running?.close();
+    await cloud.close();
     rmSync(temp, { recursive: true, force: true, maxRetries: 20 });
   }
 });

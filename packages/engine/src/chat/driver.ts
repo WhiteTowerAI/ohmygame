@@ -297,6 +297,13 @@ export function findProgram(name: string, override: string | undefined, more: st
 export const IMAGE_TYPES: Record<string, string> = { ".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".webp": "image/webp", ".gif": "image/gif" };
 export const imageType = (file: string): string => IMAGE_TYPES[path.extname(file).toLowerCase()] ?? "image/png";
 
+/** Built-in slash control commands whose text must stay clean of implicit appended context (design doc, canvas, handoff). */
+const SLASH_CONTROL_COMMANDS = new Set(["compact", "review", "context", "usage", "init", "code-review", "simplify", "verify", "goal"]);
+export function isSlashControlCommand(text: string): boolean {
+  const match = /^\/(\S+)(?:\s|$)/.exec(text.trim());
+  return Boolean(match && SLASH_CONTROL_COMMANDS.has(match[1]!.toLowerCase()));
+}
+
 /** Said after the person's text, so the agent knows where the pictures are kept and can use them as files. */
 export function attachedNote(message: Pick<UserMessage, "images" | "files">, cwd: string): string {
   const where = (files: string[]) => files.map((file) => relativePath(cwd, file)).join(", ");

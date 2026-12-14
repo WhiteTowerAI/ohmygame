@@ -263,7 +263,12 @@ function initialize(program: string, first: string[], start: Omit<StartOptions, 
       if (message.response?.request_id !== "models") return;
       if (message.response.subtype !== "success") return finish(new Error(String(message.response.error ?? "Claude Code couldn't list its models.")));
       const answer: Message = message.response.response ?? {};
-      listed = { models: Array.isArray(answer.models) ? answer.models : [], commands: Array.isArray(answer.commands) ? answer.commands : [] };
+      listed = {
+        models: Array.isArray(answer.models) ? answer.models : [],
+        commands: Array.isArray(answer.commands) ? answer.commands : [],
+        ...(typeof answer.fast_mode_state === "string" ? { fast_mode_state: answer.fast_mode_state } : {}),
+        ...(typeof answer.fast_mode_disabled_reason === "string" ? { fast_mode_disabled_reason: answer.fast_mode_disabled_reason } : {}),
+      };
       if (!usage) return finish(undefined, listed);
       child.stdin!.write(`${JSON.stringify({ type: "control_request", request_id: "usage", request: { subtype: "get_usage" } })}\n`);
     });
@@ -535,7 +540,7 @@ class ClaudeSession {
 
   setPermission(mode: ChatPermissionMode): void {
     this.#permission = mode;
-    if (!this.#busy && this.#mode !== "plan") this.#setMode(claudePermissionMode(mode));
+    if (this.#mode !== "plan") this.#setMode(claudePermissionMode(mode));
   }
 
   #setMode(mode: string): void {
@@ -813,5 +818,13 @@ export function claudeLimits(info: Message | undefined): AgentLimit[] {
     typeof utilization === "number" && CLAUDE_WINDOWS[name] ? [{ id: `claude/${name}`, usedPercent: Math.max(0, Math.min(100, utilization * 100)), windowMinutes: CLAUDE_WINDOWS[name], ...(typeof resetsAt === "number" ? { resetsAt } : {}) }] : [];
   const windows: Message | undefined = info?.unifiedWindows;
   const tracked = Object.keys(CLAUDE_WINDOWS).flatMap((name) => limit(name, windows?.[name]?.utilization, windows?.[name]?.resetsAt));
-  return tracked.length ? tracked : limit(String(info?.rateLimitType), info?.utilization, info?.resetsAt);
+  if (tracked.length) return tracked;
+  const fallback = limit(String(info?.rateLimitType), info?.utilization, info?.resetsAt);
+  if (fallback.length) return fallback;
+  if (info?.status === "rejected" && typeof info.resetsAt === "number") {
+    const name = typeof info.rateLimitType === "string" && info.rateLimitType ? info.rateLimitType : "limit";
+    const minutes = CLAUDE_WINDOWS[name];
+    return [{ id: `claude/${name}`, usedPercent: 100, ...(minutes ? { windowMinutes: minutes } : {}), resetsAt: info.resetsAt }];
+  }
+  return [];
 }
