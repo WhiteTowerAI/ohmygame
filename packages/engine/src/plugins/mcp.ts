@@ -3,10 +3,11 @@
 // server's tools may hold state, and starting one can take seconds), and stops it when idle, when the plugin goes
 // and when the engine stops. Only tools are passed through: `tools/list` and `tools/call`. What the server prints
 // on stderr never leaves the engine: servers print tokens there.
-import { killProgram, type Message, readRecords, recordLine, spawnProgram } from "../core/process.ts";
+import { killProcessTree, type Message, readRecords, recordLine, spawnProgram } from "../core/process.ts";
 import type { ChildProcess } from "node:child_process";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
+import { withAbort } from "../account/module.ts";
 import { EngineError } from "../core/errors.ts";
 
 const PROTOCOL = "2025-06-18";
@@ -35,6 +36,7 @@ interface Waiting {
 /** One running server: initialized once, then asked one request after another (or several at once). */
 class McpConnection {
   readonly #child: ChildProcess;
+  readonly #detached = process.platform !== "win32";
   readonly #waiting = new Map<number, Waiting>();
   readonly #root: string;
   #next = 0;
@@ -44,9 +46,11 @@ class McpConnection {
 
   constructor(name: string, executable: string, args: string[], cwd: string, env: NodeJS.ProcessEnv) {
     this.#root = cwd;
-    this.#child = spawnProgram(executable, args, { cwd, env, stdio: ["pipe", "pipe", "ignore"] });
+    this.#child = spawnProgram(executable, args, { cwd, env, stdio: ["pipe", "pipe", "ignore"], detached: this.#detached });
+    const stopped = () => this.#end(new EngineError("failed", `${name}'s MCP server stopped.`));
     this.#child.once("error", (cause) => this.#end(new EngineError("failed", `${name}'s MCP server didn't start: ${cause.message}`)));
-    this.#child.once("exit", () => this.#end(new EngineError("failed", `${name}'s MCP server stopped.`)));
+    this.#child.once("exit", stopped);
+    this.#child.once("close", stopped);
     this.#child.stdin!.on("error", () => {});
     readRecords(this.#child.stdout!, (record) => this.#handle(record));
     this.ready = (async () => {
@@ -59,6 +63,9 @@ class McpConnection {
 
   request(method: string, params: unknown, signal: AbortSignal): Promise<unknown> {
     if (this.#gone) return Promise.reject(this.#gone);
+    if (this.#child.exitCode !== null || this.#child.signalCode !== null) {
+      return Promise.reject(new EngineError("failed", "The MCP server stopped."));
+    }
     const id = ++this.#next;
     return new Promise((resolve, reject) => {
       const stop = () => {
@@ -87,7 +94,10 @@ class McpConnection {
   }
 
   close(): void {
-    void killProgram(this.#child);
+    this.#end(new EngineError("failed", "The MCP server stopped."));
+    this.#child.stdin?.destroy();
+    this.#child.stdout?.destroy();
+    void killProcessTree(this.#child, { detached: this.#detached, graceMs: 1_500 }).catch(() => {});
   }
 
   #send(message: unknown): void {
@@ -141,7 +151,7 @@ export class McpServers {
     clearTimeout(held.idle);
     held.busy++;
     try {
-      await held.connection.ready;
+      await withAbort(held.connection.ready, signal);
       const limit = Math.min(Math.max(Number(request.timeoutMs) || DEFAULT_CALL_MS, 1000), MAX_CALL_MS);
       return await held.connection.request(request.method, request.params ?? {}, AbortSignal.any([signal, AbortSignal.timeout(limit)]));
     } finally {

@@ -5,18 +5,20 @@
 // or GitHub, installs only when its size and digest are the ones signed. The last index is kept for when the network
 // is down. The old app's index (v2) shares the topic, mirror and key; each lists only the plugins its app reads.
 import { createHash, createPublicKey, verify } from "node:crypto";
-import { readFileSync, writeFileSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import path from "node:path";
 import { EngineError } from "../core/errors.ts";
 import { netFetch } from "../core/network.ts";
+import { writeStoredAsync } from "../core/stored.ts";
 import { newer } from "../update/module.ts";
-import { ICON_TYPES, MAX_ICON_BYTES, type Secret, tooNew, type Words, words } from "./manifest.ts";
+import { APP_VERSION, ICON_TYPES, MAX_ICON_BYTES, type Secret, tooNew, type Words, words } from "./manifest.ts";
 
 export const TOPIC = "ohmygame-plugin";
 export const MAX_ARCHIVE_BYTES = 50 * 1024 * 1024;
 const MAX_INDEX_BYTES = 20 * 1024 * 1024;
 const FRESH_MS = 30 * 60_000;
 const TIMEOUT_MS = 15_000;
+const ARCHIVE_TIMEOUT_MS = 120_000;
 const PLUGIN_ID = /^[A-Za-z0-9-]{1,39}\/[a-z][a-z0-9]*(?:-[a-z0-9]+)*$/;
 
 /**
@@ -92,8 +94,8 @@ export function indexUrl(setting: string | undefined): string | undefined {
   return url === "off" ? undefined : url;
 }
 
-async function read(url: string, maxBytes: number): Promise<Buffer> {
-  const response = await netFetch(url, { signal: AbortSignal.timeout(TIMEOUT_MS) });
+async function read(url: string, maxBytes: number, timeoutMs = TIMEOUT_MS): Promise<Buffer> {
+  const response = await netFetch(url, { signal: AbortSignal.timeout(timeoutMs) });
   if (!response.ok) throw new Error(`${response.status} from ${url}`);
   const bytes = Buffer.from(await response.arrayBuffer());
   if (bytes.length > maxBytes) throw new Error(`${url} is larger than expected`);
@@ -133,7 +135,8 @@ function trusted(raw: unknown, appRelease: string | undefined): PluginIndex {
   const newest = new Map<string, MarketPlugin>();
   for (const version of index.versions) {
     const { plugin, release } = version ?? {};
-    if (!plugin || !release || version.rejected?.length || typeof plugin.id !== "string" || !PLUGIN_ID.test(plugin.id)) continue;
+    if (!plugin || !release || version.rejected?.length || typeof plugin.id !== "string" || !PLUGIN_ID.test(plugin.id) || typeof version.version !== "string" || !version.version) continue;
+    if (plugin.minAppVersion !== undefined && (typeof plugin.minAppVersion !== "string" || !APP_VERSION.test(plugin.minAppVersion))) continue;
     const [owner, name] = plugin.id.split("/") as [string, string];
     if (plugin.name !== name || typeof version.repository !== "string" || version.repository.split("/")[0]?.toLowerCase() !== publisherOwner(owner)) continue;
     if (release.id !== plugin.id || release.version !== version.version || !words(plugin.description, 500) || (plugin.displayName !== undefined && !words(plugin.displayName, 60))) continue;
@@ -190,14 +193,17 @@ export async function readIndex(home: string, url: string, release: string | und
   }
   if (kept && !refresh && Date.now() - kept.at < FRESH_MS) return { index: kept.index, from: kept.from };
   try {
-    const pointer = JSON.parse((await read(url, 64 * 1024)).toString("utf8")) as { latest?: string; sha256?: string };
-    if (typeof pointer.latest !== "string" || typeof pointer.sha256 !== "string") throw new Error("the plugin index's address doesn't name an index");
-    const from = new URL(pointer.latest, url).href;
+    const pointer = JSON.parse((await read(url, 64 * 1024)).toString("utf8")) as { latest?: unknown; sha256?: unknown };
+    if (typeof pointer.latest !== "string" || !pointer.latest.trim() || typeof pointer.sha256 !== "string" || !/^[0-9a-f]{64}$/.test(pointer.sha256))
+      throw new Error("the plugin index's address doesn't name an index");
+    const resolved = new URL(pointer.latest, url);
+    if (resolved.origin !== new URL(url).origin) throw new Error("the plugin index's address points to another host");
+    const from = resolved.href;
     const bytes = await read(from, MAX_INDEX_BYTES);
     if (sha256(bytes) !== pointer.sha256) throw new Error("the plugin index isn't the one its address names");
     const index = trusted(JSON.parse(bytes.toString("utf8")), release);
     await withIcons(index, from, kept?.index);
-    writeFileSync(keptFile(home), JSON.stringify({ url, ...(release ? { release } : {}), at: Date.now(), from, index } satisfies Kept));
+    await writeStoredAsync(keptFile(home), { url, ...(release ? { release } : {}), at: Date.now(), from, index } satisfies Kept);
     return { index, from };
   } catch (cause) {
     const problem = cause instanceof Error ? cause.message : String(cause);
@@ -242,7 +248,7 @@ export async function downloadPlugin(plugin: MarketPlugin, setting: string | und
   const problems: string[] = [];
   for (const url of downloadOrder(plugin, setting)) {
     try {
-      const bytes = await read(url, MAX_ARCHIVE_BYTES);
+      const bytes = await read(url, MAX_ARCHIVE_BYTES, ARCHIVE_TIMEOUT_MS);
       if (bytes.length !== plugin.release.size || sha256(bytes) !== plugin.release.sha256) throw new Error("it isn't the archive the market signed");
       return bytes;
     } catch (cause) {

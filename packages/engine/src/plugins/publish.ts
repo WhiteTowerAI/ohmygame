@@ -81,9 +81,20 @@ export async function publishPlugin(github: GitHubApi, root: string, manifest: M
   // An empty repository has no tags; GitHub answers 409 there.
   const released = parent ? await github.request("GET", `${repo}/git/ref/tags/${encodeURIComponent(tag)}`) : { status: 404, data: undefined };
   if (released.status === 200) {
-    // A publish stopped after making the release gets its archive now.
+    // A publish stopped after making the release (or mid-upload, leaving a GitHub "starter" asset) gets its archive now.
     const stopped = await github.request("GET", `${repo}/releases/tags/${encodeURIComponent(tag)}`);
-    if (stopped.status === 200 && !(stopped.data.assets ?? []).some((each: { name?: string }) => each.name === asset)) return attach(stopped.data);
+    if (stopped.status === 200) {
+      const assets = (stopped.data.assets ?? []) as { id?: number; name?: string; state?: string }[];
+      const uploaded = assets.some((each) => each.name === asset && each.state !== "starter");
+      if (!uploaded) {
+        for (const broken of assets) {
+          if (broken.name === asset && broken.state === "starter" && broken.id !== undefined) {
+            await github.ok("DELETE", `${repo}/releases/assets/${broken.id}`);
+          }
+        }
+        return attach(stopped.data);
+      }
+    }
     throw new EngineError("conflict", `${manifest.name} ${manifest.version} is already published (${view.html_url}/releases/tag/${tag}). Raise "version" in ${MANIFEST} to publish again.`);
   }
   if (released.status !== 404) github.check("GET", `${repo}/git/ref/tags/${tag}`, released);

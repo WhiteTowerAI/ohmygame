@@ -420,20 +420,26 @@ export class ManagedProcesses {
     return out.sort(compareRecords);
   }
 
-  /** Stops all running processes bound to `project` (or a folder inside it). */
+  /** Stops all running processes bound to `project` (or a folder inside it), including any still spawning. */
   async stopFor(project: string): Promise<void> {
+    const prefix = `${project}${path.sep}`;
+    const stopMatching = async () => {
+      const targets: ProcessRecord[] = [];
+      for (const record of this.#records.values()) {
+        if (!record.project) continue;
+        if (record.project !== project && !record.project.startsWith(prefix)) continue;
+        if (record.status === "running") targets.push(record);
+      }
+      if (targets.length) await Promise.all(targets.map((record) => this.#stopRecord(record)));
+    };
     const pending = [...this.#inFlight];
     await this.#track(
       (async () => {
-        if (pending.length) await Promise.allSettled(pending);
-        const prefix = `${project}${path.sep}`;
-        const targets: ProcessRecord[] = [];
-        for (const record of this.#records.values()) {
-          if (!record.project) continue;
-          if (record.project !== project && !record.project.startsWith(prefix)) continue;
-          if (record.status === "running") targets.push(record);
+        await stopMatching();
+        if (pending.length) {
+          await Promise.allSettled(pending);
+          await stopMatching();
         }
-        await Promise.all(targets.map((record) => this.#stopRecord(record)));
       })(),
     );
   }

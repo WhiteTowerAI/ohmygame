@@ -2,6 +2,7 @@
 // GitHub (skills/library.ts, install.ts, market.ts, module.ts).
 import { execFileSync } from "node:child_process";
 import { createHash, generateKeyPairSync, sign } from "node:crypto";
+import { gzipSync } from "node:zlib";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
@@ -11,6 +12,7 @@ import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import { EngineClient } from "../packages/client/src/index.ts";
 import { githubModule, projectModule, skillsModule, startEngine, writeZip, type RunningEngine } from "../packages/engine/src/index.ts";
 import { TAR } from "../packages/engine/src/core/process.ts";
+import { readMarket } from "../packages/engine/src/skills/market.ts";
 import { linkIfAllowed } from "./fakes.ts";
 import { startFakeGitHub } from "./fixtures/fake-github.ts";
 
@@ -396,3 +398,64 @@ describe("publishing", () => {
     await expect(publish({ names: ["boss-patterns"], project: true })).rejects.toMatchObject({ body: { code: "invalid_input", message: "boss-patterns came from someone's GitHub repository; only your own Skills can be published" } });
   });
 });
+
+describe("archive and market hardening", () => {
+  test("fromGitHub rejects tar archives containing symlinks or path traversal before extracting", async () => {
+    const symSrc = path.join(temp, "sym-repo", "evil-1");
+    skill(symSrc, "bad", "name: bad\ndescription: Bad skill");
+    let symTar: Buffer | undefined;
+    if (linkIfAllowed("/etc/hosts", path.join(symSrc, "bad", "escape"))) {
+      execFileSync(TAR, ["-czf", path.join(temp, "sym.tar.gz"), "-C", path.join(temp, "sym-repo"), "evil-1"]);
+      symTar = readFileSync(path.join(temp, "sym.tar.gz"));
+    }
+    const travTar = makeRawTarGz("../escape.txt", "pwned");
+    const origin = await serve({
+      ...(symTar ? { "/repos/evil/sym/tarball": { body: symTar }, "/repos/evil/sym/releases/latest": { status: 404, body: "{}" } } : {}),
+      "/repos/evil/trav/tarball": { body: travTar },
+      "/repos/evil/trav/releases/latest": { status: 404, body: "{}" },
+    });
+    process.env.OMG_GITHUB_API = origin;
+
+    // 1. Archive containing a symlink inside the tarball.
+    if (symTar) {
+      await expect(client().run("skill_add", { source: "github:evil/sym" }, { yes: true })).rejects.toMatchObject({
+        body: { code: "invalid_input", message: expect.stringContaining("link") },
+      });
+    }
+
+    // 2. Archive containing a `..` traversal path (crafted via a tar header with ../escape.txt).
+    await expect(client().run("skill_add", { source: "github:evil/trav" }, { yes: true })).rejects.toMatchObject({
+      body: { code: "invalid_input", message: expect.stringContaining("unsafe path") },
+    });
+    expect(existsSync(path.join(home, "tmp", "escape.txt"))).toBe(false);
+  });
+
+  test("skills market rejects cross-origin pointer.latest", async () => {
+    const origin = await serve({
+      "/skills/v2/index.json": { body: JSON.stringify({ schemaVersion: 1, latest: "https://evil.example/index.json", sha256: "a".repeat(64) }) },
+    });
+    await expect(readMarket(home, `${origin}/skills/v2/index.json`, true)).rejects.toThrow("points to another host");
+  });
+});
+
+/** Builds a minimal valid gzipped ustar tar archive with a single file entry at arbitrary `entryName`. */
+function makeRawTarGz(entryName: string, content: string): Buffer {
+  const data = Buffer.from(content, "utf8");
+  const header = Buffer.alloc(512, 0);
+  header.write(entryName, 0, Math.min(entryName.length, 100), "utf8");
+  header.write("0000644\0", 100, 8, "ascii");
+  header.write("0000000\0", 108, 8, "ascii");
+  header.write("0000000\0", 116, 8, "ascii");
+  header.write(`${data.length.toString(8).padStart(11, "0")}\0`, 124, 12, "ascii");
+  header.write(`${Math.floor(Date.now() / 1000).toString(8).padStart(11, "0")}\0`, 136, 12, "ascii");
+  header.fill(0x20, 148, 156); // checksum placeholder
+  header.write("0", 156, 1, "ascii");
+  header.write("ustar\0", 257, 6, "ascii");
+  header.write("00", 263, 2, "ascii");
+  let sum = 0;
+  for (let i = 0; i < 512; i++) sum += header[i]!;
+  header.write(`${sum.toString(8).padStart(6, "0")}\0 `, 148, 8, "ascii");
+  const pad = Buffer.alloc((512 - (data.length % 512)) % 512, 0);
+  const tar = Buffer.concat([header, data, pad, Buffer.alloc(1024, 0)]);
+  return gzipSync(tar);
+}

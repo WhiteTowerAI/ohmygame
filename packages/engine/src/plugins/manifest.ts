@@ -57,14 +57,14 @@ export interface Manifest {
 
 export const MAX_TRIES = 3;
 
-const APP_VERSION = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/;
+export const APP_VERSION = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/;
 
 /**
  * Why this OhMyGame can't run a plugin made for a newer one, or undefined when it can. `release` is the installed
  * OhMyGame's version; an engine run from source has none, and is newer than any release.
  */
-export function tooNew(plugin: { name: string; minAppVersion?: string }, release: string | undefined): string | undefined {
-  if (!plugin.minAppVersion || !release || !newer(plugin.minAppVersion, release)) return undefined;
+export function tooNew(plugin: { name: string; minAppVersion?: unknown }, release: string | undefined): string | undefined {
+  if (typeof plugin.minAppVersion !== "string" || !plugin.minAppVersion || !release || !newer(plugin.minAppVersion, release)) return undefined;
   return `${plugin.name} needs OhMyGame ${plugin.minAppVersion} or newer; this is ${release}`;
 }
 

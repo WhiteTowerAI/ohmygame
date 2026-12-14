@@ -4,10 +4,11 @@
 // <sha256>`. The index itself isn't signed, so only Skills whose signature checks are listed, and archives come only
 // from the index's own host, without following redirects. The last index is kept for when the network is down.
 import { createHash, createPublicKey, verify } from "node:crypto";
-import { readFileSync, writeFileSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import path from "node:path";
 import { EngineError } from "../core/errors.ts";
 import { netFetch } from "../core/network.ts";
+import { writeStoredAsync } from "../core/stored.ts";
 import { SKILL_NAME, SKILL_NAME_MAX } from "./library.ts";
 
 export const SKILLS_INDEX = "https://skills.ohmygame.ai/skills/v2/index.json";
@@ -16,6 +17,7 @@ const MAX_INDEX_BYTES = 20 * 1024 * 1024;
 /** Read again after this long; until then the kept one serves. */
 const FRESH_MS = 30 * 60_000;
 const TIMEOUT_MS = 15_000;
+const ARCHIVE_TIMEOUT_MS = 120_000;
 
 /** The market's key (public, Ed25519). `OMG_SKILLS_KEYS` (`{"<id>": "<base64 SPKI>"}`) replaces it, for tests. */
 const KEYS: Record<string, string> = { "ohmygame-skills-1": "MCowBQYDK2VwAyEAUpEcRV7qtO5SMuLibqxMY/c/qpEzswqXmmk75EJhKDs=" };
@@ -64,8 +66,8 @@ export function marketUrl(setting: string | undefined): string | undefined {
   return url === "off" ? undefined : url;
 }
 
-async function read(url: string, maxBytes: number, redirect: "follow" | "error" = "follow"): Promise<Buffer> {
-  const response = await netFetch(url, { redirect, signal: AbortSignal.timeout(TIMEOUT_MS) });
+async function read(url: string, maxBytes: number, redirect: "follow" | "error" = "follow", timeoutMs = TIMEOUT_MS): Promise<Buffer> {
+  const response = await netFetch(url, { redirect, signal: AbortSignal.timeout(timeoutMs) });
   if (!response.ok) throw new Error(`${response.status} from ${url}`);
   const bytes = Buffer.from(await response.arrayBuffer());
   if (bytes.length > maxBytes) throw new Error(`${url} is larger than expected`);
@@ -145,13 +147,16 @@ export async function readMarket(home: string, url: string, refresh = false): Pr
   }
   if (kept && !refresh && Date.now() - kept.at < FRESH_MS) return { index: kept.index, from: kept.from };
   try {
-    const pointer = JSON.parse((await read(url, 64 * 1024)).toString("utf8")) as { latest?: string; sha256?: string };
-    if (typeof pointer.latest !== "string" || typeof pointer.sha256 !== "string") throw new Error("the market's address doesn't name an index");
-    const from = new URL(pointer.latest, url).href;
+    const pointer = JSON.parse((await read(url, 64 * 1024)).toString("utf8")) as { latest?: unknown; sha256?: unknown };
+    if (typeof pointer.latest !== "string" || !pointer.latest.trim() || typeof pointer.sha256 !== "string" || !/^[0-9a-f]{64}$/.test(pointer.sha256))
+      throw new Error("the market's address doesn't name an index");
+    const resolved = new URL(pointer.latest, url);
+    if (resolved.origin !== new URL(url).origin) throw new Error("the market's address points to another host");
+    const from = resolved.href;
     const bytes = await read(from, MAX_INDEX_BYTES);
     if (sha256(bytes) !== pointer.sha256) throw new Error("the market's index isn't the one its address names");
     const index = trusted(JSON.parse(bytes.toString("utf8")), url);
-    writeFileSync(file, JSON.stringify({ url, at: Date.now(), from, index } satisfies Kept));
+    await writeStoredAsync(file, { url, at: Date.now(), from, index } satisfies Kept);
     return { index, from };
   } catch (cause) {
     const problem = cause instanceof Error ? cause.message : String(cause);
@@ -164,7 +169,7 @@ export async function readMarket(home: string, url: string, refresh = false): Pr
 export async function downloadSkill(skill: MarketSkill): Promise<Buffer> {
   let bytes: Buffer;
   try {
-    bytes = await read(skill.release.url, MAX_SKILL_BYTES, "error");
+    bytes = await read(skill.release.url, MAX_SKILL_BYTES, "error", ARCHIVE_TIMEOUT_MS);
   } catch (cause) {
     throw new EngineError("unavailable", `${skill.id} couldn't be downloaded: ${cause instanceof Error ? cause.message : String(cause)}`, { retryable: true });
   }

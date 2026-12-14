@@ -20,6 +20,9 @@ import { ENGINE_VERSION } from "../packages/engine/src/core/version.ts";
 import { editedSince } from "../packages/engine/src/core/watch.ts";
 import { unzip } from "../packages/engine/src/core/zip.ts";
 import { findProgram } from "../packages/engine/src/chat/driver.ts";
+import { Config } from "../packages/engine/src/core/config.ts";
+import { McpOAuth, probeMcpServer } from "../packages/engine/src/mcp/probe.ts";
+import { WebSearch } from "../packages/engine/src/search/module.ts";
 import { fakeProxy } from "./fakes.ts";
 
 let home: string;
@@ -750,5 +753,220 @@ describe("reliability and boundary hardening", () => {
       }
     }
     expect(aliveAfterAbort).toBe(false);
+  });
+});
+
+describe("MCP probe, OAuth, and WebSearch hardening", () => {
+  test("probeMcpServer fails immediately on early stdio exit and terminates POSIX grandchildren", async () => {
+    // 1. Child that answers initialize and immediately exits before tools/list must reject immediately (not hang 15s).
+    const earlyScript = path.join(home, "early-exit-mcp.mjs");
+    writeFileSync(
+      earlyScript,
+      `import readline from "node:readline";
+const rl = readline.createInterface({ input: process.stdin });
+rl.on("line", (line) => {
+  const msg = JSON.parse(line);
+  if (msg.method === "initialize") {
+    process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: { protocolVersion: "2025-03-26", capabilities: {}, serverInfo: { name: "early", version: "1" } } }) + "\\n");
+    process.exit(2);
+  }
+});
+`,
+    );
+    const startedAt = Date.now();
+    const early = await probeMcpServer({ name: "early", command: process.execPath, args: [earlyScript], env: {}, headers: {} }, new AbortController().signal);
+    expect(early.status).toBe("failed");
+    expect(early.error).toMatch(/exited|closed/i);
+    expect(Date.now() - startedAt).toBeLessThan(5_000);
+
+    // 2. Child that spawns a long-lived grandchild must not leak it after probe finishes on POSIX.
+    if (process.platform !== "win32") {
+      const pidFile = path.join(home, "probe-grandchild.pid");
+      const gcScript = path.join(home, "probe-grandchild-mcp.mjs");
+      writeFileSync(
+        gcScript,
+        `import { spawn } from "node:child_process";
+import { writeFileSync } from "node:fs";
+import readline from "node:readline";
+const gc = spawn(process.execPath, ["-e", "setInterval(() => {}, 60000)"], { stdio: "ignore" });
+writeFileSync(${JSON.stringify(pidFile)}, String(gc.pid));
+const rl = readline.createInterface({ input: process.stdin });
+rl.on("line", (line) => {
+  const msg = JSON.parse(line);
+  if (msg.method === "initialize") process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: { protocolVersion: "2025-03-26", capabilities: {}, serverInfo: { name: "gc", version: "1" } } }) + "\\n");
+  else if (msg.method === "tools/list") process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: { tools: [{ name: "ok" }] } }) + "\\n");
+});
+`,
+      );
+      const probed = await probeMcpServer({ name: "gc", command: process.execPath, args: [gcScript], env: {}, headers: {} }, new AbortController().signal);
+      expect(probed).toMatchObject({ status: "connected", toolCount: 1, tools: ["ok"] });
+      const gcPid = Number(readFileSync(pidFile, "utf8").trim());
+      expect(gcPid).toBeGreaterThan(0);
+      const isAlive = (pid: number) => {
+        try {
+          process.kill(pid, 0);
+          return true;
+        } catch {
+          return false;
+        }
+      };
+      const deadline = Date.now() + 3_000;
+      while (isAlive(gcPid) && Date.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 25));
+      expect(isAlive(gcPid)).toBe(false);
+    }
+  });
+
+  test("McpOAuth prevents concurrent discovery overwrite and serializes callback vs complete token exchange", async () => {
+    let tokenCalls = 0;
+    let releaseSlowDiscovery!: () => void;
+    const slowDiscoveryGate = new Promise<void>((resolve) => {
+      releaseSlowDiscovery = resolve;
+    });
+    let discoveryCount = 0;
+    let releaseTokenExchange!: () => void;
+    const tokenGate = new Promise<void>((resolve) => {
+      releaseTokenExchange = resolve;
+    });
+
+    const srv = createServer((req, res) => {
+      if (req.url === "/mcp") {
+        res.writeHead(401).end();
+        return;
+      }
+      if (req.url === "/.well-known/oauth-authorization-server") {
+        const myCall = ++discoveryCount;
+        const send = () => {
+          res.writeHead(200, { "content-type": "application/json" });
+          res.end(JSON.stringify({ authorization_endpoint: `${origin}/authorize`, token_endpoint: `${origin}/token` }));
+        };
+        if (myCall === 1) void slowDiscoveryGate.then(send);
+        else send();
+        return;
+      }
+      if (req.url === "/token") {
+        tokenCalls++;
+        void tokenGate.then(() => {
+          res.writeHead(200, { "content-type": "application/json" });
+          res.end(JSON.stringify({ access_token: `tok-${tokenCalls}` }));
+        });
+        return;
+      }
+      res.writeHead(404).end();
+    });
+    await new Promise<void>((resolve) => srv.listen(0, "127.0.0.1", resolve));
+    const origin = `http://127.0.0.1:${(srv.address() as AddressInfo).port}`;
+    const oauth = new McpOAuth();
+    const receivedTokens: string[] = [];
+    try {
+      // 1. Concurrent start(): slow first attempt must not overwrite fast second attempt.
+      const first = oauth.start("docs", `${origin}/mcp`, (tok) => receivedTokens.push(`first:${tok}`), new AbortController().signal);
+      await new Promise((resolve) => setTimeout(resolve, 30));
+      const second = await oauth.start("docs", `${origin}/mcp`, (tok) => receivedTokens.push(`second:${tok}`), new AbortController().signal);
+      releaseSlowDiscovery();
+      await expect(first).rejects.toMatchObject({ code: "cancelled" });
+
+      // 2. Rogue callback with wrong state must not poison the active attempt.
+      const badState = await fetch(`${second.redirectUri}?code=evil&state=wrong-state`);
+      expect(badState.status).toBe(400);
+
+      // 3. Browser callback + concurrent complete() must only exchange the code once.
+      const state = new URL(second.authorizationUrl).searchParams.get("state")!;
+      const cbFetch = fetch(`${second.redirectUri}?code=good-code&state=${state}`);
+      await new Promise((resolve) => setTimeout(resolve, 30));
+      const completing = oauth.complete("docs", undefined, new AbortController().signal);
+      releaseTokenExchange();
+      const cbRes = await cbFetch;
+      expect(cbRes.status).toBe(200);
+      await completing;
+      expect(tokenCalls).toBe(1);
+      expect(receivedTokens).toEqual(["second:tok-1"]);
+    } finally {
+      oauth.stop();
+      srv.close();
+    }
+  });
+
+  test("WebSearch stops SSE streams once JSON-RPC arrives, fails over in auto mode on MCP errors, and initializes stateful custom Streamable HTTP servers", async () => {
+    const customMethods: string[] = [];
+    const customSessions: (string | undefined)[] = [];
+    const openStreams: import("node:http").ServerResponse[] = [];
+    const srv = createServer((req, res) => {
+      let raw = "";
+      req.on("data", (chunk) => (raw += chunk));
+      req.on("end", () => {
+        const body = JSON.parse(raw) as { id?: number; method: string; params?: { arguments?: { query?: string } } };
+        if (req.url === "/parallel-err") {
+          // HTTP 200 with MCP isError: true should trigger auto failover to Exa.
+          res.writeHead(200, { "content-type": "application/json" });
+          res.end(JSON.stringify({ jsonrpc: "2.0", id: body.id, result: { isError: true, content: [{ type: "text", text: "Rate limit exceeded" }] } }));
+          return;
+        }
+        if (req.url === "/exa-sse") {
+          // Open SSE stream that sends the JSON-RPC result and NEVER closes on its own.
+          res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-cache" });
+          res.write(`event: message\ndata: ${JSON.stringify({ jsonrpc: "2.0", id: body.id, result: { content: [{ type: "text", text: "SSE answer" }] } })}\n\n`);
+          openStreams.push(res);
+          return;
+        }
+        if (req.url === "/custom-stateful") {
+          const sid = req.headers["mcp-session-id"] as string | undefined;
+          customMethods.push(body.method);
+          customSessions.push(sid);
+          if (body.method === "initialize") {
+            res.writeHead(200, { "content-type": "application/json", "mcp-session-id": "sess-42" });
+            res.end(JSON.stringify({ jsonrpc: "2.0", id: body.id, result: { protocolVersion: "2025-03-26", capabilities: {}, serverInfo: { name: "custom", version: "1" } } }));
+            return;
+          }
+          if (body.method === "notifications/initialized") {
+            res.writeHead(202).end();
+            return;
+          }
+          if (sid !== "sess-42") {
+            res.writeHead(400, { "content-type": "application/json" });
+            res.end(JSON.stringify({ jsonrpc: "2.0", id: body.id, error: { code: -32600, message: "Server not initialized" } }));
+            return;
+          }
+          if (body.method === "tools/list") {
+            res.writeHead(200, { "content-type": "application/json" });
+            res.end(JSON.stringify({ jsonrpc: "2.0", id: body.id, result: { tools: [{ name: "web_search", inputSchema: { type: "object", properties: { query: { type: "string" } }, required: ["query"] } }] } }));
+            return;
+          }
+          res.writeHead(200, { "content-type": "application/json" });
+          res.end(JSON.stringify({ jsonrpc: "2.0", id: body.id, result: { content: [{ type: "text", text: `Custom: ${body.params?.arguments?.query}` }] } }));
+          return;
+        }
+        res.writeHead(404).end();
+      });
+    });
+    await new Promise<void>((resolve) => srv.listen(0, "127.0.0.1", resolve));
+    const base = `http://127.0.0.1:${(srv.address() as AddressInfo).port}`;
+    const prevExa = process.env.OMG_SEARCH_EXA_URL;
+    const prevParallel = process.env.OMG_SEARCH_PARALLEL_URL;
+    process.env.OMG_SEARCH_EXA_URL = `${base}/exa-sse`;
+    process.env.OMG_SEARCH_PARALLEL_URL = `${base}/parallel-err`;
+    try {
+      const config = new Config(home);
+      const search = new WebSearch(home, config);
+      // Session "omg" picks parallel first -> receives MCP isError: true -> fails over to Exa SSE -> finishes immediately without hanging 25s!
+      const t0 = Date.now();
+      const autoResult = await search.search("test query", "omg", 5, new AbortController().signal);
+      expect(autoResult).toMatchObject({ provider: "exa", fallbackFrom: "parallel", content: "SSE answer" });
+      expect(Date.now() - t0).toBeLessThan(5_000);
+
+      // Stateful custom Streamable HTTP server: automatically runs initialize + notifications/initialized when rejected with 400 and reuses Mcp-Session-Id.
+      config.set("search.provider", "custom");
+      config.set("search.customUrl", `${base}/custom-stateful`);
+      const customResult = await search.search("shaders", "omg", 5, new AbortController().signal);
+      expect(customResult).toMatchObject({ provider: "custom", content: "Custom: shaders" });
+      expect(customMethods).toEqual(["tools/list", "initialize", "notifications/initialized", "tools/list", "tools/call"]);
+      expect(customSessions).toEqual([undefined, undefined, "sess-42", "sess-42", "sess-42"]);
+    } finally {
+      for (const stream of openStreams) stream.end();
+      if (prevExa === undefined) delete process.env.OMG_SEARCH_EXA_URL;
+      else process.env.OMG_SEARCH_EXA_URL = prevExa;
+      if (prevParallel === undefined) delete process.env.OMG_SEARCH_PARALLEL_URL;
+      else process.env.OMG_SEARCH_PARALLEL_URL = prevParallel;
+      srv.close();
+    }
   });
 });

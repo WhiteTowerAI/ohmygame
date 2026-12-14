@@ -639,6 +639,12 @@ export function pluginsModule(): EngineModule {
         const realData = await realpath(data);
         const runner = new PluginProcesses(manifest.name, runRoot, path.join(runRoot, manifest.entries), realData);
         const checkProcesses = new ManagedProcesses({ redact: (text) => redactLog(text) });
+        // Only an already-installed/dev-linked copy at this exact path may use saved secrets or run local programs during check.
+        const installed = (await readState()).plugins[manifest.name];
+        const installedPath = installed
+          ? await realpath(installed.dev ? installed.source : path.join(folder, manifest.name)).catch(() => undefined)
+          : undefined;
+        const trusted = Boolean(installed && !installed.disabled && installedPath === resolved);
         try {
           const specs = await runner.entries().catch((cause: unknown) => {
             const message = cause instanceof Error ? cause.message : String(cause);
@@ -646,7 +652,11 @@ export function pluginsModule(): EngineModule {
             problems.push(`Its entries module didn't load: ${message}${note}`);
             return [] as unknown[];
           });
-          const made = toEntries(manifest.name, manifest, runner, specs, { data: realData, processes: checkProcesses });
+          const made = toEntries(manifest.name, manifest, runner, specs, {
+            data: realData,
+            processes: checkProcesses,
+            untrusted: !trusted,
+          });
           problems.push(...made.problems);
           entries = made.entries;
           const seen = new Set<string>();
@@ -751,14 +761,20 @@ export function pluginsModule(): EngineModule {
 
     const pageFiles = pluginPages({ home, plugin: (name) => { const current = loaded.get(name); return current && { manifest: current.manifest, folder: path.join(folder, name) }; }, dataOf, files, publish });
     catalog.register(...pageFiles.entries);
+    const matchesRoot = (candidate: string, roots: readonly string[]) =>
+      roots.some((root) => candidate === root || candidate.startsWith(`${root}${path.sep}`));
     onRelease(
       async (project, options) => {
-        for (const each of loaded.values()) each.process?.release(project);
-        await processes.stopFor(await realpath(project).catch(() => project));
-        pageFiles.clearProject(project);
+        const realProject = await realpath(project).catch(() => project);
+        const roots = realProject === project ? [project] : [project, realProject];
+        for (const each of loaded.values()) {
+          for (const root of roots) each.process?.release(root);
+        }
+        for (const root of roots) await processes.stopFor(root);
+        for (const root of roots) pageFiles.clearProject(root);
         if (options?.moving) {
           for (const [pluginName, installed] of Object.entries(loadState().value.plugins)) {
-            if (installed.dev && (installed.source === project || installed.source.startsWith(`${project}${path.sep}`))) {
+            if (installed.dev && matchesRoot(installed.source, roots)) {
               watchers.get(pluginName)?.();
               watchers.delete(pluginName);
               loaded.get(pluginName)?.process?.stop();
@@ -772,12 +788,16 @@ export function pluginsModule(): EngineModule {
         moved: (from, to) =>
           exclusive(async () => {
             if (!from || !to || from === to) return;
+            const realFromParent = await realpath(path.dirname(from)).catch(() => path.dirname(from));
+            const realFrom = path.join(realFromParent, path.basename(from));
+            const fromRoots = realFrom === from ? [from] : [from, realFrom];
             const state = await readState();
             const moved: string[] = [];
             for (const [pluginName, installed] of Object.entries(state.plugins)) {
               if (!installed.dev) continue;
-              if (installed.source !== from && !installed.source.startsWith(`${from}${path.sep}`)) continue;
-              const nextSource = path.join(to, path.relative(from, installed.source));
+              const matched = fromRoots.find((root) => installed.source === root || installed.source.startsWith(`${root}${path.sep}`));
+              if (!matched) continue;
+              const nextSource = path.join(to, path.relative(matched, installed.source));
               if (!existsSync(nextSource)) continue;
               installed.source = await realpath(nextSource);
               moved.push(pluginName);

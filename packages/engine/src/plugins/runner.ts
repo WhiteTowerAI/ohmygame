@@ -316,7 +316,8 @@ export class PluginProcess {
       );
     });
     if (hooks.signal.aborted) throw new EngineError("cancelled", "Cancelled");
-    const child = this.#child!;
+    const child = this.#child;
+    if (!child || !child.connected) throw this.#failure("stopped");
     const run = ++this.#nextRun;
     clearTimeout(this.#idle);
     const result = new Promise<unknown>((resolve, reject) => this.#runs.set(run, { hooks, resolve, reject }));
@@ -334,9 +335,15 @@ export class PluginProcess {
 
   stop(): void {
     clearTimeout(this.#idle);
-    this.#child?.kill();
+    const child = this.#child;
     this.#child = undefined;
     this.#ready = undefined;
+    if (this.#runs.size) {
+      const error = this.#failure("stopped");
+      for (const running of this.#runs.values()) running.reject(error);
+      this.#runs.clear();
+    }
+    child?.kill();
   }
 
   #touch(): void {

@@ -509,14 +509,20 @@ function PublishPlugin({ client, plugin, onClose }: { client: Client; plugin: Va
   const [failed, setFailed] = useState<string>();
   const [published, setPublished] = useState<{ id: string; release: string }>();
   const waiting = Boolean(account?.signIn);
-  const read = () => client.run("github_status", {}).then((result) => setAccount(result.data as Account));
+  const read = () =>
+    client.run("github_status", {}).then((result) => {
+      const next = result.data as Account;
+      setAccount(next);
+      if (next.login) setFailed(undefined);
+      return next;
+    });
   useEffect(() => {
     read().catch((cause: unknown) => setFailed(failure(cause)));
   }, []);
   // The engine hears from GitHub when the code is entered; until then, ask it again.
   useEffect(() => {
     if (!waiting) return;
-    const timer = window.setInterval(() => void read().catch(() => {}), 2000);
+    const timer = window.setInterval(() => void read().catch((cause: unknown) => setFailed(failure(cause))), 2000);
     return () => window.clearInterval(timer);
   }, [waiting]);
   const act = async (action: () => Promise<void>) => {
@@ -526,6 +532,7 @@ function PublishPlugin({ client, plugin, onClose }: { client: Client; plugin: Va
       await action();
     } catch (cause) {
       setFailed(failure(cause));
+      if ((cause as { body?: { code?: string } }).body?.code === "auth_required") await read().catch(() => {});
     }
     setBusy(false);
   };
