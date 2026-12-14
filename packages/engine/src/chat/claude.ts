@@ -3,7 +3,7 @@
 // chat. It runs in the project in `acceptEdits` mode with `omg` allowed, so the person is asked about other
 // commands by Claude Code and about spending and publishing by the engine. The person's own Claude Code
 // settings, sign-in and Skills apply.
-import { killProgram, spawnProgram, type Message, readRecords } from "../core/process.ts";
+import { envValue, killProgram, spawnProgram, type Message, readRecords } from "../core/process.ts";
 import { type McpForAgent, mcpServersObject, mcpVariables } from "../mcp/module.ts";
 import { gatewayAccess, isOwnModel, ownModels, relayModel } from "../gateway/module.ts";
 import type { ChildProcess } from "node:child_process";
@@ -12,7 +12,7 @@ import os from "node:os";
 import path from "node:path";
 import { stageSkills } from "../skills/library.ts";
 import type { ChatCommand, ChatModel, ChatPermissionMode, ChatStep, ChatUsage } from "@omg/protocol";
-import { type AgentDriver, type AgentLimit, AgentProcess, agentQuestions, type DriverSink, findProgram, type StartOptions, type UserMessage, attachedNote, effortsOf, imageType, type AgentInstall, couldNotRun, isFound, programOutput, programVersion, runOnce, todoList, withInstructions } from "./driver.ts";
+import { type AgentDriver, type AgentLimit, AgentProcess, agentQuestions, type DriverSink, findProgram, homeDir, type StartOptions, type UserMessage, attachedNote, effortsOf, imageType, type AgentInstall, couldNotRun, isFound, programOutput, programVersion, runOnce, todoList, versionedSubdirs, withInstructions } from "./driver.ts";
 import { commandPermissionKey, isOhMyGameMcpTool, mcpPermissionKey, parseMcpTool, pathPermissionKey } from "./permissions.ts";
 import { relativePath } from "../core/relative.ts";
 
@@ -29,8 +29,20 @@ export interface ClaudeOptions {
   command?: string[];
 }
 
-/** Where Claude Code is: `OMG_CLAUDE`, the PATH, or where its installers put it. */
-export const claudePath = (env: NodeJS.ProcessEnv = process.env) => findProgram("claude", env.OMG_CLAUDE, [path.join(os.homedir(), ".claude/local")], env);
+/** Where Claude Code is: `OMG_CLAUDE`, the PATH, common installers, or Claude Desktop's bundled versions. */
+export function claudePath(env: NodeJS.ProcessEnv = process.env, platform: NodeJS.Platform = process.platform): string {
+  const home = homeDir(env, platform);
+  const desktopRoot =
+    platform === "darwin"
+      ? path.join(home, "Library/Application Support/Claude/claude-code")
+      : platform === "win32"
+        ? envValue(env, "APPDATA", platform)
+          ? path.join(envValue(env, "APPDATA", platform)!, "Claude/claude-code")
+          : ""
+        : "";
+  const more = [path.join(home, ".claude/local"), ...(desktopRoot ? versionedSubdirs(desktopRoot) : [])];
+  return findProgram("claude", envValue(env, "OMG_CLAUDE", platform), more, env, platform);
+}
 
 /** One line a person reads for a tool call, e.g. "Ran omg play" or "Edited game.js". */
 export function describeTool(name: string, input: Message, cwd: string): string {

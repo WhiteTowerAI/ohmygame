@@ -5,7 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 
-import { defineEntry, EngineRunningError, EntryCatalog, flagName, startEngine, Type, type RunningEngine } from "../packages/engine/src/index.ts";
+import { claudePath, codexPath, defineEntry, EngineRunningError, EntryCatalog, flagName, startEngine, Type, type RunningEngine } from "../packages/engine/src/index.ts";
 import { ConfirmRequired, EngineClient } from "../packages/client/src/index.ts";
 import { connectLocal } from "../packages/client/src/node.ts";
 import type { CallResponse, Catalog, Endpoint, EngineEvent } from "../packages/protocol/src/index.ts";
@@ -14,12 +14,12 @@ import { EventLog } from "../packages/engine/src/core/events.ts";
 import { redact } from "../packages/engine/src/core/doctor.ts";
 import { Jobs, KEEP_FINISHED } from "../packages/engine/src/core/jobs.ts";
 import { netFetch } from "../packages/engine/src/core/network.ts";
-import { execProgram, mergePath, onPath, parseShellPath, parseWindowsPath, refreshUserPath } from "../packages/engine/src/core/process.ts";
+import { execProgram, mergePath, onPath, parseRegSubkeys, parseRegValue, parseShellPath, parseWindowsPath, refreshUserPath } from "../packages/engine/src/core/process.ts";
 import { Secret } from "../packages/engine/src/core/secrets.ts";
 import { ENGINE_VERSION } from "../packages/engine/src/core/version.ts";
 import { editedSince } from "../packages/engine/src/core/watch.ts";
 import { unzip } from "../packages/engine/src/core/zip.ts";
-import { findProgram } from "../packages/engine/src/chat/driver.ts";
+import { findProgram, versionedSubdirs } from "../packages/engine/src/chat/driver.ts";
 import { Config } from "../packages/engine/src/core/config.ts";
 import { McpOAuth, probeMcpServer } from "../packages/engine/src/mcp/probe.ts";
 import { WebSearch } from "../packages/engine/src/search/module.ts";
@@ -399,6 +399,71 @@ describe("program lookup", () => {
       "C:\\Tools",
     ]);
     expect(parseWindowsPath("")).toEqual([]);
+
+    const userProfile = path.join(home, "win-home");
+    const pnpmBin = path.join(localAppData, "pnpm");
+    const scoopBin = path.join(userProfile, "scoop", "shims");
+    const wingetBin = path.join(localAppData, "Microsoft", "WinGet", "Links");
+    const bunBin = path.join(userProfile, ".bun", "bin");
+    for (const dir of [pnpmBin, scoopBin, wingetBin, bunBin]) mkdirSync(dir, { recursive: true });
+    writeFileSync(path.join(pnpmBin, "pnpm-cli.cmd"), "");
+    writeFileSync(path.join(scoopBin, "scoop-cli.exe"), "");
+    writeFileSync(path.join(wingetBin, "winget-cli.exe"), "");
+    writeFileSync(path.join(bunBin, "bun-cli.exe"), "");
+    const winEnv = { Path: "", UserProfile: userProfile, LocalAppData: localAppData, AppData: path.join(home, "roaming") };
+    expect(findProgram("pnpm-cli", undefined, [], winEnv, "win32")).toBe(path.join(pnpmBin, "pnpm-cli.cmd"));
+    expect(findProgram("scoop-cli", undefined, [], winEnv, "win32")).toBe(path.join(scoopBin, "scoop-cli.exe"));
+    expect(findProgram("winget-cli", undefined, [], winEnv, "win32")).toBe(path.join(wingetBin, "winget-cli.exe"));
+    expect(findProgram("bun-cli", undefined, [], winEnv, "win32")).toBe(path.join(bunBin, "bun-cli.exe"));
+
+    // Windows Store MSIX registry parsing: newest package first, localized footer ignored, spaces preserved.
+    const regKeys = [
+      "HKEY_CURRENT_USER\\Software\\Classes\\Local Settings\\Software\\Microsoft\\Windows\\CurrentVersion\\AppModel\\Repository\\Packages\\OpenAI.Codex_26.1209.2770.0_x64__2p2nqsd0c76g0",
+      "HKEY_CURRENT_USER\\Software\\Classes\\Local Settings\\Software\\Microsoft\\Windows\\CurrentVersion\\AppModel\\Repository\\Packages\\OpenAI.Codex_26.1210.100.0_x64__2p2nqsd0c76g0",
+      "HKEY_CURRENT_USER\\Software\\Classes\\Local Settings\\Software\\Microsoft\\Windows\\CurrentVersion\\AppModel\\Repository\\Packages\\openai.codex_26.1209.2770.0_x64__2p2nqsd0c76g0",
+      "",
+      "搜索结束: 找到 3 匹配。",
+    ].join("\r\n");
+    expect(parseRegSubkeys(regKeys, "OpenAI.Codex_")).toEqual([
+      "HKEY_CURRENT_USER\\Software\\Classes\\Local Settings\\Software\\Microsoft\\Windows\\CurrentVersion\\AppModel\\Repository\\Packages\\OpenAI.Codex_26.1210.100.0_x64__2p2nqsd0c76g0",
+      "HKEY_CURRENT_USER\\Software\\Classes\\Local Settings\\Software\\Microsoft\\Windows\\CurrentVersion\\AppModel\\Repository\\Packages\\OpenAI.Codex_26.1209.2770.0_x64__2p2nqsd0c76g0",
+    ]);
+    expect(
+      parseRegValue(
+        "HKEY_CURRENT_USER\\...\\OpenAI.Codex_26.1210.100.0_x64__2p2nqsd0c76g0\r\n    PackageRootFolder    REG_SZ    C:\\Program Files\\WindowsApps\\OpenAI.Codex_26.1210.100.0_x64__2p2nqsd0c76g0\r\n",
+        "PackageRootFolder",
+      ),
+    ).toBe("C:\\Program Files\\WindowsApps\\OpenAI.Codex_26.1210.100.0_x64__2p2nqsd0c76g0");
+
+    // Claude Desktop bundled fallback picks newest runnable version directory, while PATH still takes precedence.
+    const claudeVersions = path.join(home, "roaming", "Claude", "claude-code");
+    mkdirSync(path.join(claudeVersions, "2.1.2"), { recursive: true });
+    mkdirSync(path.join(claudeVersions, "2.1.10"), { recursive: true });
+    mkdirSync(path.join(claudeVersions, "2.1.11"), { recursive: true }); // incomplete download: no executable
+    writeFileSync(path.join(claudeVersions, "2.1.2", "claude.exe"), "");
+    writeFileSync(path.join(claudeVersions, "2.1.10", "claude.exe"), "");
+    expect(versionedSubdirs(claudeVersions).map((dir) => path.basename(dir))).toEqual(["2.1.11", "2.1.10", "2.1.2"]);
+    expect(claudePath(winEnv, "win32")).toBe(path.join(claudeVersions, "2.1.10", "claude.exe"));
+    const pathClaudeDir = path.join(home, "path-claude");
+    mkdirSync(pathClaudeDir, { recursive: true });
+    writeFileSync(path.join(pathClaudeDir, "claude.cmd"), "");
+    expect(claudePath({ ...winEnv, Path: pathClaudeDir }, "win32")).toBe(path.join(pathClaudeDir, "claude.cmd"));
+
+    // Explicit PATH beats bundled Codex.app on macOS; without PATH/system copies, ~/Applications/Codex.app is found.
+    const macHome = path.join(home, "mac-home");
+    const macCodexDir = path.join(macHome, "Applications", "Codex.app", "Contents", "Resources");
+    mkdirSync(macCodexDir, { recursive: true });
+    const macCodex = path.join(macCodexDir, "codex");
+    writeFileSync(macCodex, "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+    const pathCodexDir = path.join(home, "path-codex");
+    mkdirSync(pathCodexDir, { recursive: true });
+    const pathCodex = path.join(pathCodexDir, "codex");
+    writeFileSync(pathCodex, "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+    if (process.platform !== "win32") {
+      expect(codexPath({ PATH: pathCodexDir, HOME: macHome }, "darwin")).toBe(pathCodex);
+      const hasSystemCodex = ["/opt/homebrew/bin/codex", "/usr/local/bin/codex", "/Applications/Codex.app/Contents/Resources/codex"].some((file) => existsSync(file));
+      if (!hasSystemCodex) expect(codexPath({ PATH: "", HOME: macHome }, "darwin")).toBe(macCodex);
+    }
   });
 
   test("parseShellPath strips noisy shell output and mergePath orders GUI vs terminal PATHs cleanly", () => {

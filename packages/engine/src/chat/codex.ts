@@ -3,7 +3,7 @@
 // command and file approvals become questions in the chat. Codex's sandbox can't reach the engine on 127.0.0.1,
 // so it uses OhMyGame through `omg mcp`, registered for this process with the chat's OMG_HOME and OMG_CHAT, so
 // spending and publishing ask in the chat as they do for Claude Code. The person's own Codex settings apply.
-import { spawnProgram, type Message } from "../core/process.ts";
+import { codexStoreDirs, envValue, refreshUserPath, spawnProgram, type Message } from "../core/process.ts";
 import type { McpForAgent } from "../mcp/module.ts";
 import { GATEWAY_KEY_VARIABLE, gatewayAccess, isOwnModel, ownModels, relayModel } from "../gateway/module.ts";
 import type { ChildProcess } from "node:child_process";
@@ -13,7 +13,7 @@ import os from "node:os";
 import path from "node:path";
 import { PROJECT_SKILLS, stageSkills } from "../skills/library.ts";
 import type { ChatCommand, ChatModel, ChatModelSpeed, ChatPermissionMode, ChatStep, ChatUsage } from "@omg/protocol";
-import { type AgentDriver, type AgentLimit, AgentProcess, agentQuestions, type DriverSink, findProgram, type StartOptions, type UserMessage, attachedNote, effortsOf, type AgentInstall, couldNotRun, isFound, programOutput, programVersion, runOnce, todoList, withInstructions } from "./driver.ts";
+import { type AgentDriver, type AgentLimit, AgentProcess, agentQuestions, type DriverSink, findProgram, homeDir, type StartOptions, type UserMessage, attachedNote, effortsOf, type AgentInstall, couldNotRun, isFound, programOutput, programVersion, runOnce, todoList, withInstructions } from "./driver.ts";
 import { commandPermissionKey, pathPermissionKey } from "./permissions.ts";
 import { relativePath } from "../core/relative.ts";
 
@@ -40,8 +40,17 @@ export interface CodexOptions {
   command?: string[];
 }
 
-/** Where Codex is: `OMG_CODEX`, the PATH, or where its installers put it. */
-export const codexPath = (env: NodeJS.ProcessEnv = process.env) => findProgram("codex", env.OMG_CODEX, [], env);
+/** Where Codex is: `OMG_CODEX`, the PATH, common installers, or bundled Codex desktop app locations. */
+export function codexPath(env: NodeJS.ProcessEnv = process.env, platform: NodeJS.Platform = process.platform): string {
+  const more: string[] = [];
+  if (platform === "darwin") {
+    more.push("/Applications/Codex.app/Contents/Resources", path.join(homeDir(env, platform), "Applications/Codex.app/Contents/Resources"));
+  } else if (platform === "win32" && env === process.env && platform === process.platform) {
+    void refreshUserPath();
+    more.push(...codexStoreDirs());
+  }
+  return findProgram("codex", envValue(env, "OMG_CODEX", platform), more, env, platform);
+}
 
 /**
  * How long one OhMyGame tool call may take in a chat. A generation answers in that one call instead of a job id the
