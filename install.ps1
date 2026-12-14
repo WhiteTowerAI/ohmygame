@@ -39,9 +39,9 @@ $Shortcut = Join-Path $StartMenu "OhMyGame.lnk"
 # Run with -File (install.cmd), a thrown error still makes PowerShell exit with 1.
 function Fail($message) { throw "omg install: $message" }
 
-function Try-FetchFile($src, $fileName, $target) {
+function Try-FetchFile($src, $fileName, $target, $timeoutSec = 30) {
   if ($src -match "^https?://") {
-    Invoke-WebRequest -UseBasicParsing -TimeoutSec 30 -Uri "$src/$fileName" -OutFile $target
+    Invoke-WebRequest -UseBasicParsing -TimeoutSec $timeoutSec -Uri "$src/$fileName" -OutFile $target
   } elseif (Test-Path (Join-Path $src $fileName)) {
     Copy-Item (Join-Path $src $fileName) $target
   } else {
@@ -91,7 +91,6 @@ $work = Join-Path ([IO.Path]::GetTempPath()) ("omg-install." + [Guid]::NewGuid()
 New-Item -ItemType Directory $work | Out-Null
 try {
   $name = $null
-  $archive = $null
   $lastError = $null
   for ($i = 0; $i -lt $Sources.Count; $i++) {
     $src = $Sources[$i]
@@ -103,15 +102,14 @@ try {
       Remove-Item -Force -ErrorAction SilentlyContinue $candidateArchive, $candidateSha
       try {
         Write-Output "Downloading $candidate..."
-        Try-FetchFile $src "$candidate.tar.gz" $candidateArchive
-        Try-FetchFile $src "$candidate.tar.gz.sha256" $candidateSha
+        Try-FetchFile $src "$candidate.tar.gz" $candidateArchive 600
+        Try-FetchFile $src "$candidate.tar.gz.sha256" $candidateSha 30
         $expected = (((Get-Content $candidateSha -Raw) -split "\s+")[0]).Trim().ToLowerInvariant()
         # .NET's own SHA-256: Get-FileHash's module may not load (Windows PowerShell started from PowerShell 7).
         $stream = [IO.File]::OpenRead($candidateArchive)
         try { $actual = -join ([Security.Cryptography.SHA256]::Create().ComputeHash($stream) | ForEach-Object { $_.ToString("x2") }) } finally { $stream.Dispose() }
         if (-not $expected -or $actual -ne $expected) { throw "The download is damaged (its SHA-256 doesn't match). Nothing was changed." }
         $name = $candidate
-        $archive = $candidateArchive
         break
       } catch {
         $lastError = $_.Exception.Message

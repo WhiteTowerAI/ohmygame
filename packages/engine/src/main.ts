@@ -93,6 +93,7 @@ async function main(): Promise<void> {
       }
     }
     await engine.closed;
+    if (crashing) process.exit(1);
     // Stopped for an update: the new package's omg starts its engine as this one ran (home, port, idle timeout), now
     // that this one has let go of the home. Its log goes where the CLI's autostart puts it.
     if (engine.relaunch) {

@@ -487,9 +487,9 @@ export function execProgram(command: string, args: readonly string[], options: S
     };
     const cleanup = () => {
       clearTimeout(timer);
-      clearTimeout(killTimer);
       signal?.removeEventListener("abort", onAbort);
     };
+    const clearKill = () => clearTimeout(killTimer);
     const onAbort = () => {
       terminate();
       if (settled) return;
@@ -506,12 +506,14 @@ export function execProgram(command: string, args: readonly string[], options: S
     timer?.unref();
     signal?.addEventListener("abort", onAbort, { once: true });
     child.once("error", (cause) => {
+      clearKill();
       if (settled) return;
       settled = true;
       cleanup();
       reject(cause);
     });
     child.once("close", (code, closeSignal) => {
+      clearKill();
       if (settled) return;
       settled = true;
       cleanup();
