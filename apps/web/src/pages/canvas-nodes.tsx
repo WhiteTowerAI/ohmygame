@@ -418,7 +418,7 @@ function Form({ node, inputs, running, error }: { node: CanvasNode; inputs?: Nod
   const acceptsRefs = (node.type === "image" || node.type === "video" || node.type === "model-3d") && maxRefs > 0;
   const refCount = inputs?.media.length ?? 0;
   const canAddRefs = acceptsRefs && refCount < maxRefs;
-  const hasInputs = Boolean(inputs?.prompt || inputs?.source || refCount);
+  const showReferences = Boolean(inputs?.prompt || inputs?.source || refCount || canAddRefs);
   const hasLinkedPrompt = Boolean(inputs?.prompt?.text.trim());
   const canRun = Boolean(prompt.trim() || hasLinkedPrompt || (node.type === "model-3d" && refCount));
   const placeholder = inputs?.prompt
@@ -442,18 +442,16 @@ function Form({ node, inputs, running, error }: { node: CanvasNode; inputs?: Nod
     : undefined;
   const composer = (
     <div className={`canvas-media-composer nodrag nowheel${expanded ? " is-expanded" : ""}`}>
-      {hasInputs && (
-        <div className="canvas-media-inputs">
+      {showReferences && (
+        <div className="canvas-media-references" aria-label={t("canvas.references")}>
           {inputs?.prompt && (
-            <div className={`canvas-input-chip${hasLinkedPrompt ? "" : " is-empty"}`} title={promptTitle}>
-              {inputs.prompt.kind === "document" ? <FileText size="xs" aria-hidden="true" /> : <Type size="xs" aria-hidden="true" />}
-              <span>{inputs.prompt.title}</span>
-              {!hasLinkedPrompt && <small>{t("canvas.emptyUpstream")}</small>}
+            <div className={`canvas-media-reference canvas-text-reference${hasLinkedPrompt ? "" : " is-empty"}`} title={promptTitle}>
+              {inputs.prompt.kind === "document" ? <FileText size="lg" aria-hidden="true" /> : <Type size="lg" aria-hidden="true" />}
               <button
                 type="button"
-                className="canvas-input-remove"
                 aria-label={t("canvas.disconnect")}
                 title={t("canvas.disconnect")}
+                disabled={running}
                 onClick={() => void change([{ op: "disconnect", from: inputs.prompt!.nodeId, to: node.id }])}
               >
                 <X size={10} />
@@ -461,48 +459,53 @@ function Form({ node, inputs, running, error }: { node: CanvasNode; inputs?: Nod
             </div>
           )}
           {inputs?.source && (
-            <div className="canvas-input-chip" title={t("canvas.sourceModel", { title: inputs.source.title })}>
-              <Box size="xs" aria-hidden="true" />
-              <span>{inputs.source.title}</span>
+            <div className="canvas-media-reference canvas-text-reference" title={t("canvas.sourceModel", { title: inputs.source.title })}>
+              <Box size="lg" aria-hidden="true" />
               <button
                 type="button"
-                className="canvas-input-remove"
                 aria-label={t("canvas.disconnect")}
                 title={t("canvas.disconnect")}
+                disabled={running}
                 onClick={() => void change([{ op: "disconnect", from: inputs.source!.nodeId, to: node.id }])}
               >
                 <X size={10} />
               </button>
             </div>
           )}
-          {inputs?.media.length ? (
-            <div className="canvas-ref-strip">
-              {inputs.media.map((item) => {
-                const label = item.type === "node" ? t("canvas.referenceFromNode", { title: item.label }) : item.label;
-                const removeLabel = item.type === "node" ? t("canvas.disconnect") : t("canvas.removeReference");
-                return (
-                  <div key={`${item.type}:${item.id}`} className={`canvas-ref-thumb${item.type === "node" ? " is-linked" : ""}${item.missing ? " is-missing" : ""}`} title={label}>
-                    <div className="canvas-ref-thumb-frame">
-                      {item.file && item.kind === "image" ? (
-                        <img src={item.file} alt={item.label} draggable={false} />
-                      ) : item.file && item.kind === "video" ? (
-                        <video src={item.file} muted preload="metadata" />
-                      ) : item.missing ? (
-                        <TriangleAlert size="sm" aria-hidden="true" />
-                      ) : item.kind === "video" ? (
-                        <Film size="sm" aria-hidden="true" />
-                      ) : (
-                        <Image size="sm" aria-hidden="true" />
-                      )}
-                    </div>
-                    <button type="button" className="canvas-ref-remove" aria-label={removeLabel} title={removeLabel} onClick={() => removeMedia(item)}>
-                      <X size={10} />
-                    </button>
-                  </div>
-                );
-              })}
-            </div>
-          ) : null}
+          {inputs?.media.map((item) => {
+            const label = item.type === "node" ? t("canvas.referenceFromNode", { title: item.label }) : item.label;
+            const removeLabel = item.type === "node" ? t("canvas.disconnect") : t("canvas.removeReference");
+            return (
+              <div key={`${item.type}:${item.id}`} className={`canvas-media-reference${item.missing ? " is-missing" : ""}`} title={label}>
+                {item.file && item.kind === "image" ? (
+                  <img src={item.file} alt={item.label} draggable={false} />
+                ) : item.file && item.kind === "video" ? (
+                  <video src={item.file} muted preload="metadata" />
+                ) : item.missing ? (
+                  <TriangleAlert size="md" aria-hidden="true" />
+                ) : item.kind === "video" ? (
+                  <Film size="md" aria-hidden="true" />
+                ) : (
+                  <Image size="md" aria-hidden="true" />
+                )}
+                <button type="button" aria-label={removeLabel} title={removeLabel} disabled={running} onClick={() => removeMedia(item)}>
+                  <X size={10} />
+                </button>
+              </div>
+            );
+          })}
+          {canAddRefs && (
+            <button
+              type="button"
+              className="canvas-media-reference-add"
+              disabled={running}
+              aria-label={t("canvas.addReferences")}
+              title={t("canvas.addReferences")}
+              onClick={() => pickReferences(node, maxRefs)}
+            >
+              <Plus size={18} aria-hidden="true" />
+            </button>
+          )}
         </div>
       )}
       <div className="canvas-media-prompt-box">
@@ -515,18 +518,6 @@ function Form({ node, inputs, running, error }: { node: CanvasNode; inputs?: Nod
       </div>
       {error && <p>{error}</p>}
       <div className="canvas-media-controls">
-        {acceptsRefs && (
-          <button
-            type="button"
-            className="canvas-chip canvas-ref-add"
-            disabled={!canAddRefs}
-            aria-label={canAddRefs ? t("canvas.addReferences") : t("canvas.maxReferences", { max: maxRefs })}
-            data-tooltip={canAddRefs ? t("canvas.addReferences") : t("canvas.maxReferences", { max: maxRefs })}
-            onClick={() => pickReferences(node, maxRefs)}
-          >
-            <Image size="xs" />
-          </button>
-        )}
         {media && (
           <DropdownMenu
             items={modelItems}

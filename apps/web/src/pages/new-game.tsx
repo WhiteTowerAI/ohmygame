@@ -705,7 +705,7 @@ function NewGameDialog({
               <div key={each.id} className="composer-image">
                 <img src={each.url} alt={t("chat.picture", { number: number + 1 })} />
                 <button type="button" onClick={() => setPictures((list) => list.filter((other) => other.id !== each.id))} title={t("chat.removePicture")} aria-label={t("chat.removePicture")}>
-                  <X size="xs" />
+                  <X size={10} />
                 </button>
               </div>
             ))}

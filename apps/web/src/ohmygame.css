@@ -5945,6 +5945,116 @@ button {
   background: var(--color-surface-raised);
   box-shadow: var(--menu-shadow);
 }
+:root[data-appearance="light"] .canvas-media-composer:not(.is-expanded) {
+  border-color: transparent;
+  background: var(--color-surface);
+  box-shadow: var(--shadow-float);
+}
+.canvas-media-references {
+  display: flex;
+  min-height: 48px;
+  align-items: center;
+  gap: 7px;
+  margin-bottom: 8px;
+  overflow-x: auto;
+}
+.canvas-media-reference,
+.canvas-media-reference-add {
+  position: relative;
+  display: grid;
+  width: 46px;
+  height: 46px;
+  flex: 0 0 46px;
+  overflow: hidden;
+  place-items: center;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-sm);
+  background: var(--color-surface-raised);
+  color: var(--color-text-tertiary);
+}
+.canvas-text-reference > svg {
+  color: var(--color-text-secondary);
+}
+.canvas-media-reference.is-empty {
+  border-style: dashed;
+  opacity: 0.72;
+}
+.canvas-media-reference.is-missing {
+  border-color: color-mix(in srgb, var(--color-danger) 55%, var(--color-border));
+  color: var(--color-danger);
+}
+.canvas-media-reference > img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+.canvas-media-reference > video {
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+  object-fit: cover;
+}
+:is(.canvas-media-reference, .composer-image) > button {
+  position: absolute;
+  top: 3px;
+  right: 3px;
+  display: grid;
+  width: 16px;
+  height: 16px;
+  padding: 0;
+  place-items: center;
+  border: 0;
+  border-radius: 50%;
+  background: rgb(16 16 18 / 64%);
+  backdrop-filter: blur(4px);
+  color: rgb(255 255 255 / 92%);
+  cursor: pointer;
+  opacity: 0;
+  pointer-events: none;
+  transition:
+    opacity var(--duration-fast),
+    background-color var(--duration-fast),
+    color var(--duration-fast);
+}
+:is(.canvas-media-reference, .composer-image):is(:hover, :focus-within) > button {
+  opacity: 1;
+  pointer-events: auto;
+}
+:is(.canvas-media-reference, .composer-image) > button:hover:not(:disabled) {
+  background: rgb(16 16 18 / 86%);
+  color: #fff;
+}
+:is(.canvas-media-reference, .composer-image) > button:focus-visible {
+  outline: 2px solid var(--color-focus);
+  outline-offset: -1px;
+}
+@media (hover: none) {
+  :is(.canvas-media-reference, .composer-image) > button {
+    opacity: 1;
+    pointer-events: auto;
+  }
+}
+.canvas-media-reference-add {
+  border-style: dashed;
+  cursor: pointer;
+  transition:
+    border-color var(--duration-fast),
+    color var(--duration-fast);
+}
+.canvas-media-reference-add:hover:not(:disabled) {
+  border-color: var(--color-border-strong);
+  color: var(--color-text-secondary);
+}
+.canvas-media-reference-add:disabled {
+  cursor: default;
+  opacity: 0.5;
+}
+:is(.canvas-media-reference, .composer-image) > button:disabled {
+  cursor: default;
+}
+:is(.canvas-media-reference, .composer-image):is(:hover, :focus-within) > button:disabled {
+  opacity: 0.5;
+}
 
 .canvas-media-composer textarea {
   display: block;
@@ -8629,32 +8739,15 @@ summary.work-summary:hover {
   position: relative;
   width: 52px;
   height: 52px;
+  overflow: hidden;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
 }
 .composer-image img {
   display: block;
   width: 100%;
   height: 100%;
-  border-radius: var(--radius-md);
   object-fit: cover;
-}
-.composer-image button {
-  position: absolute;
-  top: -5px;
-  right: -5px;
-  display: inline-grid;
-  width: 20px;
-  height: 20px;
-  place-items: center;
-  padding: 0;
-  border: 1px solid var(--color-border);
-  border-radius: 50%;
-  background: var(--color-surface-raised);
-  box-shadow: var(--shadow-segment);
-  color: var(--color-text);
-  cursor: pointer;
-}
-.composer-image button:hover {
-  color: var(--color-text);
 }
 .message-queue {
   display: flex;
