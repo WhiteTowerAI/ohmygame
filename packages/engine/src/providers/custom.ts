@@ -247,6 +247,48 @@ function modelsDevEntryToConfig(raw: Record<string, unknown>, id: string, api: C
   return cleanModelConfig(out, api);
 }
 
+/** Per-million-token API pricing (USD) from models.dev. */
+export interface ModelCost {
+  input: number;
+  output: number;
+  cacheRead?: number;
+  cacheWrite?: number;
+}
+
+function modelsDevSearchOrder(catalog: ModelsDevCatalog, providerHint?: string): string[] {
+  const mappedHint = providerHint === "moonshot" ? "moonshotai" : providerHint;
+  return [
+    ...(mappedHint && own(catalog, mappedHint) ? [mappedHint] : []),
+    ...MODELS_DEV_PREFERRED.filter((id) => id !== mappedHint && own(catalog, id)),
+    ...Object.keys(catalog).filter((id) => id !== mappedHint && !MODELS_DEV_PREFERRED.includes(id)),
+  ];
+}
+
+const stripOhMyGame = (id: string) => (id.startsWith(`${OHMYGAME_PROVIDER}/`) ? id.slice(OHMYGAME_PROVIDER.length + 1) : id);
+
+function findModelsDevEntry(catalog: ModelsDevCatalog, id: string, searchOrder: readonly string[]): Record<string, unknown> | undefined {
+  const stripped = stripOhMyGame(id);
+  const bare = stripped.includes("/") ? stripped.slice(stripped.lastIndexOf("/") + 1) : stripped;
+  for (const providerId of searchOrder) {
+    const models = own(catalog, providerId)?.models;
+    if (!models || typeof models !== "object") continue;
+    const raw = own(models, stripped) ?? own(models, bare);
+    if (raw) return raw;
+  }
+  return undefined;
+}
+
+function modelsDevEntryToCost(raw: Record<string, unknown>): ModelCost | undefined {
+  const cost = raw.cost && typeof raw.cost === "object" ? (raw.cost as Record<string, unknown>) : undefined;
+  const finite = (value: unknown): number | undefined => (typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : undefined);
+  const input = finite(cost?.input);
+  const output = finite(cost?.output);
+  if (input === undefined || output === undefined) return undefined;
+  const cacheRead = finite(cost?.cache_read);
+  const cacheWrite = finite(cost?.cache_write);
+  return { input, output, ...(cacheRead !== undefined ? { cacheRead } : {}), ...(cacheWrite !== undefined ? { cacheWrite } : {}) };
+}
+
 /**
  * Looks up real model capabilities (name, reasoning, vision, context/output limits) from models.dev for newly added
  * models. Best-effort: returns `{}` offline or on timeout so model addition never blocks on external network access.
@@ -260,27 +302,45 @@ export async function lookupModelsDev(
   if (!ids.length || isImageApi(api)) return {};
   const catalog = await fetchModelsDev(signal);
   if (!catalog) return {};
-  const mappedHint = providerHint === "moonshot" ? "moonshotai" : providerHint;
-  const searchOrder = [
-    ...(mappedHint && own(catalog, mappedHint) ? [mappedHint] : []),
-    ...MODELS_DEV_PREFERRED.filter((id) => id !== mappedHint && own(catalog, id)),
-    ...Object.keys(catalog).filter((id) => id !== mappedHint && !MODELS_DEV_PREFERRED.includes(id)),
-  ];
+  const searchOrder = modelsDevSearchOrder(catalog, providerHint);
   const found: Record<string, CustomModelConfig> = {};
   for (const id of ids) {
-    const bare = id.includes("/") ? id.slice(id.lastIndexOf("/") + 1) : id;
-    let raw: Record<string, unknown> | undefined;
-    for (const providerId of searchOrder) {
-      const models = own(catalog, providerId)?.models;
-      if (!models || typeof models !== "object") continue;
-      raw = own(models, id) ?? own(models, bare);
-      if (raw) break;
-    }
+    const raw = findModelsDevEntry(catalog, id, searchOrder);
     if (!raw) continue;
     const config = modelsDevEntryToConfig(raw, id, api);
     if (config) found[id] = config;
   }
   return found;
+}
+
+/**
+ * Looks up per-million-token USD API pricing from models.dev for estimating usage value on models whose agent didn't
+ * report `costUsd`. Best-effort: returns `{}` offline or on timeout.
+ */
+export async function lookupModelsDevCosts(ids: readonly string[], signal?: AbortSignal): Promise<Record<string, ModelCost>> {
+  const unique = [...new Set(ids.map((id) => id.trim()).filter(Boolean))];
+  if (!unique.length) return {};
+  const catalog = await fetchModelsDev(signal);
+  if (!catalog) return {};
+  const defaultOrder = modelsDevSearchOrder(catalog);
+  const found: Record<string, ModelCost> = {};
+  for (const id of unique) {
+    const stripped = stripOhMyGame(id);
+    const hint = stripped.includes("/") ? stripped.slice(0, stripped.indexOf("/")) : undefined;
+    const order = hint ? modelsDevSearchOrder(catalog, hint) : defaultOrder;
+    const raw = findModelsDevEntry(catalog, id, order);
+    if (!raw) continue;
+    const cost = modelsDevEntryToCost(raw);
+    if (cost) found[id] = cost;
+  }
+  return found;
+}
+
+/** Estimates USD API value for a token bucket using per-million-token rates from models.dev. */
+export function estimateTokenCost(usage: { input: number; output: number; cacheRead: number; cacheWrite: number }, cost: ModelCost): number {
+  const total =
+    (usage.input * cost.input + usage.output * cost.output + usage.cacheRead * (cost.cacheRead ?? cost.input) + usage.cacheWrite * (cost.cacheWrite ?? cost.input)) / 1_000_000;
+  return Number.isFinite(total) && total > 0 ? Math.round(total * 1e6) / 1e6 : 0;
 }
 
 /** Merges inferred defaults, models.dev metadata, endpoint metadata, and existing user config (existing models keep their current config untouched). */
