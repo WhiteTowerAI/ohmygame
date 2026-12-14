@@ -5,11 +5,13 @@
 import { createHash, randomUUID } from "node:crypto";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
+import { setTimeout as sleep } from "node:timers/promises";
 import { Type } from "typebox";
 import type { EntryCatalog } from "../core/catalog.ts";
 import { defineEntry, type Entry } from "../core/entry.ts";
 import { EngineError } from "../core/errors.ts";
-import { type Gateway, isImageModel, relayError } from "../gateway/module.ts";
+import { readStored, writeStored } from "../core/stored.ts";
+import { type CloudQuota, type Gateway, isImageModel, OHMYGAME_MEDIA_FILE, parseRetryAfterMs, relayError, retryAfterHint } from "../gateway/module.ts";
 import { netFetch } from "../core/network.ts";
 import { projectRoot } from "../project/module.ts";
 import { pictureType } from "./codex-image.ts";
@@ -21,6 +23,8 @@ const MAX_PICTURE = 32 * 1024 * 1024;
 const MAX_MODEL = 100 * 1024 * 1024;
 const IMAGE_TIMEOUT_MS = 5 * 60_000;
 const JOB_TIMEOUT_MS = 25 * 60_000;
+const PERSISTED_MEDIA_TTL_MS = 30 * 60_000;
+const MAX_POLL_TRANSIENT_ERRORS = 5;
 
 /** A model in the cloud's free catalog, as `GET /v1/cloud/catalog` lists it. */
 export interface CloudModel {
@@ -31,18 +35,20 @@ export interface CloudModel {
   maxReferenceImages?: number;
   polycount?: { min: number; max: number; default: number };
 }
-interface CloudQuota {
-  provider: string;
-  capability: string;
-  availability: "ready" | "sign_in_required" | "unavailable" | "personal_exhausted";
-  message?: string;
-  personal?: { limit: number | null; remaining: number | null; resetsAt?: string };
-}
 interface CloudJob {
   id: string;
   status: "queued" | "running" | "succeeded" | "failed" | "submission_unknown";
   pollAfterMs?: number;
   message?: string;
+}
+
+class RetryableCloudError extends EngineError {
+  readonly retryAfterMs?: number;
+
+  constructor(message: string, retryAfterMs?: number) {
+    super("unavailable", message, { retryable: true });
+    this.retryAfterMs = retryAfterMs;
+  }
 }
 
 const stamp = () => new Date().toLocaleDateString("sv-SE");
@@ -54,6 +60,19 @@ async function cloudJson<T>(gateway: Gateway, rest: string, init: RequestInit = 
   if (response.status === 401) throw new EngineError("auth_required", "OhMyGame's cloud didn't take the sign-in.", { next: "omg account login" });
   if (!response.ok) {
     const said = typeof body?.message === "string" ? body.message : typeof body?.error?.message === "string" ? body.error.message : "";
+    if (response.status === 402) {
+      const billingUrl = `${gateway.accountUrl()}/billing`;
+      const detail = said ? `${said.replace(/\.$/, "")}.` : "OhMyGame's cloud requires an active subscription or credits.";
+      throw new EngineError("failed", `${detail} Manage your plan at ${billingUrl}.`, { next: billingUrl, retryable: false });
+    }
+    if (response.status === 429) {
+      if (/quota.*exhausted|daily.*limit/i.test(said)) throw new EngineError("failed", said, { retryable: false });
+      const retryAfter = response.headers.get("retry-after");
+      throw new RetryableCloudError(
+        `OhMyGame's free 3D is rate-limiting requests${said ? ` (${said})` : ""}.${retryAfterHint(retryAfter)}`,
+        parseRetryAfterMs(retryAfter),
+      );
+    }
     throw new EngineError(response.status >= 500 ? "unavailable" : "failed", `OhMyGame's free 3D refused it (${response.status}${said ? `: ${said}` : ""}).`);
   }
   return body as T;
@@ -141,7 +160,7 @@ function imageEntry(gateway: Gateway, models: string[]): Entry {
         response = await gateway.relay("/images/generations", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ model, prompt: input.prompt, n: 1, ...(size ? { size } : {}) }) }, signal);
       }
       const answer = (await response.json().catch(() => undefined)) as { data?: { b64_json?: unknown; url?: unknown }[]; error?: unknown } | undefined;
-      if (!response.ok) throw relayError(response.status, answer, gateway.accountUrl());
+      if (!response.ok) throw relayError(response.status, answer, gateway.accountUrl(), response.headers.get("retry-after"));
       const bytes = await pictureFrom(answer ?? {}, signal);
       const type = pictureType(bytes);
       if (!type) throw new EngineError("failed", "OhMyGame's relay sent something that isn't a PNG, JPEG or WebP picture.");
@@ -153,9 +172,9 @@ function imageEntry(gateway: Gateway, models: string[]): Entry {
 
 function threeDEntry(gateway: Gateway, models: CloudModel[]): Entry {
   const most = Math.max(1, ...models.map((model) => model.maxReferenceImages ?? 1));
-  const quota = async (model: CloudModel, signal?: AbortSignal) => {
-    const { quotas } = await cloudJson<{ quotas?: CloudQuota[] }>(gateway, "/v1/me/quotas", {}, signal);
-    return quotas?.find((each) => each.provider === model.provider && each.capability === "3d");
+  const quota = async (model: CloudModel, signal?: AbortSignal): Promise<CloudQuota | undefined> => {
+    const quotas = await gateway.quotas(signal);
+    return quotas.find((each) => each.provider === model.provider && each.capability === "3d");
   };
   const find = (id: string | undefined) => models.find((model) => model.id === (id ?? models[0]!.id))!;
   return defineEntry({
@@ -208,24 +227,47 @@ function threeDEntry(gateway: Gateway, models: CloudModel[]): Entry {
       context.progress(`${model.name} is starting`);
       let job: CloudJob;
       try {
-        job = await create();
-      } catch (cause) {
-        if (signal.aborted || (cause instanceof EngineError && cause.code !== "unavailable")) throw cause;
-        job = await create();
+        try {
+          job = await create();
+        } catch (cause) {
+          if (signal.aborted || (cause instanceof EngineError && cause.code !== "unavailable")) throw cause;
+          if (cause instanceof RetryableCloudError && cause.retryAfterMs) {
+            await sleep(Math.max(0, Math.min(60_000, cause.retryAfterMs)), undefined, { signal });
+          }
+          job = await create();
+        }
+      } finally {
+        // Invalidate cached quota after attempting job submission so subsequent checks reflect any consumed credit.
+        gateway.clearQuotas();
       }
       const started = Date.now();
+      let consecutiveErrors = 0;
+      let nextDelayMs = Math.max(1_000, Math.min(60_000, job.pollAfterMs ?? 5_000));
       while (job.status === "queued" || job.status === "running") {
         context.progress(`${model.name} is ${job.status === "queued" ? "waiting its turn" : "making it"} (${Math.round((Date.now() - started) / 1000)} s)`);
-        await new Promise((resolve, reject) => {
-          // As long as the cloud says, within a second and a minute.
-          const timer = setTimeout(resolve, Math.max(1_000, Math.min(60_000, job.pollAfterMs ?? 5_000)));
-          signal.addEventListener("abort", () => (clearTimeout(timer), reject(signal.reason)), { once: true });
-        });
-        job = await cloudJson<CloudJob>(gateway, `/v1/cloud/jobs/${encodeURIComponent(job.id)}`, {}, signal);
+        await sleep(nextDelayMs, undefined, { signal });
+        try {
+          job = await cloudJson<CloudJob>(gateway, `/v1/cloud/jobs/${encodeURIComponent(job.id)}`, {}, signal);
+          consecutiveErrors = 0;
+          nextDelayMs = Math.max(1_000, Math.min(60_000, job.pollAfterMs ?? 5_000));
+        } catch (cause) {
+          if (signal.aborted || !(cause instanceof EngineError && cause.retryable) || consecutiveErrors >= MAX_POLL_TRANSIENT_ERRORS) throw cause;
+          consecutiveErrors += 1;
+          nextDelayMs =
+            cause instanceof RetryableCloudError && cause.retryAfterMs !== undefined
+              ? Math.max(0, Math.min(60_000, cause.retryAfterMs))
+              : Math.min(60_000, 2_000 * 2 ** (consecutiveErrors - 1));
+        }
       }
       if (job.status !== "succeeded") throw new EngineError("failed", `${model.name} couldn't make it${job.message ? `: ${job.message}` : "."} The job stays on your account (${job.id}).`);
-      const response = await gateway.cloud(`/v1/cloud/jobs/${encodeURIComponent(job.id)}/result`, {}, signal);
-      if (!response.ok) throw new EngineError("failed", `Couldn't download the model (${response.status}).`);
+      let response = await gateway.cloud(`/v1/cloud/jobs/${encodeURIComponent(job.id)}/result`, {}, signal);
+      if (response.status === 429 || response.status >= 500) {
+        const retryMs = parseRetryAfterMs(response.headers.get("retry-after")) ?? 1_000;
+        await response.body?.cancel().catch(() => {});
+        await sleep(Math.max(0, Math.min(60_000, retryMs)), undefined, { signal });
+        response = await gateway.cloud(`/v1/cloud/jobs/${encodeURIComponent(job.id)}/result`, {}, signal);
+      }
+      if (!response.ok) throw new EngineError(response.status === 429 || response.status >= 500 ? "unavailable" : "failed", `Couldn't download the model (${response.status}).`);
       const bytes = Buffer.from(await response.arrayBuffer());
       if (!bytes.length || bytes.length > MAX_MODEL) throw new EngineError("failed", bytes.length ? "The model is too large." : "The model came empty.");
       if (bytes.subarray(0, 4).toString("latin1") !== "glTF") throw new EngineError("failed", "What came back isn't a GLB model.");
@@ -235,28 +277,88 @@ function threeDEntry(gateway: Gateway, models: CloudModel[]): Entry {
   });
 }
 
+interface StoredMedia {
+  syncedAt: number;
+  user: string;
+  cloud: string;
+  threeD: CloudModel[];
+}
+
+function readStoredMedia(home: string): StoredMedia | undefined {
+  return readStored<StoredMedia | undefined>(path.join(home, OHMYGAME_MEDIA_FILE), undefined, (document) => {
+    if (document.version !== 1 || typeof document.syncedAt !== "number" || !Number.isFinite(document.syncedAt) || typeof document.user !== "string" || !document.user || typeof document.cloud !== "string" || !document.cloud || !Array.isArray(document.threeD))
+      return undefined;
+    const threeD = (document.threeD as unknown[]).flatMap((item): CloudModel[] => {
+      if (!item || typeof item !== "object") return [];
+      const record = item as Partial<CloudModel>;
+      if (typeof record.provider !== "string" || typeof record.id !== "string" || typeof record.name !== "string" || typeof record.capability !== "string") return [];
+      return [record as CloudModel];
+    });
+    return { syncedAt: document.syncedAt, user: document.user, cloud: document.cloud, threeD };
+  }).value;
+}
+
+const lastSyncedGeneration = new WeakMap<Gateway, number>();
+
 /**
  * Puts OhMyGame's media entries in the catalog for the account signed in now, with the models it has: the relay's
- * image models, the cloud's free 3D models with quota left to use. Signed out, or nothing to offer: none. Returns the
- * entries' names.
+ * image models, the cloud's free 3D models with quota left to use. Signed out, or nothing to offer: none. Preserves
+ * existing catalog entries across transient errors for the same gateway generation, and ignores stale completions
+ * after sign-out or account switch.
  */
 export async function syncOhMyGameMedia(catalog: EntryCatalog, gateway: Gateway, signal?: AbortSignal): Promise<string[]> {
   if (!gateway.signedIn()) {
+    lastSyncedGeneration.delete(gateway);
     catalog.replaceGroup(GROUP, []);
     return [];
   }
-  const [images, threeD] = await Promise.all([
+  const generation = gateway.generation();
+  const user = gateway.userId();
+  const cloud = gateway.cloudUrl();
+  const sameGeneration = lastSyncedGeneration.get(gateway) === generation;
+  const existingImage = sameGeneration ? catalog.get("ohmygame_image") : undefined;
+  const existingThreeD = sameGeneration ? catalog.get("ohmygame_3d") : undefined;
+
+  const cachedMedia =
+    !gateway.mediaStale() && user && cloud
+      ? (() => {
+          const stored = readStoredMedia(gateway.home());
+          return stored && stored.user === user && stored.cloud === cloud && Date.now() - stored.syncedAt < PERSISTED_MEDIA_TTL_MS ? stored.threeD : undefined;
+        })()
+      : undefined;
+
+  const [imageResult, threeDResult] = await Promise.all([
     gateway.models(signal).then(
-      (models) => models.filter(isImageModel).map((model) => model.id),
-      () => [] as string[],
+      (models) => ({ ok: true as const, ids: models.filter(isImageModel).map((model) => model.id) }),
+      (cause: unknown) => ({ ok: false as const, authLost: cause instanceof EngineError && cause.code === "auth_required" }),
     ),
-    Promise.all([cloudJson<{ models?: CloudModel[] }>(gateway, "/v1/cloud/catalog", {}, signal), cloudJson<{ quotas?: CloudQuota[] }>(gateway, "/v1/me/quotas", {}, signal)]).then(
-      ([listed, { quotas }]) => (listed.models ?? []).filter((model) => model.capability === "3d" && quotas?.some((quota) => quota.provider === model.provider && quota.availability !== "unavailable")),
-      () => [] as CloudModel[],
-    ),
+    cachedMedia !== undefined
+      ? Promise.resolve({ ok: true as const, models: cachedMedia, fromCache: true })
+      : Promise.all([cloudJson<{ models?: CloudModel[] }>(gateway, "/v1/cloud/catalog", {}, signal), gateway.quotas(signal)]).then(
+          ([listed, quotas]) => ({
+            ok: true as const,
+            models: (listed.models ?? []).filter((model) => model.capability === "3d" && quotas.some((quota) => quota.provider === model.provider && quota.availability !== "unavailable")),
+            fromCache: false,
+          }),
+          (cause: unknown) => ({ ok: false as const, authLost: cause instanceof EngineError && cause.code === "auth_required" }),
+        ),
   ]);
-  const entries = [...(images.length ? [imageEntry(gateway, images)] : []), ...(threeD.length ? [threeDEntry(gateway, threeD)] : [])];
+
+  // Guard against sign-out or account switch mid-flight before persisting or updating the catalog.
+  if (!gateway.signedIn() || gateway.generation() !== generation || gateway.userId() !== user || gateway.cloudUrl() !== cloud) {
+    return [];
+  }
+
+  if (threeDResult.ok && !threeDResult.fromCache && user && cloud) {
+    writeStored(path.join(gateway.home(), OHMYGAME_MEDIA_FILE), { version: 1, syncedAt: Date.now(), user, cloud, threeD: threeDResult.models }, 0o600);
+    gateway.markMediaSynced();
+  }
+
+  const nextImage = imageResult.ok ? (imageResult.ids.length ? imageEntry(gateway, imageResult.ids) : undefined) : imageResult.authLost ? undefined : existingImage;
+  const nextThreeD = threeDResult.ok ? (threeDResult.models.length ? threeDEntry(gateway, threeDResult.models) : undefined) : threeDResult.authLost ? undefined : existingThreeD;
+  const entries = [...(nextImage ? [nextImage] : []), ...(nextThreeD ? [nextThreeD] : [])];
   const problems = catalog.replaceGroup(GROUP, entries);
   if (problems.length) throw new Error(problems.join("; "));
+  lastSyncedGeneration.set(gateway, generation);
   return entries.map((entry) => entry.descriptor.name);
 }

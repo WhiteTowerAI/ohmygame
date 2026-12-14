@@ -34,6 +34,7 @@ export const relayModel = (model: string) => (isOwnModel(model) ? model.slice(OW
 /** Default account dashboard origin when the cloud does not return `dashboard_url`. */
 const DEFAULT_ACCOUNT_URL = "https://account.ohmygame.ai";
 const RELAY_MODELS_FILE = "relay-models.json";
+export const OHMYGAME_MEDIA_FILE = "ohmygame-media.json";
 
 /** Endpoint types reported by New API `/v1/models` that serve chat completions/messages. */
 const CHAT_ENDPOINTS = new Set(["openai", "openai-response", "anthropic", "gemini"]);
@@ -43,7 +44,11 @@ const NOT_CHAT = /image|dall-e|seedream|flux|imagen|kolors|embed|tts|whisper|mod
 
 const MAX_BODY_BYTES = 64 * 1024 * 1024;
 const CREDENTIAL_TIMEOUT_MS = 20_000;
+const USAGE_TIMEOUT_MS = 15_000;
+const QUOTAS_TIMEOUT_MS = 10_000;
 const MODELS_TTL_MS = 5 * 60_000;
+const PERSISTED_MODELS_TTL_MS = 30 * 60_000;
+const QUOTAS_TTL_MS = 30_000;
 /** Request headers not passed on: the caller's own sign-in, and what belongs to its connection. */
 const DROPPED_REQUEST = new Set(["authorization", "x-api-key", "cookie", "host", "connection", "content-length", "transfer-encoding", "accept-encoding", "origin", "referer", "keep-alive", "upgrade", "proxy-authorization"]);
 /** Response headers not passed back: fetch has undone the encoding and the length changes with it. */
@@ -63,6 +68,23 @@ export interface RelayModel {
   id: string;
   owned_by?: string;
   supported_endpoint_types?: string[];
+}
+
+export interface CloudQuota {
+  key?: string;
+  provider: string;
+  capability: string;
+  unit?: string;
+  availability: "ready" | "sign_in_required" | "unavailable" | "personal_exhausted";
+  message?: string;
+  personal?: { limit: number | null; remaining: number | null; reserved?: number; resetsAt?: string };
+}
+
+interface StoredRelayModels {
+  models: RelayModel[];
+  syncedAt?: number;
+  user?: string;
+  cloud?: string;
 }
 
 interface AccountPlan {
@@ -143,18 +165,28 @@ export function gatewayAccess(home: string): { url: string; token: string } | un
   }
 }
 
-function readSyncedModels(home: string): RelayModel[] {
-  const stored = readStored<RelayModel[] | undefined>(path.join(home, RELAY_MODELS_FILE), undefined, (document) => {
+function readStoredRelayModels(home: string): StoredRelayModels | undefined {
+  return readStored<StoredRelayModels | undefined>(path.join(home, RELAY_MODELS_FILE), undefined, (document) => {
     if (document.version !== 1 || !Array.isArray(document.models)) return undefined;
-    return (document.models as unknown[]).flatMap((item): RelayModel[] => {
+    const models = (document.models as unknown[]).flatMap((item): RelayModel[] => {
       if (!item || typeof item !== "object") return [];
       const record = item as { id?: unknown; owned_by?: unknown; supported_endpoint_types?: unknown };
       if (typeof record.id !== "string" || !record.id) return [];
       const endpoints = Array.isArray(record.supported_endpoint_types) ? record.supported_endpoint_types.filter((value): value is string => typeof value === "string" && value.length > 0) : undefined;
       return [{ id: record.id, ...(typeof record.owned_by === "string" ? { owned_by: record.owned_by } : {}), ...(endpoints?.length ? { supported_endpoint_types: endpoints } : {}) }];
     });
+    return {
+      models,
+      ...(typeof document.syncedAt === "number" && Number.isFinite(document.syncedAt) ? { syncedAt: document.syncedAt } : {}),
+      ...(typeof document.user === "string" && document.user ? { user: document.user } : {}),
+      ...(typeof document.cloud === "string" && document.cloud ? { cloud: document.cloud } : {}),
+    };
   }).value;
-  if (stored) return stored;
+}
+
+function readSyncedModels(home: string): RelayModel[] {
+  const stored = readStoredRelayModels(home);
+  if (stored) return stored.models;
   // Fallback if relay-models.json hasn't been written yet (e.g. upgraded home).
   const models = piProvider(home, OHMYGAME_PROVIDER)?.models;
   if (!Array.isArray(models)) return [];
@@ -214,13 +246,48 @@ function cloudErrorMessage(body: { error?: { message?: string } | string; messag
   return (typeof body?.error === "object" ? body.error?.message : undefined) ?? body?.message;
 }
 
-/** What a refusal from the relay says to people: subscription required, model unavailable, quota exhausted, or the relay's own words. */
-export function relayError(status: number, body: unknown, accountUrl = DEFAULT_ACCOUNT_URL): EngineError {
+/** Parses an HTTP `Retry-After` header (delta-seconds or HTTP-date) into milliseconds. */
+export function parseRetryAfterMs(header: string | null | undefined): number | undefined {
+  if (!header) return undefined;
+  const trimmed = header.trim();
+  if (!trimmed) return undefined;
+  if (/^\d+(?:\.\d+)?$/.test(trimmed)) {
+    const seconds = Number(trimmed);
+    return Number.isFinite(seconds) && seconds >= 0 ? Math.round(seconds * 1000) : undefined;
+  }
+  const timestamp = Date.parse(trimmed);
+  return Number.isFinite(timestamp) ? Math.max(0, timestamp - Date.now()) : undefined;
+}
+
+const isTimeoutError = (cause: unknown): boolean => cause instanceof Error && cause.name === "TimeoutError";
+
+export function retryAfterHint(retryAfter: string | null | undefined): string {
+  const ms = parseRetryAfterMs(retryAfter);
+  if (ms === undefined || ms <= 0) return "";
+  return ` Try again in ${Math.max(1, Math.ceil(ms / 1000))}s.`;
+}
+
+function rateLimitError(response: Response, body: { error?: { message?: string } | string; message?: string } | undefined, subject = "requests"): EngineError {
+  const msg = cloudErrorMessage(body);
+  return new EngineError("unavailable", `OhMyGame's cloud is rate-limiting ${subject}${msg ? ` (${msg})` : ""}.${retryAfterHint(response.headers.get("retry-after"))}`, { retryable: true });
+}
+
+function fetchFailure(cause: unknown, signal: AbortSignal | undefined, target: string): EngineError {
+  if (cause instanceof EngineError) return cause;
+  if (signal?.aborted) {
+    if (isTimeoutError(signal.reason) || isTimeoutError(cause)) return new EngineError("unavailable", `${target} took too long to answer.`, { retryable: true });
+    return new EngineError("cancelled", "Cancelled.");
+  }
+  return new EngineError("unavailable", `Couldn't reach ${target} (${cause instanceof Error ? cause.message : String(cause)}).`, { retryable: true });
+}
+
+/** What a refusal from the relay says to people: subscription required, model unavailable, quota exhausted, rate limited, or the relay's own words. */
+export function relayError(status: number, body: unknown, accountUrl = DEFAULT_ACCOUNT_URL, retryAfter?: string | null): EngineError {
   const error = (body as { error?: { message?: unknown; type?: unknown; code?: unknown } } | undefined)?.error;
   const code = typeof error?.code === "string" ? error.code : "";
   const type = typeof error?.type === "string" ? error.type : "";
   const message = typeof error?.message === "string" ? error.message : "";
-  if (status === 403) {
+  if (status === 402 || status === 403) {
     if (code === "subscription_required" || /active subscription is required|no active subscription/i.test(message)) {
       const plansUrl = `${accountUrl}/plans`;
       return new EngineError("failed", `An OhMyGame subscription is required to use OhMyGame's models. View plans at ${plansUrl}.`, { next: plansUrl, retryable: false });
@@ -230,18 +297,22 @@ export function relayError(status: number, body: unknown, accountUrl = DEFAULT_A
       const detail = message ? `${message.replace(/\.$/, "")}.` : "This model is not included in your current OhMyGame subscription.";
       return new EngineError("failed", `${detail} View plans at ${plansUrl}.`, { next: plansUrl, retryable: false });
     }
-    if (code === "insufficient_user_quota" || /quota/i.test(`${type} ${code} ${message}`)) {
+    if (status === 402 || code === "insufficient_user_quota" || /quota/i.test(`${type} ${code} ${message}`)) {
       const billingUrl = `${accountUrl}/billing`;
       return new EngineError("failed", `Your OhMyGame subscription quota has run out. Manage your plan at ${billingUrl}.`, { next: billingUrl, retryable: false });
     }
+  }
+  if (status === 429) {
+    const detail = message ? ` (${message})` : "";
+    return new EngineError("unavailable", `OhMyGame's model relay is rate-limiting requests${detail}.${retryAfterHint(retryAfter)}`, { retryable: true });
   }
   if (status === 401) return new EngineError("auth_required", "OhMyGame's model relay didn't take the account's key.", { next: "omg account login" });
   return new EngineError(status >= 500 ? "unavailable" : "failed", `OhMyGame's model relay refused it (${status}${message ? `: ${message}` : ""}).`);
 }
 
 /** An error as both OpenAI's and Anthropic's clients read one. */
-function sendError(response: ServerResponse, status: number, type: string, message: string): void {
-  response.writeHead(status, { "content-type": "application/json" });
+function sendError(response: ServerResponse, status: number, type: string, message: string, extraHeaders?: Record<string, string>): void {
+  response.writeHead(status, { "content-type": "application/json", ...extraHeaders });
   response.end(JSON.stringify({ type: "error", error: { type, message } }));
 }
 
@@ -268,11 +339,17 @@ export class Gateway {
   readonly #fetch: typeof fetch;
   readonly #token: Buffer;
   readonly #secret: Secret;
+  #generation = 0;
+  #forgottenPiModels = false;
+  #modelsStale = false;
+  #mediaStale = false;
   #credential: Credential | undefined;
-  #trading: Promise<Credential> | undefined;
-  #models: { at: number; for: string; models: RelayModel[] } | undefined;
-  #listing: Promise<RelayModel[]> | undefined;
-  #readingSubscription: { for: string; promise: Promise<AccountSubscription> } | undefined;
+  #trading: { for: string; generation: number; promise: Promise<Credential> } | undefined;
+  #models: { at: number; ttl: number; for: string; models: RelayModel[] } | undefined;
+  #listing: { for: string; generation: number; promise: Promise<RelayModel[]> } | undefined;
+  #readingSubscription: { for: string; generation: number; promise: Promise<AccountSubscription> } | undefined;
+  #quotas: { at: number; for: string; generation: number; quotas: CloudQuota[] } | undefined;
+  #readingQuotas: { for: string; generation: number; promise: Promise<CloudQuota[]> } | undefined;
   #dashboardUrl: string | undefined;
 
   constructor(options: { home: string; config: Config; account: AccountAccess; token: string; fetch?: typeof fetch }) {
@@ -282,6 +359,50 @@ export class Gateway {
     this.#fetch = options.fetch ?? netFetch;
     this.#token = Buffer.from(options.token);
     this.#secret = new Secret(options.home, "relay.json", "relay");
+  }
+
+  /** Monotonic generation incremented on every `forget()` to guard in-flight async syncs against account changes. */
+  generation(): number {
+    return this.#generation;
+  }
+
+  /** The engine's home directory. */
+  home(): string {
+    return this.#home;
+  }
+
+  /** Configured cloud origin without trailing slash, if set. */
+  cloudUrl(): string | undefined {
+    return this.#config.get("cloud.url").value?.replace(/\/+$/, "") || undefined;
+  }
+
+  /** Whether persisted media catalog cache should be bypassed on the next sync (e.g. after `clearModels()`). */
+  mediaStale(): boolean {
+    return this.#mediaStale;
+  }
+
+  markMediaSynced(): void {
+    this.#mediaStale = false;
+  }
+
+  /** Whether the current signed-in account has non-empty synced relay models (in memory, on disk, or in Pi). */
+  hasSyncedModels(): boolean {
+    const cloud = this.cloudUrl();
+    const user = this.#account.user()?.id;
+    if (!cloud || !user) return false;
+    if (this.#models && this.#models.for.startsWith(`${cloud}\0${user}\0`)) return this.#models.models.length > 0;
+    const stored = readStoredRelayModels(this.#home);
+    if (stored) {
+      if (stored.user && stored.user !== user) return false;
+      if (stored.cloud && stored.cloud !== cloud) return false;
+      return stored.models.length > 0;
+    }
+    const piModels = piProvider(this.#home, OHMYGAME_PROVIDER)?.models;
+    return Array.isArray(piModels) && piModels.length > 0;
+  }
+
+  #isCurrent(cloud: string, user: string, generation: number): boolean {
+    return this.#generation === generation && this.#account.user()?.id === user && this.cloudUrl() === cloud;
   }
 
   #cloud(): string {
@@ -311,20 +432,24 @@ export class Gateway {
     if (parsed) this.#dashboardUrl = parsed;
   }
 
-  /** The relay key for the account signed in now: kept, else traded for at the cloud. */
-  async credential(signal?: AbortSignal, again = false): Promise<Credential> {
+  /** The relay key for the account signed in now: kept, else traded for at the cloud. Pass `failedApiKey` after a 401 so staggered retries reuse an already-rotated key. */
+  async credential(signal?: AbortSignal, failedApiKey?: string): Promise<Credential> {
     const { cloud, user } = this.#signedIn();
+    const generation = this.#generation;
+    const key = `${cloud}\0${user}`;
+    if (this.#trading?.for === key && this.#trading.generation === generation) return withAbort(this.#trading.promise, signal);
     const mine = (held: Credential | undefined) => (held && held.cloud === cloud && held.user === user ? held : undefined);
-    if (!again) {
-      const held = mine(this.#credential) ?? mine(this.#read());
-      if (held) {
-        if (held.dashboardUrl) this.#dashboardUrl = held.dashboardUrl;
-        return (this.#credential = held);
-      }
+    const held = mine(this.#credential) ?? mine(this.#read());
+    if (held && (!failedApiKey || held.apiKey !== failedApiKey)) {
+      if (held.dashboardUrl) this.#dashboardUrl = held.dashboardUrl;
+      return (this.#credential = held);
     }
     // Don't tie a shared credential trade to one caller's abort signal.
-    this.#trading ??= this.#trade(cloud, user).finally(() => (this.#trading = undefined));
-    return withAbort(this.#trading, signal);
+    const promise = this.#trade(cloud, user, generation).finally(() => {
+      if (this.#trading?.promise === promise) this.#trading = undefined;
+    });
+    this.#trading = { for: key, generation, promise };
+    return withAbort(promise, signal);
   }
 
   #read(): Credential | undefined {
@@ -336,7 +461,7 @@ export class Gateway {
     }
   }
 
-  async #trade(cloud: string, user: string): Promise<Credential> {
+  async #trade(cloud: string, user: string, generation: number): Promise<Credential> {
     const send = (token: string) =>
       this.#fetch(`${cloud}/api/credential`, {
         method: "POST",
@@ -352,6 +477,7 @@ export class Gateway {
     }
     const body = (await response.json().catch(() => undefined)) as { data?: { base_url?: unknown; api_key?: unknown; dashboard_url?: unknown }; error?: { message?: string } | string; message?: string } | undefined;
     if (response.status === 401) throw new EngineError("auth_required", "OhMyGame's cloud didn't take the sign-in.", { next: "omg account login" });
+    if (response.status === 429) throw rateLimitError(response, body);
     if (!response.ok) {
       const msg = cloudErrorMessage(body);
       throw new EngineError("unavailable", `OhMyGame's cloud couldn't give a key for its models (${response.status}${msg ? `: ${msg}` : ""}).`, { retryable: true });
@@ -359,7 +485,7 @@ export class Gateway {
     const apiKey = body?.data?.api_key;
     if (typeof apiKey !== "string" || !apiKey.trim()) throw new EngineError("failed", "OhMyGame's cloud answered without a key.");
     // Avoid writing back a stale relay key if the user signed out or switched accounts mid-flight.
-    if (this.#account.user()?.id !== user || this.#config.get("cloud.url").value?.replace(/\/+$/, "") !== cloud)
+    if (!this.#isCurrent(cloud, user, generation))
       throw new EngineError("auth_required", "Your sign-in has ended. Sign in again.", { next: "omg account login" });
     const dashboardUrl = safeDashboardUrl(body?.data?.dashboard_url);
     if (dashboardUrl) this.#dashboardUrl = dashboardUrl;
@@ -384,15 +510,15 @@ export class Gateway {
   async relay(rest: string, init: RequestInit = {}, signal?: AbortSignal): Promise<Response> {
     const send = async (credential: Credential) => this.#fetch(`${credential.baseUrl}${rest}`, { ...init, headers: { ...(init.headers as Record<string, string>), authorization: `Bearer ${credential.apiKey}` }, ...(signal ? { signal } : {}) });
     try {
-      let response = await send(await this.credential(signal));
+      const first = await this.credential(signal);
+      let response = await send(first);
       if (response.status === 401) {
         await response.body?.cancel().catch(() => {});
-        response = await send(await this.credential(signal, true));
+        response = await send(await this.credential(signal, first.apiKey));
       }
       return response;
     } catch (cause) {
-      if (cause instanceof EngineError || signal?.aborted) throw cause;
-      throw new EngineError("unavailable", `Couldn't reach OhMyGame's model relay (${cause instanceof Error ? cause.message : String(cause)}).`);
+      throw fetchFailure(cause, signal, "OhMyGame's model relay");
     }
   }
 
@@ -402,8 +528,7 @@ export class Gateway {
     try {
       return await this.#fetch(`${cloud}${rest}`, { ...init, ...(signal ? { signal } : {}) });
     } catch (cause) {
-      if (signal?.aborted) throw new EngineError("cancelled", "Cancelled.");
-      throw new EngineError("unavailable", `Couldn't reach OhMyGame's cloud (${cause instanceof Error ? cause.message : String(cause)}).`, { retryable: true });
+      throw fetchFailure(cause, signal, "OhMyGame's cloud");
     }
   }
 
@@ -414,43 +539,90 @@ export class Gateway {
     try {
       return await fetchWithTokenRetry(this.#account, send, { signal });
     } catch (cause) {
-      if (cause instanceof EngineError) throw cause;
-      if (signal?.aborted) throw new EngineError("cancelled", "Cancelled.");
-      throw new EngineError("unavailable", `Couldn't reach OhMyGame's cloud (${cause instanceof Error ? cause.message : String(cause)}).`, { retryable: true });
+      throw fetchFailure(cause, signal, "OhMyGame's cloud");
     }
   }
 
   /** Fetches the signed-in account's subscription status from `GET /api/billing/subscription`. */
   async subscription(signal?: AbortSignal): Promise<AccountSubscription> {
     const { cloud, user } = this.#signedIn();
+    const generation = this.#generation;
     const key = `${cloud}\0${user}`;
-    if (this.#readingSubscription?.for !== key) {
+    if (this.#readingSubscription?.for !== key || this.#readingSubscription.generation !== generation) {
       // Share one in-flight lookup across concurrent callers (`account_subscription` + `account_usage`), decoupled from one caller's abort.
-      const promise = this.#fetchSubscription().finally(() => {
+      const promise = this.#fetchSubscription(cloud, user, generation).finally(() => {
         if (this.#readingSubscription?.promise === promise) this.#readingSubscription = undefined;
       });
-      this.#readingSubscription = { for: key, promise };
+      this.#readingSubscription = { for: key, generation, promise };
     }
     return withAbort(this.#readingSubscription.promise, signal);
   }
 
-  async #fetchSubscription(): Promise<AccountSubscription> {
+  async #fetchSubscription(cloud: string, user: string, generation: number): Promise<AccountSubscription> {
     const response = await this.cloud("/api/billing/subscription", {}, AbortSignal.timeout(CREDENTIAL_TIMEOUT_MS));
     const body = (await response.json().catch(() => undefined)) as { data?: AccountSubscription; error?: { message?: string } | string; message?: string } | undefined;
     if (response.status === 401) throw new EngineError("auth_required", "OhMyGame's cloud didn't take the sign-in.", { next: "omg account login" });
     if (response.status === 404) throw new EngineError("not_found", "This OhMyGame cloud does not expose subscription status.");
+    if (response.status === 429) throw rateLimitError(response, body);
     if (!response.ok || !body?.data) {
       const msg = cloudErrorMessage(body);
       throw new EngineError("unavailable", `OhMyGame's cloud couldn't read subscription status (${response.status}${msg ? `: ${msg}` : ""}).`, { retryable: true });
     }
-    this.rememberDashboardUrl(body.data.dashboard_url);
+    if (this.#isCurrent(cloud, user, generation)) this.rememberDashboardUrl(body.data.dashboard_url);
     return body.data;
+  }
+
+  /** Fetches and caches `/v1/me/quotas` for the signed-in account with a short TTL and in-flight deduplication. */
+  async quotas(signal?: AbortSignal, options: { fresh?: boolean } = {}): Promise<CloudQuota[]> {
+    const { cloud, user } = this.#signedIn();
+    const generation = this.#generation;
+    const key = `${cloud}\0${user}`;
+    if (options.fresh) this.#quotas = undefined;
+    if (this.#quotas && this.#quotas.for === key && this.#quotas.generation === generation && Date.now() - this.#quotas.at < QUOTAS_TTL_MS) {
+      return this.#quotas.quotas;
+    }
+    if (options.fresh || this.#readingQuotas?.for !== key || this.#readingQuotas.generation !== generation) {
+      const promise = this.#fetchQuotas(cloud, user, generation).finally(() => {
+        if (this.#readingQuotas?.promise === promise) this.#readingQuotas = undefined;
+      });
+      this.#readingQuotas = { for: key, generation, promise };
+    }
+    return withAbort(this.#readingQuotas.promise, signal);
+  }
+
+  async #fetchQuotas(cloud: string, user: string, generation: number): Promise<CloudQuota[]> {
+    const response = await this.cloud("/v1/me/quotas", {}, AbortSignal.timeout(QUOTAS_TIMEOUT_MS));
+    const body = (await response.json().catch(() => undefined)) as { quotas?: unknown; error?: { message?: string } | string; message?: string } | undefined;
+    if (response.status === 401) throw new EngineError("auth_required", "OhMyGame's cloud didn't take the sign-in.", { next: "omg account login" });
+    if (response.status === 402) {
+      const billingUrl = `${this.accountUrl()}/billing`;
+      const msg = cloudErrorMessage(body);
+      throw new EngineError("failed", msg ? `${msg.replace(/\.$/, "")}. Manage your plan at ${billingUrl}.` : `Your OhMyGame quota is unavailable. Manage your plan at ${billingUrl}.`, { next: billingUrl, retryable: false });
+    }
+    if (response.status === 429) throw rateLimitError(response, body, "quota requests");
+    if (!response.ok || !Array.isArray(body?.quotas)) {
+      const msg = cloudErrorMessage(body);
+      throw new EngineError(response.status >= 500 ? "unavailable" : "failed", `OhMyGame's cloud couldn't read quotas (${response.status}${msg ? `: ${msg}` : ""}).`, { retryable: response.status >= 500 });
+    }
+    const quotas = body.quotas.filter((item): item is CloudQuota => Boolean(item && typeof item === "object"));
+    if (this.#isCurrent(cloud, user, generation)) {
+      this.#quotas = { at: Date.now(), for: `${cloud}\0${user}`, generation, quotas };
+    }
+    return quotas;
+  }
+
+  /** Drops the cached `/v1/me/quotas` response (e.g. after submitting a 3D job). */
+  clearQuotas(): void {
+    this.#quotas = undefined;
+    this.#readingQuotas = undefined;
   }
 
   /** Fetches public subscription plans from `GET /api/billing/plans`. */
   async plans(signal?: AbortSignal): Promise<AccountPlan[]> {
     const response = await this.cloudPublic("/api/billing/plans", {}, signal);
     const body = (await response.json().catch(() => undefined)) as { data?: AccountPlan[]; error?: { message?: string } | string; message?: string } | undefined;
+    if (response.status === 404) throw new EngineError("not_found", "This OhMyGame cloud does not expose subscription plans.");
+    if (response.status === 429) throw rateLimitError(response, body);
     if (!response.ok || !Array.isArray(body?.data)) {
       const msg = cloudErrorMessage(body);
       throw new EngineError("unavailable", `OhMyGame's cloud couldn't list plans (${response.status}${msg ? `: ${msg}` : ""}).`, { retryable: true });
@@ -464,6 +636,7 @@ export class Gateway {
     const msg = cloudErrorMessage(body);
     if (response.status === 401) throw new EngineError("auth_required", "OhMyGame's cloud didn't take the sign-in.", { next: "omg account login" });
     if (response.status === 400) throw new EngineError("invalid_input", msg ?? copy.badRequest);
+    if (response.status === 429) throw rateLimitError(response, body);
     if (response.status === 503) throw new EngineError("unavailable", msg ?? copy.unavailable, { retryable: true });
     if (!response.ok) throw new EngineError("unavailable", `OhMyGame's cloud couldn't ${copy.fallback} (${response.status}${msg ? `: ${msg}` : ""}).`, { retryable: true });
     return stripePaymentUrl(body?.data?.url);
@@ -489,19 +662,32 @@ export class Gateway {
     );
   }
 
-  /** Drops the cached model list so the next sync asks the relay again (e.g. after subscribing). */
+  /** Drops the cached model list and quotas so the next sync asks the relay/cloud again (e.g. after subscribing). */
   clearModels(): void {
     this.#models = undefined;
+    this.#modelsStale = true;
+    this.#mediaStale = true;
+    this.clearQuotas();
   }
 
-  /** Forgets the relay key and synced model cache, as on signing out or switching accounts. */
+  /** Forgets the relay key, in-flight syncs, Pi provider, quotas, and persisted model/media caches, as on signing out or switching accounts. */
   forget(): void {
+    if (piProvider(this.#home, OHMYGAME_PROVIDER) || readSyncedModels(this.#home).length > 0) this.#forgottenPiModels = true;
+    this.#generation += 1;
     this.#credential = undefined;
+    this.#trading = undefined;
     this.#models = undefined;
+    this.#listing = undefined;
     this.#readingSubscription = undefined;
+    this.#quotas = undefined;
+    this.#readingQuotas = undefined;
     this.#dashboardUrl = undefined;
+    this.#modelsStale = false;
+    this.#mediaStale = false;
+    setPiProvider(this.#home, OHMYGAME_PROVIDER, undefined);
     this.#secret.delete();
     rmSync(path.join(this.#home, RELAY_MODELS_FILE), { force: true });
+    rmSync(path.join(this.#home, OHMYGAME_MEDIA_FILE), { force: true });
   }
 
   /** Whether a request carries the engine's token, as a bearer or an `x-api-key`. */
@@ -532,28 +718,44 @@ export class Gateway {
       });
     let upstream: Response;
     try {
-      upstream = await send(await this.credential(aborted.signal));
+      const first = await this.credential(aborted.signal);
+      upstream = await send(first);
       // The relay stopped taking the key (it was replaced): trade for a new one once.
       if (upstream.status === 401) {
         await upstream.body?.cancel().catch(() => {});
-        upstream = await send(await this.credential(aborted.signal, true));
+        upstream = await send(await this.credential(aborted.signal, first.apiKey));
       }
     } catch (cause) {
       if (aborted.signal.aborted) return;
       if (cause instanceof EngineError) return sendError(response, cause.code === "auth_required" ? 401 : 503, cause.code === "auth_required" ? "authentication_error" : "api_error", cause.message + (cause.code === "auth_required" ? " Run `omg account login`." : ""));
       return sendError(response, 502, "api_error", `Couldn't reach OhMyGame's model relay (${cause instanceof Error ? cause.message : String(cause)}).`);
     }
+    // Post-retry 401: even a freshly traded relay key was refused.
+    if (upstream.status === 401) {
+      await upstream.body?.cancel().catch(() => {});
+      return sendError(response, 401, "authentication_error", "OhMyGame's model relay didn't take the account's key. Run `omg account login`.");
+    }
     // Subscription required, model not in plan, or monthly quota exhausted: surface an actionable message to every agent.
-    if (upstream.status === 403) {
+    if (upstream.status === 402 || upstream.status === 403) {
       const text = await upstream.text().catch(() => "");
       let said: unknown;
       try {
         said = JSON.parse(text);
       } catch {}
-      const refused = relayError(403, said, this.accountUrl());
-      if (refused.next) return sendError(response, 403, "permission_error", refused.message);
-      response.writeHead(403, { "content-type": upstream.headers.get("content-type") ?? "application/json" });
+      const refused = relayError(upstream.status, said, this.accountUrl());
+      if (refused.next) return sendError(response, upstream.status, upstream.status === 402 ? "insufficient_quota" : "permission_error", refused.message);
+      response.writeHead(upstream.status, { "content-type": upstream.headers.get("content-type") ?? "application/json" });
       return void response.end(text);
+    }
+    if (upstream.status === 429) {
+      const text = await upstream.text().catch(() => "");
+      let said: unknown;
+      try {
+        said = JSON.parse(text);
+      } catch {}
+      const retryAfter = upstream.headers.get("retry-after");
+      const limited = relayError(429, said, this.accountUrl(), retryAfter);
+      return sendError(response, 429, "rate_limit_error", limited.message, retryAfter ? { "retry-after": retryAfter } : undefined);
     }
     const back: Record<string, string> = {};
     upstream.headers.forEach((value, name) => DROPPED_RESPONSE.has(name) || (back[name] = value));
@@ -575,48 +777,82 @@ export class Gateway {
   async syncPi(home: string, engineUrl: string): Promise<boolean> {
     const before = JSON.stringify(piProvider(home, OHMYGAME_PROVIDER)?.models ?? null);
     const beforeRelay = JSON.stringify(readSyncedModels(home));
-    const changed = () => JSON.stringify(piProvider(home, OHMYGAME_PROVIDER)?.models ?? null) !== before || JSON.stringify(readSyncedModels(home)) !== beforeRelay;
-    if (!this.#account.user() || !this.#config.get("cloud.url").value) {
+    const generation = this.#generation;
+    const cloud = this.cloudUrl();
+    const user = this.#account.user()?.id;
+    const changed = (hadForgotten: boolean) =>
+      hadForgotten || JSON.stringify(piProvider(home, OHMYGAME_PROVIDER)?.models ?? null) !== before || JSON.stringify(readSyncedModels(home)) !== beforeRelay;
+    if (!user || !cloud) {
+      const hadForgotten = this.#forgottenPiModels;
+      this.#forgottenPiModels = false;
       setPiProvider(home, OHMYGAME_PROVIDER, undefined);
       rmSync(path.join(home, RELAY_MODELS_FILE), { force: true });
-      return changed();
+      return changed(hadForgotten);
     }
     let synced: RelayModel[] | undefined;
     try {
       synced = (await this.models()).filter(isChatModel);
     } catch {
-      const prior = readSyncedModels(home);
+      const stored = readStoredRelayModels(home);
+      const prior = stored
+        ? !stored.user || (stored.user === user && (!stored.cloud || stored.cloud === cloud))
+          ? stored.models.filter(isChatModel)
+          : []
+        : readSyncedModels(home).filter(isChatModel);
       synced = prior.length ? prior : undefined;
     }
-    if (synced?.length) writeStored(path.join(home, RELAY_MODELS_FILE), { version: 1, models: synced }, 0o600);
-    else rmSync(path.join(home, RELAY_MODELS_FILE), { force: true });
+    // Guard against sign-out or account switch mid-flight.
+    if (!this.#isCurrent(cloud, user, generation)) return false;
+    const hadForgotten = this.#forgottenPiModels;
+    this.#forgottenPiModels = false;
     setPiProvider(
       home,
       OHMYGAME_PROVIDER,
       synced?.length ? { name: "OhMyGame", baseUrl: `${engineUrl}${GATEWAY_PATH}/v1`, api: "openai-completions", apiKey: `$${GATEWAY_KEY_VARIABLE}`, models: synced.map((model) => ({ id: model.id })) } : undefined,
     );
-    return changed();
+    return changed(hadForgotten);
   }
 
-  /** The relay's models for this account, kept a few minutes. */
+  /** The relay's models for this account, cached in memory (5 min) and on disk (30 min across restarts). */
   async models(signal?: AbortSignal): Promise<RelayModel[]> {
     const credential = await this.credential(signal);
-    if (this.#models && this.#models.for === credential.apiKey && Date.now() - this.#models.at < MODELS_TTL_MS) return this.#models.models;
+    const generation = this.#generation;
+    const key = `${credential.cloud}\0${credential.user}\0${credential.apiKey}`;
+    if (this.#models && this.#models.for === key && Date.now() - this.#models.at < this.#models.ttl) return this.#models.models;
+    if (!this.#models && !this.#modelsStale) {
+      const stored = readStoredRelayModels(this.#home);
+      if (stored && stored.user === credential.user && stored.cloud === credential.cloud && typeof stored.syncedAt === "number" && Date.now() - stored.syncedAt < PERSISTED_MODELS_TTL_MS) {
+        this.#models = { at: stored.syncedAt, ttl: PERSISTED_MODELS_TTL_MS, for: key, models: stored.models };
+        return stored.models;
+      }
+    }
     // Asked twice at once (the engine starting, a page opening): one request. Decoupled from one caller's AbortSignal.
-    this.#listing ??= this.#list(credential).finally(() => (this.#listing = undefined));
-    return withAbort(this.#listing, signal);
+    if (this.#listing?.for !== key || this.#listing.generation !== generation) {
+      const promise = this.#list(credential, generation).finally(() => {
+        if (this.#listing?.promise === promise) this.#listing = undefined;
+      });
+      this.#listing = { for: key, generation, promise };
+    }
+    return withAbort(this.#listing.promise, signal);
   }
 
-  async #list(credential: Credential): Promise<RelayModel[]> {
+  async #list(credential: Credential, generation: number): Promise<RelayModel[]> {
     const read = async (held: Credential) =>
       this.#fetch(`${held.baseUrl}/models`, { headers: { authorization: `Bearer ${held.apiKey}` }, signal: AbortSignal.timeout(CREDENTIAL_TIMEOUT_MS) }).catch((cause: unknown) => {
         throw new EngineError("unavailable", `Couldn't reach OhMyGame's model relay (${cause instanceof Error ? cause.message : String(cause)}).`, { retryable: true });
       });
     let held = credential;
     let response = await read(held);
-    if (response.status === 401) response = await read((held = await this.credential(undefined, true)));
+    if (response.status === 401) {
+      await response.body?.cancel().catch(() => {});
+      held = await this.credential(undefined, held.apiKey);
+      response = await read(held);
+    }
+    const body = (await response.json().catch(() => undefined)) as { data?: unknown; error?: unknown } | undefined;
+    if (response.status === 401 || response.status === 402 || response.status === 403 || response.status === 429) {
+      throw relayError(response.status, body, this.accountUrl(), response.headers.get("retry-after"));
+    }
     if (!response.ok) throw new EngineError("unavailable", `OhMyGame's model relay answered ${response.status} for its models.`, { retryable: true });
-    const body = (await response.json().catch(() => undefined)) as { data?: unknown } | undefined;
     if (!Array.isArray(body?.data)) throw new EngineError("failed", "OhMyGame's model relay answered without a model list.");
     const seen = new Set<string>();
     const models = body.data.flatMap((item: { id?: unknown; owned_by?: unknown; supported_endpoint_types?: unknown }): RelayModel[] => {
@@ -625,7 +861,13 @@ export class Gateway {
       const endpoints = Array.isArray(item.supported_endpoint_types) ? item.supported_endpoint_types.filter((value): value is string => typeof value === "string" && value.length > 0) : undefined;
       return [{ id: item.id, ...(typeof item.owned_by === "string" ? { owned_by: item.owned_by } : {}), ...(endpoints?.length ? { supported_endpoint_types: endpoints } : {}) }];
     });
-    this.#models = { at: Date.now(), for: held.apiKey, models };
+    if (!this.#isCurrent(held.cloud, held.user, generation)) {
+      throw new EngineError("auth_required", "Your sign-in has ended. Sign in again.", { next: "omg account login" });
+    }
+    const syncedAt = Date.now();
+    this.#models = { at: syncedAt, ttl: MODELS_TTL_MS, for: `${held.cloud}\0${held.user}\0${held.apiKey}`, models };
+    this.#modelsStale = false;
+    writeStored(path.join(this.#home, RELAY_MODELS_FILE), { version: 1, syncedAt, user: held.user, cloud: held.cloud, models }, 0o600);
     return models;
   }
 }
@@ -687,11 +929,25 @@ export interface GatewayEntryOptions {
 
 export function gatewayEntries(gateway: Gateway, engineUrl: () => string, options: GatewayEntryOptions): Entry[] {
   let lastFingerprint: string | undefined;
+  let lastGeneration = gateway.generation();
   const maybeSyncFor = async (subscription: AccountSubscription | undefined, force = false) => {
+    const generation = gateway.generation();
+    if (lastGeneration !== generation) {
+      lastGeneration = generation;
+      lastFingerprint = undefined;
+    }
     let changed = false;
     if (subscription) {
       const next = subscriptionFingerprint(gateway.userId(), subscription);
-      changed = lastFingerprint !== undefined && lastFingerprint !== next;
+      if (lastFingerprint === undefined) {
+        // Initial read after startup or account change: sync if local model snapshot disagrees with subscription state.
+        const hasModels = gateway.hasSyncedModels();
+        const activeSub = subscription.account_status === "active" && Boolean(subscription.current);
+        const hasLegacyBalance = typeof subscription.wallet_credits === "number" && subscription.wallet_credits > 0;
+        changed = (activeSub && !hasModels) || (!activeSub && !hasLegacyBalance && hasModels);
+      } else {
+        changed = lastFingerprint !== next;
+      }
       lastFingerprint = next;
     }
     if (force || changed) {
@@ -770,7 +1026,7 @@ export function gatewayEntries(gateway: Gateway, engineUrl: () => string, option
       }),
       async run(input, context) {
         const url = await gateway.checkout(input.plan.trim(), context.signal);
-        const opened = input.browser && process.env.OMG_NO_BROWSER !== "1" && options.openBrowser(url);
+        const opened = !context.lan && input.browser && process.env.OMG_NO_BROWSER !== "1" && options.openBrowser(url);
         return {
           text: opened ? `Opened Stripe Checkout in the browser: ${url}` : url,
           data: { url, opened },
@@ -790,7 +1046,7 @@ export function gatewayEntries(gateway: Gateway, engineUrl: () => string, option
       }),
       async run(input, context) {
         const url = await gateway.portal(context.signal);
-        const opened = input.browser && process.env.OMG_NO_BROWSER !== "1" && options.openBrowser(url);
+        const opened = !context.lan && input.browser && process.env.OMG_NO_BROWSER !== "1" && options.openBrowser(url);
         return {
           text: opened ? `Opened billing management in the browser: ${url}` : url,
           data: { url, opened },
@@ -810,24 +1066,17 @@ export function gatewayEntries(gateway: Gateway, engineUrl: () => string, option
       }),
       async run(input, context) {
         const page = input.page ?? 1;
+        const usageSignal = AbortSignal.any([context.signal, AbortSignal.timeout(USAGE_TIMEOUT_MS)]);
         const subscriptionPromise =
           page === 1
             ? // compat: since 0.0.0-beta.6, remove from 0.0.0-beta.8 and 2027-01-11. Older production cloud before /api/billing/subscription existed returns 404.
-              gateway.subscription(AbortSignal.any([context.signal, AbortSignal.timeout(15_000)])).catch(() => undefined)
+              gateway.subscription(AbortSignal.any([context.signal, AbortSignal.timeout(USAGE_TIMEOUT_MS)])).catch(() => undefined)
             : Promise.resolve(undefined);
         const quotasPromise =
           page === 1
-            ? gateway
-                .cloud("/v1/me/quotas", {}, AbortSignal.any([context.signal, AbortSignal.timeout(3000)]))
-                .then(async (res) => {
-                  if (!res.ok) return undefined;
-                  const parsed = (await res.json().catch(() => undefined)) as { quotas?: unknown } | undefined;
-                  if (!Array.isArray(parsed?.quotas)) return undefined;
-                  return parsed.quotas.filter((item): item is Record<string, unknown> => Boolean(item && typeof item === "object"));
-                })
-                .catch(() => undefined)
+            ? gateway.quotas(AbortSignal.any([context.signal, AbortSignal.timeout(3_000)]), { fresh: Boolean(input.refresh) }).catch(() => undefined)
             : Promise.resolve(undefined);
-        const [response, subscription, quotas] = await Promise.all([gateway.cloud(`/api/usage?page=${page}`, {}, context.signal), subscriptionPromise, quotasPromise]);
+        const [response, subscription, quotas] = await Promise.all([gateway.cloud(`/api/usage?page=${page}`, {}, usageSignal), subscriptionPromise, quotasPromise]);
         const body = (await response.json().catch(() => undefined)) as
           | {
               data?: {
@@ -840,6 +1089,7 @@ export function gatewayEntries(gateway: Gateway, engineUrl: () => string, option
             }
           | undefined;
         if (response.status === 401) throw new EngineError("auth_required", "OhMyGame's cloud didn't take the sign-in.", { next: "omg account login" });
+        if (response.status === 429) throw rateLimitError(response, body, "usage requests");
         if (!response.ok || !body?.data?.summary) {
           const msg = cloudErrorMessage(body);
           throw new EngineError("unavailable", `OhMyGame's cloud couldn't say the usage (${response.status}${msg ? `: ${msg}` : ""}).`);
