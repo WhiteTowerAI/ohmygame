@@ -353,15 +353,20 @@ function OwnModelsRow({ own, onToggle }: { own: OwnModels; onToggle?: (enabled: 
     };
   }, [own.signedIn]);
   const enabled = own.enabled !== false;
-  const remaining = sub?.current && sub.quota ? Math.max(sub.quota.total - sub.quota.used, 0) : undefined;
+  const remaining = sub?.current && sub.quota ? Math.max(sub.quota.total - sub.quota.used, 0) : typeof sub?.wallet_credits === "number" ? sub.wallet_credits : undefined;
   const baseMeta = !own.signedIn
     ? t("settings.ownSignIn")
     : sub?.current
       ? [sub.current.plan_name, ...(own.models.length ? [t("settings.ownModels", { count: own.models.length })] : []), ...(remaining !== undefined ? [t("settings.ownBalance", { amount: money(remaining) })] : [])].join(" · ")
-      : own.models.length
-        ? t("settings.ownModels", { count: own.models.length })
-        : t("settings.ownModelsNone");
+      : sub?.activation
+        ? t("settings.account.activating", { plan: sub.activation.plan_name })
+        : sub?.payment_issue
+          ? t("settings.account.paymentIssue", { status: sub.payment_issue.status })
+          : own.models.length
+            ? t("settings.ownModels", { count: own.models.length })
+            : t("settings.ownModelsNone");
   const meta = own.signedIn && !enabled ? [baseMeta, t("settings.providerDisabled")].join(" · ") : baseMeta;
+  const hasSubscription = Boolean(sub?.current || sub?.activation || sub?.payment_issue);
   return (
     <div className={`settings-row settings-provider-row${own.signedIn && !enabled ? " is-disabled" : ""}`}>
       <span className="settings-row-icon">
@@ -379,7 +384,7 @@ function OwnModelsRow({ own, onToggle }: { own: OwnModels; onToggle?: (enabled: 
         {own.signedIn ? (
           <>
             {onToggle ? <Switch checked={enabled} label={t("settings.providerEnableName", { name: "OhMyGame" })} onChange={onToggle} /> : null}
-            {sub?.current || own.models.length ? (
+            {hasSubscription || own.models.length ? (
               <Button size="sm" variant="ghost" onClick={() => navigate("/settings/account")}>
                 {t("settings.account.manage")}
               </Button>

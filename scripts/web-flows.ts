@@ -3592,6 +3592,7 @@ try {
   await page.waitForSelector("section[aria-label='Usage (last 30 days)'] .settings-row:has-text('gpt-5.1'):has-text('1,200 in, 300 out'):has-text('$0.0042')");
   await page.click("section[aria-label=Subscription] button:has-text('View plans')");
   const plansDialog = page.locator(".ui-dialog:has-text('OhMyGame plans')");
+  await plansDialog.locator("text=Free").waitFor();
   await plansDialog.locator("text=Current plan").waitFor();
   await plansDialog.locator("text=Pro").waitFor();
   if ((await plansDialog.locator("a:has-text('Open full plans page')").getAttribute("href")) !== "https://account.ohmygame.ai/plans")
