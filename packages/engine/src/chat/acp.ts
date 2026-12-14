@@ -48,10 +48,10 @@ export function acpDriver(spec: AgentSpec, options: { program?: string } = {}): 
     program,
     version: () => programVersion(program(), ["--version"]),
     async models(start) {
-      return (await listed(program(), args, title, start)).models;
+      return (await listed(program(), args, title, start, false)).models;
     },
     async commands(start) {
-      return (await listed(program(), args, title, start)).commands;
+      return (await listed(program(), args, title, start, true)).commands;
     },
     start(start, sink) {
       const child = spawnProgram(program(), args, { cwd: start.cwd, env: { ...process.env, ...start.env, OMG_WAIT: String(TOOL_WAIT_S) }, stdio: ["pipe", "pipe", "pipe"] });
@@ -61,14 +61,13 @@ export function acpDriver(spec: AgentSpec, options: { program?: string } = {}): 
 }
 
 /** What the agent offers in a session made only to ask, then closed (deleted when it can be): no model request. */
-async function listed(program: string, args: string[], title: string, start: Omit<StartOptions, "resume" | "fork" | "model">): Promise<{ models: ChatModel[]; commands: ChatCommand[] }> {
+async function listed(program: string, args: string[], title: string, start: Omit<StartOptions, "resume" | "fork" | "model">, needCommands: boolean): Promise<{ models: ChatModel[]; commands: ChatCommand[] }> {
   const child = spawnProgram(program, args, { cwd: start.cwd, env: { ...process.env, ...start.env }, stdio: ["pipe", "pipe", "pipe"] });
   const session = new AcpSession(child, { id: "list", title, driver: "acp" }, { ...start, mcp: [] }, QUIET, true);
   try {
     await session.ready;
-    // Commands come in an update just after the session is made.
-    await new Promise((resolve) => setTimeout(resolve, 300));
-    return { models: session.models(), commands: session.commands };
+    const commands = needCommands ? (await session.commands()) ?? [] : [];
+    return { models: session.models(), commands };
   } finally {
     await session.discard();
     await session.close();
@@ -118,7 +117,9 @@ class AcpSession {
   #effort: string | undefined;
   /** Legacy ACP `modes` state (`session/set_mode`) for servers that report `modes` instead of `configOptions[mode]`. */
   #modes: { currentModeId?: string; availableModes: { id: string; name?: string }[] } | undefined;
-  commands: ChatCommand[] = [];
+  #commands: ChatCommand[] | undefined;
+  #resolveCommands: (() => void) | undefined;
+  readonly #commandsReady: Promise<void>;
   #busy = false;
   #stopped = false;
   #permission: ChatPermissionMode;
@@ -150,6 +151,9 @@ class AcpSession {
     this.#start = start;
     this.#sink = sink;
     this.#permission = start.permission ?? "accept-edits";
+    this.#commandsReady = new Promise((resolve) => {
+      this.#resolveCommands = resolve;
+    });
     this.#process = new AgentProcess(child, {
       title: spec.title,
       notRun: (cause) => `Could not run ${spec.title}: ${cause.message}.${spec.install ? ` Install it with \`${spec.install.command}\`.` : ""}`,
@@ -157,6 +161,7 @@ class AcpSession {
       // The chat ends a turn the process quit in, with what it said.
       exited: (why) => {
         this.#gone = true;
+        this.#resolveCommands?.();
         sink.exited(why);
       },
     });
@@ -240,6 +245,24 @@ class AcpSession {
 
   #option(category: string): ConfigOption | undefined {
     return this.#config.find((option) => option.category === category);
+  }
+
+  /** Slash commands reported by this session once `available_commands_update` arrives. */
+  async commands(): Promise<ChatCommand[] | undefined> {
+    if (this.#commands) return this.#commands;
+    if (this.#gone) return undefined;
+    await this.ready.catch(() => {});
+    if (!this.#commands && !this.#gone) {
+      let timer: NodeJS.Timeout | undefined;
+      await Promise.race([
+        this.#commandsReady,
+        new Promise<void>((resolve) => {
+          timer = setTimeout(resolve, 500);
+        }),
+      ]);
+      clearTimeout(timer);
+    }
+    return this.#commands;
   }
 
   /** The models in the session's model option; each takes the levels of its thought-level option. */
@@ -538,9 +561,10 @@ class AcpSession {
         }
         return;
       case "available_commands_update":
-        this.commands = (Array.isArray(update.availableCommands) ? update.availableCommands : []).flatMap((command: Message): ChatCommand[] =>
+        this.#commands = (Array.isArray(update.availableCommands) ? update.availableCommands : []).flatMap((command: Message): ChatCommand[] =>
           typeof command?.name === "string" && command.name ? [{ name: command.name, ...(typeof command.description === "string" && command.description ? { description: command.description } : {}), ...(typeof command.input?.hint === "string" && command.input.hint ? { argument: command.input.hint } : {}) }] : [],
         );
+        this.#resolveCommands?.();
         return;
     }
     if (this.#loading || !this.#busy) return;

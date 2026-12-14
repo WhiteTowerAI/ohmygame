@@ -97,6 +97,8 @@ export interface DriverSession {
   steer?(message: UserMessage, accepted?: () => void): Promise<boolean>;
   /** Optional: updates the session's native permission mode live without restarting. */
   setPermission?(mode: ChatPermissionMode): void;
+  /** Optional: `/` commands reported by this live session (waits briefly if the session just opened). */
+  commands?(): Promise<ChatCommand[] | undefined>;
   /** Ends the process. */
   close(): Promise<void>;
 }

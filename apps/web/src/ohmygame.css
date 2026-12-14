@@ -6576,12 +6576,16 @@ button {
   gap: 4px;
   margin-top: -4px;
   opacity: 0;
+  pointer-events: none;
   transition: opacity var(--duration-reveal) ease;
 }
-.user-input:hover > .user-message-actions,
-.user-message-actions:focus-within,
+.user-message:hover ~ .user-message-actions,
+.user-message-contexts:hover ~ .user-message-actions,
+.user-message-actions:hover,
+.user-message-actions:has(:focus-visible),
 .user-message-actions:has(.is-copied) {
   opacity: 1;
+  pointer-events: auto;
 }
 .user-message-actions button {
   display: grid;
@@ -6595,13 +6599,9 @@ button {
   color: var(--color-text-secondary);
   cursor: pointer;
 }
-.user-message-actions button:hover:not(:disabled) {
+.user-message-actions button:hover {
   background: var(--color-hover);
   color: var(--color-text);
-}
-.user-message-actions button:disabled {
-  cursor: default;
-  opacity: 0.45;
 }
 .user-message-editor {
   display: flex;
@@ -6794,10 +6794,10 @@ button {
 }
 .assistant-response-latest .assistant-response-footer button,
 .assistant-response:hover .assistant-response-footer button,
-.assistant-response:focus-within .assistant-response-footer button,
+.assistant-response-footer:has(:focus-visible) button,
 .assistant-response-footer:has(.is-copied) button,
 .assistant-response:hover .assistant-response-footer time,
-.assistant-response:focus-within .assistant-response-footer time {
+.assistant-response-footer:has(:focus-visible) time {
   opacity: 1;
 }
 .assistant-response-footer button {
@@ -7376,7 +7376,7 @@ summary.work-summary:hover {
     background var(--duration-fast) var(--ease-out);
 }
 .tool-details:hover .tool-details-copy,
-.tool-details:focus-within .tool-details-copy,
+.tool-details-copy:focus-visible,
 .tool-details-copy.is-copied {
   opacity: 1;
 }
@@ -7898,6 +7898,10 @@ summary.work-summary:hover {
   margin: 7px 0 11px;
   padding-left: 21px;
 }
+.markdown-content li > ul,
+.markdown-content li > ol {
+  margin: 4px 0 6px;
+}
 .markdown-content li {
   margin: 3px 0;
   padding-left: 1px;
@@ -7983,7 +7987,7 @@ summary.work-summary:hover {
     background var(--duration-fast) var(--ease-out);
 }
 .markdown-code-block:hover .markdown-code-copy,
-.markdown-code-block:focus-within .markdown-code-copy,
+.markdown-code-copy:focus-visible,
 .markdown-code-copy.is-copied {
   opacity: 1;
 }
