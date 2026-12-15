@@ -73,7 +73,8 @@ optional desktop shortcut), registers in Settings > Apps with a standard
 `omg update`, the sidebar update pill, **Settings › About**, **Settings ›
 General › Auto-update**, and **OhMyGame → Check for Updates…** on macOS all use
 the same engine `update` command (reading the `update.url` setting, or the
-mirror first and GitHub Releases as a fallback). It checks once a day, swaps in
+mirror first and GitHub Releases as a fallback). It checks every four hours
+while running (and on startup after a 30-minute cooldown), swaps in
 the new package once no chat or generation is running, and starts the engine
 again (`--download` only fetches it). On macOS, updates stage and swap
 `OhMyGame.app` on its own volume (including APFS external drives), verify

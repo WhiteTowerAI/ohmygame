@@ -6,7 +6,7 @@ import { t } from "./i18n.ts";
 import { ArrowDownToLine, DangerCircle, RefreshCw, Spinner } from "./icons.ts";
 
 /**
- * A newer omg, as this computer's engine sees it: found by its daily check, downloaded beside the install, then put in
+ * A newer omg, as this computer's engine sees it: found by its periodic check, downloaded beside the install, then put in
  * place with the engine starting again. Only a page on this computer offers it: the update changes this computer.
  */
 export type Update =
@@ -61,7 +61,7 @@ function watch(): void {
   void read();
   // An update run from here or from the command line: its download shows its share done, the rest what it does now.
   onEvents((event) => {
-    // The daily check found one, or one was downloaded or put in place.
+    // The periodic check found one, or one was downloaded or put in place.
     if (event.type === "update.changed") return void read();
     const data = event.data as { entry?: string; progress?: { message: string; fraction?: number } };
     if (data.entry !== "update") return;
@@ -100,7 +100,7 @@ async function run(download: boolean): Promise<void> {
   failed(t("update.noRestart"));
 }
 
-/** Asks now instead of waiting for the daily check; the state then says what it found. */
+/** Asks now instead of waiting for the next periodic check; the state then says what it found. */
 export async function checkUpdate(): Promise<void> {
   await engine.run("update", { check: true });
   await read(true);

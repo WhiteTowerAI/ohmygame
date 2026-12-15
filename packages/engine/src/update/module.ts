@@ -29,7 +29,9 @@ export const DEFAULT_DOWNLOADS = ["https://updates.ohmygame.ai/desktop/omg/lates
 const EXE = process.platform === "win32" ? ".exe" : "";
 const UPDATE_PREFIX = ".omg-update-";
 /** How often a running engine looks for a newer version. */
-const CHECK_EVERY_MS = 24 * 60 * 60_000;
+const CHECK_EVERY_MS = 4 * 60 * 60_000;
+/** Minimum gap before a fresh engine startup re-queries the update server. */
+const STARTUP_CHECK_COOLDOWN_MS = 30 * 60_000;
 const METADATA_TIMEOUT_MS = 15_000;
 const DOWNLOAD_STALL_TIMEOUT_MS = 30_000;
 const VERSION_PATTERN = /^v?\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/;
@@ -574,7 +576,7 @@ async function move(from: string, to: string): Promise<void> {
   await rmdir(from).catch(() => {});
 }
 
-/** `omg update`, and a look for a newer version once a day while an installed engine runs. */
+/** `omg update`, and periodic checks for a newer version while an installed engine runs. */
 export function updateEntries(options: {
   config: Config;
   root: string | undefined;
@@ -715,7 +717,7 @@ export function updateEntries(options: {
   if (root && !process.env.OMG_NO_UPDATE_CHECK) {
     const saved = readCheckState().value;
     const elapsed = saved ? Date.now() - saved.checkedAt : Infinity;
-    const recent = elapsed >= 0 && elapsed < CHECK_EVERY_MS && (!saved?.source || sources().includes(saved.source));
+    const recent = elapsed >= 0 && elapsed < STARTUP_CHECK_COOLDOWN_MS && (!saved?.source || sources().includes(saved.source));
     if (recent) {
       if (saved?.source) foundSource = saved.source;
       if (saved?.available && newer(saved.available, current)) {

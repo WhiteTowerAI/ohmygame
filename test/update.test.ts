@@ -298,7 +298,7 @@ describe("omg update", () => {
     await source.close();
   });
 
-  test("persists daily update-check timestamp so restarting within 24h does not re-query the update server", async () => {
+  test("persists update-check timestamp: skips within 30m startup cooldown and re-queries once elapsed", async () => {
     publish("0.2.0");
     let hits = 0;
     const server: Server = createServer((request, response) => {
@@ -320,13 +320,29 @@ describe("omg update", () => {
       expect(existsSync(path.join(checkHome, "update-check.json"))).toBe(true);
       await first.close();
 
-      // Second start within 24 hours restores cached availability without hitting the network.
+      // Second start within 30 minutes restores cached availability without hitting the network.
       const second = await startEngine({ home: checkHome, installRoot: root });
       await new Promise((resolve) => setTimeout(resolve, 150));
       expect(hits).toBe(1);
       const client = new EngineClient({ url: second.url, token: second.token });
       expect((await client.run("status", {})).data).toMatchObject({ updateAvailable: "0.2.0" });
       await second.close();
+
+      // Restarting after the 30-minute cooldown re-queries the server and picks up a newer release.
+      const statePath = path.join(checkHome, "update-check.json");
+      const saved = JSON.parse(readFileSync(statePath, "utf8")) as { checkedAt: number };
+      saved.checkedAt = Date.now() - 31 * 60_000;
+      writeFileSync(statePath, `${JSON.stringify(saved, null, 2)}\n`);
+      publish("0.3.0");
+      const third = await startEngine({ home: checkHome, installRoot: root });
+      for (let i = 0; i < 40 && hits < 2; i++) await new Promise((resolve) => setTimeout(resolve, 25));
+      expect(hits).toBe(2);
+      const thirdClient = new EngineClient({ url: third.url, token: third.token });
+      for (let i = 0; i < 40 && ((await thirdClient.run("status", {})).data as { updateAvailable?: string }).updateAvailable !== "0.3.0"; i++) {
+        await new Promise((resolve) => setTimeout(resolve, 25));
+      }
+      expect((await thirdClient.run("status", {})).data).toMatchObject({ updateAvailable: "0.3.0" });
+      await third.close();
     } finally {
       server.closeAllConnections();
       server.close();
