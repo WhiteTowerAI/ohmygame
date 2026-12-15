@@ -4640,6 +4640,17 @@ a:not(:where(.markdown-content, .assistant-message, .user-message, .skill-markdo
   line-height: 1.6;
 }
 
+.project-forget-option {
+  margin-top: var(--space-3);
+  padding-top: var(--space-3);
+  border-top: 1px solid var(--color-hairline);
+}
+
+.project-forget-option .ui-check-text > small {
+  font-family: var(--font-mono);
+  word-break: break-all;
+}
+
 /* Publish: contents size meter and largest files/folders breakdown. */
 .publish-contents {
   display: grid;

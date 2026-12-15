@@ -29,7 +29,7 @@ import { ProjectRegistry } from "./registry.ts";
 import { ensureWebBuild } from "./web.ts";
 import { buildGame, gameContents, writeZip } from "../share/pack.ts";
 import { allTemplates, copyTemplate, DEFAULT_GITIGNORE, DEFAULT_TEMPLATE } from "./templates.ts";
-import { openProgram } from "../core/process.ts";
+import { openProgram, trashFolder } from "../core/process.ts";
 
 export { changeSettings, findProject, PROJECT_FILE, PROJECT_FILE_TEXT, projectRoot, projectSetting } from "./paths.ts";
 
@@ -83,7 +83,59 @@ async function renameFolder(from: string, to: string): Promise<void> {
   }
 }
 
-export function projectModule(): EngineModule {
+/** Normalizes a path for safe containment checks (case-insensitive on Windows). */
+const pathKey = (target: string) => (process.platform === "win32" ? path.resolve(target).toLowerCase() : path.resolve(target));
+const isSameOrAncestor = (candidate: string, target: string): boolean => {
+  const a = pathKey(candidate);
+  const b = pathKey(target);
+  const prefix = a.endsWith(path.sep) ? a : `${a}${path.sep}`;
+  return a === b || b.startsWith(prefix);
+};
+
+/** Refuses moving sensitive, container, or non-project folders to the OS Trash. */
+async function assertSafeToTrash(root: string, home: string, projectsFolder: string | undefined, knownRoots: readonly string[]): Promise<void> {
+  const info = await stat(root).catch(() => undefined);
+  if (!info?.isDirectory()) throw new EngineError("invalid_input", `${root} is not a folder.`);
+  if (!existsSync(path.join(root, PROJECT_FILE))) {
+    throw new EngineError("invalid_input", `${root} does not contain ${PROJECT_FILE}, so it was not moved to the trash.`);
+  }
+  const realRoot = await realpath(root).catch(() => path.resolve(root));
+  if (path.parse(realRoot).root === realRoot) {
+    throw new EngineError("invalid_input", `Refusing to move filesystem root ${realRoot} to the trash.`);
+  }
+  const userHome = process.env.HOME || os.homedir();
+  const protectedTargets = [
+    userHome,
+    os.homedir(),
+    home,
+    path.join(home, "plugin-projects"),
+    ...(projectsFolder ? [projectsFolder.replace(/^~(?=\/|$)/, userHome)] : []),
+  ];
+  for (const target of protectedTargets) {
+    if (!target) continue;
+    const resolved = await realpath(target).catch(() => path.resolve(target));
+    if (isSameOrAncestor(realRoot, resolved)) {
+      throw new EngineError("invalid_input", `Refusing to move ${realRoot} to the trash because it is or contains a protected folder.`);
+    }
+  }
+  const rootKey = pathKey(realRoot);
+  const rootPrefix = rootKey.endsWith(path.sep) ? rootKey : `${rootKey}${path.sep}`;
+  for (const other of knownRoots) {
+    const otherReal = await realpath(other).catch(() => path.resolve(other));
+    const otherKey = pathKey(otherReal);
+    if (otherKey !== rootKey && otherKey.startsWith(rootPrefix)) {
+      throw new EngineError("invalid_input", `Refusing to move ${realRoot} to the trash because it contains another project (${otherReal}).`);
+    }
+  }
+}
+
+export interface ProjectModuleOptions {
+  /** Overrides OS Trash for tests so test folders never land in the user's real Trash. */
+  trash?: (folder: string) => Promise<void>;
+}
+
+export function projectModule(options: ProjectModuleOptions = {}): EngineModule {
+  const moveToTrash = options.trash ?? trashFolder;
   return ({ home, catalog, config, log, onCall, onRelease, route, releaseProject, projectMoved, publish }) => {
     const registry = ProjectRegistry.for(home);
     const watching = new ProjectWatch((data: ProjectChangedEvent) => publish("project.changed", data), log);
@@ -658,22 +710,37 @@ export function projectModule(): EngineModule {
         name: "project_forget",
         command: ["project", "forget"],
         agents: false,
-        summary: "Take a project off the projects list, leaving its folder as it is",
-        description: "Only the list changes: the folder and its files stay, and working in it again (or `omg init` there) puts it back. Its preview stops and its chats' idle agents close; not while an agent is working in it.",
+        summary: "Take a project off the projects list, optionally moving its folder to the system trash",
+        description: "By default only the list changes: the folder and its files stay, and working in it again (or `omg init` there) puts it back. With --trash, the project's folder is also moved to the operating system's Trash / Recycle Bin (never permanently deleted). Its preview stops and its chats' idle agents close; not while an agent is working in it.",
         risk: "write",
         scope: "global",
         positional: ["folder"],
-        input: Type.Object({ folder: Type.Optional(Type.String({ minLength: 1, description: "The project's folder; the one you are in by default" })) }),
+        input: Type.Object({
+          folder: Type.Optional(Type.String({ minLength: 1, description: "The project's folder; the one you are in by default" })),
+          trash: Type.Boolean({ default: false, description: "Also move the project's folder to the system Trash / Recycle Bin" }),
+        }),
         async run(input, context) {
           const cwd = context.cwd ?? process.cwd();
           const given = input.folder ? path.resolve(cwd, input.folder.replace(/^~(?=\/|$)/, process.env.HOME || os.homedir())) : ((await findProject(cwd)) ?? cwd);
           // The list holds real paths; a moved-away folder can only be named as it was.
-          const root = (await realpath(given).catch(() => given));
+          const root = await realpath(given).catch(() => given);
           if (!(await registry.has(root))) throw new EngineError("not_found", `${root} isn't on the projects list.`, { next: "omg project list" });
+          const willTrash = Boolean(input.trash && existsSync(root));
+          if (willTrash) {
+            const known = (await registry.list()).map((entry) => entry.root);
+            await assertSafeToTrash(root, home, config.get("projects.folder").value, known);
+          }
           await releaseProject(root);
           await Promise.all(noting);
+          if (willTrash) await moveToTrash(root);
           await registry.forget(root);
-          return { text: `Took ${path.basename(root)} off the list; ${root} is as it was.`, data: { root } };
+          const trashName = process.platform === "win32" ? "Recycle Bin" : "Trash";
+          const text = willTrash
+            ? `Moved ${path.basename(root)} to the ${trashName} and took it off the list.`
+            : input.trash
+              ? `Took ${path.basename(root)} off the list; ${root} was already gone.`
+              : `Took ${path.basename(root)} off the list; ${root} is as it was.`;
+          return { text, data: { root, trashed: willTrash } };
         },
       }),
     );

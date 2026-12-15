@@ -716,6 +716,14 @@ describe("with the engine", () => {
     expect(omg("project", "list").stdout).not.toContain(after);
     expect(existsSync(path.join(after, "index.html"))).toBe(true);
     expect(omg("project", "forget", "second-name")).toMatchObject({ code: 1, stderr: expect.stringContaining("isn't on the projects list") });
+
+    // --trash reaches the engine via the CLI, enforces guardrails, and forgets already-missing folders cleanly.
+    expect(omg("new", "trash-check").code).toBe(0);
+    const trashCheck = path.join(home, "trash-check");
+    rmSync(path.join(trashCheck, "ohmygame.json"));
+    expect(omg("project", "forget", "trash-check", "--trash")).toMatchObject({ code: 2, stderr: expect.stringContaining("ohmygame.json") });
+    rmSync(trashCheck, { recursive: true, force: true });
+    expect(omg("project", "forget", "trash-check", "--trash")).toMatchObject({ code: 0, stdout: `Took trash-check off the list; ${trashCheck} was already gone.` });
     run({ home, cwd: after }, ["preview", "--stop"]);
   });
 

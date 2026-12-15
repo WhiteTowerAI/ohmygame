@@ -5,7 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 
-import { claudePath, codexPath, defineEntry, EngineRunningError, EntryCatalog, flagName, startEngine, Type, type RunningEngine } from "../packages/engine/src/index.ts";
+import { claudePath, codexPath, defineEntry, EngineRunningError, EntryCatalog, flagName, projectModule, startEngine, Type, type RunningEngine } from "../packages/engine/src/index.ts";
 import { ConfirmRequired, EngineClient } from "../packages/client/src/index.ts";
 import { connectLocal } from "../packages/client/src/node.ts";
 import type { CallResponse, Catalog, Endpoint, EngineEvent } from "../packages/protocol/src/index.ts";
@@ -1036,5 +1036,87 @@ rl.on("line", (line) => {
       else process.env.OMG_SEARCH_PARALLEL_URL = prevParallel;
       srv.close();
     }
+  });
+
+  test("project_forget --trash moves valid project folders via trash handler, enforces guardrails, and keeps registry on trash failure", async () => {
+    await engine.close();
+    const trashed: string[] = [];
+    let failTrash = false;
+    const workspaceDir = path.join(home, "games");
+    mkdirSync(workspaceDir, { recursive: true });
+    const workspace = realpathSync(workspaceDir);
+    engine = await startEngine({
+      home,
+      modules: [
+        projectModule({
+          trash: async (folder) => {
+            if (failTrash) throw new Error("trash unavailable");
+            trashed.push(folder);
+            rmSync(folder, { recursive: true, force: true });
+          },
+        }),
+      ],
+    });
+    const client = new EngineClient({ url: engine.url, token: engine.token, cwd: workspace });
+    await client.run("config_set", { key: "projects.folder", value: workspace });
+
+    // 1. Default forget leaves folder intact.
+    await client.run("project_new", { folder: "keep-me" });
+    const keepRoot = path.join(workspace, "keep-me");
+    const kept = await client.run("project_forget", { folder: keepRoot });
+    expect(kept.data).toEqual({ root: keepRoot, trashed: false });
+    expect(existsSync(keepRoot)).toBe(true);
+    expect(trashed).toEqual([]);
+
+    // 2. --trash moves valid project folder and removes it from registry.
+    await client.run("project_new", { folder: "trash-me" });
+    const trashRoot = path.join(workspace, "trash-me");
+    const moved = await client.run("project_forget", { folder: trashRoot, trash: true });
+    expect(moved.data).toEqual({ root: trashRoot, trashed: true });
+    expect(trashed).toEqual([trashRoot]);
+    expect(existsSync(trashRoot)).toBe(false);
+    const listedAfterTrash = (await client.run("project_list", {})).data as { projects: { root: string }[] };
+    expect(listedAfterTrash.projects.some((project) => project.root === trashRoot)).toBe(false);
+
+    // 3. When trash fails, the project stays in the registry and the folder is untouched.
+    await client.run("project_new", { folder: "fail-trash" });
+    const failRoot = path.join(workspace, "fail-trash");
+    failTrash = true;
+    await expect(client.run("project_forget", { folder: failRoot, trash: true })).rejects.toThrow(/trash unavailable/);
+    failTrash = false;
+    expect(existsSync(failRoot)).toBe(true);
+    const listedAfterFail = (await client.run("project_list", {})).data as { projects: { root: string }[] };
+    expect(listedAfterFail.projects.some((project) => project.root === failRoot)).toBe(true);
+
+    // 4. Guardrails refuse trashing a folder without ohmygame.json, projects.folder itself, or a parent containing another project.
+    rmSync(path.join(failRoot, "ohmygame.json"));
+    await expect(client.run("project_forget", { folder: failRoot, trash: true })).rejects.toMatchObject({
+      body: { code: "invalid_input", message: expect.stringContaining("ohmygame.json") },
+    });
+    expect(existsSync(failRoot)).toBe(true);
+
+    // Register projects.folder itself (via init) and verify --trash refuses it.
+    await client.run("project_init", { folder: workspace });
+    await expect(client.run("project_forget", { folder: workspace, trash: true })).rejects.toMatchObject({
+      body: { code: "invalid_input", message: expect.stringContaining("protected folder") },
+    });
+    await client.run("project_forget", { folder: workspace });
+
+    // Nested project parent is also refused.
+    await client.run("project_new", { folder: "outer" });
+    const outerRoot = path.join(workspace, "outer");
+    await client.run("project_new", { folder: path.join(outerRoot, "inner") });
+    await expect(client.run("project_forget", { folder: outerRoot, trash: true })).rejects.toMatchObject({
+      body: { code: "invalid_input", message: expect.stringContaining("contains another project") },
+    });
+
+    // 5. Missing folder with --trash skips trash handler and forgets cleanly.
+    await client.run("project_new", { folder: "already-gone" });
+    const goneRoot = path.join(workspace, "already-gone");
+    rmSync(goneRoot, { recursive: true, force: true });
+    const goneResult = await client.run("project_forget", { folder: goneRoot, trash: true });
+    expect(goneResult.data).toEqual({ root: goneRoot, trashed: false });
+    expect(goneResult.text).toContain("already gone");
+    expect(trashed).toEqual([trashRoot]);
   });
 });
