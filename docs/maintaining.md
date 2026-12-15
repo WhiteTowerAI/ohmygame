@@ -92,13 +92,17 @@ the package by hand.
    (arm64 and x64), Linux (arm64 and x64), and Windows (x64, plus the NSIS
    installer `OhMyGame-<version>-win-x64-setup.exe`), and puts them,
    `macos-update.json`, `install.sh`, `install.ps1`, and `SHA256SUMS` on a draft
-   release, and copies them to the mirror's `desktop/omg/v<version>/` on R2.
+   release, and copies them to the mirror's `desktop/omg/v<version>/` on R2
+   (the DMGs and the Windows installer also to the CNB mirror for mainland
+   China). Install the draft's packages on macOS and Windows before going on.
    Publish the release (not as a pre-release, and as the latest): the workflow
    then copies that version to the mirror's `latest/` (archives first, then
    `*.version` and `macos-update.json`). `install.sh`, `install.ps1`, and
    `omg update` read the mirror first and GitHub's latest release after it;
    `https://updates.ohmygame.ai/desktop/omg/latest/install.sh` installs from
-   the mirror alone.
+   the mirror alone, and the website's download links read `latest/` too.
+   The legacy app's final release, `0.0.0-beta.5.15`, also installs from
+   `latest/`, so check its move-over against the release ([compatibility](compatibility.md)).
 5. Synchronize `main` into `dev`: push a temporary branch at `main`'s commit,
    such as `chore/sync-main-v0.0.0-beta.6`, open a PR from it into `dev`, and
    merge it with a merge commit.

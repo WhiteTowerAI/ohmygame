@@ -45,7 +45,7 @@ macOS では DMG を開き、OhMyGame を「アプリケーション」または
 curl -fsSL https://github.com/WhiteTowerAI/ohmygame/releases/latest/download/install.sh | sh
 ```
 
-Windows では PowerShell で `irm https://github.com/WhiteTowerAI/ohmygame/releases/latest/download/install.ps1 | iex` を実行します。以前の OhMyGame を使っていた場合は、その最後のアップデートがプロジェクトと設定を移します。以前のアプリのデータはそのまま残ります。チャットは以前のアプリに残り、それぞれテキストとしてコピーして新しいチャットに貼り付けられます。
+Windows では PowerShell で `irm https://github.com/WhiteTowerAI/ohmygame/releases/latest/download/install.ps1 | iex` を実行します。以前の OhMyGame を使っていた場合は、その最後のアップデートがこのアプリをインストールし、プロジェクト、キャンバス、チャット、公開したゲーム、キー、設定を移します。Windows では移したあと以前のアプリをアンインストールします。以前のアプリのデータフォルダはそのまま残ります。
 
 OhMyGame にはモデルが同梱されていません。初回起動時に、モデルプロバイダーか、すでに使っているコーディングエージェントを接続してください：[初回起動](https://ohmygame.ai/docs/first-run/)。
 

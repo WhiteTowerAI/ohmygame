@@ -45,7 +45,7 @@ Mac 用户可直接打开 DMG 将 OhMyGame 拖进「应用程序」或可写 APF
 curl -fsSL https://github.com/WhiteTowerAI/ohmygame/releases/latest/download/install.sh | sh
 ```
 
-Windows 上在 PowerShell 里运行 `irm https://github.com/WhiteTowerAI/ohmygame/releases/latest/download/install.ps1 | iex`。用过旧版 OhMyGame？它的最后一次更新会把项目和设置搬过来，旧版的数据原样不动；对话留在旧版，每段都能复制成文字，贴进新的对话。
+Windows 上在 PowerShell 里运行 `irm https://github.com/WhiteTowerAI/ohmygame/releases/latest/download/install.ps1 | iex`。用过旧版 OhMyGame？它的最后一次更新会装好新版，把项目、画布、对话、已发布的游戏、密钥和设置都搬过来；在 Windows 上搬完会卸载旧版。旧版的数据文件夹原样保留。
 
 OhMyGame 不内置模型。首次启动时，连接一个模型服务商，或者选择你已经在用的编程 Agent：见[首次运行](https://ohmygame.ai/docs/first-run/)。
 
