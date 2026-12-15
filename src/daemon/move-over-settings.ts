@@ -915,6 +915,9 @@ async function migrateUiPreferences(
     }
   }
   setMissing("omg.onboarding", "done");
+  // Beta 6's pages take the engine's choices only once it holds them (`omg.choicesMoved`); without it a new window's
+  // empty storage wins over these, and first-run setup shows.
+  setMissing("omg.choicesMoved", "1");
 
   if (!changed) return;
   try {

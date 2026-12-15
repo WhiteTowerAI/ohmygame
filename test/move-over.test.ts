@@ -759,7 +759,9 @@ describe("Windows legacy uninstall", () => {
     expect(script).toContain("Wait-Process -Id 4242");
     expect(script).toContain("Win32_Process");
     expect(script).toContain(`Copy-Item -LiteralPath '${uninstaller}'`);
-    expect(script).toContain("/S /KEEP_APP_DATA /currentuser --keep-shortcuts --updated _?=$dir");
+    expect(script).toContain(`$dir = '${legacyDir}'`);
+    expect(script).toContain("-ArgumentList ('/S /currentuser --keep-shortcuts _?=' + $dir)");
+    expect(script).not.toContain("--updated");
     await new Promise((resolve) => setTimeout(resolve, 350));
     expect(quit).toHaveBeenCalledTimes(1);
 
@@ -1494,6 +1496,7 @@ describe("end-to-end moveOver settings, providers, plugins, MCP, skills, UI pref
           "omg.runNotifications": "on",
           "omg.runSound": "off",
           "omg.onboarding": "done",
+          "omg.choicesMoved": "1",
         },
       });
 

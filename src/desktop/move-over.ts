@@ -125,36 +125,39 @@ export function legacyWindowsUninstaller(
 }
 
 /**
- * Detached PowerShell for Windows: waits for this app and all helper/daemon processes in its folder to exit, copies
- * the uninstaller to %TEMP% (so it runs synchronously and can remove its own folder), and runs it silently with
- * `--keep-shortcuts --updated /KEEP_APP_DATA` so Beta 6 shortcuts and legacy app data stay intact.
+ * Detached PowerShell for Windows: once this app and every program from its folder have exited, runs a copy of its
+ * uninstaller from %TEMP% (`_?=` makes it wait and lets it remove the folder) silently. NSIS shortcuts named OhMyGame
+ * now open the new app (its installer wrote the same names), so `--keep-shortcuts` leaves them; the data folder stays
+ * (deleteAppDataOnUninstall is off). What it does goes to %TEMP%\ohmygame-v5-uninstall.log.
  */
 export function windowsUninstallCommand(pid: number, uninstaller: string): string[] {
+  const quote = (text: string) => `'${text.replace(/'/g, "''")}'`;
   const dir = path.dirname(uninstaller);
-  const quotedUninstaller = `'${uninstaller.replace(/'/g, "''")}'`;
-  const quotedDir = `'${dir.replace(/'/g, "''")}'`;
   const script = [
-    "$ErrorActionPreference = 'SilentlyContinue'",
-    `Wait-Process -Id ${pid} -Timeout 60`,
-    `if (Get-Process -Id ${pid}) { exit 1 }`,
-    `$dir = ${quotedDir}`,
+    "$ErrorActionPreference = 'Continue'",
+    "Start-Transcript -LiteralPath (Join-Path $env:TEMP 'ohmygame-v5-uninstall.log') -Append | Out-Null",
+    `Wait-Process -Id ${pid} -Timeout 120 -ErrorAction SilentlyContinue`,
+    `if (Get-Process -Id ${pid} -ErrorAction SilentlyContinue) { 'The old app is still running.'; exit 1 }`,
+    `$dir = ${quote(dir)}`,
     "$prefix = $dir.TrimEnd('\\') + '\\'",
-    "for ($i = 0; $i -lt 30; $i++) {",
-    "  $alive = Get-CimInstance Win32_Process | Where-Object { $_.ExecutablePath -and $_.ExecutablePath.StartsWith($prefix, 'OrdinalIgnoreCase') }",
-    "  if (-not $alive) { break }",
+    "$running = @()",
+    "for ($i = 0; $i -lt 60; $i++) {",
+    "  $running = @(Get-CimInstance Win32_Process | Where-Object { $_.ExecutablePath -and $_.ExecutablePath.StartsWith($prefix, 'OrdinalIgnoreCase') })",
+    "  if (-not $running.Count) { break }",
     "  Start-Sleep -Seconds 1",
     "}",
-    "Start-Sleep -Milliseconds 500",
-    `$tmp = Join-Path $env:TEMP ("omg-v5-uninstaller-" + $PID + ".exe")`,
-    `Copy-Item -LiteralPath ${quotedUninstaller} -Destination $tmp -Force`,
-    "$exe = if (Test-Path -LiteralPath $tmp) { $tmp } else { " + quotedUninstaller + " }",
-    "$args = \"/S /KEEP_APP_DATA /currentuser --keep-shortcuts --updated _?=$dir\"",
-    "for ($attempt = 0; $attempt -lt 3; $attempt++) {",
-    "  $proc = Start-Process -FilePath $exe -ArgumentList $args -PassThru -Wait",
-    "  if ($proc -and $proc.ExitCode -eq 0) { break }",
-    "  Start-Sleep -Seconds 2",
+    "if ($running.Count) { 'Still running: ' + (($running | ForEach-Object { $_.ExecutablePath }) -join ', ') }",
+    "$copy = Join-Path $env:TEMP ('ohmygame-v5-uninstall-' + $PID + '.exe')",
+    `Copy-Item -LiteralPath ${quote(uninstaller)} -Destination $copy -Force`,
+    "$exit = $null",
+    "for ($attempt = 0; $attempt -lt 3 -and $exit -ne 0; $attempt++) {",
+    // One string, passed as is: `_?=` comes last and unquoted even when the folder has spaces.
+    "  $exit = (Start-Process -FilePath $copy -ArgumentList ('/S /currentuser --keep-shortcuts _?=' + $dir) -Wait -PassThru).ExitCode",
+    "  'Uninstaller exit code: ' + $exit",
+    "  if ($exit -ne 0) { Start-Sleep -Seconds 3 }",
     "}",
-    "if (Test-Path -LiteralPath $tmp) { Remove-Item -LiteralPath $tmp -Force }",
+    "Remove-Item -LiteralPath $copy -Force -ErrorAction SilentlyContinue",
+    "Stop-Transcript | Out-Null",
   ].join("\n");
   return ["-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-EncodedCommand", Buffer.from(script, "utf16le").toString("base64")];
 }
