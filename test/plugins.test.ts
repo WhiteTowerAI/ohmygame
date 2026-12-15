@@ -152,6 +152,20 @@ describe("installing", () => {
     expect((await client().run("plugin_list", {})).text).toContain("demo 0.1.0  7 entries  needs apiKey");
     expect((await client().run("plugin_list", {})).data).toMatchObject({ plugins: [{ name: "demo", keys: { apiKey: false }, keyNotes: { apiKey: "The demo key" } }] });
     await expect(client().run("plugin_add", { source })).rejects.toMatchObject({ confirm: { data: { replaces: "0.1.0" } } });
+
+    // Optional secret titles pass through `keyTitles` for Settings UI and reject empty/overlong values.
+    const labeled = path.join(home, "labeled");
+    writePlugin(labeled, { ...manifest, name: "labeled", secrets: { speechKey: { title: { en: "Speech API key", "zh-CN": "语音 API 密钥" }, about: "Speech key", hosts: ["127.0.0.1"] } } });
+    await client().run("plugin_add", { source: labeled }, { yes: true });
+    const listedAll = (await client().run("plugin_list", { all: true })).data as { plugins: { name: string; keyTitles?: Record<string, unknown> }[] };
+    expect(listedAll.plugins.find((plugin) => plugin.name === "labeled")?.keyTitles).toEqual({ speechKey: { en: "Speech API key", "zh-CN": "语音 API 密钥" } });
+    expect(listedAll.plugins.find((plugin) => plugin.name === "volcengine")?.keyTitles).toMatchObject({
+      byteplusKey: { en: "BytePlus ModelArk API key", "zh-CN": "BytePlus ModelArk API 密钥" },
+      speechKey: { en: "Doubao Speech API key", "zh-CN": "豆包语音 API 密钥" },
+    });
+    const badTitle = path.join(home, "bad-title");
+    writePlugin(badTitle, { ...manifest, name: "bad-title", secrets: { speechKey: { title: "", about: "Speech key", hosts: ["127.0.0.1"] } } });
+    await expect(client().run("plugin_add", { source: badTitle }, { yes: true })).rejects.toMatchObject({ body: { code: "invalid_input", message: expect.stringContaining('"title"') } });
   });
 
   test("a plugin can't take an engine command's name, and a broken one reports instead of crashing", async () => {

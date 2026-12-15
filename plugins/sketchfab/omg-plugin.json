@@ -12,7 +12,7 @@
   "icon": "assets/icon.svg",
   "categories": ["3d"],
   "secrets": {
-    "apiToken": { "about": {"en": "Sketchfab API token, from sketchfab.com/settings/password (Password & API). Only adding a model needs it; searching doesn't", "zh-CN": "Sketchfab API 令牌，在 sketchfab.com/settings/password（Password & API）获取。只有添加模型需要，搜索不需要"}, "hosts": ["api.sketchfab.com"] }
+    "apiToken": { "title": {"en": "API token", "zh-CN": "API 令牌"}, "about": {"en": "Sketchfab API token, from sketchfab.com/settings/password (Password & API). Only adding a model needs it; searching doesn't", "zh-CN": "Sketchfab API 令牌，在 sketchfab.com/settings/password（Password & API）获取。只有添加模型需要，搜索不需要"}, "hosts": ["api.sketchfab.com"] }
   },
   "entries": "./entries.mjs",
   "pages": [{ "id": "models", "place": "project", "file": "ui/panel.html", "title": "Sketchfab", "area": "right" }]

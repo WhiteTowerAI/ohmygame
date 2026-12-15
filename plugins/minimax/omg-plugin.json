@@ -7,7 +7,7 @@
   "icon": "assets/icon.svg",
   "secrets": {
     "apiKey": { "about": {"en": "MiniMax API key, from the API keys page of platform.minimax.io", "zh-CN": "MiniMax API 密钥，在 platform.minimax.io 的 API keys 页面获取"}, "hosts": ["api.minimax.io"] },
-    "chinaKey": { "about": {"en": "MiniMax China API key, for the China models, from the API keys page of platform.minimaxi.com", "zh-CN": "MiniMax 国内版 API 密钥，用于国内模型，在 platform.minimaxi.com 的 API keys 页面获取"}, "hosts": ["api.minimax.cn"] }
+    "chinaKey": { "title": {"en": "MiniMax China API key", "zh-CN": "MiniMax 国内版 API 密钥"}, "about": {"en": "MiniMax China API key, for the China models, from the API keys page of platform.minimaxi.com", "zh-CN": "MiniMax 国内版 API 密钥，用于国内模型，在 platform.minimaxi.com 的 API keys 页面获取"}, "hosts": ["api.minimax.cn"] }
   },
   "entries": "./entries.mjs"
 }
