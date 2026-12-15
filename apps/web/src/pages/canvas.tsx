@@ -1052,7 +1052,6 @@ function Board({ client, root, phone, files, knownFiles, onFocus, onSaveStyle, o
       { label: t("canvas.delete"), icon: <Trash2 size="sm" />, danger: true, onSelect: () => void flow.deleteElements({ nodes: chosen.map((node) => ({ id: node.id })) }) },
     ];
   };
-  const empty = data && !data.board?.nodes.length;
   const board = data?.boards.find((option) => option.id === current);
   // What the chat tells the agent: the board and, as OhMyGame's, the nodes selected on it.
   const selection = nodes.filter((node) => node.selected).map((node) => node.id).join("\n");
@@ -1228,11 +1227,6 @@ function Board({ client, root, phone, files, knownFiles, onFocus, onSaveStyle, o
           </svg>
           <Background variant={BackgroundVariant.Dots} gap={24} size={1} color="var(--canvas-grid)" />
           <ZoomVariable target={surface} />
-          {empty && (
-            <div className="canvas-flow-empty" role="note">
-              <strong>{t(data.boards.length ? "canvas.emptyBoard" : "canvas.noCanvas")}</strong>
-            </div>
-          )}
           {offerBatch && (
             <NodeToolbar nodeId={[...picked]} isVisible position={Position.Top} offset={10} className="canvas-batch-toolbar nodrag nopan nowheel">
               <button type="button" className="canvas-batch-button" disabled={batch.some((node) => node.data.run?.status === "running")} onClick={() => void runBatch()}>

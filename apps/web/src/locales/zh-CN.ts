@@ -2141,8 +2141,6 @@ const zhCN: typeof en = {
       table: "表格",
       text: "文本",
     },
-    noCanvas: "还没有画布。",
-    emptyBoard: "这个画板是空的。",
     upload: "上传",
     dropFiles: "拖放文件",
     importing: "正在导入文件",
