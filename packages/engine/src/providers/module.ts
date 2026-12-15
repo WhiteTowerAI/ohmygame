@@ -253,6 +253,12 @@ function piExtraMap(
   return mapped;
 }
 
+function pruneHiddenModels(hidden: string[], provider: string, models: string[]): string[] {
+  const prefix = `${provider}/`;
+  const kept = new Set(models);
+  return hidden.filter((id) => !id.startsWith(prefix) || kept.has(id.slice(prefix.length)));
+}
+
 /** Validates an http(s) Base URL and refuses embedded credentials so secrets are never stored or echoed in URLs. */
 function cleanBaseUrl(raw: string): string {
   const trimmed = raw.trim().replace(/\/+$/, "");
@@ -534,7 +540,8 @@ export function providersModule(): EngineModule {
             ...(discoveredModels ? { discoveredModels } : {}),
             ...(modelConfigs ? { modelConfigs } : {}),
           };
-          saveState({ ...state, custom: [...custom.filter((each) => each.id !== id), provider] }, same && isImageApi(api) && !isImageApi(same.api) ? [id] : []);
+          const hiddenModels = same ? pruneHiddenModels(state.hiddenModels, id, uniqueModels) : state.hiddenModels;
+          saveState({ ...state, hiddenModels, custom: [...custom.filter((each) => each.id !== id), provider] }, same && isImageApi(api) && !isImageApi(same.api) ? [id] : []);
           if (input.key?.trim()) keys.set(id, input.key.trim());
           else if (same && !sameOrigin(same.url, url)) keys.set(id, "");
           else keys.changed(id);
@@ -611,8 +618,7 @@ export function providersModule(): EngineModule {
           const nextUrl = input.url ? cleanBaseUrl(input.url) : found.url;
           const modelConfigs = mergeModelConfigs(nextModels, nextApi, input.modelConfigs, found.modelConfigs, new Set(found.models), catalogConfigs);
           const discoveredModels = pruneDiscoveredModels(nextModels, input.discoveredModels ?? found.discoveredModels);
-          const nextModelSet = new Set(nextModels);
-          const hiddenModels = state.hiddenModels.filter((id) => !id.startsWith(`${found.id}/`) || nextModelSet.has(id.slice(found.id.length + 1)));
+          const hiddenModels = pruneHiddenModels(state.hiddenModels, found.id, nextModels);
           const updated: CustomProvider = {
             id: found.id,
             name: nextName,

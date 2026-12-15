@@ -136,6 +136,16 @@ describe("with plugins", () => {
     await client().run("config_unset", { key: "gen.codex-image" });
   });
 
+  test("replacing a provider by name forgets only hidden models that were removed", async () => {
+    await start(providersModule());
+    const relay = { name: "Relay Art", url: "https://relay.invalid/v1", api: "openai-images" };
+    await client().run("provider_add", { ...relay, models: ["old", "group/keep"] });
+    await client().run("provider_models", { hide: ["relay-art/old", "relay-art/group/keep", "other/old"] });
+    await client().run("provider_add", { ...relay, models: ["group/keep"] });
+    await client().run("provider_add", { ...relay, models: ["group/keep", "old"] });
+    expect((await client().run("providers")).data).toMatchObject({ hiddenModels: ["relay-art/group/keep", "other/old"] });
+  });
+
   test("an image provider added by its address is a model gen runs, with its key", async () => {
     const service = await fakeModel();
     try {
