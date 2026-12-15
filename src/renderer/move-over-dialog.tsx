@@ -410,28 +410,33 @@ export function MoveOverDialog() {
       <footer className="move-over-footer">
         {showDataTools ? (
           <>
-            <Button
-              variant="ghost"
-              size="sm"
-              disabled={guide === "exporting"}
-              icon={guide === "exporting" ? <Spinner size="sm" /> : undefined}
-              onClick={() => void handleGuide()}
-            >
-              {t(guide === "exporting" ? "moveOver.exportingGuide" : "moveOver.exportGuide")}
-            </Button>
-            {moveOver.openDataFolder ? (
+            {/* The move-over writes the guide itself; this one is for when it couldn't run (no new app yet). */}
+            {reportGuidePath ? null : (
               <>
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  disabled={guide === "exporting"}
+                  icon={guide === "exporting" ? <Spinner size="sm" /> : undefined}
+                  onClick={() => void handleGuide()}
+                >
+                  {t(guide === "exporting" ? "moveOver.exportingGuide" : "moveOver.exportGuide")}
+                </Button>
                 <span className="move-over-dot" aria-hidden="true">
                   ·
                 </span>
+              </>
+            )}
+            {moveOver.openDataFolder ? (
+              <>
                 <Button variant="ghost" size="sm" onClick={openDataFolder}>
                   {t("moveOver.openDataFolder")}
                 </Button>
+                <span className="move-over-dot" aria-hidden="true">
+                  ·
+                </span>
               </>
             ) : null}
-            <span className="move-over-dot" aria-hidden="true">
-              ·
-            </span>
             <Button
               variant="ghost"
               size="sm"
