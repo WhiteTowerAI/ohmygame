@@ -94,7 +94,7 @@ interface ModelProvider {
   plugin?: string;
   pluginKey?: string;
   /** One added by its address (`omg provider add`). */
-  custom?: { url: string; api: string; models: string[]; modelConfigs?: Record<string, CustomModelConfig> };
+  custom?: { url: string; api: string; models: string[]; discoveredModels?: string[]; modelConfigs?: Record<string, CustomModelConfig> };
 }
 
 const nameOf = (provider: ModelProvider) => (provider.displayName ? wordsIn(provider.displayName) : provider.title);
@@ -795,9 +795,18 @@ function ProviderDetail({ id }: { id: string }) {
     if (!provider.custom && !provider.pi) return;
     setRefreshing(true);
     try {
-      const result = (await engine.run("provider_fetch_models", { provider: provider.id, refresh: true })).data as { added?: string[] };
-      const count = result.added?.length ?? 0;
-      toast({ title: count ? t("settings.providerNewModels", { count }) : t("settings.providerNoNewModels") });
+      const result = (await engine.run("provider_fetch_models", { provider: provider.id, refresh: true })).data as { added?: string[]; removed?: string[] };
+      const added = result.added?.length ?? 0;
+      const removed = result.removed?.length ?? 0;
+      const title =
+        added && removed
+          ? t("settings.providerModelsUpdated", { added, removed })
+          : added
+            ? t("settings.providerNewModels", { count: added })
+            : removed
+              ? t("settings.providerRemovedModels", { count: removed })
+              : t("settings.providerNoNewModels");
+      toast({ title });
       await load();
     } catch (cause) {
       toast({ title: t("settings.providerRefreshFailed"), description: failure(cause), tone: "danger" });
@@ -1178,6 +1187,7 @@ function CustomDialog({ provider, onClose, onSaved }: { provider?: ModelProvider
   const [key, setKey] = useState("");
   const [models, setModels] = useState(provider?.custom?.models.join(", ") ?? "");
   const [discovered, setDiscovered] = useState<string[]>();
+  const [fetchedIds, setFetchedIds] = useState<Set<string>>(() => new Set(provider?.custom?.discoveredModels ?? []));
   const [fetchedFor, setFetchedFor] = useState<{ url: string; api: Api; configs: Record<string, CustomModelConfig> }>();
   const [selected, setSelected] = useState<Set<string>>(() => new Set(provider?.custom?.models ?? []));
   const [modelSearch, setModelSearch] = useState("");
@@ -1205,12 +1215,16 @@ function CustomDialog({ provider, onClose, onSaved }: { provider?: ModelProvider
           ...(key.trim() ? { key: key.trim() } : {}),
           ...(provider ? { provider: provider.id } : {}),
         })
-      ).data as { models: string[]; modelConfigs?: Record<string, CustomModelConfig> };
+      ).data as { models: string[]; modelConfigs?: Record<string, CustomModelConfig>; truncated?: boolean };
       const existing = discovered ? [...selected] : typedIds;
-      const merged = [...new Set([...existing, ...result.models])];
+      const fetchedSet = new Set(result.models);
+      const keepManual = (id: string) => Boolean(result.truncated) || !fetchedIds.has(id) || fetchedSet.has(id);
+      const keptExisting = existing.filter(keepManual);
+      const merged = [...new Set([...keptExisting, ...result.models])];
       setDiscovered(merged);
+      setFetchedIds(result.truncated ? new Set([...fetchedIds, ...result.models]) : fetchedSet);
       setFetchedFor({ url: targetUrl, api: targetApi, configs: result.modelConfigs ?? {} });
-      setSelected(new Set(existing.length ? existing : result.models.slice(0, 12)));
+      setSelected(new Set(keptExisting.length ? keptExisting : result.models.slice(0, 12)));
     } catch (cause) {
       setFailed(failure(cause));
     } finally {
@@ -1238,6 +1252,7 @@ function CustomDialog({ provider, onClose, onSaved }: { provider?: ModelProvider
         ? Object.fromEntries(chosenIds.flatMap((id) => (Object.hasOwn(activeConfigs, id) ? [[id, activeConfigs[id]!]] : [])))
         : undefined;
       const hasConfigs = Boolean(pickedConfigs && Object.keys(pickedConfigs).length);
+      const discoveredModels = chosenIds.filter((id) => fetchedIds.has(id));
       if (editing && provider) {
         await engine.run("provider_update", {
           provider: provider.id,
@@ -1245,6 +1260,7 @@ function CustomDialog({ provider, onClose, onSaved }: { provider?: ModelProvider
           url: targetUrl,
           api,
           models: chosenIds,
+          discoveredModels,
           ...(hasConfigs ? { modelConfigs: pickedConfigs } : {}),
           ...(key.trim() ? { key: key.trim() } : {}),
         });
@@ -1255,6 +1271,7 @@ function CustomDialog({ provider, onClose, onSaved }: { provider?: ModelProvider
           api,
           ...(key.trim() ? { key: key.trim() } : {}),
           ...(chosenIds.length ? { models: chosenIds } : {}),
+          ...(discoveredModels.length ? { discoveredModels } : {}),
           ...(hasConfigs ? { modelConfigs: pickedConfigs } : {}),
         });
       }

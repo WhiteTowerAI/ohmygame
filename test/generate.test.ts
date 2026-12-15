@@ -1,5 +1,7 @@
 // `omg gen` and `omg models`: plugins' models (entries that `provides` the media) and Codex Image, behind one command.
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { createServer, type Server } from "node:http";
+import type { AddressInfo } from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
@@ -168,6 +170,64 @@ describe("with plugins", () => {
       await expect(client().run("provider_remove", { provider: "openai" })).rejects.toMatchObject({ body: { code: "not_found", message: expect.stringContaining("comes with OhMyGame") } });
     } finally {
       await service.close();
+    }
+  });
+
+  test("refreshing a custom provider removes delisted discovered models while keeping manual ones and skipping truncated responses", async () => {
+    let listedModels = ["img-keep", "img-old"];
+    let hasMore = false;
+    const server: Server = createServer((req, res) => {
+      if (req.url === "/v1/models") {
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(JSON.stringify({ data: listedModels.map((id) => ({ id })), ...(hasMore ? { has_more: true } : {}) }));
+        return;
+      }
+      res.writeHead(404).end();
+    });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}/v1`;
+    try {
+      await start(providersModule());
+      // Custom image provider with two discovered models and one hand-added alias.
+      await client().run("provider_add", {
+        name: "Relay Art",
+        url,
+        api: "openai-images",
+        models: ["img-keep", "img-old", "img-manual"],
+        discoveredModels: ["img-keep", "img-old"],
+      });
+      await client().run("provider_models", { hide: ["relay-art/img-old"] });
+
+      // Delist img-old and add img-new on the endpoint.
+      listedModels = ["img-keep", "img-new"];
+      const refreshed = await client().run("provider_fetch_models", { provider: "relay-art", refresh: true });
+      expect(refreshed.data).toMatchObject({ added: ["img-new"], removed: ["img-old"] });
+      const imageModels = ((await client().run("models", { media: "image", all: true })).data as { media: { models: { name: string }[] }[] }).media[0]!.models.map((m) => m.name);
+      expect(imageModels).toEqual(expect.arrayContaining(["relay-art/img-keep", "relay-art/img-manual", "relay-art/img-new"]));
+      expect(imageModels).not.toContain("relay-art/img-old");
+      const hidden = ((await client().run("providers")).data as { hiddenModels?: string[] }).hiddenModels ?? [];
+      expect(hidden).not.toContain("relay-art/img-old");
+
+      // Truncated responses never prune previously discovered models.
+      listedModels = ["img-only-page-1"];
+      hasMore = true;
+      const partial = await client().run("provider_fetch_models", { provider: "relay-art", refresh: true });
+      expect(partial.data).toMatchObject({ added: ["img-only-page-1"], removed: [], truncated: true });
+      const afterPartial = ((await client().run("models", { media: "image", all: true })).data as { media: { models: { name: string }[] }[] }).media[0]!.models.map((m) => m.name);
+      expect(afterPartial).toEqual(expect.arrayContaining(["relay-art/img-keep", "relay-art/img-new", "relay-art/img-manual", "relay-art/img-only-page-1"]));
+
+      // Custom language provider: auto-discovered models are tracked; manual aliases added via provider_update survive refresh.
+      hasMore = false;
+      listedModels = ["llm-a", "llm-b"];
+      await client().run("provider_add", { name: "Relay Chat", url });
+      await client().run("provider_update", { provider: "relay-chat", models: ["llm-a", "llm-b", "llm-alias"] });
+      listedModels = ["llm-a", "llm-c"];
+      const chatRefreshed = await client().run("provider_fetch_models", { provider: "relay-chat", refresh: true });
+      expect(chatRefreshed.data).toMatchObject({ added: ["llm-c"], removed: ["llm-b"] });
+      const piModels = JSON.parse(readFileSync(path.join(home, "pi", "models.json"), "utf8")).providers["relay-chat"].models.map((m: { id: string }) => m.id);
+      expect(piModels).toEqual(["llm-a", "llm-alias", "llm-c"]);
+    } finally {
+      server.close();
     }
   });
 
