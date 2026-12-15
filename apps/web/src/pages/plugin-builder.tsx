@@ -28,6 +28,7 @@ export interface ValidProjectPlugin {
   icon?: string;
   keys?: Record<string, boolean>;
   keyNotes: Record<string, Words>;
+  keyTitles?: Record<string, Words>;
   keyHosts: Record<string, string[]>;
   uses: Used[];
   programs: string[];
@@ -341,7 +342,7 @@ export function PluginBuilder({
                   <section className="plugins-section" aria-label={t("plugins.keys")}>
                     <h2>{t("plugins.keys")}</h2>
                     {keys.map((key) => (
-                      <KeyField key={key} plugin={plugin.name} name={key} note={keyNote(plugin, key)} set={Boolean(plugin.keys?.[key])} local={local} onChanged={refreshState} />
+                      <KeyField key={key} plugin={plugin.name} name={key} title={plugin.keyTitles?.[key] ? wordsIn(plugin.keyTitles[key]) : undefined} note={keyNote(plugin, key)} set={Boolean(plugin.keys?.[key])} local={local} onChanged={refreshState} />
                     ))}
                     <p className="plugins-note">{t("plugins.keyKept")}</p>
                   </section>
