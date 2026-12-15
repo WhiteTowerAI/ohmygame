@@ -4,7 +4,7 @@
 // with nothing to do; the next message resumes the agent's own session.
 import { isOwnModel } from "../gateway/module.ts";
 import { OHMYGAME_PROVIDER, readDisabledProviders, readHiddenModels } from "../providers/custom.ts";
-import { randomBytes } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { readdirSync, readFileSync, realpathSync, rmSync, statSync } from "node:fs";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import os from "node:os";
@@ -111,6 +111,10 @@ interface Turn {
   startedAt: number;
   /** When each running tool step began (epoch ms), keyed by item id. */
   toolStarted: Map<string, number>;
+  /** Media files reported by chat jobs before any tool item existed in this turn. */
+  pendingFiles: string[];
+  /** Per-turn sha256 cache (`relPath\0size\0mtimeMs` -> hex), populated only on same-size collisions. */
+  fileHashes: Map<string, string>;
   /** The person's message that started it, once added; and the agent's last mark for it. */
   user?: string;
   mark?: string;
@@ -783,6 +787,8 @@ export class Chats {
         items,
         startedAt: Date.now(),
         toolStarted: new Map(),
+        pendingFiles: [],
+        fileHashes: new Map(),
         progress,
         done: (error) => {
           clearTimeout(chat.turn?.stopTimer);
@@ -1391,6 +1397,82 @@ export class Chats {
     await Promise.allSettled([...this.#chats.values()].map((chat) => this.#closeAgent(chat)));
   }
 
+  /** Attaches media files produced by an in-chat job immediately as each job completes, before `job wait` finishes. */
+  noteGeneratedFiles(chat: Chat, rawFiles: readonly string[]): void {
+    const turn = chat.turn;
+    if (!turn || !rawFiles.length) return;
+    const roots = projectRoots(chat.project);
+    const valid = uniqueLimited(
+      rawFiles.map((raw) => resolveMediaFile(chat.project, roots, raw)).filter((file): file is string => Boolean(file)),
+      MAX_STEP_MEDIA,
+    );
+    if (!valid.length) return;
+    let target: ToolChatItem | undefined;
+    let lastTool: ToolChatItem | undefined;
+    for (const item of turn.items.values()) {
+      if (item.kind !== "tool") continue;
+      lastTool = item;
+      if (item.status === "running") target = item;
+    }
+    target ??= lastTool;
+    if (!target) {
+      for (const file of valid) {
+        if (turn.pendingFiles.length < MAX_STEP_MEDIA && !turn.pendingFiles.includes(file)) turn.pendingFiles.push(file);
+      }
+      return;
+    }
+    const merged = uniqueLimited([...(target.files ?? []), ...valid], MAX_STEP_MEDIA);
+    const reconciled = this.#reconcileTurnMedia(chat, withFiles(target, merged)) ?? withFiles(target, merged);
+    if (!sameStringList(target.files, reconciled.files)) this.#save(chat, reconciled);
+  }
+
+  #hasVanishedTurnMedia(chat: Chat): boolean {
+    const turn = chat.turn;
+    if (!turn) return false;
+    for (const item of turn.items.values()) {
+      if (item.kind !== "tool" || !item.files?.length) continue;
+      for (const file of item.files) {
+        if (!statSync(path.join(chat.project, file), { throwIfNoEntry: false })?.isFile()) return true;
+      }
+    }
+    return false;
+  }
+
+  /**
+   * Prunes vanished media files and deduplicates identical copies (e.g. `--save-as` or `cp` from `.ohmygame/media/`
+   * into `assets/`) across the active turn's tool items. Saves any earlier items whose `files` changed and returns
+   * the reconciled `draft` (if given) so the caller saves `draft` once.
+   */
+  #reconcileTurnMedia(chat: Chat, draft?: ToolChatItem): ToolChatItem | undefined {
+    const turn = chat.turn;
+    if (!turn) return draft;
+    const tools: ToolChatItem[] = [];
+    let sawDraft = false;
+    let anyFiles = false;
+    for (const item of turn.items.values()) {
+      if (item.kind !== "tool") continue;
+      const current = draft && item.id === draft.id ? ((sawDraft = true), draft) : item;
+      if (current.files?.length) anyFiles = true;
+      tools.push(current);
+    }
+    if (draft && !sawDraft) {
+      if (draft.files?.length) anyFiles = true;
+      tools.push(draft);
+    }
+    if (!anyFiles) return draft;
+    const kept = reconcileMediaFiles(
+      chat.project,
+      tools.map((item) => ({ id: item.id, files: item.files ?? [] })),
+      turn.fileHashes,
+    );
+    for (const item of tools) {
+      if (draft && item.id === draft.id) continue;
+      const nextFiles = kept.get(item.id) ?? [];
+      if (!sameStringList(item.files, nextFiles)) this.#save(chat, withFiles(item, nextFiles));
+    }
+    return draft ? withFiles(draft, kept.get(draft.id) ?? []) : undefined;
+  }
+
   /** Non-empty when a chat in `project` is actively running and blocks folder rename/forget. */
   busyReason(project: string): string | undefined {
     const held = [...this.#chats.values()].filter((chat) => chat.project === project);
@@ -1557,8 +1639,14 @@ export class Chats {
           if (status === "running" && chat.turn && !chat.turn.toolStarted.has(id)) chat.turn.toolStarted.set(id, Date.now());
           const started = chat.turn?.toolStarted.get(id);
           if (status !== "running") chat.turn?.toolStarted.delete(id);
-          const files = status === "done" ? producedMediaFiles(chat.project, step, detail, chat.turn?.startedAt, started) : [];
-          const changed: ChatItem = { id, at: chat.items.get(id)?.at ?? now(), kind: "tool", title, status, ...(detail ? { detail: shortened(detail) } : {}), ...(step ? { step } : {}), ...(files.length ? { files } : {}) };
+          const existing = chat.items.get(id);
+          const prevFiles = existing?.kind === "tool" ? (existing.files ?? []) : [];
+          const pending = chat.turn?.pendingFiles.length ? chat.turn.pendingFiles.splice(0) : [];
+          const hadVanished = status === "done" ? this.#hasVanishedTurnMedia(chat) : false;
+          const produced = status === "done" ? producedMediaFiles(chat.project, step, detail, chat.turn?.startedAt, started, hadVanished) : [];
+          const merged = uniqueLimited([...prevFiles, ...pending, ...produced], MAX_STEP_MEDIA);
+          const rawChanged: ToolChatItem = { id, at: existing?.at ?? now(), kind: "tool", title, status, ...(detail ? { detail: shortened(detail) } : {}), ...(step ? { step } : {}), ...(merged.length ? { files: merged } : {}) };
+          const changed = this.#reconcileTurnMedia(chat, rawChanged) ?? rawChanged;
           this.#save(chat, changed);
           chat.turn?.progress(title);
         },
@@ -1569,6 +1657,7 @@ export class Chats {
           this.#flush(chat);
           this.#closeQuestions(chat);
           this.#finishRunningTools(chat, outcome.stopped || outcome.error ? "failed" : "done");
+          this.#reconcileTurnMedia(chat);
           if (outcome.stopped && !chat.closing) this.#add(chat, { kind: "note", text: "Stopped.", about: "stopped" });
           // At a usage limit only on the agent's own subscription (never OhMyGame relay models) and when the turn itself
           // hit a limit (or reported a limit-related error), so stale cached 100% windows never misclassify network/403 errors.
@@ -1603,6 +1692,7 @@ export class Chats {
           chat.agent = undefined;
           this.#closeQuestions(chat);
           this.#finishRunningTools(chat, "failed");
+          this.#reconcileTurnMedia(chat);
           // If a resumed or forked native session disappeared (e.g. pruned or folder moved), clear it and prepare a handoff so the next retry recovers.
           if (pendingRestore && error && MISSING_SESSION.test(error)) resetLostRestore();
           if (error) this.#add(chat, { kind: "note", text: error, about: "error" });
@@ -1774,12 +1864,69 @@ const now = () => new Date().toISOString();
 const DETAIL_LENGTH = 2_000;
 const shortened = (text: string) => (text.length > DETAIL_LENGTH ? `${text.slice(0, DETAIL_LENGTH - 1)}…` : text);
 
+type ToolChatItem = ChatItem & { kind: "tool" };
+
 /** Pictures, models, sounds and videos a page can show. */
 const MEDIA = /\.(?:png|jpe?g|webp|gif|glb|gltf|mp3|wav|ogg|m4a|mp4|webm)$/i;
 /** Read-only step actions never produce new media artifacts. */
 const READ_ONLY_STEP_ACTIONS = new Set<ChatStep["action"]>(["read", "list", "search", "web_search", "web_fetch", "todo"]);
 /** Slack for filesystems with coarse mtime granularity. */
 const MTIME_SLACK_MS = 1_000;
+/** Cap on media files attached to a single tool step. */
+const MAX_STEP_MEDIA = 16;
+/** Only hash files up to 32 MB on same-size collisions so large videos/models never block the event loop. */
+const MAX_HASH_BYTES = 32 * 1024 * 1024;
+
+const isInternalMedia = (relPath: string) => relPath.toLowerCase().startsWith(".ohmygame/media/");
+
+function uniqueLimited(files: readonly string[], limit: number): string[] {
+  const out: string[] = [];
+  const seen = new Set<string>();
+  for (const file of files) {
+    if (seen.has(file)) continue;
+    seen.add(file);
+    out.push(file);
+    if (out.length >= limit) break;
+  }
+  return out;
+}
+
+function sameStringList(a: readonly string[] | undefined, b: readonly string[] | undefined): boolean {
+  const left = a ?? [];
+  const right = b ?? [];
+  if (left.length !== right.length) return false;
+  for (let i = 0; i < left.length; i++) if (left[i] !== right[i]) return false;
+  return true;
+}
+
+function withFiles(item: ToolChatItem, files: readonly string[]): ToolChatItem {
+  const { files: _old, ...rest } = item;
+  return files.length ? { ...rest, files: [...files] } : rest;
+}
+
+function projectRoots(project: string): string[] {
+  try {
+    const real = realpathSync(project);
+    return real === project ? [project] : [project, real];
+  } catch {
+    return [project];
+  }
+}
+
+/** Validates a candidate path as an existing non-empty project media file (excluding ephemeral internal folders). */
+function resolveMediaFile(project: string, roots: readonly string[], named: string, since?: number): string | undefined {
+  if (!MEDIA.test(named)) return undefined;
+  const full = path.resolve(project, named.replace(/^~(?=$|[\\/])/, os.homedir()));
+  const relative = roots.map((root) => path.relative(root, full)).find((each) => each && !each.startsWith("..") && !path.isAbsolute(each));
+  if (!relative) return undefined;
+  const normalized = relative.split(path.sep).join("/");
+  const lower = normalized.toLowerCase();
+  // Inside .ohmygame/, only .ohmygame/media/ holds generated assets; playtest/browser/chats/checkpoints are ephemeral or internal.
+  if ((lower.startsWith(".ohmygame/") && !lower.startsWith(".ohmygame/media/")) || lower.startsWith(".tmp/")) return undefined;
+  const st = statSync(full, { throwIfNoEntry: false });
+  if (!st?.isFile() || st.size === 0 || (since !== undefined && st.mtimeMs < since)) return undefined;
+  return normalized;
+}
 
 /** Whether a step collects output from async jobs started earlier in the same turn (e.g. `omg gen image --wait 0` + `omg job wait`). */
 function isJobWaitStep(step?: ChatStep): boolean {
@@ -1789,9 +1936,11 @@ function isJobWaitStep(step?: ChatStep): boolean {
 }
 
 /**
- * Media files newly created or modified by a completed tool step (project-relative, at most 8).
+ * Media files newly created or modified by a completed tool step (project-relative).
  * Skips read-only steps, untouched pre-existing files, empty files, and ephemeral internal folders
  * (such as `.ohmygame/playtest/`, `.ohmygame/browser/`, `.ohmygame/chats/`, and `.tmp/`).
+ * When `includeTurnWindow` is true (e.g. a previously tracked file in this turn vanished during `mv`),
+ * widens the mtime window to `turnStartedAt` so renamed files whose `mtime` was preserved are still picked up.
  */
 export function producedMediaFiles(
   project: string,
@@ -1799,28 +1948,92 @@ export function producedMediaFiles(
   detail: string | undefined,
   turnStartedAt?: number,
   toolStartedAt?: number,
+  includeTurnWindow = false,
 ): string[] {
   if (step && READ_ONLY_STEP_ACTIONS.has(step.action)) return [];
-  const since = (isJobWaitStep(step) ? (turnStartedAt ?? toolStartedAt ?? Date.now()) : (toolStartedAt ?? turnStartedAt ?? Date.now())) - MTIME_SLACK_MS;
+  const since = (includeTurnWindow || isJobWaitStep(step) ? (turnStartedAt ?? toolStartedAt ?? Date.now()) : (toolStartedAt ?? turnStartedAt ?? Date.now())) - MTIME_SLACK_MS;
   const found = new Set<string>();
   // An agent may name the project by its real path (macOS's /private/var for /var).
-  const roots = [project, realpathSync(project)];
+  const roots = projectRoots(project);
   for (const text of [step?.target, detail])
     for (const word of text?.match(/[^\s"'`()<>[\]{},;]+/g) ?? []) {
       const named = word.replace(/[.:]+$/, "");
-      if (found.size >= 8 || !MEDIA.test(named)) continue;
-      const full = path.resolve(project, named.startsWith("~/") ? path.join(os.homedir(), named.slice(2)) : named);
-      const relative = roots.map((root) => path.relative(root, full)).find((each) => each && !each.startsWith("..") && !path.isAbsolute(each));
-      if (!relative) continue;
-      const normalized = relative.split(path.sep).join("/");
-      const lower = normalized.toLowerCase();
-      // Inside .ohmygame/, only .ohmygame/media/ holds generated assets; playtest/browser/chats/checkpoints are ephemeral or internal.
-      if ((lower.startsWith(".ohmygame/") && !lower.startsWith(".ohmygame/media/")) || lower.startsWith(".tmp/")) continue;
-      const st = statSync(full, { throwIfNoEntry: false });
-      if (!st?.isFile() || st.size === 0 || st.mtimeMs < since) continue;
-      found.add(normalized);
+      if (found.size >= MAX_STEP_MEDIA) break;
+      const normalized = resolveMediaFile(project, roots, named, since);
+      if (normalized) found.add(normalized);
     }
   return [...found];
+}
+
+/**
+ * Reconciles media files across a turn's tool items:
+ * 1. Drops paths that no longer exist on disk (e.g. moved or deleted intermediate files).
+ * 2. Deduplicates exact paths (anchoring to the earliest step so live tiles don't jump).
+ * 3. On exact byte-size collisions (`<= 32 MB`), hashes content with sha256 and collapses duplicate copies
+ *    (such as `--save-as` or `cp` from `.ohmygame/media/` to `assets/`), preferring non-`.ohmygame/media/` paths.
+ */
+export function reconcileMediaFiles(
+  project: string,
+  entries: readonly { id: string; files: readonly string[] }[],
+  hashCache: Map<string, string> = new Map(),
+): Map<string, string[]> {
+  interface SeenFile {
+    itemId: string;
+    relPath: string;
+    size: number;
+    mtimeMs: number;
+  }
+  const seenPaths = new Set<string>();
+  const kept: SeenFile[] = [];
+  const bySize = new Map<number, SeenFile[]>();
+  for (const entry of entries) {
+    for (const relPath of entry.files) {
+      if (seenPaths.has(relPath)) continue;
+      const st = statSync(path.join(project, relPath), { throwIfNoEntry: false });
+      if (!st?.isFile() || st.size === 0) continue;
+      seenPaths.add(relPath);
+      const record: SeenFile = { itemId: entry.id, relPath, size: st.size, mtimeMs: st.mtimeMs };
+      kept.push(record);
+      const bucket = bySize.get(st.size);
+      if (bucket) bucket.push(record);
+      else bySize.set(st.size, [record]);
+    }
+  }
+  const dropped = new Set<string>();
+  for (const [size, bucket] of bySize) {
+    if (bucket.length < 2 || size > MAX_HASH_BYTES) continue;
+    const byHash = new Map<string, SeenFile[]>();
+    for (const record of bucket) {
+      const cacheKey = `${record.relPath}\0${record.size}\0${record.mtimeMs}`;
+      let digest = hashCache.get(cacheKey);
+      if (!digest) {
+        try {
+          digest = createHash("sha256").update(readFileSync(path.join(project, record.relPath))).digest("hex");
+          hashCache.set(cacheKey, digest);
+        } catch {
+          dropped.add(record.relPath);
+          continue;
+        }
+      }
+      const group = byHash.get(digest);
+      if (group) group.push(record);
+      else byHash.set(digest, [record]);
+    }
+    for (const group of byHash.values()) {
+      if (group.length < 2) continue;
+      const nonInternal = group.filter((record) => !isInternalMedia(record.relPath));
+      const winner = nonInternal.length ? nonInternal.at(-1)! : group[0]!;
+      for (const record of group) {
+        if (record.relPath !== winner.relPath) dropped.add(record.relPath);
+      }
+    }
+  }
+  const result = new Map<string, string[]>();
+  for (const entry of entries) result.set(entry.id, []);
+  for (const record of kept) {
+    if (!dropped.has(record.relPath)) result.get(record.itemId)!.push(record.relPath);
+  }
+  return result;
 }
 
 function queuedOf({ id, text, images, files, at }: ChatQueued): ChatQueued {

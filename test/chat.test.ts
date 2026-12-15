@@ -1,20 +1,20 @@
 // Chats (M6): entries, events and the record in .ohmygame/chats/, driven by the scripted fake agent.
 import { execFileSync } from "node:child_process";
-import { appendFileSync, chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { appendFileSync, chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 
-import { chatModule, fakeDriver, previewModule, projectModule, startEngine, type AgentDriver, type RunningEngine } from "../packages/engine/src/index.ts";
+import { chatModule, defineEntry, fakeDriver, previewModule, projectModule, startEngine, Type, type AgentDriver, type RunningEngine } from "../packages/engine/src/index.ts";
 import { EngineCallError, EngineClient } from "../packages/client/src/index.ts";
-import { producedMediaFiles } from "../packages/engine/src/chat/chats.ts";
+import { producedMediaFiles, reconcileMediaFiles } from "../packages/engine/src/chat/chats.ts";
 import { laterTime } from "../packages/engine/src/chat/later.ts";
 import { appendItem, createChat } from "../packages/engine/src/chat/store.ts";
 import { describeUsageRows, usageRows } from "../packages/engine/src/chat/usage.ts";
 import { mediaUsageRows, recordMediaUsage } from "../packages/engine/src/generate/usage.ts";
 import { estimateTokenCost, lookupModelsDevCosts } from "../packages/engine/src/providers/custom.ts";
 import { MAX_FILES } from "../packages/engine/src/project/contents.ts";
-import type { ChatItem, ChatSummary, EngineEvent, JobState } from "../packages/protocol/src/index.ts";
+import { CHAT_HEADER, CWD_HEADER, type ChatItem, type ChatSummary, type EngineEvent, type JobState } from "../packages/protocol/src/index.ts";
 
 let temp: string;
 let project: string;
@@ -920,9 +920,12 @@ describe("chats", () => {
       "assets/boss.png",
     ]);
 
-    // Async `omg job wait` picks up media created earlier in the same turn (after turnStartedAt, before toolStartedAt).
+    // Async `omg job wait` (or a move step after a tracked file vanished) picks up media created earlier in the same turn.
     const asyncMedia = put(".ohmygame/media/gen/async.png", "png", 4_000);
     expect(producedMediaFiles(project, { action: "command", target: "ls .ohmygame/media/gen" }, asyncMedia, now - 10_000, now)).toEqual([]);
+    expect(producedMediaFiles(project, { action: "command", target: "mv .ohmygame/media/gen/old.png .ohmygame/media/gen/async.png" }, asyncMedia, now - 10_000, now, true)).toEqual([
+      ".ohmygame/media/gen/async.png",
+    ]);
     expect(producedMediaFiles(project, { action: "command", target: "omg job wait j1" }, asyncMedia, now - 10_000, now)).toEqual([".ohmygame/media/gen/async.png"]);
     expect(producedMediaFiles(project, { action: "mcp", server: "ohmygame", name: "job_wait" }, asyncMedia, now - 10_000, now)).toEqual([".ohmygame/media/gen/async.png"]);
   });
@@ -1066,5 +1069,174 @@ describe("chats", () => {
     await finished(turn2);
     const show2 = (await client.run("chat_show", { chat: chat2 })).data as Turn;
     expect(show2.items.filter((item) => item.kind === "note" && item.about === "stopped").length).toBeGreaterThanOrEqual(2);
+  });
+
+  test("reconcileMediaFiles prunes vanished paths, keeps earliest exact path, and deduplicates same-content copies preferring project assets", () => {
+    const put = (rel: string, bytes: string) => {
+      const full = path.join(project, rel);
+      mkdirSync(path.dirname(full), { recursive: true });
+      writeFileSync(full, bytes);
+      return rel;
+    };
+    const raw = put(".ohmygame/media/ohmygame/hero-1.png", "same-image-bytes-1234");
+    const saved = put("assets/hero.png", "same-image-bytes-1234");
+    const sameSizeDifferent = put("assets/villain.png", "diff-image-bytes-5678");
+    const uniqueMedia = put(".ohmygame/media/ohmygame/solo.png", "solo-bytes");
+    const cache = new Map<string, string>();
+    const kept = reconcileMediaFiles(
+      project,
+      [
+        { id: "1", files: [raw, "assets/deleted.png", uniqueMedia] },
+        { id: "2", files: [saved, uniqueMedia, sameSizeDifferent] },
+      ],
+      cache,
+    );
+    expect(kept.get("1")).toEqual([uniqueMedia]);
+    expect(kept.get("2")).toEqual([saved, sameSizeDifferent]);
+  });
+
+  test("chat media streams live on job completion, collapses --save-as and mv/rm duplicates, and filters deleted files on chat_show", async () => {
+    await engine.close();
+    const put = (rel: string, bytes: string, ageMs = 0) => {
+      const full = path.join(project, rel);
+      mkdirSync(path.dirname(full), { recursive: true });
+      writeFileSync(full, bytes);
+      if (ageMs) {
+        const at = new Date(Date.now() - ageMs);
+        utimesSync(full, at, at);
+      }
+      return full;
+    };
+    const drawModule = () => ({ catalog }: { catalog: { register: (...entries: ReturnType<typeof defineEntry>[]) => void } }) => {
+      catalog.register(
+        defineEntry({
+          name: "test_draw",
+          command: ["test", "draw"],
+          summary: "Test media generator",
+          risk: "read",
+          scope: "project",
+          input: Type.Object({ kind: Type.String() }),
+          async run(input) {
+            if (input.kind === "batch-one") {
+              const file = put(".ohmygame/media/ohmygame/m1.png", "monster-1-bytes");
+              const shot = put(".ohmygame/playtest/run-1/ignore.png", "playtest-shot");
+              return { text: `Made ${file}`, files: [file, shot] };
+            }
+            if (input.kind === "save-as") {
+              const raw = put(".ohmygame/media/ohmygame/hero-raw.png", "hero-identical-bytes");
+              const copy = put("assets/hero.png", "hero-identical-bytes");
+              return { text: `Made ${raw}\nCopied to ${copy}`, files: [raw, copy] };
+            }
+            const raw = put(".ohmygame/media/ohmygame/temp.png", "temp-to-delete-bytes");
+            return { text: `Made ${raw}`, files: [raw] };
+          },
+        }),
+      );
+      return { stop: async () => {} };
+    };
+
+    let sinkRef: Parameters<AgentDriver["start"]>[1] | undefined;
+    let chatIdFromEnv = "";
+    const driver: AgentDriver = {
+      title: "MediaAgent",
+      models: async () => [],
+      start(options, sink) {
+        sinkRef = sink;
+        chatIdFromEnv = options.env.OMG_CHAT ?? "";
+        return {
+          send() {
+            // Leave turn running until test drives tool steps and HTTP calls directly.
+            sink.tool("wait-1", "Ran omg job wait j1 j2", "running", undefined, { action: "command", target: "omg job wait j1 j2" });
+          },
+          stop() {},
+          async close() {},
+        };
+      },
+    };
+
+    engine = await startEngine({
+      home: path.join(temp, "home"),
+      modules: [projectModule(), drawModule(), chatModule({ drivers: { media: driver }, idleMs: 60_000, laterTickMs: 50 })],
+    });
+    client = new EngineClient({ url: engine.url, token: engine.token, cwd: project });
+
+    const seenItems: ChatItem[] = [];
+    const controller = new AbortController();
+    const reading = (async () => {
+      for await (const event of client.events({ signal: controller.signal })) {
+        if (event.type === "chat.item") seenItems.push((event.data as { item: ChatItem }).item);
+      }
+    })();
+
+    const chat = ((await client.run("chat_start", { agent: "media" })).data as ChatSummary).id;
+    const callAsChat = async (kind: string) => {
+      const response = await fetch(`${engine.url}/v1/call/test_draw?wait=5`, {
+        method: "POST",
+        headers: {
+          authorization: `Bearer ${engine.token}`,
+          "content-type": "application/json",
+          [CWD_HEADER]: encodeURIComponent(project),
+          [CHAT_HEADER]: chatIdFromEnv || chat,
+        },
+        body: JSON.stringify({ kind }),
+      });
+      expect(response.status).toBe(200);
+    };
+
+    const sendPromise = client.run("chat_send", { chat, text: "generate monsters" });
+    for (let tries = 0; tries < 100 && !seenItems.some((item) => item.kind === "tool" && item.status === "running"); tries++) {
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    const waitToolId = seenItems.find((item) => item.kind === "tool" && item.status === "running")!.id;
+
+    // 1. Live push: job 1 finishes while `omg job wait` is still running; playtest shot is ignored.
+    await callAsChat("batch-one");
+    for (let tries = 0; tries < 100 && !seenItems.some((item) => item.id === waitToolId && item.kind === "tool" && item.files?.includes(".ohmygame/media/ohmygame/m1.png")); tries++) {
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    const liveAfterFirst = seenItems.findLast((item) => item.id === waitToolId)!;
+    expect(liveAfterFirst.kind === "tool" && liveAfterFirst.status).toBe("running");
+    expect(liveAfterFirst.kind === "tool" && liveAfterFirst.files).toEqual([".ohmygame/media/ohmygame/m1.png"]);
+
+    // 2. --save-as returns both raw + copy with identical bytes -> collapsed immediately to `assets/hero.png`.
+    await callAsChat("save-as");
+    for (let tries = 0; tries < 100 && !seenItems.some((item) => item.id === waitToolId && item.kind === "tool" && item.files?.includes("assets/hero.png")); tries++) {
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    const liveAfterSaveAs = seenItems.findLast((item) => item.id === waitToolId)!;
+    expect(liveAfterSaveAs.kind === "tool" && liveAfterSaveAs.files).toEqual([".ohmygame/media/ohmygame/m1.png", "assets/hero.png"]);
+
+    // 3. Another raw temp file arrives live, then `omg job wait` finishes.
+    await callAsChat("temp");
+    for (let tries = 0; tries < 100 && !seenItems.some((item) => item.id === waitToolId && item.kind === "tool" && item.files?.includes(".ohmygame/media/ohmygame/temp.png")); tries++) {
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    sinkRef!.tool("wait-1", "Ran omg job wait j1 j2", "done", ".ohmygame/media/ohmygame/m1.png\nassets/hero.png\n.ohmygame/media/ohmygame/temp.png", { action: "command", target: "omg job wait j1 j2" });
+
+    // 4. Subsequent `mv` step moves m1.png -> assets/monster1.png and deletes temp.png.
+    sinkRef!.tool("move-1", "Ran mv", "running", undefined, { action: "command", target: "mv .ohmygame/media/ohmygame/m1.png assets/monster1.png" });
+    mkdirSync(path.join(project, "assets"), { recursive: true });
+    renameSync(path.join(project, ".ohmygame/media/ohmygame/m1.png"), path.join(project, "assets/monster1.png"));
+    rmSync(path.join(project, ".ohmygame/media/ohmygame/temp.png"));
+    sinkRef!.tool("move-1", "Ran mv", "done", "moved to assets/monster1.png", { action: "command", target: "mv .ohmygame/media/ohmygame/m1.png assets/monster1.png" });
+    sinkRef!.ended({});
+    await sendPromise;
+
+    // Wait-1 should have dropped both vanished paths (m1.png & temp.png), keeping only assets/hero.png; move-1 has assets/monster1.png.
+    const afterTurn = (await client.run("chat_show", { chat })).data as Turn;
+    const toolsAfterTurn = afterTurn.items.filter((item): item is ChatItem & { kind: "tool" } => item.kind === "tool");
+    expect(toolsAfterTurn.find((item) => item.id === waitToolId)?.files).toEqual(["assets/hero.png"]);
+    expect(toolsAfterTurn.find((item) => item.id !== waitToolId)?.files).toEqual(["assets/monster1.png"]);
+
+    // 5. Deleting a file after the turn hides it on `chat_show` without destroying JSONL; restoring brings it back.
+    rmSync(path.join(project, "assets/monster1.png"));
+    const afterDelete = (await client.run("chat_show", { chat })).data as Turn;
+    expect(afterDelete.items.filter((item): item is ChatItem & { kind: "tool" } => item.kind === "tool").flatMap((item) => item.files ?? [])).toEqual(["assets/hero.png"]);
+    put("assets/monster1.png", "monster-1-bytes");
+    const afterRestore = (await client.run("chat_show", { chat })).data as Turn;
+    expect(afterRestore.items.filter((item): item is ChatItem & { kind: "tool" } => item.kind === "tool").flatMap((item) => item.files ?? [])).toEqual(["assets/hero.png", "assets/monster1.png"]);
+
+    controller.abort();
+    await reading.catch(() => {});
   });
 });

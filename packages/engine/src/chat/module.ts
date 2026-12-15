@@ -1,6 +1,6 @@
 // The chat entries: what `omg chat …`, the web UI and agents call. The chats themselves are in chats.ts.
 import { createHash } from "node:crypto";
-import { existsSync } from "node:fs";
+import { existsSync, statSync } from "node:fs";
 import { copyFile, mkdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
 import { UPLOADS } from "../core/server.ts";
 import path from "node:path";
@@ -370,6 +370,14 @@ export function chatModule(options: ChatOptions): EngineModule {
       const paid = request.entry.risk === "paid";
       const answer = await chats.ask(known, { title: request.title, ...(request.detail ? { detail: request.detail } : {}), always: paid, ...(paid ? { key: `omg ${request.entry.name}` } : {}), publishes: request.entry.risk === "public" }, request.signal);
       return answer !== "no";
+    });
+    context.onChatFiles((chatId, cwd, files) => {
+      void project(cwd)
+        .then((root) => {
+          const known = chats.find(root, chatId);
+          if (known) chats.noteGeneratedFiles(known, files);
+        })
+        .catch(() => {});
     });
     const named = async (cwd: string | undefined, id: string | undefined) => {
       const root = await project(cwd);
@@ -1138,7 +1146,17 @@ export function chatModule(options: ChatOptions): EngineModule {
           const chat = await named(call.cwd, input.chat);
           const agent = titleOf(chat.meta.agent);
           const said = speakers(chat.items.values(), chat.meta.agent);
-          const items = [...chat.items.values()].map((item) => (item.kind === "agent" && chat.open.has(item.id) ? { ...item, text: chat.open.get(item.id)! } : item));
+          const items = [...chat.items.values()].map((item) => {
+            if (item.kind === "agent" && chat.open.has(item.id)) return { ...item, text: chat.open.get(item.id)! };
+            if (item.kind === "tool" && item.files?.length) {
+              const existing = item.files.filter((file) => statSync(path.join(chat.project, file), { throwIfNoEntry: false })?.isFile());
+              if (existing.length !== item.files.length) {
+                const { files: _dropped, ...rest } = item;
+                return existing.length ? { ...rest, files: existing } : rest;
+              }
+            }
+            return item;
+          });
           const head = `Chat ${chat.meta.id} with ${agent} (${chat.status})${chat.meta.title ? `: ${chat.meta.title}` : ""}`;
           // What a chat went back from is left out of the text; `data.items` has it, `data.folded` says which.
           const folded = foldedItems(items);
