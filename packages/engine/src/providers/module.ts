@@ -712,8 +712,7 @@ export function providersModule(): EngineModule {
               ...(fetched.truncated ? previouslyDiscovered : []),
               ...fetched.models,
             ]);
-            const prevDiscovered = pruneDiscoveredModels(current.models, current.discoveredModels);
-            const discoveredChanged = JSON.stringify(nextDiscovered ?? []) !== JSON.stringify(prevDiscovered ?? []);
+            const discoveredChanged = JSON.stringify(nextDiscovered ?? []) !== JSON.stringify(current.discoveredModels ?? []);
             if (added.length || removed.length || discoveredChanged) {
               const modelConfigs = mergeModelConfigs(nextModels, current.api, fetched.modelConfigs, current.modelConfigs, known, catalogConfigs);
               const hiddenModels = removedSet.size
