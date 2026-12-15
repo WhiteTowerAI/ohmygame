@@ -1788,10 +1788,11 @@ describe("legacy archive & manual ZIP backup export", () => {
     // Lightweight Markdown migration guide was written and lists locations with zero secrets.
     expect(report.guidePath).toBe(path.join(gamesDir, "OhMyGame-v5-migration-guide.md"));
     const guideText = readFileSync(report.guidePath!, "utf8");
-    expect(guideText).toContain("has NOT been deleted");
+    expect(guideText).toContain("旧版 OhMyGame 的数据没有被删除");
+    expect(guideText).toContain("has not been deleted");
     expect(guideText).toContain(dataDir);
     expect(guideText).toContain(hugeWorkspace);
-    expect(guideText).toContain("in place");
+    expect(guideText).toContain("no extra space used");
     expect(guideText).toContain(alreadyRenamed);
     expect(guideText).not.toContain("sk-super-secret-value");
 
@@ -1805,7 +1806,7 @@ describe("legacy archive & manual ZIP backup export", () => {
       projects: [{ id: "p-huge", name: "Huge World", type: "web-game", workspacePath: hugeWorkspace }],
     });
     expect(manual).toEqual({ path: manualGuide, dataDirectory: dataDir, projects: 1 });
-    expect(readFileSync(manualGuide, "utf8")).toContain("How to Recover Manually");
+    expect(readFileSync(manualGuide, "utf8")).toContain("Import project → Open folder");
   });
 });
 

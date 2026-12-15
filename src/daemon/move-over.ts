@@ -2,7 +2,7 @@
 // to Beta 6 through its own command line (`omg`), so Beta 6 keeps no code for this app's files.
 // Every write into Beta 6 is additive: nothing already configured there is overwritten.
 import { constants as fsConstants, existsSync, realpathSync, statSync } from "node:fs";
-import { copyFile, cp, lstat, mkdir, readdir, readlink, rename, rm, symlink, utimes, writeFile } from "node:fs/promises";
+import { cp, lstat, mkdir, readdir, rename, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import type { MoveOverGuideResult, MoveOverReport, MoveOverUiPrefs } from "../shared/move-over.js";
@@ -74,7 +74,8 @@ const MIN_COPY_HEADROOM_BYTES = 512 * 1024 * 1024;
 const GUIDE_FILENAME = "OhMyGame-v5-migration-guide.md";
 const DONE_FILENAME = "moved-over.json";
 
-class CloneUnsupportedError extends Error {}
+/** What copying with COPYFILE_FICLONE_FORCE answers where the volume can't share blocks (not APFS, another volume). */
+const CLONE_UNSUPPORTED = new Set(["ENOTSUP", "EOPNOTSUPP", "EXDEV", "EINVAL", "EPERM", "ENOSYS"]);
 
 /** Reads `moved-over.json` state and writes a standalone Markdown guide (works even offline before Beta 6 is installed). */
 export async function exportMigrationGuide(options: {
@@ -111,32 +112,15 @@ async function measureDirectoryBytes(directory: string): Promise<number> {
   return total;
 }
 
-async function cloneDirectoryTree(source: string, destination: string): Promise<void> {
-  await mkdir(destination, { recursive: true });
-  const entries = await readdir(source, { withFileTypes: true });
-  for (const entry of entries) {
-    if (NOT_COPIED.has(entry.name)) continue;
-    const src = path.join(source, entry.name);
-    const dst = path.join(destination, entry.name);
-    const st = await lstat(src);
-    if (st.isSymbolicLink()) {
-      await symlink(await readlink(src), dst);
-    } else if (st.isDirectory()) {
-      await cloneDirectoryTree(src, dst);
-      await utimes(dst, st.atime, st.mtime).catch(() => {});
-    } else if (st.isFile()) {
-      try {
-        await copyFile(src, dst, fsConstants.COPYFILE_FICLONE_FORCE);
-      } catch (cause) {
-        const code = (cause as NodeJS.ErrnoException).code;
-        if (code === "ENOTSUP" || code === "EOPNOTSUPP" || code === "EXDEV" || code === "EINVAL" || code === "EPERM" || code === "ENOSYS") {
-          throw new CloneUnsupportedError(code);
-        }
-        throw cause;
-      }
-      await utimes(dst, st.atime, st.mtime).catch(() => {});
-    }
-  }
+/** A project out of this app's folder, `node_modules` left behind; `clone` shares the blocks on APFS (no extra space). */
+function copyProject(source: string, target: string, clone: boolean): Promise<void> {
+  return cp(source, target, {
+    recursive: true,
+    preserveTimestamps: true,
+    verbatimSymlinks: true,
+    filter: (from) => !NOT_COPIED.has(path.basename(from)),
+    ...(clone ? { mode: fsConstants.COPYFILE_FICLONE_FORCE } : {}),
+  });
 }
 
 function sameDevice(a: string, b: string): boolean {
@@ -426,14 +410,12 @@ async function moveOverInto(options: MoveOverOptions): Promise<MoveOverReport> {
           let handled = false;
           if (allowClone && sameDevice(project.workspacePath, into)) {
             try {
-              await stageCopyProject(project.id, candidate, (movingDir) =>
-                cloneDirectoryTree(project.workspacePath, movingDir),
-              );
+              await stageCopyProject(project.id, candidate, (movingDir) => copyProject(project.workspacePath, movingDir, true));
               root = candidate;
               copiedOut = true;
               handled = true;
             } catch (cause) {
-              if (cause instanceof CloneUnsupportedError) {
+              if (CLONE_UNSUPPORTED.has((cause as NodeJS.ErrnoException).code ?? "")) {
                 // Non-CoW filesystem: fall through to disk-space-checked copy below.
               } else if (isNoSpaceError(cause)) {
                 keepInPlace();
@@ -454,14 +436,7 @@ async function moveOverInto(options: MoveOverOptions): Promise<MoveOverReport> {
               keepInPlace();
             } else {
               try {
-                await stageCopyProject(project.id, candidate, (movingDir) =>
-                  cp(project.workspacePath, movingDir, {
-                    recursive: true,
-                    preserveTimestamps: true,
-                    verbatimSymlinks: true,
-                    filter: (source) => !NOT_COPIED.has(path.basename(source)),
-                  }),
-                );
+                await stageCopyProject(project.id, candidate, (movingDir) => copyProject(project.workspacePath, movingDir, false));
                 root = candidate;
                 copiedOut = true;
               } catch (cause) {

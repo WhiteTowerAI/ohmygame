@@ -1045,81 +1045,60 @@ export async function writeMigrationGuideMarkdown(options: {
 }): Promise<MoveOverGuideResult> {
   const gameProjects = options.projects.filter((project) => project.type !== "plugin");
   const pluginProjects = options.projects.filter((project) => project.type === "plugin");
-  const lines: string[] = [
-    "# OhMyGame v5 Data Locations & Migration Guide",
-    "",
-    "> **Your original OhMyGame v5 data has NOT been deleted.**",
-    "> Even if the upgrade was interrupted, ran out of disk space, or could not install automatically, all of your original projects, chats, and settings remain intact on disk at the paths below.",
-    "",
-    `- Generated: ${new Date().toISOString()}`,
-    `- Original v5 data directory: \`${options.dataDirectory}\``,
-    `- Original v5 agent settings directory: \`${options.piAgentDirectory}\``,
-    `- Beta 6 games folder: \`${options.targetProjectsFolder}\``,
-  ];
-
-  if (options.archivePath) {
-    lines.push(`- Legacy plugins archive: \`${options.archivePath}\``);
-  }
-
-  lines.push("", "## Game Projects", "");
-  if (gameProjects.length === 0) {
-    lines.push("_No game projects found._");
-  } else {
+  // Chinese, then English: whoever opens it (or is sent it for help) reads one of them.
+  const section = (zh: boolean): string[] => {
+    const say = (chinese: string, english: string) => (zh ? chinese : english);
+    const lines = [
+      say("## 中文", "## English"),
+      "",
+      say(
+        "> **旧版 OhMyGame 的数据没有被删除。** 即使升级中途退出、断电、磁盘空间不够或新版装不上，原来的游戏、对话和设置都还在下面这些位置。",
+        "> **Your old OhMyGame data has not been deleted.** Even if the upgrade stopped, the computer lost power, the disk was full or the new app couldn't install, your games, chats and settings are still at the places below.",
+      ),
+      "",
+      `- ${say("旧版数据文件夹", "Old data folder")}: \`${options.dataDirectory}\``,
+      `- ${say("旧版智能体设置", "Old agent settings")}: \`${options.piAgentDirectory}\``,
+      `- ${say("新版游戏文件夹", "New games folder")}: \`${options.targetProjectsFolder}\``,
+      ...(options.archivePath ? [`- ${say("旧版插件存档", "Old plugins archive")}: \`${options.archivePath}\``] : []),
+      "",
+      say("### 游戏", "### Games"),
+      "",
+    ];
+    if (gameProjects.length === 0) lines.push(say("没有游戏。", "No games."), "");
     for (const project of gameProjects) {
       const target = options.migrated?.[project.id];
-      const inPlace = options.keptInPlace?.has(project.id) ?? false;
-      const onDisk = existsSync(project.workspacePath);
-      lines.push(`### ${project.name}`);
-      lines.push(`- Original path: \`${project.workspacePath}\`${onDisk ? "" : " (folder not found on disk)"}`);
-      if (target) {
-        if (inPlace) {
-          lines.push(`- Status: Registered in Beta 6 **in place** at \`${target}\` (not copied, to avoid using extra disk space).`);
-        } else if (target !== project.workspacePath) {
-          lines.push(`- Status: Migrated to \`${target}\` (original folder kept untouched).`);
-        } else {
-          lines.push(`- Status: Registered in Beta 6 at \`${target}\`.`);
-        }
-      } else {
-        lines.push("- Status: Not migrated yet — stays untouched at its original path.");
-      }
-      lines.push("");
+      const missing = existsSync(project.workspacePath) ? "" : say("（找不到这个文件夹）", " (folder not found)");
+      lines.push(`- **${project.name}**`, `  - ${say("原位置", "Was at")}: \`${project.workspacePath}\`${missing}`);
+      if (!target) lines.push(`  - ${say("还没搬：原样留在原位置。", "Not moved yet: it stays as it was.")}`);
+      else if (options.keptInPlace?.has(project.id)) lines.push(`  - ${say("磁盘空间不够复制，新版直接在原位置打开它（没有占用更多空间）", "Not enough space to copy it: the new app opens it where it is (no extra space used)")}: \`${target}\``);
+      else if (target !== project.workspacePath) lines.push(`  - ${say("已复制到（原文件夹保留不动）", "Copied to (the original stays as it was)")}: \`${target}\``);
+      else lines.push(`  - ${say("新版在原位置打开它", "The new app opens it where it is")}: \`${target}\``);
     }
-  }
-
-  if (pluginProjects.length > 0) {
-    lines.push("## Legacy v2 Plugin Projects", "");
-    for (const project of pluginProjects) {
-      lines.push(`- **${project.name}**: \`${project.workspacePath}\``);
+    if (pluginProjects.length) {
+      lines.push("", say("### 旧版插件项目", "### Old plugin projects"), "", ...pluginProjects.map((project) => `- **${project.name}**: \`${project.workspacePath}\``));
     }
-    lines.push("");
-  }
-
-  if (options.unmigratedPlugins && options.unmigratedPlugins.length > 0) {
-    lines.push("## Unmigrated v2 Plugins", "");
-    for (const plugin of options.unmigratedPlugins) {
-      const loc = plugin.root ? ` (\`${plugin.root}\`)` : "";
-      lines.push(`- **${plugin.id}**${loc}: ${plugin.reason}`);
+    if (options.unmigratedPlugins?.length) {
+      lines.push("", say("### 没有搬过去的旧版插件", "### Old plugins not moved"), "", ...options.unmigratedPlugins.map((plugin) => `- **${plugin.id}**${plugin.root ? ` (\`${plugin.root}\`)` : ""}: ${plugin.reason}`));
     }
-    lines.push("");
-  }
-
-  if (options.failed && options.failed.length > 0) {
-    lines.push("## Items That Could Not Be Moved Automatically", "");
-    for (const item of options.failed) {
-      lines.push(`- ${item}`);
+    if (options.failed?.length) {
+      lines.push("", say("### 没能自动搬过去的", "### Not moved automatically"), "", ...options.failed.map((item) => `- ${item}`));
     }
-    lines.push("");
-  }
-
-  lines.push(
-    "## How to Recover Manually (If Automatic Upgrade Failed)",
-    "",
-    "1. Download and install the latest OhMyGame from <https://ohmygame.ai>.",
-    "2. If you can still open OhMyGame v5.15 after installing the new app, reopen it to resume migration automatically (already-migrated projects are skipped).",
-    "3. Or open any project directly in the new OhMyGame using **Open existing folder** (or `omg init` inside the project's original folder listed above) — no need to copy large game folders.",
-    "4. Your v5 chat history is stored inside each project's `session/` folder under the original v5 data directory.",
-    "",
-  );
+    lines.push(
+      "",
+      say("### 如果自动升级没有完成", "### If the upgrade didn't finish"),
+      "",
+      say("1. 从 <https://ohmygame.ai> 下载安装新版 OhMyGame。", "1. Download and install the new OhMyGame from <https://ohmygame.ai>."),
+      say("2. 如果旧版还能打开，再打开一次旧版：它会接着搬，已经搬过的会跳过。", "2. If the old app still opens, open it once more: it carries on, skipping what already moved."),
+      say(
+        "3. 也可以在新版里用「导入项目 → 打开文件夹」直接打开上面列出的原位置，不用复制大的游戏文件夹。",
+        "3. Or, in the new app, use Import project → Open folder on a place listed above: no need to copy a large game.",
+      ),
+      say("4. 旧版的对话在旧版数据文件夹里每个项目的 `session/` 文件夹中。", "4. The old app's chats are in each project's `session/` folder inside the old data folder."),
+      "",
+    );
+    return lines;
+  };
+  const lines = ["# OhMyGame 旧版数据说明 / Old OhMyGame data", "", `${new Date().toISOString()}`, "", ...section(true), ...section(false)];
 
   await writeAtomicText(options.outputPath, `${lines.join("\n")}\n`);
   return {
