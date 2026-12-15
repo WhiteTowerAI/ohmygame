@@ -12,6 +12,7 @@ import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import { EngineClient } from "../packages/client/src/index.ts";
 import { githubModule, projectModule, skillsModule, startEngine, writeZip, type RunningEngine } from "../packages/engine/src/index.ts";
 import { TAR } from "../packages/engine/src/core/process.ts";
+import { sessionSkills } from "../packages/engine/src/skills/library.ts";
 import { readMarket } from "../packages/engine/src/skills/market.ts";
 import { linkIfAllowed } from "./fakes.ts";
 import { startFakeGitHub } from "./fixtures/fake-github.ts";
@@ -300,6 +301,19 @@ describe("installing", () => {
     expect(JSON.parse(readFileSync(path.join(game, "ohmygame.json"), "utf8"))).toEqual({});
     const afterOn = ((await client().run("skill_list")).data as { skills: { name: string; on: boolean }[] }).skills;
     expect(afterOn.find((each) => each.name === "fx")).toMatchObject({ on: true });
+
+    // `skill_enable --global` pauses a global Skill across every project without deleting its files.
+    await expect(client(temp).run("skill_enable", { name: "local-only", enabled: false, global: true }, { yes: true })).rejects.toMatchObject({ body: { code: "not_found" } });
+    await client(temp).run("skill_enable", { name: "fx", enabled: false, global: true }, { yes: true });
+    expect(JSON.parse(readFileSync(path.join(home, "skills.json"), "utf8"))).toMatchObject({ disabled: ["fx"] });
+    const afterGlobalOff = ((await client().run("skill_list")).data as { skills: { name: string; on: boolean; off?: string }[] }).skills;
+    expect(afterGlobalOff.find((each) => each.name === "fx")).toMatchObject({ on: false, off: "disabled" });
+    expect(sessionSkills(home, game).some((folder) => folder.endsWith(`${path.sep}fx`))).toBe(false);
+    await expect(client().run("skill_enable", { name: "fx", enabled: true }, { yes: true })).rejects.toMatchObject({ body: { code: "invalid_input" } });
+
+    await client(temp).run("skill_enable", { name: "fx", enabled: true, global: true }, { yes: true });
+    expect(JSON.parse(readFileSync(path.join(home, "skills.json"), "utf8")).disabled).toBeUndefined();
+    expect(sessionSkills(home, game).some((folder) => folder.endsWith(`${path.sep}fx`))).toBe(true);
   });
 });
 

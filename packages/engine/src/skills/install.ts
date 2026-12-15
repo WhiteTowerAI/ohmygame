@@ -273,6 +273,8 @@ interface Records {
   version: 1;
   /** By place ("global" or a project's folder), then by name. */
   places: Record<string, Record<string, Record_>>;
+  /** Global Skill names turned off across all projects. */
+  disabled?: string[];
 }
 
 const recordsFile = (home: string) => path.join(home, "skills.json");
@@ -282,8 +284,31 @@ const placeKey = (place: Place) => (place.scope === "global" ? "global" : place.
 function loadRecords(home: string): Stored<Records> {
   return readStored<Records>(recordsFile(home), { version: 1, places: {} }, (value) => {
     if (value.version !== 1 || !value.places || typeof value.places !== "object" || Array.isArray(value.places)) return undefined;
-    return { version: 1, places: value.places as Record<string, Record<string, Record_>> };
+    const disabled = Array.isArray(value.disabled) ? [...new Set(value.disabled.filter((name): name is string => typeof name === "string"))].sort() : undefined;
+    return { version: 1, places: value.places as Record<string, Record<string, Record_>>, ...(disabled?.length ? { disabled } : {}) };
   });
+}
+
+/** Removes `name` from `records.disabled`, returning whether it changed. */
+function pruneDisabled(records: Records, name: string): boolean {
+  if (!records.disabled?.includes(name)) return false;
+  const next = records.disabled.filter((each) => each !== name);
+  if (next.length) records.disabled = next;
+  else delete records.disabled;
+  return true;
+}
+
+/** Turns a global Skill on or off across all projects in `<home>/skills.json`. */
+export function setGlobalEnabled(home: string, name: string, enabled: boolean): void {
+  const stored = loadRecords(home);
+  refuseUnreadable(stored, recordsFile(home));
+  const records = stored.value;
+  const set = new Set(records.disabled ?? []);
+  if (enabled) set.delete(name);
+  else set.add(name);
+  if (set.size) records.disabled = [...set].sort();
+  else delete records.disabled;
+  writeStored(recordsFile(home), records);
 }
 
 /** Where an installed Skill came from, if OhMyGame installed it. */
@@ -341,9 +366,14 @@ export function remove(home: string, place: Place, name: string): string {
   if (!SKILL_NAME.test(name) || !existsSync(path.join(folder, "SKILL.md"))) throw new EngineError("not_found", `No Skill ${name} ${place.scope === "global" ? "for every project" : "in this project"}`, { next: "omg skill list" });
   rmSync(folder, { recursive: true, force: true });
   const stored = loadRecords(home);
-  if (!stored.unreadable && stored.value.places[placeKey(place)]?.[name]) {
-    delete stored.value.places[placeKey(place)]![name];
-    writeStored(recordsFile(home), stored.value);
+  if (!stored.unreadable) {
+    let changed = false;
+    if (stored.value.places[placeKey(place)]?.[name]) {
+      delete stored.value.places[placeKey(place)]![name];
+      changed = true;
+    }
+    if (place.scope === "global" && pruneDisabled(stored.value, name)) changed = true;
+    if (changed) writeStored(recordsFile(home), stored.value);
   }
   return folder;
 }
@@ -369,6 +399,7 @@ export function move(home: string, from: Place, to: Place, name: string, replace
     if (record) delete records.places[placeKey(from)]![name];
     if (record) (records.places[placeKey(to)] ??= {})[name] = record;
     else delete records.places[placeKey(to)]?.[name];
+    if (from.scope === "global") pruneDisabled(records, name);
     writeStored(recordsFile(home), records);
   }
   return target;
