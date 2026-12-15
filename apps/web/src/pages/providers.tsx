@@ -183,7 +183,7 @@ function ProviderList() {
   const mark = (model: Listed) => {
     const provider = model.name.split("/")[0]!;
     const found = providers?.find((each) => each.id === provider || each.plugin === provider);
-    return <ProviderMark provider={provider} name={found ? nameOf(found) : provider} />;
+    return <ProviderMark provider={provider} model={model.name} name={found ? nameOf(found) : provider} />;
   };
   const defaults = hasModels ? (
       <Group title={t("settings.models")}>
@@ -199,8 +199,10 @@ function ProviderList() {
               : { value: "", label: t("settings.automatic") },
             { value: "off", label: t("settings.mediaOff"), icon: <Ban size="sm" /> },
             ...list.map((model) => {
-              const from = providers?.find((each) => each.id === model.name.split("/")[0] || each.plugin === model.name.split("/")[0]);
-              return { value: model.name, label: model.label ?? model.name, description: from && nameOf(from), icon: mark(model) };
+              const providerId = model.name.split("/")[0]!;
+              const from = providers?.find((each) => each.id === providerId || each.plugin === providerId);
+              const description = from ? nameOf(from) : providerId === "ohmygame" ? "OhMyGame" : undefined;
+              return { value: model.name, label: model.label ?? model.name, description, icon: mark(model) };
             }),
             // Set to one this page doesn't list (the app's, or a plugin since removed): still shown.
             ...(current && current !== "off" && !list.some((model) => model.name === current) ? [{ value: current, label: current }] : []),

@@ -595,10 +595,10 @@ function ProjectModelsPanel({ project }: { project: Project }) {
                       {
                         value: "",
                         label: list.computer ? t("projectMenu.modelsComputer", { model: computerOff ? t("settings.mediaOff") : labelOf(list, list.computer) }) : t("settings.automatic"),
-                        ...(list.computer ? { icon: computerOff ? <Ban size="sm" /> : <ProviderMark provider={list.computer.split("/")[0]} /> } : {}),
+                        ...(list.computer ? { icon: computerOff ? <Ban size="sm" /> : <ProviderMark provider={list.computer.split("/")[0]} model={list.computer} /> } : {}),
                       },
                       { value: "off", label: t("settings.mediaOff"), icon: <Ban size="sm" /> },
-                      ...list.models.map((model) => ({ value: model.name, label: model.label ?? model.name, icon: <ProviderMark provider={model.name.split("/")[0]} /> })),
+                      ...list.models.map((model) => ({ value: model.name, label: model.label ?? model.name, icon: <ProviderMark provider={model.name.split("/")[0]} model={model.name} /> })),
                       ...(value && value !== "off" && !list.models.some((model) => model.name === value) ? [{ value, label: value }] : []),
                     ]}
                     onChange={(next) => void choose(list.media, next)}

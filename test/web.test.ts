@@ -8,6 +8,7 @@ import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import { formatTargetPath, pathName, pathParent, previewErrorFile, projectFile, slugOf, within } from "../apps/web/src/paths.ts";
 import { isComposing } from "../apps/web/src/keys.ts";
 import { blocks } from "../apps/web/src/markdown-blocks.ts";
+import { modelIconProvider } from "../apps/web/src/providers/vendor.ts";
 import { zipFiles } from "../apps/web/src/zip.ts";
 import { EngineClient } from "../packages/client/src/index.ts";
 import { saveCheckpoint, snapshot } from "../packages/engine/src/chat/checkpoints.ts";
@@ -410,6 +411,24 @@ describe("web UI", () => {
       { kind: "code", lang: "js", lines: ["ok();"] },
       { kind: "ol", start: 3, items: [{ lines: ["Third"], children: [] }] },
     ]);
+
+    // Aggregator models (OhMyGame, OpenRouter) resolve to their maker's icon key and fall back to the aggregator.
+    expect(modelIconProvider("ohmygame", "ohmygame/anthropic/claude-sonnet-4-5")).toBe("anthropic");
+    expect(modelIconProvider("ohmygame", "ohmygame/claude-opus-4-6")).toBe("anthropic");
+    expect(modelIconProvider("ohmygame", "ohmygame/gpt-5.4")).toBe("openai");
+    expect(modelIconProvider("ohmygame", "ohmygame/o4-mini")).toBe("openai");
+    expect(modelIconProvider("ohmygame", "ohmygame/gpt-image-1")).toBe("openai");
+    expect(modelIconProvider("ohmygame", "ohmygame/gemini-2.5-pro")).toBe("google");
+    expect(modelIconProvider("ohmygame", "ohmygame/deepseek-r1")).toBe("deepseek");
+    expect(modelIconProvider("ohmygame", "ohmygame/moonshotai/kimi-k2")).toBe("moonshot");
+    expect(modelIconProvider("ohmygame", "ohmygame/Gen-2.5-Medium")).toBe("hyper3d");
+    expect(modelIconProvider("ohmygame", "ohmygame/custom-model")).toBe("ohmygame");
+    expect(modelIconProvider("openrouter", "openrouter/x-ai/grok-4")).toBe("xai");
+    expect(modelIconProvider("openrouter", "openrouter/unknown/foo")).toBe("openrouter");
+    // Direct providers and agents keep their own mark.
+    expect(modelIconProvider("claude", "ohmygame/claude-sonnet-4-5")).toBe("claude");
+    expect(modelIconProvider("anthropic", "claude-sonnet-4-5")).toBe("anthropic");
+    expect(modelIconProvider("ohmygame")).toBe("ohmygame");
   });
 
   test("desktop WebKit movement shim restores coalesced movementX/Y without double-counting coalesced children", async () => {
