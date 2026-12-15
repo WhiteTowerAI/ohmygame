@@ -223,6 +223,8 @@ if (process.isMainFrame) {
       state: () => ipcRenderer.invoke("ohmygame:move-over-state") as Promise<MoveOverState>,
       install: () => ipcRenderer.invoke("ohmygame:move-over-install") as Promise<void>,
       open: (setupAgents?: string[]) => ipcRenderer.invoke("ohmygame:move-over-open", setupAgents) as Promise<void>,
+      openDataFolder: () => ipcRenderer.invoke("ohmygame:move-over-open-data") as Promise<void>,
+      revealPath: (targetPath: string) => ipcRenderer.invoke("ohmygame:move-over-reveal-path", targetPath) as Promise<void>,
       onState: (listener: (state: MoveOverState) => void) => {
         const callback = (_event: Electron.IpcRendererEvent, state: MoveOverState) => listener(state);
         ipcRenderer.on("ohmygame:move-over-state", callback);

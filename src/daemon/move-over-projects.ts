@@ -13,7 +13,7 @@ import type {
   PublicationState,
   ThreadItem,
 } from "../shared/contracts.js";
-import type { MoveOverBackupResult } from "../shared/move-over.js";
+import type { MoveOverBackupResult, MoveOverGuideResult } from "../shared/move-over.js";
 import { conversationItems } from "./agent.js";
 import { compressArchiveFile } from "./archive-compression.js";
 import { isDesignCanvasFile } from "./canvas-files.js";
@@ -1023,5 +1023,108 @@ export async function exportLegacyBackupZip(options: {
     chats,
     pluginProjects,
     legacyPlugins,
+  };
+}
+
+/**
+ * Writes a lightweight Markdown guide listing the original OhMyGame v5 data locations,
+ * every project's original and migrated path, and manual recovery steps. Never copies game files
+ * and never includes API keys, tokens, or other secrets.
+ */
+export async function writeMigrationGuideMarkdown(options: {
+  outputPath: string;
+  dataDirectory: string;
+  piAgentDirectory: string;
+  targetProjectsFolder: string;
+  projects: MoveOverProjectInput[];
+  migrated?: Readonly<Record<string, string>>;
+  keptInPlace?: ReadonlySet<string>;
+  archivePath?: string;
+  unmigratedPlugins?: UnmigratedPluginInput[];
+  failed?: readonly string[];
+}): Promise<MoveOverGuideResult> {
+  const gameProjects = options.projects.filter((project) => project.type !== "plugin");
+  const pluginProjects = options.projects.filter((project) => project.type === "plugin");
+  const lines: string[] = [
+    "# OhMyGame v5 Data Locations & Migration Guide",
+    "",
+    "> **Your original OhMyGame v5 data has NOT been deleted.**",
+    "> Even if the upgrade was interrupted, ran out of disk space, or could not install automatically, all of your original projects, chats, and settings remain intact on disk at the paths below.",
+    "",
+    `- Generated: ${new Date().toISOString()}`,
+    `- Original v5 data directory: \`${options.dataDirectory}\``,
+    `- Original v5 agent settings directory: \`${options.piAgentDirectory}\``,
+    `- Beta 6 games folder: \`${options.targetProjectsFolder}\``,
+  ];
+
+  if (options.archivePath) {
+    lines.push(`- Legacy plugins archive: \`${options.archivePath}\``);
+  }
+
+  lines.push("", "## Game Projects", "");
+  if (gameProjects.length === 0) {
+    lines.push("_No game projects found._");
+  } else {
+    for (const project of gameProjects) {
+      const target = options.migrated?.[project.id];
+      const inPlace = options.keptInPlace?.has(project.id) ?? false;
+      const onDisk = existsSync(project.workspacePath);
+      lines.push(`### ${project.name}`);
+      lines.push(`- Original path: \`${project.workspacePath}\`${onDisk ? "" : " (folder not found on disk)"}`);
+      if (target) {
+        if (inPlace) {
+          lines.push(`- Status: Registered in Beta 6 **in place** at \`${target}\` (not copied, to avoid using extra disk space).`);
+        } else if (target !== project.workspacePath) {
+          lines.push(`- Status: Migrated to \`${target}\` (original folder kept untouched).`);
+        } else {
+          lines.push(`- Status: Registered in Beta 6 at \`${target}\`.`);
+        }
+      } else {
+        lines.push("- Status: Not migrated yet — stays untouched at its original path.");
+      }
+      lines.push("");
+    }
+  }
+
+  if (pluginProjects.length > 0) {
+    lines.push("## Legacy v2 Plugin Projects", "");
+    for (const project of pluginProjects) {
+      lines.push(`- **${project.name}**: \`${project.workspacePath}\``);
+    }
+    lines.push("");
+  }
+
+  if (options.unmigratedPlugins && options.unmigratedPlugins.length > 0) {
+    lines.push("## Unmigrated v2 Plugins", "");
+    for (const plugin of options.unmigratedPlugins) {
+      const loc = plugin.root ? ` (\`${plugin.root}\`)` : "";
+      lines.push(`- **${plugin.id}**${loc}: ${plugin.reason}`);
+    }
+    lines.push("");
+  }
+
+  if (options.failed && options.failed.length > 0) {
+    lines.push("## Items That Could Not Be Moved Automatically", "");
+    for (const item of options.failed) {
+      lines.push(`- ${item}`);
+    }
+    lines.push("");
+  }
+
+  lines.push(
+    "## How to Recover Manually (If Automatic Upgrade Failed)",
+    "",
+    "1. Download and install the latest OhMyGame from <https://ohmygame.ai>.",
+    "2. If you can still open OhMyGame v5.15 after installing the new app, reopen it to resume migration automatically (already-migrated projects are skipped).",
+    "3. Or open any project directly in the new OhMyGame using **Open existing folder** (or `omg init` inside the project's original folder listed above) — no need to copy large game folders.",
+    "4. Your v5 chat history is stored inside each project's `session/` folder under the original v5 data directory.",
+    "",
+  );
+
+  await writeAtomicText(options.outputPath, `${lines.join("\n")}\n`);
+  return {
+    path: options.outputPath,
+    dataDirectory: options.dataDirectory,
+    projects: gameProjects.length,
   };
 }

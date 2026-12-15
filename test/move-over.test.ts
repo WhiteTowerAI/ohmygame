@@ -36,6 +36,7 @@ import {
   moveOver,
   newOmg,
   resolveOmgBinary,
+  writeMigrationGuideMarkdown,
   type MoveOverProject,
 } from "../src/daemon/move-over.js";
 import {
@@ -756,7 +757,9 @@ describe("Windows legacy uninstall", () => {
     expect(command).toBe("powershell.exe");
     const script = Buffer.from(args.at(-1)!, "base64").toString("utf16le");
     expect(script).toContain("Wait-Process -Id 4242");
-    expect(script).toContain(`Start-Process -FilePath '${uninstaller}' -ArgumentList '/S','/currentuser','--keep-shortcuts' -Wait`);
+    expect(script).toContain("Win32_Process");
+    expect(script).toContain(`Copy-Item -LiteralPath '${uninstaller}'`);
+    expect(script).toContain("/S /KEEP_APP_DATA /currentuser --keep-shortcuts --updated _?=$dir");
     await new Promise((resolve) => setTimeout(resolve, 350));
     expect(quit).toHaveBeenCalledTimes(1);
 
@@ -1693,6 +1696,113 @@ describe("legacy archive & manual ZIP backup export", () => {
     expect(names).toContain("plugin-projects/Custom Plugin/index.js");
     expect(names).toContain("legacy-plugins/acme__tool/plugin.json");
     expect(names.some((name) => name.includes("node_modules"))).toBe(false);
+  });
+
+  it("checks free disk space before downloading and cleans stale upgrade staging directories", async () => {
+    const home = makeTempDir();
+    const stagingBase = makeTempDir();
+    const stale = path.join(stagingBase, "ohmygame-upgrade-old-crash");
+    writeFile(path.join(stale, "partial.tar.gz"), "leftover");
+    const unrelated = path.join(stagingBase, "other-folder");
+    writeFile(path.join(unrelated, "keep.txt"), "keep");
+
+    const fetcher = vi.fn();
+    const mover = new MoveOver(home, "darwin", {}, {
+      stagingBase,
+      fetcher: fetcher as unknown as typeof fetch,
+      freeSpaceBytes: async () => 50 * 1024 * 1024,
+    });
+
+    await mover.install();
+    expect(existsSync(stale)).toBe(false);
+    expect(existsSync(unrelated)).toBe(true);
+    expect(fetcher).not.toHaveBeenCalled();
+    expect(mover.state()).toMatchObject({
+      status: "failed",
+      message: expect.stringContaining("Not enough free disk space"),
+    });
+  });
+
+  it("registers large in-app projects in place when disk space is low, cleans stale .moving leftovers, resumes inProgress, and writes a secret-free migration guide", async () => {
+    const root = makeTempDir();
+    const home = path.join(root, "home");
+    const dataDir = path.join(root, "data");
+    const piDir = path.join(root, "pi-agent");
+    const gamesDir = path.join(home, "Games");
+    const logPath = path.join(root, "omg.log");
+    const fakeOmg = createFakeOmg(root, logPath);
+
+    // Stale crash residue with marker should be removed; user folder without marker stays.
+    const staleMoving = path.join(gamesDir, "HalfCopied.moving");
+    writeFile(path.join(staleMoving, ".ohmygame-moving"), "p-stale\n");
+    writeFile(path.join(staleMoving, "partial.bin"), "junk");
+    const userMoving = path.join(gamesDir, "UserOwned.moving");
+    writeFile(path.join(userMoving, "mine.txt"), "keep");
+
+    // Project 1: in-app project when free space is too low to duplicate -> registered in place.
+    const hugeWorkspace = path.join(dataDir, "projects", "p-huge", "workspace");
+    writeFile(path.join(hugeWorkspace, "index.html"), "<h1>Huge</h1>");
+    writeFile(path.join(hugeWorkspace, "canvas", "index.json"), JSON.stringify({ version: 1, boards: [] }));
+
+    // Project 2: simulates power loss right after rename before moved-over.json recorded `done`.
+    const resumedWorkspace = path.join(dataDir, "projects", "p-resumed", "workspace");
+    writeFile(path.join(resumedWorkspace, "index.html"), "<h1>Resumed</h1>");
+    const alreadyRenamed = path.join(gamesDir, "Resumed Game");
+    writeFile(path.join(alreadyRenamed, "index.html"), "<h1>Resumed</h1>");
+    writeFile(
+      path.join(dataDir, "moved-over.json"),
+      JSON.stringify({ version: 1, projects: {}, inProgress: { "p-resumed": alreadyRenamed } }),
+    );
+
+    const report = await moveOver({
+      omg: fakeOmg,
+      dataDirectory: dataDir,
+      piAgentDirectory: piDir,
+      home,
+      allowClone: false,
+      freeSpaceBytes: async () => 10 * 1024 * 1024, // below 512MB headroom
+      projects: [
+        { id: "p-huge", name: "Huge World", type: "web-game", workspacePath: hugeWorkspace },
+        { id: "p-resumed", name: "Resumed Game", type: "web-game", workspacePath: resumedWorkspace },
+      ],
+      upgradeCanvas: async () => {},
+      pluginSecrets: () => [{ plugin: "tripo", name: "apiKey", value: "sk-super-secret-value" }],
+    });
+
+    expect(existsSync(staleMoving)).toBe(false);
+    expect(existsSync(userMoving)).toBe(true);
+    // Low disk space: huge project registered at its original folder without copying into Games/Huge World.
+    expect(existsSync(path.join(gamesDir, "Huge World"))).toBe(false);
+    expect(report.projects).toContain(hugeWorkspace);
+    expect(report.keptInPlace).toEqual(["Huge World"]);
+    // Original legacy canvas/ stays untouched for an in-place project.
+    expect(existsSync(path.join(hugeWorkspace, "canvas", "index.json"))).toBe(true);
+    expect(existsSync(path.join(hugeWorkspace, ".ohmygame", "canvas", "index.json"))).toBe(true);
+    // Resumed project reused `Games/Resumed Game` without creating `Resumed Game 2`.
+    expect(report.projects).toContain(alreadyRenamed);
+    expect(existsSync(path.join(gamesDir, "Resumed Game 2"))).toBe(false);
+
+    // Lightweight Markdown migration guide was written and lists locations with zero secrets.
+    expect(report.guidePath).toBe(path.join(gamesDir, "OhMyGame-v5-migration-guide.md"));
+    const guideText = readFileSync(report.guidePath!, "utf8");
+    expect(guideText).toContain("has NOT been deleted");
+    expect(guideText).toContain(dataDir);
+    expect(guideText).toContain(hugeWorkspace);
+    expect(guideText).toContain("in place");
+    expect(guideText).toContain(alreadyRenamed);
+    expect(guideText).not.toContain("sk-super-secret-value");
+
+    // Standalone guide writer works offline too.
+    const manualGuide = path.join(root, "manual-guide.md");
+    const manual = await writeMigrationGuideMarkdown({
+      outputPath: manualGuide,
+      dataDirectory: dataDir,
+      piAgentDirectory: piDir,
+      targetProjectsFolder: gamesDir,
+      projects: [{ id: "p-huge", name: "Huge World", type: "web-game", workspacePath: hugeWorkspace }],
+    });
+    expect(manual).toEqual({ path: manualGuide, dataDirectory: dataDir, projects: 1 });
+    expect(readFileSync(manualGuide, "utf8")).toContain("How to Recover Manually");
   });
 });
 

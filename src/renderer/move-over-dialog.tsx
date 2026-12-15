@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import type { MoveOverBackupResult, MoveOverReport, MoveOverState, MoveOverUiPrefs } from "../shared/move-over.js";
-import { exportMoveOverBackup, moveOverData } from "./api.js";
+import type { MoveOverBackupResult, MoveOverGuideResult, MoveOverReport, MoveOverState, MoveOverUiPrefs } from "../shared/move-over.js";
+import { exportMoveOverBackup, exportMoveOverGuide, moveOverData } from "./api.js";
 import { readAppearance, readChatFont, readPalette } from "./appearance.js";
 import { BrandLogo } from "./brand-logo.js";
 import { readGeneralPreferences } from "./general-preferences.js";
@@ -64,6 +64,7 @@ export function MoveOverDialog() {
   const [uiLang, setUiLang] = useState<UiLanguage>(() => language);
   const [moving, setMoving] = useState<MovingState>();
   const [backup, setBackup] = useState<"exporting" | MoveOverBackupResult | { error: string }>();
+  const [guide, setGuide] = useState<"exporting" | MoveOverGuideResult | { error: string }>();
   const [tipIndex, setTipIndex] = useState(0);
 
   const autoStartedRef = useRef(false);
@@ -91,7 +92,7 @@ export function MoveOverDialog() {
           return;
         }
 
-        if (report.failed.length > 0 || report.archivePath) {
+        if (report.failed.length > 0 || report.archivePath || (report.keptInPlace && report.keptInPlace.length > 0)) {
           setMoving({ report, failed: report.failed });
           return;
         }
@@ -184,6 +185,20 @@ export function MoveOverDialog() {
     }
   };
 
+  const handleGuide = async () => {
+    if (guide === "exporting") return;
+    setGuide("exporting");
+    try {
+      const result = await exportMoveOverGuide();
+      setGuide(result);
+    } catch (cause) {
+      setGuide({ error: cause instanceof Error ? cause.message : String(cause) });
+    }
+  };
+
+  const openDataFolder = () => void moveOver.openDataFolder?.().catch(() => {});
+  const revealPath = (targetPath: string) => void moveOver.revealPath?.(targetPath).catch(() => {});
+
   const hasInstallFailure = state.status === "failed";
   const hasMigrationErrors = Boolean(migrationResult && migrationResult.failed.length > 0);
   const isReadyToOpen = Boolean(migrationResult && !hasMigrationErrors);
@@ -232,8 +247,10 @@ export function MoveOverDialog() {
         ? t("moveOver.titleReady")
         : t("moveOver.titleUpgrading");
 
-  const showBackup = !isBusy && !isUnsupported;
+  const showDataTools = !isBusy;
   const archivePath = migrationResult?.report?.archivePath;
+  const reportGuidePath = migrationResult?.report?.guidePath;
+  const keptInPlace = migrationResult?.report?.keptInPlace ?? [];
   const activeTip = TIP_KEYS[tipIndex]!;
 
   return (
@@ -296,6 +313,16 @@ export function MoveOverDialog() {
           </div>
         ) : null}
 
+        {keptInPlace.length > 0 ? (
+          <p className="move-over-footnote">
+            {t("moveOver.keptInPlaceNotice", { projects: keptInPlace.join(t("moveOver.summaryJoin")) })}
+          </p>
+        ) : null}
+
+        {(hasInstallFailure || hasMigrationErrors || isUnsupported) && !isBusy ? (
+          <p className="move-over-footnote">{t("moveOver.dataSafeHint")}</p>
+        ) : null}
+
         {!isBusy ? (
           <div className="move-over-actions">
             {isUnsupported ? (
@@ -327,13 +354,43 @@ export function MoveOverDialog() {
 
         {archivePath ? (
           <p className="move-over-footnote" title={archivePath}>
-            {t("moveOver.archiveFootnote")} <code>{shortPath(archivePath)}</code>
+            {t("moveOver.archiveFootnote")}{" "}
+            <button type="button" className="move-over-path-btn" onClick={() => revealPath(archivePath)}>
+              <code>{shortPath(archivePath)}</code>
+            </button>
           </p>
+        ) : null}
+
+        {reportGuidePath && !(guide && guide !== "exporting" && "path" in guide) ? (
+          <p className="move-over-footnote" title={reportGuidePath}>
+            {t("moveOver.guideFootnote")}{" "}
+            <button type="button" className="move-over-path-btn" onClick={() => revealPath(reportGuidePath)}>
+              <code>{shortPath(reportGuidePath)}</code>
+            </button>
+          </p>
+        ) : null}
+
+        {guide && guide !== "exporting" && "path" in guide ? (
+          <p className="move-over-footnote" data-tone="success" title={guide.path}>
+            {t("moveOver.guideSavedFootnote")}{" "}
+            <button type="button" className="move-over-path-btn" onClick={() => revealPath(guide.path)}>
+              <code>{shortPath(guide.path)}</code>
+            </button>
+          </p>
+        ) : null}
+
+        {guide && guide !== "exporting" && "error" in guide ? (
+          <div className="move-over-error">
+            <Alert tone="danger" title={t("moveOver.guideFailed", { message: guide.error })} />
+          </div>
         ) : null}
 
         {backup && backup !== "exporting" && "path" in backup ? (
           <p className="move-over-footnote" data-tone="success" title={backup.path}>
-            {t("moveOver.backupFootnote")} <code>{shortPath(backup.path)}</code>
+            {t("moveOver.backupFootnote")}{" "}
+            <button type="button" className="move-over-path-btn" onClick={() => revealPath(backup.path)}>
+              <code>{shortPath(backup.path)}</code>
+            </button>
           </p>
         ) : null}
 
@@ -350,29 +407,55 @@ export function MoveOverDialog() {
         </p>
       ) : null}
 
-      {!isUnsupported ? (
-        <footer className="move-over-footer">
-          {showBackup ? (
-            <>
-              <Button
-                variant="ghost"
-                size="sm"
-                disabled={backup === "exporting"}
-                icon={backup === "exporting" ? <Spinner size="sm" /> : undefined}
-                onClick={() => void handleBackup()}
-              >
-                {t(backup === "exporting" ? "moveOver.exportingBackup" : "moveOver.exportBackup")}
-              </Button>
+      <footer className="move-over-footer">
+        {showDataTools ? (
+          <>
+            <Button
+              variant="ghost"
+              size="sm"
+              disabled={guide === "exporting"}
+              icon={guide === "exporting" ? <Spinner size="sm" /> : undefined}
+              onClick={() => void handleGuide()}
+            >
+              {t(guide === "exporting" ? "moveOver.exportingGuide" : "moveOver.exportGuide")}
+            </Button>
+            {moveOver.openDataFolder ? (
+              <>
+                <span className="move-over-dot" aria-hidden="true">
+                  ·
+                </span>
+                <Button variant="ghost" size="sm" onClick={openDataFolder}>
+                  {t("moveOver.openDataFolder")}
+                </Button>
+              </>
+            ) : null}
+            <span className="move-over-dot" aria-hidden="true">
+              ·
+            </span>
+            <Button
+              variant="ghost"
+              size="sm"
+              disabled={backup === "exporting"}
+              icon={backup === "exporting" ? <Spinner size="sm" /> : undefined}
+              onClick={() => void handleBackup()}
+            >
+              {t(backup === "exporting" ? "moveOver.exportingBackup" : "moveOver.exportBackup")}
+            </Button>
+          </>
+        ) : null}
+        {!isUnsupported ? (
+          <>
+            {showDataTools ? (
               <span className="move-over-dot" aria-hidden="true">
                 ·
               </span>
-            </>
-          ) : null}
-          <Button variant="ghost" size="sm" onClick={website}>
-            {t("moveOver.manualDownload")}
-          </Button>
-        </footer>
-      ) : null}
+            ) : null}
+            <Button variant="ghost" size="sm" onClick={website}>
+              {t("moveOver.manualDownload")}
+            </Button>
+          </>
+        ) : null}
+      </footer>
     </div>
   );
 }

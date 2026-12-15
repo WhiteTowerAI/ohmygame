@@ -30,7 +30,7 @@ import { registerModelThumbnailRoutes } from "./model-thumbnail-routes.js";
 import { randomUUID } from "node:crypto";
 import { PassThrough } from "node:stream";
 import { createReadStream, existsSync } from "node:fs";
-import { lstat, mkdtemp, readdir, realpath, rm } from "node:fs/promises";
+import { lstat, mkdtemp, readdir, readFile, realpath, rm } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { OnboardingStore } from "./onboarding.js";
 import type { UpdateOnboardingRequest } from "../shared/onboarding.js";
@@ -97,7 +97,7 @@ import { AssetSearch } from "./asset-search.js";
 import { LIBRARY_UPLOAD_MAX_BYTES } from "../shared/media-files.js";
 import { registerProviderSettingsRoutes } from "./provider-settings-routes.js";
 import { CanvasError } from "./canvas-workspace.js";
-import { classifyLegacyPlugins, exportLegacyBackupZip, moveOver, resolveOmgBinary, type MoveOverInstalledPlugin } from "./move-over.js";
+import { classifyLegacyPlugins, exportLegacyBackupZip, moveOver, resolveOmgBinary, writeMigrationGuideMarkdown, type MoveOverInstalledPlugin } from "./move-over.js";
 import type { MoveOverUiPrefs } from "../shared/move-over.js";
 import { readProjectAssets } from "./project-assets.js";
 import { projectToolMedia } from "./canvas-assets.js";
@@ -3608,6 +3608,24 @@ export function createApp(options: AppOptions = {}) {
       return reply.code(500).send({ error: cause instanceof Error ? cause.message : String(cause) });
     }
   });
+  app.post("/move-over/guide", async (_request, reply) => {
+    try {
+      const { unmigratedPlugins } = classifyLegacyPlugins(await moveOverInstalledPlugins());
+      const doneState = await readMoveOverDone(dataDirectory);
+      return await writeMigrationGuideMarkdown({
+        outputPath: moveOverGuidePath(),
+        dataDirectory,
+        piAgentDirectory,
+        targetProjectsFolder: projects.location || path.join(homedir(), "Games"),
+        projects: projects.list(),
+        migrated: doneState.projects,
+        keptInPlace: doneState.keptInPlace,
+        unmigratedPlugins,
+      });
+    } catch (cause) {
+      return reply.code(500).send({ error: cause instanceof Error ? cause.message : String(cause) });
+    }
+  });
 
   app.get("/settings/web-search", async () => webSearchSettings.get());
 
@@ -6066,13 +6084,36 @@ function sanitizeMoveOverUiPrefs(raw: unknown): MoveOverUiPrefs | undefined {
 }
 
 function moveOverBackupPath(): string {
+  return moveOverExportPath("OhMyGame-v5-backup", ".zip");
+}
+
+function moveOverGuidePath(): string {
+  return moveOverExportPath("OhMyGame-v5-migration-guide", ".md");
+}
+
+function moveOverExportPath(prefix: string, ext: string): string {
   const home = homedir();
   const directory = [path.join(home, "Downloads"), path.join(home, "Games")].find((candidate) => existsSync(candidate)) ?? home;
   const now = new Date();
   const date = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")}`;
-  const stem = `OhMyGame-v5-backup-${date}`;
+  const stem = `${prefix}-${date}`;
   for (let index = 1; ; index++) {
-    const candidate = path.join(directory, index === 1 ? `${stem}.zip` : `${stem}-${index}.zip`);
+    const candidate = path.join(directory, index === 1 ? `${stem}${ext}` : `${stem}-${index}${ext}`);
     if (!existsSync(candidate) && !existsSync(`${candidate}.tmp`)) return candidate;
+  }
+}
+
+async function readMoveOverDone(directory: string): Promise<{ projects: Record<string, string>; keptInPlace: Set<string> }> {
+  try {
+    const raw = JSON.parse(await readFile(path.join(directory, "moved-over.json"), "utf8")) as {
+      projects?: Record<string, string>;
+      keptInPlace?: unknown;
+    };
+    return {
+      projects: raw?.projects && typeof raw.projects === "object" ? raw.projects : {},
+      keptInPlace: new Set(Array.isArray(raw?.keptInPlace) ? raw.keptInPlace.filter((id): id is string => typeof id === "string") : []),
+    };
+  } catch {
+    return { projects: {}, keptInPlace: new Set() };
   }
 }

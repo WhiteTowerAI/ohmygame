@@ -31,10 +31,21 @@ export interface MoveOverReport {
   mcpServers: string[];
   proxy: boolean;
   archivePath?: string;
+  /** Lightweight Markdown inventory listing original and migrated paths (no secrets). */
+  guidePath?: string;
+  /** Projects registered in place at their legacy folder because disk space was too low to copy. */
+  keptInPlace?: string[];
   /** Agent setup targets deferred until after the macOS staged bundle swap. */
   pendingSetup?: string[];
   /** What didn't come, with why (all secrets redacted). */
   failed: string[];
+}
+
+/** Result of exporting a lightweight Markdown guide with data directory and project locations. */
+export interface MoveOverGuideResult {
+  path: string;
+  dataDirectory: string;
+  projects: number;
 }
 
 /** Result of exporting a manual ZIP backup of legacy chats, plugin projects and unmigrated plugins. */

@@ -93,7 +93,7 @@ import {
 import type { AccountRuntimeId, AccountProfileIds, AgentAccountProfile, AgentAccountProfileStatus, AgentRuntimeId, AgentRuntimeLoginResponse, AgentRuntimeStatus, AnswerApprovalRequest, ApprovalDecision, UpdateAgentAccountProfileRequest, UpdateAgentRuntimeRequest } from "../shared/agent-runtimes.js";
 import type { AudioModelCatalog, AudioVoicePage } from "../shared/audio.js";
 import type { DesktopUpdateState } from "../shared/desktop-update.js";
-import type { MoveOverBackupResult, MoveOverReport, MoveOverState, MoveOverUiPrefs } from "../shared/move-over.js";
+import type { MoveOverBackupResult, MoveOverGuideResult, MoveOverReport, MoveOverState, MoveOverUiPrefs } from "../shared/move-over.js";
 import type { WorkspaceGitChanges, WorkspaceGitFileView } from "../shared/workspace-git.js";
 import type { ExampleSummary } from "../shared/examples.js";
 import type { PlaytestWatchState } from "../shared/playtest.js";
@@ -140,6 +140,11 @@ export function moveOverData(options?: { omgPath?: string; uiPrefs?: MoveOverUiP
 /** beta.5.15: exports a standalone ZIP backup of legacy chats, plugin projects and unmigrated plugins. */
 export function exportMoveOverBackup(): Promise<MoveOverBackupResult> {
   return request("/move-over/backup", { method: "POST" });
+}
+
+/** beta.5.15: writes a lightweight Markdown guide listing original data locations and all project paths. */
+export function exportMoveOverGuide(): Promise<MoveOverGuideResult> {
+  return request("/move-over/guide", { method: "POST" });
 }
 
 export function testNetworkConnection(settings: NetworkSettings): Promise<NetworkConnectionTest> {
@@ -263,6 +268,8 @@ declare global {
         state: () => Promise<MoveOverState>;
         install: () => Promise<void>;
         open: (setupAgents?: string[]) => Promise<void>;
+        openDataFolder?: () => Promise<void>;
+        revealPath?: (targetPath: string) => Promise<void>;
         onState: (listener: (state: MoveOverState) => void) => () => void;
       };
       auth: {

@@ -145,6 +145,22 @@
   color: var(--color-text-secondary);
 }
 
+.move-over-path-btn {
+  display: inline;
+  padding: 0;
+  border: none;
+  background: transparent;
+  font: inherit;
+  color: inherit;
+  cursor: pointer;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.move-over-path-btn:hover {
+  color: var(--color-text);
+}
+
 .move-over-error {
   width: 100%;
   text-align: left;
@@ -182,6 +198,7 @@
 
 .move-over-footer {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: center;
   gap: 6px;

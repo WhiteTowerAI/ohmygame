@@ -1,8 +1,8 @@
 import { ElectronBrowserDriver } from "./browser-driver.js";
 import { randomBytes } from "node:crypto";
 import { execFile } from "node:child_process";
-import { createReadStream, mkdirSync, readFileSync } from "node:fs";
-import { rmdir } from "node:fs/promises";
+import { createReadStream, existsSync, mkdirSync, readFileSync } from "node:fs";
+import { mkdir, rmdir } from "node:fs/promises";
 import { Readable } from "node:stream";
 import { createRequire } from "node:module";
 import path from "node:path";
@@ -915,6 +915,25 @@ handle("ohmygame:move-over-install", (event) => {
 handle("ohmygame:move-over-open", (event, setupAgents?: string[]) => {
   if (!mainWindow || event.sender !== mainWindow.webContents) throw new Error("Invalid move-over source");
   return moveOver.open(Array.isArray(setupAgents) ? setupAgents : undefined);
+});
+handle("ohmygame:move-over-open-data", async (event) => {
+  if (!mainWindow || event.sender !== mainWindow.webContents) throw new Error("Invalid move-over source");
+  const dataDirectory = process.env.OHMYGAME_DATA_DIR ?? path.join(app.getPath("userData"), "data");
+  await mkdir(dataDirectory, { recursive: true });
+  const error = await shell.openPath(dataDirectory);
+  if (error) throw new Error(error);
+});
+handle("ohmygame:move-over-reveal-path", (event, targetPath: unknown) => {
+  if (!mainWindow || event.sender !== mainWindow.webContents) throw new Error("Invalid move-over source");
+  if (typeof targetPath !== "string" || !targetPath.trim()) throw new Error("Invalid path");
+  const resolved = path.resolve(targetPath);
+  if (!existsSync(resolved)) throw new Error("Path does not exist");
+  const base = path.basename(resolved);
+  const allowedName =
+    /^OhMyGame-v5-(?:migration-guide(?:-\d{4}-\d{2}-\d{2}(?:-\d+)?)?\.md|backup-\d{4}-\d{2}-\d{2}(?:-\d+)?\.zip)$/.test(base) ||
+    base === "OhMyGame-v5-archive";
+  if (!allowedName) throw new Error("Unsupported move-over path");
+  shell.showItemInFolder(resolved);
 });
 // Settings → General: the main window says when an agent is working and the person wants no sleep.
 let keepAwakeBlocker: number | undefined;

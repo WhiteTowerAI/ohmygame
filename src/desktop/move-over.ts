@@ -1,7 +1,7 @@
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { accessSync, constants, createReadStream, createWriteStream, existsSync } from "node:fs";
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, rm, statfs, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import * as electron from "electron";
@@ -29,6 +29,8 @@ export interface MoveOverDesktopOptions {
   quit?: () => void;
   pid?: number;
   execPath?: string;
+  /** Optional test hook overriding free disk space (in bytes) for a directory. */
+  freeSpaceBytes?: (directory: string) => Promise<number | undefined>;
 }
 
 /**
@@ -122,16 +124,36 @@ export function legacyWindowsUninstaller(
 }
 
 /**
- * Detached PowerShell for Windows: waits for this app to exit, then runs its uninstaller silently. NSIS shortcuts named
- * OhMyGame now open the new app (its installer wrote the same names), so `--keep-shortcuts` leaves them in place.
+ * Detached PowerShell for Windows: waits for this app and all helper/daemon processes in its folder to exit, copies
+ * the uninstaller to %TEMP% (so it runs synchronously and can remove its own folder), and runs it silently with
+ * `--keep-shortcuts --updated /KEEP_APP_DATA` so Beta 6 shortcuts and legacy app data stay intact.
  */
 export function windowsUninstallCommand(pid: number, uninstaller: string): string[] {
-  const quoted = `'${uninstaller.replace(/'/g, "''")}'`;
+  const dir = path.dirname(uninstaller);
+  const quotedUninstaller = `'${uninstaller.replace(/'/g, "''")}'`;
+  const quotedDir = `'${dir.replace(/'/g, "''")}'`;
   const script = [
     "$ErrorActionPreference = 'SilentlyContinue'",
     `Wait-Process -Id ${pid} -Timeout 60`,
     `if (Get-Process -Id ${pid}) { exit 1 }`,
-    `Start-Process -FilePath ${quoted} -ArgumentList '/S','/currentuser','--keep-shortcuts' -Wait`,
+    `$dir = ${quotedDir}`,
+    "$prefix = $dir.TrimEnd('\\') + '\\'",
+    "for ($i = 0; $i -lt 30; $i++) {",
+    "  $alive = Get-CimInstance Win32_Process | Where-Object { $_.ExecutablePath -and $_.ExecutablePath.StartsWith($prefix, 'OrdinalIgnoreCase') }",
+    "  if (-not $alive) { break }",
+    "  Start-Sleep -Seconds 1",
+    "}",
+    "Start-Sleep -Milliseconds 500",
+    `$tmp = Join-Path $env:TEMP ("omg-v5-uninstaller-" + $PID + ".exe")`,
+    `Copy-Item -LiteralPath ${quotedUninstaller} -Destination $tmp -Force`,
+    "$exe = if (Test-Path -LiteralPath $tmp) { $tmp } else { " + quotedUninstaller + " }",
+    "$args = \"/S /KEEP_APP_DATA /currentuser --keep-shortcuts --updated _?=$dir\"",
+    "for ($attempt = 0; $attempt -lt 3; $attempt++) {",
+    "  $proc = Start-Process -FilePath $exe -ArgumentList $args -PassThru -Wait",
+    "  if ($proc -and $proc.ExitCode -eq 0) { break }",
+    "  Start-Sleep -Seconds 2",
+    "}",
+    "if (Test-Path -LiteralPath $tmp) { Remove-Item -LiteralPath $tmp -Force }",
   ].join("\n");
   return ["-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-EncodedCommand", Buffer.from(script, "utf16le").toString("base64")];
 }
@@ -229,6 +251,7 @@ export class MoveOver {
   readonly #quit: () => void;
   readonly #pid: number;
   readonly #execPath: string;
+  readonly #freeSpaceBytes: (directory: string) => Promise<number | undefined>;
 
   constructor(
     private readonly home = os.homedir(),
@@ -247,6 +270,7 @@ export class MoveOver {
     this.#quit = options.quit ?? (() => electron.app.quit());
     this.#pid = options.pid ?? process.pid;
     this.#execPath = options.execPath ?? process.execPath;
+    this.#freeSpaceBytes = options.freeSpaceBytes ?? defaultFreeSpaceBytes;
 
     if (!this.#supported()) {
       this.#state = { status: "unsupported" };
@@ -285,6 +309,8 @@ export class MoveOver {
   async install(): Promise<void> {
     if (this.#state.status === "installing" || this.#state.status === "unsupported") return;
     try {
+      await this.#cleanupStaleStaging();
+      await this.#ensureDiskSpace(MIN_INSTALL_FREE_BYTES);
       if (this.platform === "win32") await this.#installWindows();
       else await this.#installMac();
     } catch (cause) {
@@ -429,14 +455,20 @@ export class MoveOver {
         const artifactName = artifactNameFor(version);
         artifactPath = path.join(workDir, artifactName);
         await rm(artifactPath, { force: true });
-        await downloadToFile(this.#fetcher, `${base}/${artifactName}`, artifactPath, (receivedBytes, totalBytes) => {
-          this.#set({
-            status: "installing",
-            phase: "downloading",
-            receivedBytes,
-            ...(totalBytes !== undefined ? { totalBytes } : {}),
-          });
-        });
+        await downloadToFile(
+          this.#fetcher,
+          `${base}/${artifactName}`,
+          artifactPath,
+          (receivedBytes, totalBytes) => {
+            this.#set({
+              status: "installing",
+              phase: "downloading",
+              receivedBytes,
+              ...(totalBytes !== undefined ? { totalBytes } : {}),
+            });
+          },
+          (totalBytes) => this.#ensureDiskSpace(Math.max(Math.ceil(totalBytes * 2.5), MIN_INSTALL_FREE_BYTES)),
+        );
 
         const shaUrl = `${base}/${artifactName}.sha256`;
         const shaRes = await this.#fetcher(shaUrl);
@@ -453,10 +485,33 @@ export class MoveOver {
         return { version, artifactPath };
       } catch (cause) {
         if (artifactPath) await rm(artifactPath, { force: true }).catch(() => {});
+        if (cause instanceof InsufficientDiskSpaceError) throw cause;
         lastError = cause;
       }
     }
     throw lastError ?? new Error("No download mirrors configured.");
+  }
+
+  async #cleanupStaleStaging(): Promise<void> {
+    if (!existsSync(this.#stagingBase)) return;
+    const entries = await readdir(this.#stagingBase, { withFileTypes: true }).catch(() => []);
+    for (const entry of entries) {
+      if (!entry.isDirectory() || !entry.name.startsWith("ohmygame-upgrade-")) continue;
+      const candidate = path.join(this.#stagingBase, entry.name);
+      if (this.#staged && candidate === this.#staged.dir) continue;
+      await rm(candidate, { recursive: true, force: true }).catch(() => {});
+    }
+  }
+
+  async #ensureDiskSpace(requiredBytes: number): Promise<void> {
+    const freeBytes = await this.#freeSpaceBytes(this.#stagingBase);
+    if (freeBytes !== undefined && freeBytes < requiredBytes) {
+      const needMb = Math.ceil(requiredBytes / (1024 * 1024));
+      const freeMb = Math.floor(freeBytes / (1024 * 1024));
+      throw new InsufficientDiskSpaceError(
+        `Not enough free disk space to download the update (${freeMb} MB available, need at least ${needMb} MB). Free some space and retry, or download manually — your existing data is untouched.`,
+      );
+    }
   }
 
   #detected(): InstalledBeta6 | undefined {
@@ -485,7 +540,9 @@ const defaultFetcher: typeof fetch = (input, init) => {
 };
 
 function defaultSpawnDetached(command: string, args: string[]): void {
-  const child = spawn(command, args, { detached: true, stdio: "ignore", windowsHide: true });
+  const env = { ...process.env };
+  delete env.OMG_DOWNLOAD_URL;
+  const child = spawn(command, args, { detached: true, stdio: "ignore", windowsHide: true, env });
   child.unref();
 }
 
@@ -498,16 +555,40 @@ function parseSha256(text: string): string | undefined {
   return token && /^[0-9a-f]{64}$/.test(token) ? token : undefined;
 }
 
+const MIN_INSTALL_FREE_BYTES = 400 * 1024 * 1024;
+
+class InsufficientDiskSpaceError extends Error {}
+
+async function defaultFreeSpaceBytes(directory: string): Promise<number | undefined> {
+  let probe = path.resolve(directory);
+  while (!existsSync(probe)) {
+    const parent = path.dirname(probe);
+    if (parent === probe) break;
+    probe = parent;
+  }
+  try {
+    const info = await statfs(probe);
+    const bytes = Number(info.bavail) * Number(info.bsize);
+    return Number.isFinite(bytes) && bytes >= 0 ? bytes : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 async function downloadToFile(
   fetcher: typeof fetch,
   url: string,
   destPath: string,
   onProgress?: (receivedBytes: number, totalBytes?: number) => void,
+  onTotalBytes?: (totalBytes: number) => Promise<void>,
 ): Promise<void> {
   const response = await fetcher(url);
   if (!response.ok) throw new Error(`HTTP ${response.status} fetching ${url}`);
   const headerLength = Number(response.headers.get("content-length"));
   const totalBytes = Number.isFinite(headerLength) && headerLength > 0 ? headerLength : undefined;
+  if (totalBytes !== undefined && onTotalBytes) {
+    await onTotalBytes(totalBytes);
+  }
   if (response.body) {
     const output = createWriteStream(destPath);
     let writeError: Error | undefined;
