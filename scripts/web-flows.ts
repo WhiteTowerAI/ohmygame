@@ -3843,8 +3843,10 @@ try {
     await page.waitForSelector('[role=switch][aria-label="Report OhMyGame as the client"][aria-checked=true]');
     await page.click(".settings-detail-head button[aria-label='Agents']");
     await page.waitForURL(/\/settings\/agents$/);
-    // My instructions: saved as chat.instructions, which every agent gets.
-    const mine = page.locator(".settings-group[aria-label='My instructions']");
+    // Agent instructions: opens its own page and saves as chat.instructions, which every agent gets.
+    await page.locator(".settings-row:has-text('Agent instructions')").click();
+    await page.waitForURL(/\/settings\/agents\/instructions$/);
+    const mine = page.locator(".settings-group[aria-label='Agent instructions']");
     await mine.locator("textarea").fill("Reply in haiku.");
     await mine.locator("text=15 / 4000 characters").waitFor();
     await mine.locator("button:has-text('Save')").click();

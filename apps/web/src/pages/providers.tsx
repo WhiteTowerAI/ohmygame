@@ -593,6 +593,7 @@ function CodexImageRow({ on, onChange }: { on: boolean; onChange: (on: boolean) 
       </div>
       <div className="settings-row-control">
         <Switch checked={on} label={t("settings.codexImageSwitch")} onChange={onChange} />
+        <span className="settings-row-chevron-spacer" aria-hidden="true" />
       </div>
     </div>
   );
