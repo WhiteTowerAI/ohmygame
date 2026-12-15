@@ -1591,6 +1591,8 @@ function nodeDisplayName(node: CanvasNode, data?: CanvasBoardData): string {
     return (tableId && data?.tables?.[tableId]?.title) || t("canvas.kind.table");
   }
   if (node.type === "text") return t("canvas.kind.text");
-  const tone = node.type === "image" || node.type === "video" || node.type === "audio" ? node.type : "model";
+  const assetPath = typeof node.data.assetId === "string" ? data?.assets[node.data.assetId]?.path : undefined;
+  const kind = mediaKind(node, assetPath);
+  const tone = kind === "image" || kind === "video" || kind === "audio" ? kind : "model";
   return t(`canvas.kind.${tone}`);
 }
