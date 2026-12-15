@@ -754,7 +754,8 @@ describe("Windows legacy uninstall", () => {
     expect(spawnDetached).toHaveBeenCalledTimes(2);
     expect(spawnDetached.mock.calls[0]).toEqual([nsisApp, []]);
     const [command, args] = spawnDetached.mock.calls[1] as [string, string[]];
-    expect(command).toBe("powershell.exe");
+    expect(command).toBe("cmd.exe");
+    expect(args.slice(0, 6)).toEqual(["/d", "/c", "start", '""', "/b", "powershell.exe"]);
     const script = Buffer.from(args.at(-1)!, "base64").toString("utf16le");
     expect(script).toContain("Wait-Process -Id 4242");
     expect(script).toContain("Win32_Process");

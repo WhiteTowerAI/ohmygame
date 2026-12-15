@@ -129,6 +129,8 @@ export function legacyWindowsUninstaller(
  * uninstaller from %TEMP% (`_?=` makes it wait and lets it remove the folder) silently. NSIS shortcuts named OhMyGame
  * now open the new app (its installer wrote the same names), so `--keep-shortcuts` leaves them; the data folder stays
  * (deleteAppDataOnUninstall is off). What it does goes to %TEMP%\ohmygame-v5-uninstall.log.
+ * Arguments for cmd.exe: a PowerShell started `detached` gets no console and exits at once without running anything,
+ * and one started attached doesn't outlive this app; `start /b` from a detached cmd does both (tried on windows-latest).
  */
 export function windowsUninstallCommand(pid: number, uninstaller: string): string[] {
   const quote = (text: string) => `'${text.replace(/'/g, "''")}'`;
@@ -159,7 +161,8 @@ export function windowsUninstallCommand(pid: number, uninstaller: string): strin
     "Remove-Item -LiteralPath $copy -Force -ErrorAction SilentlyContinue",
     "Stop-Transcript | Out-Null",
   ].join("\n");
-  return ["-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-EncodedCommand", Buffer.from(script, "utf16le").toString("base64")];
+  const encoded = Buffer.from(script, "utf16le").toString("base64");
+  return ["/d", "/c", "start", '""', "/b", "powershell.exe", "-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-EncodedCommand", encoded];
 }
 
 /**
@@ -361,7 +364,7 @@ export class MoveOver {
         const uninstaller = legacyWindowsUninstaller(this.#execPath, detected, this.home, this.env);
         // In main.log: what a person who still sees the old app in Installed apps is asked for.
         console.info(uninstaller ? `move-over: uninstalling ${uninstaller} once this app quits` : `move-over: no per-user uninstaller beside ${this.#execPath}; the old app stays installed`);
-        if (uninstaller) this.#spawnDetached("powershell.exe", windowsUninstallCommand(this.#pid, uninstaller));
+        if (uninstaller) this.#spawnDetached("cmd.exe", windowsUninstallCommand(this.#pid, uninstaller));
       } else {
         this.#spawnDetached("/usr/bin/open", ["-n", detected.appPath]);
       }
