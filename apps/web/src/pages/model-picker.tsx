@@ -8,11 +8,12 @@ import { createPortal } from "react-dom";
 import type { EngineClient } from "@omg/client";
 import type { ChatModel, ChatModelSpeed } from "@omg/protocol";
 import { navigate } from "../app.tsx";
+import { BrandLogo } from "../brand/brand-logo.tsx";
 import { onNewEvents } from "../engine.ts";
 import { t } from "../i18n.ts";
 import { isComposing } from "../keys.ts";
 import { Bolt, BoltBold, Check, ChevronDown, ChevronLeft, ChevronRight, Plug, Search, Settings } from "../icons.ts";
-import { PROVIDER_ICONS } from "../providers/icons.ts";
+import { AGGREGATOR_PROVIDERS, modelIconProvider, PROVIDER_ICONS } from "../providers/icons.ts";
 import { Button, IconButton, SegmentedControl } from "../ui/index.ts";
 import { keepChoice } from "../choices.ts";
 
@@ -90,9 +91,17 @@ export function validSpeed(model: Pick<ChatModel, "speeds" | "defaultSpeed"> | u
   return model.speeds?.some((tier) => tier.id === speed) ? speed : undefined;
 }
 
-/** A group's logo, or its first letter for one without. */
-export function ProviderMark({ provider, name, size = 14 }: { provider?: string; name?: string; size?: number }) {
-  const icon = provider ? PROVIDER_ICONS[provider] : undefined;
+/** A provider's or model's logo, or its first letter for one without. */
+export function ProviderMark({ provider, model, name, size = 14 }: { provider?: string; model?: string; name?: string; size?: number }) {
+  const key = provider ? modelIconProvider(provider, model) : undefined;
+  if (key === "ohmygame") {
+    return (
+      <span className="provider-mark is-color" style={{ width: size, height: size }} aria-hidden="true">
+        <BrandLogo size={size} />
+      </span>
+    );
+  }
+  const icon = key ? PROVIDER_ICONS[key] : undefined;
   if (icon) return <img className={`provider-mark is-${icon.tone}`} src={icon.src} width={size} height={size} alt="" aria-hidden="true" />;
   const initial = (name ?? provider ?? "").trim().charAt(0).toUpperCase();
   return initial ? (
@@ -323,6 +332,7 @@ export function ModelPicker({
           })
           .slice(0, RECENT_ROWS)
       : [];
+  const multiGroup = new Set(all.map((model) => model.group)).size > 1;
   const groups = grouped(open && listing ? (query.trim() ? filterModels(all, query) : groupFilter ? all.filter((model) => model.group === groupFilter) : all) : []);
   const listed = groups.flatMap((group) => group.models);
   const tabs = open && listing ? grouped(all) : [];
@@ -542,7 +552,7 @@ export function ModelPicker({
         disabled={disabled}
         onClick={toggle}
       >
-        {value ? <ProviderMark provider={value.group} name={value.groupName} /> : null}
+        {value ? <ProviderMark provider={value.group} model={value.id} name={value.groupName} /> : null}
         <span className="model-selector-name" title={value?.title}>{value?.title ?? unavailable}</span>
         {levelText ? <span className="model-selector-reasoning-value">{levelText}</span> : null}
         {activeSpeed ? <BoltBold className={`model-selector-fast${isUltraSpeed(activeSpeed.id) ? " is-ultra" : ""}`} aria-hidden="true" size="sm" /> : null}
@@ -633,6 +643,7 @@ export function ModelPicker({
                             return row(
                               index,
                               <>
+                                {AGGREGATOR_PROVIDERS.has(group.group) ? <ProviderMark provider={group.group} model={model.id} name={group.groupName} /> : null}
                                 <span className="model-picker-item-name">{model.title}</span>
                                 {repeated ? <span className="model-picker-item-source">{model.id}</span> : null}
                                 {selected ? <Check className="model-picker-check" aria-hidden="true" size="sm" /> : null}
@@ -691,18 +702,20 @@ export function ModelPicker({
                   {canSelect ? (
                     <div className="model-picker-list" ref={list} id={`${menuId}-rows`} role="listbox" aria-label={t("models.title")}>
                       {recentRows.length ? <div className="model-picker-heading">{t("modelSelector.recent")}</div> : null}
-                      {recentRows.map((recent, index) =>
-                        row(
+                      {recentRows.map((recent, index) => {
+                        const showSource = multiGroup && modelIconProvider(recent.model.group, recent.model.id) !== recent.model.group;
+                        return row(
                           index,
                           <>
-                            <ProviderMark provider={recent.model.group} name={recent.model.groupName} />
+                            <ProviderMark provider={recent.model.group} model={recent.model.id} name={recent.model.groupName} />
                             <span className="model-picker-item-name">{recent.model.title}</span>
+                            {showSource ? <span className="model-picker-item-source">{recent.model.groupName}</span> : null}
                             {recent.speedTier ? <BoltBold className={`model-selector-fast${isUltraSpeed(recent.speedTier.id) ? " is-ultra" : ""}`} size="xs" aria-label={speedLabel(recent.speedTier)} /> : null}
                             {recent.effort ? <span className="model-picker-item-level">{effortLabel(recent.effort)}</span> : null}
                           </>,
-                          { title: recent.model.id },
-                        ),
-                      )}
+                          { title: `${recent.model.groupName} · ${recent.model.id}` },
+                        );
+                      })}
                       {row(
                         recentRows.length,
                         <>
