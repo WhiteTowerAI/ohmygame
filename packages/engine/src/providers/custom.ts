@@ -54,6 +54,8 @@ export interface CustomProvider {
   url: string;
   api: CustomApi;
   models: string[];
+  /** Subset of `models` discovered from `/models`; delisted entries are pruned on `--refresh`, while other models stay manual. */
+  discoveredModels?: string[];
   /** Optional per-model capability overrides synced into Pi's models.json. */
   modelConfigs?: Record<string, CustomModelConfig>;
 }
@@ -114,6 +116,22 @@ export function cleanModelConfig(raw: unknown, api?: CustomApi): CustomModelConf
   const maxTokens = positiveInt(value.maxTokens, 1, 2_000_000);
   if (maxTokens !== undefined && (contextWindow === undefined || maxTokens <= contextWindow)) out.maxTokens = maxTokens;
   return Object.keys(out).length ? out : undefined;
+}
+
+/** Keeps only unique discovered model ids that belong to `models`; returns undefined when empty. */
+export function pruneDiscoveredModels(models: readonly string[], discovered?: readonly string[]): string[] | undefined {
+  if (!Array.isArray(discovered) || !discovered.length) return undefined;
+  const allowed = new Set(models);
+  const kept: string[] = [];
+  const seen = new Set<string>();
+  for (const raw of discovered) {
+    if (typeof raw !== "string") continue;
+    const id = raw.trim();
+    if (!id || !allowed.has(id) || seen.has(id)) continue;
+    seen.add(id);
+    kept.push(id);
+  }
+  return kept.length ? kept : undefined;
 }
 
 /** Keeps only non-empty model configs belonging to `models` (and clears all for image providers). */
@@ -417,8 +435,18 @@ const loadState = (home: string): Stored<ProvidersState> =>
     const disabled = Array.isArray(value.disabled) ? value.disabled.filter((item): item is string => typeof item === "string" && item.length > 0) : [];
     const hiddenModels = Array.isArray(value.hiddenModels) ? value.hiddenModels.filter((item): item is string => typeof item === "string" && item.length > 0) : [];
     const custom = (value.custom as CustomProvider[]).map((provider) => {
-      const modelConfigs = pruneModelConfigs(provider.models ?? [], provider.api, provider.modelConfigs);
-      return { id: provider.id, name: provider.name, url: provider.url, api: provider.api, models: provider.models, ...(modelConfigs ? { modelConfigs } : {}) };
+      const models = Array.isArray(provider.models) ? provider.models : [];
+      const discoveredModels = pruneDiscoveredModels(models, provider.discoveredModels);
+      const modelConfigs = pruneModelConfigs(models, provider.api, provider.modelConfigs);
+      return {
+        id: provider.id,
+        name: provider.name,
+        url: provider.url,
+        api: provider.api,
+        models,
+        ...(discoveredModels ? { discoveredModels } : {}),
+        ...(modelConfigs ? { modelConfigs } : {}),
+      };
     });
     return { custom, urls, extraModels, disabled, hiddenModels };
   });
@@ -450,8 +478,17 @@ export function saveProvidersState(
   const providers = { ...models.providers } as Record<string, Record<string, unknown>>;
   for (const id of options.dropped ?? []) delete providers[id];
   const cleanedCustom = state.custom.map((provider) => {
+    const discoveredModels = pruneDiscoveredModels(provider.models, provider.discoveredModels);
     const modelConfigs = pruneModelConfigs(provider.models, provider.api, provider.modelConfigs);
-    return { id: provider.id, name: provider.name, url: provider.url, api: provider.api, models: provider.models, ...(modelConfigs ? { modelConfigs } : {}) };
+    return {
+      id: provider.id,
+      name: provider.name,
+      url: provider.url,
+      api: provider.api,
+      models: provider.models,
+      ...(discoveredModels ? { discoveredModels } : {}),
+      ...(modelConfigs ? { modelConfigs } : {}),
+    };
   });
   for (const provider of cleanedCustom) {
     delete providers[provider.id];
@@ -592,7 +629,7 @@ export async function discoverModels(
   api: CustomApi,
   key: string | undefined,
   signal: AbortSignal,
-): Promise<{ models: string[]; modelConfigs: Record<string, CustomModelConfig> }> {
+): Promise<{ models: string[]; modelConfigs: Record<string, CustomModelConfig>; truncated: boolean }> {
   const base = url.replace(/\/+$/, "");
   const headers: Record<string, string> =
     api === "anthropic-messages"
@@ -606,23 +643,27 @@ export async function discoverModels(
           : {};
   const response = await netFetch(`${base}/models`, { headers, signal: AbortSignal.any([signal, AbortSignal.timeout(15_000)]) });
   if (!response.ok) throw new Error(`HTTP ${response.status}`);
-  const body = (await response.json()) as { data?: Record<string, unknown>[]; models?: Record<string, unknown>[] };
+  const body = (await response.json()) as { data?: Record<string, unknown>[]; models?: Record<string, unknown>[]; has_more?: unknown; nextPageToken?: unknown };
   const items = api === "google-generative-ai" && Array.isArray(body.models) ? body.models : Array.isArray(body.data) ? body.data : [];
   const models: string[] = [];
   const seen = new Set<string>();
   const configEntries: [string, CustomModelConfig][] = [];
+  let truncated = body.has_more === true || (typeof body.nextPageToken === "string" && body.nextPageToken.length > 0);
   for (const item of items) {
     if (!item || typeof item !== "object") continue;
     const rawId = api === "google-generative-ai" && Array.isArray(body.models) ? (typeof item.name === "string" ? item.name.replace(/^models\//, "") : undefined) : item.id;
     if (typeof rawId !== "string" || !rawId || seen.has(rawId)) continue;
+    if (models.length >= 500) {
+      truncated = true;
+      break;
+    }
     seen.add(rawId);
     models.push(rawId);
     const meta = extractModelConfig(item, api);
     if (meta) configEntries.push([rawId, meta]);
-    if (models.length >= 500) break;
   }
   if (!models.length) throw new Error("it lists none");
-  return { models, modelConfigs: Object.fromEntries(configEntries) };
+  return { models, modelConfigs: Object.fromEntries(configEntries), truncated };
 }
 
 /** The sizes OpenAI-compatible Images APIs take for each shape. */
