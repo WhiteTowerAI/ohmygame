@@ -691,6 +691,11 @@ export function Plugins({ selected }: { selected?: string }) {
                             <span className="plugin-mark-quiet">{t("plugins.disabled")}</span>
                           ) : null}
                         </span>
+                        {plugin.description ? (
+                          <span className="installed-plugin-meta">
+                            <span className="discover-row-text">{wordsIn(plugin.description)}</span>
+                          </span>
+                        ) : null}
                       </span>
                     </button>
                     {local && plugin.update ? (
