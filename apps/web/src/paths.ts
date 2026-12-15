@@ -1,6 +1,6 @@
 // Files the engine names by full path, in a project the page knows by its root. On Windows those are written with `\`.
 
-const windowsPath = (path: string): boolean => /^[a-z]:[\\/]|^\\\\/i.test(path);
+export const windowsPath = (path: string): boolean => /^[a-z]:[\\/]|^\\\\/i.test(path);
 const lastSeparator = (path: string): number => windowsPath(path) ? Math.max(path.lastIndexOf("/"), path.lastIndexOf("\\")) : path.lastIndexOf("/");
 
 export const pathName = (path: string): string => path.slice(lastSeparator(path) + 1);

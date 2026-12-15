@@ -13,7 +13,8 @@ import { useProjectMenu } from "./project-menu.tsx";
 import { Alert, Button, Checkbox, ContextMenu, Dialog, DropdownMenu, Empty, Field, IconButton, Input, Loading, SearchInput, SegmentedControl, Select, Tooltip, useToast } from "../ui/index.ts";
 import { openNewGame } from "./new-game.tsx";
 import { filesInEntry, filesInPicked } from "../pick.ts";
-import { pathName, pathParent, slugOf, within } from "../paths.ts";
+import { pathName, pathParent, slugOf, windowsPath, within } from "../paths.ts";
+import { forgetProject } from "../preferences.ts";
 import { type PickedFile, zipFiles } from "../zip.ts";
 import { Generating } from "./parts.tsx";
 
@@ -300,6 +301,7 @@ function useProjectsSelection(visible: Project[]) {
     for (const [index, project] of targets.entries()) {
       try {
         await engine.run("project_forget", { folder: project.root, ...(withTrash && !project.missing ? { trash: true } : {}) }, { yes: true });
+        forgetProject(project.name);
       } catch {
         failed.push(project);
       }
@@ -324,7 +326,7 @@ function useProjectsSelection(visible: Project[]) {
   });
 
   const allShown = chosen.length === visible.length && visible.length > 0;
-  const exportableCount = chosen.filter((project) => !project.missing).length;
+  const presentChosen = chosen.filter((project) => !project.missing);
   const bar = selecting ? (
     <div className="projects-selection-bar" role="toolbar" aria-label={t("projects.selectionActions")}>
       <span className="projects-selection-count" aria-live="polite">
@@ -338,7 +340,7 @@ function useProjectsSelection(visible: Project[]) {
         </Button>
       )}
       <span className="projects-selection-divider" aria-hidden="true" />
-      <Button size="sm" icon={work?.kind === "export" ? <Spinner size="sm" /> : <Download size="sm" />} disabled={!!work || !exportableCount} onClick={() => void exportChosen()}>
+      <Button size="sm" icon={work?.kind === "export" ? <Spinner size="sm" /> : <Download size="sm" />} disabled={!!work || !presentChosen.length} onClick={() => void exportChosen()}>
         {t("projects.exportSelected")}
       </Button>
       <Button
@@ -359,8 +361,7 @@ function useProjectsSelection(visible: Project[]) {
     </div>
   ) : null;
 
-  const presentChosen = chosen.filter((project) => !project.missing);
-  const recycleBin = presentChosen.some((project) => /^[A-Za-z]:[\\/]/.test(project.root)) || /Win/.test(navigator.platform);
+  const recycleBin = presentChosen.some((project) => windowsPath(project.root));
   const closeConfirmRemove = () => {
     setConfirmRemove(false);
     setTrashChosen(false);

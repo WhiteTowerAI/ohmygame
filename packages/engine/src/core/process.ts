@@ -605,6 +605,11 @@ const TRASH_TIMEOUT_MS = 15_000;
  * `trash-put` on Linux.
  */
 export async function trashFolder(folder: string): Promise<void> {
+  const errorDetail = (cause: unknown) =>
+    (cause as { stderr?: string }).stderr?.trim() || (cause instanceof Error ? cause.message : String(cause));
+  const trashFailed = (detail: string, bin = "Trash") =>
+    new EngineError("unavailable", `Could not move ${path.basename(folder)} to the ${bin} (${detail}). Remove it from the list only, or delete the folder manually.`);
+
   if (process.platform === "darwin") {
     try {
       if (runnable("/usr/bin/trash")) {
@@ -618,8 +623,7 @@ export async function trashFolder(folder: string): Promise<void> {
       }
       return;
     } catch (cause) {
-      const detail = (cause as { stderr?: string }).stderr?.trim() || (cause instanceof Error ? cause.message : String(cause));
-      throw new EngineError("unavailable", `Could not move ${path.basename(folder)} to the Trash (${detail}). Remove it from the list only, or delete the folder manually.`);
+      throw trashFailed(errorDetail(cause));
     }
   }
   if (process.platform === "win32") {
@@ -635,34 +639,32 @@ export async function trashFolder(folder: string): Promise<void> {
         });
         return;
       } catch (cause) {
-        const detail = (cause as { stderr?: string }).stderr?.trim() || (cause instanceof Error ? cause.message : String(cause));
+        const detail = errorDetail(cause);
         const busy = /used by another process|being used|EBUSY|EPERM|EACCES|IOException/i.test(detail);
-        if (!busy || tries >= 15) {
-          throw new EngineError("unavailable", `Could not move ${path.basename(folder)} to the Recycle Bin (${detail}). Remove it from the list only, or delete the folder manually.`);
-        }
+        if (!busy || tries >= 15) throw trashFailed(detail, "Recycle Bin");
         await new Promise((resolve) => setTimeout(resolve, 150));
       }
     }
   }
-  const tool: [string, string[]] | undefined = onPath("gio")
-    ? [onPath("gio")!, ["trash", folder]]
-    : onPath("kioclient5")
-      ? [onPath("kioclient5")!, ["move", folder, "trash:/"]]
-      : onPath("trash-put")
-        ? [onPath("trash-put")!, [folder]]
-        : undefined;
-  if (!tool) {
-    throw new EngineError(
-      "unavailable",
-      "No system trash command (gio, kioclient5, or trash-put) is available on this computer. Remove the project from the list only, or delete the folder manually.",
-    );
+  const candidates: readonly [string, readonly string[]][] = [
+    ["gio", ["trash", folder]],
+    ["kioclient5", ["move", folder, "trash:/"]],
+    ["trash-put", [folder]],
+  ];
+  for (const [command, args] of candidates) {
+    const resolved = onPath(command);
+    if (!resolved) continue;
+    try {
+      await execFileAsync(resolved, [...args], { encoding: "utf8", timeout: TRASH_TIMEOUT_MS });
+      return;
+    } catch (cause) {
+      throw trashFailed(errorDetail(cause));
+    }
   }
-  try {
-    await execFileAsync(tool[0], tool[1], { encoding: "utf8", timeout: TRASH_TIMEOUT_MS });
-  } catch (cause) {
-    const detail = (cause as { stderr?: string }).stderr?.trim() || (cause instanceof Error ? cause.message : String(cause));
-    throw new EngineError("unavailable", `Could not move ${path.basename(folder)} to the Trash (${detail}). Remove it from the list only, or delete the folder manually.`);
-  }
+  throw new EngineError(
+    "unavailable",
+    "No system trash command (gio, kioclient5, or trash-put) is available on this computer. Remove the project from the list only, or delete the folder manually.",
+  );
 }
 
 export interface Ran {
