@@ -73,16 +73,21 @@ const DEFAULT_FILTERS: Filters = { search: "", sort: "latest", period: "all" };
 /** The cloud's limit on a comment (COMMUNITY_COMMENT_MAX_LENGTH); the count shows from 100 before it. */
 const COMMENT_MAX = 500;
 const RELATED_GAMES_LIMIT = 10;
+/** Initial bounded fetch size for the Community feed; expands to the full list only when needed (scrolling past it or filtering/sorting). */
+const COMMUNITY_INITIAL_LIMIT = 50;
 /** How old a cached community read may get before mount or returning to the window silently reloads it. */
 const REFRESH_AFTER_MS = 5 * 60_000;
 const PAGE_BATCH = 24;
 /** When each kept community key was last fetched, and any in-flight request for it, so remounts and concurrent callers reuse it. */
 const keptAt = new Map<string, number>();
 const inFlight = new Map<string, Promise<unknown>>();
+/** Community keys whose full list has already been loaded (either all games fit under the initial limit, or expanded on demand). */
+const fullCommunityKeys = new Set<string>();
 
 /** Marks cached community reads stale so the next visit reloads fresh data from the cloud. */
 export function invalidateCommunityCache(): void {
   keptAt.clear();
+  fullCommunityKeys.clear();
 }
 
 const count = (value: number) => new Intl.NumberFormat(language(), { notation: "compact", maximumFractionDigits: 1 }).format(value);
@@ -231,8 +236,20 @@ export function Community() {
   const user = useUser();
   const [attempt, setAttempt] = useState(0);
   const key = account === undefined ? undefined : `community:${account}`;
-  const { value: games, loading, failed, update } = useKeptRead<Game[]>(key, async () => ((await engine.run("community", {})).data as { games: Game[] }).games, attempt);
   const [filters, setFilters] = useState(lastFilters);
+  const needsFull = filters.sort !== "latest" || filters.period !== "all" || filters.search.trim().length > 0;
+  const { value: games, loading, failed, update } = useKeptRead<Game[]>(
+    key,
+    async () => {
+      const fetchAll = Boolean(needsFull || (key && fullCommunityKeys.has(key)));
+      const list = (
+        (await engine.run("community", { ...(fetchAll ? {} : { limit: COMMUNITY_INITIAL_LIMIT }), ...(attempt > 0 ? { refresh: true } : {}) })).data as { games: Game[] }
+      ).games;
+      if (key && (fetchAll || list.length < COMMUNITY_INITIAL_LIMIT)) fullCommunityKeys.add(key);
+      return list;
+    },
+    attempt,
+  );
   const section = useRef<HTMLElement>(null);
   useEffect(() => {
     lastFilters = filters;
@@ -242,6 +259,7 @@ export function Community() {
     const refreshIfStale = () => {
       const fetchedAt = key ? keptAt.get(key) : undefined;
       if (document.visibilityState === "visible" && !loading && fetchedAt !== undefined && Date.now() - fetchedAt > REFRESH_AFTER_MS) {
+        if (key) fullCommunityKeys.delete(key);
         setAttempt((value) => value + 1);
       }
     };
@@ -263,6 +281,36 @@ export function Community() {
   };
   const shown = games ? filtered(games, filters) : [];
   const page = useListPage(shown.length, "community-games");
+  // When the initial bounded batch was full (50 games) and the user scrolls to its end or filters/sorts, expand to the full list once.
+  const expandFull = Boolean(key && games && !loading && games.length >= COMMUNITY_INITIAL_LIMIT && !fullCommunityKeys.has(key) && (needsFull || page.limit >= games.length));
+  useEffect(() => {
+    if (!expandFull || !key) return;
+    let live = true;
+    const fullKey = `${key}:full`;
+    let request = inFlight.get(fullKey) as Promise<Game[]> | undefined;
+    if (!request) {
+      const started = engine
+        .run("community", {})
+        .then((result) => (result.data as { games: Game[] }).games)
+        .finally(() => {
+          if (inFlight.get(fullKey) === started) inFlight.delete(fullKey);
+        });
+      inFlight.set(fullKey, started);
+      request = started;
+    }
+    request.then(
+      (list) => {
+        fullCommunityKeys.add(key);
+        keptAt.set(key, Date.now());
+        if (live) update(() => list);
+        else keep(key, list);
+      },
+      () => {},
+    );
+    return () => {
+      live = false;
+    };
+  }, [expandFull, key]);
 
   return (
     <PageFrame active="community">
