@@ -98,21 +98,28 @@ export function useAnchoredPosition(
   return style;
 }
 
+/** Lets nested portaled popovers (such as a Select inside a Popover) stay inside their parent's dismiss boundary. */
+const OverlayNesting = createContext<((node: HTMLElement) => () => void) | null>(null);
+
 /** Closes on a press outside `refs` or on Escape; `refs[0]` is the anchor, which gets focus back from inside. */
 function useDismiss(
   open: boolean,
   onClose: () => void,
   refs: RefObject<HTMLElement | null>[],
+  descendants?: RefObject<Set<HTMLElement>>,
 ) {
   useEffect(() => {
     if (!open) return;
     const onPointer = (event: PointerEvent) => {
-      if (refs.some((ref) => ref.current?.contains(event.target as Node)))
-        return;
+      const target = event.target as Node;
+      if (refs.some((ref) => ref.current?.contains(target))) return;
+      if (descendants && [...descendants.current].some((node) => node.contains(target))) return;
       onClose();
     };
     const onKey = (event: KeyboardEvent) => {
       if (event.key === "Escape") {
+        // Let the innermost open nested popover handle Escape first.
+        if (descendants && descendants.current.size > 0) return;
         event.stopPropagation();
         const focused = refs.some((ref) => ref.current?.contains(document.activeElement));
         onClose();
@@ -125,7 +132,7 @@ function useDismiss(
       document.removeEventListener("pointerdown", onPointer, true);
       document.removeEventListener("keydown", onKey, true);
     };
-  }, [open, onClose, refs]);
+  }, [open, onClose, refs, descendants]);
 }
 
 // ---------- Popover ----------
@@ -151,25 +158,44 @@ export function Popover({
   children: ReactNode;
 }) {
   const panel = useRef<HTMLDivElement>(null);
+  const descendants = useRef(new Set<HTMLElement>());
+  const registerWithParent = useContext(OverlayNesting);
+  const registerChild = useCallback(
+    (node: HTMLElement) => {
+      descendants.current.add(node);
+      const unregisterParent = registerWithParent?.(node);
+      return () => {
+        descendants.current.delete(node);
+        unregisterParent?.();
+      };
+    },
+    [registerWithParent],
+  );
+  useLayoutEffect(() => {
+    if (!open || !registerWithParent || !panel.current) return;
+    return registerWithParent(panel.current);
+  }, [open, registerWithParent]);
   const style = useAnchoredPosition(open, anchor, panel, placement);
   const refs = useRef([anchor, panel]).current;
-  useDismiss(open, onClose, refs);
+  useDismiss(open, onClose, refs, descendants);
   if (!open) return null;
   return createPortal(
-    <div
-      ref={panel}
-      className={`ui-popover ${className}`}
-      role="dialog"
-      aria-label={label}
-      style={{
-        ...style,
-        ...(matchWidth && anchor.current
-          ? { minWidth: anchor.current.offsetWidth }
-          : {}),
-      }}
-    >
-      {children}
-    </div>,
+    <OverlayNesting.Provider value={registerChild}>
+      <div
+        ref={panel}
+        className={`ui-popover ${className}`}
+        role="dialog"
+        aria-label={label}
+        style={{
+          ...style,
+          ...(matchWidth && anchor.current
+            ? { minWidth: anchor.current.offsetWidth }
+            : {}),
+        }}
+      >
+        {children}
+      </div>
+    </OverlayNesting.Provider>,
     document.body,
   );
 }

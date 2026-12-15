@@ -2,7 +2,7 @@
 // (on a card), rename, duplicate, open its folder (on this computer; elsewhere, copy its path), export, its icon, the
 // models it generates with, its file history, and remove it from the list. Renaming updates `title` in ohmygame.json
 // without moving the folder; removing asks first, keeping the folder by default with an opt-in option to move it to the OS Trash.
-import { type ReactNode, useEffect, useRef, useState } from "react";
+import { type ReactNode, useCallback, useEffect, useRef, useState } from "react";
 import { navigate } from "../app.tsx";
 import { engine, isLocal, onNewEvents, type Project, projectClient, projectDisplayName } from "../engine.ts";
 import { copyText } from "../clipboard.ts";
@@ -10,7 +10,7 @@ import { t } from "../i18n.ts";
 import { isComposing } from "../keys.ts";
 import { pathName, pathParent, windowsPath } from "../paths.ts";
 import { forgetProject } from "../preferences.ts";
-import { Ban, ChevronDown, ChevronUp, Copy, Download, Duplicate, FolderOpen, History, Image, Pin, Play, Plug, SettingsMinimal, Trash2 } from "../icons.ts";
+import { Ban, ChevronDown, ChevronUp, Copy, Download, Duplicate, FolderOpen, History, Image, Pin, Play, Plug, SettingsMinimal, SlidersHorizontal, Trash2 } from "../icons.ts";
 import { isProjectPinned, toggleProjectPin, usePinnedProjects } from "../project-list.tsx";
 import { FileHistoryDialog } from "./file-history.tsx";
 import { intoProject, MediaPicker } from "./media-picker.tsx";
@@ -18,7 +18,7 @@ import { useProjectPluginsPanel } from "./project-plugins-dialog.tsx";
 import { useProjectSkillsPanel } from "./project-skills-dialog.tsx";
 import { ProjectCover, projectPath, refreshProjects, SYMBOL_ICONS } from "../shell.tsx";
 import { PROJECT_SYMBOLS, PROJECT_TONES, projectSymbol, UNTITLED_PROJECT } from "@omg/protocol";
-import { Alert, Button, Checkbox, Dialog, Input, type MenuEntry, Select, Tabs, useToast } from "../ui/index.ts";
+import { Alert, Button, Checkbox, Dialog, IconButton, Input, Loading, type MenuEntry, Popover, Select, Tabs, useToast } from "../ui/index.ts";
 import { ProviderMark } from "./model-picker.tsx";
 import { Group, Row } from "./settings.tsx";
 
@@ -573,6 +573,11 @@ function ProjectModelsPanel({ project }: { project: Project }) {
   return (
     <>
       {failed ? <Alert tone="danger" title={failed} /> : null}
+      {!lists && !failed ? (
+        <div className="project-models-loading">
+          <Loading />
+        </div>
+      ) : null}
       {shown && !shown.length ? <p className="settings-meta">{t("projectMenu.modelsNone")}</p> : null}
       {shown?.length ? (
         <div className="project-models">
@@ -604,6 +609,51 @@ function ProjectModelsPanel({ project }: { project: Project }) {
           </Group>
         </div>
       ) : null}
+    </>
+  );
+}
+
+/** Canvas header shortcut for choosing this project's default media models without leaving the board. */
+export function CanvasModelsButton({ project }: { project: Project }) {
+  const [open, setOpen] = useState(false);
+  const anchor = useRef<HTMLButtonElement>(null);
+  const close = useCallback(() => setOpen(false), []);
+  return (
+    <>
+      <IconButton
+        ref={anchor}
+        size="sm"
+        label={t("projectMenu.models")}
+        className={open ? "is-active" : undefined}
+        aria-expanded={open}
+        aria-haspopup="dialog"
+        onClick={() => setOpen((now) => !now)}
+      >
+        <SlidersHorizontal size="md" />
+      </IconButton>
+      <Popover
+        open={open}
+        onClose={close}
+        anchor={anchor}
+        placement="bottom-end"
+        label={t("projectMenu.models")}
+        className="canvas-models-popover"
+      >
+        <div className="canvas-models-head">
+          <span>{t("projectMenu.models")}</span>
+          <Button
+            size="sm"
+            variant="ghost"
+            onClick={() => {
+              setOpen(false);
+              navigate("/settings/providers");
+            }}
+          >
+            {t("settings.nav.providers")}
+          </Button>
+        </div>
+        <ProjectModelsPanel project={project} />
+      </Popover>
     </>
   );
 }

@@ -4809,7 +4809,8 @@ button.skills-open-row:hover::before,
 .scroll-on-hover {
   scrollbar-color: transparent transparent;
 }
-.scroll-on-hover:hover {
+.scroll-on-hover:hover,
+.agent-pane:hover > .agent-body.scroll-on-hover {
   scrollbar-color: var(--scrollbar-thumb) transparent;
 }
 *::-webkit-scrollbar {
@@ -6301,6 +6302,7 @@ button {
   min-height: 0;
   overflow-x: hidden;
   overflow-y: auto;
+  scroll-padding-bottom: calc(var(--chat-input-height, 0px) + 24px);
   scrollbar-gutter: stable;
   scrollbar-width: thin;
 }
@@ -6544,7 +6546,7 @@ button {
 .timeline {
   position: relative;
   flex: 1 0 auto;
-  padding: 18px var(--chat-inset) 24px;
+  padding: 18px var(--chat-inset) calc(var(--chat-input-height, 0px) + 24px);
 }
 /*  styles/timeline.css  */
 .user-input {
@@ -8334,10 +8336,16 @@ summary.work-summary:hover {
 }
 /*  styles/composer.css  */
 .chat-input {
-  position: relative;
+  position: absolute;
+  right: var(--chat-scrollbar-gutter, 8px);
+  bottom: 0;
+  left: 0;
   z-index: 5;
-  flex: 0 0 auto;
   background: var(--color-surface);
+  pointer-events: none;
+}
+.chat-input > :not(.composer) {
+  pointer-events: auto;
 }
 .chat-input::before {
   content: "";
@@ -8351,6 +8359,10 @@ summary.work-summary:hover {
   flex: 0 0 auto;
   padding: 8px var(--chat-inset) 16px;
   background: var(--color-surface);
+  pointer-events: none;
+}
+.composer > * {
+  pointer-events: auto;
 }
 .composer-notice {
   display: flex;
@@ -9360,7 +9372,7 @@ summary.work-summary:hover {
   }
 
   .timeline {
-    padding-bottom: 12px;
+    padding-bottom: calc(var(--chat-input-height, 0px) + 12px);
   }
 
   .composer {
