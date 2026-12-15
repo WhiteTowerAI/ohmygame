@@ -978,11 +978,13 @@ describe("working on a plugin", () => {
     const manifest = JSON.parse(readFileSync(manifestFile, "utf8"));
     const lamp = { en: "Lamp Maker", "zh-CN": "做灯" };
     const about = { en: "Makes lamps", "zh-CN": "做灯的插件" };
+    const overview = { en: "Builds warm paper lanterns and exports meshes.", "zh-CN": "制作纸灯笼并导出网格。" };
+    const homepage = "https://lamps.example.test/docs";
     const pages = [{ ...manifest.pages[0], title: { en: "Lamps", "zh-CN": "灯" } }];
-    writeFileSync(manifestFile, JSON.stringify({ ...manifest, displayName: lamp, description: about, pages, try: ["Light the hall", { en: "Dim it", "zh-CN": "调暗" }] }));
+    writeFileSync(manifestFile, JSON.stringify({ ...manifest, displayName: lamp, description: about, about: overview, homepage, pages, try: ["Light the hall", { en: "Dim it", "zh-CN": "调暗" }] }));
     await client(root).run("plugin_dev", { folder: "plugin" }, { yes: true });
     const plugins = ((await client(home).run("plugin_list", {})).data as { plugins: { name: string; dev?: true; try?: unknown }[] }).plugins;
-    expect(plugins.find((plugin) => plugin.name === "lamp-maker")).toMatchObject({ dev: true, displayName: lamp, description: about, pages: [{ title: pages[0].title }], try: ["Light the hall", { en: "Dim it", "zh-CN": "调暗" }] });
+    expect(plugins.find((plugin) => plugin.name === "lamp-maker")).toMatchObject({ dev: true, displayName: lamp, description: about, about: overview, homepage, pages: [{ title: pages[0].title }], try: ["Light the hall", { en: "Dim it", "zh-CN": "调暗" }] });
 
     // Renaming the project folder relocates the dev-linked plugin symlink synchronously; editing manifest.name hot-migrates the linked plugin name and its plugin-data.
     mkdirSync(path.join(home, "plugin-data", "lamp-maker"), { recursive: true });
@@ -1025,7 +1027,17 @@ describe("working on a plugin", () => {
     writeFileSync(entriesFile, readFileSync(entriesFile, "utf8").replace("Hello, ", "Warm light, "));
     await until(async () => (await client(home).run("lantern_maker_hello", { name: "Ada" })).text === "Warm light, Ada!");
 
-    for (const [wrong, said] of [[{ try: ["a", "b", "c", "d"] }, '"try" must list up to 3 requests'], [{ try: [{ "zh-CN": "只有中文" }] }, '"try" must list up to 3 requests'], [{ try: "Light it" }, '"try" must list up to 3 requests'], [{ description: { "zh-CN": "只有中文" } }, '"description"'], [{ displayName: { en: "" } }, '"displayName"']] as const) {
+    for (const [wrong, said] of [
+      [{ try: ["a", "b", "c", "d"] }, '"try" must list up to 3 requests'],
+      [{ try: [{ "zh-CN": "只有中文" }] }, '"try" must list up to 3 requests'],
+      [{ try: "Light it" }, '"try" must list up to 3 requests'],
+      [{ description: { "zh-CN": "只有中文" } }, '"description"'],
+      [{ displayName: { en: "" } }, '"displayName"'],
+      [{ about: { "zh-CN": "只有中文" } }, '"about"'],
+      [{ about: "x".repeat(1501) }, '"about"'],
+      [{ homepage: "http://insecure.example.test" }, '"homepage"'],
+      [{ homepage: "javascript:alert(1)" }, '"homepage"'],
+    ] as const) {
       writeFileSync(manifestFile, JSON.stringify({ ...manifest, name: "lantern-maker", ...wrong }));
       await expect(client(renamed).run("plugin_check", { folder: "plugin" })).rejects.toThrow(said);
     }
@@ -1195,6 +1207,38 @@ describe("the plugin index", () => {
     expect((await client().run("plugin_update", {}, { yes: true })).text).toContain("Updated tint 0.1.0 → 0.2.0");
     expect((await client().run("tint_hello", {})).text).toBe("Hello from ada/tint 0.2.0");
     expect(JSON.parse(readFileSync(path.join(home, "plugins.json"), "utf8")).plugins.tint).toMatchObject({ source: "market:ada/tint", version: "0.2.0" });
+
+    // Optional rich index metadata (about, homepage, try, pages, templates, skills, agents) passes through sanitized; unsafe URLs are stripped.
+    index.add(
+      "ada/rich",
+      "0.1.0",
+      "Rich plugin",
+      {
+        about: { en: "Longer overview.", "zh-CN": "更详细的介绍。" },
+        homepage: "https://rich.example.test/docs",
+        try: ["Try rich"],
+        pages: [{ id: "panel", place: "project", title: "Rich" }],
+        templates: [{ name: "rich/start", title: "Starter" }],
+        skills: ["rich-skill"],
+        agents: ["rich-agent"],
+      },
+      "ada/rich-plugin",
+    );
+    index.add("ada/badurl", "0.1.0", "Unsafe url", { homepage: "javascript:alert(1)", about: { "zh-CN": "缺英文" } }, "ada/badurl-plugin");
+    const richMarket = (await client().run("plugin_market", { refresh: true })).data as { plugins: Record<string, unknown>[] };
+    expect(richMarket.plugins.find((plugin) => plugin.id === "ada/rich")).toMatchObject({
+      about: { en: "Longer overview.", "zh-CN": "更详细的介绍。" },
+      homepage: "https://rich.example.test/docs",
+      try: ["Try rich"],
+      pages: [{ id: "panel", place: "project", title: "Rich" }],
+      templates: [{ name: "rich/start", title: "Starter" }],
+      skills: ["rich-skill"],
+      agents: ["rich-agent"],
+    });
+    const badUrlPlugin = richMarket.plugins.find((plugin) => plugin.id === "ada/badurl");
+    expect(badUrlPlugin).toBeDefined();
+    expect(badUrlPlugin).not.toHaveProperty("homepage");
+    expect(badUrlPlugin).not.toHaveProperty("about");
   });
 
   test("an installed OhMyGame lists and installs only plugins made for it or older; from source, any", async () => {

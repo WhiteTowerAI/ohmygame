@@ -1156,6 +1156,7 @@ const zhCN: typeof en = {
     marketSaved: "正在显示已缓存的插件索引",
     marketSavedHint: "暂时无法访问插件索引，目前显示自带插件和上次缓存的列表。",
     networkSettings: "网络设置",
+    homepage: "主页",
     stars: "星标",
     disabled: "已停用",
     disabledNotice: "这个插件已停用。它的文件、密钥和数据都保留着，随时可以重新启用。",

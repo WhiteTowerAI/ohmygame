@@ -11,7 +11,7 @@ import { EngineError } from "../core/errors.ts";
 import { netFetch } from "../core/network.ts";
 import { writeStoredAsync } from "../core/stored.ts";
 import { newer } from "../update/module.ts";
-import { APP_VERSION, ICON_TYPES, MAX_ICON_BYTES, type Secret, tooNew, type Words, words } from "./manifest.ts";
+import { APP_VERSION, httpsUrl, ICON_TYPES, MAX_ABOUT, MAX_ICON_BYTES, MAX_TRIES, PAGE_PLACES, PLUGIN_NAME, type Secret, tooNew, type Words, words } from "./manifest.ts";
 
 export const TOPIC = "ohmygame-plugin";
 export const MAX_ARCHIVE_BYTES = 50 * 1024 * 1024;
@@ -47,12 +47,19 @@ export interface IndexedPlugin {
   name: string;
   displayName?: Words;
   description: Words;
+  about?: Words;
+  homepage?: string;
   categories?: string[];
   /** Its icon, beside the index: `assets/<sha256>.<ext>`; once read, a data: URL of it. */
   icon?: string;
   secrets?: Record<string, Secret>;
   uses?: string[];
   programs?: string[];
+  pages?: { id: string; place: (typeof PAGE_PLACES)[number]; title?: Words }[];
+  templates?: { name: string; title: Words }[];
+  skills?: string[];
+  agents?: string[];
+  try?: Words[];
   code?: boolean;
   /** The oldest OhMyGame it runs on, from its manifest. */
   minAppVersion?: string;
@@ -144,8 +151,35 @@ function trusted(raw: unknown, appRelease: string | undefined): PluginIndex {
     if (!signed(release) || tooNew(plugin, appRelease)) continue;
     const kept = newest.get(plugin.id);
     if (kept && !newer(version.version, kept.version)) continue;
+    const { about: rawAbout, homepage: rawHomepage, try: rawTry, pages: rawPages, templates: rawTemplates, skills: rawSkills, agents: rawAgents, ...base } = plugin;
+    const about = words(rawAbout, MAX_ABOUT);
+    const homepage = httpsUrl(rawHomepage);
+    const tries = Array.isArray(rawTry) ? rawTry.slice(0, MAX_TRIES).map((each) => words(each, 200)).filter((each): each is Words => Boolean(each)) : [];
+    const pages = Array.isArray(rawPages)
+      ? rawPages.flatMap((page) => {
+          if (!page || typeof page !== "object" || typeof page.id !== "string" || !PLUGIN_NAME.test(page.id) || !PAGE_PLACES.includes(page.place)) return [];
+          const title = page.title === undefined ? undefined : words(page.title, 40);
+          return [{ id: page.id, place: page.place, ...(title ? { title } : {}) }];
+        })
+      : [];
+    const templates = Array.isArray(rawTemplates)
+      ? rawTemplates.flatMap((template) => {
+          if (!template || typeof template !== "object" || typeof template.name !== "string" || !template.name.trim()) return [];
+          const title = words(template.title, 60);
+          return title ? [{ name: template.name.trim(), title }] : [];
+        })
+      : [];
+    const skills = Array.isArray(rawSkills) ? rawSkills.filter((skill): skill is string => typeof skill === "string" && Boolean(skill.trim())) : [];
+    const agents = Array.isArray(rawAgents) ? rawAgents.filter((agent): agent is string => typeof agent === "string" && Boolean(agent.trim())) : [];
     newest.set(plugin.id, {
-      ...plugin,
+      ...base,
+      ...(about ? { about } : {}),
+      ...(homepage ? { homepage } : {}),
+      ...(tries.length ? { try: tries } : {}),
+      ...(pages.length ? { pages } : {}),
+      ...(templates.length ? { templates } : {}),
+      ...(skills.length ? { skills } : {}),
+      ...(agents.length ? { agents } : {}),
       version: version.version,
       repository: version.repository,
       release,

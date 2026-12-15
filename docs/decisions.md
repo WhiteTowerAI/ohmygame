@@ -288,7 +288,7 @@ Some models accept reference pictures but cannot use a mask. The OpenAI plugin d
 
 ### Human-facing plugin text lives inline in the manifest by locale; CLI and agents always see English (2026-12-09)
 
-Manifest names, descriptions, secret/program `about` strings, page titles, template metadata, and `try` prompts accept `{"en": …, "zh-CN": …}` (`en` required)—keeping translations light and copied directly into the marketplace index for pre-install display without separate locale files. The web UI switches live with UI language, while engine output and agent tools use `en` (`--json` preserves the full map). Official plugins include `zh-CN`. See [omg-plugin.json](plugins.md#omg-pluginjson).
+Manifest names, descriptions, optional long `about` overviews, secret/program `about` strings, page titles, template metadata, and `try` prompts accept `{"en": …, "zh-CN": …}` (`en` required)—keeping translations light and copied directly into the marketplace index for pre-install display without separate locale files, alongside an optional `https://` `homepage` link instead of embedding a full `README.md` viewer. The web UI switches live with UI language, while engine output and agent tools use `en` (`--json` preserves the full map). Official plugins include `zh-CN`. See [omg-plugin.json](plugins.md#omg-pluginjson).
 
 ### Project panels can read project files without an extra manifest permission (2026-12-09)
 
