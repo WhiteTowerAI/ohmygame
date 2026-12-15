@@ -98,14 +98,14 @@
       const POLL_MS = 5000;
 
       const escape = (value) => String(value).replace(/[&<>"']/g, (char) => `&#${char.charCodeAt(0)};`);
-      const state = { status: undefined, preview: undefined, logs: undefined, projects: undefined, refreshError: "", actionError: "", busy: "", note: "" };
+      const state = { status: undefined, preview: undefined, logs: undefined, projects: undefined, refreshError: "", actionError: "", busy: "" };
 
-      async function refresh() {
+      async function refresh(status) {
         try {
-          state.status = (await omg.call("taptap_maker_status")).data;
+          state.status = status ?? (await omg.call("taptap_maker_status")).data;
           state.refreshError = "";
           if (state.status.connection === "ready" && state.status.project) state.preview = (await omg.call("taptap_maker_preview", { action: "status" })).data;
-          else if (state.status.connection === "ready" && !state.projects) state.projects = (await omg.call("taptap_maker_projects")).data.projects;
+          else if (state.status.connection === "ready" && !state.status.resumeId && !state.projects) state.projects = (await omg.call("taptap_maker_projects")).data.projects;
         } catch (cause) {
           state.refreshError = cause.message;
         }
@@ -113,23 +113,23 @@
       }
 
       /** Runs a button's entry, showing it busy, then checks again. */
-      async function act(key, entry, input, note = "") {
+      async function act(key, entry, input) {
         if (key === "create") state.name = input.name;
         if (key === "connect") state.selected = input.project;
         state.busy = key;
-        state.note = note;
+        let status;
         draw();
         try {
           const result = await omg.call(entry, input);
           state.actionError = "";
+          if (result.data?.connection) status = result.data;
           if (entry === "taptap_maker_preview") state.preview = result.data;
           if (input?.action === "logs") state.logs = result.data.logs ?? "";
         } catch (cause) {
           state.actionError = cause.message;
         }
         state.busy = "";
-        state.note = "";
-        if (entry !== "taptap_maker_preview") await refresh();
+        if (entry !== "taptap_maker_preview") await refresh(status);
         else draw();
       }
 

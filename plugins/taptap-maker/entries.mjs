@@ -7,9 +7,9 @@
 // Maker's output can hold tokens (a Git address with one, the account's): none of it is shown, only what it reports
 // as JSON on success, and our own words on failure. Rewritten from OhMyGame's plugin (ohmygame-plugins,
 // plugins/taptap-maker), which runs the same CLI the same way.
-import { createHash } from "node:crypto";
-import { existsSync } from "node:fs";
-import { appendFile, lstat, mkdir, readFile, realpath, rename, rm, stat, writeFile } from "node:fs/promises";
+import { createHash, randomUUID } from "node:crypto";
+import { constants, existsSync } from "node:fs";
+import { appendFile, copyFile, lstat, mkdir, readFile, realpath, rename, rm, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { gunzipSync } from "node:zlib";
 
@@ -18,7 +18,6 @@ const MAKER_TARBALL = `https://registry.npmjs.org/@taptap/maker/-/maker-${MAKER_
 /** The registry's `dist.integrity` for that version. */
 export const MAKER_INTEGRITY = "sha512-T91tiu63hKFeQBCk75Weaef1KHrtQLqVeWDvZF4C3q74+9fOV1t9wcrCE+5HuQNnlEUDeYTrYRxNzYa1Co+uNw==";
 const LUA_CHECKS = ["maker-lua-lsp==0.22.2", "watchdog==4.0.2"];
-/** What Next keeps in a project, which Maker's builds (it commits what Git doesn't ignore) must leave out. */
 // A market plugin runs independently of the engine. Only this exact new-project file is ours to move.
 const LOCAL_RULES = [".tmp/", "node_modules/", "dist/", ".DS_Store", ".env", ".env.*", "!.env.example"];
 const DEFAULT_IGNORE = [".ohmygame/*", "!.ohmygame/canvas/", "!.ohmygame/media/", "!.ohmygame/assets.json", ...LOCAL_RULES, ""].join("\n");
@@ -205,7 +204,8 @@ async function initialization(host) {
   const key = createHash("sha256").update(await realpath(host.project)).digest("hex");
   const file = path.join(host.data, "initializations", `${key}.json`);
   try {
-    return { file, state: JSON.parse(await readFile(file, "utf8")) };
+    const state = JSON.parse(await readFile(file, "utf8"));
+    return { file, state: state.completed ? undefined : state };
   } catch (cause) {
     if (cause.code === "ENOENT") return { file };
     throw cause;
@@ -286,88 +286,117 @@ const projectList = (value) => {
   return value.map((item) => ({ id: String(item.id), name: String(item.name ?? item.id) }));
 };
 
-// Maker refuses even an identical untracked file at a checkout path. Journal the default before
-// removing it. Never follow a symlink, replace a checkout's file, or replace an edit made during init.
-const initializing = new Set();
-
-async function restoreIgnore(file) {
+async function ignoreInfo(file) {
   try {
-    await writeFile(file, DEFAULT_IGNORE, { flag: "wx" });
+    return await lstat(file);
+  } catch (cause) {
+    if (cause.code !== "ENOENT") throw cause;
+  }
+}
+
+// Keep the original on the same volume until Maker supplies its own file. Only an outstanding
+// move needs recovery. A user's later deletion must never trigger a new write from status.
+async function restoreIgnore(file, backup) {
+  const info = await ignoreInfo(backup);
+  if (!info) return;
+  if (!info.isFile() || (await readFile(backup, "utf8")) !== DEFAULT_IGNORE)
+    throw new Error(`The saved .gitignore changed. Review ${path.basename(backup)} before continuing.`);
+  try {
+    await copyFile(backup, file, constants.COPYFILE_EXCL);
   } catch (cause) {
     if (cause.code !== "EEXIST") throw cause;
   }
+  await rm(backup);
 }
 
-async function defaultIgnore(file, resuming) {
-  const info = await lstat(file).catch((cause) => {
-    if (cause.code !== "ENOENT") throw cause;
-  });
-  if (!info) return false;
-  if (info.isFile() && info.size === DEFAULT_IGNORE.length && (await readFile(file, "utf8")) === DEFAULT_IGNORE) return true;
-  // After checkout Maker fetches without checking out again. Leave its file in place.
-  if (resuming && info.isFile() && await exists(path.join(path.dirname(file), ".git", "index"))) return false;
-  throw new Error("This folder has its own .gitignore. Back it up outside the project and move it aside before retrying. Your file is unchanged.");
-}
-
-/** Maker's `init` for this folder. A retry uses the selected project even when checkout failed. */
-async function initialize(host, selection, kept) {
-  if (initializing.has(kept.file)) throw new Error("Maker is already connecting this folder.");
-  initializing.add(kept.file);
-  try {
-    const file = path.join(host.project, ".gitignore");
-    const pending = kept.state?.completed ? undefined : kept.state;
-    const projectId = selection[0] === "--app-id" ? selection[1] : undefined;
-    if (pending?.projectId && projectId !== pending.projectId)
-      throw new Error("Finish connecting the previously selected Maker project before choosing another.");
-    const move = await defaultIgnore(file, pending);
-    const progress = { projectId, defaultIgnore: move || pending?.defaultIgnore };
-    // A concurrent request may have finished while this one was checking the account.
-    const latest = await initialization(host);
-    if (JSON.stringify(latest.state) !== JSON.stringify(kept.state)) throw new Error("The Maker connection changed. Check its status before retrying.");
-    await checkout(host, selection, kept.file, progress, move);
-    const connected = await binding(host.project);
-    if (!connected) throw new Error("Maker's init finished without connecting the folder. Try again.");
-    await excludeAppFiles(host.project, progress.defaultIgnore);
-    await record(kept.file, { projectId: connected.id, completed: true });
-    return status(host);
-  } finally {
-    initializing.delete(kept.file);
-  }
-}
-
-async function checkout(host, selection, journal, progress, move) {
+async function checkout(host, kept, projectId, name, current) {
   const file = path.join(host.project, ".gitignore");
-  await record(journal, progress);
+  const pending = kept.state;
+  if (pending?.backup) {
+    if (!/^\.omg-ignore-[a-f0-9-]{36}$/.test(pending.backup)) throw new Error("Invalid Maker backup name.");
+    await restoreIgnore(file, path.join(host.project, pending.backup));
+  }
+  if (pending?.checkedOut && current) return pending;
+  const info = await ignoreInfo(file);
+  const starter = info?.isFile() && info.size === DEFAULT_IGNORE.length && (await readFile(file, "utf8")) === DEFAULT_IGNORE;
+  if (info && !starter)
+    throw new Error("This folder has its own .gitignore. Back it up outside the project and move it aside before retrying. Your file is unchanged.");
+
+  const backup = starter ? `.omg-ignore-${randomUUID()}` : undefined;
+  const progress = { projectId, backup, defaultIgnore: starter || pending?.defaultIgnore };
+  await record(kept.file, progress);
+  try {
+    if (backup) await rename(file, path.join(host.project, backup));
+  } catch (cause) {
+    // Maker never ran. An empty create record would incorrectly block the next attempt.
+    if (!pending) await rm(kept.file);
+    throw cause;
+  }
+  try {
+    await runInit(host, kept.file, progress, name);
+  } finally {
+    if (backup) await restoreIgnore(file, path.join(host.project, backup));
+  }
+  return progress;
+}
+
+async function runInit(host, journal, progress, name) {
+  const selection = progress.projectId ? ["--app-id", progress.projectId] : ["--create", "--name", name.trim()];
   let lines = [];
   try {
-    if (move) await rm(file);
     lines = (await maker(host, ["init", ...selection, "--target-dir", host.project, "--skip-mcp-install", "--skip-confirm", "--json"], { timeoutMs: 30 * MINUTE })).lines ?? [];
+    progress.checkedOut = true;
   } catch (cause) {
     lines = cause.lines ?? [];
     throw cause;
   } finally {
-    try {
-      const made = lines.find((line) => line.step === "app" && typeof line.data?.app_id === "string");
-      if (made) await record(journal, { ...progress, projectId: made.data.app_id });
-    } finally {
-      if (progress.defaultIgnore) await restoreIgnore(file);
-    }
+    // Maker can return the new id even when the checkout itself failed.
+    const made = lines.find((line) => line.step === "app" && typeof line.data?.app_id === "string");
+    if (made) progress.projectId = made.data.app_id;
+    await record(journal, progress);
+  }
+}
+
+// The engine runs one plugin process per project. Guard the entire decision, including the account check.
+let initializing = false;
+async function initialize({ project, name }, host) {
+  if (initializing) throw new Error("Maker is already connecting this folder.");
+  initializing = true;
+  try {
+    await needPrepared(host);
+    const current = await binding(host.project);
+    const kept = await initialization(host);
+    const pending = kept.state;
+    if (current && project && current.id !== project) throw new Error(`This project is connected to the Maker project ${current.id} already.`);
+    if (current && !pending) return describe(host);
+    const projectId = project ?? current?.id ?? pending?.projectId;
+    if (pending?.projectId && projectId !== pending.projectId)
+      throw new Error("Finish connecting the previously selected Maker project before choosing another.");
+    if (pending && !projectId) throw new Error("A create here stopped before Maker said which project it made. Look for it with omg taptap-maker projects and connect it, instead of making another.");
+    if (!current && !pending?.projectId) await notARepository(host.project);
+    await doctor(host);
+    if (project && !current && !projectList(await maker(host, ["apps", "--json"])).some((each) => each.id === project))
+      throw new Error(`Your Maker account has no project ${project}: omg taptap-maker projects lists them.`);
+    host.progress(projectId ? "Connecting the Maker project" : "Making the Maker project");
+    const progress = await checkout(host, kept, projectId, name, current);
+    const connected = await binding(host.project);
+    if (!connected || (progress.projectId && connected.id !== progress.projectId)) throw new Error("Maker's init finished without connecting the selected project. Try again.");
+    await excludeAppFiles(host.project, progress.defaultIgnore);
+    await record(kept.file, { projectId: connected.id, completed: true });
+    return describe(host);
+  } finally {
+    initializing = false;
   }
 }
 
 /** The account's state and the folder's Maker project, with its name when the account has it. */
 async function status(host) {
-  let project = await binding(host.project);
-  const { file, state: pending } = await initialization(host);
-  if (pending && !pending.completed) {
-    project = null;
-    if (pending.defaultIgnore && !initializing.has(file)) await restoreIgnore(path.join(host.project, ".gitignore"));
-  }
-  if (project) await excludeAppFiles(host.project);
+  const { state: pending } = await initialization(host);
+  let project = pending ? null : await binding(host.project);
   const folder = path.basename(host.project);
   const result = (connection) => ({
     connection, project, folder,
-    ...(pending && !pending.completed ? { unfinished: true, resumeId: pending.projectId } : {}),
+    ...(pending ? { unfinished: true, resumeId: pending.projectId } : {}),
   });
   if (!(await prepared(host.data))) return result("needs-setup");
   try {
@@ -386,6 +415,11 @@ async function status(host) {
   }
 }
 
+async function describe(host) {
+  const state = await status(host);
+  return { text: said(state), data: state };
+}
+
 function said(state) {
   if (state.connection === "needs-setup") return "Maker's tools aren't prepared yet: omg taptap-maker prepare downloads them (once, for every project).";
   if (state.connection === "needs-auth") return "Not signed in to Maker: omg taptap-maker sign-in (it opens the browser).";
@@ -400,7 +434,7 @@ function said(state) {
 async function needConnected(host) {
   await needPrepared(host);
   const pending = (await initialization(host)).state;
-  if (!(await binding(host.project)) || (pending && !pending.completed)) throw new Error("This project isn't connected to a Maker project yet: omg taptap-maker create <name> or connect <id>, or the TapTap Maker panel.");
+  if (!(await binding(host.project)) || pending) throw new Error("This project isn't connected to a Maker project yet: omg taptap-maker create <name> or connect <id>, or the TapTap Maker panel.");
   await excludeAppFiles(host.project);
 }
 
@@ -485,10 +519,7 @@ export default [
     risk: "read",
     scope: "project",
     input: { type: "object", properties: {} },
-    async run(_input, host) {
-      const state = await status(host);
-      return { text: said(state), data: state };
-    },
+    run: (_input, host) => describe(host),
   },
   {
     name: "prepare",
@@ -538,23 +569,7 @@ export default [
     scope: "project",
     positional: ["name"],
     input: { type: "object", properties: { name: { type: "string", minLength: 1, maxLength: 100, description: "The Maker project's name" } }, required: ["name"] },
-    async run(input, host) {
-      await needPrepared(host);
-      const current = await binding(host.project);
-      const kept = await initialization(host);
-      if (current && (!kept.state || kept.state.completed)) {
-        const state = await status(host);
-        return { text: said(state), data: state };
-      }
-      const pending = kept.state?.completed ? undefined : kept.state;
-      const remote = current?.id ?? pending?.projectId;
-      if (pending && !remote) throw new Error("A create here stopped before Maker said which project it made. Look for it with omg taptap-maker projects and connect it, instead of making another.");
-      if (!remote) await notARepository(host.project);
-      await doctor(host);
-      host.progress(remote ? "Finishing the connection to Maker" : "Making the Maker project");
-      const state = await initialize(host, remote ? ["--app-id", remote] : ["--create", "--name", input.name.trim()], kept);
-      return { text: said(state), data: state };
-    },
+    run: ({ name }, host) => initialize({ name }, host),
   },
   {
     name: "connect",
@@ -564,28 +579,7 @@ export default [
     scope: "project",
     positional: ["project"],
     input: { type: "object", properties: { project: { type: "string", minLength: 1, maxLength: 200, description: "The Maker project's id" } }, required: ["project"] },
-    async run(input, host) {
-      await needPrepared(host);
-      const current = await binding(host.project);
-      const kept = await initialization(host);
-      if (current) {
-        if (current.id !== input.project) throw new Error(`This project is connected to the Maker project ${current.id} already.`);
-        if (!kept.state || kept.state.completed) {
-          const state = await status(host);
-          return { text: said(state), data: state };
-        }
-        await doctor(host);
-        const state = await initialize(host, ["--app-id", current.id], kept);
-        return { text: said(state), data: state };
-      }
-      const resuming = !kept.state?.completed && kept.state?.projectId === input.project;
-      if (!resuming) await notARepository(host.project);
-      await doctor(host);
-      if (!projectList(await maker(host, ["apps", "--json"])).some((each) => each.id === input.project)) throw new Error(`Your Maker account has no project ${input.project}: omg taptap-maker projects lists them.`);
-      host.progress("Connecting the Maker project");
-      const state = await initialize(host, ["--app-id", input.project], kept);
-      return { text: said(state), data: state };
-    },
+    run: ({ project }, host) => initialize({ project }, host),
   },
   {
     name: "preview",

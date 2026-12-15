@@ -1088,7 +1088,7 @@ describe("with the engine", () => {
       // It wrote its block again after a person's rule; every block loses the line.
       const block = "# OhMyGame's own files, kept out of Maker builds\n/ohmygame.json\n/.ohmygame/\n";
       writeFileSync(exclude, `${block}/canvas/\n!scripts/main.lua\n${block}/canvas/\n`);
-      inGame("taptap-maker", "status");
+      inGame("taptap-maker", "preview", "status");
       expect(readFileSync(exclude, "utf8")).toBe(`${block}!scripts/main.lua\n${block}`);
       expect(existsSync(path.join(game, "scripts/main.lua"))).toBe(true);
       expect(inGame("preview").stdout).toContain("a TapTap Maker game, which runs in Maker Runtime's window: omg taptap-maker preview start");
@@ -1125,11 +1125,17 @@ describe("with the engine", () => {
       expect(readFileSync(mothIgnore, "utf8")).toBe(original);
       rmSync(mothIgnore);
       expect(run({ home: makerHome, cwd: moth, env }, ["taptap-maker", "status"]).stdout).toContain("stopped partway");
-      expect(readFileSync(mothIgnore, "utf8")).toBe(original);
+      expect(existsSync(mothIgnore)).toBe(false);
+      // Simulate a stopped process with the original still staged, then resume that same checkout.
+      const records = path.join(data, "initializations");
+      const journal = readdirSync(records).map((file) => path.join(records, file)).find((file) => JSON.parse(readFileSync(file, "utf8")).projectId === "app-2")!;
+      const pending = JSON.parse(readFileSync(journal, "utf8"));
+      writeFileSync(path.join(moth, pending.backup), original);
       rmSync(path.join(state, "fail-init"));
       expect(create().stdout).toContain("Maker is ready");
       expect(readFileSync(path.join(state, "init"), "utf8")).toBe("app-1\ncreate\napp-2\n");
       expect(readFileSync(mothIgnore, "utf8")).toBe("# Maker\n");
+      expect(readdirSync(moth).some((file) => file.startsWith(".omg-ignore-"))).toBe(false);
 
       // A folder that is a Git repository already isn't Maker's to take over.
       const other = path.join(makerHome, "other");

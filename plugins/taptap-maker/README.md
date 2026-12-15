@@ -14,4 +14,4 @@ Review its rules against Maker's file afterwards.
 If checkout stops, the panel keeps the error visible. When the game ID is known, **Resume connection**
 continues with that game. The CLI can repeat the original command. If Maker stopped before returning
 an ID, check **Your projects** and connect the existing game. The plugin restores the starter file
-when no replacement exists, including on the next status check after an interruption.
+when no replacement exists, including on the next connection attempt after an interruption. Checking status never rewrites project files.
