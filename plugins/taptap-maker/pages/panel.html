@@ -94,32 +94,34 @@
       const POLL_MS = 5000;
 
       const escape = (value) => String(value).replace(/[&<>"']/g, (char) => `&#${char.charCodeAt(0)};`);
-      const state = { status: undefined, preview: undefined, logs: undefined, projects: undefined, error: "", busy: "", note: "" };
+      const state = { status: undefined, preview: undefined, logs: undefined, projects: undefined, refreshError: "", actionError: "", busy: "", note: "" };
 
       async function refresh() {
         try {
           state.status = (await omg.call("taptap_maker_status")).data;
-          state.error = "";
+          state.refreshError = "";
           if (state.status.connection === "ready" && state.status.project) state.preview = (await omg.call("taptap_maker_preview", { action: "status" })).data;
           else if (state.status.connection === "ready" && !state.projects) state.projects = (await omg.call("taptap_maker_projects")).data.projects;
         } catch (cause) {
-          state.error = cause.message;
+          state.refreshError = cause.message;
         }
         draw();
       }
 
       /** Runs a button's entry, showing it busy, then checks again. */
       async function act(key, entry, input, note = "") {
+        if (key === "create") state.name = input.name;
+        if (key === "connect") state.selected = input.project;
         state.busy = key;
         state.note = note;
-        state.error = "";
         draw();
         try {
           const result = await omg.call(entry, input);
+          state.actionError = "";
           if (entry === "taptap_maker_preview") state.preview = result.data;
           if (input?.action === "logs") state.logs = result.data.logs ?? "";
         } catch (cause) {
-          state.error = cause.message;
+          state.actionError = cause.message;
         }
         state.busy = "";
         state.note = "";
@@ -129,7 +131,10 @@
 
       const button = (key, label, variant = "secondary", disabled = false) =>
         `<omg-button data-key="${key}" variant="${variant}"${state.busy === key ? " busy" : ""}${disabled || (state.busy && state.busy !== key) ? " disabled" : ""}>${escape(label)}</omg-button>`;
-      const failure = () => (state.error ? `<omg-banner tone="bad">${escape(state.error)}</omg-banner>` : "");
+      const failure = () => [state.actionError, state.refreshError]
+        .filter(Boolean)
+        .map((message) => `<omg-banner tone="bad" role="alert">${escape(message)}</omg-banner>`)
+        .join("");
 
       function setup(status) {
         const step = (number, heading, done, current, body) =>
@@ -138,7 +143,7 @@
         const signedIn = status.connection === "ready";
         const projects = state.projects ?? [];
         const choose = projects.length
-          ? `<omg-select id="existing" label="${escape(text.existing)}" value="${escape(projects[0].id)}">${projects.map((each) => `<option value="${escape(each.id)}">${escape(each.name)}</option>`).join("")}</omg-select>
+          ? `<omg-select id="existing" label="${escape(text.existing)}" value="${escape(state.selected ?? projects[0].id)}">${projects.map((each) => `<option value="${escape(each.id)}">${escape(each.name)}</option>`).join("")}</omg-select>
              ${button("connect", text.connect)}`
           : `<p class="hint">${escape(text.noProjects)}</p>`;
         return `<omg-section>${failure()}<omg-steps>
@@ -146,7 +151,7 @@
           ${step(2, text.signIn, signedIn, prepared && !signedIn, `<omg-stack direction="column"><p class="hint">${escape(state.busy === "sign-in" ? text.waiting : text.signInHint)}</p>${button("sign-in", text.signInButton, "primary")}</omg-stack>`)}
           ${step(3, text.project, false, signedIn, `<omg-stack direction="column">
             <p class="hint">${escape(status.unfinished ? text.unfinished : text.projectHint)}</p>
-            <omg-input id="name" label="${escape(text.name)}" value="${escape(status.folder ?? "")}"></omg-input>
+            <omg-input id="name" label="${escape(text.name)}" value="${escape(state.name ?? status.folder ?? "")}"></omg-input>
             ${button("create", text.create, "primary")}
             <omg-divider></omg-divider>
             ${choose}
@@ -182,8 +187,8 @@
       function draw() {
         const status = state.status;
         if (!status)
-          root.innerHTML = state.error
-            ? `<omg-section><omg-banner tone="bad" heading="${escape(text.failed)}">${escape(state.error)}</omg-banner>${button("retry", text.retry)}</omg-section>`
+          root.innerHTML = state.refreshError
+            ? `<omg-section><omg-banner tone="bad" heading="${escape(text.failed)}">${escape(state.refreshError)}</omg-banner>${button("retry", text.retry)}</omg-section>`
             : `<omg-section><p class="hint">${escape(text.checking)}</p></omg-section>`;
         else root.innerHTML = status.connection === "ready" && status.project ? connected(status) : setup(status);
       }

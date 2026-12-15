@@ -1,7 +1,7 @@
 {
   "name": "taptap-maker",
   "displayName": "TapTap Maker",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "description": {"en": "Build, run, and submit TapTap Maker games (UrhoX and Lua) with Maker's official CLI", "zh-CN": "用官方 Maker CLI 开发、运行并提交 TapTap Maker（UrhoX / Lua）游戏"},
   "about": {
     "en": "Connects your project to TapTap Maker using the official Maker CLI: link a Maker project, launch and playtest inside Maker Runtime, run Maker's Lua and asset tools, and submit builds directly from OhMyGame. Includes a dedicated TapTap Maker project panel and Skill for coding agents. Requires a TapTap Maker account and Python 3.8 or later.",
