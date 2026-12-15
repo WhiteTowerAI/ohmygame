@@ -536,7 +536,7 @@ function ExportDialog({ project, onClose }: { project: Project; onClose: () => v
   );
 }
 
-function ProjectModelsPanel({ project }: { project: Project }) {
+function ProjectModelsPanel({ project, compact = false }: { project: Project; compact?: boolean }) {
   const [lists, setLists] = useState<MediaModels[]>();
   const [failed, setFailed] = useState<string>();
   const client = projectClient(project.root);
@@ -570,6 +570,30 @@ function ProjectModelsPanel({ project }: { project: Project }) {
   const labelOf = (list: MediaModels, name: string) => list.models.find((model) => model.name === name)?.label ?? name;
   // A kind shows once some model makes it, or a default / off override was set.
   const shown = lists?.filter((list) => list.models.length || list.project || list.computer?.trim().toLowerCase() === "off");
+  const renderSelect = (list: MediaModels) => {
+    const value = list.project?.trim().toLowerCase() === "off" ? "off" : (list.project ?? "");
+    const computerOff = list.computer?.trim().toLowerCase() === "off";
+    const computerLabel = list.computer ? (computerOff ? t("settings.mediaOff") : labelOf(list, list.computer)) : undefined;
+    return (
+      <Select
+        size="sm"
+        label={t(`settings.media.${list.media}`)}
+        value={value}
+        options={[
+          {
+            value: "",
+            label: computerLabel ? t("projectMenu.modelsComputer", { model: computerLabel }) : t("settings.automatic"),
+            ...(compact && computerLabel ? { display: computerLabel } : {}),
+            ...(list.computer ? { icon: computerOff ? <Ban size="sm" /> : <ProviderMark provider={list.computer.split("/")[0]} model={list.computer} /> } : {}),
+          },
+          { value: "off", label: t("settings.mediaOff"), icon: <Ban size="sm" /> },
+          ...list.models.map((model) => ({ value: model.name, label: model.label ?? model.name, icon: <ProviderMark provider={model.name.split("/")[0]} model={model.name} /> })),
+          ...(value && value !== "off" && !list.models.some((model) => model.name === value) ? [{ value, label: value }] : []),
+        ]}
+        onChange={(next) => void choose(list.media, next)}
+      />
+    );
+  };
   return (
     <>
       {failed ? <Alert tone="danger" title={failed} /> : null}
@@ -580,34 +604,26 @@ function ProjectModelsPanel({ project }: { project: Project }) {
       ) : null}
       {shown && !shown.length ? <p className="settings-meta">{t("projectMenu.modelsNone")}</p> : null}
       {shown?.length ? (
-        <div className="project-models">
-          <Group label={t("projectMenu.models")}>
-            {shown.map((list) => {
-              const value = list.project?.trim().toLowerCase() === "off" ? "off" : (list.project ?? "");
-              const computerOff = list.computer?.trim().toLowerCase() === "off";
-              return (
+        compact ? (
+          <div className="canvas-models-list" role="group" aria-label={t("settings.models")}>
+            {shown.map((list) => (
+              <div className="canvas-models-row" key={list.media}>
+                <span className="canvas-models-label">{t(`settings.media.${list.media}`)}</span>
+                {renderSelect(list)}
+              </div>
+            ))}
+          </div>
+        ) : (
+          <div className="project-models">
+            <Group label={t("projectMenu.models")}>
+              {shown.map((list) => (
                 <Row key={list.media} compact title={t(`settings.media.${list.media}`)}>
-                  <Select
-                    size="sm"
-                    label={t(`settings.media.${list.media}`)}
-                    value={value}
-                    options={[
-                      {
-                        value: "",
-                        label: list.computer ? t("projectMenu.modelsComputer", { model: computerOff ? t("settings.mediaOff") : labelOf(list, list.computer) }) : t("settings.automatic"),
-                        ...(list.computer ? { icon: computerOff ? <Ban size="sm" /> : <ProviderMark provider={list.computer.split("/")[0]} model={list.computer} /> } : {}),
-                      },
-                      { value: "off", label: t("settings.mediaOff"), icon: <Ban size="sm" /> },
-                      ...list.models.map((model) => ({ value: model.name, label: model.label ?? model.name, icon: <ProviderMark provider={model.name.split("/")[0]} model={model.name} /> })),
-                      ...(value && value !== "off" && !list.models.some((model) => model.name === value) ? [{ value, label: value }] : []),
-                    ]}
-                    onChange={(next) => void choose(list.media, next)}
-                  />
+                  {renderSelect(list)}
                 </Row>
-              );
-            })}
-          </Group>
-        </div>
+              ))}
+            </Group>
+          </div>
+        )
       ) : null}
     </>
   );
@@ -640,7 +656,7 @@ export function CanvasModelsButton({ project }: { project: Project }) {
         className="canvas-models-popover"
       >
         <div className="canvas-models-head">
-          <span>{t("projectMenu.models")}</span>
+          <span>{t("settings.models")}</span>
           <Button
             size="sm"
             variant="ghost"
@@ -652,7 +668,7 @@ export function CanvasModelsButton({ project }: { project: Project }) {
             {t("settings.nav.providers")}
           </Button>
         </div>
-        <ProjectModelsPanel project={project} />
+        <ProjectModelsPanel project={project} compact />
       </Popover>
     </>
   );

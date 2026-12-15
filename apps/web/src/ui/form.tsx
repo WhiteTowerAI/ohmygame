@@ -302,6 +302,8 @@ export function Slider({
 export interface SelectOption<T extends string> {
   value: T;
   label: ReactNode;
+  /** Optional shorter label shown on the closed trigger button while the dropdown keeps `label`. */
+  display?: ReactNode;
   description?: ReactNode;
   icon?: ReactNode;
   disabled?: boolean;
@@ -476,7 +478,7 @@ export function Select<T extends string>({
           id={`${listId}-value`}
           className={current ? "ui-select-value" : "ui-select-placeholder"}
         >
-          {current?.label ?? placeholder}
+          {current ? (current.display ?? current.label) : placeholder}
         </span>
         <ChevronDown size="sm" className="ui-select-caret" />
       </button>
