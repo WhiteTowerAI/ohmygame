@@ -671,6 +671,9 @@ export function providersModule(): EngineModule {
           if (!rawUrl) throw new EngineError("invalid_input", "Give --provider or --url.");
           const url = cleanBaseUrl(rawUrl);
           const api = input.api ?? existing?.api ?? builtIn?.pi!.api ?? "openai-completions";
+          if (existing && input.refresh && (url !== existing.url || api !== existing.api)) {
+            throw new EngineError("invalid_input", "Refresh requires the provider's saved URL and API. Omit --refresh to preview other settings.");
+          }
           // Only reuse a provider's saved key when fetching from that provider's own origin.
           const savedOrigin = existing?.url ?? builtInUrl;
           const key =
@@ -694,10 +697,10 @@ export function providersModule(): EngineModule {
           }
           const fetchedMeta = Object.keys(mergedMeta).length ? { modelConfigs: mergedMeta } : {};
           if (existing && input.refresh) {
-            // Reload state after network I/O and verify the provider still exists at the same URL before syncing.
+            // Only sync if the provider still uses the endpoint we queried.
             const latest = readProvidersState(home);
             const current = latest.custom.find((each) => each.id === existing.id);
-            if (!current || current.url !== existing.url) {
+            if (!current || current.url !== url || current.api !== api) {
               throw new EngineError("conflict", `${existing.name} changed while refreshing models; try again.`);
             }
             const known = new Set(current.models);

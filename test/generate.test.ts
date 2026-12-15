@@ -173,6 +173,43 @@ describe("with plugins", () => {
     }
   });
 
+  test("refresh rejects an API change while model discovery is in flight", async () => {
+    const server = createServer(async (_, res) => {
+      await client().run("provider_update", { provider: "relay-art", api: "openai-completions" });
+      res.end(JSON.stringify({ data: [{ id: "stale" }] }));
+    });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}/v1`;
+    try {
+      await start(providersModule());
+      await client().run("provider_add", { name: "Relay Art", url, api: "openai-images", models: ["original"], discoveredModels: ["original"] });
+      await expect(client().run("provider_fetch_models", { provider: "relay-art", refresh: true })).rejects.toMatchObject({ body: { code: "conflict" } });
+    } finally {
+      server.close();
+    }
+  });
+
+  test("a custom provider can preview another endpoint but cannot refresh from it", async () => {
+    const server = createServer((_, res) => res.end(JSON.stringify({ data: [{ id: "other" }] })));
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}/v1`;
+    try {
+      await start(providersModule());
+      const provider = "relay-art";
+      await client().run("provider_add", { name: "Relay Art", url, api: "openai-images", models: ["original"], discoveredModels: ["original"] });
+      await client().run("provider_models", { hide: ["relay-art/original"] });
+      const before = readFileSync(path.join(home, "providers.json"), "utf8");
+      const preview = await client().run("provider_fetch_models", { provider, url: `${url}/other` });
+      expect(preview.data).toMatchObject({ models: ["other"] });
+      for (const override of [{ url: `${url}/other` }, { api: "openai-completions" }]) {
+        await expect(client().run("provider_fetch_models", { provider, refresh: true, ...override })).rejects.toMatchObject({ body: { code: "invalid_input" } });
+      }
+      expect(readFileSync(path.join(home, "providers.json"), "utf8")).toBe(before);
+    } finally {
+      server.close();
+    }
+  });
+
   test("refreshing a custom provider removes delisted discovered models while keeping manual ones and skipping truncated responses", async () => {
     let listedModels = ["img-keep", "img-old"];
     let hasMore = false;
