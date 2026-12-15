@@ -195,15 +195,16 @@ const MEDIA_EXTENSIONS: [RegExp, CanvasMediaKind][] = [
   [/\.(?:glb|gltf|fbx|obj)$/i, "model"],
 ];
 
+const normalizeMediaKind = (value: unknown): CanvasMediaKind | undefined =>
+  value === "image" || value === "video" || value === "audio" || value === "model" ? value : value === "model-3d" || value === "animate-3d" ? "model" : undefined;
+
+/** Media kind inferred from a project file path's extension, or undefined for non-media files. */
+export const mediaKindOfPath = (filePath: string | undefined): CanvasMediaKind | undefined =>
+  filePath ? MEDIA_EXTENSIONS.find(([pattern]) => pattern.test(filePath))?.[1] : undefined;
+
 /** Resolved media kind for generation media nodes and `asset` media nodes, or undefined for non-media nodes. */
 export function mediaKind(node: CanvasNode, filePath?: string): CanvasMediaKind | undefined {
-  if (node.type === "image" || node.type === "video" || node.type === "audio") return node.type;
-  if (node.type === "model-3d" || node.type === "animate-3d") return "model";
-  if (node.type !== "asset") return undefined;
-  const raw = node.data.mediaType;
-  if (raw === "image" || raw === "video" || raw === "audio" || raw === "model") return raw;
-  if (raw === "model-3d" || raw === "animate-3d") return "model";
-  return filePath ? MEDIA_EXTENSIONS.find(([pattern]) => pattern.test(filePath))?.[1] : undefined;
+  return node.type === "asset" ? (normalizeMediaKind(node.data.mediaType) ?? mediaKindOfPath(filePath)) : normalizeMediaKind(node.type);
 }
 
 const IS_MAC = /Mac/.test(navigator.platform);
@@ -368,7 +369,7 @@ export const MediaNode = memo(function MediaNode({ data: { node, file, missing, 
         )}
         {running && <Generating at={run.at} jobId={!readOnly ? run.jobId : undefined} />}
       </div>
-      {generatable ? mediaHandles : assetHandles}
+      {node.type === "asset" ? assetHandles : mediaHandles}
       {generatable && selected && !multiSelected && !readOnly && <Form node={node} inputs={inputs} running={running} jobId={run?.jobId} error={run?.status === "failed" ? run.error : undefined} />}
     </div>
   );

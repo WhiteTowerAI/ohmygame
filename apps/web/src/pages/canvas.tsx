@@ -14,7 +14,7 @@ import { download } from "../download.ts";
 import { shortcut } from "../command-menu.tsx";
 import { Button, Dialog, DropdownMenu, Input, MenuAtPoint, type MenuEntry, Spinner, useConfirm } from "../ui/index.ts";
 import { BoardMenu, boardName, NameDialog } from "./canvas-boards.tsx";
-import { Actions, DocumentNode, FileNode, GEN_MEDIA, GroupNode, mediaKind, type MediaModel, type MediaModelList, MediaNode, type NodeInputs, type NodeMediaInput, OtherNode, type PortMenu, type Shown, TextNode, WIDTH } from "./canvas-nodes.tsx";
+import { Actions, DocumentNode, FileNode, GEN_MEDIA, GroupNode, mediaKind, mediaKindOfPath, type MediaModel, type MediaModelList, MediaNode, type NodeInputs, type NodeMediaInput, OtherNode, type PortMenu, type Shown, TextNode, WIDTH } from "./canvas-nodes.tsx";
 import { TableNode } from "./canvas-table.tsx";
 import { filesInEntry } from "../pick.ts";
 import { zipFiles } from "../zip.ts";
@@ -105,7 +105,6 @@ function lines(board: CanvasBoardData["board"], before: Edge[] = []): Edge[] {
 /** A file dropped or uploaded, a folder dropped, or a file on this computer by its path (one picked from a project). */
 type Dropped = File | { folder: string; entry: FileSystemDirectoryEntry } | { path: string };
 
-const MEDIA = new Set(["image", "video", "audio", "model-3d", "animate-3d"]);
 const kind = (node: CanvasNode, filePath?: string) => (mediaKind(node, filePath) ? "media" : node.type === "text" || node.type === "group" || node.type === "document" || node.type === "table" || node.type === "file" ? node.type : "other");
 /** What Add, a double-click on the board and a node's ports make, as the old app's, without its 3D animation or plugin nodes. */
 type AddType = "text" | "document" | "table" | "image" | "video" | "audio" | "model-3d";
@@ -164,7 +163,7 @@ function orderParentsFirst(list: CanvasNode[]): CanvasNode[] {
 
 /** Resolved upstream prompt source, reference media, and source model for a media node. */
 function nodeInputs(node: CanvasNode, data: CanvasBoardData, root: string, byId: Map<string, CanvasNode>): NodeInputs | undefined {
-  if (!MEDIA.has(node.type)) return undefined;
+  if (node.type === "asset" || !mediaKind(node)) return undefined;
   const fields = node.data as Record<string, unknown>;
   let prompt: NodeInputs["prompt"];
   const promptRef = fields.promptSource as { type?: string; nodeId?: unknown } | undefined;
@@ -199,8 +198,8 @@ function nodeInputs(node: CanvasNode, data: CanvasBoardData, root: string, byId:
         });
       } else if (entry?.type === "library" && typeof entry.assetId === "string") {
         const asset = data.assets[entry.assetId];
-        const lower = (asset?.path ?? "").toLowerCase();
-        const inputKind: NodeMediaInput["kind"] = /\.(mp4|webm|mov)$/.test(lower) ? "video" : /\.(glb|gltf|fbx|obj)$/.test(lower) ? "model" : "image";
+        const rawKind = mediaKindOfPath(asset?.path);
+        const inputKind: NodeMediaInput["kind"] = rawKind === "video" || rawKind === "model" ? rawKind : "image";
         media.push({
           type: "library",
           id: entry.assetId,
