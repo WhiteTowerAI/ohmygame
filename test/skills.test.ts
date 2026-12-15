@@ -164,6 +164,10 @@ describe("installing", () => {
     expect(existsSync(path.join(game, ".agents/skills/shake"))).toBe(false);
     expect(existsSync(path.join(home, "skills/shake"))).toBe(false);
     await expect(client().run("skill_remove", { name: "ohmygame" }, { yes: true })).rejects.toMatchObject({ body: { code: "not_found" } });
+
+    // A Skill folder whose SKILL.md names none is named as that folder, as the old app's Skills were.
+    skill(temp, "dash", "description: Dashes");
+    expect((await add({ source: path.join(temp, "dash") })).text).toBe("Installed dash for every project");
   });
 
   test("from a zip; a Skill with a link in it is refused", async () => {

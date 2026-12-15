@@ -217,13 +217,14 @@ export async function stageSource(home: string, source: string, cwd: string | un
     const local = path.resolve(cwd ?? process.cwd(), source.replace(/^~(?=$|\/)/, os.homedir()));
     const github = /^https:\/\/github\.com\/([\w.-]+)\/([\w.-]+?)(?:\.git)?(?:\/(?:tree|blob)\/([^/]+)(?:\/(.*?))?)?\/?$/.exec(source) ?? /^github:([\w.-]+)\/([\w.-]+)(?:@([^/]+))?(?:\/(.+))?$/.exec(source);
     if (!github && existsSync(local)) {
+      // Staged under the source's own name: a Skill whose SKILL.md names none is named as its folder.
       if (statSync(local).isDirectory()) {
-        const copy = path.join(dir, "source");
+        const copy = path.join(dir, path.basename(local) || "source");
         cpSync(local, copy, { recursive: true, verbatimSymlinks: true, filter: (from) => !/(^|\/)(\.git|node_modules)$/.test(from) });
         return { skills: skillsIn(copy), source: local, done };
       }
       if (local.endsWith(".zip")) {
-        const out = path.join(dir, "source");
+        const out = path.join(dir, path.basename(local, ".zip") || "source");
         await unzip(readFileSync(local), out, { maxFiles: MAX_FILES, maxBytes: MAX_SKILL_BYTES });
         return { skills: skillsIn(out), source: local, done };
       }
