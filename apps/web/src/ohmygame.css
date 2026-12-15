@@ -471,6 +471,7 @@
 .projects-import-region {
   position: relative;
   min-height: calc(100dvh - 80px);
+  padding-top: calc(var(--space-6) + var(--space-2));
   container: projects / inline-size;
 }
 .projects-controls {
@@ -494,6 +495,7 @@
   place-items: center;
 }
 .projects-grid {
+  isolation: isolate;
   --project-columns: 4;
   display: grid;
   grid-template-columns: repeat(var(--project-columns), minmax(0, 1fr));
@@ -501,6 +503,7 @@
   padding-bottom: var(--space-6);
 }
 .projects-list {
+  isolation: isolate;
   --projects-list-columns: 56px minmax(0, 1fr) 140px 32px;
   display: flex;
   flex-direction: column;
@@ -1651,12 +1654,13 @@
   display: flex;
   flex-direction: column;
   gap: var(--space-6);
+  padding-top: calc(var(--space-6) + var(--space-2));
   padding-bottom: var(--space-6);
   color: var(--color-text);
   font-family: var(--font-sans);
 }
 .plugins-page .sidebar-page-header {
-  padding-bottom: 0;
+  margin-bottom: calc(var(--space-2) * -1);
 }
 .plugins-toolbar {
   display: flex;
@@ -1858,12 +1862,12 @@
 }
 .plugins-rail {
   position: sticky;
-  top: 0;
+  top: 58px;
   display: flex;
   flex-direction: column;
   gap: 2px;
-  /* a short window scrolls the list on its own */
-  max-height: calc(100dvh - 32px);
+  /* a short window scrolls the list on its own, clear of the sticky page header */
+  max-height: calc(100dvh - 58px - var(--space-6));
   overflow-x: hidden;
   overflow-y: auto;
   overscroll-behavior: contain;
@@ -3952,7 +3956,7 @@ button.skills-open-row:hover::before,
 .community-section-head.is-sticky {
   position: sticky;
   top: 0;
-  z-index: 1;
+  z-index: 5;
   margin: 0 calc(var(--space-2) * -1);
   padding: var(--space-2);
   background: var(--color-surface);
@@ -5132,12 +5136,17 @@ body {
   flex-direction: column;
 }
 .sidebar-page-header {
+  position: sticky;
+  top: 0;
+  z-index: 5;
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   gap: var(--space-2) var(--space-6);
-  min-height: 34px;
-  padding: 40px 0 20px;
+  min-height: calc(34px + var(--space-2) * 2);
+  margin: 0 calc(var(--space-2) * -1) var(--space-3);
+  padding: var(--space-2);
+  background: var(--color-surface);
 }
 .sidebar-page-header > :nth-child(n + 2):last-child {
   margin-inline-start: auto;
@@ -9407,8 +9416,19 @@ summary.work-summary:hover {
   .sidebar-page {
     padding: 0 18px 30px;
   }
+  .projects-import-region,
+  .plugins-page {
+    padding-top: 0;
+  }
   .sidebar-page-header {
+    position: static;
+    min-height: 34px;
+    margin: 0;
     padding: 30px 0 16px;
+  }
+  .plugins-page .sidebar-page-header {
+    margin-bottom: 0;
+    padding-bottom: 0;
   }
   .agent-pane {
     border-right: 0;
