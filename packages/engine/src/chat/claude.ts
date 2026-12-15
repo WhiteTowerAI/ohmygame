@@ -363,6 +363,7 @@ export const CLAUDE_INSTALL: AgentInstall = {
   command: process.platform === "win32" ? "irm https://claude.ai/install.ps1 | iex" : "curl -fsSL https://claude.ai/install.sh | bash",
   url: "https://code.claude.com/docs/en/setup",
   signIn: "claude auth login",
+  update: "claude update",
 };
 
 /** A turn Claude Code ended because it isn't signed in, said as what to do here. */

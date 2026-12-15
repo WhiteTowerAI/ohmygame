@@ -442,6 +442,8 @@ export default {
     agentShowToggle: "Show {{name}} in pickers",
     agentProgram: "Program",
     agentProgramEnv: "Set by {{name}}",
+    agentUpdate: "Update",
+    agentUpdateRun: "Update in terminal",
     chats: "Chats",
     answerAfter: "Pick recommended answers",
     answerAfterHint: "When an agent's question goes unanswered, its recommended option is picked.",

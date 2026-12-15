@@ -287,6 +287,19 @@ export class Chats {
     }
   }
 
+  /** An agent's program changed: drop its cached auth, models, limits and commands, and restart its processes. */
+  programChanged(agent: string): void {
+    this.#auth.delete(agent);
+    this.#models.delete(agent);
+    this.#limits.delete(agent);
+    this.#limitsAt.delete(agent);
+    this.#limitsAsked.delete(agent);
+    for (const cachedKey of this.#commands.keys()) {
+      if (cachedKey.endsWith(`\0${agent}`)) this.#commands.delete(cachedKey);
+    }
+    this.#restartAgents((each) => each === agent);
+  }
+
   /** A provider key changed: agents that read them list their models again, and their processes start over (now, or after the turn). */
   #keysChanged(id: string): void {
     // OhMyGame's models are in every agent's list.

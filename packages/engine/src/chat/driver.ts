@@ -3,7 +3,7 @@
 // no model and no tool loop of its own (H9).
 import type { McpForAgent } from "../mcp/module.ts";
 import type { ChildProcess } from "node:child_process";
-import { existsSync, readdirSync } from "node:fs";
+import { existsSync, readdirSync, realpathSync } from "node:fs";
 import { randomBytes } from "node:crypto";
 import { mkdir, rm } from "node:fs/promises";
 import os from "node:os";
@@ -270,6 +270,41 @@ export interface AgentInstall {
   command: string;
   url: string;
   signIn: string;
+  /** Plain terminal command to update an installed standalone CLI (no shell pipes or quotes). */
+  update?: string;
+}
+
+/** Whether `program` lives inside a desktop app bundle whose updates are managed by the app / OS store. */
+function isDesktopBundledProgram(program: string): boolean {
+  const normalized = program.replaceAll("\\", "/").toLowerCase();
+  return /\/windowsapps\/openai\.codex_/i.test(normalized) || normalized.includes("/codex.app/") || normalized.includes("/claude/claude-code/");
+}
+
+/**
+ * Plain terminal command to update an agent's active CLI binary, adapted to the detected package manager.
+ * Returns undefined for desktop-app-bundled binaries (updated by their host app / Store) or agents without a plain update command.
+ */
+export function agentUpdateCommand(agent: string, program: string | undefined, install: AgentInstall | undefined): string | undefined {
+  if (!program || !install?.update || isDesktopBundledProgram(program)) return undefined;
+  let resolved = program;
+  try {
+    resolved = realpathSync(program);
+  } catch {
+    // Keep the reported path when not resolvable (e.g. unit tests with virtual paths).
+  }
+  const normalized = resolved.replaceAll("\\", "/").toLowerCase();
+  if (isDesktopBundledProgram(normalized)) return undefined;
+  if (agent === "codex") {
+    if (normalized.includes("/cellar/") || normalized.includes("/caskroom/")) return "brew upgrade codex";
+    if (normalized.includes("/scoop/")) return "scoop update codex";
+  }
+  const npmPrefix = "npm install -g ";
+  if (install.update.startsWith(npmPrefix)) {
+    const pkg = install.update.slice(npmPrefix.length);
+    if (normalized.includes("/.bun/")) return `bun add -g ${pkg}`;
+    if (normalized.includes("/pnpm/")) return `pnpm add -g ${pkg}`;
+  }
+  return install.update;
 }
 
 /** Whether `findProgram` found the program rather than falling back to its bare name. */

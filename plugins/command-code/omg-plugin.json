@@ -20,7 +20,8 @@
       "install": {
         "command": "npm install -g command-code",
         "url": "https://commandcode.ai/docs/quickstart",
-        "signIn": "command-code login"
+        "signIn": "command-code login",
+        "update": "npm install -g command-code@latest"
       }
     }
   ]
