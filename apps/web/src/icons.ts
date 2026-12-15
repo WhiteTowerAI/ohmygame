@@ -262,6 +262,15 @@ export const Pin = drawn("pin-linear", [
   ["path", { d: "M9.5 14.5L4 20" }],
 ]);
 
+export const GripVertical = drawn("grip-vertical-linear", [
+  ["circle", { cx: 9, cy: 6, r: 1.25, fill: "currentColor", stroke: "none" }],
+  ["circle", { cx: 15, cy: 6, r: 1.25, fill: "currentColor", stroke: "none" }],
+  ["circle", { cx: 9, cy: 12, r: 1.25, fill: "currentColor", stroke: "none" }],
+  ["circle", { cx: 15, cy: 12, r: 1.25, fill: "currentColor", stroke: "none" }],
+  ["circle", { cx: 9, cy: 18, r: 1.25, fill: "currentColor", stroke: "none" }],
+  ["circle", { cx: 15, cy: 18, r: 1.25, fill: "currentColor", stroke: "none" }],
+]);
+
 export const Archive = icon(ArchiveIcon);
 export const ArrowDown = icon(ArrowDownIcon);
 export const ArrowDownToLine = icon(DownloadMinimalisticIcon);

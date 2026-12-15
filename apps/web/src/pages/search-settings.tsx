@@ -5,7 +5,7 @@ import { useCallback, useEffect, useState } from "react";
 import { engine, isLocal } from "../engine.ts";
 import { t } from "../i18n.ts";
 import { Alert, RadioGroup, Switch } from "../ui/index.ts";
-import { Group, Row, TextControl, useConfig } from "./settings.tsx";
+import { EditableRow, Group, Row, useConfig } from "./settings.tsx";
 
 type Service = "exa" | "parallel" | "custom";
 type Provider = "auto" | Service;
@@ -37,16 +37,28 @@ export function WebSearch() {
   const provider = (config.value("search.provider") ?? "auto") as Provider;
   const fallback = config.value("search.fallback") !== "off";
   const key = (service: Service, title: string) => (
-    <Row key={service} title={title} description={keys?.[service] ? t("settings.search.keySaved") : t("settings.search.keyOptional")}>
-      {local && keys ? <TextControl label={title} placeholder={t("settings.search.keyPlaceholder")} value={keys[service] ? "set" : undefined} prefill={false} secret onChange={(next) => setKey(service, next)} /> : null}
-    </Row>
+    <EditableRow
+      key={service}
+      title={title}
+      secret
+      set={Boolean(keys?.[service])}
+      editable={Boolean(local && keys)}
+      placeholder={t("settings.search.keyPlaceholder")}
+      onSave={(next) => setKey(service, next)}
+    />
   );
   const text = (name: "search.customName" | "search.customUrl" | "search.customTool", title: string, placeholder: string) => {
     const value = config.value(name);
     return (
-      <Row title={title} description={value ?? placeholder}>
-        {local ? <TextControl label={title} placeholder={placeholder} value={value} onChange={(next) => config.change(name, next)} /> : null}
-      </Row>
+      <EditableRow
+        title={title}
+        value={value}
+        emptyLabel={placeholder}
+        mono={name !== "search.customName"}
+        editable={local}
+        placeholder={placeholder}
+        onSave={(next) => config.change(name, next)}
+      />
     );
   };
 

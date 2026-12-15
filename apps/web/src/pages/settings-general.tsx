@@ -4,7 +4,7 @@ import { type ReactNode, useEffect, useState, useSyncExternalStore } from "react
 import { entries as CHANGELOG_ENTRIES } from "virtual:changelog";
 import { navigate } from "../app.tsx";
 import { BrandLogo } from "../brand/brand-logo.tsx";
-import { ExternalLink, Globe2, MessageCircle } from "../icons.ts";
+import { ExternalLink, Globe2, GripVertical, MessageCircle } from "../icons.ts";
 import { engine, isLocal } from "../engine.ts";
 import {
   APP_ICONS,
@@ -34,7 +34,7 @@ import { type SidebarEntry, useSidebarEntries } from "../sidebar-entries.tsx";
 import { SystemThemePreview, ThemePreview } from "./theme-preview.tsx";
 import { OnboardingPup } from "./onboarding-pup.tsx";
 import { FileHistoryAutoClear } from "./file-history.tsx";
-import { useConfig, Group, Row, TextControl, failure } from "./settings.tsx";
+import { EditableRow, useConfig, Group, Row, failure } from "./settings.tsx";
 import { checkUpdate, downloadUpdate, installUpdate, retryUpdate, useUpdate } from "../update.tsx";
 import { GitHubIcon } from "./account.tsx";
 import { Diagnostics } from "./settings-agents.tsx";
@@ -131,25 +131,30 @@ export function General() {
         </Row>
       </Group>
       <Group title={t("settings.general.projects")}>
-        <Row title={t("settings.general.projectLocation")} description={t("settings.general.projectLocationHint")}>
-          <Tooltip content={currentFolder}>
-            <span className="settings-folder-path">{currentFolder}</span>
-          </Tooltip>
-          {local && desktop && !pickerUnavailable ? (
-            <>
-              {folder ? (
-                <Button size="sm" variant="ghost" disabled={pickingFolder} onClick={() => void config.change("projects.folder", "")}>
-                  {t("settings.general.projectLocationReset")}
-                </Button>
-              ) : null}
-              <Button size="sm" disabled={pickingFolder} onClick={() => void pickFolder()}>
-                {t("settings.change")}
+        {local && desktop && !pickerUnavailable ? (
+          <Row title={t("settings.general.projectLocation")}>
+            <Tooltip content={currentFolder}>
+              <span className="settings-folder-path">{currentFolder}</span>
+            </Tooltip>
+            {folder ? (
+              <Button size="sm" variant="ghost" disabled={pickingFolder} onClick={() => void config.change("projects.folder", "")}>
+                {t("settings.general.projectLocationReset")}
               </Button>
-            </>
-          ) : local ? (
-            <TextControl label={t("settings.general.projectLocation")} placeholder="~/Games" value={folder} onChange={(next) => config.change("projects.folder", next)} />
-          ) : null}
-        </Row>
+            ) : null}
+            <Button size="sm" disabled={pickingFolder} onClick={() => void pickFolder()}>
+              {t("settings.change")}
+            </Button>
+          </Row>
+        ) : (
+          <EditableRow
+            title={t("settings.general.projectLocation")}
+            value={folder}
+            defaultValue={currentFolder}
+            editable={local}
+            placeholder="~/Games"
+            onSave={(next) => config.change("projects.folder", next)}
+          />
+        )}
         <FileHistoryAutoClear />
       </Group>
       {local ? (
@@ -246,7 +251,7 @@ export function Appearance() {
           ))}
         </div>
       </Group>
-      <Group title={t("settings.palette")} description={t("settings.paletteHint")} bare>
+      <Group title={t("settings.palette")} bare>
         <div className="theme-tiles" role="radiogroup" aria-label={t("settings.palette")}>
           {(["neutral", "warm", "contrast"] as const).map((value) => (
             <ThemeTile
@@ -263,7 +268,7 @@ export function Appearance() {
       </Group>
       <Group title={t("settings.display")}>
         {desktop ? (
-          <Row title={t("settings.zoom")} description={t("settings.zoomHint", { zoomIn: IS_MAC ? "⌘+" : "Ctrl+=", zoomOut: IS_MAC ? "⌘−" : "Ctrl+−" })}>
+          <Row title={t("settings.zoom")} compact>
             <Select<string>
               size="sm"
               label={t("settings.zoom")}
@@ -285,7 +290,7 @@ export function Appearance() {
           />
         </Row>
         {desktop ? (
-          <Row title={t("settings.appIcon")} description={t("settings.appIconHint")}>
+          <Row title={t("settings.appIcon")}>
             <div className="app-icon-picker" role="radiogroup" aria-label={t("settings.appIcon")}>
               {APP_ICONS.map((value) => (
                 <Tooltip key={value} content={t(`settings.appIcons.${value}`)} placement="top">
@@ -338,7 +343,6 @@ function SidebarOrder() {
       {failed ? <Alert tone="danger" title={failed} /> : null}
       <Group
         title={t("settings.sidebar")}
-        description={local ? t("settings.sidebarHint") : undefined}
         actions={
           customized && local ? (
             <Button size="sm" variant="ghost" onClick={() => keep(undefined)}>
@@ -385,6 +389,11 @@ function SidebarOrder() {
               }}
             >
               <div className="settings-row-text sidebar-order-name">
+                {local ? (
+                  <span className="sidebar-order-grip" aria-hidden="true">
+                    <GripVertical size="sm" />
+                  </span>
+                ) : null}
                 <span className="sidebar-order-icon" aria-hidden="true">
                   {entry.icon(false)}
                 </span>
@@ -611,7 +620,7 @@ export function About() {
   return (
     <>
       <div className="settings-about-hero">
-        <OnboardingPup excited={starHover} starHref={REPO_URL} />
+        <OnboardingPup excited={starHover} silent />
         <Group label={t("settings.nav.about")}>
           <div className="settings-identity">
             <span className="settings-about-logo">

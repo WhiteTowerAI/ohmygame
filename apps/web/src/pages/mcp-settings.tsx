@@ -139,7 +139,7 @@ export function McpConnections() {
     <>
       {failed ? <Alert tone="danger" title={failed} /> : null}
       <Group
-        description={`${t("settings.mcp.description")} ${t("settings.mcp.applies")}`}
+        description={t("settings.mcp.description")}
         label={t("settings.nav.mcp")}
         actions={
           local ? (
@@ -175,11 +175,6 @@ export function McpConnections() {
                 {local ? (
                   <Button size="sm" variant="ghost" disabled={test?.status === "testing"} onClick={() => void testServer(server.name)}>
                     {test?.status === "testing" ? t("settings.mcp.testing") : t("settings.mcp.test")}
-                  </Button>
-                ) : null}
-                {local && server.url ? (
-                  <Button size="sm" variant="ghost" disabled={test?.status === "testing"} onClick={() => void startAuth(server.name)}>
-                    {t("settings.mcp.authorize")}
                   </Button>
                 ) : null}
                 <Switch checked={server.enabled} disabled={!local} label={t("settings.mcp.enable", { name: server.name })} onChange={(checked) => void run("mcp_update", { name: server.name, enabled: checked })} />

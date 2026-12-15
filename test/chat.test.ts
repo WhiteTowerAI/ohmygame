@@ -675,21 +675,23 @@ describe("chats", () => {
     await sleep(200);
     expect(texts((await shown()).items)).not.toContain("user:while away");
 
-    // Once the usage limit resets: only when the agent said it is at one.
+    // Once the usage limit resets: only when the agent said it is at one; autoContinue defaults to on, and turning it off waits.
     expect(await failure(client.run("chat_later", { when: "limit" }))).toMatchObject({ code: "invalid_input", message: expect.stringContaining("hasn't said it is at a usage limit") });
     expect(await failure(client.run("chat_later", { when: "soon" }))).toMatchObject({ code: "invalid_input" });
+    await client.run("config_set", { key: "chat.autoContinue", value: "off" }, { yes: true });
     await client.run("chat_send", { text: "exhausted" }).catch(() => undefined);
     // The turn's note says it ended at the limit, and when it resets, for the page to offer going on then.
     const note = (await shown()).items.findLast((item) => item.kind === "note") as ChatItem & { kind: "note" };
     expect(note).toMatchObject({ text: "You've hit your usage limit.", about: "limit" });
     expect(Date.parse(note.resets!) - Date.now()).toBeGreaterThan(3600_000);
+    expect((await shown()).later.some((item) => item.afterLimit)).toBe(false);
     const limited = ((await client.run("chat_later", { when: "limit" })).data as { later: Later }).later;
     expect(limited).toMatchObject({ afterLimit: true, text: "Continue where you left off." });
     expect(Date.parse(limited.at) - Date.now()).toBeGreaterThan(3600_000);
     expect(Date.parse(limited.at) - Date.now()).toBeLessThan(3600_000 + 60_000);
 
-    // Sending a new message cancels a pending after-limit continuation; an unrelated error with a stale 100% window is NOT misclassified as a limit.
-    await client.run("config_set", { key: "chat.autoContinue", value: "on" }, { yes: true });
+    // Unsetting chat.autoContinue restores default-on; an unrelated error with a stale 100% window is NOT misclassified as a limit.
+    await client.run("config_unset", { key: "chat.autoContinue" }, { yes: true });
     await client.run("chat_send", { text: "neterr" }).catch(() => undefined);
     const afterNetErr = await shown();
     expect(afterNetErr.items.findLast((item) => item.kind === "note")).toMatchObject({ text: "Connection reset by peer (502).", about: "error" });

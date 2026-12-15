@@ -183,7 +183,6 @@ export function Skills() {
               </div>
               {bundledShown ? (
                 <div id={bundledId}>
-                  <p className="skills-from-plugins-hint">{t("skills.bundledHint")}</p>
                   <ul className="installed-plugin-list">{bundled.map((skill) => row(skill))}</ul>
                 </div>
               ) : null}
@@ -192,9 +191,9 @@ export function Skills() {
         </aside>
         <section className="installed-plugin-editor" aria-label={t("skills.detailPane")} hidden={!open}>
           {narrow && open ? (
-            <Button size="sm" variant="ghost" icon={<ChevronLeft size="sm" />} onClick={() => setChosen(undefined)}>
-              {t("skills.installedTab")}
-            </Button>
+            <IconButton size="sm" label={t("skills.installedTab")} onClick={() => setChosen(undefined)}>
+              <ChevronLeft size="md" />
+            </IconButton>
           ) : null}
           {open ? (
             <div className="installed-plugin-document scroll-on-hover">

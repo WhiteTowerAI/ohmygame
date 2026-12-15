@@ -1312,11 +1312,16 @@ export class Chats {
   askQuestions(chat: Chat, questions: ChatQuestion[]): Promise<ChatQuestionAnswers | undefined> {
     if (!chat.turn) return Promise.resolve(undefined);
     this.#flush(chat);
-    // The chat.answerAfter setting: each question's one recommended option, picked once no one has answered in time.
-    const after = Number(this.#context.config.get("chat.answerAfter").value ?? 0) * 1000;
+    // The chat.answerAfter setting (default 5 min): each question's one recommended option, picked once no one has answered in time.
+    const configured = this.#context.config.get("chat.answerAfter").value;
+    const after = configured === "off" ? 0 : Number(configured ?? 300) * 1000;
     const picks = after ? recommended(questions) : undefined;
     const item = this.#add(chat, { kind: "questions", questions, ...(picks ? { answerAt: new Date(Date.now() + after).toISOString() } : {}) });
-    if (picks) chat.answerTimers.set(item.id, setTimeout(() => chat.questions.has(item.id) && this.#answerQuestions(chat, item.id, picks, true), after));
+    if (picks) {
+      const timer = setTimeout(() => chat.questions.has(item.id) && this.#answerQuestions(chat, item.id, picks, true), after);
+      timer.unref();
+      chat.answerTimers.set(item.id, timer);
+    }
     this.#status(chat, "waiting");
     chat.turn.progress(`Waiting for answers: ${oneLine(questions[0]!.question, 80)} (omg chat answer ${item.id} --answers '{…}' --chat ${chat.meta.id})`);
     return new Promise((resolve) => chat.questions.set(item.id, resolve));
@@ -1682,7 +1687,7 @@ export class Chats {
           if (chat.restart) this.#letGo(chat);
           else this.#status(chat, "idle");
           // Cut short by the limit, not a turn that finished as a window filled up.
-          if (limitResets !== undefined && !outcome.stopped && this.#context.config.get("chat.autoContinue").value === "on") this.onLimit?.(chat, limitResets);
+          if (limitResets !== undefined && !outcome.stopped && this.#context.config.get("chat.autoContinue").value !== "off") this.onLimit?.(chat, limitResets);
           chat.turn?.done(outcome.error);
           if (chat.agent) this.#idleLater(chat);
         },

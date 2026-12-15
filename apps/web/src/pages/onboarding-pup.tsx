@@ -87,7 +87,7 @@ const SHIBA_COLORS: Readonly<Record<string, string>> = {
 const NEAR_DISTANCE = 150;
 const SLEEP_AFTER_MS = 18_000;
 
-export function OnboardingPup({ className, excited = false, starHref }: { className?: string; excited?: boolean; starHref?: string }) {
+export function OnboardingPup({ className, excited = false, silent = false }: { className?: string; excited?: boolean; silent?: boolean }) {
   const rootRef = useRef<HTMLDivElement>(null);
   const [mood, setMood] = useState<Mood>("sit");
   const [flip, setFlip] = useState(false);
@@ -173,12 +173,13 @@ export function OnboardingPup({ className, excited = false, starHref }: { classN
     const seq = ++petSeq.current;
     setMood("alert");
     setHopId(seq);
-    setBarkId(seq);
     scheduleSleep();
+    if (silent) return;
+    setBarkId(seq);
     clearTimeout(barkTimer.current);
     barkTimer.current = setTimeout(() => {
       if (petSeq.current === seq) setBarkId(undefined);
-    }, starHref ? 2800 : 1100);
+    }, 1100);
   };
 
   const pose: Pose = effectiveMood === "sleep" ? "sleep" : effectiveMood === "alert" ? (wag ? "standWag" : "stand") : wag ? "sitWag" : "sit";
@@ -215,16 +216,10 @@ export function OnboardingPup({ className, excited = false, starHref }: { classN
           </span>
         ) : null}
       </button>
-      {barkId ? (
-        starHref ? (
-          <a key={`bark-${barkId}`} className="onboarding-pup-bubble is-link" href={starHref} target="_blank" rel="noreferrer">
-            {t("settings.about.pupStar")}
-          </a>
-        ) : (
-          <span key={`bark-${barkId}`} className="onboarding-pup-bubble" aria-hidden="true">
-            {t("onboarding.pupBark")}
-          </span>
-        )
+      {barkId && !silent ? (
+        <span key={`bark-${barkId}`} className="onboarding-pup-bubble" aria-hidden="true">
+          {t("onboarding.pupBark")}
+        </span>
       ) : null}
     </div>
   );

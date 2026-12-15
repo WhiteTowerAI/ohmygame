@@ -181,6 +181,8 @@ interface Listed {
   enabled: boolean;
   /** Custom Base URL override for a built-in Pi language provider. */
   baseUrl?: string;
+  /** Built-in Pi language provider's official default Base URL. */
+  defaultBaseUrl?: string;
   /** True when a built-in provider supports a custom Base URL override. */
   canBaseUrl?: boolean;
   /** Pi's provider, whose models (`<pi>/<model>`) are this one's language models. */
@@ -365,7 +367,7 @@ export function providersModule(): EngineModule {
             set: Boolean(set[provider.id]),
             enabled: !disabled.has(provider.id),
             ...(baseUrl ? { baseUrl } : {}),
-            ...(provider.pi ? { canBaseUrl: true, pi: provider.pi.provider, piApi: provider.pi.api } : {}),
+            ...(provider.pi ? { canBaseUrl: true, defaultBaseUrl: provider.pi.defaultUrl, pi: provider.pi.provider, piApi: provider.pi.api } : {}),
             ...(extra?.models.length ? { extraModels: extra } : {}),
             ...(plugin ? { plugin: plugin.name, pluginKey: plugin.secret } : {}),
           },

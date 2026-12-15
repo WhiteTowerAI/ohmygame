@@ -4,14 +4,13 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { navigate } from "../app.tsx";
 import { inShell, shellInvoke } from "../appearance.ts";
 import { engine, isLocal } from "../engine.ts";
-import { keepPermissionChoice } from "../preferences.ts";
 import { t } from "../i18n.ts";
-import { ChevronLeft, ChevronRight, CircleCheck, CircleX, RefreshCw, TriangleAlert } from "../icons.ts";
+import { ChevronLeft, ChevronRight, CircleCheck, CircleX, FolderOpen, RefreshCw, TriangleAlert } from "../icons.ts";
 import { Alert, Badge, Button, Collapsible, Empty, IconButton, Loading, Select, Switch, Textarea } from "../ui/index.ts";
 import { CopyCommand } from "./parts.tsx";
 import { AgentUsageInline, AgentUsageRows } from "./agent-usage.tsx";
 import type { AgentLimit, ChatModel } from "@omg/protocol";
-import { failure, Group, Row, SettingsMark, TextControl, useConfig } from "./settings.tsx";
+import { EditableRow, failure, Group, Row, SettingsMark, useConfig } from "./settings.tsx";
 
 export interface Check {
   name: string;
@@ -144,11 +143,51 @@ export function Agents({ detail }: { detail?: string }) {
       setToggling(undefined);
     }
   };
-  // Only the agents on this computer (or pointed to in Settings), as OhMyGame's; one not installed is a plugin's or a
-  // program to install, which the chat says how to when no agent is here; the last row says where they come from.
+  // Only the agents on this computer (or pointed to in Settings), as OhMyGame's; built-in OhMyGame (Pi) sits on its own
+  // at the top, followed by local CLI agents and the link to Plugins.
   const here = agents.filter((agent) => agent.installed || agent.programSet);
+  const builtIn = here.filter((agent) => agent.name === "pi");
+  const localAgents = here.filter((agent) => agent.name !== "pi");
+  const agentRow = (agent: AgentRow) => (
+    <Row
+      key={agent.name}
+      className="settings-agent-row"
+      icon={<SettingsMark id={agent.name} name={agent.title} />}
+      title={
+        <>
+          {agent.title}
+          {agent.default ? <Badge tone="outline">{t("settings.agentDefault")}</Badge> : null}
+          {agent.hidden ? <Badge tone="outline">{t("settings.agentHidden")}</Badge> : null}
+          {agent.installed && agent.needs === "signIn" ? <Badge tone="danger">{t("settings.agentSignedOut")}</Badge> : null}
+        </>
+      }
+      description={
+        agent.name === "pi"
+          ? agent.needs === "key"
+            ? t("settings.agentNoKey")
+            : t("settings.agentBuiltInHint")
+          : agent.installed
+            ? agentStateOf(agent)
+            : t("settings.agentNotFound")
+      }
+      onClick={() => navigate(`/settings/agents/${encodeURIComponent(agent.name)}`)}
+    >
+      {!agent.hidden && limits[agent.name]?.length ? <AgentUsageInline limits={limits[agent.name]!} agent={agent.name} compact /> : null}
+      <Switch
+        checked={!agent.hidden}
+        disabled={toggling === agent.name}
+        label={t("settings.agentShowToggle", { name: agent.title })}
+        onChange={(on) => void toggleShown(agent.name, on)}
+      />
+      <IconButton size="sm" label={t("settings.agentManage", { name: agent.title })} onClick={() => navigate(`/settings/agents/${encodeURIComponent(agent.name)}`)}>
+        <ChevronRight size="md" />
+      </IconButton>
+    </Row>
+  );
   return (
     <>
+      {failed ? <Alert tone="danger" title={failed} /> : null}
+      {builtIn.length ? <Group title={t("settings.agentsBuiltIn")}>{builtIn.map(agentRow)}</Group> : null}
       <Group
         title={t("settings.agentsHere")}
         actions={
@@ -157,35 +196,7 @@ export function Agents({ detail }: { detail?: string }) {
           </IconButton>
         }
       >
-        {failed ? <Alert tone="danger" title={failed} /> : null}
-        {here.map((agent) => (
-          <Row
-            key={agent.name}
-            className="settings-agent-row"
-            icon={<SettingsMark id={agent.name} name={agent.title} />}
-            title={
-              <>
-                {agent.title}
-                {agent.default ? <Badge tone="outline">{t("settings.agentDefault")}</Badge> : null}
-                {agent.hidden ? <Badge tone="outline">{t("settings.agentHidden")}</Badge> : null}
-                {agent.installed && agent.needs === "signIn" ? <Badge tone="danger">{t("settings.agentSignedOut")}</Badge> : null}
-              </>
-            }
-            description={agent.installed ? agentStateOf(agent) : t("settings.agentNotFound")}
-            onClick={() => navigate(`/settings/agents/${encodeURIComponent(agent.name)}`)}
-          >
-            {!agent.hidden && limits[agent.name]?.length ? <AgentUsageInline limits={limits[agent.name]!} agent={agent.name} compact /> : null}
-            <Switch
-              checked={!agent.hidden}
-              disabled={toggling === agent.name}
-              label={t("settings.agentShowToggle", { name: agent.title })}
-              onChange={(on) => void toggleShown(agent.name, on)}
-            />
-            <IconButton size="sm" label={t("settings.agentManage", { name: agent.title })} onClick={() => navigate(`/settings/agents/${encodeURIComponent(agent.name)}`)}>
-              <ChevronRight size="md" />
-            </IconButton>
-          </Row>
-        ))}
+        {localAgents.map(agentRow)}
         <Row title={t("settings.agentsOther")} description={t("settings.agentsOtherHint")}>
           <Button size="sm" variant="ghost" onClick={() => navigate("/plugins")}>
             {t("settings.agentsOtherOpen")}
@@ -198,41 +209,24 @@ export function Agents({ detail }: { detail?: string }) {
   );
 }
 
-/** How every chat goes: default permission mode, questions answered by themselves, and going on after a usage limit. */
+/** How every chat goes: questions answered by themselves (default 5 min), and going on after a usage limit (default on). */
 function ChatSettings() {
   const config = useConfig();
-  const permissionValue = config.value("chat.permission") ?? (config.value("chat.auto") === "on" ? "auto" : "accept-edits");
+  const answerAfter = config.value("chat.answerAfter") ?? "300";
   return (
     <Group title={t("settings.chats")}>
       {config.failed ? <Alert tone="danger" title={config.failed} /> : null}
-      <Row title={t("settings.defaultPermission")} description={t("settings.defaultPermissionHint")}>
-        <Select
-          size="sm"
-          label={t("settings.defaultPermission")}
-          value={permissionValue}
-          onChange={(value) => {
-            keepPermissionChoice(null);
-            void config.change("chat.permission", value);
-          }}
-          options={[
-            { value: "ask", label: t("permissionMode.ask") },
-            { value: "accept-edits", label: t("permissionMode.acceptEdits") },
-            { value: "auto", label: t("permissionMode.auto") },
-            { value: "bypass", label: t("permissionMode.bypass") },
-          ]}
-        />
-      </Row>
       <Row title={t("settings.answerAfter")} description={t("settings.answerAfterHint")}>
         <Select
           size="sm"
           label={t("settings.answerAfter")}
-          value={config.value("chat.answerAfter") ?? ""}
-          onChange={(value) => void config.change("chat.answerAfter", value)}
-          options={[{ value: "", label: t("settings.answerAfterOff") }, ...["60", "180", "300"].map((value) => ({ value, label: t("settings.answerAfterMinutes", { count: Number(value) / 60 }) }))]}
+          value={answerAfter}
+          onChange={(value) => void config.change("chat.answerAfter", value === "300" ? "" : value)}
+          options={[{ value: "off", label: t("settings.answerAfterOff") }, ...["60", "180", "300"].map((value) => ({ value, label: t("settings.answerAfterMinutes", { count: Number(value) / 60 }) }))]}
         />
       </Row>
       <Row title={t("settings.autoContinue")} description={t("settings.autoContinueHint")}>
-        <Switch checked={config.value("chat.autoContinue") === "on"} label={t("settings.autoContinue")} onChange={(on) => void config.change("chat.autoContinue", on ? "on" : "")} />
+        <Switch checked={config.value("chat.autoContinue") !== "off"} label={t("settings.autoContinue")} onChange={(on) => void config.change("chat.autoContinue", on ? "" : "off")} />
       </Row>
     </Group>
   );
@@ -274,7 +268,7 @@ function AgentPage({ agent, agents, limits, state }: { agent: AgentRow; agents: 
         </span>
         <div className="settings-detail-title">
           <h1>{agent.title}</h1>
-          <p>{agent.installed ? shortVersion(agent.version) : t("settings.agentNotFound")}</p>
+          <p>{agent.name === "pi" ? t("settings.agentBuiltInHint") : agent.installed ? shortVersion(agent.version) : t("settings.agentNotFound")}</p>
         </div>
         <div className="settings-detail-actions">
           {agent.default ? (
@@ -291,7 +285,7 @@ function AgentPage({ agent, agents, limits, state }: { agent: AgentRow; agents: 
       {agent.installed && agent.signedIn ? (
         <Group title={t("settings.agentAccount")}>
           <Row title={agent.account ?? agent.authDetail ?? t("settings.agentSignedIn")} description={agent.account && agent.authDetail ? agent.authDetail : undefined}>
-            <Badge tone="success">{t("settings.agentSignedIn")}</Badge>
+            {agent.account || agent.authDetail ? <Badge tone="success">{t("settings.agentSignedIn")}</Badge> : null}
           </Row>
         </Group>
       ) : null}
@@ -327,19 +321,19 @@ function AgentPage({ agent, agents, limits, state }: { agent: AgentRow; agents: 
             </Row>
           ) : null}
           {agent.program !== undefined ? (
-            <Row
-              title={t("settings.agentProgram")}
-              description={agent.programFixed ? t("settings.agentProgramEnv", { name: `OMG_${agent.name.toUpperCase().replaceAll("-", "_")}` }) : (agent.program ?? t("settings.agentNotFound"))}
-            >
-              {isLocal() && !agent.programFixed ? (
-                <TextControl
-                  label={t("settings.agentProgram")}
-                  placeholder={`/usr/local/bin/${agent.name}`}
-                  value={agent.programSet ?? undefined}
-                  onChange={(next) => run(() => engine.run("chat_program", next ? { agent: agent.name, path: next } : { agent: agent.name }, { yes: true }))}
-                />
-              ) : null}
-            </Row>
+            agent.programFixed ? (
+              <Row title={t("settings.agentProgram")} description={t("settings.agentProgramEnv", { name: `OMG_${agent.name.toUpperCase().replaceAll("-", "_")}` })} />
+            ) : (
+              <EditableRow
+                title={t("settings.agentProgram")}
+                value={agent.programSet ?? undefined}
+                defaultValue={agent.program ?? undefined}
+                emptyLabel={!agent.program ? t("settings.agentNotFound") : undefined}
+                editable={isLocal()}
+                placeholder={`/usr/local/bin/${agent.name}`}
+                onSave={(next) => run(() => engine.run("chat_program", next ? { agent: agent.name, path: next } : { agent: agent.name }, { yes: true }))}
+              />
+            )
           ) : null}
         </Group>
       ) : null}
@@ -393,9 +387,9 @@ function AgentModels({ agent }: { agent: string }) {
     <Group
       title={t("settings.providerModelsTitle")}
       actions={
-        <Button size="sm" variant="ghost" icon={<RefreshCw size="sm" className={refreshing ? "spin" : undefined} />} disabled={loading || refreshing} onClick={() => void load(true)}>
-          {t("settings.providerRefreshModels")}
-        </Button>
+        <IconButton size="sm" label={t("settings.providerRefreshModels")} disabled={loading || refreshing} onClick={() => void load(true)}>
+          <RefreshCw size="sm" className={refreshing ? "spin" : undefined} />
+        </IconButton>
       }
     >
       {error ? <Alert tone="danger" title={error} /> : null}
@@ -533,14 +527,14 @@ export function Diagnostics() {
       description={t(local ? "settings.computerHintLocal" : "settings.computerHint")}
       actions={
         <>
-          <Button size="sm" variant="ghost" disabled={checking} onClick={() => void check()}>
-            {t("settings.checkAgain")}
-          </Button>
+          <IconButton size="sm" label={t("settings.checkAgain")} disabled={checking} onClick={() => void check()}>
+            <RefreshCw size="sm" className={checking ? "spin" : undefined} />
+          </IconButton>
           {local ? (
             <>
-              <Button size="sm" variant="ghost" onClick={() => void openLogs()}>
-                {t("settings.openLogs")}
-              </Button>
+              <IconButton size="sm" label={t("settings.openLogs")} onClick={() => void openLogs()}>
+                <FolderOpen size="sm" />
+              </IconButton>
               <Button size="sm" variant="secondary" onClick={() => (location.href = "/v1/doctor-bundle")}>
                 {t("settings.diagnostics")}
               </Button>

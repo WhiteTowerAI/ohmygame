@@ -16,10 +16,11 @@ import { engine } from "../engine.ts";
 import { framelessWindow } from "../appearance.ts";
 import { t } from "../i18n.ts";
 import { follow, useSidebarLayout } from "../shell.tsx";
-import { ArrowLeft, Chart, ChevronLeft, Cpu, InfoCircle, Key, Palette as PaletteIcon, Plug, Routing, Search, Server, SettingsMinimal, User, type IconComponent } from "../icons.ts";
-import { Button, Empty, IconButton, Input } from "../ui/index.ts";
+import { ArrowLeft, Chart, ChevronLeft, Cpu, InfoCircle, Key, Palette as PaletteIcon, Pencil, Plug, Routing, Search, Server, SettingsMinimal, Trash2, User, type IconComponent } from "../icons.ts";
+import { Button, Empty, IconButton, Input, Tooltip } from "../ui/index.ts";
 import { PluginPageIcon, pluginSection, usePluginPages } from "../plugin-pages.tsx";
 import { PluginPanel } from "./plugin-panel.tsx";
+import { BrandLogo } from "../brand/brand-logo.tsx";
 import { PROVIDER_ICONS } from "../providers/icons.ts";
 import { Providers } from "./providers.tsx";
 import { McpConnections } from "./mcp-settings.tsx";
@@ -47,7 +48,7 @@ export function Row({ title, description, icon, compact = false, className = "",
 }
 
 /** A card of rows, maybe titled (OhMyGame's SettingsGroup); `bare` has no card, for what lays itself out. */
-export function Group({ title, description, actions, bare = false, label, children }: { title?: string; description?: ReactNode; actions?: ReactNode; bare?: boolean; label?: string; children: ReactNode }) {
+export function Group({ title, description, actions, footer, bare = false, label, children }: { title?: string; description?: ReactNode; actions?: ReactNode; footer?: ReactNode; bare?: boolean; label?: string; children: ReactNode }) {
   return (
     <section className="settings-group" aria-label={label ?? title}>
       {title || description || actions ? (
@@ -60,12 +61,20 @@ export function Group({ title, description, actions, bare = false, label, childr
         </header>
       ) : null}
       {bare ? children : <div className="settings-card">{children}</div>}
+      {footer ? <div className="settings-group-footer">{footer}</div> : null}
     </section>
   );
 }
 
 /** A provider's or agent's logo in a settings row, as OhMyGame's settings-mark; its initial when there is none. */
 export function SettingsMark({ id, name }: { id: string; name: string }) {
+  if (id === "pi" || id === "ohmygame") {
+    return (
+      <span className="settings-mark is-color" aria-hidden="true">
+        <BrandLogo size={24} />
+      </span>
+    );
+  }
   const icon = PROVIDER_ICONS[id];
   return (
     <span className={`settings-mark${!icon ? " is-initial" : icon.tone === "monochrome" ? " is-monochrome" : " is-color"}`} aria-hidden="true">
@@ -215,105 +224,168 @@ export function useConfig(): { value: (key: string) => string | undefined; chang
   };
 }
 
-/** A key in a row: set or not; a new one typed here goes to the engine and isn't shown again. `onSave("")` clears it. */
-export function KeyControl({ label, set, local, onSave }: { label: string; set: boolean; local: boolean; onSave: (value: string) => Promise<void> }) {
+export interface EditableRowProps {
+  title: ReactNode;
+  description?: ReactNode;
+  label?: string;
+  value?: string;
+  defaultValue?: string;
+  emptyLabel?: string;
+  secret?: boolean;
+  set?: boolean;
+  defaultOpen?: boolean;
+  editable?: boolean;
+  placeholder: string;
+  prefill?: boolean;
+  mono?: boolean;
+  onSave: (next: string) => Promise<void>;
+}
+
+/**
+ * A setting read in its row (masked key, path or address) and edited in a full-width strip underneath, so long keys and
+ * URLs fit comfortably and every editable row across Settings shares one rhythm. `onSave("")` clears it.
+ */
+export function EditableRow({
+  title,
+  description,
+  label,
+  value,
+  defaultValue,
+  emptyLabel,
+  secret = false,
+  set = false,
+  defaultOpen = false,
+  editable = true,
+  placeholder,
+  prefill,
+  mono = true,
+  onSave,
+}: EditableRowProps) {
   const [editing, setEditing] = useState(false);
-  const [value, setValue] = useState("");
+  const [typed, setTyped] = useState("");
   const [busy, setBusy] = useState(false);
   const [failed, setFailed] = useState<string>();
+  const hasValue = secret ? Boolean(set) : Boolean(value);
+  const autoOpen = Boolean(defaultOpen && editable && !hasValue);
+  const open = Boolean(editable && (editing || autoOpen));
+  const canCancel = editing && !autoOpen;
+  const inputLabel = label ?? (typeof title === "string" ? title : placeholder);
+  const shouldPrefill = prefill ?? !secret;
+
+  const startEdit = () => {
+    setTyped(shouldPrefill ? (value ?? "") : "");
+    setFailed(undefined);
+    setEditing(true);
+  };
+  const cancel = () => {
+    setEditing(false);
+    setTyped("");
+    setFailed(undefined);
+  };
   const save = async (next: string) => {
     setBusy(true);
     setFailed(undefined);
     try {
       await onSave(next);
-      setValue("");
+      setTyped("");
       setEditing(false);
     } catch (cause) {
       setFailed(failure(cause));
     }
     setBusy(false);
   };
-  const state = <span className="settings-key-state">{set ? t("plugins.keySet") : t("plugins.keyNotSet")}</span>;
-  if (!local) return state;
-  if (set && !editing)
-    return (
-      <>
-        {state}
-        <Button size="sm" variant="ghost" disabled={busy} onClick={() => setEditing(true)}>
-          {t("settings.change")}
-        </Button>
-        <Button size="sm" variant="ghost" disabled={busy} onClick={() => void save("")}>
-          {t("plugins.clearKey")}
-        </Button>
-      </>
-    );
   const submit = (event: FormEvent) => {
     event.preventDefault();
-    if (value.trim()) void save(value.trim());
+    const next = typed.trim();
+    if (!next) return;
+    if (!secret && value !== undefined && next === value) return;
+    void save(next);
   };
-  return (
-    <form className="settings-key" onSubmit={submit}>
-      <Input
-        size="sm"
-        type="password"
-        aria-label={label}
-        aria-invalid={failed ? true : undefined}
-        title={failed}
-        value={value}
-        onChange={(event) => setValue(event.target.value)}
-        placeholder={t("plugins.keyPlaceholder")}
-        autoComplete="off"
-        spellCheck={false}
-        disabled={busy}
-        autoFocus={editing}
-      />
-      <Button size="sm" type="submit" disabled={busy || !value.trim()}>
-        {t("plugins.save")}
-      </Button>
-      {editing ? (
-        <Button size="sm" variant="ghost" onClick={() => (setEditing(false), setValue(""))}>
-          {t("common.cancel")}
-        </Button>
-      ) : null}
-    </form>
-  );
-}
 
-/**
- * A setting typed in its row (the app's folder, the proxy), then saved; cleared to stop using it. `prefill` off starts
- * the field empty: the proxy's value comes with its password hidden, and saving that would lose the password.
- */
-export function TextControl({ label, placeholder, value, prefill = true, secret = false, onChange }: { label: string; placeholder: string; value?: string; prefill?: boolean; secret?: boolean; onChange: (next: string) => Promise<void> }) {
-  const [editing, setEditing] = useState(false);
-  const [typed, setTyped] = useState("");
-  if (!editing)
-    return (
-      <>
-        <Button size="sm" variant="ghost" onClick={() => (setTyped(prefill ? (value ?? "") : ""), setEditing(true))}>
-          {value ? t("settings.change") : t("settings.set")}
-        </Button>
-        {value ? (
-          <Button size="sm" variant="ghost" onClick={() => void onChange("")}>
-            {t("plugins.clearKey")}
-          </Button>
-        ) : null}
-      </>
-    );
+  const shown = secret ? undefined : (value ?? defaultValue ?? emptyLabel);
+
   return (
-    <form
-      className="settings-key"
-      onSubmit={(event) => {
-        event.preventDefault();
-        void onChange(typed.trim()).then(() => setEditing(false));
-      }}
-    >
-      <Input size="sm" aria-label={label} type={secret ? "password" : undefined} autoComplete={secret ? "off" : undefined} value={typed} onChange={(event) => setTyped(event.target.value)} placeholder={placeholder} spellCheck={false} autoFocus />
-      <Button size="sm" type="submit" disabled={!typed.trim()}>
-        {t("plugins.save")}
-      </Button>
-      <Button size="sm" variant="ghost" onClick={() => setEditing(false)}>
-        {t("common.cancel")}
-      </Button>
-    </form>
+    <div className={`settings-row is-editable${open ? " is-editing" : ""}`}>
+      <div className="settings-row-text">
+        <strong>{title}</strong>
+        {description ? <span>{description}</span> : null}
+      </div>
+      {!open ? (
+        <div className="settings-row-control">
+          {secret ? (
+            hasValue ? (
+              <span className="settings-key-state is-masked" aria-label={t("plugins.keySet")}>
+                ••••••••
+              </span>
+            ) : !editable || emptyLabel ? (
+              <span className="settings-key-state" aria-label={t("plugins.keyNotSet")}>
+                {emptyLabel ?? t("plugins.keyNotSet")}
+              </span>
+            ) : null
+          ) : shown ? (
+            <Tooltip content={shown}>
+              <span className={`settings-folder-path${value ? "" : " is-muted"}${mono ? "" : " is-sans"}`}>{shown}</span>
+            </Tooltip>
+          ) : null}
+          {editable ? (
+            <>
+              <IconButton size="sm" label={hasValue ? t("settings.change") : t("settings.set")} disabled={busy} onClick={startEdit}>
+                <Pencil size="sm" />
+              </IconButton>
+              {hasValue ? (
+                <IconButton size="sm" label={t("plugins.clearKey")} disabled={busy} onClick={() => void save("")}>
+                  <Trash2 size="sm" />
+                </IconButton>
+              ) : null}
+            </>
+          ) : null}
+        </div>
+      ) : null}
+      {open ? (
+        <form className="settings-row-editor" onSubmit={submit}>
+          <div className="settings-row-editor-bar">
+            <Input
+              size="md"
+              type={secret ? "password" : undefined}
+              aria-label={inputLabel}
+              aria-invalid={failed ? true : undefined}
+              value={typed}
+              onChange={(event) => {
+                setTyped(event.target.value);
+                if (failed) setFailed(undefined);
+              }}
+              onKeyDown={(event) => {
+                if (event.key === "Escape" && canCancel) {
+                  event.preventDefault();
+                  cancel();
+                }
+              }}
+              placeholder={placeholder}
+              autoComplete={secret ? "off" : undefined}
+              spellCheck={false}
+              disabled={busy}
+              autoFocus={editing}
+            />
+            {canCancel ? (
+              <Button size="md" variant="ghost" disabled={busy} onClick={cancel}>
+                {t("common.cancel")}
+              </Button>
+            ) : null}
+            <Button size="md" variant="primary" type="submit" disabled={busy || !typed.trim() || (!secret && value !== undefined && typed.trim() === value)}>
+              {t("plugins.save")}
+            </Button>
+          </div>
+          {failed ? (
+            <p className="settings-row-editor-error" role="alert">
+              {failed}
+            </p>
+          ) : null}
+        </form>
+      ) : failed ? (
+        <p className="settings-row-editor-error" role="alert">
+          {failed}
+        </p>
+      ) : null}
+    </div>
   );
 }
