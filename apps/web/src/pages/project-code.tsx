@@ -105,7 +105,9 @@ export function CodePanel({
   const [open, setOpen] = useState<Set<string>>(() => new Set());
   // A file picked from elsewhere, such as a link in a Markdown file, shows in the tree.
   useEffect(() => {
-    if (!selected?.includes("/")) return;
+    if (!selected) return;
+    setView("files");
+    if (!selected.includes("/")) return;
     const parts = selected.split("/").slice(0, -1);
     setOpen((current) => new Set([...current, ...parts.map((_, index) => parts.slice(0, index + 1).join("/"))]));
   }, [selected]);
