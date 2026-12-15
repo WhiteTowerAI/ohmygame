@@ -160,6 +160,20 @@ export function resolveOmgBinary(
 
 /** Brings over what isn't there yet; again later, only what is new. */
 export async function moveOver(options: MoveOverOptions): Promise<MoveOverReport> {
+  // An engine `omg` starts here inherits this daemon's environment (ELECTRON_RUN_AS_NODE, this app's runtime first on
+  // PATH, …), and the new app would go on using it: one this started is stopped, so the new app starts its own.
+  const running = await omg(options.omg, ["status", "--no-start"]).then(
+    () => true,
+    () => false,
+  );
+  try {
+    return await moveOverInto(options);
+  } finally {
+    if (!running) await omg(options.omg, ["stop", "--no-start"]).catch(() => {});
+  }
+}
+
+async function moveOverInto(options: MoveOverOptions): Promise<MoveOverReport> {
   const report: MoveOverReport = {
     projects: [],
     chats: 0,

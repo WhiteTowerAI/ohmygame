@@ -142,6 +142,10 @@ case "$*" in
 esac
 printf '%s\\t%s\\t%s\\n' "$PWD" "$*" "$input" >> ${JSON.stringify(logPath)}
 case "$*" in
+  "status --no-start"*)
+    echo '{"ok":false,"error":{"code":"unavailable","message":"The engine is not running"}}'
+    exit 1
+    ;;
   "status --json")
     echo '{"ok":true,"result":{"data":{"home":${JSON.stringify(statusHome)}}}}'
     ;;
@@ -1345,6 +1349,10 @@ describe("end-to-end moveOver settings, providers, plugins, MCP, skills, UI pref
           const [cwd = "", args = "", rawInput = ""] = line.split("\t");
           return { cwd, args, input: rawInput ? JSON.parse(rawInput) : undefined };
         });
+
+      // The engine wasn't running, so the one the migration started is stopped at the end.
+      expect(calls[0]!.args).toBe("status --no-start --json --yes");
+      expect(calls.at(-1)!.args).toBe("stop --no-start --json --yes");
 
       // Security invariant: no secret ever appears in argv!
       const allSecrets = [

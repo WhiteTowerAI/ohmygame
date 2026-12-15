@@ -43,7 +43,7 @@ export interface MoveOverDesktopOptions {
 export const MAC_SWAP_SCRIPT = `
 set -u
 i=0
-while [ "$i" -lt 60 ] && kill -0 "$1" 2>/dev/null; do
+while [ "$i" -lt 240 ] && kill -0 "$1" 2>/dev/null; do
   sleep 0.5
   i=$((i + 1))
 done
