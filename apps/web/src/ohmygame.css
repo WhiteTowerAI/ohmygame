@@ -5701,17 +5701,19 @@ button {
 }
 .agent-pane .composer {
   padding-right: max(
+    var(--space-3),
     calc(var(--chat-inset) - var(--space-3)),
     calc((100% - var(--agent-content-column-width)) / 2 - var(--space-3))
   );
   padding-left: max(
+    var(--space-3),
     calc(var(--chat-inset) - var(--space-3)),
     calc((100% - var(--agent-content-column-width)) / 2 - var(--space-3))
   );
 }
 .agent-pane > .chat-input > .questionnaire-card {
   width: min(
-    calc(100% - 2 * var(--chat-inset) + 24px),
+    calc(100% - 2 * max(var(--space-3), calc(var(--chat-inset) - var(--space-3)))),
     calc(var(--agent-content-column-width) + 24px)
   );
   margin-right: auto;
@@ -5721,6 +5723,9 @@ button {
   .agent-body,
   .chat-input {
     --chat-inset: 16px;
+  }
+  .composer {
+    padding-bottom: var(--space-3);
   }
   .user-message {
     max-width: 90%;

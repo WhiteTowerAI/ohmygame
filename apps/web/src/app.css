@@ -3365,7 +3365,7 @@ a.project-row-open {
 
 /* Above the composer while the chat's agent needs signing in or a key. */
 .chat-agent-setup {
-  width: min(calc(100% - 2 * var(--chat-inset) + 24px), calc(var(--agent-content-column-width) + 24px));
+  width: min(calc(100% - 2 * max(var(--space-3), calc(var(--chat-inset) - var(--space-3)))), calc(var(--agent-content-column-width) + 24px));
   margin: 0 auto 8px;
 }
 
