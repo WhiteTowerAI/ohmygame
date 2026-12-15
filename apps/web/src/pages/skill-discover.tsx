@@ -65,7 +65,7 @@ async function install(sources: string[], target: Target, replace: boolean, name
   return installed;
 }
 
-export function SkillDiscover({ market, failed, query, projects, onRetry, onInstalled }: { market?: Market; failed?: string; query: string; projects: Project[]; onRetry: () => void; onInstalled: (name: string, target: Target) => void }) {
+export function SkillDiscover({ market, failed, query, projects, onRetry, onInstalled }: { market?: Market; failed?: string; query: string; projects: Project[]; onRetry: () => void; onInstalled: (name: string, target: Target, collectionId?: string) => void }) {
   const [category, setCategory] = useState<string>();
   const [open, setOpen] = useState<Open>();
   if (failed && !market)
@@ -118,9 +118,9 @@ export function SkillDiscover({ market, failed, query, projects, onRetry, onInst
   const loose = skills.filter((skill) => !inCollections.has(skill.id) && inCategory(skill) && matches(skill));
   const openCollection = open && "collection" in open ? market.collections?.find((each) => each.id === open.collection) : undefined;
   const openSkill = open && "skill" in open ? skills.find((skill) => skill.id === open.skill) : undefined;
-  const done = (name: string, target: Target) => {
+  const done = (name: string, target: Target, collectionId?: string) => {
     setOpen(undefined);
-    onInstalled(name, target);
+    onInstalled(name, target, collectionId);
   };
 
   return (
@@ -151,10 +151,10 @@ export function SkillDiscover({ market, failed, query, projects, onRetry, onInst
       {collections.length || loose.length ? (
         <ul className="skills-cards">
           {collections.map((each) => (
-            <MarketCard key={`collection:${each.id}`} title={each.title} description={each.description} cover={each.cover} meta={t("skillDiscover.count", { count: membersOf(each).length })} installed={membersOf(each).every((skill) => installed.has(skill.id))} onOpen={() => setOpen({ collection: each.id })} />
+            <MarketCard key={`collection:${each.id}`} title={each.title} description={each.description} cover={each.cover} count={membersOf(each).length} installed={membersOf(each).every((skill) => installed.has(skill.id))} onOpen={() => setOpen({ collection: each.id })} />
           ))}
           {loose.map((skill) => (
-            <MarketCard key={skill.id} title={skill.name} description={skill.description} cover={skill.cover} motion={skill.motion} meta={skill.categories.map(nameOf).join(" · ")} installed={installed.has(skill.id)} onOpen={() => setOpen({ skill: skill.id })} />
+            <MarketCard key={skill.id} title={skill.name} description={skill.description} cover={skill.cover} motion={skill.motion} meta={skill.categories.slice(0, 1).map(nameOf).join("")} installed={installed.has(skill.id)} onOpen={() => setOpen({ skill: skill.id })} />
           ))}
         </ul>
       ) : (
@@ -184,7 +184,7 @@ export function SkillDiscover({ market, failed, query, projects, onRetry, onInst
 }
 
 /** A collection, opened: its cover, what it is, Install for all of it, and its Skills, each opening in place. */
-function CollectionView({ collection, members, all, installed, projects, nameOf, onInstalled }: { collection: { id: string; title: string; description: string; cover?: string }; members: MarketSkill[]; all: MarketSkill[]; installed: Set<string>; projects: Project[]; nameOf: (id: string) => string; onInstalled: (name: string, target: Target) => void }) {
+function CollectionView({ collection, members, all, installed, projects, nameOf, onInstalled }: { collection: { id: string; title: string; description: string; cover?: string }; members: MarketSkill[]; all: MarketSkill[]; installed: Set<string>; projects: Project[]; nameOf: (id: string) => string; onInstalled: (name: string, target: Target, collectionId?: string) => void }) {
   const [inner, setInner] = useState<string>();
   const skill = inner ? all.find(({ id }) => id === inner) : undefined;
   if (skill) return <SkillView skill={skill} all={all} installed={installed} projects={projects} nameOf={nameOf} back={{ label: collection.title, onBack: () => setInner(undefined) }} onOpenSkill={setInner} onInstalled={(target) => onInstalled(skill.name, target)} />;
@@ -197,7 +197,7 @@ function CollectionView({ collection, members, all, installed, projects, nameOf,
           <h1>{collection.title}</h1>
           <p>{t("skillDiscover.count", { count: members.length })}</p>
         </header>
-        <InstallMenu sources={members.map((each) => each.id)} label={t("skillDiscover.installCollection")} title={collection.title} installed={members.every((each) => installed.has(each.id))} projects={projects} onInstalled={(target) => lead && onInstalled(lead.name, target)} />
+        <InstallMenu sources={members.map((each) => each.id)} label={t("skillDiscover.installCollection")} title={collection.title} installed={members.every((each) => installed.has(each.id))} projects={projects} onInstalled={(target) => lead && onInstalled(lead.name, target, collection.id)} />
         <p className="skills-open-text">{collection.description}</p>
       </div>
       <div className="skills-open-side">
@@ -364,16 +364,34 @@ function InstallMenu({ sources, label, title, installed, projects, onInstalled }
   );
 }
 
-/** A collection or a Skill on Discover: its cover, then its name, what it holds and what it does. */
-function MarketCard({ title, description, cover, motion, meta, installed, onOpen }: { title: string; description: string; cover?: string; motion?: string; meta: string; installed: boolean; onOpen: () => void }) {
+/** A collection or a Skill on Discover: its cover, then its title row (with count / installed mark) and description. */
+function MarketCard({ title, description, cover, motion, count, meta, installed, onOpen }: { title: string; description: string; cover?: string; motion?: string; count?: number; meta?: string; installed: boolean; onOpen: () => void }) {
   const [playing, setPlaying] = useState(false);
   return (
     <li className="skills-card">
       <button type="button" className="skills-card-open" onClick={onOpen} onPointerEnter={() => setPlaying(true)} onPointerLeave={() => setPlaying(false)} onFocus={() => setPlaying(true)} onBlur={() => setPlaying(false)}>
         <MarketCover cover={cover} motion={playing ? motion : undefined} />
         <span className="skills-card-text">
-          <strong className="skills-card-title">{title}</strong>
-          <span className="skills-card-meta">{[meta, installed ? t("skillDiscover.installed") : ""].filter(Boolean).join(" · ")}</span>
+          <span className="skills-card-head">
+            <strong className="skills-card-title">{title}</strong>
+            {installed || count !== undefined || meta ? (
+              <span className="skills-card-badges">
+                {installed ? (
+                  <span className="skills-card-installed" title={t("skillDiscover.installed")} aria-label={t("skillDiscover.installed")}>
+                    <Check size="xs" aria-hidden="true" />
+                  </span>
+                ) : null}
+                {count !== undefined ? (
+                  <span className="skills-card-count" title={t("skillDiscover.count", { count })} aria-label={t("skillDiscover.count", { count })}>
+                    <SkillMark size="xs" aria-hidden="true" />
+                    {count}
+                  </span>
+                ) : meta ? (
+                  <span className="skills-card-meta-inline">{meta}</span>
+                ) : null}
+              </span>
+            ) : null}
+          </span>
           <span className="skills-card-description">{description}</span>
         </span>
       </button>

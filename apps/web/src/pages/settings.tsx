@@ -197,7 +197,7 @@ export function Settings({ section, detail }: { section?: SettingsSection | Plug
 }
 
 /** The settings `omg config` keeps: what they are set to here (not their defaults), and a way to change one. */
-export function useConfig(): { value: (key: string) => string | undefined; change: (key: string, value: string) => Promise<void>; failed?: string } {
+export function useConfig(): { value: (key: string) => string | undefined; change: (key: string, value: string) => Promise<boolean>; failed?: string } {
   const [settings, setSettings] = useState<{ key: string; value?: string; from: string }[]>([]);
   const [failed, setFailed] = useState<string>();
   const load = useCallback(async () => {
@@ -216,8 +216,10 @@ export function useConfig(): { value: (key: string) => string | undefined; chang
         if (value) await engine.run("config_set", { key, value }, { yes: true });
         else await engine.run("config_unset", { key }, { yes: true });
         await load();
+        return true;
       } catch (cause) {
         setFailed(failure(cause));
+        return false;
       }
     },
     ...(failed ? { failed } : {}),
@@ -238,7 +240,7 @@ export interface EditableRowProps {
   placeholder: string;
   prefill?: boolean;
   mono?: boolean;
-  onSave: (next: string) => Promise<void>;
+  onSave: (next: string) => Promise<void | boolean>;
 }
 
 /**
@@ -286,9 +288,11 @@ export function EditableRow({
     setBusy(true);
     setFailed(undefined);
     try {
-      await onSave(next);
-      setTyped("");
-      setEditing(false);
+      const saved = await onSave(next);
+      if (saved !== false) {
+        setTyped("");
+        setEditing(false);
+      }
     } catch (cause) {
       setFailed(failure(cause));
     }

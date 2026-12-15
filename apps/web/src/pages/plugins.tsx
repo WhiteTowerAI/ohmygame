@@ -13,7 +13,7 @@ import { keep, kept } from "../kept.ts";
 import { ConfirmRequired } from "@omg/client";
 import { navigate } from "../app.tsx";
 import { inShell, shellInvoke } from "../appearance.ts";
-import { engine, isLocal, onNewEvents, pluginTitle, projectDisplayName } from "../engine.ts";
+import { engine, isLocal, onNewEvents, pluginSecretTitle, pluginTitle, projectDisplayName } from "../engine.ts";
 import { t, type Words, wordsIn } from "../i18n.ts";
 import { within } from "../paths.ts";
 import { Check, ChevronLeft, ChevronRight, CirclePlus, Code, FolderOpen, FolderPlus, Globe2, MoreHorizontal, Package, Play, RefreshCw, Search, SlidersHorizontal, Sparkles, Spinner, Star, Terminal, Trash2, TriangleAlert, X } from "../icons.ts";
@@ -65,6 +65,7 @@ interface Installed {
   templates?: { name: string; title: Words }[];
   keys: Record<string, boolean>;
   keyNotes: Record<string, Words>;
+  keyTitles?: Record<string, Words>;
   /** Where each key is sent, and nowhere else. */
   keyHosts: Record<string, string[]>;
   uses?: Used[];
@@ -131,6 +132,7 @@ interface Available {
   homepage?: string;
   categories?: string[];
   keyNotes: Record<string, Words>;
+  keyTitles?: Record<string, Words>;
   keyHosts: Record<string, string[]>;
   uses?: Used[];
   programs: { name: string; about: Words; found: boolean }[];
@@ -155,6 +157,7 @@ interface Indexed {
   homepage?: string;
   categories?: string[];
   keyNotes: Record<string, Words>;
+  keyTitles?: Record<string, Words>;
   keyHosts: Record<string, string[]>;
   uses: Used[];
   programs?: string[];
@@ -1411,7 +1414,7 @@ function PluginPage({ plugin, entries, projects, stars, local, inDiscover = fals
     <section className="plugins-section">
       <h2>{t("plugins.keys")}</h2>
       {keys.map((key) => (
-        <KeyField key={key} plugin={plugin.name} name={key} note={keyNote(plugin, key)} set={plugin.keys[key]!} local={local} onChanged={onChanged} />
+        <KeyField key={key} plugin={plugin.name} name={key} title={plugin.keyTitles?.[key] ? wordsIn(plugin.keyTitles[key]) : undefined} note={keyNote(plugin, key)} set={plugin.keys[key]!} local={local} onChanged={onChanged} />
       ))}
       <p className="plugins-note">{t("plugins.keyKept")}</p>
     </section>
@@ -1807,7 +1810,7 @@ function AvailableDialog({ plugin, local, hasNav, onPrev, onNext, onClose, onAdd
                 <dl className="plugin-props">
                   {Object.keys(plugin.keyNotes).map((key) => (
                     <Fragment key={key}>
-                      <dt className="plugins-mono">{key}</dt>
+                      <dt className={plugin.keyTitles?.[key] ? undefined : "plugins-mono"}>{pluginSecretTitle(plugin, key)}</dt>
                       <dd>{keyNote(plugin, key)}</dd>
                     </Fragment>
                   ))}
@@ -1872,7 +1875,7 @@ export function ModalPanel({ label, hasNav = false, onPrev, onNext, onClose, chi
 }
 
 /** A key: set or not; typed here and kept by the engine, never shown again. */
-export function KeyField({ plugin, name, note, set, local, onChanged }: { plugin: string; name: string; note: string; set: boolean; local: boolean; onChanged: () => Promise<void> }) {
+export function KeyField({ plugin, name, title, note, set, local, onChanged }: { plugin: string; name: string; title?: string; note: string; set: boolean; local: boolean; onChanged: () => Promise<void> }) {
   const [value, setValue] = useState("");
   const [busy, setBusy] = useState(false);
   const [saved, setSaved] = useState(false);
@@ -1905,7 +1908,7 @@ export function KeyField({ plugin, name, note, set, local, onChanged }: { plugin
   if (!local)
     return (
       <dl className="plugin-props">
-        <dt className="plugins-mono">{name}</dt>
+        <dt className={title ? undefined : "plugins-mono"}>{title ?? name}</dt>
         <dd>{state}</dd>
       </dl>
     );
@@ -1914,7 +1917,7 @@ export function KeyField({ plugin, name, note, set, local, onChanged }: { plugin
       <Field
         label={
           <span className="plugin-key-label">
-            <span className="plugins-mono">{name}</span>
+            <span className={title ? undefined : "plugins-mono"}>{title ?? name}</span>
             <span className={`plugin-key-badge${set ? " is-set" : ""}`}>{state}</span>
           </span>
         }

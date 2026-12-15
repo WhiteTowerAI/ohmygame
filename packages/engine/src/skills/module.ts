@@ -11,7 +11,7 @@ import { changeSettings, findProject } from "../project/paths.ts";
 import { ProjectRegistry } from "../project/registry.ts";
 import { EngineError } from "../core/errors.ts";
 import { GitHubAccount } from "../github/account.ts";
-import { choose, folderStats, install, installedIds, isSkillModified, move, type Place, placeFolder, recordOf, recordsAt, remove, stageMarketSkill, stageSource } from "./install.ts";
+import { choose, folderStats, install, installedIds, isSkillModified, move, type Place, placeFolder, recordOf, recordsAt, remove, setGlobalEnabled, stageMarketSkill, stageSource } from "./install.ts";
 import { activeProjectPlugins, listSkills, readSkill as readSkillFile, type Skill } from "./library.ts";
 import { cachedMarket, type MarketIndex, marketUrl, readMarket } from "./market.ts";
 import { type Collection, COVER_MAX_BYTES, prepare, publish, REPOSITORY_NAME, slug } from "./publish.ts";
@@ -196,7 +196,16 @@ export function skillsModule(): EngineModule {
             ? skills
                 .map((skill) => {
                   const where = (skill.plugin ? `comes with the plugin ${skill.plugin}` : SCOPE_WORDS[skill.scope]) + (skill.agents.length === 1 && skill.agents[0] === "claude" ? ", Claude Code only" : "");
-                  const off = skill.off === "turned-off" ? " (off here)" : skill.off === "unstarred" ? " (plugin not starred here)" : skill.off === "shadowed" ? " (this project's own of the name instead)" : "";
+                  const off =
+                    skill.off === "disabled"
+                      ? " (disabled)"
+                      : skill.off === "turned-off"
+                        ? " (off here)"
+                        : skill.off === "unstarred"
+                          ? " (plugin not starred here)"
+                          : skill.off === "shadowed"
+                            ? " (this project's own of the name instead)"
+                            : "";
                   return `${skill.name}  ${where}${off}${skill.description ? `\n  ${skill.description}` : ""}`;
                 })
                 .join("\n")
@@ -461,17 +470,28 @@ export function skillsModule(): EngineModule {
         name: "skill_enable",
         command: ["skill", "enable"],
         agents: false,
-        summary: "Enable or disable a shared Skill (global, plugin, or built-in) for this project in ohmygame.json",
+        summary: "Enable or disable a shared Skill in this project's ohmygame.json, or (with --global) for every project",
         risk: "write",
-        scope: "project",
+        scope: "global",
         positional: ["name"],
         input: Type.Object({
           name: Type.String({ minLength: 1 }),
-          enabled: Type.Boolean({ default: true, description: "Use --no-enabled to turn the Skill off in this project" }),
+          enabled: Type.Boolean({ default: true, description: "Use --no-enabled to turn the Skill off" }),
+          global: Type.Optional(Type.Boolean({ description: "Turn a global Skill on or off for every project (in skills.json)" })),
         }),
         run: async (input, context) => {
+          if (input.global) {
+            const global = listSkills(home).find((skill) => skill.scope === "global" && skill.name === input.name);
+            if (!global) throw new EngineError("not_found", `No global Skill ${input.name}`, { next: "omg skill list" });
+            setGlobalEnabled(home, input.name, input.enabled);
+            notifyChanged();
+            return {
+              text: input.enabled ? `Enabled ${input.name} for every project.` : `Disabled ${input.name} for every project.`,
+              data: { name: input.name, enabled: input.enabled, global: true },
+            };
+          }
           const root = context.cwd ? await findProject(context.cwd) : undefined;
-          if (!root) throw new EngineError("not_found", "Not inside a project.", { next: "cd into a project folder" });
+          if (!root) throw new EngineError("not_found", "Not inside a project.", { next: "cd into a project folder, or add --global for every project" });
           const skills = listSkills(home, root);
           const own = skills.find((skill) => skill.name === input.name && skill.scope === "project");
           const shared =
@@ -482,6 +502,9 @@ export function skillsModule(): EngineModule {
           }
           if (!shared) {
             throw new EngineError("not_found", `No shared Skill ${input.name} to ${input.enabled ? "enable" : "turn off"} here`, { next: "omg skill list" });
+          }
+          if (shared.scope === "global" && shared.off === "disabled") {
+            throw new EngineError("invalid_input", `${input.name} is disabled for every project`, { next: `omg skill enable ${input.name} --global` });
           }
           const activePlugins = activeProjectPlugins(home, root);
           const unstarredPlugin = shared.scope === "plugin" && Boolean(shared.plugin) && !activePlugins.has(shared.plugin!);

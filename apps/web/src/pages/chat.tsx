@@ -699,13 +699,14 @@ export function ChatActions({ state }: { state: ChatState }) {
 /** The chat panel, as OhMyGame's agent pane: the timeline, then a question waiting for an answer, then the composer. */
 export function ChatPane({ state, input, onOpenFile }: { state: ChatState; input: ReactNode; onOpenFile?: (file: string) => void }) {
   const { chats, agents, items, failed } = state;
+  const paneRef = useRef<HTMLElement>(null);
   const body = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLDivElement>(null);
   const following = useRef(true);
   const prevScrollTop = useRef(0);
-  // Scrolled up from the end: Back to latest shows, `lift` above the question and composer at the bottom.
+  // Scrolled up from the end: Back to latest shows above the question and composer at the bottom.
   const [behind, setBehind] = useState(false);
-  const [lift, setLift] = useState(0);
+  const readyPane = Boolean(chats && (state.ready.length || chats.length));
   const timeline = useRef<HTMLDivElement>(null);
   const pick = useTextPick(timeline, t("chat.quote"), state.quoteText);
   // Switching chats or sending a message from this composer follows the bottom again.
@@ -724,28 +725,33 @@ export function ChatPane({ state, input, onOpenFile }: { state: ChatState; input
       prevScrollTop.current = body.current.scrollTop;
     }
   }, [items, failed]);
-  // The input under the chat or the timeline itself grows (the queue, the to-do list, loaded images): a chat at its
-  // end stays there without falsely showing "Back to latest", and its question card is never left under the composer.
-  useEffect(() => {
+  // Keep the full-height scroll area padded clear of the anchored bottom composer and its right scrollbar gutter,
+  // and stay pinned to the bottom when the composer or timeline resizes while following.
+  useLayoutEffect(() => {
+    const pane = paneRef.current;
     const element = body.current;
     const slot = inputRef.current;
     const list = timeline.current;
-    if (!element || !slot) return;
-    const updateLift = () => {
-      setLift(slot.offsetHeight);
+    if (!pane || !element || !slot) return;
+    const updateMetrics = () => {
+      const nextGutter = Math.max(8, element.offsetWidth - element.clientWidth);
+      pane.style.setProperty("--chat-input-height", `${slot.offsetHeight}px`);
+      pane.style.setProperty("--chat-scrollbar-gutter", `${nextGutter}px`);
     };
-    const sizes = new ResizeObserver(() => {
+    const sync = () => {
+      updateMetrics();
       if (following.current) {
         element.scrollTop = element.scrollHeight;
         prevScrollTop.current = element.scrollTop;
       }
-      updateLift();
-    });
+    };
+    sync();
+    const sizes = new ResizeObserver(sync);
     sizes.observe(slot);
+    sizes.observe(element);
     if (list) sizes.observe(list);
-    updateLift();
     return () => sizes.disconnect();
-  }, [Boolean(chats)]);
+  }, [readyPane]);
 
   if (chats === undefined)
     return failed ? (
@@ -760,7 +766,7 @@ export function ChatPane({ state, input, onOpenFile }: { state: ChatState; input
   if (!state.ready.length && !chats.length) return <NoAgent agents={agents} onCheck={state.checkAgain} />;
   const showLatest = behind && items.length > 0;
   return (
-    <section className="agent-pane" aria-label={t("panels.chat")}>
+    <section ref={paneRef} className="agent-pane" aria-label={t("panels.chat")}>
       <div
         ref={body}
         className="agent-body scroll-on-hover"
@@ -799,7 +805,6 @@ export function ChatPane({ state, input, onOpenFile }: { state: ChatState; input
         <Button
           size="sm"
           className="chat-latest"
-          style={{ bottom: lift + 12 }}
           icon={<ArrowDown size="sm" />}
           onClick={() => {
             following.current = true;
