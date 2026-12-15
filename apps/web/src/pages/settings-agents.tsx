@@ -180,7 +180,7 @@ export function Agents({ detail }: { detail?: string }) {
         label={t("settings.agentShowToggle", { name: agent.title })}
         onChange={(on) => void toggleShown(agent.name, on)}
       />
-      <IconButton size="sm" label={t("settings.agentManage", { name: agent.title })} onClick={() => navigate(`/settings/agents/${encodeURIComponent(agent.name)}`)}>
+      <IconButton size="sm" tooltip={false} label={t("settings.agentManage", { name: agent.title })} onClick={() => navigate(`/settings/agents/${encodeURIComponent(agent.name)}`)}>
         <ChevronRight size="md" />
       </IconButton>
     </Row>
@@ -224,7 +224,7 @@ export function Agents({ detail }: { detail?: string }) {
           description={t("settings.instructionsCardHint")}
           onClick={() => navigate("/settings/agents/instructions")}
         >
-          <IconButton size="sm" label={t("settings.instructions")} onClick={() => navigate("/settings/agents/instructions")}>
+          <IconButton size="sm" tooltip={false} label={t("settings.instructions")} onClick={() => navigate("/settings/agents/instructions")}>
             <ChevronRight size="md" />
           </IconButton>
         </Row>

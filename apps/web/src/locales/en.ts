@@ -59,7 +59,6 @@ export default {
     collapse: "Collapse sidebar",
     expand: "Expand sidebar",
     resize: "Resize sidebar",
-    resizeHint: "Drag to resize, double-click to reset",
     loadingAccount: "Loading account",
     projectNavigation: "Project navigation",
     showRail: "Show projects",
@@ -204,7 +203,6 @@ export default {
     play: "Play",
     playName: "Play {{name}}",
     loadingName: "Loading {{name}}…",
-    remixTitle: "Copy this example into a new project you can change",
   },
   projectType: {
     "web-game": "Web Game",
@@ -2190,7 +2188,6 @@ export default {
     addRow: "Row",
     addColumn: "Column",
     importCsv: "Import CSV",
-    importCsvHint: "Replaces the table; Undo brings it back",
     exportCsv: "Export CSV",
     removeRow: "Remove row",
     removeColumn: "Remove column",

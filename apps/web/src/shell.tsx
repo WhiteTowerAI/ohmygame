@@ -118,7 +118,6 @@ function SidebarResizer({ width }: { width: number }) {
       aria-valuenow={width}
       aria-valuemin={MIN_WIDTH}
       aria-valuemax={MAX_WIDTH}
-      title={t("sidebar.resizeHint")}
       onPointerDown={(event) => {
         if (!event.isPrimary || event.button !== 0) return;
         event.preventDefault();
@@ -363,7 +362,7 @@ export function PageFrame({ active, bare = false, children }: { active: "home" |
         <span className="sidebar-spacer" />
         <div className="sidebar-group">
           <div className="sidebar-account-row">
-            <AccountMenu avatarSize={collapsed ? 28 : 24} />
+            <AccountMenu avatarSize={collapsed ? 28 : 24} iconOnly={collapsed} />
             <UpdatePill />
           </div>
         </div>

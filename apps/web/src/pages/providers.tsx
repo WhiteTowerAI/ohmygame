@@ -317,7 +317,7 @@ function ProviderList() {
                       label={t("settings.agentShowToggle", { name: agent.title })}
                       onChange={(on) => void toggleAgent(agent.name, on)}
                     />
-                    <IconButton size="sm" label={t("settings.agentManage", { name: agent.title })} onClick={() => navigate(`/settings/agents/${encodeURIComponent(agent.name)}`)}>
+                    <IconButton size="sm" tooltip={false} label={t("settings.agentManage", { name: agent.title })} onClick={() => navigate(`/settings/agents/${encodeURIComponent(agent.name)}`)}>
                       <ChevronRight size="md" />
                     </IconButton>
                   </Row>
@@ -388,7 +388,7 @@ function OwnModelsRow({ own, userId, onToggle }: { own: OwnModels; userId?: stri
         {own.signedIn ? (
           <>
             {onToggle ? <Switch checked={enabled} label={t("settings.providerEnableName", { name: "OhMyGame" })} onChange={onToggle} /> : null}
-            <IconButton size="sm" label={t("settings.providerManage", { name: "OhMyGame" })} onClick={open}>
+            <IconButton size="sm" tooltip={false} label={t("settings.providerManage", { name: "OhMyGame" })} onClick={open}>
               <ChevronRight size="md" />
             </IconButton>
           </>
@@ -660,7 +660,7 @@ function ProviderRow({ provider, onToggle }: { provider: ModelProvider; onToggle
         {configured ? (
           <>
             {onToggle ? <Switch checked={provider.enabled} label={t("settings.providerEnableName", { name })} onChange={(on) => onToggle(provider.id, on)} /> : null}
-            <IconButton size="sm" label={t("settings.providerManage", { name })} onClick={open}>
+            <IconButton size="sm" tooltip={false} label={t("settings.providerManage", { name })} onClick={open}>
               <ChevronRight size="md" />
             </IconButton>
           </>
@@ -994,7 +994,7 @@ function ProviderDetail({ id }: { id: string }) {
             description={[`v${from.version}`, ...(from.builtIn || provider.keyUrl ? [t("settings.providerBuiltIn")] : [])].join(" · ")}
             onClick={() => navigate(`/plugins/${encodeURIComponent(from.name)}`)}
           >
-            <IconButton size="sm" label={t("settings.providerOpenPlugin")} onClick={() => navigate(`/plugins/${encodeURIComponent(from.name)}`)}>
+            <IconButton size="sm" tooltip={false} label={t("settings.providerOpenPlugin")} onClick={() => navigate(`/plugins/${encodeURIComponent(from.name)}`)}>
               <ChevronRight size="md" />
             </IconButton>
           </Row>

@@ -60,7 +60,6 @@ const zhCN: typeof en = {
     collapse: "收起侧栏",
     expand: "展开侧栏",
     resize: "调整侧栏宽度",
-    resizeHint: "拖动调整宽度，双击恢复默认",
     loadingAccount: "正在加载账户",
     projectNavigation: "项目导航",
     showRail: "显示项目栏",
@@ -205,7 +204,6 @@ const zhCN: typeof en = {
     play: "试玩",
     playName: "试玩 {{name}}",
     loadingName: "正在加载 {{name}}…",
-    remixTitle: "把这个示例复制成一个可以修改的新项目",
   },
   projectType: {
     "web-game": "网页游戏",
@@ -2191,7 +2189,6 @@ const zhCN: typeof en = {
     addRow: "行",
     addColumn: "列",
     importCsv: "导入 CSV",
-    importCsvHint: "替换整张表，可以撤销",
     exportCsv: "导出 CSV",
     removeRow: "删除行",
     removeColumn: "删除列",
