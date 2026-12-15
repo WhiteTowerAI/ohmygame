@@ -10,7 +10,7 @@
     "@ohmygame/game-sdk": "0.0.1",
     "@omg/game-server": "workspace:*",
     "@omg/protocol": "workspace:*",
-    "cross-spawn": "7.1.2",
+    "cross-spawn": "8.0.0",
     "jpeg-js": "0.4.4",
     "phaser": "4.2.1",
     "playwright-core": "1.65.2",
