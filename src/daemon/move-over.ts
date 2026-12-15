@@ -2,10 +2,10 @@
 // to Beta 6 through its own command line (`omg`), so Beta 6 keeps no code for this app's files.
 // Every write into Beta 6 is additive: nothing already configured there is overwritten.
 import { constants as fsConstants, existsSync, realpathSync, statSync } from "node:fs";
-import { copyFile, cp, lstat, mkdir, readdir, readlink, rename, rm, statfs, symlink, utimes, writeFile } from "node:fs/promises";
+import { copyFile, cp, lstat, mkdir, readdir, readlink, rename, rm, symlink, utimes, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import type { MoveOverReport, MoveOverUiPrefs } from "../shared/move-over.js";
+import type { MoveOverGuideResult, MoveOverReport, MoveOverUiPrefs } from "../shared/move-over.js";
 import {
   archiveLegacyItems,
   exportLegacyBackupZip,
@@ -15,8 +15,10 @@ import {
   syncProjectMetadata,
   writeMigrationGuideMarkdown,
   type MoveOverProjectInput,
+  type UnmigratedPluginInput,
 } from "./move-over-projects.js";
 import {
+  availableDiskBytes,
   classifyLegacyPlugins,
   migrateSettings,
   omg,
@@ -70,23 +72,29 @@ const VALID_OMG_BASENAMES = new Set(["omg", "omg.exe"]);
 const MOVING_MARKER = ".ohmygame-moving";
 const MIN_COPY_HEADROOM_BYTES = 512 * 1024 * 1024;
 const GUIDE_FILENAME = "OhMyGame-v5-migration-guide.md";
+const DONE_FILENAME = "moved-over.json";
 
 class CloneUnsupportedError extends Error {}
 
-async function defaultFreeSpaceBytes(directory: string): Promise<number | undefined> {
-  let probe = path.resolve(directory);
-  while (!existsSync(probe)) {
-    const parent = path.dirname(probe);
-    if (parent === probe) break;
-    probe = parent;
-  }
-  try {
-    const info = await statfs(probe);
-    const bytes = Number(info.bavail) * Number(info.bsize);
-    return Number.isFinite(bytes) && bytes >= 0 ? bytes : undefined;
-  } catch {
-    return undefined;
-  }
+/** Reads `moved-over.json` state and writes a standalone Markdown guide (works even offline before Beta 6 is installed). */
+export async function exportMigrationGuide(options: {
+  outputPath: string;
+  dataDirectory: string;
+  piAgentDirectory: string;
+  targetProjectsFolder: string;
+  projects: MoveOverProjectInput[];
+  unmigratedPlugins: UnmigratedPluginInput[];
+}): Promise<MoveOverGuideResult> {
+  const saved = (await readJson(path.join(options.dataDirectory, DONE_FILENAME))) ?? {};
+  const migrated = (saved.projects && typeof saved.projects === "object" ? saved.projects : {}) as Record<string, string>;
+  const keptInPlace = new Set<string>(
+    Array.isArray(saved.keptInPlace) ? saved.keptInPlace.filter((id: unknown): id is string => typeof id === "string") : [],
+  );
+  return writeMigrationGuideMarkdown({
+    ...options,
+    migrated,
+    keptInPlace,
+  });
 }
 
 async function measureDirectoryBytes(directory: string): Promise<number> {
@@ -281,7 +289,7 @@ async function moveOverInto(options: MoveOverOptions): Promise<MoveOverReport> {
   const home = options.home ?? os.homedir();
   const env = options.env ?? process.env;
 
-  const doneFile = path.join(options.dataDirectory, "moved-over.json");
+  const doneFile = path.join(options.dataDirectory, DONE_FILENAME);
   const savedState = (await readJson(doneFile)) ?? {};
   const done = (savedState.projects ?? {}) as Record<string, string>;
   const inProgress = (savedState.inProgress ?? {}) as Record<string, string>;
@@ -332,8 +340,30 @@ async function moveOverInto(options: MoveOverOptions): Promise<MoveOverReport> {
   const into = beta6Folder || legacyFolder || path.join(home, "Games");
   const ownFolder = path.join(options.dataDirectory, "projects") + path.sep;
   await cleanupStaleMovingDirs(into);
-  const getFreeSpace = options.freeSpaceBytes ?? defaultFreeSpaceBytes;
+  const getFreeSpace = options.freeSpaceBytes ?? availableDiskBytes;
   const allowClone = options.allowClone ?? process.platform === "darwin";
+
+  const stageCopyProject = async (
+    projectId: string,
+    candidate: string,
+    copyInto: (movingDir: string) => Promise<void>,
+  ): Promise<void> => {
+    const movingDir = `${candidate}.moving`;
+    await rm(movingDir, { recursive: true, force: true });
+    try {
+      await mkdir(movingDir, { recursive: true });
+      await writeFile(path.join(movingDir, MOVING_MARKER), `${projectId}\n`, "utf8");
+      await copyInto(movingDir);
+      await rm(path.join(movingDir, MOVING_MARKER), { force: true });
+      inProgress[projectId] = candidate;
+      await saveDone();
+      await rename(movingDir, candidate);
+    } catch (cause) {
+      await rm(movingDir, { recursive: true, force: true }).catch(() => {});
+      delete inProgress[projectId];
+      throw cause;
+    }
+  };
 
   const cloudUrl =
     (await omg(options.omg, ["config", "get", "cloud.url"]).then(
@@ -388,72 +418,55 @@ async function moveOverInto(options: MoveOverOptions): Promise<MoveOverReport> {
         } else {
           await mkdir(into, { recursive: true });
           const candidate = freeFolder(into, project.name);
-          const movingDir = `${candidate}.moving`;
-          let cloned = false;
+          const keepInPlace = () => {
+            keptInPlaceIds.add(project.id);
+            keptInPlaceNames.push(project.name);
+          };
 
+          let handled = false;
           if (allowClone && sameDevice(project.workspacePath, into)) {
-            await rm(movingDir, { recursive: true, force: true });
             try {
-              await mkdir(movingDir, { recursive: true });
-              await writeFile(path.join(movingDir, MOVING_MARKER), `${project.id}\n`, "utf8");
-              await cloneDirectoryTree(project.workspacePath, movingDir);
-              await rm(path.join(movingDir, MOVING_MARKER), { force: true });
-              inProgress[project.id] = candidate;
-              await saveDone();
-              await rename(movingDir, candidate);
+              await stageCopyProject(project.id, candidate, (movingDir) =>
+                cloneDirectoryTree(project.workspacePath, movingDir),
+              );
               root = candidate;
               copiedOut = true;
-              cloned = true;
+              handled = true;
             } catch (cause) {
-              await rm(movingDir, { recursive: true, force: true }).catch(() => {});
-              delete inProgress[project.id];
-              if (!(cause instanceof CloneUnsupportedError)) {
-                if (isNoSpaceError(cause)) {
-                  keptInPlaceIds.add(project.id);
-                  keptInPlaceNames.push(project.name);
-                  cloned = true;
-                } else {
-                  throw cause;
-                }
+              if (cause instanceof CloneUnsupportedError) {
+                // Non-CoW filesystem: fall through to disk-space-checked copy below.
+              } else if (isNoSpaceError(cause)) {
+                keepInPlace();
+                handled = true;
+              } else {
+                throw cause;
               }
             }
           }
 
-          if (!cloned) {
+          if (!handled) {
             const [neededBytes, freeBytes] = await Promise.all([
               measureDirectoryBytes(project.workspacePath),
               getFreeSpace(into),
             ]);
             if (freeBytes !== undefined && freeBytes < neededBytes + MIN_COPY_HEADROOM_BYTES) {
               // Not enough disk space to duplicate a large game: register it in place with zero extra bytes.
-              keptInPlaceIds.add(project.id);
-              keptInPlaceNames.push(project.name);
+              keepInPlace();
             } else {
-              await rm(movingDir, { recursive: true, force: true });
               try {
-                await mkdir(movingDir, { recursive: true });
-                await writeFile(path.join(movingDir, MOVING_MARKER), `${project.id}\n`, "utf8");
-                await cp(project.workspacePath, movingDir, {
-                  recursive: true,
-                  preserveTimestamps: true,
-                  verbatimSymlinks: true,
-                  filter: (source) => !NOT_COPIED.has(path.basename(source)),
-                });
-                await rm(path.join(movingDir, MOVING_MARKER), { force: true });
-                inProgress[project.id] = candidate;
-                await saveDone();
-                await rename(movingDir, candidate);
+                await stageCopyProject(project.id, candidate, (movingDir) =>
+                  cp(project.workspacePath, movingDir, {
+                    recursive: true,
+                    preserveTimestamps: true,
+                    verbatimSymlinks: true,
+                    filter: (source) => !NOT_COPIED.has(path.basename(source)),
+                  }),
+                );
                 root = candidate;
                 copiedOut = true;
               } catch (cause) {
-                await rm(movingDir, { recursive: true, force: true }).catch(() => {});
-                delete inProgress[project.id];
-                if (isNoSpaceError(cause)) {
-                  keptInPlaceIds.add(project.id);
-                  keptInPlaceNames.push(project.name);
-                } else {
-                  throw cause;
-                }
+                if (isNoSpaceError(cause)) keepInPlace();
+                else throw cause;
               }
             }
           }

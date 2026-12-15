@@ -4,7 +4,7 @@
 import { execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
-import { lstat, mkdir, readdir, readFile, rm, writeFile } from "node:fs/promises";
+import { lstat, mkdir, readdir, readFile, rm, statfs, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { parse as parseJsonc } from "jsonc-parser";
@@ -150,6 +150,23 @@ export async function writeAtomicText(file: string, content: string | Uint8Array
     await replaceFile(temp, file);
   } finally {
     await rm(temp, { force: true }).catch(() => {});
+  }
+}
+
+/** Available free bytes on the volume holding `directory` (walking up to the nearest existing ancestor); undefined if unsupported. */
+export async function availableDiskBytes(directory: string): Promise<number | undefined> {
+  let probe = path.resolve(directory);
+  while (!existsSync(probe)) {
+    const parent = path.dirname(probe);
+    if (parent === probe) break;
+    probe = parent;
+  }
+  try {
+    const info = await statfs(probe);
+    const bytes = Number(info.bavail) * Number(info.bsize);
+    return Number.isFinite(bytes) && bytes >= 0 ? bytes : undefined;
+  } catch {
+    return undefined;
   }
 }
 

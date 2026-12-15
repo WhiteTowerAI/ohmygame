@@ -1,10 +1,11 @@
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { accessSync, constants, createReadStream, createWriteStream, existsSync } from "node:fs";
-import { mkdir, mkdtemp, readdir, rm, statfs, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import * as electron from "electron";
+import { availableDiskBytes } from "../daemon/move-over-settings.js";
 import type { MoveOverState } from "../shared/move-over.js";
 
 /** Where the new OhMyGame's releases live: R2 mirror first, GitHub releases fallback. */
@@ -270,7 +271,7 @@ export class MoveOver {
     this.#quit = options.quit ?? (() => electron.app.quit());
     this.#pid = options.pid ?? process.pid;
     this.#execPath = options.execPath ?? process.execPath;
-    this.#freeSpaceBytes = options.freeSpaceBytes ?? defaultFreeSpaceBytes;
+    this.#freeSpaceBytes = options.freeSpaceBytes ?? availableDiskBytes;
 
     if (!this.#supported()) {
       this.#state = { status: "unsupported" };
@@ -558,22 +559,6 @@ function parseSha256(text: string): string | undefined {
 const MIN_INSTALL_FREE_BYTES = 400 * 1024 * 1024;
 
 class InsufficientDiskSpaceError extends Error {}
-
-async function defaultFreeSpaceBytes(directory: string): Promise<number | undefined> {
-  let probe = path.resolve(directory);
-  while (!existsSync(probe)) {
-    const parent = path.dirname(probe);
-    if (parent === probe) break;
-    probe = parent;
-  }
-  try {
-    const info = await statfs(probe);
-    const bytes = Number(info.bavail) * Number(info.bsize);
-    return Number.isFinite(bytes) && bytes >= 0 ? bytes : undefined;
-  } catch {
-    return undefined;
-  }
-}
 
 async function downloadToFile(
   fetcher: typeof fetch,
