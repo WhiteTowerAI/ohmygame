@@ -202,7 +202,7 @@ describe("on the canvas", () => {
   const json = (name: string) => JSON.parse(readFileSync(path.join(game, name), "utf8"));
   const boardFile = () => {
     const index = json(".ohmygame/canvas/index.json");
-    return json(`.ohmygame/canvas/boards/${index.boards[0].id}.json`) as { nodes: { id: string; type: string; data: Record<string, any> }[] };
+    return json(`.ohmygame/canvas/boards/${index.boards[0].id}.json`) as { nodes: { id: string; type: string; position: { x: number; y: number }; data: Record<string, any> }[] };
   };
 
   test("gen puts what it makes on the canvas, as a node with its prompt, model and file", async () => {
@@ -219,6 +219,37 @@ describe("on the canvas", () => {
     expect(boardFile().nodes).toHaveLength(1);
     expect(boardFile().nodes[0]!.data).toMatchObject({ prompt: "a rock", model: { provider: "codex-cli", id: "codex-image" } });
     await expect(client().run("gen_image", { prompt: "a rock", node: "nope" })).rejects.toMatchObject({ body: { code: "not_found" } });
+  });
+
+  test("gen links reference images back to upstream canvas nodes and lays derived cards in columns to their right", async () => {
+    await start();
+    // Generate distinct images: hero with --save-as, background without --save-as.
+    const hero = await client().run("gen_image", { prompt: "hero", title: "01 Hero", saveAs: "assets/hero.png" });
+    const bg = await client().run("gen_image", { prompt: "bg", aspectRatio: "16:9", title: "02 Scene" });
+    const heroId = (hero.data as { node: string }).node;
+    const bgId = (bg.data as { node: string }).node;
+    const bgPath = path.relative(game, bg.files![0]!).split(path.sep).join("/");
+    // Referencing the --save-as copy AND the generated media path links both upstream nodes and places cards in column 1.
+    const battle = await client().run("gen_image", { prompt: "battle mockup", aspectRatio: "9:16", title: "03 Battle", images: ["assets/hero.png", bgPath] });
+    const enemies = await client().run("gen_image", { prompt: "enemies", aspectRatio: "2:3", title: "04 Enemies", images: ["assets/hero.png"] });
+    const battleId = (battle.data as { node: string }).node;
+    const enemiesId = (enemies.data as { node: string }).node;
+    // Third-tier card referencing a column-1 card lands in column 2.
+    const cards = await client().run("gen_image", { prompt: "cards", title: "05 Cards", images: [path.relative(game, battle.files![0]!).split(path.sep).join("/")] });
+    const cardsId = (cards.data as { node: string }).node;
+
+    const byId = new Map(boardFile().nodes.map((node) => [node.id, node]));
+    expect(byId.get(battleId)!.data.images).toEqual([{ type: "node", nodeId: heroId }, { type: "node", nodeId: bgId }]);
+    expect(byId.get(enemiesId)!.data.images).toEqual([{ type: "node", nodeId: heroId }]);
+    expect(byId.get(cardsId)!.data.images).toEqual([{ type: "node", nodeId: battleId }]);
+
+    // Column 0: Hero & Scene stacked vertically; Column 1: Battle & Enemies stacked right of Column 0; Column 2: Cards right of Column 1.
+    expect(byId.get(heroId)!.position.x).toBe(byId.get(bgId)!.position.x);
+    expect(byId.get(bgId)!.position.y).toBeGreaterThan(byId.get(heroId)!.position.y);
+    expect(byId.get(battleId)!.position.x).toBeGreaterThan(byId.get(heroId)!.position.x);
+    expect(byId.get(enemiesId)!.position.x).toBe(byId.get(battleId)!.position.x);
+    expect(Math.abs(byId.get(enemiesId)!.position.y - byId.get(battleId)!.position.y)).toBeGreaterThanOrEqual(320);
+    expect(byId.get(cardsId)!.position.x).toBeGreaterThan(byId.get(battleId)!.position.x);
   });
 
   test("canvas gen runs nodes as they are: their prompt, the text they read, their model and pictures", async () => {

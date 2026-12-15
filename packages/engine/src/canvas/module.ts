@@ -8,7 +8,7 @@ import path from "node:path";
 import { Type } from "typebox";
 import type { CanvasBoardData, CanvasChangedEvent, CanvasEdge, CanvasNode } from "@omg/protocol";
 import { defineEntry } from "../core/entry.ts";
-import { applyEdits, openSpot, RESIZABLE, reverseEdits, sourceIds, type Edit, type Previous } from "./edit.ts";
+import { applyEdits, nodeExtent, openSpot, reverseEdits, sourceIds, type Edit, type Previous } from "./edit.ts";
 import { type BoardChange, CANVAS_FOLDER, changeBoards, chooseBoard, ensureIndex, MAX_BOARDS, readAssets, readBoard, readIndex, readJobs, readTable, registerAsset, withCanvasLock, writeBoard, writeTables } from "./store.ts";
 import { tableFromDelimited, tableText } from "./table.ts";
 import { EngineError } from "../core/errors.ts";
@@ -259,6 +259,7 @@ async function summarize(root: string, input: { board?: string; nodes?: string[]
           made ? ` → ${assets[made] ? `${assets[made].path}${(await hasProjectFile(root, assets[made].path)) ? "" : " (file missing)"}` : `asset ${made} (not recorded)`}` : "",
           job?.status === "running" ? " [generating]" : job?.status === "failed" ? ` [last run failed: ${excerpt(job.error ?? "", 160)}]` : "",
           reads.length ? ` reads ${reads.join(", ")}` : "",
+          ` @(${Math.round(Number(node.position?.x) || 0)},${Math.round(Number(node.position?.y) || 0)})`,
         ].join(""),
       );
       if (input.nodes) lines.push(`  ${JSON.stringify(node)}`);
@@ -278,7 +279,7 @@ async function summarize(root: string, input: { board?: string; nodes?: string[]
 
 const EDITS_HELP = [
   "Change a board with a list of edits, applied together: all of them or, when one fails, none. Makes the canvas when there is none. Says the ids of the nodes it added; with --json, also the edits that undo it (data.undo, none when nothing changed), which give back the ones that redo it. Edits don't generate: `omg canvas gen <node>` does.",
-  "- add: a node of a type (text, image, video, audio, model-3d, animate-3d, asset, file, document, table, group, plugin) with the data fields you set; the rest get their defaults, and one without a position goes beside the others. text: data.text. image, video, audio, model-3d: data.prompt, data.model {provider, id} (as `omg models` names it, split at the first /) and data.params (aspectRatio, resolution; duration for video); image/model-3d data.images and video data.references accept `{type: \"library\", path}` for project files. asset, file and document: path, a project file (document nodes reference Markdown files such as docs/design.md). table: title, columns and rows as the table edit takes them. group: title.",
+  "- add: a node of a type (text, image, video, audio, model-3d, animate-3d, asset, file, document, table, group, plugin) with the data fields you set; the rest get their defaults, and one without a position is placed automatically in columns to the right of its upstream sources (or stacked in root columns). text: data.text. image, video, audio, model-3d: data.prompt, data.model {provider, id} (as `omg models` names it, split at the first /) and data.params (aspectRatio, resolution; duration for video); image/model-3d data.images and video data.references accept `{type: \"library\", path}` for project files. asset, file and document: path, a project file (document nodes reference Markdown files such as docs/design.md). table: title, columns and rows as the table edit takes them. group: title.",
   "- update: title, description, position, width/height (text, document, table and group only), parentId, or data as a JSON Merge Patch (objects merge, null removes a key, lists are replaced).",
   "- remove: a node, with what other nodes read from it; what was in a removed group stays.",
   "- table: id (a table node) and any of title, columns, rows (.ohmygame/canvas/tables/<id>.json). columns: titles, or {id, title, type: text|number|boolean} (an id keeps that column and its cells). rows: lists of cells in column order, or {id, cells by column id}; they replace all the rows. csv: a CSV's or TSV's text in their place, its first row the column titles. `omg canvas read --nodes <id>` shows a table's cells; `--json` on canvas board gives its ids.",
@@ -625,7 +626,7 @@ export function canvasModule(): EngineModule {
               for (const edit of edits) {
                 if (!edit.position) continue;
                 edit.position = openSpot(current.nodes, edit.position, edit.type, taken);
-                taken.push({ ...edit.position, ...(RESIZABLE[edit.type] ?? { width: 340, height: 420 }) });
+                taken.push({ ...edit.position, ...nodeExtent({ type: edit.type }) });
               }
               const prepared = await applyEdits(current, edits, () => Promise.reject(new Error("unused")));
               for (const entry of pendingAssets) {

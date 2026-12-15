@@ -7,7 +7,7 @@ import path from "node:path";
 import { EngineError } from "../core/errors.ts";
 import { keyedLock, replaceFile } from "../core/stored.ts";
 import type { CanvasTable } from "@omg/protocol";
-import { defaults, mergePatch, nextPlace, type Board, type Json } from "./edit.ts";
+import { defaults, mergePatch, nextPlace, sourceIds, type Board, type Json } from "./edit.ts";
 import { isTable } from "./table.ts";
 
 const ID = /^[a-zA-Z0-9_-]{1,120}$/;
@@ -273,11 +273,93 @@ export const NODE_TYPE = { image: "image", video: "video", audio: "audio", "3d":
 const TOOL_ID: Record<string, string> = { image: "generate-image", video: "generate-video", audio: "generate-audio", "model-3d": "image-to-3d" };
 
 /**
- * Starts a run on the canvas, as the app's media tools do: on node `nodeId` (a new version of it), or on a new node
- * beside the others, making the canvas when there is none. `data` is the node's settings for a new node, merged
- * into an existing one. The node shows as generating until `finishRun`.
+ * Matches reference image paths passed to `gen` against existing nodes on `board` so generated media links back to its
+ * upstream canvas cards (including `--save-as` copies that share identical bytes with a generated asset). Read-only and
+ * best-effort: invalid or non-canvas paths are quietly skipped so generation itself handles validation.
  */
-export async function startRun(root: string, target: { board?: string; node?: string; title?: string; jobId?: string }, type: string, data: Json, prompt: string, by?: "agent"): Promise<NodeRun> {
+async function resolveReferenceNodes(root: string, cwd: string, board: Board, type: string, images: string[] | undefined, excludeNodeId?: string): Promise<{ field: "images" | "references"; nodeIds: string[] } | undefined> {
+  if (!images?.length) return undefined;
+  const field = type === "video" ? "references" : type === "image" || type === "model-3d" ? "images" : undefined;
+  if (!field) return undefined;
+  const assets = await readAssets(root).catch(() => undefined);
+  if (!assets) return undefined;
+
+  const byPath = new Map<string, string>();
+  const candidates: { nodeId: string; full: string }[] = [];
+  for (const node of board.nodes) {
+    if (node.id === excludeNodeId) continue;
+    const media = node.type === "asset" ? node.data?.mediaType : node.type;
+    if (media !== "image" && !(type === "video" && media === "video")) continue;
+    const assetId = typeof node.data?.assetId === "string" ? node.data.assetId : undefined;
+    const assetPath = assetId ? assets[assetId]?.path : undefined;
+    if (!assetPath) continue;
+    const normalized = assetPath.replace(/\\/g, "/");
+    byPath.set(normalized, String(node.id));
+    const full = path.resolve(root, normalized);
+    const inside = path.relative(root, full);
+    if (!inside.startsWith("..") && !path.isAbsolute(inside)) candidates.push({ nodeId: String(node.id), full });
+  }
+  if (!byPath.size) return undefined;
+
+  let sized: { nodeId: string; full: string; size: number }[] | undefined;
+  const loadSizes = async () => {
+    if (sized) return sized;
+    const loaded: { nodeId: string; full: string; size: number }[] = [];
+    for (const candidate of candidates) {
+      const info = await lstat(candidate.full).catch(() => undefined);
+      if (info?.isFile()) loaded.push({ ...candidate, size: info.size });
+    }
+    sized = loaded;
+    return loaded;
+  };
+
+  const matched: string[] = [];
+  const seen = new Set<string>();
+  const add = (nodeId: string | undefined) => {
+    if (!nodeId || nodeId === excludeNodeId || seen.has(nodeId)) return;
+    seen.add(nodeId);
+    matched.push(nodeId);
+  };
+
+  for (const raw of images) {
+    const full = path.resolve(cwd, raw);
+    const rel = path.relative(root, full).split(path.sep).join("/");
+    if (!rel || rel.startsWith("..") || path.isAbsolute(rel)) continue;
+    const direct = byPath.get(rel);
+    if (direct) {
+      add(direct);
+      continue;
+    }
+    const info = await lstat(full).catch(() => undefined);
+    if (!info?.isFile()) continue;
+    const sameSize = (await loadSizes()).filter((entry) => entry.size === info.size);
+    if (!sameSize.length) continue;
+    const bytes = await readFile(full).catch(() => undefined);
+    if (!bytes) continue;
+    for (const entry of sameSize) {
+      const other = await readFile(entry.full).catch(() => undefined);
+      if (other && bytes.equals(other)) {
+        add(entry.nodeId);
+        break;
+      }
+    }
+  }
+  return matched.length ? { field, nodeIds: matched } : undefined;
+}
+
+/**
+ * Starts a run on the canvas, as the app's media tools do: on node `nodeId` (a new version of it), or on a new node
+ * beside its upstream references (or in root columns), making the canvas when there is none. `data` is the node's
+ * settings for a new node, merged into an existing one. The node shows as generating until `finishRun`.
+ */
+export async function startRun(
+  root: string,
+  target: { board?: string; node?: string; title?: string; jobId?: string; images?: string[]; cwd?: string },
+  type: string,
+  data: Json,
+  prompt: string,
+  by?: "agent",
+): Promise<NodeRun> {
   return withCanvasLock(root, async () => {
     const index = await ensureIndex(root);
     const boardId = chooseBoard(index, target.board);
@@ -287,11 +369,20 @@ export async function startRun(root: string, target: { board?: string; node?: st
     if (node && node.type !== type) throw new EngineError("invalid_input", `Node ${node.id} is a ${node.type} node; this makes ${type} nodes.`);
     if (node && (await readJobs(root)).some((job) => job.status === "running" && job.context.boardId === boardId && job.context.nodeId === node!.id))
       throw new EngineError("conflict", `Node ${node.id} is already generating.`);
+    const refs = await resolveReferenceNodes(root, target.cwd ?? root, board, type, target.images, node ? String(node.id) : undefined);
+    const refPatch = refs && data[refs.field] === undefined ? { [refs.field]: refs.nodeIds.map((nodeId) => ({ type: "node", nodeId })) } : {};
     if (node) {
-      node.data = mergePatch(node.data, data);
+      node.data = mergePatch(node.data, { ...data, ...refPatch });
       if (target.title?.trim()) node.title = target.title.trim();
     } else {
-      node = { id: randomUUID(), type, position: nextPlace(board.nodes), ...(target.title?.trim() ? { title: target.title.trim() } : {}), data: mergePatch(defaults(type), data) };
+      const nodeData = mergePatch(defaults(type), { ...data, ...refPatch });
+      node = {
+        id: randomUUID(),
+        type,
+        position: nextPlace(board.nodes, { type, sources: sourceIds({ type, data: nodeData }) }),
+        ...(target.title?.trim() ? { title: target.title.trim() } : {}),
+        data: nodeData,
+      };
       board.nodes.push(node);
     }
     await writeBoard(root, boardId, board);

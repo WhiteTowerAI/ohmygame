@@ -3946,6 +3946,11 @@ a:not(:where(.markdown-content, .assistant-message, .user-message, .skill-markdo
   stroke-width: 1.5;
   transition: stroke 120ms ease, stroke-width 120ms ease;
 }
+/* Keep the invisible hit band ~32px wide on screen at any zoom, and set stroke explicitly so WebKit hit-tests visibleStroke. */
+.canvas-flow .react-flow__edge-interaction {
+  stroke: transparent;
+  stroke-width: clamp(16px, calc(32px / var(--canvas-zoom, 1)), 320px);
+}
 .canvas-flow .react-flow__edge:hover .react-flow__edge-path,
 .canvas-flow .react-flow__edge-path.is-hovered {
   stroke: var(--color-text-secondary);
