@@ -1579,6 +1579,12 @@ button.project-skill-row.project-skill-open {
   height: 20px;
 }
 
+.settings-row-chevron-spacer {
+  flex: none;
+  width: 26px;
+  height: 26px;
+}
+
 /* Settings' sections are links here (each has its address). */
 a.settings-nav-item {
   text-decoration: none;

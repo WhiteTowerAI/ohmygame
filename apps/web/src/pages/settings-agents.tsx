@@ -5,7 +5,7 @@ import { navigate } from "../app.tsx";
 import { inShell, shellInvoke } from "../appearance.ts";
 import { engine, isLocal } from "../engine.ts";
 import { t } from "../i18n.ts";
-import { ChevronLeft, ChevronRight, CircleCheck, CircleX, FolderOpen, RefreshCw, TriangleAlert } from "../icons.ts";
+import { ChevronLeft, ChevronRight, CircleCheck, CircleX, FileText, FolderOpen, Plug, RefreshCw, TriangleAlert } from "../icons.ts";
 import { Alert, Badge, Button, Collapsible, Empty, IconButton, Loading, Select, Switch, Textarea } from "../ui/index.ts";
 import { CopyCommand } from "./parts.tsx";
 import { AgentUsageInline, AgentUsageRows } from "./agent-usage.tsx";
@@ -129,6 +129,7 @@ export function Agents({ detail }: { detail?: string }) {
   const state = useAgents();
   const { agents, failed, limits, load, run } = state;
   const [toggling, setToggling] = useState<string>();
+  if (detail === "instructions") return <AgentInstructionsPage />;
   // Asking each agent's program for its version and sign-in takes a moment the first time.
   if (!agents) return failed ? <Empty fill tone="error" icon={<CircleX size="md" />} title={t("settings.agentsFailed")} description={failed} action={<Button onClick={() => void load()}>{t("common.retry")}</Button>} /> : <Loading />;
   if (detail) {
@@ -197,14 +198,37 @@ export function Agents({ detail }: { detail?: string }) {
         }
       >
         {localAgents.map(agentRow)}
-        <Row title={t("settings.agentsOther")} description={t("settings.agentsOtherHint")}>
+        <Row
+          icon={
+            <span className="settings-mark" aria-hidden="true">
+              <Plug size={18} />
+            </span>
+          }
+          title={t("settings.agentsOther")}
+          description={t("settings.agentsOtherHint")}
+        >
           <Button size="sm" variant="ghost" onClick={() => navigate("/plugins")}>
             {t("settings.agentsOtherOpen")}
           </Button>
         </Row>
       </Group>
       <ChatSettings />
-      <AgentInstructions />
+      <Group title={t("settings.instructionsGroup")}>
+        <Row
+          icon={
+            <span className="settings-mark" aria-hidden="true">
+              <FileText size={18} />
+            </span>
+          }
+          title={t("settings.instructions")}
+          description={t("settings.instructionsCardHint")}
+          onClick={() => navigate("/settings/agents/instructions")}
+        >
+          <IconButton size="sm" label={t("settings.instructions")} onClick={() => navigate("/settings/agents/instructions")}>
+            <ChevronRight size="md" />
+          </IconButton>
+        </Row>
+      </Group>
     </>
   );
 }
@@ -214,7 +238,7 @@ function ChatSettings() {
   const config = useConfig();
   const answerAfter = config.value("chat.answerAfter") ?? "300";
   return (
-    <Group title={t("settings.chats")}>
+    <Group label={t("settings.chats")}>
       {config.failed ? <Alert tone="danger" title={config.failed} /> : null}
       <Row title={t("settings.answerAfter")} description={t("settings.answerAfterHint")}>
         <Select
@@ -441,8 +465,8 @@ function AgentModels({ agent }: { agent: string }) {
 /** At most this many characters, as the engine's chat.instructions check. */
 const INSTRUCTIONS_MAX = 4000;
 
-/** Settings › Agents: the person's own instructions, which every chat's agent gets after OhMyGame's (`chat.instructions`). */
-function AgentInstructions() {
+/** Settings › Agents › Agent instructions: dedicated editor page for `chat.instructions`. */
+function AgentInstructionsPage() {
   const config = useConfig();
   const saved = config.value("chat.instructions") ?? "";
   const [draft, setDraft] = useState<string>();
@@ -459,33 +483,44 @@ function AgentInstructions() {
     setDone(true);
   };
   return (
-    <Group title={t("settings.instructions")} description={t("settings.instructionsHint")} bare>
-      <div className="agent-instructions-editor">
-        {config.failed ? <Alert tone="danger" title={config.failed} /> : null}
-        <Textarea
-          value={text}
-          rows={6}
-          disabled={saving}
-          placeholder={t("settings.instructionsPlaceholder")}
-          aria-label={t("settings.instructions")}
-          onChange={(event) => {
-            setDraft(event.target.value);
-            setDone(false);
-          }}
-        />
-        <div className="agent-instructions-actions">
-          <span className={`agent-instructions-count${length > INSTRUCTIONS_MAX ? " is-over" : ""}`}>{t("settings.instructionsCount", { count: length, max: INSTRUCTIONS_MAX })}</span>
-          {done && !changed ? (
-            <span className="agent-instructions-saved" role="status">
-              {t("settings.instructionsSaved")}
-            </span>
-          ) : null}
-          <Button size="sm" variant="primary" disabled={!changed || length > INSTRUCTIONS_MAX || saving} onClick={() => void save()}>
-            {t("common.save")}
-          </Button>
+    <div className="settings-agent-detail">
+      <header className="settings-detail-head">
+        <IconButton label={t("settings.nav.agents")} onClick={() => navigate("/settings/agents")}>
+          <ChevronLeft size="md" />
+        </IconButton>
+        <div className="settings-detail-title">
+          <h1>{t("settings.instructions")}</h1>
+          <p>{t("settings.instructionsHint")}</p>
         </div>
-      </div>
-    </Group>
+      </header>
+      <Group label={t("settings.instructions")} bare>
+        <div className="agent-instructions-editor">
+          {config.failed ? <Alert tone="danger" title={config.failed} /> : null}
+          <Textarea
+            value={text}
+            rows={10}
+            disabled={saving}
+            placeholder={t("settings.instructionsPlaceholder")}
+            aria-label={t("settings.instructions")}
+            onChange={(event) => {
+              setDraft(event.target.value);
+              setDone(false);
+            }}
+          />
+          <div className="agent-instructions-actions">
+            <span className={`agent-instructions-count${length > INSTRUCTIONS_MAX ? " is-over" : ""}`}>{t("settings.instructionsCount", { count: length, max: INSTRUCTIONS_MAX })}</span>
+            {done && !changed ? (
+              <span className="agent-instructions-saved" role="status">
+                {t("settings.instructionsSaved")}
+              </span>
+            ) : null}
+            <Button size="sm" variant="primary" disabled={!changed || length > INSTRUCTIONS_MAX || saving} onClick={() => void save()}>
+              {t("common.save")}
+            </Button>
+          </div>
+        </div>
+      </Group>
+    </div>
   );
 }
 
