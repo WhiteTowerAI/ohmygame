@@ -443,6 +443,8 @@ const zhCN: typeof en = {
     agentShowToggle: "在选择器里显示 {{name}}",
     agentProgram: "程序位置",
     agentProgramEnv: "由 {{name}} 指定",
+    agentUpdate: "更新",
+    agentUpdateRun: "在终端更新",
     chats: "对话",
     answerAfter: "自动选推荐答案",
     answerAfterHint: "Agent 的提问没人回答时，到时间选它推荐的那项。",

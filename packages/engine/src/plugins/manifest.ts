@@ -100,8 +100,8 @@ export interface AgentSpec {
   /** For "acp": the program (a name looked up on the PATH and where installers put it) and its arguments for ACP over stdio. */
   command?: string;
   args?: string[];
-  /** How a person gets it: the official install command, the page that explains it, and how to sign in after. */
-  install?: { command: string; url: string; signIn: string };
+  /** How a person gets it: the official install command, the page that explains it, how to sign in after, and optionally how to update it. */
+  install?: { command: string; url: string; signIn: string; update?: string };
 }
 
 /** A name in the person's language: text, or language → text with "en" among them. */
@@ -327,9 +327,19 @@ export function readAgents(value: unknown): AgentSpec[] {
     if (!Array.isArray(args) || args.length > 10 || !args.every((arg) => typeof arg === "string" && arg.length <= 100)) throw bad(`${at} "args" must list up to 10 arguments`);
     const install = spec.install;
     const installUrl = install && typeof install === "object" ? httpsUrl(install.url) : undefined;
-    if (install !== undefined && (typeof install !== "object" || ![install.command, install.signIn].every((text) => typeof text === "string" && text.trim() && text.length <= 200) || !installUrl))
+    const installUpdate = install && typeof install === "object" && install.update !== undefined ? install.update : undefined;
+    const badUpdate = installUpdate !== undefined && (typeof installUpdate !== "string" || !installUpdate.trim() || installUpdate.length > 200);
+    if (install !== undefined && (typeof install !== "object" || ![install.command, install.signIn].every((text) => typeof text === "string" && text.trim() && text.length <= 200) || !installUrl || badUpdate))
       throw bad(`${at} "install" needs "command" (the official install command), "url" (an https page that explains it) and "signIn" (how to sign in after)`);
-    return { id: spec.id, title: spec.title.trim(), driver: spec.driver!, ...(acp ? { command: spec.command!, args: args as string[] } : {}), ...(install && installUrl ? { install: { command: install.command.trim(), url: installUrl, signIn: install.signIn.trim() } } : {}) };
+    return {
+      id: spec.id,
+      title: spec.title.trim(),
+      driver: spec.driver!,
+      ...(acp ? { command: spec.command!, args: args as string[] } : {}),
+      ...(install && installUrl
+        ? { install: { command: install.command.trim(), url: installUrl, signIn: install.signIn.trim(), ...(typeof installUpdate === "string" ? { update: installUpdate.trim() } : {}) } }
+        : {}),
+    };
   });
 }
 

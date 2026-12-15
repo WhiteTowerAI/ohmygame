@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { navigate } from "../app.tsx";
 import { inShell, shellInvoke } from "../appearance.ts";
+import { copyText } from "../clipboard.ts";
 import { engine, isLocal } from "../engine.ts";
 import { t } from "../i18n.ts";
 import { ChevronLeft, ChevronRight, CircleCheck, CircleX, FileText, FolderOpen, Plug, RefreshCw, TriangleAlert } from "../icons.ts";
@@ -61,6 +62,8 @@ export interface AgentRow {
   program?: string | null;
   programSet?: string | null;
   programFixed?: boolean;
+  /** Plain terminal command to update the active CLI installation; absent for built-in or desktop-bundled binaries. */
+  updateCommand?: string;
   identifyAsOhMyGame?: boolean;
 }
 
@@ -260,6 +263,15 @@ function ChatSettings() {
 function AgentPage({ agent, agents, limits, state }: { agent: AgentRow; agents: readonly AgentRow[]; limits: AgentLimit[]; state: ReturnType<typeof useAgents> }) {
   const { failed, run } = state;
   const [toggling, setToggling] = useState(false);
+  const [copiedUpdate, setCopiedUpdate] = useState(false);
+  const copiedTimer = useRef<number | undefined>(undefined);
+  useEffect(() => () => window.clearTimeout(copiedTimer.current), []);
+  const copyUpdate = async (command: string) => {
+    if (!(await copyText(command))) return;
+    setCopiedUpdate(true);
+    window.clearTimeout(copiedTimer.current);
+    copiedTimer.current = window.setTimeout(() => setCopiedUpdate(false), 1800);
+  };
   const savingClaudeClient = useRef(false);
   const changeClaudeClient = async (enabled: boolean) => {
     if (savingClaudeClient.current) return;
@@ -280,7 +292,8 @@ function AgentPage({ agent, agents, limits, state }: { agent: AgentRow; agents: 
   };
   // A program set in Settings may not be on the PATH: sign in with it.
   const signIn = agent.programSet ? agent.install?.signIn.replace(/^\S+/, agent.programSet) : agent.install?.signIn;
-  const hasOptions = agent.identifyAsOhMyGame !== undefined || agent.program !== undefined;
+  const showUpdate = Boolean(agent.installed && agent.updateCommand && isLocal());
+  const hasOptions = agent.identifyAsOhMyGame !== undefined || agent.program !== undefined || showUpdate;
   return (
     <div className="settings-agent-detail">
       <header className="settings-detail-head">
@@ -336,7 +349,7 @@ function AgentPage({ agent, agents, limits, state }: { agent: AgentRow; agents: 
           <AgentUsageRows limits={limits} agent={agent.name} />
         </Group>
       ) : null}
-      {agent.installed && agent.needs !== "signIn" && agent.needs !== "key" ? <AgentModels agent={agent.name} /> : null}
+      {agent.installed && agent.needs !== "signIn" && agent.needs !== "key" ? <AgentModels key={`${agent.name}:${agent.program ?? ""}`} agent={agent.name} /> : null}
       {hasOptions ? (
         <Group title={t("settings.agentOptions")}>
           {agent.identifyAsOhMyGame !== undefined ? (
@@ -358,6 +371,19 @@ function AgentPage({ agent, agents, limits, state }: { agent: AgentRow; agents: 
                 onSave={(next) => run(() => engine.run("chat_program", next ? { agent: agent.name, path: next } : { agent: agent.name }, { yes: true }))}
               />
             )
+          ) : null}
+          {showUpdate ? (
+            <Row title={t("settings.agentUpdate")} description={<span className="plugins-mono">{agent.updateCommand}</span>}>
+              {inShell() ? (
+                <Button size="sm" onClick={() => void run(() => shellInvoke("open_terminal", { command: agent.updateCommand! }))}>
+                  {t("settings.agentUpdateRun")}
+                </Button>
+              ) : (
+                <Button size="sm" onClick={() => void copyUpdate(agent.updateCommand!)}>
+                  {copiedUpdate ? t("common.copied") : t("common.copy")}
+                </Button>
+              )}
+            </Row>
           ) : null}
         </Group>
       ) : null}

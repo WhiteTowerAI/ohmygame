@@ -20,7 +20,8 @@
       "install": {
         "command": "npm install -g @tencent-ai/codebuddy-code",
         "url": "https://www.codebuddy.ai/docs/cli/installation",
-        "signIn": "codebuddy"
+        "signIn": "codebuddy",
+        "update": "npm install -g @tencent-ai/codebuddy-code@latest"
       }
     }
   ]

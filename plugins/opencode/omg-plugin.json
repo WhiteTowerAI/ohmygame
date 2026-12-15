@@ -20,7 +20,8 @@
       "install": {
         "command": "curl -fsSL https://opencode.ai/install | bash",
         "url": "https://opencode.ai/docs/",
-        "signIn": "opencode auth login"
+        "signIn": "opencode auth login",
+        "update": "opencode upgrade"
       }
     }
   ]

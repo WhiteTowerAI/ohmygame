@@ -19,7 +19,7 @@ import { mediaUsageRows } from "../generate/usage.ts";
 import { piHasKey } from "../providers/module.ts";
 import { checkpointDiff, type FileDiff, history } from "./checkpoints.ts";
 import { unified } from "../core/line-diff.ts";
-import { type AgentAuth, type AgentInstall, IMAGE_TYPES, isSlashControlCommand } from "./driver.ts";
+import { type AgentAuth, type AgentInstall, agentUpdateCommand, IMAGE_TYPES, isSlashControlCommand } from "./driver.ts";
 import { CONTINUE, Later, laterTime } from "./later.ts";
 import { agentPrograms, programFromEnv, setProgram, useAgentPrograms } from "./agents.ts";
 import { readBoard, readIndex } from "../canvas/store.ts";
@@ -488,10 +488,12 @@ export function chatModule(options: ChatOptions): EngineModule {
               const auth = await authOf(name);
               const needs = await needsOf(name, auth);
               // Where its program is, and whether Settings may say (`chat_program`): not when the environment does.
-              const program = driver?.program ? { program: installed ? driver.program() : null, programSet: programs[name] ?? null, programFixed: programFromEnv(name) } : {};
+              const activeProgram = installed ? driver?.program?.() : undefined;
+              const program = driver?.program ? { program: activeProgram ?? null, programSet: programs[name] ?? null, programFixed: programFromEnv(name) } : {};
+              const updateCommand = installed ? agentUpdateCommand(name, activeProgram, driver?.install) : undefined;
               const client = name === "claude" ? { identifyAsOhMyGame: chats.identifyClaudeAsOhMyGame } : {};
               const authInfo = auth ? { signedIn: auth.signedIn, ...(auth.account ? { account: auth.account } : {}), ...(auth.detail ? { authDetail: auth.detail } : {}) } : {};
-              return { name, title: titleOf(name), installed, hidden: hidden.has(name), ...(version ? { version } : {}), ...(driver?.install ? { install: driver.install } : {}), ...(needs ? { needs } : {}), ...authInfo, ...program, ...client };
+              return { name, title: titleOf(name), installed, hidden: hidden.has(name), ...(version ? { version } : {}), ...(driver?.install ? { install: driver.install } : {}), ...(updateCommand ? { updateCommand } : {}), ...(needs ? { needs } : {}), ...authInfo, ...program, ...client };
             }),
           );
           // The default once every agent has said whether it is signed in: one asked later may change it.
@@ -519,6 +521,7 @@ export function chatModule(options: ChatOptions): EngineModule {
         async run(input) {
           if (!chats.drivers[input.agent]?.program) throw new EngineError("invalid_input", `${input.agent} has no program to point to; \`omg chat agents\` lists the agents.`);
           const typed = setProgram(context.home, input.agent, input.path);
+          chats.programChanged(input.agent);
           const title = titleOf(input.agent);
           return { text: typed ? `${title} runs ${typed}.` : `${title} is looked for again on this computer.`, data: { agent: input.agent, program: typed ?? null } };
         },
