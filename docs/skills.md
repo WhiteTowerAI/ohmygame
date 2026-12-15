@@ -37,7 +37,7 @@ OhMyGame stages active Skills when starting an agent process for a chat and remo
   - GitHub: `owner/repo[@tag]` (when no marketplace entry matches that id), `github:owner/repo` (latest Release tarball, falling back to the repository's default branch), or `https://github.com/owner/repo/tree/<branch>/<folder>`.
 - `omg skill remove <name> [--project]`.
 - `omg skill update [name] [--project]`: checks for and applies updates to marketplace-installed Skills, warning in the preview if local files were modified since installation.
-- `omg skill enable <name> --enabled/--no-enabled`: enables or disables a shared Skill (global, plugin, or built-in) in the current project's `ohmygame.json`.
+- `omg skill enable <name> --enabled/--no-enabled [--global]`: enables or disables a shared Skill (global, plugin, or built-in) in the current project's `ohmygame.json`, or with `--global`, toggles a global Skill across all projects in `<home>/skills.json`.
 - `omg skill open <name> [--scope …] [--plugin …]`: opens the Skill's folder in the system file manager (local machine only).
 - `omg skill market [--refresh]`: lists Skills and collections from the marketplace and marks installed ones, falling back to the cached index with a notice when offline.
 - `omg skill show <name> [--scope …] [--plugin …] [--file <path>]`: reads the active Skill's `SKILL.md` (or another text or image file inside it) along with its file listing.
@@ -57,7 +57,7 @@ When the turn finishes, the engine compares `<project>/.agents/skills/*/SKILL.md
 
 - **Discover**: category-filtered cover cards—with collections shown as a single card ("N Skills") and animated previews on hover. Clicking a card opens a detail sheet showing its description, **Install** / **Install collection** (choosing all projects or one project), metadata (publisher, size, whether scripts are included, parent collection), and any linked Skills installed alongside it. Name collisions prompt before replacing. When the marketplace is unreachable, the page explains why and notes that Skills can still be added from GitHub or this computer; when disabled, it says so. Cover images load strictly from the marketplace host.
 - **Add** (local machine only): accepts a GitHub URL or a local folder/ZIP path, lets you choose all projects or a single project, and previews discovered Skills before installing.
-- **Installed**: groups installed Skills on the left under **All projects** and each project, with plugin-provided and OhMyGame built-in Skills folded below; the right pane renders the selected Skill's `SKILL.md` and file tree, with a delete action on the local machine. Plugin Skills follow their plugin's lifecycle and are read-only here, with **Open plugin** jumping to the Plugins page.
+- **Installed**: groups global Skills on the left under **All projects** (folding installed market collections into pack rows with covers and global on/off switches), with per-project Skills and plugin/OhMyGame Skills folded below; the right pane renders the selected Skill pack or Skill's `SKILL.md` and file tree, with global toggles and delete actions on the local machine. Plugin Skills follow their plugin's lifecycle and are read-only here, with **Open plugin** jumping to the Plugins page.
 
 Symlinks inside Skills are rejected, and a single source archive/folder may not exceed 50 MB or 5,000 files. Install provenance is tracked in `<home>/skills.json` (never overwritten if unreadable).
 

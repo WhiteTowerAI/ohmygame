@@ -38,7 +38,7 @@ import {
 import { framelessWindow, macWindow, windowsWindow } from "../appearance.ts";
 import { follow, PageFrame, refreshProjects, useProjectsState, useSidebarLayout } from "../shell.tsx";
 import { type ProjectNavChatContext, ProjectNavList } from "../project-list.tsx";
-import { useProjectMenu } from "./project-menu.tsx";
+import { CanvasModelsButton, useProjectMenu } from "./project-menu.tsx";
 import { useProjectPlugins } from "./project-plugins-dialog.tsx";
 import { useFileActions } from "./code-actions.tsx";
 import { Button, type Command, Dialog, DropdownMenu, Empty, IconButton, Input, Loading, Skeleton, Tooltip, useToast } from "../ui/index.ts";
@@ -824,6 +824,7 @@ function Workspace({ project, projects, paid }: { project: ProjectInfo; projects
   };
   const toolbars: Partial<Record<PanelId, ReactNode>> = {
     chat: <ChatActions state={chat} />,
+    canvas: <CanvasModelsButton project={project} />,
     design: design.toolbar,
     assets: (
       <div className="preview-controls">

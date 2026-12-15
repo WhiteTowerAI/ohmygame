@@ -316,7 +316,7 @@ function AgentPage({ agent, agents, limits, state }: { agent: AgentRow; agents: 
       {agent.needs === "signIn" && signIn ? (
         <Group title={t("settings.agentSignIn")}>
           <Row title={t("settings.agentSignedOutTitle")} description={inShell() ? t("settings.agentSignInShell") : t("settings.agentSignInCopy")}>
-            {inShell() ? <Button size="sm" variant="primary" onClick={() => void shellInvoke("open_terminal", { command: signIn }).catch(() => {})}>{t("settings.agentSignInOpen")}</Button> : null}
+            {inShell() ? <Button size="sm" variant="primary" onClick={() => void run(() => shellInvoke("open_terminal", { command: signIn }))}>{t("settings.agentSignInOpen")}</Button> : null}
             <Button size="sm" onClick={() => void state.load()}>{t("settings.checkAgain")}</Button>
           </Row>
           <div className="settings-agent-command">
@@ -477,10 +477,12 @@ function AgentInstructionsPage() {
   const changed = text.trim() !== saved.trim();
   const save = async () => {
     setSaving(true);
-    await config.change("chat.instructions", text.trim());
+    const ok = await config.change("chat.instructions", text.trim());
     setSaving(false);
-    setDraft(undefined);
-    setDone(true);
+    if (ok) {
+      setDraft(undefined);
+      setDone(true);
+    }
   };
   return (
     <div className="settings-agent-detail">

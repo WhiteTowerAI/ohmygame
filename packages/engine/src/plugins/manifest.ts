@@ -108,6 +108,8 @@ export interface AgentSpec {
 export type Words = string | Record<string, string>;
 
 export interface Secret {
+  /** Short human-readable label shown in Settings; defaults to the secret's camelCase key. */
+  title?: Words;
   /** One sentence on what it is and where to get it. */
   about: Words;
   /** Host names, or `*.` and a domain for all its subdomains. */
@@ -224,10 +226,12 @@ export async function readManifest(folder: string): Promise<Manifest> {
   const secrets: Record<string, Secret> = {};
   for (const [key, value] of Object.entries(rawSecrets)) {
     const secret = value as Partial<Secret>;
+    const title = secret?.title === undefined ? undefined : words(secret.title, 60);
+    if (secret?.title !== undefined && !title) throw bad(`Secret "${key}" "title" must be text (at most 60 characters)`);
     const about = words(secret?.about, 400);
     if (!SECRET_NAME.test(key) || !about || !hostList(secret.hosts))
       throw bad(`Secret "${key}" needs a camelCase name, "about" (what it is and where to get it) and "hosts" (where it may be sent, such as "api.example.com" or "*.example.com")`);
-    secrets[key] = { about, hosts: secret.hosts! };
+    secrets[key] = { ...(title ? { title } : {}), about, hosts: secret.hosts! };
   }
   let entries: string | undefined;
   if (raw.entries !== undefined) {

@@ -41,6 +41,7 @@ const GITHUB = /^([A-Za-z0-9-]+)\/([A-Za-z0-9._-]+)(?:@(.+))?$/;
 /** What a plugin's keys are and where each goes, for lists and previews. */
 const keyFacts = (manifest: Manifest | undefined) => ({
   keyNotes: Object.fromEntries(Object.entries(manifest?.secrets ?? {}).map(([key, { about }]) => [key, about])),
+  keyTitles: Object.fromEntries(Object.entries(manifest?.secrets ?? {}).flatMap(([key, { title }]) => (title ? [[key, title]] : []))),
   keyHosts: Object.fromEntries(Object.entries(manifest?.secrets ?? {}).map(([key, { hosts }]) => [key, hosts])),
 });
 
@@ -1493,6 +1494,7 @@ export function pluginsModule(): EngineModule {
               ...plugin,
               uses: usesOf({ uses }),
               keyNotes: Object.fromEntries(Object.entries(secrets ?? {}).map(([key, { about }]) => [key, about])),
+              keyTitles: Object.fromEntries(Object.entries(secrets ?? {}).flatMap(([key, { title }]) => (title ? [[key, title]] : []))),
               keyHosts: Object.fromEntries(Object.entries(secrets ?? {}).map(([key, { hosts }]) => [key, hosts])),
               ...(mine ? { installed: mine.version } : {}),
             };
