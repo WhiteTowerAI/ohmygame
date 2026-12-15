@@ -302,8 +302,8 @@ export function Community() {
       (list) => {
         fullCommunityKeys.add(key);
         keptAt.set(key, Date.now());
-        keep(key, list);
         if (live) update(() => list);
+        else keep(key, list);
       },
       () => {},
     );

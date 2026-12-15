@@ -150,16 +150,13 @@ export class Cloud {
     return this.#request(`/v1/community/games/${encodeURIComponent(gameId)}/comments${cursor ? `?${new URLSearchParams({ cursor })}` : ""}`, { signal, anonymous: true });
   }
 
-  async addComment(gameId: string, body: string, signal?: AbortSignal): Promise<{ comment: CloudComment; commentCount: number }> {
-    const result = await this.#request<{ comment: CloudComment; commentCount: number }>(`/v1/community/games/${encodeURIComponent(gameId)}/comments`, { method: "POST", json: { body }, signal });
-    this.clearCommunityCache();
-    return result;
+  addComment(gameId: string, body: string, signal?: AbortSignal): Promise<{ comment: CloudComment; commentCount: number }> {
+    return this.#request(`/v1/community/games/${encodeURIComponent(gameId)}/comments`, { method: "POST", json: { body }, signal });
   }
 
   /** The account's own comment; anyone else's answers 404, as a missing one does. */
   async deleteComment(id: string, signal?: AbortSignal): Promise<void> {
     await this.#request(`/v1/community/comments/${encodeURIComponent(id)}`, { method: "DELETE", signal });
-    this.clearCommunityCache();
   }
 
   /** One listed game, as the community has it. */
@@ -168,10 +165,8 @@ export class Cloud {
   }
 
   /** Likes a listed game, or takes the like back, as the account signed in; its counts after. */
-  async like(id: string, liked: boolean, signal?: AbortSignal): Promise<{ viewCount: number; likeCount: number; liked?: boolean }> {
-    const result = await this.#request<{ viewCount: number; likeCount: number; liked?: boolean }>(`/v1/community/games/${encodeURIComponent(id)}/like`, { method: "PUT", json: { liked }, signal });
-    this.clearCommunityCache();
-    return result;
+  like(id: string, liked: boolean, signal?: AbortSignal): Promise<{ viewCount: number; likeCount: number; liked?: boolean }> {
+    return this.#request(`/v1/community/games/${encodeURIComponent(id)}/like`, { method: "PUT", json: { liked }, signal });
   }
 
   /** Throws unless both the cloud and a sign-in are there, before anything is built. */
@@ -199,24 +194,18 @@ export class Cloud {
     return { author: profile?.author ?? { id: this.ready().user.id, displayName: "" }, games: profile?.games ?? [], totalLikes: profile?.totalLikes ?? 0 };
   }
 
-  async createGame(title: string, description: string, signal?: AbortSignal): Promise<CloudGame> {
-    const result = await this.#request<CloudGame>("/v1/games", { method: "POST", json: { title, description }, idempotencyKey: `game-${randomUUID()}`, signal });
-    this.clearCommunityCache();
-    return result;
+  createGame(title: string, description: string, signal?: AbortSignal): Promise<CloudGame> {
+    return this.#request("/v1/games", { method: "POST", json: { title, description }, idempotencyKey: `game-${randomUUID()}`, signal });
   }
 
   /** Both together: the cloud takes a description left out as none. */
-  async updateGame(id: string, about: { title: string; description: string }, signal?: AbortSignal): Promise<CloudGame> {
-    const result = await this.#request<CloudGame>(`/v1/games/${encodeURIComponent(id)}`, { method: "PUT", json: about, signal });
-    this.clearCommunityCache();
-    return result;
+  updateGame(id: string, about: { title: string; description: string }, signal?: AbortSignal): Promise<CloudGame> {
+    return this.#request(`/v1/games/${encodeURIComponent(id)}`, { method: "PUT", json: about, signal });
   }
 
   /** A new name for the game's page; the one it had keeps leading to it until the next. */
-  async setName(id: string, name: string, signal?: AbortSignal): Promise<CloudGame> {
-    const result = await this.#request<CloudGame>(`/v1/games/${encodeURIComponent(id)}/name`, { method: "PUT", json: { name }, signal });
-    this.clearCommunityCache();
-    return result;
+  setName(id: string, name: string, signal?: AbortSignal): Promise<CloudGame> {
+    return this.#request(`/v1/games/${encodeURIComponent(id)}/name`, { method: "PUT", json: { name }, signal });
   }
 
   /** Whether `name` could be the game's: free, or held by this game already. */
@@ -225,9 +214,9 @@ export class Cloud {
   }
 
   /** Uploads a zip as the game's new version; the same zip again is answered with the same deployment. */
-  async deploy(gameId: string, zip: { file: string; bytes: number; sha256: string }, signal?: AbortSignal): Promise<{ game: CloudGame; deployment: CloudDeployment }> {
+  deploy(gameId: string, zip: { file: string; bytes: number; sha256: string }, signal?: AbortSignal): Promise<{ game: CloudGame; deployment: CloudDeployment }> {
     const metadata = JSON.stringify({ artifactSha256: zip.sha256, artifactBytes: zip.bytes });
-    const result = await this.#request<{ game: CloudGame; deployment: CloudDeployment }>(`/v1/games/${encodeURIComponent(gameId)}/deployments`, {
+    return this.#request<{ game: CloudGame; deployment: CloudDeployment }>(`/v1/games/${encodeURIComponent(gameId)}/deployments`, {
       method: "POST",
       body: async () => {
         const form = new FormData();
@@ -239,18 +228,14 @@ export class Cloud {
       signal,
       timeoutMs: UPLOAD_TIMEOUT_MS,
     });
-    this.clearCommunityCache();
-    return result;
   }
 
   async setListing(id: string, status: "listed" | "unlisted", signal?: AbortSignal): Promise<void> {
     await this.#request(`/v1/games/${encodeURIComponent(id)}/listing`, { method: "PUT", json: { status }, signal });
-    this.clearCommunityCache();
   }
 
   async deleteGame(id: string, signal?: AbortSignal): Promise<void> {
     await this.#request(`/v1/games/${encodeURIComponent(id)}`, { method: "DELETE", signal });
-    this.clearCommunityCache();
   }
 
   /** `anonymous`: the cloud answers without a sign-in, so one is sent only when there is one. */
@@ -303,6 +288,7 @@ export class Cloud {
       if (options.signal?.aborted) throw new EngineError("cancelled", "Cancelled.");
       throw new EngineError("unavailable", `Couldn't reach OhMyGame's cloud (${cause instanceof Error ? cause.message : String(cause)}).`, { retryable: true });
     }
+    if (response.ok && options.method && options.method !== "GET") this.clearCommunityCache();
     if (response.status === 204) return undefined as T;
     const body = (await response.json().catch(() => undefined)) as { error?: { code?: string; message?: string } | string } | undefined;
     if (!response.ok) {
