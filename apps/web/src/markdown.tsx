@@ -3,7 +3,7 @@
 // (`[ship](assets/ship.png)`) opens the file, as OhMyGame's replies open workspace files, and a project picture
 // (`![hero](assets/hero.png)`) shows. Built as React elements, never as HTML, so a reply can't put markup in the page.
 // Anything else stays as the text it is. Half-written replies (streaming) render as far as they go.
-import { createContext, Fragment, memo, type ReactNode, useContext } from "react";
+import { createContext, Fragment, memo, type ReactNode, useContext, useEffect, useState } from "react";
 import { copyText, useCopied } from "./clipboard.ts";
 import { t } from "./i18n.ts";
 import { Check, Copy, ExternalLink, Globe2 } from "./icons.ts";
@@ -30,6 +30,27 @@ function WebLink({ href, children }: { href: string; children: ReactNode }) {
         {children}
       </a>
     </ContextMenu>
+  );
+}
+
+/** Project image embedded in Markdown; degrades to the filename instead of a broken-image icon if the file was moved or deleted. */
+function MarkdownImage({ root, file, alt, onOpen }: { root: string; file: string; alt: string; onOpen?: (file: string) => void }) {
+  const [failed, setFailed] = useState(false);
+  const src = fileUrl(root, file);
+  useEffect(() => {
+    setFailed(false);
+  }, [src]);
+  if (failed) {
+    const label = alt || file.split("/").at(-1) || file;
+    return <code title={file}>{label}</code>;
+  }
+  const img = <img src={src} alt={alt} loading="lazy" onError={() => setFailed(true)} />;
+  return onOpen ? (
+    <button type="button" className="markdown-image-open" onClick={() => onOpen(file)} aria-label={alt || file}>
+      {img}
+    </button>
+  ) : (
+    img
   );
 }
 
@@ -101,19 +122,7 @@ function inline(text: string, files: Files, inStrong = false): ReactNode[] {
     else if (bang) {
       // Only the project's own pictures: one from the web would tell its site the page was read.
       const file = files.root ? projectFile(href!, files.root, files.baseDir, files.knownFiles) : undefined;
-      parts.push(
-        file ? (
-          files.open ? (
-            <button key={key} type="button" className="markdown-image-open" onClick={() => files.open!(file)} aria-label={label || file}>
-              <img src={fileUrl(files.root!, file)} alt={label} loading="lazy" />
-            </button>
-          ) : (
-            <img key={key} src={fileUrl(files.root!, file)} alt={label} loading="lazy" />
-          )
-        ) : (
-          match[0]
-        ),
-      );
+      parts.push(file ? <MarkdownImage key={key} root={files.root!} file={file} alt={label ?? ""} onOpen={files.open} /> : match[0]);
     } else if (!label) parts.push(match[0]);
     else if (/^https?:\/\//.test(href!))
       parts.push(

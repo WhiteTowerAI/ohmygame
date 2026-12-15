@@ -176,9 +176,11 @@ export async function startEngine(options: EngineOptions): Promise<RunningEngine
     let asker: AskInChat | undefined;
     // Without a chat module there is no one to ask.
     const askInChat: AskInChat = (request) => (asker ? asker(request) : Promise.resolve(false));
+    let chatFilesListener: ((chat: string, cwd: string | undefined, files: string[]) => void) | undefined;
+    const onChatFiles = (chat: string, cwd: string | undefined, files: string[]) => chatFilesListener?.(chat, cwd, files);
     let pageRules: PageCalls | undefined;
     const pageCalls: PageCalls = (page, entry, input) => (pageRules ? pageRules(page, entry, input) : Promise.reject(new EngineError("invalid_input", "This engine has no plugin pages")));
-    const shared = { catalog, jobs, events, home, onActivity: touch, settled, onCall, onMcpClient: (client: string) => mcpClients.called(client), webDirectory: webDirectory(), routes, files, askInChat, pageCalls };
+    const shared = { catalog, jobs, events, home, onActivity: touch, settled, onCall, onMcpClient: (client: string) => mcpClients.called(client), webDirectory: webDirectory(), routes, files, askInChat, onChatFiles, pageCalls };
     const gateway = new Gateway({ home, config, account, token, ...(options.fetch ? { fetch: options.fetch } : {}) });
     // Pi's OhMyGame provider follows the account; its address follows this engine's.
     // Chats with Pi that wait start again with them, and the pages that list models read them again.
@@ -264,6 +266,7 @@ export async function startEngine(options: EngineOptions): Promise<RunningEngine
           route: (name, handler) => void routes.set(name, handler),
           files: (name, handler) => void files.set(name, handler),
           askInChat: (handler) => void (asker = handler),
+          onChatFiles: (handler) => void (chatFilesListener = handler),
           pageCalls: (rules) => void (pageRules = rules),
           ask: askInChat,
           lan: localLan,

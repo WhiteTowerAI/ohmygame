@@ -53,6 +53,8 @@ export interface ModuleContext {
   files(name: string, handler: RouteHandler): void;
   /** Answers paid and public calls made from a chat (the chat module). */
   askInChat(handler: AskInChat): void;
+  /** Receives files produced by jobs started from a chat as soon as each job completes (the chat module). */
+  onChatFiles(handler: (chat: string, cwd: string | undefined, files: string[]) => void): void;
   /** Keeps the rules for calls from plugin pages (the plugins module). */
   pageCalls(rules: PageCalls): void;
   /** Asks the person in a chat, as for an agent's paid call there (`consent.ts`); false when no chat module answers. */

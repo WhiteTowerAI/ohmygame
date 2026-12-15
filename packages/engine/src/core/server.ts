@@ -65,6 +65,8 @@ export interface ServerOptions {
   ui?: UiChoices;
   /** Asks the person in the chat a paid or public call came from; true when they said yes. */
   askInChat?: AskInChat;
+  /** Called as soon as a job started from a chat finishes with output files, before any waiting command returns. */
+  onChatFiles?: (chat: string, cwd: string | undefined, files: string[]) => void;
   /** Holds calls from plugin pages to their plugin's rules. */
   pageCalls?: PageCalls;
   /** Takes the browser back from signing in, at /auth/callback/<id>; this computer's listener only. */
@@ -256,7 +258,9 @@ export function createEngineServer(options: ServerOptions): Server {
       name,
       async (signal, progress, jobId) => {
         if (inChat) await askFirst(entry, input, { ...base, chat: inChat.chat, signal, progress: () => {} }, { ask: inChat.ask, always: entry.descriptor.risk === "paid" || entry.descriptor.risk === "public", ...(subject ? { subject } : {}), progress });
-        return entry.run(input, { ...base, signal, progress, jobId });
+        const result = await entry.run(input, { ...base, signal, progress, jobId });
+        if (chat && result.files?.length) options.onChatFiles?.(chat, cwd, result.files);
+        return result;
       },
       about,
     );
