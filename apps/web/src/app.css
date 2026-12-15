@@ -3405,8 +3405,7 @@ a.project-row-open {
 
 /* Above the composer while the chat's agent needs signing in or a key. */
 .chat-agent-setup {
-  width: min(calc(100% - 2 * max(var(--space-3), calc(var(--chat-inset) - var(--space-3)))), calc(var(--agent-content-column-width) + 24px));
-  margin: 0 auto 8px;
+  margin: 0 var(--chat-composer-edge-end) 8px var(--chat-composer-edge);
 }
 
 .chat-agent-setup .copy-command {
@@ -3825,7 +3824,7 @@ a:not(:where(.markdown-content, .assistant-message, .user-message, .skill-markdo
 .agent-pane > .chat-latest {
   position: absolute;
   bottom: calc(var(--chat-input-height, 0px) + 12px);
-  left: calc((100% - var(--chat-scrollbar-gutter, 8px)) / 2);
+  left: 50%;
   z-index: 4;
   transform: translateX(-50%);
   box-shadow: var(--shadow-float);
