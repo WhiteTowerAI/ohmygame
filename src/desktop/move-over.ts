@@ -28,6 +28,7 @@ export interface MoveOverDesktopOptions {
   stagingBase?: string;
   quit?: () => void;
   pid?: number;
+  execPath?: string;
 }
 
 /**
@@ -96,6 +97,44 @@ rm -rf "$4"
 `.trim();
 
 const VALID_SETUP_AGENT = /^(auto|claude|codex|antigravity|opencode)$/;
+
+/**
+ * This app's per-user Electron uninstaller on Windows, which open() runs once the new app has started.
+ * Only for an install under %LOCALAPPDATA% (an all-users install would ask for admin rights) and never when this
+ * folder holds the new app too. The data folder stays: the uninstaller keeps app data unless told otherwise.
+ */
+export function legacyWindowsUninstaller(
+  execPath: string,
+  beta6: InstalledBeta6,
+  home = os.homedir(),
+  env: NodeJS.ProcessEnv = process.env,
+): string | undefined {
+  const dir = path.dirname(execPath);
+  const uninstaller = path.join(dir, "Uninstall OhMyGame.exe");
+  if (!existsSync(uninstaller)) return undefined;
+  // Windows paths compare without case.
+  const key = (value: string) => path.resolve(value).toLowerCase() + path.sep;
+  const inside = (child: string, parent: string) => key(child).startsWith(key(parent));
+  const localAppData = env.LOCALAPPDATA ?? path.join(home, "AppData", "Local");
+  if (!inside(dir, localAppData)) return undefined;
+  if (inside(beta6.appPath, dir) || inside(beta6.omgPath, dir)) return undefined;
+  return uninstaller;
+}
+
+/**
+ * Detached PowerShell for Windows: waits for this app to exit, then runs its uninstaller silently. NSIS shortcuts named
+ * OhMyGame now open the new app (its installer wrote the same names), so `--keep-shortcuts` leaves them in place.
+ */
+export function windowsUninstallCommand(pid: number, uninstaller: string): string[] {
+  const quoted = `'${uninstaller.replace(/'/g, "''")}'`;
+  const script = [
+    "$ErrorActionPreference = 'SilentlyContinue'",
+    `Wait-Process -Id ${pid} -Timeout 60`,
+    `if (Get-Process -Id ${pid}) { exit 1 }`,
+    `Start-Process -FilePath ${quoted} -ArgumentList '/S','/currentuser','--keep-shortcuts' -Wait`,
+  ].join("\n");
+  return ["-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-EncodedCommand", Buffer.from(script, "utf16le").toString("base64")];
+}
 
 /**
  * Detects an installed OhMyGame Beta 6 desktop bundle on macOS or Windows.
@@ -189,6 +228,7 @@ export class MoveOver {
   readonly #stagingBase: string;
   readonly #quit: () => void;
   readonly #pid: number;
+  readonly #execPath: string;
 
   constructor(
     private readonly home = os.homedir(),
@@ -206,6 +246,7 @@ export class MoveOver {
     this.#stagingBase = path.resolve(options.stagingBase ?? os.tmpdir());
     this.#quit = options.quit ?? (() => electron.app.quit());
     this.#pid = options.pid ?? process.pid;
+    this.#execPath = options.execPath ?? process.execPath;
 
     if (!this.#supported()) {
       this.#state = { status: "unsupported" };
@@ -254,7 +295,8 @@ export class MoveOver {
   /**
    * Opens Beta 6 and quits this legacy app.
    * When a macOS staging install is ready, stops any staged engine and spawns a detached swap script that replaces the
-   * target bundle atomically once this process exits, then opens the swapped app.
+   * target bundle atomically once this process exits, then opens the swapped app. On Windows, this app's per-user
+   * install is uninstalled once it has exited (legacyWindowsUninstaller).
    */
   async open(setupAgents?: string[]): Promise<void> {
     if (this.#opening) return;
@@ -286,6 +328,8 @@ export class MoveOver {
       }
       if (this.platform === "win32") {
         this.#spawnDetached(detected.appPath, []);
+        const uninstaller = legacyWindowsUninstaller(this.#execPath, detected, this.home, this.env);
+        if (uninstaller) this.#spawnDetached("powershell.exe", windowsUninstallCommand(this.#pid, uninstaller));
       } else {
         this.#spawnDetached("/usr/bin/open", ["-n", detected.appPath]);
       }

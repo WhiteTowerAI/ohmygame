@@ -27,6 +27,7 @@ import {
   MoveOver,
   detectCurrentMacApp,
   findInstalledBeta6,
+  legacyWindowsUninstaller,
   resolveMacTargetApp,
 } from "../src/desktop/move-over.js";
 import {
@@ -721,6 +722,51 @@ describe("direct download, failover, staging, NSIS & macOS atomic swap", () => {
       omgPath: nsisOmg,
       staged: false,
     });
+  });
+});
+
+describe("Windows legacy uninstall", () => {
+  it("open() starts the new app, then uninstalls this per-user install once it exits, keeping shortcuts", async () => {
+    const home = makeTempDir();
+    const localAppData = path.join(home, "LocalAppData");
+    const legacyDir = path.join(localAppData, "Programs", "OhMyGame");
+    const uninstaller = path.join(legacyDir, "Uninstall OhMyGame.exe");
+    writeFile(uninstaller, "uninstaller");
+    const nsisApp = path.join(localAppData, "OhMyGame", "ohmygame-desktop.exe");
+    const nsisOmg = path.join(localAppData, "OhMyGame", "bin", "omg.exe");
+    writeFile(nsisApp, "desktop-exe");
+    writeFile(nsisOmg, "cli-exe");
+    const spawnDetached = vi.fn();
+    const quit = vi.fn();
+    const mover = new MoveOver(
+      home,
+      "win32",
+      { LOCALAPPDATA: localAppData },
+      { spawnDetached, quit, pid: 4242, execPath: path.join(legacyDir, "OhMyGame.exe") },
+    );
+
+    await mover.open();
+    expect(spawnDetached).toHaveBeenCalledTimes(2);
+    expect(spawnDetached.mock.calls[0]).toEqual([nsisApp, []]);
+    const [command, args] = spawnDetached.mock.calls[1] as [string, string[]];
+    expect(command).toBe("powershell.exe");
+    const script = Buffer.from(args.at(-1)!, "base64").toString("utf16le");
+    expect(script).toContain("Wait-Process -Id 4242");
+    expect(script).toContain(`Start-Process -FilePath '${uninstaller}' -ArgumentList '/S','/currentuser','--keep-shortcuts' -Wait`);
+    await new Promise((resolve) => setTimeout(resolve, 350));
+    expect(quit).toHaveBeenCalledTimes(1);
+
+    const beta6 = { appPath: nsisApp, omgPath: nsisOmg };
+    const env = { LOCALAPPDATA: localAppData };
+    // An all-users install (outside %LOCALAPPDATA%) would need admin rights: left alone.
+    const machineDir = path.join(home, "Program Files", "OhMyGame");
+    writeFile(path.join(machineDir, "Uninstall OhMyGame.exe"), "uninstaller");
+    expect(legacyWindowsUninstaller(path.join(machineDir, "OhMyGame.exe"), beta6, home, env)).toBeUndefined();
+    // Never when this app sits in the new app's folder: its uninstaller would remove the new app.
+    writeFile(path.join(localAppData, "OhMyGame", "Uninstall OhMyGame.exe"), "uninstaller");
+    expect(legacyWindowsUninstaller(path.join(localAppData, "OhMyGame", "OhMyGame.exe"), beta6, home, env)).toBeUndefined();
+    // A development run has no uninstaller next to it.
+    expect(legacyWindowsUninstaller(path.join(home, "dev", "electron.exe"), beta6, home, env)).toBeUndefined();
   });
 });
 

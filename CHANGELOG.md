@@ -8,7 +8,8 @@ Older versions are documented in
 
 ### Added
 
-- OhMyGame is a new program from beta.6. Each time this version opens, it says so and installs the new one with one button, using the new OhMyGame's own installer, brings your projects, keys, custom providers and proxy over, and opens it. Projects kept in this app's folder are copied out to ~/Games (or the new app's projects folder); each canvas comes along. Chats stay here: each has a Copy as text button in the conversation list, to paste into a new chat. This version stays installed, so you can come back to it. On Linux, where the new OhMyGame runs in the browser, the button goes to the website.
+- This is the last version of this app: OhMyGame is a new program from beta.6. On start, this version downloads the new OhMyGame, checks it, brings your work over and opens it. Projects, their canvas and documents, chats (to continue in the new app), shared games, keys and providers, web search, proxy, MCP servers, Skills, official plugins and appearance come along. Plugin projects and plugins the new app can't run are kept in `OhMyGame-v5-archive` in your projects folder, and Export backup saves chats and those plugins as a ZIP. On macOS the new app takes this one's place; on Windows this app is uninstalled after the new one opens. This app's data folder stays. On Linux, where the new OhMyGame runs in the browser, it links to the website.
+  ([#1472](https://github.com/WhiteTowerAI/ohmygame/pull/1472) by @dogxii)
 
 ## [0.0.0-beta.5.14] - 2026-12-04
 
