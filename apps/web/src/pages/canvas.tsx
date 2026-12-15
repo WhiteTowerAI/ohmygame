@@ -14,13 +14,13 @@ import { download } from "../download.ts";
 import { shortcut } from "../command-menu.tsx";
 import { Button, Dialog, DropdownMenu, Input, MenuAtPoint, type MenuEntry, Spinner, useConfirm } from "../ui/index.ts";
 import { BoardMenu, boardName, NameDialog } from "./canvas-boards.tsx";
-import { Actions, DocumentNode, FileNode, GEN_MEDIA, GroupNode, type MediaModel, type MediaModelList, MediaNode, type NodeInputs, type NodeMediaInput, OtherNode, type PortMenu, type Shown, TextNode, WIDTH } from "./canvas-nodes.tsx";
+import { Actions, DocumentNode, FileNode, GEN_MEDIA, GroupNode, mediaKind, type MediaModel, type MediaModelList, MediaNode, type NodeInputs, type NodeMediaInput, OtherNode, type PortMenu, type Shown, TextNode, WIDTH } from "./canvas-nodes.tsx";
 import { TableNode } from "./canvas-table.tsx";
 import { filesInEntry } from "../pick.ts";
 import { zipFiles } from "../zip.ts";
 import { pathName } from "../paths.ts";
 import { intoProject, MediaPicker, type Picked } from "./media-picker.tsx";
-import { type MediaTool, runTool, useMediaTools } from "../media-tools.ts";
+import { runTool, useMediaTools } from "../media-tools.ts";
 import { documentTitle, isMarkdownFile, sortMarkdownPaths } from "./design.tsx";
 import type { ProjectFile } from "./project.tsx";
 
@@ -106,7 +106,7 @@ function lines(board: CanvasBoardData["board"], before: Edge[] = []): Edge[] {
 type Dropped = File | { folder: string; entry: FileSystemDirectoryEntry } | { path: string };
 
 const MEDIA = new Set(["image", "video", "audio", "model-3d", "animate-3d"]);
-const kind = (type: string) => (MEDIA.has(type) ? "media" : type === "text" || type === "group" || type === "document" || type === "table" || type === "file" ? type : "other");
+const kind = (node: CanvasNode, filePath?: string) => (mediaKind(node, filePath) ? "media" : node.type === "text" || node.type === "group" || node.type === "document" || node.type === "table" || node.type === "file" ? node.type : "other");
 /** What Add, a double-click on the board and a node's ports make, as the old app's, without its 3D animation or plugin nodes. */
 type AddType = "text" | "document" | "table" | "image" | "video" | "audio" | "model-3d";
 const ADDABLE: { type: AddType; icon: IconComponent; label: string }[] = [
@@ -130,7 +130,7 @@ function canRead(from: string, to: string): boolean {
   if (to === "video") return image || from === "video";
   return false;
 }
-const readType = (node: CanvasNode) => (node.type === "asset" ? String(node.data.mediaType ?? "") : node.type);
+const readType = (node: CanvasNode, filePath?: string) => mediaKind(node, filePath) ?? node.type;
 
 /** Sizes of the nodes people size, when the board doesn't say (the engine's RESIZABLE). */
 const SIZED: Record<string, { width: number; height: number }> = { text: { width: WIDTH, height: 120 }, group: { width: 480, height: 320 }, document: { width: 320, height: 360 }, table: { width: 640, height: 360 } };
@@ -187,25 +187,25 @@ function nodeInputs(node: CanvasNode, data: CanvasBoardData, root: string, byId:
         if (!source) continue;
         const assetId = typeof source.data.assetId === "string" ? source.data.assetId : undefined;
         const asset = assetId ? data.assets[assetId] : undefined;
-        const rawKind = readType(source);
-        const mediaKind: NodeMediaInput["kind"] = rawKind === "video" ? "video" : rawKind === "model" || rawKind === "model-3d" || rawKind === "animate-3d" ? "model" : "image";
+        const rawKind = mediaKind(source, asset?.path);
+        const inputKind: NodeMediaInput["kind"] = rawKind === "video" || rawKind === "model" ? rawKind : "image";
         media.push({
           type: "node",
           id: source.id,
-          label: source.title || t(`canvas.kind.${mediaKind}`),
-          kind: mediaKind,
+          label: source.title || t(`canvas.kind.${inputKind}`),
+          kind: inputKind,
           ...(asset && !asset.missing ? { file: fileUrl(root, asset.path) } : {}),
           ...(asset?.missing ? { missing: true } : {}),
         });
       } else if (entry?.type === "library" && typeof entry.assetId === "string") {
         const asset = data.assets[entry.assetId];
         const lower = (asset?.path ?? "").toLowerCase();
-        const mediaKind: NodeMediaInput["kind"] = /\.(mp4|webm|mov)$/.test(lower) ? "video" : /\.(glb|gltf|fbx|obj)$/.test(lower) ? "model" : "image";
+        const inputKind: NodeMediaInput["kind"] = /\.(mp4|webm|mov)$/.test(lower) ? "video" : /\.(glb|gltf|fbx|obj)$/.test(lower) ? "model" : "image";
         media.push({
           type: "library",
           id: entry.assetId,
           label: asset?.name ?? entry.assetId,
-          kind: mediaKind,
+          kind: inputKind,
           ...(asset && !asset.missing ? { file: fileUrl(root, asset.path) } : {}),
           ...(!asset || asset.missing ? { missing: true } : {}),
         });
@@ -234,7 +234,7 @@ function toFlow(data: CanvasBoardData, root: string, before: Shown[]): Shown[] {
     const inputs = nodeInputs(node, data, root, byId);
     return {
       id: node.id,
-      type: kind(node.type),
+      type: kind(node, asset?.path),
       position: old?.dragging ? old.position : node.position,
       ...(node.parentId ? { parentId: node.parentId } : {}),
       ...(SIZED[node.type] ? { style: { width: node.width ?? SIZED[node.type]!.width, height: node.height ?? SIZED[node.type]!.height } } : {}),
@@ -641,7 +641,8 @@ function Board({ client, root, phone, files, knownFiles, onFocus, onSaveStyle, o
   };
   const addItems = (at?: { x: number; y: number }, from?: PortMenu): MenuEntry[] => {
     const anchor = from && saved(from.node);
-    return ADDABLE.filter(({ type }) => !anchor || (from.port === "source" ? canRead(readType(anchor), type) : canRead(type, anchor.type))).map(({ type, icon: Icon, label }) => ({
+    const anchorPath = anchor && typeof anchor.data.assetId === "string" ? data?.assets[anchor.data.assetId]?.path : undefined;
+    return ADDABLE.filter(({ type }) => !anchor || (from.port === "source" ? canRead(readType(anchor, anchorPath), type) : canRead(type, anchor.type))).map(({ type, icon: Icon, label }) => ({
       label: t(label),
       icon: <Icon size="sm" />,
       onSelect: () => void add(type, at, from),
@@ -1004,9 +1005,10 @@ function Board({ client, root, phone, files, knownFiles, onFocus, onSaveStyle, o
     const chain = one && batch.length <= 1 ? following(one.id) : [];
     if (chain.length > 1 || (chain.length === 1 && chain[0] !== one)) running.push({ label: t("canvas.runFromHere"), icon: <Play size="sm" />, disabled: chain.some((node) => node.data.run?.status === "running"), onSelect: () => void runBatch(chain) });
     const path = one?.data.file && fileOfUrl(one.data.file);
-    const kind = one && GEN_MEDIA[one.data.node.type];
-    const usable = path && kind ? tools.filter((tool) => tool.media.includes(kind as MediaTool["media"][number])) : [];
-    const pictures = onSaveStyle && chosen.every((node) => node.data.node.type === "image" && node.data.file);
+    const media = one && mediaKind(one.data.node, path);
+    const toolKind = media === "model" ? "3d" : media;
+    const usable = path && toolKind ? tools.filter((tool) => tool.media.includes(toolKind)) : [];
+    const pictures = onSaveStyle && chosen.every((node) => mediaKind(node.data.node, node.data.file ? fileOfUrl(node.data.file) : undefined) === "image" && node.data.file);
     return [
       ...running,
       ...(one ? [{ label: t("canvas.rename"), icon: <Pencil size="sm" />, onSelect: () => renameNode(one.data.node) }] : []),

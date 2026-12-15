@@ -186,6 +186,26 @@ function Settings({ node, settings }: { node: CanvasNode; settings: Record<strin
 /** Node types by the kind `models` and `gen` know them as. */
 export const GEN_MEDIA: Record<string, string> = { image: "image", video: "video", audio: "audio", "model-3d": "3d" };
 
+export type CanvasMediaKind = "image" | "video" | "audio" | "model";
+
+const MEDIA_EXTENSIONS: [RegExp, CanvasMediaKind][] = [
+  [/\.(?:png|jpe?g|webp|gif|svg)$/i, "image"],
+  [/\.(?:mp4|webm|mov)$/i, "video"],
+  [/\.(?:mp3|wav|ogg|m4a)$/i, "audio"],
+  [/\.(?:glb|gltf|fbx|obj)$/i, "model"],
+];
+
+/** Resolved media kind for generation media nodes and `asset` media nodes, or undefined for non-media nodes. */
+export function mediaKind(node: CanvasNode, filePath?: string): CanvasMediaKind | undefined {
+  if (node.type === "image" || node.type === "video" || node.type === "audio") return node.type;
+  if (node.type === "model-3d" || node.type === "animate-3d") return "model";
+  if (node.type !== "asset") return undefined;
+  const raw = node.data.mediaType;
+  if (raw === "image" || raw === "video" || raw === "audio" || raw === "model") return raw;
+  if (raw === "model-3d" || raw === "animate-3d") return "model";
+  return filePath ? MEDIA_EXTENSIONS.find(([pattern]) => pattern.test(filePath))?.[1] : undefined;
+}
+
 const IS_MAC = /Mac/.test(navigator.platform);
 const sizeOf = (bytes: number) => (bytes < 1024 ? `${bytes} B` : bytes < 1024 ** 2 ? `${(bytes / 1024).toFixed(1)} KB` : `${(bytes / 1024 ** 2).toFixed(1)} MB`);
 export const WIDTH = 240;
@@ -246,6 +266,13 @@ const mediaHandles = (
     <Port type="source" className="canvas-media-output-handle" />
   </>
 );
+// Static `asset` nodes are media sources only: keep a passive left handle for any existing board edges, without a + input port.
+const assetHandles = (
+  <>
+    <Handle type="target" position={Position.Left} className="canvas-port canvas-media-input-handle" isConnectable={false} aria-disabled="true" aria-hidden="true" tabIndex={-1} />
+    <Port type="source" className="canvas-media-output-handle" />
+  </>
+);
 const ports = (
   <>
     <Port type="target" />
@@ -261,7 +288,7 @@ export const handles = (
 
 const MEDIA_ICON: Record<string, IconComponent> = { image: Image, video: Film, audio: Music2 };
 
-/** Image, video, audio and 3D nodes, as OhMyGame's: a label above the picture, and under a selected one its form. */
+/** Image, video, audio, 3D and media `asset` nodes: a label above the media stage, and a form under selected generation nodes. */
 export const MediaNode = memo(function MediaNode({ data: { node, file, missing, run, versions, inputs }, selected }: NodeProps<Shown>) {
   const { readOnly, multiSelected, change, root, placeBeside, tools, renameNode } = useContext(Actions);
   const [trimming, setTrimming] = useState(false);
@@ -272,15 +299,16 @@ export const MediaNode = memo(function MediaNode({ data: { node, file, missing, 
     const to = versions?.[index];
     if (to) void change([{ op: "update", id: node.id, data: { assetId: to.assetId } }]);
   };
-  const Icon = MEDIA_ICON[node.type] ?? Box;
-  const tone = node.type === "image" || node.type === "video" || node.type === "audio" ? node.type : "model";
-  const label = node.title || t(`canvas.kind.${tone}`);
+  const kind = mediaKind(node, filePath ?? missing) ?? "model";
+  const generatable = Boolean(GEN_MEDIA[node.type]);
+  const Icon = MEDIA_ICON[kind] ?? Box;
+  const label = node.title || t(`canvas.kind.${kind}`);
   const running = run?.status === "running";
   // A model turns once its node is selected; before, a drag moves the node.
   const turnable = Boolean(filePath && viewable(filePath));
   return (
-    <div className={`canvas-node canvas-media-node canvas-generation-media-node${selected ? " is-selected" : ""}`} style={{ "--canvas-media-width": `${WIDTH}px`, "--canvas-media-height": `${WIDTH}px` } as CSSProperties}>
-      <header className={`canvas-media-node-label canvas-node-label is-${tone}`}>
+    <div className={`canvas-node canvas-media-node${generatable ? " canvas-generation-media-node" : ""}${selected ? " is-selected" : ""}`} style={{ "--canvas-media-width": `${WIDTH}px`, "--canvas-media-height": `${WIDTH}px` } as CSSProperties}>
+      <header className={`canvas-media-node-label canvas-node-label is-${kind}`}>
         <Icon size={14} aria-hidden="true" />
         <span title={label} onDoubleClick={!readOnly ? () => renameNode(node) : undefined}>{label}</span>
         {run?.status === "failed" && (
@@ -301,31 +329,31 @@ export const MediaNode = memo(function MediaNode({ data: { node, file, missing, 
             </button>
           </div>
         )}
-        {node.type === "image" && filePath && (
+        {kind === "image" && filePath && (
           <button type="button" className="canvas-node-open nodrag" aria-label={t("imageViewer.open", { name: label })} title={t("imageViewer.open", { name: label })} onClick={() => setViewing(true)}>
             <Maximize size="xs" />
           </button>
         )}
-        {tone === "model" && turnable && file && (
+        {kind === "model" && turnable && file && (
           <button type="button" className="canvas-node-open nodrag" aria-label={t("canvas.openModel", { name: label })} title={t("canvas.openModel", { name: label })} onClick={() => setViewing(true)}>
             <Maximize size="xs" />
           </button>
         )}
-        {node.type === "video" && filePath && !readOnly && (
+        {kind === "video" && filePath && !readOnly && (
           <button type="button" className="canvas-node-trim nodrag" aria-label={t("videoTrim.trim")} title={t("videoTrim.trim")} onClick={() => setTrimming(true)}>
             <Scissors size="xs" />
           </button>
         )}
       </header>
-      {trimming && filePath && <VideoDialog root={root} path={filePath} onClose={() => setTrimming(false)} onSaved={(saved) => (setTrimming(false), void placeBeside(node.id, [saved]))} />}
-      {viewing && node.type === "image" && filePath && <ImageDialog root={root} path={filePath} editable={!readOnly} tools={tools.filter((tool) => tool.media.includes("image"))} onClose={() => setViewing(false)} onSaved={(saved) => (setViewing(false), void placeBeside(node.id, saved))} />}
-      {viewing && tone === "model" && turnable && file && <ModelDialog url={file} name={label} onClose={() => setViewing(false)} />}
+      {trimming && kind === "video" && filePath && <VideoDialog root={root} path={filePath} onClose={() => setTrimming(false)} onSaved={(saved) => (setTrimming(false), void placeBeside(node.id, [saved]))} />}
+      {viewing && kind === "image" && filePath && <ImageDialog root={root} path={filePath} editable={!readOnly} tools={tools.filter((tool) => tool.media.includes("image"))} onClose={() => setViewing(false)} onSaved={(saved) => (setViewing(false), void placeBeside(node.id, saved))} />}
+      {viewing && kind === "model" && turnable && file && <ModelDialog url={file} name={label} onClose={() => setViewing(false)} />}
       <div className={`canvas-media-stage${running ? " is-generating" : ""}`}>
-        {file && node.type === "image" && <img src={file} alt="" draggable={false} onDoubleClick={filePath ? () => setViewing(true) : undefined} />}
-        {file && node.type === "video" && <video className="nodrag" src={file} controls preload="metadata" />}
-        {file && node.type === "audio" && <audio className="canvas-media-audio nodrag" src={file} controls preload="metadata" />}
-        {file && tone === "model" && turnable && <ModelView url={file} label={label} interactive={selected} controls={selected} />}
-        {file && tone === "model" && !turnable && <span className="canvas-media-file">{decodeURIComponent(file.split("%2F").pop() ?? "")}</span>}
+        {file && kind === "image" && <img src={file} alt="" draggable={false} onDoubleClick={filePath ? () => setViewing(true) : undefined} />}
+        {file && kind === "video" && <video className="nodrag" src={file} controls preload="metadata" />}
+        {file && kind === "audio" && <audio className="canvas-media-audio nodrag" src={file} controls preload="metadata" />}
+        {file && kind === "model" && turnable && <ModelView url={file} label={label} interactive={selected} controls={selected} />}
+        {file && kind === "model" && !turnable && <span className="canvas-media-file">{decodeURIComponent(file.split("%2F").pop() ?? "")}</span>}
         {missing && !running && (
           <div className="canvas-media-empty" title={missing}>
             <Icon size={34} aria-hidden="true" />
@@ -335,13 +363,13 @@ export const MediaNode = memo(function MediaNode({ data: { node, file, missing, 
         {!file && !missing && !running && (
           <div className="canvas-media-empty">
             <Icon size={34} aria-hidden="true" />
-            <strong>{t(`canvas.none.${tone}`)}</strong>
+            <strong>{t(`canvas.none.${kind}`)}</strong>
           </div>
         )}
         {running && <Generating at={run.at} jobId={!readOnly ? run.jobId : undefined} />}
       </div>
-      {mediaHandles}
-      {selected && !multiSelected && !readOnly && <Form node={node} inputs={inputs} running={running} jobId={run?.jobId} error={run?.status === "failed" ? run.error : undefined} />}
+      {generatable ? mediaHandles : assetHandles}
+      {generatable && selected && !multiSelected && !readOnly && <Form node={node} inputs={inputs} running={running} jobId={run?.jobId} error={run?.status === "failed" ? run.error : undefined} />}
     </div>
   );
 });
