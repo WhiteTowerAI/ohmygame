@@ -1285,12 +1285,17 @@ function PluginAbout({ about }: { about?: Words }) {
   );
 }
 
-/** Short display label for an https homepage URL (`https://www.godotengine.org/docs` → `godotengine.org`). */
-function homepageLabel(url: string): string {
+/** Validated https homepage link (`https://www.godotengine.org/docs` → `godotengine.org`), omitted when it duplicates `repository`. */
+function homepageLink(url: string | undefined, repository?: string): { href: string; label: string } | undefined {
+  if (!url) return undefined;
   try {
-    return new URL(url).hostname.replace(/^www\./, "");
+    const parsed = new URL(url.trim());
+    if (parsed.protocol !== "https:" || !parsed.hostname) return undefined;
+    const label = parsed.hostname.replace(/^www\./, "");
+    if (repository && label.toLowerCase() === "github.com" && parsed.pathname.replace(/^\/+|\/+$/g, "").toLowerCase() === repository.toLowerCase()) return undefined;
+    return { href: parsed.href, label };
   } catch {
-    return url;
+    return undefined;
   }
 }
 
@@ -1300,7 +1305,7 @@ function Information({ source, repository, homepage, name, facts, version, stars
   const sections = sectionsOf(facts, group);
   // Where Discover lists it: its group, and the sections in it.
   const shown = [groupLabel(group), ...sections.map((section) => sectionLabel(group, section))];
-  const safeHomepage = homepage?.startsWith("https://") ? homepage : undefined;
+  const link = homepageLink(homepage, repository);
   return (
     <aside className="plugin-side" aria-label={t("plugins.information")}>
       <h2>{t("plugins.information")}</h2>
@@ -1317,12 +1322,12 @@ function Information({ source, repository, homepage, name, facts, version, stars
             source.replace(/^market:/, "")
           )}
         </dd>
-        {safeHomepage ? (
+        {link ? (
           <>
             <dt>{t("plugins.homepage")}</dt>
             <dd>
-              <a href={safeHomepage} target="_blank" rel="noreferrer">
-                {homepageLabel(safeHomepage)}
+              <a href={link.href} target="_blank" rel="noreferrer">
+                {link.label}
               </a>
             </dd>
           </>

@@ -117,7 +117,7 @@ export interface Secret {
 /** Where a page goes: a whole page from the sidebar, a section of Settings, a panel of the project page, a card on Home. */
 export const PAGE_PLACES = ["sidebar", "settings", "project", "home"] as const;
 const AREAS = ["left", "center", "right", "bottom"] as const;
-const MAX_PAGES = 8;
+export const MAX_PAGES = 8;
 
 export interface Page {
   id: string;
@@ -299,10 +299,10 @@ export async function readManifest(folder: string): Promise<Manifest> {
   return { name, ...(displayName ? { displayName } : {}), version: text("version"), ...(typeof raw.minAppVersion === "string" ? { minAppVersion: raw.minAppVersion } : {}), programs: Object.fromEntries(Object.entries(programs).map(([key, value]) => [key, { about: words(value.about, 400)!, find: value.find! }])), ...(web ? { web } : {}), description, ...(about ? { about } : {}), ...(homepage ? { homepage } : {}), secrets, ...(entries ? { entries } : {}), ...(uses.length ? { uses: uses as string[] } : {}), ...(pages.length ? { pages: (pages as Page[]).map(({ id, place, file, title, area }) => ({ id, place, file, ...(title ? { title: words(title, 40)! } : {}), ...(area ? { area } : {}) })) } : {}), ...(templates ? { templates } : {}), ...(skills ? { skills } : {}), ...(known.length ? { categories: known } : {}), ...(icon ? { icon } : {}), ...(tries.length ? { try: tries as Words[] } : {}), ...(agents.length ? { agents } : {}) };
 }
 
-const AGENT_ID = /^[a-z][a-z0-9-]{0,29}$/;
+export const AGENT_ID = /^[a-z][a-z0-9-]{0,29}$/;
 /** A program found by name on the PATH: no folders, no options. */
 const PROGRAM_NAME = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$/;
-const MAX_AGENTS = 5;
+export const MAX_AGENTS = 5;
 
 /** The manifest's `agents`, checked. */
 export function readAgents(value: unknown): AgentSpec[] {
@@ -322,9 +322,10 @@ export function readAgents(value: unknown): AgentSpec[] {
     const args = spec.args ?? [];
     if (!Array.isArray(args) || args.length > 10 || !args.every((arg) => typeof arg === "string" && arg.length <= 100)) throw bad(`${at} "args" must list up to 10 arguments`);
     const install = spec.install;
-    if (install !== undefined && (typeof install !== "object" || ![install.command, install.signIn].every((text) => typeof text === "string" && text.trim() && text.length <= 200) || typeof install.url !== "string" || !install.url.startsWith("https://")))
+    const installUrl = install && typeof install === "object" ? httpsUrl(install.url) : undefined;
+    if (install !== undefined && (typeof install !== "object" || ![install.command, install.signIn].every((text) => typeof text === "string" && text.trim() && text.length <= 200) || !installUrl))
       throw bad(`${at} "install" needs "command" (the official install command), "url" (an https page that explains it) and "signIn" (how to sign in after)`);
-    return { id: spec.id, title: spec.title.trim(), driver: spec.driver!, ...(acp ? { command: spec.command!, args: args as string[] } : {}), ...(install ? { install: { command: install.command.trim(), url: install.url, signIn: install.signIn.trim() } } : {}) };
+    return { id: spec.id, title: spec.title.trim(), driver: spec.driver!, ...(acp ? { command: spec.command!, args: args as string[] } : {}), ...(install && installUrl ? { install: { command: install.command.trim(), url: installUrl, signIn: install.signIn.trim() } } : {}) };
   });
 }
 
