@@ -11,7 +11,7 @@ import { EngineError } from "../core/errors.ts";
 import { netFetch } from "../core/network.ts";
 import { writeStoredAsync } from "../core/stored.ts";
 import { newer } from "../update/module.ts";
-import { APP_VERSION, httpsUrl, ICON_TYPES, MAX_ABOUT, MAX_ICON_BYTES, MAX_TRIES, PAGE_PLACES, PLUGIN_NAME, type Secret, tooNew, type Words, words } from "./manifest.ts";
+import { AGENT_ID, APP_VERSION, httpsUrl, ICON_TYPES, MAX_ABOUT, MAX_AGENTS, MAX_ICON_BYTES, MAX_PAGES, MAX_TRIES, PAGE_PLACES, PLUGIN_NAME, type Secret, tooNew, type Words, words } from "./manifest.ts";
 
 export const TOPIC = "ohmygame-plugin";
 export const MAX_ARCHIVE_BYTES = 50 * 1024 * 1024;
@@ -155,22 +155,32 @@ function trusted(raw: unknown, appRelease: string | undefined): PluginIndex {
     const about = words(rawAbout, MAX_ABOUT);
     const homepage = httpsUrl(rawHomepage);
     const tries = Array.isArray(rawTry) ? rawTry.slice(0, MAX_TRIES).map((each) => words(each, 200)).filter((each): each is Words => Boolean(each)) : [];
+    const seenPages = new Set<string>();
     const pages = Array.isArray(rawPages)
-      ? rawPages.flatMap((page) => {
-          if (!page || typeof page !== "object" || typeof page.id !== "string" || !PLUGIN_NAME.test(page.id) || !PAGE_PLACES.includes(page.place)) return [];
-          const title = page.title === undefined ? undefined : words(page.title, 40);
-          return [{ id: page.id, place: page.place, ...(title ? { title } : {}) }];
-        })
+      ? rawPages
+          .flatMap((page) => {
+            if (!page || typeof page !== "object" || typeof page.id !== "string" || !PLUGIN_NAME.test(page.id) || page.id.length > 40 || seenPages.has(page.id) || !PAGE_PLACES.includes(page.place)) return [];
+            seenPages.add(page.id);
+            const title = page.title === undefined ? undefined : words(page.title, 40);
+            return [{ id: page.id, place: page.place, ...(title ? { title } : {}) }];
+          })
+          .slice(0, MAX_PAGES)
       : [];
     const templates = Array.isArray(rawTemplates)
-      ? rawTemplates.flatMap((template) => {
-          if (!template || typeof template !== "object" || typeof template.name !== "string" || !template.name.trim()) return [];
-          const title = words(template.title, 60);
-          return title ? [{ name: template.name.trim(), title }] : [];
-        })
+      ? rawTemplates
+          .flatMap((template) => {
+            if (!template || typeof template !== "object" || typeof template.name !== "string" || !template.name.trim()) return [];
+            const title = words(template.title, 60);
+            return title ? [{ name: template.name.trim(), title }] : [];
+          })
+          .slice(0, 20)
       : [];
-    const skills = Array.isArray(rawSkills) ? rawSkills.filter((skill): skill is string => typeof skill === "string" && Boolean(skill.trim())) : [];
-    const agents = Array.isArray(rawAgents) ? rawAgents.filter((agent): agent is string => typeof agent === "string" && Boolean(agent.trim())) : [];
+    const skills = Array.isArray(rawSkills)
+      ? [...new Set(rawSkills.filter((skill): skill is string => typeof skill === "string").map((skill) => skill.trim()).filter((skill) => Boolean(skill) && skill.length <= 64))].slice(0, 20)
+      : [];
+    const agents = Array.isArray(rawAgents)
+      ? [...new Set(rawAgents.filter((agent): agent is string => typeof agent === "string").map((agent) => agent.trim()).filter((agent) => AGENT_ID.test(agent)))].slice(0, MAX_AGENTS)
+      : [];
     newest.set(plugin.id, {
       ...base,
       ...(about ? { about } : {}),

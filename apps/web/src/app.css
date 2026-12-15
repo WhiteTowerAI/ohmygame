@@ -2476,7 +2476,6 @@ a.project-row-open {
   font-size: var(--text-lg);
 }
 
-/* A plugin's agent on its page: what it is, and the way to its Settings. */
 .plugin-about {
   display: flex;
   flex-direction: column;
@@ -2490,6 +2489,7 @@ a.project-row-open {
   margin: 0;
 }
 
+/* A plugin's agent on its page: what it is, and the way to its Settings. */
 .plugin-agent {
   display: flex;
   flex-wrap: wrap;
