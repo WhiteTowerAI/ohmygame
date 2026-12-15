@@ -3,7 +3,7 @@
 // app's src/daemon/cloud-models.ts). Their entries follow the account: `syncOhMyGameMedia` puts them in the catalog
 // with the models the account has, or takes them out. Video needs the relay fork's own upload first: not yet.
 import { createHash, randomUUID } from "node:crypto";
-import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { Type } from "typebox";
@@ -14,6 +14,7 @@ import { readStored, writeStored } from "../core/stored.ts";
 import { type CloudQuota, type Gateway, isImageModel, OHMYGAME_MEDIA_FILE, parseRetryAfterMs, relayError, retryAfterHint } from "../gateway/module.ts";
 import { netFetch } from "../core/network.ts";
 import { projectRoot } from "../project/module.ts";
+import { resolveProjectInput } from "../project/paths.ts";
 import { pictureType } from "./codex-image.ts";
 
 const GROUP = "ohmygame-media";
@@ -73,18 +74,17 @@ async function cloudJson<T>(gateway: Gateway, rest: string, init: RequestInit = 
         parseRetryAfterMs(retryAfter),
       );
     }
-    throw new EngineError(response.status >= 500 ? "unavailable" : "failed", `OhMyGame's free 3D refused it (${response.status}${said ? `: ${said}` : ""}).`);
+    throw new EngineError(response.status >= 500 ? "unavailable" : "failed", `OhMyGame's free 3D refused it (${response.status}${said ? `: ${said}` : ""}).`, { retryable: response.status >= 500 });
   }
   return body as T;
 }
 
-/** Project files given as references, read; none outside the project. */
+/** Project files given as references, read; none outside the project (including through symlinks). */
 async function references(files: string[] | undefined, cwd: string, root: string): Promise<{ file: string; bytes: Buffer; type: "png" | "jpg" | "webp" }[]> {
   return Promise.all(
     (files ?? []).map(async (file) => {
-      const full = path.resolve(cwd, file);
-      if (!full.startsWith(`${root}${path.sep}`)) throw new EngineError("invalid_input", `${file} is outside the project`);
-      const bytes = await readFile(full).catch(() => {
+      const { real } = await resolveProjectInput(root, cwd, file);
+      const bytes = await readFile(real).catch(() => {
         throw new EngineError("not_found", `No picture ${file}`);
       });
       const type = pictureType(bytes);
@@ -327,10 +327,12 @@ export async function syncOhMyGameMedia(catalog: EntryCatalog, gateway: Gateway,
         })()
       : undefined;
 
+  const isAuthLost = (cause: unknown) => cause instanceof EngineError && (cause.code === "auth_required" || (cause.code === "failed" && cause.retryable === false));
+
   const [imageResult, threeDResult] = await Promise.all([
     gateway.models(signal).then(
       (models) => ({ ok: true as const, ids: models.filter(isImageModel).map((model) => model.id) }),
-      (cause: unknown) => ({ ok: false as const, authLost: cause instanceof EngineError && cause.code === "auth_required" }),
+      (cause: unknown) => ({ ok: false as const, authLost: isAuthLost(cause) }),
     ),
     cachedMedia !== undefined
       ? Promise.resolve({ ok: true as const, models: cachedMedia, fromCache: true })
@@ -340,7 +342,7 @@ export async function syncOhMyGameMedia(catalog: EntryCatalog, gateway: Gateway,
             models: (listed.models ?? []).filter((model) => model.capability === "3d" && quotas.some((quota) => quota.provider === model.provider && quota.availability !== "unavailable")),
             fromCache: false,
           }),
-          (cause: unknown) => ({ ok: false as const, authLost: cause instanceof EngineError && cause.code === "auth_required" }),
+          (cause: unknown) => ({ ok: false as const, authLost: isAuthLost(cause) }),
         ),
   ]);
 
@@ -352,6 +354,8 @@ export async function syncOhMyGameMedia(catalog: EntryCatalog, gateway: Gateway,
   if (threeDResult.ok && !threeDResult.fromCache && user && cloud) {
     writeStored(path.join(gateway.home(), OHMYGAME_MEDIA_FILE), { version: 1, syncedAt: Date.now(), user, cloud, threeD: threeDResult.models }, 0o600);
     gateway.markMediaSynced();
+  } else if (!threeDResult.ok && threeDResult.authLost) {
+    await rm(path.join(gateway.home(), OHMYGAME_MEDIA_FILE), { force: true });
   }
 
   const nextImage = imageResult.ok ? (imageResult.ids.length ? imageEntry(gateway, imageResult.ids) : undefined) : imageResult.authLost ? undefined : existingImage;

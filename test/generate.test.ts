@@ -159,6 +159,10 @@ describe("with plugins", () => {
       await client().run("provider_enable", { provider: "pixel-place", enabled: true });
       expect((await client().run("models", { media: "image" })).text).toContain("pixel-place/px-1");
 
+      // Re-adding the same custom provider with a different origin clears the stored key unless a new key is given.
+      await client().run("provider_add", { name: "Pixel Place", url: "http://127.0.0.1:1/v1", api: "openai-images", models: ["px-1"] });
+      expect(((await client().run("providers")).data as { providers: { id: string; set: boolean }[] }).providers.find((each) => each.id === "pixel-place")?.set).toBe(false);
+
       expect((await client().run("provider_remove", { provider: "pixel-place" })).text).toBe("Removed Pixel Place with its key");
       expect((await client().run("models", { media: "image" })).text).not.toContain("pixel-place");
       await expect(client().run("provider_remove", { provider: "openai" })).rejects.toMatchObject({ body: { code: "not_found", message: expect.stringContaining("comes with OhMyGame") } });
@@ -183,7 +187,9 @@ describe("with plugins", () => {
     const saved = await client(path.join(game, "src")).run("gen_image", { prompt: "a ship", model: "pics/sketch", saveAs: "../assets/ship.jpg" });
     expect(saved.text).toContain("Copied to ../assets/ship.png (the file is .png).");
     expect(existsSync(path.join(game, "assets/ship.png"))).toBe(true);
-    await expect(client().run("gen_image", { prompt: "a ship", model: "pics/sketch", saveAs: "../away.png" })).rejects.toMatchObject({ body: { code: "invalid_input" } });
+    await expect(client().run("gen_image", { prompt: "a ship", model: "pics/sketch", steps: 7, saveAs: "../away.png" })).rejects.toMatchObject({ body: { code: "invalid_input" } });
+    // Rejected in prepare() before invoking the paid model.
+    expect(existsSync(path.join(game, ".ohmygame/media/plugins/pics/drawing-7.png"))).toBe(false);
   });
 
   test("a paid card names the plugin's model, and cancelling stops the plugin", async () => {

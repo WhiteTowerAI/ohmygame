@@ -136,6 +136,9 @@ describe("applying an update", () => {
       const staged = await stageUpdate(root, [brokenUrl, fallbackUrl], undefined, undefined, { timeoutMs: 250 });
       expect(staged.version).toBe("0.2.0");
       expect(staged.source).toBe(fallbackUrl);
+      // A later failed stage preserves the already-staged update on disk instead of wiping it.
+      await expect(stageUpdate(root, brokenUrl, undefined, undefined, { timeoutMs: 250 })).rejects.toThrow();
+      expect(findStaged(root)).toEqual(staged);
       expect(await installStaged(root, staged)).toBe("0.2.0");
     } finally {
       broken.closeAllConnections();

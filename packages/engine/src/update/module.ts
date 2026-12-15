@@ -458,12 +458,16 @@ export async function stageUpdate(
   if (!candidates.length) throw new EngineError("invalid_input", "No update source configured.");
   // Beside `root` (outside `$INSTDIR` for NSIS too), so swaps stay on the same disk (including APFS external volumes on macOS) and each install/test stays isolated.
   const parent = path.dirname(root);
-  // What an earlier update left: on Windows what it couldn't remove while it ran, or a download not put in place.
-  for (const entry of await readdir(parent)) if (entry.startsWith(UPDATE_PREFIX)) await rm(path.join(parent, entry), { recursive: true, force: true }).catch(() => {});
   let failure: unknown;
   for (const candidate of candidates) {
     try {
-      return await stageFromSource(root, parent, candidate, signal, onProgress, options);
+      const ready = await stageFromSource(root, parent, candidate, signal, onProgress, options);
+      // Sweep earlier staged updates only after the new one succeeds so a failed download never destroys a working staged update.
+      for (const entry of await readdir(parent)) {
+        const other = path.join(parent, entry);
+        if (entry.startsWith(UPDATE_PREFIX) && other !== ready.folder) await rm(other, { recursive: true, force: true }).catch(() => {});
+      }
+      return ready;
     } catch (cause) {
       signal?.throwIfAborted();
       if (cause instanceof EngineError && cause.code === "invalid_input") throw cause;
