@@ -6,7 +6,7 @@ import { engine } from "../engine.ts";
 import { language, t } from "../i18n.ts";
 import { Share2 } from "../icons.ts";
 import { pathName } from "../paths.ts";
-import { Button, Empty, Loading, SegmentedControl, Select, Stat } from "../ui/index.ts";
+import { Empty, IconButton, Loading, SegmentedControl, Select, Stat } from "../ui/index.ts";
 import { useUser } from "./account.tsx";
 import { Group } from "./settings.tsx";
 import { money } from "./settings-account.tsx";
@@ -274,9 +274,9 @@ export function TokenUsage() {
           <div className="usage-actions">
             <SegmentedControl<Range> size="sm" label={t("usage.range")} value={range} onChange={setRange} options={RANGES.map((value) => ({ value, label: t(`usage.${value}`) }))} />
             {filteredStats && used ? (
-              <Button size="sm" icon={<Share2 size="sm" />} onClick={() => setShareOpen(true)}>
-                {t("usage.share.open")}
-              </Button>
+              <IconButton size="sm" label={t("usage.share.open")} onClick={() => setShareOpen(true)}>
+                <Share2 size="sm" />
+              </IconButton>
             ) : null}
           </div>
         }

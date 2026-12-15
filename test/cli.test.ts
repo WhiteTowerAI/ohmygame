@@ -941,6 +941,7 @@ describe("with the engine", () => {
     expect(omg("provider", "models", "--hide", "pics/pic-2")).toMatchObject({ code: 0 });
     expect((JSON.parse(omg("provider", "list", "--json").stdout) as { result: { data: { hiddenModels: string[] } } }).result.data.hiddenModels).toContain("pics/pic-2");
     expect(omg("provider", "models", "--show", "pics/pic-2").code).toBe(0);
+    expect(providers().find((provider) => provider.id === "openai")).toMatchObject({ defaultBaseUrl: "https://api.openai.com/v1" });
     expect(omg("provider", "url", "openai", "https://relay.example.test/v1")).toMatchObject({ code: 0, stdout: expect.stringContaining("https://relay.example.test/v1") });
     expect(omg("provider", "url", "openai", "")).toMatchObject({ code: 0, stdout: expect.stringContaining("default") });
     expect(omg("provider", "remove", "pics").code).toBe(0);
@@ -2136,7 +2137,7 @@ describe("with the engine", () => {
       expect(checks.find((check) => check.code === "plugin.missing")?.values).toEqual({ version: "0.1.0", programs: "omg-nothere" });
       // omg chat agents: the same, with how to get each; Pi comes with OhMyGame, so it has no command.
       expect(there("chat", "agents").stdout.split("\n")).toEqual([
-        "pi            Pi  not installed",
+        "pi            OhMyGame  not installed",
         expect.stringMatching(/^claude {8}Claude Code  not installed: .+install/),
         expect.stringMatching(/^codex {9}Codex  not installed: .+codex/),
         expect.stringMatching(/^antigravity {3}Antigravity CLI  not installed: curl -fsSL https:\/\/antigravity\.google\/cli\/install\.sh \| bash$/),

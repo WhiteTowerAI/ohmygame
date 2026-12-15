@@ -7,7 +7,7 @@ import { engine } from "../engine.ts";
 import { t } from "../i18n.ts";
 import { Check, Copy, RefreshCw, Sparkles, Spinner, Trash2 } from "../icons.ts";
 import { Markdown } from "../markdown.tsx";
-import { Alert, Button, Checkbox, Dialog, Empty, Field, Input, Loading, SegmentedControl } from "../ui/index.ts";
+import { Alert, Button, Checkbox, Dialog, Empty, Field, IconButton, Input, Loading, SegmentedControl } from "../ui/index.ts";
 
 const failure = (cause: unknown) => (cause as { body?: { message?: string } }).body?.message ?? (cause instanceof Error ? cause.message : String(cause));
 const stripFrontmatter = (text: string) => text.replace(/^---[ \t]*\r?\n[\s\S]*?\r?\n---[ \t]*(?:\r?\n|$)/, "");
@@ -196,15 +196,15 @@ export function PluginLogsDialog({
       footer={
         <div className="plugin-logs-footer">
           <div className="plugin-logs-actions">
-            <Button size="sm" variant="ghost" icon={busy === "refresh" ? <Spinner size="sm" /> : <RefreshCw size="sm" />} disabled={!!busy} onClick={() => void load()}>
-              {t("plugins.refresh")}
-            </Button>
-            <Button size="sm" variant="ghost" icon={copied ? <Check size="sm" /> : <Copy size="sm" />} disabled={!logs?.length} onClick={() => void copy()}>
-              {copied ? t("common.copied") : t("common.copy")}
-            </Button>
-            <Button size="sm" variant="ghost" icon={busy === "clear" ? <Spinner size="sm" /> : <Trash2 size="sm" />} disabled={!!busy || !logs?.length} onClick={() => void clear()}>
-              {t("plugins.logsClear")}
-            </Button>
+            <IconButton size="sm" label={t("plugins.refresh")} disabled={!!busy} onClick={() => void load()}>
+              {busy === "refresh" ? <Spinner size="sm" /> : <RefreshCw size="sm" />}
+            </IconButton>
+            <IconButton size="sm" label={copied ? t("common.copied") : t("common.copy")} disabled={!logs?.length} onClick={() => void copy()}>
+              {copied ? <Check size="sm" /> : <Copy size="sm" />}
+            </IconButton>
+            <IconButton size="sm" label={t("plugins.logsClear")} disabled={!!busy || !logs?.length} onClick={() => void clear()}>
+              {busy === "clear" ? <Spinner size="sm" /> : <Trash2 size="sm" />}
+            </IconButton>
           </div>
           <div className="plugin-logs-actions">
             {onFixWithAi && logs?.length ? (

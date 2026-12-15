@@ -966,7 +966,7 @@ describe("Pi", () => {
       { id: "fake/fake-2", title: "Fake Two", description: "fake", efforts: ["off", "minimal", "low", "medium", "high"], defaultEffort: "medium" },
     ]);
     // The page offers to send a message into a turn and plan mode for Pi.
-    expect(((await client.run("chats")).data as { agents: unknown[] }).agents).toEqual([{ name: "pi", title: "Pi", installed: true, default: true, steers: true, plans: true }]);
+    expect(((await client.run("chats")).data as { agents: unknown[] }).agents).toEqual([{ name: "pi", title: "OhMyGame", installed: true, default: true, steers: true, plans: true }]);
     await client.run("chat_start", { agent: "pi", model: "fake/fake-2" });
     expect(texts((await send("which model")).items).at(-1)).toBe("agent:Model: fake-2");
     expect(texts(((await client.run("chat_send", { text: "which model now", model: "fake/fake-1" })).data as Turn).items).at(-1)).toBe("agent:Model: fake-1");
@@ -1136,7 +1136,7 @@ describe("Pi", () => {
     }
     await client.run("chat_stop");
     const done = await client.job((response as { job: JobState }).job.id, 10_000);
-    expect("result" in done && withoutUsage(done.result.text)).toMatch(/^Pi: 1\n.*\n {2}— Stopped\.$/s);
+    expect("result" in done && withoutUsage(done.result.text)).toMatch(/^OhMyGame: 1\n.*\n {2}— Stopped\.$/s);
 
     const refused = await client.run("chat_send", { text: "fail please" }).catch((cause: EngineCallError) => cause.body);
     expect(refused).toMatchObject({ code: "failed", message: expect.stringContaining("The fake model refused.") });
@@ -1167,7 +1167,7 @@ describe("Pi", () => {
     const asked = await sendAndAsk("run the cleanup");
     expect(asked.question).toMatchObject({ title: "Run rm -rf build", always: true, step: { action: "command", target: "rm -rf build" } });
     await client.run("chat_answer", { question: asked.question.id, answer: "always" });
-    expect(await asked.finish()).toBe("  · Ran rm -rf build\n  ? [3] Run rm -rf build: always\nPi: Tool said: (no output)");
+    expect(await asked.finish()).toBe("  · Ran rm -rf build\n  ? [3] Run rm -rf build: always\nOhMyGame: Tool said: (no output)");
     expect(existsSync(path.join(project, "build"))).toBe(false);
     // The same command again goes ahead without asking.
     const again = await send("run it again");
@@ -1407,7 +1407,7 @@ describe("Pi", () => {
     const yes = await sendAndAsk("spend some money");
     expect(yes.question).toMatchObject({ title: "Spend credits: omg test slow", always: true });
     await client.run("chat_answer", { question: yes.question.id, answer: "yes" });
-    expect(await yes.finish()).toMatch(/Pi: omg said: Done after 10 ms$/);
+    expect(await yes.finish()).toMatch(/OhMyGame: omg said: Done after 10 ms$/);
   });
 
   test("answers a single-shot prompt; without a key the chat and the doctor point to Settings, and a key given there is used at once; without Pi the chat says how to fix it", async () => {
@@ -1642,12 +1642,19 @@ describe("ACP agent", () => {
 
     const asked = await sendAndAsk("ask questions", "questions");
     expect(asked.question).toMatchObject({ kind: "questions", questions: [{ id: "q1", question: "Which art style?", other: true, options: [{ label: "(Recommended) Pixel art" }, { label: "Hand-drawn" }] }] });
+    // chat.answerAfter defaults to 5 min (300s) for recommended options and can be turned off.
+    const defaultAnswerAt = Date.parse((asked.question as { answerAt?: string }).answerAt ?? "");
+    expect(defaultAnswerAt - Date.now()).toBeGreaterThan(240_000);
+    expect(defaultAnswerAt - Date.now()).toBeLessThanOrEqual(310_000);
     await client.run("chat_answer", { question: asked.question.id, answers: { q1: ["Hand-drawn"] } });
     expect(await asked.finish()).toContain('Elicited: {"action":"accept","content":{"q1":"2"}}');
 
+    await client.run("config_set", { key: "chat.answerAfter", value: "off" }, { yes: true });
     const custom = await sendAndAsk("ask questions again", "questions");
+    expect((custom.question as { answerAt?: string }).answerAt).toBeUndefined();
     await client.run("chat_answer", { question: custom.question.id, answers: { q1: ["Voxel"] } });
     expect(await custom.finish()).toContain('Elicited: {"action":"accept","content":{"q1_other":"Voxel"}}');
+    await client.run("config_unset", { key: "chat.answerAfter" }, { yes: true });
 
     const skipped = await sendAndAsk("ask questions once more", "questions");
     await client.run("chat_answer", { question: skipped.question.id, skip: true });

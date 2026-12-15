@@ -11,7 +11,7 @@ import { CircleCheck, ExternalLink, Play, Plug, Spinner, Terminal, Upload, X } f
 import type { PagePlace } from "../plugin-pages.tsx";
 import { PluginTile } from "../plugin-tile.tsx";
 import { refreshProjects } from "../shell.tsx";
-import { Alert, Avatar, Button, Checkbox, Dialog, Empty, Field, Input, Loading, Select, Textarea, useConfirm } from "../ui/index.ts";
+import { Alert, Avatar, Button, Checkbox, Dialog, Empty, Field, IconButton, Input, Loading, Select, Textarea, useConfirm } from "../ui/index.ts";
 import { PluginLogsDialog } from "./plugin-dialogs.tsx";
 import { AsksList, KeyField, keyNote, PluginOptions, PluginProcessesSection, TryProject, type Used, usedCommands, usesAi } from "./plugins.tsx";
 
@@ -238,12 +238,18 @@ export function PluginBuilder({
                 <Button icon={<Play size="sm" />} disabled={working} onClick={() => setTrying(true)}>
                   {t("pluginBuilder.tryInProject")}
                 </Button>
-                <Button icon={<Terminal size="sm" />} disabled={working} onClick={() => setLogsOpen(true)}>
-                  {errorCount > 0 ? t("plugins.logsCount", { count: errorCount }) : t("plugins.viewLogs")}
-                </Button>
-                <Button variant="ghost" icon={busy === "stop" ? <Spinner size="sm" /> : <X size="sm" />} disabled={working} onClick={() => void stopUsing()}>
-                  {t("pluginBuilder.stopUsing")}
-                </Button>
+                {errorCount > 0 ? (
+                  <Button size="sm" variant="ghost" className="plugin-error-button" icon={<Terminal size="sm" />} disabled={working} onClick={() => setLogsOpen(true)}>
+                    {t("plugins.logsCount", { count: errorCount })}
+                  </Button>
+                ) : (
+                  <IconButton label={t("plugins.viewLogs")} disabled={working} onClick={() => setLogsOpen(true)}>
+                    <Terminal size="sm" />
+                  </IconButton>
+                )}
+                <IconButton label={t("pluginBuilder.stopUsing")} disabled={working} onClick={() => void stopUsing()}>
+                  {busy === "stop" ? <Spinner size="sm" /> : <X size="sm" />}
+                </IconButton>
               </>
             ) : (
               <Button icon={linking ? <Spinner size="sm" /> : <Plug size="sm" />} disabled={working} onClick={() => void use()}>

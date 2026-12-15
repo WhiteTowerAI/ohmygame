@@ -8,10 +8,10 @@ import { BrandLogo } from "../brand/brand-logo.tsx";
 import { engine, isLocal, onNewEvents, pluginTitle } from "../engine.ts";
 import { t, type Words, wordsIn } from "../i18n.ts";
 import { isComposing } from "../keys.ts";
-import { Ban, ChevronLeft, CirclePlus, ExternalLink, Pencil, Plus, RefreshCw, Search, SettingsMinimal, SlidersHorizontal } from "../icons.ts";
-import { Alert, Badge, Button, Checkbox, Dialog, Empty, Field, IconButton, Input, Loading, SearchInput, Select, Switch, Tabs, useToast } from "../ui/index.ts";
+import { Ban, ChevronLeft, ChevronRight, CirclePlus, ExternalLink, Pencil, Plus, RefreshCw, Search, SlidersHorizontal } from "../icons.ts";
+import { Alert, Badge, Button, Checkbox, Dialog, Empty, Field, IconButton, Input, Loading, SearchInput, Select, Switch, Tabs, useConfirm, useToast } from "../ui/index.ts";
 import { openSignIn, useUser } from "./account.tsx";
-import { failure, Group, KeyControl, Row, SettingsMark, TextControl, useConfig } from "./settings.tsx";
+import { EditableRow, failure, Group, Row, SettingsMark, useConfig } from "./settings.tsx";
 import { type AgentRow, agentStateOf, setAgentShown } from "./settings-agents.tsx";
 import { PluginTile } from "../plugin-tile.tsx";
 import { effortLabel, ProviderMark } from "./model-picker.tsx";
@@ -83,6 +83,7 @@ interface ModelProvider {
   set: boolean;
   enabled: boolean;
   baseUrl?: string;
+  defaultBaseUrl?: string;
   canBaseUrl?: boolean;
   /** Pi's provider: its language models are `<pi>/<model>`. */
   pi?: string;
@@ -161,7 +162,7 @@ function ProviderList() {
   const hasModels = MEDIA.some((media) => models?.[media]?.length || config.value(`gen.${media}`));
   // A custom provider is added whether or not it has a key (a model on this computer needs none).
   const added = providers?.filter((provider) => provider.set || provider.custom) ?? [];
-  const installedAgents = agents.filter((agent) => agent.installed);
+  const installedAgents = agents.filter((agent) => agent.installed && agent.name !== "pi");
   const readyAgents = installedAgents.filter((agent) => !agent.hidden && !agent.needs);
   const addedCount = added.length + readyAgents.length + (own?.signedIn ? 1 : 0) + (codexImage ? 1 : 0);
   // Added goes with the last provider in it.
@@ -271,7 +272,9 @@ function ProviderList() {
         <section className="settings-catalogue" aria-label={t("settings.providers")}>
           <header className="settings-catalogue-head">
             <div>
-              <h2>{addedCount || own?.models.length ? t("settings.providers") : t("settings.providersStart")}</h2>
+              {hasModels || !(addedCount || own?.models.length) ? (
+                <h2>{addedCount || own?.models.length ? t("settings.providers") : t("settings.providersStart")}</h2>
+              ) : null}
             </div>
             {local ? (
               <Button size="sm" variant="ghost" icon={<CirclePlus size="sm" />} onClick={() => setAdding(true)}>
@@ -315,7 +318,7 @@ function ProviderList() {
                       onChange={(on) => void toggleAgent(agent.name, on)}
                     />
                     <IconButton size="sm" label={t("settings.agentManage", { name: agent.title })} onClick={() => navigate(`/settings/agents/${encodeURIComponent(agent.name)}`)}>
-                      <SettingsMinimal size="md" />
+                      <ChevronRight size="md" />
                     </IconButton>
                   </Row>
                 ))}
@@ -386,7 +389,7 @@ function OwnModelsRow({ own, userId, onToggle }: { own: OwnModels; userId?: stri
           <>
             {onToggle ? <Switch checked={enabled} label={t("settings.providerEnableName", { name: "OhMyGame" })} onChange={onToggle} /> : null}
             <IconButton size="sm" label={t("settings.providerManage", { name: "OhMyGame" })} onClick={open}>
-              <SettingsMinimal size="md" />
+              <ChevronRight size="md" />
             </IconButton>
           </>
         ) : (
@@ -402,7 +405,6 @@ function OwnModelsRow({ own, userId, onToggle }: { own: OwnModels; userId?: stri
 /** OhMyGame's own provider page (`/settings/providers/ohmygame`): subscription status, enable toggle, and synced models. */
 function OhMyGameProviderDetail() {
   const local = isLocal();
-  const config = useConfig();
   const toast = useToast();
   const user = useUser();
   const [own, setOwn] = useState<OwnModels>();
@@ -522,6 +524,15 @@ function OhMyGameProviderDetail() {
             </span>
           </p>
         </div>
+        {own.signedIn && local ? (
+          <div className="settings-detail-actions">
+            <Switch
+              checked={enabled}
+              label={t("settings.providerEnableName", { name: "OhMyGame" })}
+              onChange={(on) => void engine.run("provider_enable", { provider: "ohmygame", enabled: on }).then(load, (cause) => setFailed(failure(cause)))}
+            />
+          </div>
+        ) : null}
       </header>
       {failed ? <Alert tone="danger" title={failed} /> : null}
       <Group title={t("settings.providerConnection")}>
@@ -532,22 +543,11 @@ function OhMyGameProviderDetail() {
             </Button>
           </Row>
         ) : (
-          <>
-            {local ? (
-              <Row title={t("settings.providerEnabled")} description={enabled ? t("settings.providerAvailable") : t("settings.providerDisabled")}>
-                <Switch
-                  checked={enabled}
-                  label={t("settings.providerEnableName", { name: "OhMyGame" })}
-                  onChange={(on) => void engine.run("provider_enable", { provider: "ohmygame", enabled: on }).then(load, (cause) => setFailed(failure(cause)))}
-                />
-              </Row>
-            ) : null}
-            <Row title={subTitle} description={subDescription}>
-              <Button size="sm" variant={hasSubscription ? "ghost" : "primary"} onClick={() => navigate("/settings/account")}>
-                {hasSubscription ? t("settings.account.manage") : t("settings.account.viewPlans")}
-              </Button>
-            </Row>
-          </>
+          <Row title={subTitle} description={subDescription}>
+            <Button size="sm" variant={hasSubscription ? "ghost" : "primary"} onClick={() => navigate("/settings/account")}>
+              {hasSubscription ? t("settings.account.manage") : t("settings.account.viewPlans")}
+            </Button>
+          </Row>
         )}
       </Group>
       <Group
@@ -555,9 +555,9 @@ function OhMyGameProviderDetail() {
         bare
         actions={
           own.signedIn ? (
-            <Button size="sm" variant="ghost" icon={<RefreshCw size="sm" className={refreshing ? "spin" : undefined} />} disabled={refreshing} onClick={() => void refreshModels()}>
-              {t("settings.providerRefreshModels")}
-            </Button>
+            <IconButton size="sm" label={t("settings.providerRefreshModels")} disabled={refreshing} onClick={() => void refreshModels()}>
+              <RefreshCw size="sm" className={refreshing ? "spin" : undefined} />
+            </IconButton>
           ) : undefined
         }
       >
@@ -568,10 +568,8 @@ function OhMyGameProviderDetail() {
             models={kind === "language" ? languageModels : media[kind]}
             ready={own.signedIn && enabled}
             disabled={own.signedIn && !enabled}
-            notReadyMessage={t("settings.ownSignIn")}
-            current={kind === "language" ? undefined : config.value(`gen.${kind}`)}
+            notReadyMessage={t("settings.ownModelsAfterSignIn")}
             hiddenModels={hiddenModels}
-            onDefault={kind === "language" || !local ? undefined : (model) => void config.change(`gen.${kind}`, model).then(load)}
             onVisibility={local ? updateVisibility : undefined}
           />
         ))}
@@ -656,7 +654,7 @@ function ProviderRow({ provider, onToggle }: { provider: ModelProvider; onToggle
           <>
             {onToggle ? <Switch checked={provider.enabled} label={t("settings.providerEnableName", { name })} onChange={(on) => onToggle(provider.id, on)} /> : null}
             <IconButton size="sm" label={t("settings.providerManage", { name })} onClick={open}>
-              <SettingsMinimal size="md" />
+              <ChevronRight size="md" />
             </IconButton>
           </>
         ) : (
@@ -697,8 +695,8 @@ const FEW_MODELS = 8;
  */
 export function ProviderDetail({ id, plugin, embedded = false, fallback, onChanged }: { id?: string; plugin?: string; embedded?: boolean; fallback?: ReactNode; onChanged?: () => Promise<void> }) {
   const local = isLocal();
-  const config = useConfig();
   const toast = useToast();
+  const [confirm, confirmDialog] = useConfirm();
   const [provider, setProvider] = useState<ModelProvider | null>();
   const [hiddenModels, setHiddenModels] = useState<Set<string>>(new Set());
   const [media, setMedia] = useState<Record<string, PageModel[]>>({});
@@ -749,6 +747,7 @@ export function ProviderDetail({ id, plugin, embedded = false, fallback, onChang
   const pluginKeys = from ? Object.keys(from.keys).filter((key) => key !== provider.pluginKey) : [];
   const hasPluginKey = pluginKeys.some((key) => from?.keys[key]);
   const removeCustom = async () => {
+    if (!(await confirm({ title: t("settings.providerRemove"), description: t("settings.providerRemoveHint"), confirmLabel: t("files.delete"), danger: true }))) return;
     try {
       await engine.run("provider_remove", { provider: provider.id });
       navigate("/settings/providers");
@@ -830,11 +829,13 @@ export function ProviderDetail({ id, plugin, embedded = false, fallback, onChang
               <Kinds provider={provider} />
             </p>
           </div>
-          {provider.keyUrl ? (
+          {(configured || hasPluginKey) && local ? (
             <div className="settings-detail-actions">
-              <a className="provider-key-link" href={provider.keyUrl} target="_blank" rel="noreferrer">
-                {t("settings.providerGetKey", { name })} <ExternalLink size="sm" />
-              </a>
+              <Switch
+                checked={provider.enabled}
+                label={t("settings.providerEnableName", { name })}
+                onChange={(on) => void engine.run("provider_enable", { provider: provider.id, enabled: on }).then(changed, (cause) => setFailed(failure(cause)))}
+              />
             </div>
           ) : null}
         </header>
@@ -844,14 +845,21 @@ export function ProviderDetail({ id, plugin, embedded = false, fallback, onChang
         title={t("settings.providerConnection")}
         actions={
           provider.custom && local ? (
-            <Button size="sm" variant="ghost" icon={<Pencil size="sm" />} onClick={() => setEditingCustom(true)}>
-              {t("settings.providerEdit")}
-            </Button>
+            <IconButton size="sm" label={t("settings.providerEdit")} onClick={() => setEditingCustom(true)}>
+              <Pencil size="sm" />
+            </IconButton>
+          ) : undefined
+        }
+        footer={
+          provider.keyUrl ? (
+            <a className="provider-key-link" href={provider.keyUrl} target="_blank" rel="noreferrer">
+              {t("settings.providerGetKey", { name })} <ExternalLink size="xs" />
+            </a>
           ) : undefined
         }
       >
-        {(configured || hasPluginKey) && local ? (
-          <Row title={t("settings.providerEnabled")} description={provider.enabled ? t("settings.providerAvailable") : t("settings.providerDisabled")}>
+        {embedded && (configured || hasPluginKey) && local ? (
+          <Row title={t("settings.providerEnabled")}>
             <Switch
               checked={provider.enabled}
               label={t("settings.providerEnableName", { name })}
@@ -870,32 +878,43 @@ export function ProviderDetail({ id, plugin, embedded = false, fallback, onChang
           </>
         ) : null}
         {ownKey ? (
-          <Row
+          <EditableRow
             title={t("settings.providerApiKey")}
             description={embedded && (provider.pi || provider.keyUrl) ? t("settings.providerSharedKey", { name }) : provider.custom && !provider.set ? t("settings.providerKeyOptional") : undefined}
-          >
-            <KeyControl label={t("settings.providerApiKey")} set={provider.set} local={local} onSave={async (value) => (await engine.run("provider_key", { provider: provider.id, value }), await changed())} />
-          </Row>
+            secret
+            set={provider.set}
+            defaultOpen={!provider.set && !provider.custom}
+            editable={local}
+            placeholder={t("plugins.keyPlaceholder")}
+            onSave={async (value) => (await engine.run("provider_key", { provider: provider.id, value }), await changed())}
+          />
         ) : null}
         {provider.canBaseUrl ? (
-          <Row title={t("settings.providerBaseUrl")} description={provider.baseUrl ?? t("settings.providerBaseUrlHint")}>
-            {local ? (
-              <TextControl
-                label={t("settings.providerBaseUrl")}
-                placeholder="https://api.example.com/v1"
-                value={provider.baseUrl}
-                onChange={async (next) => {
-                  await engine.run("provider_url", { provider: provider.id, url: next });
-                  await changed();
-                }}
-              />
-            ) : null}
-          </Row>
+          <EditableRow
+            title={t("settings.providerBaseUrl")}
+            value={provider.baseUrl}
+            defaultValue={provider.defaultBaseUrl}
+            editable={local}
+            placeholder={provider.defaultBaseUrl ?? "https://api.example.com/v1"}
+            onSave={async (next) => {
+              await engine.run("provider_url", { provider: provider.id, url: next });
+              await changed();
+            }}
+          />
         ) : null}
         {pluginKeys.map((key) => (
-          <Row key={key} title={key} description={from?.keyNotes[key] && wordsIn(from.keyNotes[key])}>
-            <KeyControl label={`${name} ${key}`} set={from!.keys[key]!} local={local} onSave={async (value) => (await engine.run("plugin_config", { plugin: provider.plugin!, key, value }), await changed())} />
-          </Row>
+          <EditableRow
+            key={key}
+            title={key}
+            label={`${name} ${key}`}
+            description={from?.keyNotes[key] && wordsIn(from.keyNotes[key])}
+            secret
+            set={from!.keys[key]!}
+            defaultOpen={!ownKey && pluginKeys.length === 1 && !from!.keys[key]}
+            editable={local}
+            placeholder={t("plugins.keyPlaceholder")}
+            onSave={async (value) => (await engine.run("plugin_config", { plugin: provider.plugin!, key, value }), await changed())}
+          />
         ))}
         {!ownKey && !pluginKeys.length && !provider.custom ? <Row title={t("settings.providerApiKey")} description={t("settings.providerNoKey")} /> : null}
       </Group>
@@ -906,13 +925,13 @@ export function ProviderDetail({ id, plugin, embedded = false, fallback, onChang
           local && (provider.custom || (builtInLanguage && configured && provider.enabled)) ? (
             <>
               {builtInLanguage ? (
-                <Button size="sm" variant="ghost" icon={<Plus size="sm" />} onClick={() => setAddingBuiltInModels(true)}>
-                  {t("settings.providerAddModel")}
-                </Button>
+                <IconButton size="sm" label={t("settings.providerAddModel")} onClick={() => setAddingBuiltInModels(true)}>
+                  <Plus size="sm" />
+                </IconButton>
               ) : null}
-              <Button size="sm" variant="ghost" icon={<RefreshCw size="sm" />} disabled={refreshing} onClick={() => void refreshModels()}>
-                {t("settings.providerRefreshModels")}
-              </Button>
+              <IconButton size="sm" label={t("settings.providerRefreshModels")} disabled={refreshing} onClick={() => void refreshModels()}>
+                <RefreshCw size="sm" className={refreshing ? "spin" : undefined} />
+              </IconButton>
             </>
           ) : undefined
         }
@@ -930,11 +949,9 @@ export function ProviderDetail({ id, plugin, embedded = false, fallback, onChang
             }
             ready={provider.enabled && (configured || (kind !== "language" && hasPluginKey))}
             disabled={!provider.enabled && (configured || (kind !== "language" && hasPluginKey))}
-            current={kind === "language" ? undefined : config.value(`gen.${kind}`)}
             hiddenModels={hiddenModels}
             customConfigs={kind === "language" ? activeModelConfigs : undefined}
             configurableIds={kind === "language" && builtInLanguage ? extraModelSet : undefined}
-            onDefault={kind === "language" || !local ? undefined : (model) => void config.change(`gen.${kind}`, model).then(load)}
             onVisibility={local ? updateVisibility : undefined}
             onConfigure={kind === "language" && (customLanguage || Boolean(extraModelSet?.size)) && local ? setConfiguringModel : undefined}
           />
@@ -942,22 +959,28 @@ export function ProviderDetail({ id, plugin, embedded = false, fallback, onChang
       </Group>
       {from && !embedded ? (
         <Group title={t("settings.providerPlugin")}>
-          <Row icon={<PluginTile slug={from.name} name={pluginTitle(from)} icon={from.icon} />} title={pluginTitle(from)} description={[`v${from.version}`, ...(from.builtIn || provider.keyUrl ? [t("settings.providerBuiltIn")] : [])].join(" · ")}>
-            <Button size="sm" variant="ghost" onClick={() => navigate(`/plugins/${encodeURIComponent(from.name)}`)}>
-              {t("settings.providerOpenPlugin")}
-            </Button>
+          <Row
+            icon={<PluginTile slug={from.name} name={pluginTitle(from)} icon={from.icon} />}
+            title={pluginTitle(from)}
+            description={[`v${from.version}`, ...(from.builtIn || provider.keyUrl ? [t("settings.providerBuiltIn")] : [])].join(" · ")}
+            onClick={() => navigate(`/plugins/${encodeURIComponent(from.name)}`)}
+          >
+            <IconButton size="sm" label={t("settings.providerOpenPlugin")} onClick={() => navigate(`/plugins/${encodeURIComponent(from.name)}`)}>
+              <ChevronRight size="md" />
+            </IconButton>
           </Row>
         </Group>
       ) : null}
       {provider.custom && local ? (
         <Group>
-          <Row title={t("settings.providerRemove")} description={t("settings.providerRemoveHint")}>
+          <Row title={t("settings.providerRemove")}>
             <Button size="sm" variant="danger" onClick={() => void removeCustom()}>
-              {t("settings.providerRemove")}
+              {t("files.delete")}
             </Button>
           </Row>
         </Group>
       ) : null}
+      {confirmDialog}
     </div>
   );
 }
@@ -969,11 +992,9 @@ function ModelList({
   ready,
   disabled,
   notReadyMessage,
-  current,
   hiddenModels,
   customConfigs,
   configurableIds,
-  onDefault,
   onVisibility,
   onConfigure,
 }: {
@@ -982,11 +1003,9 @@ function ModelList({
   ready: boolean;
   disabled?: boolean;
   notReadyMessage?: string;
-  current?: string;
   hiddenModels: Set<string>;
   customConfigs?: Record<string, CustomModelConfig>;
   configurableIds?: ReadonlySet<string>;
-  onDefault?: (model: string) => void;
   onVisibility?: (hide: string[], show: string[]) => Promise<void>;
   onConfigure?: (modelId: string) => void;
 }) {
@@ -1031,7 +1050,6 @@ function ModelList({
       </div>
       {editing && ready && list.length > 1 ? (
         <div className="provider-models-bulk">
-          <span>{t("settings.providerModelsShownCount", { shown: visibleCount, total: list.length })}</span>
           <Button size="sm" variant="ghost" disabled={busy || hiddenCount === 0} onClick={() => void change([], list.map((model) => model.name))}>
             {t("settings.providerShowAllModels")}
           </Button>
@@ -1069,7 +1087,6 @@ function ModelList({
         ) : (
           shown.map((model) => {
             const id = model.name.slice(model.name.indexOf("/") + 1);
-            const isDefault = current ? current === model.name : model.default;
             const visible = !hiddenModels.has(model.name);
             const config = customConfigs?.[id];
             const caps: string[] = [];
@@ -1107,12 +1124,6 @@ function ModelList({
                   <IconButton size="sm" label={t("settings.providerModelConfigure", { name: model.label ?? id })} onClick={() => onConfigure(id)}>
                     <SlidersHorizontal size="sm" />
                   </IconButton>
-                ) : isDefault ? (
-                  <span className="settings-key-state">{t("settings.providerDefault")}</span>
-                ) : onDefault ? (
-                  <Button size="sm" variant="ghost" onClick={() => onDefault(model.name)}>
-                    {t("settings.providerMakeDefault")}
-                  </Button>
                 ) : null}
               </Row>
             );
@@ -1236,7 +1247,6 @@ function CustomDialog({ provider, onClose, onSaved }: { provider?: ModelProvider
       open
       size="md"
       title={editing ? t("settings.providerEditTitle") : t("settings.providerCustomTitle")}
-      description={t("settings.providerCustomHint")}
       onClose={() => (busy ? undefined : onClose())}
       footer={
         <>
@@ -1276,9 +1286,9 @@ function CustomDialog({ provider, onClose, onSaved }: { provider?: ModelProvider
         <div className="ui-field">
           <div className="provider-fetch-head">
             <span className="ui-field-label">{t("settings.providerModels")}</span>
-            <Button size="sm" variant="ghost" icon={<RefreshCw size="sm" />} disabled={busy || fetching || !validUrl} onClick={() => void fetchAvailable()}>
-              {fetching ? t("settings.providerFetchingModels") : t("settings.providerFetchModels")}
-            </Button>
+            <IconButton size="sm" label={fetching ? t("settings.providerFetchingModels") : t("settings.providerFetchModels")} disabled={busy || fetching || !validUrl} onClick={() => void fetchAvailable()}>
+              <RefreshCw size="sm" className={fetching ? "spin" : undefined} />
+            </IconButton>
           </div>
           {discovered ? (
             <div className="provider-fetch-picker">
@@ -1325,9 +1335,9 @@ function CustomDialog({ provider, onClose, onSaved }: { provider?: ModelProvider
                   spellCheck={false}
                   disabled={busy}
                 />
-                <Button size="sm" icon={<Plus size="sm" />} disabled={busy || !extraModel.trim()} onClick={addExtra}>
-                  {t("settings.providerCustomAdd")}
-                </Button>
+                <IconButton size="sm" label={t("settings.providerCustomAdd")} disabled={busy || !extraModel.trim()} onClick={addExtra}>
+                  <Plus size="sm" />
+                </IconButton>
               </div>
               {failed ? <Alert tone="danger" title={failed} /> : null}
             </div>
@@ -1452,13 +1462,12 @@ function BuiltInModelsDialog({
       }
     >
       <form id={form} className="provider-key-form" onSubmit={(event) => void submit(event)}>
-        <p className="ui-field-hint">{t("settings.providerAddModelHint", { name: title })}</p>
         <div className="ui-field">
           <div className="provider-fetch-head">
             <span className="ui-field-label">{t("settings.providerModels")}</span>
-            <Button size="sm" variant="ghost" icon={<RefreshCw size="sm" />} disabled={busy || fetching} onClick={() => void fetchAvailable()}>
-              {fetching ? t("settings.providerFetchingModels") : t("settings.providerFetchModels")}
-            </Button>
+            <IconButton size="sm" label={fetching ? t("settings.providerFetchingModels") : t("settings.providerFetchModels")} disabled={busy || fetching} onClick={() => void fetchAvailable()}>
+              <RefreshCw size="sm" className={fetching ? "spin" : undefined} />
+            </IconButton>
           </div>
           <div className="provider-fetch-extra">
             <Input
@@ -1476,9 +1485,9 @@ function BuiltInModelsDialog({
               spellCheck={false}
               disabled={busy}
             />
-            <Button size="sm" icon={<Plus size="sm" />} disabled={busy || !extraModel.trim()} onClick={addManual}>
-              {t("settings.providerCustomAdd")}
-            </Button>
+            <IconButton size="sm" label={t("settings.providerCustomAdd")} disabled={busy || !extraModel.trim()} onClick={addManual}>
+              <Plus size="sm" />
+            </IconButton>
           </div>
           {known.length > 0 ? (
             <div className="provider-fetch-picker">
@@ -1525,8 +1534,6 @@ function CustomModelDialog({
   onSaved: () => Promise<void>;
 }) {
   const isOpenAiCompletions = (provider.custom?.api ?? provider.piApi) === "openai-completions";
-  const reasoningHintId = useId();
-  const visionHintId = useId();
   const initialName = config?.name ?? "";
   const initialReasoning = Boolean(config?.reasoning);
   const initialLevels: readonly ThinkingLevel[] = config?.thinkingLevels?.length ? config.thinkingLevels : DEFAULT_THINKING_LEVELS;
@@ -1639,17 +1646,12 @@ function CustomModelDialog({
     >
       <form id={form} className="provider-key-form" onSubmit={(event) => void submit(event)}>
         {failed ? <Alert tone="danger" title={failed} /> : null}
-        <Field label={t("settings.providerModelDisplayName")} hint={t("settings.providerModelDisplayNameHint")}>
+        <Field label={t("settings.providerModelDisplayName")}>
           {(field) => <Input {...field} value={name} onChange={(event) => setName(event.target.value)} placeholder={model} disabled={busy} />}
         </Field>
         <div className="provider-model-toggle">
-          <div>
-            <div className="ui-field-label">{t("settings.providerModelReasoning")}</div>
-            <p id={reasoningHintId} className="ui-field-hint">
-              {t("settings.providerModelReasoningHint")}
-            </p>
-          </div>
-          <Switch checked={reasoning} label={t("settings.providerModelReasoning")} aria-describedby={reasoningHintId} disabled={busy} onChange={setReasoning} />
+          <div className="ui-field-label">{t("settings.providerModelReasoning")}</div>
+          <Switch checked={reasoning} label={t("settings.providerModelReasoning")} disabled={busy} onChange={setReasoning} />
         </div>
         {reasoning ? (
           <div className="provider-model-sub">
@@ -1691,15 +1693,10 @@ function CustomModelDialog({
           </div>
         ) : null}
         <div className="provider-model-toggle">
-          <div>
-            <div className="ui-field-label">{t("settings.providerModelVision")}</div>
-            <p id={visionHintId} className="ui-field-hint">
-              {t("settings.providerModelVisionHint")}
-            </p>
-          </div>
-          <Switch checked={vision} label={t("settings.providerModelVision")} aria-describedby={visionHintId} disabled={busy} onChange={setVision} />
+          <div className="ui-field-label">{t("settings.providerModelVision")}</div>
+          <Switch checked={vision} label={t("settings.providerModelVision")} disabled={busy} onChange={setVision} />
         </div>
-        <Field label={t("settings.providerModelContextWindow")} hint={t("settings.providerModelContextWindowHint")}>
+        <Field label={t("settings.providerModelContextWindow")}>
           {(field) => (
             <div className="provider-model-limit">
               <Input {...field} inputMode="numeric" value={contextWindow} onChange={(event) => setContextWindow(event.target.value)} placeholder="128000" spellCheck={false} disabled={busy} />
@@ -1723,7 +1720,7 @@ function CustomModelDialog({
             </div>
           )}
         </Field>
-        <Field label={t("settings.providerModelMaxTokens")} hint={t("settings.providerModelMaxTokensHint")}>
+        <Field label={t("settings.providerModelMaxTokens")}>
           {(field) => (
             <div className="provider-model-limit">
               <Input {...field} inputMode="numeric" value={maxTokens} onChange={(event) => setMaxTokens(event.target.value)} placeholder="16384" spellCheck={false} disabled={busy} />

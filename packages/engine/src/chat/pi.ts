@@ -301,7 +301,7 @@ export function piDriver(options: PiOptions = {}): AgentDriver {
     return found;
   };
   return {
-    title: "Pi",
+    title: "OhMyGame",
     instructions: INSTRUCTIONS,
     forks: "before",
     plans: true,

@@ -24,7 +24,7 @@ import type { Project } from "../engine.ts";
 import { startFromTemplate, startProject } from "./new-game.tsx";
 import { PluginLogsDialog, PluginSkillDialog, PluginSourcesDialog, UninstallPluginDialog } from "./plugin-dialogs.tsx";
 import { ProviderDetail } from "./providers.tsx";
-import { Group, Row, TextControl } from "./settings.tsx";
+import { EditableRow, Group, Row } from "./settings.tsx";
 import { createPortal } from "react-dom";
 import { Alert, Button, Dialog, DropdownMenu, Empty, Field, IconButton, Input, Loading, SearchInput, Skeleton, Switch, Tabs, Tooltip, useConfirm, useModal } from "../ui/index.ts";
 
@@ -706,9 +706,9 @@ export function Plugins({ selected }: { selected?: string }) {
         </aside>
         <section className="installed-plugin-editor" aria-label={t("plugins.detail")} hidden={!open}>
           {narrow && open ? (
-            <Button size="sm" variant="ghost" icon={<ChevronLeft size="sm" />} onClick={() => navigate("/plugins")}>
-              {t("plugins.installedTab")}
-            </Button>
+            <IconButton size="sm" label={t("plugins.installedTab")} onClick={() => navigate("/plugins")}>
+              <ChevronLeft size="md" />
+            </IconButton>
           ) : null}
           {open ? (
             <div className="installed-plugin-document scroll-on-hover">
@@ -1540,16 +1540,17 @@ export function PluginOptions({ plugin, local, onChanged }: { plugin: Pick<Insta
       {programs?.length ? (
         <Group title={t("plugins.programs")}>
           {programs.map((program) => (
-            <Row key={program.name} title={program.name} description={program.found ?? `${t("plugins.programNotFound")} · ${wordsIn(program.about)}`}>
-              {local && isLocal() ? (
-                <TextControl
-                  label={program.name}
-                  placeholder={`/usr/local/bin/${program.name}`}
-                  value={program.set ?? undefined}
-                  onChange={(next) => change(async () => (await engine.run("plugin_program", next ? { plugin: plugin.name, program: program.name, path: next } : { plugin: plugin.name, program: program.name }), await load()))}
-                />
-              ) : null}
-            </Row>
+            <EditableRow
+              key={program.name}
+              title={program.name}
+              description={wordsIn(program.about)}
+              value={program.set ?? undefined}
+              defaultValue={program.found ?? undefined}
+              emptyLabel={!program.found ? t("plugins.programNotFound") : undefined}
+              editable={local && isLocal()}
+              placeholder={`/usr/local/bin/${program.name}`}
+              onSave={(next) => change(async () => (await engine.run("plugin_program", next ? { plugin: plugin.name, program: program.name, path: next } : { plugin: plugin.name, program: program.name }), await load()))}
+            />
           ))}
         </Group>
       ) : null}

@@ -706,6 +706,16 @@ textarea.prompt-editor {
   gap: var(--space-3);
 }
 
+.sidebar-order-grip {
+  display: inline-flex;
+  color: var(--color-text-tertiary);
+  opacity: 0.6;
+}
+
+.sidebar-order-row:hover .sidebar-order-grip {
+  opacity: 1;
+}
+
 .sidebar-order-icon {
   display: inline-flex;
   color: var(--color-text-secondary);
@@ -1491,6 +1501,11 @@ button.project-skill-row.project-skill-open {
   font-size: var(--text-sm);
 }
 
+.settings-key-state.is-masked {
+  font-family: var(--font-mono);
+  letter-spacing: 0.1em;
+}
+
 .settings-folder-path {
   display: inline-block;
   max-width: 240px;
@@ -1502,8 +1517,66 @@ button.project-skill-row.project-skill-open {
   white-space: nowrap;
 }
 
-.settings-row:has(.settings-key) .settings-folder-path {
-  display: none;
+.settings-folder-path.is-muted {
+  color: var(--color-text-tertiary);
+}
+
+.settings-folder-path.is-sans {
+  font-family: inherit;
+}
+
+.settings-row.is-editable {
+  flex-wrap: wrap;
+}
+
+.settings-row.is-editing {
+  row-gap: var(--space-2);
+}
+
+.settings-row-editor {
+  display: grid;
+  flex-basis: 100%;
+  gap: var(--space-1);
+}
+
+.settings-row-editor-bar {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-width: 0;
+}
+
+.settings-row-editor-bar > .ui-input {
+  flex: 1;
+  min-width: 0;
+}
+
+.settings-row-editor-bar > .ui-button {
+  height: 32px;
+}
+
+.settings-row-editor-error {
+  flex-basis: 100%;
+  margin: 0;
+  color: var(--color-danger);
+  font-size: var(--text-xs);
+  line-height: 1.4;
+}
+
+.settings-group-footer {
+  display: flex;
+  justify-content: flex-end;
+}
+
+.settings-row-icon .plugin-tile {
+  width: 28px;
+  height: 28px;
+  border-radius: 7px;
+}
+
+.settings-row-icon .plugin-tile .plugin-icon-image {
+  width: 20px;
+  height: 20px;
 }
 
 /* Settings' sections are links here (each has its address). */
@@ -2350,20 +2423,17 @@ a.project-row-open {
 }
 
 .provider-key-link {
-  justify-self: start;
-  color: var(--color-link);
-  font-size: var(--text-sm);
-  text-decoration: none;
-}
-
-.provider-key-link:hover {
-  text-decoration: underline;
-}
-
-.provider-key-link {
   display: inline-flex;
   align-items: center;
   gap: 4px;
+  color: var(--color-text-tertiary);
+  font-size: var(--text-xs);
+  text-decoration: none;
+  transition: color var(--duration-fast);
+}
+
+.provider-key-link:hover {
+  color: var(--color-text-secondary);
 }
 
 /* A model service's plugin page shows its provider's page as Settings shows it: Settings' size of text and spacing. */
@@ -3970,13 +4040,8 @@ a:not(:where(.markdown-content, .assistant-message, .user-message, .skill-markdo
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: var(--space-2);
-  color: var(--color-text-secondary);
-  font-size: var(--text-xs);
-}
-
-.provider-models-bulk > span {
-  margin-inline-end: auto;
+  justify-content: flex-end;
+  gap: var(--space-1);
 }
 
 .provider-fetch-head {
@@ -4276,11 +4341,14 @@ a:not(:where(.markdown-content, .assistant-message, .user-message, .skill-markdo
 }
 
 .settings-star-link {
+  height: 28px;
   gap: 5px;
   text-decoration: none;
 }
 
 .settings-star-link svg {
+  display: block;
+  flex: none;
   width: 14px;
   height: 14px;
 }
@@ -5588,18 +5656,6 @@ a:not(:where(.markdown-content, .assistant-message, .user-message, .skill-markdo
   white-space: nowrap;
   pointer-events: none;
   animation: onboarding-pup-bark 1.1s ease-out forwards;
-}
-
-.onboarding-pup-bubble.is-link {
-  pointer-events: auto;
-  text-decoration: none;
-  box-shadow: var(--shadow-sm);
-  animation: onboarding-pup-bark 2.8s ease-out forwards;
-}
-
-.onboarding-pup-bubble.is-link:hover {
-  border-color: var(--color-accent);
-  color: var(--color-accent);
 }
 
 @keyframes onboarding-pup-hop {

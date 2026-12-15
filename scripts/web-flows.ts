@@ -2413,7 +2413,7 @@ try {
   await openPanel(page, "Plugin");
   await page.waitForSelector(".plugin-builder .plugin-head h1");
   await page.waitForSelector(".plugin-builder :text('In use')");
-  await page.click(".plugin-builder button:has-text('Stop using')");
+  await page.click(".plugin-builder button[aria-label='Stop using']");
   await page.waitForSelector(".plugin-builder :text('Not in use')");
   await page.click(".plugin-builder button:has-text('Use')");
   await page.waitForSelector(".plugin-builder :text('In use')");
@@ -2998,7 +2998,7 @@ try {
   await page.waitForTimeout(400);
   await page.screenshot({ path: path.join(out, "providers-key.png") });
   await page.click(".settings-provider-detail button:has-text('Save')");
-  await page.waitForSelector(".settings-provider-detail .settings-key-state:text-is('set')");
+  await page.waitForSelector(".settings-provider-detail .settings-key-state[aria-label='set']");
   if (!/^deepseek\s+set\b/m.test(omg(["provider", "list"]))) throw new Error("The DeepSeek key wasn't kept");
   if ((await page.content()).includes("sk-flow-123")) throw new Error("The page shows the key");
   for (const scheme of ["dark", "light"] as const) {
@@ -3014,7 +3014,7 @@ try {
   await page.click(".settings-detail-head button[aria-label=Providers]");
   await page.waitForSelector("section[aria-label=Added] .settings-provider-row:has-text('DeepSeek')");
   await page.click("button[aria-label='Manage DeepSeek']");
-  await page.click(".settings-provider-detail button:has-text('Clear')");
+  await page.click(".settings-provider-detail button[aria-label='Clear']");
   await page.waitForSelector(".settings-provider-detail input[type=password]");
   if (!/^deepseek\s+not set\b/m.test(omg(["provider", "list"]))) throw new Error("The DeepSeek key wasn't removed");
   await page.click(".settings-detail-head button[aria-label=Providers]");
@@ -3062,7 +3062,8 @@ try {
   await page.click("button[aria-label='Manage Local Llama']");
   await page.waitForSelector(".settings-provider-detail :text('http://127.0.0.1:11434/v1')");
   await page.waitForSelector(".provider-models[aria-label=Language] :text('llama-4')");
-  await page.click(".settings-provider-detail button:has-text('Remove provider')");
+  await page.click(".settings-provider-detail .settings-row:has-text('Remove provider') button:has-text('Delete')");
+  await page.click(".ui-dialog button:has-text('Delete')");
   await page.waitForSelector(".settings-provider-row:has-text('Local Llama')", { state: "detached" });
   step("Settings → Providers: Custom adds a provider by its address and models, listed under Added, and removes it (dark, light)");
 
@@ -3144,7 +3145,7 @@ try {
     // Web search, as OhMyGame's: who answers, falling back, optional keys; a custom MCP server by its address and token.
     await page.click(".settings-nav-item:has-text('Web search')");
     await page.locator(".settings-row:has-text('Use fallback provider')").waitFor();
-    await page.locator(".settings-row:has-text('Exa API key'):has-text('Optional')").waitFor();
+    await page.locator(".settings-row:has-text('Exa API key')").waitFor();
     await page.locator(".settings-row:has-text('Parallel API key')").waitFor();
     await page.screenshot({ path: path.join(out, "search.png") });
     await page.click("label:has-text('Custom MCP')");
@@ -3192,7 +3193,7 @@ try {
     await page.click("[role=radiogroup][aria-label='Send messages with'] [role=radio]:has-text('+ Enter')");
     await page.waitForSelector(".settings-row:has-text('Enter starts a new line')");
     const made = path.join(work, "made");
-    await page.click(".settings-row:has-text('Project location') button:has-text('Set')");
+    await page.click(".settings-row:has-text('Project location') button[aria-label='Set']");
     await page.fill("input[aria-label='Project location']", made);
     await page.click(".settings-row:has-text('Project location') button:has-text('Save')");
     await page.waitForSelector(`.settings-row:has-text('${made}')`);
@@ -3245,7 +3246,7 @@ try {
     await page.click("[role=combobox][aria-label='Open to']");
     await page.click("[role=option]:has-text('Home')");
     await page.click("[role=radiogroup][aria-label='Send messages with'] [role=radio]:has-text('Enter') >> nth=0");
-    await page.click(".settings-row:has-text('Project location') button:has-text('Clear')");
+    await page.click(".settings-row:has-text('Project location') button[aria-label='Clear']");
     await page.waitForFunction(`(() => {
       const text = document.querySelector(".settings-row .settings-folder-path")?.textContent ?? "";
       return text.length > 0 && text !== ${JSON.stringify(made)};
