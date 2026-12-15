@@ -1155,6 +1155,7 @@ export default {
     marketSaved: "Showing cached plugin index",
     marketSavedHint: "The plugin index couldn't be reached just now. Bundled plugins and previously fetched entries are still shown.",
     networkSettings: "Network settings",
+    homepage: "Website",
     stars: "Stars",
     disabled: "Disabled",
     disabledNotice: "This plugin is disabled. Its files, keys, and data are kept until you re-enable it.",

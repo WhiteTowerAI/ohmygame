@@ -2477,6 +2477,19 @@ a.project-row-open {
 }
 
 /* A plugin's agent on its page: what it is, and the way to its Settings. */
+.plugin-about {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  color: var(--color-text);
+  font-size: var(--text-md);
+  line-height: 1.65;
+}
+
+.plugin-about p {
+  margin: 0;
+}
+
 .plugin-agent {
   display: flex;
   flex-wrap: wrap;

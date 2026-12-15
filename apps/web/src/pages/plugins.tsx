@@ -50,6 +50,8 @@ interface Installed {
   version: string;
   source: string;
   description?: Words;
+  about?: Words;
+  homepage?: string;
   categories?: string[];
   network?: string[];
   /** Programs on this computer it starts (Godot). */
@@ -125,6 +127,8 @@ interface Available {
   icon?: string;
   version: string;
   description: Words;
+  about?: Words;
+  homepage?: string;
   categories?: string[];
   keyNotes: Record<string, Words>;
   keyHosts: Record<string, string[]>;
@@ -133,6 +137,7 @@ interface Available {
   templates?: { name: string; title: Words }[];
   pages?: PageFact[];
   skills?: string[];
+  agents?: string[];
   try?: Words[];
   stars?: number;
 }
@@ -146,11 +151,18 @@ interface Indexed {
   version: string;
   repository: string;
   description: Words;
+  about?: Words;
+  homepage?: string;
   categories?: string[];
   keyNotes: Record<string, Words>;
   keyHosts: Record<string, string[]>;
   uses: Used[];
   programs?: string[];
+  pages?: PageFact[];
+  templates?: { name: string; title: Words }[];
+  skills?: string[];
+  agents?: string[];
+  try?: Words[];
   installed?: string;
   stars?: number;
 }
@@ -976,16 +988,18 @@ function AddsList({
   onTemplate,
   templateBusy,
   onSkill,
+  openAgent = false,
 }: {
   entries: Entry[];
   templates?: { name: string; title: Words }[];
   pages?: PageFact[];
   skills?: string[];
-  agents?: string;
+  agents?: string[];
   name: string;
   onTemplate?: (name: string) => void;
   templateBusy?: string;
   onSkill?: (skill: string) => void;
+  openAgent?: boolean;
 }) {
   const allPaid = entries.length > 1 && entries.every((entry) => entry.risk === "paid");
   const rows: [string, ReactNode][] = [
@@ -1068,15 +1082,17 @@ function AddsList({
           ] as [string, ReactNode],
         ]
       : []),
-    ...(agents
+    ...(agents?.length
       ? [
           [
             t("plugins.addsAgent"),
             <div key="agent" className="plugin-agent">
-              <span>{t("plugins.agentHint", { name: agents })}</span>
-              <Button size="sm" variant="ghost" onClick={() => navigate("/settings/agents")}>
-                {t("plugins.agentOpen")}
-              </Button>
+              <span>{t("plugins.agentHint", { name })}</span>
+              {openAgent ? (
+                <Button size="sm" variant="ghost" onClick={() => navigate(agents.length === 1 ? `/settings/agents/${encodeURIComponent(agents[0]!)}` : "/settings/agents")}>
+                  {t("plugins.agentOpen")}
+                </Button>
+              ) : null}
             </div>,
           ] as [string, ReactNode],
         ]
@@ -1252,12 +1268,39 @@ export function AsksList({ code, programs, uses, ai = false, official = false }:
   );
 }
 
-/** The side card: where it's from, what it's for, its version and GitHub stars when known. */
-function Information({ source, repository, name, facts, version, stars }: { source: string; repository?: string; name: string; facts: Facts; version: string; stars?: number }) {
+/** Multi-sentence overview for complex plugins, shown at the top of the About tab when declared in `omg-plugin.json`. */
+function PluginAbout({ about }: { about?: Words }) {
+  if (!about) return null;
+  const paragraphs = wordsIn(about)
+    .split(/\n\s*\n/)
+    .map((paragraph) => paragraph.trim())
+    .filter(Boolean);
+  if (!paragraphs.length) return null;
+  return (
+    <div className="plugin-about">
+      {paragraphs.map((paragraph, index) => (
+        <p key={index}>{paragraph}</p>
+      ))}
+    </div>
+  );
+}
+
+/** Short display label for an https homepage URL (`https://www.godotengine.org/docs` → `godotengine.org`). */
+function homepageLabel(url: string): string {
+  try {
+    return new URL(url).hostname.replace(/^www\./, "");
+  } catch {
+    return url;
+  }
+}
+
+/** The side card: where it's from, what it's for, its version, homepage, and GitHub stars when known. */
+function Information({ source, repository, homepage, name, facts, version, stars }: { source: string; repository?: string; homepage?: string; name: string; facts: Facts; version: string; stars?: number }) {
   const group = groupOf(facts);
   const sections = sectionsOf(facts, group);
   // Where Discover lists it: its group, and the sections in it.
   const shown = [groupLabel(group), ...sections.map((section) => sectionLabel(group, section))];
+  const safeHomepage = homepage?.startsWith("https://") ? homepage : undefined;
   return (
     <aside className="plugin-side" aria-label={t("plugins.information")}>
       <h2>{t("plugins.information")}</h2>
@@ -1274,6 +1317,16 @@ function Information({ source, repository, name, facts, version, stars }: { sour
             source.replace(/^market:/, "")
           )}
         </dd>
+        {safeHomepage ? (
+          <>
+            <dt>{t("plugins.homepage")}</dt>
+            <dd>
+              <a href={safeHomepage} target="_blank" rel="noreferrer">
+                {homepageLabel(safeHomepage)}
+              </a>
+            </dd>
+          </>
+        ) : null}
         {shown.length ? (
           <>
             <dt>{t("plugins.categoriesLabel")}</dt>
@@ -1465,6 +1518,7 @@ function PluginPage({ plugin, entries, projects, stars, local, inDiscover = fals
             />
           ) : null}
           <div className="plugin-tab" role="tabpanel" aria-label={t("plugins.about")} hidden={tab !== "about"}>
+            <PluginAbout about={plugin.about} />
             {!plugin.builtIn && !plugin.disabled ? <PluginProcessesSection plugin={plugin.name} local={local} /> : null}
             <TryList tries={tries} onTry={plugin.disabled || plugin.problems.length ? undefined : setTrying} />
             <AddsList
@@ -1473,7 +1527,8 @@ function PluginPage({ plugin, entries, projects, stars, local, inDiscover = fals
               pages={plugin.pages}
               skills={plugin.skills}
               name={titleOf(plugin)}
-              agents={plugin.agents?.length ? titleOf(plugin) : undefined}
+              agents={plugin.agents}
+              openAgent
               onTemplate={local && !plugin.disabled ? (name) => void useTemplate(name) : undefined}
               templateBusy={templateBusy}
               onSkill={!plugin.disabled ? (skill) => setSkillPreview(skill) : undefined}
@@ -1487,7 +1542,7 @@ function PluginPage({ plugin, entries, projects, stars, local, inDiscover = fals
             </div>
           ) : null}
         </div>
-        <Information source={plugin.source} name={plugin.name} facts={{ ...plugin, keys: keys.length }} version={plugin.version} stars={stars} />
+        <Information source={plugin.source} homepage={plugin.homepage} name={plugin.name} facts={{ ...plugin, keys: keys.length }} version={plugin.version} stars={stars} />
       </div>
       {trying ? <TryProject label={t("plugins.tryName", { name: titleOf(plugin) })} description={t("plugins.promptAdded")} words={trying} query={{ try: trying }} onClose={() => setTrying(undefined)} /> : null}
       {logsOpen ? (
@@ -1732,13 +1787,14 @@ function AvailableDialog({ plugin, local, hasNav, onPrev, onNext, onClose, onAdd
         {missing.length ? <Alert tone="info" title={t("plugins.needsProgram", { name: missing.join(", ") })}>{plugin.programs.filter((program) => !program.found).map((program) => wordsIn(program.about)).join(" ")}</Alert> : null}
         <div className="plugin-layout">
           <div className="plugin-main">
+            <PluginAbout about={plugin.about} />
             {plugin.try?.length ? (
               <>
                 <TryList tries={plugin.try.map(wordsIn).filter(Boolean)} />
                 <p className="plugins-note">{t("plugins.enableToTry")}</p>
               </>
             ) : null}
-            <AddsList entries={[]} templates={plugin.templates} pages={plugin.pages} skills={plugin.skills} name={titleOf(plugin)} />
+            <AddsList entries={[]} templates={plugin.templates} pages={plugin.pages} skills={plugin.skills} agents={plugin.agents} name={titleOf(plugin)} />
             <AsksList code={plugin.code ?? true} programs={plugin.programs.map((program) => program.name)} uses={usedCommands(plugin.uses)} ai={usesAi(plugin.uses)} official={isOfficial(plugin.source, plugin.name)} />
             {Object.keys(plugin.keyNotes).length ? (
               <section className="plugins-section" aria-label={t("plugins.keys")}>
@@ -1755,7 +1811,7 @@ function AvailableDialog({ plugin, local, hasNav, onPrev, onNext, onClose, onAdd
             ) : null}
             <p className="plugins-note">{t("plugins.codeWarning")}</p>
           </div>
-          <Information source={plugin.source ?? plugin.name} repository={plugin.repository} name={plugin.name} facts={{ categories: plugin.categories, keys: Object.keys(plugin.keyNotes).length }} version={plugin.version} stars={plugin.stars} />
+          <Information source={plugin.source ?? plugin.name} repository={plugin.repository} homepage={plugin.homepage} name={plugin.name} facts={{ categories: plugin.categories, keys: Object.keys(plugin.keyNotes).length }} version={plugin.version} stars={plugin.stars} />
         </div>
       </div>
       {confirmDialog}

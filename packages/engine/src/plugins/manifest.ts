@@ -26,6 +26,10 @@ export interface Manifest {
   /** The oldest OhMyGame it runs on, such as "0.1.0": a newer plugin needs what older ones lack, so they don't install it. */
   minAppVersion?: string;
   description: Words;
+  /** Optional longer overview for complex plugins, shown at the top of the plugin's About tab. */
+  about?: Words;
+  /** Optional https documentation or project website URL, shown in the plugin's Information card. */
+  homepage?: string;
   /** Name → what it is and where to get it, and the only hosts `host.fetch` puts it into requests for. */
   secrets: Record<string, Secret>;
   /** The entries module, relative to the plugin's folder. */
@@ -56,6 +60,21 @@ export interface Manifest {
 }
 
 export const MAX_TRIES = 3;
+export const MAX_ABOUT = 1500;
+export const MAX_HOMEPAGE = 300;
+
+/** An https URL, trimmed, up to MAX_HOMEPAGE characters. */
+export function httpsUrl(value: unknown): string | undefined {
+  if (typeof value !== "string") return undefined;
+  const trimmed = value.trim();
+  if (!trimmed || trimmed.length > MAX_HOMEPAGE) return undefined;
+  try {
+    const url = new URL(trimmed);
+    return url.protocol === "https:" && url.hostname ? trimmed : undefined;
+  } catch {
+    return undefined;
+  }
+}
 
 export const APP_VERSION = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/;
 
@@ -270,10 +289,14 @@ export async function readManifest(folder: string): Promise<Manifest> {
   if (raw.displayName !== undefined && !displayName) throw bad(`${MANIFEST} "displayName" must be a name of up to 60 characters, or language → name with "en"`);
   const description = words(raw.description, 500);
   if (!description) throw bad(`${MANIFEST} needs "description": a sentence of up to 500 characters, or language → text with "en"`);
+  const about = raw.about === undefined ? undefined : words(raw.about, MAX_ABOUT);
+  if (raw.about !== undefined && !about) throw bad(`${MANIFEST} "about" must be text of up to ${MAX_ABOUT} characters, or language → text with "en"`);
+  const homepage = raw.homepage === undefined ? undefined : httpsUrl(raw.homepage);
+  if (raw.homepage !== undefined && !homepage) throw bad(`${MANIFEST} "homepage" must be an https URL of up to ${MAX_HOMEPAGE} characters`);
   const tries = raw.try === undefined ? [] : Array.isArray(raw.try) && raw.try.length <= MAX_TRIES ? raw.try.map((each) => words(each, 200)) : [undefined];
   if (tries.some((each) => !each)) throw bad(`${MANIFEST} "try" must list up to ${MAX_TRIES} requests to try it with, each up to 200 characters, or language → text with "en"`);
   const agents = readAgents(raw.agents);
-  return { name, ...(displayName ? { displayName } : {}), version: text("version"), ...(typeof raw.minAppVersion === "string" ? { minAppVersion: raw.minAppVersion } : {}), programs: Object.fromEntries(Object.entries(programs).map(([key, value]) => [key, { about: words(value.about, 400)!, find: value.find! }])), ...(web ? { web } : {}), description, secrets, ...(entries ? { entries } : {}), ...(uses.length ? { uses: uses as string[] } : {}), ...(pages.length ? { pages: (pages as Page[]).map(({ id, place, file, title, area }) => ({ id, place, file, ...(title ? { title: words(title, 40)! } : {}), ...(area ? { area } : {}) })) } : {}), ...(templates ? { templates } : {}), ...(skills ? { skills } : {}), ...(known.length ? { categories: known } : {}), ...(icon ? { icon } : {}), ...(tries.length ? { try: tries as Words[] } : {}), ...(agents.length ? { agents } : {}) };
+  return { name, ...(displayName ? { displayName } : {}), version: text("version"), ...(typeof raw.minAppVersion === "string" ? { minAppVersion: raw.minAppVersion } : {}), programs: Object.fromEntries(Object.entries(programs).map(([key, value]) => [key, { about: words(value.about, 400)!, find: value.find! }])), ...(web ? { web } : {}), description, ...(about ? { about } : {}), ...(homepage ? { homepage } : {}), secrets, ...(entries ? { entries } : {}), ...(uses.length ? { uses: uses as string[] } : {}), ...(pages.length ? { pages: (pages as Page[]).map(({ id, place, file, title, area }) => ({ id, place, file, ...(title ? { title: words(title, 40)! } : {}), ...(area ? { area } : {}) })) } : {}), ...(templates ? { templates } : {}), ...(skills ? { skills } : {}), ...(known.length ? { categories: known } : {}), ...(icon ? { icon } : {}), ...(tries.length ? { try: tries as Words[] } : {}), ...(agents.length ? { agents } : {}) };
 }
 
 const AGENT_ID = /^[a-z][a-z0-9-]{0,29}$/;

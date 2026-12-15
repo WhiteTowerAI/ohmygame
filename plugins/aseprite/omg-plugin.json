@@ -3,6 +3,11 @@
   "displayName": "Aseprite",
   "version": "0.1.0",
   "description": {"en": "Pixel art with Aseprite: export .aseprite files as sprite sheets with frame and tag data, and edit them with Lua scripts", "zh-CN": "用 Aseprite 做像素画：把 .aseprite 文件导出成带帧和标签数据的精灵图，并用 Lua 脚本修改"},
+  "about": {
+    "en": "Automates Aseprite 1.3+ from OhMyGame and coding agents: batch-export .aseprite animations into PNG sprite sheets with JSON frame/tag metadata for game engines, and run headless Lua scripts to generate or tweak pixel art assets.",
+    "zh-CN": "在 OhMyGame 和对话智能体中调用 Aseprite 1.3+：将 .aseprite 动画导出为带帧和标签 JSON 元数据的 PNG 精灵表，并支持无窗口运行 Lua 脚本批量生成或调整像素画素材。"
+  },
+  "homepage": "https://www.aseprite.org",
   "try": [{"en": "Turn the hero's .aseprite file into a sprite sheet the game can play, with each tag as an animation.", "zh-CN": "把主角的 .aseprite 文件导出成游戏能播放的精灵表，每个标签一段动画。"}],
   "icon": "assets/icon.png",
   "categories": ["art"],
