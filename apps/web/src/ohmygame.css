@@ -5765,25 +5765,22 @@ button {
     calc((100% - var(--agent-content-column-width)) / 2)
   );
 }
+.agent-pane > .chat-input {
+  --chat-composer-edge: max(
+    var(--space-3),
+    calc(var(--chat-scrollbar-gutter, 8px) + 4px),
+    calc(var(--chat-inset) - var(--space-3)),
+    calc((100cqi - var(--agent-content-column-width)) / 2 - var(--space-3))
+  );
+  --chat-composer-edge-end: calc(var(--chat-composer-edge) - var(--chat-scrollbar-gutter, 8px));
+}
 .agent-pane .composer {
-  padding-right: max(
-    var(--space-3),
-    calc(var(--chat-inset) - var(--space-3)),
-    calc((100% - var(--agent-content-column-width)) / 2 - var(--space-3))
-  );
-  padding-left: max(
-    var(--space-3),
-    calc(var(--chat-inset) - var(--space-3)),
-    calc((100% - var(--agent-content-column-width)) / 2 - var(--space-3))
-  );
+  padding-right: var(--chat-composer-edge-end);
+  padding-left: var(--chat-composer-edge);
 }
 .agent-pane > .chat-input > .questionnaire-card {
-  width: min(
-    calc(100% - 2 * max(var(--space-3), calc(var(--chat-inset) - var(--space-3)))),
-    calc(var(--agent-content-column-width) + 24px)
-  );
-  margin-right: auto;
-  margin-left: auto;
+  margin-right: var(--chat-composer-edge-end);
+  margin-left: var(--chat-composer-edge);
 }
 @container agent-pane (max-width: 440px) {
   .agent-body,
