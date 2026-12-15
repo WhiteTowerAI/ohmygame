@@ -166,9 +166,15 @@ describe("installing", () => {
     expect(existsSync(path.join(home, "skills/shake"))).toBe(false);
     await expect(client().run("skill_remove", { name: "ohmygame" }, { yes: true })).rejects.toMatchObject({ body: { code: "not_found" } });
 
-    // A Skill folder whose SKILL.md names none is named as that folder, as the old app's Skills were.
+    // A Skill folder whose SKILL.md names none (or has no front matter) is named as that folder and listed afterwards.
     skill(temp, "dash", "description: Dashes");
     expect((await add({ source: path.join(temp, "dash") })).text).toBe("Installed dash for every project");
+    mkdirSync(path.join(temp, "hit-feel"), { recursive: true });
+    writeFileSync(path.join(temp, "hit-feel/SKILL.md"), "# Hit feel\nShake, pause, flash.\n");
+    expect((await add({ source: path.join(temp, "hit-feel") })).text).toBe("Installed hit-feel for every project");
+    const afterNameless = await list(temp);
+    expect(afterNameless.skills.find((each) => each.name === "dash")).toMatchObject({ scope: "global", description: "Dashes" });
+    expect(afterNameless.skills.find((each) => each.name === "hit-feel")).toMatchObject({ scope: "global", description: "" });
   });
 
   test("from a zip; a Skill with a link in it is refused", async () => {
