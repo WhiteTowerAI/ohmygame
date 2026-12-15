@@ -322,8 +322,12 @@ test("canvas edit makes the canvas as the app does and changes a board, all or n
   const hero = board.nodes.find((node: { id: string }) => node.id === "hero");
   // The app's defaults, what the edit gave, and what it reads.
   expect(hero.data).toEqual({ prompt: "pixel art", model: { provider: "pics", id: "paint" }, params: { resolution: "1K", aspectRatio: "1:1" }, images: [{ type: "node", nodeId: "ref" }], promptSource: { type: "node", nodeId: "note" } });
-  // Laid out beside each other, as the app places nodes.
-  expect(board.nodes.map((node: { position: { x: number } }) => node.position.x)).toEqual([96, 656, 1216]);
+  // Auto-placed nodes flow left-to-right by dependency: roots (`note`, `ref`) stack in column 0 without overlap, and `hero` lands in column 1 to their right.
+  const byId = new Map((board.nodes as { id: string; position: { x: number; y: number } }[]).map((node) => [node.id, node.position]));
+  expect(byId.get("note")).toEqual({ x: 96, y: 96 });
+  expect(byId.get("ref")!.x).toBe(96);
+  expect(byId.get("ref")!.y).toBeGreaterThan(byId.get("note")!.y + 190);
+  expect(byId.get("hero")!.x).toBeGreaterThan(byId.get("note")!.x + 300);
   const asset = board.nodes.find((node: { id: string }) => node.id === "ref").data;
   expect(asset.mediaType).toBe("image");
   expect(file(".ohmygame/assets.json").assets[asset.assetId]).toEqual({ name: "hero.png", path: "hero.png", origin: "workspace" });
@@ -501,13 +505,13 @@ test("canvas read says what is on the canvas, for an agent to work on it", async
   seed();
   const text = (await client.run("canvas_read", {})).text;
   expect(text).toContain(`Board ${BOARD} "Untitled": 3 nodes`);
-  // Its file isn't there: the agent is told, not shown a path as if it were.
-  expect(text).toContain('- ship image "Player ship": codex-cli/codex-image: Player ship → .ohmygame/media/generated/ship.png (file missing)\n');
+  // Its file isn't there: the agent is told, not shown a path as if it were, alongside each node's coordinates.
+  expect(text).toContain('- ship image "Player ship": codex-cli/codex-image: Player ship → .ohmygame/media/generated/ship.png (file missing) @(96,96)\n');
   mkdirSync(path.join(project, ".ohmygame/media/generated"), { recursive: true });
   writeFileSync(path.join(project, ".ohmygame/media/generated/ship.png"), "png");
-  expect((await client.run("canvas_read", {})).text).toContain('- ship image "Player ship": codex-cli/codex-image: Player ship → .ohmygame/media/generated/ship.png\n');
-  expect(text).toContain('- enemy image "Enemy ship": codex-cli/codex-image: Enemy ship [last run failed: The model refused]');
-  expect(text).toContain("- note text: Enemies come down");
+  expect((await client.run("canvas_read", {})).text).toContain('- ship image "Player ship": codex-cli/codex-image: Player ship → .ohmygame/media/generated/ship.png @(96,96)\n');
+  expect(text).toContain('- enemy image "Enemy ship": codex-cli/codex-image: Enemy ship [last run failed: The model refused] @(96,96)');
+  expect(text).toContain("- note text: Enemies come down @(0,400)");
   const full = (await client.run("canvas_read", { nodes: ["enemy"] })).text;
   expect(full).toContain('"prompt":"Enemy ship"');
   await expect(client.run("canvas_read", { board: "nope" })).rejects.toMatchObject({ body: { code: "not_found" } });
@@ -583,4 +587,33 @@ test("failed canvas import leaves no orphan entries in assets.json and cleans up
   await expect(client.run("canvas_import", { files: [outside], board: "no-such-board" })).rejects.toMatchObject({ body: { code: "not_found" } });
   expect(readFileSync(path.join(project, ".ohmygame/assets.json"), "utf8")).toBe(beforeAssets);
   expect(existsSync(path.join(project, ".ohmygame/media/imported/external.png"))).toBe(false);
+});
+
+test("canvas edit auto-places multi-column DAGs and wraps standalone roots without overlap", async () => {
+  await edit([
+    { op: "add", id: "r1", type: "text", data: { text: "Doc" } },
+    { op: "add", id: "r2", type: "text", data: { text: "Style" } },
+    { op: "add", id: "r3", type: "image", title: "Hero", data: { prompt: "hero" } },
+    { op: "add", id: "r4", type: "image", title: "Standalone", data: { prompt: "solo" } },
+    { op: "add", id: "c1", type: "image", title: "Battle", data: { prompt: "battle" } },
+    { op: "add", id: "c2", type: "image", title: "Map", data: { prompt: "map" } },
+    { op: "add", id: "d1", type: "image", title: "Cards", data: { prompt: "cards" } },
+    { op: "connect", from: "r2", to: "c1" },
+    { op: "connect", from: "r3", to: "c1" },
+    { op: "connect", from: "r1", to: "c2" },
+    { op: "connect", from: "c1", to: "d1" },
+    { op: "connect", from: "c2", to: "d1" },
+  ]);
+  const nodes = (await board()).data.board!.nodes;
+  const pos = (id: string) => nodes.find((node) => node.id === id)!.position;
+  // First 3 roots stack in column 0; 4th standalone root wraps into column 1.
+  expect([pos("r1").x, pos("r2").x, pos("r3").x]).toEqual([96, 96, 96]);
+  expect(pos("r1").y).toBeLessThan(pos("r2").y);
+  expect(pos("r2").y).toBeLessThan(pos("r3").y);
+  expect(pos("r4").x).toBeGreaterThan(96);
+  // Downstream nodes move strictly right by dependency depth, stacking vertically in their column without overlap.
+  expect(pos("c1").x).toBe(pos("c2").x);
+  expect(pos("c1").x).toBeGreaterThan(pos("r3").x);
+  expect(Math.abs(pos("c1").y - pos("c2").y)).toBeGreaterThanOrEqual(320);
+  expect(pos("d1").x).toBeGreaterThan(pos("c1").x);
 });

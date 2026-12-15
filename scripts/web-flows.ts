@@ -1510,6 +1510,30 @@ try {
   await page.screenshot({ path: path.join(out, "canvas.png") });
   step("Canvas: connecting the note to the image saves the line");
 
+  // Hovering and right-clicking an edge work comfortably off-center at any zoom, including right-clicking the midpoint button.
+  const edgePoints = (await page.evaluate(`(() => {
+    const pathEl = document.querySelector(".react-flow__edge-path");
+    const len = pathEl.getTotalLength();
+    const ctm = pathEl.getScreenCTM();
+    const at = (fraction) => {
+      const pt = pathEl.getPointAtLength(len * fraction);
+      return { x: pt.x * ctm.a + pt.y * ctm.c + ctm.e, y: pt.x * ctm.b + pt.y * ctm.d + ctm.f };
+    };
+    return { mid: at(0.5), off: at(0.3) };
+  })()`)) as { mid: { x: number; y: number }; off: { x: number; y: number } };
+  await page.mouse.move(edgePoints.mid.x, edgePoints.mid.y + 12);
+  await page.locator(".canvas-edge-delete").waitFor({ state: "visible", timeout: 2000 });
+  await page.locator(".canvas-edge-delete").click({ button: "right" });
+  const disconnectItem = page.locator("[role=menuitem]:has-text('Disconnect')");
+  await disconnectItem.waitFor({ state: "visible", timeout: 2000 });
+  await page.keyboard.press("Escape");
+  await disconnectItem.waitFor({ state: "detached", timeout: 2000 });
+  await page.mouse.click(edgePoints.off.x, edgePoints.off.y - 12, { button: "right" });
+  await disconnectItem.waitFor({ state: "visible", timeout: 2000 });
+  await page.keyboard.press("Escape");
+  await disconnectItem.waitFor({ state: "detached", timeout: 2000 });
+  step("Canvas: edge hover and right-click hit comfortably off-center and on the midpoint disconnect button");
+
   await note.locator(".canvas-node-label").click();
   await page.keyboard.press("Backspace");
   await note.waitFor({ state: "detached" });

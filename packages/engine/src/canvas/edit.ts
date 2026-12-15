@@ -163,11 +163,63 @@ export function sourceIds(node: Json): string[] {
   return [...new Set(references.flatMap((reference) => (isObject(reference) && reference.type === "node" && typeof reference.nodeId === "string" ? [reference.nodeId as string] : [])))];
 }
 
-/** Where a new top-level node goes: right of the others, as the app lays them out. */
-export function nextPlace(nodes: Json[]): { x: number; y: number } {
-  const top = nodes.filter((node) => !node.parentId);
-  const right = Math.max(-464, ...top.map((node) => Number(node.position?.x) || 0));
-  return { x: right + 560, y: 96 };
+const ORIGIN_X = 96;
+const ORIGIN_Y = 96;
+const COL_STEP = 480;
+const ROW_GAP = 48;
+const COL_GAP = 48;
+const MAX_ROOT_ROWS = 3;
+
+export const nodeExtent = (node: Json, defaultHeight = 420) => ({ width: node.width ?? RESIZABLE[node.type]?.width ?? 340, height: node.height ?? RESIZABLE[node.type]?.height ?? defaultHeight });
+
+function absoluteOf(nodes: Json[], current: Json | undefined, seen = new Set<string>()): { x: number; y: number } {
+  if (!current) return { x: 0, y: 0 };
+  const x = Number(current.position?.x) || 0;
+  const y = Number(current.position?.y) || 0;
+  if (!current.parentId || seen.has(current.id)) return { x, y };
+  seen.add(current.id);
+  const parent = absoluteOf(nodes, nodes.find((candidate) => candidate.id === current.parentId), seen);
+  return { x: x + parent.x, y: y + parent.y };
+}
+
+function freeYInColumn(colX: number, idealY: number, size: { width: number; height: number }, boxes: { x: number; y: number; width: number; height: number }[]): number {
+  const columnBoxes = boxes
+    .filter((box) => colX < box.x + box.width + COL_GAP && colX + size.width + COL_GAP > box.x)
+    .sort((one, other) => one.y - other.y);
+  let y = idealY;
+  for (const box of columnBoxes) {
+    if (y + size.height + ROW_GAP <= box.y) break;
+    if (y < box.y + box.height + ROW_GAP) y = box.y + box.height + ROW_GAP;
+  }
+  return Math.round(y);
+}
+
+/**
+ * Where a new top-level node goes: right of its upstream sources (stacked cleanly in that column), or stacked into
+ * root columns of up to three when it has no sources on the board.
+ */
+export function nextPlace(nodes: Json[], options: { type?: string; sources?: string[]; width?: number; height?: number } = {}): { x: number; y: number } {
+  const size = nodeExtent({ type: options.type ?? "image", ...(options.width !== undefined ? { width: options.width } : {}), ...(options.height !== undefined ? { height: options.height } : {}) }, 320);
+  const boxes = nodes
+    .filter((node) => !node.parentId)
+    .map((node) => ({ x: Number(node.position?.x) || 0, y: Number(node.position?.y) || 0, ...nodeExtent(node, 320) }));
+
+  const sourceList = [...new Set(options.sources ?? [])]
+    .map((id) => nodes.find((candidate) => candidate.id === id))
+    .filter((candidate): candidate is Json => Boolean(candidate));
+
+  if (sourceList.length) {
+    const upstream = sourceList.map((source) => ({ ...absoluteOf(nodes, source), ...nodeExtent(source, 320) }));
+    const colX = Math.round(Math.max(...upstream.map((box) => Math.max(box.x + COL_STEP, box.x + box.width + 120))));
+    const idealY = Math.round(Math.min(...upstream.map((box) => box.y)));
+    return { x: colX, y: freeYInColumn(colX, idealY, size, boxes) };
+  }
+
+  for (let col = 0; ; col++) {
+    const colX = ORIGIN_X + col * COL_STEP;
+    const inColumn = boxes.filter((box) => Math.abs(box.x - colX) < COL_STEP / 2);
+    if (inColumn.length < MAX_ROOT_ROWS) return { x: colX, y: freeYInColumn(colX, ORIGIN_Y, size, boxes) };
+  }
 }
 
 /**
@@ -176,16 +228,14 @@ export function nextPlace(nodes: Json[]): { x: number; y: number } {
  */
 export function openSpot(nodes: Json[], point: { x: number; y: number }, type: string, taken: { x: number; y: number; width: number; height: number }[] = []): { x: number; y: number } {
   const gap = 24;
-  const size = extent({ type });
-  const boxes = [...nodes.filter((node) => !node.parentId).map((node) => ({ x: Number(node.position?.x) || 0, y: Number(node.position?.y) || 0, ...extent(node) })), ...taken];
+  const size = nodeExtent({ type });
+  const boxes = [...nodes.filter((node) => !node.parentId).map((node) => ({ x: Number(node.position?.x) || 0, y: Number(node.position?.y) || 0, ...nodeExtent(node) })), ...taken];
   const free = (x: number, y: number) => boxes.every((box) => x + size.width + gap <= box.x || box.x + box.width + gap <= x || y + size.height + gap <= box.y || box.y + box.height + gap <= y);
   const candidates: { x: number; y: number; distance: number }[] = [];
   for (let dy = -40; dy <= 40; dy++) for (let dx = -40; dx <= 40; dx++) candidates.push({ x: point.x + dx * 40, y: point.y + dy * 40, distance: Math.hypot(dx, dy) });
   const spot = candidates.sort((one, other) => one.distance - other.distance).find((candidate) => free(candidate.x, candidate.y));
   return spot ? { x: spot.x, y: spot.y } : point;
 }
-
-const extent = (node: Json) => ({ width: node.width ?? RESIZABLE[node.type]?.width ?? 340, height: node.height ?? RESIZABLE[node.type]?.height ?? 420 });
 
 /** Why the board can't be saved, or undefined. The app's own rules for what ties nodes together. */
 export function boardIssue(board: Board): string | undefined {
@@ -226,16 +276,47 @@ export async function applyEdits(board: Board, edits: Edit[], media: (file: stri
   const nodes: Json[] = structuredClone(board.nodes);
   let edges: Json[] = structuredClone(board.edges);
   const added: string[] = [];
+  const autoPlaced = new Set<string>();
+  let needsSettle = false;
   const tables = new Map<string, CanvasTable>();
   const node = (id: unknown) => {
     const found = nodes.find((candidate) => candidate.id === id);
     if (!found) throw fail(`The board has no node ${String(id)}`);
     return found;
   };
-  const absolute = (current: Json | undefined): { x: number; y: number } => {
-    if (!current) return { x: 0, y: 0 };
-    const parent = current.parentId ? absolute(nodes.find((candidate) => candidate.id === current.parentId)) : { x: 0, y: 0 };
-    return { x: current.position.x + parent.x, y: current.position.y + parent.y };
+  const absolute = (current: Json | undefined): { x: number; y: number } => absoluteOf(nodes, current);
+  /** Places top-level auto-placed nodes in topological dependency order so `add` + `connect` batches flow left-to-right. */
+  const settleAutoPlaced = () => {
+    if (!needsSettle) return;
+    needsSettle = false;
+    const pending = nodes.filter((candidate) => autoPlaced.has(candidate.id) && !candidate.parentId);
+    if (!pending.length) return;
+    const pendingIds = new Set(pending.map((candidate) => candidate.id as string));
+    const fixed = nodes.filter((candidate) => !pendingIds.has(candidate.id));
+    const ordered: Json[] = [];
+    const state = new Map<string, "visiting" | "done">();
+    const visit = (candidate: Json) => {
+      if (state.get(candidate.id)) return;
+      state.set(candidate.id, "visiting");
+      for (const source of sourceIds(candidate)) {
+        if (!pendingIds.has(source)) continue;
+        const upstream = pending.find((item) => item.id === source);
+        if (upstream) visit(upstream);
+      }
+      state.set(candidate.id, "done");
+      ordered.push(candidate);
+    };
+    for (const candidate of pending) visit(candidate);
+    const placed = [...fixed];
+    for (const candidate of ordered) {
+      candidate.position = nextPlace(placed, {
+        type: candidate.type,
+        sources: sourceIds(candidate),
+        ...(candidate.width !== undefined ? { width: candidate.width } : {}),
+        ...(candidate.height !== undefined ? { height: candidate.height } : {}),
+      });
+      placed.push(candidate);
+    }
   };
   const within = (point: { x: number; y: number }, parentId?: string | null) => {
     const origin = parentId ? absolute(node(parentId)) : { x: 0, y: 0 };
@@ -291,7 +372,7 @@ export async function applyEdits(board: Board, edits: Edit[], media: (file: stri
       const fresh: Json = {
         id,
         type: edit.type,
-        position: edit.position ?? (edit.parentId ? { x: 40, y: 60 } : nextPlace(nodes)),
+        position: edit.position ?? (edit.parentId ? { x: 40, y: 60 } : nextPlace(nodes, { type: edit.type, sources: sourceIds({ type: edit.type, data }), ...(edit.width !== undefined ? { width: edit.width } : {}), ...(edit.height !== undefined ? { height: edit.height } : {}) })),
         ...(edit.type === "group" ? RESIZABLE.group : {}),
         ...(edit.width !== undefined ? { width: edit.width } : {}),
         ...(edit.height !== undefined ? { height: edit.height } : {}),
@@ -300,6 +381,10 @@ export async function applyEdits(board: Board, edits: Edit[], media: (file: stri
         ...(edit.description ? { description: edit.description } : {}),
         data,
       };
+      if (!edit.position && !edit.parentId) {
+        autoPlaced.add(id);
+        if (sourceIds({ type: edit.type, data }).some((source) => !nodes.some((candidate) => candidate.id === source))) needsSettle = true;
+      }
       nodes.push(fresh);
       added.push(id);
     } else if (edit.op === "update") {
@@ -319,10 +404,12 @@ export async function applyEdits(board: Board, edits: Edit[], media: (file: stri
         // Into or out of a group, a node stays where it is on screen unless the edit places it.
         if (!edit.position) patch.position = within(absolute(current), edit.parentId);
       }
+      if (edit.position !== undefined || reparented) autoPlaced.delete(edit.id);
       update(edit.id, patch);
       if (reparented && edit.parentId) ensureParentsFirst(nodes);
     } else if (edit.op === "remove") {
       const current = node(edit.id);
+      autoPlaced.delete(edit.id);
       for (const reader of nodes) {
         const patch = withoutSource(reader, edit.id);
         if (patch) update(reader.id, { data: patch });
@@ -333,10 +420,11 @@ export async function applyEdits(board: Board, edits: Edit[], media: (file: stri
       nodes.splice(nodes.indexOf(nodes.find((candidate) => candidate.id === edit.id)!), 1);
     } else if (edit.op === "group") {
       if (!Array.isArray(edit.ids) || !edit.ids.length || typeof edit.name !== "string") throw fail("group takes ids and a name");
+      if ((edit.ids as string[]).some((id) => autoPlaced.has(id))) settleAutoPlaced();
       const members = (edit.ids as string[]).map(node);
       const parentId = members[0]!.parentId;
       if (members.some((member) => member.parentId !== parentId)) throw fail("Nodes in a group are all in the same group, or none, before they are grouped");
-      const corners = members.map((member) => ({ ...absolute(member), ...extent(member) }));
+      const corners = members.map((member) => ({ ...absolute(member), ...nodeExtent(member) }));
       const left = Math.min(...corners.map((corner) => corner.x)) - 40;
       const top = Math.min(...corners.map((corner) => corner.y)) - 60;
       const width = Math.max(...corners.map((corner) => corner.x + corner.width)) + 40 - left;
@@ -345,7 +433,10 @@ export async function applyEdits(board: Board, edits: Edit[], media: (file: stri
       // A group comes before what it holds, as the editor draws parents first.
       const at = Math.min(...members.map((member) => nodes.indexOf(member)));
       nodes.splice(at, 0, { id: groupId, type: "group", position: within({ x: left, y: top }, parentId), width: Math.min(4096, Math.max(100, width)), height: Math.min(4096, Math.max(100, height)), ...(parentId ? { parentId } : {}), data: { name: edit.name } });
-      for (const [index, member] of members.entries()) update(member.id, { parentId: groupId, position: { x: corners[index]!.x - left, y: corners[index]!.y - top } });
+      for (const [index, member] of members.entries()) {
+        autoPlaced.delete(member.id);
+        update(member.id, { parentId: groupId, position: { x: corners[index]!.x - left, y: corners[index]!.y - top } });
+      }
       added.push(groupId);
     } else if (edit.op === "connect" || edit.op === "disconnect") {
       const from = node(edit.from);
@@ -362,7 +453,10 @@ export async function applyEdits(board: Board, edits: Edit[], media: (file: stri
       const field = readsAs(from, to, edit.input);
       if (!field) throw fail(to.type === "plugin" ? `Name the input of plugin node ${to.id} to connect ${from.id} to` : `A ${to.type} node can't read a ${from.type === "asset" ? `${from.data.mediaType} asset` : from.type} node`);
       const patch = withSource(to, from, field);
-      if (patch) update(to.id, { data: patch });
+      if (patch) {
+        update(to.id, { data: patch });
+        if (autoPlaced.has(to.id)) needsSettle = true;
+      }
     } else if (edit.op === "table") {
       const current = node(edit.id);
       const tableId = current.data?.tableId;
@@ -397,6 +491,7 @@ export async function applyEdits(board: Board, edits: Edit[], media: (file: stri
       }
     } else throw fail(`Unknown edit ${String(edit.op)}`);
   }
+  settleAutoPlaced();
   const next = { ...board, nodes, edges };
   const issue = boardIssue(next);
   if (issue) throw fail(issue);

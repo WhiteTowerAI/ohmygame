@@ -246,13 +246,26 @@ const message = (cause: unknown) => (cause instanceof Error ? cause.message : St
  * the generation; the result says so.
  */
 async function runOnCanvas(media: GenMedia, choice: Choice, call: Record<string, unknown>, value: GenInput, context: CallContext, placing: Placing = {}): Promise<CallResult> {
-  const root = await projectRoot(context.cwd ?? process.cwd());
+  const cwd = context.cwd ?? process.cwd();
+  const root = await projectRoot(cwd);
   const params = { ...value.options, ...(value.aspectRatio ? { aspectRatio: value.aspectRatio } : {}), ...(value.resolution ? { resolution: value.resolution } : {}), ...(value.seconds ? { duration: value.seconds } : {}) };
   const settings = placing.keep ? {} : { ...(value.prompt ? { prompt: value.prompt } : {}), model: nodeModel(choice.model), ...(Object.keys(params).length ? { params } : {}) };
   let run: NodeRun | undefined;
   let note = "";
   try {
-    run = await startRun(root, { ...(value.board ? { board: value.board } : {}), ...(value.node ? { node: value.node } : {}), ...(value.title ? { title: value.title } : {}), ...(context.jobId ? { jobId: context.jobId } : {}) }, NODE_TYPE[media], settings, value.prompt ?? "");
+    run = await startRun(
+      root,
+      {
+        ...(value.board ? { board: value.board } : {}),
+        ...(value.node ? { node: value.node } : {}),
+        ...(value.title ? { title: value.title } : {}),
+        ...(context.jobId ? { jobId: context.jobId } : {}),
+        ...(!placing.keep && value.images?.length ? { images: value.images, cwd } : {}),
+      },
+      NODE_TYPE[media],
+      settings,
+      value.prompt ?? "",
+    );
   } catch (cause) {
     // Asked for a node that isn't there, or is busy: nothing is spent.
     if (value.node || value.board) throw cause;
