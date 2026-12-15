@@ -109,7 +109,7 @@ async function assertSafeToTrash(root: string, home: string, projectsFolder: str
     os.homedir(),
     home,
     path.join(home, "plugin-projects"),
-    ...(projectsFolder ? [projectsFolder.replace(/^~(?=\/|$)/, userHome)] : []),
+    ...(projectsFolder ? [projectsFolder.replace(/^~(?=$|[\\/])/, userHome)] : []),
   ];
   for (const target of protectedTargets) {
     if (!target) continue;
@@ -119,11 +119,9 @@ async function assertSafeToTrash(root: string, home: string, projectsFolder: str
     }
   }
   const rootKey = pathKey(realRoot);
-  const rootPrefix = rootKey.endsWith(path.sep) ? rootKey : `${rootKey}${path.sep}`;
   for (const other of knownRoots) {
     const otherReal = await realpath(other).catch(() => path.resolve(other));
-    const otherKey = pathKey(otherReal);
-    if (otherKey !== rootKey && otherKey.startsWith(rootPrefix)) {
+    if (pathKey(otherReal) !== rootKey && isSameOrAncestor(realRoot, otherReal)) {
       throw new EngineError("invalid_input", `Refusing to move ${realRoot} to the trash because it contains another project (${otherReal}).`);
     }
   }
@@ -721,7 +719,7 @@ export function projectModule(options: ProjectModuleOptions = {}): EngineModule 
         }),
         async run(input, context) {
           const cwd = context.cwd ?? process.cwd();
-          const given = input.folder ? path.resolve(cwd, input.folder.replace(/^~(?=\/|$)/, process.env.HOME || os.homedir())) : ((await findProject(cwd)) ?? cwd);
+          const given = input.folder ? path.resolve(cwd, input.folder.replace(/^~(?=$|[\\/])/, process.env.HOME || os.homedir())) : ((await findProject(cwd)) ?? cwd);
           // The list holds real paths; a moved-away folder can only be named as it was.
           const root = await realpath(given).catch(() => given);
           if (!(await registry.has(root))) throw new EngineError("not_found", `${root} isn't on the projects list.`, { next: "omg project list" });

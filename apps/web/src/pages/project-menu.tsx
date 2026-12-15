@@ -1,15 +1,15 @@
 // The menu every project has wherever it shows (its card, its page's title), as OhMyGame's (project-card.tsx): open
 // (on a card), rename, duplicate, open its folder (on this computer; elsewhere, copy its path), export, its icon, the
 // models it generates with, its file history, and remove it from the list. Renaming updates `title` in ohmygame.json
-// without moving the folder; removing asks first and leaves the folder, as OhMyGame's does for a project outside its
-// own folder.
+// without moving the folder; removing asks first, keeping the folder by default with an opt-in option to move it to the OS Trash.
 import { type ReactNode, useEffect, useRef, useState } from "react";
 import { navigate } from "../app.tsx";
 import { engine, isLocal, onNewEvents, type Project, projectClient, projectDisplayName } from "../engine.ts";
 import { copyText } from "../clipboard.ts";
 import { t } from "../i18n.ts";
 import { isComposing } from "../keys.ts";
-import { pathName, pathParent } from "../paths.ts";
+import { pathName, pathParent, windowsPath } from "../paths.ts";
+import { forgetProject } from "../preferences.ts";
 import { Ban, ChevronDown, ChevronUp, Copy, Download, Duplicate, FolderOpen, History, Image, Pin, Play, Plug, SettingsMinimal, Trash2 } from "../icons.ts";
 import { isProjectPinned, toggleProjectPin, usePinnedProjects } from "../project-list.tsx";
 import { FileHistoryDialog } from "./file-history.tsx";
@@ -28,14 +28,12 @@ const ICON_FILE = /\.(png|jpe?g|webp|gif)$/i;
 
 const hereAt = (project: Project) => decodeURIComponent(location.pathname) === decodeURIComponent(projectPath(project));
 
-const isWindowsPath = (root: string) => /^[A-Za-z]:[\\/]/.test(root) || /Win/.test(navigator.platform);
-
 /** Confirmation dialog for removing a project from OhMyGame, with an explicit opt-in checkbox to also move its folder to the OS Trash. */
 export function ForgetProjectDialog({ project, onClose }: { project: Project; onClose: () => void }) {
   const [trash, setTrash] = useState(false);
   const [busy, setBusy] = useState(false);
   const toast = useToast();
-  const recycleBin = isWindowsPath(project.root);
+  const recycleBin = windowsPath(project.root);
   const canTrash = !project.missing;
   const description = project.missing
     ? t("projectMenu.forgetMissingDescription", { path: project.root })
@@ -46,6 +44,7 @@ export function ForgetProjectDialog({ project, onClose }: { project: Project; on
     setBusy(true);
     try {
       await engine.run("project_forget", { folder: project.root, ...(canTrash && trash ? { trash: true } : {}) }, { yes: true });
+      forgetProject(project.name);
       if (hereAt(project)) navigate(project.plugin ? "/plugins?tab=mine" : "/");
       await refreshProjects();
       onClose();
