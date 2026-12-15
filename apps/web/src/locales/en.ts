@@ -2140,8 +2140,6 @@ export default {
       table: "Table",
       text: "Text",
     },
-    noCanvas: "No canvas yet.",
-    emptyBoard: "This board is empty.",
     upload: "Upload",
     dropFiles: "Drop files",
     importing: "Importing files",
