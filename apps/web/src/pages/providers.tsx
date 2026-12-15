@@ -552,7 +552,7 @@ function OhMyGameProviderDetail() {
       </Group>
       <Group
         title={t("settings.providerModelsTitle")}
-        bare
+        bare={own.signedIn && enabled}
         actions={
           own.signedIn ? (
             <IconButton size="sm" label={t("settings.providerRefreshModels")} disabled={refreshing} onClick={() => void refreshModels()}>
@@ -561,18 +561,24 @@ function OhMyGameProviderDetail() {
           ) : undefined
         }
       >
-        {kinds.map((kind) => (
-          <ModelList
-            key={kind}
-            kind={kind}
-            models={kind === "language" ? languageModels : media[kind]}
-            ready={own.signedIn && enabled}
-            disabled={own.signedIn && !enabled}
-            notReadyMessage={t("settings.ownModelsAfterSignIn")}
-            hiddenModels={hiddenModels}
-            onVisibility={local ? updateVisibility : undefined}
-          />
-        ))}
+        {own.signedIn && enabled ? (
+          kinds.map((kind) => (
+            <ModelList
+              key={kind}
+              kind={kind}
+              models={kind === "language" ? languageModels : media[kind]}
+              ready
+              hiddenModels={hiddenModels}
+              onVisibility={local ? updateVisibility : undefined}
+            />
+          ))
+        ) : (
+          <div className="settings-row">
+            <span className="settings-row-text">
+              <span>{own.signedIn ? t("settings.providerDisabled") : t("settings.ownModelsAfterSignIn")}</span>
+            </span>
+          </div>
+        )}
       </Group>
     </div>
   );
@@ -689,12 +695,43 @@ interface PageModel {
 /** How many of a kind's models show before Show all. */
 const FEW_MODELS = 8;
 
-/**
- * One provider's page, as OhMyGame's ConnectedProvider: its key, its models by kind with the default for each kind of
- * media, and the plugin that makes its media. `plugin` picks the provider a model service's plugin adds; `embedded`
- * is the plugin's Settings tab, without the page's head or the plugin.
- */
-export function ProviderDetail({ id, plugin, embedded = false, fallback, onChanged }: { id?: string; plugin?: string; embedded?: boolean; fallback?: ReactNode; onChanged?: () => Promise<void> }) {
+/** Compact provider card shown in a model-service plugin's Settings tab, linking straight to Settings › Providers. */
+export function ProviderCard({ plugin, fallback, onChanged }: { plugin: string; fallback?: ReactNode; onChanged?: () => Promise<void> }) {
+  const local = isLocal();
+  const [provider, setProvider] = useState<ModelProvider | null>();
+  const [failed, setFailed] = useState<string>();
+  const load = useCallback(async () => {
+    try {
+      const offered = (await engine.run("providers", {})).data as { providers: ModelProvider[] };
+      setProvider(offered.providers.find((each) => each.plugin === plugin) ?? null);
+      setFailed(undefined);
+    } catch (cause) {
+      setFailed(failure(cause));
+    }
+  }, [plugin]);
+  useEffect(() => void load(), [load]);
+  useEffect(() => onNewEvents((event) => (event.type === "providers.changed" || event.type === "plugin.changed") && void load()), [load]);
+  const toggle = async (id: string, enabled: boolean) => {
+    try {
+      await engine.run("provider_enable", { provider: id, enabled });
+      await load();
+      await onChanged?.();
+    } catch (cause) {
+      setFailed(failure(cause));
+    }
+  };
+  if (provider === undefined) return failed ? <Alert tone="danger" title={failed} /> : <Loading />;
+  if (provider === null) return fallback;
+  return (
+    <Group title={t("settings.nav.providers")}>
+      {failed ? <Alert tone="danger" title={failed} /> : null}
+      <ProviderRow provider={provider} onToggle={local ? (id, on) => void toggle(id, on) : undefined} />
+    </Group>
+  );
+}
+
+/** One provider's page: its key, Base URL, models by kind, and linked plugin. */
+function ProviderDetail({ id }: { id: string }) {
   const local = isLocal();
   const toast = useToast();
   const [confirm, confirmDialog] = useConfirm();
@@ -712,7 +749,7 @@ export function ProviderDetail({ id, plugin, embedded = false, fallback, onChang
     try {
       const [offered, listed, plugins] = await Promise.all([engine.run("providers", {}), engine.run("models", { all: true }), engine.run("plugin_list", { all: true })]);
       const offeredData = offered.data as { providers: ModelProvider[]; hiddenModels?: string[] };
-      const found = offeredData.providers.find((each) => (id ? each.id === id : each.plugin === plugin)) ?? null;
+      const found = offeredData.providers.find((each) => each.id === id) ?? null;
       setProvider(found);
       setHiddenModels(new Set(offeredData.hiddenModels ?? []));
       const owner = found?.plugin ?? found?.id;
@@ -730,16 +767,11 @@ export function ProviderDetail({ id, plugin, embedded = false, fallback, onChang
     } catch (cause) {
       setFailed(failure(cause));
     }
-  }, [id, plugin]);
+  }, [id]);
   useEffect(() => void load(), [load]);
   useEffect(() => onNewEvents((event) => (event.type === "providers.changed" || event.type === "plugin.changed") && void load()), [load]);
-  const changed = async () => {
-    await load();
-    await onChanged?.();
-  };
   if (provider === undefined) return failed ? <Alert tone="danger" title={failed} /> : <Loading />;
-  // A plugin that isn't a provider here (its name is another provider's) has its plugin page's own settings.
-  if (provider === null) return embedded ? fallback : <Empty title={t("settings.providerMissing")} action={<Button onClick={() => navigate("/settings/providers")}>{t("settings.nav.providers")}</Button>} />;
+  if (provider === null) return <Empty title={t("settings.providerMissing")} action={<Button onClick={() => navigate("/settings/providers")}>{t("settings.nav.providers")}</Button>} />;
   const name = nameOf(provider);
   const configured = provider.set || Boolean(provider.custom);
   // The provider's own key (a plugin's one key is it), then the plugin's other keys (e.g. second region or speech
@@ -763,7 +795,7 @@ export function ProviderDetail({ id, plugin, embedded = false, fallback, onChang
       const result = (await engine.run("provider_fetch_models", { provider: provider.id, refresh: true })).data as { added?: string[] };
       const count = result.added?.length ?? 0;
       toast({ title: count ? t("settings.providerNewModels", { count }) : t("settings.providerNoNewModels") });
-      await changed();
+      await load();
     } catch (cause) {
       toast({ title: t("settings.providerRefreshFailed"), description: failure(cause), tone: "danger" });
     } finally {
@@ -791,7 +823,7 @@ export function ProviderDetail({ id, plugin, embedded = false, fallback, onChang
           onClose={() => setEditingCustom(false)}
           onSaved={async () => {
             setEditingCustom(false);
-            await changed();
+            await load();
           }}
         />
       ) : null}
@@ -802,7 +834,7 @@ export function ProviderDetail({ id, plugin, embedded = false, fallback, onChang
           onClose={() => setAddingBuiltInModels(false)}
           onSaved={async () => {
             setAddingBuiltInModels(false);
-            await changed();
+            await load();
           }}
         />
       ) : null}
@@ -814,33 +846,31 @@ export function ProviderDetail({ id, plugin, embedded = false, fallback, onChang
           onClose={() => setConfiguringModel(undefined)}
           onSaved={async () => {
             setConfiguringModel(undefined);
-            await changed();
+            await load();
           }}
         />
       ) : null}
-      {embedded ? null : (
-        <header className="settings-detail-head">
-          <IconButton label={t("settings.nav.providers")} onClick={() => navigate("/settings/providers")}>
-            <ChevronLeft size="md" />
-          </IconButton>
-          <span className="settings-detail-mark">{from?.icon && !provider.pi && !provider.keyUrl ? <PluginTile slug={from.name} name={name} icon={from.icon} size="lg" /> : <SettingsMark id={provider.id} name={name} />}</span>
-          <div className="settings-detail-title">
-            <h1>{name}</h1>
-            <p className="settings-provider-details">
-              <Kinds provider={provider} />
-            </p>
+      <header className="settings-detail-head">
+        <IconButton label={t("settings.nav.providers")} onClick={() => navigate("/settings/providers")}>
+          <ChevronLeft size="md" />
+        </IconButton>
+        <span className="settings-detail-mark">{from?.icon && !provider.pi && !provider.keyUrl ? <PluginTile slug={from.name} name={name} icon={from.icon} size="lg" /> : <SettingsMark id={provider.id} name={name} />}</span>
+        <div className="settings-detail-title">
+          <h1>{name}</h1>
+          <p className="settings-provider-details">
+            <Kinds provider={provider} />
+          </p>
+        </div>
+        {(configured || hasPluginKey) && local ? (
+          <div className="settings-detail-actions">
+            <Switch
+              checked={provider.enabled}
+              label={t("settings.providerEnableName", { name })}
+              onChange={(on) => void engine.run("provider_enable", { provider: provider.id, enabled: on }).then(load, (cause) => setFailed(failure(cause)))}
+            />
           </div>
-          {(configured || hasPluginKey) && local ? (
-            <div className="settings-detail-actions">
-              <Switch
-                checked={provider.enabled}
-                label={t("settings.providerEnableName", { name })}
-                onChange={(on) => void engine.run("provider_enable", { provider: provider.id, enabled: on }).then(changed, (cause) => setFailed(failure(cause)))}
-              />
-            </div>
-          ) : null}
-        </header>
-      )}
+        ) : null}
+      </header>
       {failed ? <Alert tone="danger" title={failed} /> : null}
       <Group
         title={t("settings.providerConnection")}
@@ -859,15 +889,6 @@ export function ProviderDetail({ id, plugin, embedded = false, fallback, onChang
           ) : undefined
         }
       >
-        {embedded && (configured || hasPluginKey) && local ? (
-          <Row title={t("settings.providerEnabled")}>
-            <Switch
-              checked={provider.enabled}
-              label={t("settings.providerEnableName", { name })}
-              onChange={(on) => void engine.run("provider_enable", { provider: provider.id, enabled: on }).then(changed, (cause) => setFailed(failure(cause)))}
-            />
-          </Row>
-        ) : null}
         {provider.custom ? (
           <>
             <Row title={t("settings.providerBaseUrl")}>
@@ -881,13 +902,13 @@ export function ProviderDetail({ id, plugin, embedded = false, fallback, onChang
         {ownKey ? (
           <EditableRow
             title={t("settings.providerApiKey")}
-            description={embedded && (provider.pi || provider.keyUrl) ? t("settings.providerSharedKey", { name }) : provider.custom && !provider.set ? t("settings.providerKeyOptional") : undefined}
+            description={provider.custom && !provider.set ? t("settings.providerKeyOptional") : undefined}
             secret
             set={provider.set}
             defaultOpen={!provider.set && !provider.custom}
             editable={local}
             placeholder={t("plugins.keyPlaceholder")}
-            onSave={async (value) => (await engine.run("provider_key", { provider: provider.id, value }), await changed())}
+            onSave={async (value) => (await engine.run("provider_key", { provider: provider.id, value }), await load())}
           />
         ) : null}
         {provider.canBaseUrl ? (
@@ -899,7 +920,7 @@ export function ProviderDetail({ id, plugin, embedded = false, fallback, onChang
             placeholder={provider.defaultBaseUrl ?? "https://api.example.com/v1"}
             onSave={async (next) => {
               await engine.run("provider_url", { provider: provider.id, url: next });
-              await changed();
+              await load();
             }}
           />
         ) : null}
@@ -914,14 +935,14 @@ export function ProviderDetail({ id, plugin, embedded = false, fallback, onChang
             defaultOpen={!ownKey && pluginKeys.length === 1 && !from!.keys[key]}
             editable={local}
             placeholder={t("plugins.keyPlaceholder")}
-            onSave={async (value) => (await engine.run("plugin_config", { plugin: provider.plugin!, key, value }), await changed())}
+            onSave={async (value) => (await engine.run("plugin_config", { plugin: provider.plugin!, key, value }), await load())}
           />
         ))}
         {!ownKey && !pluginKeys.length && !provider.custom ? <Row title={t("settings.providerApiKey")} description={t("settings.providerNoKey")} /> : null}
       </Group>
       <Group
         title={t("settings.providerModelsTitle")}
-        bare
+        bare={provider.enabled && (configured || hasPluginKey)}
         actions={
           local && (provider.custom || (builtInLanguage && configured && provider.enabled)) ? (
             <>
@@ -937,28 +958,35 @@ export function ProviderDetail({ id, plugin, embedded = false, fallback, onChang
           ) : undefined
         }
       >
-        {kinds.map((kind) => (
-          <ModelList
-            key={kind}
-            kind={kind}
-            models={
-              kind === "language"
-                ? provider.custom && !language?.length
-                  ? provider.custom.models.map((model) => ({ name: `${provider.id}/${model}`, label: provider.custom?.modelConfigs?.[model]?.name }))
-                  : language
-                : media[kind]
-            }
-            ready={provider.enabled && (configured || (kind !== "language" && hasPluginKey))}
-            disabled={!provider.enabled && (configured || (kind !== "language" && hasPluginKey))}
-            hiddenModels={hiddenModels}
-            customConfigs={kind === "language" ? activeModelConfigs : undefined}
-            configurableIds={kind === "language" && builtInLanguage ? extraModelSet : undefined}
-            onVisibility={local ? updateVisibility : undefined}
-            onConfigure={kind === "language" && (customLanguage || Boolean(extraModelSet?.size)) && local ? setConfiguringModel : undefined}
-          />
-        ))}
+        {provider.enabled && (configured || hasPluginKey) ? (
+          kinds.map((kind) => (
+            <ModelList
+              key={kind}
+              kind={kind}
+              models={
+                kind === "language"
+                  ? provider.custom && !language?.length
+                    ? provider.custom.models.map((model) => ({ name: `${provider.id}/${model}`, label: provider.custom?.modelConfigs?.[model]?.name }))
+                    : language
+                  : media[kind]
+              }
+              ready={configured || (kind !== "language" && hasPluginKey)}
+              hiddenModels={hiddenModels}
+              customConfigs={kind === "language" ? activeModelConfigs : undefined}
+              configurableIds={kind === "language" && builtInLanguage ? extraModelSet : undefined}
+              onVisibility={local ? updateVisibility : undefined}
+              onConfigure={kind === "language" && (customLanguage || Boolean(extraModelSet?.size)) && local ? setConfiguringModel : undefined}
+            />
+          ))
+        ) : (
+          <div className="settings-row">
+            <span className="settings-row-text">
+              <span>{configured || hasPluginKey ? t("settings.providerDisabled") : t("settings.providerModelsAfterKey")}</span>
+            </span>
+          </div>
+        )}
       </Group>
-      {from && !embedded ? (
+      {from ? (
         <Group title={t("settings.providerPlugin")}>
           <Row
             icon={<PluginTile slug={from.name} name={pluginTitle(from)} icon={from.icon} />}
@@ -991,8 +1019,6 @@ function ModelList({
   kind,
   models,
   ready,
-  disabled,
-  notReadyMessage,
   hiddenModels,
   customConfigs,
   configurableIds,
@@ -1002,8 +1028,6 @@ function ModelList({
   kind: Kind;
   models?: PageModel[];
   ready: boolean;
-  disabled?: boolean;
-  notReadyMessage?: string;
   hiddenModels: Set<string>;
   customConfigs?: Record<string, CustomModelConfig>;
   configurableIds?: ReadonlySet<string>;
@@ -1060,16 +1084,10 @@ function ModelList({
         </div>
       ) : null}
       <div className="settings-card">
-        {disabled ? (
+        {!ready ? (
           <div className="settings-row">
             <span className="settings-row-text">
-              <span>{t("settings.providerDisabled")}</span>
-            </span>
-          </div>
-        ) : !ready ? (
-          <div className="settings-row">
-            <span className="settings-row-text">
-              <span>{notReadyMessage ?? t("settings.providerModelsAfterKey")}</span>
+              <span>{t("settings.providerModelsAfterKey")}</span>
             </span>
           </div>
         ) : !models ? (
