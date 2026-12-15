@@ -3,7 +3,7 @@
 // with the engine's account; nothing here changes the cloud.
 import { randomUUID } from "node:crypto";
 import { openAsBlob } from "node:fs";
-import { fetchWithTokenRetry, type AccountAccess } from "../account/module.ts";
+import { fetchWithTokenRetry, withAbort, type AccountAccess } from "../account/module.ts";
 import type { Config } from "../core/config.ts";
 import { EngineError } from "../core/errors.ts";
 import { netFetch } from "../core/network.ts";
@@ -70,16 +70,27 @@ export interface CommunityGame {
 }
 
 const UPLOAD_TIMEOUT_MS = 10 * 60_000;
+/** How long `GET /v1/community/games` results stay cached in memory per cloud + account. */
+const COMMUNITY_CACHE_TTL_MS = 5 * 60_000;
 
 export class Cloud {
   readonly #config: Config;
   readonly #account: AccountAccess;
   readonly #fetch: typeof fetch;
+  #communityCache?: { at: number; for: string; limit: number | undefined; games: CommunityGame[] };
+  #communityCacheVersion = 0;
+  readonly #communityInFlight = new Map<string, Promise<CommunityGame[]>>();
 
   constructor(config: Config, account: AccountAccess, fetcher: typeof fetch = netFetch) {
     this.#config = config;
     this.#account = account;
     this.#fetch = fetcher;
+  }
+
+  /** Drops cached community game lists (called after mutating publish/like/comment requests). */
+  clearCommunityCache(): void {
+    this.#communityCache = undefined;
+    this.#communityCacheVersion += 1;
   }
 
   /** The cloud's address; throws when there is none. */
@@ -90,8 +101,43 @@ export class Cloud {
   }
 
   /** The community's games, newest listed first (all of them without a limit), with their counts; anyone may look. */
-  community(limit: number | undefined, signal?: AbortSignal): Promise<CommunityGame[]> {
-    return this.#request(`/v1/community/games?metrics=true${limit ? `&limit=${limit}` : ""}`, { signal, anonymous: true });
+  async community(limit: number | undefined, signal?: AbortSignal, options: { fresh?: boolean } = {}): Promise<CommunityGame[]> {
+    const scope = `${this.url()}\0${this.#account.user()?.id ?? ""}`;
+    const cached = this.#communityCache;
+    if (!options.fresh && cached && cached.for === scope && Date.now() - cached.at < COMMUNITY_CACHE_TTL_MS) {
+      const hasAll = cached.limit === undefined || cached.games.length < cached.limit;
+      if (hasAll || (limit !== undefined && cached.limit !== undefined && cached.limit >= limit)) {
+        return limit === undefined ? [...cached.games] : cached.games.slice(0, limit);
+      }
+    }
+    const flightKey = `${scope}\0${limit ?? "all"}`;
+    let pending = options.fresh ? undefined : this.#communityInFlight.get(flightKey);
+    if (!pending) {
+      const version = this.#communityCacheVersion;
+      const started = this.#request<CommunityGame[]>(`/v1/community/games?metrics=true${limit ? `&limit=${limit}` : ""}`, { anonymous: true }).then((result) => {
+        const list = Array.isArray(result) ? result : [];
+        if (this.#communityCacheVersion === version) {
+          const current = this.#communityCache;
+          const currentFresh = Boolean(current && current.for === scope && Date.now() - current.at < COMMUNITY_CACHE_TTL_MS);
+          const currentCoversMore =
+            currentFresh &&
+            !options.fresh &&
+            current &&
+            limit !== undefined &&
+            (current.limit === undefined || (current.limit !== undefined && current.limit > limit));
+          if (!currentCoversMore) {
+            this.#communityCache = { at: Date.now(), for: scope, limit, games: list };
+          }
+        }
+        return list;
+      }).finally(() => {
+        if (this.#communityInFlight.get(flightKey) === started) this.#communityInFlight.delete(flightKey);
+      });
+      this.#communityInFlight.set(flightKey, started);
+      pending = started;
+    }
+    const games = await withAbort(pending, signal);
+    return [...games];
   }
 
   /** A maker's listed games. */
@@ -104,13 +150,16 @@ export class Cloud {
     return this.#request(`/v1/community/games/${encodeURIComponent(gameId)}/comments${cursor ? `?${new URLSearchParams({ cursor })}` : ""}`, { signal, anonymous: true });
   }
 
-  addComment(gameId: string, body: string, signal?: AbortSignal): Promise<{ comment: CloudComment; commentCount: number }> {
-    return this.#request(`/v1/community/games/${encodeURIComponent(gameId)}/comments`, { method: "POST", json: { body }, signal });
+  async addComment(gameId: string, body: string, signal?: AbortSignal): Promise<{ comment: CloudComment; commentCount: number }> {
+    const result = await this.#request<{ comment: CloudComment; commentCount: number }>(`/v1/community/games/${encodeURIComponent(gameId)}/comments`, { method: "POST", json: { body }, signal });
+    this.clearCommunityCache();
+    return result;
   }
 
   /** The account's own comment; anyone else's answers 404, as a missing one does. */
   async deleteComment(id: string, signal?: AbortSignal): Promise<void> {
     await this.#request(`/v1/community/comments/${encodeURIComponent(id)}`, { method: "DELETE", signal });
+    this.clearCommunityCache();
   }
 
   /** One listed game, as the community has it. */
@@ -119,8 +168,10 @@ export class Cloud {
   }
 
   /** Likes a listed game, or takes the like back, as the account signed in; its counts after. */
-  like(id: string, liked: boolean, signal?: AbortSignal): Promise<{ viewCount: number; likeCount: number; liked?: boolean }> {
-    return this.#request(`/v1/community/games/${encodeURIComponent(id)}/like`, { method: "PUT", json: { liked }, signal });
+  async like(id: string, liked: boolean, signal?: AbortSignal): Promise<{ viewCount: number; likeCount: number; liked?: boolean }> {
+    const result = await this.#request<{ viewCount: number; likeCount: number; liked?: boolean }>(`/v1/community/games/${encodeURIComponent(id)}/like`, { method: "PUT", json: { liked }, signal });
+    this.clearCommunityCache();
+    return result;
   }
 
   /** Throws unless both the cloud and a sign-in are there, before anything is built. */
@@ -148,18 +199,24 @@ export class Cloud {
     return { author: profile?.author ?? { id: this.ready().user.id, displayName: "" }, games: profile?.games ?? [], totalLikes: profile?.totalLikes ?? 0 };
   }
 
-  createGame(title: string, description: string, signal?: AbortSignal): Promise<CloudGame> {
-    return this.#request("/v1/games", { method: "POST", json: { title, description }, idempotencyKey: `game-${randomUUID()}`, signal });
+  async createGame(title: string, description: string, signal?: AbortSignal): Promise<CloudGame> {
+    const result = await this.#request<CloudGame>("/v1/games", { method: "POST", json: { title, description }, idempotencyKey: `game-${randomUUID()}`, signal });
+    this.clearCommunityCache();
+    return result;
   }
 
   /** Both together: the cloud takes a description left out as none. */
-  updateGame(id: string, about: { title: string; description: string }, signal?: AbortSignal): Promise<CloudGame> {
-    return this.#request(`/v1/games/${encodeURIComponent(id)}`, { method: "PUT", json: about, signal });
+  async updateGame(id: string, about: { title: string; description: string }, signal?: AbortSignal): Promise<CloudGame> {
+    const result = await this.#request<CloudGame>(`/v1/games/${encodeURIComponent(id)}`, { method: "PUT", json: about, signal });
+    this.clearCommunityCache();
+    return result;
   }
 
   /** A new name for the game's page; the one it had keeps leading to it until the next. */
-  setName(id: string, name: string, signal?: AbortSignal): Promise<CloudGame> {
-    return this.#request(`/v1/games/${encodeURIComponent(id)}/name`, { method: "PUT", json: { name }, signal });
+  async setName(id: string, name: string, signal?: AbortSignal): Promise<CloudGame> {
+    const result = await this.#request<CloudGame>(`/v1/games/${encodeURIComponent(id)}/name`, { method: "PUT", json: { name }, signal });
+    this.clearCommunityCache();
+    return result;
   }
 
   /** Whether `name` could be the game's: free, or held by this game already. */
@@ -168,9 +225,9 @@ export class Cloud {
   }
 
   /** Uploads a zip as the game's new version; the same zip again is answered with the same deployment. */
-  deploy(gameId: string, zip: { file: string; bytes: number; sha256: string }, signal?: AbortSignal): Promise<{ game: CloudGame; deployment: CloudDeployment }> {
+  async deploy(gameId: string, zip: { file: string; bytes: number; sha256: string }, signal?: AbortSignal): Promise<{ game: CloudGame; deployment: CloudDeployment }> {
     const metadata = JSON.stringify({ artifactSha256: zip.sha256, artifactBytes: zip.bytes });
-    return this.#request<{ game: CloudGame; deployment: CloudDeployment }>(`/v1/games/${encodeURIComponent(gameId)}/deployments`, {
+    const result = await this.#request<{ game: CloudGame; deployment: CloudDeployment }>(`/v1/games/${encodeURIComponent(gameId)}/deployments`, {
       method: "POST",
       body: async () => {
         const form = new FormData();
@@ -182,14 +239,18 @@ export class Cloud {
       signal,
       timeoutMs: UPLOAD_TIMEOUT_MS,
     });
+    this.clearCommunityCache();
+    return result;
   }
 
   async setListing(id: string, status: "listed" | "unlisted", signal?: AbortSignal): Promise<void> {
     await this.#request(`/v1/games/${encodeURIComponent(id)}/listing`, { method: "PUT", json: { status }, signal });
+    this.clearCommunityCache();
   }
 
   async deleteGame(id: string, signal?: AbortSignal): Promise<void> {
     await this.#request(`/v1/games/${encodeURIComponent(id)}`, { method: "DELETE", signal });
+    this.clearCommunityCache();
   }
 
   /** `anonymous`: the cloud answers without a sign-in, so one is sent only when there is one. */
