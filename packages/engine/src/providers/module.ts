@@ -522,6 +522,7 @@ export function providersModule(): EngineModule {
           const provider: CustomProvider = { id, name: input.name.trim(), url, api, models: uniqueModels, ...(modelConfigs ? { modelConfigs } : {}) };
           saveState({ ...state, custom: [...custom.filter((each) => each.id !== id), provider] }, same && isImageApi(api) && !isImageApi(same.api) ? [id] : []);
           if (input.key?.trim()) keys.set(id, input.key.trim());
+          else if (same && !sameOrigin(same.url, url)) keys.set(id, "");
           else keys.changed(id);
           publish("providers.changed", { provider: id });
           images();

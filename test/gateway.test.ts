@@ -13,7 +13,7 @@ import { Gateway, gatewayEntries, OHMYGAME_MEDIA_FILE, ownModels, parseRetryAfte
 import { syncOhMyGameMedia } from "../packages/engine/src/generate/ohmygame.ts";
 import { OHMYGAME_PROVIDER, piProvider } from "../packages/engine/src/providers/custom.ts";
 import { piHasKey } from "../packages/engine/src/providers/module.ts";
-import { fakeCloud, FAKE_USER, RELAY_MODELS, type FakeCloud } from "./fakes.ts";
+import { fakeCloud, FAKE_USER, linkIfAllowed, RELAY_MODELS, type FakeCloud } from "./fakes.ts";
 
 let home: string;
 let engine: RunningEngine;
@@ -587,12 +587,24 @@ describe("gateway races, caching, quotas, errors, and LAN locality", () => {
     const made = await inGame.run("gen_3d", { images: ["ship.png"] }, { yes: true });
     expect(injected429).toBe(true);
     expect(made.text).toContain("Made it with Rodin Gen 2.5 Medium");
+
+    // Reference resolution handles symlinked project cwd and blocks symlink escapes outside the project.
+    const linkedRoot = path.join(home, "game-retry-link");
+    if (linkIfAllowed(root, linkedRoot)) {
+      const viaLink = new EngineClient({ url: engine.url, token: engine.token, cwd: linkedRoot });
+      expect((await viaLink.run("gen_3d", { images: ["ship.png"] }, { yes: true })).text).toContain("Made it with Rodin Gen 2.5 Medium");
+    }
+    const outsidePng = path.join(home, "outside.png");
+    writeFileSync(outsidePng, PNG);
+    if (linkIfAllowed(outsidePng, path.join(root, "escape.png"))) {
+      await expect(inGame.run("gen_3d", { images: ["escape.png"] }, { yes: true })).rejects.toMatchObject({ body: { code: "invalid_input" } });
+    }
   }, 30_000);
 
-  test("syncOhMyGameMedia preserves existing entries on transient errors and removes them on auth_required", async () => {
+  test("syncOhMyGameMedia and syncPi preserve entries on transient errors and clear them on 401/403", async () => {
     const config = new Config(home);
     const account = makeAccount(FAKE_USER.id);
-    let failMode: "none" | "503" | "401" = "none";
+    let failMode: "none" | "503" | "401" | "403" = "none";
     const flakyFetch: typeof fetch = async (input, init) => {
       const target = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
       if (failMode !== "none" && (target.includes("/relay/v1/models") || target.endsWith("/v1/cloud/catalog") || target.endsWith("/v1/me/quotas"))) {
@@ -602,22 +614,46 @@ describe("gateway races, caching, quotas, errors, and LAN locality", () => {
     };
     const gateway = new Gateway({ home, config, account, token: "engine-tok", fetch: flakyFetch });
     const catalog = new EntryCatalog("0.0.0-test");
+    const piUrl = "http://127.0.0.1:4321";
 
     expect(await syncOhMyGameMedia(catalog, gateway)).toEqual(["ohmygame_image", "ohmygame_3d"]);
+    expect(await gateway.syncPi(home, piUrl)).toBe(true);
+    expect(existsSync(path.join(home, "relay-models.json"))).toBe(true);
+    expect(piProvider(home, OHMYGAME_PROVIDER)).toBeDefined();
 
-    // Transient 503 after cache invalidation preserves both entries.
+    // Transient 503 after cache invalidation preserves media entries and Pi models (syncPi reports no change).
     failMode = "503";
     gateway.clearModels();
     expect(await syncOhMyGameMedia(catalog, gateway)).toEqual(["ohmygame_image", "ohmygame_3d"]);
     expect(catalog.get("ohmygame_image")).toBeDefined();
     expect(catalog.get("ohmygame_3d")).toBeDefined();
+    expect(await gateway.syncPi(home, piUrl)).toBe(false);
+    expect(piProvider(home, OHMYGAME_PROVIDER)).toBeDefined();
 
-    // auth_required removes them.
+    // Non-retryable 403 (subscription/entitlement refusal) clears media entries, Pi provider, and cached relay models.
+    failMode = "403";
+    gateway.clearModels();
+    expect(await syncOhMyGameMedia(catalog, gateway)).toEqual([]);
+    expect(catalog.get("ohmygame_image")).toBeUndefined();
+    expect(catalog.get("ohmygame_3d")).toBeUndefined();
+    expect(await gateway.syncPi(home, piUrl)).toBe(true);
+    expect(piProvider(home, OHMYGAME_PROVIDER)).toBeUndefined();
+    expect(existsSync(path.join(home, "relay-models.json"))).toBe(false);
+
+    // Restore, then verify 401 auth_required also clears both.
+    failMode = "none";
+    gateway.clearModels();
+    expect(await syncOhMyGameMedia(catalog, gateway)).toEqual(["ohmygame_image", "ohmygame_3d"]);
+    expect(await gateway.syncPi(home, piUrl)).toBe(true);
+
     failMode = "401";
     gateway.clearModels();
     expect(await syncOhMyGameMedia(catalog, gateway)).toEqual([]);
     expect(catalog.get("ohmygame_image")).toBeUndefined();
     expect(catalog.get("ohmygame_3d")).toBeUndefined();
+    expect(await gateway.syncPi(home, piUrl)).toBe(true);
+    expect(piProvider(home, OHMYGAME_PROVIDER)).toBeUndefined();
+    expect(existsSync(path.join(home, "relay-models.json"))).toBe(false);
   });
 
   test("initial subscription read syncs models when active subscription disagrees with empty local snapshot", async () => {

@@ -233,9 +233,13 @@ async function finish(result: CallResult, value: GenInput, context: CallContext)
   if (!value.saveAs) return { ...result, ...(made ? { file: made } : {}) };
   const cwd = context.cwd ?? process.cwd();
   if (!made) return { ...result, text: `${result.text}\nThe model named no file, so nothing was copied to ${value.saveAs}.` };
-  const { file: copy, base } = await copyInto(made, value.saveAs, cwd, await projectRoot(cwd));
-  const note = path.extname(copy) !== path.extname(path.resolve(base, value.saveAs)) ? ` (the file is ${path.extname(made)})` : "";
-  return { ...result, text: `${result.text}\nCopied to ${relativePath(base, copy)}${note}.`, files: [...(result.files ?? []), copy], file: made };
+  try {
+    const { file: copy, base } = await copyInto(made, value.saveAs, cwd, await projectRoot(cwd));
+    const note = path.extname(copy) !== path.extname(path.resolve(base, value.saveAs)) ? ` (the file is ${path.extname(made)})` : "";
+    return { ...result, text: `${result.text}\nCopied to ${relativePath(base, copy)}${note}.`, files: [...(result.files ?? []), copy], file: made };
+  } catch (cause) {
+    return { ...result, text: `${result.text}\nCould not copy to ${value.saveAs}: ${message(cause)}`, file: made };
+  }
 }
 
 const message = (cause: unknown) => (cause instanceof Error ? cause.message : String(cause));
@@ -459,6 +463,12 @@ export function generateModule(options: GenerateOptions = {}): EngineModule {
       const choice = await chooseFor(media, value.model, cwd);
       const call = entryInput(choice, value);
       catalog.validate(choice.entry, call);
+      if (value.saveAs) {
+        const here = cwd ?? process.cwd();
+        const root = await projectRoot(here);
+        const base = await canonicalCwd(here);
+        await assertProjectOutput(root, path.resolve(base, value.saveAs), "--save-as");
+      }
       return { choice, call };
     };
     catalog.register(
