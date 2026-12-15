@@ -50,12 +50,15 @@ export function DiffHunks({ hunks }: { hunks: DiffLine[][] }) {
   );
 }
 
-/** Lines (or sizes for binary/large files) added and removed; either side can be omitted (e.g. +N on an added file). */
+/** Lines (or sizes for binary/large files) added and removed. A side that is omitted or zero isn't shown, so +12 stands for +12 −0. */
 export function ChangeCounts({ added, removed }: { added?: number | string; removed?: number | string }) {
+  const showAdded = added !== undefined && added !== 0;
+  const showRemoved = removed !== undefined && removed !== 0;
+  if (!showAdded && !showRemoved) return null;
   return (
     <span className="change-counts">
-      {added !== undefined ? <span className={`change-count-added${added === 0 ? " is-zero" : ""}`}>+{added}</span> : null}
-      {removed !== undefined ? <span className={`change-count-removed${removed === 0 ? " is-zero" : ""}`}>−{removed}</span> : null}
+      {showAdded ? <span className="change-count-added">+{added}</span> : null}
+      {showRemoved ? <span className="change-count-removed">−{removed}</span> : null}
     </span>
   );
 }

@@ -625,7 +625,7 @@ function TurnChanges({ item, root, busy, onUndo, onDiff, onOpenFile }: { item: C
     <div className="turn-changes">
       <button className="turn-changes-summary turn-changes-toggle" type="button" aria-expanded={open} onClick={() => setOpen(!open)}>
         <span>{one("files", item.count)}</span>
-        {item.added !== undefined && (item.added || item.removed) ? <ChangeCounts added={item.added} removed={item.removed ?? 0} /> : null}
+        <ChangeCounts added={item.added} removed={item.removed} />
         {item.undone ? <span className="turn-changes-badge">{item.kept ? t("chat.changes.partlyUndone") : t("chat.changes.undone")}</span> : null}
         <ChevronRight className={`turn-change-chevron${open ? " is-open" : ""}`} size="sm" aria-hidden="true" />
       </button>
@@ -776,11 +776,7 @@ function ChangedFile({ item, checkpoint, root, file, load, onOpenFile }: { item:
     if (change === "renamed") {
       return <span className="turn-change-kind">{bytes?.after !== undefined ? sizeOf(bytes.after) : t("chat.changes.kind.renamed")}</span>;
     }
-    if (!isBinary && !isLarge && added !== undefined && removed !== undefined) {
-      if (change === "added") return <ChangeCounts added={added} />;
-      if (change === "removed") return <ChangeCounts removed={removed} />;
-      return <ChangeCounts added={added} removed={removed} />;
-    }
+    if (!isBinary && !isLarge && (added || removed)) return <ChangeCounts added={added} removed={removed} />;
     if ((isBinary || isLarge) && bytes) {
       if (change === "added" && bytes.after !== undefined) return <ChangeCounts added={sizeOf(bytes.after)} />;
       if (change === "removed" && bytes.before !== undefined) return <ChangeCounts removed={sizeOf(bytes.before)} />;

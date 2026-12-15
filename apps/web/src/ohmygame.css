@@ -6830,7 +6830,6 @@ button {
 }
 .change-count-added { color: var(--diff-added); }
 .change-count-removed { color: var(--diff-removed); }
-.change-counts .is-zero { color: var(--color-text-tertiary); }
 .turn-change-chevron { flex: 0 0 auto; color: var(--color-text-tertiary); transition: transform 140ms var(--ease-out); }
 .turn-change-chevron.is-open { transform: rotate(90deg); }
 .turn-changes {

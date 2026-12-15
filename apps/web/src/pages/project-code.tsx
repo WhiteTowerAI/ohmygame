@@ -216,7 +216,7 @@ export function CodePanel({
                     {item.change === "added" ? "A" : item.change === "removed" ? "D" : "M"}
                   </span>
                   <span className="git-change-path" title={item.path}>{item.path}</span>
-                  {item.added === undefined ? <span className="git-change-unknown">—</span> : <ChangeCounts added={item.added} removed={item.removed ?? 0} />}
+                  {item.added === undefined ? <span className="git-change-unknown">—</span> : <ChangeCounts added={item.added} removed={item.removed} />}
                 </button>
               ))
             ) : (
