@@ -156,13 +156,21 @@ fn relaunch_desktop(_app: AppHandle, webview: tauri::Webview) -> Result<(), Stri
     Err("Desktop relaunch is only used on macOS.".to_owned())
 }
 
+/// Whether `command` is a plain single command safe to run in a terminal (no chaining, quoting, or redirects).
+/// Windows permits `\` for absolute CLI paths (`C:\Users\...\claude.cmd`), while macOS rejects `\` because
+/// AppleScript interpolates inside double quotes.
+fn is_plain_terminal_command(command: &str, windows: bool) -> bool {
+    let trimmed = command.trim();
+    let allowed = if windows { " -._/:@=\\" } else { " -._/:@=" };
+    !trimmed.is_empty() && command.len() <= 200 && command.chars().all(|each| each.is_ascii_alphanumeric() || allowed.contains(each))
+}
+
 /// A terminal window running `command`, such as an agent's sign-in (`claude auth login`), for the person to finish there.
-/// Only a plain command: words of letters, digits and `-._/:@=`, so nothing is chained or quoted. macOS and Windows.
+/// Only a plain command: words of letters, digits and `-._/:@=` (plus `\` on Windows), so nothing is chained or quoted. macOS and Windows.
 #[tauri::command]
 fn open_terminal(webview: tauri::Webview, command: String) -> Result<(), String> {
     require_page(&webview)?;
-    let plain = !command.trim().is_empty() && command.len() <= 200 && command.chars().all(|each| each.is_ascii_alphanumeric() || " -._/:@=".contains(each));
-    if !plain {
+    if !is_plain_terminal_command(&command, cfg!(windows)) {
         return Err("Only a plain command opens in a terminal.".to_owned());
     }
     let started = if cfg!(target_os = "macos") {
@@ -773,7 +781,22 @@ fn show(app: &AppHandle) {
     if SHOWING_MAIN.compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire).is_err() {
         return;
     }
-    let app = app.clone();
+    spawn_main(app.clone());
+}
+
+/// Retries engine startup from the startup error page: holds `SHOWING_MAIN` across the error window's
+/// destruction so `ExitRequested` keeps the app alive until the replacement `MAIN` window opens.
+fn retry_main(app: &AppHandle) {
+    if SHOWING_MAIN.compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire).is_err() {
+        return;
+    }
+    if let Some(window) = app.get_webview_window(MAIN) {
+        let _ = window.destroy();
+    }
+    spawn_main(app.clone());
+}
+
+fn spawn_main(app: AppHandle) {
     // Starting the engine can take a moment: not on the main thread.
     std::thread::spawn(move || {
         let guard = ClearFlag(&SHOWING_MAIN);
@@ -875,11 +898,8 @@ fn page_window<'a>(app: &'a AppHandle, label: &str, url: WebviewUrl, engine: Opt
     let builder = new_window(app, label, url)
         .disable_drag_drop_handler()
         .on_navigation(move |url| {
-            if url.scheme() == "retry" {
-                if let Some(window) = retry.get_webview_window(MAIN) {
-                    let _ = window.destroy();
-                }
-                show(&retry);
+            if url.scheme() == "retry" && navigation_engine.is_none() {
+                retry_main(&retry);
                 return false;
             }
             // Every frame's navigations come here, not only the window's: the main frame stays locked to the engine's
@@ -921,12 +941,22 @@ fn page_window<'a>(app: &'a AppHandle, label: &str, url: WebviewUrl, engine: Opt
         .on_new_window(move |url, features| match &engine {
             Some(engine) if same_origin(&url, engine) => {
                 let label = format!("page-{}", WINDOWS.fetch_add(1, Ordering::Relaxed));
-                match page_window(&opener, &label, WebviewUrl::External(url.clone()), Some(engine.clone()))
+                // Made blank: WebKit and WebView2 load the address into it themselves (WebView2 refuses one already loading).
+                let blank = Url::parse("about:blank").expect("about:blank is an address");
+                match page_window(&opener, &label, WebviewUrl::External(blank), Some(engine.clone()))
                     .window_features(features)
                     .title("OhMyGame")
                     .build()
                 {
-                    Ok(window) => NewWindowResponse::Create { window },
+                    Ok(window) => {
+                        let tracked = window.clone();
+                        window.on_window_event(move |event| {
+                            if matches!(event, WindowEvent::Destroyed) {
+                                update_webview_badge(tracked.app_handle(), tracked.label(), None);
+                            }
+                        });
+                        NewWindowResponse::Create { window }
+                    }
                     Err(_) => NewWindowResponse::Deny,
                 }
             }
@@ -1435,6 +1465,12 @@ fn main() {
         .build(context)
         .expect("the desktop shell could not start");
     app.run(|_app, event| {
+        if let tauri::RunEvent::ExitRequested { ref api, code, .. } = event {
+            if code.is_none() && SHOWING_MAIN.load(Ordering::Acquire) {
+                api.prevent_exit();
+                return;
+            }
+        }
         #[cfg(target_os = "macos")]
         if let tauri::RunEvent::Reopen { .. } = event {
             show(_app);
@@ -1534,5 +1570,17 @@ mod tests {
             assert!(TEST_FLAG.load(Ordering::Acquire));
         }
         assert!(!TEST_FLAG.load(Ordering::Acquire));
+    }
+
+    #[test]
+    fn plain_terminal_command_allows_windows_backslashes_and_blocks_shell_metacharacters() {
+        assert!(is_plain_terminal_command("claude auth login", false));
+        assert!(is_plain_terminal_command("/usr/local/bin/claude auth login", false));
+        assert!(!is_plain_terminal_command(r"C:\Users\dev\claude.cmd auth login", false));
+        assert!(is_plain_terminal_command(r"C:\Users\dev\claude.cmd auth login", true));
+        for unsafe_cmd in ["", "   ", "claude && rm -rf /", "claude; whoami", "claude | cat", r#"claude "hi""#, "claude & calc"] {
+            assert!(!is_plain_terminal_command(unsafe_cmd, false), "should reject on macOS: {unsafe_cmd}");
+            assert!(!is_plain_terminal_command(unsafe_cmd, true), "should reject on Windows: {unsafe_cmd}");
+        }
     }
 }
