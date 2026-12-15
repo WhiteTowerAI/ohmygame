@@ -472,7 +472,7 @@ export function chatModule(options: ChatOptions): EngineModule {
         command: ["chat", "agents"],
         agents: false,
         summary: "List the coding agents chats can use: installed or not, their versions, and which one new chats use",
-        description: "New chats use the chat.agent setting's agent while it is installed (`omg config set chat.agent codex`), else the first one installed. One not installed comes with its official install command.",
+        description: "New chats without --agent use the first one installed and signed in; OhMyGame (Pi) comes last. One not installed comes with its official install command.",
         risk: "read",
         scope: "global",
         input: Type.Object({}),
@@ -504,7 +504,7 @@ export function chatModule(options: ChatOptions): EngineModule {
           const text = agents
             .map((agent) => `${agent.name.padEnd(width)}  ${agent.title}${agent.installed ? `${agent.version ? `  ${agent.version}` : ""}${agent.default ? "  (new chats)" : ""}${needed(agent)}` : `  not installed${agent.install ? `: ${agent.install.command}` : ""}`}`)
             .join("\n");
-          return { text: text || "No agents.", data: { agents, setting: context.config.get("chat.agent").value ?? null } };
+          return { text: text || "No agents.", data: { agents } };
         },
       }),
       defineEntry({

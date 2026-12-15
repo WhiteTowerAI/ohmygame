@@ -20,7 +20,6 @@ interface AgentRow {
   name: string;
   title: string;
   installed: boolean;
-  default: boolean;
   hidden: boolean;
   needs?: "signIn" | "key";
 }
@@ -89,19 +88,6 @@ export function Onboarding({ replaying = false, onFinish, onClose }: { replaying
     hasOwnSubscription ||
     installedAgents.some((each) => each.needs !== "signIn") ||
     languageProviders.some((each) => each.set);
-
-  const selectAgent = async (name: string) => {
-    setSaving(`agent:${name}`);
-    setError(undefined);
-    try {
-      await engine.run("config_set", { key: "chat.agent", value: name });
-      loadConnect();
-    } catch (cause) {
-      setError(failure(cause));
-    } finally {
-      setSaving(undefined);
-    }
-  };
 
   const saveKey = async (event: FormEvent, providerId: string) => {
     event.preventDefault();
@@ -314,16 +300,7 @@ export function Onboarding({ replaying = false, onFinish, onClose }: { replaying
                           >
                             {t("sidebar.signIn")}
                           </Button>
-                        ) : agent.default ? (
-                          <span className="onboarding-ready-tag">
-                            <Check size="xs" />
-                            {t("onboarding.selected")}
-                          </span>
-                        ) : (
-                          <Button size="sm" variant="secondary" disabled={saving === `agent:${agent.name}`} onClick={() => void selectAgent(agent.name)}>
-                            {saving === `agent:${agent.name}` ? <Spinner size="xs" /> : t("onboarding.useAgent")}
-                          </Button>
-                        )}
+                        ) : null}
                       </div>
                     ))}
                   </div>

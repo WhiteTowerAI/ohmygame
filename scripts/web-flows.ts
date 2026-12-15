@@ -748,6 +748,11 @@ try {
     await page.press(field, "Enter");
     await page.waitForSelector("text=Model: fake-smart");
     await page.waitForSelector(".timeline-event:has-text('Now with OpenCode')");
+    // A new project's first chat starts on the model chosen last, of whichever agent.
+    await page.click(".project-rail .sidebar-app-new");
+    await page.waitForSelector(".new-game-dialog .model-selector-name:has-text('Fake Smart')");
+    await page.keyboard.press("Escape");
+    await page.locator(".new-game-dialog").waitFor({ state: "detached" });
     for (const scheme of ["dark", "light"] as const) {
       await page.emulateMedia({ colorScheme: scheme });
       await page.waitForTimeout(300);
@@ -2546,7 +2551,7 @@ try {
     const before = page.url();
     // A project of its own, so the chats later steps use stay as they are; its chat is Claude Code's.
     omg(["new", "signed-out", "--kind", "web"]);
-    omg(["config", "set", "chat.agent", "claude", "--yes"]);
+    omg(["chat", "start", "--agent", "claude"], path.join(work, "signed-out"));
     await page.goto(new URL("/p/signed-out", page.url()).href);
     const box = page.locator(".dock-area-left textarea[aria-label=Message]");
     const sendButton = page.locator(".dock-area-left .send-button");
@@ -2580,7 +2585,6 @@ try {
     await page.waitForSelector(".chat-agent-setup", { state: "detached" });
     if ((await box.inputValue()) !== "hello again" || !(await sendButton.isEnabled())) throw new Error("After signing in the box lost its words or can't send");
     await box.fill("");
-    omg(["config", "unset", "chat.agent", "--yes"]);
     await page.goto(before);
     omg(["project", "forget", path.join(work, "signed-out")]);
     step("An agent that can't answer yet: signed-out Claude Code says what to do above the box, which keeps the words and sends once signed in (light, dark, phone)");
@@ -2913,9 +2917,9 @@ try {
   await page.click(`.plugin-try-project:has-text('${hereTitle}')`);
   await page.locator(".composer-context:has-text('Make a Skill')").waitFor();
   await page.locator("textarea[aria-label=Message][placeholder='What should the Skill teach the agent?']").waitFor();
-  // A new chat starts on its agent's model chosen last, named before its menu opens.
-  const remembered = String(await page.evaluate(`(() => { const last = JSON.parse(localStorage.getItem("ohmygame:model-recents") ?? "[]").find((entry) => entry.agent === "fake"); const list = JSON.parse(localStorage.getItem("ohmygame:agent-models") ?? "{}")[last?.agent] ?? []; return list.find((model) => model.id === last?.id)?.title ?? ""; })()`));
-  if (!remembered || !(await page.locator(".model-selector-name").innerText()).includes(remembered)) throw new Error(`A new chat didn't start on the agent's model chosen last (${remembered})`);
+  // A new chat starts on the model chosen last, named before its menu opens.
+  const remembered = String(await page.evaluate(`(() => { const last = JSON.parse(localStorage.getItem("ohmygame:model-recents") ?? "[]")[0]; const list = JSON.parse(localStorage.getItem("ohmygame:agent-models") ?? "{}")[last?.agent] ?? []; return list.find((model) => model.id === last?.id)?.title ?? ""; })()`));
+  if (!remembered || !(await page.locator(".model-selector-name").innerText()).includes(remembered)) throw new Error(`A new chat didn't start on the model chosen last (${remembered})`);
   step("Skills: Discover lists the market's Skills and collections; one installs for every project, a collection (with what it links to) into a project; Installed shows a Skill's SKILL.md and files; Add offers GitHub, this computer and Make with AI, which opens a chat asking for one (dark, light, phone)");
 
   await page.goto(back);
@@ -3823,7 +3827,7 @@ try {
   }
 
   {
-    // Agents: the fake Codex is here with its version; Make default sets chat.agent for new chats.
+    // Agents: the fake Codex is here with its version.
     const codexRow = page.locator(".settings-body .settings-row:has-text('Codex')");
     await codexRow.locator("text=v0.130.0").waitFor();
     // With its subscription's windows, read from it (account/rateLimits/read).
@@ -3837,13 +3841,9 @@ try {
     await page.waitForTimeout(300);
     await page.screenshot({ path: path.join(out, "settings-agents-usage-phone.png") });
     await page.setViewportSize({ width: 1440, height: 900 });
-    // Its page: Make default, its windows with their resets, and whether pickers show it.
+    // Its page: its windows with their resets, and whether pickers show it.
     await codexRow.click();
     await page.waitForURL(/\/settings\/agents\/codex$/);
-    await page.click(".settings-detail-head button:has-text('Make default')");
-    await page.locator(".settings-detail-head >> text=Default").waitFor();
-    if (omg(["config", "get", "chat.agent"]) !== "codex") throw new Error("Make default didn't set chat.agent");
-    omg(["config", "unset", "chat.agent", "--yes"]);
     await page.locator(".agent-usage-row").first().waitFor();
     await page.click("[role=switch][aria-label='Show Codex in pickers']");
     await page.locator("[role=switch][aria-label='Show Codex in pickers'][aria-checked=false]").waitFor();
@@ -3886,7 +3886,7 @@ try {
     await mine.screenshot({ path: path.join(out, "settings-instructions-phone.png") });
     await page.setViewportSize({ width: 1440, height: 900 });
     omg(["config", "unset", "chat.instructions", "--yes"]);
-    step("Settings: Agents shows versions and subscription windows; agent pages set the default and picker visibility; only Claude's page has the persistent client switch; My instructions are saved for every agent (light, dark, phone)");
+    step("Settings: Agents shows versions and subscription windows; agent pages set picker visibility; only Claude's page has the persistent client switch; My instructions are saved for every agent (light, dark, phone)");
   }
 
   if (flags.includes("--lan")) {

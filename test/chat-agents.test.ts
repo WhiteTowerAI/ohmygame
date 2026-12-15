@@ -1807,7 +1807,7 @@ test("a Claude Code call's step says what it does for the page to word", () => {
   expect(toolStep("NotebookEdit", {}, "/game")).toEqual({ action: "other", name: "NotebookEdit" });
 });
 
-test("omg chat agents says which agents are here and their versions; chat.agent picks the one new chats use, chat.hidden leaves one out, and chat program points to one", async () => {
+test("omg chat agents says which agents are here and their versions and the one new chats use, chat.hidden leaves one out, and chat program points to one", async () => {
   const temp = realpathSync(mkdtempSync(path.join(os.tmpdir(), "omg-agents-")));
   const game = path.join(temp, "game");
   mkdirSync(game);
@@ -1825,13 +1825,7 @@ test("omg chat agents says which agents are here and their versions; chat.agent 
     ]);
     expect(listed.text.split("\n")[0]).toBe("claude  Claude Code  2.9.0 (Claude Code)  (new chats)");
     expect(listed.text.split("\n")[2]).toMatch(/^other   Other  not installed: /);
-    await client.run("config_set", { key: "chat.agent", value: "codex" }, { yes: true });
-    expect(((await client.run("agents", {})).data as { agents: { name: string; default: boolean }[] }).agents.filter((agent) => agent.default).map((agent) => agent.name)).toEqual(["codex"]);
-    expect(((await client.run("chats", {})).data as { agents: { name: string; default: boolean }[] }).agents.find((agent) => agent.default)?.name).toBe("codex");
-    expect((await client.run("chat_start", {})).data).toMatchObject({ agent: "codex" });
-    // One that isn't installed falls back to the first that is.
-    await client.run("config_set", { key: "chat.agent", value: "other" }, { yes: true });
-    expect(((await client.run("agents", {})).data as { agents: { name: string; default: boolean }[] }).agents.find((agent) => agent.default)?.name).toBe("claude");
+    expect((await client.run("chat_start", {})).data).toMatchObject({ agent: "claude" });
     // A hidden one isn't the default and the chat's agents say so.
     await client.run("config_set", { key: "chat.hidden", value: "claude" }, { yes: true });
     expect(((await client.run("chats", {})).data as { agents: { name: string; default: boolean; hidden?: boolean }[] }).agents.slice(0, 2)).toMatchObject([{ name: "claude", hidden: true, default: false }, { name: "codex", default: true }]);

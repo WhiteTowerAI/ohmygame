@@ -358,14 +358,9 @@ export class Chats {
     return this.#auth.get(agent)?.value?.signedIn === false;
   }
 
-  /**
-   * The one the chat.agent setting names while it is installed, else the first installed and not signed out, else
-   * the first installed, else the first; Pi last.
-   */
+  /** The one new chats use when none is named: the first installed and not signed out, else the first installed, else the first; Pi last. */
   get defaultAgent(): string | undefined {
     const hidden = this.hidden;
-    const chosen = this.#context.config.get("chat.agent").value;
-    if (chosen && this.agents.includes(chosen) && this.installed(chosen) && !hidden.has(chosen)) return chosen;
     // Pi, listed first, is always here but answers only with a model's key or OhMyGame's sign-in: an agent the person
     // installed comes before it. Hidden ones only when no other is installed.
     const pick = (agents: string[]) => agents.find((agent) => this.installed(agent) && !this.signedOut(agent)) ?? agents.find((agent) => this.installed(agent));

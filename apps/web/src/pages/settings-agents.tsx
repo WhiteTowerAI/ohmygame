@@ -48,7 +48,6 @@ export interface AgentRow {
   name: string;
   title: string;
   installed: boolean;
-  default: boolean;
   hidden: boolean;
   version?: string;
   install?: { command: string; url: string; signIn: string };
@@ -160,7 +159,6 @@ export function Agents({ detail }: { detail?: string }) {
       title={
         <>
           {agent.title}
-          {agent.default ? <Badge tone="outline">{t("settings.agentDefault")}</Badge> : null}
           {agent.hidden ? <Badge tone="outline">{t("settings.agentHidden")}</Badge> : null}
           {agent.installed && agent.needs === "signIn" ? <Badge tone="danger">{t("settings.agentSignedOut")}</Badge> : null}
         </>
@@ -308,13 +306,6 @@ function AgentPage({ agent, agents, limits, state }: { agent: AgentRow; agents: 
           <p>{agent.name === "pi" ? t("settings.agentBuiltInHint") : agent.installed ? shortVersion(agent.version) : t("settings.agentNotFound")}</p>
         </div>
         <div className="settings-detail-actions">
-          {agent.default ? (
-            <Badge tone="outline">{t("settings.agentDefault")}</Badge>
-          ) : agent.installed && !agent.hidden ? (
-            <Button size="sm" onClick={() => void run(() => engine.run("config_set", { key: "chat.agent", value: agent.name }, { yes: true }))}>
-              {t("settings.agentUse")}
-            </Button>
-          ) : null}
           <Switch checked={!agent.hidden} disabled={toggling} label={t("settings.agentShowToggle", { name: agent.title })} onChange={(on) => void toggleShown(on)} />
         </div>
       </header>

@@ -33,9 +33,6 @@ export const CONFIG_KEYS = {
     description: "on (the default): Codex Image is one of the image models while Codex is installed; off: it isn't",
     check: (value: string) => (["on", "off"].includes(value) ? undefined : "gen.codex-image is on or off"),
   },
-  "chat.agent": {
-    description: "The agent new chats use, as `omg chat agents` names it (claude, codex); the first one installed when unset or not installed",
-  },
   "chat.permission": {
     description: "Default permission mode for new chats: ask, accept-edits (default), auto (approves commands & spending, still asks on publishing), or bypass (skips all confirmations including publishing)",
     check: (value: string) => (["ask", "accept-edits", "auto", "bypass"].includes(value) ? undefined : "chat.permission is ask, accept-edits, auto or bypass"),

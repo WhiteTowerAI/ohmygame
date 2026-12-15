@@ -182,12 +182,10 @@ function useNewChatModel() {
     );
   }, []);
   const ready = (agents ?? []).filter((each) => each.installed && !each.hidden && !each.needs);
-  // The agent set for new chats, on its model chosen last, as a new chat in a project starts.
-  const defaultReady = ready.find((each) => each.default)?.name ?? ready[0]?.name;
-  const savedLast = chosen ? undefined : lastModel(defaultReady);
-  const last = savedLast && ready.some((each) => each.name === savedLast.agent) ? savedLast : undefined;
+  // The model chosen last, else the engine's default agent, as a new chat in a project starts.
+  const last = chosen ? undefined : lastModel(ready.map(({ name }) => name), models);
   const picked = chosen ?? (last && { agent: last.agent, model: last.id, effort: last.effort, speed: last.speed });
-  const agent = picked?.agent ?? defaultReady;
+  const agent = picked?.agent ?? ready.find((each) => each.default)?.name ?? ready[0]?.name;
   const load = () => loadLists(ready.map(({ name }) => name));
   // The button names the model: an agent whose models were never listed here has them asked now.
   useEffect(() => {

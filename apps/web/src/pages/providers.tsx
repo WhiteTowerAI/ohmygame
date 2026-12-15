@@ -9,7 +9,7 @@ import { engine, isLocal, onNewEvents, pluginSecretTitle, pluginTitle } from "..
 import { t, type Words, wordsIn } from "../i18n.ts";
 import { isComposing } from "../keys.ts";
 import { Ban, ChevronLeft, ChevronRight, CirclePlus, ExternalLink, Pencil, Plus, RefreshCw, Search, SlidersHorizontal } from "../icons.ts";
-import { Alert, Badge, Button, Checkbox, Dialog, Empty, Field, IconButton, Input, Loading, SearchInput, Select, Switch, Tabs, useConfirm, useToast } from "../ui/index.ts";
+import { Alert, Button, Checkbox, Dialog, Empty, Field, IconButton, Input, Loading, SearchInput, Select, Switch, Tabs, useConfirm, useToast } from "../ui/index.ts";
 import { openSignIn, useUser } from "./account.tsx";
 import { EditableRow, failure, Group, Row, SettingsMark, useConfig } from "./settings.tsx";
 import { type AgentRow, agentStateOf, setAgentShown } from "./settings-agents.tsx";
@@ -304,12 +304,7 @@ function ProviderList() {
                     key={agent.name}
                     className="settings-provider-row"
                     icon={<SettingsMark id={agent.name} name={agent.title} />}
-                    title={
-                      <>
-                        {agent.title}
-                        {agent.default ? <Badge tone="outline">{t("settings.agentDefault")}</Badge> : null}
-                      </>
-                    }
+                    title={agent.title}
                     description={[agentStateOf(agent), t("settings.providerKinds.language")].filter(Boolean).join(" · ")}
                     onClick={() => navigate(`/settings/agents/${encodeURIComponent(agent.name)}`)}
                   >

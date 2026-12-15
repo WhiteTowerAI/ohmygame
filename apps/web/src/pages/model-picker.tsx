@@ -141,9 +141,21 @@ function remember(entries: Recent[]): void {
   }
 }
 
-/** The agent's model chosen last, which its new chats start on: the agent is the one set for new chats. */
-export function lastModel(agent: string | undefined): Recent | undefined {
-  return agent ? loadRecents().find((entry) => entry.agent === agent) : undefined;
+/**
+ * What a new chat starts on: the model chosen last of an agent in `ready`, while the agent's list (once read) still
+ * has it, at the level and speed it still offers. None such: the engine's default agent, on its own model.
+ */
+export function lastModel(ready: readonly string[], models: Record<string, ChatModel[] | "loading" | "failed">): Recent | undefined {
+  for (const entry of loadRecents()) {
+    if (!ready.includes(entry.agent)) continue;
+    const list = models[entry.agent];
+    if (!Array.isArray(list)) return entry;
+    const model = list.find((each) => each.id === entry.id);
+    if (!model) continue;
+    const speed = validSpeed(model, entry.speed);
+    return { agent: entry.agent, id: entry.id, ...(entry.effort && model.efforts?.includes(entry.effort) ? { effort: entry.effort } : {}), ...(speed ? { speed } : {}) };
+  }
+  return undefined;
 }
 
 const MODELS_KEY = "ohmygame:agent-models";
