@@ -88,7 +88,7 @@ Claude Code (`claude -p` stream-json), Codex (`codex app-server`), and Pi (`pi -
 
 ### Agents ordered Pi, Claude Code, Codex; new chats pick Pi last by default (2026-12-08)
 
-Order set by the maintainers: Pi ships with the engine and sits first, with Antigravity CLI next among ACP agents. When no explicit default is configured, new chats prefer another installed and signed-in agent ahead of Pi because Pi requires a provider key or OhMyGame subscription whereas a user-installed agent CLI is usually ready immediately.
+Order set by the maintainers: Pi ships with the engine and sits first, with Antigravity CLI next among ACP agents. New chats with no recent model to start on prefer another installed and signed-in agent ahead of Pi because Pi requires a provider key or OhMyGame subscription whereas a user-installed agent CLI is usually ready immediately.
 
 Settings › Agents separates built-in OhMyGame (Pi) at the top from local CLI agents installed on this machine, with a link to Plugins at the bottom (on 12-09 the maintainers cut the wall of uninstalled CLI commands). Install instructions still appear in chat when no agent is ready and in `omg chat agents`. Clicking an agent opens its own page: sign-in, usage windows, picker visibility (`chat.hidden`), and custom binary path (`omg chat program`). Auto-answering `(Recommended)` choices after a delay (`chat.answerAfter`, default 5 min) and auto-continuing after usage-limit resets (`chat.autoContinue`, default on) live here rather than under General; permission mode is switched directly in the chat composer. Legacy permission-mode matrices, multi-account switchers, and built-in prompt viewers were intentionally dropped (2026-12-09).
 
@@ -378,9 +378,9 @@ Comments (`omg comment list|add|remove`), share dialogs (short link, copy, QR co
 
 `omg doctor` checks and diagnostic bundle export live under Settings › About below the version header (collapsed to a one-line summary when healthy, auto-expanded with failures sorted first otherwise, with **Download bundle** and **Open logs** always accessible). Home and Project top banners surface calm onboarding guidance strictly when no chat agent is usable (missing binary, unsigned in, or missing key)—plugin load errors stay scoped to **Plugins › Installed**, and a missing headless playtest browser reports as `warn` rather than alarming the user on Home.
 
-### New chats start from that agent's last chosen model using browser-cached model lists (2026-12-09)
+### New chats start on the model chosen last, of any agent, using browser-cached model lists (2026-12-09, updated 12-15)
 
-New chats (both inside projects and in the new-game dialog) start with the configured default agent and its last chosen model (picking another agent's model applies to that chat only without mutating global settings). Because listing models spawns the agent CLI, model lists cache in `localStorage` so the picker displays the model name immediately on open, refreshes asynchronously when the menu opens, and queries on page load only if never cached before.
+New chats (both inside projects and in the new-game dialog) start on the model chosen last in the picker, of whichever agent: people switch agents and models often, and a fixed default agent sent them back to it every time. The latest recent whose agent is ready (installed, shown, signed in) and whose model its list still has wins, at the effort and speed it still offers; a delisted model falls through to the next one rather than reaching the agent. With none, the engine's default applies: the first installed and signed-in agent, Pi last, on its own model. The `chat.agent` setting and Settings' "Make default" were removed (12-15) as a second notion of "default" to keep in mind; the CLI names one with `--agent`. Because listing models spawns the agent CLI, model lists cache in `localStorage` so the picker displays the model name immediately on open, refreshes asynchronously when the menu opens, and queries on page load only if never cached before.
 
 ### Tooltips appear on controls only, or when text truncates (2026-12-09)
 

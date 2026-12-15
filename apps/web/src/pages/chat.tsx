@@ -27,7 +27,7 @@ interface Agent {
   title: string;
   /** Whether its program is on this computer; the engine looks each time it lists chats. */
   installed: boolean;
-  /** The one new chats use (the chat.agent setting, else the first installed). */
+  /** The one new chats use when no model chosen lately is ready: the first installed and signed in, Pi last. */
   default?: boolean;
   install?: { command: string; url: string; signIn: string };
   /** A message sent now goes into the turn running rather than stopping it. */
@@ -353,13 +353,16 @@ export function useChat(client: EngineClient, root: string, { fresh = false, ini
   }, [root, loadList, resyncChat, reportJobFailure]);
 
   const chat = chats?.find((candidate) => candidate.id === current);
-  // A new chat's agent is the one set for new chats; it starts on that agent's model chosen last, as the old app's did.
+  // A new chat starts on the model chosen last, of whichever agent is ready; else on the engine's default agent.
   const usual = ready.find((candidate) => candidate.default)?.name ?? ready[0]?.name ?? agents[0]?.name;
-  const last = useMemo(() => (current || newAgent ? undefined : lastModel(usual)), [current, newAgent, usual, picked]);
+  const last = useMemo(
+    () => (current || newAgent ? undefined : lastModel(ready.filter((candidate) => !candidate.hidden && !candidate.needs).map(({ name }) => name), models)),
+    [current, newAgent, ready, models, picked],
+  );
   const mine = picked && picked.chat === current ? picked : last && { agent: last.agent, model: last.id, effort: last.effort, speed: last.speed };
   // Another agent's model chosen in a chat: the chat moves to it with the next message.
   const moving = chat && mine?.agent && mine.agent !== chat.agent ? mine.agent : undefined;
-  const agent = moving ?? chat?.agent ?? newAgent ?? usual;
+  const agent = moving ?? chat?.agent ?? newAgent ?? last?.agent ?? usual;
   const agentTitle = agents.find((candidate) => candidate.name === agent)?.title ?? agent ?? "the agent";
   const model = mine?.model ?? (moving ? undefined : chat?.model);
   // Another model starts at its own effort and speed, as the engine does it.
@@ -536,7 +539,7 @@ export function useChat(client: EngineClient, root: string, { fresh = false, ini
       userChose.current = true;
       setCurrent(undefined);
       setPlanning(false);
-      // Back to the agent set for new chats, on its model chosen last.
+      // Back to the model chosen last.
       setNewAgent(undefined);
       setPicked(undefined);
     },
