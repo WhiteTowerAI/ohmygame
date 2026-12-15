@@ -257,7 +257,7 @@ export const TableNode = memo(function TableNode({ data: { node, table }, select
               <Plus size={14} aria-hidden="true" />
               <span>{t("canvas.addColumn")}</span>
             </button>
-            <button type="button" title={t("canvas.importCsvHint")} onClick={() => csvInput.current?.click()}>
+            <button type="button" onClick={() => csvInput.current?.click()}>
               <Upload size={14} aria-hidden="true" />
               <span>{t("canvas.importCsv")}</span>
             </button>

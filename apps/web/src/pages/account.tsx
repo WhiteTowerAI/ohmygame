@@ -138,7 +138,7 @@ export async function signOut(): Promise<void> {
   await refreshUser(true);
 }
 
-export function AccountMenu({ avatarSize }: { avatarSize: number }) {
+export function AccountMenu({ avatarSize, iconOnly = false }: { avatarSize: number; iconOnly?: boolean }) {
   const user = useUser();
   const name = user ? (user.name ?? user.email ?? t("account.you")) : user === undefined ? t("sidebar.loadingAccount") : t("sidebar.signIn");
   const face = (
@@ -152,7 +152,7 @@ export function AccountMenu({ avatarSize }: { avatarSize: number }) {
           <UserRound size="md" />
         </span>
       )}
-      <span className="sidebar-item-label">
+      <span className="sidebar-item-label" title={iconOnly ? undefined : name}>
         <strong>{name}</strong>
       </span>
     </>
@@ -175,7 +175,7 @@ export function AccountMenu({ avatarSize }: { avatarSize: number }) {
       placement="top-start"
       items={items}
       trigger={(props) => (
-        <button type="button" {...props} className="sidebar-account" aria-label={name} title={user?.email ?? name} disabled={user === undefined}>
+        <button type="button" {...props} className="sidebar-account" aria-label={name} title={iconOnly ? name : undefined} disabled={user === undefined}>
           {face}
         </button>
       )}

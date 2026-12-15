@@ -35,6 +35,8 @@ export interface IconButtonProps extends ButtonHTMLAttributes<HTMLButtonElement>
   label: string;
   active?: boolean;
   size?: "sm" | "md";
+  /** Whether hovering shows `label` as a tooltip; set false for decorative row-end chevrons where the row itself is the link. */
+  tooltip?: boolean;
   children: ReactNode;
 }
 
@@ -42,6 +44,7 @@ export function IconButton({
   label,
   active = false,
   size = "md",
+  tooltip = true,
   className = "",
   children,
   type = "button",
@@ -51,7 +54,7 @@ export function IconButton({
     <button
       type={type}
       aria-label={label}
-      title={label}
+      title={tooltip ? label : undefined}
       aria-pressed={active || undefined}
       className={`ui-icon-button ui-icon-button-${size}${active ? " is-active" : ""} ${className}`}
       {...props}

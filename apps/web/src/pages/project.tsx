@@ -1055,8 +1055,8 @@ function Workspace({ project, projects, paid }: { project: ProjectInfo; projects
               <DropdownMenu
                 items={projectMenu.menu}
                 trigger={(props) => (
-                  <button {...props} type="button" className="project-name" title={project.root}>
-                    <span>{pluginProject ? ownPluginTitle : projectDisplayName(project)}</span>
+                  <button {...props} type="button" className="project-name">
+                    <span title={pluginProject ? ownPluginTitle : projectDisplayName(project)}>{pluginProject ? ownPluginTitle : projectDisplayName(project)}</span>
                     <ChevronDown size="xs" aria-hidden="true" />
                   </button>
                 )}
@@ -1223,7 +1223,7 @@ function Rail({ current, projects, chatContext }: { current: ProjectInfo; projec
           <span className="sidebar-item-label">{t("sidebar.search")}</span>
         </button>
         <div className="sidebar-account-row">
-          <AccountMenu avatarSize={28} />
+          <AccountMenu avatarSize={28} iconOnly />
         </div>
       </div>
     </nav>

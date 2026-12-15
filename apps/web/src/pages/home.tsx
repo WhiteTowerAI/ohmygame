@@ -52,12 +52,12 @@ export function Home() {
               {/* + opens the dialog on a general game (also ⌘N); plugins can add kinds, which the mark only says. */}
               <span className="home-section-actions">
                 <Tooltip content={t("projectTypeChoice.pluginsAddTypes")}>
-                  <IconButton size="sm" label={t("projectTypeChoice.more")} title="">
+                  <IconButton size="sm" tooltip={false} label={t("projectTypeChoice.more")}>
                     <CircleHelp size="sm" />
                   </IconButton>
                 </Tooltip>
                 <Tooltip content={`${t("home.newGame")} ${shortcut("N")}`}>
-                  <IconButton size="sm" label={t("home.newGame")} title="" onClick={() => openNewGame({ kind: "general" })}>
+                  <IconButton size="sm" tooltip={false} label={t("home.newGame")} onClick={() => openNewGame({ kind: "general" })}>
                     <Plus size="sm" />
                   </IconButton>
                 </Tooltip>
@@ -227,7 +227,6 @@ function Examples({ projects }: { projects: Project[] | undefined }) {
               className="example-card-remix"
               disabled={!!starting || !projects}
               aria-busy={starting === example.id || undefined}
-              title={t("examples.remixTitle")}
               onClick={() => void remix(example)}
             >
               {starting === example.id ? <Spinner size="sm" /> : <Pencil size="sm" />}
@@ -347,7 +346,7 @@ function ExamplePlayer({
             </div>
           </div>
           <div className="example-player-actions">
-            <button type="button" className="example-player-remix" disabled={disabled} aria-busy={remixing || undefined} title={t("examples.remixTitle")} onClick={onRemix}>
+            <button type="button" className="example-player-remix" disabled={disabled} aria-busy={remixing || undefined} onClick={onRemix}>
               {remixing ? <Spinner size="sm" /> : <Pencil size="sm" />}
               {t(remixing ? "home.remixing" : "home.remix")}
             </button>

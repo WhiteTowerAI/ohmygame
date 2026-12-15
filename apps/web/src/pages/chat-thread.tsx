@@ -762,7 +762,6 @@ function ChangedFile({ item, checkpoint, root, file, load, onOpenFile }: { item:
   const isLarge = Boolean(loaded?.large ?? file.large);
   const bytes = loaded?.bytes ?? file.bytes;
   const label = change === "renamed" && from ? formatRename(from, path) : path;
-  const fullTitle = change === "renamed" && from ? `${from} → ${path}` : path;
   const icon =
     change === "added" ? (
       <FilePlus size="xs" className="turn-change-icon-added" aria-hidden="true" />
@@ -820,10 +819,10 @@ function ChangedFile({ item, checkpoint, root, file, load, onOpenFile }: { item:
   return (
     <li ref={row} className="turn-change">
       <div className="turn-change-head">
-        <button className="turn-change-row" type="button" title={fullTitle} aria-expanded={open} onClick={() => setOpen(!open)}>
+        <button className="turn-change-row" type="button" aria-expanded={open} onClick={() => setOpen(!open)}>
           <span className="turn-change-path">
             {icon}
-            <span>{label}</span>
+            <span title={label}>{label}</span>
           </span>
           {meta()}
           <ChevronRight className={`turn-change-chevron${open ? " is-open" : ""}`} size="xs" aria-hidden="true" />

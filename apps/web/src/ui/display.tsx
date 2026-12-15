@@ -71,7 +71,6 @@ export function Avatar({
   return (
     <span
       className="ui-avatar"
-      title={name}
       style={{
         width: size,
         height: size,

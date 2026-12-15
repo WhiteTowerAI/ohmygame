@@ -541,10 +541,9 @@ export function ModelPicker({
         aria-haspopup="dialog"
         disabled={disabled}
         onClick={toggle}
-        title={value ? `${value.groupName} · ${value.title}${levelText ? ` · ${levelText}` : ""}${speedText ? ` · ${speedText}` : ""}` : unavailable}
       >
         {value ? <ProviderMark provider={value.group} name={value.groupName} /> : null}
-        <span className="model-selector-name">{value?.title ?? unavailable}</span>
+        <span className="model-selector-name" title={value?.title}>{value?.title ?? unavailable}</span>
         {levelText ? <span className="model-selector-reasoning-value">{levelText}</span> : null}
         {activeSpeed ? <BoltBold className={`model-selector-fast${isUltraSpeed(activeSpeed.id) ? " is-ultra" : ""}`} aria-hidden="true" size="sm" /> : null}
         <ChevronDown className="model-selector-caret" aria-hidden="true" size="sm" />

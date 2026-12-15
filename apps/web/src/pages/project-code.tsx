@@ -211,11 +211,11 @@ export function CodePanel({
           <div className="git-changes-list scroll-on-hover" aria-label={t("files.viewChanges")}>
             {shownChanges.length ? (
               shownChanges.map((item) => (
-                <button key={item.path} type="button" className={`git-change-row${item.path === changePath ? " is-selected" : ""}`} aria-pressed={item.path === changePath} title={item.path} onClick={() => setChangePath(item.path)}>
-                  <span className={`git-change-kind git-change-kind-${item.change}`} title={item.untracked ? t("files.gitUntracked") : t(`chat.changes.kind.${item.change}`)}>
+                <button key={item.path} type="button" className={`git-change-row${item.path === changePath ? " is-selected" : ""}`} aria-pressed={item.path === changePath} onClick={() => setChangePath(item.path)}>
+                  <span className={`git-change-kind git-change-kind-${item.change}`} aria-label={item.untracked ? t("files.gitUntracked") : t(`chat.changes.kind.${item.change}`)}>
                     {item.change === "added" ? "A" : item.change === "removed" ? "D" : "M"}
                   </span>
-                  <span className="git-change-path">{item.path}</span>
+                  <span className="git-change-path" title={item.path}>{item.path}</span>
                   {item.added === undefined ? <span className="git-change-unknown">—</span> : <ChangeCounts added={item.added} removed={item.removed ?? 0} />}
                 </button>
               ))
