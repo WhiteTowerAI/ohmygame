@@ -359,6 +359,8 @@ export class MoveOver {
       if (this.platform === "win32") {
         this.#spawnDetached(detected.appPath, []);
         const uninstaller = legacyWindowsUninstaller(this.#execPath, detected, this.home, this.env);
+        // In main.log: what a person who still sees the old app in Installed apps is asked for.
+        console.info(uninstaller ? `move-over: uninstalling ${uninstaller} once this app quits` : `move-over: no per-user uninstaller beside ${this.#execPath}; the old app stays installed`);
         if (uninstaller) this.#spawnDetached("powershell.exe", windowsUninstallCommand(this.#pid, uninstaller));
       } else {
         this.#spawnDetached("/usr/bin/open", ["-n", detected.appPath]);
@@ -547,6 +549,7 @@ function defaultSpawnDetached(command: string, args: string[]): void {
   const env = { ...process.env };
   delete env.OMG_DOWNLOAD_URL;
   const child = spawn(command, args, { detached: true, stdio: "ignore", windowsHide: true, env });
+  child.once("error", (cause) => console.warn(`move-over: could not start ${command}: ${cause.message}`));
   child.unref();
 }
 
