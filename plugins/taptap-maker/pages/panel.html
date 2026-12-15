@@ -33,6 +33,8 @@
           choose: "Choose a project",
           connect: "Connect",
           noProjects: "Your account has no Maker projects yet.",
+          resume: "Resume connection",
+          selected: "Your Maker game is already selected. Resume to finish setting up this folder.",
           unfinished: "Connecting stopped partway. Run it again to finish.",
           preview: "Preview",
           previewHint: "The game runs in its own Maker Runtime window.",
@@ -70,6 +72,8 @@
           choose: "选择项目",
           connect: "连接",
           noProjects: "这个账号还没有 Maker 项目。",
+          resume: "继续连接",
+          selected: "已选定远端游戏。点击“继续连接”完成本地初始化，不会重复创建游戏。",
           unfinished: "上次连接没做完，再运行一次就能完成。",
           preview: "预览",
           previewHint: "游戏在单独的 Maker Runtime 窗口里运行。",
@@ -146,15 +150,18 @@
           ? `<omg-select id="existing" label="${escape(text.existing)}" value="${escape(state.selected ?? projects[0].id)}">${projects.map((each) => `<option value="${escape(each.id)}">${escape(each.name)}</option>`).join("")}</omg-select>
              ${button("connect", text.connect)}`
           : `<p class="hint">${escape(text.noProjects)}</p>`;
+        const project = status.resumeId
+          ? button("resume", text.resume, "primary")
+          : `<omg-input id="name" label="${escape(text.name)}" value="${escape(state.name ?? status.folder ?? "")}"></omg-input>
+             ${button("create", text.create, "primary")}
+             <omg-divider></omg-divider>
+             ${choose}`;
         return `<omg-section>${failure()}<omg-steps>
           ${step(1, text.prepare, prepared, !prepared, `<omg-stack direction="column"><p class="hint">${escape(text.prepareHint)}</p>${button("prepare", text.prepareButton, "primary")}</omg-stack>`)}
           ${step(2, text.signIn, signedIn, prepared && !signedIn, `<omg-stack direction="column"><p class="hint">${escape(state.busy === "sign-in" ? text.waiting : text.signInHint)}</p>${button("sign-in", text.signInButton, "primary")}</omg-stack>`)}
           ${step(3, text.project, false, signedIn, `<omg-stack direction="column">
-            <p class="hint">${escape(status.unfinished ? text.unfinished : text.projectHint)}</p>
-            <omg-input id="name" label="${escape(text.name)}" value="${escape(state.name ?? status.folder ?? "")}"></omg-input>
-            ${button("create", text.create, "primary")}
-            <omg-divider></omg-divider>
-            ${choose}
+            <p class="hint">${escape(status.resumeId ? text.selected : status.unfinished ? text.unfinished : text.projectHint)}</p>
+            ${project}
           </omg-stack>`)}
         </omg-steps></omg-section>`;
       }
@@ -200,6 +207,7 @@
         if (key === "prepare") return void act(key, "taptap_maker_prepare");
         if (key === "sign-in") return void act(key, "taptap_maker_sign_in");
         if (key === "create") return void act(key, "taptap_maker_create", { name: (root.querySelector("#name")?.value ?? "").trim() || state.status.folder });
+        if (key === "resume") return void act(key, "taptap_maker_connect", { project: state.status.resumeId });
         if (key === "connect") return void act(key, "taptap_maker_connect", { project: root.querySelector("#existing")?.value });
         if (["install", "start", "refresh", "stop", "logs"].includes(key)) return void act(key, "taptap_maker_preview", { action: key });
       });
