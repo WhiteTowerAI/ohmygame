@@ -23,7 +23,7 @@ import { PageFrame, PageHeader, ProjectCover, projectPath, useProjects, useSideb
 import type { Project } from "../engine.ts";
 import { startFromTemplate, startProject } from "./new-game.tsx";
 import { PluginLogsDialog, PluginSkillDialog, PluginSourcesDialog, UninstallPluginDialog } from "./plugin-dialogs.tsx";
-import { ProviderDetail } from "./providers.tsx";
+import { ProviderCard } from "./providers.tsx";
 import { EditableRow, Group, Row } from "./settings.tsx";
 import { createPortal } from "react-dom";
 import { Alert, Button, Dialog, DropdownMenu, Empty, Field, IconButton, Input, Loading, SearchInput, Skeleton, Switch, Tabs, Tooltip, useConfirm, useModal } from "../ui/index.ts";
@@ -593,6 +593,14 @@ export function Plugins({ selected }: { selected?: string }) {
                   <div className="plugins-grid">
                     {cards.map((plugin) => {
                       const status = plugin.installed ? discoverStatus(plugin.installed) : undefined;
+                      const source = plugin.available?.source ?? plugin.installed?.source ?? plugin.name;
+                      const external = !isOfficial(source, plugin.name, plugin.installed?.builtIn);
+                      const owner = external
+                        ? (plugin.available?.repository?.split("/")[0] ?? (source.replace(/^market:/, "").includes("/") ? source.replace(/^market:/, "").split("/")[0] : undefined))
+                        : undefined;
+                      const stars = external
+                        ? (plugin.available?.stars ?? market.stars[source.replace(/^market:/, "")] ?? market.stars[plugin.name])
+                        : undefined;
                       return (
                         <article key={plugin.available?.source ?? plugin.name} className="plugin-card">
                           <button className="plugin-card-link" type="button" onClick={() => openDiscoverPlugin(plugin)}>
@@ -608,6 +616,17 @@ export function Plugins({ selected }: { selected?: string }) {
                                 ) : null}
                               </strong>
                               <small>{plugin.description}</small>
+                              {owner || typeof stars === "number" ? (
+                                <span className="plugin-card-meta">
+                                  {owner ? <span className="plugin-card-author">{owner}</span> : null}
+                                  {typeof stars === "number" ? (
+                                    <span className="plugin-card-stars">
+                                      <Star size="xs" aria-hidden="true" />
+                                      {stars.toLocaleString()}
+                                    </span>
+                                  ) : null}
+                                </span>
+                              ) : null}
                             </span>
                           </button>
                         </article>
@@ -672,11 +691,6 @@ export function Plugins({ selected }: { selected?: string }) {
                             <span className="plugin-mark-quiet">{t("plugins.disabled")}</span>
                           ) : null}
                         </span>
-                        {plugin.description ? (
-                          <span className="installed-plugin-meta">
-                            <span className="discover-row-text">{wordsIn(plugin.description)}</span>
-                          </span>
-                        ) : null}
                       </span>
                     </button>
                     {local && plugin.update ? (
@@ -1294,8 +1308,7 @@ function PluginPage({ plugin, entries, projects, stars, local, inDiscover = fals
   // Using the person's AI and where its programs are, too.
   const options = usesAi(plugin.uses) || Boolean(plugin.ai) || Boolean(plugin.programs?.length);
   const settings = keys.length > 0 || service || options;
-  // A key it can't work without opens Settings, as OhMyGame opens a plugin that needs setting up.
-  const [tab, setTab] = useState<"about" | "settings">(needsKey(plugin) ? "settings" : "about");
+  const [tab, setTab] = useState<"about" | "settings">("about");
   const [trying, setTrying] = useState<string>();
   const tries = (plugin.try ?? []).map(wordsIn).filter(Boolean);
   const devProject = plugin.dev ? projects.find((project) => project.plugin && !project.missing && within(project.root, plugin.source) !== undefined) : undefined;
@@ -1464,7 +1477,7 @@ function PluginPage({ plugin, entries, projects, stars, local, inDiscover = fals
           </div>
           {settings ? (
             <div className="plugin-tab plugin-settings" role="tabpanel" aria-label={t("plugins.settings")} hidden={tab !== "settings"}>
-              {service ? <ProviderDetail plugin={plugin.name} embedded fallback={keysSection} onChanged={onChanged} /> : keysSection}
+              {service ? <ProviderCard plugin={plugin.name} fallback={keysSection} onChanged={onChanged} /> : keysSection}
               {options ? <PluginOptions plugin={plugin} local={local} onChanged={onChanged} /> : null}
             </div>
           ) : null}

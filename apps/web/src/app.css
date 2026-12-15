@@ -2442,19 +2442,35 @@ a.project-row-open {
   color: var(--color-text-secondary);
 }
 
-/* A model service's plugin page shows its provider's page as Settings shows it: Settings' size of text and spacing. */
-.plugin-settings .settings-provider-detail {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-6);
+.plugin-card-meta {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  margin-top: 2px;
+  color: var(--color-text-tertiary);
+  font-size: var(--text-xs);
+  line-height: 1.2;
+}
+
+.plugin-card-author {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.plugin-card-stars {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 3px;
+  font-variant-numeric: tabular-nums;
+}
+
+/* Its provider card, AI and Programs groups under Settings: Settings' row scale, headed as sections are. */
+.plugin-settings > .settings-group {
   font-size: var(--text-md);
 }
 
-.plugin-settings .settings-provider-detail :is(h2, h3, p) {
-  margin: 0;
-}
-
-/* Its AI and Programs groups under Keys: headed as Keys is. */
 .plugin-settings > .settings-group h2 {
   margin: 0;
   font-size: var(--text-lg);

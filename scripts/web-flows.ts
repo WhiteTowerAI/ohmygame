@@ -2993,7 +2993,7 @@ try {
   await page.click("button[aria-label='Connect DeepSeek']");
   await page.waitForURL("**/settings/providers/deepseek");
   await page.waitForSelector(".settings-detail-head h1:has-text('DeepSeek')");
-  await page.waitForSelector(".provider-models[aria-label=Language] :text('once the key is set')");
+  await page.waitForSelector(".settings-group[aria-label='Models'] :text('once the key is set')");
   await page.fill(".settings-provider-detail input[type=password]", "sk-flow-123");
   await page.waitForTimeout(400);
   await page.screenshot({ path: path.join(out, "providers-key.png") });
