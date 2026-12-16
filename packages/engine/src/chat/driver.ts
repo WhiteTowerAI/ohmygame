@@ -10,7 +10,7 @@ import os from "node:os";
 import path from "node:path";
 import { envValue, execProgram, killProgram, type Message, onPath, programIn, readRecords, recordLine, runnable } from "../core/process.ts";
 import type { AgentLimit, ChatAnswer, ChatCommand, ChatModel, ChatPermissionMode, ChatQuestion, ChatQuestionAnswers, ChatStep, ChatTodo, ChatUsage } from "@omg/protocol";
-import { relativePath } from "../core/relative.ts";
+import { relativePath, shownPath } from "../core/relative.ts";
 
 /** What a driver reports while a chat's agent runs. */
 export interface DriverSink {
@@ -65,6 +65,8 @@ export interface UserMessage {
   images: string[];
   /** Other files sent with it, absolute paths inside the project: the agent is told where they are, to read as it needs. */
   files?: string[];
+  /** Folders sent with it, absolute paths, inside the project or not: not copied, the agent is told where they are. */
+  folders?: string[];
   /** The model for this turn and later ones, by the agent's id; the one it has when absent. */
   model?: string;
   /** A turn in plan mode (a driver that `plans`): the agent reads and plans, changes nothing, and proposes a plan. */
@@ -383,13 +385,15 @@ export function isSlashControlCommand(text: string): boolean {
   return Boolean(match && SLASH_CONTROL_COMMANDS.has(match[1]!.toLowerCase()));
 }
 
-/** Said after the person's text, so the agent knows where the pictures are kept and can use them as files. */
-export function attachedNote(message: Pick<UserMessage, "images" | "files">, cwd: string): string {
+/** Said after the person's text, so the agent knows where what came with it is and can use it as files. */
+export function attachedNote(message: Pick<UserMessage, "images" | "files" | "folders">, cwd: string): string {
   const where = (files: string[]) => files.map((file) => relativePath(cwd, file)).join(", ");
   const files = message.files ?? [];
+  const folders = message.folders ?? [];
   return (
     (message.images.length ? `\n\n(${message.images.length === 1 ? "A picture is" : `${message.images.length} pictures are`} attached, saved in the project at ${where(message.images)}.)` : "") +
-    (files.length ? `\n\n(${files.length === 1 ? "A file is" : `${files.length} files are`} attached, saved in the project at ${where(files)}. Read them as you need.)` : "")
+    (files.length ? `\n\n(${files.length === 1 ? "A file is" : `${files.length} files are`} attached, saved in the project at ${where(files)}. Read them as you need.)` : "") +
+    (folders.length ? `\n\n(${folders.length === 1 ? "A folder is" : `${folders.length} folders are`} attached, not copied: ${folders.map((folder) => shownPath(cwd, folder)).join(", ")}. Read what you need from ${folders.length === 1 ? "it" : "them"}.)` : "")
   );
 }
 

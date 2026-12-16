@@ -17,7 +17,7 @@
 //   exhausted  stops at a usage limit that resets in an hour, as Claude Code and Codex report one
 //   recall  says the messages its session has (their first lines), and whether it was told what was said before
 //   your instructions  says the instructions it was started with
-// Anything else: it replies "You said: <message>", how many pictures came with it and where the other files are. A resumed session says so
+// Anything else: it replies "You said: <message>", how many pictures came with it and where the other files and folders are. A resumed session says so
 // in its first reply. Its models: Fake Small (the default) and Fake Large, which thinks at low, medium or high; its `/` commands: /wave and /compact
 // (said back like any message). When a message includes "call it <name>" and ohmygame.json still carries the
 // "Untitled Project" placeholder title, it updates ohmygame.json's title in place (mirroring real agents).
@@ -27,7 +27,7 @@ import path from "node:path";
 import { UNTITLED_PROJECT } from "@omg/protocol";
 import { PROJECT_FILE } from "../project/paths.ts";
 import { type AgentDriver, withInstructions } from "./driver.ts";
-import { relativePath } from "../core/relative.ts";
+import { relativePath, shownPath } from "../core/relative.ts";
 
 let sessions = 0;
 /** Each session's messages, with the mark of the turn each started. */
@@ -73,7 +73,7 @@ export const fakeDriver: AgentDriver = {
     sink.session(session);
     const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
-    async function run(text: string, images: string[], plan = false, files: string[] = []): Promise<void> {
+    async function run(text: string, images: string[], plan = false, files: string[] = [], folders: string[] = []): Promise<void> {
       const id = `t${++turn}`;
       stopped = false;
       const mark = `${session}#${history.length + 1}`;
@@ -190,6 +190,7 @@ export const fakeDriver: AgentDriver = {
       sink.text(id, text);
       if (images.length) sink.text(id, ` (with ${images.length === 1 ? "a picture" : `${images.length} pictures`})`);
       if (files.length) sink.text(id, ` (files: ${files.map((file) => relativePath(options.cwd, file)).join(", ")})`);
+      if (folders.length) sink.text(id, ` (folders: ${folders.map((folder) => shownPath(options.cwd, folder)).join(", ")})`);
       sink.ended(text.includes("count") ? { usage: { input: 1500, cacheRead: 10_000, cacheWrite: 500, output: 340 } } : {});
     }
 
@@ -197,7 +198,7 @@ export const fakeDriver: AgentDriver = {
       send: (message) => {
         model = message.model ?? model;
         effort = message.effort;
-        void run(message.text, message.images, message.plan, message.files);
+        void run(message.text, message.images, message.plan, message.files, message.folders);
       },
       stop: () => {
         stopped = true;

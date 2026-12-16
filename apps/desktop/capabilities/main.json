@@ -1,7 +1,7 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "main",
-  "description": "The engine's page drags the window by its top row (data-tauri-drag-region), works the window's controls it draws on Windows (minimize, maximize, close), places the game's own view over its game panel and fills the window with it in full screen (src/game_view.rs, which checks which view asks; the game's view itself has capabilities/game.json), opens a community game or local project preview in a window of its own (game_window), and opens a terminal running one plain command, such as an agent's sign-in (open_terminal); nothing else.",
+  "description": "The engine's page drags the window by its top row (data-tauri-drag-region), works the window's controls it draws on Windows (minimize, maximize, close), places the game's own view over its game panel and fills the window with it in full screen (src/game_view.rs, which checks which view asks; the game's view itself has capabilities/game.json), opens a community game or local project preview in a window of its own (game_window), and opens a terminal running one plain command, such as an agent's sign-in (open_terminal), and reads files copied in Finder or File Explorer and where folders dropped on it are (src/clipboard.rs); nothing else.",
   "webviews": ["main", "page-*"],
   "remote": { "urls": ["http://127.0.0.1:*"] },
   "permissions": [
@@ -27,6 +27,7 @@
     "allow-set-badge",
     "allow-request-attention",
     "allow-read-clipboard-files",
+    "allow-dropped-folders",
     "allow-relaunch-desktop"
   ]
 }

@@ -15,6 +15,7 @@ import { inheritedPath, refreshUserPath } from "../core/process.ts";
 import type { ModuleContext } from "../core/module.ts";
 import { disabledProviderOwners, providerKeys } from "../providers/module.ts";
 import { KeepAwake } from "../core/keep-awake.ts";
+import { shownPath } from "../core/relative.ts";
 import { mcpServers } from "../mcp/module.ts";
 import { PROJECT_FILE } from "../project/paths.ts";
 import { activeProjectPlugins, PROJECT_SKILLS, readSkill, sessionSkills } from "../skills/library.ts";
@@ -77,6 +78,8 @@ export interface Outgoing {
   images?: string[];
   /** Other files, absolute paths in the chat's folder. */
   files?: string[];
+  /** Folders, absolute paths anywhere: not copied. */
+  folders?: string[];
   model?: string;
   /** An effort level for this turn and later ones; "default" for the agent's own. */
   effort?: string;
@@ -831,8 +834,9 @@ export class Chats {
     const { text } = message;
     const images = message.images ?? [];
     const files = message.files ?? [];
+    const folders = message.folders ?? [];
     const agent = chat.agent!;
-    const user = this.#add(chat, { kind: "user", text, ...(images.length ? { images: images.map((file) => relativeTo(chat.project, file)) } : {}), ...(files.length ? { files: files.map((file) => relativeTo(chat.project, file)) } : {}), ...(message.canvas ? { canvas: message.canvas } : {}), ...(message.elements ? { elements: message.elements } : {}), ...(message.skill ? { skill: true as const } : {}), ...(message.skill && message.style ? { style: true as const } : {}), ...(message.document ? { document: message.document } : {}), ...(message.plan ? { plan: true as const } : {}) }, true);
+    const user = this.#add(chat, { kind: "user", text, ...(images.length ? { images: images.map((file) => relativeTo(chat.project, file)) } : {}), ...(files.length ? { files: files.map((file) => relativeTo(chat.project, file)) } : {}), ...(folders.length ? { folders: folders.map((folder) => shownPath(chat.project, folder)) } : {}), ...(message.canvas ? { canvas: message.canvas } : {}), ...(message.elements ? { elements: message.elements } : {}), ...(message.skill ? { skill: true as const } : {}), ...(message.skill && message.style ? { style: true as const } : {}), ...(message.document ? { document: message.document } : {}), ...(message.plan ? { plan: true as const } : {}) }, true);
     this.#status(chat, "working");
     if (chat.turn) {
       chat.turn.user = user.id;
@@ -856,7 +860,7 @@ export class Chats {
     const skillsBefore = message.skill ? projectSkillFiles(chat.project) : undefined;
     // If the agent was already detached (e.g. stop forced close during snapshot), don't send to the dead session.
     if (chat.agent === agent) {
-      agent.session.send({ text: text + (message.context ?? "") + handoff, images, ...(files.length ? { files } : {}), ...(chat.meta.model ? { model: chat.meta.model } : {}), ...(chat.meta.effort ? { effort: chat.meta.effort } : {}), ...(chat.meta.speed ? { speed: chat.meta.speed } : {}), permission: permissionOf(chat.meta), ...(message.plan ? { plan: true } : {}) });
+      agent.session.send({ text: text + (message.context ?? "") + handoff, images, ...(files.length ? { files } : {}), ...(folders.length ? { folders } : {}), ...(chat.meta.model ? { model: chat.meta.model } : {}), ...(chat.meta.effort ? { effort: chat.meta.effort } : {}), ...(chat.meta.speed ? { speed: chat.meta.speed } : {}), permission: permissionOf(chat.meta), ...(message.plan ? { plan: true } : {}) });
       // Stopped while the files were noted: the agent had nothing to stop then, so it is stopped now it has the message.
       if (signal.aborted || chat.turn?.stopWanted) this.stop(chat);
     }
@@ -886,6 +890,7 @@ export class Chats {
         text: message.text,
         ...(message.images?.length ? { images: message.images.map((file) => relativeTo(chat.project, file)) } : {}),
         ...(message.files?.length ? { files: message.files.map((file) => relativeTo(chat.project, file)) } : {}),
+        ...(message.folders?.length ? { folders: message.folders.map((folder) => shownPath(chat.project, folder)) } : {}),
         at: new Date().toISOString(),
         message,
         release: (go) => {
@@ -970,10 +975,10 @@ export class Chats {
         if (recorded || chat.turn !== turn) return;
         recorded = true;
         this.#flush(chat);
-        this.#add(chat, { kind: "user", text: message.text, ...(waiting!.images ? { images: waiting!.images } : {}), ...(waiting!.files ? { files: waiting!.files } : {}), ...(message.canvas ? { canvas: message.canvas } : {}), ...(message.elements ? { elements: message.elements } : {}), ...(message.document ? { document: message.document } : {}), steered: true });
+        this.#add(chat, { kind: "user", text: message.text, ...(waiting!.images ? { images: waiting!.images } : {}), ...(waiting!.files ? { files: waiting!.files } : {}), ...(waiting!.folders ? { folders: waiting!.folders } : {}), ...(message.canvas ? { canvas: message.canvas } : {}), ...(message.elements ? { elements: message.elements } : {}), ...(message.document ? { document: message.document } : {}), steered: true });
       };
       // The reply and the turn's later events can arrive in one read: record at the reply, before those events run.
-      const steered = await session.steer({ text: message.text + (message.context ?? ""), images, ...(message.files?.length ? { files: message.files } : {}) }, record).catch(() => false);
+      const steered = await session.steer({ text: message.text + (message.context ?? ""), images, ...(message.files?.length ? { files: message.files } : {}), ...(message.folders?.length ? { folders: message.folders } : {}) }, record).catch(() => false);
       if (recorded || (steered && chat.turn === turn)) {
         record();
         waiting!.release(turn.whole);
@@ -1148,7 +1153,8 @@ export class Chats {
     const rewound = this.#add(chat, { kind: "rewound", from: id, edited: text !== undefined && text !== item.text });
     const images = (item.images ?? []).map((file) => path.join(chat.project, file));
     const files = (item.files ?? []).map((file) => path.join(chat.project, file));
-    const result = await this.send(chat, { text: text ?? item.text, images, ...(files.length ? { files } : {}), ...(item.plan ? { plan: true } : {}) }, progress, signal);
+    const folders = (item.folders ?? []).map((folder) => path.resolve(chat.project, folder));
+    const result = await this.send(chat, { text: text ?? item.text, images, ...(files.length ? { files } : {}), ...(folders.length ? { folders } : {}), ...(item.plan ? { plan: true } : {}) }, progress, signal);
     return { ...result, items: [rewound, ...result.items] };
   }
 
@@ -2049,8 +2055,8 @@ export function reconcileMediaFiles(
   return result;
 }
 
-function queuedOf({ id, text, images, files, at }: ChatQueued): ChatQueued {
-  return { id, text, ...(images ? { images } : {}), ...(files ? { files } : {}), at };
+function queuedOf({ id, text, images, files, folders, at }: ChatQueued): ChatQueued {
+  return { id, text, ...(images ? { images } : {}), ...(files ? { files } : {}), ...(folders ? { folders } : {}), at };
 }
 
 function summaryOf(project: string, meta: ChatMeta, updatedAt: string): ChatSummary {

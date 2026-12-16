@@ -2,6 +2,7 @@
 //! WebViews do not expose arbitrary files copied from Finder / Explorer in `clipboardData.files`;
 //! the shell reads regular copied files directly from an active, focused window and enforces strict
 //! count and streaming byte limits while reading from validated file handles.
+//! The same pasteboard read on macOS's drag pasteboard tells the page where a folder it was just dropped is.
 
 use std::collections::HashSet;
 use std::fs::{self, File};
@@ -32,13 +33,13 @@ pub async fn read_clipboard_files(webview: tauri::Webview) -> Result<serde_json:
         let paths = {
             let (tx, rx) = std::sync::mpsc::sync_channel(1);
             app.run_on_main_thread(move || {
-                let _ = tx.send(native_clipboard_paths());
+                let _ = tx.send(native_clipboard_paths(false));
             })
             .map_err(|cause| cause.to_string())?;
             rx.recv().unwrap_or_default()
         };
         #[cfg(not(target_os = "macos"))]
-        let paths = native_clipboard_paths();
+        let paths = native_clipboard_paths(false);
         if paths.is_empty() {
             return Ok(serde_json::Value::Array(Vec::new()));
         }
@@ -46,6 +47,31 @@ pub async fn read_clipboard_files(webview: tauri::Webview) -> Result<serde_json:
     })
     .await
     .map_err(|cause| cause.to_string())?
+}
+
+/// The folders in the drag that was just dropped on the page, by their paths: WebKit gives a page a dropped folder's
+/// name and files but not where it is, and a folder sent to an agent stays where it is. macOS only (its drag
+/// pasteboard); empty elsewhere or in a hidden window, and the page then packs the folder itself.
+#[tauri::command]
+pub async fn dropped_folders(webview: tauri::Webview) -> Result<Vec<String>, String> {
+    crate::require_page(&webview)?;
+    if !webview.window().is_visible().unwrap_or(false) {
+        return Ok(Vec::new());
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let (tx, rx) = std::sync::mpsc::sync_channel(1);
+        webview
+            .app_handle()
+            .run_on_main_thread(move || {
+                let _ = tx.send(native_clipboard_paths(true));
+            })
+            .map_err(|cause| cause.to_string())?;
+        let paths = tauri::async_runtime::spawn_blocking(move || rx.recv().unwrap_or_default()).await.map_err(|cause| cause.to_string())?;
+        Ok(paths.into_iter().filter(|path| path.is_dir()).filter_map(|path| path.to_str().map(str::to_owned)).collect())
+    }
+    #[cfg(not(target_os = "macos"))]
+    Ok(Vec::new())
 }
 
 fn read_regular_file_bounded(path: &Path, remaining_total: u64) -> Result<Option<(Vec<u8>, u64)>, String> {
@@ -149,14 +175,21 @@ fn encode_base64(input: &[u8]) -> String {
     out
 }
 
+/// The paths on the general pasteboard, or with `drag` on the one the last drag carried (`NSPasteboardNameDrag`).
 #[cfg(target_os = "macos")]
-fn native_clipboard_paths() -> Vec<PathBuf> {
+fn native_clipboard_paths(drag: bool) -> Vec<PathBuf> {
     use std::ffi::{CStr, CString};
     use objc2::runtime::AnyObject;
     use objc2::{class, msg_send};
 
     unsafe {
-        let pasteboard: *mut AnyObject = msg_send![class!(NSPasteboard), generalPasteboard];
+        let pasteboard: *mut AnyObject = if drag {
+            let name = CString::new("Apple CFPasteboard drag").expect("static string");
+            let ns_name: *mut AnyObject = msg_send![class!(NSString), stringWithUTF8String: name.as_ptr()];
+            msg_send![class!(NSPasteboard), pasteboardWithName: ns_name]
+        } else {
+            msg_send![class!(NSPasteboard), generalPasteboard]
+        };
         if pasteboard.is_null() {
             return Vec::new();
         }
@@ -197,7 +230,7 @@ fn native_clipboard_paths() -> Vec<PathBuf> {
 }
 
 #[cfg(windows)]
-fn native_clipboard_paths() -> Vec<PathBuf> {
+fn native_clipboard_paths(_drag: bool) -> Vec<PathBuf> {
     use std::ffi::OsString;
     use std::os::windows::ffi::OsStringExt;
 
@@ -246,7 +279,7 @@ fn native_clipboard_paths() -> Vec<PathBuf> {
 }
 
 #[cfg(not(any(target_os = "macos", windows)))]
-fn native_clipboard_paths() -> Vec<PathBuf> {
+fn native_clipboard_paths(_drag: bool) -> Vec<PathBuf> {
     Vec::new()
 }
 
