@@ -516,14 +516,14 @@ export function useDesign({
       {!file.truncated ? <SegmentedControl<DocumentView> size="sm" label={t("canvasDoc.view")} value={view} onChange={setView} options={views} /> : null}
       {!file.truncated && view !== "read" ? (
         <IconButton size="sm" label={t("designDoc.insertPicture")} onClick={() => file.setPicking(true)}>
-          <Image size="md" />
+          <Image size="sm" />
         </IconButton>
       ) : null}
       <DropdownMenu
         placement="bottom-end"
         trigger={(props) => (
           <IconButton {...props} size="sm" label={t("canvasDoc.options")}>
-            <MoreHorizontal size="md" />
+            <MoreHorizontal size="sm" />
           </IconButton>
         )}
         items={[

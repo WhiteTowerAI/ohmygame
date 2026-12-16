@@ -848,10 +848,10 @@ function Workspace({ project, projects, paid }: { project: ProjectInfo; projects
     assets: (
       <div className="preview-controls">
         <IconButton size="sm" label={t(assetImport.importing ? "assets.importing" : "assets.upload")} disabled={assetImport.importing} onClick={assetImport.pick}>
-          {assetImport.importing ? <Spinner size="sm" /> : <Upload size="md" />}
+          {assetImport.importing ? <Spinner size="sm" /> : <Upload size="sm" />}
         </IconButton>
         <IconButton size="sm" label={t("assets.refresh")} onClick={loadAssets}>
-          <RefreshCw size="md" />
+          <RefreshCw size="sm" />
         </IconButton>
       </div>
     ),
@@ -865,13 +865,13 @@ function Workspace({ project, projects, paid }: { project: ProjectInfo; projects
               items={[...fileActions.openItems({ path: codeFile, folder: false }), "separator", { label: t("files.openInTab"), icon: <Globe2 size="sm" />, onSelect: () => void open(fileUrl(project.root, codeFile), "_blank", "noreferrer") }]}
               trigger={(props) => (
                 <IconButton {...props} size="sm" label={t("files.open")}>
-                  <ExternalLink size="md" />
+                  <ExternalLink size="sm" />
                 </IconButton>
               )}
             />
           ) : (
             <IconButton size="sm" label={t("files.openInTab")} onClick={() => void open(fileUrl(project.root, codeFile), "_blank", "noreferrer")}>
-              <ExternalLink size="md" />
+              <ExternalLink size="sm" />
             </IconButton>
           ),
         }
@@ -880,20 +880,20 @@ function Workspace({ project, projects, paid }: { project: ProjectInfo; projects
       <div className="preview-controls">
         <GameRecordStatus recording={recording} />
         <IconButton size="sm" className="preview-pick-button" label={picking ? t("game.stopPicking") : t("game.pickElement")} active={picking} disabled={playWindowOpen || (!pickable && !picking)} onClick={() => setPicking((now) => !now)}>
-          <MousePointer2 size="md" />
+          <MousePointer2 size="sm" />
         </IconButton>
         <IconButton size="sm" label={t("game.playtest")} onClick={askPlaytest}>
-          <Running size="md" />
+          <Running size="sm" />
         </IconButton>
         <IconButton size="sm" label={t("game.reload")} onClick={() => void loadPreview()}>
-          <RefreshCw size="md" />
+          <RefreshCw size="sm" />
         </IconButton>
         <DropdownMenu
           placement="bottom-end"
           items={[
             // As OhMyGame's: recording in the More menu, once the game's page can record (its bridge said so).
-            ...(pickable && preview && !noPage && recording.status === "idle" ? [{ label: t("gameRecording.start"), icon: <Circle size="md" />, onSelect: recording.start }] : []),
-            ...(preview && !noPage ? [{ label: t("game.openInBrowser"), icon: <ExternalLink size="md" />, onSelect: () => void open(preview, "_blank", "noreferrer") }] : []),
+            ...(pickable && preview && !noPage && recording.status === "idle" ? [{ label: t("gameRecording.start"), icon: <Circle size="sm" />, onSelect: recording.start }] : []),
+            ...(preview && !noPage ? [{ label: t("game.openInBrowser"), icon: <ExternalLink size="sm" />, onSelect: () => void open(preview, "_blank", "noreferrer") }] : []),
             ...(preview && !noPage && previewLan ? [{ label: t("game.playOnPhone"), icon: <Smartphone size="sm" />, onSelect: () => setPhoneQrOpen(true) }] : []),
             "separator",
             { heading: t("game.size") },
@@ -901,7 +901,7 @@ function Workspace({ project, projects, paid }: { project: ProjectInfo; projects
           ]}
           trigger={(props) => (
             <IconButton {...props} size="sm" label={t("game.more")} disabled={!preview || !!noPage}>
-              <MoreHorizontal size="md" />
+              <MoreHorizontal size="sm" />
             </IconButton>
           )}
         />
@@ -944,7 +944,7 @@ function Workspace({ project, projects, paid }: { project: ProjectInfo; projects
                 disabled={!validOwnPlugin.linked}
                 onClick={() => setPreviewReloads((now) => ({ ...now, [each.id]: (now[each.id] ?? 0) + 1 }))}
               >
-                <RefreshCw size="md" />
+                <RefreshCw size="sm" />
               </IconButton>
               <DropdownMenu
                 placement="bottom-end"
@@ -959,7 +959,7 @@ function Workspace({ project, projects, paid }: { project: ProjectInfo; projects
                 ]}
                 trigger={(props) => (
                   <IconButton {...props} size="sm" label={t("pluginBuilder.previewWidth")}>
-                    <MoreHorizontal size="md" />
+                    <MoreHorizontal size="sm" />
                   </IconButton>
                 )}
               />
@@ -1101,11 +1101,11 @@ function Workspace({ project, projects, paid }: { project: ProjectInfo; projects
               <span className="project-top-play">
                 {inShell() ? (
                   <IconButton size="sm" active={playWindowOpen} label={playWindowOpen ? t("game.returnToWindow") : t("game.playInWindow")} onClick={() => openPlayWindow(false)}>
-                    <Play size="md" />
+                    <Play size="sm" />
                   </IconButton>
                 ) : (
                   <a className="ui-icon-button ui-icon-button-sm" href={preview} target="_blank" rel="noreferrer" aria-label={t("game.openInBrowser")} title={t("game.openInBrowser")}>
-                    <Play size="md" />
+                    <Play size="sm" />
                   </a>
                 )}
               </span>
