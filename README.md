@@ -55,9 +55,9 @@ curl -fsSL https://github.com/WhiteTowerAI/ohmygame/releases/latest/download/ins
 
 On Windows, in PowerShell:
 `irm https://github.com/WhiteTowerAI/ohmygame/releases/latest/download/install.ps1 | iex`.
-Coming from an earlier OhMyGame? Its last update brings your projects and
-settings over and leaves its own data as it was; chats stay there, and each can
-be copied as text into a new chat.
+Coming from an earlier OhMyGame? Its last update installs this one and brings
+your projects, canvas, chats, shared games, keys and settings over; on Windows
+it then uninstalls itself. Its own data folder stays as it was.
 
 OhMyGame ships without a model. On first launch, connect a provider or a
 coding agent you already use: [first run](https://ohmygame.ai/docs/first-run/).

@@ -4,6 +4,39 @@ User-visible changes are collected here when maintainers prepare a release.
 Older versions are documented in
 [GitHub Releases](https://github.com/WhiteTowerAI/ohmygame/releases).
 
+## [0.0.0-beta.6] - 2026-12-16
+
+### Changed
+
+- OhMyGame is rebuilt around one engine on your computer. The desktop app (macOS on Apple silicon and Intel, Windows), the browser, the `omg` command line, a phone on the same Wi-Fi and your own agents all reach the same projects, and Linux opens it in the browser with `omg open`. A new version shows in the app and installs with one restart.
+  ([#1427](https://github.com/WhiteTowerAI/ohmygame/pull/1427) by @dogxii, [#1710](https://github.com/WhiteTowerAI/ohmygame/pull/1710) by @dogxii)
+- A project is an ordinary folder: its canvas is in `.ohmygame/canvas`, design documents are Markdown files in `docs/`, and chats are in `.ohmygame/chats`.
+  ([#1427](https://github.com/WhiteTowerAI/ohmygame/pull/1427) by @dogxii, [#1711](https://github.com/WhiteTowerAI/ohmygame/pull/1711) by @dogxii)
+- Coming from beta.5: its last update, beta.5.15, installs this version and brings your projects, canvas, chats, shared games, keys, providers, MCP servers, Skills and settings over.
+  ([#1472](https://github.com/WhiteTowerAI/ohmygame/pull/1472) by @dogxii)
+
+### Added
+
+- Chats run on the built-in agent or on Claude Code, Codex, Antigravity, OpenCode and other agent CLIs, with permission modes and Fast speed tiers, and can switch agent mid-chat.
+  ([#1619](https://github.com/WhiteTowerAI/ohmygame/pull/1619) by @dogxii, [#1680](https://github.com/WhiteTowerAI/ohmygame/pull/1680) by @dogxii, [#1722](https://github.com/WhiteTowerAI/ohmygame/pull/1722) by @dogxii)
+- Plugins for Godot, Unity, Unreal Engine, Blender, Aseprite, Tiled and TapTap Maker from Discover; star them per project, and make your own in a plugin project.
+  ([#1574](https://github.com/WhiteTowerAI/ohmygame/pull/1574) by @dogxii, [#1611](https://github.com/WhiteTowerAI/ohmygame/pull/1611) by @dogxii, [#1661](https://github.com/WhiteTowerAI/ohmygame/pull/1661) by @dogxii)
+- Skills from Discover, GitHub, a folder or a ZIP, with updates, a switch per project and moving between every project and one.
+  ([#1577](https://github.com/WhiteTowerAI/ohmygame/pull/1577) by @dogxii)
+- A Browser panel the agent can use and you can watch.
+  ([#1550](https://github.com/WhiteTowerAI/ohmygame/pull/1550) by @dogxii)
+- Projects can be pinned and reordered, imported in batches from folders and ZIPs, and moved to the Trash when removed.
+  ([#1604](https://github.com/WhiteTowerAI/ohmygame/pull/1604) by @dogxii, [#1683](https://github.com/WhiteTowerAI/ohmygame/pull/1683) by @dogxii, [#1735](https://github.com/WhiteTowerAI/ohmygame/pull/1735) by @dogxii)
+- Publishing can update or rename a game already in the Community.
+  ([#1733](https://github.com/WhiteTowerAI/ohmygame/pull/1733) by @dogxii)
+- Monthly subscriptions, usage filters, and a choice of app icon.
+  ([#1609](https://github.com/WhiteTowerAI/ohmygame/pull/1609) by @dogxii, [#1728](https://github.com/WhiteTowerAI/ohmygame/pull/1728) by @dogxii, [#1636](https://github.com/WhiteTowerAI/ohmygame/pull/1636) by @dogxii)
+
+### Fixed
+
+- Many fixes to chats, updates, saving project files, previews, playtests and recordings found in the beta.6 review.
+  ([#1708](https://github.com/WhiteTowerAI/ohmygame/pull/1708) by @dogxii, [#1713](https://github.com/WhiteTowerAI/ohmygame/pull/1713) by @dogxii, [#1715](https://github.com/WhiteTowerAI/ohmygame/pull/1715) by @dogxii)
+
 ## [0.0.0-beta.5.14] - 2026-12-04
 
 ### Added
