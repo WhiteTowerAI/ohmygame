@@ -1166,7 +1166,7 @@ function TodoProgress({ todos, busy, onDismiss }: { todos: ChatTodo[] | undefine
         ) : null}
       </div>
       <div className="todo-progress-track" aria-hidden="true">
-        <div className="todo-progress-fill" style={{ width: `${pct}%` }} />
+        <div className="todo-progress-fill" style={{ transform: `scaleX(${Math.min(1, Math.max(0, pct / 100))})` }} />
       </div>
       {open ? (
         <ol className="todo-progress-list">

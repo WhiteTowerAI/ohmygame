@@ -189,7 +189,7 @@ export function Progress({
     >
       <span
         style={{
-          width: `${Math.round(Math.min(1, Math.max(0, value)) * 100)}%`,
+          transform: `scaleX(${Math.min(1, Math.max(0, value))})`,
         }}
       />
     </span>

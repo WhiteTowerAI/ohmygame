@@ -353,7 +353,7 @@
   background: var(--color-surface-raised);
   box-shadow: var(--shadow-float);
   pointer-events: auto;
-  animation: ui-toast-in 320ms var(--ease-spring);
+  animation: ui-toast-in 260ms var(--ease-spring);
 }
 
 [data-appearance="light"] .ui-toast {
@@ -443,11 +443,18 @@
   font-weight: var(--weight-medium);
   white-space: nowrap;
   cursor: pointer;
-  transition: background var(--duration-fast) var(--ease-out);
+  transition:
+    background var(--duration-fast) var(--ease-out),
+    transform var(--duration-fast) var(--ease-pk);
 }
 
 .ui-toast-action:hover {
   background: var(--color-selected);
+}
+
+.ui-toast-action:active {
+  transform: scale(0.97);
+  transition-duration: 60ms;
 }
 
 .ui-toast-action:focus-visible {
@@ -461,19 +468,20 @@
 .ui-command-backdrop {
   z-index: var(--z-workspace-tool);
   place-items: start center;
-  padding-top: 14vh;
+  padding-top: 14dvh;
+  animation: none;
 }
 
 .ui-command {
   display: flex;
   flex-direction: column;
   width: min(560px, 100%);
-  max-height: 60vh;
+  max-height: 60dvh;
   overflow: hidden;
   border-radius: var(--radius-lg);
   background: var(--color-surface);
   box-shadow: var(--shadow-overlay);
-  animation: ui-dialog-in var(--duration-base) var(--ease-out);
+  animation: ui-pop-in var(--duration-fast) var(--ease-out);
 }
 
 .ui-command-input {

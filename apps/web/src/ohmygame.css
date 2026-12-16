@@ -9,14 +9,10 @@
   grid-template-columns: var(--sidebar-width) minmax(0, 1fr);
   grid-template-areas: "rail sheet";
   background: var(--color-app);
-  transition: grid-template-columns var(--duration-fast);
 }
 
 .page-frame.is-sidebar-collapsed {
   --sidebar-width: 56px;
-}
-.is-resizing-sidebar .page-frame {
-  transition: none;
 }
 
 .is-resizing-sidebar,
@@ -819,7 +815,6 @@
   grid-template-rows: auto minmax(0, 1fr);
   grid-template-areas: "rail top" "rail body";
   background: var(--color-canvas);
-  transition: grid-template-columns var(--duration-base) var(--ease-out);
 }
 .desktop-macos .project-frame {
   --titlebar-controls: 68px;
@@ -865,7 +860,6 @@
   gap: 2px;
   min-width: 0;
   padding-left: max(0px, calc(var(--titlebar-controls) - var(--sidebar-width)));
-  transition: padding-left var(--duration-base) var(--ease-out);
 }
 .project-title-toggle,
 .project-title-name {
@@ -7271,7 +7265,7 @@ summary.work-summary:hover {
   border-left: 1px solid var(--color-hairline);
 }
 .work-activity[open] > .work-items {
-  animation: tool-details-reveal 140ms var(--ease-out);
+  animation: tool-details-reveal var(--duration-fast) var(--ease-out);
 }
 .active-work-items {
   display: flex;
@@ -7281,7 +7275,7 @@ summary.work-summary:hover {
 }
 .active-work-items > * {
   margin: 0;
-  animation: tool-details-reveal 160ms var(--ease-out);
+  animation: tool-details-reveal var(--duration-fast) var(--ease-out);
 }
 :is(.work-items, .active-work-items) .assistant-message {
   color: var(--color-text-secondary);
@@ -7836,7 +7830,7 @@ summary.work-summary:hover {
 }
 .tool-activity-group[open] > .tool-group-items {
   padding-top: 1px;
-  animation: tool-details-reveal 140ms cubic-bezier(0.16, 1, 0.3, 1);
+  animation: tool-details-reveal var(--duration-fast) var(--ease-out);
 }
 .tool-activity-group[open] > .tool-group-items .tool-row {
   min-height: 22px;
@@ -7872,7 +7866,7 @@ summary.work-summary:hover {
 .questionnaire-outcome[open] > .questionnaire-answers,
 .turn-changes-list,
 .agent-error-rows {
-  animation: tool-details-reveal 140ms var(--ease-out);
+  animation: tool-details-reveal var(--duration-fast) var(--ease-out);
 }
 @keyframes activity-shimmer {
   from {

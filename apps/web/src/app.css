@@ -2145,13 +2145,16 @@ button.project-name > svg {
 
 .todo-progress-track {
   height: 2px;
+  overflow: hidden;
   background: var(--color-hairline);
 }
 
 .todo-progress-fill {
+  width: 100%;
   height: 100%;
   background: var(--color-accent);
-  transition: width 240ms var(--ease-out);
+  transform-origin: left center;
+  transition: transform var(--duration-base) var(--ease-out);
 }
 
 .todo-progress.is-complete .todo-progress-fill {
@@ -3724,9 +3727,10 @@ a:not(:where(.markdown-content, .assistant-message, .user-message, .skill-markdo
 
 .sidebar-update-fill {
   position: absolute;
-  inset: 0 auto 0 0;
+  inset: 0;
   background: color-mix(in srgb, var(--color-accent) 80%, black);
-  transition: width var(--duration-base) ease;
+  transform-origin: left center;
+  transition: transform var(--duration-base) var(--ease-out);
 }
 
 .sidebar-update-percent {
@@ -4118,7 +4122,7 @@ a:not(:where(.markdown-content, .assistant-message, .user-message, .skill-markdo
 .canvas-flow .react-flow__edge-path {
   stroke: var(--canvas-edge-color);
   stroke-width: 1.5;
-  transition: stroke 120ms ease, stroke-width 120ms ease;
+  transition: stroke var(--duration-fast) var(--ease-out), stroke-width var(--duration-fast) var(--ease-out);
 }
 /* Keep the invisible hit band ~32px wide on screen at any zoom, and set stroke explicitly so WebKit hit-tests visibleStroke. */
 .canvas-flow .react-flow__edge-interaction {
@@ -5017,7 +5021,7 @@ a:not(:where(.markdown-content, .assistant-message, .user-message, .skill-markdo
 }
 
 .publish-contents-details > summary svg {
-  transition: transform 120ms ease;
+  transition: transform var(--duration-fast) var(--ease-out);
 }
 
 .publish-contents-details[open] > summary svg {
@@ -5502,7 +5506,7 @@ a:not(:where(.markdown-content, .assistant-message, .user-message, .skill-markdo
   color: var(--color-text);
   cursor: pointer;
   text-align: center;
-  transition: border-color 120ms ease, background 120ms ease;
+  transition: border-color var(--duration-fast) var(--ease-out), background var(--duration-fast) var(--ease-out);
 }
 
 .onboarding-theme-tile:hover {
