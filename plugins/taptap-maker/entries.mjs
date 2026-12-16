@@ -32,7 +32,8 @@ const RETIRED = /no longer running|stale session/i;
 const MINUTE = 60_000;
 
 const cliOf = (data) => path.join(data, "tools", "node_modules", "@taptap", "maker", "bin", "taptap-maker");
-const pythonOf = (data) => path.join(data, "python", "bin", "python");
+const pythonOf = (data) => path.join(data, "python", ...(process.platform === "win32" ? ["Scripts", "python.exe"] : ["bin", "python"]));
+const WINDOWS_STORE_PYTHON = /[\\/]Microsoft[\\/]WindowsApps[\\/]python(?:3(?:\.\d+)?)?\.exe$/i;
 const environment = (data) => ({ TAPTAP_MAKER_DISTRIBUTION: "ohmygame_plugin", TAPTAP_MAKER_PYTHON_BIN: pythonOf(data) });
 const exists = (file) => stat(file).then(() => true, () => false);
 
@@ -153,6 +154,20 @@ function prepare(host) {
   return preparing;
 }
 
+/**
+ * The first Python 3.8 or later that runs, as `host.run`'s `at` and the arguments before its own: Windows' Store
+ * aliases (which only offer to install it) last, and the `py` launcher asked for Python 3.
+ */
+async function findPython(host) {
+  const found = (await host.which("python3", { all: true })) ?? [];
+  for (const at of found.sort((a, b) => Number(WINDOWS_STORE_PYTHON.test(a)) - Number(WINDOWS_STORE_PYTHON.test(b)))) {
+    const prefix = /^py(?:\.exe)?$/i.test(path.win32.basename(at)) ? ["-3"] : [];
+    const ran = await host.run("python3", [...prefix, "-c", "import sys; assert sys.version_info >= (3, 8)"], { at, progress: false, timeoutMs: 15_000 }).catch(() => undefined);
+    if (ran?.exitCode === 0) return { at, prefix };
+  }
+  throw new Error("Maker's Lua checks need Python 3.8 or later (python3). Install it from python.org, then prepare again.");
+}
+
 async function prepareNow(host) {
   const data = host.data;
   if (!(await cliReady(data))) {
@@ -166,10 +181,9 @@ async function prepareNow(host) {
   }
   if (!existsSync(pythonOf(data))) {
     host.progress("Making a Python environment for Maker's Lua checks");
-    const found = await host.run("python3", ["-c", "import sys; assert sys.version_info >= (3, 8)"], { progress: false });
-    if (found.exitCode !== 0) throw new Error("Maker's Lua checks need Python 3.8 or later (python3). Install it from python.org, then prepare again.");
+    const python = await findPython(host);
     await rm(path.join(data, "python"), { recursive: true, force: true });
-    const venv = await host.run("python3", ["-m", "venv", path.join(data, "python")], { progress: false, timeoutMs: 5 * MINUTE });
+    const venv = await host.run("python3", [...python.prefix, "-m", "venv", path.join(data, "python")], { at: python.at, progress: false, timeoutMs: 5 * MINUTE });
     if (venv.exitCode !== 0) throw new Error("Couldn't make a Python environment for Maker. Check that your Python includes venv and pip.");
   }
   host.progress("Installing Maker's Lua checks");

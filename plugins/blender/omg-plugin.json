@@ -23,7 +23,9 @@
         "/usr/bin/blender",
         "/usr/local/bin/blender",
         "/snap/bin/blender",
-        "/var/lib/flatpak/exports/bin/org.blender.Blender"
+        "/var/lib/flatpak/exports/bin/org.blender.Blender",
+        "C:/Program Files/Blender Foundation/Blender */blender.exe",
+        "C:/Program Files (x86)/Steam/steamapps/common/Blender/blender.exe"
       ]
     }
   },

@@ -8,7 +8,7 @@ import { engine, isLocal, onNewEvents, type Project, projectClient, projectDispl
 import { copyText } from "../clipboard.ts";
 import { t } from "../i18n.ts";
 import { isComposing } from "../keys.ts";
-import { pathName, pathParent, windowsPath } from "../paths.ts";
+import { joinPath, pathName, pathParent, windowsPath } from "../paths.ts";
 import { forgetProject } from "../preferences.ts";
 import { Ban, ChevronDown, ChevronUp, Copy, Download, Duplicate, FolderOpen, History, Image, Pin, Play, Plug, SettingsMinimal, SlidersHorizontal, Trash2 } from "../icons.ts";
 import { isProjectPinned, toggleProjectPin, usePinnedProjects } from "../project-list.tsx";
@@ -101,7 +101,7 @@ export function useProjectMenu(project: Project, open?: () => void): { menu: Men
     // "<name> copy", then "<name> copy 2", …: the engine refuses a folder that has files.
     for (let number = 1; number < 50; number++) {
       const suffix = ` copy${number > 1 ? ` ${number}` : ""}`;
-      const folder = `${pathParent(project.root)}/${project.name}${suffix}`;
+      const folder = joinPath(pathParent(project.root), `${project.name}${suffix}`);
       try {
         const made = (await engine.run("project_new", { folder, from: project.root })).data as { root: string };
         if (project.title && project.title !== UNTITLED_PROJECT) {

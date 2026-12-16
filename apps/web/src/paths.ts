@@ -3,8 +3,51 @@
 export const windowsPath = (path: string): boolean => /^[a-z]:[\\/]|^\\\\/i.test(path);
 const lastSeparator = (path: string): number => windowsPath(path) ? Math.max(path.lastIndexOf("/"), path.lastIndexOf("\\")) : path.lastIndexOf("/");
 
-export const pathName = (path: string): string => path.slice(lastSeparator(path) + 1);
-export const pathParent = (path: string): string => path.slice(0, Math.max(0, lastSeparator(path)));
+function trimTrailing(path: string): string {
+  if (windowsPath(path)) {
+    const trimmed = path.replace(/[\\/]+$/, "");
+    return /^[a-z]:$/i.test(trimmed) ? `${trimmed}${path[2] ?? "\\"}` : trimmed;
+  }
+  return path.length > 1 ? path.replace(/\/+$/, "") || "/" : path;
+}
+
+export function pathName(path: string): string {
+  const trimmed = trimTrailing(path);
+  return trimmed.slice(lastSeparator(trimmed) + 1);
+}
+
+export function pathParent(path: string): string {
+  const trimmed = trimTrailing(path);
+  const sep = lastSeparator(trimmed);
+  if (sep < 0) return "";
+  if (sep === 0 && trimmed.startsWith("/")) return "/";
+  const parent = trimmed.slice(0, sep);
+  if (/^[a-z]:$/i.test(parent)) return `${parent}${trimmed[sep]}`;
+  return parent;
+}
+
+/** Whether `a` and `b` refer to the same path, normalizing separators (and case for Windows drive/UNC paths). */
+export function samePath(a: string, b: string): boolean {
+  if (!a || !b) return false;
+  if (windowsPath(a) || windowsPath(b)) {
+    const clean = (value: string) => {
+      const normalized = value.replace(/\\/g, "/");
+      const trimmed = normalized.replace(/\/+$/, "");
+      return (/^[a-z]:$/i.test(trimmed) ? `${trimmed}/` : trimmed).toLowerCase();
+    };
+    return clean(a) === clean(b);
+  }
+  const clean = (value: string) => (value.length > 1 ? value.replace(/\/+$/, "") || "/" : value);
+  return clean(a) === clean(b);
+}
+
+/** Joins a child `name` onto `dir`, preserving `\` when `dir` uses Windows backslashes. */
+export function joinPath(dir: string, name: string): string {
+  const base = dir.trim();
+  if (!base) return name;
+  const sep = (windowsPath(base) || base.startsWith("~\\")) && base.includes("\\") ? "\\" : "/";
+  return /[\\/]$/.test(base) ? `${base}${name}` : `${base}${sep}${name}`;
+}
 
 /** Safe folder slug derived from an imported ZIP or folder name; falls back to `my-game` for non-ASCII or dot-only names. */
 export function slugOf(name: string): string {
@@ -82,7 +125,8 @@ export function projectFile(
   try {
     file = decodeURIComponent(file);
   } catch {}
-  if (file.startsWith("file://")) file = file.slice(7);
+  if (/^file:\/\/\/(?=[a-zA-Z]:)/i.test(file)) file = file.slice(8);
+  else if (/^file:\/\//i.test(file)) file = file.slice(7);
   let fromRoot = false;
   if (root) {
     const inside = within(root, file);

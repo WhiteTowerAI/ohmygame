@@ -5,7 +5,7 @@ import { createServer } from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
-import { formatTargetPath, pathName, pathParent, previewErrorFile, projectFile, slugOf, within } from "../apps/web/src/paths.ts";
+import { formatTargetPath, joinPath, pathName, pathParent, previewErrorFile, projectFile, samePath, slugOf, within } from "../apps/web/src/paths.ts";
 import { isComposing } from "../apps/web/src/keys.ts";
 import { blocks } from "../apps/web/src/markdown-blocks.ts";
 import { modelIconProvider } from "../apps/web/src/providers/vendor.ts";
@@ -231,10 +231,16 @@ describe("web UI", () => {
     expect(within("\\\\server\\games\\ship", "\\\\SERVER\\Games\\Ship/assets/a.png")).toBe("assets/a.png");
     expect(within("D:\\games\\ship", "D:\\games\\ship2\\a.png")).toBeUndefined();
     expect(pathName("D:\\games\\名字 QA\\ship")).toBe("ship");
+    expect(pathName("C:\\Users\\Pat\\Game\\")).toBe("Game");
     expect(pathParent("D:\\games\\名字 QA\\ship")).toBe("D:\\games\\名字 QA");
+    expect(pathParent("C:\\my-game")).toBe("C:\\");
     expect(pathName("\\\\server\\games\\ship")).toBe("ship");
     expect(pathParent("D:\\games\\名字 QA/ship")).toBe("D:\\games\\名字 QA");
     expect(pathName("/games/name\\with-backslash")).toBe("name\\with-backslash");
+    expect(joinPath("C:\\Users\\Pat\\Games", "my-game")).toBe("C:\\Users\\Pat\\Games\\my-game");
+    expect(joinPath("~/Games", "my-game")).toBe("~/Games/my-game");
+    expect(samePath("C:\\Users\\Pat\\Game", "c:/users/pat/game/")).toBe(true);
+    expect(samePath("/games/ship", "/games/Ship")).toBe(false);
   });
 
   test("GET /v1/files serves known projects' files only", async () => {
@@ -338,6 +344,7 @@ describe("web UI", () => {
     expect(projectFile("../.ohmygame/media/gen/boss.png", "/game", "docs/")).toBe(".ohmygame/media/gen/boss.png");
     expect(projectFile("../../secret.txt", "/game", "docs/")).toBeUndefined();
     expect(projectFile("/game/src/main.js", "/game", "docs/")).toBe("src/main.js");
+    expect(projectFile("file:///C:/Users/Pat/game/assets/hero.png", "C:\\Users\\Pat\\game", "docs/")).toBe("assets/hero.png");
     expect(projectFile("https://example.com/a.png", "/game", "docs/")).toBeUndefined();
   });
 

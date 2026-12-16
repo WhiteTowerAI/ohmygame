@@ -15,7 +15,7 @@ import { EngineError } from "../core/errors.ts";
 import { refreshUserPath } from "../core/process.ts";
 import type { ModuleContext } from "../core/module.ts";
 import { describeFetchError, netFetch } from "../core/network.ts";
-import { relativePath } from "../core/relative.ts";
+import { isWithinPath, relativePath } from "../core/relative.ts";
 import { findProject, projectRoot, writeInside } from "../project/paths.ts";
 import { allowedHost, checkEntry, entryPrefix, type Manifest, type Program, wordsIn } from "./manifest.ts";
 import type { ManagedProcessInfo, ManagedProcesses } from "./processes.ts";
@@ -336,7 +336,7 @@ export function pluginHost({ home, catalog, ask, readKeys, allowsAi, ownEntries,
                   throw new Error(`host.list: no folder ${folder} in the project`);
                 });
                 const top = await realpath(root);
-                if (real !== top && !real.startsWith(`${top}${path.sep}`)) throw new Error(`host.list: ${folder} is outside the project`);
+                if (!isWithinPath(top, real)) throw new Error(`host.list: ${folder} is outside the project`);
                 const names = await readdir(real, { withFileTypes: true }).catch(() => {
                   throw new Error(`host.list: ${folder} isn't a folder`);
                 });
@@ -387,7 +387,7 @@ async function folderInside(root: string, relative: string, how = "host.run", la
   const real = await realpath(path.join(root, relative)).catch(() => undefined);
   const rootReal = await realpath(root);
   if (!real || !(await stat(real)).isDirectory()) throw new Error(`${how}: there's no folder ${relative} in the ${label}`);
-  if (real !== rootReal && !real.startsWith(`${rootReal}${path.sep}`)) throw new Error(`${how}: ${relative} is outside the ${label}`);
+  if (!isWithinPath(rootReal, real)) throw new Error(`${how}: ${relative} is outside the ${label}`);
   return real;
 }
 

@@ -15,6 +15,7 @@ import { redact } from "../packages/engine/src/core/doctor.ts";
 import { Jobs, KEEP_FINISHED } from "../packages/engine/src/core/jobs.ts";
 import { netFetch } from "../packages/engine/src/core/network.ts";
 import { execProgram, mergePath, onPath, parseRegSubkeys, parseRegValue, parseShellPath, parseWindowsPath, refreshUserPath } from "../packages/engine/src/core/process.ts";
+import { isInsidePath, isWithinPath, samePath } from "../packages/engine/src/core/relative.ts";
 import { Secret } from "../packages/engine/src/core/secrets.ts";
 import { ENGINE_VERSION } from "../packages/engine/src/core/version.ts";
 import { editedSince } from "../packages/engine/src/core/watch.ts";
@@ -378,6 +379,22 @@ describe("file watching", () => {
 });
 
 describe("program lookup", () => {
+  test("paths compare by Windows' rules there, and a Node .cmd shim gets arguments with line breaks", async () => {
+    expect(isWithinPath("C:\\Users\\Pat\\Game", "c:/users/pat/game/assets/hero.png", "win32")).toBe(true);
+    expect(isWithinPath("C:\\Users\\Pat\\Game", "C:\\Users\\Pat\\Game-2\\hero.png", "win32")).toBe(false);
+    expect(isInsidePath("C:\\Users\\Pat\\Game\\", "c:\\users\\pat\\game", "win32")).toBe(false);
+    expect(samePath("/games/ship/", "/games/ship", "darwin")).toBe(true);
+    expect(isWithinPath("/games/ship", "/games/SHIP/hero.png", "linux")).toBe(false);
+    if (process.platform !== "win32") return;
+    // As npm and pnpm write them: cmd.exe would refuse the argument (#1806's chats with the person's instructions).
+    const script = path.join(home, "shim", "node_modules", "tool", "cli.js");
+    mkdirSync(path.dirname(script), { recursive: true });
+    writeFileSync(script, "console.log(JSON.stringify(process.argv.slice(2)));\n");
+    const shim = path.join(home, "shim", "tool.cmd");
+    writeFileSync(shim, '@ECHO off\r\n@IF EXIST "%~dp0\\node.exe" (\r\n  "%~dp0\\node.exe" "%~dp0\\node_modules\\tool\\cli.js" %*\r\n) ELSE (\r\n  node "%~dp0\\node_modules\\tool\\cli.js" %*\r\n)\r\n');
+    expect(JSON.parse((await execProgram(shim, ["one\ntwo", "three"])).stdout)).toEqual(["one\ntwo", "three"]);
+  });
+
   test("Windows lookup strips quotes, matches Path/Pathext case-insensitively, checks user install folders, and deduplicates registry PATH", () => {
     const quotedBin = path.join(home, "with space");
     const localAppData = path.join(home, "local");

@@ -1,5 +1,6 @@
 // Pieces the pages share.
 import { type ReactNode } from "react";
+import { framelessWindow } from "../appearance.ts";
 import { BrandLogo } from "../brand/brand-logo.tsx";
 import { useGenerating } from "../engine.ts";
 import { useCopied } from "../clipboard.ts";
@@ -35,6 +36,7 @@ export function WithCommand({ text, command }: { text: string; command: string }
 export function Gate({ title, description, action }: { title: string; description?: ReactNode; action?: ReactNode }) {
   return (
     <main className="gate-page">
+      {framelessWindow() ? <div className="window-drag-region" style={{ left: 0 }} aria-hidden="true" data-tauri-drag-region /> : null}
       <Empty fill art={<BrandLogo size={40} />} title={title} description={description} action={action} />
     </main>
   );
