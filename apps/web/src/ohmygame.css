@@ -988,7 +988,7 @@
   app-region: drag;
   -webkit-app-region: drag;
 }
-.desktop-macos .project-top :is(button, a, input, select, textarea, label, [role="tab"], [draggable="true"]) {
+.desktop-macos .project-top :is(button, a, input, select, textarea, label, [role="tab"], [draggable="true"], [data-draggable="true"]) {
   app-region: no-drag;
   -webkit-app-region: no-drag;
 }
@@ -1121,7 +1121,7 @@
   white-space: nowrap;
   cursor: pointer;
 }
-.dock-tab[draggable="true"] {
+.dock-tab[data-draggable="true"] {
   cursor: grab;
 }
 .dock-tab-icon {

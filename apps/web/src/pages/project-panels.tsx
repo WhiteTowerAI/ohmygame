@@ -2,6 +2,7 @@
 import { type DragEvent, type ReactNode, type RefObject, useEffect, useRef, useState } from "react";
 import { navigate } from "../app.tsx";
 import { copyText } from "../clipboard.ts";
+import { type DroppedEntry, useFileDrop } from "../file-drop.ts";
 import { nativeGame, useNativeGame } from "../native-game.tsx";
 import { ago, fileUrl, isLocal, projectClient, useNow } from "../engine.ts";
 import { within } from "../paths.ts";
@@ -10,7 +11,7 @@ import { ChevronLeft, ChevronRight, DangerCircle, Eye, FolderOpen, Image, Messag
 import { refreshProjects } from "../shell.tsx";
 import { Button, CategoryMark, ContextMenu, Empty, IconButton, MediaTile, SearchInput, Select, Tabs, useToast } from "../ui/index.ts";
 import { onceSeen } from "../seen.ts";
-import { type ChatDropItem, clearActiveDrag, getActiveDrag, setActiveDrag } from "./chat-drop.ts";
+import { beginPointerDrag, type ChatDropItem } from "./chat-drop.ts";
 import type { useFileActions } from "./code-actions.tsx";
 import { intoProject } from "./media-picker.tsx";
 import { ModelStill, viewable } from "./model-view.tsx";
@@ -439,7 +440,7 @@ export function useAssetImport(root: string, onImported: () => void) {
   const dragDepth = useRef(0);
   const picker = useRef<HTMLInputElement>(null);
 
-  const importFiles = async (incoming: File[]) => {
+  const importFiles = async (incoming: (File | { path: string; name: string })[]) => {
     if (!incoming.length || importing) return;
     const supported = incoming.filter((file) => isSupportedAsset(file.name));
     const skipped = incoming.length - supported.length;
@@ -480,9 +481,13 @@ export function useAssetImport(root: string, onImported: () => void) {
       toast({ title: t("assets.importFailed"), description: firstError, tone: "danger" });
     }
   };
+  const importNative = (entries: DroppedEntry[]) => {
+    const files = entries.filter((entry) => !entry.dir).map((entry) => ({ path: entry.path, name: entry.name }));
+    void importFiles(files);
+  };
 
-  // External files only: ignore drags originating from Assets tiles (heading to Chat) and panel tabs.
-  const carriesFiles = (event: DragEvent) => !getActiveDrag(root) && event.dataTransfer.types.includes("Files");
+  // External files only (in a browser/phone without the desktop shell).
+  const carriesFiles = (event: DragEvent) => event.dataTransfer.types.includes("Files");
   const dropHandlers = {
     onDragEnter: (event: DragEvent) => {
       if (!carriesFiles(event)) return;
@@ -539,10 +544,12 @@ export function useAssetImport(root: string, onImported: () => void) {
 
   return {
     dropping,
+    setDropping,
     importing,
     picker,
     pick: () => picker.current?.click(),
     importFiles,
+    importNative,
     dropHandlers,
   };
 }
@@ -550,9 +557,15 @@ export function useAssetImport(root: string, onImported: () => void) {
 export function AssetsPanel({ root, cover, icon, assets, jobs, actions, onChanged, onAttach, importer }: AssetsProps) {
   const [openFile, dialog] = useOpenFile(root, onChanged);
   const toast = useToast();
+  const paneRef = useRef<HTMLDivElement>(null);
   const [kind, setKind] = useState<"all" | Asset["kind"]>("all");
   const [query, setQuery] = useState("");
   const [sort, setSort] = useState<Sort>("newest");
+  useFileDrop(paneRef, {
+    disabled: importer.importing,
+    onHover: importer.setDropping,
+    onDrop: importer.importNative,
+  });
   // One sound at a time plays on the tiles.
   const player = useRef<HTMLAudioElement>(null);
   const [playing, setPlaying] = useState<string>();
@@ -665,13 +678,7 @@ export function AssetsPanel({ root, cover, icon, assets, jobs, actions, onChange
                   }
                   actionReveal={asset.kind !== "audio"}
                   onClick={() => openAsset(asset)}
-                  draggable
-                  onDragStart={(event) => {
-                    event.dataTransfer.setData("text/plain", asset.path);
-                    event.dataTransfer.effectAllowed = "copy";
-                    setActiveDrag(dropItem, root, "assets");
-                  }}
-                  onDragEnd={() => clearActiveDrag("assets")}
+                  onPointerDown={(event) => beginPointerDrag(event, dropItem, root, "assets")}
                 />
               </ContextMenu>
             );
@@ -681,7 +688,7 @@ export function AssetsPanel({ root, cover, icon, assets, jobs, actions, onChange
     );
   };
   return (
-    <div className="assets-pane" {...importer.dropHandlers}>
+    <div ref={paneRef} className="assets-pane" {...importer.dropHandlers}>
       {importer.dropping ? (
         <div className="assets-drop-overlay" role="status">
           <Upload size="md" aria-hidden="true" />

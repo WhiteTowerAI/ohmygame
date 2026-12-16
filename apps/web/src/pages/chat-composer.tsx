@@ -6,7 +6,8 @@ import { EngineCallError } from "@omg/client";
 import type { ChatCommand, ChatItem, ChatLater, ChatPermissionMode, ChatQueued, ChatTodo } from "@omg/protocol";
 import { type ClipboardEvent, type CSSProperties, type DragEvent, type FormEvent, type KeyboardEvent, type ReactNode, type RefObject, Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { droppedFolders, handlePasteFiles } from "../clipboard.ts";
+import { handlePasteFiles } from "../clipboard.ts";
+import { type DroppedEntry, useFileDrop } from "../file-drop.ts";
 import { fileUrl, upload } from "../engine.ts";
 import { filesInEntry } from "../pick.ts";
 import { zipFiles } from "../zip.ts";
@@ -21,7 +22,7 @@ import { size } from "./file-history.tsx";
 import { AgentUsageInline } from "./agent-usage.tsx";
 import { ModelPicker } from "./model-picker.tsx";
 import { type PickedElement, type ChatState, pickLabel } from "./chat.tsx";
-import { type ChatDropItem, clearActiveDrag, dropItemToComposer, getActiveDrag, registerDropTarget } from "./chat-drop.ts";
+import { type ChatDropItem, dropItemToComposer, registerDropTarget } from "./chat-drop.ts";
 
 /** OhMyGame's prompt box: the text, then the agent in the model selector's place, then send or stop. */
 const PICTURE_TYPES = ["image/png", "image/jpeg", "image/webp", "image/gif"];
@@ -50,14 +51,14 @@ async function pictureOf(item: Picked | File): Promise<File> {
   return new File([await response.blob()], name, { type: PICTURE_TYPE[name.slice(name.lastIndexOf(".") + 1).toLowerCase()] ?? "" });
 }
 
-interface Picture {
-  id: string;
-  file: File;
-  url: string;
-}
+type Picture = { id: string; url: string; name: string; file: File } | { id: string; url: string; name: string; path: string };
 
-/** A file to send that isn't shown as a picture, uploaded when the message goes; or a folder (the desktop shell's), which stays where it is. */
-type Attached = { id: string; file: File } | { id: string; folder: string };
+const revokePicture = (url: string) => {
+  if (url.startsWith("blob:")) URL.revokeObjectURL(url);
+};
+
+/** A file to send that isn't shown as a picture: uploaded on web, or kept at its local path in the desktop shell (same for a folder). */
+type Attached = { id: string; file: File } | { id: string; localFile: { path: string; name: string; size: number } } | { id: string; folder: string };
 
 const dataUrl = (file: File) =>
   new Promise<string>((resolve, reject) => {
@@ -140,7 +141,7 @@ export function Composer({ state, busy, waiting = false, blocked, autoFocus = fa
       } else {
         updateText(unsent.get(draftKey) ?? "");
         setPictures((list) => {
-          list.forEach((picture) => URL.revokeObjectURL(picture.url));
+          list.forEach((picture) => revokePicture(picture.url));
           return [];
         });
         setAttached([]);
@@ -225,20 +226,51 @@ export function Composer({ state, busy, waiting = false, blocked, autoFocus = fa
   // The previews' object URLs go with the composer.
   const shown = useRef(pictures);
   shown.current = pictures;
-  useEffect(() => () => shown.current.forEach((picture) => URL.revokeObjectURL(picture.url)), []);
+  useEffect(() => () => shown.current.forEach((picture) => revokePicture(picture.url)), []);
 
   // Any file, as OhMyGame's: the agent sees a small picture, while there is room for one; it gets the rest's paths.
+  const attachedBytes = (list: Attached[]) => list.reduce((sum, each) => sum + ("file" in each ? each.file.size : "localFile" in each ? each.localFile.size : 0), 0);
   const add = (files: File[]) => {
     const shownPictures: File[] = [];
     const others: File[] = [];
     for (const file of files) (PICTURE_TYPES.includes(file.type) && file.size <= MAX_PICTURE_BYTES && pictures.length + shownPictures.length < MAX_PICTURES ? shownPictures : others).push(file);
     if (others.some((file) => file.size > MAX_FILE_BYTES)) return setNotice(t("chat.fileTooLarge"));
     if (attached.length + others.length > MAX_FILES) return setNotice(t("chat.tooManyFiles"));
-    if ([...attached.flatMap((each) => ("file" in each ? [each.file] : [])), ...others].reduce((sum, file) => sum + file.size, 0) > MAX_FILES_BYTES) return setNotice(t("chat.filesTooLarge"));
+    if (attachedBytes(attached) + others.reduce((sum, file) => sum + file.size, 0) > MAX_FILES_BYTES) return setNotice(t("chat.filesTooLarge"));
     setNotice(undefined);
-    setPictures((list) => [...list, ...shownPictures.map((file) => ({ id: crypto.randomUUID(), file, url: URL.createObjectURL(file) }))]);
+    setPictures((list) => [...list, ...shownPictures.map((file) => ({ id: crypto.randomUUID(), file, name: file.name, url: URL.createObjectURL(file) }))]);
     setAttached((list) => [...list, ...others.map((file) => ({ id: crypto.randomUUID(), file }))]);
   };
+  const addNative = (entries: DroppedEntry[]) => {
+    const nextPictures: Extract<Picture, { path: string }>[] = [];
+    const nextAttached: Attached[] = [];
+    for (const entry of entries) {
+      if (entry.dir) {
+        if (attached.some((each) => "folder" in each && each.folder === entry.path) || nextAttached.some((each) => "folder" in each && each.folder === entry.path)) continue;
+        nextAttached.push({ id: crypto.randomUUID(), folder: entry.path });
+        continue;
+      }
+      if (entry.preview && entry.size <= MAX_PICTURE_BYTES && pictures.length + nextPictures.length < MAX_PICTURES) {
+        nextPictures.push({ id: crypto.randomUUID(), path: entry.path, name: entry.name, url: entry.preview });
+        continue;
+      }
+      if (entry.size > MAX_FILE_BYTES) return setNotice(t("chat.fileTooLarge"));
+      if (attached.some((each) => "localFile" in each && each.localFile.path === entry.path) || nextAttached.some((each) => "localFile" in each && each.localFile.path === entry.path)) continue;
+      nextAttached.push({ id: crypto.randomUUID(), localFile: { path: entry.path, name: entry.name, size: entry.size } });
+    }
+    if (attached.length + nextAttached.length > MAX_FILES) return setNotice(t("chat.tooManyFiles"));
+    if (attachedBytes(attached) + attachedBytes(nextAttached) > MAX_FILES_BYTES) return setNotice(t("chat.filesTooLarge"));
+    if (!nextPictures.length && !nextAttached.length) return;
+    setNotice(undefined);
+    if (nextPictures.length) setPictures((list) => [...list, ...nextPictures]);
+    if (nextAttached.length) setAttached((list) => [...list, ...nextAttached]);
+    field.current?.focus();
+  };
+  useFileDrop(formRef, {
+    disabled: blocked,
+    onHover: setDropping,
+    onDrop: addNative,
+  });
   const attachItem = async (item: ChatDropItem) => {
     try {
       const converted = await dropItemToComposer(item);
@@ -272,7 +304,7 @@ export function Composer({ state, busy, waiting = false, blocked, autoFocus = fa
   const remove = (id: string) =>
     setPictures((list) => {
       const gone = list.find((picture) => picture.id === id);
-      if (gone) URL.revokeObjectURL(gone.url);
+      if (gone) revokePicture(gone.url);
       return list.filter((picture) => picture.id !== id);
     });
 
@@ -327,9 +359,15 @@ export function Composer({ state, busy, waiting = false, blocked, autoFocus = fa
     setSending(true);
     try {
       const elements = picks?.list ?? [];
-      // Files go up first (PUT /v1/uploads); the message takes them from there.
-      const files = await Promise.all(attached.map(async (each) => ("file" in each ? { path: await upload(each.file, each.file.name), name: each.file.name } : { path: each.folder, name: "" })));
-      await state.send(outgoing, await Promise.all(pictures.map((picture) => dataUrl(picture.file))), carried, elements, Boolean(savingSkill || saveSkillCommand), sendPlan, files, { ...(savingSkill === "style" ? { style: true } : {}), ...(asks?.document ? { document: asks.document.path } : {}) });
+      // Browser files go up first (PUT /v1/uploads); desktop files and folders pass their local paths directly.
+      const files = await Promise.all(
+        attached.map(async (each) =>
+          "file" in each
+            ? { path: await upload(each.file, each.file.name), name: each.file.name }
+            : { path: "localFile" in each ? each.localFile.path : each.folder, name: "" },
+        ),
+      );
+      await state.send(outgoing, await Promise.all(pictures.map((picture) => ("file" in picture ? dataUrl(picture.file) : picture.path))), carried, elements, Boolean(savingSkill || saveSkillCommand), sendPlan, files, { ...(savingSkill === "style" ? { style: true } : {}), ...(asks?.document ? { document: asks.document.path } : {}) });
       const targetKey = sendingKeyRef.current;
       unsent.delete(submittedKey);
       if (targetKey) unsent.delete(targetKey);
@@ -339,7 +377,7 @@ export function Composer({ state, busy, waiting = false, blocked, autoFocus = fa
         setSavingSkill(false);
         updateText("");
         setPictures((list) => {
-          list.forEach((picture) => URL.revokeObjectURL(picture.url));
+          list.forEach((picture) => revokePicture(picture.url));
           return [];
         });
         setAttached([]);
@@ -455,7 +493,7 @@ export function Composer({ state, busy, waiting = false, blocked, autoFocus = fa
       void submit();
     }
   };
-  const carriesFiles = (event: DragEvent) => event.dataTransfer.types.includes("Files") || Boolean(getActiveDrag(state.root));
+  const carriesFiles = (event: DragEvent) => event.dataTransfer.types.includes("Files");
   const drop = {
     onDragEnter: (event: DragEvent) => {
       if (!carriesFiles(event)) return;
@@ -478,32 +516,22 @@ export function Composer({ state, busy, waiting = false, blocked, autoFocus = fa
       event.preventDefault();
       depth.current = 0;
       setDropping(false);
-      // A folder stays where it is when the desktop shell says where that is; elsewhere the page can only read its
-      // files, and it goes as a ZIP of them. Its entries are taken now, while the drop's data is there.
+      // In a browser/phone without the desktop shell, folders are packed as a ZIP of their files. Its entries are
+      // taken synchronously while the drop's data is there.
       const dropped = [...event.dataTransfer.items].map((item) => ({ entry: item.webkitGetAsEntry?.(), file: item.getAsFile() }));
       if (dropped.some(({ entry }) => entry?.isDirectory)) {
-        void droppedFolders().then(async (paths) => {
-          const folders: string[] = [];
-          const files: File[] = [];
-          for (const { entry, file } of dropped) {
-            const named = entry?.isDirectory ? paths.filter((each) => each.split(/[\\/]/).at(-1) === entry.name) : [];
-            if (named.length === 1) folders.push(named[0]!);
-            else if (entry?.isDirectory) files.push(new File([await zipFiles(await filesInEntry(entry as FileSystemDirectoryEntry))], `${entry.name}.zip`, { type: "application/zip" }));
-            else if (file) files.push(file);
-          }
-          if (files.length) add(files);
-          if (folders.length) setAttached((list) => [...list, ...folders.filter((folder) => !list.some((each) => "folder" in each && each.folder === folder)).map((folder) => ({ id: crypto.randomUUID(), folder }))]);
-        }, () => setNotice(t("chat.folderTooLarge")));
+        void Promise.all(
+          dropped.map(async ({ entry, file }) =>
+            entry?.isDirectory ? new File([await zipFiles(await filesInEntry(entry as FileSystemDirectoryEntry))], `${entry.name}.zip`, { type: "application/zip" }) : file,
+          ),
+        ).then(
+          (files) => add(files.filter((file): file is File => file !== null)),
+          () => setNotice(t("chat.folderTooLarge")),
+        );
         return;
       }
       if (event.dataTransfer.files.length) {
         add([...event.dataTransfer.files]);
-        return;
-      }
-      const active = getActiveDrag(state.root);
-      if (active) {
-        clearActiveDrag();
-        void attachItem(active);
       }
     },
     onPaste: (event: ClipboardEvent<HTMLElement>) => {
@@ -598,7 +626,7 @@ export function Composer({ state, busy, waiting = false, blocked, autoFocus = fa
         {pictures.length ? (
           <div className="composer-images" aria-label={t("chat.pictures")}>
             {pictures.map((picture, number) => (
-              <div key={picture.id} className="composer-image" title={picture.file.name}>
+              <div key={picture.id} className="composer-image" title={picture.name}>
                 <img src={picture.url} alt={t("chat.picture", { number: number + 1 })} />
                 <button type="button" onClick={() => remove(picture.id)} title={t("chat.removePicture")} aria-label={t("chat.removePicture")}>
                   <X size={10} />
@@ -610,10 +638,11 @@ export function Composer({ state, busy, waiting = false, blocked, autoFocus = fa
         {attached.length ? (
           <div className="composer-attachments" aria-label={t("chat.files")}>
             {attached.map((each) => {
-              const name = "file" in each ? each.file.name : each.folder.split(/[\\/]/).at(-1)!;
+              const name = "file" in each ? each.file.name : "localFile" in each ? each.localFile.name : each.folder.replace(/[\\/]+$/, "").split(/[\\/]/).at(-1) || each.folder;
+              const tip = "file" in each ? `${name} · ${size(each.file.size)}` : "localFile" in each ? `${each.localFile.path} · ${size(each.localFile.size)}` : each.folder;
               return (
-                <div key={each.id} className="composer-attachment" title={"file" in each ? `${name} · ${size(each.file.size)}` : each.folder}>
-                  {"file" in each ? <FileText size="sm" /> : <Folder size="sm" />}
+                <div key={each.id} className="composer-attachment" title={tip}>
+                  {"folder" in each ? <Folder size="sm" /> : <FileText size="sm" />}
                   <span>{name}</span>
                   <button type="button" onClick={() => setAttached((list) => list.filter((other) => other.id !== each.id))} title={t("chat.removeFile", { name })} aria-label={t("chat.removeFile", { name })}>
                     <X size="xs" />

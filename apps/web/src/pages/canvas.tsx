@@ -7,6 +7,7 @@ import type { CanvasBoardData, CanvasChangedEvent, CanvasNode, JobFinishedEvent,
 import { Background, BackgroundVariant, BaseEdge, type Connection, type Edge, EdgeLabelRenderer, type EdgeProps, getBezierPath, NodeToolbar, Panel, Position, ReactFlow, ReactFlowProvider, useEdgesState, useNodesState, useNodesInitialized, useReactFlow, useNodesStore, useViewport, useViewportStore, type Viewport } from "@xyflow/react";
 import { createContext, memo, useCallback, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { handlePasteFiles } from "../clipboard.ts";
+import { useFileDrop } from "../file-drop.ts";
 import { fileOfUrl, fileUrl, onNewEvents, upload } from "../engine.ts";
 import { t } from "../i18n.ts";
 import { Box, ChevronDown, Clipboard, Columns2, Copy, Download, FileText, Film, Hand, type IconComponent, Image, Layers3, Maximize, Minus, MousePointer2, Music2, Pencil, Play, Plus, Redo2, Scissors, Skill, Trash2, Type, Undo2, Upload, WandSparkles, WindowFrame } from "../icons.ts";
@@ -696,6 +697,11 @@ function Board({ client, root, phone, files, knownFiles, onFocus, onSaveStyle, o
     setImporting(false);
   };
   const carriesFiles = (event: React.DragEvent) => !phone && event.dataTransfer.types.includes("Files");
+  useFileDrop(surface, {
+    disabled: phone || importing,
+    onHover: setDropping,
+    onDrop: (entries, point) => void importFiles(entries.map((entry) => ({ path: entry.path })), flow.screenToFlowPosition(point)),
+  });
 
   // As OhMyGame's: the kept part of a video becomes a node of its own to the right of the one it came from.
   const placeBeside = useCallback(

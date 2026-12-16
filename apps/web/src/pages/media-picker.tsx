@@ -31,10 +31,10 @@ interface Asset {
 const IMPORTED = ".ohmygame/media/imported";
 
 /** The path in `root` of what was picked: as it is when it is there, else a copy brought in. */
-export async function intoProject(root: string, item: Picked | File): Promise<string> {
-  if (!(item instanceof File) && item.root === root) return item.path;
-  const name = item instanceof File ? item.name : item.path.slice(item.path.lastIndexOf("/") + 1);
-  const from = item instanceof File ? await upload(item, item.name) : `${item.root}/${item.path}`;
+export async function intoProject(root: string, item: Picked | File | { path: string; name: string }): Promise<string> {
+  if (!(item instanceof File) && "root" in item && item.root === root) return item.path;
+  const name = item instanceof File ? item.name : "name" in item ? item.name : item.path.slice(item.path.lastIndexOf("/") + 1);
+  const from = item instanceof File ? await upload(item, item.name) : "root" in item ? `${item.root}/${item.path}` : item.path;
   const result = await projectClient(root).run("file_new", { path: `${IMPORTED}/${name}`, from, free: true });
   return (result.data as { path: string }).path;
 }

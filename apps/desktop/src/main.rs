@@ -15,7 +15,7 @@ mod mac_install;
 mod webkit;
 mod window_state;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicUsize, Ordering};
@@ -26,7 +26,7 @@ use std::time::Duration;
 use tauri::image::Image;
 use tauri::menu::{Menu, MenuEvent, MenuItem, PredefinedMenuItem, Submenu};
 use tauri::webview::{NewWindowResponse, PageLoadEvent, PermissionKind, PermissionResponse};
-use tauri::{AppHandle, Manager, Theme, Url, UserAttentionType, WebviewUrl, WebviewWindowBuilder, WindowEvent};
+use tauri::{AppHandle, Manager, Theme, Url, UserAttentionType, WebviewEvent, WebviewUrl, WebviewWindowBuilder, WindowEvent};
 
 const MAIN: &str = "main";
 static WINDOWS: AtomicUsize = AtomicUsize::new(0);
@@ -936,11 +936,101 @@ fn make_main(app: &AppHandle, address: Result<Url, StartupError>) -> tauri::Resu
         }
         WindowEvent::Destroyed => {
             MAIN_LOADED.store(false, Ordering::Relaxed);
+            set_drag_active(tracked.label(), false);
             update_webview_badge(tracked.app_handle(), tracked.label(), None);
         }
         _ => {}
     });
     Ok(())
+}
+
+static ACTIVE_DRAGS: Mutex<Option<HashSet<String>>> = Mutex::new(None);
+
+fn set_drag_active(label: &str, active: bool) -> bool {
+    let mut guard = ACTIVE_DRAGS.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let set = guard.get_or_insert_with(HashSet::new);
+    if active {
+        set.insert(label.to_owned())
+    } else {
+        set.remove(label)
+    }
+}
+
+fn is_drag_active(label: &str) -> bool {
+    let guard = ACTIVE_DRAGS.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    guard.as_ref().is_some_and(|set| set.contains(label))
+}
+
+/// Converts a Tauri `DragDropEvent` position into CSS viewport coordinates (`document.elementFromPoint`).
+/// wry's macOS WKWebView reports AppKit logical points (already divided by scale_factor), while Windows WebView2
+/// reports physical pixels from `ScreenToClient`; both need dividing by the page's zoom factor.
+fn drop_css_point(_webview: &tauri::Webview, position: tauri::PhysicalPosition<f64>) -> (f64, f64) {
+    #[cfg(target_os = "macos")]
+    let scale = 1.0;
+    #[cfg(not(target_os = "macos"))]
+    let scale = _webview.window().scale_factor().unwrap_or(1.0);
+    let zoom = f64::from(ZOOM.load(Ordering::Relaxed)).max(50.0) / 100.0;
+    let factor = scale * zoom;
+    (position.x / factor, position.y / factor)
+}
+
+fn dispatch_file_drop(webview: &tauri::Webview, detail: &serde_json::Value) {
+    if let Ok(json) = serde_json::to_string(detail) {
+        let _ = webview.eval(format!("dispatchEvent(new CustomEvent('omg-file-drop', {{ detail: {json} }}))"));
+    }
+}
+
+/// Forwards native OS file drags (`WebviewEvent::DragDrop`, used because Tauri's `unstable` multi-webview mode
+/// routes drags as webview events rather than window events) to the engine's page as `omg-file-drop` CustomEvents,
+/// carrying real disk paths (folders stay un-zipped, files stay un-uploaded on macOS and Windows alike).
+fn forward_file_drop(webview: &tauri::Webview, event: &tauri::DragDropEvent) {
+    if require_page(webview).is_err() {
+        return;
+    }
+    let label = webview.label();
+    match event {
+        tauri::DragDropEvent::Enter { paths, position } => {
+            if paths.is_empty() {
+                set_drag_active(label, false);
+                return;
+            }
+            set_drag_active(label, true);
+            let (x, y) = drop_css_point(webview, *position);
+            dispatch_file_drop(webview, &serde_json::json!({ "kind": "enter", "x": x, "y": y, "count": paths.len() }));
+        }
+        tauri::DragDropEvent::Over { position } => {
+            if !is_drag_active(label) {
+                return;
+            }
+            let (x, y) = drop_css_point(webview, *position);
+            dispatch_file_drop(webview, &serde_json::json!({ "kind": "over", "x": x, "y": y }));
+        }
+        tauri::DragDropEvent::Leave => {
+            if !set_drag_active(label, false) {
+                return;
+            }
+            dispatch_file_drop(webview, &serde_json::json!({ "kind": "leave" }));
+        }
+        tauri::DragDropEvent::Drop { paths, position } => {
+            set_drag_active(label, false);
+            if paths.is_empty() {
+                dispatch_file_drop(webview, &serde_json::json!({ "kind": "leave" }));
+                return;
+            }
+            let (x, y) = drop_css_point(webview, *position);
+            let target = webview.clone();
+            let dropped = paths.clone();
+            tauri::async_runtime::spawn(async move {
+                let entries = tauri::async_runtime::spawn_blocking(move || clipboard::collect_dropped_entries(&dropped)).await.unwrap_or_default();
+                if entries.is_empty() {
+                    dispatch_file_drop(&target, &serde_json::json!({ "kind": "leave" }));
+                    return;
+                }
+                dispatch_file_drop(&target, &serde_json::json!({ "kind": "drop", "x": x, "y": y, "entries": entries }));
+            });
+        }
+        _ => {}
+    }
 }
 
 /// A window on the engine. Its own pages and files open in more windows like it, signed in; anything else
@@ -949,10 +1039,9 @@ fn page_window<'a>(app: &'a AppHandle, label: &str, url: WebviewUrl, engine: Opt
     let navigation_engine = engine.clone();
     let retry = app.clone();
     let opener = app.clone();
-    // The page's own drags (the sidebar's order, panels, files from Finder) are WebKit's and WebView2's: Tauri's
-    // handler takes every drag for its file-drop event, which nothing here listens to, and the page sees none.
+    // Native OS file drags come through Tauri's `WebviewEvent::DragDrop` (with real disk paths on macOS and Windows);
+    // in-page drags (panel tabs, sidebar order, asset tiles) use Pointer Events so they never conflict.
     let builder = new_window(app, label, url)
-        .disable_drag_drop_handler()
         .on_navigation(move |url| {
             if navigation_engine.is_none() {
                 if url.scheme() == "retry" {
@@ -1014,6 +1103,7 @@ fn page_window<'a>(app: &'a AppHandle, label: &str, url: WebviewUrl, engine: Opt
                         let tracked = window.clone();
                         window.on_window_event(move |event| {
                             if matches!(event, WindowEvent::Destroyed) {
+                                set_drag_active(tracked.label(), false);
                                 update_webview_badge(tracked.app_handle(), tracked.label(), None);
                             }
                         });
@@ -1494,6 +1584,11 @@ fn main() {
         .menu(app_menu)
         .on_menu_event(on_app_menu)
         .on_window_event(game_view::window_event)
+        .on_webview_event(|webview, event| {
+            if let WebviewEvent::DragDrop(drop) = event {
+                forward_file_drop(webview, drop);
+            }
+        })
         .on_permission_request(|webview, kind| match kind {
             PermissionKind::Notifications if require_page(&webview).is_ok() => PermissionResponse::Allow,
             _ => PermissionResponse::Default,
@@ -1516,7 +1611,6 @@ fn main() {
             set_badge,
             request_attention,
             clipboard::read_clipboard_files,
-            clipboard::dropped_folders,
             relaunch_desktop,
         ])
         .setup(|app| {

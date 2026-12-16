@@ -1,8 +1,9 @@
-//! Native file clipboard reader (macOS `NSFilenamesPboardType`, Windows `CF_HDROP`).
+//! Native file clipboard and drop helpers (macOS `NSURL` / `NSFilenamesPboardType`, Windows `CF_HDROP`).
 //! WebViews do not expose arbitrary files copied from Finder / Explorer in `clipboardData.files`;
 //! the shell reads regular copied files directly from an active, focused window and enforces strict
 //! count and streaming byte limits while reading from validated file handles.
-//! The same pasteboard read on macOS's drag pasteboard tells the page where a folder it was just dropped is.
+//! For OS file drops delivered via Tauri's native `DragDropEvent`, `collect_dropped_entries` classifies
+//! each path (folder vs file) and attaches bounded data-URL previews for small dropped images.
 
 use std::collections::HashSet;
 use std::fs::{self, File};
@@ -15,6 +16,8 @@ use tauri::Manager;
 const MAX_FILES: usize = 50;
 const MAX_FILE_BYTES: u64 = 20 * 1024 * 1024;
 const MAX_TOTAL_BYTES: u64 = 50 * 1024 * 1024;
+const MAX_DROP_PREVIEWS: usize = 4;
+const MAX_PREVIEW_BYTES: u64 = 5 * 1024 * 1024;
 
 /// Reads individual regular files copied in Finder / File Explorer into JSON payloads (`name`, `lastModified`, `base64`).
 /// Requires the caller's window to be visible and focused (a hidden window cannot silently inspect copied disk files).
@@ -33,13 +36,13 @@ pub async fn read_clipboard_files(webview: tauri::Webview) -> Result<serde_json:
         let paths = {
             let (tx, rx) = std::sync::mpsc::sync_channel(1);
             app.run_on_main_thread(move || {
-                let _ = tx.send(native_clipboard_paths(false));
+                let _ = tx.send(native_clipboard_paths());
             })
             .map_err(|cause| cause.to_string())?;
             rx.recv().unwrap_or_default()
         };
         #[cfg(not(target_os = "macos"))]
-        let paths = native_clipboard_paths(false);
+        let paths = native_clipboard_paths();
         if paths.is_empty() {
             return Ok(serde_json::Value::Array(Vec::new()));
         }
@@ -49,29 +52,64 @@ pub async fn read_clipboard_files(webview: tauri::Webview) -> Result<serde_json:
     .map_err(|cause| cause.to_string())?
 }
 
-/// The folders in the drag that was just dropped on the page, by their paths: WebKit gives a page a dropped folder's
-/// name and files but not where it is, and a folder sent to an agent stays where it is. macOS only (its drag
-/// pasteboard); empty elsewhere or in a hidden window, and the page then packs the folder itself.
-#[tauri::command]
-pub async fn dropped_folders(webview: tauri::Webview) -> Result<Vec<String>, String> {
-    crate::require_page(&webview)?;
-    if !webview.window().is_visible().unwrap_or(false) {
-        return Ok(Vec::new());
+fn preview_mime(path: &Path) -> Option<&'static str> {
+    match path.extension()?.to_str()?.to_ascii_lowercase().as_str() {
+        "png" => Some("image/png"),
+        "jpg" | "jpeg" => Some("image/jpeg"),
+        "webp" => Some("image/webp"),
+        "gif" => Some("image/gif"),
+        _ => None,
     }
-    #[cfg(target_os = "macos")]
-    {
-        let (tx, rx) = std::sync::mpsc::sync_channel(1);
-        webview
-            .app_handle()
-            .run_on_main_thread(move || {
-                let _ = tx.send(native_clipboard_paths(true));
-            })
-            .map_err(|cause| cause.to_string())?;
-        let paths = tauri::async_runtime::spawn_blocking(move || rx.recv().unwrap_or_default()).await.map_err(|cause| cause.to_string())?;
-        Ok(paths.into_iter().filter(|path| path.is_dir()).filter_map(|path| path.to_str().map(str::to_owned)).collect())
+}
+
+/// Classifies paths from a native OS drop (`DragDropEvent::Drop`): folders and large files stay on disk
+/// with zero bytes read; up to 4 small regular image files also include a `data:` URL preview for thumbnails.
+pub(crate) fn collect_dropped_entries(paths: &[PathBuf]) -> Vec<serde_json::Value> {
+    let mut seen = HashSet::new();
+    let mut out = Vec::new();
+    let mut previews = 0usize;
+
+    for raw in paths {
+        if out.len() >= MAX_FILES {
+            break;
+        }
+        if !raw.is_absolute() || !seen.insert(raw.clone()) {
+            continue;
+        }
+        let Some(path_str) = raw.to_str() else {
+            continue;
+        };
+        let name = raw
+            .file_name()
+            .and_then(|each| each.to_str())
+            .filter(|each| !each.is_empty())
+            .unwrap_or(path_str);
+        let meta = fs::metadata(raw);
+        let dir = meta
+            .as_ref()
+            .map_or_else(|err| err.kind() == std::io::ErrorKind::PermissionDenied, |info| info.is_dir());
+        let size = if dir { 0 } else { meta.as_ref().map_or(0, |info| info.len()) };
+        let mut preview = None;
+        if !dir && previews < MAX_DROP_PREVIEWS && size > 0 && size <= MAX_PREVIEW_BYTES {
+            if let Some(mime) = preview_mime(raw) {
+                if let Ok(Some((bytes, _))) = read_regular_file_bounded(raw, MAX_PREVIEW_BYTES) {
+                    preview = Some(format!("data:{mime};base64,{}", encode_base64(&bytes)));
+                    previews += 1;
+                }
+            }
+        }
+        let mut entry = serde_json::json!({
+            "path": path_str,
+            "name": name,
+            "dir": dir,
+            "size": size,
+        });
+        if let Some(url) = preview {
+            entry["preview"] = serde_json::Value::String(url);
+        }
+        out.push(entry);
     }
-    #[cfg(not(target_os = "macos"))]
-    Ok(Vec::new())
+    out
 }
 
 fn read_regular_file_bounded(path: &Path, remaining_total: u64) -> Result<Option<(Vec<u8>, u64)>, String> {
@@ -175,62 +213,113 @@ fn encode_base64(input: &[u8]) -> String {
     out
 }
 
-/// The paths on the general pasteboard, or with `drag` on the one the last drag carried (`NSPasteboardNameDrag`).
+/// Reads absolute file paths from a macOS `NSPasteboard`.
+/// Uses `readObjectsForClasses:options:` with `NSURL` first so per-item `public.file-url` payloads
+/// (including Finder's `file:///.file/id=...` file-reference URLs) resolve cleanly, then falls back
+/// to legacy `NSFilenamesPboardType`.
 #[cfg(target_os = "macos")]
-fn native_clipboard_paths(drag: bool) -> Vec<PathBuf> {
+unsafe fn pasteboard_paths(pasteboard: *mut objc2::runtime::AnyObject) -> Vec<PathBuf> {
     use std::ffi::{CStr, CString};
+    use objc2::runtime::{AnyObject, Bool};
+    use objc2::{class, msg_send};
+
+    if pasteboard.is_null() {
+        return Vec::new();
+    }
+
+    let url_class = class!(NSURL);
+    let classes: *mut AnyObject = msg_send![class!(NSArray), arrayWithObject: url_class];
+    if !classes.is_null() {
+        let options: *mut AnyObject = std::ptr::null_mut();
+        let items: *mut AnyObject = msg_send![pasteboard, readObjectsForClasses: classes, options: options];
+        if !items.is_null() {
+            let count: usize = msg_send![items, count];
+            let mut paths = Vec::with_capacity(count.min(MAX_FILES + 1));
+            for index in 0..count.min(MAX_FILES + 1) {
+                let item: *mut AnyObject = msg_send![items, objectAtIndex: index];
+                if item.is_null() {
+                    continue;
+                }
+                let is_url: Bool = msg_send![item, isKindOfClass: url_class];
+                if !is_url.as_bool() {
+                    continue;
+                }
+                let is_file: Bool = msg_send![item, isFileURL];
+                if !is_file.as_bool() {
+                    continue;
+                }
+                let file_url: *mut AnyObject = msg_send![item, filePathURL];
+                let resolved = if file_url.is_null() { item } else { file_url };
+                let ns_path: *mut AnyObject = msg_send![resolved, path];
+                if ns_path.is_null() {
+                    continue;
+                }
+                let raw: *const std::ffi::c_char = msg_send![ns_path, UTF8String];
+                if raw.is_null() {
+                    continue;
+                }
+                if let Ok(text) = CStr::from_ptr(raw).to_str() {
+                    let path = PathBuf::from(text);
+                    if path.is_absolute() {
+                        paths.push(path);
+                    }
+                }
+            }
+            if !paths.is_empty() {
+                return paths;
+            }
+        }
+    }
+
+    let kind = CString::new("NSFilenamesPboardType").expect("static string");
+    let ns_type: *mut AnyObject = msg_send![class!(NSString), stringWithUTF8String: kind.as_ptr()];
+    let list: *mut AnyObject = msg_send![pasteboard, propertyListForType: ns_type];
+    if list.is_null() {
+        return Vec::new();
+    }
+    let is_array: Bool = msg_send![list, isKindOfClass: class!(NSArray)];
+    if !is_array.as_bool() {
+        return Vec::new();
+    }
+    let count: usize = msg_send![list, count];
+    let mut paths = Vec::with_capacity(count.min(MAX_FILES + 1));
+    for index in 0..count.min(MAX_FILES + 1) {
+        let item: *mut AnyObject = msg_send![list, objectAtIndex: index];
+        if item.is_null() {
+            continue;
+        }
+        let is_string: Bool = msg_send![item, isKindOfClass: class!(NSString)];
+        if !is_string.as_bool() {
+            continue;
+        }
+        let raw: *const std::ffi::c_char = msg_send![item, UTF8String];
+        if raw.is_null() {
+            continue;
+        }
+        if let Ok(text) = CStr::from_ptr(raw).to_str() {
+            let path = PathBuf::from(text);
+            if path.is_absolute() {
+                paths.push(path);
+            }
+        }
+    }
+    paths
+}
+
+/// The paths on the general pasteboard.
+#[cfg(target_os = "macos")]
+fn native_clipboard_paths() -> Vec<PathBuf> {
     use objc2::runtime::AnyObject;
     use objc2::{class, msg_send};
 
     unsafe {
-        let pasteboard: *mut AnyObject = if drag {
-            let name = CString::new("Apple CFPasteboard drag").expect("static string");
-            let ns_name: *mut AnyObject = msg_send![class!(NSString), stringWithUTF8String: name.as_ptr()];
-            msg_send![class!(NSPasteboard), pasteboardWithName: ns_name]
-        } else {
-            msg_send![class!(NSPasteboard), generalPasteboard]
-        };
-        if pasteboard.is_null() {
-            return Vec::new();
-        }
-        let kind = CString::new("NSFilenamesPboardType").expect("static string");
-        let ns_type: *mut AnyObject = msg_send![class!(NSString), stringWithUTF8String: kind.as_ptr()];
-        let list: *mut AnyObject = msg_send![pasteboard, propertyListForType: ns_type];
-        if list.is_null() {
-            return Vec::new();
-        }
-        let is_array: bool = msg_send![list, isKindOfClass: class!(NSArray)];
-        if !is_array {
-            return Vec::new();
-        }
-        let count: usize = msg_send![list, count];
-        let mut paths = Vec::with_capacity(count.min(MAX_FILES + 1));
-        for index in 0..count.min(MAX_FILES + 1) {
-            let item: *mut AnyObject = msg_send![list, objectAtIndex: index];
-            if item.is_null() {
-                continue;
-            }
-            let is_string: bool = msg_send![item, isKindOfClass: class!(NSString)];
-            if !is_string {
-                continue;
-            }
-            let raw: *const std::ffi::c_char = msg_send![item, UTF8String];
-            if raw.is_null() {
-                continue;
-            }
-            if let Ok(text) = CStr::from_ptr(raw).to_str() {
-                let path = PathBuf::from(text);
-                if path.is_absolute() {
-                    paths.push(path);
-                }
-            }
-        }
-        paths
+        let pasteboard: *mut AnyObject = msg_send![class!(NSPasteboard), generalPasteboard];
+        pasteboard_paths(pasteboard)
     }
 }
 
 #[cfg(windows)]
-fn native_clipboard_paths(_drag: bool) -> Vec<PathBuf> {
+fn native_clipboard_paths() -> Vec<PathBuf> {
     use std::ffi::OsString;
     use std::os::windows::ffi::OsStringExt;
 
@@ -279,7 +368,7 @@ fn native_clipboard_paths(_drag: bool) -> Vec<PathBuf> {
 }
 
 #[cfg(not(any(target_os = "macos", windows)))]
-fn native_clipboard_paths(_drag: bool) -> Vec<PathBuf> {
+fn native_clipboard_paths() -> Vec<PathBuf> {
     Vec::new()
 }
 
@@ -317,6 +406,67 @@ mod tests {
         assert_eq!(list[0]["base64"], encode_base64(b"png-bytes"));
         assert_eq!(list[1]["name"], "jump.wav");
 
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn collect_dropped_entries_classifies_folders_files_and_image_previews() {
+        let root = std::env::temp_dir().join(format!("omg-drop-entries-{}", std::process::id()));
+        let folder = root.join("机关纪元-web");
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&folder).unwrap();
+        let png = root.join("hero.png");
+        let txt = root.join("notes.txt");
+        fs::write(&png, b"\x89PNG\r\n\x1a\n").unwrap();
+        fs::write(&txt, b"hello").unwrap();
+
+        let entries = collect_dropped_entries(&[folder.clone(), folder.clone(), png.clone(), txt.clone()]);
+        assert_eq!(entries.len(), 3);
+        assert_eq!(entries[0]["name"], "机关纪元-web");
+        assert_eq!(entries[0]["dir"], true);
+        assert!(entries[0].get("preview").is_none());
+        assert_eq!(entries[1]["name"], "hero.png");
+        assert_eq!(entries[1]["dir"], false);
+        assert!(entries[1]["preview"].as_str().unwrap().starts_with("data:image/png;base64,"));
+        assert_eq!(entries[2]["name"], "notes.txt");
+        assert_eq!(entries[2]["dir"], false);
+        assert_eq!(entries[2]["size"], 5);
+        assert!(entries[2].get("preview").is_none());
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn pasteboard_paths_resolves_file_reference_urls_for_folders() {
+        use std::ffi::CString;
+        use objc2::runtime::{AnyObject, Bool};
+        use objc2::{class, msg_send};
+
+        let root = std::env::temp_dir().join(format!("omg-pb-test-{}", std::process::id()));
+        let folder = root.join("机关纪元-web");
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&folder).unwrap();
+        let canonical = fs::canonicalize(&folder).unwrap();
+
+        let paths = unsafe {
+            let pb: *mut AnyObject = msg_send![class!(NSPasteboard), pasteboardWithUniqueName];
+            assert!(!pb.is_null());
+            let _: isize = msg_send![pb, clearContents];
+            let c_path = CString::new(folder.to_str().unwrap()).unwrap();
+            let ns_path: *mut AnyObject = msg_send![class!(NSString), stringWithUTF8String: c_path.as_ptr()];
+            let file_url: *mut AnyObject = msg_send![class!(NSURL), fileURLWithPath: ns_path];
+            let ref_url: *mut AnyObject = msg_send![file_url, fileReferenceURL];
+            assert!(!ref_url.is_null());
+            let objects: *mut AnyObject = msg_send![class!(NSArray), arrayWithObject: ref_url];
+            let ok: Bool = msg_send![pb, writeObjects: objects];
+            assert!(ok.as_bool());
+            let found = pasteboard_paths(pb);
+            let _: () = msg_send![pb, releaseGlobally];
+            found
+        };
+
+        assert_eq!(paths, vec![canonical]);
         let _ = fs::remove_dir_all(&root);
     }
 }
