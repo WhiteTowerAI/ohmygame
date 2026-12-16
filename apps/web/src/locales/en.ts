@@ -527,7 +527,7 @@ export default {
     about: {
       links: "OhMyGame's links",
       star: "Star",
-      starHint: "Star OhMyGame on GitHub",
+      github: "GitHub",
       website: "Website",
       reportIssue: "Report a problem",
       check: "Check now",

@@ -676,7 +676,7 @@ export function About() {
               {version ? <span className="settings-mono">v{version}</span> : null}
             </div>
             <nav className="settings-about-links" aria-label={t("settings.about.links")}>
-              <Tooltip content={t("settings.about.starHint")} placement="bottom">
+              <Tooltip content={t("settings.about.github")} placement="bottom">
                 <a
                   className="ui-button ui-button-secondary ui-button-sm settings-star-link"
                   href={REPO_URL}

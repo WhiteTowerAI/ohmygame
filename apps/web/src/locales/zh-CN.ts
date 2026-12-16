@@ -528,7 +528,7 @@ const zhCN: typeof en = {
     about: {
       links: "OhMyGame 的链接",
       star: "Star",
-      starHint: "在 GitHub 上给 OhMyGame 点个 Star",
+      github: "GitHub",
       website: "官网",
       reportIssue: "反馈问题",
       check: "检查更新",
