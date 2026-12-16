@@ -1,20 +1,23 @@
-// First-run 2-step setup (onboarding.tsx), as OhMyGame's: Step 1 picks language, theme and palette with the perched
-// Pixel Pup; Step 2 connects AI via OhMyGame account, an installed coding agent, or a model provider API key for Pi.
+// First-run setup in two steps. Welcome: language, theme and palette, with the perched Pixel Pup. Connect: any one
+// way to reach a model is enough — a coding agent already on this computer, or an API key for Pi. The OhMyGame
+// account isn't offered until its plans are on sale, though one already signed in with a plan counts as ready.
+// The keys stay folded when another way is already ready, and the most used providers for the page's language come first.
+// What the step needs loads on the first paint, so it doesn't shift in while the person reads it.
 // Reopening from Settings › About runs in replay mode and returns there without resetting the saved completion flag.
-import { type FormEvent, useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { type FormEvent, useCallback, useEffect, useRef, useState } from "react";
 import { navigate } from "../app.tsx";
-import { type AppearanceChoice, appearanceChoice, onSystemAppearance, type Palette, paletteChoice, setAppearance, setPalette, systemAppearance } from "../appearance.ts";
+import { type AppearanceChoice, appearanceChoice, framelessWindow, type Palette, paletteChoice, setAppearance, setPalette } from "../appearance.ts";
 import { BrandLogo } from "../brand/brand-logo.tsx";
-import { engine, isLocal, onNewEvents } from "../engine.ts";
+import { engine, onNewEvents } from "../engine.ts";
 import { type Language, language, setLanguage, t } from "../i18n.ts";
-import { ArrowLeft, Check, Globe2, Key, LogIn, Search, Spinner, X } from "../icons.ts";
-import { Avatar, Button, IconButton, Input, SegmentedControl } from "../ui/index.ts";
-import { openSignIn, useUser } from "./account.tsx";
+import { ArrowLeft, ArrowRight, Check, ChevronDown, ExternalLink, Globe2, Key, Palette as PaletteIcon, Spinner, X } from "../icons.ts";
+import { Button, IconButton, Input, SearchInput, SegmentedControl } from "../ui/index.ts";
 import { OnboardingPup } from "./onboarding-pup.tsx";
 import { failure, SettingsMark } from "./settings.tsx";
 import { SystemThemePreview, ThemePreview } from "./theme-preview.tsx";
 
 type Step = "welcome" | "connect";
+const STEPS: readonly Step[] = ["welcome", "connect"];
 
 interface AgentRow {
   name: string;
@@ -30,12 +33,16 @@ interface ProviderRow {
   kinds: string[];
   set: boolean;
   enabled: boolean;
-  custom?: { url: string };
+  keyUrl?: string;
 }
 
 const APPEARANCES: readonly AppearanceChoice[] = ["system", "light", "dark"];
 const PALETTES: readonly Palette[] = ["neutral", "warm", "contrast"];
-const POPULAR_PROVIDERS = new Set(["openai", "anthropic", "google", "deepseek", "openrouter", "xai", "minimax", "moonshot", "zhipu"]);
+// The providers people in each language reach for first; the rest wait behind "more".
+const POPULAR: Record<Language, readonly string[]> = {
+  en: ["openai", "anthropic", "google", "openrouter", "deepseek"],
+  "zh-CN": ["deepseek", "moonshot", "minimax", "openrouter", "openai"],
+};
 
 export function Onboarding({ replaying = false, onFinish, onClose }: { replaying?: boolean; onFinish: () => void; onClose?: () => void }) {
   const [step, setStep] = useState<Step>("welcome");
@@ -43,31 +50,33 @@ export function Onboarding({ replaying = false, onFinish, onClose }: { replaying
   const [appearance, setAppearanceState] = useState<AppearanceChoice>(appearanceChoice);
   const [palette, setPaletteState] = useState<Palette>(paletteChoice);
 
-  const user = useUser();
-  const [agents, setAgents] = useState<AgentRow[]>();
+  const [agents, setAgents] = useState<AgentRow[]>([]);
   const [providers, setProviders] = useState<ProviderRow[]>();
-  const [ownModels, setOwnModels] = useState<string[]>([]);
+  const [accountReady, setAccountReady] = useState(false);
+  // Whether the API keys are unfolded: decided once, when the first load says if another way is ready.
+  const [keysOpen, setKeysOpen] = useState<boolean>();
+  const [allProviders, setAllProviders] = useState(false);
   const [query, setQuery] = useState("");
-  const [showAllProviders, setShowAllProviders] = useState(false);
   const [editingProvider, setEditingProvider] = useState<string>();
   const [keyDraft, setKeyDraft] = useState("");
-  const [saving, setSaving] = useState<string>();
+  const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string>();
   const heading = useRef<HTMLHeadingElement>(null);
 
   const loadConnect = useCallback(() => {
     void Promise.all([
-      engine.run("agents", {}).then((result) => (result.data as { agents: AgentRow[] }).agents, () => [] as AgentRow[]),
+      engine.run("agents", {}).then((result) => (result.data as { agents: AgentRow[] }).agents.filter(listed), () => [] as AgentRow[]),
       engine.run("providers", {}).then((result) => result.data as { providers: ProviderRow[]; ohmygame?: { signedIn: boolean; models: string[] } }, () => ({ providers: [] as ProviderRow[], ohmygame: undefined })),
     ]).then(([loadedAgents, loadedProviders]) => {
+      const account = Boolean(loadedProviders.ohmygame?.signedIn && loadedProviders.ohmygame.models.length);
       setAgents(loadedAgents);
       setProviders(loadedProviders.providers);
-      setOwnModels(loadedProviders.ohmygame?.models ?? []);
+      setAccountReady(account);
+      setKeysOpen((open) => open ?? !(account || loadedAgents.some(agentReady)));
     });
   }, []);
 
   useEffect(() => {
-    if (step !== "connect") return;
     loadConnect();
     addEventListener("focus", loadConnect);
     const stop = onNewEvents((event) => (event.type === "providers.changed" || event.type === "catalog.changed" || event.type === "account.changed") && loadConnect());
@@ -75,49 +84,53 @@ export function Onboarding({ replaying = false, onFinish, onClose }: { replaying
       removeEventListener("focus", loadConnect);
       stop();
     };
-  }, [step, loadConnect]);
+  }, [loadConnect]);
 
+  const firstPaint = useRef(true);
   useEffect(() => {
-    heading.current?.focus({ preventScroll: true });
+    // Not on the first paint: the page opens without a focus ring; moving between steps tells a screen reader where it is.
+    if (firstPaint.current) firstPaint.current = false;
+    else heading.current?.focus({ preventScroll: true });
   }, [step]);
 
-  const installedAgents = (agents ?? []).filter((each) => each.installed && each.name !== "pi" && !each.hidden);
   const languageProviders = (providers ?? []).filter((each) => each.kinds.includes("language") && each.enabled !== false);
-  const hasOwnSubscription = Boolean(user && ownModels.length > 0);
-  const ready =
-    hasOwnSubscription ||
-    installedAgents.some((each) => each.needs !== "signIn") ||
-    languageProviders.some((each) => each.set);
+  const ready = accountReady || agents.some(agentReady) || languageProviders.some((each) => each.set);
+
+  const popular = POPULAR[lang];
+  const rank = (provider: ProviderRow) => (provider.set ? -1 : popular.includes(provider.id) ? popular.indexOf(provider.id) : popular.length);
+  const ordered = [...languageProviders].sort((a, b) => rank(a) - rank(b));
+  const trimmedQuery = query.trim().toLowerCase();
+  const listedProviders = allProviders
+    ? ordered.filter((each) => !trimmedQuery || `${each.title} ${each.id}`.toLowerCase().includes(trimmedQuery))
+    : ordered.filter((each) => each.set || popular.includes(each.id));
+  const moreCount = ordered.length - listedProviders.length;
+
+  const editKey = (providerId?: string) => {
+    setEditingProvider(providerId);
+    setKeyDraft("");
+    setError(undefined);
+  };
 
   const saveKey = async (event: FormEvent, providerId: string) => {
     event.preventDefault();
-    if (!isLocal()) return;
     const value = keyDraft.trim();
     if (!value) return;
-    setSaving(`provider:${providerId}`);
+    setSaving(true);
     setError(undefined);
     try {
       await engine.run("provider_key", { provider: providerId, value });
-      setEditingProvider(undefined);
-      setKeyDraft("");
+      editKey(undefined);
       loadConnect();
     } catch (cause) {
       setError(failure(cause));
     } finally {
-      setSaving(undefined);
+      setSaving(false);
     }
   };
 
-  const system = useSyncExternalStore(onSystemAppearance, systemAppearance);
-  const shownAppearance: "light" | "dark" = appearance === "system" ? system : appearance;
-
-  const trimmedQuery = query.trim().toLowerCase();
-  const matchedProviders = languageProviders.filter((each) => !trimmedQuery || `${each.title} ${each.id}`.toLowerCase().includes(trimmedQuery));
-  const primaryProviders = trimmedQuery || showAllProviders ? matchedProviders : matchedProviders.filter((each) => each.set || POPULAR_PROVIDERS.has(each.id));
-  const hiddenCount = Math.max(0, matchedProviders.length - primaryProviders.length);
-
   return (
-    <main className={`onboarding onboarding-${step}`} aria-label={t("onboarding.gettingStarted")}>
+    <main className="onboarding" aria-label={t("onboarding.gettingStarted")}>
+      {framelessWindow() ? <div className="window-drag-region" aria-hidden="true" data-tauri-drag-region /> : null}
       {replaying && onClose ? (
         <IconButton size="sm" className="onboarding-close" label={t("common.close")} onClick={onClose}>
           <X size="md" />
@@ -126,15 +139,13 @@ export function Onboarding({ replaying = false, onFinish, onClose }: { replaying
 
       <div className="onboarding-content">
         {step === "welcome" ? (
-          <div className="onboarding-stage onboarding-stage-welcome">
-            <div className="onboarding-hero">
-              <div className="onboarding-brand" aria-hidden="true">
-                <BrandLogo size={52} />
-              </div>
+          <div className="onboarding-stage">
+            <header className="onboarding-hero">
+              <BrandLogo size={48} />
               <h1 ref={heading} tabIndex={-1}>
                 {t("onboarding.welcome")}
               </h1>
-            </div>
+            </header>
 
             <div className="onboarding-card onboarding-welcome-card">
               <OnboardingPup />
@@ -157,8 +168,6 @@ export function Onboarding({ replaying = false, onFinish, onClose }: { replaying
                   ]}
                 />
               </div>
-
-              <div className="onboarding-divider" aria-hidden="true" />
 
               <div className="onboarding-pref-block">
                 <span className="onboarding-pref-block-title">{t("settings.theme")}</span>
@@ -184,210 +193,169 @@ export function Onboarding({ replaying = false, onFinish, onClose }: { replaying
                 </div>
               </div>
 
-              <div className="onboarding-pref-block">
-                <span className="onboarding-pref-block-title">{t("settings.palette")}</span>
-                <div className="onboarding-theme-grid" role="radiogroup" aria-label={t("settings.palette")}>
-                  {PALETTES.map((value) => (
-                    <button
-                      key={value}
-                      type="button"
-                      role="radio"
-                      aria-checked={palette === value}
-                      className={`onboarding-theme-tile${palette === value ? " is-selected" : ""}`}
-                      onClick={() => {
-                        setPaletteState(value);
-                        setPalette(value);
-                      }}
-                    >
-                      <span className="onboarding-theme-preview">
-                        <ThemePreview appearance={shownAppearance} palette={value} />
-                      </span>
-                      <span className="onboarding-theme-label">{t(`settings.palettes.${value}`)}</span>
-                    </button>
-                  ))}
-                </div>
+              <div className="onboarding-pref-row">
+                <span className="onboarding-pref-label">
+                  <PaletteIcon size="md" aria-hidden="true" />
+                  <span>{t("settings.palette")}</span>
+                </span>
+                <SegmentedControl<Palette>
+                  size="sm"
+                  label={t("settings.palette")}
+                  value={palette}
+                  onChange={(next) => {
+                    setPaletteState(next);
+                    setPalette(next);
+                  }}
+                  options={PALETTES.map((value) => ({ value, label: t(`settings.palettes.${value}`) }))}
+                />
               </div>
             </div>
           </div>
         ) : (
-          <div className="onboarding-stage onboarding-stage-connect">
-            <div className="onboarding-connect-head">
-              <IconButton size="sm" label={t("onboarding.back")} onClick={() => setStep("welcome")}>
+          <div className="onboarding-stage">
+            <header className="onboarding-connect-head">
+              <IconButton size="sm" className="onboarding-back" label={t("onboarding.back")} onClick={() => setStep("welcome")}>
                 <ArrowLeft size="md" />
               </IconButton>
               <h1 ref={heading} tabIndex={-1}>
-                {t("onboarding.chooseProvider")}
+                {t("onboarding.connectTitle")}
               </h1>
-              <span className="onboarding-head-spacer" aria-hidden="true" />
-            </div>
+              <p>{t("onboarding.connectHint")}</p>
+            </header>
 
-            {error ? (
-              <p className="onboarding-error" role="alert">
-                {error}
-              </p>
-            ) : null}
-
-            <div className="onboarding-connect-stack">
-              {/* 1. OhMyGame Account */}
-              <section className="onboarding-section" aria-label={t("onboarding.accountSection")}>
-                <div className="onboarding-section-head">
-                  <span className="onboarding-section-title">{t("onboarding.accountSection")}</span>
-                </div>
+            {agents.length ? (
+              <section className="onboarding-section" aria-labelledby="onboarding-agents">
+                <h2 id="onboarding-agents" className="onboarding-section-title">
+                  {t("onboarding.detectedAgents")}
+                </h2>
                 <div className="onboarding-card">
-                  <div className="onboarding-row">
-                    <div className="onboarding-row-main">
-                      {user ? (
-                        <Avatar name={user.name ?? user.email ?? t("account.you")} src={user.avatarUrl} size={28} />
-                      ) : (
-                        <span className="onboarding-row-mark" aria-hidden="true">
-                          <BrandLogo size={24} />
-                        </span>
-                      )}
+                  {agents.map((agent) => (
+                    <div key={agent.name} className="onboarding-row">
+                      <SettingsMark id={agent.name} name={agent.title} />
                       <span className="onboarding-row-copy">
-                        <strong>{user ? (user.name ?? user.email ?? t("account.you")) : t("onboarding.signInOhMyGame")}</strong>
-                        <small>{hasOwnSubscription ? t("onboarding.accountReady") : user ? t("onboarding.accountNoPlan") : t("onboarding.signInOhMyGameHint")}</small>
+                        <strong>{agent.title}</strong>
+                        {agent.needs ? <small>{agent.needs === "signIn" ? t("onboarding.agentSignedOut") : t("onboarding.agentNeedsModel")}</small> : null}
                       </span>
+                      {agent.needs === "signIn" ? (
+                        <Button size="sm" onClick={() => {
+                            // Its sign-in is on the agent's settings page: the setup ends there.
+                            onFinish();
+                            navigate(`/settings/agents/${encodeURIComponent(agent.name)}`);
+                          }}>
+                          {t("sidebar.signIn")}
+                        </Button>
+                      ) : agent.needs ? null : (
+                        <ReadyTag />
+                      )}
                     </div>
-                    {hasOwnSubscription ? (
-                      <span className="onboarding-ready-tag">
-                        <Check size="xs" />
-                        {t("onboarding.agentReady")}
-                      </span>
-                    ) : user ? (
-                      <Button
-                        size="sm"
-                        variant="secondary"
-                        onClick={() => {
-                          onFinish();
-                          navigate("/settings/account");
-                        }}
-                      >
-                        {t("settings.account.viewPlans")}
-                      </Button>
-                    ) : (
-                      <Button size="sm" variant="primary" icon={<LogIn size="sm" />} onClick={openSignIn}>
-                        {t("sidebar.signIn")}
-                      </Button>
-                    )}
-                  </div>
+                  ))}
                 </div>
               </section>
+            ) : null}
 
-              {/* 2. Installed Local Coding Agents */}
-              {installedAgents.length ? (
-                <section className="onboarding-section" aria-label={t("onboarding.detectedAgents")}>
-                  <div className="onboarding-section-head">
-                    <span className="onboarding-section-title">{t("onboarding.detectedAgents")}</span>
-                  </div>
-                  <div className="onboarding-card">
-                    {installedAgents.map((agent) => (
-                      <div key={agent.name} className="onboarding-row">
-                        <div className="onboarding-row-main">
-                          <SettingsMark id={agent.name} name={agent.title} />
-                          <span className="onboarding-row-copy">
-                            <strong>{agent.title}</strong>
-                            <small>{agent.needs === "signIn" ? t("onboarding.agentSignedOut") : t("onboarding.agentReady")}</small>
-                          </span>
-                        </div>
-                        {agent.needs === "signIn" ? (
-                          <Button
-                            size="sm"
-                            variant="secondary"
-                            onClick={() => {
-                              onFinish();
-                              navigate(`/settings/agents/${encodeURIComponent(agent.name)}`);
-                            }}
-                          >
-                            {t("sidebar.signIn")}
-                          </Button>
-                        ) : null}
+            <section className="onboarding-section" aria-labelledby="onboarding-keys">
+              <div className="onboarding-section-head">
+                <h2 id="onboarding-keys" className="onboarding-section-title">
+                  {t("onboarding.providers")}
+                </h2>
+                {keysOpen ? <span className="onboarding-section-note">{t("onboarding.keyLocal")}</span> : null}
+              </div>
+              <div className="onboarding-card">
+                {!providers || keysOpen === undefined ? (
+                  <p className="onboarding-card-status" role="status">
+                    <Spinner size="sm" />
+                    {t("onboarding.loadingProviders")}
+                  </p>
+                ) : !keysOpen ? (
+                  <button type="button" className="onboarding-row onboarding-unfold" aria-expanded="false" onClick={() => setKeysOpen(true)}>
+                    <span className="onboarding-row-mark" aria-hidden="true">
+                      <Key size="md" />
+                    </span>
+                    <span className="onboarding-row-copy">
+                      <strong>{t("onboarding.useOwnKey")}</strong>
+                      <small>{t("onboarding.keyLocal")}</small>
+                    </span>
+                    <ChevronDown size="sm" aria-hidden="true" />
+                  </button>
+                ) : (
+                  <>
+                    {allProviders ? (
+                      <div className="onboarding-search">
+                        <SearchInput size="sm" label={t("onboarding.searchProviders")} placeholder={t("onboarding.searchProviders")} value={query} onChange={setQuery} />
                       </div>
-                    ))}
-                  </div>
-                </section>
-              ) : null}
-
-              {/* 3. Model Providers for built-in Pi */}
-              <section className="onboarding-section" aria-label={t("onboarding.providers")}>
-                <div className="onboarding-section-head">
-                  <span className="onboarding-section-title">{t("onboarding.providers")}</span>
-                  <span className="onboarding-section-note">{t("onboarding.keyLocal")}</span>
-                </div>
-                <div className="onboarding-card onboarding-provider-card">
-                  <label className="onboarding-search">
-                    <Search size="sm" aria-hidden="true" />
-                    <input type="search" aria-label={t("onboarding.searchProviders")} placeholder={t("onboarding.searchProviders")} value={query} onChange={(event) => setQuery(event.target.value)} />
-                  </label>
-                  {!providers ? (
-                    <p className="onboarding-card-status" role="status">
-                      <Spinner size="sm" />
-                      {t("onboarding.loadingProviders")}
-                    </p>
-                  ) : primaryProviders.length ? (
-                    <div className="onboarding-provider-list">
-                      {primaryProviders.map((provider) => {
-                        const open = editingProvider === provider.id;
-                        const busy = saving === `provider:${provider.id}`;
-                        return (
-                          <div key={provider.id} className="onboarding-provider-item">
-                            <div className="onboarding-row">
-                              <div className="onboarding-row-main">
-                                <SettingsMark id={provider.id} name={provider.title} />
-                                <span className="onboarding-row-copy">
-                                  <strong>{provider.title}</strong>
-                                </span>
-                              </div>
-                              {provider.set ? (
-                                <span className="onboarding-ready-tag">
-                                  <Check size="xs" />
-                                  {t("onboarding.agentReady")}
-                                </span>
-                              ) : (
-                                <Button
-                                  size="sm"
-                                  variant={open ? "ghost" : "secondary"}
-                                  icon={open ? undefined : <Key size="xs" />}
-                                  onClick={() => {
-                                    setEditingProvider(open ? undefined : provider.id);
-                                    setKeyDraft("");
-                                    setError(undefined);
-                                  }}
-                                >
-                                  {open ? t("common.cancel") : t("onboarding.configure")}
-                                </Button>
-                              )}
-                            </div>
-                            {open ? (
-                              <form className="onboarding-key-form" onSubmit={(event) => void saveKey(event, provider.id)}>
+                    ) : null}
+                    {listedProviders.map((provider) => {
+                      const open = editingProvider === provider.id;
+                      return (
+                        <div key={provider.id} className="onboarding-provider">
+                          <div className="onboarding-row">
+                            <SettingsMark id={provider.id} name={provider.title} />
+                            <span className="onboarding-row-copy">
+                              <strong>{provider.title}</strong>
+                            </span>
+                            {provider.set ? (
+                              <ReadyTag />
+                            ) : (
+                              <Button size="sm" variant={open ? "ghost" : "secondary"} aria-expanded={open} onClick={() => editKey(open ? undefined : provider.id)}>
+                                {open ? t("common.cancel") : t("onboarding.configure")}
+                              </Button>
+                            )}
+                          </div>
+                          {open ? (
+                            <form className="onboarding-key-form" onSubmit={(event) => void saveKey(event, provider.id)} onKeyDown={(event) => event.key === "Escape" && editKey(undefined)}>
+                              <div className="onboarding-key-field">
                                 <Input
                                   size="sm"
                                   type="password"
                                   autoFocus
+                                  autoComplete="off"
+                                  aria-label={t("settings.providerApiKey")}
                                   placeholder={t("settings.providerApiKey")}
                                   value={keyDraft}
-                                  disabled={busy}
-                                  onChange={(event) => setKeyDraft(event.target.value)}
+                                  disabled={saving}
+                                  aria-invalid={Boolean(error)}
+                                  onChange={(event) => {
+                                    setKeyDraft(event.target.value);
+                                    setError(undefined);
+                                  }}
                                 />
-                                <Button size="sm" variant="primary" type="submit" disabled={busy || !keyDraft.trim()} icon={busy ? <Spinner size="xs" /> : undefined}>
+                                <Button size="sm" variant="primary" type="submit" disabled={saving || !keyDraft.trim()} icon={saving ? <Spinner size="xs" /> : undefined}>
                                   {t("common.save")}
                                 </Button>
-                              </form>
-                            ) : null}
-                          </div>
-                        );
-                      })}
-                      {hiddenCount > 0 ? (
-                        <button type="button" className="onboarding-more-providers" onClick={() => setShowAllProviders(true)}>
-                          {t("onboarding.moreProviders", { count: hiddenCount })}
-                        </button>
-                      ) : null}
-                    </div>
-                  ) : (
-                    <p className="onboarding-card-status">{t("onboarding.noProviders")}</p>
-                  )}
-                </div>
-              </section>
-            </div>
+                              </div>
+                              {error ? (
+                                <p className="onboarding-key-error" role="alert">
+                                  {error}
+                                </p>
+                              ) : provider.keyUrl ? (
+                                <a className="onboarding-key-link" href={provider.keyUrl} target="_blank" rel="noreferrer">
+                                  {t("onboarding.getKey", { name: provider.title })}
+                                  <ExternalLink size="xs" aria-hidden="true" />
+                                </a>
+                              ) : null}
+                            </form>
+                          ) : null}
+                        </div>
+                      );
+                    })}
+                    {allProviders && !listedProviders.length ? <p className="onboarding-card-status">{t("onboarding.noProviders")}</p> : null}
+                    {!allProviders && moreCount > 0 ? (
+                      <button
+                        type="button"
+                        className="onboarding-more"
+                        onClick={() => {
+                          setAllProviders(true);
+                          // The button goes; the search that takes its place keeps the focus on the list.
+                          requestAnimationFrame(() => document.querySelector<HTMLInputElement>(".onboarding-search input")?.focus());
+                        }}
+                      >
+                        {t("onboarding.moreProviders", { count: moreCount })}
+                      </button>
+                    ) : null}
+                  </>
+                )}
+              </div>
+            </section>
           </div>
         )}
       </div>
@@ -396,31 +364,33 @@ export function Onboarding({ replaying = false, onFinish, onClose }: { replaying
         {step === "welcome" ? (
           <Button variant="primary" className="onboarding-cta" onClick={() => setStep("connect")}>
             {t("onboarding.continue")}
+            <ArrowRight size="sm" aria-hidden="true" />
           </Button>
         ) : (
           <Button variant={ready ? "primary" : "secondary"} className="onboarding-cta" onClick={onFinish}>
-            {t("onboarding.enterStudio")}
+            {replaying ? t("common.done") : ready ? t("onboarding.start") : t("onboarding.later")}
           </Button>
         )}
-        <div className="onboarding-progress" role="tablist" aria-label={t("onboarding.gettingStarted")}>
-          {(["welcome", "connect"] as const).map((each, index) => (
-            <button
-              key={each}
-              type="button"
-              role="tab"
-              aria-selected={step === each}
-              aria-label={t("onboarding.step", { number: index + 1, title: t(each === "welcome" ? "onboarding.welcomeStep" : "onboarding.providerStep") })}
-              className={step === each ? "is-current" : undefined}
-              onClick={() => setStep(each)}
-            />
+        <span className="onboarding-progress" aria-hidden="true">
+          {STEPS.map((each) => (
+            <span key={each} className={step === each ? "is-current" : undefined} />
           ))}
-        </div>
-        {!replaying ? (
-          <Button variant="ghost" size="sm" onClick={onFinish}>
-            {t("onboarding.skipStep")}
-          </Button>
-        ) : null}
+        </span>
       </footer>
     </main>
+  );
+}
+
+/** The agents the step lists: installed and shown, without Pi, which the API keys are for. */
+const listed = (agent: AgentRow) => agent.installed && agent.name !== "pi" && !agent.hidden;
+/** An agent whose own models answer without anything more: signed in, and not waiting for a key. */
+const agentReady = (agent: AgentRow) => !agent.needs;
+
+function ReadyTag() {
+  return (
+    <span className="onboarding-ready-tag">
+      <Check size="xs" aria-hidden="true" />
+      {t("onboarding.ready")}
+    </span>
   );
 }

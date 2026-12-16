@@ -392,7 +392,7 @@ The tooltip layer renders `title` tooltips strictly for interactive controls (bu
 
 ### Two-step first-run onboarding (`/welcome`), keeping the interactive pixel shiba on Welcome and About (2026-12-10)
 
-First local launch opens `/welcome`: Step 1 picks language, theme, and accent color; Step 2 connects AI (OhMyGame account sign-in, detected local agent CLI, or provider API key for bundled Pi), skippable anytime and persisted as `omg.onboarding: "done"` in `/v1/ui` (`ui.json`) without fragile returning-user heuristics. Replayable from Settings › About (`/welcome?replay=1`), preserving the interactive pixel shiba atop both the Welcome and About cards.
+First local launch opens `/welcome`: Step 1 picks language, theme (preview tiles) and palette (one segmented row); Step 2 connects AI (detected local agent CLI, or provider API key for bundled Pi), and says any one is enough. The OhMyGame account sign-in stays off this step until its plans are on sale (2026-12-16), though an account already signed in with a plan counts as ready. API keys stay folded when an agent or account is already ready, list the providers most used in the page's language first, and link to where each key is made. One button ends the step (Start creating once something is ready, Set up later otherwise), persisted as `omg.onboarding: "done"` in `/v1/ui` (`ui.json`) without fragile returning-user heuristics; the step's data loads on the first paint so nothing shifts in. Replayable from Settings › About (`/welcome?replay=1`), preserving the interactive pixel shiba atop both the Welcome and About cards.
 
 ### Dialog inputs avoid `autoFocus` so focus restores cleanly on close (2026-12-06)
 
