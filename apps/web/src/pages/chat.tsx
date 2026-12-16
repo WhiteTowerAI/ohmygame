@@ -94,13 +94,22 @@ export const MAX_PICKS = 6;
 /** `<button> "Start"`: a picked element as the chat names it, the engine's words for it. */
 export const pickLabel = (pick: Pick<PickedElement, "tag" | "text">) => `<${pick.tag}>${pick.text?.trim() ? ` "${pick.text.trim()}"` : ""}`;
 
+/**
+ * The chat each project showed last and what it said then, so coming back to a project shows it at once while it is
+ * read again (#1810). Kept for the few projects visited last, only in this page.
+ */
+const lastShown = new Map<string, { chat: string; items: ChatItem[]; status: ChatStatus }>();
+const LAST_SHOWN = 8;
+
 /** One project's chats: the list, the one shown, what it says, and what can be done with it. */
 /** `fresh`: start on a new chat instead of the latest ("Try it" from the plugins page puts its words in its box). */
 export function useChat(client: EngineClient, root: string, { fresh = false, initialChat }: { fresh?: boolean; initialChat?: string } = {}) {
   const [agents, setAgents] = useState<Agent[]>([]);
   const [chats, setChats] = useState<ChatSummary[]>();
+  /** What this project showed last, shown until the chat is read again. */
+  const [shownBefore] = useState(() => (fresh || initialChat ? undefined : lastShown.get(root)));
   /** The chat shown; undefined while writing the first message of a new one. */
-  const [current, setCurrent] = useState<string>();
+  const [current, setCurrent] = useState<string | undefined>(shownBefore?.chat);
   const [newAgent, setNewAgent] = useState<string>();
   /**
    * The model and effort picked for the next message: a new chat's, or a change to the shown chat's. Undefined: as
@@ -115,7 +124,11 @@ export function useChat(client: EngineClient, root: string, { fresh = false, ini
   const [items, setItems] = useState<ChatItem[]>([]);
   /** Text picked in the chat, quoted into the box; a new `at` quotes again. */
   const [quote, setQuote] = useState<{ text: string; at: number }>();
-  const [loadingChat, setLoadingChat] = useState(false);
+  const [loadingChat, setLoadingChat] = useState(Boolean(shownBefore));
+  /** The chat read through; only a read one is kept for coming back. */
+  const read = useRef<string>(undefined);
+  /** Whether what was shown before still stands in: only until the first chat is read. */
+  const standIn = useRef(Boolean(shownBefore));
   const [status, setStatus] = useState<ChatStatus>("off");
   /** Messages waiting for the agent's turn to end. */
   const [queued, setQueued] = useState<ChatQueued[]>([]);
@@ -154,7 +167,8 @@ export function useChat(client: EngineClient, root: string, { fresh = false, ini
         if (userChose.current) return;
         setCurrent(
           (chosen) =>
-            chosen ??
+            // The one shown last, unless it has gone since (deleted, archived, or from another page).
+            (chosen && (chosen !== shownBefore?.chat || data.chats.some((each) => each.id === chosen)) ? chosen : undefined) ??
             (startFresh.current
               ? undefined
               : startChat.current && data.chats.some((each) => each.id === startChat.current)
@@ -164,7 +178,7 @@ export function useChat(client: EngineClient, root: string, { fresh = false, ini
       },
       fail,
     );
-  }, [loadList, fail]);
+  }, [loadList, fail, shownBefore]);
 
   // Without an agent, the person is likely installing one in a terminal: look again when they come back.
   const ready = useMemo(() => agents.filter((candidate) => candidate.installed), [agents]);
@@ -218,7 +232,9 @@ export function useChat(client: EngineClient, root: string, { fresh = false, ini
       return;
     }
     let stopped = false;
+    read.current = undefined;
     setLoadingChat(true);
+    if (standIn.current && current === shownBefore?.chat) setStatus(shownBefore.status);
     void client
       .run("chat_show", { chat: current })
       .then((result) => {
@@ -229,16 +245,32 @@ export function useChat(client: EngineClient, root: string, { fresh = false, ini
         setStatus(data.chat.status);
         setQueued(data.chat.queued ?? []);
         setLater(data.later ?? []);
+        read.current = current;
         setLoadingChat(false);
+        standIn.current = false;
       })
       .catch((cause: unknown) => {
         if (!stopped) setLoadingChat(false);
+        standIn.current = false;
+        // The one shown last went while away: the list picks another.
+        if (current === shownBefore?.chat && cause instanceof EngineCallError && cause.body.code === "not_found") return;
         fail(cause);
       });
     return () => {
       stopped = true;
     };
-  }, [client, current, fail]);
+  }, [client, current, fail, shownBefore]);
+
+  // Kept for coming back: what the chat says once read (and as it goes on), not a half-read one.
+  useEffect(() => {
+    if (!current || loadingChat || read.current !== current) return;
+    lastShown.delete(root);
+    lastShown.set(root, { chat: current, items, status });
+    for (const oldest of lastShown.keys()) if (lastShown.size > LAST_SHOWN) lastShown.delete(oldest);
+  }, [root, current, items, status, loadingChat]);
+  // Until it is read again, what it said before, with what has come since.
+  const prefilled = standIn.current && loadingChat && current !== undefined && current === shownBefore?.chat;
+  const shownItems = useMemo(() => (prefilled ? merge(shownBefore!.items, items) : items), [prefilled, shownBefore, items]);
 
   useEffect(() => {
     if (status !== "working" && status !== "waiting") setStopping(false);
@@ -582,8 +614,8 @@ export function useChat(client: EngineClient, root: string, { fresh = false, ini
     /** Speed tier for the model: one of its `speeds`, "standard", or undefined for the agent's own. */
     speed: shownSpeed,
     chooseSpeed: (tier: string) => setPicked({ chat: current, ...(mine?.agent ? { agent: mine.agent } : {}), ...(mine?.model ? { model: mine.model } : {}), ...(mine?.effort ? { effort: mine.effort } : {}), speed: tier }),
-    items,
-    loadingChat,
+    items: shownItems,
+    loadingChat: loadingChat && !prefilled,
     quote,
     quoteText: (text: string) => setQuote({ text, at: Date.now() }),
     status,
