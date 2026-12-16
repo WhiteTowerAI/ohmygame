@@ -46,8 +46,10 @@ export function MediaTile({
   onDragEnd?: (event: DragEvent<HTMLButtonElement>) => void;
 }) {
   const [pixelArtSrc, setPixelArtSrc] = useState<string>();
-  const pixelated = !!src && pixelArtSrc === src;
-  const checker = !!src || category === "model";
+  const [failedSrc, setFailedSrc] = useState<string>();
+  const showImage = !!src && failedSrc !== src;
+  const pixelated = showImage && pixelArtSrc === src;
+  const checker = showImage || category === "model";
   const tile = (
     <button
       ref={ref}
@@ -60,7 +62,7 @@ export function MediaTile({
       onDragEnd={onDragEnd}
     >
       <span className={`ui-media-preview${checker ? " is-checker" : ""}`} style={{ aspectRatio: ratio }}>
-        {src ? (
+        {showImage ? (
           <img
             src={src}
             alt=""
@@ -71,6 +73,7 @@ export function MediaTile({
               const { naturalWidth, naturalHeight } = event.currentTarget;
               if (naturalWidth && Math.max(naturalWidth, naturalHeight) <= PIXEL_ART) setPixelArtSrc(src);
             }}
+            onError={() => setFailedSrc(src)}
           />
         ) : (
           (preview ?? <CategoryMark category={category} size={20} />)

@@ -9,7 +9,7 @@ import { engine, isLocal, onNewEvents, pluginSecretTitle, pluginTitle } from "..
 import { t, type Words, wordsIn } from "../i18n.ts";
 import { isComposing } from "../keys.ts";
 import { Ban, ChevronLeft, ChevronRight, CirclePlus, ExternalLink, Pencil, Plus, RefreshCw, Search, SlidersHorizontal } from "../icons.ts";
-import { Alert, Button, Checkbox, Dialog, Empty, Field, IconButton, Input, Loading, SearchInput, Select, Switch, Tabs, useConfirm, useToast } from "../ui/index.ts";
+import { Alert, Button, Checkbox, Dialog, Empty, Field, IconButton, Input, Loading, SearchInput, Select, Switch, Tabs, Tooltip, useConfirm, useToast } from "../ui/index.ts";
 import { openSignIn, useUser } from "./account.tsx";
 import { EditableRow, failure, Group, Row, SettingsMark, useConfig } from "./settings.tsx";
 import { type AgentRow, agentStateOf, setAgentShown } from "./settings-agents.tsx";
@@ -899,7 +899,9 @@ function ProviderDetail({ id }: { id: string }) {
         {provider.custom ? (
           <>
             <Row title={t("settings.providerBaseUrl")}>
-              <span className="settings-value plugins-mono">{provider.custom.url}</span>
+              <Tooltip content={provider.custom.url}>
+                <span className="settings-folder-path">{provider.custom.url}</span>
+              </Tooltip>
             </Row>
             <Row title={t("settings.providerApi")}>
               <span className="settings-value">{APIS.find((api) => api.value === provider.custom!.api)?.label ?? provider.custom.api}</span>

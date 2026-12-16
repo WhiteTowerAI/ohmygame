@@ -10,7 +10,7 @@ import { fileUrl, projectClient } from "./engine.ts";
 import { type MediaTool, runTool } from "./media-tools.ts";
 import { Copy, Download, LayoutGrid, MoreHorizontal, Scissors, Spinner, WandSparkles } from "./icons.ts";
 import { t } from "./i18n.ts";
-import { Button, Dialog, type DialogNav, DropdownMenu, IconButton, Input, type MenuEntry, PIXEL_ART, Select, useToast } from "./ui/index.ts";
+import { Button, CategoryMark, Dialog, type DialogNav, DropdownMenu, IconButton, Input, type MenuEntry, PIXEL_ART, Select, useToast } from "./ui/index.ts";
 
 type Area = { left: number; top: number; width: number; height: number };
 type Point = { x: number; y: number };
@@ -44,6 +44,8 @@ export function ImageDialog({ root, path, editable = true, tools = [], details, 
   const toast = useToast();
   const [mode, setMode] = useState<Mode>("view");
   const [loaded, setLoaded] = useState({ path: "", width: 0, height: 0 });
+  const [failedUrl, setFailedUrl] = useState<string>();
+  const broken = failedUrl === url;
   const size = loaded.path === path ? loaded : { width: 0, height: 0 };
   const [area, setArea] = useState<Area>({ left: 0, top: 0, width: 0, height: 0 });
   const [aspect, setAspect] = useState("free");
@@ -176,7 +178,18 @@ export function ImageDialog({ root, path, editable = true, tools = [], details, 
             // As large as the stage allows, a small picture too, once its size is known; the crop box is drawn over it in its own pixels.
             style={size.width ? { aspectRatio: `${size.width} / ${size.height}`, width: `min(100%, calc(var(--image-viewer-height) * ${size.width / size.height}))` } : undefined}
           >
-            <img key={url} src={url} alt={name} draggable={false} onLoad={(event) => setLoaded({ path, width: event.currentTarget.naturalWidth, height: event.currentTarget.naturalHeight })} />
+            {broken ? (
+              <CategoryMark category="image" size={32} />
+            ) : (
+              <img
+                key={url}
+                src={url}
+                alt={name}
+                draggable={false}
+                onLoad={(event) => setLoaded({ path, width: event.currentTarget.naturalWidth, height: event.currentTarget.naturalHeight })}
+                onError={() => setFailedUrl(url)}
+              />
+            )}
             {mode === "crop" && size.width > 0 && (
               <svg
                 className="image-crop"

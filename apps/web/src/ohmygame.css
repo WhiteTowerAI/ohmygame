@@ -1073,8 +1073,9 @@
 .dock-tab {
   position: relative;
   display: flex;
-  flex: none;
+  flex: 0 1 auto;
   align-items: center;
+  min-width: 72px;
   height: 28px;
   border-radius: var(--radius-md);
   color: var(--color-text-secondary);
@@ -1085,6 +1086,7 @@
   color: var(--color-text);
 }
 .dock-tab.is-active {
+  flex: none;
   background: var(--color-selected);
   color: var(--color-text);
 }
@@ -1135,7 +1137,7 @@
 }
 .dock-tab-label {
   min-width: 0;
-  max-width: 12em;
+  max-width: 10em;
   overflow: hidden;
   text-overflow: ellipsis;
 }
@@ -2216,15 +2218,18 @@
   flex-wrap: wrap;
   align-items: center;
   gap: var(--space-2);
+  min-width: 0;
   margin: 0;
   font-size: var(--text-xl);
   font-weight: var(--weight-semibold);
+  overflow-wrap: anywhere;
 }
 .plugin-head p {
   margin: var(--space-1) 0 0;
   color: var(--color-text-secondary);
   font-size: var(--text-md);
   line-height: 1.55;
+  overflow-wrap: anywhere;
 }
 .plugin-head-actions {
   position: relative;
@@ -3260,6 +3265,7 @@ button.skills-open-row:hover::before,
   margin: 0;
   font-size: var(--text-title);
   font-weight: var(--weight-semibold);
+  overflow-wrap: anywhere;
 }
 .settings-detail-title p {
   margin-top: 2px;
@@ -3388,7 +3394,9 @@ button.skills-open-row:hover::before,
   flex-wrap: wrap;
   align-items: center;
   gap: var(--space-2);
+  min-width: 0;
   font-weight: var(--weight-medium);
+  overflow-wrap: anywhere;
 }
 .settings-row-text > span {
   color: var(--color-text-tertiary);
@@ -3408,9 +3416,9 @@ button.skills-open-row:hover::before,
   min-height: 44px;
   padding-block: var(--space-2);
 }
-/* A compact row's title is a word or two: the control gives way, not it. */
+/* A compact row's title is usually short so the control gives way, while still allowing long model IDs to wrap instead of overflowing. */
 .settings-row.is-compact .settings-row-text {
-  flex: 1 0 auto;
+  flex: 1 1 auto;
 }
 .settings-row.is-compact .settings-row-control {
   flex: 0 1 auto;
@@ -4952,6 +4960,7 @@ body {
   min-width: 0;
   align-items: center;
   gap: 7px;
+  overflow-wrap: anywhere;
 }
 .settings-provider-name > span {
   overflow: hidden;
