@@ -1046,7 +1046,7 @@ describe("with the engine", () => {
     const inGame = (...args: string[]) => run({ home: makerHome, cwd: game, env }, args);
     const tokenless = (result: { stdout: string; stderr: string }) => expect(`${result.stdout}${result.stderr}`).not.toContain("SECRET-TOKEN");
     try {
-      expect(maker("plugin", "add", path.join(root, "plugins/taptap-maker"), "--yes").stdout).toContain("Installed taptap-maker 0.1.3: 10 entries");
+      expect(maker("plugin", "add", path.join(root, "plugins/taptap-maker"), "--yes").stdout).toContain("Installed taptap-maker 0.1.4: 10 entries");
       const { templates } = JSON.parse(maker("templates", "--json").stdout).result.data;
       expect(templates).toContainEqual(expect.objectContaining({ name: "taptap-maker/game", plugin: "taptap-maker", title: { en: "TapTap Maker Game", "zh-CN": "TapTap Maker 游戏" } }));
       // Leave Maker's game files and AGENTS.md to its own checkout.
@@ -1060,8 +1060,9 @@ describe("with the engine", () => {
       mkdirSync(path.join(cli, "bin"), { recursive: true });
       writeFileSync(path.join(cli, "package.json"), JSON.stringify({ name: "@taptap/maker", version: "0.0.39", type: "module" }));
       copyFileSync(path.join(root, "test/fixtures/fake-maker.mjs"), path.join(cli, "bin/taptap-maker"));
-      mkdirSync(path.join(data, "python/bin"), { recursive: true });
-      writeFileSync(path.join(data, "python/bin/python"), "#!/bin/sh\n", { mode: 0o755 });
+      const python = path.join(data, "python", process.platform === "win32" ? "Scripts/python.exe" : "bin/python");
+      mkdirSync(path.dirname(python), { recursive: true });
+      writeFileSync(python, "", { mode: 0o755 });
 
       expect(inGame("taptap-maker", "status").stdout).toContain("Not signed in to Maker");
       const signedIn = maker("taptap-maker", "sign-in");

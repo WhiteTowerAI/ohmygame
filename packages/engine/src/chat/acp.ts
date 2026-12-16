@@ -14,7 +14,7 @@ import type { AgentSpec } from "../plugins/manifest.ts";
 import { readSkill, stageSkills } from "../skills/library.ts";
 import { type AgentDriver, AgentProcess, type DriverSink, mcpStep, shellStep, type StartOptions, type UserMessage, attachedNote, effortsOf, findProgram, imageType, isFound, isSlashControlCommand, programVersion, todoList, withInstructions } from "./driver.ts";
 import { commandPermissionKey, isOhMyGameMcpTool, mcpPermissionKey, parseMcpTool, pathPermissionKey } from "./permissions.ts";
-import { relativePath } from "../core/relative.ts";
+import { isWithinPath, relativePath } from "../core/relative.ts";
 
 /** The ACP version this driver speaks. */
 const PROTOCOL_VERSION = 1;
@@ -700,7 +700,7 @@ function acpPermissionKey(agentId: string, kind: string, details: ToolDetails, c
 function isWithinRoot(file: string, root: string): boolean {
   try {
     const resolvedRoot = realpathSync(root);
-    return file === resolvedRoot || file.startsWith(`${resolvedRoot}${path.sep}`);
+    return isWithinPath(resolvedRoot, file);
   } catch {
     return false;
   }

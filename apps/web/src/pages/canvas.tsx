@@ -460,7 +460,7 @@ function Board({ client, root, phone, files, knownFiles, onFocus, onSaveStyle, o
         }
       }
       const which = key === "z" ? (event.shiftKey ? "redo" : "undo") : key === "y" && event.ctrlKey && !event.shiftKey ? "redo" : undefined;
-      if (!(event.metaKey || event.ctrlKey) || !which || !mine(event.target as Element)) return;
+      if (!(event.metaKey || event.ctrlKey) || event.altKey || !which || !mine(event.target as Element)) return;
       event.preventDefault();
       keyed = Date.now();
       void step(which);

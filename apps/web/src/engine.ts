@@ -3,7 +3,7 @@ import { EngineCallError, EngineClient } from "@omg/client";
 import { type EngineEvent, EVENTS_BOOT_HEADER, EVENTS_LATEST_HEADER, type JobState, UNTITLED_PROJECT, WEB_HEADER } from "@omg/protocol";
 import { useEffect, useRef, useState } from "react";
 import { language, t, type Words, wordsIn } from "./i18n.ts";
-import { within } from "./paths.ts";
+import { samePath, within } from "./paths.ts";
 
 let streamOpened = false;
 let currentBoot = "";
@@ -298,7 +298,7 @@ export function useGenerating(paid: Set<string>, root?: string, onFinished?: (jo
     let stopped = false;
     let stop = () => {};
     // Not every job: reading the project is a job too, and refreshing on those would never end.
-    const mine = (job: Partial<JobState>) => paid.has(job.entry ?? "") && (!root || job.cwd === root || within(root, job.cwd ?? "") !== undefined);
+    const mine = (job: Partial<JobState>) => paid.has(job.entry ?? "") && (!root || samePath(job.cwd ?? "", root) || within(root, job.cwd ?? "") !== undefined);
     const update = (change: (next: Map<string, JobState>) => void) =>
       setJobs((current) => {
         const next = new Map(current);
@@ -393,7 +393,7 @@ export function useWorkingProjects(): Set<string> {
 /** Whether `root` (or a folder inside it) has a running chat turn. */
 export function isProjectWorking(working: Set<string>, root: string): boolean {
   if (working.has(root)) return true;
-  for (const cwd of working) if (within(root, cwd) !== undefined) return true;
+  for (const cwd of working) if (samePath(cwd, root) || within(root, cwd) !== undefined) return true;
   return false;
 }
 

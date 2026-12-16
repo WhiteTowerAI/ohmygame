@@ -115,7 +115,7 @@
   /* type */
   --font-sans:
     -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC",
-    "Microsoft YaHei", "Segoe UI", sans-serif;
+    "Segoe UI", "Microsoft YaHei", sans-serif;
   --font-serif:
     "Iowan Old Style", "Songti SC", "Source Han Serif SC", Georgia, serif;
   --font-chat: var(--font-sans);
@@ -379,5 +379,5 @@
 :root:lang(zh) [data-appearance] {
   --font-sans:
     "OMG PingFang SC", -apple-system, BlinkMacSystemFont, "SF Pro Text",
-    "PingFang SC", "Microsoft YaHei", "Segoe UI", sans-serif;
+    "PingFang SC", "Segoe UI", "Microsoft YaHei", sans-serif;
 }

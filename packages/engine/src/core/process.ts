@@ -3,7 +3,7 @@
 // its arguments quoted for it, which cross-spawn does; elsewhere both are the plain thing.
 import { randomBytes } from "node:crypto";
 import type { ChildProcess, SpawnOptions } from "node:child_process";
-import { accessSync, constants, statSync } from "node:fs";
+import { accessSync, constants, existsSync, readFileSync, statSync } from "node:fs";
 import { lstat, readdir, realpath } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -437,6 +437,25 @@ export function programAt(file: string, env: NodeJS.ProcessEnv = process.env, pl
 }
 
 /**
+ * The Node script an npm, pnpm or Yarn `.cmd` shim runs, with the Node to run it (the shim's own, else the engine's):
+ * cmd.exe can't pass an argument with a line break (cross-spawn refuses one), and a chat's instructions have them.
+ */
+function shimScript(command: string, env: NodeJS.ProcessEnv): [string, string] | undefined {
+  const file = path.isAbsolute(command) ? command : onPath(command, env);
+  if (!file || !/\.cmd$/i.test(file)) return undefined;
+  let text: string;
+  try {
+    text = readFileSync(file, "utf8");
+  } catch {
+    return undefined;
+  }
+  const script = /"%~?dp0%?\\([^"\r\n]+\.[cm]?js)"\s+%\*/i.exec(text)?.[1];
+  if (!script || !/\bnode(?:\.exe)?\b/i.test(text) || !existsSync(path.join(path.dirname(file), script))) return undefined;
+  const node = path.join(path.dirname(file), "node.exe");
+  return [existsSync(node) ? node : process.execPath, path.join(path.dirname(file), script)];
+}
+
+/**
  * `spawn`, for a program that may be a Windows `.cmd`. On Windows a console program the engine starts would get a
  * console window of its own (the engine has none), so it runs hidden; one started `detached` gets no console at all,
  * and isn't hidden, because hiding would hide the window of a program the person opened (an editor).
@@ -453,7 +472,8 @@ export function spawnProgram(command: string, args: readonly string[], options: 
     env = { ...(env ?? process.env), PATH: effective };
     if (process.platform === "win32") for (const [key] of paths) if (key !== "PATH") delete env[key];
   }
-  const child = crossSpawn(command, args, { windowsHide: !options.detached, ...options, ...(env ? { env } : {}) });
+  const shim = process.platform === "win32" && !options.shell && args.some((arg) => /[\r\n]/.test(arg)) ? shimScript(command, env ?? process.env) : undefined;
+  const child = crossSpawn(shim?.[0] ?? command, shim ? [shim[1], ...args] : args, { windowsHide: !options.detached, ...options, ...(env ? { env } : {}) });
   if (process.platform !== "win32" && options.detached) detachedChildren.add(child);
   return child;
 }

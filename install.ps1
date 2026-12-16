@@ -64,10 +64,38 @@ function Stop-Running {
   $running | Wait-Process -Timeout 10 -ErrorAction SilentlyContinue
 }
 
-# The user's own PATH (not the machine's), as stored, without expanding what it holds.
-function Get-UserPath { [Environment]::GetEnvironmentVariable("Path", "User") }
-function Set-UserPath($value) { [Environment]::SetEnvironmentVariable("Path", $value, "User") }
-function Test-OnPath($path) { (Get-UserPath) -split ";" -contains $path }
+# The user's own PATH (not the machine's), as stored, without expanding %VAR% entries.
+function Get-UserPath {
+  $key = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey("Environment", $false)
+  if (-not $key) { return "" }
+  try {
+    [string]$key.GetValue("Path", "", [Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames)
+  } finally {
+    $key.Close()
+  }
+}
+function Set-UserPath($value) {
+  $key = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey("Environment", $true)
+  if (-not $key) { $key = [Microsoft.Win32.Registry]::CurrentUser.CreateSubKey("Environment") }
+  if (-not $key) { return }
+  try {
+    $key.SetValue("Path", $value, [Microsoft.Win32.RegistryValueKind]::ExpandString)
+  } finally {
+    $key.Close()
+  }
+  try {
+    if (-not ("OhMyGame.EnvNotify" -as [type])) {
+      Add-Type -Name EnvNotify -Namespace OhMyGame -MemberDefinition '[DllImport("user32.dll", SetLastError = true, CharSet = CharSet.Auto)] public static extern IntPtr SendMessageTimeout(IntPtr hWnd, uint Msg, UIntPtr wParam, string lParam, uint fuFlags, uint uTimeout, out UIntPtr lpdwResult);'
+    }
+    $result = [UIntPtr]::Zero
+    [void][OhMyGame.EnvNotify]::SendMessageTimeout([IntPtr]0xffff, 0x001A, [UIntPtr]::Zero, "Environment", 2, 5000, [ref]$result)
+  } catch {}
+}
+function Format-PathEntry($entry) { ([string]$entry).Trim().TrimEnd([char[]] '\/') }
+function Test-OnPath($path) {
+  $target = (Format-PathEntry $path).ToLowerInvariant()
+  @((Get-UserPath) -split ";" | Where-Object { $_ -and (Format-PathEntry $_).ToLowerInvariant() -eq $target }).Count -gt 0
+}
 $KeepPath = [bool]$env:OMG_KEEP_PATH
 function Get-ShortcutTarget { if (Test-Path $Shortcut) { (New-Object -ComObject WScript.Shell).CreateShortcut($Shortcut).TargetPath } }
 
@@ -77,7 +105,10 @@ if ($Uninstall) {
   # The files first: when one can't go, the PATH and the shortcut still lead to what is left.
   if (Test-Path $Old) { Remove-Item -Recurse -Force $Old }
   if (Test-Path $Data) { Remove-Item -Recurse -Force $Data }
-  if (-not $KeepPath -and (Test-OnPath $Bin)) { Set-UserPath ((((Get-UserPath) -split ";") | Where-Object { $_ -and $_ -ne $Bin }) -join ";") }
+  if (-not $KeepPath -and (Test-OnPath $Bin)) {
+    $target = (Format-PathEntry $Bin).ToLowerInvariant()
+    Set-UserPath ((((Get-UserPath) -split ";") | Where-Object { $_ -and $_.Trim() -ne "" -and (Format-PathEntry $_).ToLowerInvariant() -ne $target }) -join ";")
+  }
   # Only ours: one the old app put back points at the old app.
   if ((Get-ShortcutTarget) -eq (Join-Path $Bin "omg-desktop.exe")) { Remove-Item -Force $Shortcut }
   Write-Output "Removed omg. Your games, and its settings and sign-in in ~\.ohmygame, are still there."
@@ -137,7 +168,7 @@ try {
 
   if (-not $KeepPath -and -not (Test-OnPath $Bin)) {
     $current = Get-UserPath
-    Set-UserPath ((@($current -split ";" | Where-Object { $_ }) + $Bin) -join ";")
+    Set-UserPath ((@($current -split ";" | Where-Object { $_ -and $_.Trim() -ne "" }) + (Format-PathEntry $Bin)) -join ";")
     Write-Output "Added $Bin to your PATH; open a new terminal to use it."
   }
   $desktop = Join-Path $Bin "omg-desktop.exe"

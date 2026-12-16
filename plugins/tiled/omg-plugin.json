@@ -21,7 +21,8 @@
         "/usr/bin/tiled",
         "/usr/local/bin/tiled",
         "/var/lib/flatpak/exports/bin/org.mapeditor.Tiled",
-        "/snap/bin/tiled"
+        "/snap/bin/tiled",
+        "C:/Program Files/Tiled/tiled.exe"
       ]
     }
   },
