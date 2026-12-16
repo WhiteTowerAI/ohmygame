@@ -4,15 +4,14 @@
 import { expandTilde } from "../core/relative.ts";
 import { existsSync, readFileSync, readdirSync, statSync } from "node:fs";
 import path from "node:path";
-import { type AgentSpec, readAgents } from "../plugins/manifest.ts";
+import { type AgentSpec, installedPlugins, installedState, MANIFEST, readAgents } from "../plugins/manifest.ts";
 import { bundledFolder } from "../plugins/bundled.ts";
 import { EngineError } from "../core/errors.ts";
 import { programAt } from "../core/process.ts";
-import { readStored, refuseUnreadable, stringsOf, writeStored } from "../core/stored.ts";
+import { parseJson, readStored, refuseUnreadable, stringsOf, writeStored } from "../core/stored.ts";
 import { acpDriver, agentSetting } from "./acp.ts";
 import type { AgentDriver } from "./driver.ts";
 
-const MANIFEST = "omg-plugin.json";
 /** After Pi, Claude Code and Codex (the engine's own). */
 const RECOMMENDED = ["antigravity", "opencode"];
 
@@ -20,27 +19,10 @@ const RECOMMENDED = ["antigravity", "opencode"];
 function agentsIn(folder: string): AgentSpec[] {
   try {
     // Checked as the manifest is: a plugin with a bad list adds none.
-    return readAgents((JSON.parse(readFileSync(path.join(folder, MANIFEST), "utf8")) as { agents?: unknown }).agents);
+    return readAgents((parseJson(readFileSync(path.join(folder, MANIFEST), "utf8")) as { agents?: unknown }).agents);
   } catch {
     return [];
   }
-}
-
-/** Installed plugin records in `home` (from plugins.json). */
-function installedState(home: string): Record<string, { disabled?: boolean }> {
-  try {
-    return (JSON.parse(readFileSync(path.join(home, "plugins.json"), "utf8")) as { plugins?: Record<string, { disabled?: boolean }> }).plugins ?? {};
-  } catch {
-    return {};
-  }
-}
-
-/** Active (non-disabled) installed plugin names in `home` (from plugins.json), sorted. */
-export function installedPlugins(home: string): string[] {
-  return Object.entries(installedState(home))
-    .filter(([, value]) => !value?.disabled)
-    .map(([name]) => name)
-    .sort();
 }
 
 /** Every installed (including disabled) and shipped/market plugin name known in `home`. */
@@ -58,7 +40,7 @@ export function pluginFolders(home: string): Map<string, string> {
   if (bundled) for (const name of readdirSync(bundled).sort()) if (existsSync(path.join(bundled, name, MANIFEST))) folders.set(name, path.join(bundled, name));
   const map = installedState(home);
   for (const [name, value] of Object.entries(map)) if (value?.disabled) folders.delete(name);
-  for (const name of Object.entries(map).filter(([, value]) => !value?.disabled).map(([name]) => name).sort()) folders.set(name, path.join(home, "plugins", name));
+  for (const name of installedPlugins(home)) folders.set(name, path.join(home, "plugins", name));
   return folders;
 }
 

@@ -1,6 +1,6 @@
 // A plugin's omg-plugin.json and the entry definitions its module exports. See docs/plugins.md.
 import { isWithinPath } from "../core/relative.ts";
-import { existsSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { readFile, realpath, stat } from "node:fs/promises";
 import path from "node:path";
 import { parseJson } from "../core/stored.ts";
@@ -9,6 +9,23 @@ import { EngineError } from "../core/errors.ts";
 import { newer } from "../update/module.ts";
 
 export const MANIFEST = "omg-plugin.json";
+
+/** The installed plugins' records in `home` (plugins.json), by name; none when it can't be read. */
+export function installedState(home: string): Record<string, { disabled?: boolean }> {
+  try {
+    return (parseJson(readFileSync(path.join(home, "plugins.json"), "utf8")) as { plugins?: Record<string, { disabled?: boolean }> }).plugins ?? {};
+  } catch {
+    return {};
+  }
+}
+
+/** The installed plugins that are on, sorted. */
+export function installedPlugins(home: string): string[] {
+  return Object.entries(installedState(home))
+    .filter(([, value]) => !value?.disabled)
+    .map(([name]) => name)
+    .sort();
+}
 /** Becomes the first word of its commands (`omg pixel-sprites search`) and, with `_`, its entries' prefix. */
 export const PLUGIN_NAME = /^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$/;
 const SECRET_NAME = /^[a-zA-Z][a-zA-Z0-9]*$/;

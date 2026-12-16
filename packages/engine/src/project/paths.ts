@@ -105,16 +105,30 @@ export async function chosenSymbol(root: string, settings?: Record<string, unkno
   return Object.keys(known).length ? known : undefined;
 }
 
-/** Reads and parses ohmygame.json once (empty object when missing or malformed). */
-export async function readProjectSettings(root: string): Promise<Record<string, unknown>> {
-  const text = await readFile(path.join(root, PROJECT_FILE), "utf8").catch(() => undefined);
-  if (text === undefined) return {};
+/** ohmygame.json's object from its text (empty when missing or malformed). */
+function settingsIn(text: string | undefined): Record<string, unknown> {
   try {
-    const parsed = parseJson(text);
+    const parsed = text === undefined ? undefined : parseJson(text);
     return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? (parsed as Record<string, unknown>) : {};
   } catch {
     return {};
   }
+}
+
+/** Reads and parses ohmygame.json once (empty object when missing or malformed). */
+export async function readProjectSettings(root: string): Promise<Record<string, unknown>> {
+  return settingsIn(await readFile(path.join(root, PROJECT_FILE), "utf8").catch(() => undefined));
+}
+
+/** `readProjectSettings`, for callers that can't wait. */
+export function readProjectSettingsSync(root: string): Record<string, unknown> {
+  let text: string | undefined;
+  try {
+    text = readFileSync(path.join(root, PROJECT_FILE), "utf8");
+  } catch {
+    text = undefined;
+  }
+  return settingsIn(text);
 }
 
 /** What ohmygame.json says under `key`. */
@@ -137,12 +151,7 @@ export function projectPluginsFrom(settings: Record<string, unknown>): string[] 
 
 /** The plugins starred for `root` in its ohmygame.json (`"plugins": ["godot", "tiled"]`). */
 export function projectPlugins(root: string): string[] {
-  try {
-    const parsed = parseJson(readFileSync(path.join(root, PROJECT_FILE), "utf8"));
-    return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? projectPluginsFrom(parsed as Record<string, unknown>) : [];
-  } catch {
-    return [];
-  }
+  return projectPluginsFrom(readProjectSettingsSync(root));
 }
 
 /**

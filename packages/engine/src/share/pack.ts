@@ -2,7 +2,7 @@
 // folder; a game with package.json shares what its build script puts in
 // dist/, build/ or out/. Never tools, history or OhMyGame's own files. Packed
 // as a zip, as the cloud's deployments take it.
-import { killProgram, spawnProgram } from "../core/process.ts";
+import { killProcessTree, spawnProgram } from "../core/process.ts";
 import { createHash } from "node:crypto";
 import { createReadStream, existsSync } from "node:fs";
 import { lstat, open, readdir, readFile, rm } from "node:fs/promises";
@@ -137,13 +137,10 @@ export async function buildGame(root: string, signal: AbortSignal, options: { in
 async function runIn(root: string, command: string, args: string[], signal: AbortSignal): Promise<void> {
   const shown = [command, ...args].join(" ");
   if (signal.aborted) throw new EngineError("cancelled", "Cancelled.");
-  // A cancel stops the build with everything it started (killProgram; on POSIX its process group), not only npm's
-  // wrapper, and is reported once the build has ended, so it can't write into a build started again.
+  // A cancel stops the build with everything it started (on POSIX its process group), not only npm's wrapper, and is
+  // reported once the build has ended, so it can't write into a build started again.
   const child = spawnProgram(command, args, { cwd: root, env: { ...process.env, BROWSER: "none", CI: "1" }, stdio: ["ignore", "pipe", "pipe"], detached: process.platform !== "win32" });
-  const stop = () => {
-    void killProgram(child);
-    setTimeout(() => void killProgram(child, "SIGKILL"), 500).unref();
-  };
+  const stop = () => void killProcessTree(child, { graceMs: 500 });
   signal.addEventListener("abort", stop, { once: true });
   let output = "";
   const keep = (chunk: Buffer) => (output = `${output}${String(chunk)}`.slice(-4000));
