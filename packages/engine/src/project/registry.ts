@@ -4,7 +4,7 @@
 import { existsSync } from "node:fs";
 import { mkdir, readdir, readFile, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
-import { parseStored, replaceFile } from "../core/stored.ts";
+import { parseJson, parseStored, replaceFile } from "../core/stored.ts";
 import { iconOf, MANIFEST, words, type Words } from "../plugins/manifest.ts";
 import { chosenCover, chosenIcon, chosenPlugin, chosenSymbol, chosenTitle, PROJECT_FILE, readProjectSettings } from "./paths.ts";
 
@@ -77,7 +77,7 @@ export async function readPluginInfo(pluginFolder: string): Promise<ProjectPlugi
   }
   let raw: Record<string, unknown> | undefined;
   try {
-    const parsed = JSON.parse(await readFile(manifestFile, "utf8"));
+    const parsed = parseJson(await readFile(manifestFile, "utf8"));
     if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) raw = parsed as Record<string, unknown>;
   } catch {
     // Broken JSON mid-edit simply omits pluginInfo until valid again.

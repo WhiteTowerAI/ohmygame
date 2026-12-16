@@ -215,7 +215,7 @@ export class Account implements AccountAccess {
     const key = this.#config.get("auth.key").value;
     if (!url || !key)
       throw new EngineError("unavailable", "Sign-in isn't set up on this engine: it needs the sign-in service's address and public key.", {
-        next: "omg config set auth.url <url> && omg config set auth.key <key>",
+        next: "omg config set auth.url <url>, then omg config set auth.key <key>",
         retryable: false,
       });
     return { url, key };

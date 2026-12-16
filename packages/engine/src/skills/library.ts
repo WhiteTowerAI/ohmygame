@@ -8,7 +8,10 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { openProjectPlugins } from "../plugins/pages.ts";
-import { projectPlugins } from "../project/paths.ts";
+import { projectPlugins, readProjectSettingsSync } from "../project/paths.ts";
+import { installedPlugins, MANIFEST } from "../plugins/manifest.ts";
+import { parseJson } from "../core/stored.ts";
+import { isInsidePath } from "../core/relative.ts";
 
 export const SKILL_NAME = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
 export const SKILL_NAME_MAX = 64;
@@ -116,15 +119,11 @@ function skillsIn(root: string): Found[] {
 function skillOverrides(project: string): { on: Set<string>; off: Set<string> } {
   const on = new Set<string>();
   const off = new Set<string>();
-  try {
-    const skills = (JSON.parse(readFileSync(path.join(project, "ohmygame.json"), "utf8")) as { skills?: unknown }).skills;
-    if (!skills || typeof skills !== "object") return { on, off };
-    for (const [name, value] of Object.entries(skills)) {
-      if (value === false) off.add(name);
-      else if (value === true) on.add(name);
-    }
-  } catch {
-    // Missing or unreadable ohmygame.json leaves defaults in place.
+  const { skills } = readProjectSettingsSync(project);
+  if (!skills || typeof skills !== "object") return { on, off };
+  for (const [name, value] of Object.entries(skills)) {
+    if (value === false) off.add(name);
+    else if (value === true) on.add(name);
   }
   return { on, off };
 }
@@ -146,7 +145,7 @@ export function skillsOf(root: string, folder: unknown): string[] {
 
 /** The Skills in a plugin's `skills` folder, which must be inside the plugin. */
 function pluginFolder(root: string, folder: unknown): Found[] {
-  if (typeof folder !== "string" || !path.resolve(root, folder).startsWith(path.resolve(root) + path.sep)) return [];
+  if (typeof folder !== "string" || !isInsidePath(root, path.resolve(root, folder))) return [];
   return skillsIn(path.resolve(root, folder));
 }
 
@@ -163,18 +162,11 @@ export function disabledGlobalSkills(home: string): Set<string> {
 
 /** The Skills of the installed plugins (plugins.json), each plugin's from the folder its manifest's `skills` names. */
 function pluginSkills(home: string): (Found & { plugin: string })[] {
-  let installed: string[];
-  try {
-    const map = (JSON.parse(readFileSync(path.join(home, "plugins.json"), "utf8")) as { plugins?: Record<string, { disabled?: boolean }> }).plugins ?? {};
-    installed = Object.entries(map).filter(([, value]) => !value?.disabled).map(([name]) => name).sort();
-  } catch {
-    return [];
-  }
-  return installed.flatMap((plugin) => {
+  return installedPlugins(home).flatMap((plugin) => {
     const root = path.join(home, "plugins", plugin);
     let folder: unknown;
     try {
-      folder = (JSON.parse(readFileSync(path.join(root, "omg-plugin.json"), "utf8")) as { skills?: unknown }).skills;
+      folder = (parseJson(readFileSync(path.join(root, MANIFEST), "utf8")) as { skills?: unknown }).skills;
     } catch {
       return [];
     }

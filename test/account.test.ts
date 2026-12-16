@@ -207,7 +207,7 @@ describe("account", () => {
 
   test("without a sign-in service set up, login says what's missing", async () => {
     delete process.env.OMG_AUTH_URL;
-    await expect(client().run("account_login", { with: "github" })).rejects.toMatchObject({ body: { code: "unavailable", next: "omg config set auth.url <url> && omg config set auth.key <key>" } });
+    await expect(client().run("account_login", { with: "github" })).rejects.toMatchObject({ body: { code: "unavailable", next: "omg config set auth.url <url>, then omg config set auth.key <key>" } });
     await expect(client().run("account_login", { with: "someone" })).rejects.toMatchObject({ body: { code: "invalid_input" } });
     expect((await client().run("account_login", {})).text).toContain("omg account login you@example.com");
   });

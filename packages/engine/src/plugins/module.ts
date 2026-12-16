@@ -16,7 +16,7 @@ import { pluginTemplates, templatesOf } from "../project/templates.ts";
 import { PROJECT_SKILLS, skillsOf } from "../skills/library.ts";
 import { PROVIDERS, providerKeys, sharedProvider } from "../providers/module.ts";
 import { Secret } from "../core/secrets.ts";
-import { parseStored, readText, refuseUnreadable, replaceFile, stringMapsOf, type Stored, writeStoredAsync } from "../core/stored.ts";
+import { parseJson, parseStored, readText, refuseUnreadable, replaceFile, stringMapsOf, type Stored, writeStoredAsync } from "../core/stored.ts";
 import { BUNDLED_NAME, bundledPlugins } from "./bundled.ts";
 import { checkEntry, entryPrefix, iconOf, type Manifest, PLUGIN_NAME, readManifest, tooNew, wordsIn } from "./manifest.ts";
 import { DATA } from "./programs.ts";
@@ -1046,7 +1046,7 @@ export function pluginsModule(): EngineModule {
             }
             const manifestPath = path.join(staged, "omg-plugin.json");
             if (input.name && input.name !== input.plugin && existsSync(manifestPath)) {
-              const raw = JSON.parse(await readFile(manifestPath, "utf8")) as Record<string, unknown>;
+              const raw = parseJson(await readFile(manifestPath, "utf8")) as Record<string, unknown>;
               raw.name = input.name;
               await writeFile(manifestPath, `${JSON.stringify(raw, null, 2)}\n`);
             }

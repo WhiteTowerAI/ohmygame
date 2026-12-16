@@ -7,7 +7,7 @@ import { access, cp, copyFile, lstat, mkdir, readdir, readFile, writeFile } from
 import path from "node:path";
 import { parseJson } from "../core/stored.ts";
 import { EngineError } from "../core/errors.ts";
-import { iconOf, type Manifest, readManifest, type Words, words } from "../plugins/manifest.ts";
+import { iconOf, installedPlugins, type Manifest, readManifest, type Words, words } from "../plugins/manifest.ts";
 
 export const TEMPLATES = path.join(import.meta.dirname, "templates");
 export const DEFAULT_TEMPLATE = "canvas";
@@ -68,15 +68,8 @@ const TEMPLATE_NAME = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
 
 /** Templates of the plugins installed in `home`, plugin by plugin; a plugin that can't be read adds none. */
 export async function pluginTemplates(home: string): Promise<Template[]> {
-  let installed: string[];
-  try {
-    const map = (JSON.parse(await readFile(path.join(home, "plugins.json"), "utf8")) as { plugins?: Record<string, { disabled?: boolean }> }).plugins ?? {};
-    installed = Object.entries(map).filter(([, value]) => !value?.disabled).map(([name]) => name);
-  } catch {
-    return [];
-  }
   const found: Template[] = [];
-  for (const plugin of installed.sort()) {
+  for (const plugin of installedPlugins(home)) {
     const root = path.join(home, "plugins", plugin);
     const manifest = await readManifest(root).catch(() => undefined);
     if (manifest) found.push(...(await templatesOf(root, manifest)));

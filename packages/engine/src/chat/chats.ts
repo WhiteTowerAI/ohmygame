@@ -25,8 +25,8 @@ import { LIMIT_MARGIN_MS } from "./later.ts";
 import { appendItem, appendMeta, appendTurn, chatExists, createChat, deleteChat, handoffOf, listChats, readChat, type AgentStay, type ChatMeta, type TurnPoint } from "./store.ts";
 import { addProjectPermission, clearProjectPermissions, permissionOf, readProjectPermissions } from "./permissions.ts";
 import { TITLE_LENGTH, foldedItems, oneLine, speakers } from "./describe.ts";
-import { installedPlugins } from "./agents.ts";
-import { MANIFEST, words, wordsIn } from "../plugins/manifest.ts";
+import { parseJson } from "../core/stored.ts";
+import { installedPlugins, MANIFEST, words, wordsIn } from "../plugins/manifest.ts";
 
 /** Best-effort removal of a staged skills folder: Windows can hold files briefly while an agent exits. */
 function removeStaging(dir: string): void {
@@ -604,7 +604,7 @@ export class Chats {
       }
       let about = "";
       try {
-        const raw = JSON.parse(readFileSync(path.join(this.#context.home, "plugins", name, MANIFEST), "utf8")) as { description?: unknown };
+        const raw = parseJson(readFileSync(path.join(this.#context.home, "plugins", name, MANIFEST), "utf8")) as { description?: unknown };
         const parsed = words(raw.description, 500);
         if (parsed) about = wordsIn(parsed).replace(/\s+/g, " ").trim().slice(0, 120);
       } catch {
