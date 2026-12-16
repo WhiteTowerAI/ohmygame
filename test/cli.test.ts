@@ -1696,7 +1696,7 @@ describe("with the engine", () => {
       expect(await runAsync({ home, cwd: game2 }, ["browser", "input", "--type", "resize", "--width", "500", "--height", "400"])).toMatchObject({ code: 0 });
       expect(JSON.parse((await runAsync({ home, cwd: game2 }, ["browser", "state", "--json"])).stdout).result.data).toMatchObject({ viewport: { width: 500, height: 400 } });
       frames.abort();
-      expect(await inGame("browser", "clear")).toMatchObject({ code: 0 });
+      expect(await inGame("browser", "clear")).toMatchObject({ code: 0, stderr: "" });
       expect(existsSync(path.join(home, "browser"))).toBe(false);
     } finally {
       server.close();

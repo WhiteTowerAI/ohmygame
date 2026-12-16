@@ -364,7 +364,8 @@ class SharedBrowser {
   /** Forgets every sign-in and cookie: the browser closes and its profile goes, before it can open again. */
   async clear(): Promise<void> {
     void this.close();
-    this.#closing = this.#closing.then(() => rm(this.#profile, { recursive: true, force: true }));
+    // On Windows, Chrome's helper processes hold profile files a moment after the browser closes; rm retries those locks.
+    this.#closing = this.#closing.then(() => rm(this.#profile, { recursive: true, force: true, maxRetries: 10 }));
     await this.#closing;
   }
 }
