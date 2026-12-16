@@ -1,6 +1,6 @@
 // Meshy for OhMyGame Next, as the OhMyGame app runs it (meshy-provider.ts): a GLB from a prompt (text-to-3d) or from
-// one to four pictures (image-to-3d, multi-image-to-3d), each one task on Meshy API v2 that makes the shape and, with
-// a texture model, paints it. A task is submitted, read from /v2/tasks until it succeeds or fails, and its GLB
+// one to four pictures (image-to-3d, multi-image-to-3d), each one task on Meshy API v2 that makes the shape and, unless
+// told not to, paints it. A task is submitted, read from /v2/tasks until it succeeds or fails, and its GLB
 // downloaded. The engine puts the key in for api.meshy.ai; the download goes without it. Requests follow docs.meshy.ai.
 const API = "https://api.meshy.ai/openapi/v2";
 const KEY = { authorization: "Bearer {{secret:apiKey}}" };
@@ -18,8 +18,8 @@ const MODELS = {
   "meshy-6-lite": { title: "Meshy 6 Lite", pictures: 4, faces: [100, 300_000, 30_000] },
   "meshy-t2.5": { title: "Meshy T2.5 (low poly)", pictures: 1, faces: [100, 30_000, 15_000], smart: true },
 };
-// The models that paint the shape. N1 paints base color only, from the shape and the pictures; 6 Lite paints from one picture.
-const TEXTURES = { "meshy-7": "Meshy 7", "meshy-n1": "Meshy N1", "meshy-6-lite": "Meshy 6 Lite" };
+/** v2 has no default texture model; Meshy 7 is what painted textured models on v1. */
+const TEXTURE_MODEL = "meshy-7";
 
 const wait = (ms, signal) =>
   new Promise((resolve, reject) => {
@@ -82,7 +82,7 @@ export default [
     command: ["3d"],
     summary: "Make a 3D model (GLB) with Meshy, from a prompt or pictures",
     description:
-      "From pictures of one object on a plain background (Meshy 6 and later take up to four views, T2.5 one), or from a prompt of up to 800 characters. Meshy T2.5 makes low-poly models. The texture model paints it: Meshy 7 (PBR maps), Meshy N1 (base color, suits low-poly and stylized models) or Meshy 6 Lite (cheaper, one picture). Your Meshy account pays in credits per model; see meshy.ai/pricing.",
+      "From pictures of one object on a plain background (Meshy 6 and later take up to four views, T2.5 one), or from a prompt of up to 800 characters. Meshy T2.5 makes low-poly models. Your Meshy account pays in credits per model; see meshy.ai/pricing.",
     risk: "paid",
     scope: "project",
     provides: "3d",
@@ -95,8 +95,7 @@ export default [
         images: { type: "array", items: { type: "string", minLength: 1 }, minItems: 1, maxItems: 4, description: "Pictures of the object in the project, PNG or JPEG" },
         faces: { type: "integer", minimum: 100, maximum: 300_000, description: "About how many triangles; 30,000 by default (T2.5: 15,000, at most 30,000)" },
         texture: { type: "boolean", default: true, description: "Paint it; without, a plain model, cheaper" },
-        textureModel: { anyOf: Object.entries(TEXTURES).map(([id, title]) => ({ const: id, title })), default: "meshy-7", description: "The model that paints it" },
-        pbr: { type: "boolean", default: false, description: "Also metal, roughness and normal maps (not with Meshy N1)" },
+        pbr: { type: "boolean", default: false, description: "Also metal, roughness and normal maps" },
       },
     },
     async run(input, host) {
@@ -107,19 +106,12 @@ export default [
       const faces = input.faces ?? fallback;
       if (faces < min || faces > max) throw new Error(`${model.title} makes ${min.toLocaleString("en-US")} to ${max.toLocaleString("en-US")} faces`);
       const texture = input.texture ?? true;
-      const textureModel = input.textureModel ?? "meshy-7";
-      if (!TEXTURES[textureModel]) throw new Error(`Meshy has no texture model ${textureModel}; it has ${Object.keys(TEXTURES).join(", ")}`);
       const pbr = texture && (input.pbr ?? false);
       const images = input.images ?? [];
-      if (texture) {
-        if (pbr && textureModel === "meshy-n1") throw new Error("Meshy N1 paints base color only; turn PBR off or choose Meshy 7");
-        if (images.length > 1 && textureModel === "meshy-6-lite") throw new Error("Meshy 6 Lite paints from one picture; choose Meshy 7 or Meshy N1 for several");
-        if (!images.length && textureModel === "meshy-n1" && (id === "meshy-6" || id === "meshy-6-lite")) throw new Error(`Meshy N1 paints a ${model.title} model only from a picture; give one or choose another texture model`);
-      }
       const common = {
         ai_model: id,
         should_texture: texture,
-        ...(texture ? { texture_model: textureModel, enable_pbr: pbr } : {}),
+        ...(texture ? { texture_model: TEXTURE_MODEL, enable_pbr: pbr } : {}),
         target_polycount: faces,
         ...(model.smart ? {} : { should_remesh: true, topology: "triangle" }),
       };

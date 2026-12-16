@@ -2322,11 +2322,11 @@ describe("the media plugins: fal, OpenAI, Gemini, Meshy, Tripo, Hyper3D, MiniMax
     );
     expect(pictures.requests[0]).toEqual({ url: "https://api.meshy.ai/openapi/v2/multi-image-to-3d", method: "POST", body: { image_urls: [expect.stringMatching(/^data:image\/png;base64,/), expect.any(String)], ai_model: "latest", should_texture: false, target_polycount: 30000, should_remesh: true, topology: "triangle" } });
     expect(pictures.failed).toBe("Meshy: The picture has no object");
-    const lowPoly = await sent("meshy", "model", { images: ["front.jpg"], model: "meshy-t2.5", textureModel: "meshy-n1" }, (_url, init) => (init.method === "POST" ? json({ id: "s1" }) : json({ id: "s1", status: "SUCCEEDED", output: { model_urls: {} } })));
-    expect(lowPoly.requests[0]).toEqual({ url: "https://api.meshy.ai/openapi/v2/image-to-3d", method: "POST", body: { image_url: expect.stringMatching(/^data:image\/jpeg;base64,/), ai_model: "meshy-t2.5", should_texture: true, texture_model: "meshy-n1", enable_pbr: false, target_polycount: 15000 } });
+    const lowPoly = await sent("meshy", "model", { images: ["front.jpg"], model: "meshy-t2.5" }, (_url, init) => (init.method === "POST" ? json({ id: "s1" }) : json({ id: "s1", status: "SUCCEEDED", output: { model_urls: {} } })));
+    expect(lowPoly.requests[0]).toEqual({ url: "https://api.meshy.ai/openapi/v2/image-to-3d", method: "POST", body: { image_url: expect.stringMatching(/^data:image\/jpeg;base64,/), ai_model: "meshy-t2.5", should_texture: true, texture_model: "meshy-7", enable_pbr: false, target_polycount: 15000 } });
     expect(lowPoly.failed).toBe("Meshy finished without a GLB");
 
-    // What a texture model can't do fails before a paid request.
+    // What a model can't do fails before a paid request.
     const refused = async (input: Record<string, unknown>) => {
       const result = await sent("meshy", "model", input, () => json({}));
       expect(result.requests).toEqual([]);
@@ -2335,9 +2335,6 @@ describe("the media plugins: fal, OpenAI, Gemini, Meshy, Tripo, Hyper3D, MiniMax
     expect(await refused({ images: ["a.png", "b.png"], model: "meshy-t2.5" })).toBe("Meshy T2.5 (low poly) takes one picture");
     expect(await refused({ prompt: "a crate", model: "meshy-t2.5", faces: 50_000 })).toBe("Meshy T2.5 (low poly) makes 100 to 30,000 faces");
     expect(await refused({ images: ["a.webp"] })).toBe("Meshy takes PNG or JPEG pictures, not a.webp");
-    expect(await refused({ prompt: "a crate", textureModel: "meshy-n1", pbr: true })).toBe("Meshy N1 paints base color only; turn PBR off or choose Meshy 7");
-    expect(await refused({ images: ["a.png", "b.png"], textureModel: "meshy-6-lite" })).toBe("Meshy 6 Lite paints from one picture; choose Meshy 7 or Meshy N1 for several");
-    expect(await refused({ prompt: "a crate", model: "meshy-6-lite", textureModel: "meshy-n1" })).toBe("Meshy N1 paints a Meshy 6 Lite model only from a picture; give one or choose another texture model");
     expect(await refused({ prompt: "a crate", model: "meshy-7" })).toBe("Meshy has no model meshy-7; it has latest, meshy-7.5, meshy-7.1, meshy-6, meshy-6-lite, meshy-t2.5");
     expect((await sent("meshy", "model", { prompt: "a crate" }, () => new Response("{}", { status: 401 }))).failed).toContain("Meshy turned the API key down");
     expect((await sent("meshy", "model", { prompt: "a crate" }, () => new Response(JSON.stringify({ code: "moderation_blocked_nsfw", message: "The prompt was blocked by content moderation" }), { status: 403 }))).failed).toBe("Meshy: The prompt was blocked by content moderation");
