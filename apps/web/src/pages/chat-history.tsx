@@ -85,7 +85,7 @@ export function ChatHistory({ state }: { state: ChatState }) {
   return (
     <>
       <IconButton ref={trigger} size="sm" label={t("chat.history")} className={open ? "is-active" : undefined} aria-expanded={open} aria-haspopup="dialog" onClick={() => (open ? close() : setOpen(true))}>
-        <History size="md" />
+        <History size="sm" />
       </IconButton>
       <Popover open={open} onClose={close} anchor={trigger} placement="bottom-end" className="conversation-popover" label={t("chat.history")}>
         <div id="chat-history-popover">

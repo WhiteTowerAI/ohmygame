@@ -73,7 +73,8 @@ optional desktop shortcut), registers in Settings > Apps with a standard
 `omg update`, the sidebar update pill, **Settings › About**, **Settings ›
 General › Auto-update**, and **OhMyGame → Check for Updates…** on macOS all use
 the same engine `update` command (reading the `update.url` setting, or the
-mirror first and GitHub Releases as a fallback). It checks once a day, swaps in
+mirror first and GitHub Releases as a fallback). It checks every four hours
+while running (and on startup after a 30-minute cooldown), swaps in
 the new package once no chat or generation is running, and starts the engine
 again (`--download` only fetches it). On macOS, updates stage and swap
 `OhMyGame.app` on its own volume (including APFS external drives), verify
@@ -163,7 +164,9 @@ the built-in ones that work outside its terminal); a message starting with
 `/<name>` runs one, and `@<plugin>` or `@<Skill>` in a message tells the agent
 about that plugin's commands or to use that Skill. `--images <file>` (or a
 `data:` URL from a browser, up to 4, 5 MB each) sends pictures; they are kept
-in the chat's folder and the agent is told where. A turn that changes files
+in the chat's folder and the agent is told where. `--files` sends any other
+file the same way; a folder among them is not copied, and the agent is told
+where it is. A turn that changes files
 ends with a changes item: `omg chat diff [item] [file]` shows what it did, line
 by line, and `omg chat undo` / `redo` take it back or put it again.
 

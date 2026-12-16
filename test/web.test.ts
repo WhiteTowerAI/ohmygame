@@ -8,6 +8,8 @@ import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import { formatTargetPath, pathName, pathParent, previewErrorFile, projectFile, slugOf, within } from "../apps/web/src/paths.ts";
 import { isComposing } from "../apps/web/src/keys.ts";
 import { blocks } from "../apps/web/src/markdown-blocks.ts";
+import { modelIconProvider } from "../apps/web/src/providers/vendor.ts";
+import { defaultLayout, resolveLayout } from "../apps/web/src/pages/panel-layout.ts";
 import { zipFiles } from "../apps/web/src/zip.ts";
 import { EngineClient } from "../packages/client/src/index.ts";
 import { saveCheckpoint, snapshot } from "../packages/engine/src/chat/checkpoints.ts";
@@ -410,6 +412,44 @@ describe("web UI", () => {
       { kind: "code", lang: "js", lines: ["ok();"] },
       { kind: "ol", start: 3, items: [{ lines: ["Third"], children: [] }] },
     ]);
+
+    // Aggregator models (OhMyGame, OpenRouter) resolve to their maker's icon key and fall back to the aggregator.
+    expect(modelIconProvider("ohmygame", "ohmygame/anthropic/claude-sonnet-4-5")).toBe("anthropic");
+    expect(modelIconProvider("ohmygame", "ohmygame/claude-opus-4-6")).toBe("anthropic");
+    expect(modelIconProvider("ohmygame", "ohmygame/gpt-5.4")).toBe("openai");
+    expect(modelIconProvider("ohmygame", "ohmygame/o4-mini")).toBe("openai");
+    expect(modelIconProvider("ohmygame", "ohmygame/gpt-image-1")).toBe("openai");
+    expect(modelIconProvider("ohmygame", "ohmygame/gemini-2.5-pro")).toBe("google");
+    expect(modelIconProvider("ohmygame", "ohmygame/deepseek-r1")).toBe("deepseek");
+    expect(modelIconProvider("ohmygame", "ohmygame/moonshotai/kimi-k2")).toBe("moonshot");
+    expect(modelIconProvider("ohmygame", "ohmygame/Gen-2.5-Medium")).toBe("hyper3d");
+    expect(modelIconProvider("ohmygame", "ohmygame/custom-model")).toBe("ohmygame");
+    expect(modelIconProvider("openrouter", "openrouter/x-ai/grok-4")).toBe("xai");
+    expect(modelIconProvider("openrouter", "openrouter/unknown/foo")).toBe("openrouter");
+    // Direct providers and agents keep their own mark.
+    expect(modelIconProvider("claude", "ohmygame/claude-sonnet-4-5")).toBe("claude");
+    expect(modelIconProvider("anthropic", "claude-sonnet-4-5")).toBe("anthropic");
+    expect(modelIconProvider("ohmygame")).toBe("ohmygame");
+
+    // Default panels per project front, and clean starts for newly created projects.
+    expect(defaultLayout("game").center).toMatchObject({ panels: ["game", "canvas"], active: "game" });
+    expect(defaultLayout("canvas").center).toMatchObject({ panels: ["canvas", "assets"], active: "canvas" });
+    expect(defaultLayout("plugin", ["page:main"]).center).toMatchObject({ panels: ["page:main", "plugin"], active: "page:main" });
+
+    // A customized previous project's layout never bleeds into a newly created project (`made = true`).
+    const customGame = {
+      ...defaultLayout("game"),
+      center: { panels: ["files" as const, "game" as const], active: "files" as const, size: 0 },
+      right: { panels: ["browser" as const], active: "browser" as const, size: 320 },
+    };
+    expect(resolveLayout(customGame, customGame, defaultLayout("game"), true)).toEqual(defaultLayout("game"));
+    expect(resolveLayout(undefined, customGame, defaultLayout("canvas"), true)).toEqual(defaultLayout("canvas"));
+
+    // An imported game project (`made = false`) inherits a compatible game layout, but ignores an assets layout missing `game`.
+    const inherited = resolveLayout(undefined, customGame, defaultLayout("game"), false);
+    expect(inherited.center).toMatchObject({ panels: ["files", "game"], active: "game" });
+    expect(inherited.right.panels).toEqual(["browser"]);
+    expect(resolveLayout(undefined, defaultLayout("canvas"), defaultLayout("game"), false)).toEqual(defaultLayout("game"));
   });
 
   test("desktop WebKit movement shim restores coalesced movementX/Y without double-counting coalesced children", async () => {

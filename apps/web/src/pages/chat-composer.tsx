@@ -6,10 +6,12 @@ import { EngineCallError } from "@omg/client";
 import type { ChatCommand, ChatItem, ChatLater, ChatPermissionMode, ChatQueued, ChatTodo } from "@omg/protocol";
 import { type ClipboardEvent, type CSSProperties, type DragEvent, type FormEvent, type KeyboardEvent, type ReactNode, type RefObject, Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { handlePasteFiles } from "../clipboard.ts";
+import { droppedFolders, handlePasteFiles } from "../clipboard.ts";
 import { fileUrl, upload } from "../engine.ts";
+import { filesInEntry } from "../pick.ts";
+import { zipFiles } from "../zip.ts";
 import { language, t } from "../i18n.ts";
-import { ArrowUp, Check, ChevronDown, Circle, ClipboardList, Clock, CornerDownRight, FileText, Hand, InfoCircle, Layers3, Minimize, Skill as SkillMark, MousePointer2, Pencil, Plus, ShieldCheck, ShieldWarning, Spinner, Stop, Trash2, Upload, WandSparkles, X } from "../icons.ts";
+import { ArrowUp, Check, ChevronDown, Circle, ClipboardList, Clock, CornerDownRight, FileText, Folder, Hand, InfoCircle, Layers3, Minimize, Skill as SkillMark, MousePointer2, Pencil, Plus, ShieldCheck, ShieldWarning, Spinner, Stop, Trash2, Upload, WandSparkles, X } from "../icons.ts";
 import { PluginTile } from "../plugin-tile.tsx";
 import { DropdownMenu, Kbd } from "../ui/index.ts";
 import type { CanvasFocus } from "./canvas.tsx";
@@ -54,11 +56,8 @@ interface Picture {
   url: string;
 }
 
-/** A file to send that isn't shown as a picture: uploaded when the message goes. */
-interface Attached {
-  id: string;
-  file: File;
-}
+/** A file to send that isn't shown as a picture, uploaded when the message goes; or a folder (the desktop shell's), which stays where it is. */
+type Attached = { id: string; file: File } | { id: string; folder: string };
 
 const dataUrl = (file: File) =>
   new Promise<string>((resolve, reject) => {
@@ -235,7 +234,7 @@ export function Composer({ state, busy, waiting = false, blocked, autoFocus = fa
     for (const file of files) (PICTURE_TYPES.includes(file.type) && file.size <= MAX_PICTURE_BYTES && pictures.length + shownPictures.length < MAX_PICTURES ? shownPictures : others).push(file);
     if (others.some((file) => file.size > MAX_FILE_BYTES)) return setNotice(t("chat.fileTooLarge"));
     if (attached.length + others.length > MAX_FILES) return setNotice(t("chat.tooManyFiles"));
-    if ([...attached.map((each) => each.file), ...others].reduce((sum, file) => sum + file.size, 0) > MAX_FILES_BYTES) return setNotice(t("chat.filesTooLarge"));
+    if ([...attached.flatMap((each) => ("file" in each ? [each.file] : [])), ...others].reduce((sum, file) => sum + file.size, 0) > MAX_FILES_BYTES) return setNotice(t("chat.filesTooLarge"));
     setNotice(undefined);
     setPictures((list) => [...list, ...shownPictures.map((file) => ({ id: crypto.randomUUID(), file, url: URL.createObjectURL(file) }))]);
     setAttached((list) => [...list, ...others.map((file) => ({ id: crypto.randomUUID(), file }))]);
@@ -329,7 +328,7 @@ export function Composer({ state, busy, waiting = false, blocked, autoFocus = fa
     try {
       const elements = picks?.list ?? [];
       // Files go up first (PUT /v1/uploads); the message takes them from there.
-      const files = await Promise.all(attached.map(async (each) => ({ path: await upload(each.file, each.file.name), name: each.file.name })));
+      const files = await Promise.all(attached.map(async (each) => ("file" in each ? { path: await upload(each.file, each.file.name), name: each.file.name } : { path: each.folder, name: "" })));
       await state.send(outgoing, await Promise.all(pictures.map((picture) => dataUrl(picture.file))), carried, elements, Boolean(savingSkill || saveSkillCommand), sendPlan, files, { ...(savingSkill === "style" ? { style: true } : {}), ...(asks?.document ? { document: asks.document.path } : {}) });
       const targetKey = sendingKeyRef.current;
       unsent.delete(submittedKey);
@@ -400,7 +399,7 @@ export function Composer({ state, busy, waiting = false, blocked, autoFocus = fa
     // ArrowUp on an empty box recalls the latest queued message for quick editing.
     if (event.key === "ArrowUp" && !text && !isComposing(event) && state.queued.length) {
       const latest = state.queued.at(-1);
-      if (latest && !latest.images?.length && !latest.files?.length) {
+      if (latest && !latest.images?.length && !latest.files?.length && !latest.folders?.length) {
         event.preventDefault();
         void state.unqueue(latest.id).then((ok) => {
           if (!ok) return;
@@ -479,6 +478,24 @@ export function Composer({ state, busy, waiting = false, blocked, autoFocus = fa
       event.preventDefault();
       depth.current = 0;
       setDropping(false);
+      // A folder stays where it is when the desktop shell says where that is; elsewhere the page can only read its
+      // files, and it goes as a ZIP of them. Its entries are taken now, while the drop's data is there.
+      const dropped = [...event.dataTransfer.items].map((item) => ({ entry: item.webkitGetAsEntry?.(), file: item.getAsFile() }));
+      if (dropped.some(({ entry }) => entry?.isDirectory)) {
+        void droppedFolders().then(async (paths) => {
+          const folders: string[] = [];
+          const files: File[] = [];
+          for (const { entry, file } of dropped) {
+            const named = entry?.isDirectory ? paths.filter((each) => each.split(/[\\/]/).at(-1) === entry.name) : [];
+            if (named.length === 1) folders.push(named[0]!);
+            else if (entry?.isDirectory) files.push(new File([await zipFiles(await filesInEntry(entry as FileSystemDirectoryEntry))], `${entry.name}.zip`, { type: "application/zip" }));
+            else if (file) files.push(file);
+          }
+          if (files.length) add(files);
+          if (folders.length) setAttached((list) => [...list, ...folders.filter((folder) => !list.some((each) => "folder" in each && each.folder === folder)).map((folder) => ({ id: crypto.randomUUID(), folder }))]);
+        }, () => setNotice(t("chat.folderTooLarge")));
+        return;
+      }
       if (event.dataTransfer.files.length) {
         add([...event.dataTransfer.files]);
         return;
@@ -592,15 +609,18 @@ export function Composer({ state, busy, waiting = false, blocked, autoFocus = fa
         ) : null}
         {attached.length ? (
           <div className="composer-attachments" aria-label={t("chat.files")}>
-            {attached.map((each) => (
-              <div key={each.id} className="composer-attachment" title={`${each.file.name} · ${size(each.file.size)}`}>
-                <FileText size="sm" />
-                <span>{each.file.name}</span>
-                <button type="button" onClick={() => setAttached((list) => list.filter((other) => other.id !== each.id))} title={t("chat.removeFile", { name: each.file.name })} aria-label={t("chat.removeFile", { name: each.file.name })}>
-                  <X size="xs" />
-                </button>
-              </div>
-            ))}
+            {attached.map((each) => {
+              const name = "file" in each ? each.file.name : each.folder.split(/[\\/]/).at(-1)!;
+              return (
+                <div key={each.id} className="composer-attachment" title={"file" in each ? `${name} · ${size(each.file.size)}` : each.folder}>
+                  {"file" in each ? <FileText size="sm" /> : <Folder size="sm" />}
+                  <span>{name}</span>
+                  <button type="button" onClick={() => setAttached((list) => list.filter((other) => other.id !== each.id))} title={t("chat.removeFile", { name })} aria-label={t("chat.removeFile", { name })}>
+                    <X size="xs" />
+                  </button>
+                </div>
+              );
+            })}
           </div>
         ) : null}
         {menu.open ? <ComposerMenu {...menu} anchor={formRef} onDismiss={menu.dismiss} /> : null}
@@ -1200,7 +1220,7 @@ function MessageQueue({ items, steers, onEdit, onSendNow, onRemove }: { items: C
   return (
     <div className="message-queue message-queue-tray" aria-label={t("chat.queue")}>
       {items.map((item) => {
-        const attachmentCount = (item.images?.length ?? 0) + (item.files?.length ?? 0);
+        const attachmentCount = (item.images?.length ?? 0) + (item.files?.length ?? 0) + (item.folders?.length ?? 0);
         return (
           <div key={item.id} className="message-queue-row">
             <CornerDownRight className="message-queue-marker" size="xs" aria-hidden="true" />

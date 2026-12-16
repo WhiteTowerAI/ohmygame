@@ -45,6 +45,9 @@ export function GamePanel({
   onFix,
   frame,
   picking,
+  away = false,
+  onPlayHere,
+  onShowWindow,
   onMaker,
 }: {
   title: string;
@@ -60,6 +63,9 @@ export function GamePanel({
   onFix: (what: "start" | "crash", error: string) => void;
   frame: RefObject<HTMLIFrameElement | null>;
   picking: boolean;
+  away?: boolean;
+  onPlayHere?: () => void;
+  onShowWindow?: () => void;
   onMaker?: () => void;
 }) {
   // As OhMyGame's empty preview: where the game will be, and how to get one. A TapTap Maker game runs in Maker's own
@@ -97,6 +103,24 @@ export function GamePanel({
               </>
             }
           />
+        </div>
+      </section>
+    );
+  if (away && preview)
+    return (
+      <section className="viewer-pane coding-workspace" aria-label={t("panels.game")}>
+        <div className="coding-workspace-preview-panel">
+          <div className="community-player-away" role="status">
+            <strong>{t("community.poppedOut")}</strong>
+            <div className="community-player-away-actions">
+              {onPlayHere ? <Button onClick={onPlayHere}>{t("community.playHere")}</Button> : null}
+              {onShowWindow ? (
+                <Button variant="ghost" onClick={onShowWindow}>
+                  {t("community.showWindow")}
+                </Button>
+              ) : null}
+            </div>
+          </div>
         </div>
       </section>
     );
@@ -574,6 +598,15 @@ export function AssetsPanel({ root, cover, icon, assets, jobs, actions, onChange
   const shown = assets
     .filter((asset) => (shownKind === "all" || asset.kind === shownKind) && (!words || asset.path.toLowerCase().includes(words) || !!asset.prompt?.toLowerCase().includes(words)))
     .sort(SORTS[sort]);
+  const openAsset = (asset: Asset) => {
+    stop();
+    const ordered = [...shown.filter((each) => each.inGame), ...shown.filter((each) => !each.inGame)];
+    openFile(
+      asset.path,
+      <AssetFacts asset={asset} />,
+      ordered.map((each) => ({ path: each.path, details: <AssetFacts asset={each} /> })),
+    );
+  };
   const group = (title: string, inGame: boolean) => {
     const items = shown.filter((asset) => asset.inGame === inGame);
     if (!items.length) return null;
@@ -631,7 +664,7 @@ export function AssetsPanel({ root, cover, icon, assets, jobs, actions, onChange
                     ) : undefined
                   }
                   actionReveal={asset.kind !== "audio"}
-                  onClick={() => (stop(), openFile(asset.path, <AssetFacts asset={asset} />))}
+                  onClick={() => openAsset(asset)}
                   draggable
                   onDragStart={(event) => {
                     event.dataTransfer.setData("text/plain", asset.path);

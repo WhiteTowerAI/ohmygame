@@ -29,6 +29,7 @@ import {
   OHMYGAME_PROVIDER,
   piProvider,
   piProviderHasModels,
+  pruneDiscoveredModels,
   pruneModelConfigs,
   readCustom,
   readDisabledProviders,
@@ -195,7 +196,7 @@ interface Listed {
   pluginKey?: string;
   /** Added by an installed plugin that makes media, not one of OhMyGame's: its name in the plugin's own words. */
   displayName?: Words;
-  custom?: { url: string; api: string; models: string[]; modelConfigs?: Record<string, CustomModelConfig> };
+  custom?: { url: string; api: string; models: string[]; discoveredModels?: string[]; modelConfigs?: Record<string, CustomModelConfig> };
 }
 
 /** An installed plugin as `plugin list` lists it, for the model services plugins add. */
@@ -384,6 +385,7 @@ export function providersModule(): EngineModule {
             url: provider.url,
             api: provider.api,
             models: provider.models,
+            ...(provider.discoveredModels ? { discoveredModels: provider.discoveredModels } : {}),
             ...(provider.modelConfigs ? { modelConfigs: provider.modelConfigs } : {}),
           },
         })),
@@ -479,6 +481,7 @@ export function providersModule(): EngineModule {
           name: Type.String({ minLength: 1, maxLength: 60, description: "What to call it" }),
           url: Type.String({ pattern: "^https?://", description: "Its API's address, with /v1 when the service has it" }),
           models: Type.Optional(Type.Array(Type.String({ minLength: 1 }), { minItems: 1, description: "The model ids to use" })),
+          discoveredModels: Type.Optional(Type.Array(Type.String({ minLength: 1 }), { description: "Subset of `models` discovered from `/models` (pruned when delisted on refresh)" })),
           modelConfigs: Type.Optional(Type.Record(Type.String(), CustomModelConfigSchema, { description: "Optional per-model capability settings" })),
           api: Type.Optional(Type.Union(CUSTOM_APIS.map((api) => Type.Literal(api)), { default: "openai-completions", description: "The API it speaks" })),
           key: Type.Optional(Type.String({ description: "Its key; leave it out for one that needs none (a model on this computer)" })),
@@ -491,12 +494,14 @@ export function providersModule(): EngineModule {
           const key = input.key?.trim() || (sameBefore && sameOrigin(sameBefore.url, url) ? keys.get(sameBefore.id) : undefined);
           let models = input.models?.map((model) => model.trim()).filter(Boolean);
           let discoveredConfigs: Record<string, CustomModelConfig> = {};
+          let autoDiscovered = false;
           if (!models?.length) {
             if (isImageApi(api)) throw new EngineError("invalid_input", "Name the image models to use: omg provider add <name> <url> <model>... --api openai-images");
             try {
               const discovered = await discoverModels(url, api, key, context.signal);
               models = discovered.models;
               discoveredConfigs = discovered.modelConfigs;
+              autoDiscovered = true;
             } catch (cause) {
               throw new EngineError("failed", `Couldn't list ${input.name}'s models (${cause instanceof Error ? cause.message : String(cause)}); name them: omg provider add "${input.name}" ${url} <model>...`);
             }
@@ -519,9 +524,19 @@ export function providersModule(): EngineModule {
             same ? new Set(same.models) : undefined,
             catalogConfigs,
           );
-          const provider: CustomProvider = { id, name: input.name.trim(), url, api, models: uniqueModels, ...(modelConfigs ? { modelConfigs } : {}) };
+          const discoveredModels = pruneDiscoveredModels(uniqueModels, autoDiscovered ? uniqueModels : (input.discoveredModels ?? same?.discoveredModels));
+          const provider: CustomProvider = {
+            id,
+            name: input.name.trim(),
+            url,
+            api,
+            models: uniqueModels,
+            ...(discoveredModels ? { discoveredModels } : {}),
+            ...(modelConfigs ? { modelConfigs } : {}),
+          };
           saveState({ ...state, custom: [...custom.filter((each) => each.id !== id), provider] }, same && isImageApi(api) && !isImageApi(same.api) ? [id] : []);
           if (input.key?.trim()) keys.set(id, input.key.trim());
+          else if (same && !sameOrigin(same.url, url)) keys.set(id, "");
           else keys.changed(id);
           publish("providers.changed", { provider: id });
           images();
@@ -544,6 +559,7 @@ export function providersModule(): EngineModule {
           url: Type.Optional(Type.String({ pattern: "^https?://", description: "New Base URL" })),
           api: Type.Optional(Type.Union(CUSTOM_APIS.map((api) => Type.Literal(api)), { description: "New API protocol" })),
           models: Type.Optional(Type.Array(Type.String({ minLength: 1 }), { description: "Model ids to use (empty clears extra models on a built-in provider)" })),
+          discoveredModels: Type.Optional(Type.Array(Type.String({ minLength: 1 }), { description: "Subset of `models` discovered from `/models` (pruned when delisted on refresh)" })),
           modelConfigs: Type.Optional(Type.Record(Type.String(), CustomModelConfigSchema, { description: "Optional capability settings for newly added models" })),
           key: Type.Optional(Type.String({ description: "New key (omit to keep current; empty string clears)" })),
         }),
@@ -594,9 +610,20 @@ export function providersModule(): EngineModule {
           const nextName = input.name?.trim() || found.name;
           const nextUrl = input.url ? cleanBaseUrl(input.url) : found.url;
           const modelConfigs = mergeModelConfigs(nextModels, nextApi, input.modelConfigs, found.modelConfigs, new Set(found.models), catalogConfigs);
-          const updated: CustomProvider = { id: found.id, name: nextName, url: nextUrl, api: nextApi, models: nextModels, ...(modelConfigs ? { modelConfigs } : {}) };
+          const discoveredModels = pruneDiscoveredModels(nextModels, input.discoveredModels ?? found.discoveredModels);
+          const nextModelSet = new Set(nextModels);
+          const hiddenModels = state.hiddenModels.filter((id) => !id.startsWith(`${found.id}/`) || nextModelSet.has(id.slice(found.id.length + 1)));
+          const updated: CustomProvider = {
+            id: found.id,
+            name: nextName,
+            url: nextUrl,
+            api: nextApi,
+            models: nextModels,
+            ...(discoveredModels ? { discoveredModels } : {}),
+            ...(modelConfigs ? { modelConfigs } : {}),
+          };
           saveState(
-            { ...state, custom: state.custom.map((each) => (each.id === found.id ? updated : each)) },
+            { ...state, hiddenModels, custom: state.custom.map((each) => (each.id === found.id ? updated : each)) },
             isImageApi(nextApi) && !isImageApi(found.api) ? [found.id] : [],
           );
           if (input.key !== undefined) keys.set(found.id, input.key.trim());
@@ -651,7 +678,7 @@ export function providersModule(): EngineModule {
             (savedOrigin && sameOrigin(url, savedOrigin)
               ? (existing ? keys.get(existing.id) : builtIn ? (keys.get(builtIn.id) ?? process.env[builtIn.pi!.env]) : undefined)
               : undefined);
-          let fetched: { models: string[]; modelConfigs: Record<string, CustomModelConfig> };
+          let fetched: { models: string[]; modelConfigs: Record<string, CustomModelConfig>; truncated: boolean };
           try {
             fetched = await discoverModels(url, api, key, context.signal);
           } catch (cause) {
@@ -667,35 +694,59 @@ export function providersModule(): EngineModule {
           }
           const fetchedMeta = Object.keys(mergedMeta).length ? { modelConfigs: mergedMeta } : {};
           if (existing && input.refresh) {
-            // Reload state after network I/O and verify the provider still exists at the same URL before merging.
+            // Reload state after network I/O and verify the provider still exists at the same URL before syncing.
             const latest = readProvidersState(home);
             const current = latest.custom.find((each) => each.id === existing.id);
             if (!current || current.url !== existing.url) {
               throw new EngineError("conflict", `${existing.name} changed while refreshing models; try again.`);
             }
             const known = new Set(current.models);
+            const fetchedSet = new Set(fetched.models);
+            const previouslyDiscovered = new Set(current.discoveredModels ?? []);
             const added = fetched.models.filter((id) => !known.has(id));
-            if (added.length) {
-              const nextModels = [...current.models, ...added];
+            // Only prune models known to have come from `/models` and only when the endpoint response was complete.
+            const removed = fetched.truncated ? [] : current.models.filter((id) => previouslyDiscovered.has(id) && !fetchedSet.has(id));
+            const removedSet = new Set(removed);
+            const nextModels = [...current.models.filter((id) => !removedSet.has(id)), ...added];
+            const nextDiscovered = pruneDiscoveredModels(nextModels, [
+              ...(fetched.truncated ? previouslyDiscovered : []),
+              ...fetched.models,
+            ]);
+            const discoveredChanged = JSON.stringify(nextDiscovered ?? []) !== JSON.stringify(current.discoveredModels ?? []);
+            if (added.length || removed.length || discoveredChanged) {
               const modelConfigs = mergeModelConfigs(nextModels, current.api, fetched.modelConfigs, current.modelConfigs, known, catalogConfigs);
+              const hiddenModels = removedSet.size
+                ? latest.hiddenModels.filter((id) => !id.startsWith(`${current.id}/`) || !removedSet.has(id.slice(current.id.length + 1)))
+                : latest.hiddenModels;
               const updated: CustomProvider = {
                 id: current.id,
                 name: current.name,
                 url: current.url,
                 api: current.api,
                 models: nextModels,
+                ...(nextDiscovered ? { discoveredModels: nextDiscovered } : {}),
                 ...(modelConfigs ? { modelConfigs } : {}),
               };
-              saveState({ ...latest, custom: latest.custom.map((each) => (each.id === current.id ? updated : each)) });
-              notify(current.id);
-              images();
+              saveState({ ...latest, hiddenModels, custom: latest.custom.map((each) => (each.id === current.id ? updated : each)) });
+              if (added.length || removed.length) {
+                notify(current.id);
+                images();
+              }
             }
+            const summary =
+              added.length && removed.length
+                ? `Updated ${current.name}: added ${added.length}, removed ${removed.length} model${removed.length === 1 ? "" : "s"}.`
+                : added.length
+                  ? `Found ${added.length} new model${added.length === 1 ? "" : "s"} for ${current.name}.`
+                  : removed.length
+                    ? `Removed ${removed.length} delisted model${removed.length === 1 ? "" : "s"} from ${current.name}.`
+                    : `No model changes for ${current.name}.`;
             return {
-              text: added.length ? `Found ${added.length} new model${added.length === 1 ? "" : "s"} for ${current.name}.` : `No new models found for ${current.name}.`,
-              data: { models: fetched.models, ...fetchedMeta, added },
+              text: summary,
+              data: { models: fetched.models, ...fetchedMeta, added, removed, ...(fetched.truncated ? { truncated: true } : {}) },
             };
           }
-          return { text: `Found ${fetched.models.length} model${fetched.models.length === 1 ? "" : "s"}.`, data: { models: fetched.models, ...fetchedMeta } };
+          return { text: `Found ${fetched.models.length} model${fetched.models.length === 1 ? "" : "s"}.`, data: { models: fetched.models, ...fetchedMeta, ...(fetched.truncated ? { truncated: true } : {}) } };
         },
       }),
       defineEntry({

@@ -10,7 +10,7 @@ import { fileUrl, projectClient } from "./engine.ts";
 import { type MediaTool, runTool } from "./media-tools.ts";
 import { Copy, Download, LayoutGrid, MoreHorizontal, Scissors, Spinner, WandSparkles } from "./icons.ts";
 import { t } from "./i18n.ts";
-import { Button, Dialog, DropdownMenu, IconButton, Input, type MenuEntry, PIXEL_ART, Select, useToast } from "./ui/index.ts";
+import { Button, Dialog, type DialogNav, DropdownMenu, IconButton, Input, type MenuEntry, PIXEL_ART, Select, useToast } from "./ui/index.ts";
 
 type Area = { left: number; top: number; width: number; height: number };
 type Point = { x: number; y: number };
@@ -38,19 +38,22 @@ const MAX_PIECES = 50;
 export const croppable = (path: string) => /\.(png|jpe?g)$/i.test(path);
 
 /** `editable`: it can be cropped and cut here (not on a phone-sized screen, where the canvas only shows). `details` go under it. */
-export function ImageDialog({ root, path, editable = true, tools = [], details, onClose, onSaved }: { root: string; path: string; editable?: boolean; tools?: MediaTool[]; details?: ReactNode; onClose: () => void; onSaved: (paths: string[]) => void }) {
+export function ImageDialog({ root, path, editable = true, tools = [], details, nav, onClose, onSaved }: { root: string; path: string; editable?: boolean; tools?: MediaTool[]; details?: ReactNode; nav?: DialogNav; onClose: () => void; onSaved: (paths: string[]) => void }) {
   const url = fileUrl(root, path);
   const name = path.slice(path.lastIndexOf("/") + 1);
   const toast = useToast();
   const [mode, setMode] = useState<Mode>("view");
-  const [size, setSize] = useState({ width: 0, height: 0 });
+  const [loaded, setLoaded] = useState({ path: "", width: 0, height: 0 });
+  const size = loaded.path === path ? loaded : { width: 0, height: 0 };
   const [area, setArea] = useState<Area>({ left: 0, top: 0, width: 0, height: 0 });
   const [aspect, setAspect] = useState("free");
   const [grid, setGrid] = useState({ columns: 2, rows: 2 });
   /** "Other": the columns and rows are typed. */
   const [custom, setCustom] = useState(false);
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string>();
+  const [errorState, setErrorState] = useState<{ path: string; text: string }>();
+  const error = errorState?.path === path ? errorState.text : undefined;
+  const setError = (text?: string) => setErrorState(text ? { path, text } : undefined);
   const [drag, setDrag] = useState<{ start: Point; area: Area; handle: string }>();
   const canCopy = window.isSecureContext && typeof ClipboardItem !== "undefined";
 
@@ -165,7 +168,7 @@ export function ImageDialog({ root, path, editable = true, tools = [], details, 
     : [];
 
   return (
-    <Dialog open size="lg" title={name} onClose={() => !busy && onClose()} className="image-viewer-dialog">
+    <Dialog open size="lg" title={name} nav={mode === "view" && !busy ? nav : undefined} onClose={() => !busy && onClose()} className="image-viewer-dialog">
       <div className="image-viewer">
         <div className="image-viewer-stage">
           <div
@@ -173,7 +176,7 @@ export function ImageDialog({ root, path, editable = true, tools = [], details, 
             // As large as the stage allows, a small picture too, once its size is known; the crop box is drawn over it in its own pixels.
             style={size.width ? { aspectRatio: `${size.width} / ${size.height}`, width: `min(100%, calc(var(--image-viewer-height) * ${size.width / size.height}))` } : undefined}
           >
-            <img src={url} alt={name} draggable={false} onLoad={(event) => setSize({ width: event.currentTarget.naturalWidth, height: event.currentTarget.naturalHeight })} />
+            <img key={url} src={url} alt={name} draggable={false} onLoad={(event) => setLoaded({ path, width: event.currentTarget.naturalWidth, height: event.currentTarget.naturalHeight })} />
             {mode === "crop" && size.width > 0 && (
               <svg
                 className="image-crop"

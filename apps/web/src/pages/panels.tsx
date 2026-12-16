@@ -7,12 +7,9 @@ import { createPortal } from "react-dom";
 import { ChatSquare, ChevronDown, ChevronRight, Code2, FileText, GalleryWide, Gamepad2, Globe2, Image, Maximize, Minimize, Plug, Plus, Running, Search, Star, StarBold, X, type IconComponent } from "../icons.ts";
 import { t } from "../i18n.ts";
 import { PluginTile } from "../plugin-tile.tsx";
-import { ContextMenu, Empty, IconButton, Popover, type MenuEntry } from "../ui/index.ts";
+import { Button, ContextMenu, Empty, IconButton, Popover, type MenuEntry } from "../ui/index.ts";
 import { keepChoice, readChoice } from "../choices.ts";
-
-export type BuiltIn = "chat" | "game" | "canvas" | "design" | "playtest" | "assets" | "files" | "browser" | "plugin";
-/** A built-in panel, a plugin project's own page (`page:<id>`), or an installed plugin's (`plugin:<name>:<page>`). */
-export type PanelId = BuiltIn | `page:${string}` | `plugin:${string}`;
+import { AREAS, areaOf, type AreaId, type BuiltIn, closePanel, type Layout, LAYOUT_VERSION, movePanel, type PanelId, parseLayout, resolveLayout, showPanel, type Side, SIDES, SIZES } from "./panel-layout.ts";
 
 export interface PanelDef {
   id: PanelId;
@@ -46,13 +43,11 @@ const BUILT_IN: Record<BuiltIn, { icon: IconComponent; title: () => string }> = 
 };
 
 export const BUILT_INS = Object.keys(BUILT_IN) as BuiltIn[];
-export const isOwnPagePanel = (id: string): id is `page:${string}` => id.startsWith("page:");
-export const isPluginPanel = (id: string): id is `plugin:${string}` => id.startsWith("plugin:");
 
 /** A built-in panel, with what it shows and its controls. */
 export function builtInPanel(id: BuiltIn, content: () => ReactNode, extra: Pick<PanelDef, "heading" | "badge" | "toolbar" | "keepMounted"> = {}): PanelDef {
   const { icon: Icon, title } = BUILT_IN[id];
-  return { id, title: title(), icon: <Icon size="md" />, content, ...extra };
+  return { id, title: title(), icon: <Icon size="sm" />, content, ...extra };
 }
 
 /** A plugin project's own page as a first-class Dock panel (`page:<id>`), keeping its layout slot across manifest renames. */
@@ -69,134 +64,26 @@ export function pluginPanel(page: { plugin: string; id: string; title: string; i
   return { id: `plugin:${page.plugin}:${page.id}`, plugin: page.plugin, title: page.title, icon: <PluginTile size="xs" slug={page.plugin} name={page.title} icon={page.icon} />, ...(page.area ? { home: page.area } : {}), content };
 }
 
-export const ownPageId = (id: `page:${string}`): string => id.slice("page:".length);
-
-/** The plugin and page a plugin panel's id names; its title is the plugin's name until the pages are listed. */
-export function pageOfPanel(id: `plugin:${string}`): { plugin: string; id: string; title: string } | undefined {
-  const [, plugin, page] = id.split(":");
-  return plugin && page ? { plugin, id: page, title: plugin } : undefined;
-}
-
-// The layout.
-
-export type AreaId = "left" | "center" | "right" | "bottom";
-const AREAS = ["left", "center", "right", "bottom"] as const;
-const SIDES = ["left", "right", "bottom"] as const;
-type Side = (typeof SIDES)[number];
-
-export interface AreaState {
-  panels: PanelId[];
-  active?: PanelId;
-  /** Width for left and right, height for bottom; kept while the area is empty. */
-  size: number;
-}
-export type Layout = Record<AreaId, AreaState>;
-
-const SIZES: Record<AreaId, number> = { left: 380, center: 0, right: 280, bottom: 240 };
 const MIN_SIZE = 200;
 const SIDE_MIN = 160;
 const CENTER_MIN = 320;
 /** The gap between areas, --dock-gap in OhMyGame's panel-layout.css. */
 const GAP = 8;
 
-/** Where a panel opens when it isn't in the layout: the chat on the left, the rest in the middle. */
-export const homeOf = (id: PanelId): AreaId => (id === "chat" ? "left" : "center");
-
-/** The chat on the left, the game and the canvas in the middle with `front` in front; a plugin project puts its own pages beside the Plugin panel with the first page in front. */
-export function defaultLayout(front: PanelId, ownPages: PanelId[] = []): Layout {
-  const centerPanels: PanelId[] = front === "plugin" ? [...ownPages, "plugin"] : ["game", "canvas"];
-  const active: PanelId = front === "plugin" && ownPages.length ? ownPages[0]! : front;
-  return {
-    left: { panels: ["chat"], active: "chat", size: SIZES.left },
-    center: { panels: centerPanels, active, size: 0 },
-    right: { panels: [], size: SIZES.right },
-    bottom: { panels: [], size: SIZES.bottom },
-  };
-}
-
-export function areaOf(layout: Layout, id: PanelId): AreaId | undefined {
-  return AREAS.find((area) => layout[area].panels.includes(id));
-}
-
-/** Takes `id` out of its area; the tab beside it comes forward. */
-export function closePanel(layout: Layout, id: PanelId): Layout {
-  const from = areaOf(layout, id);
-  if (!from) return layout;
-  const { panels, active } = layout[from];
-  const index = panels.indexOf(id);
-  const rest = panels.filter((panel) => panel !== id);
-  return { ...layout, [from]: { ...layout[from], panels: rest, active: active === id ? rest[Math.min(index, rest.length - 1)] : active } };
-}
-
-/** Moves `id` into `to`, before `before` or at the end, and brings it forward. */
-export function movePanel(layout: Layout, id: PanelId, to: AreaId, before?: PanelId): Layout {
-  if (before === id) return layout;
-  const next = closePanel(layout, id);
-  const panels = [...next[to].panels];
-  const index = before ? panels.indexOf(before) : -1;
-  panels.splice(index < 0 ? panels.length : index, 0, id);
-  return { ...next, [to]: { ...next[to], panels, active: id } };
-}
-
-/** Brings `id` forward where it is, or opens it in `home`. */
-export function showPanel(layout: Layout, id: PanelId, home = homeOf(id)): Layout {
-  const area = areaOf(layout, id);
-  return area ? { ...layout, [area]: { ...layout[area], active: id } } : movePanel(layout, id, home);
-}
-
-/** Opens `id` where it belongs without taking the place of what is shown, unless it is open already. */
-export function addPanel(layout: Layout, id: PanelId): Layout {
-  if (areaOf(layout, id)) return layout;
-  const home = homeOf(id);
-  return { ...layout, [home]: { ...layout[home], panels: [...layout[home].panels, id], active: layout[home].active ?? id } };
-}
-
-/** The panels in sight: each shown area's front tab. */
-export function visiblePanels(layout: Layout, maximized?: AreaId): PanelId[] {
-  return AREAS.filter((area) => !maximized || area === maximized).flatMap((area) => layout[area].active ?? []);
-}
-
-// Each project keeps its layout; one without its own starts from the latest any project kept, each area's front
-// tab left to its default.
 const LATEST_KEY = "ohmygame:layout";
-const VERSION = 1;
-
-function readLayout(key: string): Layout | undefined {
-  try {
-    const saved = JSON.parse(readChoice(key) ?? "{}") as { version?: number; layout?: Layout };
-    const layout = saved.layout;
-    return saved.version === VERSION && layout && AREAS.every((area) => Array.isArray(layout[area]?.panels) && typeof layout[area].size === "number") ? layout : undefined;
-  } catch {
-    return undefined;
-  }
-}
+const readLayout = (key: string): Layout | undefined => parseLayout(readChoice(key));
 
 /** Whether this project has kept a layout of its own. */
 export const hasOwnLayout = (project: string) => readLayout(`${LATEST_KEY}:${project}`) !== undefined;
 
-/** `made`: the project was just made, so a layout kept for an earlier project in its folder doesn't count. */
+/** `made`: the project was just made, so it starts from its clean default layout rather than inheriting another project's. */
 export function loadLayout(project: string, fallback: Layout, made = false): Layout {
-  const own = made ? undefined : readLayout(`${LATEST_KEY}:${project}`);
-  if (own) return own;
-  const latest = readLayout(LATEST_KEY);
-  // A plugin project's layout isn't a game's, nor a game's a plugin project's: without its Plugin panel it is
-  // the chat alone. Plugin panels opened in another project never bleed into a new project's initial workspace.
-  if (!latest || fallback.center.panels.includes("plugin") || AREAS.some((area) => latest[area].panels.includes("plugin") || latest[area].panels.some(isOwnPagePanel))) return fallback;
-  return Object.fromEntries(
-    AREAS.map((area) => {
-      const stripped = latest[area].panels.filter((id) => !isPluginPanel(id) && !isOwnPagePanel(id));
-      const panels: PanelId[] = area === "center" && !stripped.length ? fallback.center.panels : stripped;
-      const front = fallback[area].active;
-      const prevActive = latest[area].active;
-      const active = front && panels.includes(front) ? front : prevActive && panels.includes(prevActive) ? prevActive : panels[0];
-      return [area, { ...latest[area], panels, ...(active ? { active } : {}) }];
-    }),
-  ) as Layout;
+  return resolveLayout(made ? undefined : readLayout(`${LATEST_KEY}:${project}`), readLayout(LATEST_KEY), fallback, made);
 }
 
 export function saveLayout(project: string, layout: Layout): void {
   try {
-    const value = JSON.stringify({ version: VERSION, layout });
+    const value = JSON.stringify({ version: LAYOUT_VERSION, layout });
     keepChoice(`${LATEST_KEY}:${project}`, value);
     keepChoice(LATEST_KEY, value);
   } catch {
@@ -377,7 +264,7 @@ function DockAddPicker({
         aria-expanded={open}
         onClick={() => (open ? closePicker() : setOpen(true))}
       >
-        <Plus size="md" />
+        <Plus size="sm" />
       </IconButton>
       <Popover open={open} onClose={closePicker} anchor={triggerRef} placement="bottom-start" className={`ui-popover-menu dock-picker${showSearch ? " has-search" : ""}`} label={t("panels.add")}>
         <div ref={menuRef} className="ui-menu" role="menu" onKeyDown={onMenuKeyDown}>
@@ -395,7 +282,7 @@ function DockAddPicker({
           {shouldCollapse && !expanded ? (
             <button type="button" role="menuitem" className="ui-menu-item dock-picker-more" onClick={() => setExpanded(true)}>
               <span className="ui-menu-icon" aria-hidden="true">
-                <Plug size="md" />
+                <Plug size="sm" />
               </span>
               <span className="ui-menu-label">{t("panels.morePlugins")}</span>
               <span className="dock-picker-count">{otherClosed.length}</span>
@@ -414,7 +301,7 @@ function DockAddPicker({
                   }}
                 >
                   <span className="ui-menu-icon" aria-hidden="true">
-                    <Plug size="md" />
+                    <Plug size="sm" />
                   </span>
                   <span className="ui-menu-label">{t("panels.fewerPlugins")}</span>
                   <ChevronDown size="xs" aria-hidden="true" />
@@ -683,7 +570,7 @@ export function Dock({
           <div className="dock-toolbar">{toolbar ? <div className="dock-view-toolbar">{toolbar}</div> : null}</div>
           {canMax ? (
             <IconButton size="sm" className="dock-maximize" label={t(max ? "panels.restore" : "panels.maximize")} onClick={toggleMax}>
-              {max ? <Minimize size="md" /> : <Maximize size="md" />}
+              {max ? <Minimize size="sm" /> : <Maximize size="sm" />}
             </IconButton>
           ) : null}
         </div>
@@ -693,7 +580,7 @@ export function Dock({
               {mounted.current.has(id) ? <PanelMount node={nodeOf(id)} parking={parking} /> : null}
             </div>
           ))}
-          {ids.length ? null : <Empty fill title={t("panels.empty")} />}
+          {ids.length ? null : <Empty fill title={t("panels.empty")} action={<Button onClick={onReset}>{t("panels.reset")}</Button>} />}
         </div>
         {area === "center" || phone || max ? null : (
           <div

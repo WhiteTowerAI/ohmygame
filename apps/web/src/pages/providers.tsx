@@ -5,11 +5,11 @@
 import { type FormEvent, type ReactNode, useCallback, useEffect, useId, useRef, useState } from "react";
 import { navigate } from "../app.tsx";
 import { BrandLogo } from "../brand/brand-logo.tsx";
-import { engine, isLocal, onNewEvents, pluginTitle } from "../engine.ts";
+import { engine, isLocal, onNewEvents, pluginSecretTitle, pluginTitle } from "../engine.ts";
 import { t, type Words, wordsIn } from "../i18n.ts";
 import { isComposing } from "../keys.ts";
 import { Ban, ChevronLeft, ChevronRight, CirclePlus, ExternalLink, Pencil, Plus, RefreshCw, Search, SlidersHorizontal } from "../icons.ts";
-import { Alert, Badge, Button, Checkbox, Dialog, Empty, Field, IconButton, Input, Loading, SearchInput, Select, Switch, Tabs, useConfirm, useToast } from "../ui/index.ts";
+import { Alert, Button, Checkbox, Dialog, Empty, Field, IconButton, Input, Loading, SearchInput, Select, Switch, Tabs, useConfirm, useToast } from "../ui/index.ts";
 import { openSignIn, useUser } from "./account.tsx";
 import { EditableRow, failure, Group, Row, SettingsMark, useConfig } from "./settings.tsx";
 import { type AgentRow, agentStateOf, setAgentShown } from "./settings-agents.tsx";
@@ -94,7 +94,7 @@ interface ModelProvider {
   plugin?: string;
   pluginKey?: string;
   /** One added by its address (`omg provider add`). */
-  custom?: { url: string; api: string; models: string[]; modelConfigs?: Record<string, CustomModelConfig> };
+  custom?: { url: string; api: string; models: string[]; discoveredModels?: string[]; modelConfigs?: Record<string, CustomModelConfig> };
 }
 
 const nameOf = (provider: ModelProvider) => (provider.displayName ? wordsIn(provider.displayName) : provider.title);
@@ -183,7 +183,7 @@ function ProviderList() {
   const mark = (model: Listed) => {
     const provider = model.name.split("/")[0]!;
     const found = providers?.find((each) => each.id === provider || each.plugin === provider);
-    return <ProviderMark provider={provider} name={found ? nameOf(found) : provider} />;
+    return <ProviderMark provider={provider} model={model.name} name={found ? nameOf(found) : provider} />;
   };
   const defaults = hasModels ? (
       <Group title={t("settings.models")}>
@@ -199,8 +199,10 @@ function ProviderList() {
               : { value: "", label: t("settings.automatic") },
             { value: "off", label: t("settings.mediaOff"), icon: <Ban size="sm" /> },
             ...list.map((model) => {
-              const from = providers?.find((each) => each.id === model.name.split("/")[0] || each.plugin === model.name.split("/")[0]);
-              return { value: model.name, label: model.label ?? model.name, description: from && nameOf(from), icon: mark(model) };
+              const providerId = model.name.split("/")[0]!;
+              const from = providers?.find((each) => each.id === providerId || each.plugin === providerId);
+              const description = from ? nameOf(from) : providerId === "ohmygame" ? "OhMyGame" : undefined;
+              return { value: model.name, label: model.label ?? model.name, description, icon: mark(model) };
             }),
             // Set to one this page doesn't list (the app's, or a plugin since removed): still shown.
             ...(current && current !== "off" && !list.some((model) => model.name === current) ? [{ value: current, label: current }] : []),
@@ -302,12 +304,7 @@ function ProviderList() {
                     key={agent.name}
                     className="settings-provider-row"
                     icon={<SettingsMark id={agent.name} name={agent.title} />}
-                    title={
-                      <>
-                        {agent.title}
-                        {agent.default ? <Badge tone="outline">{t("settings.agentDefault")}</Badge> : null}
-                      </>
-                    }
+                    title={agent.title}
                     description={[agentStateOf(agent), t("settings.providerKinds.language")].filter(Boolean).join(" · ")}
                     onClick={() => navigate(`/settings/agents/${encodeURIComponent(agent.name)}`)}
                   >
@@ -317,7 +314,7 @@ function ProviderList() {
                       label={t("settings.agentShowToggle", { name: agent.title })}
                       onChange={(on) => void toggleAgent(agent.name, on)}
                     />
-                    <IconButton size="sm" label={t("settings.agentManage", { name: agent.title })} onClick={() => navigate(`/settings/agents/${encodeURIComponent(agent.name)}`)}>
+                    <IconButton size="sm" tooltip={false} label={t("settings.agentManage", { name: agent.title })} onClick={() => navigate(`/settings/agents/${encodeURIComponent(agent.name)}`)}>
                       <ChevronRight size="md" />
                     </IconButton>
                   </Row>
@@ -388,7 +385,7 @@ function OwnModelsRow({ own, userId, onToggle }: { own: OwnModels; userId?: stri
         {own.signedIn ? (
           <>
             {onToggle ? <Switch checked={enabled} label={t("settings.providerEnableName", { name: "OhMyGame" })} onChange={onToggle} /> : null}
-            <IconButton size="sm" label={t("settings.providerManage", { name: "OhMyGame" })} onClick={open}>
+            <IconButton size="sm" tooltip={false} label={t("settings.providerManage", { name: "OhMyGame" })} onClick={open}>
               <ChevronRight size="md" />
             </IconButton>
           </>
@@ -660,7 +657,7 @@ function ProviderRow({ provider, onToggle }: { provider: ModelProvider; onToggle
         {configured ? (
           <>
             {onToggle ? <Switch checked={provider.enabled} label={t("settings.providerEnableName", { name })} onChange={(on) => onToggle(provider.id, on)} /> : null}
-            <IconButton size="sm" label={t("settings.providerManage", { name })} onClick={open}>
+            <IconButton size="sm" tooltip={false} label={t("settings.providerManage", { name })} onClick={open}>
               <ChevronRight size="md" />
             </IconButton>
           </>
@@ -683,6 +680,7 @@ interface PluginRow {
   builtIn?: true;
   keys: Record<string, boolean>;
   keyNotes: Record<string, Words>;
+  keyTitles?: Record<string, Words>;
 }
 
 /** A model on a provider's page: `models` lists media models, `chat models` Pi's language models. */
@@ -792,9 +790,18 @@ function ProviderDetail({ id }: { id: string }) {
     if (!provider.custom && !provider.pi) return;
     setRefreshing(true);
     try {
-      const result = (await engine.run("provider_fetch_models", { provider: provider.id, refresh: true })).data as { added?: string[] };
-      const count = result.added?.length ?? 0;
-      toast({ title: count ? t("settings.providerNewModels", { count }) : t("settings.providerNoNewModels") });
+      const result = (await engine.run("provider_fetch_models", { provider: provider.id, refresh: true })).data as { added?: string[]; removed?: string[] };
+      const added = result.added?.length ?? 0;
+      const removed = result.removed?.length ?? 0;
+      const title =
+        added && removed
+          ? t("settings.providerModelsUpdated", { added, removed })
+          : added
+            ? t("settings.providerNewModels", { count: added })
+            : removed
+              ? t("settings.providerRemovedModels", { count: removed })
+              : t("settings.providerNoNewModels");
+      toast({ title });
       await load();
     } catch (cause) {
       toast({ title: t("settings.providerRefreshFailed"), description: failure(cause), tone: "danger" });
@@ -924,20 +931,23 @@ function ProviderDetail({ id }: { id: string }) {
             }}
           />
         ) : null}
-        {pluginKeys.map((key) => (
-          <EditableRow
-            key={key}
-            title={key}
-            label={`${name} ${key}`}
-            description={from?.keyNotes[key] && wordsIn(from.keyNotes[key])}
-            secret
-            set={from!.keys[key]!}
-            defaultOpen={!ownKey && pluginKeys.length === 1 && !from!.keys[key]}
-            editable={local}
-            placeholder={t("plugins.keyPlaceholder")}
-            onSave={async (value) => (await engine.run("plugin_config", { plugin: provider.plugin!, key, value }), await load())}
-          />
-        ))}
+        {pluginKeys.map((key) => {
+          const keyLabel = pluginSecretTitle(from, key);
+          return (
+            <EditableRow
+              key={key}
+              title={keyLabel}
+              label={`${name} ${keyLabel}`}
+              description={from?.keyNotes[key] && wordsIn(from.keyNotes[key])}
+              secret
+              set={from!.keys[key]!}
+              defaultOpen={!ownKey && pluginKeys.length === 1 && !from!.keys[key]}
+              editable={local}
+              placeholder={t("plugins.keyPlaceholder")}
+              onSave={async (value) => (await engine.run("plugin_config", { plugin: provider.plugin!, key, value }), await load())}
+            />
+          );
+        })}
         {!ownKey && !pluginKeys.length && !provider.custom ? <Row title={t("settings.providerApiKey")} description={t("settings.providerNoKey")} /> : null}
       </Group>
       <Group
@@ -994,7 +1004,7 @@ function ProviderDetail({ id }: { id: string }) {
             description={[`v${from.version}`, ...(from.builtIn || provider.keyUrl ? [t("settings.providerBuiltIn")] : [])].join(" · ")}
             onClick={() => navigate(`/plugins/${encodeURIComponent(from.name)}`)}
           >
-            <IconButton size="sm" label={t("settings.providerOpenPlugin")} onClick={() => navigate(`/plugins/${encodeURIComponent(from.name)}`)}>
+            <IconButton size="sm" tooltip={false} label={t("settings.providerOpenPlugin")} onClick={() => navigate(`/plugins/${encodeURIComponent(from.name)}`)}>
               <ChevronRight size="md" />
             </IconButton>
           </Row>
@@ -1172,6 +1182,7 @@ function CustomDialog({ provider, onClose, onSaved }: { provider?: ModelProvider
   const [key, setKey] = useState("");
   const [models, setModels] = useState(provider?.custom?.models.join(", ") ?? "");
   const [discovered, setDiscovered] = useState<string[]>();
+  const [fetchedIds, setFetchedIds] = useState<Set<string>>(() => new Set(provider?.custom?.discoveredModels ?? []));
   const [fetchedFor, setFetchedFor] = useState<{ url: string; api: Api; configs: Record<string, CustomModelConfig> }>();
   const [selected, setSelected] = useState<Set<string>>(() => new Set(provider?.custom?.models ?? []));
   const [modelSearch, setModelSearch] = useState("");
@@ -1199,12 +1210,16 @@ function CustomDialog({ provider, onClose, onSaved }: { provider?: ModelProvider
           ...(key.trim() ? { key: key.trim() } : {}),
           ...(provider ? { provider: provider.id } : {}),
         })
-      ).data as { models: string[]; modelConfigs?: Record<string, CustomModelConfig> };
+      ).data as { models: string[]; modelConfigs?: Record<string, CustomModelConfig>; truncated?: boolean };
       const existing = discovered ? [...selected] : typedIds;
-      const merged = [...new Set([...existing, ...result.models])];
+      const fetchedSet = new Set(result.models);
+      const keepManual = (id: string) => Boolean(result.truncated) || !fetchedIds.has(id) || fetchedSet.has(id);
+      const keptExisting = existing.filter(keepManual);
+      const merged = [...new Set([...keptExisting, ...result.models])];
       setDiscovered(merged);
+      setFetchedIds(result.truncated ? new Set([...fetchedIds, ...result.models]) : fetchedSet);
       setFetchedFor({ url: targetUrl, api: targetApi, configs: result.modelConfigs ?? {} });
-      setSelected(new Set(existing.length ? existing : result.models.slice(0, 12)));
+      setSelected(new Set(keptExisting.length ? keptExisting : result.models.slice(0, 12)));
     } catch (cause) {
       setFailed(failure(cause));
     } finally {
@@ -1232,6 +1247,7 @@ function CustomDialog({ provider, onClose, onSaved }: { provider?: ModelProvider
         ? Object.fromEntries(chosenIds.flatMap((id) => (Object.hasOwn(activeConfigs, id) ? [[id, activeConfigs[id]!]] : [])))
         : undefined;
       const hasConfigs = Boolean(pickedConfigs && Object.keys(pickedConfigs).length);
+      const discoveredModels = chosenIds.filter((id) => fetchedIds.has(id));
       if (editing && provider) {
         await engine.run("provider_update", {
           provider: provider.id,
@@ -1239,6 +1255,7 @@ function CustomDialog({ provider, onClose, onSaved }: { provider?: ModelProvider
           url: targetUrl,
           api,
           models: chosenIds,
+          discoveredModels,
           ...(hasConfigs ? { modelConfigs: pickedConfigs } : {}),
           ...(key.trim() ? { key: key.trim() } : {}),
         });
@@ -1249,6 +1266,7 @@ function CustomDialog({ provider, onClose, onSaved }: { provider?: ModelProvider
           api,
           ...(key.trim() ? { key: key.trim() } : {}),
           ...(chosenIds.length ? { models: chosenIds } : {}),
+          ...(discoveredModels.length ? { discoveredModels } : {}),
           ...(hasConfigs ? { modelConfigs: pickedConfigs } : {}),
         });
       }

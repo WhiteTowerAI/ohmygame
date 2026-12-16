@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-dropped-folders"
+description = "Enables the dropped_folders command without any pre-configured scope."
+commands.allow = ["dropped_folders"]
+
+[[permission]]
+identifier = "deny-dropped-folders"
+description = "Denies the dropped_folders command without any pre-configured scope."
+commands.deny = ["dropped_folders"]

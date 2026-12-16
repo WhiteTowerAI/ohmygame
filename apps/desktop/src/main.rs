@@ -156,13 +156,21 @@ fn relaunch_desktop(_app: AppHandle, webview: tauri::Webview) -> Result<(), Stri
     Err("Desktop relaunch is only used on macOS.".to_owned())
 }
 
+/// Whether `command` is a plain single command safe to run in a terminal (no chaining, quoting, or redirects).
+/// Windows permits `\` for absolute CLI paths (`C:\Users\...\claude.cmd`), while macOS rejects `\` because
+/// AppleScript interpolates inside double quotes.
+fn is_plain_terminal_command(command: &str, windows: bool) -> bool {
+    let trimmed = command.trim();
+    let allowed = if windows { " -._/:@=\\" } else { " -._/:@=" };
+    !trimmed.is_empty() && command.len() <= 200 && command.chars().all(|each| each.is_ascii_alphanumeric() || allowed.contains(each))
+}
+
 /// A terminal window running `command`, such as an agent's sign-in (`claude auth login`), for the person to finish there.
-/// Only a plain command: words of letters, digits and `-._/:@=`, so nothing is chained or quoted. macOS and Windows.
+/// Only a plain command: words of letters, digits and `-._/:@=` (plus `\` on Windows), so nothing is chained or quoted. macOS and Windows.
 #[tauri::command]
 fn open_terminal(webview: tauri::Webview, command: String) -> Result<(), String> {
     require_page(&webview)?;
-    let plain = !command.trim().is_empty() && command.len() <= 200 && command.chars().all(|each| each.is_ascii_alphanumeric() || " -._/:@=".contains(each));
-    if !plain {
+    if !is_plain_terminal_command(&command, cfg!(windows)) {
         return Err("Only a plain command opens in a terminal.".to_owned());
     }
     let started = if cfg!(target_os = "macos") {
@@ -654,34 +662,65 @@ fn community_game(url: &Url) -> bool {
     url.scheme() == "https" && url.host_str().is_some_and(|host| host.ends_with(".ohmygame.zone"))
 }
 
-/// A community game in a window of its own, from its page's button (`/community/<id>`): one window a game, which comes
-/// forward when asked again; `close` closes it. When it closes, the page that opened it hears so (`omg-community-window`
-/// with the game's address) and plays the game itself again. Its page goes and opens windows as the game's view's
-/// (`game_view::navigates`, `game_view::new_window`). Async: on Windows a window made from a synchronous command deadlocks (Tauri's docs).
+/// A game allowed in a standalone Play window: a community game (`https://*.ohmygame.zone`) or a local project preview
+/// on loopback (`http://localhost:<port>` / `http://127.0.0.1:<port>`, never the engine's or page's own origin).
+fn playable_game(url: &Url, engine_origin: Option<&Url>, page_origin: Option<&Url>) -> bool {
+    community_game(url)
+        || (url.scheme() == "http"
+            && loopback(url)
+            && url.port().is_some()
+            && engine_origin.is_none_or(|engine| !same_origin(url, engine))
+            && page_origin.is_none_or(|page| !same_origin(url, page)))
+}
+
+fn game_window_label(url: &Url) -> String {
+    if community_game(url) {
+        let host = url.host_str().unwrap_or_default();
+        let slug: String = host.split('.').next().unwrap_or_default().chars().filter(|each| each.is_ascii_alphanumeric() || *each == '-').collect();
+        format!("play-{slug}")
+    } else {
+        format!("play-local-{}", url.port().unwrap_or_default())
+    }
+}
+
+/// A community game or local project preview in a window of its own: one window per game, which comes forward when asked
+/// again; `close` closes it and `reload` reloads it in place without stealing focus. When it closes, the page that opened
+/// it hears so (`omg-game-window` with the game's address) and resumes playing inline. Its page navigates and opens
+/// popups as the game's view's (`game_view::navigates`, `game_view::new_window`). Async: on Windows a window made from a
+/// synchronous command deadlocks (Tauri's docs).
 #[tauri::command]
-async fn community_window(webview: tauri::Webview, url: String, title: String, close: bool) -> Result<(), String> {
+async fn game_window(webview: tauri::Webview, url: String, title: String, close: bool, reload: Option<bool>, width: Option<f64>, height: Option<f64>) -> Result<(), String> {
     require_page(&webview)?;
     let address = Url::parse(&url).map_err(|cause| cause.to_string())?;
-    if !community_game(&address) {
-        return Err("Only a game in OhMyGame's community opens in a window of its own.".to_owned());
+    let engine_origin = ENGINE_ORIGIN.lock().ok().and_then(|guard| guard.clone());
+    let page_origin = webview.url().ok();
+    if !playable_game(&address, engine_origin.as_ref(), page_origin.as_ref()) {
+        return Err("Only a game preview or community game opens in a window of its own.".to_owned());
     }
-    let host = address.host_str().unwrap_or_default();
-    let label = format!("play-{}", host.split('.').next().unwrap_or_default().chars().filter(|each| each.is_ascii_alphanumeric() || *each == '-').collect::<String>());
+    let label = game_window_label(&address);
     let app = webview.app_handle().clone();
     if let Some(window) = app.get_webview_window(&label) {
-        return if close {
-            window.close().map_err(|cause| cause.to_string())
-        } else {
-            let _ = window.unminimize();
-            window.set_focus().map_err(|cause| cause.to_string())
-        };
+        if close {
+            return window.close().map_err(|cause| cause.to_string());
+        }
+        if reload == Some(true) {
+            return if window.url().ok().as_ref() == Some(&address) {
+                window.eval("location.reload()").map_err(|cause| cause.to_string())
+            } else {
+                window.navigate(address).map_err(|cause| cause.to_string())
+            };
+        }
+        let _ = window.unminimize();
+        return window.set_focus().map_err(|cause| cause.to_string());
     }
-    if close {
+    if close || reload == Some(true) {
         return Ok(());
     }
+    let inner_width = width.filter(|value| value.is_finite()).map_or(1280.0, |value| value.clamp(240.0, 3840.0));
+    let inner_height = height.filter(|value| value.is_finite()).map_or(760.0, |value| value.clamp(240.0, 2160.0));
     let window = WebviewWindowBuilder::new(&app, &label, WebviewUrl::External(address.clone()))
         .title(title)
-        .inner_size(1280.0, 760.0)
+        .inner_size(inner_width, inner_height)
         .disable_drag_drop_handler()
         .on_navigation({
             let home = address.clone();
@@ -702,7 +741,7 @@ async fn community_window(webview: tauri::Webview, url: String, title: String, c
     window.on_window_event(move |event| {
         if matches!(event, WindowEvent::Destroyed) {
             if let Some(page) = app.get_webview(&page) {
-                let _ = page.eval(format!("dispatchEvent(new CustomEvent('omg-community-window', {{ detail: {} }}))", serde_json::json!({ "url": url, "open": false })));
+                let _ = page.eval(format!("dispatchEvent(new CustomEvent('omg-game-window', {{ detail: {} }}))", serde_json::json!({ "url": url, "open": false })));
             }
         }
     });
@@ -773,7 +812,22 @@ fn show(app: &AppHandle) {
     if SHOWING_MAIN.compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire).is_err() {
         return;
     }
-    let app = app.clone();
+    spawn_main(app.clone());
+}
+
+/// Retries engine startup from the startup error page: holds `SHOWING_MAIN` across the error window's
+/// destruction so `ExitRequested` keeps the app alive until the replacement `MAIN` window opens.
+fn retry_main(app: &AppHandle) {
+    if SHOWING_MAIN.compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire).is_err() {
+        return;
+    }
+    if let Some(window) = app.get_webview_window(MAIN) {
+        let _ = window.destroy();
+    }
+    spawn_main(app.clone());
+}
+
+fn spawn_main(app: AppHandle) {
     // Starting the engine can take a moment: not on the main thread.
     std::thread::spawn(move || {
         let guard = ClearFlag(&SHOWING_MAIN);
@@ -875,11 +929,8 @@ fn page_window<'a>(app: &'a AppHandle, label: &str, url: WebviewUrl, engine: Opt
     let builder = new_window(app, label, url)
         .disable_drag_drop_handler()
         .on_navigation(move |url| {
-            if url.scheme() == "retry" {
-                if let Some(window) = retry.get_webview_window(MAIN) {
-                    let _ = window.destroy();
-                }
-                show(&retry);
+            if url.scheme() == "retry" && navigation_engine.is_none() {
+                retry_main(&retry);
                 return false;
             }
             // Every frame's navigations come here, not only the window's: the main frame stays locked to the engine's
@@ -921,12 +972,22 @@ fn page_window<'a>(app: &'a AppHandle, label: &str, url: WebviewUrl, engine: Opt
         .on_new_window(move |url, features| match &engine {
             Some(engine) if same_origin(&url, engine) => {
                 let label = format!("page-{}", WINDOWS.fetch_add(1, Ordering::Relaxed));
-                match page_window(&opener, &label, WebviewUrl::External(url.clone()), Some(engine.clone()))
+                // Made blank: WebKit and WebView2 load the address into it themselves (WebView2 refuses one already loading).
+                let blank = Url::parse("about:blank").expect("about:blank is an address");
+                match page_window(&opener, &label, WebviewUrl::External(blank), Some(engine.clone()))
                     .window_features(features)
                     .title("OhMyGame")
                     .build()
                 {
-                    Ok(window) => NewWindowResponse::Create { window },
+                    Ok(window) => {
+                        let tracked = window.clone();
+                        window.on_window_event(move |event| {
+                            if matches!(event, WindowEvent::Destroyed) {
+                                update_webview_badge(tracked.app_handle(), tracked.label(), None);
+                            }
+                        });
+                        NewWindowResponse::Create { window }
+                    }
                     Err(_) => NewWindowResponse::Deny,
                 }
             }
@@ -1402,7 +1463,7 @@ fn main() {
             game_view::game_tell,
             game_view::game_capture,
             game_view::game_fullscreen,
-            community_window,
+            game_window,
             open_terminal,
             pick_folder,
             pick_folders,
@@ -1413,6 +1474,7 @@ fn main() {
             set_badge,
             request_attention,
             clipboard::read_clipboard_files,
+            clipboard::dropped_folders,
             relaunch_desktop,
         ])
         .setup(|app| {
@@ -1435,6 +1497,12 @@ fn main() {
         .build(context)
         .expect("the desktop shell could not start");
     app.run(|_app, event| {
+        if let tauri::RunEvent::ExitRequested { ref api, code, .. } = event {
+            if code.is_none() && SHOWING_MAIN.load(Ordering::Acquire) {
+                api.prevent_exit();
+                return;
+            }
+        }
         #[cfg(target_os = "macos")]
         if let tauri::RunEvent::Reopen { .. } = event {
             show(_app);
@@ -1534,5 +1602,36 @@ mod tests {
             assert!(TEST_FLAG.load(Ordering::Acquire));
         }
         assert!(!TEST_FLAG.load(Ordering::Acquire));
+    }
+
+    #[test]
+    fn plain_terminal_command_allows_windows_backslashes_and_blocks_shell_metacharacters() {
+        assert!(is_plain_terminal_command("claude auth login", false));
+        assert!(is_plain_terminal_command("/usr/local/bin/claude auth login", false));
+        assert!(!is_plain_terminal_command(r"C:\Users\dev\claude.cmd auth login", false));
+        assert!(is_plain_terminal_command(r"C:\Users\dev\claude.cmd auth login", true));
+        for unsafe_cmd in ["", "   ", "claude && rm -rf /", "claude; whoami", "claude | cat", r#"claude "hi""#, "claude & calc"] {
+            assert!(!is_plain_terminal_command(unsafe_cmd, false), "should reject on macOS: {unsafe_cmd}");
+            assert!(!is_plain_terminal_command(unsafe_cmd, true), "should reject on Windows: {unsafe_cmd}");
+        }
+    }
+
+    #[test]
+    fn playable_game_allows_community_and_local_previews_but_never_engine_or_external_hosts() {
+        let engine = Url::parse("http://127.0.0.1:4399/").unwrap();
+        let page = Url::parse("http://127.0.0.1:5173/p/demo").unwrap();
+
+        assert!(playable_game(&Url::parse("https://demo.ohmygame.zone/").unwrap(), Some(&engine), Some(&page)));
+        assert!(playable_game(&Url::parse("http://localhost:54321/").unwrap(), Some(&engine), Some(&page)));
+        assert!(playable_game(&Url::parse("http://127.0.0.1:54321/index.html").unwrap(), Some(&engine), Some(&page)));
+
+        assert!(!playable_game(&Url::parse("http://127.0.0.1:4399/v1/health").unwrap(), Some(&engine), Some(&page)));
+        assert!(!playable_game(&Url::parse("http://127.0.0.1:5173/settings").unwrap(), Some(&engine), Some(&page)));
+        assert!(!playable_game(&Url::parse("https://example.com/").unwrap(), Some(&engine), Some(&page)));
+        assert!(!playable_game(&Url::parse("https://localhost:54321/").unwrap(), Some(&engine), Some(&page)));
+        assert!(!playable_game(&Url::parse("http://localhost/").unwrap(), Some(&engine), Some(&page)));
+
+        assert_eq!(game_window_label(&Url::parse("https://meteor-run.ohmygame.zone/").unwrap()), "play-meteor-run");
+        assert_eq!(game_window_label(&Url::parse("http://localhost:54321/").unwrap()), "play-local-54321");
     }
 }

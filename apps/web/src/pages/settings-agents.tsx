@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { navigate } from "../app.tsx";
 import { inShell, shellInvoke } from "../appearance.ts";
+import { copyText } from "../clipboard.ts";
 import { engine, isLocal } from "../engine.ts";
 import { t } from "../i18n.ts";
 import { ChevronLeft, ChevronRight, CircleCheck, CircleX, FileText, FolderOpen, Plug, RefreshCw, TriangleAlert } from "../icons.ts";
@@ -47,7 +48,6 @@ export interface AgentRow {
   name: string;
   title: string;
   installed: boolean;
-  default: boolean;
   hidden: boolean;
   version?: string;
   install?: { command: string; url: string; signIn: string };
@@ -61,6 +61,8 @@ export interface AgentRow {
   program?: string | null;
   programSet?: string | null;
   programFixed?: boolean;
+  /** Plain terminal command to update the active CLI installation; absent for built-in or desktop-bundled binaries. */
+  updateCommand?: string;
   identifyAsOhMyGame?: boolean;
 }
 
@@ -96,16 +98,16 @@ function useAgents() {
   const [failed, setFailed] = useState<string>();
   const [limits, setLimits] = useState<Record<string, AgentLimit[]>>({});
   const load = useCallback(async () => {
+    engine.run("chat_limits", {}).then(
+      (result) => setLimits(Object.fromEntries((result.data as { agents: { agent: string; limits: AgentLimit[] }[] }).agents.map((each) => [each.agent, each.limits]))),
+      () => {},
+    );
     try {
       setAgents(((await engine.run("agents", {})).data as { agents: AgentRow[] }).agents);
       setFailed(undefined);
     } catch (cause) {
       setFailed(failure(cause));
     }
-    engine.run("chat_limits", {}).then(
-      (result) => setLimits(Object.fromEntries((result.data as { agents: { agent: string; limits: AgentLimit[] }[] }).agents.map((each) => [each.agent, each.limits]))),
-      () => {},
-    );
   }, []);
   useEffect(() => {
     void load();
@@ -157,7 +159,6 @@ export function Agents({ detail }: { detail?: string }) {
       title={
         <>
           {agent.title}
-          {agent.default ? <Badge tone="outline">{t("settings.agentDefault")}</Badge> : null}
           {agent.hidden ? <Badge tone="outline">{t("settings.agentHidden")}</Badge> : null}
           {agent.installed && agent.needs === "signIn" ? <Badge tone="danger">{t("settings.agentSignedOut")}</Badge> : null}
         </>
@@ -180,7 +181,7 @@ export function Agents({ detail }: { detail?: string }) {
         label={t("settings.agentShowToggle", { name: agent.title })}
         onChange={(on) => void toggleShown(agent.name, on)}
       />
-      <IconButton size="sm" label={t("settings.agentManage", { name: agent.title })} onClick={() => navigate(`/settings/agents/${encodeURIComponent(agent.name)}`)}>
+      <IconButton size="sm" tooltip={false} label={t("settings.agentManage", { name: agent.title })} onClick={() => navigate(`/settings/agents/${encodeURIComponent(agent.name)}`)}>
         <ChevronRight size="md" />
       </IconButton>
     </Row>
@@ -224,7 +225,7 @@ export function Agents({ detail }: { detail?: string }) {
           description={t("settings.instructionsCardHint")}
           onClick={() => navigate("/settings/agents/instructions")}
         >
-          <IconButton size="sm" label={t("settings.instructions")} onClick={() => navigate("/settings/agents/instructions")}>
+          <IconButton size="sm" tooltip={false} label={t("settings.instructions")} onClick={() => navigate("/settings/agents/instructions")}>
             <ChevronRight size="md" />
           </IconButton>
         </Row>
@@ -260,6 +261,15 @@ function ChatSettings() {
 function AgentPage({ agent, agents, limits, state }: { agent: AgentRow; agents: readonly AgentRow[]; limits: AgentLimit[]; state: ReturnType<typeof useAgents> }) {
   const { failed, run } = state;
   const [toggling, setToggling] = useState(false);
+  const [copiedUpdate, setCopiedUpdate] = useState(false);
+  const copiedTimer = useRef<number | undefined>(undefined);
+  useEffect(() => () => window.clearTimeout(copiedTimer.current), []);
+  const copyUpdate = async (command: string) => {
+    if (!(await copyText(command))) return;
+    setCopiedUpdate(true);
+    window.clearTimeout(copiedTimer.current);
+    copiedTimer.current = window.setTimeout(() => setCopiedUpdate(false), 1800);
+  };
   const savingClaudeClient = useRef(false);
   const changeClaudeClient = async (enabled: boolean) => {
     if (savingClaudeClient.current) return;
@@ -280,7 +290,8 @@ function AgentPage({ agent, agents, limits, state }: { agent: AgentRow; agents: 
   };
   // A program set in Settings may not be on the PATH: sign in with it.
   const signIn = agent.programSet ? agent.install?.signIn.replace(/^\S+/, agent.programSet) : agent.install?.signIn;
-  const hasOptions = agent.identifyAsOhMyGame !== undefined || agent.program !== undefined;
+  const showUpdate = Boolean(agent.installed && agent.updateCommand && isLocal());
+  const hasOptions = agent.identifyAsOhMyGame !== undefined || agent.program !== undefined || showUpdate;
   return (
     <div className="settings-agent-detail">
       <header className="settings-detail-head">
@@ -295,13 +306,6 @@ function AgentPage({ agent, agents, limits, state }: { agent: AgentRow; agents: 
           <p>{agent.name === "pi" ? t("settings.agentBuiltInHint") : agent.installed ? shortVersion(agent.version) : t("settings.agentNotFound")}</p>
         </div>
         <div className="settings-detail-actions">
-          {agent.default ? (
-            <Badge tone="outline">{t("settings.agentDefault")}</Badge>
-          ) : agent.installed && !agent.hidden ? (
-            <Button size="sm" onClick={() => void run(() => engine.run("config_set", { key: "chat.agent", value: agent.name }, { yes: true }))}>
-              {t("settings.agentUse")}
-            </Button>
-          ) : null}
           <Switch checked={!agent.hidden} disabled={toggling} label={t("settings.agentShowToggle", { name: agent.title })} onChange={(on) => void toggleShown(on)} />
         </div>
       </header>
@@ -316,7 +320,7 @@ function AgentPage({ agent, agents, limits, state }: { agent: AgentRow; agents: 
       {agent.needs === "signIn" && signIn ? (
         <Group title={t("settings.agentSignIn")}>
           <Row title={t("settings.agentSignedOutTitle")} description={inShell() ? t("settings.agentSignInShell") : t("settings.agentSignInCopy")}>
-            {inShell() ? <Button size="sm" variant="primary" onClick={() => void shellInvoke("open_terminal", { command: signIn }).catch(() => {})}>{t("settings.agentSignInOpen")}</Button> : null}
+            {inShell() ? <Button size="sm" variant="primary" onClick={() => void run(() => shellInvoke("open_terminal", { command: signIn }))}>{t("settings.agentSignInOpen")}</Button> : null}
             <Button size="sm" onClick={() => void state.load()}>{t("settings.checkAgain")}</Button>
           </Row>
           <div className="settings-agent-command">
@@ -336,7 +340,7 @@ function AgentPage({ agent, agents, limits, state }: { agent: AgentRow; agents: 
           <AgentUsageRows limits={limits} agent={agent.name} />
         </Group>
       ) : null}
-      {agent.installed && agent.needs !== "signIn" && agent.needs !== "key" ? <AgentModels agent={agent.name} /> : null}
+      {agent.installed && agent.needs !== "signIn" && agent.needs !== "key" ? <AgentModels key={`${agent.name}:${agent.program ?? ""}`} agent={agent.name} /> : null}
       {hasOptions ? (
         <Group title={t("settings.agentOptions")}>
           {agent.identifyAsOhMyGame !== undefined ? (
@@ -358,6 +362,19 @@ function AgentPage({ agent, agents, limits, state }: { agent: AgentRow; agents: 
                 onSave={(next) => run(() => engine.run("chat_program", next ? { agent: agent.name, path: next } : { agent: agent.name }, { yes: true }))}
               />
             )
+          ) : null}
+          {showUpdate ? (
+            <Row title={t("settings.agentUpdate")} description={<span className="plugins-mono">{agent.updateCommand}</span>}>
+              {inShell() ? (
+                <Button size="sm" onClick={() => void run(() => shellInvoke("open_terminal", { command: agent.updateCommand! }))}>
+                  {t("settings.agentUpdateRun")}
+                </Button>
+              ) : (
+                <Button size="sm" onClick={() => void copyUpdate(agent.updateCommand!)}>
+                  {copiedUpdate ? t("common.copied") : t("common.copy")}
+                </Button>
+              )}
+            </Row>
           ) : null}
         </Group>
       ) : null}
@@ -477,10 +494,12 @@ function AgentInstructionsPage() {
   const changed = text.trim() !== saved.trim();
   const save = async () => {
     setSaving(true);
-    await config.change("chat.instructions", text.trim());
+    const ok = await config.change("chat.instructions", text.trim());
     setSaving(false);
-    setDraft(undefined);
-    setDone(true);
+    if (ok) {
+      setDraft(undefined);
+      setDone(true);
+    }
   };
   return (
     <div className="settings-agent-detail">
@@ -581,7 +600,7 @@ export function Diagnostics() {
       {failed ? (
         <Alert tone="danger" title={failed} />
       ) : !checks ? (
-        <Row title={t("common.loading")} />
+        <Row className="settings-diagnostics-loading" title={t("common.loading")} />
       ) : (
         <Collapsible
           key={worst === "fail" ? "open" : "closed"}

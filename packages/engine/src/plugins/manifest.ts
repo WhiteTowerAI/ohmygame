@@ -26,6 +26,10 @@ export interface Manifest {
   /** The oldest OhMyGame it runs on, such as "0.1.0": a newer plugin needs what older ones lack, so they don't install it. */
   minAppVersion?: string;
   description: Words;
+  /** Optional longer overview for complex plugins, shown at the top of the plugin's About tab. */
+  about?: Words;
+  /** Optional https documentation or project website URL, shown in the plugin's Information card. */
+  homepage?: string;
   /** Name → what it is and where to get it, and the only hosts `host.fetch` puts it into requests for. */
   secrets: Record<string, Secret>;
   /** The entries module, relative to the plugin's folder. */
@@ -56,6 +60,21 @@ export interface Manifest {
 }
 
 export const MAX_TRIES = 3;
+export const MAX_ABOUT = 1500;
+export const MAX_HOMEPAGE = 300;
+
+/** An https URL, trimmed, up to MAX_HOMEPAGE characters. */
+export function httpsUrl(value: unknown): string | undefined {
+  if (typeof value !== "string") return undefined;
+  const trimmed = value.trim();
+  if (!trimmed || trimmed.length > MAX_HOMEPAGE) return undefined;
+  try {
+    const url = new URL(trimmed);
+    return url.protocol === "https:" && url.hostname ? trimmed : undefined;
+  } catch {
+    return undefined;
+  }
+}
 
 export const APP_VERSION = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/;
 
@@ -81,14 +100,16 @@ export interface AgentSpec {
   /** For "acp": the program (a name looked up on the PATH and where installers put it) and its arguments for ACP over stdio. */
   command?: string;
   args?: string[];
-  /** How a person gets it: the official install command, the page that explains it, and how to sign in after. */
-  install?: { command: string; url: string; signIn: string };
+  /** How a person gets it: the official install command, the page that explains it, how to sign in after, and optionally how to update it. */
+  install?: { command: string; url: string; signIn: string; update?: string };
 }
 
 /** A name in the person's language: text, or language → text with "en" among them. */
 export type Words = string | Record<string, string>;
 
 export interface Secret {
+  /** Short human-readable label shown in Settings; defaults to the secret's camelCase key. */
+  title?: Words;
   /** One sentence on what it is and where to get it. */
   about: Words;
   /** Host names, or `*.` and a domain for all its subdomains. */
@@ -98,7 +119,7 @@ export interface Secret {
 /** Where a page goes: a whole page from the sidebar, a section of Settings, a panel of the project page, a card on Home. */
 export const PAGE_PLACES = ["sidebar", "settings", "project", "home"] as const;
 const AREAS = ["left", "center", "right", "bottom"] as const;
-const MAX_PAGES = 8;
+export const MAX_PAGES = 8;
 
 export interface Page {
   id: string;
@@ -205,10 +226,12 @@ export async function readManifest(folder: string): Promise<Manifest> {
   const secrets: Record<string, Secret> = {};
   for (const [key, value] of Object.entries(rawSecrets)) {
     const secret = value as Partial<Secret>;
+    const title = secret?.title === undefined ? undefined : words(secret.title, 60);
+    if (secret?.title !== undefined && !title) throw bad(`Secret "${key}" "title" must be text (at most 60 characters)`);
     const about = words(secret?.about, 400);
     if (!SECRET_NAME.test(key) || !about || !hostList(secret.hosts))
       throw bad(`Secret "${key}" needs a camelCase name, "about" (what it is and where to get it) and "hosts" (where it may be sent, such as "api.example.com" or "*.example.com")`);
-    secrets[key] = { about, hosts: secret.hosts! };
+    secrets[key] = { ...(title ? { title } : {}), about, hosts: secret.hosts! };
   }
   let entries: string | undefined;
   if (raw.entries !== undefined) {
@@ -270,16 +293,20 @@ export async function readManifest(folder: string): Promise<Manifest> {
   if (raw.displayName !== undefined && !displayName) throw bad(`${MANIFEST} "displayName" must be a name of up to 60 characters, or language → name with "en"`);
   const description = words(raw.description, 500);
   if (!description) throw bad(`${MANIFEST} needs "description": a sentence of up to 500 characters, or language → text with "en"`);
+  const about = raw.about === undefined ? undefined : words(raw.about, MAX_ABOUT);
+  if (raw.about !== undefined && !about) throw bad(`${MANIFEST} "about" must be text of up to ${MAX_ABOUT} characters, or language → text with "en"`);
+  const homepage = raw.homepage === undefined ? undefined : httpsUrl(raw.homepage);
+  if (raw.homepage !== undefined && !homepage) throw bad(`${MANIFEST} "homepage" must be an https URL of up to ${MAX_HOMEPAGE} characters`);
   const tries = raw.try === undefined ? [] : Array.isArray(raw.try) && raw.try.length <= MAX_TRIES ? raw.try.map((each) => words(each, 200)) : [undefined];
   if (tries.some((each) => !each)) throw bad(`${MANIFEST} "try" must list up to ${MAX_TRIES} requests to try it with, each up to 200 characters, or language → text with "en"`);
   const agents = readAgents(raw.agents);
-  return { name, ...(displayName ? { displayName } : {}), version: text("version"), ...(typeof raw.minAppVersion === "string" ? { minAppVersion: raw.minAppVersion } : {}), programs: Object.fromEntries(Object.entries(programs).map(([key, value]) => [key, { about: words(value.about, 400)!, find: value.find! }])), ...(web ? { web } : {}), description, secrets, ...(entries ? { entries } : {}), ...(uses.length ? { uses: uses as string[] } : {}), ...(pages.length ? { pages: (pages as Page[]).map(({ id, place, file, title, area }) => ({ id, place, file, ...(title ? { title: words(title, 40)! } : {}), ...(area ? { area } : {}) })) } : {}), ...(templates ? { templates } : {}), ...(skills ? { skills } : {}), ...(known.length ? { categories: known } : {}), ...(icon ? { icon } : {}), ...(tries.length ? { try: tries as Words[] } : {}), ...(agents.length ? { agents } : {}) };
+  return { name, ...(displayName ? { displayName } : {}), version: text("version"), ...(typeof raw.minAppVersion === "string" ? { minAppVersion: raw.minAppVersion } : {}), programs: Object.fromEntries(Object.entries(programs).map(([key, value]) => [key, { about: words(value.about, 400)!, find: value.find! }])), ...(web ? { web } : {}), description, ...(about ? { about } : {}), ...(homepage ? { homepage } : {}), secrets, ...(entries ? { entries } : {}), ...(uses.length ? { uses: uses as string[] } : {}), ...(pages.length ? { pages: (pages as Page[]).map(({ id, place, file, title, area }) => ({ id, place, file, ...(title ? { title: words(title, 40)! } : {}), ...(area ? { area } : {}) })) } : {}), ...(templates ? { templates } : {}), ...(skills ? { skills } : {}), ...(known.length ? { categories: known } : {}), ...(icon ? { icon } : {}), ...(tries.length ? { try: tries as Words[] } : {}), ...(agents.length ? { agents } : {}) };
 }
 
-const AGENT_ID = /^[a-z][a-z0-9-]{0,29}$/;
+export const AGENT_ID = /^[a-z][a-z0-9-]{0,29}$/;
 /** A program found by name on the PATH: no folders, no options. */
 const PROGRAM_NAME = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$/;
-const MAX_AGENTS = 5;
+export const MAX_AGENTS = 5;
 
 /** The manifest's `agents`, checked. */
 export function readAgents(value: unknown): AgentSpec[] {
@@ -299,9 +326,20 @@ export function readAgents(value: unknown): AgentSpec[] {
     const args = spec.args ?? [];
     if (!Array.isArray(args) || args.length > 10 || !args.every((arg) => typeof arg === "string" && arg.length <= 100)) throw bad(`${at} "args" must list up to 10 arguments`);
     const install = spec.install;
-    if (install !== undefined && (typeof install !== "object" || ![install.command, install.signIn].every((text) => typeof text === "string" && text.trim() && text.length <= 200) || typeof install.url !== "string" || !install.url.startsWith("https://")))
+    const installUrl = install && typeof install === "object" ? httpsUrl(install.url) : undefined;
+    const installUpdate = install && typeof install === "object" && install.update !== undefined ? install.update : undefined;
+    const badUpdate = installUpdate !== undefined && (typeof installUpdate !== "string" || !installUpdate.trim() || installUpdate.length > 200);
+    if (install !== undefined && (typeof install !== "object" || ![install.command, install.signIn].every((text) => typeof text === "string" && text.trim() && text.length <= 200) || !installUrl || badUpdate))
       throw bad(`${at} "install" needs "command" (the official install command), "url" (an https page that explains it) and "signIn" (how to sign in after)`);
-    return { id: spec.id, title: spec.title.trim(), driver: spec.driver!, ...(acp ? { command: spec.command!, args: args as string[] } : {}), ...(install ? { install: { command: install.command.trim(), url: install.url, signIn: install.signIn.trim() } } : {}) };
+    return {
+      id: spec.id,
+      title: spec.title.trim(),
+      driver: spec.driver!,
+      ...(acp ? { command: spec.command!, args: args as string[] } : {}),
+      ...(install && installUrl
+        ? { install: { command: install.command.trim(), url: installUrl, signIn: install.signIn.trim(), ...(typeof installUpdate === "string" ? { update: installUpdate.trim() } : {}) } }
+        : {}),
+    };
   });
 }
 

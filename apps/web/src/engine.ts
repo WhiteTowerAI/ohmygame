@@ -85,6 +85,10 @@ export interface Project {
 export const pluginTitle = (plugin: { name: string; displayName?: Words }): string =>
   plugin.displayName ? wordsIn(plugin.displayName) : plugin.name;
 
+/** The human-facing title of a plugin secret: its manifest `title` in the current language, else its key name. */
+export const pluginSecretTitle = (plugin: { keyTitles?: Record<string, Words> } | undefined, key: string): string =>
+  plugin?.keyTitles?.[key] ? wordsIn(plugin.keyTitles[key]) : key;
+
 /** Human-facing label for a project: plugin manifest displayName for plugin projects, else ohmygame.json `title` (localized when still untitled), else folder name. */
 export const projectDisplayName = (project: Pick<Project, "name" | "title" | "plugin" | "pluginInfo">): string => {
   if (project.plugin && project.pluginInfo) return pluginTitle(project.pluginInfo);

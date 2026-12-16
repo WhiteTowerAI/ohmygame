@@ -19,7 +19,7 @@ import { CLAUDE_SIGNED_OUT, claudeCustomAuth, claudeLimits, describeTool, toolSt
 import { codexCustomAuth, codexLimits } from "../packages/engine/src/chat/codex.ts";
 import { acpDriver } from "../packages/engine/src/chat/acp.ts";
 import { pluginAgents } from "../packages/engine/src/chat/agents.ts";
-import { AgentProcess } from "../packages/engine/src/chat/driver.ts";
+import { AgentProcess, agentUpdateCommand } from "../packages/engine/src/chat/driver.ts";
 import * as processes from "../packages/engine/src/core/process.ts";
 import type { AgentLimit, ChatItem, ChatModel, ChatSummary, JobState } from "../packages/protocol/src/index.ts";
 import { FAKE_USER, fakeCloud, type FakeModel, fakeModel, linkIfAllowed } from "./fakes.ts";
@@ -1807,7 +1807,7 @@ test("a Claude Code call's step says what it does for the page to word", () => {
   expect(toolStep("NotebookEdit", {}, "/game")).toEqual({ action: "other", name: "NotebookEdit" });
 });
 
-test("omg chat agents says which agents are here and their versions; chat.agent picks the one new chats use, chat.hidden leaves one out, and chat program points to one", async () => {
+test("omg chat agents says which agents are here and their versions and the one new chats use, chat.hidden leaves one out, and chat program points to one", async () => {
   const temp = realpathSync(mkdtempSync(path.join(os.tmpdir(), "omg-agents-")));
   const game = path.join(temp, "game");
   mkdirSync(game);
@@ -1819,19 +1819,13 @@ test("omg chat agents says which agents are here and their versions; chat.agent 
     const client = new EngineClient({ url: running.url, token: running.token, cwd: game });
     const listed = await client.run("agents", {});
     expect((listed.data as { agents: unknown[] }).agents).toEqual([
-      { name: "claude", title: "Claude Code", installed: true, hidden: false, default: true, version: "2.9.0 (Claude Code)", install: expect.objectContaining({ signIn: "claude auth login" }), signedIn: true, account: "pat@example.com", authDetail: "Max", program: process.execPath, programSet: null, programFixed: false, identifyAsOhMyGame: true },
-      { name: "codex", title: "Codex", installed: true, hidden: false, default: false, version: "codex-cli 0.130.0", install: expect.objectContaining({ signIn: expect.any(String) }), signedIn: true, authDetail: "ChatGPT", program: process.execPath, programSet: null, programFixed: false },
+      { name: "claude", title: "Claude Code", installed: true, hidden: false, default: true, version: "2.9.0 (Claude Code)", install: expect.objectContaining({ signIn: "claude auth login", update: "claude update" }), updateCommand: "claude update", signedIn: true, account: "pat@example.com", authDetail: "Max", program: process.execPath, programSet: null, programFixed: false, identifyAsOhMyGame: true },
+      { name: "codex", title: "Codex", installed: true, hidden: false, default: false, version: "codex-cli 0.130.0", install: expect.objectContaining({ signIn: expect.any(String), update: "npm install -g @openai/codex@latest" }), updateCommand: expect.stringMatching(/^(?:npm install -g @openai\/codex@latest|brew upgrade codex|bun add -g @openai\/codex@latest|pnpm add -g @openai\/codex@latest|scoop update codex)$/), signedIn: true, authDetail: "ChatGPT", program: process.execPath, programSet: null, programFixed: false },
       { name: "other", title: "Other", installed: false, hidden: false, default: false, install: expect.any(Object), program: null, programSet: null, programFixed: false },
     ]);
     expect(listed.text.split("\n")[0]).toBe("claude  Claude Code  2.9.0 (Claude Code)  (new chats)");
     expect(listed.text.split("\n")[2]).toMatch(/^other   Other  not installed: /);
-    await client.run("config_set", { key: "chat.agent", value: "codex" }, { yes: true });
-    expect(((await client.run("agents", {})).data as { agents: { name: string; default: boolean }[] }).agents.filter((agent) => agent.default).map((agent) => agent.name)).toEqual(["codex"]);
-    expect(((await client.run("chats", {})).data as { agents: { name: string; default: boolean }[] }).agents.find((agent) => agent.default)?.name).toBe("codex");
-    expect((await client.run("chat_start", {})).data).toMatchObject({ agent: "codex" });
-    // One that isn't installed falls back to the first that is.
-    await client.run("config_set", { key: "chat.agent", value: "other" }, { yes: true });
-    expect(((await client.run("agents", {})).data as { agents: { name: string; default: boolean }[] }).agents.find((agent) => agent.default)?.name).toBe("claude");
+    expect((await client.run("chat_start", {})).data).toMatchObject({ agent: "claude" });
     // A hidden one isn't the default and the chat's agents say so.
     await client.run("config_set", { key: "chat.hidden", value: "claude" }, { yes: true });
     expect(((await client.run("chats", {})).data as { agents: { name: string; default: boolean; hidden?: boolean }[] }).agents.slice(0, 2)).toMatchObject([{ name: "claude", hidden: true, default: false }, { name: "codex", default: true }]);
@@ -1841,6 +1835,43 @@ test("omg chat agents says which agents are here and their versions; chat.agent 
     expect(await client.run("chat_program", { agent: "other", path: path.join(temp, "nothing") }, { yes: true }).catch((error: { body: unknown }) => error.body)).toMatchObject({ code: "invalid_input" });
     await client.run("chat_program", { agent: "other" }, { yes: true });
     expect(((await client.run("agents", {})).data as { agents: { name: string }[] }).agents.find((agent) => agent.name === "other")).toMatchObject({ installed: false, programSet: null });
+
+    // Changing an agent's program invalidates cached models/auth via Chats.programChanged().
+    let modelGeneration = 1;
+    const swappable: AgentDriver = {
+      title: "Swappable",
+      installed: () => true,
+      program: () => process.execPath,
+      models: async () => [{ id: `swap-v${modelGeneration}`, title: `Swap v${modelGeneration}` }],
+      start: () => {
+        throw new Error("unused");
+      },
+    };
+    const swapEngine = await startEngine({ home: path.join(temp, "home-swap"), modules: [projectModule(), providersModule(), chatModule({ drivers: { swappable } })] });
+    try {
+      const swapClient = new EngineClient({ url: swapEngine.url, token: swapEngine.token, cwd: game });
+      expect(((await swapClient.run("chat_models", { agent: "swappable" })).data as { models: ChatModel[] }).models.map((m) => m.id)).toEqual(["swap-v1"]);
+      modelGeneration = 2;
+      // Still cached before chat_program runs.
+      expect(((await swapClient.run("chat_models", { agent: "swappable" })).data as { models: ChatModel[] }).models.map((m) => m.id)).toEqual(["swap-v1"]);
+      await swapClient.run("chat_program", { agent: "swappable", path: process.execPath }, { yes: true });
+      expect(((await swapClient.run("chat_models", { agent: "swappable" })).data as { models: ChatModel[] }).models.map((m) => m.id)).toEqual(["swap-v2"]);
+    } finally {
+      await swapEngine.close();
+    }
+
+    // agentUpdateCommand adapts package managers and omits desktop-bundled binaries.
+    const codexInstall = { command: "npm install -g @openai/codex", url: "https://github.com/openai/codex", signIn: "codex login", update: "npm install -g @openai/codex@latest" };
+    const claudeInstall = { command: "curl -fsSL https://claude.ai/install.sh | bash", url: "https://code.claude.com/docs/en/setup", signIn: "claude auth login", update: "claude update" };
+    expect(agentUpdateCommand("claude", "/Users/pat/.local/bin/claude", claudeInstall)).toBe("claude update");
+    expect(agentUpdateCommand("claude", "/Users/pat/Library/Application Support/Claude/claude-code/2.1.12/claude", claudeInstall)).toBeUndefined();
+    expect(agentUpdateCommand("codex", "/usr/local/bin/codex", codexInstall)).toBe("npm install -g @openai/codex@latest");
+    expect(agentUpdateCommand("codex", "/opt/homebrew/Cellar/codex/0.177.0/bin/codex", codexInstall)).toBe("brew upgrade codex");
+    expect(agentUpdateCommand("codex", "/Users/pat/.bun/bin/codex", codexInstall)).toBe("bun add -g @openai/codex@latest");
+    expect(agentUpdateCommand("codex", "/Users/pat/Library/pnpm/codex", codexInstall)).toBe("pnpm add -g @openai/codex@latest");
+    expect(agentUpdateCommand("codex", "C:\\Users\\pat\\scoop\\shims\\codex.exe", codexInstall)).toBe("scoop update codex");
+    expect(agentUpdateCommand("codex", "C:\\Program Files\\WindowsApps\\OpenAI.Codex_26.1209\\app\\resources\\codex.exe", codexInstall)).toBeUndefined();
+    expect(agentUpdateCommand("codex", "/Applications/Codex.app/Contents/Resources/codex", codexInstall)).toBeUndefined();
   } finally {
     await running.close();
     rmSync(temp, { recursive: true, force: true, maxRetries: 20 });

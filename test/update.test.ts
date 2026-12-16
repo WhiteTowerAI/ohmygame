@@ -136,6 +136,9 @@ describe("applying an update", () => {
       const staged = await stageUpdate(root, [brokenUrl, fallbackUrl], undefined, undefined, { timeoutMs: 250 });
       expect(staged.version).toBe("0.2.0");
       expect(staged.source).toBe(fallbackUrl);
+      // A later failed stage preserves the already-staged update on disk instead of wiping it.
+      await expect(stageUpdate(root, brokenUrl, undefined, undefined, { timeoutMs: 250 })).rejects.toThrow();
+      expect(findStaged(root)).toEqual(staged);
       expect(await installStaged(root, staged)).toBe("0.2.0");
     } finally {
       broken.closeAllConnections();
@@ -189,6 +192,37 @@ describe("applying an update", () => {
       "/AFTER=4242",
       "/D=C:\\Users\\demo\\AppData\\Local\\OhMyGame",
     ]);
+  });
+
+  test("Windows NSIS hooks stay under NSIS's 1024-char string limit so nsExec never truncates them", () => {
+    const hooks = readFileSync(path.resolve(import.meta.dirname, "../apps/desktop/nsis/hooks.nsh"), "utf8");
+    const commands: string[] = [];
+    for (const line of hooks.split(/\r?\n/)) {
+      const match = /^\s*nsExec::\w+\s+(['"`])([\s\S]*)\1\s*$/.exec(line);
+      if (!match) continue;
+      // Expand NSIS $$ escapes and typical runtime paths to check against default NSIS_MAX_STRLEN (1024 incl. NUL).
+      const expanded = match[2]!
+        .replace(/\$\$/g, "$")
+        .replace(/\$OmgPowerShell/g, "C:\\Windows\\Sysnative\\WindowsPowerShell\\v1.0\\powershell.exe")
+        .replace(/\$INSTDIR|\$\{DIR\}/g, "C:\\Users\\example-user\\AppData\\Local\\OhMyGame");
+      expect(expanded.length, line.trim()).toBeLessThan(1024);
+      commands.push(expanded);
+    }
+    expect(commands.length).toBeGreaterThanOrEqual(3);
+    if (process.platform === "win32") {
+      for (const command of commands) {
+        const ps = /-Command\s+"([\s\S]*)"$/.exec(command);
+        if (!ps) continue;
+        // Undo Windows CommandLineToArgvW \" escaping inside double quotes to get the script PowerShell parses.
+        const script = ps[1]!.replace(/(\\*)"/g, (_, slashes: string) => "\\".repeat(Math.floor(slashes.length / 2)) + '"');
+        const errors = execFileSync(
+          "powershell.exe",
+          ["-NoProfile", "-NonInteractive", "-Command", "$e = $null; $null = [System.Management.Automation.Language.Parser]::ParseInput($env:OMG_PS_CHECK, [ref]$null, [ref]$e); if ($e.Count) { $e | ForEach-Object { $_.Message }; exit 1 }"],
+          { encoding: "utf8", env: { ...process.env, OMG_PS_CHECK: script } },
+        );
+        expect(errors.trim()).toBe("");
+      }
+    }
   });
 
   test.runIf(process.platform === "win32")("an install Windows' NSIS installer made downloads and verifies the setup .exe beside the install", async () => {
@@ -295,7 +329,7 @@ describe("omg update", () => {
     await source.close();
   });
 
-  test("persists daily update-check timestamp so restarting within 24h does not re-query the update server", async () => {
+  test("persists update-check timestamp: skips within 30m startup cooldown and re-queries once elapsed", async () => {
     publish("0.2.0");
     let hits = 0;
     const server: Server = createServer((request, response) => {
@@ -317,13 +351,29 @@ describe("omg update", () => {
       expect(existsSync(path.join(checkHome, "update-check.json"))).toBe(true);
       await first.close();
 
-      // Second start within 24 hours restores cached availability without hitting the network.
+      // Second start within 30 minutes restores cached availability without hitting the network.
       const second = await startEngine({ home: checkHome, installRoot: root });
       await new Promise((resolve) => setTimeout(resolve, 150));
       expect(hits).toBe(1);
       const client = new EngineClient({ url: second.url, token: second.token });
       expect((await client.run("status", {})).data).toMatchObject({ updateAvailable: "0.2.0" });
       await second.close();
+
+      // Restarting after the 30-minute cooldown re-queries the server and picks up a newer release.
+      const statePath = path.join(checkHome, "update-check.json");
+      const saved = JSON.parse(readFileSync(statePath, "utf8")) as { checkedAt: number };
+      saved.checkedAt = Date.now() - 31 * 60_000;
+      writeFileSync(statePath, `${JSON.stringify(saved, null, 2)}\n`);
+      publish("0.3.0");
+      const third = await startEngine({ home: checkHome, installRoot: root });
+      for (let i = 0; i < 40 && hits < 2; i++) await new Promise((resolve) => setTimeout(resolve, 25));
+      expect(hits).toBe(2);
+      const thirdClient = new EngineClient({ url: third.url, token: third.token });
+      for (let i = 0; i < 40 && ((await thirdClient.run("status", {})).data as { updateAvailable?: string }).updateAvailable !== "0.3.0"; i++) {
+        await new Promise((resolve) => setTimeout(resolve, 25));
+      }
+      expect((await thirdClient.run("status", {})).data).toMatchObject({ updateAvailable: "0.3.0" });
+      await third.close();
     } finally {
       server.closeAllConnections();
       server.close();

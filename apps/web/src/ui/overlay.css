@@ -1,7 +1,7 @@
 .ui-popover {
   position: fixed;
   z-index: var(--z-popover);
-  max-height: min(420px, calc(100vh - 16px));
+  max-height: min(420px, calc(100dvh - 16px));
   overflow: auto;
   overscroll-behavior: contain;
   padding: var(--space-1);
@@ -189,7 +189,7 @@
   flex-direction: column;
   width: 100%;
   min-width: 0;
-  max-height: calc(100vh - 32px);
+  max-height: calc(100dvh - 32px);
   --dialog-inset: calc(var(--space-4) + var(--space-1));
   border-radius: var(--radius-lg);
   background: var(--color-surface);
@@ -236,10 +236,30 @@
   padding: var(--dialog-inset) var(--space-4) var(--space-2) var(--dialog-inset);
 }
 
+.ui-dialog-head > div:first-child {
+  min-width: 0;
+}
+
+.ui-dialog-controls {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: var(--space-1);
+}
+
+.ui-dialog-count {
+  margin-right: var(--space-1);
+  color: var(--color-text-tertiary);
+  font-size: var(--text-xs);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
 .ui-dialog-title {
   margin: 0;
   font-size: var(--text-lg);
   font-weight: var(--weight-semibold);
+  overflow-wrap: anywhere;
 }
 
 .ui-dialog-description {

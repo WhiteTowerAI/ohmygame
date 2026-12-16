@@ -21,13 +21,14 @@ import { lastModel, pickerModels, useAgentModels, validSpeed, type PickerModel }
 import { Event, Thread, Question, Questions } from "./chat-thread.tsx";
 import { useTextPick } from "./text-pick.tsx";
 import { type Picks, type Asks, Composer } from "./chat-composer.tsx";
+import type { OpenFile } from "./project.tsx";
 
 interface Agent {
   name: string;
   title: string;
   /** Whether its program is on this computer; the engine looks each time it lists chats. */
   installed: boolean;
-  /** The one new chats use (the chat.agent setting, else the first installed). */
+  /** The one new chats use when no model chosen lately is ready: the first installed and signed in, Pi last. */
   default?: boolean;
   install?: { command: string; url: string; signIn: string };
   /** A message sent now goes into the turn running rather than stopping it. */
@@ -353,13 +354,16 @@ export function useChat(client: EngineClient, root: string, { fresh = false, ini
   }, [root, loadList, resyncChat, reportJobFailure]);
 
   const chat = chats?.find((candidate) => candidate.id === current);
-  // A new chat's agent is the one set for new chats; it starts on that agent's model chosen last, as the old app's did.
+  // A new chat starts on the model chosen last, of whichever agent is ready; else on the engine's default agent.
   const usual = ready.find((candidate) => candidate.default)?.name ?? ready[0]?.name ?? agents[0]?.name;
-  const last = useMemo(() => (current || newAgent ? undefined : lastModel(usual)), [current, newAgent, usual, picked]);
+  const last = useMemo(
+    () => (current || newAgent ? undefined : lastModel(ready.filter((candidate) => !candidate.hidden && !candidate.needs).map(({ name }) => name), models)),
+    [current, newAgent, ready, models, picked],
+  );
   const mine = picked && picked.chat === current ? picked : last && { agent: last.agent, model: last.id, effort: last.effort, speed: last.speed };
   // Another agent's model chosen in a chat: the chat moves to it with the next message.
   const moving = chat && mine?.agent && mine.agent !== chat.agent ? mine.agent : undefined;
-  const agent = moving ?? chat?.agent ?? newAgent ?? usual;
+  const agent = moving ?? chat?.agent ?? newAgent ?? last?.agent ?? usual;
   const agentTitle = agents.find((candidate) => candidate.name === agent)?.title ?? agent ?? "the agent";
   const model = mine?.model ?? (moving ? undefined : chat?.model);
   // Another model starts at its own effort and speed, as the engine does it.
@@ -536,7 +540,7 @@ export function useChat(client: EngineClient, root: string, { fresh = false, ini
       userChose.current = true;
       setCurrent(undefined);
       setPlanning(false);
-      // Back to the agent set for new chats, on its model chosen last.
+      // Back to the model chosen last.
       setNewAgent(undefined);
       setPicked(undefined);
     },
@@ -690,22 +694,23 @@ export function ChatActions({ state }: { state: ChatState }) {
       {/* As OhMyGame's: history is always there, empty while there is none. */}
       {state.chats && <ChatHistory state={state} />}
       <IconButton size="sm" label={t("chat.newConversation")} onClick={state.startNew} disabled={!state.current}>
-        <MessageSquarePlus size="md" />
+        <MessageSquarePlus size="sm" />
       </IconButton>
     </div>
   );
 }
 
 /** The chat panel, as OhMyGame's agent pane: the timeline, then a question waiting for an answer, then the composer. */
-export function ChatPane({ state, input, onOpenFile }: { state: ChatState; input: ReactNode; onOpenFile?: (file: string) => void }) {
+export function ChatPane({ state, input, onOpenFile }: { state: ChatState; input: ReactNode; onOpenFile?: OpenFile }) {
   const { chats, agents, items, failed } = state;
+  const paneRef = useRef<HTMLElement>(null);
   const body = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLDivElement>(null);
   const following = useRef(true);
   const prevScrollTop = useRef(0);
-  // Scrolled up from the end: Back to latest shows, `lift` above the question and composer at the bottom.
+  // Scrolled up from the end: Back to latest shows above the question and composer at the bottom.
   const [behind, setBehind] = useState(false);
-  const [lift, setLift] = useState(0);
+  const readyPane = Boolean(chats && (state.ready.length || chats.length));
   const timeline = useRef<HTMLDivElement>(null);
   const pick = useTextPick(timeline, t("chat.quote"), state.quoteText);
   // Switching chats or sending a message from this composer follows the bottom again.
@@ -724,28 +729,33 @@ export function ChatPane({ state, input, onOpenFile }: { state: ChatState; input
       prevScrollTop.current = body.current.scrollTop;
     }
   }, [items, failed]);
-  // The input under the chat or the timeline itself grows (the queue, the to-do list, loaded images): a chat at its
-  // end stays there without falsely showing "Back to latest", and its question card is never left under the composer.
-  useEffect(() => {
+  // Keep the full-height scroll area padded clear of the anchored bottom composer and its right scrollbar gutter,
+  // and stay pinned to the bottom when the composer or timeline resizes while following.
+  useLayoutEffect(() => {
+    const pane = paneRef.current;
     const element = body.current;
     const slot = inputRef.current;
     const list = timeline.current;
-    if (!element || !slot) return;
-    const updateLift = () => {
-      setLift(slot.offsetHeight);
+    if (!pane || !element || !slot) return;
+    const updateMetrics = () => {
+      const nextGutter = Math.max(8, element.offsetWidth - element.clientWidth);
+      pane.style.setProperty("--chat-input-height", `${slot.offsetHeight}px`);
+      pane.style.setProperty("--chat-scrollbar-gutter", `${nextGutter}px`);
     };
-    const sizes = new ResizeObserver(() => {
+    const sync = () => {
+      updateMetrics();
       if (following.current) {
         element.scrollTop = element.scrollHeight;
         prevScrollTop.current = element.scrollTop;
       }
-      updateLift();
-    });
+    };
+    sync();
+    const sizes = new ResizeObserver(sync);
     sizes.observe(slot);
+    sizes.observe(element);
     if (list) sizes.observe(list);
-    updateLift();
     return () => sizes.disconnect();
-  }, [Boolean(chats)]);
+  }, [readyPane]);
 
   if (chats === undefined)
     return failed ? (
@@ -760,7 +770,7 @@ export function ChatPane({ state, input, onOpenFile }: { state: ChatState; input
   if (!state.ready.length && !chats.length) return <NoAgent agents={agents} onCheck={state.checkAgain} />;
   const showLatest = behind && items.length > 0;
   return (
-    <section className="agent-pane" aria-label={t("panels.chat")}>
+    <section ref={paneRef} className="agent-pane" aria-label={t("panels.chat")}>
       <div
         ref={body}
         className="agent-body scroll-on-hover"
@@ -796,19 +806,18 @@ export function ChatPane({ state, input, onOpenFile }: { state: ChatState; input
         {input}
       </div>
       {showLatest ? (
-        <Button
-          size="sm"
+        <button
+          type="button"
           className="chat-latest"
-          style={{ bottom: lift + 12 }}
-          icon={<ArrowDown size="sm" />}
           onClick={() => {
             following.current = true;
             setBehind(false);
             body.current?.scrollTo({ top: body.current.scrollHeight, behavior: scrollMotion() });
           }}
         >
+          <ArrowDown size="sm" aria-hidden="true" />
           {t("chat.latest")}
-        </Button>
+        </button>
       ) : null}
     </section>
   );

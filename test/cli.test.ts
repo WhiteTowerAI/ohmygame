@@ -845,7 +845,7 @@ describe("with the engine", () => {
     const both = { en: expect.any(String), "zh-CN": expect.any(String) };
     // What it makes, before its key installs it, and what it adds to chats: the plugins page groups them by these.
     expect(listed.plugins.find((plugin) => plugin.name === "fal")).toMatchObject({ keys: { apiKey: false }, keyNotes: { apiKey: both }, categories: ["gateway"], provides: ["image", "video", "audio", "3d"] });
-    expect(listed.plugins.find((plugin) => plugin.name === "antigravity-cli")).toMatchObject({ displayName: "Antigravity CLI", categories: ["agent"], agents: ["antigravity"], keys: {} });
+    expect(listed.plugins.find((plugin) => plugin.name === "antigravity-cli")).toMatchObject({ displayName: "Antigravity CLI", homepage: "https://antigravity.google/docs/cli/install", categories: ["agent"], agents: ["antigravity"], keys: {} });
     expect(listed.plugins.find((plugin) => plugin.name === "openai")).not.toHaveProperty("categories");
     // Each says what it is, and what to try it with (Try it on the plugins page), in English and Chinese; one that adds an
     // agent is tried in a chat with it.
@@ -876,13 +876,17 @@ describe("with the engine", () => {
     // Another plugin that makes media is a provider once it is installed, its key the plugin's.
     const pics = path.join(home, "pics-plugin");
     mkdirSync(pics);
-    writeFileSync(path.join(pics, "omg-plugin.json"), JSON.stringify({ name: "pics", displayName: { en: "Pics", "zh-CN": "图片" }, version: "0.1.0", description: "Pictures", secrets: { token: { about: "Its token", hosts: ["pics.example.test"] } }, entries: "entries.mjs" }));
+    writeFileSync(path.join(pics, "omg-plugin.json"), JSON.stringify({ name: "pics", displayName: { en: "Pics", "zh-CN": "图片" }, version: "0.1.0", description: "Pictures", about: { en: "Creates and flips game images.", "zh-CN": "生成并翻转游戏图片。" }, homepage: "https://pics.example.test", secrets: { token: { about: "Its token", hosts: ["pics.example.test"] } }, entries: "entries.mjs" }));
     // And a tool for pictures, offered on them; one that needs more than the file isn't.
     const tool = (name: string, extra = {}) => `{ name: "${name}", summary: "Flip", risk: "write", scope: "project", tool: { media: ["image"], title: { en: "Flip", "zh-CN": "翻转" } }, input: { type: "object", properties: { file: { type: "string" }, ...${JSON.stringify(extra)} }, required: ["file", ...Object.keys(${JSON.stringify(extra)})] }, run: async () => "flipped" }`;
     writeFileSync(path.join(pics, "entries.mjs"), `export default [{ name: "draw", summary: "Draw", risk: "paid", scope: "project", provides: "image", input: { type: "object", properties: { prompt: { type: "string" } } }, run: async () => "drew" }, ${tool("flip")}, ${tool("turn", { degrees: { type: "integer" } })}];\n`);
     const providers = () => (JSON.parse(omg("provider", "list", "--json").stdout) as { result: { data: { providers: { id: string }[] } } }).result.data.providers;
     expect(providers().map((provider) => provider.id)).not.toContain("pics");
     expect(omg("plugin", "add", pics, "--yes")).toMatchObject({ code: 0, stdout: expect.stringContaining("Entry turn is a tool, so it takes the file as a string \"file\" and needs nothing else") });
+    expect((JSON.parse(omg("plugin", "list", "--json").stdout) as { result: { data: { plugins: Record<string, unknown>[] } } }).result.data.plugins.find((plugin) => plugin.name === "pics")).toMatchObject({
+      about: { en: "Creates and flips game images.", "zh-CN": "生成并翻转游戏图片。" },
+      homepage: "https://pics.example.test",
+    });
     expect(JSON.parse(omg("schema", "pics", "flip").stdout)).toMatchObject({ tool: { media: ["image"], title: { en: "Flip", "zh-CN": "翻转" } } });
     expect(providers().find((provider) => provider.id === "pics")).toEqual({ id: "pics", title: "Pics", displayName: { en: "Pics", "zh-CN": "图片" }, kinds: ["image"], set: false, enabled: true, plugin: "pics", pluginKey: "token" });
     expect(omg("provider", "list").stdout).toMatch(/pics +not set +Pics: image/);
@@ -1462,7 +1466,11 @@ describe("with the engine", () => {
     const attached = run({ home, cwd: game }, ["chat", "send", "read the brief", "--files", path.join(home, "brief.md"), "--files", path.join(home, "dot.png")]);
     expect(attached).toMatchObject({ code: 0, stdout: expect.stringMatching(/^Fake agent: You said: read the brief \(with a picture\) \(files: \.ohmygame\/chats\/[a-z0-9]+\/files\/brief\.md\)$/) });
     expect(run({ home, cwd: game }, ["chat", "show"]).stdout).toMatch(/You \[\d+\]: read the brief \[a picture: \S+\.png\] \[a file: \S+\/brief\.md\]\n/);
-    expect(run({ home, cwd: game }, ["chat", "send", "read it", "--files", home])).toMatchObject({ code: 2, stderr: expect.stringContaining("is a folder; send the files in it, or a ZIP of it.") });
+    // A folder isn't copied: the agent is told where it is, inside the project or not.
+    mkdirSync(path.join(game, "sprites"), { recursive: true });
+    expect(run({ home, cwd: game }, ["chat", "send", "read them", "--files", home, "--files", "sprites"])).toMatchObject({ code: 0, stdout: `Fake agent: You said: read them (folders: ${realpathSync(home)}, sprites)` });
+    expect(run({ home, cwd: game }, ["chat", "show"]).stdout).toContain(`: read them [2 folders: ${realpathSync(home)}, sprites]\n`);
+    rmSync(path.join(game, "sprites"), { recursive: true });
     const wrote = run({ home, cwd: game }, ["chat", "send", "write notes.txt hi"]);
     expect(wrote.stdout).toMatch(/~ \[(\d+)\] 1 file changed: \+notes\.txt$/);
     const item = /~ \[(\d+)\]/.exec(wrote.stdout)![1]!;
@@ -2084,6 +2092,10 @@ describe("with the engine", () => {
       expect(inGame("skill", "enable", "retro-fx", "--no-enabled", "--yes").code).toBe(0);
       expect(JSON.parse(inGame("skill", "list", "--json").stdout).result.data.skills.find((each: { name: string }) => each.name === "retro-fx")).toMatchObject({ on: false, off: "turned-off" });
       expect(inGame("skill", "enable", "retro-fx", "--enabled", "--yes").code).toBe(0);
+      expect(there("skill", "enable", "retro-fx", "--global", "--no-enabled", "--yes").code).toBe(0);
+      expect(JSON.parse(inGame("skill", "list", "--json").stdout).result.data.skills.find((each: { name: string }) => each.name === "retro-fx")).toMatchObject({ on: false, off: "disabled" });
+      expect(there("skill", "enable", "retro-fx", "--global", "--enabled", "--yes").code).toBe(0);
+      expect(JSON.parse(inGame("skill", "list", "--json").stdout).result.data.skills.find((each: { name: string }) => each.name === "retro-fx")).toMatchObject({ on: true });
       expect(JSON.parse(inGame("skill", "show", "retro-fx", "--file", "shot.png", "--json").stdout).result.data.image).toMatch(/^data:image\/png;base64,/);
       expect(inGame("skill", "move", "retro-fx", "--to", "project", "--yes").code).toBe(0);
       expect(existsSync(path.join(gameDir, ".agents", "skills", "retro-fx", "SKILL.md"))).toBe(true);

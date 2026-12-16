@@ -461,6 +461,7 @@ export function shareModule(options: { fetch?: typeof fetch } = {}): EngineModul
         input: Type.Object({
           id: Type.Optional(Type.String({ minLength: 1, description: "One game's id, to show only it" })),
           limit: Type.Optional(Type.Integer({ minimum: 1, maximum: 50, description: "Only the newest this many, at most 50; all of them when left out" })),
+          refresh: Type.Optional(Type.Boolean({ description: "Bypass the engine cache and reload from the cloud" })),
         }),
         async run(input, context) {
           if (input.id) {
@@ -475,7 +476,7 @@ export function shareModule(options: { fetch?: typeof fetch } = {}): EngineModul
           }
           let listed: Awaited<ReturnType<Cloud["community"]>>;
           try {
-            listed = await cloud.community(input.limit, context.signal);
+            listed = await cloud.community(input.limit, context.signal, { fresh: input.refresh === true });
           } catch (cause) {
             throw cloudFailure(cause);
           }

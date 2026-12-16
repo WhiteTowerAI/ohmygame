@@ -16,7 +16,7 @@ import {
   type RefObject,
 } from "react";
 import { createPortal } from "react-dom";
-import { Check, CircleCheck, DangerCircle, InfoCircle, Search, X } from "../icons.js";
+import { Check, ChevronLeft, ChevronRight, CircleCheck, DangerCircle, InfoCircle, Search, X } from "../icons.js";
 import { t } from "../i18n.js";
 import { isComposing } from "../keys.ts";
 import { Button, IconButton } from "./button.js";
@@ -98,21 +98,28 @@ export function useAnchoredPosition(
   return style;
 }
 
+/** Lets nested portaled popovers (such as a Select inside a Popover) stay inside their parent's dismiss boundary. */
+const OverlayNesting = createContext<((node: HTMLElement) => () => void) | null>(null);
+
 /** Closes on a press outside `refs` or on Escape; `refs[0]` is the anchor, which gets focus back from inside. */
 function useDismiss(
   open: boolean,
   onClose: () => void,
   refs: RefObject<HTMLElement | null>[],
+  descendants?: RefObject<Set<HTMLElement>>,
 ) {
   useEffect(() => {
     if (!open) return;
     const onPointer = (event: PointerEvent) => {
-      if (refs.some((ref) => ref.current?.contains(event.target as Node)))
-        return;
+      const target = event.target as Node;
+      if (refs.some((ref) => ref.current?.contains(target))) return;
+      if (descendants && [...descendants.current].some((node) => node.contains(target))) return;
       onClose();
     };
     const onKey = (event: KeyboardEvent) => {
       if (event.key === "Escape") {
+        // Let the innermost open nested popover handle Escape first.
+        if (descendants && descendants.current.size > 0) return;
         event.stopPropagation();
         const focused = refs.some((ref) => ref.current?.contains(document.activeElement));
         onClose();
@@ -125,7 +132,7 @@ function useDismiss(
       document.removeEventListener("pointerdown", onPointer, true);
       document.removeEventListener("keydown", onKey, true);
     };
-  }, [open, onClose, refs]);
+  }, [open, onClose, refs, descendants]);
 }
 
 // ---------- Popover ----------
@@ -151,25 +158,44 @@ export function Popover({
   children: ReactNode;
 }) {
   const panel = useRef<HTMLDivElement>(null);
+  const descendants = useRef(new Set<HTMLElement>());
+  const registerWithParent = useContext(OverlayNesting);
+  const registerChild = useCallback(
+    (node: HTMLElement) => {
+      descendants.current.add(node);
+      const unregisterParent = registerWithParent?.(node);
+      return () => {
+        descendants.current.delete(node);
+        unregisterParent?.();
+      };
+    },
+    [registerWithParent],
+  );
+  useLayoutEffect(() => {
+    if (!open || !registerWithParent || !panel.current) return;
+    return registerWithParent(panel.current);
+  }, [open, registerWithParent]);
   const style = useAnchoredPosition(open, anchor, panel, placement);
   const refs = useRef([anchor, panel]).current;
-  useDismiss(open, onClose, refs);
+  useDismiss(open, onClose, refs, descendants);
   if (!open) return null;
   return createPortal(
-    <div
-      ref={panel}
-      className={`ui-popover ${className}`}
-      role="dialog"
-      aria-label={label}
-      style={{
-        ...style,
-        ...(matchWidth && anchor.current
-          ? { minWidth: anchor.current.offsetWidth }
-          : {}),
-      }}
-    >
-      {children}
-    </div>,
+    <OverlayNesting.Provider value={registerChild}>
+      <div
+        ref={panel}
+        className={`ui-popover ${className}`}
+        role="dialog"
+        aria-label={label}
+        style={{
+          ...style,
+          ...(matchWidth && anchor.current
+            ? { minWidth: anchor.current.offsetWidth }
+            : {}),
+        }}
+      >
+        {children}
+      </div>
+    </OverlayNesting.Provider>,
     document.body,
   );
 }
@@ -533,6 +559,14 @@ export function useModal(open: boolean, onClose: () => void) {
   return panel;
 }
 
+/** Previous/next item navigation in a Dialog's header, with ArrowLeft / ArrowRight shortcuts. */
+export interface DialogNav {
+  index: number;
+  total: number;
+  onPrev?: () => void;
+  onNext?: () => void;
+}
+
 /** A centered modal. Closes on Esc, the close button, or a click on the backdrop. */
 export function Dialog({
   open,
@@ -542,6 +576,7 @@ export function Dialog({
   footer,
   size = "md",
   media,
+  nav,
   className,
   children,
 }: {
@@ -553,11 +588,32 @@ export function Dialog({
   size?: "sm" | "md" | "lg";
   /** Art across the top, above the title, such as a new game type's picture. */
   media?: ReactNode;
+  nav?: DialogNav;
   className?: string;
   children?: ReactNode;
 }) {
   const panel = useModal(open, onClose);
   const id = useId();
+  const hasNav = Boolean(nav && nav.total > 1);
+  const onPrev = nav?.onPrev;
+  const onNext = nav?.onNext;
+  useEffect(() => {
+    if (!open || !hasNav) return;
+    const onKey = (event: KeyboardEvent) => {
+      if (event.metaKey || event.ctrlKey || event.altKey) return;
+      const target = event.target as HTMLElement | null;
+      if (target && (["INPUT", "TEXTAREA", "SELECT", "AUDIO", "VIDEO"].includes(target.tagName) || target.isContentEditable)) return;
+      if (event.key === "ArrowLeft" && onPrev) {
+        event.preventDefault();
+        onPrev();
+      } else if (event.key === "ArrowRight" && onNext) {
+        event.preventDefault();
+        onNext();
+      }
+    };
+    document.addEventListener("keydown", onKey);
+    return () => document.removeEventListener("keydown", onKey);
+  }, [open, hasNav, onPrev, onNext]);
   if (!open) return null;
   return createPortal(
     <div
@@ -584,14 +640,29 @@ export function Dialog({
               <p className="ui-dialog-description">{description}</p>
             ) : null}
           </div>
-          <IconButton
-            size="sm"
-            label={t("common.close")}
-            className="ui-dialog-close"
-            onClick={onClose}
-          >
-            <X size="md" />
-          </IconButton>
+          <div className="ui-dialog-controls">
+            {hasNav && nav ? (
+              <>
+                <span className="ui-dialog-count" aria-live="polite">
+                  {nav.index + 1} / {nav.total}
+                </span>
+                <IconButton size="sm" label={t("common.previous")} disabled={!nav.onPrev} onClick={nav.onPrev}>
+                  <ChevronLeft size="sm" />
+                </IconButton>
+                <IconButton size="sm" label={t("common.next")} disabled={!nav.onNext} onClick={nav.onNext}>
+                  <ChevronRight size="sm" />
+                </IconButton>
+              </>
+            ) : null}
+            <IconButton
+              size="sm"
+              label={t("common.close")}
+              className="ui-dialog-close"
+              onClick={onClose}
+            >
+              <X size="md" />
+            </IconButton>
+          </div>
         </div>
         {children ? <div className="ui-dialog-body">{children}</div> : null}
         {footer ? <div className="ui-dialog-footer">{footer}</div> : null}

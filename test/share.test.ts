@@ -530,7 +530,16 @@ describe("omg share publish", () => {
     expect(listed.text).toBe("Moon Hop  by Pat Example  0 views, 0 likes  https://ohmygame.example/g/game-1\nSlime Hop  by Sam  1200 views, 31 likes  https://ohmygame.example/g/game-42");
     expect((listed.data as { games: unknown[] }).games[1]).toEqual({ id: "game-42", title: "Slime Hop", author: "Sam", authorId: "author-0", url: "https://ohmygame.example/g/game-42", playUrl: `${cloud.url}/play/game-42/`, coverUrl: `${cloud.url}/covers/game-42.png`, views: 1200, likes: 31, comments: 0, publishedAt: expect.any(String), firstListedAt: expect.any(String), description: "Slime Hop, a game by Sam" });
     expect(cloud.seen.at(-1)).toEqual({ method: "GET", path: "/v1/community/games", signedIn: true });
+    // Repeated reads and smaller-limit reads reuse the engine cache without hitting the cloud again.
+    const hitsAfterList = cloud.seen.filter((each) => each.path === "/v1/community/games").length;
     expect(((await client().run("community", { limit: 1 })).data as { games: unknown[] }).games).toHaveLength(1);
+    expect(cloud.seen.filter((each) => each.path === "/v1/community/games")).toHaveLength(hitsAfterList);
+    // `refresh: true` bypasses the cache; mutating calls like `community_like` invalidate it.
+    await client().run("community", { refresh: true });
+    expect(cloud.seen.filter((each) => each.path === "/v1/community/games")).toHaveLength(hitsAfterList + 1);
+    await client().run("community_like", { id: "game-42" });
+    await client().run("community", { limit: 2 });
+    expect(cloud.seen.filter((each) => each.path === "/v1/community/games")).toHaveLength(hitsAfterList + 2);
     // Signed out, it still lists them, asking without a sign-in.
     rmSync(path.join(home, "account.json"));
     await engine!.close();

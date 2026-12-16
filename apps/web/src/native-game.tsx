@@ -3,11 +3,61 @@
 // from another port to 30 frames a second until it is clicked and runs it on this page's thread. A native view sits
 // above the page, so it is clipped to what scrolls the panel and hidden under menus and dialogs, with a still of the
 // game standing in. In a browser the panel keeps its frame; the bridge's messages go either way (`gameLink`).
-import { type RefObject, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { type RefObject, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { inShell, macWindow, shellInvoke as invoke } from "./appearance.ts";
 
 /** In the desktop shell on macOS the game is a view of its own. */
 export const nativeGame = (): boolean => inShell() && macWindow();
+
+// Standalone game windows (community games and local project previews) currently popped out in the desktop shell.
+const poppedOut = new Set<string>();
+addEventListener("omg-game-window", (event) => {
+  const detail = (event as CustomEvent<{ url: string; open: boolean }>).detail;
+  if (!detail.open) poppedOut.delete(detail.url);
+});
+
+/** Tracks whether `url` is playing in a standalone desktop window, and opens, focuses, reloads, or closes it. */
+export function useGameWindow(url: string | undefined) {
+  const [open, setOpen] = useState(() => !!url && poppedOut.has(url));
+  useEffect(() => {
+    setOpen(!!url && poppedOut.has(url));
+    if (!url) return;
+    const heard = (event: Event) => {
+      const detail = (event as CustomEvent<{ url: string; open: boolean }>).detail;
+      if (detail.url === url && !detail.open) setOpen(false);
+    };
+    addEventListener("omg-game-window", heard);
+    return () => removeEventListener("omg-game-window", heard);
+  }, [url]);
+
+  const control = useCallback(
+    async (options: { title: string; close?: boolean; reload?: boolean; size?: readonly [number, number] }) => {
+      if (!url) return;
+      const set = (yes: boolean) => {
+        if (yes) poppedOut.add(url);
+        else poppedOut.delete(url);
+        setOpen(yes);
+      };
+      if (!inShell()) {
+        if (!options.close && !options.reload) window.open(url, "_blank", "noopener,noreferrer");
+        if (!options.reload) set(!options.close);
+        return;
+      }
+      if (document.fullscreenElement) await document.exitFullscreen().catch(() => {});
+      await invoke("game_window", {
+        url,
+        title: options.title,
+        close: Boolean(options.close),
+        ...(options.reload ? { reload: true } : {}),
+        ...(options.size ? { width: options.size[0], height: options.size[1] } : {}),
+      });
+      if (!options.reload) set(!options.close);
+    },
+    [url],
+  );
+
+  return { open, control };
+}
 
 /** How long a still taken as a menu was pressed can stand in for the game. */
 const STILL_REUSE_MS = 1500;

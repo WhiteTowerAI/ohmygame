@@ -38,9 +38,15 @@ import { editedSince } from "../core/watch.ts";
 import { openFolder, refreshUserPath } from "../core/process.ts";
 
 const GITHUB = /^([A-Za-z0-9-]+)\/([A-Za-z0-9._-]+)(?:@(.+))?$/;
-/** What a plugin's keys are and where each goes, for lists and previews. */
-const keyFacts = (manifest: Manifest | undefined) => ({
+/** What a plugin's keys are and where each goes, for lists and previews; an older bundled copy inherits secret titles from the shipped copy. */
+const keyFacts = (manifest: Manifest | undefined, shipped?: Manifest) => ({
   keyNotes: Object.fromEntries(Object.entries(manifest?.secrets ?? {}).map(([key, { about }]) => [key, about])),
+  keyTitles: Object.fromEntries(
+    Object.entries(manifest?.secrets ?? {}).flatMap(([key, { title }]) => {
+      const resolved = title ?? shipped?.secrets[key]?.title;
+      return resolved ? [[key, resolved]] : [];
+    }),
+  ),
   keyHosts: Object.fromEntries(Object.entries(manifest?.secrets ?? {}).map(([key, { hosts }]) => [key, hosts])),
 });
 
@@ -1344,7 +1350,8 @@ export function pluginsModule(): EngineModule {
             const secrets = manifest ? Object.keys(manifest.secrets) : [];
             const errorCount = errorCountOf(name);
             const runningProcesses = processes.runningCount(name);
-            const effectiveManifest = manifest ?? (installed.source === name ? shippedManifests.get(name) : undefined);
+            const shippedOne = installed.source === name ? shippedManifests.get(name) : undefined;
+            const effectiveManifest = manifest ?? shippedOne;
             return {
               name,
               version: installed.version,
@@ -1355,11 +1362,13 @@ export function pluginsModule(): EngineModule {
               ...(isProjectTool(effectiveManifest, provides) ? { projectTool: true } : {}),
               ...(update ? { update } : {}),
               ...(manifest ? { description: manifest.description, programs: Object.keys(manifest.programs), ...(!installed.disabled && manifest.pages ? { pages: pagesOf(manifest) } : {}) } : {}),
-              ...((own, shippedOne) => ({
-                ...((own?.displayName ?? shippedOne?.displayName) ? { displayName: own?.displayName ?? shippedOne?.displayName } : {}),
-                ...((own?.categories ?? shippedOne?.categories) ? { categories: own?.categories ?? shippedOne?.categories } : {}),
-                ...((own?.try ?? shippedOne?.try) ? { try: own?.try ?? shippedOne?.try } : {}),
-              }))(manifest, installed.source === name ? shippedManifests.get(name) : undefined),
+              ...((own, shipped) => ({
+                ...((own?.displayName ?? shipped?.displayName) ? { displayName: own?.displayName ?? shipped?.displayName } : {}),
+                ...((own?.about ?? shipped?.about) ? { about: own?.about ?? shipped?.about } : {}),
+                ...((own?.homepage ?? shipped?.homepage) ? { homepage: own?.homepage ?? shipped?.homepage } : {}),
+                ...((own?.categories ?? shipped?.categories) ? { categories: own?.categories ?? shipped?.categories } : {}),
+                ...((own?.try ?? shipped?.try) ? { try: own?.try ?? shipped?.try } : {}),
+              }))(manifest, shippedOne),
               ...(icon ? { icon } : {}),
               entries: current?.entries ?? [],
               ...(provides.length ? { provides } : {}),
@@ -1367,7 +1376,7 @@ export function pluginsModule(): EngineModule {
               templates: templates.filter((template) => template.plugin === name).map(({ name, title }) => ({ name, title })),
               skills: installed.disabled ? [] : skillsOf(path.join(folder, name), manifest?.skills),
               keys: Object.fromEntries(secrets.map((key) => [key, Boolean(setKeys[name]?.[key])])),
-              ...keyFacts(manifest),
+              ...keyFacts(manifest, shippedOne),
               uses: usesOf(manifest),
               ...(allowsAi(name) ? { ai: true } : {}),
               ...(errorCount ? { errorCount } : {}),
@@ -1390,6 +1399,8 @@ export function pluginsModule(): EngineModule {
                 source: manifest.name,
                 builtIn: true as const,
                 description: manifest.description,
+                ...(manifest.about ? { about: manifest.about } : {}),
+                ...(manifest.homepage ? { homepage: manifest.homepage } : {}),
                 programs: Object.keys(manifest.programs),
                 ...(manifest.pages ? { pages: pagesOf(manifest) } : {}),
                 ...(manifest.displayName ? { displayName: manifest.displayName } : {}),
@@ -1419,11 +1430,14 @@ export function pluginsModule(): EngineModule {
                   ...(manifest.displayName ? { displayName: manifest.displayName } : {}),
                   version: manifest.version,
                   description: manifest.description,
+                  ...(manifest.about ? { about: manifest.about } : {}),
+                  ...(manifest.homepage ? { homepage: manifest.homepage } : {}),
                   ...keyFacts(manifest),
                   uses: usesOf(manifest),
                   programs: Object.entries(manifest.programs).map(([program, about]) => ({ name: program, about: about.about, found: Boolean(programAt(manifest.name, program, about)) })),
                   templates: (await templatesOf(folder, manifest)).map(({ name, title }) => ({ name, title })),
                   skills: skillsOf(folder, manifest.skills),
+                  ...agentsOf(manifest),
                   ...(manifest.pages ? { pages: pagesOf(manifest) } : {}),
                   ...(manifest.categories ? { categories: manifest.categories } : {}),
                   ...(manifest.try ? { try: manifest.try } : {}),
@@ -1486,6 +1500,7 @@ export function pluginsModule(): EngineModule {
               ...plugin,
               uses: usesOf({ uses }),
               keyNotes: Object.fromEntries(Object.entries(secrets ?? {}).map(([key, { about }]) => [key, about])),
+              keyTitles: Object.fromEntries(Object.entries(secrets ?? {}).flatMap(([key, { title }]) => (title ? [[key, title]] : []))),
               keyHosts: Object.fromEntries(Object.entries(secrets ?? {}).map(([key, { hosts }]) => [key, hosts])),
               ...(mine ? { installed: mine.version } : {}),
             };

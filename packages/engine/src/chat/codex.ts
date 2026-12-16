@@ -397,7 +397,12 @@ export async function codexCustomAuth(
 }
 
 /** From github.com/openai/codex: npm works wherever Node does (Homebrew: `brew install --cask codex`). */
-export const CODEX_INSTALL: AgentInstall = { command: "npm install -g @openai/codex", url: "https://github.com/openai/codex", signIn: "codex login" };
+export const CODEX_INSTALL: AgentInstall = {
+  command: "npm install -g @openai/codex",
+  url: "https://github.com/openai/codex",
+  signIn: "codex login",
+  update: "npm install -g @openai/codex@latest",
+};
 
 export function codexDriver(options: CodexOptions = {}): AgentDriver {
   return {

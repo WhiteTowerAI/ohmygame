@@ -1,7 +1,7 @@
 // Home, as OhMyGame's (home.tsx): where games start and continue. A kind or plugin template card opens the new
 // project dialog on it (new-game.tsx); then the latest projects, without plugin projects (Plugins › Mine lists those);
 // then the example games (`omg examples`), each playable in place (`omg example play`) or remixed into a new project.
-import { useEffect, useRef, useState } from "react";
+import { type RefObject, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { navigate } from "../app.tsx";
 import { engine, isLocal, isProjectWorking, type Project, useWorkingProjects } from "../engine.ts";
@@ -20,14 +20,32 @@ import { KINDS, kindHint, kindName, openNewGame, PLUGIN_ART, usePluginTemplates 
 import { useProjectAlerts } from "../run-alerts.ts";
 import { failure } from "./settings.tsx";
 
+/** Reads `--project-shelf-columns` before first paint and on resize so shelves never flash the wrong row count. */
+function useShelfColumns(ref: RefObject<HTMLDivElement | null>): number {
+  const [columns, setColumns] = useState(4);
+  useLayoutEffect(() => {
+    const element = ref.current;
+    if (!element) return;
+    const measure = () => setColumns(Number(getComputedStyle(element).getPropertyValue("--project-shelf-columns")) || 4);
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(element);
+    return () => observer.disconnect();
+  }, [ref]);
+  return columns;
+}
+
 export function Home() {
   const { projects, error: projectsError, retry: retryProjects } = useProjectsState();
   const checks = useChecks();
   const working = useWorkingProjects();
   const alerts = useProjectAlerts();
   const pluginTemplates = usePluginTemplates();
+  const continueGrid = useRef<HTMLDivElement>(null);
+  const continueColumns = useShelfColumns(continueGrid);
   // Plugin projects are listed in Plugins › Mine.
   const live = projects?.filter((project) => !project.missing && !project.plugin) ?? [];
+  const loadingProjects = projects === undefined && !projectsError;
   const homePages = usePluginPages("home") ?? [];
 
   return (
@@ -52,12 +70,12 @@ export function Home() {
               {/* + opens the dialog on a general game (also ⌘N); plugins can add kinds, which the mark only says. */}
               <span className="home-section-actions">
                 <Tooltip content={t("projectTypeChoice.pluginsAddTypes")}>
-                  <IconButton size="sm" label={t("projectTypeChoice.more")} title="">
+                  <IconButton size="sm" tooltip={false} label={t("projectTypeChoice.more")}>
                     <CircleHelp size="sm" />
                   </IconButton>
                 </Tooltip>
                 <Tooltip content={`${t("home.newGame")} ${shortcut("N")}`}>
-                  <IconButton size="sm" label={t("home.newGame")} title="" onClick={() => openNewGame({ kind: "general" })}>
+                  <IconButton size="sm" tooltip={false} label={t("home.newGame")} onClick={() => openNewGame({ kind: "general" })}>
                     <Plus size="sm" />
                   </IconButton>
                 </Tooltip>
@@ -95,11 +113,11 @@ export function Home() {
             </div>
           </section>
 
-          {live.length ? (
+          {loadingProjects || live.length ? (
             <section className="home-section home-continue" aria-labelledby="home-continue-heading">
               <header className="home-section-head">
                 <h2 id="home-continue-heading">{t("home.continue")}</h2>
-                {live.length > 4 ? (
+                {live.length > continueColumns ? (
                   <span className="home-section-actions">
                     <Button size="sm" variant="ghost" onClick={() => navigate("/projects")}>
                       {t("home.allProjects")}
@@ -107,10 +125,20 @@ export function Home() {
                   </span>
                 ) : null}
               </header>
-              <div className="home-continue-body">
-                {live.slice(0, 4).map((project) => (
-                  <ProjectCard key={project.root} project={project} working={isProjectWorking(working, project.root)} waiting={alerts.waiting.has(project.root)} />
-                ))}
+              <div className="home-continue-body" ref={continueGrid} aria-busy={loadingProjects || undefined} aria-label={loadingProjects ? t("common.loading") : undefined}>
+                {loadingProjects
+                  ? Array.from({ length: continueColumns }, (_, index) => (
+                      <div key={index} className="project-card project-card-skeleton">
+                        <Skeleton height="auto" radius={12} />
+                        <span className="project-card-skeleton-copy">
+                          <Skeleton width="60%" height={17} />
+                          <Skeleton width="38%" height={14} />
+                        </span>
+                      </div>
+                    ))
+                  : live.slice(0, continueColumns).map((project) => (
+                      <ProjectCard key={project.root} project={project} working={isProjectWorking(working, project.root)} waiting={alerts.waiting.has(project.root)} />
+                    ))}
               </div>
             </section>
           ) : null}
@@ -149,26 +177,18 @@ const exampleCoverUrl = (id: string) => `/v1/example-cover?${new URLSearchParams
 function Examples({ projects }: { projects: Project[] | undefined }) {
   // The list read last shows at once; the first time, the cards' shapes do.
   const [examples, setExamples] = useState(() => kept<Example[]>("examples"));
-  const [columns, setColumns] = useState(4);
   const [playing, setPlaying] = useState<Example>();
   const playTrigger = useRef<HTMLButtonElement | null>(null);
   const [starting, setStarting] = useState<string>();
   const [failed, setFailed] = useState<{ id: string; message: string }>();
   const grid = useRef<HTMLDivElement>(null);
+  // As many as two of the shelf's rows hold: its columns are the container's (--project-shelf-columns).
+  const columns = useShelfColumns(grid);
   useEffect(() => {
     engine.run("project_examples", {}).then(
       (result) => setExamples(keep("examples", (result.data as { examples: Example[] }).examples)),
       () => setExamples((shown) => shown ?? []),
     );
-  }, []);
-  // As many as two of the shelf's rows hold: its columns are the container's (--project-shelf-columns).
-  useEffect(() => {
-    const element = grid.current;
-    if (!element) return;
-    const measure = () => setColumns(Number(getComputedStyle(element).getPropertyValue("--project-shelf-columns")) || 4);
-    const observer = new ResizeObserver(measure);
-    observer.observe(element);
-    return () => observer.disconnect();
   }, []);
   if (examples?.length === 0) return null;
   const remix = async (example: Example) => {
@@ -196,7 +216,7 @@ function Examples({ projects }: { projects: Project[] | undefined }) {
           ? Array.from({ length: columns * 2 }, (_, index) => (
               <div key={index} className="project-card example-card example-card-skeleton">
                 <Skeleton height="auto" radius={12} />
-                <Skeleton width="55%" />
+                <Skeleton width="55%" height={19} />
               </div>
             ))
           : null}
@@ -227,7 +247,6 @@ function Examples({ projects }: { projects: Project[] | undefined }) {
               className="example-card-remix"
               disabled={!!starting || !projects}
               aria-busy={starting === example.id || undefined}
-              title={t("examples.remixTitle")}
               onClick={() => void remix(example)}
             >
               {starting === example.id ? <Spinner size="sm" /> : <Pencil size="sm" />}
@@ -347,7 +366,7 @@ function ExamplePlayer({
             </div>
           </div>
           <div className="example-player-actions">
-            <button type="button" className="example-player-remix" disabled={disabled} aria-busy={remixing || undefined} title={t("examples.remixTitle")} onClick={onRemix}>
+            <button type="button" className="example-player-remix" disabled={disabled} aria-busy={remixing || undefined} onClick={onRemix}>
               {remixing ? <Spinner size="sm" /> : <Pencil size="sm" />}
               {t(remixing ? "home.remixing" : "home.remix")}
             </button>

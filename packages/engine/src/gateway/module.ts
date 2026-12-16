@@ -800,14 +800,21 @@ export class Gateway {
     let synced: RelayModel[] | undefined;
     try {
       synced = (await this.models()).filter(isChatModel);
-    } catch {
-      const stored = readStoredRelayModels(home);
-      const prior = stored
-        ? !stored.user || (stored.user === user && (!stored.cloud || stored.cloud === cloud))
-          ? stored.models.filter(isChatModel)
-          : []
-        : readSyncedModels(home).filter(isChatModel);
-      synced = prior.length ? prior : undefined;
+    } catch (cause) {
+      const refused = cause instanceof EngineError && (cause.code === "auth_required" || (cause.code === "failed" && cause.retryable === false));
+      if (refused) {
+        if (!this.#isCurrent(cloud, user, generation)) return false;
+        rmSync(path.join(home, RELAY_MODELS_FILE), { force: true });
+        synced = undefined;
+      } else {
+        const stored = readStoredRelayModels(home);
+        const prior = stored
+          ? !stored.user || (stored.user === user && (!stored.cloud || stored.cloud === cloud))
+            ? stored.models.filter(isChatModel)
+            : []
+          : readSyncedModels(home).filter(isChatModel);
+        synced = prior.length ? prior : undefined;
+      }
     }
     // Guard against sign-out or account switch mid-flight.
     if (!this.#isCurrent(cloud, user, generation)) return false;
