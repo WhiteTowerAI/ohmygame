@@ -31,11 +31,37 @@ Older versions are documented in
   ([#1733](https://github.com/WhiteTowerAI/ohmygame/pull/1733) by @dogxii)
 - Monthly subscriptions, usage filters, and a choice of app icon.
   ([#1609](https://github.com/WhiteTowerAI/ohmygame/pull/1609) by @dogxii, [#1728](https://github.com/WhiteTowerAI/ohmygame/pull/1728) by @dogxii, [#1636](https://github.com/WhiteTowerAI/ohmygame/pull/1636) by @dogxii)
+- MiniMax (China), Zhipu GLM Coding Plan and Z.ai GLM Coding Plan as built-in providers.
+  ([#1807](https://github.com/WhiteTowerAI/ohmygame/pull/1807) by @dogxii)
 
 ### Fixed
 
 - Many fixes to chats, updates, saving project files, previews, playtests and recordings found in the beta.6 review.
   ([#1708](https://github.com/WhiteTowerAI/ohmygame/pull/1708) by @dogxii, [#1713](https://github.com/WhiteTowerAI/ohmygame/pull/1713) by @dogxii, [#1715](https://github.com/WhiteTowerAI/ohmygame/pull/1715) by @dogxii)
+- A failed generation shows its error in the chat step that started it.
+  ([#1801](https://github.com/WhiteTowerAI/ohmygame/pull/1801) by @ShiYioo)
+- Files and folders dropped from Finder or Explorer arrive with their paths on macOS and Windows, and the desktop app takes over an idle engine left by another copy of the app.
+  ([#1802](https://github.com/WhiteTowerAI/ohmygame/pull/1802) by @dogxii, [#1797](https://github.com/WhiteTowerAI/ohmygame/pull/1797) by @dogxii)
+- Long names, broken images and fast clicks no longer break pages, menus and dialogs.
+  ([#1796](https://github.com/WhiteTowerAI/ohmygame/pull/1796) by @dogxii, [#1798](https://github.com/WhiteTowerAI/ohmygame/pull/1798) by @dogxii, [#1799](https://github.com/WhiteTowerAI/ohmygame/pull/1799) by @dogxii)
+- In the desktop app, chats no longer stay loading after the Browser panel was opened a few times: a closed panel frees its connection.
+  ([#1783](https://github.com/WhiteTowerAI/ohmygame/pull/1783) by @ShiYioo)
+- While Claude Code waits to try a request again, the chat says so instead of showing Thinking.
+  ([#1790](https://github.com/WhiteTowerAI/ohmygame/pull/1790) by @ShiYioo)
+- Refreshing or replacing a custom provider keeps its model list and hidden models right.
+  ([#1777](https://github.com/WhiteTowerAI/ohmygame/pull/1777) by @sangcodex, [#1778](https://github.com/WhiteTowerAI/ohmygame/pull/1778) by @sangcodex)
+- On Windows, Codex chats and Codex Image work when OhMyGame was started from a Codex terminal, and folders and Skills with non-ASCII names, files saved with a BOM, Show in Explorer, cancelled builds, menu shortcuts and the address phones pair with all work.
+  ([#1811](https://github.com/WhiteTowerAI/ohmygame/pull/1811) by @dogxii, [#1819](https://github.com/WhiteTowerAI/ohmygame/pull/1819) by @dogxii, [#1826](https://github.com/WhiteTowerAI/ohmygame/pull/1826) by @dogxii, [#1830](https://github.com/WhiteTowerAI/ohmygame/pull/1830) by @dogxii, [#1831](https://github.com/WhiteTowerAI/ohmygame/pull/1831) by @dogxii)
+- Switching back to a project shows its last chat at once, and lists no longer wait on slow program checks.
+  ([#1813](https://github.com/WhiteTowerAI/ohmygame/pull/1813) by @dogxii, [#1814](https://github.com/WhiteTowerAI/ohmygame/pull/1814) by @dogxii)
+- Messages sent quickly one after another are answered in the order they were sent.
+  ([#1829](https://github.com/WhiteTowerAI/ohmygame/pull/1829) by @dogxii)
+- A playtest says how long its waits may take in all, and a stopped run says where it stopped first.
+  ([#1812](https://github.com/WhiteTowerAI/ohmygame/pull/1812) by @dogxii)
+- The model picker shows OpenCode's provider beside the model name.
+  ([#1828](https://github.com/WhiteTowerAI/ohmygame/pull/1828) by @dogxii)
+- Home offers TapTap Maker again, and the Godot starter says it needs Godot 4.3 or later.
+  ([#1821](https://github.com/WhiteTowerAI/ohmygame/pull/1821) by @dogxii)
 
 ## [0.0.0-beta.5.14] - 2026-12-04
 
