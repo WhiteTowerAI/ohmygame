@@ -12,6 +12,8 @@ mod clipboard;
 mod game_view;
 #[cfg(target_os = "macos")]
 mod mac_install;
+#[cfg(windows)]
+mod shortcuts;
 mod webkit;
 mod window_state;
 
@@ -24,7 +26,7 @@ use std::time::Duration;
 
 #[cfg(not(target_os = "macos"))]
 use tauri::image::Image;
-use tauri::menu::{Menu, MenuEvent, MenuItem, PredefinedMenuItem, Submenu};
+use tauri::menu::{Menu, MenuItem, PredefinedMenuItem, Submenu};
 use tauri::webview::{NewWindowResponse, PageLoadEvent, PermissionKind, PermissionResponse};
 use tauri::{AppHandle, Manager, Theme, Url, UserAttentionType, WebviewEvent, WebviewUrl, WebviewWindowBuilder, WindowEvent};
 
@@ -1259,8 +1261,7 @@ fn title_bar<'a>(builder: WebviewWindowBuilder<'a, tauri::Wry, AppHandle>, label
     ))
 }
 
-/// On Windows the menu bar goes: the window has no title bar for it to hang from. Its shortcuts (Ctrl+R, the zoom)
-/// still work, through the app's menu.
+/// The frameless window has no room for a Windows menu bar. WebView2 handles its shortcuts (shortcuts.rs).
 fn frameless(window: &tauri::WebviewWindow) {
     if cfg!(windows) {
         let _ = window.hide_menu();
@@ -1429,10 +1430,10 @@ fn force_reload(webview: &tauri::Webview) {
     }
 }
 
-/// What the App, Edit and View menus' own items do, to the window in front (or the main one).
-/// Resolves via `app.windows()` + `app.get_webview(label)` so windows hosting a native game child webview are found too.
-fn on_app_menu(app: &AppHandle, event: MenuEvent) {
-    match event.id().as_ref() {
+/// Native menu clicks use the front window. A WebView2 shortcut belongs to the window that received it,
+/// even if focus changed before dispatch. Never redirect a closing game's Ctrl+W to the main window.
+fn menu_action(app: &AppHandle, command: &str, source: Option<&str>) {
+    match command {
         #[cfg(target_os = "macos")]
         "install-cli" => return mac_install::install_cli(app),
         "settings" => return navigate_or_queue(app, "/settings"),
@@ -1441,12 +1442,14 @@ fn on_app_menu(app: &AppHandle, event: MenuEvent) {
         _ => {}
     }
     let windows = app.windows();
-    let Some(window) = windows.values().find(|window| window.is_focused().unwrap_or(false)).or_else(|| windows.get(MAIN)) else {
-        return;
+    let window = match source {
+        Some(label) => windows.get(label),
+        None => windows.values().find(|window| window.is_focused().unwrap_or(false)).or_else(|| windows.get(MAIN)),
     };
+    let Some(window) = window else { return };
     let page = app.get_webview(window.label());
     let now = ZOOM.load(Ordering::Relaxed);
-    match event.id().as_ref() {
+    match command {
         "close-window" => {
             let _ = window.close();
         }
@@ -1472,7 +1475,6 @@ fn on_app_menu(app: &AppHandle, event: MenuEvent) {
         // `omg-edit` lets the page undo its own changes; one it doesn't take is the focused text field's.
         "undo" | "redo" => {
             if let Some(page) = page {
-                let command = event.id().as_ref();
                 let _ = page.eval(format!("(() => {{ if (dispatchEvent(new CustomEvent('omg-edit', {{ cancelable: true, detail: '{command}' }}))) document.execCommand('{command}'); }})()"));
             }
         }
@@ -1628,7 +1630,7 @@ fn main() {
         .plugin(tauri_plugin_single_instance::init(|app, _, _| show(app)))
         .plugin(webkit::plugin())
         .menu(app_menu)
-        .on_menu_event(on_app_menu)
+        .on_menu_event(|app, event| menu_action(app, event.id().as_ref(), None))
         .on_window_event(game_view::window_event)
         .on_webview_event(|webview, event| {
             if let WebviewEvent::DragDrop(drop) = event {
@@ -1662,6 +1664,7 @@ fn main() {
         .setup(|app| {
             #[cfg(windows)]
             {
+                app.handle().plugin(tauri::plugin::Builder::<_>::new("shortcuts").on_webview_ready(shortcuts::install).build())?;
                 clear_denied_loopback_notifications();
                 watch_quit_event(app.handle().clone());
             }

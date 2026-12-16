@@ -412,7 +412,7 @@ macOS WebKit styles unstyled form controls with native Aqua widgets (select menu
 
 ### Desktop shell talks to the engine strictly via `omg` and holds only OS-native capabilities (2026-12-04, updated 12-14)
 
-The Tauri shell runs `omg open --no-browser` to obtain an authenticated loopback URL and displays it in a few hundred lines of Rust containing zero engine logic. There is no menu bar or system tray icon: closing the window hides to the Dock on macOS and closes the shell on Windows/Linux, while quitting or closing leaves the engine running for active agents or paired phones until idle shutdown. Outbound links open in the default browser. Out of 98 legacy Electron preload methods, only true desktop-only OS primitives remain in the shell: window management, native menus, folder pickers, opening a terminal, notifications/badges/window activation, zoom, and clipboard file reads (verified same-origin with the engine via `require_page`). Initial window bounds center on the primary work area and persist in `<home>/desktop-window.json` (validated on-screen before restore), setting window background color from saved appearance before creation to prevent white flashes.
+The Tauri shell runs `omg open --no-browser` to obtain an authenticated loopback URL and displays it in a few hundred lines of Rust containing zero engine logic. The main Windows window hides the menu bar. There is no system tray icon: closing the window hides to the Dock on macOS and closes the shell on Windows/Linux, while quitting or closing leaves the engine running for active agents or paired phones until idle shutdown. Outbound links open in the default browser. Out of 98 legacy Electron preload methods, only true desktop-only OS primitives remain in the shell: window management, native menus, folder pickers, opening a terminal, notifications/badges/window activation, zoom, and clipboard file reads (verified same-origin with the engine via `require_page`). Initial window bounds center on the primary work area and persist in `<home>/desktop-window.json` (validated on-screen before restore), setting window background color from saved appearance before creation to prevent white flashes.
 
 Tauri's native file-drop interceptor is disabled (`disable_drag_drop_handler`, 2026-12-09) because it swallowed all DOM drag events on macOS (breaking sidebar reorder, panel dragging, and Finder file drops into the web page).
 
@@ -446,6 +446,8 @@ Defaulting `omg play` to system Chromium covers ~80% of players with zero extra 
 
 Windows 10+ ships `System32\tar.exe`, which `install.ps1` and `omg update` invoke explicitly (Git's bundled `tar` misinterprets `C:` as a remote host). Project-relative paths always use `/` across platforms. Matching the legacy app, Windows uses a frameless window whose top bar provides drag region and custom minimize/maximize/close controls with hidden menu bar and active accelerators. Child CLI processes spawned on Windows set `windowsHide: true` unless `detached`. `install.ps1` creates the `OhMyGame` Start menu shortcut taking over the legacy app's identity, verified continuously on Windows GitHub Actions runners.
 
+When WebView2 has focus, its keys bypass the shell's menu message loop (#1818, 2026-12-16). Each controller forwards only menu shortcuts to the same actions as a menu click. Window commands keep the originating window even if focus changes before dispatch. Game windows retain their menu bar and need no additional page permissions.
+
 ### Windows refreshes registry `PATH` asynchronously off the hot path (2026-12-10)
 
 Because Windows processes inherit a static launch-time `PATH`, the engine warms up user/machine registry `PATH` entries asynchronously at startup and refreshes on demand (coalescing concurrent reads with a 15-second TTL, awaiting only during agent/doctor discovery or binary lookup misses so normal execution paths pay zero cost, and retaining the last good snapshot on failure). Newly installed agent CLIs or plugin tools become available without restarting the engine.
@@ -469,6 +471,8 @@ A Windows path from a shell may differ in case or slashes from the real one the 
 ### Mobile devices pair over trusted LAN only; mobile authoring UI receives no further investment (2026-12-08)
 
 `omg device pair` opens a private-LAN listener with a QR code and 5-minute 8-digit one-time code, issuing a long-lived `HttpOnly` device cookie (SHA-256 stored in the engine, rejecting bearer tokens and foreign `Host` headers against DNS rebinding, and suppressing idle engine shutdown while paired). QR game playtesting stays; future mobile experience will be a dedicated native player app rather than a phone authoring UI.
+
+For pairing and `omg doctor`, `OMG_LAN_ADDRESS` wins. Otherwise prefer private IPv4 addresses on Wi-Fi and Ethernet, followed by unknown adapters and finally virtual adapters (#1818, 2026-12-16). Windows exposes localized adapter names and can list VMware or Hyper-V first. A VPN can own the default route, so choosing by route alone can still send a phone to a tunnel. Keep OS order within a group.
 
 ## Releasing and updating
 
