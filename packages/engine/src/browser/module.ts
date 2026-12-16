@@ -260,7 +260,8 @@ class SharedBrowser {
     viewer.on("error", markGone);
     const tab = await this.tab(project);
     if (!tab || gone || viewer.destroyed || viewer.writableEnded) return;
-    viewer.writeHead(200, { "content-type": "multipart/x-mixed-replace; boundary=frame", "cache-control": "no-store", "x-accel-buffering": "no" });
+    // Each frame after its length rather than multipart/x-mixed-replace, which WebKit's fetch refuses.
+    viewer.writeHead(200, { "content-type": "application/octet-stream", "cache-control": "no-store", "x-accel-buffering": "no" });
     tab.viewers.add(viewer);
     const detach = () => {
       if (!tab.viewers.delete(viewer)) return;
@@ -373,9 +374,10 @@ function send(viewer: ServerResponse, frame: Buffer): boolean {
   // A slow viewer skips frames rather than piling them up.
   if (viewer.writableLength > frame.length * 3) return true;
   try {
-    viewer.write(`--frame\r\nContent-Type: image/jpeg\r\nContent-Length: ${frame.length}\r\n\r\n`);
+    const length = Buffer.alloc(4);
+    length.writeUInt32BE(frame.length);
+    viewer.write(length);
     viewer.write(frame);
-    viewer.write("\r\n");
     return true;
   } catch {
     return false;
