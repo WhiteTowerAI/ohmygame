@@ -8,7 +8,7 @@ import { closeBrowser, launchBrowser, type PlayEngine, withTimeout } from "./bro
 import { record } from "./record.ts";
 
 export const STEP_HELP =
-  "Steps: `wait <ms>` or `wait <css selector>` (until it shows, up to 10 seconds), `press <key>`, `hold <key>[+<key>] <ms>`, `click <x> <y>` or `click <css selector>`, `type <text>`, `shot`. Keys are browser key names (Enter, Space, ArrowLeft, KeyA) or left, right, up, down, space, enter, esc.";
+  "Steps: `wait <ms>` or `wait <css selector>` (until it shows, up to 10 seconds), `press <key>`, `hold <key>[+<key>] <ms>`, `click <x> <y>` or `click <css selector>`, `type <text>`, `shot`; `wait <ms>` and `hold` steps get 60 seconds in all. Keys are browser key names (Enter, Space, ArrowLeft, KeyA) or left, right, up, down, space, enter, esc.";
 export const PLAYERS_HELP =
   "With --players N, each player is a separate browser (a separate guest): `2: click text=Join` is one player's step, a step without a number is every player's at the same time, and `type {{1:#code}}` types the text of #code on player 1's page (an invite code).";
 /** As many as OhMyGame's playtests had. */
@@ -47,7 +47,6 @@ export function parseSteps(steps: string[], players = 1): Step[] {
     const number = Number(value);
     if (!value || !Number.isFinite(number) || number < 0) return fail(step, "needs a time in milliseconds");
     waited += number;
-    if (waited > MAX_STEP_WAIT_MS) fail(step, `steps may wait ${MAX_STEP_WAIT_MS / 1000} seconds in all`);
     return number;
   };
   for (const step of steps) {
@@ -90,6 +89,8 @@ export function parseSteps(steps: string[], players = 1): Step[] {
     }
     if (player !== undefined) parsed[before]!.player = player;
   }
+  if (waited > MAX_STEP_WAIT_MS)
+    throw new EngineError("invalid_input", `The steps wait and hold ${waited / 1000} seconds in all; a playtest gets ${MAX_STEP_WAIT_MS / 1000}. Wait for what should show instead (\`wait <css selector>\`), or split it into playtests.`, { next: "omg play --help" });
   return parsed;
 }
 

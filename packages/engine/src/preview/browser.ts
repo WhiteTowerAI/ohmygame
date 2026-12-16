@@ -2,6 +2,7 @@
 // Chromium (default): OMG_BROWSER, then one Playwright already downloaded, then an installed one.
 // WebKit (opt-in via `omg play --engine webkit`): OMG_WEBKIT, then Playwright's downloaded WebKit.
 import { existsSync, readdirSync } from "node:fs";
+import { createRequire } from "node:module";
 import os from "node:os";
 import path from "node:path";
 import { chromium, webkit, type Browser, type BrowserContext } from "playwright-core";
@@ -12,9 +13,11 @@ export type PlayEngine = "chromium" | "webkit";
 
 /** What to do without one: most people have one of these, or can install it in a minute. */
 export const BROWSER_HELP = "Install Google Chrome (google.com/chrome) or Microsoft Edge (microsoft.com/edge), then try again.";
-/** How to get Playwright's WebKit once, only when someone asks for `--engine webkit`. */
-const WEBKIT_INSTALL = "npx playwright-core install webkit";
-const WEBKIT_HELP = `Install Playwright's WebKit once with \`${WEBKIT_INSTALL}\`, then try again.`;
+/**
+ * How to get Playwright's WebKit once, only when someone asks for `--engine webkit`: the build this engine's
+ * playwright-core drives, which an unversioned `npx playwright-core` (the latest) may not download.
+ */
+const WEBKIT_INSTALL = `npx playwright-core@${createRequire(import.meta.url)("playwright-core/package.json").version} install webkit`;
 
 function playwrightCache(): string {
   if (process.env.PLAYWRIGHT_BROWSERS_PATH) return process.env.PLAYWRIGHT_BROWSERS_PATH;
@@ -68,15 +71,20 @@ export function findBrowser(): { path: string; from: "OMG_BROWSER" | "playwright
   return app ? { path: app, from: "installed" } : undefined;
 }
 
-/** Path to Playwright's WebKit when installed (or OMG_WEBKIT), or undefined when absent. */
-export function findWebKit(): string | undefined {
-  if (process.env.OMG_WEBKIT) return process.env.OMG_WEBKIT;
+/** Where this engine's playwright-core wants its WebKit build, there or not. */
+function webkitBuild(): string | undefined {
   try {
-    const file = webkit.executablePath();
-    return file && existsSync(file) ? file : undefined;
+    return webkit.executablePath() || undefined;
   } catch {
     return undefined;
   }
+}
+
+/** Path to Playwright's WebKit when installed (or OMG_WEBKIT), or undefined when absent. */
+export function findWebKit(): string | undefined {
+  if (process.env.OMG_WEBKIT) return process.env.OMG_WEBKIT;
+  const file = webkitBuild();
+  return file && existsSync(file) ? file : undefined;
 }
 
 // The headless shell renders WebGL in software (SwiftShader) unless told otherwise: 2.6 fps
@@ -193,7 +201,11 @@ export async function launchBrowser(engine: PlayEngine = "chromium"): Promise<Br
   const proxy = playwrightProxy();
   if (engine === "webkit") {
     const executablePath = findWebKit();
-    if (!executablePath) throw new EngineError("unavailable", `Playwright's WebKit isn't installed for playtesting. ${WEBKIT_HELP}`, { next: WEBKIT_INSTALL });
+    if (!executablePath) {
+      const expected = webkitBuild();
+      // Another build there doesn't count: Playwright drives only the build it was made with.
+      throw new EngineError("unavailable", `Playwright's WebKit${expected ? ` (${path.basename(path.dirname(expected))})` : ""} isn't installed for playtesting${expected ? `: there is no ${expected}` : ""}. Install it once with \`${WEBKIT_INSTALL}\`, then try again.`, { next: WEBKIT_INSTALL });
+    }
     if (!existsSync(executablePath))
       throw new EngineError("unavailable", `OMG_WEBKIT is ${executablePath}, which isn't there.`, { next: "Point OMG_WEBKIT at Playwright's WebKit, or unset it." });
     return webkit.launch({ executablePath, headless: true, ...(proxy ? { proxy } : {}) }).catch(couldNotStart(executablePath, WEBKIT_INSTALL));
