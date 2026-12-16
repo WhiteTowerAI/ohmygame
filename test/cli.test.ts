@@ -2408,6 +2408,8 @@ describe("generating", () => {
     expect(withCodex("project", "models", "image", "off")).toMatchObject({ code: 0, stdout: expect.stringMatching(/^image: off$/m) });
     expect(withCodex("models", "image").stdout).toContain("image: (off for this project)");
     expect(withCodex("gen", "image", "a ship")).toMatchObject({ code: 3, stderr: expect.stringContaining("Image generation is turned off") });
+    const fromChat = run({ home: genHome, cwd: game, env: { OMG_CHAT: "abc123" } }, ["gen", "image", "a ship", "--model", "missing/model"]);
+    expect(fromChat.stderr).toMatch(/No image model missing\/model.*\[job [a-f0-9-]{36}\]/);
     expect(withCodex("gen", "image", "a ship", "--model", "codex/codex-image").code).toBe(0);
     expect(withCodex("project", "models", "image", "--clear").code).toBe(0);
 

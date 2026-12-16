@@ -254,7 +254,7 @@ describe("omg gen on the account: the relay's pictures", () => {
     }
     // The monthly subscription quota runs out: it says so, and where to manage the plan.
     cloud.relay.broke = true;
-    await expect(inGame.run("gen_image", { prompt: "a ship" }, { yes: true })).rejects.toMatchObject({ body: { code: "failed", message: "Your OhMyGame subscription quota has run out. Manage your plan at https://account.ohmygame.ai/billing.", next: "https://account.ohmygame.ai/billing" } });
+    await expect(inGame.run("gen_image", { prompt: "a ship" }, { yes: true })).rejects.toMatchObject({ body: { code: "failed", provider: { model: "gpt-image-1", httpStatus: 403, code: "insufficient_user_quota" }, message: "Your OhMyGame subscription quota has run out. Manage your plan at https://account.ohmygame.ai/billing.", next: "https://account.ohmygame.ai/billing" } });
 
     // Signed out: it goes.
     await client().run("account_logout", {});

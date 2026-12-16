@@ -384,7 +384,7 @@ fn answer(reply: Reply, risk: &str, state: &State) -> Value {
                 json!({ "content": [{ "type": "text", "text": format!("Preview only, nothing was done: {text}\nShow this to the person; call again with yes: true to do it.") }] })
             } else {
                 let error = &body["error"];
-                let mut message = error["message"].as_str().unwrap_or("Failed").to_owned();
+                let mut message = crate::output::error_message(error);
                 for issue in error["issues"].as_array().into_iter().flatten() {
                     message.push_str(&format!("\n  {} {}", issue["path"].as_str().unwrap_or("/"), issue["message"].as_str().unwrap_or("")));
                 }

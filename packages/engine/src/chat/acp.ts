@@ -12,7 +12,7 @@ import { fileURLToPath } from "node:url";
 import type { ChatAnswer, ChatCommand, ChatModel, ChatPermissionMode, ChatQuestion, ChatQuestionAnswers, ChatStep, ChatUsage } from "@omg/protocol";
 import type { AgentSpec } from "../plugins/manifest.ts";
 import { readSkill, stageSkills } from "../skills/library.ts";
-import { type AgentDriver, AgentProcess, type DriverSink, type StartOptions, type UserMessage, attachedNote, effortsOf, findProgram, imageType, isFound, isSlashControlCommand, programVersion, todoList, withInstructions } from "./driver.ts";
+import { type AgentDriver, AgentProcess, type DriverSink, mcpStep, shellStep, type StartOptions, type UserMessage, attachedNote, effortsOf, findProgram, imageType, isFound, isSlashControlCommand, programVersion, todoList, withInstructions } from "./driver.ts";
 import { commandPermissionKey, isOhMyGameMcpTool, mcpPermissionKey, parseMcpTool, pathPermissionKey } from "./permissions.ts";
 import { relativePath } from "../core/relative.ts";
 
@@ -91,6 +91,7 @@ interface ToolDetails {
   path?: string;
   query?: string;
   url?: string;
+  rawInput?: Message;
 }
 
 class AcpSession {
@@ -639,6 +640,7 @@ function mergeTool(known: ToolDetails | undefined, call: Message): ToolDetails {
     path: locationPath ?? nonEmpty(inputString(call.rawInput, ["path", "file_path", "filePath", "TargetFile", "AbsolutePath"])) ?? known?.path,
     query: oneLine(inputString(call.rawInput, ["pattern", "query", "Query"])) ?? known?.query,
     url: nonEmpty(inputString(call.rawInput, ["url", "Url", "uri"])) ?? known?.url,
+    rawInput: (call.rawInput && typeof call.rawInput === "object" && !Array.isArray(call.rawInput) ? (call.rawInput as Message) : undefined) ?? known?.rawInput,
   };
 }
 
@@ -660,7 +662,7 @@ function describe(call: ToolDetails, cwd: string, ohmygameTools?: ReadonlySet<st
   const mcpName = typeof call.name === "string" && /ohmygame/.test(call.name);
   if (mcpTitle || mcpName) {
     const source = mcpTitle ? title : call.name!;
-    return { title, step: { action: "mcp", server: "ohmygame", name: source.replace(/^.*?ohmygame(?:__|_|\.|\/|:)/, "").split(/[\s(]/)[0] } };
+    return { title, step: mcpStep("ohmygame", source.replace(/^.*?ohmygame(?:__|_|\.|\/|:)/, "").split(/[\s(]/)[0]!, call.rawInput) };
   }
   if (!call.command) {
     const parsed = parseMcpTool(suppliedTitle, call.name);
@@ -669,18 +671,17 @@ function describe(call: ToolDetails, cwd: string, ohmygameTools?: ReadonlySet<st
         parsed.server?.toLowerCase() === "ohmygame" || isOhMyGameMcpTool(suppliedTitle, call.name, call.command, ohmygameTools)
           ? "ohmygame"
           : parsed.server;
-      return { title, step: { action: "mcp", ...(server ? { server } : {}), name: parsed.tool } };
+      return { title, step: server ? mcpStep(server, parsed.tool, call.rawInput) : { action: "mcp", name: parsed.tool } };
     }
   }
   const action: ChatStep["action"] = ({ read: "read", edit: "edit", delete: "edit", move: "edit", search: "search", execute: "command", fetch: "web_fetch", think: "other" } as Record<string, ChatStep["action"]>)[String(call.kind)] ?? "other";
+  if (action === "command") return { title, step: shellStep(call.command ?? suppliedTitle ?? "") };
   const target =
-    action === "command"
-      ? (call.command ?? oneLine(suppliedTitle))
-      : action === "search"
-        ? (call.query ?? where)
-        : action === "web_fetch"
-          ? (call.url ?? where)
-          : where;
+    action === "search"
+      ? (call.query ?? where)
+      : action === "web_fetch"
+        ? (call.url ?? where)
+        : where;
   const name = action === "other" ? (nonEmpty(call.name) ?? suppliedTitle) : undefined;
   return { title, step: { action, ...(name ? { name } : {}), ...(target ? { target } : {}) } };
 }

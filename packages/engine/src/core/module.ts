@@ -1,3 +1,4 @@
+import type { Jobs } from "./jobs.ts";
 import type { EntryCatalog } from "./catalog.ts";
 import type { CallResult, EngineEvent, EntryDescriptor, EventType } from "@omg/protocol";
 import type { Config } from "./config.ts";
@@ -53,6 +54,7 @@ export interface ModuleContext {
   files(name: string, handler: RouteHandler): void;
   /** Answers paid and public calls made from a chat (the chat module). */
   askInChat(handler: AskInChat): void;
+  chatJob: Jobs["forChat"];
   /** Receives files produced by jobs started from a chat as soon as each job completes (the chat module). */
   onChatFiles(handler: (chat: string, cwd: string | undefined, files: string[]) => void): void;
   /** Keeps the rules for calls from plugin pages (the plugins module). */

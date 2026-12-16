@@ -104,7 +104,13 @@ function imageEntry(gateway: Gateway, models: string[]): Entry {
         response = await gateway.relay("/images/generations", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ model, prompt: input.prompt, n: 1, ...(size ? { size } : {}) }) }, signal);
       }
       const answer = (await response.json().catch(() => undefined)) as { data?: { b64_json?: unknown; url?: unknown }[]; error?: unknown } | undefined;
-      if (!response.ok) throw relayError(response.status, answer, gateway.accountUrl(), response.headers.get("retry-after"));
+      if (!response.ok) {
+        const error = relayError(response.status, answer, gateway.accountUrl(), response.headers.get("retry-after"));
+        const cause = answer?.error as { code?: unknown; type?: unknown } | undefined;
+        const identifier = (value: unknown) => typeof value === "string" && /^[a-zA-Z0-9_.:-]{1,128}$/.test(value) ? value : undefined;
+        error.provider = { model, httpStatus: response.status, code: identifier(cause?.code), type: identifier(cause?.type), requestId: identifier(response.headers.get("x-request-id")) };
+        throw error;
+      }
       const bytes = await pictureFrom(answer ?? {}, signal);
       const type = pictureType(bytes);
       if (!type) throw new EngineError("failed", "OhMyGame's relay sent something that isn't a PNG, JPEG or WebP picture.");

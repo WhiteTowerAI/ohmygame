@@ -11,6 +11,7 @@ import { useCopied } from "../clipboard.ts";
 import { ChangeCounts, DiffHunks, type FileDiff } from "../diff-view.tsx";
 import { language, t } from "../i18n.ts";
 import { ArrowLeft, ArrowLeftRight, ArrowRight, Box, ChatSquare, Check, ChevronRight, ClipboardList, Copy, DangerCircle, ExternalLink, FilePlus, FileText, Film, Folder, GitBranch, type IconComponent, InfoCircle, Layers3, Pause, Skill as SkillMark, MousePointer2, Pencil, Play, RefreshCw, Spinner, Terminal, Trash2, X } from "../icons.ts";
+import { foldGenerationWaits } from "./generation-steps.ts";
 import { coalesceSteps, stepLine, type StepParts, stepsSummary, type Tool, words } from "./steps.ts";
 import { Markdown } from "../markdown.tsx";
 import { ModelStill, viewable } from "./model-view.tsx";
@@ -884,7 +885,8 @@ function StepLabel({ label, parts, count = 1, active = false }: { label: string;
 }
 
 /** Tool calls in a row, folded into one stable line (morphing smoothly with "Thinking" while live) so expanded turns stay scannable. */
-function Steps({ steps, live = false, latest = false, thinking = false, root, onOpenFile, onOpenMedia }: { steps: Tool[]; live?: boolean; latest?: boolean; thinking?: boolean; root: string; onOpenFile?: (file: string) => void; onOpenMedia?: (file: string) => void }) {
+function Steps({ steps: rawSteps, live = false, latest = false, thinking = false, root, onOpenFile, onOpenMedia }: { steps: Tool[]; live?: boolean; latest?: boolean; thinking?: boolean; root: string; onOpenFile?: (file: string) => void; onOpenMedia?: (file: string) => void }) {
+  const steps = foldGenerationWaits(rawSteps);
   const merged = coalesceSteps(steps);
   const running = steps.findLast((step) => step.status === "running");
   // On the active frontier: show the running step, or briefly keep the just-finished step visible so fast tools don't
@@ -893,7 +895,7 @@ function Steps({ steps, live = false, latest = false, thinking = false, root, on
   const showThinking = !running && thinking;
   const label = showThinking ? t("chat.thinking") : shown?.label ?? stepsSummary(steps);
   const Icon = shown?.icon ?? stepLine(steps.at(-1)!).icon;
-  const made = [...new Set(steps.flatMap((step) => step.files ?? []))];
+  const made = [...new Set(rawSteps.flatMap((step) => step.files ?? []))];
   const rows = merged.map(({ step, count }) => {
     const { icon: StepIcon, label: line, parts } = stepLine(step);
     const opens = stepDetails(step, onOpenFile);
@@ -972,9 +974,17 @@ function stepDetails(step: Tool, onOpenFile?: (file: string) => void): ReactNode
         {server} · {name}
       </span>
     ) : null;
-  if (!head && !step.detail) return null;
-  const copyable = action === "command" ? [target, step.detail].filter(Boolean).join("\n") : step.detail;
-  return <ToolDetailsDrawer action={action} head={head} detail={step.detail} copyable={copyable} />;
+  const provider = step.generation?.error?.provider;
+  const detail = provider ? [
+    t("steps.generationModel", { model: provider.model }),
+    step.detail,
+    provider.code,
+    provider.type,
+    provider.requestId && t("steps.generationRequest", { id: provider.requestId }),
+  ].filter(Boolean).join("\n") : step.detail;
+  if (!head && !detail) return null;
+  const copyable = action === "command" ? [target, detail].filter(Boolean).join("\n") : detail;
+  return <ToolDetailsDrawer action={action} head={head} detail={detail} copyable={copyable} />;
 }
 
 function ToolDetailsDrawer({ action, head, detail, copyable }: { action?: string; head: ReactNode; detail?: string; copyable?: string }) {

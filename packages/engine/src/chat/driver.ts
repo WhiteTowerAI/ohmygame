@@ -145,6 +145,25 @@ export interface StartOptions {
   plugins?: string;
 }
 
+/** A wait folded into generation details must not hide other commands in the same shell. */
+export function shellStep(command: string): ChatStep {
+  const line = command.replace(/\\\n/g, " ").replace(/\s+/g, " ").trim();
+  const step: ChatStep = { action: "command", ...(line ? { target: line.slice(0, 300) } : {}) };
+  const ids = /^omg job wait ((?:[a-f0-9-]{36} )*[a-f0-9-]{36})(?: 2>&1)?(?: \| tail (?:-n |-)\d+)?$/.exec(line);
+  if (ids) step.waitForJobs = ids[1]!.split(" ");
+  return step;
+}
+
+/** Keep only job ids from a wait, never arbitrary MCP arguments. */
+export function mcpStep(server: string, name: string, args?: Message): ChatStep {
+  const step: ChatStep = { action: "mcp", server, name };
+  if (server === "ohmygame" && name === "job_wait") {
+    const ids = args?.job_ids ?? [args?.job_id];
+    if (Array.isArray(ids) && ids.length && ids.every((id) => typeof id === "string" && /^[a-f0-9-]{36}$/.test(id))) step.waitForJobs = ids;
+  }
+  return step;
+}
+
 /** OhMyGame's instructions (with installed plugins, if any) and the person's own after them, as the agent gets them. */
 export function withInstructions(base: string, start: Pick<StartOptions, "instructions" | "plugins">): string {
   const engine = start.plugins?.trim() ? `${base}\n\n${start.plugins.trim()}` : base;

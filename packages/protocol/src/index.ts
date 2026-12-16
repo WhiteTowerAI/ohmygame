@@ -106,6 +106,10 @@ export interface ErrorBody {
   retryable: boolean;
   /** Every problem with the input, found in one pass. */
   issues?: InputIssue[];
+  /** Correlates an immediate generation error with its job in the originating chat. */
+  jobId?: string;
+  /** Bounded diagnostics for a failed model request. Never includes headers or raw response bodies. */
+  provider?: { model: string; httpStatus: number; code?: string; type?: string; requestId?: string };
 }
 
 export type JobStatus = "running" | "succeeded" | "failed" | "cancelled";
@@ -366,6 +370,8 @@ export type ChatQuestionAnswers = Record<string, string[]>;
  * engine's entries when `server` is "ohmygame"). other: the tool's `name`.
  */
 export interface ChatStep {
+  /** Only for a standalone CLI or MCP wait, so a viewer may fold it into the referenced steps. */
+  waitForJobs?: string[];
   action: "command" | "read" | "edit" | "write" | "list" | "search" | "web_search" | "web_fetch" | "todo" | "helper" | "mcp" | "other";
   target?: string;
   server?: string;
@@ -389,8 +395,9 @@ export type ChatItem = { id: string; at: string } & (
   /**
    * A step the agent took. `detail`: what it returned, shortened. `files`: the project's pictures, models, sounds and
    * videos it named once done (what an entry made, a picture the agent read), project-relative, at most 8.
+   * `generation`: the matched job whose lifecycle determines this step's status, even after the shell returns.
    */
-  | { kind: "tool"; title: string; detail?: string; status: "running" | "done" | "failed"; step?: ChatStep; files?: string[] }
+  | { kind: "tool"; title: string; detail?: string; status: "running" | "done" | "failed"; step?: ChatStep; files?: string[]; generation?: { jobId: string; entry: string; error?: Pick<ErrorBody, "code" | "provider"> } }
   /** The agent, or an entry it called, needs a yes; answer with `chat_answer`. `always` offers "always allow". */
   | { kind: "confirm"; title: string; detail?: string; always: boolean; answer?: ChatAnswer; step?: ChatStep }
   /**

@@ -9,7 +9,7 @@ import { readdirSync, readFileSync, realpathSync, rmSync, statSync } from "node:
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import type { ChatAnswer, ChatChangedEvent, ChatQuestion, ChatQuestionAnswers, ChatCommand, ChatItem, ChatItemEvent, ChatModel, ChatPermissionMode, ChatQueued, ChatQueueEvent, ChatStatus, ChatStatusEvent, ChatStep, ChatSummary, ChatDeltaEvent, ChatFinishedEvent, ProjectChangedEvent } from "@omg/protocol";
+import type { ChatAnswer, ChatChangedEvent, ChatQuestion, ChatQuestionAnswers, ChatCommand, ChatItem, ChatItemEvent, ChatModel, ChatPermissionMode, ChatQueued, ChatQueueEvent, ChatStatus, ChatStatusEvent, ChatStep, ChatSummary, ChatDeltaEvent, ChatFinishedEvent, JobState, ProjectChangedEvent } from "@omg/protocol";
 import { EngineError, fileProblem } from "../core/errors.ts";
 import { inheritedPath, refreshUserPath } from "../core/process.ts";
 import type { ModuleContext } from "../core/module.ts";
@@ -206,12 +206,14 @@ export class Chat {
   }
 }
 
+type ChatContext = Pick<ModuleContext, "home" | "publish" | "activity" | "log" | "config" | "catalog" | "chatJob"> & Partial<Pick<ModuleContext, "subscribe">>;
+
 export class Chats {
   readonly #builtIn: Record<string, AgentDriver>;
   readonly #more: ((home: string) => Record<string, AgentDriver>) | undefined;
   readonly #idleMs: number;
   readonly #stopForceMs: number;
-  readonly #context: Pick<ModuleContext, "home" | "publish" | "activity" | "log" | "config" | "catalog"> & Partial<Pick<ModuleContext, "subscribe">>;
+  readonly #context: ChatContext;
   readonly #chats = new Map<string, Chat>();
   readonly #models = new Map<string, { at: number; models: Promise<ChatModel[]> }>();
   readonly #commands = new Map<string, { at: number; commands: Promise<ChatCommand[]> }>();
@@ -226,7 +228,7 @@ export class Chats {
   readonly #clearing = new Map<string, Promise<unknown>>();
   #lastPlugins: string | undefined;
 
-  constructor(options: ChatOptions, context: Pick<ModuleContext, "home" | "publish" | "activity" | "log" | "config" | "catalog"> & Partial<Pick<ModuleContext, "subscribe">>) {
+  constructor(options: ChatOptions, context: ChatContext) {
     this.#builtIn = options.drivers;
     this.#more = options.more;
     this.#idleMs = options.idleMs ?? IDLE_MS;
@@ -433,6 +435,14 @@ export class Chats {
     const chat = new Chat(project, stored.meta, stored.items, stored.updatedAt, stored.turns);
     const idKey = key(project, id);
     this.#chats.set(idKey, chat);
+    // Jobs do not survive engine restarts. Never present an interrupted generation as a success.
+    for (const item of chat.items.values()) {
+      if (item.kind === "tool" && item.generation && item.status === "running") {
+        const job = this.#generationJob(chat, item.generation);
+        if (job) this.#save(chat, this.#trackGeneration(chat, item, job));
+        else this.#save(chat, { ...item, status: "failed", detail: "Generation interrupted. The job is no longer available." });
+      }
+    }
     this.#evictIdleChats(idKey);
     return chat;
   }
@@ -1420,16 +1430,12 @@ export class Chats {
   noteGeneratedFiles(chat: Chat, rawFiles: readonly string[]): void {
     const turn = chat.turn;
     if (!turn || !rawFiles.length) return;
-    const roots = projectRoots(chat.project);
-    const valid = uniqueLimited(
-      rawFiles.map((raw) => resolveMediaFile(chat.project, roots, raw)).filter((file): file is string => Boolean(file)),
-      MAX_STEP_MEDIA,
-    );
+    const valid = mediaFiles(chat.project, rawFiles);
     if (!valid.length) return;
     let target: ToolChatItem | undefined;
     let lastTool: ToolChatItem | undefined;
     for (const item of turn.items.values()) {
-      if (item.kind !== "tool") continue;
+      if (item.kind !== "tool" || item.generation) continue;
       lastTool = item;
       if (item.status === "running") target = item;
     }
@@ -1659,13 +1665,15 @@ export class Chats {
           const started = chat.turn?.toolStarted.get(id);
           if (status !== "running") chat.turn?.toolStarted.delete(id);
           const existing = chat.items.get(id);
-          const prevFiles = existing?.kind === "tool" ? (existing.files ?? []) : [];
-          const pending = chat.turn?.pendingFiles.length ? chat.turn.pendingFiles.splice(0) : [];
-          const hadVanished = status === "done" ? this.#hasVanishedTurnMedia(chat) : false;
-          const produced = status === "done" ? producedMediaFiles(chat.project, step, detail, chat.turn?.startedAt, started, hadVanished) : [];
+          const receipt = status !== "running" && detail && generationReceipt(step, detail);
+          const job = receipt && this.#generationJob(chat, receipt);
+          const prevFiles = !job && existing?.kind === "tool" ? (existing.files ?? []) : [];
+          const pending = !job && chat.turn?.pendingFiles.length ? chat.turn.pendingFiles.splice(0) : [];
+          const produced = !job && status === "done" ? producedMediaFiles(chat.project, step, detail, chat.turn?.startedAt, started, this.#hasVanishedTurnMedia(chat)) : [];
           const merged = uniqueLimited([...prevFiles, ...pending, ...produced], MAX_STEP_MEDIA);
           const rawChanged: ToolChatItem = { id, at: existing?.at ?? now(), kind: "tool", title, status, ...(detail ? { detail: shortened(detail) } : {}), ...(step ? { step } : {}), ...(merged.length ? { files: merged } : {}) };
-          const changed = this.#reconcileTurnMedia(chat, rawChanged) ?? rawChanged;
+          const tool = job ? this.#trackGeneration(chat, rawChanged, job) : rawChanged;
+          const changed = this.#reconcileTurnMedia(chat, tool) ?? tool;
           this.#save(chat, changed);
           chat.turn?.progress(title);
         },
@@ -1786,11 +1794,35 @@ export class Chats {
     this.#evictIdleChats(key(chat.project, chat.meta.id));
   }
 
-  /** Marks any in-flight tool steps finished when a turn ends, stops, or crashes so no step shimmers forever. */
+  #generationJob(chat: Chat, receipt: { jobId: string; entry: string }) {
+    const job = this.#context.chatJob(chat.meta.id, receipt.jobId);
+    if (!job || job.state.entry !== receipt.entry || !job.state.cwd || path.isAbsolute(shownPath(chat.project, job.state.cwd))) return;
+    job.generation.linked = true;
+    return job;
+  }
+
+  /** Shell success can mean only that a job was queued, or that the last program in a pipe exited cleanly. */
+  #trackGeneration(chat: Chat, item: ToolChatItem, job: { state: JobState; settled: Promise<void> }): ToolChatItem {
+    const { state, settled } = job;
+    const generation = { jobId: state.id, entry: state.entry };
+    if (state.status === "running") {
+      void settled.then(() => {
+        if (chat.closing || this.#chats.get(key(chat.project, chat.meta.id)) !== chat) return;
+        const current = chat.items.get(item.id);
+        if (current?.kind !== "tool" || current.status !== "running" || current.generation?.jobId !== state.id) return;
+        const finished = generationResult(chat.project, current, state);
+        this.#save(chat, chat.turn?.items.has(item.id) ? this.#reconcileTurnMedia(chat, finished) ?? finished : finished);
+      });
+      return { ...item, generation, status: "running" };
+    }
+    return generationResult(chat.project, item, state);
+  }
+
+  /** Agent tools end with the turn. A generation with a job id settles independently. */
   #finishRunningTools(chat: Chat, status: "done" | "failed"): void {
     const scope = chat.turn ? [...chat.turn.items.values()] : [...chat.items.values()];
     for (const item of scope) {
-      if (item.kind === "tool" && item.status === "running") {
+      if (item.kind === "tool" && item.status === "running" && !item.generation) {
         this.#save(chat, { ...item, status });
       }
     }
@@ -1818,9 +1850,13 @@ export class Chats {
   }
 
   #remember(chat: Chat, item: ChatItem): ChatItem {
+    // Late job updates must not appear as new activity in the next turn.
+    const late = item.kind === "tool" && item.generation && chat.items.has(item.id) && !chat.turn?.items.has(item.id);
     chat.items.set(item.id, item);
-    chat.turn?.items.set(item.id, item);
-    chat.updatedAt = item.at;
+    if (!late) {
+      chat.turn?.items.set(item.id, item);
+      chat.updatedAt = item.at;
+    }
     this.#context.activity();
     return item;
   }
@@ -1932,6 +1968,11 @@ function projectRoots(project: string): string[] {
   }
 }
 
+function mediaFiles(project: string, files: readonly string[]): string[] {
+  const roots = projectRoots(project);
+  return uniqueLimited(files.map((raw) => resolveMediaFile(project, roots, raw)).filter((file): file is string => Boolean(file)), MAX_STEP_MEDIA);
+}
+
 /** Validates a candidate path as an existing non-empty project media file (excluding ephemeral internal folders). */
 function resolveMediaFile(project: string, roots: readonly string[], named: string, since?: number): string | undefined {
   if (!MEDIA.test(named)) return undefined;
@@ -1945,6 +1986,26 @@ function resolveMediaFile(project: string, roots: readonly string[], named: stri
   const st = statSync(full, { throwIfNoEntry: false });
   if (!st?.isFile() || st.size === 0 || (since !== undefined && st.mtimeMs < since)) return undefined;
   return normalized;
+}
+
+/** Store the job outcome once, with the message in the regular tool detail. */
+function generationResult(project: string, item: ToolChatItem, state: JobState): ToolChatItem {
+  const generation = { jobId: state.id, entry: state.entry };
+  if (state.status === "succeeded" && state.result) {
+    const files = mediaFiles(project, state.result.files ?? []);
+    return withFiles({ ...item, generation, status: "done", detail: shortened(state.result.text) }, files);
+  }
+  const error = { code: state.error?.code ?? ("cancelled" as const), provider: state.error?.provider };
+  return withFiles({ ...item, generation: { ...generation, error }, status: "failed", detail: shortened(state.error?.message ?? "Generation cancelled.") }, []);
+}
+
+/** Only use the job id for correlation. The job itself, never the agent's output, supplies its status and error. */
+function generationReceipt(step: ChatStep | undefined, detail: string) {
+  const media = step?.action === "command" && /^omg\s+gen\s+(\w+)\b/.exec(step.target ?? "")?.[1];
+  const entry = media ? `gen_${media}` : step?.action === "mcp" && step.server === "ohmygame" ? step.name : undefined;
+  if (!entry?.startsWith("gen_")) return;
+  const ids = new Set(Array.from(detail.matchAll(/(?:\[job |[Rr]unning as job |omg job wait |"jobId":"|"job_id":")([\da-f-]{36})\b/g), (match) => match[1]!));
+  if (ids.size === 1) return { entry, jobId: [...ids][0]! };
 }
 
 /** Whether a step collects output from async jobs started earlier in the same turn (e.g. `omg gen image --wait 0` + `omg job wait`). */
