@@ -241,7 +241,7 @@ async function makeProject(choice: StartChoice, projects: Project[]): Promise<{ 
   const made = (await engine.run("project_new", input)).data as { root: string };
   await refreshProjects();
   const base = projectPath({ name: pathName(made.root) });
-  return { root: made.root, path: "template" in choice ? base : `${base}?kind=${choice.kind}` };
+  return { root: made.root, path: `${base}?kind=${"template" in choice ? "general" : choice.kind}` };
 }
 
 /** Makes a new game project from a named template (e.g. a plugin's template) and opens it. */
