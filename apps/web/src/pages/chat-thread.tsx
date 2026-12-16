@@ -974,7 +974,6 @@ function stepDetails(step: Tool, onOpenFile?: (file: string) => void): ReactNode
         {server} · {name}
       </span>
     ) : null;
-  if (!head && !step.detail) return null;
   const provider = step.generation?.error?.provider;
   const detail = provider ? [
     t("steps.generationModel", { model: provider.model }),
@@ -983,6 +982,7 @@ function stepDetails(step: Tool, onOpenFile?: (file: string) => void): ReactNode
     provider.type,
     provider.requestId && t("steps.generationRequest", { id: provider.requestId }),
   ].filter(Boolean).join("\n") : step.detail;
+  if (!head && !detail) return null;
   const copyable = action === "command" ? [target, detail].filter(Boolean).join("\n") : detail;
   return <ToolDetailsDrawer action={action} head={head} detail={detail} copyable={copyable} />;
 }

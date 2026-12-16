@@ -149,7 +149,7 @@ export interface StartOptions {
 export function shellStep(command: string): ChatStep {
   const line = command.replace(/\\\n/g, " ").replace(/\s+/g, " ").trim();
   const step: ChatStep = { action: "command", ...(line ? { target: line.slice(0, 300) } : {}) };
-  const ids = /^omg job wait ((?:[a-f0-9-]{36} )*[a-f0-9-]{36})(?: 2>&1)?(?: \| tail -\d+)?$/.exec(line);
+  const ids = /^omg job wait ((?:[a-f0-9-]{36} )*[a-f0-9-]{36})(?: 2>&1)?(?: \| tail (?:-n |-)\d+)?$/.exec(line);
   if (ids) step.waitForJobs = ids[1]!.split(" ");
   return step;
 }

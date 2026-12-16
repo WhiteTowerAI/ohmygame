@@ -1270,11 +1270,19 @@ describe("chats", () => {
       sinkRef!.tool(kind, kind, "done", detail, { action: "command", target: `omg gen image ${kind} 2>&1 | tail -3` });
       return job?.id;
     };
+    // Concurrent non-linked media must not leak onto a failed generation step.
+    await fetch(`${engine.url}/v1/call/test_draw`, {
+      method: "POST",
+      headers: { authorization: `Bearer ${engine.token}`, "content-type": "application/json", [CWD_HEADER]: encodeURIComponent(project), [CHAT_HEADER]: chat },
+      body: JSON.stringify({ file: "assets/other.png" }),
+    });
     await generate("immediate");
     const success = await generate("success");
     const failed = await generate("async");
     const generations = async () => ((await client.run("chat_show", { chat })).data as Turn).items.filter((item) => item.kind === "tool" && item.generation);
-    expect((await generations()).map((item) => item.kind === "tool" && item.status)).toEqual(["failed", "running", "running"]);
+    const genList = await generations();
+    expect(genList.map((item) => item.kind === "tool" && item.status)).toEqual(["failed", "running", "running"]);
+    expect(genList[0]?.kind === "tool" ? genList[0].files : undefined).toBeUndefined();
     sinkRef!.ended({});
     await second;
     const third = client.run("chat_send", { chat, text: "continue" });

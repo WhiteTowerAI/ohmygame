@@ -515,8 +515,11 @@ test("generation steps fold only waits for known jobs and keep the error and com
   const command = `omg job wait ${id} 2>&1 | tail -3`;
   expect(foldGenerationWaits([tool, wait(command)])).toEqual([{ ...tool, detail: `openai_error\n$ ${command}` }]);
   const second: Tool = { ...tool, id: "3", generation: { jobId: other, entry: "gen_image" } };
-  const batch: Tool = { ...wait(""), step: mcpStep("ohmygame", "job_wait", { job_ids: [id, other] }) };
-  expect(foldGenerationWaits([tool, second, batch]).map((item) => item.id)).toEqual(["1", "3"]);
+  const batch: Tool = { ...wait(""), detail: "mixed batch output", step: mcpStep("ohmygame", "job_wait", { job_ids: [id, other] }) };
+  const foldedBatch = foldGenerationWaits([tool, second, batch]);
+  expect(foldedBatch.map((item) => item.id)).toEqual(["1", "3"]);
+  expect(foldedBatch[0]!.detail).toBe(`openai_error\njob_wait ${id} ${other}`);
+  expect(shellStep(`omg job wait ${id} | tail -n 3`).waitForJobs).toEqual([id]);
   for (const target of [`${command}; ls`, `omg job wait ${id} ${other}`, "omg job wait unknown"]) {
     const tools = [tool, wait(target)];
     expect(foldGenerationWaits(tools)).toEqual(tools);

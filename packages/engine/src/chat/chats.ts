@@ -1665,10 +1665,10 @@ export class Chats {
           const started = chat.turn?.toolStarted.get(id);
           if (status !== "running") chat.turn?.toolStarted.delete(id);
           const existing = chat.items.get(id);
-          const prevFiles = existing?.kind === "tool" ? (existing.files ?? []) : [];
-          const pending = chat.turn?.pendingFiles.length ? chat.turn.pendingFiles.splice(0) : [];
           const receipt = status !== "running" && detail && generationReceipt(step, detail);
           const job = receipt && this.#generationJob(chat, receipt);
+          const prevFiles = !job && existing?.kind === "tool" ? (existing.files ?? []) : [];
+          const pending = !job && chat.turn?.pendingFiles.length ? chat.turn.pendingFiles.splice(0) : [];
           const produced = !job && status === "done" ? producedMediaFiles(chat.project, step, detail, chat.turn?.startedAt, started, this.#hasVanishedTurnMedia(chat)) : [];
           const merged = uniqueLimited([...prevFiles, ...pending, ...produced], MAX_STEP_MEDIA);
           const rawChanged: ToolChatItem = { id, at: existing?.at ?? now(), kind: "tool", title, status, ...(detail ? { detail: shortened(detail) } : {}), ...(step ? { step } : {}), ...(merged.length ? { files: merged } : {}) };
@@ -1996,7 +1996,7 @@ function generationResult(project: string, item: ToolChatItem, state: JobState):
     return withFiles({ ...item, generation, status: "done", detail: shortened(state.result.text) }, files);
   }
   const error = { code: state.error?.code ?? ("cancelled" as const), provider: state.error?.provider };
-  return { ...item, generation: { ...generation, error }, status: "failed", detail: shortened(state.error?.message ?? "Generation cancelled.") };
+  return withFiles({ ...item, generation: { ...generation, error }, status: "failed", detail: shortened(state.error?.message ?? "Generation cancelled.") }, []);
 }
 
 /** Only use the job id for correlation. The job itself, never the agent's output, supplies its status and error. */

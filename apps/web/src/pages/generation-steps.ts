@@ -18,7 +18,8 @@ export function foldGenerationWaits(steps: Tool[]): Tool[] {
     for (const id of ids) {
       const index = jobs.get(id)!;
       const source = out[index]!;
-      const detail = [source.detail, step?.target ? `$ ${step.target}` : `job_wait ${ids.join(" ")}`, tool.detail].filter(Boolean).join("\n");
+      // Only attach wait output for a single-job wait so a batch wait doesn't duplicate mixed output onto every step.
+      const detail = [source.detail, step?.target ? `$ ${step.target}` : `job_wait ${ids.join(" ")}`, ids.length === 1 ? tool.detail : undefined].filter(Boolean).join("\n");
       out[index] = { ...source, detail };
     }
   }
