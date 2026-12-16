@@ -4,7 +4,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync,
 import { request as httpRequest } from "node:http";
 import os from "node:os";
 import path from "node:path";
-import { afterEach, beforeEach, describe, expect, test } from "vitest";
+import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { EngineCallError, EngineClient } from "../packages/client/src/index.ts";
 import { chatModule, pluginsModule, previewModule, projectModule, providersModule, searchModule, startEngine, type RunningEngine } from "../packages/engine/src/index.ts";
 import { Devices, formatHost, Lan } from "../packages/engine/src/lan/module.ts";
@@ -100,8 +100,8 @@ describe("pairing", () => {
     const { url, code } = data as { url: string; code: string };
     const lan = new URL(url).origin;
     for (let attempt = 0; attempt < 5; attempt++) await send(`${lan}/v1/pair`, { method: "POST", headers: { "x-omg-web": "1" }, body: JSON.stringify({ code: "2222-2222" }) });
-    // Dropping the last open code with 0 paired devices stops the LAN listener.
-    await new Promise((resolve) => setTimeout(resolve, 50));
+    // Dropping the last open code with 0 paired devices stops the LAN listener (once the devices are written: a while on Windows).
+    await vi.waitFor(() => expect(send(`${lan}/v1/pair`, { method: "POST", headers: { "x-omg-web": "1" }, body: JSON.stringify({ code: "2222-2222" }) })).rejects.toThrow(/ECONNREFUSED/));
     await expect(send(`${lan}/v1/pair`, { method: "POST", headers: { "x-omg-web": "1" }, body: JSON.stringify({ code }) })).rejects.toThrow(/ECONNREFUSED/);
   });
 
@@ -238,8 +238,7 @@ describe("pairing", () => {
       lan.codes.create();
       lan.reconcileIdle();
       expect(lan.listening).toBe(true);
-      await new Promise((resolve) => setTimeout(resolve, 100));
-      expect(lan.listening).toBe(false);
+      await vi.waitFor(() => expect(lan.listening).toBe(false));
 
       // Re-start and switch address (simulating Wi-Fi change): start() rebinds instead of returning stale IP.
       await lan.start();
