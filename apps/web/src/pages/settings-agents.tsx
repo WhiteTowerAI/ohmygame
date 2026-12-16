@@ -328,10 +328,15 @@ function AgentPage({ agent, agents, limits, state }: { agent: AgentRow; agents: 
           </div>
         </Group>
       ) : null}
-      {agent.needs === "key" ? (
-        <Group title={t("settings.agentModel")}>
-          <Row title={t("settings.agentNoKey")}>
-            <Button size="sm" onClick={() => navigate("/settings/providers")}>{t("settings.nav.providers")}</Button>
+      {agent.name === "pi" || agent.needs === "key" ? (
+        <Group title={t("settings.providerModelsTitle")}>
+          <Row
+            title={agent.needs === "key" ? t("settings.agentNoKey") : t("settings.agentBuiltInModelsTitle")}
+            description={agent.needs === "key" ? undefined : t("settings.agentBuiltInModelsHint")}
+          >
+            <Button size="sm" onClick={() => navigate("/settings/providers")}>
+              {t("settings.nav.providers")}
+            </Button>
           </Row>
         </Group>
       ) : null}
@@ -340,7 +345,7 @@ function AgentPage({ agent, agents, limits, state }: { agent: AgentRow; agents: 
           <AgentUsageRows limits={limits} agent={agent.name} />
         </Group>
       ) : null}
-      {agent.installed && agent.needs !== "signIn" && agent.needs !== "key" ? <AgentModels key={`${agent.name}:${agent.program ?? ""}`} agent={agent.name} /> : null}
+      {agent.name !== "pi" && agent.installed && agent.needs !== "signIn" && agent.needs !== "key" ? <AgentModels key={`${agent.name}:${agent.program ?? ""}`} agent={agent.name} /> : null}
       {hasOptions ? (
         <Group title={t("settings.agentOptions")}>
           {agent.identifyAsOhMyGame !== undefined ? (
