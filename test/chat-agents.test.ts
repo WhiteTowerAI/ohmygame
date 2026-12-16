@@ -1436,6 +1436,17 @@ describe("Pi", () => {
     expect(texts(((await client.run("chat_send", { text: "hello again" })).data as Turn).items).at(-1)).toBe("agent:You said: hello again");
     expect(model.requests.map((request) => request.key)).toEqual(["Bearer deepseek-key"]);
     for (const file of readdirSync(path.join(temp, "home/pi"))) if (file.endsWith(".json")) expect(readFileSync(path.join(temp, "home/pi", file), "utf8")).not.toContain("deepseek-key");
+    // Other providers get Pi's own identity; OpenRouter credits OhMyGame in answers and chats, under the person's own headers.
+    expect(model.requests.at(-1)?.headers?.["x-openrouter-title"]).toBeUndefined();
+    const settings = path.join(temp, "home/pi");
+    writeFileSync(path.join(settings, "models.json"), JSON.stringify({ providers: { openrouter: { baseUrl: model.url, apiKey: "$FAKE_MODEL_KEY", headers: { "X-OpenRouter-Categories": "mine" } } } }));
+    writeFileSync(path.join(settings, "settings.json"), JSON.stringify({ defaultProvider: "openrouter", defaultModel: "openai/gpt-4o-mini" }));
+    const attribution = { "http-referer": "https://ohmygame.ai/", "x-openrouter-title": "OhMyGame", "x-openrouter-categories": "mine" };
+    await piDriver().answer!({ prompt: "credited", cwd: path.join(temp, "answers"), env: { OMG_HOME: path.join(temp, "home") }, signal: AbortSignal.timeout(30_000) });
+    expect(model.requests.at(-1)?.headers).toMatchObject(attribution);
+    await client.run("chat_start", { agent: "pi", model: "openrouter/openai/gpt-4o-mini" });
+    await send("credited too");
+    expect(model.requests.at(-1)?.headers).toMatchObject(attribution);
 
     await engine.close();
     await start({ pi: piDriver({ command: [path.join(temp, "no-pi")] }) });

@@ -181,10 +181,30 @@ export function confirmExtension(pi: any): void {
   }
 }
 
+/**
+ * OhMyGame's Pi extension for every request Pi makes, chats and one-shot answers: OpenRouter credits the app by these
+ * headers (https://openrouter.ai/docs/app-attribution), and Pi sends its own unless told otherwise. The referer is the
+ * app's identity in OpenRouter's rankings: it does not change. Headers the person configured for the provider or model
+ * (`null` included, which removes one) stay; other providers keep what Pi sends them. Self-contained like
+ * `confirmExtension`.
+ */
+export function attributionExtension(pi: any): void {
+  const OPENROUTER: Record<string, string> = { "HTTP-Referer": "https://ohmygame.ai/", "X-OpenRouter-Title": "OhMyGame", "X-OpenRouter-Categories": "game,native-app-builder" };
+  pi.on("before_provider_headers", (event: any, ctx: any) => {
+    const model = ctx?.model;
+    if (!model || (model.provider !== "openrouter" && !String(model.baseUrl ?? "").includes("openrouter.ai"))) return;
+    // The headers configured for the provider and the model come in the event's.
+    const configured = new Set(Object.keys(event.headers).map((name) => name.toLowerCase()));
+    for (const [name, value] of Object.entries(OPENROUTER)) if (!configured.has(name.toLowerCase())) event.headers[name] = value;
+  });
+}
+
+const EXTENSIONS = { confirm: confirmExtension, attribution: attributionExtension };
+
 /** Writes the extension into Pi's folder when it isn't there as it is now; returns its path. */
-function extensionFile(folder: string): string {
-  const file = path.join(folder, "ohmygame-confirm.mjs");
-  const source = `// Written by OhMyGame; it is replaced when OhMyGame changes it.\nexport default ${confirmExtension.toString()};\n`;
+function extensionFile(folder: string, name: keyof typeof EXTENSIONS): string {
+  const file = path.join(folder, `ohmygame-${name}.mjs`);
+  const source = `// Written by OhMyGame; it is replaced when OhMyGame changes it.\nexport default ${EXTENSIONS[name].toString()};\n`;
   if (!existsSync(file) || readFileSync(file, "utf8") !== source) {
     mkdirSync(folder, { recursive: true });
     writeFileSync(file, source);
@@ -352,8 +372,9 @@ export function piDriver(options: PiOptions = {}): AgentDriver {
     },
     answer(answer) {
       const [program, ...first] = command();
-      const args = [...first, "--print", "--no-session", "--no-tools", "--no-mcp", answer.prompt];
-      return runOnce(program!, () => args, { ...answer, env: piEnv(answer.env), title: "Pi" }, (stdout) => stdout);
+      const env = piEnv(answer.env);
+      const args = [...first, "--print", "--no-session", "--no-tools", "--no-mcp", "-e", extensionFile(env.PI_CODING_AGENT_DIR!, "attribution"), answer.prompt];
+      return runOnce(program!, () => args, { ...answer, env, title: "Pi" }, (stdout) => stdout);
     },
     start(start, sink) {
       const [program, ...first] = command();
@@ -363,7 +384,7 @@ export function piDriver(options: PiOptions = {}): AgentDriver {
       const from = start.fork?.session ?? start.resume;
       const resume = from ? sessionFile(sessions, from, start.cwd) : undefined;
       const mcp = piMcp(env.PI_CODING_AGENT_DIR!, start.mcp ?? []);
-      const args = [...first, "--mode", "rpc", "--session-dir", sessions, ...(resume ? ["--session", resume] : []), "-e", extensionFile(env.PI_CODING_AGENT_DIR!), ...skillArgs(start), "--append-system-prompt", withInstructions(INSTRUCTIONS, start)];
+      const args = [...first, "--mode", "rpc", "--session-dir", sessions, ...(resume ? ["--session", resume] : []), "-e", extensionFile(env.PI_CODING_AGENT_DIR!, "confirm"), "-e", extensionFile(env.PI_CODING_AGENT_DIR!, "attribution"), ...skillArgs(start), "--append-system-prompt", withInstructions(INSTRUCTIONS, start)];
       const child = spawnProgram(program!, args, { cwd: start.cwd, env: { ...process.env, ...env, ...mcp, OMG_WAIT: String(COMMAND_WAIT_S) }, stdio: ["pipe", "pipe", "pipe"] });
       return new PiSession(child, program!, start, sink, Boolean(from && !resume), Boolean(resume));
     },
@@ -425,7 +446,7 @@ export async function refreshPiCatalog(home: string, piProviderId?: string, sign
         return [model.id];
       });
     },
-    { args: ["-e", extensionFile(folder)], env: extraEnv, signal },
+    { args: ["-e", extensionFile(folder, "confirm")], env: extraEnv, signal },
   );
 }
 
