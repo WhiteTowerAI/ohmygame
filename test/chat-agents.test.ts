@@ -36,6 +36,7 @@ const AGENTS = [
   {
     name: "claude",
     title: "Claude Code",
+    retryDetail: "2/10 · HTTP 429 · rate limit · 34s",
     driver: (command: string[]) => claudeDriver({ command }),
     fake: "fake-claude.ts",
     argsEnv: "FAKE_CLAUDE_ARGS",
@@ -100,6 +101,7 @@ const AGENTS = [
   {
     name: "codex",
     title: "Codex",
+    retryDetail: "Reconnecting... 2/5: Selected model is at capacity. Please try a different model",
     driver: (command: string[]) => codexDriver({ command }),
     fake: "fake-codex.ts",
     argsEnv: "FAKE_CODEX_ARGS",
@@ -603,8 +605,7 @@ describe.each(AGENTS)("$title", (agent) => {
   test("a request it tries again by itself shows as one note, changed for each try", async () => {
     const turn = await send("busy");
     const notes = turn.items.filter((item) => item.kind === "note");
-    const detail = agent.name === "claude" ? "2/10 · HTTP 429 · rate limit · 34s" : "Reconnecting... 2/5: Selected model is at capacity. Please try a different model";
-    expect(notes).toEqual([expect.objectContaining({ about: "retrying", text: detail })]);
+    expect(notes).toEqual([expect.objectContaining({ about: "retrying", text: agent.retryDetail })]);
     expect(texts(turn.items).at(-1)).toBe("agent:You said: busy");
   });
 
