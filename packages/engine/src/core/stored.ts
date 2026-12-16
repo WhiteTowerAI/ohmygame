@@ -18,10 +18,13 @@ export interface Stored<T> {
  * value, or `undefined` when it isn't a shape this version reads; then, as when it isn't JSON, the value is `empty`
  * and the store is unreadable.
  */
+/** JSON text as people's editors save it: Windows PowerShell 5.1 and Notepad may begin UTF-8 with a byte-order mark. */
+export const parseJson = (text: string): unknown => JSON.parse(text.replace(/^\uFEFF/, ""));
+
 export function parseStored<T>(text: string | undefined, empty: T, check: (value: Record<string, unknown>) => T | undefined): Stored<T> {
   if (text === undefined) return { value: empty };
   try {
-    const parsed = JSON.parse(text) as unknown;
+    const parsed = parseJson(text);
     const value = parsed && typeof parsed === "object" && !Array.isArray(parsed) ? check(parsed as Record<string, unknown>) : undefined;
     return value === undefined ? { value: empty, unreadable: true } : { value };
   } catch {

@@ -138,7 +138,8 @@ impl Source for RealSource {
 }
 
 fn merge_json(input: &mut Map<String, Value>, text: &str, origin: &str) -> Result<(), CliError> {
-    match serde_json::from_str::<Value>(text) {
+    // Windows PowerShell 5.1 saves UTF-8 with a byte-order mark and puts one before what it pipes to a program.
+    match serde_json::from_str::<Value>(text.strip_prefix('\u{feff}').unwrap_or(text)) {
         Ok(Value::Object(object)) => {
             input.extend(object);
             Ok(())
@@ -313,7 +314,8 @@ mod tests {
     struct Fake;
     impl Source for Fake {
         fn read(&self, path: &str) -> Result<String, CliError> {
-            Ok(if path == "-" { r#"{"tags":["from-stdin"]}"#.into() } else { r#"{"options":{"prefix":"> "}}"#.into() })
+            // Stdin as Windows PowerShell pipes it, after a byte-order mark.
+            Ok(if path == "-" { "\u{feff}{\"tags\":[\"from-stdin\"]}".into() } else { r#"{"options":{"prefix":"> "}}"#.into() })
         }
     }
 

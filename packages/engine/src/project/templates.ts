@@ -5,6 +5,7 @@
 // Installed plugins add theirs, named `<plugin>/<template>`.
 import { access, cp, copyFile, lstat, mkdir, readdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
+import { parseJson } from "../core/stored.ts";
 import { EngineError } from "../core/errors.ts";
 import { iconOf, type Manifest, readManifest, type Words, words } from "../plugins/manifest.ts";
 
@@ -46,7 +47,7 @@ export interface Template {
 
 export async function readTemplate(folder: string, name: string): Promise<Template | undefined> {
   try {
-    const manifest = JSON.parse(await readFile(path.join(folder, "template.json"), "utf8")) as Partial<Record<keyof Template, unknown>>;
+    const manifest = parseJson(await readFile(path.join(folder, "template.json"), "utf8")) as Partial<Record<keyof Template, unknown>>;
     const title = words(manifest.title, 60);
     const description = manifest.description === undefined ? "" : words(manifest.description, 500);
     if (!title || description === undefined) return undefined;

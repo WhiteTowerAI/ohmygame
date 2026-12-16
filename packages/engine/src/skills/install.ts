@@ -5,6 +5,7 @@
 // a project's `.agents/skills/`, as the folder its name says. `skills.json` keeps where each came from.
 import { createHash, randomBytes } from "node:crypto";
 import { cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { cp } from "node:fs/promises";
 import path from "node:path";
 import { EngineError } from "../core/errors.ts";
 import { extractTarGz } from "../core/process.ts";
@@ -340,7 +341,7 @@ export function choose(staged: Staged, names: string[] | undefined, home: string
 /** Adds `name: <name>` to a SKILL.md that omitted it so listing and agents load the installed Skill. */
 function ensureSkillName(file: string, name: string): void {
   const raw = readFileSync(file, "utf8");
-  const text = raw.startsWith("\uFEFF") ? raw.slice(1) : raw;
+  const text = raw.replace(/^\uFEFF/, "");
   const front = /^---(\r?\n)([\s\S]*?\r?\n)?---(?=$|\r?\n)/.exec(text);
   const named = front
     ? `---${front[1]}${/^name:[ \t]*$/m.test(front[2] ?? "") ? (front[2] ?? "").replace(/^name:[ \t]*$/m, `name: ${name}`) : `name: ${name}${front[1]}${front[2] ?? ""}`}---${text.slice(front[0].length)}`
@@ -349,25 +350,29 @@ function ensureSkillName(file: string, name: string): void {
 }
 
 /** Installs `skills` at `place`; a Skill already there of a name goes only with `replace`. Nothing is installed when one can't be. */
-export function install(home: string, place: Place, staged: Staged, skills: FoundSkill[], replace: boolean): string[] {
+export async function install(home: string, place: Place, staged: Staged, skills: FoundSkill[], replace: boolean): Promise<string[]> {
   const folder = placeFolder(home, place);
   const there = skills.filter((skill) => existsSync(path.join(folder, skill.name)));
   if (there.length && !replace) throw new EngineError("conflict", `${there.map((skill) => skill.name).join(", ")} ${there.length === 1 ? "is" : "are"} already installed there`, { next: "add --replace to replace" });
-  const stored = loadRecords(home);
-  refuseUnreadable(stored, recordsFile(home));
-  const records = stored.value;
+  refuseUnreadable(loadRecords(home), recordsFile(home));
   mkdirSync(folder, { recursive: true });
+  const installed: { skill: FoundSkill; sha256: string | undefined }[] = [];
   for (const skill of skills) {
-    // Copied beside it first, so a Skill is either the old one or the whole new one.
+    // Copied beside it first, so a Skill is either the old one or the whole new one. Not with cpSync: on Windows it
+    // writes a name outside the ANSI code page (a project under `中文`) mangled, beside the project.
     const temporary = path.join(folder, `.ohmygame-staging-${randomBytes(4).toString("hex")}`);
-    cpSync(skill.folder, temporary, { recursive: true });
+    await cp(skill.folder, temporary, { recursive: true });
     if (!skill.id && !readSkill(temporary)) ensureSkillName(path.join(temporary, "SKILL.md"), skill.name);
     const installedFolder = path.join(folder, skill.name);
     rmSync(installedFolder, { recursive: true, force: true });
     replaceWith(temporary, installedFolder);
-    const sha256 = skill.id ? hashSkillFolder(installedFolder) : undefined;
-    (records.places[placeKey(place)] ??= {})[skill.name] = { source: staged.source, ...(skill.id ? { id: skill.id, version: skill.version!, ...(sha256 ? { sha256 } : {}) } : {}), at: new Date().toISOString() };
+    installed.push({ skill, sha256: skill.id ? hashSkillFolder(installedFolder) : undefined });
   }
+  // Read again after the copies, so a record written meanwhile stays.
+  const stored = loadRecords(home);
+  refuseUnreadable(stored, recordsFile(home));
+  const records = stored.value;
+  for (const { skill, sha256 } of installed) (records.places[placeKey(place)] ??= {})[skill.name] = { source: staged.source, ...(skill.id ? { id: skill.id, version: skill.version!, ...(sha256 ? { sha256 } : {}) } : {}), at: new Date().toISOString() };
   writeStored(recordsFile(home), records);
   return skills.map((skill) => path.join(folder, skill.name));
 }
@@ -391,7 +396,7 @@ export function remove(home: string, place: Place, name: string): string {
 }
 
 /** Moves a Skill from one place to another with its record; one of the name there goes only with `replace`. */
-export function move(home: string, from: Place, to: Place, name: string, replace: boolean): string {
+export async function move(home: string, from: Place, to: Place, name: string, replace: boolean): Promise<string> {
   const source = path.join(placeFolder(home, from), name);
   if (!SKILL_NAME.test(name) || !existsSync(path.join(source, "SKILL.md"))) throw new EngineError("not_found", `No Skill ${name} ${from.scope === "global" ? "for every project" : "in this project"}`, { next: "omg skill list" });
   const folder = placeFolder(home, to);
@@ -400,7 +405,7 @@ export function move(home: string, from: Place, to: Place, name: string, replace
   mkdirSync(folder, { recursive: true });
   // Copied beside it first, so the one there is either the old one or the whole moved one.
   const temporary = path.join(folder, `.ohmygame-staging-${randomBytes(4).toString("hex")}`);
-  cpSync(source, temporary, { recursive: true, verbatimSymlinks: true });
+  await cp(source, temporary, { recursive: true, verbatimSymlinks: true });
   rmSync(target, { recursive: true, force: true });
   replaceWith(temporary, target);
   rmSync(source, { recursive: true, force: true });

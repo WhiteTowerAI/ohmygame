@@ -3,6 +3,7 @@ import { isWithinPath } from "../core/relative.ts";
 import { existsSync } from "node:fs";
 import { readFile, realpath, stat } from "node:fs/promises";
 import path from "node:path";
+import { parseJson } from "../core/stored.ts";
 import { TOOL_MEDIA, type Tool } from "@omg/protocol";
 import { EngineError } from "../core/errors.ts";
 import { newer } from "../update/module.ts";
@@ -208,7 +209,7 @@ export async function readManifest(folder: string): Promise<Manifest> {
   if (!existsSync(file)) throw bad(`No ${MANIFEST} in ${folder}. A plugin is a folder with one at its top.`);
   let raw: Record<string, unknown>;
   try {
-    raw = JSON.parse(await readFile(file, "utf8")) as Record<string, unknown>;
+    raw = parseJson(await readFile(file, "utf8")) as Record<string, unknown>;
   } catch (cause) {
     throw bad(`${file} is not valid JSON: ${(cause as Error).message}`);
   }

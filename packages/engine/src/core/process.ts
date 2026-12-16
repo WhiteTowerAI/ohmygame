@@ -608,8 +608,12 @@ export async function openProgram(command: string, args: readonly string[]): Pro
     await refreshUserPath();
     found = onPath(command);
   }
+  // Explorer reads its own command line: `/select,"<path>"` and `"<path>"`. Node's quoting of the whole argument opens
+  // Documents or the Desktop instead when the path has a space or a comma.
+  const explorer = process.platform === "win32" && /^explorer(\.exe)?$/i.test(path.basename(found ?? command));
+  const given = explorer ? args.map((arg) => arg.replace(/^(\/select,)?(.*)$/s, '$1"$2"')) : args;
   return new Promise((resolve, reject) => {
-    const child = spawnProgram(found ?? command, args, { stdio: "ignore", detached: true });
+    const child = spawnProgram(found ?? command, given, { stdio: "ignore", detached: true, ...(explorer ? { windowsVerbatimArguments: true } : {}) });
     child.once("error", reject);
     child.once("spawn", () => {
       child.unref();
@@ -658,7 +662,9 @@ export async function trashFolder(folder: string): Promise<void> {
   }
   if (process.platform === "win32") {
     const script =
-      "Add-Type -AssemblyName Microsoft.VisualBasic; [Microsoft.VisualBasic.FileIO.FileSystem]::DeleteDirectory($env:OMG_TRASH_TARGET, 'OnlyErrorDialogs', 'SendToRecycleBin')";
+      // The error as UTF-8, led by its type's name: Windows PowerShell writes in the console's code page otherwise, and a
+      // message in the system's language wouldn't say it was busy in words checked here.
+      "[Console]::OutputEncoding=[Text.Encoding]::UTF8; try { Add-Type -AssemblyName Microsoft.VisualBasic; [Microsoft.VisualBasic.FileIO.FileSystem]::DeleteDirectory($env:OMG_TRASH_TARGET, 'OnlyErrorDialogs', 'SendToRecycleBin') } catch { [Console]::Error.WriteLine($_.Exception.GetType().Name + ': ' + $_.Exception.Message); exit 1 }";
     for (let tries = 0; ; tries++) {
       try {
         await execFileAsync(POWERSHELL, ["-NoProfile", "-NonInteractive", "-Command", script], {

@@ -5,7 +5,7 @@ import path from "node:path";
 import { PROJECT_SYMBOLS, PROJECT_TONES } from "@omg/protocol";
 import { EngineError } from "../core/errors.ts";
 import { isInsidePath, isWithinPath } from "../core/relative.ts";
-import { keyedLock, writeStoredAsync } from "../core/stored.ts";
+import { keyedLock, parseJson, writeStoredAsync } from "../core/stored.ts";
 import { PLUGIN_NAME } from "../plugins/manifest.ts";
 
 export const PROJECT_FILE = "ohmygame.json";
@@ -110,7 +110,7 @@ export async function readProjectSettings(root: string): Promise<Record<string, 
   const text = await readFile(path.join(root, PROJECT_FILE), "utf8").catch(() => undefined);
   if (text === undefined) return {};
   try {
-    const parsed = JSON.parse(text);
+    const parsed = parseJson(text);
     return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? (parsed as Record<string, unknown>) : {};
   } catch {
     return {};
@@ -138,7 +138,7 @@ export function projectPluginsFrom(settings: Record<string, unknown>): string[] 
 /** The plugins starred for `root` in its ohmygame.json (`"plugins": ["godot", "tiled"]`). */
 export function projectPlugins(root: string): string[] {
   try {
-    const parsed: unknown = JSON.parse(readFileSync(path.join(root, PROJECT_FILE), "utf8"));
+    const parsed = parseJson(readFileSync(path.join(root, PROJECT_FILE), "utf8"));
     return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? projectPluginsFrom(parsed as Record<string, unknown>) : [];
   } catch {
     return [];
@@ -180,7 +180,7 @@ async function writeSettings(root: string, change: (settings: Record<string, unk
   });
   let settings: Record<string, unknown>;
   try {
-    settings = JSON.parse(text) as Record<string, unknown>;
+    settings = parseJson(text) as Record<string, unknown>;
   } catch {
     throw new EngineError("conflict", `${file} isn't JSON, so it was left as it is; fix it first.`);
   }

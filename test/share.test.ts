@@ -91,6 +91,16 @@ describe("building", () => {
     await expect(buildGame(game, new AbortController().signal)).rejects.toMatchObject({ code: "failed", message: expect.stringMatching(/^npm run build failed:\n[\s\S]*Cannot find module '\.\/missing\.js'/) });
   });
 
+  test("a cancelled build stops with everything it started, before the cancel is reported", async () => {
+    write("package.json", JSON.stringify({ scripts: { build: "node build.js" } }));
+    write("build.js", `setTimeout(() => require("fs").writeFileSync("late.txt", ""), 1500);`);
+    const cancel = new AbortController();
+    setTimeout(() => cancel.abort(), 500);
+    await expect(buildGame(game, cancel.signal)).rejects.toMatchObject({ code: "cancelled" });
+    await new Promise((resolve) => setTimeout(resolve, 1500));
+    expect(existsSync(path.join(game, "late.txt"))).toBe(false);
+  });
+
   test("dependencies that aren't installed stop the build before it runs", async () => {
     write("package.json", JSON.stringify({ scripts: { build: "vite build" }, devDependencies: { vite: "^8" } }));
     await expect(buildGame(game, new AbortController().signal)).rejects.toMatchObject({ code: "invalid_input", next: "npm install" });

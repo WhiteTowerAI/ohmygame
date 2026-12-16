@@ -483,7 +483,7 @@ describe("with the engine", () => {
   });
 
   test("omg new makes a project; image tools, project assets and playtests work in it", async () => {
-    expect(omg("new", "my-game")).toMatchObject({ code: 0, stdout: expect.stringContaining("Next: cd my-game && omg play") });
+    expect(omg("new", "my-game")).toMatchObject({ code: 0, stdout: expect.stringContaining("Next: cd my-game, then omg play") });
     const game = path.join(home, "my-game");
     const data = new Uint8Array(16 * 16 * 4);
     for (let pixel = 0; pixel < 256; pixel++) data.set(pixel % 16 > 3 && pixel % 16 < 12 && pixel > 64 && pixel < 192 ? [0, 0, 255, 255] : [255, 0, 255, 255], pixel * 4);
@@ -631,7 +631,7 @@ describe("with the engine", () => {
     expect(omg("new", "game-copy", "--from", "game-only.zip")).toMatchObject({ code: 0, stdout: expect.stringContaining("4 files, and ohmygame.json.") });
     expect(run({ home, cwd: game }, ["export", "../both.zip", "--chats", "--game-only"])).toMatchObject({ code: 2, stderr: expect.stringContaining("give one of --chats and --game-only") });
 
-    expect(omg("new", "moved", "--from", "with-chats.zip")).toMatchObject({ code: 0, stdout: "Made moved from with-chats.zip: 9 files.\nNext: cd moved && omg play" });
+    expect(omg("new", "moved", "--from", "with-chats.zip")).toMatchObject({ code: 0, stdout: "Made moved from with-chats.zip: 9 files.\nNext: cd moved, then omg play" });
     expect(readFileSync(path.join(home, "moved/.ohmygame/chats/c1.jsonl"), "utf8")).toBe("x");
     expect(omg("project", "list").stdout).toContain(path.join(home, "moved"));
 
@@ -699,11 +699,13 @@ describe("with the engine", () => {
     expect(omg("new", "taken").code).toBe(0);
     expect(inGame("project", "rename", "taken")).toMatchObject({ code: 1, stderr: expect.stringContaining("taken is already there") });
     expect(inGame("project", "rename", "a/b")).toMatchObject({ code: 2, stderr: expect.stringContaining("without slashes") });
+    expect(inGame("project", "rename", "renamed.")).toMatchObject({ code: 2, stderr: expect.stringContaining("doesn't end in a dot") });
+    expect(omg("new", "nul")).toMatchObject({ code: 2, stderr: expect.stringContaining("Windows keeps nul for a device") });
     const renamed = inGame("project", "rename", "second-name", "--json");
     expect(renamed.code, renamed.stdout).toBe(0);
     const after = path.join(home, "second-name");
     expect(JSON.parse(renamed.stdout).result.data).toEqual({ root: after, from: before });
-    expect(JSON.parse(renamed.stdout).result.text).toContain(`This shell is still in the old folder: cd "${after}"`);
+    expect(JSON.parse(renamed.stdout).result.text).toContain(`This shell is still in the old folder: cd ${after}`);
     expect([existsSync(before), existsSync(path.join(after, "ohmygame.json"))]).toEqual([false, true]);
     const listed = omg("project", "list").stdout;
     expect(listed).toContain(after);
@@ -1268,6 +1270,10 @@ describe("with the engine", () => {
       expect(there(game, "file", "new", "levels", "--folder")).toMatchObject({ code: 0, stdout: "Made levels/." });
       expect(JSON.parse(there(game, "project", "files", "--json").stdout).result.data.folders).toEqual(expect.arrayContaining(["levels", "src"]));
       expect(there(game, "file", "new", "game.js")).toMatchObject({ code: 1, stderr: expect.stringContaining("game.js is already there") });
+      // Names Windows can't hold, anywhere on the way, are refused on every computer: projects go to Windows too.
+      expect(there(game, "file", "new", "src/aux.js")).toMatchObject({ code: 2, stderr: expect.stringContaining("Windows keeps aux for a device") });
+      expect(there(game, "file", "new", "trail./x.js")).toMatchObject({ code: 2, stderr: expect.stringContaining("doesn't end in a dot or a space") });
+      expect(there(game, "file", "new", "q?.txt")).toMatchObject({ code: 2, stderr: expect.stringContaining("without < > :") });
       // Nothing outside the project, through .. or a symlink, nor in what OhMyGame and Git keep.
       expect(there(game, "file", "new", "../out.js")).toMatchObject({ code: 2, stderr: expect.stringContaining("../out.js isn't in the project.") });
       mkdirSync(path.join(filesHome, "outside"));
@@ -1821,6 +1827,9 @@ describe("with the engine", () => {
     // Once a real title is set, a later message leaves it untouched; `omg project title` updates or clears it in place.
     expect(run({ home, cwd: game }, ["chat", "send", "now call it Other"]).code).toBe(0);
     expect(JSON.parse(readFileSync(path.join(game, "ohmygame.json"), "utf8"))).toMatchObject({ title: "Star Dodge" });
+    // Saved again by Windows PowerShell 5.1, after a byte-order mark: still read, and written.
+    writeFileSync(path.join(game, "ohmygame.json"), `\uFEFF${readFileSync(path.join(game, "ohmygame.json"), "utf8")}`);
+    expect(run({ home, cwd: game }, ["project", "title"]).stdout).toContain("Title: Star Dodge");
     expect(run({ home, cwd: game }, ["project", "title", "Orbit Drift"]).stdout).toContain("Title set to Orbit Drift.");
     expect(run({ home, cwd: game }, ["project", "title"]).stdout).toContain("Title: Orbit Drift");
     expect(run({ home, cwd: game }, ["project", "title", "--clear"]).stdout).toContain("showing folder name to-name");
@@ -2146,7 +2155,8 @@ describe("with the engine", () => {
       expect(there("plugin", "fork", "spark", forkedDir).code).not.toBe(0);
 
       // Skills CLI e2e: install global Skill, toggle per-project with `omg skill enable`, preview PNG, and move to project.
-      const gameDir = path.join(pluginHome, "skill-game");
+      // A name outside every ANSI code page: on Windows, copies through cpSync went beside the project, mangled.
+      const gameDir = path.join(pluginHome, "skill game 中");
       expect(there("new", gameDir).code).toBe(0);
       const skillSrc = path.join(pluginHome, "retro-fx");
       mkdirSync(skillSrc, { recursive: true });
