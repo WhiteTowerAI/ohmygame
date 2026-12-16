@@ -163,6 +163,19 @@ describe("installing", () => {
       byteplusKey: { en: "BytePlus ModelArk API key", "zh-CN": "BytePlus ModelArk API 密钥" },
       speechKey: { en: "Doubao Speech API key", "zh-CN": "豆包语音 API 密钥" },
     });
+    // An already-installed bundled copy from before secret titles existed inherits titles from the shipped copy.
+    await client().run("plugin_add", { source: "volcengine" }, { yes: true });
+    const installedVolc = path.join(home, "plugins", "volcengine", "omg-plugin.json");
+    const volcManifest = JSON.parse(readFileSync(installedVolc, "utf8")) as { secrets: Record<string, Record<string, unknown>> };
+    for (const secret of Object.values(volcManifest.secrets)) delete secret.title;
+    writeFileSync(installedVolc, JSON.stringify(volcManifest));
+    await engine?.close();
+    await start();
+    const listedInstalled = (await client().run("plugin_list", { all: true })).data as { plugins: { name: string; keyTitles?: Record<string, unknown> }[] };
+    expect(listedInstalled.plugins.find((plugin) => plugin.name === "volcengine")?.keyTitles).toMatchObject({
+      byteplusKey: { en: "BytePlus ModelArk API key", "zh-CN": "BytePlus ModelArk API 密钥" },
+      speechKey: { en: "Doubao Speech API key", "zh-CN": "豆包语音 API 密钥" },
+    });
     const badTitle = path.join(home, "bad-title");
     writePlugin(badTitle, { ...manifest, name: "bad-title", secrets: { speechKey: { title: "", about: "Speech key", hosts: ["127.0.0.1"] } } });
     await expect(client().run("plugin_add", { source: badTitle }, { yes: true })).rejects.toMatchObject({ body: { code: "invalid_input", message: expect.stringContaining('"title"') } });
