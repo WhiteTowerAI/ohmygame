@@ -1,7 +1,7 @@
 // Home, as OhMyGame's (home.tsx): where games start and continue. A kind or plugin template card opens the new
 // project dialog on it (new-game.tsx); then the latest projects, without plugin projects (Plugins › Mine lists those);
 // then the example games (`omg examples`), each playable in place (`omg example play`) or remixed into a new project.
-import { type RefObject, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { navigate } from "../app.tsx";
 import { engine, isLocal, isProjectWorking, type Project, useWorkingProjects } from "../engine.ts";
@@ -20,19 +20,19 @@ import { KINDS, kindHint, kindName, openNewGame, PLUGIN_ART, usePluginTemplates 
 import { useProjectAlerts } from "../run-alerts.ts";
 import { failure } from "./settings.tsx";
 
-/** Reads `--project-shelf-columns` before first paint and on resize so shelves never flash the wrong row count. */
-function useShelfColumns(ref: RefObject<HTMLDivElement | null>): number {
+/** Reads `--project-shelf-columns` on mount and resize via a callback ref so shelves observe even after conditional mount. */
+function useShelfColumns(): [number, (element: HTMLDivElement | null) => void] {
   const [columns, setColumns] = useState(4);
+  const [element, setElement] = useState<HTMLDivElement | null>(null);
   useLayoutEffect(() => {
-    const element = ref.current;
     if (!element) return;
     const measure = () => setColumns(Number(getComputedStyle(element).getPropertyValue("--project-shelf-columns")) || 4);
     measure();
     const observer = new ResizeObserver(measure);
     observer.observe(element);
     return () => observer.disconnect();
-  }, [ref]);
-  return columns;
+  }, [element]);
+  return [columns, setElement];
 }
 
 export function Home() {
@@ -41,8 +41,7 @@ export function Home() {
   const working = useWorkingProjects();
   const alerts = useProjectAlerts();
   const pluginTemplates = usePluginTemplates();
-  const continueGrid = useRef<HTMLDivElement>(null);
-  const continueColumns = useShelfColumns(continueGrid);
+  const [continueColumns, continueGrid] = useShelfColumns();
   // Plugin projects are listed in Plugins › Mine.
   const live = projects?.filter((project) => !project.missing && !project.plugin) ?? [];
   const loadingProjects = projects === undefined && !projectsError;
@@ -181,9 +180,8 @@ function Examples({ projects }: { projects: Project[] | undefined }) {
   const playTrigger = useRef<HTMLButtonElement | null>(null);
   const [starting, setStarting] = useState<string>();
   const [failed, setFailed] = useState<{ id: string; message: string }>();
-  const grid = useRef<HTMLDivElement>(null);
   // As many as two of the shelf's rows hold: its columns are the container's (--project-shelf-columns).
-  const columns = useShelfColumns(grid);
+  const [columns, grid] = useShelfColumns();
   useEffect(() => {
     engine.run("project_examples", {}).then(
       (result) => setExamples(keep("examples", (result.data as { examples: Example[] }).examples)),
