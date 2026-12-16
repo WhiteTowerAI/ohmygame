@@ -296,6 +296,7 @@ export class Chats {
   programChanged(agent: string): void {
     this.#installed.delete(agent);
     this.#auth.delete(agent);
+    this.#asking.delete(agent);
     this.#models.delete(agent);
     this.#limits.delete(agent);
     this.#limitsAt.delete(agent);
@@ -374,12 +375,12 @@ export class Chats {
         .auth()
         .catch(() => undefined)
         .then((value) => {
-          // Not over what a turn said meanwhile (signed out) or a program change.
+          // Not over what a turn said meanwhile (signed out) or a program change (which drops this ask).
           const now = this.#auth.get(agent);
-          if (now === known || (now && now.at < started)) this.#auth.set(agent, { at: Date.now(), value });
+          if (this.#asking.get(agent) === asking && (now === known || (now && now.at < started))) this.#auth.set(agent, { at: Date.now(), value });
           return value;
         })
-        .finally(() => this.#asking.delete(agent));
+        .finally(() => this.#asking.get(agent) === asking && this.#asking.delete(agent));
       this.#asking.set(agent, asking);
     }
     return known?.value?.signedIn ? known.value : asking;
