@@ -711,7 +711,7 @@ textarea.prompt-editor {
   box-shadow: inset 0 0.5px 0 var(--color-border);
 }
 
-.sidebar-order-row[draggable="true"] {
+.sidebar-order-row[data-draggable="true"] {
   cursor: grab;
 }
 
@@ -3519,7 +3519,7 @@ a.project-row-open {
 /* Text that reads as information stays selectable everywhere, in the browser and the desktop shell: messages,
    errors, paths, descriptions, codes, links in a message. What is pressed, picked or dragged isn't (a card or a link of the app's own): a double-click on a control would
    otherwise select its label. A new control gets this from its role; nothing has to be listed to be copyable. */
-:is(button, [role="button"], [role="tab"], [role="menu"], [role="menuitem"], [role="option"], [role="radio"], [role="switch"], [role="separator"], [role="tooltip"], summary, label, [draggable="true"]),
+:is(button, [role="button"], [role="tab"], [role="menu"], [role="menuitem"], [role="option"], [role="radio"], [role="switch"], [role="separator"], [role="tooltip"], summary, label, [draggable="true"], [data-draggable="true"]),
 a:not(:where(.markdown-content, .assistant-message, .user-message, .skill-markdown) a) {
   -webkit-user-select: none;
   user-select: none;

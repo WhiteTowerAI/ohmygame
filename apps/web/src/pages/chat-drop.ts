@@ -1,8 +1,6 @@
 // Drag-and-drop, chat attachment, and clipboard helpers shared between plugin panels, the Assets panel, and the chat
-// composer. Sandboxed plugin iframes have an opaque origin, so WebKit blocks HTML5 drag-and-drop from crossing out of
-// them into the host page and blocks direct clipboard image writes. Plugin panels therefore drive pointer-capture drags
-// via postMessage while the host page renders the drag preview and hit-tests the composer drop target; same-origin
-// surfaces (such as the Assets panel) use standard HTML5 drag-and-drop.
+// composer. Both sandboxed plugin iframes (via postMessage) and same-origin surfaces (such as the Assets panel) use
+// pointer-event drags so they never conflict with Tauri's native OS file-drop handler.
 import { copyText } from "../clipboard.ts";
 
 export interface ChatDropItem {
@@ -39,7 +37,6 @@ interface PointerDrag extends ActiveDrag {
   hovered?: DropTarget;
 }
 
-let activeDrag: ActiveDrag | undefined;
 let pointerDrag: PointerDrag | undefined;
 const dropTargets = new Set<DropTarget>();
 let listening = false;
@@ -47,9 +44,6 @@ let listening = false;
 function ensureCleanupListeners() {
   if (listening || typeof window === "undefined") return;
   listening = true;
-  window.addEventListener("dragend", () => {
-    activeDrag = undefined;
-  });
   window.addEventListener("blur", () => endPointerDrag(undefined, undefined, undefined, true));
   window.addEventListener("keydown", (event) => {
     if (event.key === "Escape" && pointerDrag) endPointerDrag(undefined, undefined, undefined, true);
@@ -67,20 +61,51 @@ export function registerDropTarget(target: DropTarget): () => void {
   };
 }
 
-export function setActiveDrag(item: ChatDropItem | undefined, project: string | undefined, owner: unknown): void {
-  ensureCleanupListeners();
-  activeDrag = item ? { item, ...(project ? { project } : {}), owner } : undefined;
-}
-
-export function clearActiveDrag(owner?: unknown): void {
-  if (!activeDrag) return;
-  if (owner === undefined || activeDrag.owner === owner) activeDrag = undefined;
-}
-
-export function getActiveDrag(project?: string): ChatDropItem | undefined {
-  if (!activeDrag) return undefined;
-  if (activeDrag.project && project && activeDrag.project !== project) return undefined;
-  return activeDrag.item;
+/** Starts a pointer-driven drag after a 6 px move threshold (so clicks still open the tile normally). */
+export function beginPointerDrag(down: { button: number; clientX: number; clientY: number }, item: ChatDropItem, project: string | undefined, owner: unknown): void {
+  if (down.button !== 0) return;
+  const startX = down.clientX;
+  const startY = down.clientY;
+  let started = false;
+  const onMove = (event: PointerEvent) => {
+    if (!started) {
+      if (Math.hypot(event.clientX - startX, event.clientY - startY) < 6) return;
+      started = true;
+      startPointerDrag(item, project, owner, event.clientX, event.clientY);
+      return;
+    }
+    movePointerDrag(owner, event.clientX, event.clientY);
+  };
+  const cleanup = () => {
+    window.removeEventListener("pointermove", onMove);
+    window.removeEventListener("pointerup", onUp);
+    window.removeEventListener("pointercancel", onCancel);
+    window.removeEventListener("blur", onCancel);
+    window.removeEventListener("keydown", onKey);
+  };
+  const suppressClick = (event: MouseEvent) => {
+    event.preventDefault();
+    event.stopPropagation();
+  };
+  const onUp = (event: PointerEvent) => {
+    cleanup();
+    if (!started) return;
+    endPointerDrag(owner, event.clientX, event.clientY);
+    window.addEventListener("click", suppressClick, { capture: true, once: true });
+    requestAnimationFrame(() => window.removeEventListener("click", suppressClick, { capture: true }));
+  };
+  const onCancel = () => {
+    cleanup();
+    if (started) endPointerDrag(owner, undefined, undefined, true);
+  };
+  const onKey = (event: KeyboardEvent) => {
+    if (event.key === "Escape") onCancel();
+  };
+  window.addEventListener("pointermove", onMove);
+  window.addEventListener("pointerup", onUp);
+  window.addEventListener("pointercancel", onCancel);
+  window.addEventListener("blur", onCancel);
+  window.addEventListener("keydown", onKey);
 }
 
 function hitTarget(x: number, y: number, project?: string): DropTarget | undefined {

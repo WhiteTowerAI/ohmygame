@@ -4,6 +4,7 @@
 import { type DragEvent, type FormEvent, type MouseEvent, type ReactNode, useEffect, useRef, useState } from "react";
 import { navigate } from "../app.tsx";
 import { inShell, shellInvoke } from "../appearance.ts";
+import { type DroppedEntry, useFileDrop } from "../file-drop.ts";
 import { ago, engine, isProjectWorking, onNewEvents, type Project, projectClient, projectDisplayName, upload, useWorkingProjects } from "../engine.ts";
 import { language, t } from "../i18n.ts";
 import { Archive, Check, Download, FilePlus, FolderOpen, Import, LayoutGrid, List, MoreHorizontal, Plus, Search, Spinner, Trash2, X } from "../icons.ts";
@@ -55,8 +56,21 @@ export function Projects({ paid }: { paid: Set<string> }) {
   const [importing, setImporting] = useState<{ sources?: Source[] } | false>(false);
   const [dropping, setDropping] = useState(false);
   const dragDepth = useRef(0);
+  const regionRef = useRef<HTMLDivElement>(null);
   const [error, setError] = useState<string>();
   const checks = useChecks();
+  useFileDrop(regionRef, {
+    disabled: Boolean(importing),
+    onHover: setDropping,
+    onDrop: (entries) => {
+      const dropped = droppedNativeSources(entries);
+      if (typeof dropped === "string") setError(dropped);
+      else {
+        setError(undefined);
+        setImporting({ sources: dropped });
+      }
+    },
+  });
 
   const sort: Sort = useChoice(SORT_KEY) === "name" ? "name" : "updated";
   const layout: Layout = useChoice(LAYOUT_KEY) === "list" ? "list" : "grid";
@@ -70,6 +84,7 @@ export function Projects({ paid }: { paid: Set<string> }) {
     <PageFrame active="projects">
       {/* As OhMyGame's: a folder or ZIP dropped anywhere on the page opens the from-file dialog with it. */}
       <div
+        ref={regionRef}
         className="projects-import-region page-wide"
         onDragEnter={(event) => {
           if (importing || !hasFiles(event.dataTransfer)) return;
@@ -623,10 +638,21 @@ export function suggestFolder(projects: Project[], folder?: string, base = "my-g
   return `${parent}/${name}`;
 }
 
-/** A game to start from, dropped or picked: a ZIP, a browser-picked folder's files, or a desktop local folder path. */
-type Source = { name: string; zip: File } | { name: string; files: PickedFile[] } | { name: string; path: string };
+/** A game to start from, dropped or picked: a ZIP, a browser-picked folder's files, or a desktop local folder/ZIP path. */
+type Source = { name: string; zip: File } | { name: string; zipPath: string; size: number } | { name: string; files: PickedFile[] } | { name: string; path: string };
 
 const hasFiles = (transfer: DataTransfer) => [...transfer.types].includes("Files");
+
+function droppedNativeSources(entries: DroppedEntry[]): Source[] | string {
+  if (!entries.length) return t("newProject.dropWhat");
+  const found: Source[] = [];
+  for (const entry of entries) {
+    if (entry.dir) found.push({ name: entry.name, path: entry.path });
+    else if (/\.zip$/i.test(entry.name)) found.push({ name: entry.name, zipPath: entry.path, size: entry.size });
+    else return t("newProject.dropWhat");
+  }
+  return found;
+}
 
 /** The folders or ZIPs in a drop, or the message saying why they aren't valid. */
 async function droppedSources(transfer: DataTransfer): Promise<Source[] | string> {
@@ -665,6 +691,7 @@ function uniqueSlug(name: string, taken: Set<string>): string {
 
 function sourceKey(item: Source): string {
   if ("path" in item) return `path:${item.path}`;
+  if ("zipPath" in item) return `zipPath:${item.zipPath}`;
   if ("zip" in item) return `zip:${item.zip.name}:${item.zip.size}:${item.zip.lastModified}`;
   return `dir:${item.name}:${item.files.length}`;
 }
@@ -684,6 +711,7 @@ function mergeSources(current: Source[], incoming: Source[]): Source[] {
 
 function sourceDetail(item: Source): string {
   if ("zip" in item) return fileSize(item.zip.size);
+  if ("zipPath" in item) return fileSize(item.size);
   if ("path" in item) return item.path;
   return item.files.length === 1 ? t("newProject.oneFile") : t("newProject.files", { count: item.files.length });
 }
@@ -702,6 +730,7 @@ export function NewProject({ projects, suggested, dropped, onClose }: { projects
   // Desktop-picked local folders open in place by default (`project_init`); toggling copies them into a new folder instead.
   const [copyLocal, setCopyLocal] = useState(false);
   const [over, setOver] = useState(false);
+  const formRef = useRef<HTMLFormElement>(null);
   const zipInput = useRef<HTMLInputElement>(null);
   const folderInput = useRef<HTMLInputElement>(null);
   // The folder is named after the game, until the person names it.
@@ -797,6 +826,15 @@ export function NewProject({ projects, suggested, dropped, onClose }: { projects
   };
 
   // ZIPs or folders dropped anywhere on the dialog.
+  useFileDrop(formRef, {
+    disabled: busy,
+    onHover: setOver,
+    onDrop: (entries) => {
+      const next = droppedNativeSources(entries);
+      if (typeof next === "string") setError(next);
+      else addSources(next);
+    },
+  });
   const drop = async (event: DragEvent) => {
     event.preventDefault();
     setOver(false);
@@ -809,7 +847,7 @@ export function NewProject({ projects, suggested, dropped, onClose }: { projects
     if ("path" in item && !copyLocal) {
       return ((await projectClient(item.path).run("project_init", {})).data as { root: string }).root;
     }
-    const from = "path" in item ? item.path : await upload("zip" in item ? item.zip : await zipFiles(item.files));
+    const from = "path" in item ? item.path : "zipPath" in item ? item.zipPath : await upload("zip" in item ? item.zip : await zipFiles(item.files));
     return ((await engine.run("project_new", { folder: targetFolder, from })).data as { root: string }).root;
   };
 
@@ -917,6 +955,7 @@ export function NewProject({ projects, suggested, dropped, onClose }: { projects
       }
     >
       <form
+        ref={formRef}
         id="new-project"
         className="new-project-form"
         onSubmit={submit}
@@ -936,7 +975,7 @@ export function NewProject({ projects, suggested, dropped, onClose }: { projects
         <div className={`new-project-drop${batch ? " is-batch" : ""}${over ? " is-over" : ""}`}>
           {single ? (
             <>
-              {"zip" in single ? <Archive size="lg" aria-hidden="true" /> : <FolderOpen size="lg" aria-hidden="true" />}
+              {"zip" in single || "zipPath" in single ? <Archive size="lg" aria-hidden="true" /> : <FolderOpen size="lg" aria-hidden="true" />}
               <div className="new-project-drop-text">
                 <strong>{single.name}</strong>
                 <span>{sourceDetail(single)}</span>
@@ -967,7 +1006,7 @@ export function NewProject({ projects, suggested, dropped, onClose }: { projects
                   const itemError = itemErrors.get(item);
                   return (
                     <div key={`${sourceKey(item)}:${index}`} className="new-project-batch-item" role="listitem">
-                      {"zip" in item ? <Archive size="md" aria-hidden="true" /> : <FolderOpen size="md" aria-hidden="true" />}
+                      {"zip" in item || "zipPath" in item ? <Archive size="md" aria-hidden="true" /> : <FolderOpen size="md" aria-hidden="true" />}
                       <div className="new-project-drop-text">
                         <strong>{item.name}</strong>
                         <span className={itemError ? "new-project-batch-error" : undefined}>

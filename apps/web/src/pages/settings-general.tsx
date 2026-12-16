@@ -1,6 +1,6 @@
 // Settings' General, Appearance, Network and About sections (settings.tsx holds the page and its rows).
 
-import { type ReactNode, useEffect, useState, useSyncExternalStore } from "react";
+import { type PointerEvent as ReactPointerEvent, type ReactNode, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { entries as CHANGELOG_ENTRIES, version as BUNDLED_VERSION } from "virtual:changelog";
 import { navigate } from "../app.tsx";
 import { BrandLogo } from "../brand/brand-logo.tsx";
@@ -333,10 +333,69 @@ function SidebarOrder() {
       },
     );
   };
+  const listRef = useRef<HTMLDivElement>(null);
+  const cancelDrag = useRef<(() => void) | undefined>(undefined);
+  useEffect(() => () => cancelDrag.current?.(), []);
   const moved = (list: SidebarEntry[], id: string, to: number) => {
     const entry = list.find((each) => each.id === id)!;
     const rest = list.filter((each) => each.id !== id);
     return [...rest.slice(0, to), entry, ...rest.slice(to)];
+  };
+  const startDrag = (event: ReactPointerEvent<HTMLDivElement>, id: string) => {
+    if (!local || event.button !== 0 || (event.target as Element).closest("button, input, [role='switch']")) return;
+    cancelDrag.current?.();
+    const startY = event.clientY;
+    let active = false;
+    let current = shown;
+    const finish = (commit: boolean) => {
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointerup", onUp);
+      window.removeEventListener("pointercancel", onCancel);
+      window.removeEventListener("blur", onCancel);
+      window.removeEventListener("keydown", onKey);
+      cancelDrag.current = undefined;
+      document.body.style.cursor = "";
+      if (!active) return;
+      setDragged(undefined);
+      if (commit && current.some((each, at) => each.id !== entries[at]?.id)) keep(current);
+      else setDraft(undefined);
+    };
+    const onMove = (move: PointerEvent) => {
+      if (!active) {
+        if (Math.abs(move.clientY - startY) < 4) return;
+        active = true;
+        setDragged(id);
+        setDraft(current);
+        document.body.style.cursor = "grabbing";
+      }
+      const rows = listRef.current?.querySelectorAll<HTMLElement>("[data-sidebar-order]");
+      if (!rows?.length) return;
+      let to = current.findIndex((each) => each.id === id);
+      for (let index = 0; index < rows.length; index++) {
+        const rect = rows[index]!.getBoundingClientRect();
+        if (move.clientY < rect.top + rect.height / 2) {
+          to = index;
+          break;
+        }
+        to = index;
+      }
+      const from = current.findIndex((each) => each.id === id);
+      if (to >= 0 && to !== from) {
+        current = moved(current, id, to);
+        setDraft(current);
+      }
+    };
+    const onUp = () => finish(true);
+    const onCancel = () => finish(false);
+    const onKey = (key: KeyboardEvent) => {
+      if (key.key === "Escape") finish(false);
+    };
+    cancelDrag.current = onCancel;
+    window.addEventListener("pointermove", onMove);
+    window.addEventListener("pointerup", onUp);
+    window.addEventListener("pointercancel", onCancel);
+    window.addEventListener("blur", onCancel);
+    window.addEventListener("keydown", onKey);
   };
   return (
     <>
@@ -351,32 +410,18 @@ function SidebarOrder() {
           ) : undefined
         }
       >
-        <div className="sidebar-order" role="list" aria-label={t("settings.sidebar")}>
+        <div ref={listRef} className="sidebar-order" role="list" aria-label={t("settings.sidebar")}>
           {shown.map((entry, index) => (
             <div
               key={entry.id}
               role="listitem"
+              data-sidebar-order={entry.id}
+              data-draggable={local || undefined}
               className={`settings-row sidebar-order-row${dragged === entry.id ? " is-dragged" : ""}`}
-              draggable={local}
               tabIndex={local ? 0 : undefined}
               aria-label={local ? entry.label : undefined}
               aria-keyshortcuts={local ? "Alt+ArrowUp Alt+ArrowDown" : undefined}
-              onDragStart={(event) => {
-                event.dataTransfer.effectAllowed = "move";
-                setDragged(entry.id);
-                setDraft(shown);
-              }}
-              onDragOver={(event) => {
-                if (!dragged || dragged === entry.id) return;
-                event.preventDefault();
-                setDraft(moved(shown, dragged, index));
-              }}
-              onDrop={(event) => event.preventDefault()}
-              onDragEnd={() => {
-                setDragged(undefined);
-                if (draft && draft.some((each, at) => each.id !== entries[at]?.id)) keep(draft);
-                else setDraft(undefined);
-              }}
+              onPointerDown={(event) => startDrag(event, entry.id)}
               onKeyDown={(event) => {
                 if (!event.altKey || (event.key !== "ArrowUp" && event.key !== "ArrowDown") || event.target !== event.currentTarget) return;
                 event.preventDefault();

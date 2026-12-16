@@ -2,7 +2,7 @@
 // workspace-layout.ts). Built-in and plugin panels are in one registry; the layout
 // puts them in four areas (left, center, right, bottom), each a group of tabs. Tabs drag to another area, or to a
 // side with nothing in it yet; the layout is plain data, kept for each project. On a phone the panels share one area.
-import { type CSSProperties, type DragEvent, type PointerEvent as ReactPointerEvent, type ReactNode, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { type CSSProperties, type PointerEvent as ReactPointerEvent, type ReactNode, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { ChatSquare, ChevronDown, ChevronRight, Code2, FileText, GalleryWide, Gamepad2, Globe2, Image, Maximize, Minimize, Plug, Plus, Running, Search, Star, StarBold, X, type IconComponent } from "../icons.ts";
 import { t } from "../i18n.ts";
@@ -408,19 +408,104 @@ export function Dock({
     }
   });
 
-  function drop(event: DragEvent, area: AreaId, before?: PanelId) {
-    event.preventDefault();
-    event.stopPropagation();
-    if (dragging) onChange(movePanel(layout, dragging, area, before));
-    setDragging(undefined);
-    setTarget(undefined);
-  }
-  function over(event: DragEvent, area: AreaId, before?: PanelId) {
-    if (!dragging) return;
-    event.preventDefault();
-    event.stopPropagation();
-    event.dataTransfer.dropEffect = "move";
-    if (target?.area !== area || target.before !== before) setTarget({ area, before });
+  const cancelTabDrag = useRef<(() => void) | undefined>(undefined);
+  useEffect(() => () => cancelTabDrag.current?.(), []);
+
+  function startTabDrag(event: ReactPointerEvent<HTMLDivElement>, id: PanelId, label: string) {
+    if (phone || event.button !== 0 || (event.target as Element).closest(".dock-tab-close")) return;
+    cancelTabDrag.current?.();
+    const startX = event.clientX;
+    const startY = event.clientY;
+    let active = false;
+    let ghost: HTMLElement | undefined;
+    let hoveredTarget: { area: AreaId; before?: PanelId } | undefined;
+
+    const hitDock = (x: number, y: number): { area: AreaId; before?: PanelId } | undefined => {
+      const element = document.elementFromPoint(x, y);
+      if (!element) return undefined;
+      const tab = element.closest<HTMLElement>("[data-dock-tab]");
+      if (tab) {
+        const area = tab.dataset.dockArea as AreaId | undefined;
+        const before = tab.dataset.dockTab as PanelId | undefined;
+        if (area && before) return { area, before };
+      }
+      const zone = element.closest<HTMLElement>("[data-dock-area]");
+      const area = zone?.dataset.dockArea as AreaId | undefined;
+      return area ? { area } : undefined;
+    };
+
+    const suppressClick = (click: MouseEvent) => {
+      click.preventDefault();
+      click.stopPropagation();
+    };
+
+    const cleanup = (commit: boolean) => {
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointerup", onUp);
+      window.removeEventListener("pointercancel", onCancel);
+      window.removeEventListener("blur", onCancel);
+      window.removeEventListener("keydown", onKey);
+      cancelTabDrag.current = undefined;
+      if (!active) return;
+      ghost?.remove();
+      document.body.style.cursor = "";
+      document.documentElement.classList.remove("is-resizing-dock");
+      const finalTarget = hoveredTarget;
+      setDragging(undefined);
+      setTarget(undefined);
+      if (commit && finalTarget) onChange(movePanel(layout, id, finalTarget.area, finalTarget.before));
+      if (commit) {
+        window.addEventListener("click", suppressClick, { capture: true, once: true });
+        requestAnimationFrame(() => window.removeEventListener("click", suppressClick, { capture: true }));
+      }
+    };
+
+    const onMove = (move: PointerEvent) => {
+      if (!active) {
+        if (Math.hypot(move.clientX - startX, move.clientY - startY) < 5) return;
+        active = true;
+        onMaximize(undefined);
+        setDragging(id);
+        document.body.style.cursor = "grabbing";
+        document.documentElement.classList.add("is-resizing-dock");
+        ghost = document.createElement("div");
+        ghost.textContent = label;
+        Object.assign(ghost.style, {
+          position: "fixed",
+          left: "0",
+          top: "0",
+          zIndex: "9999",
+          pointerEvents: "none",
+          padding: "5px 10px",
+          borderRadius: "8px",
+          background: "var(--color-surface-raised)",
+          color: "var(--color-text)",
+          boxShadow: "var(--shadow-float)",
+          fontSize: "var(--text-sm, 12px)",
+          fontFamily: "var(--font-sans, system-ui)",
+          opacity: "0.94",
+          willChange: "transform",
+        });
+        document.body.append(ghost);
+      }
+      if (ghost) ghost.style.transform = `translate3d(${Math.round(move.clientX + 12)}px, ${Math.round(move.clientY + 12)}px, 0)`;
+      const next = hitDock(move.clientX, move.clientY);
+      if (next?.area !== hoveredTarget?.area || next?.before !== hoveredTarget?.before) {
+        hoveredTarget = next;
+        setTarget(next);
+      }
+    };
+    const onUp = () => cleanup(true);
+    const onCancel = () => cleanup(false);
+    const onKey = (key: KeyboardEvent) => {
+      if (key.key === "Escape") cleanup(false);
+    };
+    cancelTabDrag.current = onCancel;
+    window.addEventListener("pointermove", onMove);
+    window.addEventListener("pointerup", onUp);
+    window.addEventListener("pointercancel", onCancel);
+    window.addEventListener("blur", onCancel);
+    window.addEventListener("keydown", onKey);
   }
 
   const sizeOf = (area: Side) => Math.max(area === "bottom" ? MIN_SIZE : SIDE_MIN, layout[area].size);
@@ -481,7 +566,7 @@ export function Dock({
     const toolbar = active && byId.get(active)?.toolbar;
     return (
       <section key={area} className={`${AREA_CLASS[area]}${target?.area === area && !target.before ? " is-drop" : ""}`} style={{ gridArea: area, display: has(area) || phone ? undefined : "none" }}>
-        <div className={`dock-tabs${ids.length === 1 ? " is-single" : ""}`} data-tips-above onDragOver={(event) => over(event, area)} onDrop={(event) => drop(event, area)}>
+        <div className={`dock-tabs${ids.length === 1 ? " is-single" : ""}`} data-tips-above data-dock-area={area}>
           <div
             className="dock-tab-list"
             role="tablist"
@@ -521,7 +606,9 @@ export function Dock({
                 <ContextMenu key={id} items={menu}>
                   <div
                     className={`dock-tab${id === active ? " is-active" : ""}${dragging === id ? " is-dragged" : ""}${target?.area === area && target.before === id ? " is-drop-before" : ""}`}
-                    draggable={!phone}
+                    data-draggable={!phone || undefined}
+                    data-dock-area={area}
+                    data-dock-tab={id}
                     title={label}
                     onMouseDown={(event) => {
                       if (event.button === 1) event.preventDefault();
@@ -530,18 +617,7 @@ export function Dock({
                     onAuxClick={(event) => {
                       if (event.button === 1) close(id);
                     }}
-                    onDragStart={(event) => {
-                      event.dataTransfer.setData("text/plain", panel.title);
-                      event.dataTransfer.effectAllowed = "move";
-                      onMaximize(undefined);
-                      setDragging(id);
-                    }}
-                    onDragEnd={() => {
-                      setDragging(undefined);
-                      setTarget(undefined);
-                    }}
-                    onDragOver={(event) => over(event, area, id)}
-                    onDrop={(event) => drop(event, area, id)}
+                    onPointerDown={(event) => startTabDrag(event, id, label)}
                   >
                     <button type="button" role="tab" aria-selected={id === active} tabIndex={id === active ? 0 : -1} className="dock-tab-button" onClick={() => select(id)} onDoubleClick={canMax ? toggleMax : undefined}>
                       <span className="dock-tab-icon" aria-hidden="true">
@@ -574,7 +650,7 @@ export function Dock({
             </IconButton>
           ) : null}
         </div>
-        <div className="dock-body" onDragOver={(event) => over(event, area)} onDrop={(event) => drop(event, area)}>
+        <div className="dock-body" data-dock-area={area}>
           {ids.map((id) => (
             <div key={id} role="tabpanel" aria-label={byId.get(id)!.title} className="dock-panel" hidden={id !== active}>
               {mounted.current.has(id) ? <PanelMount node={nodeOf(id)} parking={parking} /> : null}
@@ -626,7 +702,7 @@ export function Dock({
       {/* While a tab is dragged, each side with nothing in it shows where it would open. */}
       {dragging
         ? SIDES.filter((area) => !has(area)).map((area) => (
-            <div key={area} className={`${ZONE_CLASS[area]}${target?.area === area ? " is-drop" : ""}`} onDragOver={(event) => over(event, area)} onDrop={(event) => drop(event, area)}>
+            <div key={area} className={`${ZONE_CLASS[area]}${target?.area === area ? " is-drop" : ""}`} data-dock-area={area}>
               {t("panels.moveTo", { area: areaLabel(area) })}
             </div>
           ))

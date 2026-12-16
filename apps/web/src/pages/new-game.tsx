@@ -10,6 +10,7 @@ import { EngineCallError } from "@omg/client";
 import type { ChatSummary } from "@omg/protocol";
 import { navigate } from "../app.tsx";
 import { handlePasteFiles } from "../clipboard.ts";
+import { type DroppedEntry, useFileDrop } from "../file-drop.ts";
 import { engine, onNewEvents, projectClient, type Project } from "../engine.ts";
 import { language, t, type Words, wordsIn } from "../i18n.ts";
 import { ArrowUp, FilePlus, FolderOpen, GalleryWide, Gamepad2, Globe2, Lightbulb, Plus, Spinner, X } from "../icons.ts";
@@ -573,6 +574,27 @@ function NewGameDialog({
     const added = await Promise.all(chosen.map(async (file) => ({ id: crypto.randomUUID(), url: await dataUrl(file), bytes: file.size })));
     if (added.length) setPictures((list) => [...list, ...added]);
   };
+
+  const addNative = (entries: DroppedEntry[]) => {
+    let total = pictures.reduce((sum, each) => sum + each.bytes, 0);
+    const added: { id: string; url: string; bytes: number }[] = [];
+    for (const entry of entries) {
+      if (entry.dir || !entry.preview) continue;
+      if (pictures.length + added.length >= MAX_PICTURES) break;
+      if (total + entry.size > MAX_TOTAL_PICTURE_BYTES) {
+        setError(t("newGame.picturesTooLarge"));
+        continue;
+      }
+      total += entry.size;
+      added.push({ id: crypto.randomUUID(), url: entry.preview, bytes: entry.size });
+    }
+    if (added.length) setPictures((list) => [...list, ...added]);
+  };
+  useFileDrop(formRef, {
+    disabled: Boolean(busy),
+    onHover: setDropping,
+    onDrop: addNative,
+  });
 
   const onDrop = (event: DragEvent) => {
     dragDepth.current = 0;

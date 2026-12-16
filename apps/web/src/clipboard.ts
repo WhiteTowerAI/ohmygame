@@ -1,4 +1,4 @@
-// Copying text, pasting native files from Finder / File Explorer and finding dropped folders in the desktop shell. A phone reaches the
+// Copying text and pasting native files from Finder / File Explorer in the desktop shell. A phone reaches the
 // engine over the network by plain http, where browsers give a page no navigator.clipboard, so there it copies
 // through a selected text area.
 import { type ClipboardEvent, useCallback, useEffect, useRef, useState } from "react";
@@ -47,13 +47,6 @@ async function readDesktopClipboardFiles(): Promise<File[]> {
       type: MIME_BY_EXT[ext] ?? "",
     });
   });
-}
-
-/** Where the folders just dropped on the page are, which only the desktop shell tells (on macOS); none elsewhere. */
-export async function droppedFolders(): Promise<string[]> {
-  if (!inShell()) return [];
-  const paths = await shellInvoke("dropped_folders").catch(() => []);
-  return Array.isArray(paths) ? paths.filter((each): each is string => typeof each === "string") : [];
 }
 
 type PasteEventLike = Pick<ClipboardEvent<HTMLElement> | globalThis.ClipboardEvent, "clipboardData" | "target" | "preventDefault">;
