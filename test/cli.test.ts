@@ -1008,7 +1008,7 @@ describe("with the engine", () => {
     const godot = (...args: string[]) => run({ home: godotHome, env: { PATH: `${bin}${path.delimiter}${process.env.PATH}` } }, args);
     try {
       expect(godot("plugin", "add", path.join(root, "plugins/godot"), "--yes").code).toBe(0);
-      expect(godot("new", "space", "--template", "godot/2d").stdout).toContain("Made space from the Godot 2D template:");
+      expect(godot("new", "space", "--template", "godot/2d").stdout).toContain("Made space from the Godot Game template:");
       const inGame = (...args: string[]) => run({ home: godotHome, cwd: path.join(godotHome, "space"), env: { PATH: `${bin}${path.delimiter}${process.env.PATH}` } }, args);
       expect(inGame("godot", "run", "--frames", "10")).toMatchObject({ code: 0, stdout: expect.stringMatching(/^Ran 10 frames with no errors \(exit 0\)\./) });
       const played = inGame("play", "--settle", "100");
@@ -1046,8 +1046,12 @@ describe("with the engine", () => {
     const inGame = (...args: string[]) => run({ home: makerHome, cwd: game, env }, args);
     const tokenless = (result: { stdout: string; stderr: string }) => expect(`${result.stdout}${result.stderr}`).not.toContain("SECRET-TOKEN");
     try {
-      expect(maker("plugin", "add", path.join(root, "plugins/taptap-maker"), "--yes").stdout).toContain("Installed taptap-maker 0.1.3: 10 entries");
-      expect(maker("new", "lantern", "--kind", "general").code).toBe(0);
+      expect(maker("plugin", "add", path.join(root, "plugins/taptap-maker"), "--yes").stdout).toContain("Installed taptap-maker 0.1.4: 10 entries");
+      const { templates } = JSON.parse(maker("templates", "--json").stdout).result.data;
+      expect(templates).toContainEqual(expect.objectContaining({ name: "taptap-maker/game", plugin: "taptap-maker", title: { en: "TapTap Maker Game", "zh-CN": "TapTap Maker 游戏" } }));
+      // Leave Maker's game files and AGENTS.md to its own checkout.
+      expect(JSON.parse(maker("new", "lantern", "--template", "taptap-maker/game", "--json").stdout).result.data.files).toEqual([".gitignore", "ohmygame.json"]);
+      expect(JSON.parse(readFileSync(path.join(game, "ohmygame.json"), "utf8")).plugins).toEqual(["taptap-maker"]);
       expect(inGame("taptap-maker", "status").stdout).toContain("Maker's tools aren't prepared yet");
       expect(inGame("taptap-maker", "tools").stderr).toContain("omg taptap-maker prepare");
 

@@ -180,7 +180,7 @@ Opening a plugin project in the web UI presents chat on the left and the plugin'
 Inside the folder named by `templates`, each subdirectory whose name uses lowercase letters, digits, and `-` and contains `template.json` defines a starter template, identical in structure to built-in engine templates (`canvas`, `phaser`, `three`):
 
 ```json
-{ "title": "Godot 2D", "description": "A Godot 4 project with a player scene" }
+{ "title": "Godot Game", "description": "2D with Godot 4.3+" }
 ```
 
 - Referenced as `<plugin>/<folder>`, for example `omg new my-game --template godot/2d`. Listed by `omg templates`, the web UI's new-project dialog (after built-in templates), the Plugins page, and install previews.
