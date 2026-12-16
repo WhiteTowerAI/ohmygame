@@ -600,10 +600,11 @@ describe.each(AGENTS)("$title", (agent) => {
     }
   });
 
-  test.runIf(agent.name === "codex")("a request it tries again by itself shows as one note, changed for each try", async () => {
+  test("a request it tries again by itself shows as one note, changed for each try", async () => {
     const turn = await send("busy");
     const notes = turn.items.filter((item) => item.kind === "note");
-    expect(notes).toEqual([expect.objectContaining({ about: "retrying", text: "Reconnecting... 2/5: Selected model is at capacity. Please try a different model" })]);
+    const detail = agent.name === "claude" ? "2/10 · HTTP 429 · rate limit · 34s" : "Reconnecting... 2/5: Selected model is at capacity. Please try a different model";
+    expect(notes).toEqual([expect.objectContaining({ about: "retrying", text: detail })]);
     expect(texts(turn.items).at(-1)).toBe("agent:You said: busy");
   });
 

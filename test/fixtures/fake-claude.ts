@@ -160,6 +160,11 @@ async function turn(text: string, pictures: string[]): Promise<void> {
     say(`Mode: ${mode}`);
     return done();
   }
+  if (text.includes("busy")) {
+    for (const attempt of [1, 2]) {
+      out({ type: "system", subtype: "api_retry", attempt, max_retries: 10, retry_delay_ms: 33051, error_status: 429, error: "rate_limit" });
+    }
+  }
   if (text.includes("die")) {
     process.stderr.write("boom: the fake ran out of luck\n");
     process.exit(3);
