@@ -644,6 +644,17 @@ class ClaudeSession {
     switch (message.type) {
       case "system":
         if (message.subtype === "init" && typeof message.session_id === "string") this.#sink.session(message.session_id);
+        if (message.subtype === "api_retry") {
+          const { attempt, max_retries: max, error_status: status, error } = message;
+          const delay = count(message.retry_delay_ms);
+          const detail = [
+            count(attempt) && (count(max) ? `${attempt}/${max}` : attempt),
+            count(status) && `HTTP ${status}`,
+            typeof error === "string" && error.replaceAll("_", " "),
+            delay && `${Math.ceil(delay / 1000)}s`,
+          ].filter(Boolean).join(" · ");
+          return this.#sink.retrying?.(`retry-${this.#sends}`, detail || "Claude Code");
+        }
         if (message.subtype === "compact_boundary") this.#request = { prompt: 0, output: 0 };
         return;
       case "stream_event": {

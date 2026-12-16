@@ -110,7 +110,8 @@ export function Thread({ state, onOpenFile }: { state: ChatState; onOpenFile?: O
   const settled = useSettled(activityKey, 1000);
   // The chat's latest answer, below which nothing else answered: it keeps its buttons in sight.
   const answered = turns.findLastIndex((turn, index) => !(busy && index === turns.length - 1) && !turn.rewound && splitTurn(turn.entries).final.length > 0);
-  const quiet = Boolean(running && lastEntry && !waiting && !running.entries.some((entry) => Array.isArray(entry) && entry.some((step) => step.status === "running")) && settled);
+  const retryPending = !Array.isArray(lastEntry) && lastEntry?.kind === "note" && lastEntry.about === "retrying";
+  const quiet = Boolean(running && lastEntry && !retryPending && !waiting && !running.entries.some((entry) => Array.isArray(entry) && entry.some((step) => step.status === "running")) && settled);
   // The chat's latest plan, while nothing the person said came after it.
   const latest = items.findLast((item) => item.kind === "plan" || item.kind === "user");
   const lastPlan = latest?.kind === "plan" ? latest.id : undefined;
