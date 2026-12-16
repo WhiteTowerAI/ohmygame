@@ -721,9 +721,7 @@ export function providersModule(): EngineModule {
             const discoveredChanged = JSON.stringify(nextDiscovered ?? []) !== JSON.stringify(current.discoveredModels ?? []);
             if (added.length || removed.length || discoveredChanged) {
               const modelConfigs = mergeModelConfigs(nextModels, current.api, fetched.modelConfigs, current.modelConfigs, known, catalogConfigs);
-              const hiddenModels = removedSet.size
-                ? latest.hiddenModels.filter((id) => !id.startsWith(`${current.id}/`) || !removedSet.has(id.slice(current.id.length + 1)))
-                : latest.hiddenModels;
+              const hiddenModels = pruneHiddenModels(latest.hiddenModels, current.id, nextModels);
               const updated: CustomProvider = {
                 id: current.id,
                 name: current.name,
