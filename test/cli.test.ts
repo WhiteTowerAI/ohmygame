@@ -1466,7 +1466,11 @@ describe("with the engine", () => {
     const attached = run({ home, cwd: game }, ["chat", "send", "read the brief", "--files", path.join(home, "brief.md"), "--files", path.join(home, "dot.png")]);
     expect(attached).toMatchObject({ code: 0, stdout: expect.stringMatching(/^Fake agent: You said: read the brief \(with a picture\) \(files: \.ohmygame\/chats\/[a-z0-9]+\/files\/brief\.md\)$/) });
     expect(run({ home, cwd: game }, ["chat", "show"]).stdout).toMatch(/You \[\d+\]: read the brief \[a picture: \S+\.png\] \[a file: \S+\/brief\.md\]\n/);
-    expect(run({ home, cwd: game }, ["chat", "send", "read it", "--files", home])).toMatchObject({ code: 2, stderr: expect.stringContaining("is a folder; send the files in it, or a ZIP of it.") });
+    // A folder isn't copied: the agent is told where it is, inside the project or not.
+    mkdirSync(path.join(game, "sprites"), { recursive: true });
+    expect(run({ home, cwd: game }, ["chat", "send", "read them", "--files", home, "--files", "sprites"])).toMatchObject({ code: 0, stdout: `Fake agent: You said: read them (folders: ${realpathSync(home)}, sprites)` });
+    expect(run({ home, cwd: game }, ["chat", "show"]).stdout).toContain(`: read them [2 folders: ${realpathSync(home)}, sprites]\n`);
+    rmSync(path.join(game, "sprites"), { recursive: true });
     const wrote = run({ home, cwd: game }, ["chat", "send", "write notes.txt hi"]);
     expect(wrote.stdout).toMatch(/~ \[(\d+)\] 1 file changed: \+notes\.txt$/);
     const item = /~ \[(\d+)\]/.exec(wrote.stdout)![1]!;

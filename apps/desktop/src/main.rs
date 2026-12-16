@@ -1474,6 +1474,7 @@ fn main() {
             set_badge,
             request_attention,
             clipboard::read_clipboard_files,
+            clipboard::dropped_folders,
             relaunch_desktop,
         ])
         .setup(|app| {

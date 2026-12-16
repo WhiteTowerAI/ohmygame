@@ -224,7 +224,7 @@ function seedChat(game: string): void {
     { item: { id: "8", at: at(7), kind: "usage", usage: { input: 2100, cacheRead: 148_000, cacheWrite: 3400, output: 1850 } } },
     { item: { id: "9", at: at(6), kind: "switched", agent: "fake", from: "claude" } },
     // A turn asked to save the chat as a Skill, and the Skill it wrote.
-    { item: { id: "10", at: at(6), kind: "user", text: "Keep how the boss fires", skill: true } },
+    { item: { id: "10", at: at(6), kind: "user", text: "Keep how the boss fires", folders: ["art/boss"], skill: true } },
     { item: { id: "11", at: at(6), kind: "agent", text: "Saved it as **boss-patterns**." } },
     { item: { id: "12", at: at(6), kind: "skill", name: "boss-patterns", description: "How meteor-run's bosses fire their spreads", updated: false } },
   ];

@@ -10,7 +10,7 @@ import { fileUrl, isLocal, projectClient, useNow } from "../engine.ts";
 import { useCopied } from "../clipboard.ts";
 import { ChangeCounts, DiffHunks, type FileDiff } from "../diff-view.tsx";
 import { language, t } from "../i18n.ts";
-import { ArrowLeft, ArrowLeftRight, ArrowRight, Box, ChatSquare, Check, ChevronRight, ClipboardList, Copy, DangerCircle, ExternalLink, FilePlus, FileText, Film, GitBranch, type IconComponent, InfoCircle, Layers3, Pause, Skill as SkillMark, MousePointer2, Pencil, Play, RefreshCw, Spinner, Terminal, Trash2, X } from "../icons.ts";
+import { ArrowLeft, ArrowLeftRight, ArrowRight, Box, ChatSquare, Check, ChevronRight, ClipboardList, Copy, DangerCircle, ExternalLink, FilePlus, FileText, Film, Folder, GitBranch, type IconComponent, InfoCircle, Layers3, Pause, Skill as SkillMark, MousePointer2, Pencil, Play, RefreshCw, Spinner, Terminal, Trash2, X } from "../icons.ts";
 import { coalesceSteps, stepLine, type StepParts, stepsSummary, type Tool, words } from "./steps.ts";
 import { Markdown } from "../markdown.tsx";
 import { ModelStill, viewable } from "./model-view.tsx";
@@ -155,12 +155,12 @@ export function Thread({ state, onOpenFile }: { state: ChatState; onOpenFile?: O
           )}
         </div>
       ) : null}
-      {item.files?.length ? (
+      {item.files?.length || item.folders?.length ? (
         <div className="user-message-attachments" aria-label={t("chat.files")}>
-          {item.files.map((file) => (
-            <div key={file} className="user-message-attachment" title={file}>
-              <FileText size="sm" />
-              <span>{file.slice(file.lastIndexOf("/") + 1)}</span>
+          {[...(item.files ?? []).map((file) => ({ path: file, Icon: FileText })), ...(item.folders ?? []).map((folder) => ({ path: folder, Icon: Folder }))].map(({ path, Icon }) => (
+            <div key={path} className="user-message-attachment" title={path}>
+              <Icon size="sm" />
+              <span>{path.split(/[\\/]/).at(-1)}</span>
             </div>
           ))}
         </div>

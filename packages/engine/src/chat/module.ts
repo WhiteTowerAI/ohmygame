@@ -1,7 +1,7 @@
 // The chat entries: what `omg chat …`, the web UI and agents call. The chats themselves are in chats.ts.
 import { createHash } from "node:crypto";
 import { existsSync, statSync } from "node:fs";
-import { copyFile, mkdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
+import { copyFile, mkdir, readFile, realpath, rename, rm, stat, writeFile } from "node:fs/promises";
 import { UPLOADS } from "../core/server.ts";
 import path from "node:path";
 import { type ChatCommand, type ChatLaterEvent, type ChatModel, type ChatPermissionMode, type EntryDescriptor, UNTITLED_PROJECT } from "@omg/protocol";
@@ -206,28 +206,31 @@ async function savePictures(project: string, chat: string, cwd: string, images: 
 /**
  * Keeps the other files sent with a message in the chat's folder, by their own names (`-2` added when taken): a page's
  * upload (in the engine's uploads, named by `names`) is moved there, any other file copied. A picture small enough
- * joins `pictures` instead while there is room, so the agent sees it. Returns where the rest are now.
+ * joins `pictures` instead while there is room, so the agent sees it. A folder stays where it is: the agent reads it there,
+ * as it would one the person named in the text. Returns where the files are now, and the folders.
  */
-async function saveFiles(project: string, chat: string, cwd: string, home: string, given: string[], names: string[], pictures: string[]): Promise<string[]> {
+async function saveFiles(project: string, chat: string, cwd: string, home: string, given: string[], names: string[], pictures: string[]): Promise<{ files: string[]; folders: string[] }> {
   const uploads = path.join(home, UPLOADS);
   const uploadedInputs = given.map((each) => path.resolve(cwd, each)).filter((source) => path.dirname(source) === uploads);
   try {
-    const found = await Promise.all(
+    const listed = await Promise.all(
       given.map(async (each, index) => {
         const source = path.resolve(cwd, each);
         const uploaded = path.dirname(source) === uploads;
         const name = path.basename(uploaded ? names[index] || source : source).replace(/[\\/:*?"<>|]/g, "_").replace(/\p{Cc}/gu, "_").replace(/^\.+/, "") || "file";
         const info = await stat(source).catch(() => undefined);
-        if (info?.isDirectory()) throw new EngineError("invalid_input", `${each} is a folder; send the files in it, or a ZIP of it.`);
+        if (info?.isDirectory()) return realpath(source);
         if (!info?.isFile()) throw new EngineError("invalid_input", `There is no file ${uploaded ? name : each}.`);
         if (info.size > MAX_FILE_BYTES) throw new EngineError("invalid_input", `${name} is larger than ${MAX_FILE_BYTES / 1024 ** 2} MB.`);
         return { source, uploaded, name, size: info.size };
       }),
     );
+    const folders = listed.filter((each) => typeof each === "string");
+    const found = listed.filter((each) => typeof each !== "string");
     const total = found.reduce((sum, each) => sum + each.size, 0);
     if (total > MAX_FILES_BYTES) throw new EngineError("invalid_input", `The files come to more than ${MAX_FILES_BYTES / 1024 ** 3} GB; send fewer at a time.`);
     const folder = path.join(project, CHATS_FOLDER, chat, "files");
-    await mkdir(folder, { recursive: true });
+    if (found.length) await mkdir(folder, { recursive: true });
     const saved: string[] = [];
     for (const file of found) {
       const extension = path.extname(file.name).toLowerCase();
@@ -246,7 +249,7 @@ async function saveFiles(project: string, chat: string, cwd: string, home: strin
       else await copyFile(file.source, target);
       saved.push(target);
     }
-    return saved;
+    return { files: saved, folders };
   } finally {
     for (const source of uploadedInputs) await rm(source, { force: true }).catch(() => {});
   }
@@ -666,7 +669,7 @@ export function chatModule(options: ChatOptions): EngineModule {
         input: Type.Object({
           text: Type.String({ minLength: 1, description: "The message; @<plugin> or @<Skill> in it tells the agent about that plugin's commands or to use that Skill" }),
           images: Type.Optional(Type.Array(Type.String({ minLength: 1 }), { maxItems: MAX_IMAGES, description: "Pictures to send with it: files, or data: URLs (PNG, JPEG, WebP, GIF; up to 5 MB each)" })),
-          files: Type.Optional(Type.Array(Type.String({ minLength: 1 }), { maxItems: MAX_FILES, description: "Other files to send with it (documents, ZIPs, sounds…, up to 500 MB each and 1 GB in all): copied into the chat's folder, and the agent told where; a small picture among them is sent as a picture" })),
+          files: Type.Optional(Type.Array(Type.String({ minLength: 1 }), { maxItems: MAX_FILES, description: "Other files to send with it (documents, ZIPs, sounds…, up to 500 MB each and 1 GB in all): copied into the chat's folder, and the agent told where; a small picture among them is sent as a picture. A folder is not copied: the agent is told where it is" })),
           names: Type.Optional(Type.Array(Type.String({ maxLength: 255 }), { maxItems: MAX_FILES, description: "The files' own names, in the same order, for ones a page uploaded (PUT /v1/uploads)" })),
           chat: chatInput,
           agent: agentInput,
@@ -705,7 +708,7 @@ export function chatModule(options: ChatOptions): EngineModule {
           const prepare = async (): Promise<Outgoing> => {
             const control = isSlashControlCommand(input.text);
             const images = input.images?.length ? await savePictures(root, chat.meta.id, call.cwd ?? root, input.images) : [];
-            const files = input.files?.length ? await saveFiles(root, chat.meta.id, call.cwd ?? root, call.home, input.files, input.names ?? [], images) : [];
+            const { files, folders } = input.files?.length ? await saveFiles(root, chat.meta.id, call.cwd ?? root, call.home, input.files, input.names ?? [], images) : { files: [], folders: [] };
             const canvas = !control && input.board ? await canvasContext(root, input.board, input.nodes ?? []) : undefined;
             const picked = input.elements?.length ? elementContext(input.elements) : undefined;
             if (input.style && !(input.skill && input.nodes?.length)) throw new EngineError("invalid_input", "--style goes with --skill and the pictures' --nodes.");
@@ -713,7 +716,7 @@ export function chatModule(options: ChatOptions): EngineModule {
             const mentioned = control ? "" : mentionContext(input.text, call.home, root, catalog.document().entries, chat.meta.panel);
             const design = control ? "" : await designContext(chat);
             const context = design + mentioned + (sent?.context ?? "") + (canvas?.context ?? "") + (picked?.context ?? "") + (input.skill ? SAVE_SKILL + (input.style ? SAVE_STYLE : "") : "");
-            const outgoing: Outgoing = { text: input.text, ...(switching ? { agent: switching } : {}), images, ...(files.length ? { files } : {}), ...(input.model ? { model: input.model } : {}), ...(input.effort ? { effort: input.effort } : {}), ...(input.speed ? { speed: input.speed } : {}), ...(context ? { context } : {}), ...(canvas ? { canvas: canvas.canvas } : {}), ...(picked ? { elements: picked.elements } : {}), ...(input.skill ? { skill: true } : {}), ...(input.style ? { style: true } : {}), ...(sent ? { document: sent.title } : {}), ...(input.plan ? { plan: true } : {}) };
+            const outgoing: Outgoing = { text: input.text, ...(switching ? { agent: switching } : {}), images, ...(files.length ? { files } : {}), ...(folders.length ? { folders } : {}), ...(input.model ? { model: input.model } : {}), ...(input.effort ? { effort: input.effort } : {}), ...(input.speed ? { speed: input.speed } : {}), ...(context ? { context } : {}), ...(canvas ? { canvas: canvas.canvas } : {}), ...(picked ? { elements: picked.elements } : {}), ...(input.skill ? { skill: true } : {}), ...(input.style ? { style: true } : {}), ...(sent ? { document: sent.title } : {}), ...(input.plan ? { plan: true } : {}) };
             return outgoing;
           };
           const turn = await chats.prepareAndSend(chat, prepare, (message) => call.progress(message), call.signal);
