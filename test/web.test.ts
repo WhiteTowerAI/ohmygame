@@ -9,6 +9,9 @@ import { formatTargetPath, pathName, pathParent, previewErrorFile, projectFile, 
 import { isComposing } from "../apps/web/src/keys.ts";
 import { blocks } from "../apps/web/src/markdown-blocks.ts";
 import { modelIconProvider } from "../apps/web/src/providers/vendor.ts";
+import { mcpStep, shellStep } from "../packages/engine/src/chat/driver.ts";
+import { foldGenerationWaits } from "../apps/web/src/pages/generation-steps.ts";
+import type { ChatItem } from "../packages/protocol/src/index.ts";
 import { defaultLayout, resolveLayout } from "../apps/web/src/pages/panel-layout.ts";
 import { zipFiles } from "../apps/web/src/zip.ts";
 import { EngineClient } from "../packages/client/src/index.ts";
@@ -497,4 +500,25 @@ describe("web UI", () => {
       await browser.close();
     }
   });
+});
+
+test("generation steps fold only waits for known jobs and keep the error and command available", () => {
+  const id = "cd333faf-dd41-44bd-9b81-b1c6210c1ba8";
+  const other = "84002ccf-352c-46c6-8e77-5501ce01cae5";
+  type Tool = Extract<ChatItem, { kind: "tool" }>;
+  const tool: Tool = {
+    kind: "tool", at: "", id: "1", status: "failed", title: "Run", detail: "openai_error",
+    step: { action: "command", target: "omg gen image ship --wait 0" },
+    generation: { jobId: id, entry: "gen_image" },
+  };
+  const wait = (target: string): Tool => ({ kind: "tool", at: "", id: "2", title: "Wait", status: "done", step: shellStep(target) });
+  const command = `omg job wait ${id} 2>&1 | tail -3`;
+  expect(foldGenerationWaits([tool, wait(command)])).toEqual([{ ...tool, detail: `openai_error\n$ ${command}` }]);
+  const second: Tool = { ...tool, id: "3", generation: { jobId: other, entry: "gen_image" } };
+  const batch: Tool = { ...wait(""), step: mcpStep("ohmygame", "job_wait", { job_ids: [id, other] }) };
+  expect(foldGenerationWaits([tool, second, batch]).map((item) => item.id)).toEqual(["1", "3"]);
+  for (const target of [`${command}; ls`, `omg job wait ${id} ${other}`, "omg job wait unknown"]) {
+    const tools = [tool, wait(target)];
+    expect(foldGenerationWaits(tools)).toEqual(tools);
+  }
 });

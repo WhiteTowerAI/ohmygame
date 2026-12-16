@@ -12,7 +12,7 @@ import os from "node:os";
 import path from "node:path";
 import { stageSkills } from "../skills/library.ts";
 import type { ChatCommand, ChatModel, ChatPermissionMode, ChatStep, ChatUsage } from "@omg/protocol";
-import { type AgentDriver, type AgentLimit, AgentProcess, agentQuestions, type DriverSink, findProgram, homeDir, type StartOptions, type UserMessage, attachedNote, effortsOf, imageType, type AgentInstall, couldNotRun, isFound, programOutput, programVersion, runOnce, todoList, versionedSubdirs, withInstructions } from "./driver.ts";
+import { type AgentDriver, type AgentLimit, AgentProcess, agentQuestions, mcpStep, shellStep, type DriverSink, findProgram, homeDir, type StartOptions, type UserMessage, attachedNote, effortsOf, imageType, type AgentInstall, couldNotRun, isFound, programOutput, programVersion, runOnce, todoList, versionedSubdirs, withInstructions } from "./driver.ts";
 import { commandPermissionKey, isOhMyGameMcpTool, mcpPermissionKey, parseMcpTool, pathPermissionKey } from "./permissions.ts";
 import { relativePath } from "../core/relative.ts";
 
@@ -100,7 +100,7 @@ export function toolStep(name: string, input: Message, cwd: string): ChatStep {
   const step = (action: ChatStep["action"], target?: string): ChatStep => (target ? { action, target } : { action });
   switch (name) {
     case "Bash":
-      return step("command", text(input.command));
+      return shellStep(typeof input.command === "string" ? input.command : "");
     case "Write":
       return step("write", file(input.file_path));
     case "Edit":
@@ -124,7 +124,7 @@ export function toolStep(name: string, input: Message, cwd: string): ChatStep {
       return step("helper", text(input.description));
     default: {
       const mcp = mcpName(name);
-      return mcp ? { action: "mcp", server: mcp.server, name: mcp.name } : { action: "other", name };
+      return mcp ? mcpStep(mcp.server, mcp.name, input) : { action: "other", name };
     }
   }
 }

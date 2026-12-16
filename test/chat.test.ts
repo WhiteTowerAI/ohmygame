@@ -3,9 +3,9 @@ import { execFileSync } from "node:child_process";
 import { appendFileSync, chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { afterEach, beforeEach, describe, expect, test } from "vitest";
+import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 
-import { chatModule, defineEntry, fakeDriver, previewModule, projectModule, startEngine, Type, type AgentDriver, type RunningEngine } from "../packages/engine/src/index.ts";
+import { chatModule, EngineError, defineEntry, fakeDriver, previewModule, projectModule, startEngine, Type, type AgentDriver, type RunningEngine } from "../packages/engine/src/index.ts";
 import { EngineCallError, EngineClient } from "../packages/client/src/index.ts";
 import { producedMediaFiles, reconcileMediaFiles } from "../packages/engine/src/chat/chats.ts";
 import { laterTime } from "../packages/engine/src/chat/later.ts";
@@ -1109,8 +1109,25 @@ describe("chats", () => {
       }
       return full;
     };
+    let finish!: () => void;
+    const pending = new Promise<void>((resolve) => { finish = resolve; });
     const drawModule = () => ({ catalog }: { catalog: { register: (...entries: ReturnType<typeof defineEntry>[]) => void } }) => {
       catalog.register(
+        defineEntry({
+          name: "gen_image",
+          command: ["gen", "image"],
+          summary: "Test a generation job",
+          risk: "read",
+          scope: "project",
+          input: Type.Object({ kind: Type.String() }),
+          async run({ kind }) {
+            if (kind !== "immediate") await pending;
+            if (kind === "success") return { text: "Made a ship", files: [put("assets/ship.png", "ship")] };
+            const error = new EngineError("failed", "openai_error");
+            error.provider = { model: "test-image", httpStatus: 404 };
+            throw error;
+          },
+        }),
         defineEntry({
           name: "test_draw",
           command: ["test", "draw"],
@@ -1146,8 +1163,9 @@ describe("chats", () => {
         sinkRef = sink;
         chatIdFromEnv = options.env.OMG_CHAT ?? "";
         return {
-          send() {
+          send({ text }) {
             // Leave turn running until test drives tool steps and HTTP calls directly.
+            if (text !== "generate monsters") return;
             sink.tool("wait-1", "Ran omg job wait j1 j2", "running", undefined, { action: "command", target: "omg job wait j1 j2" });
           },
           stop() {},
@@ -1237,6 +1255,39 @@ describe("chats", () => {
     put("assets/monster1.png", "monster-1-bytes");
     const afterRestore = (await client.run("chat_show", { chat })).data as Turn;
     expect(afterRestore.items.filter((item): item is ChatItem & { kind: "tool" } => item.kind === "tool").flatMap((item) => item.files ?? [])).toEqual(["assets/hero.png", "assets/monster1.png"]);
+
+    // A successful shell pipeline can carry a failed generation. Results follow the job, not the last command.
+    const second = client.run("chat_send", { chat, text: "generate more" });
+    await vi.waitFor(() => expect(seenItems.filter((item) => item.kind === "user")).toHaveLength(2));
+    const generate = async (kind: string) => {
+      const response = await fetch(`${engine.url}/v1/call/gen_image?wait=${kind === "immediate" ? 5 : 0}`, {
+        method: "POST",
+        headers: { authorization: `Bearer ${engine.token}`, "content-type": "application/json", [CWD_HEADER]: encodeURIComponent(project), [CHAT_HEADER]: chat },
+        body: JSON.stringify({ kind }),
+      });
+      const { job, error } = await response.json() as { job?: JobState; error?: { message: string; jobId: string } };
+      const detail = job ? `Running as job ${job.id}` : JSON.stringify(error);
+      sinkRef!.tool(kind, kind, "done", detail, { action: "command", target: `omg gen image ${kind} 2>&1 | tail -3` });
+      return job?.id;
+    };
+    await generate("immediate");
+    const success = await generate("success");
+    const failed = await generate("async");
+    const generations = async () => ((await client.run("chat_show", { chat })).data as Turn).items.filter((item) => item.kind === "tool" && item.generation);
+    expect((await generations()).map((item) => item.kind === "tool" && item.status)).toEqual(["failed", "running", "running"]);
+    sinkRef!.ended({});
+    await second;
+    const third = client.run("chat_send", { chat, text: "continue" });
+    await vi.waitFor(() => expect(seenItems.filter((item) => item.kind === "user")).toHaveLength(3));
+    finish();
+    await vi.waitFor(async () => expect(await generations()).toMatchObject([
+      { status: "failed", detail: "openai_error", generation: { error: { provider: { httpStatus: 404 } } } },
+      { status: "done", files: ["assets/ship.png"], generation: { jobId: success } },
+      { status: "failed", detail: "openai_error", generation: { jobId: failed, error: { code: "failed" } } },
+    ]));
+    sinkRef!.ended({});
+    const nextTurn = (await third).data as Turn;
+    expect(nextTurn.items.filter((item) => item.kind === "tool" && (item.generation || item.files?.length))).toEqual([]);
 
     controller.abort();
     await reading.catch(() => {});

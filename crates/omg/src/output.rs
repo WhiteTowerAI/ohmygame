@@ -126,7 +126,7 @@ impl Output {
         }
         let issues = error["issues"].as_array().cloned().unwrap_or_default();
         if issues.is_empty() {
-            self.note(&format!("{} {}", self.paint("1;31", "error:"), error["message"].as_str().unwrap_or("Failed")));
+            self.note(&format!("{} {}", self.paint("1;31", "error:"), error_message(error)));
         } else {
             self.note(&format!("{} invalid input", self.paint("1;31", "error:")));
             for issue in issues {
@@ -184,6 +184,15 @@ impl Output {
             self.note(&format!("{} omg job wait {id}", self.paint("2", "next:")));
         }
         Exit::Running
+    }
+}
+
+/// Shell and MCP agents can return only text. Keep the job reference separate in JSON.
+pub fn error_message(error: &Value) -> String {
+    let message = error["message"].as_str().unwrap_or("Failed");
+    match error["jobId"].as_str() {
+        Some(id) => format!("{message} [job {id}]"),
+        None => message.to_owned(),
     }
 }
 

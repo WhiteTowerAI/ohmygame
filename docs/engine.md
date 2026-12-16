@@ -146,6 +146,8 @@ the file; `OMG_KEYCHAIN=<path>` uses that macOS keychain file.
 
 ## Chats and agents
 
+When a generation tool returns a job ID, its chat item can include `generation` with the job ID, entry and any error. The tool stays in progress until that job settles, even if a shell pipeline already exited successfully. Immediate failures of in-chat `omg gen` calls include `error.jobId`, printed as `[job <id>]` in text. Standalone waits expose `step.waitForJobs` for grouping. A failed image relay request can include `error.provider` with the model, HTTP status and available error code, type and request ID. Expand the step to inspect or copy details, including associated waits. Older records without job IDs keep their recorded status.
+
 Chats with coding agents: `omg chat send "<message>"` talks
 to the project's latest chat; `omg chat list`, `omg chat show`, `stop` and
 `answer` do the rest. The engine runs the agent and puts what it says and

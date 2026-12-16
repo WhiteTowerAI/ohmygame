@@ -266,6 +266,7 @@ export async function startEngine(options: EngineOptions): Promise<RunningEngine
           route: (name, handler) => void routes.set(name, handler),
           files: (name, handler) => void files.set(name, handler),
           askInChat: (handler) => void (asker = handler),
+          chatJob: (chat, id) => jobs.forChat(chat, id),
           onChatFiles: (handler) => void (chatFilesListener = handler),
           pageCalls: (rules) => void (pageRules = rules),
           ask: askInChat,

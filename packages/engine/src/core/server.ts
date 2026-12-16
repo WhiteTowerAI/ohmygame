@@ -254,17 +254,20 @@ export function createEngineServer(options: ServerOptions): Server {
     const value = first === undefined ? undefined : (input as Record<string, unknown>)[first];
     const subject = typeof value === "string" ? (value.length > 200 ? `${value.slice(0, 199)}…` : value) : undefined;
     const about = { ...(cwd && entry.descriptor.scope === "project" ? { cwd } : {}), ...(subject ? { subject } : {}) };
+    const generation = chat && /^gen_(image|video|audio|3d)$/.test(name) ? { chat, linked: false } : undefined;
     const state = options.jobs.start(
       name,
       async (signal, progress, jobId) => {
         if (inChat) await askFirst(entry, input, { ...base, chat: inChat.chat, signal, progress: () => {} }, { ask: inChat.ask, always: entry.descriptor.risk === "paid" || entry.descriptor.risk === "public", ...(subject ? { subject } : {}), progress });
         const result = await entry.run(input, { ...base, signal, progress, jobId });
-        if (chat && result.files?.length) options.onChatFiles?.(chat, cwd, result.files);
+        // Linked steps receive the files with the final job state. Keep live delivery for agents that omit the id.
+        if (chat && !generation?.linked && result.files?.length) options.onChatFiles?.(chat, cwd, result.files);
         return result;
       },
       about,
+      generation,
     );
-    return sendJob(response, await options.jobs.wait(state.id, waitParameter(url, DEFAULT_WAIT_MS)));
+    return sendJob(response, await options.jobs.wait(state.id, waitParameter(url, DEFAULT_WAIT_MS)), Boolean(generation));
   }
 
   /** PUT /v1/uploads: a file from a page (a game's ZIP to start from), kept in <home>/uploads for an entry to take. */
@@ -369,11 +372,11 @@ function waitParameter(url: URL, fallback: number): number {
 }
 
 /** A finished job answers like a direct result; a running one with its state. */
-function sendJob(response: ServerResponse, state: JobState): void {
+function sendJob(response: ServerResponse, state: JobState, includeJobId = false): void {
   if (state.status === "succeeded" && state.result) return send(response, HTTP_STATUS.result, { ok: true, result: state.result });
   if (state.status === "running") return send(response, HTTP_STATUS.job, { ok: true, job: state });
   const error: ErrorBody = state.error ?? { code: "cancelled", message: `Job ${state.id} was cancelled`, retryable: false };
-  return send(response, statusOf(error), { ok: false, error });
+  return send(response, statusOf(error), { ok: false, error: includeJobId ? { ...error, jobId: state.id } : error });
 }
 
 function statusOf(error: ErrorBody): number {

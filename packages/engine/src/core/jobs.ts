@@ -8,6 +8,7 @@ const KEEP_FINISHED_MS = 6 * 60 * 60_000;
 export const KEEP_FINISHED = 200;
 
 interface Job {
+  generation?: { chat: string; linked: boolean };
   state: JobState;
   controller: AbortController;
   settled: Promise<void>;
@@ -40,6 +41,7 @@ export class Jobs {
     entry: string,
     work: (signal: AbortSignal, progress: (message: string, fraction?: number) => void, id: string) => Promise<CallResult>,
     about: Pick<JobState, "cwd" | "subject"> = {},
+    generation?: Job["generation"],
   ): JobState {
     if (this.#refusing) throw new EngineError("unavailable", this.#refusing);
     this.#prune();
@@ -52,7 +54,7 @@ export class Jobs {
     };
     let wake!: () => void;
     const settled = new Promise<void>((resolve) => (wake = resolve));
-    const job: Job = { state, controller, settled, wake };
+    const job: Job = { state, controller, settled, wake, generation };
     this.#jobs.set(state.id, job);
     this.events.publish("job.started", { id: state.id, entry, ...about });
     void (async () => {
@@ -73,6 +75,13 @@ export class Jobs {
       wake();
     })();
     return state;
+  }
+
+  /** Only the originating chat can link an agent's job receipt to its result. */
+  forChat(chat: string, id: string) {
+    const job = this.#jobs.get(id);
+    if (job?.generation?.chat !== chat) return;
+    return { state: job.state, settled: job.settled, generation: job.generation };
   }
 
   get(id: string): JobState {

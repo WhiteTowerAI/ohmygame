@@ -11,6 +11,7 @@ export class EngineError extends Error {
   readonly next?: string;
   readonly retryable: boolean;
   readonly issues?: InputIssue[];
+  provider?: ErrorBody["provider"];
 
   constructor(code: ErrorCode, message: string, options: { next?: string; retryable?: boolean; issues?: InputIssue[] } = {}) {
     super(message);
@@ -26,6 +27,7 @@ export class EngineError extends Error {
       message: this.message,
       ...(this.next ? { next: this.next } : {}),
       retryable: this.retryable,
+      ...(this.provider ? { provider: this.provider } : {}),
       ...(this.issues ? { issues: this.issues } : {}),
     };
   }

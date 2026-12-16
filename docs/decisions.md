@@ -40,6 +40,10 @@ Measured cold-start medians and binary sizes: Rust CLI 1.6 ms / 0.8 MB; Go 3 ms 
 
 Jobs outlive individual HTTP requests (providers may already be billing), and only explicit cancellation stops them. `--wait 0` exits `0` once started; timing out while still running exits `5`. Both `omg job wait|get|cancel` and MCP's `job_wait` (`job_ids`) accept multiple IDs in a single wait so waiting on three generated images takes one agent tool call. Entries receive their own job ID so `status`, `stop`, and `update` count only *other* active jobs.
 
+### Chat generation results follow their jobs (2026-12-16)
+
+A shell pipeline can exit successfully after a generation failed, and a queued job can outlive the agent turn. In-chat generation failures carry the job ID just as pending calls do. The engine checks the originating chat, project and entry before using that job's state for the tool row. A wait can cover several jobs. The web UI folds it into the generation details only when it can account for every ID and the command has no other work to show. No extra generation or retry is started.
+
 ### `OMG_WAIT` lets in-chat calls finish in a single round-trip (2026-12-05)
 
 Returning a running job ID forces the agent to spend another full LLM turn polling `job wait` (measured: one extra poll turn while generating an image costs 20k+ tokens). Default wait is 45 s (below Codex's default 60 s tool timeout); `OMG_WAIT` (seconds, up to 3,600) overrides the default while explicit `--wait` wins. When spawning chat agents, the engine tunes `OMG_WAIT` to each agent's ceiling: Codex gets a 600 s tool timeout with `OMG_WAIT=540`, and Claude Code (2-minute per-command cap) gets `OMG_WAIT=110` without raising Claude Code's global command timeout (which would stall genuinely hung shell commands).

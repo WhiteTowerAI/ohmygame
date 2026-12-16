@@ -143,9 +143,15 @@ export function stepLine(tool: Tool): StepDisplay {
   const step = tool.step;
   if (!step) return { icon: titleIcon(tool.title), label: tool.title };
   const done = tool.status !== "running";
-  const entry = entryOf(step);
-  if (entry) {
+  const entry = tool.generation?.entry ?? entryOf(step);
+  if (entry && ENTRIES[entry]) {
     const { key, icon } = ENTRIES[entry]!;
+    if (tool.status === "failed" && (entry.startsWith("gen_") || entry === "codex_image")) {
+      const error = tool.generation?.error;
+      const status = error?.provider?.httpStatus;
+      const label = error?.code === "cancelled" ? t("steps.generationCancelled") : t(`steps.tools.${key}.failed`);
+      return { icon, label: status ? `${label} · HTTP ${status}` : label };
+    }
     return { icon, label: t(`steps.tools.${key}.${done ? "done" : "running"}`) };
   }
   const target = step.target;
@@ -215,7 +221,8 @@ export function stepsSummary(tools: Tool[]): string {
   if (tools.some((tool) => !tool.step)) return tools.length === 1 ? tools[0]!.title : `${t("chat.steps", { count: tools.length })} · ${tools.at(-1)!.title}`;
   const categories = new Map<string, Tool[]>();
   for (const tool of tools.filter((each) => each.status !== "failed")) {
-    const category = categoryOf(tool.step!);
+    const entry = tool.generation && ENTRIES[tool.generation.entry];
+    const category = entry ? `entry:${entry.key}` : categoryOf(tool.step!);
     categories.set(category, [...(categories.get(category) ?? []), tool]);
   }
   const order = (category: string) => ["edit", "read", "command"].indexOf(category) + 1 || 4;
