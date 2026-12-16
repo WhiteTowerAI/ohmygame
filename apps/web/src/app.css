@@ -3856,36 +3856,54 @@ a:not(:where(.markdown-content, .assistant-message, .user-message, .skill-markdo
   place-items: center;
 }
 
-/* Back to latest, over the chat's end while it is scrolled up; stays above the timeline (<= 2) and under the sticky composer (5). */
+/* Back to latest, floating pill above the composer (matching legacy .chat-jump). */
 .agent-pane {
   position: relative;
 }
 .agent-pane > .chat-latest {
   position: absolute;
-  bottom: calc(var(--chat-input-height, 0px) + 12px);
+  bottom: calc(var(--chat-input-height, 0px) + var(--space-2));
   left: 50%;
-  z-index: 4;
-  transform: translateX(-50%);
+  z-index: 6;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 28px;
+  padding: 0 var(--space-3);
+  border: 0;
+  border-radius: var(--radius-pill);
+  background: var(--color-surface);
   box-shadow: var(--shadow-float);
+  color: var(--color-text-secondary);
+  font: inherit;
+  font-size: var(--text-sm);
+  white-space: nowrap;
+  cursor: pointer;
+  translate: -50% 0;
+  transition:
+    color var(--duration-fast),
+    scale var(--duration-fast) var(--ease-pk);
   animation: chat-latest-in var(--duration-fast) var(--ease-out);
 }
-[data-appearance="light"] .agent-pane > .chat-latest {
-  background: var(--color-surface);
+.agent-pane > .chat-latest:hover {
+  color: var(--color-text);
 }
-[data-appearance="light"] .agent-pane > .chat-latest:not(:disabled):hover {
-  background: var(--color-surface-raised);
+.agent-pane > .chat-latest:active {
+  scale: 0.97;
+  transition-duration: 60ms;
 }
-[data-appearance="light"] .agent-pane > .chat-latest:not(:disabled):active {
-  background: color-mix(in srgb, var(--color-surface-raised) 95%, var(--color-text));
+.agent-pane > .chat-latest:focus-visible {
+  outline: 2px solid var(--color-focus);
+  outline-offset: 2px;
 }
 @keyframes chat-latest-in {
   from {
     opacity: 0;
-    transform: translate(-50%, 6px);
+    transform: translateY(6px);
   }
   to {
     opacity: 1;
-    transform: translate(-50%, 0);
+    transform: translateY(0);
   }
 }
 .is-copied,
