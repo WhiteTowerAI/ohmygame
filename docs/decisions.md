@@ -504,6 +504,8 @@ Historical plans, retrospectives, and experiments from the Next rewrite were pru
 
 The Rust CLI and TypeScript engine meet only in `test/cli.test.ts`. Startup latency is enforced in CI by `bun run bench`. Diagnose flaky or slow tests at the root cause rather than deleting them or adding retries.
 
+`scripts/web-flows.ts`, a ~4,000-line Playwright click-through of the whole web UI against fakes, was removed on 2026-12-16. It never ran in CI, so it fell behind every UI change (stale at its 7th step after two weeks), and bringing 15 stale steps up to date found no product bug. Engine behavior stays covered by the test suite and `test/cli.test.ts`; how pages look is checked with `scripts/web-shots.ts`. What goes is the page-level walk through every flow; if one is wanted again, it is a short smoke set that runs in CI.
+
 ### Never author a Skill without a failing baseline first; evaluate with `claude plugin eval` (2026-12-04)
 
 Following Superpowers, `skill-creator`, and Anthropic's Skill engineering guidance: measure a failing baseline before adding Skill instructions, since coding agents have no built-in self-improvement loop across sessions.

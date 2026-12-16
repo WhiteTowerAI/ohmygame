@@ -71,8 +71,7 @@ engine runs and packages: [docs/engine.md](docs/engine.md); contributing:
   (commit, amend), read its exit status: `cmd | tail` reports `tail`'s.
 - A web UI change: `bun run build:web && node scripts/web-shots.ts <out>
   [path ...]` renders it signed in, light and dark, against sample projects;
-  look at both before calling it done. `node scripts/web-flows.ts <out>
-  [--lan]` clicks through it and fails on the first step that breaks.
+  look at both before calling it done.
 - `cargo test` does not rebuild `target/debug/omg`; run `cargo build` before
   trying the binary by hand. A stale binary can start a stray engine.
 - Try things against real agents in a folder under the system temp
