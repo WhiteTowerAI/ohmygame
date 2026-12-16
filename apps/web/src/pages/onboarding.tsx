@@ -41,7 +41,7 @@ const PALETTES: readonly Palette[] = ["neutral", "warm", "contrast"];
 // The providers people in each language reach for first; the rest wait behind "more".
 const POPULAR: Record<Language, readonly string[]> = {
   en: ["openai", "anthropic", "google", "openrouter", "deepseek"],
-  "zh-CN": ["deepseek", "moonshot", "minimax", "openrouter", "openai"],
+  "zh-CN": ["deepseek", "moonshot", "zhipu", "minimax-cn", "openrouter"],
 };
 
 export function Onboarding({ replaying = false, onFinish, onClose }: { replaying?: boolean; onFinish: () => void; onClose?: () => void }) {

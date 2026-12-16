@@ -24,6 +24,8 @@ import openrouter from "./openrouter.svg";
 import tripo from "./tripo-color.svg";
 import volcengine from "./volcengine-color.svg";
 import xai from "./xai.svg";
+import zai from "./zai.svg";
+import zhipu from "./zhipu-color.svg";
 
 export interface ProviderIcon {
   src: string;
@@ -51,6 +53,8 @@ export const PROVIDER_ICONS: Readonly<Partial<Record<string, ProviderIcon>>> = {
   mistral: color(mistral),
   groq: monochrome(groq),
   moonshot: monochrome(moonshot),
+  zhipu: color(zhipu),
+  zai: monochrome(zai),
   // The agents, keyed by their names in `omg chat list`.
   claude: color(claudeCode),
   codex: color(codex),
@@ -61,4 +65,4 @@ export const PROVIDER_ICONS: Readonly<Partial<Record<string, ProviderIcon>>> = {
   "command-code": monochrome(commandCode),
 };
 
-export { AGGREGATOR_PROVIDERS, modelIconProvider } from "./vendor.ts";
+export { AGGREGATOR_PROVIDERS, modelIconProvider, vendorOf } from "./vendor.ts";

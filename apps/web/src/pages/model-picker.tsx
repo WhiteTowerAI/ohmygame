@@ -13,7 +13,7 @@ import { onNewEvents } from "../engine.ts";
 import { t } from "../i18n.ts";
 import { isComposing } from "../keys.ts";
 import { Bolt, BoltBold, Check, ChevronDown, ChevronLeft, ChevronRight, Plug, Search, Settings } from "../icons.ts";
-import { AGGREGATOR_PROVIDERS, modelIconProvider, PROVIDER_ICONS } from "../providers/icons.ts";
+import { AGGREGATOR_PROVIDERS, modelIconProvider, PROVIDER_ICONS, vendorOf } from "../providers/icons.ts";
 import { Button, IconButton, SegmentedControl } from "../ui/index.ts";
 import { keepChoice } from "../choices.ts";
 
@@ -44,7 +44,12 @@ const COMPANIES: Record<string, string> = {
   mistral: "Mistral",
   groq: "Groq",
   moonshot: "Moonshot",
+  zhipu: "Zhipu",
+  zai: "Z.ai",
   ohmygame: "OhMyGame",
+  // A region Pi has as a provider of its own, beside the maker's global one.
+  "minimax-cn": "MiniMax (China)",
+  "moonshotai-cn": "Moonshot (China)",
 };
 
 /** An agent's models as the picker lists them. */
@@ -57,7 +62,7 @@ export function pickerModels(agent: { name: string; title: string }, models: rea
       id: model.id,
       title: model.title,
       group: company ?? agent.name,
-      groupName: company ? (COMPANIES[company] ?? company) : agent.title,
+      groupName: company ? (COMPANIES[company] ?? COMPANIES[vendorOf(company)] ?? company) : agent.title,
       ...(model.efforts ? { efforts: model.efforts } : {}),
       ...(model.defaultEffort ? { defaultEffort: model.defaultEffort } : {}),
       ...(model.speeds?.length ? { speeds: model.speeds } : {}),

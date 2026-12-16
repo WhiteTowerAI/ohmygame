@@ -428,10 +428,14 @@ describe("web UI", () => {
     expect(modelIconProvider("ohmygame", "ohmygame/Gen-2.5-Medium")).toBe("hyper3d");
     expect(modelIconProvider("ohmygame", "ohmygame/custom-model")).toBe("ohmygame");
     expect(modelIconProvider("openrouter", "openrouter/x-ai/grok-4")).toBe("xai");
+    expect(modelIconProvider("openrouter", "openrouter/z-ai/glm-4.6")).toBe("zai");
     expect(modelIconProvider("openrouter", "openrouter/unknown/foo")).toBe("openrouter");
     // Direct providers and agents keep their own mark.
     expect(modelIconProvider("claude", "ohmygame/claude-sonnet-4-5")).toBe("claude");
     expect(modelIconProvider("anthropic", "claude-sonnet-4-5")).toBe("anthropic");
+    // A region Pi has as a provider of its own wears its maker's mark.
+    expect(modelIconProvider("minimax-cn")).toBe("minimax");
+    expect(modelIconProvider("zai-coding-cn", "zai-coding-cn/glm-5.3")).toBe("zhipu");
     expect(modelIconProvider("ohmygame")).toBe("ohmygame");
 
     // Default panels per project front, and clean starts for newly created projects.

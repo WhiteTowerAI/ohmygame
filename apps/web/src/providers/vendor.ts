@@ -1,5 +1,6 @@
-// Maps models served by multi-vendor aggregators (OhMyGame, OpenRouter) to their underlying maker's provider icon key,
-// falling back to the aggregator's own icon when the maker is unknown.
+// Maps a provider's id, as an agent or a model id names it, to its maker's icon key (Pi's `minimax-cn` is MiniMax's);
+// models served by multi-vendor aggregators (OhMyGame, OpenRouter) to their underlying maker's, falling back to the
+// aggregator's own icon when the maker is unknown.
 
 /** Providers that serve models from multiple upstream makers under one roof. */
 export const AGGREGATOR_PROVIDERS: ReadonlySet<string> = new Set(["ohmygame", "openrouter"]);
@@ -12,7 +13,13 @@ const VENDOR_ALIASES: Readonly<Record<string, string>> = {
   deepseek: "deepseek",
   moonshot: "moonshot",
   moonshotai: "moonshot",
+  "moonshotai-cn": "moonshot",
   minimax: "minimax",
+  "minimax-cn": "minimax",
+  zhipu: "zhipu",
+  "zai-coding-cn": "zhipu",
+  zai: "zai",
+  "z-ai": "zai",
   xai: "xai",
   "x-ai": "xai",
   mistral: "mistral",
@@ -38,6 +45,7 @@ const BARE_VENDOR_PATTERNS: readonly (readonly [RegExp, string])[] = [
   [/^deepseek/i, "deepseek"],
   [/^(?:kimi|moonshot)/i, "moonshot"],
   [/^(?:minimax|abab|hailuo|speech-0|music-)/i, "minimax"],
+  [/^(?:glm|chatglm|cogview|cogvideo)/i, "zhipu"],
   [/^grok/i, "xai"],
   [/^(?:mistral|ministral|mixtral|codestral|pixtral|devstral|magistral)/i, "mistral"],
   [/^(?:doubao|seedream|seedance)/i, "volcengine"],
@@ -48,12 +56,17 @@ const BARE_VENDOR_PATTERNS: readonly (readonly [RegExp, string])[] = [
   [/^(?:rodin|gen-\d)/i, "hyper3d"],
 ];
 
+/** The maker's icon key of a provider id: Pi's `moonshotai-cn` and OhMyGame's `moonshot` are both Moonshot's. */
+export function vendorOf(provider: string): string {
+  return VENDOR_ALIASES[provider] ?? provider;
+}
+
 /**
  * The icon key for a model under `provider`: for aggregators (OhMyGame, OpenRouter), resolves the model's own maker
  * from its vendor prefix or model name so Claude/GPT/Gemini show their native marks, falling back to `provider`.
  */
 export function modelIconProvider(provider: string, modelId?: string): string {
-  if (!modelId || !AGGREGATOR_PROVIDERS.has(provider)) return provider;
+  if (!modelId || !AGGREGATOR_PROVIDERS.has(provider)) return vendorOf(provider);
   const trimmed = modelId.trim();
   if (!trimmed) return provider;
   const stripped = trimmed.startsWith(`${provider}/`) ? trimmed.slice(provider.length + 1) : trimmed;
