@@ -118,7 +118,7 @@ interface Listed {
 
 /** `detail`: one provider's page. */
 export function Providers({ detail }: { detail?: string }) {
-  return detail === "ohmygame" ? <OhMyGameProviderDetail /> : detail ? <ProviderDetail id={detail} /> : <ProviderList />;
+  return detail === "ohmygame" ? <OhMyGameProviderDetail /> : detail ? <ProviderDetail key={detail} id={detail} /> : <ProviderList />;
 }
 
 function ProviderList() {
@@ -743,9 +743,12 @@ function ProviderDetail({ id }: { id: string }) {
   const [addingBuiltInModels, setAddingBuiltInModels] = useState(false);
   const [configuringModel, setConfiguringModel] = useState<string>();
   const [refreshing, setRefreshing] = useState(false);
+  const loadSeq = useRef(0);
   const load = useCallback(async () => {
+    const seq = ++loadSeq.current;
     try {
       const [offered, listed, plugins] = await Promise.all([engine.run("providers", {}), engine.run("models", { all: true }), engine.run("plugin_list", { all: true })]);
+      if (seq !== loadSeq.current) return;
       const offeredData = offered.data as { providers: ModelProvider[]; hiddenModels?: string[] };
       const found = offeredData.providers.find((each) => each.id === id) ?? null;
       setProvider(found);
@@ -758,15 +761,24 @@ function ProviderDetail({ id }: { id: string }) {
       if (found?.kinds.includes("language") && found.enabled && (found.set || found.custom)) {
         const prefix = `${found.pi ?? found.id}/`;
         engine.run("chat_models", { agent: "pi", all: true }).then(
-          (result) => setLanguage((result.data as { models: { id: string; title: string }[] }).models.filter((model) => model.id.startsWith(prefix)).map((model) => ({ name: model.id, label: model.title }))),
-          () => setLanguage([]),
+          (result) => {
+            if (seq === loadSeq.current) setLanguage((result.data as { models: { id: string; title: string }[] }).models.filter((model) => model.id.startsWith(prefix)).map((model) => ({ name: model.id, label: model.title })));
+          },
+          () => {
+            if (seq === loadSeq.current) setLanguage([]);
+          },
         );
       } else setLanguage(undefined);
     } catch (cause) {
-      setFailed(failure(cause));
+      if (seq === loadSeq.current) setFailed(failure(cause));
     }
   }, [id]);
-  useEffect(() => void load(), [load]);
+  useEffect(() => {
+    void load();
+    return () => {
+      loadSeq.current += 1;
+    };
+  }, [load]);
   useEffect(() => onNewEvents((event) => (event.type === "providers.changed" || event.type === "plugin.changed") && void load()), [load]);
   if (provider === undefined) return failed ? <Alert tone="danger" title={failed} /> : <Loading />;
   if (provider === null) return <Empty title={t("settings.providerMissing")} action={<Button onClick={() => navigate("/settings/providers")}>{t("settings.nav.providers")}</Button>} />;
