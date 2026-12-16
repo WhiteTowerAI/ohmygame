@@ -662,34 +662,65 @@ fn community_game(url: &Url) -> bool {
     url.scheme() == "https" && url.host_str().is_some_and(|host| host.ends_with(".ohmygame.zone"))
 }
 
-/// A community game in a window of its own, from its page's button (`/community/<id>`): one window a game, which comes
-/// forward when asked again; `close` closes it. When it closes, the page that opened it hears so (`omg-community-window`
-/// with the game's address) and plays the game itself again. Its page goes and opens windows as the game's view's
-/// (`game_view::navigates`, `game_view::new_window`). Async: on Windows a window made from a synchronous command deadlocks (Tauri's docs).
+/// A game allowed in a standalone Play window: a community game (`https://*.ohmygame.zone`) or a local project preview
+/// on loopback (`http://localhost:<port>` / `http://127.0.0.1:<port>`, never the engine's or page's own origin).
+fn playable_game(url: &Url, engine_origin: Option<&Url>, page_origin: Option<&Url>) -> bool {
+    community_game(url)
+        || (url.scheme() == "http"
+            && loopback(url)
+            && url.port().is_some()
+            && engine_origin.is_none_or(|engine| !same_origin(url, engine))
+            && page_origin.is_none_or(|page| !same_origin(url, page)))
+}
+
+fn game_window_label(url: &Url) -> String {
+    if community_game(url) {
+        let host = url.host_str().unwrap_or_default();
+        let slug: String = host.split('.').next().unwrap_or_default().chars().filter(|each| each.is_ascii_alphanumeric() || *each == '-').collect();
+        format!("play-{slug}")
+    } else {
+        format!("play-local-{}", url.port().unwrap_or_default())
+    }
+}
+
+/// A community game or local project preview in a window of its own: one window per game, which comes forward when asked
+/// again; `close` closes it and `reload` reloads it in place without stealing focus. When it closes, the page that opened
+/// it hears so (`omg-game-window` with the game's address) and resumes playing inline. Its page navigates and opens
+/// popups as the game's view's (`game_view::navigates`, `game_view::new_window`). Async: on Windows a window made from a
+/// synchronous command deadlocks (Tauri's docs).
 #[tauri::command]
-async fn community_window(webview: tauri::Webview, url: String, title: String, close: bool) -> Result<(), String> {
+async fn game_window(webview: tauri::Webview, url: String, title: String, close: bool, reload: Option<bool>, width: Option<f64>, height: Option<f64>) -> Result<(), String> {
     require_page(&webview)?;
     let address = Url::parse(&url).map_err(|cause| cause.to_string())?;
-    if !community_game(&address) {
-        return Err("Only a game in OhMyGame's community opens in a window of its own.".to_owned());
+    let engine_origin = ENGINE_ORIGIN.lock().ok().and_then(|guard| guard.clone());
+    let page_origin = webview.url().ok();
+    if !playable_game(&address, engine_origin.as_ref(), page_origin.as_ref()) {
+        return Err("Only a game preview or community game opens in a window of its own.".to_owned());
     }
-    let host = address.host_str().unwrap_or_default();
-    let label = format!("play-{}", host.split('.').next().unwrap_or_default().chars().filter(|each| each.is_ascii_alphanumeric() || *each == '-').collect::<String>());
+    let label = game_window_label(&address);
     let app = webview.app_handle().clone();
     if let Some(window) = app.get_webview_window(&label) {
-        return if close {
-            window.close().map_err(|cause| cause.to_string())
-        } else {
-            let _ = window.unminimize();
-            window.set_focus().map_err(|cause| cause.to_string())
-        };
+        if close {
+            return window.close().map_err(|cause| cause.to_string());
+        }
+        if reload == Some(true) {
+            return if window.url().ok().as_ref() == Some(&address) {
+                window.eval("location.reload()").map_err(|cause| cause.to_string())
+            } else {
+                window.navigate(address).map_err(|cause| cause.to_string())
+            };
+        }
+        let _ = window.unminimize();
+        return window.set_focus().map_err(|cause| cause.to_string());
     }
-    if close {
+    if close || reload == Some(true) {
         return Ok(());
     }
+    let inner_width = width.filter(|value| value.is_finite()).map_or(1280.0, |value| value.clamp(240.0, 3840.0));
+    let inner_height = height.filter(|value| value.is_finite()).map_or(760.0, |value| value.clamp(240.0, 2160.0));
     let window = WebviewWindowBuilder::new(&app, &label, WebviewUrl::External(address.clone()))
         .title(title)
-        .inner_size(1280.0, 760.0)
+        .inner_size(inner_width, inner_height)
         .disable_drag_drop_handler()
         .on_navigation({
             let home = address.clone();
@@ -710,7 +741,7 @@ async fn community_window(webview: tauri::Webview, url: String, title: String, c
     window.on_window_event(move |event| {
         if matches!(event, WindowEvent::Destroyed) {
             if let Some(page) = app.get_webview(&page) {
-                let _ = page.eval(format!("dispatchEvent(new CustomEvent('omg-community-window', {{ detail: {} }}))", serde_json::json!({ "url": url, "open": false })));
+                let _ = page.eval(format!("dispatchEvent(new CustomEvent('omg-game-window', {{ detail: {} }}))", serde_json::json!({ "url": url, "open": false })));
             }
         }
     });
@@ -1432,7 +1463,7 @@ fn main() {
             game_view::game_tell,
             game_view::game_capture,
             game_view::game_fullscreen,
-            community_window,
+            game_window,
             open_terminal,
             pick_folder,
             pick_folders,
@@ -1582,5 +1613,24 @@ mod tests {
             assert!(!is_plain_terminal_command(unsafe_cmd, false), "should reject on macOS: {unsafe_cmd}");
             assert!(!is_plain_terminal_command(unsafe_cmd, true), "should reject on Windows: {unsafe_cmd}");
         }
+    }
+
+    #[test]
+    fn playable_game_allows_community_and_local_previews_but_never_engine_or_external_hosts() {
+        let engine = Url::parse("http://127.0.0.1:4399/").unwrap();
+        let page = Url::parse("http://127.0.0.1:5173/p/demo").unwrap();
+
+        assert!(playable_game(&Url::parse("https://demo.ohmygame.zone/").unwrap(), Some(&engine), Some(&page)));
+        assert!(playable_game(&Url::parse("http://localhost:54321/").unwrap(), Some(&engine), Some(&page)));
+        assert!(playable_game(&Url::parse("http://127.0.0.1:54321/index.html").unwrap(), Some(&engine), Some(&page)));
+
+        assert!(!playable_game(&Url::parse("http://127.0.0.1:4399/v1/health").unwrap(), Some(&engine), Some(&page)));
+        assert!(!playable_game(&Url::parse("http://127.0.0.1:5173/settings").unwrap(), Some(&engine), Some(&page)));
+        assert!(!playable_game(&Url::parse("https://example.com/").unwrap(), Some(&engine), Some(&page)));
+        assert!(!playable_game(&Url::parse("https://localhost:54321/").unwrap(), Some(&engine), Some(&page)));
+        assert!(!playable_game(&Url::parse("http://localhost/").unwrap(), Some(&engine), Some(&page)));
+
+        assert_eq!(game_window_label(&Url::parse("https://meteor-run.ohmygame.zone/").unwrap()), "play-meteor-run");
+        assert_eq!(game_window_label(&Url::parse("http://localhost:54321/").unwrap()), "play-local-54321");
     }
 }

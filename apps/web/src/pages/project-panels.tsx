@@ -45,6 +45,9 @@ export function GamePanel({
   onFix,
   frame,
   picking,
+  away = false,
+  onPlayHere,
+  onShowWindow,
   onMaker,
 }: {
   title: string;
@@ -60,6 +63,9 @@ export function GamePanel({
   onFix: (what: "start" | "crash", error: string) => void;
   frame: RefObject<HTMLIFrameElement | null>;
   picking: boolean;
+  away?: boolean;
+  onPlayHere?: () => void;
+  onShowWindow?: () => void;
   onMaker?: () => void;
 }) {
   // As OhMyGame's empty preview: where the game will be, and how to get one. A TapTap Maker game runs in Maker's own
@@ -97,6 +103,24 @@ export function GamePanel({
               </>
             }
           />
+        </div>
+      </section>
+    );
+  if (away && preview)
+    return (
+      <section className="viewer-pane coding-workspace" aria-label={t("panels.game")}>
+        <div className="coding-workspace-preview-panel">
+          <div className="community-player-away" role="status">
+            <strong>{t("community.poppedOut")}</strong>
+            <div className="community-player-away-actions">
+              {onPlayHere ? <Button onClick={onPlayHere}>{t("community.playHere")}</Button> : null}
+              {onShowWindow ? (
+                <Button variant="ghost" onClick={onShowWindow}>
+                  {t("community.showWindow")}
+                </Button>
+              ) : null}
+            </div>
+          </div>
         </div>
       </section>
     );

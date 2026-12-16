@@ -7,7 +7,7 @@ import { lazy, type ReactNode, Suspense, useCallback, useEffect, useMemo, useRef
 import { navigate } from "../app.tsx";
 import { BrandLogo } from "../brand/brand-logo.tsx";
 import { GameRecordStatus, useGameRecording } from "../game-recording.tsx";
-import { gameLink } from "../native-game.tsx";
+import { gameLink, useGameWindow } from "../native-game.tsx";
 import { engine, fileUrl, isHistoricalEvent, isLocal, onEvents, onNewEvents, onResync, pageSettled, pluginTitle, type Project as ProjectInfo, projectClient, projectDisplayName, useGenerating } from "../engine.ts";
 import { previewErrorFile } from "../paths.ts";
 import { t, wordsIn } from "../i18n.ts";
@@ -35,7 +35,7 @@ import {
   Upload,
   X,
 } from "../icons.ts";
-import { framelessWindow, macWindow, windowsWindow } from "../appearance.ts";
+import { framelessWindow, inShell, macWindow, windowsWindow } from "../appearance.ts";
 import { follow, PageFrame, refreshProjects, useProjectsState, useSidebarLayout } from "../shell.tsx";
 import { type ProjectNavChatContext, ProjectNavList } from "../project-list.tsx";
 import { CanvasModelsButton, useProjectMenu } from "./project-menu.tsx";
@@ -303,6 +303,8 @@ function Workspace({ project, projects, paid }: { project: ProjectInfo; projects
   // wrong shows in the game panel, where the game would be.
   const [previewError, setPreviewError] = useState<string>();
   const [reloads, setReloads] = useState(0);
+  const playWindow = useGameWindow(noPage ? undefined : preview);
+  const lastReload = useRef(reloads);
   const previewSeq = useRef(0);
   useEffect(() => () => {
     previewSeq.current++;
@@ -466,6 +468,17 @@ function Workspace({ project, projects, paid }: { project: ProjectInfo; projects
   // AI playtest: the chat's agent plays the game itself with `omg play`, as only it knows the controls; the panel's
   // quick check below just watches it for two seconds. Desktop brings Playtest to front beside the chat; narrow/phone
   // views switch to Chat so the person sees the agent running or any setup prompt.
+  const playWindowControl = playWindow.control;
+  const playWindowOpen = playWindow.open;
+  const projectTitle = projectDisplayName(project);
+  const openPlayWindow = (close = false) =>
+    void playWindowControl({ title: projectTitle, close, ...(close ? {} : { size: GAME_SIZES[gameSize] }) }).catch((cause) => setFailed(cause instanceof Error ? cause.message : String(cause)));
+  useEffect(() => {
+    if (reloads === lastReload.current) return;
+    lastReload.current = reloads;
+    if (playWindowOpen) void playWindowControl({ title: projectTitle, reload: true }).catch(() => {});
+  }, [reloads, playWindowOpen, playWindowControl, projectTitle]);
+
   const askPlaytest = () => {
     show(narrow ? "chat" : "playtest");
     void chat.send(PLAYTEST_REQUEST).catch(() => {});
@@ -592,6 +605,9 @@ function Workspace({ project, projects, paid }: { project: ProjectInfo; projects
   const [picks, setPicks] = useState<PickedElement[]>([]);
   const pickingNow = useRef(picking);
   pickingNow.current = picking;
+  useEffect(() => {
+    if (playWindowOpen && picking) setPicking(false);
+  }, [playWindowOpen, picking]);
   const narrowRef = useRef(narrow);
   narrowRef.current = narrow;
   const showRef = useRef(show);
@@ -765,6 +781,9 @@ function Workspace({ project, projects, paid }: { project: ProjectInfo; projects
         onFix={askToFix}
         frame={gameFrame}
         picking={picking}
+        away={playWindowOpen}
+        onPlayHere={() => openPlayWindow(true)}
+        onShowWindow={() => openPlayWindow(false)}
         {...(makerPage ? { onMaker: () => show(`plugin:${makerPage.plugin}:${makerPage.id}`) } : {})}
       />
     ),
@@ -860,7 +879,7 @@ function Workspace({ project, projects, paid }: { project: ProjectInfo; projects
     game: (
       <div className="preview-controls">
         <GameRecordStatus recording={recording} />
-        <IconButton size="sm" className="preview-pick-button" label={picking ? t("game.stopPicking") : t("game.pickElement")} active={picking} disabled={!pickable && !picking} onClick={() => setPicking((now) => !now)}>
+        <IconButton size="sm" className="preview-pick-button" label={picking ? t("game.stopPicking") : t("game.pickElement")} active={picking} disabled={playWindowOpen || (!pickable && !picking)} onClick={() => setPicking((now) => !now)}>
           <MousePointer2 size="md" />
         </IconButton>
         <IconButton size="sm" label={t("game.playtest")} onClick={askPlaytest}>
@@ -1080,9 +1099,15 @@ function Workspace({ project, projects, paid }: { project: ProjectInfo; projects
             ) : null}
             {!pluginProject && preview && !noPage && (
               <span className="project-top-play">
-                <a className="ui-icon-button ui-icon-button-sm" href={preview} target="_blank" rel="noreferrer" aria-label={t("game.openInBrowser")} title={t("game.openInBrowser")}>
-                  <Play size="md" />
-                </a>
+                {inShell() ? (
+                  <IconButton size="sm" active={playWindowOpen} label={playWindowOpen ? t("game.returnToWindow") : t("game.playInWindow")} onClick={() => openPlayWindow(false)}>
+                    <Play size="md" />
+                  </IconButton>
+                ) : (
+                  <a className="ui-icon-button ui-icon-button-sm" href={preview} target="_blank" rel="noreferrer" aria-label={t("game.openInBrowser")} title={t("game.openInBrowser")}>
+                    <Play size="md" />
+                  </a>
+                )}
               </span>
             )}
             {/* A plugin project publishes its plugin from the Plugin panel, a TapTap Maker game on Maker: there is no web game to share. */}

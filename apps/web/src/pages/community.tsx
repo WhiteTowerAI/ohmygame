@@ -15,7 +15,7 @@ import { GameIcon } from "../game-icon.tsx";
 import { language, t } from "../i18n.ts";
 import { ArrowLeft, Check, CircleStop, Copy, ExternalLink, Eye, FolderOpen, Gamepad2, Heart, Maximize, MessageCircle, MoreHorizontal, Pencil, Play, RefreshCw, Search, Share2, Spinner, Trash2, Upload } from "../icons.ts";
 import { keep, kept } from "../kept.ts";
-import { nativeGame, useNativeGame } from "../native-game.tsx";
+import { nativeGame, useGameWindow, useNativeGame } from "../native-game.tsx";
 import { pathName } from "../paths.ts";
 import { follow, PageFrame, projectPath, useProjects } from "../shell.tsx";
 import { Badge, Button, Dialog, DropdownMenu, Empty, Field, FilterChips, IconButton, Input, type MenuEntry, SearchInput, Select, Skeleton, Textarea, useConfirm, useToast } from "../ui/index.ts";
@@ -223,13 +223,6 @@ function goneEverywhere(account: string, game: Game) {
 // The list's filters and scroll stay while the app is open, as OhMyGame's.
 let lastFilters = DEFAULT_FILTERS;
 let lastScroll = 0;
-// The games playing in a window of their own (by address), so coming back to one's page doesn't start a second copy;
-// the desktop shell says when such a window closes.
-const poppedOut = new Set<string>();
-addEventListener("omg-community-window", (event) => {
-  const { url, open } = (event as CustomEvent<{ url: string; open: boolean }>).detail;
-  if (!open) poppedOut.delete(url);
-});
 
 export function Community() {
   const account = useAccount();
@@ -899,7 +892,8 @@ export function CommunityGame({ id }: { id: string }) {
     account === undefined ? [] : (kept<Game[]>(`community:${account}`) ?? []).filter((each) => each.id !== id).slice(0, RELATED_GAMES_LIMIT),
   );
   const player = useRef<HTMLDivElement>(null);
-  const [away, setAway] = useState(() => !!game && poppedOut.has(game.playUrl));
+  const gameWindow = useGameWindow(game?.playUrl);
+  const away = gameWindow.open;
   const [windowFailed, setWindowFailed] = useState<string>();
   const [sharing, setSharing] = useState(false);
 
@@ -974,16 +968,6 @@ export function CommunityGame({ id }: { id: string }) {
     return () => removeEventListener("keydown", onKey);
   }, [game, away, toggleFullscreen]);
 
-  useEffect(() => {
-    setAway(!!game && poppedOut.has(game.playUrl));
-    const heard = (event: Event) => {
-      const { url, open } = (event as CustomEvent<{ url: string; open: boolean }>).detail;
-      if (url === game?.playUrl && !open) setAway(false);
-    };
-    addEventListener("omg-community-window", heard);
-    return () => removeEventListener("omg-community-window", heard);
-  }, [game?.playUrl]);
-
   const changed = (next: Game) => {
     set(next);
     if (account !== undefined) changedEverywhere(account, next);
@@ -1007,20 +991,8 @@ export function CommunityGame({ id }: { id: string }) {
   async function popOut(close = false) {
     if (!game) return;
     setWindowFailed(undefined);
-    const playing = (yes: boolean) => {
-      if (yes) poppedOut.add(game.playUrl);
-      else poppedOut.delete(game.playUrl);
-      setAway(yes);
-    };
-    if (!inShell()) {
-      if (!close) window.open(game.playUrl, "_blank", "noopener");
-      playing(!close);
-      return;
-    }
-    if (document.fullscreenElement) await document.exitFullscreen().catch(() => {});
     try {
-      await shellInvoke("community_window", { url: game.playUrl, title: game.title, close });
-      playing(!close);
+      await gameWindow.control({ title: game.title, close });
     } catch (cause) {
       setWindowFailed(cause instanceof Error ? cause.message : String(cause));
     }
