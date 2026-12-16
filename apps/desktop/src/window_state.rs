@@ -120,10 +120,16 @@ pub struct WindowBounds {
     pub maximized: bool,
 }
 
+/// The person's own folder: `USERPROFILE` (else `HOME`) on Windows, as Node's `os.homedir()`; `HOME` elsewhere.
+pub fn user_home() -> Option<PathBuf> {
+    let (first, second) = if cfg!(windows) { ("USERPROFILE", "HOME") } else { ("HOME", "USERPROFILE") };
+    let set = |name| std::env::var_os(name).filter(|value| !value.is_empty());
+    set(first).or_else(|| set(second)).map(PathBuf::from)
+}
+
 /// Default engine data directory (`~/.ohmygame`).
 pub fn default_home() -> Option<PathBuf> {
-    let home = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")).filter(|value| !value.is_empty())?;
-    Some(PathBuf::from(home).join(".ohmygame"))
+    Some(user_home()?.join(".ohmygame"))
 }
 
 /// Engine data directory (`OMG_HOME` or `~/.ohmygame`), where lightweight desktop window state lives alongside `ui.json`.

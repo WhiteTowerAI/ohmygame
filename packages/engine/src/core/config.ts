@@ -1,11 +1,11 @@
 // The engine's settings: a few known keys in `<home>/config.json`, over the defaults a package was built with.
 import { readFileSync, statSync } from "node:fs";
-import os from "node:os";
 import path from "node:path";
 import { Type } from "typebox";
 import { defineEntry, requireLocal, type Entry } from "./entry.ts";
 import { EngineError } from "./errors.ts";
 import { bypassProblem, proxyProblem, shownProxy } from "./network.ts";
+import { expandTilde } from "./relative.ts";
 import { readStored, refuseUnreadable, stringsOf, type Stored, writeStored } from "./stored.ts";
 
 interface KeySpec {
@@ -308,7 +308,7 @@ export function configEntries(config: Config): Entry[] {
         const spec = CONFIG_KEYS[input.key] as KeySpec;
         if (spec.localOnly) requireLocal(context);
         // A folder typed with ~, as people do (the web page has no shell to expand it).
-        const typed = spec.path && /^~(?=$|\/)/.test(input.value) ? path.join(os.homedir(), input.value.slice(1)) : input.value;
+        const typed = spec.path ? expandTilde(input.value) : input.value;
         const value = spec.path ? path.resolve(context.cwd ?? process.cwd(), typed) : typed;
         const problem = spec.check?.(value);
         if (problem) throw new EngineError("invalid_input", problem);

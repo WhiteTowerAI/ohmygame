@@ -52,6 +52,12 @@ Var OmgPowerShell
   ${If} $0 = 2
     StrCpy $OmgDesktopWasRunning "1"
   ${EndIf}
+
+  ; Clear the previous engine/web bundle before extracting the new one so removed plugins, templates,
+  ; or stale hashed Vite chunks from an earlier version are never left behind on upgrades.
+  ${If} ${FileExists} "$INSTDIR\lib\omg\*.*"
+    RMDir /r "$INSTDIR\lib\omg"
+  ${EndIf}
 !macroend
 
 !macro NSIS_HOOK_POSTINSTALL

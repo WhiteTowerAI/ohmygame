@@ -328,7 +328,8 @@ describe.each(AGENTS)("$title", (agent) => {
     const previous = { cloud: process.env.OMG_CLOUD_URL, auth: process.env.OMG_AUTH_URL, key: process.env.OMG_AUTH_KEY };
     try {
       await engine.close();
-      Object.assign(process.env, { OMG_CLOUD_URL: cloud.url, OMG_AUTH_URL: "http://auth.invalid", OMG_AUTH_KEY: "key" });
+      // An engine started from a Claude Code or Codex desktop terminal has their markers, which its agents must not get (#1806).
+      Object.assign(process.env, { OMG_CLOUD_URL: cloud.url, OMG_AUTH_URL: "http://auth.invalid", OMG_AUTH_KEY: "key", CLAUDECODE: "1", CODEX_WINDOWS_REGISTERED_CORE: "1" });
       const account = { version: 1, service: "http://auth.invalid", accessToken: "access-1", refreshToken: "refresh-1", expiresAt: Math.floor(Date.now() / 1000) + 3600, user: { id: FAKE_USER.id, name: FAKE_USER.name } };
       mkdirSync(path.join(temp, "home"), { recursive: true });
       writeFileSync(path.join(temp, "home/account.json"), JSON.stringify(account), { mode: 0o600 });
@@ -371,6 +372,8 @@ describe.each(AGENTS)("$title", (agent) => {
       for (const [name, value] of [["OMG_CLOUD_URL", previous.cloud], ["OMG_AUTH_URL", previous.auth], ["OMG_AUTH_KEY", previous.key]] as const)
         if (value === undefined) delete process.env[name];
         else process.env[name] = value;
+      delete process.env.CLAUDECODE;
+      delete process.env.CODEX_WINDOWS_REGISTERED_CORE;
       await cloud.close();
     }
   });

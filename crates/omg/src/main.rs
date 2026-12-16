@@ -183,8 +183,7 @@ fn load_cached(home: &Path) -> Option<Catalog> {
 fn write_cache(home: &Path, value: &Value) -> std::io::Result<()> {
     let file = home.join(CATALOG_FILE);
     let temporary = home.join(format!("{CATALOG_FILE}.{}.tmp", std::process::id()));
-    fs::write(&temporary, value.to_string())?;
-    fs::rename(temporary, file)
+    engine::write_replacing(&temporary, &file, &value.to_string())
 }
 
 enum Match<'a> {

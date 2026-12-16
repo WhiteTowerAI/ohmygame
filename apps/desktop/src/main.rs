@@ -153,14 +153,15 @@ pub(crate) fn open_in_browser(url: &Url) {
     if !is_allowed_external_url(url) {
         return;
     }
-    let opener = if cfg!(target_os = "macos") {
-        "open"
+    // Not `explorer <url>`: it drops a query's `&…` part and opens Documents for some addresses.
+    let (opener, first) = if cfg!(target_os = "macos") {
+        ("open", None)
     } else if cfg!(windows) {
-        "explorer"
+        ("rundll32", Some("url.dll,FileProtocolHandler"))
     } else {
-        "xdg-open"
+        ("xdg-open", None)
     };
-    let _ = Command::new(opener).arg(url.as_str()).spawn();
+    let _ = Command::new(opener).args(first).arg(url.as_str()).spawn();
 }
 
 /// Relaunches this macOS `.app` bundle after the engine has replaced it in place.
@@ -173,46 +174,69 @@ fn relaunch_desktop(_app: AppHandle, webview: tauri::Webview) -> Result<(), Stri
     Err("Desktop relaunch is only used on macOS.".to_owned())
 }
 
-/// Whether `command` is a plain single command safe to run in a terminal (no chaining, quoting, or redirects).
-/// Windows permits `\` for absolute CLI paths (`C:\Users\...\claude.cmd`), while macOS rejects `\` because
-/// AppleScript interpolates inside double quotes.
+/// Whether `command` is a plain single command safe to run in a terminal: words of letters (in any script, as a
+/// Windows user folder may be named), digits and `-._/:@=`, so nothing is chained or expanded. Windows also takes `\`
+/// and `'`, and a program path in double quotes at the start, for a folder with spaces or parentheses
+/// (`"C:\Program Files (x86)\…\claude.exe" auth login`); macOS takes neither, as AppleScript reads them in its quotes.
 fn is_plain_terminal_command(command: &str, windows: bool) -> bool {
-    let trimmed = command.trim();
-    let allowed = if windows { " -._/:@=\\" } else { " -._/:@=" };
-    !trimmed.is_empty() && command.len() <= 200 && command.chars().all(|each| each.is_ascii_alphanumeric() || allowed.contains(each))
+    let plain = |text: &str, more: &str| text.chars().all(|each| each.is_alphanumeric() || " -._/:@=".contains(each) || more.contains(each));
+    if command.trim().is_empty() || command.chars().count() > 300 {
+        return false;
+    }
+    if !windows {
+        return plain(command, "");
+    }
+    match command.trim().strip_prefix('"').and_then(|rest| rest.split_once('"')) {
+        Some((program, rest)) => plain(program, "\\'()") && plain(rest, "\\'"),
+        None => plain(command, "\\'"),
+    }
+}
+
+/// Builds the raw `cmd.exe` argument string for opening a new interactive terminal window on Windows.
+/// Using `/s /k "<command>"` makes the inner `cmd` unconditionally strip only the outer quote pair,
+/// preserving quoted executable paths (`"C:\Program Files (x86)\..."`).
+#[cfg(any(windows, test))]
+fn windows_terminal_cmd_args(command: &str) -> String {
+    format!(r#"/c start "" cmd /s /k "{}""#, command.trim())
 }
 
 /// A terminal window running `command`, such as an agent's sign-in (`claude auth login`), for the person to finish there.
-/// Only a plain command: words of letters, digits and `-._/:@=` (plus `\` on Windows), so nothing is chained or quoted. macOS and Windows.
+/// Only a plain command passes `is_plain_terminal_command`, so nothing is chained or expanded. macOS and Windows.
 #[tauri::command]
 fn open_terminal(webview: tauri::Webview, command: String) -> Result<(), String> {
     require_page(&webview)?;
     if !is_plain_terminal_command(&command, cfg!(windows)) {
         return Err("Only a plain command opens in a terminal.".to_owned());
     }
-    let started = if cfg!(target_os = "macos") {
-        Command::new("osascript").args(["-e", &format!("tell application \"Terminal\" to do script \"{command}\""), "-e", "tell application \"Terminal\" to activate"]).spawn()
-    } else if cfg!(windows) {
-        Command::new("cmd").args(["/c", "start", "", "cmd", "/k", &command]).spawn()
-    } else {
-        return Err("No terminal to open here.".to_owned());
+    #[cfg(target_os = "macos")]
+    let started = Command::new("osascript")
+        .args(["-e", &format!("tell application \"Terminal\" to do script \"{}\"", command.trim()), "-e", "tell application \"Terminal\" to activate"])
+        .spawn();
+    #[cfg(windows)]
+    let started = {
+        use std::os::windows::process::CommandExt;
+        quiet("cmd").raw_arg(windows_terminal_cmd_args(&command)).spawn()
     };
+    #[cfg(not(any(target_os = "macos", windows)))]
+    {
+        return Err("No terminal to open here.".to_owned());
+    }
+    #[cfg(any(target_os = "macos", windows))]
     started.map(|_| ()).map_err(|cause| cause.to_string())
 }
 
 fn expand_initial_dir(initial: Option<String>) -> Option<PathBuf> {
     initial.and_then(|raw| {
         let trimmed = raw.trim();
-        let expanded = if let Some(rest) = trimmed.strip_prefix('~') {
-            std::env::var_os("HOME")
-                .or_else(|| std::env::var_os("USERPROFILE"))
-                .filter(|value| !value.is_empty())
-                .map(|home| PathBuf::from(home).join(rest.trim_start_matches(['/', '\\'])))
+        let expanded = if let Some(rest) = trimmed.strip_prefix('~').filter(|rest| rest.is_empty() || rest.starts_with(['/', '\\'])) {
+            window_state::user_home().map(|home| home.join(rest.trim_start_matches(['/', '\\'])))
         } else if !trimmed.is_empty() {
             Some(PathBuf::from(trimmed))
         } else {
             None
         };
+        // The Windows picker can't start in a folder written with `/`.
+        let expanded = if cfg!(windows) { expanded.map(|path| PathBuf::from(path.to_string_lossy().replace('/', "\\"))) } else { expanded };
         expanded.filter(|path| path.is_dir())
     })
 }
@@ -232,13 +256,24 @@ fn parse_picked_paths(raw: &str, delimiter: char, trim_trailing_slash: bool) -> 
         .collect()
 }
 
+#[cfg(windows)]
+fn window_hwnd(webview: &tauri::Webview) -> Option<isize> {
+    webview.window().hwnd().ok().map(|hwnd| hwnd.0 as isize).filter(|hwnd| *hwnd != 0)
+}
+
+#[cfg(not(windows))]
+fn window_hwnd(_webview: &tauri::Webview) -> Option<isize> {
+    None
+}
+
 /// Opens the system folder picker and returns the chosen path, or None if cancelled.
 /// Runs on a blocking thread so the window stays responsive; `initial` is passed out-of-band (never interpolated).
 #[tauri::command]
 async fn pick_folder(webview: tauri::Webview, initial: Option<String>) -> Result<Option<String>, String> {
     require_page(&webview)?;
     let start = expand_initial_dir(initial);
-    tauri::async_runtime::spawn_blocking(move || pick_folders_blocking(start.as_deref(), false).map(|mut paths| paths.pop()))
+    let owner = window_hwnd(&webview);
+    tauri::async_runtime::spawn_blocking(move || pick_folders_blocking(start.as_deref(), false, owner).map(|mut paths| paths.pop()))
         .await
         .map_err(|cause| cause.to_string())?
 }
@@ -248,7 +283,8 @@ async fn pick_folder(webview: tauri::Webview, initial: Option<String>) -> Result
 async fn pick_folders(webview: tauri::Webview, initial: Option<String>) -> Result<Vec<String>, String> {
     require_page(&webview)?;
     let start = expand_initial_dir(initial);
-    tauri::async_runtime::spawn_blocking(move || pick_folders_blocking(start.as_deref(), true))
+    let owner = window_hwnd(&webview);
+    tauri::async_runtime::spawn_blocking(move || pick_folders_blocking(start.as_deref(), true, owner))
         .await
         .map_err(|cause| cause.to_string())?
 }
@@ -316,7 +352,7 @@ public static class OmgFolderPicker {
     [DllImport("shell32.dll", CharSet = CharSet.Unicode, PreserveSig = true)]
     private static extern int SHCreateItemFromParsingName(string path, IntPtr bc, ref Guid riid, out IItem item);
 
-    public static string[] Pick(string initial, bool multiple) {
+    public static string[] Pick(string initial, bool multiple, long owner) {
         var dialog = (IOpenDialog)new DialogClass();
         try {
             uint options;
@@ -332,7 +368,7 @@ public static class OmgFolderPicker {
                     Marshal.ReleaseComObject(start);
                 }
             }
-            if (dialog.Show(IntPtr.Zero) != 0) return new string[0];
+            if (dialog.Show(new IntPtr(owner)) != 0) return new string[0];
             var found = new List<string>();
             IItemArray results;
             dialog.GetResults(out results);
@@ -361,7 +397,8 @@ public static class OmgFolderPicker {
 }
 "#;
 
-fn pick_folders_blocking(initial: Option<&Path>, multiple: bool) -> Result<Vec<String>, String> {
+#[cfg_attr(not(windows), allow(unused_variables))]
+fn pick_folders_blocking(initial: Option<&Path>, multiple: bool, owner: Option<isize>) -> Result<Vec<String>, String> {
     #[cfg(target_os = "macos")]
     {
         let script = if multiple {
@@ -408,7 +445,7 @@ fn pick_folders_blocking(initial: Option<&Path>, multiple: bool) -> Result<Vec<S
             Add-Type -TypeDefinition $env:OMG_PICK_CS; \
             $multi = $env:OMG_PICK_MULTI -eq '1'; \
             $init = if ($env:OMG_PICK_INITIAL -and (Test-Path -LiteralPath $env:OMG_PICK_INITIAL)) { $env:OMG_PICK_INITIAL } else { '' }; \
-            foreach ($p in [OmgFolderPicker]::Pick($init, $multi)) { [Console]::Out.Write($p); [Console]::Out.Write([char]0) }";
+            foreach ($p in [OmgFolderPicker]::Pick($init, $multi, [Int64]$env:OMG_PICK_OWNER)) { [Console]::Out.Write($p); [Console]::Out.Write([char]0) }";
         let mut command = quiet("powershell.exe");
         command.args(["-NoProfile", "-NonInteractive", "-STA", "-Command", script]);
         command.env("OMG_PICK_CS", WIN_FOLDER_PICKER_CS);
@@ -418,6 +455,8 @@ fn pick_folders_blocking(initial: Option<&Path>, multiple: bool) -> Result<Vec<S
         } else {
             command.env_remove("OMG_PICK_INITIAL");
         }
+        // Owned by the window, so the picker stays in front of it.
+        command.env("OMG_PICK_OWNER", owner.unwrap_or(0).to_string());
         let output = command.output().map_err(|cause| cause.to_string())?;
         if !output.status.success() {
             return Err(String::from_utf8_lossy(&output.stderr).trim().to_owned());
@@ -735,7 +774,7 @@ async fn game_window(webview: tauri::Webview, url: String, title: String, close:
     }
     let inner_width = width.filter(|value| value.is_finite()).map_or(1280.0, |value| value.clamp(240.0, 3840.0));
     let inner_height = height.filter(|value| value.is_finite()).map_or(760.0, |value| value.clamp(240.0, 2160.0));
-    let window = WebviewWindowBuilder::new(&app, &label, WebviewUrl::External(address.clone()))
+    let builder = WebviewWindowBuilder::new(&app, &label, WebviewUrl::External(address.clone()))
         .title(title)
         .inner_size(inner_width, inner_height)
         .disable_drag_drop_handler()
@@ -746,9 +785,14 @@ async fn game_window(webview: tauri::Webview, url: String, title: String, close:
         .on_new_window({
             let app = app.clone();
             move |url, features| game_view::new_window(&app, url, features)
-        })
-        .build()
-        .map_err(|cause| cause.to_string())?;
+        });
+    #[cfg(not(target_os = "macos"))]
+    let builder = match webview_data() {
+        Some(folder) => builder.data_directory(folder),
+        None => builder,
+    };
+    let window = builder.build().map_err(|cause| cause.to_string())?;
+    frameless(&window);
     #[cfg(not(target_os = "macos"))]
     if let Some(image) = current_icon() {
         let _ = window.set_icon(image);
@@ -1070,9 +1114,12 @@ fn page_window<'a>(app: &'a AppHandle, label: &str, url: WebviewUrl, engine: Opt
             match event {
                 tauri::webview::DownloadEvent::Requested { url, destination } => {
                     let name = destination.file_name().map(|name| name.to_string_lossy().into_owned()).filter(|name| !name.is_empty()).unwrap_or_else(|| "download".to_owned());
-                    let Some(folder) = std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" }).map(|home| Path::new(&home).join("Downloads")) else {
+                    // WebView2's own choice keeps a Downloads folder the person moved; else ~/Downloads.
+                    let chosen = destination.parent().filter(|folder| cfg!(windows) && !folder.as_os_str().is_empty()).map(Path::to_path_buf);
+                    let Some(folder) = chosen.or_else(|| window_state::user_home().map(|home| home.join("Downloads"))) else {
                         return false;
                     };
+                    let _ = std::fs::create_dir_all(&folder);
                     *destination = free_path(&folder, &name);
                     if let Ok(mut saved) = SAVED.lock() {
                         saved.push((url, destination.clone()));
@@ -1215,7 +1262,7 @@ fn title_bar<'a>(builder: WebviewWindowBuilder<'a, tauri::Wry, AppHandle>, label
 
 /// On Windows the menu bar goes: the window has no title bar for it to hang from. Its shortcuts (Ctrl+R, the zoom)
 /// still work, through the app's menu.
-fn frameless(window: &tauri::WebviewWindow) {
+fn frameless<R: tauri::Runtime>(window: &tauri::WebviewWindow<R>) {
     if cfg!(windows) {
         let _ = window.hide_menu();
     }
@@ -1741,15 +1788,18 @@ mod tests {
     }
 
     #[test]
-    fn plain_terminal_command_allows_windows_backslashes_and_blocks_shell_metacharacters() {
+    fn plain_terminal_command_allows_windows_paths_and_blocks_shell_metacharacters() {
         assert!(is_plain_terminal_command("claude auth login", false));
         assert!(is_plain_terminal_command("/usr/local/bin/claude auth login", false));
         assert!(!is_plain_terminal_command(r"C:\Users\dev\claude.cmd auth login", false));
-        assert!(is_plain_terminal_command(r"C:\Users\dev\claude.cmd auth login", true));
-        for unsafe_cmd in ["", "   ", "claude && rm -rf /", "claude; whoami", "claude | cat", r#"claude "hi""#, "claude & calc"] {
-            assert!(!is_plain_terminal_command(unsafe_cmd, false), "should reject on macOS: {unsafe_cmd}");
-            assert!(!is_plain_terminal_command(unsafe_cmd, true), "should reject on Windows: {unsafe_cmd}");
+        assert!(!is_plain_terminal_command("'/Applications/My App/claude' auth login", false));
+        assert!(is_plain_terminal_command(r"C:\Users\张三\AppData\Roaming\npm\claude.cmd auth login", true));
+        assert!(is_plain_terminal_command(r#""C:\Program Files (x86)\Claude\claude.exe" auth login"#, true));
+        for unsafe_cmd in ["", "   ", "claude && rm -rf /", "claude; whoami", "claude | cat", r#"claude "hi""#, "claude & calc", "(calc)", "claude %COMSPEC%", "claude ^& calc", "claude\nwhoami"] {
+            assert!(!is_plain_terminal_command(unsafe_cmd, false), "should reject on macOS: {unsafe_cmd:?}");
+            assert!(!is_plain_terminal_command(unsafe_cmd, true), "should reject on Windows: {unsafe_cmd:?}");
         }
+        assert_eq!(windows_terminal_cmd_args(r#""C:\Program Files (x86)\Claude\claude.exe" auth login"#), r#"/c start "" cmd /s /k ""C:\Program Files (x86)\Claude\claude.exe" auth login""#);
     }
 
     #[test]

@@ -235,7 +235,7 @@ pub fn new_window<R: Runtime>(app: &AppHandle<R>, url: Url, features: NewWindowF
     let label = format!("popup-{}", POPUPS.fetch_add(1, Ordering::Relaxed));
     // Made blank: WebKit and WebView2 load the address into it themselves (WebView2 refuses one already loading).
     let blank = Url::parse("about:blank").expect("about:blank is an address");
-    let built = WebviewWindowBuilder::new(app, label, WebviewUrl::External(blank))
+    let builder = WebviewWindowBuilder::new(app, label, WebviewUrl::External(blank))
         .window_features(features)
         .title("OhMyGame")
         .on_navigation(|url| navigates(url, None))
@@ -244,10 +244,16 @@ pub fn new_window<R: Runtime>(app: &AppHandle<R>, url: Url, features: NewWindowF
                 crate::open_in_browser(&url);
             }
             NewWindowResponse::Deny
-        })
-        .build();
+        });
+    #[cfg(not(target_os = "macos"))]
+    let builder = match crate::webview_data() {
+        Some(folder) => builder.data_directory(folder),
+        None => builder,
+    };
+    let built = builder.build();
     match built {
         Ok(window) => {
+            crate::frameless(&window);
             crate::webkit::popup(&window);
             NewWindowResponse::Create { window }
         }

@@ -1,4 +1,5 @@
 // A plugin's omg-plugin.json and the entry definitions its module exports. See docs/plugins.md.
+import { isWithinPath } from "../core/relative.ts";
 import { existsSync } from "node:fs";
 import { readFile, realpath, stat } from "node:fs/promises";
 import path from "node:path";
@@ -142,7 +143,7 @@ export async function iconOf(folder: string, manifest: Pick<Manifest, "icon">): 
   if (!mime) return undefined;
   try {
     const [root, target] = await Promise.all([realpath(folder), realpath(path.resolve(folder, manifest.icon))]);
-    if (target !== root && !target.startsWith(`${root}${path.sep}`)) return undefined;
+    if (!isWithinPath(root, target)) return undefined;
     const info = await stat(target);
     if (!info.isFile() || info.size > MAX_ICON_BYTES) return undefined;
     const bytes = await readFile(target);

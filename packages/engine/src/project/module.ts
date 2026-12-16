@@ -11,6 +11,7 @@ import { Type } from "typebox";
 import { type CallContext, defineEntry } from "../core/entry.ts";
 import { EngineError } from "../core/errors.ts";
 import { fileContentType, isSafeMedia, serveFile, streamFile } from "../core/files.ts";
+import { expandTilde, isInsidePath, isWithinPath, samePath, userHome } from "../core/relative.ts";
 import { checkpointObject } from "../chat/checkpoints.ts";
 import type { EngineModule } from "../core/module.ts";
 import { MAX_FILES, projectAssets, projectFiles } from "./contents.ts";
@@ -83,15 +84,6 @@ async function renameFolder(from: string, to: string): Promise<void> {
   }
 }
 
-/** Normalizes a path for safe containment checks (case-insensitive on Windows). */
-const pathKey = (target: string) => (process.platform === "win32" ? path.resolve(target).toLowerCase() : path.resolve(target));
-const isSameOrAncestor = (candidate: string, target: string): boolean => {
-  const a = pathKey(candidate);
-  const b = pathKey(target);
-  const prefix = a.endsWith(path.sep) ? a : `${a}${path.sep}`;
-  return a === b || b.startsWith(prefix);
-};
-
 /** Refuses moving sensitive, container, or non-project folders to the OS Trash. */
 async function assertSafeToTrash(root: string, home: string, projectsFolder: string | undefined, knownRoots: readonly string[]): Promise<void> {
   const info = await stat(root).catch(() => undefined);
@@ -103,25 +95,24 @@ async function assertSafeToTrash(root: string, home: string, projectsFolder: str
   if (path.parse(realRoot).root === realRoot) {
     throw new EngineError("invalid_input", `Refusing to move filesystem root ${realRoot} to the trash.`);
   }
-  const userHome = process.env.HOME || os.homedir();
+  const currentHome = userHome();
   const protectedTargets = [
-    userHome,
+    currentHome,
     os.homedir(),
     home,
     path.join(home, "plugin-projects"),
-    ...(projectsFolder ? [projectsFolder.replace(/^~(?=$|[\\/])/, userHome)] : []),
+    ...(projectsFolder ? [expandTilde(projectsFolder)] : []),
   ];
   for (const target of protectedTargets) {
     if (!target) continue;
     const resolved = await realpath(target).catch(() => path.resolve(target));
-    if (isSameOrAncestor(realRoot, resolved)) {
+    if (isWithinPath(realRoot, resolved)) {
       throw new EngineError("invalid_input", `Refusing to move ${realRoot} to the trash because it is or contains a protected folder.`);
     }
   }
-  const rootKey = pathKey(realRoot);
   for (const other of knownRoots) {
     const otherReal = await realpath(other).catch(() => path.resolve(other));
-    if (pathKey(otherReal) !== rootKey && isSameOrAncestor(realRoot, otherReal)) {
+    if (isInsidePath(realRoot, otherReal)) {
       throw new EngineError("invalid_input", `Refusing to move ${realRoot} to the trash because it contains another project (${otherReal}).`);
     }
   }
@@ -307,8 +298,7 @@ export function projectModule(options: ProjectModuleOptions = {}): EngineModule 
           const defaultPluginFolder = start?.plugin ? path.join(home, "plugin-projects", "plugin") : undefined;
           const rawFolder = input.folder?.trim() || defaultPluginFolder;
           if (!rawFolder) throw new EngineError("invalid_input", "Name the folder to make: omg new <folder>");
-          // HOME first: Bun's os.homedir() keeps the HOME it started with, so a test's HOME would be ignored.
-          const folder = rawFolder.replace(/^~(?=\/|$)/, process.env.HOME || os.homedir());
+          const folder = expandTilde(rawFolder);
           const asked = path.resolve(context.cwd ?? process.cwd(), folder);
           const taken = (root: string) =>
             readdir(root).then(
@@ -341,7 +331,7 @@ export function projectModule(options: ProjectModuleOptions = {}): EngineModule 
           const shown = root === asked ? rawFolder : path.join(path.dirname(rawFolder), path.basename(root));
           const next = `Next: cd ${/\s/.test(shown) ? JSON.stringify(shown) : shown} && omg play`;
           if (input.from) {
-            const source = path.resolve(context.cwd ?? process.cwd(), input.from.replace(/^~(?=\/|$)/, process.env.HOME || os.homedir()));
+            const source = path.resolve(context.cwd ?? process.cwd(), expandTilde(input.from));
             let copied: string[];
             try {
               copied = await startFrom(source, root, context.progress);
@@ -351,7 +341,7 @@ export function projectModule(options: ProjectModuleOptions = {}): EngineModule 
               throw cause;
             } finally {
               // A page's upload (PUT /v1/uploads) is used once.
-              if (path.dirname(source) === path.join(home, UPLOADS)) await rm(source, { force: true });
+              if (samePath(path.dirname(source), path.join(home, UPLOADS))) await rm(source, { force: true });
             }
             const made = !copied.includes(PROJECT_FILE);
             if (made) await writeFile(path.join(root, PROJECT_FILE), PROJECT_FILE_TEXT);
@@ -439,7 +429,7 @@ export function projectModule(options: ProjectModuleOptions = {}): EngineModule 
         }),
         async run(input, context) {
           const root = await projectRoot(context.cwd ?? process.cwd());
-          const named = input.file ? input.file.replace(/^~(?=\/|$)/, process.env.HOME || os.homedir()) : path.join(path.dirname(root), `${path.basename(root)}${input.web ? "-web" : ""}.zip`);
+          const named = input.file ? expandTilde(input.file) : path.join(path.dirname(root), `${path.basename(root)}${input.web ? "-web" : ""}.zip`);
           const out = path.resolve(context.cwd ?? process.cwd(), named.toLowerCase().endsWith(".zip") ? named : `${named}.zip`);
           context.progress(`Packing ${path.basename(root)}`);
           if (input.web) {
@@ -612,14 +602,14 @@ export function projectModule(options: ProjectModuleOptions = {}): EngineModule 
           if (name === path.basename(root)) return { text: `${root} is already called ${name}.`, data: { root, from: root } };
           const target = path.join(path.dirname(root), name);
           // Not over anything, not even a folder that differs only in case on a case-insensitive disk.
-          if (existsSync(target) && (await realpath(target)) !== (await realpath(root))) throw new EngineError("conflict", `${target} is already there; give another name.`);
+          if (existsSync(target) && !samePath(await realpath(target), await realpath(root))) throw new EngineError("conflict", `${target} is already there; give another name.`);
           await releaseProject(root, { moving: true });
           await Promise.all(noting);
           await renameFolder(root, target);
           const moved = await realpath(target);
           await registry.move(root, moved);
           await projectMoved(root, moved);
-          const inside = context.cwd && (context.cwd === root || context.cwd.startsWith(`${root}${path.sep}`));
+          const inside = context.cwd && isWithinPath(root, context.cwd);
           publish("project.renamed", { from: root, to: moved } satisfies ProjectRenamedEvent);
           return { text: `Renamed ${path.basename(root)} to ${name}: ${moved}${inside ? `\nThis shell is still in the old folder: cd ${process.platform === "win32" ? `"${moved}"` : JSON.stringify(moved)}` : ""}`, data: { root: moved, from: root } };
         },
@@ -643,7 +633,7 @@ export function projectModule(options: ProjectModuleOptions = {}): EngineModule 
           if (input.image && input.auto) throw new EngineError("invalid_input", "Give a picture or --auto, not both.");
           if (!input.image && !input.auto) {
             const chosen = await chosenCover(root);
-            const shown = (await registry.list()).find((project) => project.root === root)?.cover;
+            const shown = (await registry.list()).find((project) => samePath(project.root, root))?.cover;
             const cover = chosen ?? shown;
             const text = chosen ? `The cover is ${relative(chosen)}.` : cover ? `The cover is the latest playtest's last screenshot: ${cover}` : "No cover yet: play the game (`omg play`) or choose a picture with `omg project cover <image>`.";
             return { text, data: { root, ...(chosen ? { cover: relative(chosen) } : {}), from: chosen ? "chosen" : cover ? "playtest" : "none" } };
@@ -719,7 +709,7 @@ export function projectModule(options: ProjectModuleOptions = {}): EngineModule 
         }),
         async run(input, context) {
           const cwd = context.cwd ?? process.cwd();
-          const given = input.folder ? path.resolve(cwd, input.folder.replace(/^~(?=$|[\\/])/, process.env.HOME || os.homedir())) : ((await findProject(cwd)) ?? cwd);
+          const given = input.folder ? path.resolve(cwd, expandTilde(input.folder)) : ((await findProject(cwd)) ?? cwd);
           // The list holds real paths; a moved-away folder can only be named as it was.
           const root = await realpath(given).catch(() => given);
           if (!(await registry.has(root))) throw new EngineError("not_found", `${root} isn't on the projects list.`, { next: "omg project list" });
@@ -802,11 +792,11 @@ export function projectModule(options: ProjectModuleOptions = {}): EngineModule 
         async run(input, context) {
           const root = await projectRoot(context.cwd ?? process.cwd());
           const file = path.resolve(root, input.file);
-          if (file !== root && !file.startsWith(`${root}${path.sep}`)) throw new EngineError("invalid_input", `${input.file} isn't in the project.`);
+          if (!isWithinPath(root, file)) throw new EngineError("invalid_input", `${input.file} isn't in the project.`);
           if (!existsSync(file)) throw new EngineError("not_found", `There is no ${input.file} in the project.`);
           // "." is the project itself: its folder opens, as OhMyGame's project menu's Open folder.
           const [command, ...args] =
-            file === root
+            samePath(file, root)
               ? [process.platform === "darwin" ? "open" : process.platform === "win32" ? "explorer" : "xdg-open", root]
               : process.platform === "darwin" ? ["open", "-R", file] : process.platform === "win32" ? ["explorer", `/select,${file}`] : ["xdg-open", path.dirname(file)];
           await openProgram(command!, args).catch(() => {
@@ -853,7 +843,7 @@ async function projectPicture(root: string, cwd: string, image: string): Promise
   const picture = await realpath(path.resolve(cwd, image)).catch(() => {
     throw new EngineError("not_found", `There is no ${image}.`);
   });
-  if (!picture.startsWith(`${root}${path.sep}`)) throw new EngineError("invalid_input", `${image} isn't in the project; copy it in first.`);
+  if (!isInsidePath(root, picture)) throw new EngineError("invalid_input", `${image} isn't in the project; copy it in first.`);
   if (!COVER_IMAGE.test(picture) || !(await stat(picture)).isFile()) throw new EngineError("invalid_input", `${image} isn't a png, jpg, webp or gif picture.`);
   return path.relative(root, picture).split(path.sep).join("/");
 }

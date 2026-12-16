@@ -458,6 +458,10 @@ Custom shell menu items for Edit › Undo / Redo (`⌘Z` / `⇧⌘Z`) dispatch `
 
 Because NTFS emits `change` events on access-time updates, preview, plugins, and canvas share a metadata check comparing file identity, byte size, and timestamps (handling clock rollbacks while preserving rename events; non-Windows platforms use native events directly).
 
+### Windows: paths compare by its rules, agents get no session markers, Node `.cmd` shims run without cmd.exe (2026-12-16)
+
+A Windows path from a shell may differ in case or slashes from the real one the engine keeps (`c:\…` against `C:\…`), so every "is it inside, is it the same" check goes through `core/relative.ts` (`samePath`, `isWithinPath`, `isInsidePath`), and `~` through its `expandTilde`; home is `USERPROFILE` there, in the CLI and the shell too. Agents the engine starts don't inherit the markers of a Claude Code or Codex desktop session it was started from (`CLAUDECODE`, `CODEX_WINDOWS_REGISTERED_CORE`), which make them refuse to start or to run commands (#1806); `omg claude` keeps Claude Code's own refusal to nest. cmd.exe can't take an argument with a line break, so when one has one, an npm, pnpm or Yarn `.cmd` shim's script runs with Node directly; other programs still go through cross-spawn.
+
 ### Mobile devices pair over trusted LAN only; mobile authoring UI receives no further investment (2026-12-08)
 
 `omg device pair` opens a private-LAN listener with a QR code and 5-minute 8-digit one-time code, issuing a long-lived `HttpOnly` device cookie (SHA-256 stored in the engine, rejecting bearer tokens and foreign `Host` headers against DNS rebinding, and suppressing idle engine shutdown while paired). QR game playtesting stays; future mobile experience will be a dedicated native player app rather than a phone authoring UI.

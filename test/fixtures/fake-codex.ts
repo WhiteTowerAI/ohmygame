@@ -53,7 +53,7 @@ const histories = (): History => (historyFile && existsSync(historyFile) ? JSON.
 const keep = (history: History) => historyFile && writeFileSync(historyFile, JSON.stringify(history));
 // And next to them, the key of a model provider the arguments add.
 // The gateway's key, and the variables carrying the person's MCP servers' values.
-if (process.env.FAKE_CODEX_ARGS) writeFileSync(`${process.env.FAKE_CODEX_ARGS}.env`, JSON.stringify(Object.fromEntries(Object.entries(process.env).filter(([name]) => name === "OMG_GATEWAY_KEY" || /^(OMG_MCP_|MCPTEST_)/.test(name)))));
+if (process.env.FAKE_CODEX_ARGS) writeFileSync(`${process.env.FAKE_CODEX_ARGS}.env`, JSON.stringify(Object.fromEntries(Object.entries(process.env).filter(([name]) => name === "OMG_GATEWAY_KEY" || name === "CODEX_WINDOWS_REGISTERED_CORE" || /^(OMG_MCP_|MCPTEST_)/.test(name)))));
 const settings = new Map(args.flatMap((arg, index) => (args[index - 1] === "-c" ? [[arg.slice(0, arg.indexOf("=")), arg.slice(arg.indexOf("=") + 1)] as const] : [])));
 const threads = new Set<string>();
 const drawing = new Set<string>();
@@ -291,6 +291,8 @@ createInterface({ input: process.stdin }).on("line", (line) => {
       return reply({ data: page, nextCursor: params.cursor === "2" ? null : "2" });
     }
     case "thread/start": {
+      // As Codex's Windows sandbox: a thread whose permissions limit reading can't load project instructions (#1806).
+      if (params.permissions && params.config?.project_doc_max_bytes !== 0) return out({ id: message.id, error: { code: -32600, message: "failed to load AGENTS.md instructions: windows unelevated restricted-token sandbox cannot enforce split filesystem read restrictions directly" } });
       cwd = params.cwd ?? cwd;
       model = params.model ?? model;
       const id = randomUUID();

@@ -14,7 +14,7 @@ import { stageSkills } from "../skills/library.ts";
 import type { ChatCommand, ChatModel, ChatPermissionMode, ChatStep, ChatUsage } from "@omg/protocol";
 import { type AgentDriver, type AgentLimit, AgentProcess, agentQuestions, mcpStep, shellStep, type DriverSink, findProgram, homeDir, type StartOptions, type UserMessage, attachedNote, effortsOf, imageType, type AgentInstall, couldNotRun, isFound, programOutput, programVersion, runOnce, todoList, versionedSubdirs, withInstructions } from "./driver.ts";
 import { commandPermissionKey, isOhMyGameMcpTool, mcpPermissionKey, parseMcpTool, pathPermissionKey } from "./permissions.ts";
-import { relativePath } from "../core/relative.ts";
+import { isWithinPath, relativePath } from "../core/relative.ts";
 
 /** Told to Claude Code on top of its own prompt. Agents read English. */
 const INSTRUCTIONS =
@@ -175,9 +175,13 @@ function claudePermissionMode(mode: ChatPermissionMode | undefined): string {
 /** The arguments every `claude -p` we run takes: stream-json both ways, permission requests to us. */
 const STREAM_ARGS = ["-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--permission-prompt-tool", "stdio"];
 
-/** A chat reports its own client name. Keep the tool list Claude Code normally gives its headless sessions. */
+/**
+ * A chat reports its own client name. Keep the tool list Claude Code normally gives its headless sessions. Not
+ * CLAUDECODE, which an engine started from a Claude Code session inherits: Claude Code refuses to start inside one.
+ */
 function claudeClientEnvironment(identifyAsOhMyGame = false): NodeJS.ProcessEnv {
   return {
+    CLAUDECODE: undefined,
     CLAUDE_CODE_ENTRYPOINT: identifyAsOhMyGame ? "ohmygame" : undefined,
     CLAUDE_CODE_DISABLE_ARTIFACT: identifyAsOhMyGame ? "1" : undefined,
   };
@@ -858,7 +862,7 @@ function readClaudePlanFile(filePath: string, cwd: string): string | undefined {
     const allowed = allowedRoots.some((root) => {
       try {
         const resolved = realpathSync(root);
-        return real === resolved || real.startsWith(`${resolved}${path.sep}`);
+        return isWithinPath(resolved, real);
       } catch {
         return false;
       }

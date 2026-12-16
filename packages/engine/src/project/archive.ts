@@ -7,6 +7,7 @@
 //
 // Also reads what the old app exported: a ZIP of the folder, or its first format (ohmygame-project.json and the
 // files in workspace/).
+import { isWithinPath } from "../core/relative.ts";
 import { existsSync } from "node:fs";
 import { copyFile, lstat, mkdir, mkdtemp, readdir, readFile, rm, stat } from "node:fs/promises";
 import os from "node:os";
@@ -102,7 +103,7 @@ export async function startFrom(source: string, root: string, progress: (message
     } else if (info.isDirectory()) {
       const real = path.resolve(source);
       const target = path.resolve(root);
-      if (target === real || target.startsWith(`${real}${path.sep}`)) throw new EngineError("invalid_input", "The new project can't be inside the folder it starts from.");
+      if (isWithinPath(real, target)) throw new EngineError("invalid_input", "The new project can't be inside the folder it starts from.");
     } else throw new EngineError("invalid_input", `${source} is neither a .zip nor a folder.`);
     const { files } = await projectArchiveFiles(from);
     if (!files.length) throw new EngineError("invalid_input", `${path.basename(source)} has no files to start from.`);

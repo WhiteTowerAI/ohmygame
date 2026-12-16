@@ -1,6 +1,7 @@
 // The web UI: the engine serves the built app (apps/web/dist) on its own
 // address, and a browser signs in with a one-time code from `omg open`, traded
 // for a cookie.
+import { isInsidePath } from "./relative.ts";
 import { spawn } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
 import { createReadStream, existsSync } from "node:fs";
@@ -193,7 +194,7 @@ export async function serveApp(folder: string | undefined, pathname: string, res
     return;
   }
   let file = path.join(folder, decodeURIComponent(pathname));
-  if (!file.startsWith(`${folder}${path.sep}`)) file = path.join(folder, "index.html");
+  if (!isInsidePath(folder, file)) file = path.join(folder, "index.html");
   const info = await stat(file).catch(() => undefined);
   // Hashed assets are named by their content; everything else is checked every time.
   const asset = info?.isFile() && pathname.startsWith("/assets/");

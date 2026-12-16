@@ -40,6 +40,12 @@ export interface CodexOptions {
   command?: string[];
 }
 
+/**
+ * Codex desktop's terminals mark their packaged process; a Codex this engine starts isn't that process, and
+ * its Windows sandbox then refuses every command ("registered Core process has no package identity", #1806).
+ */
+export const CODEX_ENV: NodeJS.ProcessEnv = { CODEX_WINDOWS_REGISTERED_CORE: undefined };
+
 /** Where Codex is: `OMG_CODEX`, the PATH, common installers, or bundled Codex desktop app locations. */
 export function codexPath(env: NodeJS.ProcessEnv = process.env, platform: NodeJS.Platform = process.platform): string {
   return findProgram(
@@ -155,7 +161,7 @@ const mcpResult = (item: Message): string => {
 
 /** Runs `ask` against a short-lived app-server, which only answers requests: no model request is made. */
 async function asking<T>(program: string, first: string[], start: Omit<StartOptions, "resume" | "model">, what: string, ask: (request: (method: string, params: Message) => Promise<Message>) => Promise<T>): Promise<T> {
-  const child = spawnProgram(program, [...first, "app-server"], { cwd: start.cwd, env: { ...process.env, ...start.env }, stdio: ["pipe", "pipe", "pipe"] });
+  const child = spawnProgram(program, [...first, "app-server"], { cwd: start.cwd, env: { ...process.env, ...start.env, ...CODEX_ENV }, stdio: ["pipe", "pipe", "pipe"] });
   const failed = new Promise<never>((_resolve, reject) => {
     child.once("error", (cause) => reject(new Error(couldNotRun("Codex", program, cause, CODEX_INSTALL, "OMG_CODEX"))));
     child.once("exit", (code) => reject(new Error(`Codex quit (${code}) before listing its ${what}.`)));
@@ -416,11 +422,11 @@ export function codexDriver(options: CodexOptions = {}): AgentDriver {
     program: () => options.command?.[0] ?? codexPath(),
     version() {
       const [program, ...first] = options.command ?? [codexPath()];
-      return programVersion(program!, [...first, "--version"]);
+      return programVersion(program!, [...first, "--version"], { ...process.env, ...CODEX_ENV });
     },
     async auth() {
       const [program, ...first] = options.command ?? [codexPath()];
-      const said = await programOutput(program!, [...first, "login", "status"]);
+      const said = await programOutput(program!, [...first, "login", "status"], { ...process.env, ...CODEX_ENV });
       if (!said) return undefined;
       if (/not logged in/i.test(said.text)) {
         const codexHome = process.env.CODEX_HOME ?? (options.command ? undefined : path.join(os.homedir(), ".codex"));
@@ -454,7 +460,7 @@ export function codexDriver(options: CodexOptions = {}): AgentDriver {
     answer(answer) {
       const [program, ...first] = options.command ?? [codexPath()];
       const args = (out: string) => [...first, "exec", "--ephemeral", "--skip-git-repo-check", "-s", "read-only", "-c", 'model_reasoning_effort="low"', "-o", out, answer.prompt];
-      return runOnce(program!, args, { ...answer, title: "Codex" }, (_stdout, out) => readFile(out, "utf8"));
+      return runOnce(program!, args, { ...answer, env: { ...answer.env, ...CODEX_ENV }, title: "Codex" }, (_stdout, out) => readFile(out, "utf8"));
     },
     start(start, sink) {
       const [program, ...first] = options.command ?? [codexPath()];
@@ -463,7 +469,7 @@ export function codexDriver(options: CodexOptions = {}): AgentDriver {
       const child = spawnProgram(
         program!,
         [...first, "app-server", "-c", "features.default_mode_request_user_input=true", ...mcpSettings(start), ...mcp.args, ...gateway.args],
-        { cwd: start.cwd, env: { ...process.env, ...start.env, ...mcp.env, ...gateway.env }, stdio: ["pipe", "pipe", "pipe"] },
+        { cwd: start.cwd, env: { ...process.env, ...start.env, ...mcp.env, ...gateway.env, ...CODEX_ENV }, stdio: ["pipe", "pipe", "pipe"] },
       );
       return new CodexSession(child, program!, start, sink);
     },

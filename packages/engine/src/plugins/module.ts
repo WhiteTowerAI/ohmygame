@@ -3,7 +3,7 @@
 // <home>/plugins.json lists what is installed. Keys live with the sign-in (keychain or a private file) and only
 // the engine uses them. See docs/plugins.md.
 import { existsSync, watch } from "node:fs";
-import { copyFile, cp, lstat, mkdir, mkdtemp, readdir, readFile, realpath, rename, rm, rmdir, symlink, writeFile } from "node:fs/promises";
+import { copyFile, cp, lstat, mkdir, mkdtemp, readdir, readFile, realpath, rm, rmdir, symlink, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { Type } from "typebox";
@@ -16,7 +16,7 @@ import { pluginTemplates, templatesOf } from "../project/templates.ts";
 import { PROJECT_SKILLS, skillsOf } from "../skills/library.ts";
 import { PROVIDERS, providerKeys, sharedProvider } from "../providers/module.ts";
 import { Secret } from "../core/secrets.ts";
-import { parseStored, readText, refuseUnreadable, stringMapsOf, type Stored, writeStoredAsync } from "../core/stored.ts";
+import { parseStored, readText, refuseUnreadable, replaceFile, stringMapsOf, type Stored, writeStoredAsync } from "../core/stored.ts";
 import { BUNDLED_NAME, bundledPlugins } from "./bundled.ts";
 import { checkEntry, entryPrefix, iconOf, type Manifest, PLUGIN_NAME, readManifest, tooNew, wordsIn } from "./manifest.ts";
 import { DATA } from "./programs.ts";
@@ -33,7 +33,7 @@ import { publishPlugin } from "./publish.ts";
 import { pluginPages } from "./pages.ts";
 import { pluginEvents } from "./events.ts";
 import { GitHubAccount } from "../github/account.ts";
-import { relativePath } from "../core/relative.ts";
+import { expandTilde, isWithinPath, relativePath } from "../core/relative.ts";
 import { editedSince } from "../core/watch.ts";
 import { openFolder, refreshUserPath } from "../core/process.ts";
 
@@ -309,12 +309,15 @@ export function pluginsModule(): EngineModule {
       if (reason) throw new EngineError("conflict", `${reason}. Update OhMyGame first.`, { next: "omg update" });
     };
 
+    /** A folder named on the command line, from the caller's folder. */
+    const folderOf = (given: string, cwd: string | undefined) => path.resolve(cwd ?? process.cwd(), expandTilde(given));
+
     /** Fetches or copies a source into a new folder and reads its manifest; nothing in it runs. */
     const stage = async (source: string, cwd: string | undefined, index = true): Promise<{ dir: string; root: string; manifest: Manifest; source: string; cleanup(): Promise<void> }> => {
       const dir = await mkdtemp(path.join(os.tmpdir(), "omg-plugin-"));
       const cleanup = () => rm(dir, { recursive: true, force: true });
       try {
-        const local = path.resolve(cwd ?? process.cwd(), source.replace(/^~(?=$|\/)/, os.homedir()));
+        const local = folderOf(source, cwd);
         let root: string;
         let recorded: string;
         // A bundled plugin's name wins over a folder of that name here, and so does OhMyGame's own in the index
@@ -328,7 +331,7 @@ export function pluginsModule(): EngineModule {
         } else if (official) {
           root = await unpack(await downloadPlugin(official, config.get("plugins.download").value), dir, official.id);
           recorded = `market:${official.id}`;
-        } else if (existsSync(local) || source.startsWith(".") || source.startsWith("/")) {
+        } else if (existsSync(local) || source.startsWith(".") || path.isAbsolute(source)) {
           if (!existsSync(local)) throw new EngineError("not_found", `No folder ${local}`);
           root = path.join(dir, "plugin");
           await cp(local, root, { recursive: true, filter: (from) => !from.split(path.sep).includes(".git") });
@@ -556,7 +559,7 @@ export function pluginsModule(): EngineModule {
                 writeKeys(allKeys);
               }
               if (existsSync(dataOf(name)) && !existsSync(dataOf(nextManifest.name))) {
-                await rename(dataOf(name), dataOf(nextManifest.name)).catch(() => {});
+                await replaceFile(dataOf(name), dataOf(nextManifest.name)).catch(() => {});
               }
               for (const program of oldPrograms) {
                 const customPath = pluginProgram(home, name, program);
@@ -603,9 +606,6 @@ export function pluginsModule(): EngineModule {
       });
       watchers.set(name, stopWatch);
     };
-
-    /** A folder named on the command line, from the caller's folder. */
-    const folderOf = (given: string, cwd: string | undefined) => path.resolve(cwd ?? process.cwd(), given.replace(/^~(?=$|\/)/, os.homedir()));
 
     interface ExampleRun {
       entry: string;
@@ -768,7 +768,7 @@ export function pluginsModule(): EngineModule {
     const pageFiles = pluginPages({ home, plugin: (name) => { const current = loaded.get(name); return current && { manifest: current.manifest, folder: path.join(folder, name) }; }, dataOf, files, publish });
     catalog.register(...pageFiles.entries);
     const matchesRoot = (candidate: string, roots: readonly string[]) =>
-      roots.some((root) => candidate === root || candidate.startsWith(`${root}${path.sep}`));
+      roots.some((root) => isWithinPath(root, candidate));
     onRelease(
       async (project, options) => {
         const realProject = await realpath(project).catch(() => project);
@@ -801,7 +801,7 @@ export function pluginsModule(): EngineModule {
             const moved: string[] = [];
             for (const [pluginName, installed] of Object.entries(state.plugins)) {
               if (!installed.dev) continue;
-              const matched = fromRoots.find((root) => installed.source === root || installed.source.startsWith(`${root}${path.sep}`));
+              const matched = fromRoots.find((root) => isWithinPath(root, installed.source));
               if (!matched) continue;
               const nextSource = path.join(to, path.relative(matched, installed.source));
               if (!existsSync(nextSource)) continue;
@@ -1030,7 +1030,7 @@ export function pluginsModule(): EngineModule {
           }
           const realAncestor = existsSync(ancestor) ? await realpath(ancestor) : ancestor;
           const resolvedTarget = path.join(realAncestor, path.relative(ancestor, target));
-          if (resolvedTarget === sourceRoot || resolvedTarget.startsWith(`${sourceRoot}${path.sep}`)) {
+          if (isWithinPath(sourceRoot, resolvedTarget)) {
             throw new EngineError("invalid_input", `Destination ${target} cannot be inside the source plugin folder.`);
           }
           const { files } = await pluginFiles(sourceRoot);
@@ -1057,7 +1057,7 @@ export function pluginsModule(): EngineModule {
             }
             try {
               if (existing) await rmdir(target);
-              await rename(staged, target);
+              await replaceFile(staged, target);
             } catch (cause) {
               const code = (cause as NodeJS.ErrnoException).code;
               if (code === "EEXIST" || code === "ENOTEMPTY" || code === "ENOTDIR" || code === "EPERM") {

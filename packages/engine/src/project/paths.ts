@@ -4,6 +4,7 @@ import { lstat, mkdir, readFile, realpath, stat, writeFile } from "node:fs/promi
 import path from "node:path";
 import { PROJECT_SYMBOLS, PROJECT_TONES } from "@omg/protocol";
 import { EngineError } from "../core/errors.ts";
+import { isInsidePath, isWithinPath } from "../core/relative.ts";
 import { keyedLock, writeStoredAsync } from "../core/stored.ts";
 import { PLUGIN_NAME } from "../plugins/manifest.ts";
 
@@ -81,9 +82,9 @@ export async function chosenDesign(root: string, settings?: Record<string, unkno
   if (isReservedProjectPath(relative.split(path.sep).join("/"))) return undefined;
   const info = await lstat(full).catch(() => undefined);
   if (!info || info.isDirectory() || info.isSymbolicLink()) return undefined;
-  const realRoot = await realpath(root).catch(() => root);
+  const realRoot = await realpath(root).catch(() => path.resolve(root));
   const realFile = await realpath(full).catch(() => undefined);
-  if (!realFile || !realFile.startsWith(`${realRoot}${path.sep}`)) return undefined;
+  if (!realFile || !isInsidePath(realRoot, realFile)) return undefined;
   const canonical = path.relative(realRoot, realFile).split(path.sep).join("/");
   if (isReservedProjectPath(canonical)) return undefined;
   return canonical;
@@ -152,14 +153,14 @@ export async function chosenPlugin(root: string, settings?: Record<string, unkno
   const folder = settings ? settings.plugin : await projectSetting(root, "plugin");
   if (typeof folder !== "string" || !folder.trim()) return undefined;
   const full = path.resolve(root, folder);
-  return full.startsWith(`${root}${path.sep}`) && existsSync(full) ? full : undefined;
+  return isInsidePath(root, full) && existsSync(full) ? full : undefined;
 }
 
 async function chosenPicture(root: string, key: "cover" | "icon", settings?: Record<string, unknown>): Promise<string | undefined> {
   const picture = settings ? settings[key] : await projectSetting(root, key);
   if (typeof picture !== "string" || !COVER_IMAGE.test(picture)) return undefined;
   const file = path.resolve(root, picture);
-  return file.startsWith(`${root}${path.sep}`) && existsSync(file) ? file : undefined;
+  return isInsidePath(root, file) && existsSync(file) ? file : undefined;
 }
 
 const settingsLock = keyedLock();
@@ -194,21 +195,21 @@ export const canonicalCwd = (cwd: string): Promise<string> => realpath(cwd).catc
 
 /** Resolves `file` (relative to `cwd`) and verifies both its path and `realpath` stay inside `root` as a regular file. */
 export async function resolveProjectInput(root: string, cwd: string, file: string): Promise<{ full: string; real: string; base: string }> {
-  const [rootReal, base] = await Promise.all([realpath(root).catch(() => root), canonicalCwd(cwd)]);
+  const [rootReal, base] = await Promise.all([realpath(root).catch(() => path.resolve(root)), canonicalCwd(cwd)]);
   const full = path.resolve(base, file);
-  if (!full.startsWith(`${rootReal}${path.sep}`)) throw new EngineError("invalid_input", `${file} must be inside the project (${rootReal}).`);
+  if (!isInsidePath(rootReal, full)) throw new EngineError("invalid_input", `${file} must be inside the project (${rootReal}).`);
   const real = await realpath(full).catch(() => {
     throw new EngineError("invalid_input", `No such file: ${file}`);
   });
-  if (!real.startsWith(`${rootReal}${path.sep}`)) throw new EngineError("invalid_input", `${file} must be inside the project (${rootReal}).`);
+  if (!isInsidePath(rootReal, real)) throw new EngineError("invalid_input", `${file} must be inside the project (${rootReal}).`);
   if (!(await stat(real).catch(() => undefined))?.isFile()) throw new EngineError("invalid_input", `${file} is not a file.`);
   return { full, real, base };
 }
 
 /** Verifies an output path `target` (resolved against a canonical base) stays inside `root` (even through symlinks) and won't overwrite a symlink or directory. */
 export async function assertProjectOutput(root: string, target: string, label: string): Promise<void> {
-  const rootReal = await realpath(root).catch(() => root);
-  if (!target.startsWith(`${rootReal}${path.sep}`)) throw new EngineError("invalid_input", `${label} must be inside the project (${rootReal}).`);
+  const rootReal = await realpath(root).catch(() => path.resolve(root));
+  if (!isInsidePath(rootReal, target)) throw new EngineError("invalid_input", `${label} must be inside the project (${rootReal}).`);
   let folder = path.dirname(target);
   while (!existsSync(folder)) {
     const parent = path.dirname(folder);
@@ -216,7 +217,7 @@ export async function assertProjectOutput(root: string, target: string, label: s
     folder = parent;
   }
   const realFolder = await realpath(folder).catch(() => undefined);
-  if (!realFolder || (realFolder !== rootReal && !realFolder.startsWith(`${rootReal}${path.sep}`))) {
+  if (!realFolder || !isWithinPath(rootReal, realFolder)) {
     throw new EngineError("invalid_input", `${label} must be inside the project (${rootReal}).`);
   }
   const existing = await lstat(target).catch(() => undefined);
@@ -236,7 +237,7 @@ export async function writeInside(root: string, relative: string, body: Uint8Arr
   }
   const real = await realpath(existing);
   const rootReal = await realpath(root);
-  if (real !== rootReal && !real.startsWith(`${rootReal}${path.sep}`)) throw new Error(`${relative} is outside the project`);
+  if (!isWithinPath(rootReal, real)) throw new Error(`${relative} is outside the project`);
   if (existsSync(target) && (await lstat(target)).isSymbolicLink()) throw new Error(`${relative} is a link`);
   await mkdir(path.dirname(target), { recursive: true });
   await writeFile(target, body);
