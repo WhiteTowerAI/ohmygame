@@ -5098,7 +5098,7 @@ a:not(:where(.markdown-content, .assistant-message, .user-message, .skill-markdo
   height: 1px;
 }
 
-/* Settings › Account: inline display-name editor, credit actions, daily free quotas, GitHub publishing. */
+/* Settings › Account: inline display-name editor, subscription meter, GitHub publishing. */
 .settings-account-name {
   display: inline-flex;
   align-items: center;

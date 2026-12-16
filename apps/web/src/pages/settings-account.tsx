@@ -1,6 +1,5 @@
 // Settings › Account: signed-in identity (avatar + inline display-name edit), sign-in methods link, OhMyGame
-// subscription (plan, monthly included quota, Stripe Checkout / Portal), daily free 3D quotas,
-// and GitHub publishing account status.
+// subscription (plan, monthly included quota, Stripe Checkout / Portal), and GitHub publishing account status.
 import { type FormEvent, useCallback, useEffect, useRef, useState } from "react";
 import { navigate } from "../app.tsx";
 import { engine, isLocal } from "../engine.ts";
@@ -18,16 +17,6 @@ const BILLING_RETURN_MIN_MS = 2_000;
 const ACTIVATION_POLL_DELAYS_MS = [4_000, 8_000, 15_000, 30_000] as const;
 const ACTIVATION_MAX_ATTEMPTS = 12;
 const ACTIVATION_MAX_DURATION_MS = 120_000;
-
-interface CloudQuota {
-  key?: string;
-  provider: string;
-  capability: string;
-  unit?: string;
-  availability: "ready" | "sign_in_required" | "unavailable" | "personal_exhausted";
-  message?: string;
-  personal?: { limit: number | null; remaining: number | null; reserved?: number; resetsAt?: string };
-}
 
 interface AccountPlan {
   key: string;
@@ -66,7 +55,6 @@ export interface AccountSubscription {
   quota?: { total: number; used: number; resets_at?: string } | null;
   /** compat: since 0.0.0-beta.6, remove from 0.0.0-beta.8 and 2027-01-11. Older production cloud exposes `wallet_credits` instead of `quota`. */
   wallet_credits?: number;
-  quotas?: CloudQuota[];
   dashboardUrl?: string;
   plansUrl?: string;
   billingUrl?: string;
@@ -489,8 +477,8 @@ function PlansDialog({
   );
 }
 
-/** Subscription plan, included monthly usage meter, and free daily 3D quotas. */
-function SubscriptionAndQuotas({ onDashboardUrl }: { onDashboardUrl: (url: string) => void }) {
+/** Subscription plan and included monthly usage meter. */
+function SubscriptionSection({ onDashboardUrl }: { onDashboardUrl: (url: string) => void }) {
   const [subscription, setSubscription] = useState<AccountSubscription>();
   const [subLoading, setSubLoading] = useState(true);
   const [subError, setSubError] = useState<string>();
@@ -647,7 +635,6 @@ function SubscriptionAndQuotas({ onDashboardUrl }: { onDashboardUrl: (url: strin
 
   const dashboardUrl = subscription?.dashboardUrl ?? DEFAULT_ACCOUNT_URL;
   const plansUrl = subscription?.plansUrl ?? `${dashboardUrl}/plans`;
-  const quotas = Array.isArray(subscription?.quotas) ? subscription.quotas.filter((each) => each?.personal && each.personal.remaining !== null) : [];
   const current = subscription?.current;
   const currentPrice = current?.price ?? current?.monthly_credits;
   const granted = current?.managed_by === "admin";
@@ -787,30 +774,6 @@ function SubscriptionAndQuotas({ onDashboardUrl }: { onDashboardUrl: (url: strin
           ) : null}
         </Group>
       ) : null}
-
-      {quotas.length ? (
-        <Group title={t("settings.account.dailyQuotas")}>
-          {quotas.map((quota) => {
-            const limit = quota.personal?.limit ?? null;
-            const left = quota.personal?.remaining ?? 0;
-            const pct = limit && limit > 0 ? Math.max(0, Math.min(100, (left / limit) * 100)) : 0;
-            const reset = formatReset(quota.personal?.resetsAt);
-            const title = quota.capability === "3d" ? t("settings.account.free3dQuota") : `${quota.provider} (${quota.capability})`;
-            return (
-              <Row key={quota.key ?? `${quota.provider}:${quota.capability}`} title={title} description={reset ? t("settings.account.quotaResets", { time: reset }) : undefined}>
-                <div className="settings-quota-cell">
-                  <span className="settings-credits-amount">{limit !== null ? `${left} / ${limit}` : left}</span>
-                  {limit && limit > 0 ? (
-                    <span className="cloud-quota-meter settings-quota-meter" role="meter" aria-label={title} aria-valuemin={0} aria-valuemax={limit} aria-valuenow={left}>
-                      <span style={{ width: `${pct}%` }} />
-                    </span>
-                  ) : null}
-                </div>
-              </Row>
-            );
-          })}
-        </Group>
-      ) : null}
     </>
   );
 }
@@ -927,7 +890,7 @@ function GitHubPublishing() {
   );
 }
 
-/** Who is signed in, their display name, sign-in methods, subscription, usage, daily quotas, and GitHub publishing account. */
+/** Who is signed in, their display name, sign-in methods, subscription, and GitHub publishing account. */
 export function Account() {
   const user = useUser();
   const [dashboardUrl, setDashboardUrl] = useState(DEFAULT_ACCOUNT_URL);
@@ -974,7 +937,7 @@ export function Account() {
           </Row>
         </Group>
       ) : null}
-      {user ? <SubscriptionAndQuotas key={user.id} onDashboardUrl={setDashboardUrl} /> : null}
+      {user ? <SubscriptionSection key={user.id} onDashboardUrl={setDashboardUrl} /> : null}
       <GitHubPublishing />
     </>
   );

@@ -614,7 +614,7 @@ export function generateModule(options: GenerateOptions = {}): EngineModule {
         command: ["models"],
         summary: "List the models `omg gen` can use, and which one it uses by default",
         description:
-          "Models come from plugins that provide them, your OhMyGame account when you are signed in (pictures on its credits, 3D on its free daily quota) and Codex Image while Codex is installed (gen.codex-image off hides it). Use a name with `omg gen <media> --model <name>`, or make it the default: `omg project models <media> <name>` for this project, `omg config set gen.<media> <name>` for this computer. With neither, the first listed is the default.",
+          "Models come from plugins that provide them, your OhMyGame account when you are signed in (pictures included in your subscription) and Codex Image while Codex is installed (gen.codex-image off hides it). Use a name with `omg gen <media> --model <name>`, or make it the default: `omg project models <media> <name>` for this project, `omg config set gen.<media> <name>` for this computer. With neither, the first listed is the default.",
         risk: "read",
         scope: "global",
         positional: ["media"],

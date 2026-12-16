@@ -209,11 +209,6 @@ export interface FakeCloud {
     models?: { id: string; multiplier: number }[];
     available: boolean;
   }[];
-  /**
-   * The free cloud 3D (`/v1/cloud/*`, `/v1/me/quotas`): Hyper3D's two tiers, today's quota left of 20, and each job
-   * asked for, by its Idempotency-Key, done on the second look. `fail`: jobs fail with this message.
-   */
-  free3d: { remaining: number; jobs: { id: string; key: string; body: Record<string, any>; polls: number }[]; fail?: string };
   /** The account's usage as `GET /api/usage` reports it: last 30 days' requests, newest first. */
   usage: { logs: { model: string; in: number; out: number; amount: number; at: string; keyName?: string }[] };
   close(): Promise<void>;
@@ -326,7 +321,7 @@ export async function fakeCloud(): Promise<FakeCloud> {
     const url = new URL(request.url ?? "/", "http://cloud");
     const received = await body(request);
     // The relay and its key are the model gateway's (fake.relay); `seen` is the publish API's.
-    if (url.pathname !== "/api/credential" && url.pathname !== "/api/usage" && url.pathname !== "/api/profile" && !url.pathname.startsWith("/api/billing/") && !url.pathname.startsWith("/relay/") && !url.pathname.startsWith("/v1/cloud/") && url.pathname !== "/v1/me/quotas")
+    if (url.pathname !== "/api/credential" && url.pathname !== "/api/usage" && url.pathname !== "/api/profile" && !url.pathname.startsWith("/api/billing/") && !url.pathname.startsWith("/relay/"))
       fake.seen.push({ method: request.method!, path: url.pathname, ...(request.headers["idempotency-key"] ? { idempotencyKey: String(request.headers["idempotency-key"]) } : {}), ...(request.headers.authorization ? { signedIn: true } : {}) });
     const json = reply(response);
     // The community: anyone may look. FAKE_USER's listed games, newest first, then the others.
@@ -411,43 +406,7 @@ export async function fakeCloud(): Promise<FakeCloud> {
     }
     // Public subscription plans catalog: anyone may look.
     if (request.method === "GET" && url.pathname === "/api/billing/plans") return json(200, { data: fake.plans });
-    // The free cloud models' catalog: anyone may look.
-    if (request.method === "GET" && url.pathname === "/v1/cloud/catalog")
-      return json(200, {
-        providers: [{ id: "cloud-hyper3d", upstreamProvider: "hyper3d", name: "Hyper3D", capabilities: ["3d"] }],
-        models: ["Gen-2.5-Medium", "Gen-2.5-High"].map((id) => ({ provider: "cloud-hyper3d", id, name: `Rodin ${id.replace("Gen-", "Gen ").replaceAll("-", " ")}`, capability: "3d", maxReferenceImages: 5, polycount: { min: 500, max: 1_000_000, default: 4_000, presets: [4_000] } })),
-      });
     if (!/^Bearer access-\d+$/.test(request.headers.authorization ?? "")) return json(401, { error: { code: "unauthorized", message: "Sign in again" } });
-    if (request.method === "GET" && url.pathname === "/v1/me/quotas")
-      return json(200, {
-        userId: FAKE_USER.id,
-        fetchedAt: new Date().toISOString(),
-        quotas: [{ key: "hyper3d-3d", provider: "cloud-hyper3d", capability: "3d", unit: "credits", availability: fake.free3d.remaining > 0 ? "ready" : "personal_exhausted", ...(fake.free3d.remaining > 0 ? {} : { message: "Your daily free quota is exhausted" }), personal: { limit: 20, used: 20 - fake.free3d.remaining, reserved: 0, remaining: fake.free3d.remaining, resetsAt: "2026-12-07T00:00:00.000Z" } }],
-      });
-    if (request.method === "POST" && url.pathname === "/v1/cloud/3d/jobs") {
-      const key = String(request.headers["idempotency-key"] ?? "");
-      let job = fake.free3d.jobs.find((each) => each.key === key);
-      if (!job) {
-        if (fake.free3d.remaining <= 0) return json(429, { message: "Your daily free quota is exhausted" });
-        fake.free3d.remaining--;
-        job = { id: `job-${fake.free3d.jobs.length + 1}`, key, body: JSON.parse(received.toString()), polls: 0 };
-        fake.free3d.jobs.push(job);
-      }
-      return json(202, { id: job.id, provider: job.body.provider, modelId: job.body.modelId, status: "queued", pollAfterMs: 0 });
-    }
-    const cloudJob = /^\/v1\/cloud\/jobs\/([\w-]+)(\/result)?$/.exec(url.pathname);
-    if (request.method === "GET" && cloudJob) {
-      const job = fake.free3d.jobs.find((each) => each.id === cloudJob[1]);
-      if (!job) return json(404, { message: "No such job" });
-      if (cloudJob[2]) {
-        const glb = Buffer.concat([Buffer.from("glTF"), Buffer.alloc(16)]);
-        response.writeHead(200, { "content-type": "model/gltf-binary", "content-length": glb.length });
-        return void response.end(glb);
-      }
-      job.polls++;
-      const status = job.polls < 2 ? "running" : fake.free3d.fail ? "failed" : "succeeded";
-      return json(200, { id: job.id, provider: job.body.provider, modelId: job.body.modelId, status, pollAfterMs: 0, ...(status === "failed" ? { message: fake.free3d.fail } : {}) });
-    }
     if (request.method === "GET" && url.pathname === "/api/profile") {
       return json(200, { data: { id: FAKE_USER.id, displayName: profileName } });
     }
@@ -649,7 +608,6 @@ export async function fakeCloud(): Promise<FakeCloud> {
         available: true,
       },
     ],
-    free3d: { remaining: 20, jobs: [] },
     usage: { logs: [{ model: "gpt-5.1", in: 1200, out: 300, amount: 0.0042, at: "2026-12-05T10:30:00.000Z" }, { model: "gpt-image-1", in: 40, out: 0, amount: 0.04, at: "2026-12-04T09:00:00.000Z" }] },
     close: closing(server),
   };
