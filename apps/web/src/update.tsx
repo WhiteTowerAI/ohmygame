@@ -129,7 +129,7 @@ export function UpdatePill() {
   if (update.state === "downloading") {
     return (
       <div className="sidebar-update-progress" role="progressbar" aria-label={t("update.downloading")} title={t("update.downloading")} aria-valuenow={update.percent} aria-valuemin={0} aria-valuemax={100}>
-        <span className="sidebar-update-fill" style={{ width: `${update.percent}%` }} />
+        <span className="sidebar-update-fill" style={{ transform: `scaleX(${Math.min(1, Math.max(0, update.percent / 100))})` }} />
         <span className="sidebar-update-percent">{update.percent}%</span>
       </div>
     );
