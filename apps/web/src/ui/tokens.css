@@ -345,3 +345,39 @@
     --ease-spring: var(--ease-pk);
   }
 }
+
+/* macOS WebKit maps `-apple-system` CJK to CoreText's compact system UI cascade instead of
+   standard PingFang SC (shrinking 13px glyphs vertically and crowding strokes). Routing only
+   CJK and fullwidth ranges to local PingFang SC under `:lang(zh)` keeps SF Pro for Latin and
+   digits, matches Chromium's Chinese rendering, and is a no-op on Windows, Linux, and other
+   languages. */
+@font-face {
+  font-family: "OMG PingFang SC";
+  src: local("PingFangSC-Regular"), local("PingFang SC");
+  font-weight: 100 400;
+  font-style: normal;
+  unicode-range: U+3000-303F, U+3400-4DBF, U+4E00-9FFF, U+F900-FAFF, U+FF00-FFEF;
+}
+
+@font-face {
+  font-family: "OMG PingFang SC";
+  src: local("PingFangSC-Medium"), local("PingFang SC Medium");
+  font-weight: 500;
+  font-style: normal;
+  unicode-range: U+3000-303F, U+3400-4DBF, U+4E00-9FFF, U+F900-FAFF, U+FF00-FFEF;
+}
+
+@font-face {
+  font-family: "OMG PingFang SC";
+  src: local("PingFangSC-Semibold"), local("PingFang SC Semibold");
+  font-weight: 600 900;
+  font-style: normal;
+  unicode-range: U+3000-303F, U+3400-4DBF, U+4E00-9FFF, U+F900-FAFF, U+FF00-FFEF;
+}
+
+:root:lang(zh),
+:root:lang(zh) [data-appearance] {
+  --font-sans:
+    "OMG PingFang SC", -apple-system, BlinkMacSystemFont, "SF Pro Text",
+    "PingFang SC", "Microsoft YaHei", "Segoe UI", sans-serif;
+}

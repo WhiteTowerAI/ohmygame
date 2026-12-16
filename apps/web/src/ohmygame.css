@@ -4799,7 +4799,7 @@ button.skills-open-row:hover::before,
 :root {
   color: var(--color-text);
   background: var(--color-stage);
-  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+  font-family: var(--font-sans);
   font-synthesis: none;
   text-rendering: optimizeLegibility;
   /* Component values shared across these styles. Colours, type, radii and
