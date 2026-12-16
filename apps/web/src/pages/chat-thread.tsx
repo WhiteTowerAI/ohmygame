@@ -10,7 +10,7 @@ import { fileUrl, isLocal, projectClient, useNow } from "../engine.ts";
 import { useCopied } from "../clipboard.ts";
 import { ChangeCounts, DiffHunks, type FileDiff } from "../diff-view.tsx";
 import { language, t } from "../i18n.ts";
-import { ArrowLeft, ArrowLeftRight, ArrowRight, Box, ChatSquare, Check, ChevronRight, ClipboardList, Copy, DangerCircle, ExternalLink, FilePlus, FileText, Film, GitBranch, type IconComponent, InfoCircle, Layers3, Music2, Pause, Skill as SkillMark, MousePointer2, Pencil, Play, RefreshCw, Spinner, Terminal, Trash2, X } from "../icons.ts";
+import { ArrowLeft, ArrowLeftRight, ArrowRight, Box, ChatSquare, Check, ChevronRight, ClipboardList, Copy, DangerCircle, ExternalLink, FilePlus, FileText, Film, GitBranch, type IconComponent, InfoCircle, Layers3, Pause, Skill as SkillMark, MousePointer2, Pencil, Play, RefreshCw, Spinner, Terminal, Trash2, X } from "../icons.ts";
 import { coalesceSteps, stepLine, type StepParts, stepsSummary, type Tool, words } from "./steps.ts";
 import { Markdown } from "../markdown.tsx";
 import { ModelStill, viewable } from "./model-view.tsx";
@@ -1051,16 +1051,8 @@ function AudioArtifactTile({ url, name, onOpen }: { url: string; name: string; o
 function StepFiles({ files, root, onOpenFile }: { files: string[]; root: string; onOpenFile?: (file: string) => void }) {
   const [failed, setFailed] = useState<ReadonlySet<string>>(() => new Set());
   const [pixelated, setPixelated] = useState<ReadonlySet<string>>(() => new Set());
-  const markFailed = (file: string) =>
-    setFailed((prev) => {
-      const key = `${root}\0${file}`;
-      if (prev.has(key)) return prev;
-      const next = new Set(prev);
-      next.add(key);
-      return next;
-    });
-  const markPixelated = (file: string) =>
-    setPixelated((prev) => {
+  const addFileKey = (set: typeof setFailed, file: string) =>
+    set((prev) => {
       const key = `${root}\0${file}`;
       if (prev.has(key)) return prev;
       const next = new Set(prev);
@@ -1085,7 +1077,7 @@ function StepFiles({ files, root, onOpenFile }: { files: string[]; root: string;
             </div>
           );
         }
-        const Kind = isModel ? Box : isVideo ? Film : Music2;
+        const Kind = isModel ? Box : isVideo ? Film : FileText;
         const tile = isPicture ? (
           <img
             src={url}
@@ -1094,13 +1086,13 @@ function StepFiles({ files, root, onOpenFile }: { files: string[]; root: string;
             className={pixelated.has(`${root}\0${file}`) ? "is-pixelated" : undefined}
             onLoad={(event) => {
               const { naturalWidth, naturalHeight } = event.currentTarget;
-              if (naturalWidth && Math.max(naturalWidth, naturalHeight) <= PIXEL_ART) markPixelated(file);
+              if (naturalWidth && Math.max(naturalWidth, naturalHeight) <= PIXEL_ART) addFileKey(setPixelated, file);
             }}
-            onError={() => markFailed(file)}
+            onError={() => addFileKey(setFailed, file)}
           />
         ) : isVideo ? (
           <>
-            <video src={url} muted preload="metadata" onError={() => markFailed(file)} />
+            <video src={url} muted preload="metadata" onError={() => addFileKey(setFailed, file)} />
             <span className="tool-artifact-badge" aria-hidden="true">
               <Play size="xs" />
             </span>

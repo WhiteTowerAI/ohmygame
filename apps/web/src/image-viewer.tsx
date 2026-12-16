@@ -3,7 +3,7 @@
 // a grid, or run a plugin's tool on it. A crop or grid is done by the engine (`omg image
 // crop|grid`), as new PNGs beside the picture; the caller gets their paths, a tool's files too. Only PNG and JPEG can be
 // cut, as the engine reads those.
-import { type PointerEvent, type ReactNode, useEffect, useState } from "react";
+import { type PointerEvent, type ReactNode, useState } from "react";
 import { copyText } from "./clipboard.ts";
 import { download } from "./download.ts";
 import { fileUrl, projectClient } from "./engine.ts";
@@ -43,21 +43,18 @@ export function ImageDialog({ root, path, editable = true, tools = [], details, 
   const name = path.slice(path.lastIndexOf("/") + 1);
   const toast = useToast();
   const [mode, setMode] = useState<Mode>("view");
-  const [size, setSize] = useState({ width: 0, height: 0 });
+  const [loaded, setLoaded] = useState({ path: "", width: 0, height: 0 });
+  const size = loaded.path === path ? loaded : { width: 0, height: 0 };
   const [area, setArea] = useState<Area>({ left: 0, top: 0, width: 0, height: 0 });
   const [aspect, setAspect] = useState("free");
   const [grid, setGrid] = useState({ columns: 2, rows: 2 });
   /** "Other": the columns and rows are typed. */
   const [custom, setCustom] = useState(false);
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string>();
+  const [errorState, setErrorState] = useState<{ path: string; text: string }>();
+  const error = errorState?.path === path ? errorState.text : undefined;
+  const setError = (text?: string) => setErrorState(text ? { path, text } : undefined);
   const [drag, setDrag] = useState<{ start: Point; area: Area; handle: string }>();
-  useEffect(() => {
-    setMode("view");
-    setSize({ width: 0, height: 0 });
-    setError(undefined);
-    setDrag(undefined);
-  }, [path]);
   const canCopy = window.isSecureContext && typeof ClipboardItem !== "undefined";
 
   const copy = async () => {
@@ -179,7 +176,7 @@ export function ImageDialog({ root, path, editable = true, tools = [], details, 
             // As large as the stage allows, a small picture too, once its size is known; the crop box is drawn over it in its own pixels.
             style={size.width ? { aspectRatio: `${size.width} / ${size.height}`, width: `min(100%, calc(var(--image-viewer-height) * ${size.width / size.height}))` } : undefined}
           >
-            <img key={url} src={url} alt={name} draggable={false} onLoad={(event) => setSize({ width: event.currentTarget.naturalWidth, height: event.currentTarget.naturalHeight })} />
+            <img key={url} src={url} alt={name} draggable={false} onLoad={(event) => setLoaded({ path, width: event.currentTarget.naturalWidth, height: event.currentTarget.naturalHeight })} />
             {mode === "crop" && size.width > 0 && (
               <svg
                 className="image-crop"
