@@ -4,7 +4,7 @@ User-visible changes are collected here when maintainers prepare a release.
 Older versions are documented in
 [GitHub Releases](https://github.com/WhiteTowerAI/ohmygame/releases).
 
-## [0.0.0-beta.6] - 2026-12-15
+## [0.0.0-beta.6] - 2026-12-16
 
 ### Changed
 
