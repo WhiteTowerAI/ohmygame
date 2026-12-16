@@ -125,8 +125,10 @@ export function useChat(client: EngineClient, root: string, { fresh = false, ini
   /** Text picked in the chat, quoted into the box; a new `at` quotes again. */
   const [quote, setQuote] = useState<{ text: string; at: number }>();
   const [loadingChat, setLoadingChat] = useState(Boolean(shownBefore));
-  /** The chat last read through; only a read one is kept for coming back. */
+  /** The chat read through; only a read one is kept for coming back. */
   const read = useRef<string>(undefined);
+  /** Whether what was shown before still stands in: only until the first chat is read. */
+  const standIn = useRef(Boolean(shownBefore));
   const [status, setStatus] = useState<ChatStatus>("off");
   /** Messages waiting for the agent's turn to end. */
   const [queued, setQueued] = useState<ChatQueued[]>([]);
@@ -230,8 +232,9 @@ export function useChat(client: EngineClient, root: string, { fresh = false, ini
       return;
     }
     let stopped = false;
+    read.current = undefined;
     setLoadingChat(true);
-    if (current === shownBefore?.chat) setStatus(shownBefore.status);
+    if (standIn.current && current === shownBefore?.chat) setStatus(shownBefore.status);
     void client
       .run("chat_show", { chat: current })
       .then((result) => {
@@ -244,9 +247,11 @@ export function useChat(client: EngineClient, root: string, { fresh = false, ini
         setLater(data.later ?? []);
         read.current = current;
         setLoadingChat(false);
+        standIn.current = false;
       })
       .catch((cause: unknown) => {
         if (!stopped) setLoadingChat(false);
+        standIn.current = false;
         // The one shown last went while away: the list picks another.
         if (current === shownBefore?.chat && cause instanceof EngineCallError && cause.body.code === "not_found") return;
         fail(cause);
@@ -264,7 +269,7 @@ export function useChat(client: EngineClient, root: string, { fresh = false, ini
     for (const oldest of lastShown.keys()) if (lastShown.size > LAST_SHOWN) lastShown.delete(oldest);
   }, [root, current, items, status, loadingChat]);
   // Until it is read again, what it said before, with what has come since.
-  const prefilled = loadingChat && current !== undefined && current === shownBefore?.chat;
+  const prefilled = standIn.current && loadingChat && current !== undefined && current === shownBefore?.chat;
   const shownItems = useMemo(() => (prefilled ? merge(shownBefore!.items, items) : items), [prefilled, shownBefore, items]);
 
   useEffect(() => {
