@@ -194,6 +194,37 @@ describe("applying an update", () => {
     ]);
   });
 
+  test("Windows NSIS hooks stay under NSIS's 1024-char string limit so nsExec never truncates them", () => {
+    const hooks = readFileSync(path.resolve(import.meta.dirname, "../apps/desktop/nsis/hooks.nsh"), "utf8");
+    const commands: string[] = [];
+    for (const line of hooks.split(/\r?\n/)) {
+      const match = /^\s*nsExec::\w+\s+(['"`])([\s\S]*)\1\s*$/.exec(line);
+      if (!match) continue;
+      // Expand NSIS $$ escapes and typical runtime paths to check against default NSIS_MAX_STRLEN (1024 incl. NUL).
+      const expanded = match[2]!
+        .replace(/\$\$/g, "$")
+        .replace(/\$OmgPowerShell/g, "C:\\Windows\\Sysnative\\WindowsPowerShell\\v1.0\\powershell.exe")
+        .replace(/\$INSTDIR|\$\{DIR\}/g, "C:\\Users\\example-user\\AppData\\Local\\OhMyGame");
+      expect(expanded.length, line.trim()).toBeLessThan(1024);
+      commands.push(expanded);
+    }
+    expect(commands.length).toBeGreaterThanOrEqual(3);
+    if (process.platform === "win32") {
+      for (const command of commands) {
+        const ps = /-Command\s+"([\s\S]*)"$/.exec(command);
+        if (!ps) continue;
+        // Undo Windows CommandLineToArgvW \" escaping inside double quotes to get the script PowerShell parses.
+        const script = ps[1]!.replace(/(\\*)"/g, (_, slashes: string) => "\\".repeat(Math.floor(slashes.length / 2)) + '"');
+        const errors = execFileSync(
+          "powershell.exe",
+          ["-NoProfile", "-NonInteractive", "-Command", "$e = $null; $null = [System.Management.Automation.Language.Parser]::ParseInput($env:OMG_PS_CHECK, [ref]$null, [ref]$e); if ($e.Count) { $e | ForEach-Object { $_.Message }; exit 1 }"],
+          { encoding: "utf8", env: { ...process.env, OMG_PS_CHECK: script } },
+        );
+        expect(errors.trim()).toBe("");
+      }
+    }
+  });
+
   test.runIf(process.platform === "win32")("an install Windows' NSIS installer made downloads and verifies the setup .exe beside the install", async () => {
     writeFileSync(path.join(root, "uninstall.exe"), "");
     expect(bySetup(root)).toBe(true);
