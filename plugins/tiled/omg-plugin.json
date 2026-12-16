@@ -1,7 +1,7 @@
 {
   "name": "tiled",
   "displayName": "Tiled",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": {"en": "Levels made in Tiled: a Phaser template that plays a Tiled map, and the export of .tmx maps to the JSON games load", "zh-CN": "用 Tiled 做关卡：一个播放 Tiled 地图的 Phaser 模板，并把 .tmx 地图导出成游戏可加载的 JSON"},
   "about": {
     "en": "Pairs Tiled 1.8+ map editing with web game projects: export .tmx tilemaps and tilesets to game-ready JSON, launch a ready-made Phaser platformer template that loads Tiled levels out of the box, and equip coding agents with a Tiled workflow Skill.",

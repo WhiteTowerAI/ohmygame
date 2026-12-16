@@ -1,7 +1,7 @@
 {
   "name": "sketchfab",
   "displayName": "Sketchfab",
-  "version": "0.1.4",
+  "version": "0.1.5",
   "description": {"en": "Downloadable 3D models from Sketchfab under CC0, CC BY and CC BY-SA, added as GLB", "zh-CN": "Sketchfab 上可下载的 CC0、CC BY 和 CC BY-SA 3D 模型，以 GLB 加入项目"},
   "about": {
     "en": "Adds a Sketchfab project panel to search downloadable 3D models licensed under CC0, CC BY, and CC BY-SA, preview them, and import them directly into your project as GLB files. Attribution for CC BY models is recorded automatically in CREDITS.md. Searching works immediately; downloading models requires a free Sketchfab API token.",
