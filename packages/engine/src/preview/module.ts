@@ -156,10 +156,12 @@ export class Previews {
         response.end(BRIDGE);
         return;
       }
-      const manifest = isStatic ? undefined : this.#manifest;
-      void serveFile(this.#served.get(root) ?? root, request.url ?? "/", response, {
+      const servedRoot = this.#served.get(root) ?? root;
+      const manifestRoot = isStatic ? servedRoot : root;
+      const manifest = this.#manifest;
+      void serveFile(servedRoot, request.url ?? "/", response, {
         ...(bridge ? { inject: BRIDGE_TAG } : {}),
-        ...(manifest ? { manifest: (text: string) => manifest(root, text) } : {}),
+        ...(manifest ? { manifest: (text: string) => manifest(manifestRoot, text) } : {}),
       });
     });
     const port = await listenHttp(server, address);

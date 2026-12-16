@@ -2,7 +2,7 @@
   "version": 1,
   "source": {
     "repository": "WhiteTowerAI/ohmygame-examples",
-    "commit": "8d5cb482c1a9b5e952f212704ff3489a2f114917"
+    "commit": "aca359e1cfd365d2fa0f780ef27e5371bb78f8e3"
   },
   "examples": [
     {
@@ -53,6 +53,52 @@
       "id": "last-bus",
       "name": "Last Bus",
       "description": "A rainy-night interactive film in Chinese: wait for the last bus, choose who to trust, and find its endings. Comes with the design canvas, storyboard and generation history it was made from."
+    },
+    {
+      "id": "folio-2019",
+      "name": "Toy Stunt Park (Folio 2019)",
+      "description": "Drive a physics-powered toy jeep across a 180m × 180m seven-district 3D clay world: clear ten stunt gates, hit turbo pads, smash giant bowling lanes, windmills, cyber arenas and brick pyramids. Three.js, Cannon.js, Howler.js and Vite.",
+      "build": true
+    },
+    {
+      "id": "evolution-of-trust",
+      "name": "The Evolution of Trust",
+      "description": "Hand-drawn interactive game theory adventure with single-player randomized NPC personalities, cumulative reputation & world events, @ohmygame/game-sdk online friend rooms (2-4 players), and sandbox mode. HTML5, PixiJS and Howler.js, in Chinese and English."
+    },
+    {
+      "id": "browser-quest",
+      "name": "BrowserQuest",
+      "description": "Explore a 2D pixel-art world, talk to NPCs, open chests, battle monsters and collect weapons and armor in a classic HTML5 Canvas action RPG adapted with a built-in single-player world server."
+    },
+    {
+      "id": "life-restart",
+      "name": "Life Restart · Pixel Chronicles",
+      "description": "Walk from infancy to age 100 across a dynamic WebGL2 2D normal-lit pixel street with day-dusk-night weather, 10-pull pixel talent cards, interactive mid-life dilemma choices, 1,700+ branching life events, celebrity souls, and 165 achievements. WebGL2 PixelCore, React, TypeScript and Vite.",
+      "build": true
+    },
+    {
+      "id": "kuzushi",
+      "name": "KUZUSHI",
+      "description": "A sakuga-styled top-down high-speed action game with dash-cancels, precision parries, focus finishers and boss encounters. Built with PixiJS 3D, Ritmo ECS, TypeScript and Vite.",
+      "build": true
+    },
+    {
+      "id": "night-run",
+      "name": "Night Run",
+      "description": "Race and drift modified trucks across a rain-soaked neon synthwave circuit with launch-boost timing, AI rivals and browser-hosted multiplayer rooms. PixiJS 3D, TypeScript and Vite.",
+      "build": true
+    },
+    {
+      "id": "bubbo-bubbo",
+      "name": "Bubbo Bubbo",
+      "description": "Aim and ricochet colorful space bubbles off playfield walls to trigger chain clears, bomb explosions, piercing lasers and avalanche drops. PixiJS v8, TypeScript and Vite.",
+      "build": true
+    },
+    {
+      "id": "puzzling-potions",
+      "name": "Puzzling Potions",
+      "description": "Swap enchanted ingredients in a witch's alchemy workshop to brew explosive 4-match and 5-match special potions with Spine animations and combo multipliers. PixiJS v8, Spine, TypeScript and Vite.",
+      "build": true
     }
   ]
 }

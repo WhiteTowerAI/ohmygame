@@ -100,7 +100,7 @@ export function projectModule(): EngineModule {
         response.end("No such example");
         return;
       }
-      response.writeHead(200, { "content-type": "image/webp", "cache-control": "max-age=86400" });
+      response.writeHead(200, { "content-type": "image/webp", "cache-control": "no-cache" });
       response.end(bytes);
     });
     // GET /v1/files?root=<project>&path=<file>: files of known projects, for <img> and the like; with for=plugin, as a
