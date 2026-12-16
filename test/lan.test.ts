@@ -7,7 +7,7 @@ import path from "node:path";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { EngineCallError, EngineClient } from "../packages/client/src/index.ts";
 import { chatModule, pluginsModule, previewModule, projectModule, providersModule, searchModule, startEngine, type RunningEngine } from "../packages/engine/src/index.ts";
-import { Devices, formatHost, Lan } from "../packages/engine/src/lan/module.ts";
+import { Devices, formatHost, Lan, pickLanAddress } from "../packages/engine/src/lan/module.ts";
 import { createServer } from "node:http";
 
 const IPHONE = "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 Mobile/15E148";
@@ -16,21 +16,6 @@ let engine: RunningEngine;
 const previousWebDir = process.env.OMG_WEB_DIR;
 
 const start = () => startEngine({ home, modules: [projectModule(), previewModule(), providersModule(), searchModule(), pluginsModule(), chatModule({ drivers: {} })], lanAddress: () => "127.0.0.1" });
-
-beforeEach(async () => {
-  home = realpathSync(mkdtempSync(path.join(os.tmpdir(), "omg-lan-")));
-  mkdirSync(path.join(home, "app"));
-  writeFileSync(path.join(home, "app", "index.html"), "<title>app</title>");
-  process.env.OMG_WEB_DIR = path.join(home, "app");
-  engine = await start();
-});
-
-afterEach(async () => {
-  await engine.close();
-  rmSync(home, { recursive: true, force: true, maxRetries: 20 });
-  if (previousWebDir === undefined) delete process.env.OMG_WEB_DIR;
-  else process.env.OMG_WEB_DIR = previousWebDir;
-});
 
 const local = (cwd?: string) => new EngineClient({ url: engine.url, token: engine.token, ...(cwd ? { cwd } : {}) });
 
@@ -60,7 +45,39 @@ async function pair(): Promise<{ lan: string; cookie: string }> {
   return { lan, cookie: paired.cookie!.split(";")[0]! };
 }
 
+test("LAN address prefers Wi-Fi or Ethernet, then unknown adapters, then virtual networks", () => {
+  const ipv4 = (address: string) => [{ address, family: "IPv4" as const, internal: false }];
+  const virtual = {
+    "VMware Network Adapter VMnet1": ipv4("192.168.72.1"),
+    "VMware Network Adapter VMnet8": ipv4("192.168.93.1"),
+    "vEthernet (Default Switch)": ipv4("172.29.80.1"),
+  };
+  const adapters = { ...virtual, Office: ipv4("10.0.0.8") };
+  expect(pickLanAddress({ ...adapters, WLAN: ipv4("192.168.0.23") })).toBe("192.168.0.23");
+  expect(pickLanAddress({ ...adapters, 以太网: ipv4("10.0.0.9") })).toBe("10.0.0.9");
+  expect(pickLanAddress({ ...adapters, "Wi-Fi": [...ipv4("169.254.1.1"), ...ipv4("192.168.0.24")] })).toBe("192.168.0.24");
+  expect(pickLanAddress({ utun4: ipv4("10.8.0.2"), en0: ipv4("192.168.1.5") })).toBe("192.168.1.5");
+  expect(pickLanAddress(adapters)).toBe("10.0.0.8");
+  expect(pickLanAddress(virtual)).toBe("192.168.72.1");
+  expect(pickLanAddress({ "Wi-Fi": ipv4("169.254.1.1") })).toBeUndefined();
+});
+
 describe("pairing", () => {
+  beforeEach(async () => {
+    home = realpathSync(mkdtempSync(path.join(os.tmpdir(), "omg-lan-")));
+    mkdirSync(path.join(home, "app"));
+    writeFileSync(path.join(home, "app", "index.html"), "<title>app</title>");
+    process.env.OMG_WEB_DIR = path.join(home, "app");
+    engine = await start();
+  });
+
+  afterEach(async () => {
+    await engine.close();
+    rmSync(home, { recursive: true, force: true, maxRetries: 20 });
+    if (previousWebDir === undefined) delete process.env.OMG_WEB_DIR;
+    else process.env.OMG_WEB_DIR = previousWebDir;
+  });
+
   test("pair shows a QR code and a code that works once; the device's cookie works, the engine token doesn't", async () => {
     const { text, data } = await local().run("pair", {});
     const { url, code, svg } = data as { url: string; code: string; svg: string };

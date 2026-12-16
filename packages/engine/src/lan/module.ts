@@ -203,14 +203,22 @@ export function formatHost(address: string, port: number): string {
 
 /** This computer's address on the local network: OMG_LAN_ADDRESS, else a private IPv4 of Wi-Fi or Ethernet first. */
 export function lanAddress(): string | undefined {
-  if (process.env.OMG_LAN_ADDRESS) return process.env.OMG_LAN_ADDRESS;
-  const found = Object.entries(os.networkInterfaces()).flatMap(([name, addresses]) =>
-    (addresses ?? []).filter((address) => address.family === "IPv4" && !address.internal && isPrivate(address.address)).map((address) => ({ name, address: address.address })),
-  );
-  // Not VPN tunnels, bridges or virtual machines' networks, when there is a choice.
-  const physical = (name: string) => (/^(en|eth|wlan|wl)/.test(name) ? 0 : 1);
-  found.sort((a, b) => physical(a.name) - physical(b.name));
-  return found[0]?.address;
+  return process.env.OMG_LAN_ADDRESS || pickLanAddress(os.networkInterfaces());
+}
+
+// Check virtual names first: vEthernet and VirtualBox Host-Only Ethernet also match Ethernet.
+function adapterRank(name: string): number {
+  if (/vethernet|vmware|vmnet|virtualbox|vbox|hyper-v|wsl|docker|loopback|tailscale|zerotier|^(utun|tun|tap|virbr|br-)/i.test(name)) return 2;
+  return /^(en|eth|wl)|wi-?fi|ethernet|以太网/i.test(name) ? 0 : 1;
+}
+
+/** Prefer Wi-Fi and Ethernet, then unknown adapters, preserving OS order within each group. */
+export function pickLanAddress(interfaces: NodeJS.Dict<Pick<os.NetworkInterfaceInfo, "family" | "internal" | "address">[]>): string | undefined {
+  for (const name of Object.keys(interfaces).sort((a, b) => adapterRank(a) - adapterRank(b))) {
+    const found = interfaces[name]?.find(({ family, internal, address }) => family === "IPv4" && !internal && isPrivate(address));
+    if (found) return found.address;
+  }
+  return undefined;
 }
 
 function isPrivate(address: string): boolean {
