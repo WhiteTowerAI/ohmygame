@@ -338,6 +338,17 @@ export function choose(staged: Staged, names: string[] | undefined, home: string
   return { skills, replacing: skills.filter((skill) => existsSync(path.join(folder, skill.name))).map((skill) => skill.name) };
 }
 
+/** Adds `name: <name>` to a SKILL.md that omitted it so listing and agents load the installed Skill. */
+function ensureSkillName(file: string, name: string): void {
+  const raw = readFileSync(file, "utf8");
+  const text = raw.startsWith("\uFEFF") ? raw.slice(1) : raw;
+  const front = /^---(\r?\n)([\s\S]*?\r?\n)?---(?=$|\r?\n)/.exec(text);
+  const named = front
+    ? `---${front[1]}${/^name:[ \t]*$/m.test(front[2] ?? "") ? (front[2] ?? "").replace(/^name:[ \t]*$/m, `name: ${name}`) : `name: ${name}${front[1]}${front[2] ?? ""}`}---${text.slice(front[0].length)}`
+    : `---\nname: ${name}\n---\n\n${text}`;
+  writeFileSync(file, named, "utf8");
+}
+
 /** Installs `skills` at `place`; a Skill already there of a name goes only with `replace`. Nothing is installed when one can't be. */
 export function install(home: string, place: Place, staged: Staged, skills: FoundSkill[], replace: boolean): string[] {
   const folder = placeFolder(home, place);
@@ -351,6 +362,7 @@ export function install(home: string, place: Place, staged: Staged, skills: Foun
     // Copied beside it first, so a Skill is either the old one or the whole new one.
     const temporary = path.join(folder, `.ohmygame-staging-${randomBytes(4).toString("hex")}`);
     cpSync(skill.folder, temporary, { recursive: true });
+    if (!skill.id && !readSkill(temporary)) ensureSkillName(path.join(temporary, "SKILL.md"), skill.name);
     const installedFolder = path.join(folder, skill.name);
     rmSync(installedFolder, { recursive: true, force: true });
     renameSync(temporary, installedFolder);
