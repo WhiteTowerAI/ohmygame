@@ -1042,7 +1042,7 @@ describe("with the engine", () => {
     const inGame = (...args: string[]) => run({ home: makerHome, cwd: game, env }, args);
     const tokenless = (result: { stdout: string; stderr: string }) => expect(`${result.stdout}${result.stderr}`).not.toContain("SECRET-TOKEN");
     try {
-      expect(maker("plugin", "add", path.join(root, "plugins/taptap-maker"), "--yes").stdout).toContain("Installed taptap-maker 0.1.3: 10 entries");
+      expect(maker("plugin", "add", path.join(root, "plugins/taptap-maker"), "--yes").stdout).toContain("Installed taptap-maker 0.1.2: 10 entries");
       expect(maker("new", "lantern", "--kind", "general").code).toBe(0);
       expect(inGame("taptap-maker", "status").stdout).toContain("Maker's tools aren't prepared yet");
       expect(inGame("taptap-maker", "tools").stderr).toContain("omg taptap-maker prepare");
@@ -1084,6 +1084,11 @@ describe("with the engine", () => {
       const exclude = path.join(game, ".git/info/exclude");
       expect(readFileSync(exclude, "utf8")).toContain(".env\n.env.*\n!.env.example");
       expect(readFileSync(exclude, "utf8")).toContain("# OhMyGame's own files, kept out of Maker builds\n/ohmygame.json\n/.ohmygame/\n");
+      // Local rules end with `!.env.example`, which precedes the app block so subsequent checks stay idempotent (CRLF included).
+      writeFileSync(exclude, readFileSync(exclude, "utf8").replace(/\n/g, "\r\n"));
+      const beforeCheck = readFileSync(exclude, "utf8");
+      inGame("taptap-maker", "preview", "status");
+      expect(readFileSync(exclude, "utf8")).toBe(beforeCheck);
       // An earlier version also excluded the canvas's old folder, where a game's own canvas/ now goes.
       // It wrote its block again after a person's rule; every block loses the line.
       const block = "# OhMyGame's own files, kept out of Maker builds\n/ohmygame.json\n/.ohmygame/\n";
@@ -1126,16 +1131,26 @@ describe("with the engine", () => {
       rmSync(mothIgnore);
       expect(run({ home: makerHome, cwd: moth, env }, ["taptap-maker", "status"]).stdout).toContain("stopped partway");
       expect(existsSync(mothIgnore)).toBe(false);
-      // Simulate a stopped process with the original still staged, then resume that same checkout.
+      // Simulate a stopped process before restoration, then verify failed retry restores the starter and successful retry preserves Maker's file.
       const records = path.join(data, "initializations");
       const journal = readdirSync(records).map((file) => path.join(records, file)).find((file) => JSON.parse(readFileSync(file, "utf8")).projectId === "app-2")!;
       const pending = JSON.parse(readFileSync(journal, "utf8"));
-      writeFileSync(path.join(moth, pending.backup), original);
+      writeFileSync(journal, JSON.stringify({ ...pending, restoreIgnore: true }));
+      expect(create().stderr).toContain("init --app-id");
+      expect(readFileSync(mothIgnore, "utf8")).toBe(original);
       rmSync(path.join(state, "fail-init"));
       expect(create().stdout).toContain("Maker is ready");
-      expect(readFileSync(path.join(state, "init"), "utf8")).toBe("app-1\ncreate\napp-2\n");
+      expect(readFileSync(path.join(state, "init"), "utf8")).toBe("app-1\ncreate\napp-2\napp-2\n");
       expect(readFileSync(mothIgnore, "utf8")).toBe("# Maker\n");
       expect(readdirSync(moth).some((file) => file.startsWith(".omg-ignore-"))).toBe(false);
+
+      // Before `.git` exists, an interrupted checkout lets the user switch to another existing Maker project instead of getting stuck.
+      expect(maker("new", "ember", "--kind", "general").code).toBe(0);
+      const ember = path.join(makerHome, "ember");
+      writeFileSync(path.join(state, "fail-init"), "");
+      expect(run({ home: makerHome, cwd: ember, env }, ["taptap-maker", "create", "Ember", "--yes"]).stderr).toContain("init --create");
+      rmSync(path.join(state, "fail-init"));
+      expect(run({ home: makerHome, cwd: ember, env }, ["taptap-maker", "connect", "app-1"]).stdout).toContain('Maker project "Lantern" (app-1)');
 
       // A folder that is a Git repository already isn't Maker's to take over.
       const other = path.join(makerHome, "other");

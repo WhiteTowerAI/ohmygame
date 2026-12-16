@@ -34,6 +34,8 @@
           connect: "Connect",
           noProjects: "Your account has no Maker projects yet.",
           resume: "Resume connection",
+          chooseAnother: "Choose another",
+          back: "Back",
           selected: "Your Maker game is already selected. Resume to finish setting up this folder.",
           unfinished: "Connecting stopped partway. Run it again to finish.",
           preview: "Preview",
@@ -73,6 +75,8 @@
           connect: "连接",
           noProjects: "这个账号还没有 Maker 项目。",
           resume: "继续连接",
+          chooseAnother: "换个项目",
+          back: "返回",
           selected: "已选定远端游戏。点击“继续连接”完成本地初始化，不会重复创建游戏。",
           unfinished: "上次连接没做完，再运行一次就能完成。",
           preview: "预览",
@@ -98,14 +102,14 @@
       const POLL_MS = 5000;
 
       const escape = (value) => String(value).replace(/[&<>"']/g, (char) => `&#${char.charCodeAt(0)};`);
-      const state = { status: undefined, preview: undefined, logs: undefined, projects: undefined, refreshError: "", actionError: "", busy: "" };
+      const state = { status: undefined, preview: undefined, logs: undefined, projects: undefined, refreshError: "", actionError: "", busy: "", choosing: false };
 
       async function refresh(status) {
         try {
           state.status = status ?? (await omg.call("taptap_maker_status")).data;
           state.refreshError = "";
           if (state.status.connection === "ready" && state.status.project) state.preview = (await omg.call("taptap_maker_preview", { action: "status" })).data;
-          else if (state.status.connection === "ready" && !state.status.resumeId && !state.projects) state.projects = (await omg.call("taptap_maker_projects")).data.projects;
+          else if (state.status.connection === "ready" && (!state.status.resumeId || state.choosing) && !state.projects) state.projects = (await omg.call("taptap_maker_projects")).data.projects;
         } catch (cause) {
           state.refreshError = cause.message;
         }
@@ -122,6 +126,7 @@
         try {
           const result = await omg.call(entry, input);
           state.actionError = "";
+          state.choosing = false;
           if (result.data?.connection) status = result.data;
           if (entry === "taptap_maker_preview") state.preview = result.data;
           if (input?.action === "logs") state.logs = result.data.logs ?? "";
@@ -151,7 +156,9 @@
              ${button("connect", text.connect)}`
           : `<p class="hint">${escape(text.noProjects)}</p>`;
         const project = status.resumeId
-          ? button("resume", text.resume, "primary")
+          ? state.choosing
+            ? `${choose}${button("back-resume", text.back)}`
+            : `<omg-stack direction="row" wrap>${button("resume", text.resume, "primary")}${button("choose-another", text.chooseAnother)}</omg-stack>`
           : `<omg-input id="name" label="${escape(text.name)}" value="${escape(state.name ?? status.folder ?? "")}"></omg-input>
              ${button("create", text.create, "primary")}
              <omg-divider></omg-divider>
@@ -160,7 +167,7 @@
           ${step(1, text.prepare, prepared, !prepared, `<omg-stack direction="column"><p class="hint">${escape(text.prepareHint)}</p>${button("prepare", text.prepareButton, "primary")}</omg-stack>`)}
           ${step(2, text.signIn, signedIn, prepared && !signedIn, `<omg-stack direction="column"><p class="hint">${escape(state.busy === "sign-in" ? text.waiting : text.signInHint)}</p>${button("sign-in", text.signInButton, "primary")}</omg-stack>`)}
           ${step(3, text.project, false, signedIn, `<omg-stack direction="column">
-            <p class="hint">${escape(status.resumeId ? text.selected : status.unfinished ? text.unfinished : text.projectHint)}</p>
+            <p class="hint">${escape(status.resumeId && !state.choosing ? text.selected : status.unfinished ? text.unfinished : text.projectHint)}</p>
             ${project}
           </omg-stack>`)}
         </omg-steps></omg-section>`;
@@ -208,6 +215,14 @@
         if (key === "sign-in") return void act(key, "taptap_maker_sign_in");
         if (key === "create") return void act(key, "taptap_maker_create", { name: (root.querySelector("#name")?.value ?? "").trim() || state.status.folder });
         if (key === "resume") return void act(key, "taptap_maker_connect", { project: state.status.resumeId });
+        if (key === "choose-another") {
+          state.choosing = true;
+          return void refresh();
+        }
+        if (key === "back-resume") {
+          state.choosing = false;
+          return void draw();
+        }
         if (key === "connect") return void act(key, "taptap_maker_connect", { project: root.querySelector("#existing")?.value });
         if (["install", "start", "refresh", "stop", "logs"].includes(key)) return void act(key, "taptap_maker_preview", { action: key });
       });
