@@ -253,7 +253,6 @@ pub fn new_window<R: Runtime>(app: &AppHandle<R>, url: Url, features: NewWindowF
     let built = builder.build();
     match built {
         Ok(window) => {
-            crate::frameless(&window);
             crate::webkit::popup(&window);
             NewWindowResponse::Create { window }
         }

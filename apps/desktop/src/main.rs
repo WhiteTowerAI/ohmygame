@@ -792,7 +792,6 @@ async fn game_window(webview: tauri::Webview, url: String, title: String, close:
         None => builder,
     };
     let window = builder.build().map_err(|cause| cause.to_string())?;
-    frameless(&window);
     #[cfg(not(target_os = "macos"))]
     if let Some(image) = current_icon() {
         let _ = window.set_icon(image);
@@ -1262,7 +1261,7 @@ fn title_bar<'a>(builder: WebviewWindowBuilder<'a, tauri::Wry, AppHandle>, label
 
 /// On Windows the menu bar goes: the window has no title bar for it to hang from. Its shortcuts (Ctrl+R, the zoom)
 /// still work, through the app's menu.
-fn frameless<R: tauri::Runtime>(window: &tauri::WebviewWindow<R>) {
+fn frameless(window: &tauri::WebviewWindow) {
     if cfg!(windows) {
         let _ = window.hide_menu();
     }
