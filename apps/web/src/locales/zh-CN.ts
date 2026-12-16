@@ -515,8 +515,6 @@ const zhCN: typeof en = {
       planUnitWeek: "周",
       planUnitMonth: "月",
       planUnitYear: "年",
-      dailyQuotas: "每日免费额度",
-      free3dQuota: "3D 生成",
       quotaResets: "{{time}} 重置",
       github: "GitHub",
       githubNotSignedIn: "未连接",

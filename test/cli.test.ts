@@ -184,13 +184,12 @@ describe("before the engine runs", () => {
       expect(cloud.games.get(moonGameId)!.deployments).toHaveLength(2);
       expect(JSON.parse(readFileSync(path.join(moonCopy, ".ohmygame", "share.json"), "utf8"))).toMatchObject({ gameId: moonGameId, title: "Moon Base" });
       expect(await runAsync({ home: other, env }, ["share", "rename", "moon-outpost", "--game", moonGameId, "--yes"])).toMatchObject({ code: 0, stdout: '"Moon Base" is now at https://ohmygame.example/g/moon-outpost' });
-      // Account display-name rename persists in the engine's session, accepts emoji ZWJ, and rejects reserved names; usage includes daily free quotas.
+      // Account display-name rename persists in the engine's session, accepts emoji ZWJ, and rejects reserved names.
       expect(await runAsync({ home: other, env }, ["account", "rename", "Captain Pat 🧑‍🚀"])).toMatchObject({ code: 0, stdout: "Display name updated to Captain Pat 🧑‍🚀." });
       expect(JSON.parse((await runAsync({ home: other, env }, ["account", "status", "--json"])).stdout).result.data.user).toMatchObject({ id: FAKE_USER.id, name: "Captain Pat 🧑‍🚀" });
       expect(await runAsync({ home: other, env }, ["account", "rename", "Official Bot"])).toMatchObject({ stderr: expect.stringContaining("reserved") });
       const usageData = JSON.parse((await runAsync({ home: other, env }, ["account", "usage", "--json"])).stdout).result.data;
       expect(usageData.subscription).toMatchObject({ current: { plan_name: "Plus" }, quota: { total: 30, used: 4.5 } });
-      expect(usageData.quotas).toEqual([expect.objectContaining({ provider: "cloud-hyper3d", capability: "3d", personal: expect.objectContaining({ limit: 20, remaining: 20 }) })]);
       // Subscription, plans, checkout, and billing portal entries end-to-end through the Rust CLI.
       expect(await runAsync({ home: other, env }, ["account", "subscription"])).toMatchObject({ code: 0, stdout: expect.stringContaining("Plus · $25.50 of $30.00 left") });
       expect(await runAsync({ home: other, env }, ["account", "plans"])).toMatchObject({ code: 0, stdout: expect.stringContaining("Plus") });

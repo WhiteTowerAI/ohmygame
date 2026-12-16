@@ -514,8 +514,6 @@ export default {
       planUnitWeek: "week",
       planUnitMonth: "month",
       planUnitYear: "year",
-      dailyQuotas: "Daily free quotas",
-      free3dQuota: "3D generation",
       quotaResets: "Resets {{time}}",
       github: "GitHub",
       githubNotSignedIn: "Not connected",

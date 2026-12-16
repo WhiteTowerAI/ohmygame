@@ -9,7 +9,7 @@ import { EngineClient } from "../packages/client/src/index.ts";
 import { canvasModule, generateModule, projectModule, providersModule, startEngine, type RunningEngine } from "../packages/engine/src/index.ts";
 import { EntryCatalog } from "../packages/engine/src/core/catalog.ts";
 import { Config } from "../packages/engine/src/core/config.ts";
-import { Gateway, gatewayEntries, OHMYGAME_MEDIA_FILE, ownModels, parseRetryAfterMs, relayError } from "../packages/engine/src/gateway/module.ts";
+import { Gateway, gatewayEntries, ownModels, parseRetryAfterMs, relayError } from "../packages/engine/src/gateway/module.ts";
 import { syncOhMyGameMedia } from "../packages/engine/src/generate/ohmygame.ts";
 import { OHMYGAME_PROVIDER, piProvider } from "../packages/engine/src/providers/custom.ts";
 import { piHasKey } from "../packages/engine/src/providers/module.ts";
@@ -187,7 +187,7 @@ describe("the gateway to OhMyGame's models", () => {
   });
 });
 
-describe("omg gen on the account: the relay's pictures and the cloud's free 3D", () => {
+describe("omg gen on the account: the relay's pictures", () => {
   const PNG = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==", "base64");
   // No Codex here, whatever this computer has (it's looked for on every call): OhMyGame's models are the defaults.
   let codex: string | undefined;
@@ -210,10 +210,10 @@ describe("omg gen on the account: the relay's pictures and the cloud's free 3D",
     return root;
   };
   const settled = async (present: boolean) => {
-    for (let tries = 0; tries < 100 && Boolean(engine.catalog.get("ohmygame_3d")) !== present; tries++) await new Promise((resolve) => setTimeout(resolve, 20));
+    for (let tries = 0; tries < 100 && Boolean(engine.catalog.get("ohmygame_image")) !== present; tries++) await new Promise((resolve) => setTimeout(resolve, 20));
   };
 
-  test("signed out there are none; signed in, gen makes them from the account, and they go on signing out", async () => {
+  test("signed out there are none; signed in, gen makes pictures from the account, and they go on signing out", async () => {
     const root = game();
     await start();
     expect(engine.catalog.get("ohmygame_image")).toBeUndefined();
@@ -223,13 +223,11 @@ describe("omg gen on the account: the relay's pictures and the cloud's free 3D",
     await start();
     await settled(true);
     const inGame = new EngineClient({ url: engine.url, token: engine.token, cwd: root });
-    // The relay's image model and the cloud's free tiers, by the names `gen` takes.
+    // The relay's image model, by the name `gen` takes.
     const listed = (await inGame.run("models", {})).text;
     expect(listed).toContain("ohmygame/gpt-image-1  gpt-image-1  (default)");
-    expect(listed).toContain("ohmygame/Gen-2.5-Medium  Rodin Gen 2.5 Medium  (default)");
-    expect(listed).toContain("ohmygame/Gen-2.5-High  Rodin Gen 2.5 High");
 
-    // A picture: paid from the credits, so a chat asks first.
+    // A picture: included in the subscription, so a chat asks first.
     const cost = (media: string, input: Record<string, unknown>) => engine.catalog.get(`gen_${media}`)!.cost!(input, { home, cwd: root, signal: new AbortController().signal, progress: () => {} });
     expect(await cost("image", { prompt: "a ship" })).toEqual({ model: "gpt-image-1", free: false });
     const drawn = await inGame.run("gen_image", { prompt: "a ship", aspectRatio: "3:2" }, { yes: true });
@@ -243,28 +241,25 @@ describe("omg gen on the account: the relay's pictures and the cloud's free 3D",
       ["/images/generations", "sk-relay-1", "gpt-image-1", "1536x1024"],
       ["/images/edits", "sk-relay-1", "gpt-image-1", 1],
     ]);
+    // Reference resolution handles symlinked project cwd and blocks symlink escapes outside the project.
+    const linkedRoot = path.join(home, "game-link");
+    if (linkIfAllowed(root, linkedRoot)) {
+      const viaLink = new EngineClient({ url: engine.url, token: engine.token, cwd: linkedRoot });
+      expect((await viaLink.run("gen_image", { prompt: "the ship, blue", images: ["ship.png"] }, { yes: true })).text).toContain("Drew it with gpt-image-1");
+    }
+    const outsidePng = path.join(home, "outside.png");
+    writeFileSync(outsidePng, PNG);
+    if (linkIfAllowed(outsidePng, path.join(root, "escape.png"))) {
+      await expect(inGame.run("gen_image", { prompt: "escape", images: ["escape.png"] }, { yes: true })).rejects.toMatchObject({ body: { code: "invalid_input" } });
+    }
     // The monthly subscription quota runs out: it says so, and where to manage the plan.
     cloud.relay.broke = true;
     await expect(inGame.run("gen_image", { prompt: "a ship" }, { yes: true })).rejects.toMatchObject({ body: { code: "failed", message: "Your OhMyGame subscription quota has run out. Manage your plan at https://account.ohmygame.ai/billing.", next: "https://account.ohmygame.ai/billing" } });
 
-    // 3D: free, from pictures, not a prompt.
-    await expect(inGame.run("gen_3d", { prompt: "a ship" }, { yes: true })).rejects.toThrow("takes no prompt");
-    expect(await cost("3d", { images: ["ship.png"] })).toEqual({ model: "Rodin Gen 2.5 Medium", free: true });
-    const made = await inGame.run("gen_3d", { images: ["ship.png"], options: { polycount: 10_000 } }, { yes: true });
-    expect(made.text).toContain("Made it with Rodin Gen 2.5 Medium, on OhMyGame's free daily quota:");
-    const glb = (made as { files?: string[] }).files?.[0] ?? "";
-    expect(readFileSync(glb).subarray(0, 4).toString()).toBe("glTF");
-    expect(cloud.free3d.jobs.map((job) => ({ ...job.body, images: job.body.images.length, key: job.key.length }))).toEqual([{ provider: "cloud-hyper3d", modelId: "Gen-2.5-Medium", images: 1, targetPolycount: 10_000, texture: true, pbr: false, key: 36 }]);
-    // Used up for today: it says so before asking the cloud for a job.
-    cloud.free3d.remaining = 0;
-    await expect(inGame.run("gen_3d", { images: ["ship.png"] }, { yes: true })).rejects.toThrow("Your daily free quota is exhausted");
-    expect(cloud.free3d.jobs).toHaveLength(1);
-
-    // Signed out: they go.
+    // Signed out: it goes.
     await client().run("account_logout", {});
     await settled(false);
     expect(engine.catalog.get("ohmygame_image")).toBeUndefined();
-    expect(engine.catalog.get("ohmygame_3d")).toBeUndefined();
   }, 30_000);
 });
 
@@ -303,9 +298,6 @@ describe("the account's subscription and usage", () => {
     cloud.relay.models = RELAY_MODELS;
     const active = await client().run("account_subscription", {});
     expect(active.text).toBe("Plus · $25.50 of $30.00 left · renews 2027-01-05. Manage at https://account-staging.ohmygame.ai/billing.");
-    expect(active.data).toMatchObject({
-      quotas: [expect.objectContaining({ capability: "3d", availability: "ready" })],
-    });
     expect(engine.catalog.get("ohmygame_image")).toBeDefined();
 
     const portal = await client().run("account_billing", { browser: false });
@@ -378,7 +370,7 @@ describe("the account's subscription and usage", () => {
   });
 });
 
-describe("gateway races, caching, quotas, errors, and LAN locality", () => {
+describe("gateway races, caching, errors, and LAN locality", () => {
   const makeAccount = (userId: string | undefined) => {
     let current = userId ? { id: userId, name: userId } : undefined;
     return {
@@ -400,20 +392,15 @@ describe("gateway races, caching, quotas, errors, and LAN locality", () => {
     const modelsGate = new Promise<void>((resolve) => {
       releaseModels = resolve;
     });
-    let releaseCatalog: (() => void) | undefined;
-    const catalogGate = new Promise<void>((resolve) => {
-      releaseCatalog = resolve;
-    });
     const interceptedFetch: typeof fetch = async (input, init) => {
       const target = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
       if (target.endsWith("/relay/v1/models")) await modelsGate;
-      if (target.endsWith("/v1/cloud/catalog")) await catalogGate;
       return fetch(input, init);
     };
     const gateway = new Gateway({ home, config, account, token: "engine-tok", fetch: interceptedFetch });
     const catalog = new EntryCatalog("0.0.0-test");
 
-    // Start Pi and media syncs while signed in; they pause waiting on relay/catalog.
+    // Start Pi and media syncs while signed in; they pause waiting on relay models.
     const piPromise = gateway.syncPi(home, "http://127.0.0.1:4321");
     const mediaPromise = syncOhMyGameMedia(catalog, gateway);
     await new Promise((resolve) => setTimeout(resolve, 40));
@@ -422,16 +409,13 @@ describe("gateway races, caching, quotas, errors, and LAN locality", () => {
     account.setUser(undefined);
     gateway.forget();
     releaseModels?.();
-    releaseCatalog?.();
     expect(await piPromise).toBe(false);
     expect(await mediaPromise).toEqual([]);
 
     expect(existsSync(path.join(home, "relay.json"))).toBe(false);
     expect(existsSync(path.join(home, "relay-models.json"))).toBe(false);
-    expect(existsSync(path.join(home, OHMYGAME_MEDIA_FILE))).toBe(false);
     expect(piProvider(home, OHMYGAME_PROVIDER)).toBeUndefined();
     expect(catalog.get("ohmygame_image")).toBeUndefined();
-    expect(catalog.get("ohmygame_3d")).toBeUndefined();
   });
 
   test("staggered 401 retries reuse an already-rotated relay key instead of re-trading twice", async () => {
@@ -453,77 +437,32 @@ describe("gateway races, caching, quotas, errors, and LAN locality", () => {
     expect(cloud.relay.credentials).toBe(2);
   });
 
-  test("persisted relay-models.json and ohmygame-media.json survive restart within TTL and bypass on --refresh", async () => {
+  test("persisted relay-models.json survives restart within TTL and bypasses on --refresh", async () => {
     signIn();
-    let catalogHits = 0;
-    let quotaHits = 0;
-    const countingFetch: typeof fetch = (input, init) => {
-      const target = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
-      if (target.endsWith("/v1/cloud/catalog")) catalogHits++;
-      if (target.endsWith("/v1/me/quotas")) quotaHits++;
-      return fetch(input, init);
-    };
-    engine = await startEngine({ home, modules: [projectModule(), generateModule()], fetch: countingFetch });
-    for (let tries = 0; tries < 100 && !engine.catalog.get("ohmygame_3d"); tries++) await new Promise((resolve) => setTimeout(resolve, 20));
+    engine = await startEngine({ home, modules: [projectModule(), generateModule()] });
+    for (let tries = 0; tries < 100 && !engine.catalog.get("ohmygame_image"); tries++) await new Promise((resolve) => setTimeout(resolve, 20));
     expect(engine.catalog.get("ohmygame_image")).toBeDefined();
-    expect(engine.catalog.get("ohmygame_3d")).toBeDefined();
     const modelHitsAfterFirst = cloud.relay.seen.filter((seen) => seen.path === "/models").length;
     expect(modelHitsAfterFirst).toBe(1);
-    expect(catalogHits).toBe(1);
-    expect(quotaHits).toBe(1);
 
     const savedRelay = JSON.parse(readFileSync(path.join(home, "relay-models.json"), "utf8")) as { user?: string; cloud?: string; syncedAt?: number };
     expect(savedRelay.user).toBe(FAKE_USER.id);
     expect(savedRelay.cloud).toBe(cloud.url);
     expect(typeof savedRelay.syncedAt).toBe("number");
-    expect(existsSync(path.join(home, OHMYGAME_MEDIA_FILE))).toBe(true);
 
-    // Restart within TTL: models and media entries load from persisted caches with zero upstream requests.
+    // Restart within TTL: models and media entries load from persisted cache with zero upstream requests.
     await engine.close();
-    engine = await startEngine({ home, modules: [projectModule(), generateModule()], fetch: countingFetch });
-    for (let tries = 0; tries < 100 && !engine.catalog.get("ohmygame_3d"); tries++) await new Promise((resolve) => setTimeout(resolve, 20));
+    engine = await startEngine({ home, modules: [projectModule(), generateModule()] });
+    for (let tries = 0; tries < 100 && !engine.catalog.get("ohmygame_image"); tries++) await new Promise((resolve) => setTimeout(resolve, 20));
     expect(engine.catalog.get("ohmygame_image")).toBeDefined();
-    expect(engine.catalog.get("ohmygame_3d")).toBeDefined();
     expect(cloud.relay.seen.filter((seen) => seen.path === "/models").length).toBe(modelHitsAfterFirst);
-    expect(catalogHits).toBe(1);
-    expect(quotaHits).toBe(1);
 
-    // Explicit --refresh bypasses persisted caches.
+    // Explicit --refresh bypasses persisted cache.
     await client().run("gateway_status", { refresh: true });
     expect(cloud.relay.seen.filter((seen) => seen.path === "/models").length).toBe(modelHitsAfterFirst + 1);
-    expect(catalogHits).toBe(2);
-    expect(quotaHits).toBe(2);
   });
 
-  test("quotas() deduplicates in-flight calls, caches for TTL, and clears on forget/clearQuotas", async () => {
-    const config = new Config(home);
-    const account = makeAccount(FAKE_USER.id);
-    let quotaHits = 0;
-    const countingFetch: typeof fetch = async (input, init) => {
-      const target = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
-      if (target.endsWith("/v1/me/quotas")) {
-        quotaHits++;
-        await new Promise((resolve) => setTimeout(resolve, 30));
-      }
-      return fetch(input, init);
-    };
-    const gateway = new Gateway({ home, config, account, token: "engine-tok", fetch: countingFetch });
-    const [a, b] = await Promise.all([gateway.quotas(), gateway.quotas()]);
-    expect(quotaHits).toBe(1);
-    expect(a).toHaveLength(1);
-    expect(b).toHaveLength(1);
-
-    // Second read within TTL hits cache.
-    await gateway.quotas();
-    expect(quotaHits).toBe(1);
-
-    // clearQuotas forces a fresh upstream request.
-    gateway.clearQuotas();
-    await gateway.quotas();
-    expect(quotaHits).toBe(2);
-  });
-
-  test("402, 429 (Retry-After), and post-retry 401 are handled cleanly in relayError, gateway.handle, and 3D job polling", async () => {
+  test("402, 429 (Retry-After), and post-retry 401 are handled cleanly in relayError and gateway.handle", async () => {
     expect(parseRetryAfterMs("12")).toBe(12_000);
     const err402 = relayError(402, { error: { message: "Payment required" } }, "https://account.ohmygame.ai");
     expect(err402.code).toBe("failed");
@@ -564,42 +503,7 @@ describe("gateway races, caching, quotas, errors, and LAN locality", () => {
     const res401 = await ask("/chat/completions", { body: { model: "gpt-5.1", messages: [{ role: "user", content: "Hi" }] } });
     expect(res401.status).toBe(401);
     expect(await res401.json()).toEqual({ type: "error", error: { type: "authentication_error", message: "OhMyGame's model relay didn't take the account's key. Run `omg account login`." } });
-    await engine.close();
-
-    // 3D job polling retries transient 429 (Retry-After: 0) instead of failing the job immediately.
-    const PNG = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==", "base64");
-    const root = path.join(home, "game-retry");
-    mkdirSync(root, { recursive: true });
-    writeFileSync(path.join(root, "ohmygame.json"), "{}\n");
-    writeFileSync(path.join(root, "ship.png"), PNG);
-    let injected429 = false;
-    const pollRetryFetch: typeof fetch = async (input, init) => {
-      const target = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
-      if (!injected429 && /\/v1\/cloud\/jobs\/job-\d+$/.test(target)) {
-        injected429 = true;
-        return new Response(JSON.stringify({ message: "Rate limited" }), { status: 429, headers: { "content-type": "application/json", "retry-after": "0" } });
-      }
-      return fetch(input, init);
-    };
-    engine = await startEngine({ home, modules: [projectModule(), canvasModule(), generateModule()], fetch: pollRetryFetch });
-    for (let tries = 0; tries < 100 && !engine.catalog.get("ohmygame_3d"); tries++) await new Promise((resolve) => setTimeout(resolve, 20));
-    const inGame = new EngineClient({ url: engine.url, token: engine.token, cwd: root });
-    const made = await inGame.run("gen_3d", { images: ["ship.png"] }, { yes: true });
-    expect(injected429).toBe(true);
-    expect(made.text).toContain("Made it with Rodin Gen 2.5 Medium");
-
-    // Reference resolution handles symlinked project cwd and blocks symlink escapes outside the project.
-    const linkedRoot = path.join(home, "game-retry-link");
-    if (linkIfAllowed(root, linkedRoot)) {
-      const viaLink = new EngineClient({ url: engine.url, token: engine.token, cwd: linkedRoot });
-      expect((await viaLink.run("gen_3d", { images: ["ship.png"] }, { yes: true })).text).toContain("Made it with Rodin Gen 2.5 Medium");
-    }
-    const outsidePng = path.join(home, "outside.png");
-    writeFileSync(outsidePng, PNG);
-    if (linkIfAllowed(outsidePng, path.join(root, "escape.png"))) {
-      await expect(inGame.run("gen_3d", { images: ["escape.png"] }, { yes: true })).rejects.toMatchObject({ body: { code: "invalid_input" } });
-    }
-  }, 30_000);
+  });
 
   test("syncOhMyGameMedia and syncPi preserve entries on transient errors and clear them on 401/403", async () => {
     const config = new Config(home);
@@ -607,7 +511,7 @@ describe("gateway races, caching, quotas, errors, and LAN locality", () => {
     let failMode: "none" | "503" | "401" | "403" = "none";
     const flakyFetch: typeof fetch = async (input, init) => {
       const target = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
-      if (failMode !== "none" && (target.includes("/relay/v1/models") || target.endsWith("/v1/cloud/catalog") || target.endsWith("/v1/me/quotas"))) {
+      if (failMode !== "none" && target.includes("/relay/v1/models")) {
         return new Response(JSON.stringify({ error: { message: failMode } }), { status: Number(failMode), headers: { "content-type": "application/json" } });
       }
       return fetch(input, init);
@@ -616,7 +520,7 @@ describe("gateway races, caching, quotas, errors, and LAN locality", () => {
     const catalog = new EntryCatalog("0.0.0-test");
     const piUrl = "http://127.0.0.1:4321";
 
-    expect(await syncOhMyGameMedia(catalog, gateway)).toEqual(["ohmygame_image", "ohmygame_3d"]);
+    expect(await syncOhMyGameMedia(catalog, gateway)).toEqual(["ohmygame_image"]);
     expect(await gateway.syncPi(home, piUrl)).toBe(true);
     expect(existsSync(path.join(home, "relay-models.json"))).toBe(true);
     expect(piProvider(home, OHMYGAME_PROVIDER)).toBeDefined();
@@ -624,9 +528,8 @@ describe("gateway races, caching, quotas, errors, and LAN locality", () => {
     // Transient 503 after cache invalidation preserves media entries and Pi models (syncPi reports no change).
     failMode = "503";
     gateway.clearModels();
-    expect(await syncOhMyGameMedia(catalog, gateway)).toEqual(["ohmygame_image", "ohmygame_3d"]);
+    expect(await syncOhMyGameMedia(catalog, gateway)).toEqual(["ohmygame_image"]);
     expect(catalog.get("ohmygame_image")).toBeDefined();
-    expect(catalog.get("ohmygame_3d")).toBeDefined();
     expect(await gateway.syncPi(home, piUrl)).toBe(false);
     expect(piProvider(home, OHMYGAME_PROVIDER)).toBeDefined();
 
@@ -635,7 +538,6 @@ describe("gateway races, caching, quotas, errors, and LAN locality", () => {
     gateway.clearModels();
     expect(await syncOhMyGameMedia(catalog, gateway)).toEqual([]);
     expect(catalog.get("ohmygame_image")).toBeUndefined();
-    expect(catalog.get("ohmygame_3d")).toBeUndefined();
     expect(await gateway.syncPi(home, piUrl)).toBe(true);
     expect(piProvider(home, OHMYGAME_PROVIDER)).toBeUndefined();
     expect(existsSync(path.join(home, "relay-models.json"))).toBe(false);
@@ -643,14 +545,13 @@ describe("gateway races, caching, quotas, errors, and LAN locality", () => {
     // Restore, then verify 401 auth_required also clears both.
     failMode = "none";
     gateway.clearModels();
-    expect(await syncOhMyGameMedia(catalog, gateway)).toEqual(["ohmygame_image", "ohmygame_3d"]);
+    expect(await syncOhMyGameMedia(catalog, gateway)).toEqual(["ohmygame_image"]);
     expect(await gateway.syncPi(home, piUrl)).toBe(true);
 
     failMode = "401";
     gateway.clearModels();
     expect(await syncOhMyGameMedia(catalog, gateway)).toEqual([]);
     expect(catalog.get("ohmygame_image")).toBeUndefined();
-    expect(catalog.get("ohmygame_3d")).toBeUndefined();
     expect(await gateway.syncPi(home, piUrl)).toBe(true);
     expect(piProvider(home, OHMYGAME_PROVIDER)).toBeUndefined();
     expect(existsSync(path.join(home, "relay-models.json"))).toBe(false);
