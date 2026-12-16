@@ -63,8 +63,10 @@ fn same_real_path(a: &Path, b: &Path) -> bool {
     }
 }
 
-/// Whether a mismatched running engine is an idle, orphaned or same-bundle `.app` engine that can be safely stopped
-/// so launching a newly dragged `.app` starts the updated bundled engine cleanly.
+/// Whether a mismatched running engine is an idle `.app`-bundled engine that can be safely stopped
+/// so launching this `.app` starts its own bundled engine cleanly.
+/// `tauri_plugin_single_instance` ensures no other `OhMyGame.app` desktop shell is running on the same `OMG_HOME`,
+/// so any running `.app` engine here is a lingering background daemon (from an upgraded, moved, or earlier bundle).
 fn can_auto_stop_engine(status: &serde_json::Value, bundled_node: &Path, bundled_version: &str) -> bool {
     if status["jobsRunning"].as_u64() != Some(0) || status["processesRunning"].as_u64().unwrap_or(0) != 0 {
         return false;
@@ -72,13 +74,37 @@ fn can_auto_stop_engine(status: &serde_json::Value, bundled_node: &Path, bundled
     let Some(runtime) = status["desktopRuntime"].as_str().filter(|path| !path.is_empty()) else {
         return false;
     };
-    let runtime_path = Path::new(runtime);
+    let same_bundle = same_real_path(Path::new(runtime), bundled_node);
     let version_differs = status["engineVersion"].as_str().is_some_and(|running| running != bundled_version);
-    !runtime_path.exists() || (version_differs && same_real_path(runtime_path, bundled_node))
+    !same_bundle || version_differs
 }
 
-/// A checkout or an earlier archive install can still be running against the same `OMG_HOME`.
-pub fn check_engine() -> Result<(), String> {
+fn conflict_message(status: &serde_json::Value, zh: bool) -> String {
+    let jobs = status["jobsRunning"].as_u64().unwrap_or(0);
+    let procs = status["processesRunning"].as_u64().unwrap_or(0);
+    let has_bundle = status["desktopRuntime"].as_str().is_some_and(|path| !path.is_empty());
+    if jobs > 0 || procs > 0 {
+        if zh {
+            "另一个 OhMyGame 引擎正在此数据目录执行任务。可等待任务完成后重试，或直接停止旧引擎并启动当前应用。"
+        } else {
+            "Another OhMyGame engine still has active work running in this data folder. Wait for it to finish and try again, or stop it to launch this app."
+        }
+    } else if !has_bundle {
+        if zh {
+            "另一个 OhMyGame 引擎（如命令行或开发版实例）正在使用此数据目录。可直接停止它并启动当前应用，或在另一端停止后重试。"
+        } else {
+            "Another OhMyGame engine (such as a CLI or dev instance) is using this data folder. Stop it to launch this app, or stop it there and try again."
+        }
+    } else if zh {
+        "另一个 OhMyGame 引擎正在使用此数据目录，且未能自动停止。请点击下方按钮停止旧引擎并启动，或稍后重试。"
+    } else {
+        "Another OhMyGame engine is using this data folder and could not be stopped automatically. Stop it to launch this app, or try again."
+    }
+    .to_owned()
+}
+
+/// Ensures this bundle doesn't silently attach to an engine from another `.app`, version, or checkout on the same `OMG_HOME`.
+pub fn check_engine() -> Result<(), super::StartupError> {
     // Respect explicit developer/test overrides (`OMG_BIN`).
     if std::env::var_os("OMG_BIN").is_some_and(|value| !value.is_empty()) {
         return Ok(());
@@ -86,14 +112,14 @@ pub fn check_engine() -> Result<(), String> {
     let Some(cli) = bundled_cli() else {
         return Ok(());
     };
-    let status = super::run_omg(&["status"])?;
+    let status = super::run_omg(&["status"]).map_err(super::StartupError::other)?;
     let node = cli.with_file_name("node");
     let version_path = cli
         .parent()
         .and_then(|macos| macos.parent())
         .map(|contents| contents.join("Resources/omg/VERSION"))
-        .ok_or_else(|| "Could not locate OhMyGame's bundled version.".to_owned())?;
-    let version = fs::read_to_string(version_path).map_err(|err| err.to_string())?;
+        .ok_or_else(|| super::StartupError::other("Could not locate OhMyGame's bundled version."))?;
+    let version = fs::read_to_string(version_path).map_err(|err| super::StartupError::other(err.to_string()))?;
     let bundled_version = version.trim();
     if status["desktopRuntime"]
         .as_str()
@@ -102,15 +128,12 @@ pub fn check_engine() -> Result<(), String> {
     {
         return Ok(());
     }
-    if can_auto_stop_engine(&status, &node, bundled_version) && super::run_omg(&["stop", "--no-start"]).is_ok() {
+    if can_auto_stop_engine(&status, &node, bundled_version)
+        && (super::run_omg(&["stop", "--no-start"]).is_ok() || super::run_omg(&["status", "--no-start"]).is_err())
+    {
         return Ok(());
     }
-    Err(if super::chinese() {
-        "另一个 OhMyGame 正在使用这个数据目录。请在旧版退出应用，运行旧版 omg stop，再重新打开此应用。"
-    } else {
-        "Another OhMyGame is using these settings. Quit the other app, run its omg stop command, then reopen this app."
-    }
-    .to_owned())
+    Err(super::StartupError::engine_conflict(conflict_message(&status, super::preferred_chinese())))
 }
 
 /// True when a resolved symlink target clearly belongs to an OhMyGame installation (safe to repoint).
@@ -274,7 +297,7 @@ mod tests {
     }
 
     #[test]
-    fn can_auto_stop_engine_allows_idle_replaced_or_orphaned_bundle_and_refuses_busy_or_live_other() {
+    fn can_auto_stop_engine_allows_idle_mismatched_bundle_and_refuses_busy_or_non_bundle() {
         let root = temp_dir("auto-stop");
         let bundled_node = root.join("OhMyGame.app/Contents/MacOS/node");
         let other_node = root.join("Other.app/Contents/MacOS/node");
@@ -301,9 +324,25 @@ mod tests {
         });
         assert!(can_auto_stop_engine(&orphaned, &bundled_node, "0.2.0"));
 
+        // Another .app's idle lingering engine (single_instance guarantees its shell already exited) -> auto-stop allowed.
+        let other_idle = serde_json::json!({
+            "desktopRuntime": other_node,
+            "engineVersion": "0.1.0",
+            "jobsRunning": 0,
+        });
+        assert!(can_auto_stop_engine(&other_idle, &bundled_node, "0.2.0"));
+
+        // Exact same bundle and version -> already matched, do not stop.
+        let matched = serde_json::json!({
+            "desktopRuntime": bundled_node,
+            "engineVersion": "0.2.0",
+            "jobsRunning": 0,
+        });
+        assert!(!can_auto_stop_engine(&matched, &bundled_node, "0.2.0"));
+
         // Busy jobs or plugin processes -> must refuse.
         let busy_job = serde_json::json!({
-            "desktopRuntime": bundled_node,
+            "desktopRuntime": other_node,
             "engineVersion": "0.1.0",
             "jobsRunning": 1,
         });
@@ -316,20 +355,20 @@ mod tests {
         });
         assert!(!can_auto_stop_engine(&busy_proc, &bundled_node, "0.2.0"));
 
-        // Source checkout or archive install (no desktopRuntime) -> must refuse.
+        // Source checkout or archive install (no desktopRuntime) -> must refuse auto-stop.
         let checkout = serde_json::json!({
             "engineVersion": "0.1.0",
             "jobsRunning": 0,
         });
         assert!(!can_auto_stop_engine(&checkout, &bundled_node, "0.2.0"));
 
-        // Another live .app at a different existing path -> must refuse.
-        let other_live = serde_json::json!({
-            "desktopRuntime": other_node,
-            "engineVersion": "0.1.0",
-            "jobsRunning": 0,
-        });
-        assert!(!can_auto_stop_engine(&other_live, &bundled_node, "0.2.0"));
+        // Conflict messages distinguish active work from CLI/dev engines in both locales.
+        assert!(conflict_message(&busy_job, false).contains("active work"));
+        assert!(conflict_message(&busy_job, true).contains("执行任务"));
+        assert!(conflict_message(&checkout, false).contains("CLI or dev"));
+        assert!(conflict_message(&checkout, true).contains("命令行或开发版"));
+        assert!(conflict_message(&other_idle, false).contains("could not be stopped"));
+        assert!(conflict_message(&other_idle, true).contains("未能自动停止"));
 
         let _ = fs::remove_dir_all(&root);
     }

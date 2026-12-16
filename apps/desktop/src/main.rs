@@ -106,18 +106,35 @@ fn run_omg(args: &[&str]) -> Result<serde_json::Value, String> {
     }
 }
 
+#[derive(Debug)]
+pub(crate) struct StartupError {
+    pub message: String,
+    pub can_stop_other: bool,
+}
+
+impl StartupError {
+    pub fn other(message: impl Into<String>) -> Self {
+        Self { message: message.into(), can_stop_other: false }
+    }
+
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    pub fn engine_conflict(message: impl Into<String>) -> Self {
+        Self { message: message.into(), can_stop_other: true }
+    }
+}
+
 /// A one-time address that signs a window in to the engine; `omg` starts the engine first if it isn't running.
 /// For working on the page, `OMG_DESKTOP_DEV_URL` (the web UI's `bun run dev`, which passes /v1 to the engine) takes
 /// the engine's place, so the window reloads as the page's files change; a path on it (`/p/<project>`) opens that page.
-fn sign_in_address() -> Result<Url, String> {
+fn sign_in_address() -> Result<Url, StartupError> {
     #[cfg(target_os = "macos")]
     mac_install::check_engine()?;
-    let data = run_omg(&["open", "--no-browser"])?;
-    let mut url: Url = data["url"].as_str().and_then(|url| url.parse().ok()).ok_or_else(|| "The engine gave no address.".to_owned())?;
+    let data = run_omg(&["open", "--no-browser"]).map_err(StartupError::other)?;
+    let mut url: Url = data["url"].as_str().and_then(|url| url.parse().ok()).ok_or_else(|| StartupError::other("The engine gave no address."))?;
     if let Some(dev) = std::env::var("OMG_DESKTOP_DEV_URL").ok().filter(|value| !value.is_empty()) {
-        let dev: Url = dev.parse().map_err(|_| format!("OMG_DESKTOP_DEV_URL isn't an address: {dev}"))?;
+        let dev: Url = dev.parse().map_err(|_| StartupError::other(format!("OMG_DESKTOP_DEV_URL isn't an address: {dev}")))?;
         url.set_scheme(dev.scheme()).ok();
-        url.set_host(dev.host_str()).map_err(|cause| cause.to_string())?;
+        url.set_host(dev.host_str()).map_err(|cause| StartupError::other(cause.to_string()))?;
         url.set_port(dev.port()).ok();
         // A path on it is where the page goes once signed in, for trying one page in the window.
         if dev.path() != "/" {
@@ -812,25 +829,29 @@ fn show(app: &AppHandle) {
     if SHOWING_MAIN.compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire).is_err() {
         return;
     }
-    spawn_main(app.clone());
+    spawn_main(app.clone(), false);
 }
 
 /// Retries engine startup from the startup error page: holds `SHOWING_MAIN` across the error window's
 /// destruction so `ExitRequested` keeps the app alive until the replacement `MAIN` window opens.
-fn retry_main(app: &AppHandle) {
+/// When `stop_first` is true, explicitly stops the conflicting engine before launching this app's engine.
+fn retry_main(app: &AppHandle, stop_first: bool) {
     if SHOWING_MAIN.compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire).is_err() {
         return;
     }
     if let Some(window) = app.get_webview_window(MAIN) {
         let _ = window.destroy();
     }
-    spawn_main(app.clone());
+    spawn_main(app.clone(), stop_first);
 }
 
-fn spawn_main(app: AppHandle) {
-    // Starting the engine can take a moment: not on the main thread.
+fn spawn_main(app: AppHandle, stop_first: bool) {
+    // Starting (or stopping) the engine can take a moment: not on the main thread.
     std::thread::spawn(move || {
         let guard = ClearFlag(&SHOWING_MAIN);
+        if stop_first {
+            let _ = run_omg(&["stop", "--no-start"]);
+        }
         let address = sign_in_address();
         let handle = app.clone();
         let _ = app.run_on_main_thread(move || {
@@ -842,7 +863,7 @@ fn spawn_main(app: AppHandle) {
     });
 }
 
-fn make_main(app: &AppHandle, address: Result<Url, String>) -> tauri::Result<()> {
+fn make_main(app: &AppHandle, address: Result<Url, StartupError>) -> tauri::Result<()> {
     if let Some(window) = app.get_window(MAIN) {
         reveal_window(&window);
         return Ok(());
@@ -859,7 +880,11 @@ fn make_main(app: &AppHandle, address: Result<Url, String>) -> tauri::Result<()>
         }
         Err(error) => {
             let mut page = Url::parse("tauri://localhost/index.html").expect("a URL");
-            page.query_pairs_mut().append_pair("error", &error);
+            page.query_pairs_mut().append_pair("error", &error.message);
+            page.query_pairs_mut().append_pair("lang", if preferred_chinese() { "zh" } else { "en" });
+            if error.can_stop_other {
+                page.query_pairs_mut().append_pair("stop", "1");
+            }
             (WebviewUrl::App(format!("index.html?{}", page.query().unwrap_or_default()).into()), None)
         }
     };
@@ -929,9 +954,15 @@ fn page_window<'a>(app: &'a AppHandle, label: &str, url: WebviewUrl, engine: Opt
     let builder = new_window(app, label, url)
         .disable_drag_drop_handler()
         .on_navigation(move |url| {
-            if url.scheme() == "retry" && navigation_engine.is_none() {
-                retry_main(&retry);
-                return false;
+            if navigation_engine.is_none() {
+                if url.scheme() == "retry" {
+                    retry_main(&retry, false);
+                    return false;
+                }
+                if url.scheme() == "stop-and-retry" {
+                    retry_main(&retry, true);
+                    return false;
+                }
             }
             // Every frame's navigations come here, not only the window's: the main frame stays locked to the engine's
             // own origin, while subframes may load loopback previews, srcdoc plugin panels, and community games.
@@ -1104,6 +1135,12 @@ fn frameless(window: &tauri::WebviewWindow) {
 static ZOOM: AtomicU32 = AtomicU32::new(100);
 const ZOOMS: [u32; 13] = [50, 67, 75, 80, 90, 100, 110, 125, 150, 175, 200, 250, 300];
 
+#[cfg(not(windows))]
+fn parse_apple_languages_first(stdout: &str) -> Option<&str> {
+    let body = stdout.split_once('(').map_or(stdout, |(_, rest)| rest);
+    body.split([',', ')']).map(|entry| entry.trim().trim_matches('"')).find(|entry| !entry.is_empty())
+}
+
 /// Chinese when the system's first language is: the menu is the system's, so it follows the system, as OhMyGame's did.
 fn detect_chinese() -> bool {
     #[cfg(windows)]
@@ -1121,13 +1158,18 @@ fn detect_chinese() -> bool {
         Command::new("defaults")
             .args(["read", "-g", "AppleLanguages"])
             .output()
-            .is_ok_and(|output| String::from_utf8_lossy(&output.stdout).split('"').nth(1).is_some_and(|first| first.starts_with("zh")))
+            .is_ok_and(|output| parse_apple_languages_first(&String::from_utf8_lossy(&output.stdout)).is_some_and(|first| first.starts_with("zh")))
     }
 }
 
 fn chinese() -> bool {
     static CHINESE: OnceLock<bool> = OnceLock::new();
     *CHINESE.get_or_init(detect_chinese)
+}
+
+/// Preferred UI language for the desktop shell's startup error page: saved `omg.language` first, then system language.
+fn preferred_chinese() -> bool {
+    window_state::saved_chinese().unwrap_or_else(chinese)
 }
 
 /// OhMyGame's application menu: the usual App, File, Edit and Window, and View with Reload (⌘R), the developer
@@ -1633,5 +1675,14 @@ mod tests {
 
         assert_eq!(game_window_label(&Url::parse("https://meteor-run.ohmygame.zone/").unwrap()), "play-meteor-run");
         assert_eq!(game_window_label(&Url::parse("http://localhost:54321/").unwrap()), "play-local-54321");
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn apple_languages_parser_handles_quoted_and_unquoted_entries() {
+        assert_eq!(parse_apple_languages_first("(\n    \"zh-Hans-CN\",\n    \"en-US\"\n)\n"), Some("zh-Hans-CN"));
+        assert_eq!(parse_apple_languages_first("(\n    en,\n    \"zh-Hans-CN\"\n)\n"), Some("en"));
+        assert_eq!(parse_apple_languages_first("(\n    zh\n)\n"), Some("zh"));
+        assert_eq!(parse_apple_languages_first("(\n)\n"), None);
     }
 }
