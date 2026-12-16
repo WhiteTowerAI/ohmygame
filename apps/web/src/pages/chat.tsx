@@ -693,7 +693,7 @@ export function ChatActions({ state }: { state: ChatState }) {
       {/* As OhMyGame's: history is always there, empty while there is none. */}
       {state.chats && <ChatHistory state={state} />}
       <IconButton size="sm" label={t("chat.newConversation")} onClick={state.startNew} disabled={!state.current}>
-        <MessageSquarePlus size="md" />
+        <MessageSquarePlus size="sm" />
       </IconButton>
     </div>
   );

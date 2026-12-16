@@ -1439,6 +1439,7 @@ const zhCN: typeof en = {
     removeFile: "移除 {{name}}",
     fileTooLarge: "单个文件不能超过 500 MB。",
     tooManyFiles: "一次最多添加 1,000 个文件。",
+    folderTooLarge: "这个文件夹打包失败，请改为添加它的 ZIP。",
     filesTooLarge: "文件总大小不能超过 1 GB。",
     send: "发送",
     stop: "停止",

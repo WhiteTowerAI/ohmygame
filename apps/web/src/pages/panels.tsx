@@ -7,7 +7,7 @@ import { createPortal } from "react-dom";
 import { ChatSquare, ChevronDown, ChevronRight, Code2, FileText, GalleryWide, Gamepad2, Globe2, Image, Maximize, Minimize, Plug, Plus, Running, Search, Star, StarBold, X, type IconComponent } from "../icons.ts";
 import { t } from "../i18n.ts";
 import { PluginTile } from "../plugin-tile.tsx";
-import { ContextMenu, Empty, IconButton, Popover, type MenuEntry } from "../ui/index.ts";
+import { Button, ContextMenu, Empty, IconButton, Popover, type MenuEntry } from "../ui/index.ts";
 import { keepChoice, readChoice } from "../choices.ts";
 
 export type BuiltIn = "chat" | "game" | "canvas" | "design" | "playtest" | "assets" | "files" | "browser" | "plugin";
@@ -52,7 +52,7 @@ export const isPluginPanel = (id: string): id is `plugin:${string}` => id.starts
 /** A built-in panel, with what it shows and its controls. */
 export function builtInPanel(id: BuiltIn, content: () => ReactNode, extra: Pick<PanelDef, "heading" | "badge" | "toolbar" | "keepMounted"> = {}): PanelDef {
   const { icon: Icon, title } = BUILT_IN[id];
-  return { id, title: title(), icon: <Icon size="md" />, content, ...extra };
+  return { id, title: title(), icon: <Icon size="sm" />, content, ...extra };
 }
 
 /** A plugin project's own page as a first-class Dock panel (`page:<id>`), keeping its layout slot across manifest renames. */
@@ -377,7 +377,7 @@ function DockAddPicker({
         aria-expanded={open}
         onClick={() => (open ? closePicker() : setOpen(true))}
       >
-        <Plus size="md" />
+        <Plus size="sm" />
       </IconButton>
       <Popover open={open} onClose={closePicker} anchor={triggerRef} placement="bottom-start" className={`ui-popover-menu dock-picker${showSearch ? " has-search" : ""}`} label={t("panels.add")}>
         <div ref={menuRef} className="ui-menu" role="menu" onKeyDown={onMenuKeyDown}>
@@ -395,7 +395,7 @@ function DockAddPicker({
           {shouldCollapse && !expanded ? (
             <button type="button" role="menuitem" className="ui-menu-item dock-picker-more" onClick={() => setExpanded(true)}>
               <span className="ui-menu-icon" aria-hidden="true">
-                <Plug size="md" />
+                <Plug size="sm" />
               </span>
               <span className="ui-menu-label">{t("panels.morePlugins")}</span>
               <span className="dock-picker-count">{otherClosed.length}</span>
@@ -414,7 +414,7 @@ function DockAddPicker({
                   }}
                 >
                   <span className="ui-menu-icon" aria-hidden="true">
-                    <Plug size="md" />
+                    <Plug size="sm" />
                   </span>
                   <span className="ui-menu-label">{t("panels.fewerPlugins")}</span>
                   <ChevronDown size="xs" aria-hidden="true" />
@@ -683,7 +683,7 @@ export function Dock({
           <div className="dock-toolbar">{toolbar ? <div className="dock-view-toolbar">{toolbar}</div> : null}</div>
           {canMax ? (
             <IconButton size="sm" className="dock-maximize" label={t(max ? "panels.restore" : "panels.maximize")} onClick={toggleMax}>
-              {max ? <Minimize size="md" /> : <Maximize size="md" />}
+              {max ? <Minimize size="sm" /> : <Maximize size="sm" />}
             </IconButton>
           ) : null}
         </div>
@@ -693,7 +693,7 @@ export function Dock({
               {mounted.current.has(id) ? <PanelMount node={nodeOf(id)} parking={parking} /> : null}
             </div>
           ))}
-          {ids.length ? null : <Empty fill title={t("panels.empty")} />}
+          {ids.length ? null : <Empty fill title={t("panels.empty")} action={<Button onClick={onReset}>{t("panels.reset")}</Button>} />}
         </div>
         {area === "center" || phone || max ? null : (
           <div

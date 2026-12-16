@@ -645,7 +645,7 @@ export function CanvasModelsButton({ project }: { project: Project }) {
         aria-haspopup="dialog"
         onClick={() => setOpen((now) => !now)}
       >
-        <SlidersHorizontal size="md" />
+        <SlidersHorizontal size="sm" />
       </IconButton>
       <Popover
         open={open}

@@ -1438,6 +1438,7 @@ export default {
     removeFile: "Remove {{name}}",
     fileTooLarge: "A file can't be larger than 500 MB.",
     tooManyFiles: "Attach at most 1,000 files at a time.",
+    folderTooLarge: "Couldn't pack this folder; attach a ZIP of it instead.",
     filesTooLarge: "Attached files can't be more than 1 GB in all.",
     send: "Send",
     stop: "Stop",

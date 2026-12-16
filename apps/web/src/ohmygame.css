@@ -1061,6 +1061,10 @@
   overflow-x: auto;
   scrollbar-width: none;
 }
+/* No tabs: + sits at the start. */
+.dock-tab-list:empty {
+  min-width: 0;
+}
 .dock-tab-list > .ui-context-area {
   display: contents;
 }
@@ -1177,6 +1181,11 @@
 }
 .dock-add {
   flex: none;
+}
+/* A lone tab gives way to the toolbar: its title ends in an ellipsis rather than the strip scrolling it out of view. */
+.dock-tabs.is-single .dock-tab {
+  flex: 0 1 auto;
+  min-width: 0;
 }
 .dock-tabs.is-single .dock-tab.is-active {
   background: transparent;
@@ -8909,7 +8918,13 @@ summary.work-summary:hover {
     background-color 120ms ease,
     border-color 120ms ease,
     color 120ms ease,
-    opacity 120ms ease;
+    opacity 120ms ease,
+    transform var(--duration-fast) var(--ease-pk);
+}
+/* A little squish while held, as .ui-button. */
+.icon-button:active:not(:disabled) {
+  transform: scale(0.97);
+  transition-duration: 60ms;
 }
 .icon-button:disabled {
   cursor: default;
