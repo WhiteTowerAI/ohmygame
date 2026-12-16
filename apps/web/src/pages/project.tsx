@@ -214,23 +214,24 @@ function Workspace({ project, projects, paid }: { project: ProjectInfo; projects
     setFailed(cause instanceof Error ? cause.message : String(cause));
     void refreshProjects();
   }, []);
-  // Made just now from Home (`?kind=`): the asset kind opens on the canvas, and the chat's box asks for the kind's game.
+  // Just created (`?kind=` or `?template=`): the initial panels depend on the chosen starting point.
   // "Try it" on the plugins page (`?try=`): a new chat, its words in the box, not sent.
   // Skills › Add › Make with AI (`?skill=1`): a new chat that asks for a Skill.
   // Rail hover popover (`?chat=<id>` or `?new=1`): open that specific chat (kept in URL for Back/Forward), or start a new one.
-  const [{ kind, tried, makingSkill, freshNew, initialChat }] = useState(() => {
+  const [{ kind, template, tried, makingSkill, freshNew, initialChat }] = useState(() => {
     const query = new URLSearchParams(location.search);
+    const template = query.get("template");
     const asked = query.get("kind");
     const words = query.get("try")?.trim().slice(0, 2000) || undefined;
     const skill = query.get("skill") === "1";
     const fresh = query.get("new") === "1";
     const chatId = query.get("chat") || undefined;
-    if (asked || words || skill || fresh) {
-      for (const key of ["kind", "try", "skill", "new"]) query.delete(key);
+    if (asked || template || words || skill || fresh) {
+      for (const key of ["kind", "template", "try", "skill", "new"]) query.delete(key);
       const rest = query.toString();
       history.replaceState(null, "", `${location.pathname}${rest ? `?${rest}` : ""}`);
     }
-    return { kind: isKind(asked) ? asked : undefined, tried: words, makingSkill: skill, freshNew: fresh, initialChat: chatId };
+    return { kind: isKind(asked) ? asked : undefined, template, tried: words, makingSkill: skill, freshNew: fresh, initialChat: chatId };
   });
   const chat = useChat(client, project.root, { fresh: Boolean(tried) || makingSkill || freshNew, initialChat });
 
@@ -352,9 +353,10 @@ function Workspace({ project, projects, paid }: { project: ProjectInfo; projects
   // A project opened for the first time starts from the latest layout and keeps a copy of its own at once, so
   // arranging another project later doesn't move its panels.
   const openChatOnLoad = Boolean(initialChat || freshNew);
-  const [firstOpen] = useState(() => Boolean(kind) || !hasOwnLayout(project.root));
+  const justCreated = Boolean(kind || template);
+  const [firstOpen] = useState(() => justCreated || !hasOwnLayout(project.root));
   const [layout, setLayout] = useState<Layout>(() => {
-    const loaded = loadLayout(project.root, defaultLayout(front), Boolean(kind));
+    const loaded = loadLayout(project.root, defaultLayout(front), justCreated);
     return openChatOnLoad ? showPanel(loaded, "chat") : loaded;
   });
   // Whether the person arranged the panels since the page opened.
@@ -369,7 +371,7 @@ function Workspace({ project, projects, paid }: { project: ProjectInfo; projects
     // Once, as it opened; changes are saved as they are made.
   }, [firstOpen, pluginProject, ownPlugin !== undefined, project.root]);
   const [phoneActive, setPhoneActive] = useState<PanelId>(openChatOnLoad ? "chat" : front);
-  const focusChatOnOpen = Boolean(kind || pluginProject);
+  const focusChatOnOpen = justCreated || pluginProject;
   const seenOwnPages = useRef<{ root: string; ids: Set<string> } | undefined>(undefined);
   useEffect(() => {
     if (!ownPlugin) return;
@@ -596,6 +598,11 @@ function Workspace({ project, projects, paid }: { project: ProjectInfo; projects
     }
   });
   const makerPage = pluginPages?.find((page) => page.plugin === "taptap-maker");
+  const makerPanel = makerPage && (`plugin:${makerPage.plugin}:${makerPage.id}` as const);
+  // Maker supplies the game files only after the person creates or connects a project in its panel.
+  useEffect(() => {
+    if (template === "taptap-maker/game" && makerPanel && !arranged.current) show(makerPanel);
+  }, [template, makerPanel]);
 
   // Picking an element in the game, as OhMyGame's: the preview's bridge (preview/bridge.ts) says it is there, takes
   // the next click as a pick while asked to, and posts it back. Only a pick asked of the game shown here is taken;
@@ -787,7 +794,7 @@ function Workspace({ project, projects, paid }: { project: ProjectInfo; projects
         away={playWindowOpen}
         onPlayHere={() => openPlayWindow(true)}
         onShowWindow={() => openPlayWindow(false)}
-        {...(makerPage ? { onMaker: () => show(`plugin:${makerPage.plugin}:${makerPage.id}`) } : {})}
+        onMaker={makerPanel ? () => show(makerPanel) : undefined}
       />
     ),
     canvas: () => (

@@ -28,6 +28,7 @@ import { NewProject, readProjectsFolder, suggestFolder, useProjectsFolder } from
 import webGame from "../project-types/web-game.webp";
 import general from "../project-types/general.webp";
 import assetCanvas from "../project-types/asset-canvas.webp";
+import godotArt from "../project-types/godot.webp";
 import pluginArt from "../project-types/plugin.webp";
 import { keepChoice } from "../choices.ts";
 
@@ -52,7 +53,7 @@ export const KINDS: { kind: Kind; picture: string; icon: typeof Globe2 }[] = [
   { kind: "general", picture: general, icon: Gamepad2 },
   { kind: "assets", picture: assetCanvas, icon: GalleryWide },
 ];
-export const PLUGIN_ART = pluginArt;
+export const templateArt = (plugin: string) => (plugin === "godot" ? godotArt : pluginArt);
 export const kindName = (kind: Kind) => t(`projectType.${WORDS[kind]}`);
 export const kindHint = (kind: Kind) => t(`projectTypeDescription.${WORDS[kind]}`);
 /** What the chat's box asks for in a project just made of this kind. */
@@ -233,16 +234,15 @@ function useNewChatModel() {
 
 /** Makes a project of `choice` (built-in kind or plugin template): plugin projects live in `<home>/plugin-projects`, games beside the others. */
 async function makeProject(choice: StartChoice, projects: Project[]): Promise<{ root: string; path: string }> {
-  const input =
-    "template" in choice
-      ? { folder: suggestFolder(projects, await readProjectsFolder()), template: choice.template, autoName: true }
-      : choice.kind === "plugin"
-        ? { kind: choice.kind, autoName: true }
-        : { folder: suggestFolder(projects, await readProjectsFolder()), kind: choice.kind, autoName: true };
+  const input = {
+    ...choice,
+    autoName: true,
+    ...("kind" in choice && choice.kind === "plugin" ? {} : { folder: suggestFolder(projects, await readProjectsFolder()) }),
+  };
   const made = (await engine.run("project_new", input)).data as { root: string };
   await refreshProjects();
   const base = projectPath({ name: pathName(made.root) });
-  return { root: made.root, path: `${base}?kind=${"template" in choice ? "general" : choice.kind}` };
+  return { root: made.root, path: `${base}?${new URLSearchParams(choice)}` };
 }
 
 /** Makes a new game project from a named template (e.g. a plugin's template) and opens it. */
@@ -415,13 +415,13 @@ function NewGameDialog({
   const model = useNewChatModel();
 
   const template = "template" in startChoice ? pluginTemplates.find((each) => each.name === startChoice.template) : undefined;
-  const effective: StartChoice = "template" in startChoice && !template ? { kind: "web" } : startChoice;
-  const title = "template" in effective ? wordsIn(template!.title) : kindName(effective.kind);
-  const description = "template" in effective ? wordsIn(template!.description) : kindHint(effective.kind);
-  const placeholder = "template" in effective
-    ? effective.template.startsWith("godot/") ? t("newGame.placeholder.godot-game") : t("home.placeholder")
-    : kindPlaceholder(effective.kind);
-  const picture = "template" in effective ? PLUGIN_ART : KINDS.find((each) => each.kind === effective.kind)?.picture;
+  const kind = "kind" in startChoice ? startChoice.kind : "web";
+  const effective: StartChoice = template ? startChoice : { kind };
+  const title = template ? wordsIn(template.title) : kindName(kind);
+  const description = template ? wordsIn(template.description) : kindHint(kind);
+  const godot = template?.plugin === "godot";
+  const placeholder = template ? t(godot ? "newGame.placeholder.godot-game" : "home.placeholder") : kindPlaceholder(kind);
+  const picture = template ? templateArt(template.plugin) : KINDS.find((each) => each.kind === kind)?.picture;
 
   // `@` mentions for installed plugins with commands and enabled Skills, loaded when first typed.
   const [mentions, setMentions] = useState<Mention[] | "loading" | "failed">();
@@ -516,7 +516,7 @@ function NewGameDialog({
   };
 
   const presetIdea = (current: string) => {
-    const bucket: keyof typeof IDEAS = "template" in effective ? (effective.template.startsWith("godot/") ? "godot" : "general") : effective.kind;
+    const bucket = godot ? "godot" : template ? "general" : kind;
     const ideas = IDEAS[bucket].map((k) => t(k)).filter((each) => each !== current.trim());
     return ideas[Math.floor(Math.random() * ideas.length)] ?? t(IDEAS.general[0]!);
   };
@@ -531,9 +531,8 @@ function NewGameDialog({
     if (!model.none && model.agent) {
       setIdeaLoading(true);
       const lang = language() === "zh-CN" ? "Simplified Chinese" : "English";
-      const about = "template" in effective ? `${wordsIn(template!.title)} (${wordsIn(template!.description)})` : `${title} (${description})`;
       const prompt = [
-        `Give one concrete, fun, single-sentence starting prompt for a ${about} project in ${lang}.`,
+        `Give one concrete, fun, single-sentence starting prompt for a ${title} (${description}) project in ${lang}.`,
         "Write it as a direct instruction to an AI game creator (15 to 35 words). Plain text only, no quotes, no bullet points, no preamble.",
         ...(current.trim() ? [`Do not repeat or closely resemble: ${current.trim()}`] : []),
       ].join(" ");
@@ -671,7 +670,7 @@ function NewGameDialog({
           </button>
         ))}
         {pluginTemplates.map((each) => (
-          <button key={each.name} type="button" role="radio" aria-checked={"template" in effective && effective.template === each.name} className="new-game-type" disabled={!!busy} onClick={() => onChoice({ template: each.name })}>
+          <button key={each.name} type="button" role="radio" aria-checked={template?.name === each.name} className="new-game-type" disabled={!!busy} onClick={() => onChoice({ template: each.name })}>
             <span className="new-game-glyph">
               <PluginTile size="xs" slug={each.plugin} name={wordsIn(each.title)} icon={each.icon} />
             </span>

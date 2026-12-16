@@ -66,6 +66,7 @@ try {
       omg(["new", "space-rocks", "--template", "godot/2d"]);
     }
     if (process.env.OMG_SHOTS_MAKER === "1") {
+      omg(["plugin", "add", path.join(shipped, "taptap-maker"), "--yes"]);
       // A TapTap Maker project as the old app moves one over: no web page, the Maker binding's config.
       omg(["new", "maker-game", "--kind", "assets"]);
       mkdirSync(path.join(work, "maker-game", ".maker-mcp"));
