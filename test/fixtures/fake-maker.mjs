@@ -38,6 +38,12 @@ else if (args[0] === "apps") {
   const target = after("--target-dir");
   const id = args.includes("--create") ? "app-2" : after("--app-id");
   print({ step: "app", data: { app_id: id } });
+  appendFileSync(path.join(state, "init"), args.includes("--create") ? "create\n" : `${id}\n`);
+  if (has("fail-init") || existsSync(path.join(target, ".gitignore"))) {
+    process.stderr.write("checkout failed: SECRET-TOKEN\n");
+    process.exit(1);
+  }
+  writeFileSync(path.join(target, ".gitignore"), "# Maker\n");
   mkdirSync(path.join(target, ".git", "info"), { recursive: true });
   mkdirSync(path.join(target, ".maker-mcp"), { recursive: true });
   writeFileSync(path.join(target, ".maker-mcp", "config.json"), JSON.stringify({ project_id: id }));
