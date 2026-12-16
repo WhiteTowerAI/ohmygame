@@ -2,7 +2,7 @@
 // only inside the project, never through a symlink out of it. Deleting moves the file into the project's
 // `.ohmygame/trash/`, where it can be brought back for 7 days: the engine has no Electron to put it in the system's
 // trash, and a phone can undo it too. Opening in an editor is for the computer running the engine.
-import { onPath, openProgram, refreshUserPath } from "../core/process.ts";
+import { onPath, openProgram, refreshUserPath, userPathRead } from "../core/process.ts";
 import { randomUUID } from "node:crypto";
 import { spawnSync } from "node:child_process";
 import { constants, existsSync } from "node:fs";
@@ -372,7 +372,7 @@ export function fileEntries(publish?: (type: EventType, data: unknown) => void):
       async run(input, context) {
         const root = await projectRoot(context.cwd ?? process.cwd());
         if (!input.path) {
-          await refreshUserPath();
+          await userPathRead();
           const editors = installedEditors();
           return { text: editors.length ? `Editors found: ${editors.map((editor) => `${editor.name} (--with ${editor.id})`).join(", ")}.` : "No editor OhMyGame knows was found; files open in their default app.", data: { root, editors } };
         }

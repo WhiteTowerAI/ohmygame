@@ -1888,17 +1888,50 @@ test("an agent that isn't signed in: the doctor, omg chat agents and the chat sa
   process.env.FAKE_CLAUDE_SIGNED_OUT = "slow";
   // Left by the suites above, for a folder that is gone.
   delete process.env.FAKE_CLAUDE_ARGS;
-  const drivers: Record<string, AgentDriver> = { claude: claudeDriver({ command: fake("fake-claude.ts") }), codex: codexDriver({ command: fake("fake-codex.ts") }) };
+  // Counted, and Codex's second asking held until let go: a list must not wait for it (#1810).
+  const claude = claudeDriver({ command: fake("fake-claude.ts") });
+  const codex = codexDriver({ command: fake("fake-codex.ts") });
+  const asked = { claude: 0, codex: 0 };
+  let letGo!: () => void;
+  const held = new Promise<void>((resolve) => (letGo = resolve));
+  const drivers: Record<string, AgentDriver> = {
+    claude: {
+      ...claude,
+      auth: () => {
+        asked.claude++;
+        return claude.auth!();
+      },
+    },
+    codex: {
+      ...codex,
+      auth: async () => {
+        if (++asked.codex > 1) await held;
+        return codex.auth!();
+      },
+    },
+  };
   const running = await startEngine({ home: path.join(temp, "home"), modules: [projectModule(), providersModule(), chatModule({ drivers })] });
   try {
     const client = new EngineClient({ url: running.url, token: running.token, cwd: game });
-    const listed = await client.run("agents", {});
+    // Asked once at a time: the lists asked while the engine's own first asking runs share it.
+    const [listed] = await Promise.all([client.run("agents", {}), client.run("chats", {}), client.run("chats", {})]);
+    expect(asked).toEqual({ claude: 1, codex: 1 });
     expect((listed.data as { agents: unknown[] }).agents).toEqual([
       expect.objectContaining({ name: "claude", default: false, needs: "signIn", signedIn: false, install: expect.objectContaining({ signIn: "claude auth login" }) }),
       expect.objectContaining({ name: "codex", default: true, signedIn: true, authDetail: "ChatGPT" }),
     ]);
     expect(listed.text.split("\n")[0]).toBe("claude  Claude Code  2.9.0 (Claude Code)  not signed in: claude auth login");
     expect(((await client.run("chats", {})).data as { agents: { name: string; needs?: string }[] }).agents.map((agent) => agent.needs)).toEqual(["signIn", undefined]);
+    // A minute on, signed in is still said at once while Codex is asked again.
+    const now = Date.now();
+    const later = vi.spyOn(Date, "now").mockReturnValue(now + 61_000);
+    try {
+      expect(((await client.run("chats", {})).data as { agents: { name: string; needs?: string }[] }).agents.map((agent) => agent.needs)).toEqual(["signIn", undefined]);
+    } finally {
+      later.mockRestore();
+    }
+    expect(asked.codex).toBe(2);
+    letGo();
     const check = ((await client.run("doctor")).data as { checks: { name: string }[] }).checks.find((each) => each.name === "Agents");
     expect(check).toMatchObject({ status: "warn", code: "agents.someSignedOut", values: { signedOut: "Claude Code" }, commands: [{ label: "Claude Code", command: "claude auth login" }] });
     // Chatting with it anyway: Claude Code's "Please run /login" (a command of its own terminal) is said as what to do here, once.
