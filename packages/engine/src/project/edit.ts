@@ -12,7 +12,7 @@ import { Type } from "typebox";
 import type { CanvasChangedEvent, EventType, ProjectChangedEvent } from "@omg/protocol";
 import { defineEntry, type Entry } from "../core/entry.ts";
 import { EngineError } from "../core/errors.ts";
-import { isWithinPath, samePath } from "../core/relative.ts";
+import { isWithinPath, nameProblem, samePath } from "../core/relative.ts";
 import { keyedLock, replaceFile } from "../core/stored.ts";
 import { changeSettings, PROJECT_FILE, projectRoot } from "./paths.ts";
 import { moveAssets, registerAsset, withCanvasLock } from "../canvas/store.ts";
@@ -77,10 +77,11 @@ async function inside(root: string, given: string, media = false): Promise<strin
   return full;
 }
 
-/** A file or folder's name: no slashes, not . or .. */
+/** A file or folder's name, trimmed, as `nameProblem` allows. */
 function checkName(name: string): string {
   const trimmed = name.trim();
-  if (!trimmed || trimmed === "." || trimmed === ".." || /[/\\\0]/.test(trimmed)) throw new EngineError("invalid_input", `${name} can't be a name; give one without slashes.`);
+  const problem = nameProblem(trimmed);
+  if (problem) throw new EngineError("invalid_input", `${name} can't be a name; ${problem}.`);
   return trimmed;
 }
 
@@ -168,7 +169,7 @@ export function fileEntries(publish?: (type: EventType, data: unknown) => void):
         try {
           if (input.from && input.folder) throw new EngineError("invalid_input", "--from copies a file; leave out --folder.");
           let full = await inside(root, input.path, !!input.from);
-          checkName(path.basename(full));
+          for (const part of path.relative(root, full).split(path.sep)) checkName(part);
           if (source && !(await stat(source).catch(() => undefined))?.isFile()) throw new EngineError("invalid_input", `There is no file ${input.from}.`);
           try {
             await mkdir(path.dirname(full), { recursive: true });

@@ -4,6 +4,7 @@
 import { mkdir, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { crc32, inflateRawSync } from "node:zlib";
+import { nameProblem } from "./relative.ts";
 
 export interface UnzipLimits {
   maxFiles: number;
@@ -35,6 +36,8 @@ export async function unzip(archive: Buffer, folder: string, limits: UnzipLimits
     offset += 46 + nameLength + extraLength + commentLength;
 
     if (!name || name.includes("\\") || name.startsWith("/") || /^[A-Za-z]:/.test(name) || name.split("/").includes("..")) throw fail(`an unsafe name, ${JSON.stringify(name)}`);
+    // Windows can't hold every name another system can (aux.js, a name ending in a dot, ab:c.txt as a stream of ab).
+    if (process.platform === "win32" && name.split("/").some((part) => part && nameProblem(part))) throw fail(`${JSON.stringify(name)}, a name Windows can't hold`);
     if ((unixMode & 0o170000) === 0o120000) throw fail(`a link, ${name}`);
     if (name.endsWith("/")) {
       await mkdir(path.join(folder, name), { recursive: true });
@@ -52,7 +55,9 @@ export async function unzip(archive: Buffer, folder: string, limits: UnzipLimits
     if (bytes.length !== size || crc32(bytes) !== crc) throw fail(`${name} doesn't match its checksum`);
     const target = path.join(folder, name);
     await mkdir(path.dirname(target), { recursive: true });
-    await writeFile(target, bytes, { flag: "wx" });
+    await writeFile(target, bytes, { flag: "wx" }).catch((cause: NodeJS.ErrnoException) => {
+      throw cause.code === "EEXIST" ? fail(`${name} twice, or two names that differ only in case, which this computer's disk can't tell apart`) : cause;
+    });
     written.push(name);
   }
   return written;

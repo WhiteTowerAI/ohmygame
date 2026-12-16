@@ -33,7 +33,7 @@ import { publishPlugin } from "./publish.ts";
 import { pluginPages } from "./pages.ts";
 import { pluginEvents } from "./events.ts";
 import { GitHubAccount } from "../github/account.ts";
-import { expandTilde, isWithinPath, relativePath } from "../core/relative.ts";
+import { expandTilde, isWithinPath, relativePath, shellPath } from "../core/relative.ts";
 import { editedSince } from "../core/watch.ts";
 import { openFolder, refreshUserPath, userPathRead } from "../core/process.ts";
 
@@ -731,7 +731,7 @@ export function pluginsModule(): EngineModule {
       const tried = examples.map((run) => `  ${run.ok === true ? "ok" : run.ok === false ? "failed" : "skipped"}  ${run.entry} ${JSON.stringify(run.input)}${run.text ? `: ${run.text.split("\n")[0]}` : ""}`);
       const size = `${files.length} file${files.length === 1 ? "" : "s"}, ${bytes < 1024 * 1024 ? `${Math.ceil(bytes / 1024)} KB` : `${(bytes / 1024 / 1024).toFixed(1)} MB`}`;
       if (problems.length)
-        throw new EngineError("invalid_input", [`${manifest.name} ${manifest.version} has ${problems.length} problem${problems.length === 1 ? "" : "s"}:`, ...problems.map((problem) => `- ${problem}`), ...(tried.length ? ["Examples:", ...tried] : [])].join("\n"), { next: `omg plugin check ${given}` });
+        throw new EngineError("invalid_input", [`${manifest.name} ${manifest.version} has ${problems.length} problem${problems.length === 1 ? "" : "s"}:`, ...problems.map((problem) => `- ${problem}`), ...(tried.length ? ["Examples:", ...tried] : [])].join("\n"), { next: `omg plugin check ${shellPath(given)}` });
       return { ...found, root, tried, size };
     };
 
@@ -963,9 +963,9 @@ export function pluginsModule(): EngineModule {
         run: async (input, context) => {
           const target = folderOf(input.folder, context.cwd);
           const name = input.name ?? path.basename(target);
-          if (!PLUGIN_NAME.test(name) || name.length > 40) throw new EngineError("invalid_input", `"${name}" can't be a plugin's name: lowercase letters and digits, words joined by "-"`, { next: `omg plugin new ${input.folder} --name <name>` });
+          if (!PLUGIN_NAME.test(name) || name.length > 40) throw new EngineError("invalid_input", `"${name}" can't be a plugin's name: lowercase letters and digits, words joined by "-"`, { next: `omg plugin new ${shellPath(input.folder)} --name <name>` });
           const taken = nameTaken(name);
-          if (taken) throw new EngineError("conflict", taken, { next: `omg plugin new ${input.folder} --name <name>` });
+          if (taken) throw new EngineError("conflict", taken, { next: `omg plugin new ${shellPath(input.folder)} --name <name>` });
           if (existsSync(target) && (await readdir(target)).length) throw new EngineError("conflict", `${target} isn't empty`);
           const files = scaffold(name, { page: input.page === true, skill: input.skill === true });
           for (const [file, text] of Object.entries(files)) {
@@ -973,7 +973,7 @@ export function pluginsModule(): EngineModule {
             await writeFile(path.join(target, file), text);
           }
           return {
-            text: [`Made the plugin ${name} in ${target}: ${Object.keys(files).join(", ")}`, `Next: omg plugin check ${input.folder}, then omg plugin dev ${input.folder} to use it while working on it.`].join("\n"),
+            text: [`Made the plugin ${name} in ${target}: ${Object.keys(files).join(", ")}`, `Next: omg plugin check ${shellPath(input.folder)}, then omg plugin dev ${shellPath(input.folder)} to use it while working on it.`].join("\n"),
             data: { name, folder: target, files: Object.keys(files) },
             files: Object.keys(files).map((file) => path.join(target, file)),
           };
@@ -1071,8 +1071,8 @@ export function pluginsModule(): EngineModule {
           }
           const sameMarket = Boolean(installed?.source.startsWith("market:") && finalName === input.plugin);
           const next = sameMarket
-            ? `Next: omg plugin check ${targetArg}, then omg plugin remove ${input.plugin} and omg plugin dev ${targetArg} (or fork with --name to keep both).`
-            : `Next: omg plugin check ${targetArg}, then omg plugin dev ${targetArg} to use your copy while editing it.`;
+            ? `Next: omg plugin check ${shellPath(targetArg)}, then omg plugin remove ${input.plugin} and omg plugin dev ${shellPath(targetArg)} (or fork with --name to keep both).`
+            : `Next: omg plugin check ${shellPath(targetArg)}, then omg plugin dev ${shellPath(targetArg)} to use your copy while editing it.`;
           const notes = finalName !== input.plugin && stagedManifest.pages?.length
             ? [`Note: update any ${input.plugin}_* command names in this plugin's pages to ${finalName}_*.`]
             : [];
@@ -1129,7 +1129,7 @@ export function pluginsModule(): EngineModule {
               `${manifest.name} ${manifest.version} is ready: ${parts.join(", ")}.`,
               ...exampleLines,
               ...notes.map((note) => `Note: ${note}`),
-              `Next: omg plugin dev ${input.folder} to use it as you work on it.`,
+              `Next: omg plugin dev ${shellPath(input.folder)} to use it as you work on it.`,
             ].join("\n"),
             data: { name: manifest.name, version: manifest.version, entries, examples, templates, skills, files: files.length, bytes, ...(notes.length ? { notes } : {}) },
           };

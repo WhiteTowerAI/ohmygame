@@ -324,7 +324,7 @@ describe("projects", () => {
     try {
       expect((await client(home).run("project_examples", {})).text).toMatch(/^operation-ironhold +Operation Ironhold +Clear ten hostiles/);
       const made = await client(home).run("project_new", { folder: "lanes", example: "toy-lanes" });
-      expect(made.text).toBe("Made lanes from the example Toy Lanes: game.js, index.html, ohmygame.json.\nNext: cd lanes && omg play");
+      expect(made.text).toBe("Made lanes from the example Toy Lanes: game.js, index.html, ohmygame.json.\nNext: cd lanes, then omg play");
       expect(await (await fetch(new URL("game.js", (await client(path.join(home, "lanes")).run("preview", {})).text))).text()).toBe("roads()");
       // The second one comes from what the first downloaded.
       await client(home).run("project_new", { folder: "lanes-2", example: "toy-lanes" });
@@ -394,7 +394,7 @@ describe("projects", () => {
 
   test("new makes a game that plays, and won't write over files", async () => {
     const made = await client(home).run("project_new", { folder: "my game" });
-    expect(made.text).toBe('Made my game from the Canvas 2D template: .gitignore, game.js, index.html, ohmygame.json.\nNext: cd "my game" && omg play');
+    expect(made.text).toBe('Made my game from the Canvas 2D template: .gitignore, game.js, index.html, ohmygame.json.\nNext: cd "my game", then omg play');
     const result = await client(path.join(home, "my game")).run("play", { step: ["hold right 400"], settle: 300 });
     const data = result.data as { title: string; errors: string[]; failedRequests: string[]; state: { score: number; player: { x: number } } };
     expect(data).toMatchObject({ title: "my game", errors: [], failedRequests: [], state: { score: expect.any(Number) } });

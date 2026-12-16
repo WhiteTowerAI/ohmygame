@@ -11,7 +11,7 @@ import { Type } from "typebox";
 import { type CallContext, defineEntry } from "../core/entry.ts";
 import { EngineError } from "../core/errors.ts";
 import { fileContentType, isSafeMedia, serveFile, streamFile } from "../core/files.ts";
-import { expandTilde, isInsidePath, isWithinPath, samePath, userHome } from "../core/relative.ts";
+import { expandTilde, isInsidePath, isWithinPath, nameProblem, samePath, shellPath, userHome } from "../core/relative.ts";
 import { checkpointObject } from "../chat/checkpoints.ts";
 import type { EngineModule } from "../core/module.ts";
 import { MAX_FILES, projectAssets, projectFiles } from "./contents.ts";
@@ -78,7 +78,9 @@ async function renameFolder(from: string, to: string): Promise<void> {
       return await rename(from, to);
     } catch (cause) {
       const code = (cause as NodeJS.ErrnoException).code ?? "";
-      if (process.platform !== "win32" || !["EPERM", "EACCES", "EBUSY"].includes(code) || tries >= 30) throw cause;
+      if (process.platform !== "win32" || !["EPERM", "EACCES", "EBUSY"].includes(code)) throw cause;
+      // Still refused: most often a terminal (cmd, Git Bash, VS Code's) whose working folder is in it.
+      if (tries >= 30) throw new EngineError("conflict", `Windows won't rename ${path.basename(from)} while a program has it open, most often a terminal that is in the folder: leave it (cd ..) or close that program, then rename again.`);
       await new Promise((resolve) => setTimeout(resolve, 100));
     }
   }
@@ -300,6 +302,8 @@ export function projectModule(options: ProjectModuleOptions = {}): EngineModule 
           if (!rawFolder) throw new EngineError("invalid_input", "Name the folder to make: omg new <folder>");
           const folder = expandTilde(rawFolder);
           const asked = path.resolve(context.cwd ?? process.cwd(), folder);
+          const problem = existsSync(asked) ? undefined : nameProblem(path.basename(asked));
+          if (problem) throw new EngineError("invalid_input", `${path.basename(asked)} can't be a folder's name; ${problem}.`);
           const taken = (root: string) =>
             readdir(root).then(
               (present) => present.some((name) => name !== ".DS_Store"),
@@ -329,7 +333,8 @@ export function projectModule(options: ProjectModuleOptions = {}): EngineModule 
           else if (await taken(root)) throw new EngineError("conflict", `${rawFolder} already has files in it; use \`omg init\` there to make it a project as it is.`);
           // What the messages call it: the folder as asked, or with the number it took.
           const shown = root === asked ? rawFolder : path.join(path.dirname(rawFolder), path.basename(root));
-          const next = `Next: cd ${/\s/.test(shown) ? JSON.stringify(shown) : shown} && omg play`;
+          // Two commands, not joined with `&&`, which Windows PowerShell 5.1 can't read.
+          const next = `Next: cd ${shellPath(shown)}, then omg play`;
           if (input.from) {
             const source = path.resolve(context.cwd ?? process.cwd(), expandTilde(input.from));
             let copied: string[];
@@ -445,7 +450,7 @@ export function projectModule(options: ProjectModuleOptions = {}): EngineModule 
             throw cause;
           });
           const left = input.gameOnly ? " Only the game: no canvas, media records, chats or ohmygame.json." : input.chats ? "" : " The chats aren't in it (--chats adds them).";
-          return { text: `Wrote ${out}: ${files} file${files === 1 ? "" : "s"}, ${size(bytes)}.${left} \`omg new <folder> --from ${path.basename(out)}\` starts a project from it.`, data: { root, file: out, files, bytes }, files: [out] };
+          return { text: `Wrote ${out}: ${files} file${files === 1 ? "" : "s"}, ${size(bytes)}.${left} \`omg new <folder> --from ${shellPath(path.basename(out))}\` starts a project from it.`, data: { root, file: out, files, bytes }, files: [out] };
         },
       }),
     );
@@ -598,7 +603,8 @@ export function projectModule(options: ProjectModuleOptions = {}): EngineModule 
         async run(input, context) {
           const root = await projectRoot(context.cwd ?? process.cwd());
           const name = input.name.trim();
-          if (!name || name === "." || name === ".." || /[/\\\0]/.test(name)) throw new EngineError("invalid_input", `${input.name} can't be a folder's name; give a name without slashes.`);
+          const problem = nameProblem(name);
+          if (problem) throw new EngineError("invalid_input", `${input.name} can't be a folder's name; ${problem}.`);
           if (name === path.basename(root)) return { text: `${root} is already called ${name}.`, data: { root, from: root } };
           const target = path.join(path.dirname(root), name);
           // Not over anything, not even a folder that differs only in case on a case-insensitive disk.
@@ -611,7 +617,7 @@ export function projectModule(options: ProjectModuleOptions = {}): EngineModule 
           await projectMoved(root, moved);
           const inside = context.cwd && isWithinPath(root, context.cwd);
           publish("project.renamed", { from: root, to: moved } satisfies ProjectRenamedEvent);
-          return { text: `Renamed ${path.basename(root)} to ${name}: ${moved}${inside ? `\nThis shell is still in the old folder: cd ${process.platform === "win32" ? `"${moved}"` : JSON.stringify(moved)}` : ""}`, data: { root: moved, from: root } };
+          return { text: `Renamed ${path.basename(root)} to ${name}: ${moved}${inside ? `\nThis shell is still in the old folder: cd ${shellPath(moved)}` : ""}`, data: { root: moved, from: root } };
         },
       }),
       defineEntry({

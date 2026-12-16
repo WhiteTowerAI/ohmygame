@@ -236,7 +236,7 @@ export function skillsModule(): EngineModule {
         run: async (input, context) => {
           const project = await placeOf(true, context.cwd);
           const [from, to] = input.to === "global" ? [project, { scope: "global" } as Place] : [{ scope: "global" } as Place, project];
-          const folder = move(home, from, to, input.name, input.replace ?? false);
+          const folder = await move(home, from, to, input.name, input.replace ?? false);
           notifyChanged();
           return { text: input.to === "global" ? `${input.name} is a Skill for every project now` : `${input.name} is only this project's now`, data: { name: input.name, to: input.to, folder } };
         },
@@ -387,7 +387,7 @@ export function skillsModule(): EngineModule {
           const staged = await stageSource(home, input.source, context.cwd, market);
           try {
             const { skills } = choose(staged, input.names, home, place);
-            const folders = install(home, place, staged, skills, input.replace ?? false);
+            const folders = await install(home, place, staged, skills, input.replace ?? false);
             notifyChanged(place.scope === "project" ? place.root : undefined);
             return { text: `Installed ${skills.map((skill) => skill.name).join(", ")} ${where(place)}`, data: { place: place.scope, skills: skills.map((skill, at) => ({ name: skill.name, folder: folders[at] })) } };
           } finally {
@@ -432,7 +432,7 @@ export function skillsModule(): EngineModule {
               // Revalidate after download in case the Skill was removed or reinstalled concurrently.
               const current = recordOf(home, place, name);
               if (!current || current.id !== record.id || current.version !== record.version || !existsSync(path.join(folder, "SKILL.md"))) continue;
-              install(home, place, staged, staged.skills, true);
+              await install(home, place, staged, staged.skills, true);
               updated.push({ name: listed.name, id: listed.id, from: record.version!, to: listed.release.version });
             } finally {
               staged.done();

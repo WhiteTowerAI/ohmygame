@@ -56,9 +56,10 @@ describe.each([
   ["from another version", '{"version":99}'],
   ["damaged", '{"version":1,'],
 ])("a file %s", (_, text) => {
-  test.each(stores)("%s are left as they are and the change is refused", (_name, file, change) => {
+  test.each(stores)("%s are left as they are and the change is refused", async (_name, file, change) => {
     writeFileSync(path.join(home, file), text);
-    expect(change).toThrow(LEFT);
+    // Thrown, or rejected by a change that is async.
+    await expect(Promise.resolve().then(change)).rejects.toThrow(LEFT);
     expect(readFileSync(path.join(home, file), "utf8")).toBe(text);
   });
 
