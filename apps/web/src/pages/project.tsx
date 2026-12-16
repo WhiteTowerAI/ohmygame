@@ -1368,8 +1368,8 @@ function AudioDialog({ root, path, details, nav, onClose }: { root: string; path
   const url = fileUrl(root, path);
   const name = path.slice(path.lastIndexOf("/") + 1);
   const ext = extensionOf(path).toUpperCase();
-  const [duration, setDuration] = useState<number>();
-  useEffect(() => setDuration(undefined), [url]);
+  const [loaded, setLoaded] = useState<{ url: string; seconds: number }>();
+  const duration = loaded?.url === url ? loaded.seconds : undefined;
   const meta = [ext, duration !== undefined && Number.isFinite(duration) ? formatAudioDuration(duration) : undefined].filter(Boolean).join(" · ");
   return (
     <Dialog open size="lg" title={name} nav={nav} onClose={onClose} className="image-viewer-dialog audio-viewer-dialog">
@@ -1386,7 +1386,7 @@ function AudioDialog({ root, path, details, nav, onClose }: { root: string; path
             autoPlay
             onLoadedMetadata={(event) => {
               const value = event.currentTarget.duration;
-              if (Number.isFinite(value) && value >= 0) setDuration(value);
+              if (Number.isFinite(value) && value >= 0) setLoaded({ url, seconds: value });
             }}
           />
         </div>
