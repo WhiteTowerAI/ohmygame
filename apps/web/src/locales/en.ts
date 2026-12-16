@@ -7,6 +7,8 @@ export default {
     save: "Save",
     clear: "Clear",
     close: "Close",
+    previous: "Previous",
+    next: "Next",
     copied: "Copied",
     copyFailed: "Couldn't copy",
     copy: "Copy",

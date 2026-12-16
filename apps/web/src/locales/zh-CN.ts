@@ -8,6 +8,8 @@ const zhCN: typeof en = {
     save: "保存",
     clear: "清除",
     close: "关闭",
+    previous: "上一个",
+    next: "下一个",
     copied: "已复制",
     copyFailed: "没能复制",
     copy: "复制",

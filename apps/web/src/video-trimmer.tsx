@@ -5,7 +5,7 @@ import { type ReactNode, useCallback, useEffect, useRef, useState } from "react"
 import { fileUrl, projectClient, upload } from "./engine.ts";
 import { Spinner, Scissors } from "./icons.ts";
 import { t } from "./i18n.ts";
-import { Button, Dialog } from "./ui/index.ts";
+import { Button, Dialog, type DialogNav } from "./ui/index.ts";
 import { canTrim, trimVideo, trimmedVideoType, type VideoTrim } from "./video-trim.ts";
 import { formatTime, VideoTrimEditor } from "./video-trim-editor.tsx";
 
@@ -208,13 +208,13 @@ export async function videoFile(url: string, path: string): Promise<Blob> {
 }
 
 /** A project's video in a dialog, to watch and trim; `onSaved` gets the new video's path. */
-export function VideoDialog({ root, path, details, onClose, onSaved }: { root: string; path: string; details?: ReactNode; onClose: () => void; onSaved: (path: string) => void }) {
+export function VideoDialog({ root, path, details, nav, onClose, onSaved }: { root: string; path: string; details?: ReactNode; nav?: DialogNav; onClose: () => void; onSaved: (path: string) => void }) {
   const url = fileUrl(root, path);
   const name = path.slice(path.lastIndexOf("/") + 1);
   const load = useCallback(() => videoFile(url, path), [url, path]);
   return (
-    <Dialog open size="lg" title={name} onClose={onClose}>
-      <VideoTrimmer url={url} label={name} loadSource={load} onSave={async (video) => onSaved(await saveTrimmed(root, path, video))} />
+    <Dialog open size="lg" title={name} nav={nav} onClose={onClose}>
+      <VideoTrimmer key={url} url={url} label={name} loadSource={load} onSave={async (video) => onSaved(await saveTrimmed(root, path, video))} />
       {details}
     </Dialog>
   );

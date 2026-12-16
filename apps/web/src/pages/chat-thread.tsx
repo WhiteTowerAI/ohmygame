@@ -14,9 +14,10 @@ import { ArrowLeft, ArrowLeftRight, ArrowRight, Box, ChatSquare, Check, ChevronR
 import { coalesceSteps, stepLine, type StepParts, stepsSummary, type Tool, words } from "./steps.ts";
 import { Markdown } from "../markdown.tsx";
 import { ModelStill, viewable } from "./model-view.tsx";
-import { Button, Input, Kbd } from "../ui/index.ts";
+import { Button, CategoryMark, IconButton, Input, Kbd, PIXEL_ART } from "../ui/index.ts";
 import { boardName } from "./canvas-boards.tsx";
 import { type ChatState } from "./chat.tsx";
+import { type OpenFile } from "./project.tsx";
 import { focusLabel, CARRY_OUT_PLAN, renderMentions } from "./chat-composer.tsx";
 
 /** The chat's turns; what a chat went back from is left out, shown folded where it went back (`rewound`). */
@@ -54,11 +55,30 @@ function formatMessageTime(at: string): string {
 /** Turns a thread draws at first, and how many more each "Show earlier" adds: a long chat opens as fast as a short one. */
 const TURNS_SHOWN = 60;
 
-export function Thread({ state, onOpenFile }: { state: ChatState; onOpenFile?: (file: string) => void }) {
+export function Thread({ state, onOpenFile }: { state: ChatState; onOpenFile?: OpenFile }) {
   const { items, status } = state;
   const busy = status === "working" || status === "waiting";
   const folded = useMemo(() => foldedItems(items), [items]);
   const turns = useMemo(() => chatTurns(items, folded), [items, folded]);
+  const threadGallery = useMemo(() => {
+    const seen = new Set<string>();
+    const paths: { path: string }[] = [];
+    for (const turn of turns) {
+      if (turn.rewound) continue;
+      for (const each of turn.entries) {
+        if (!Array.isArray(each)) continue;
+        for (const step of each) {
+          for (const file of step.files ?? []) {
+            if (seen.has(file)) continue;
+            seen.add(file);
+            paths.push({ path: file });
+          }
+        }
+      }
+    }
+    return paths;
+  }, [turns]);
+  const openMedia = onOpenFile ? (file: string) => onOpenFile(file, undefined, threadGallery) : undefined;
   // How many of the latest turns show, for this chat; another chat starts again from the latest.
   const [shown, setShown] = useState({ chat: state.current, turns: TURNS_SHOWN });
   const showing = shown.chat === state.current ? shown.turns : TURNS_SHOWN;
@@ -126,7 +146,7 @@ export function Thread({ state, onOpenFile }: { state: ChatState; onOpenFile?: (
         <div className="user-message-images">
           {item.images.map((file, number) =>
             onOpenFile ? (
-              <button key={file} type="button" className="user-message-image-open" aria-label={t("chat.picture", { number: number + 1 })} onClick={() => onOpenFile(file)}>
+              <button key={file} type="button" className="user-message-image-open" aria-label={t("chat.picture", { number: number + 1 })} onClick={() => onOpenFile(file, undefined, item.images!.map((path) => ({ path })))}>
                 <img src={fileUrl(state.root, file)} alt={t("chat.picture", { number: number + 1 })} />
               </button>
             ) : (
@@ -271,7 +291,7 @@ export function Thread({ state, onOpenFile }: { state: ChatState; onOpenFile?: (
   // settles, saving the group summary for when that phase finishes.
   const entry = (item: Entry, live = false, latest = false, thinking = false) =>
     Array.isArray(item) ? (
-      <Steps key={item[0]!.id} steps={item} live={live} latest={latest} thinking={thinking} root={state.root} onOpenFile={onOpenFile} />
+      <Steps key={item[0]!.id} steps={item} live={live} latest={latest} thinking={thinking} root={state.root} onOpenFile={onOpenFile} onOpenMedia={openMedia} />
     ) : item.kind === "agent" ? (
       <div key={item.id} className="assistant-message">
         <Markdown text={item.text} root={state.root} onFile={onOpenFile} />
@@ -397,7 +417,7 @@ export function Thread({ state, onOpenFile }: { state: ChatState; onOpenFile?: (
                       <div className="work-items">{work.map((each) => entry(each, false))}</div>
                     </details>
                   )}
-                  {made.length > 0 && <StepFiles files={made} root={state.root} onOpenFile={onOpenFile} />}
+                  {made.length > 0 && <StepFiles files={made} root={state.root} onOpenFile={openMedia} />}
                   {final.length > 0 ? (
                     <FinalResponse items={final as (ChatItem & { kind: "agent" | "plan" })[]} latest={from + index === answered} usage={turnUsage(footer)} other={(each) => entry(each)} root={state.root} onFile={onOpenFile} onBranch={busy ? undefined : () => state.branch(final.at(-1) && !Array.isArray(final.at(-1)) ? (final.at(-1) as ChatItem).id : turn.user!.id)}>
                       {footer.map((each) => entry(each))}
@@ -864,7 +884,7 @@ function StepLabel({ label, parts, count = 1, active = false }: { label: string;
 }
 
 /** Tool calls in a row, folded into one stable line (morphing smoothly with "Thinking" while live) so expanded turns stay scannable. */
-function Steps({ steps, live = false, latest = false, thinking = false, root, onOpenFile }: { steps: Tool[]; live?: boolean; latest?: boolean; thinking?: boolean; root: string; onOpenFile?: (file: string) => void }) {
+function Steps({ steps, live = false, latest = false, thinking = false, root, onOpenFile, onOpenMedia }: { steps: Tool[]; live?: boolean; latest?: boolean; thinking?: boolean; root: string; onOpenFile?: (file: string) => void; onOpenMedia?: (file: string) => void }) {
   const merged = coalesceSteps(steps);
   const running = steps.findLast((step) => step.status === "running");
   // On the active frontier: show the running step, or briefly keep the just-finished step visible so fast tools don't
@@ -917,7 +937,7 @@ function Steps({ steps, live = false, latest = false, thinking = false, root, on
           <div className="tool-group-items">{rows}</div>
         </details>
       )}
-      {live && made.length > 0 && <StepFiles files={made} root={root} onOpenFile={onOpenFile} />}
+      {live && made.length > 0 && <StepFiles files={made} root={root} onOpenFile={onOpenMedia ?? onOpenFile} />}
     </>
   );
 }
@@ -978,7 +998,7 @@ function ToolDetailsDrawer({ action, head, detail, copyable }: { action?: string
   );
 }
 
-/** Inline play/pause toggle for a generated sound tile so short SFX can be previewed right in the thread. */
+/** Inline play/pause toggle overlaid on a 96×96 generated sound tile so short SFX preview right in the thread. */
 function AudioArtifactTile({ url, name, onOpen }: { url: string; name: string; onOpen?: () => void }) {
   const audioRef = useRef<HTMLAudioElement>(null);
   const [playing, setPlaying] = useState(false);
@@ -996,28 +1016,51 @@ function AudioArtifactTile({ url, name, onOpen }: { url: string; name: string; o
       setPlaying(false);
     }
   };
+  const open = () => {
+    if (audioRef.current && !audioRef.current.paused) {
+      audioRef.current.pause();
+      setPlaying(false);
+    }
+    onOpen?.();
+  };
+  const mark = <CategoryMark category="audio" size={20} />;
   return (
-    <div className="tool-artifact-audio">
+    <>
       <audio ref={audioRef} src={url} preload="none" onEnded={() => setPlaying(false)} onPause={() => setPlaying(false)} />
-      <button type="button" className="tool-artifact-play" aria-label={t(playing ? "assets.pause" : "assets.play")} title={t(playing ? "assets.pause" : "assets.play")} onClick={toggle}>
-        {playing ? <Pause size="sm" /> : <Play size="sm" />}
-      </button>
       {onOpen ? (
-        <button type="button" className="tool-artifact-audio-name" title={name} onClick={onOpen}>
-          {name}
+        <button type="button" className="tool-artifact-open" aria-label={t("chat.openFile", { name })} onClick={open}>
+          {mark}
         </button>
       ) : (
-        <span className="tool-artifact-name">{name}</span>
+        mark
       )}
-    </div>
+      <IconButton
+        size="sm"
+        className="asset-tile-action tool-artifact-play"
+        label={t(playing ? "assets.pause" : "assets.play")}
+        active={playing}
+        onClick={toggle}
+      >
+        {playing ? <Pause size="xs" /> : <Play size="xs" />}
+      </IconButton>
+    </>
   );
 }
 
-/** Files steps made, as tiles of one size: a picture or video itself, a model or sound by its kind and name; each opens. */
+/** Files steps made, as square tiles of one size: a picture or video itself, a model or sound matching Assets; each opens. */
 function StepFiles({ files, root, onOpenFile }: { files: string[]; root: string; onOpenFile?: (file: string) => void }) {
   const [failed, setFailed] = useState<ReadonlySet<string>>(() => new Set());
+  const [pixelated, setPixelated] = useState<ReadonlySet<string>>(() => new Set());
   const markFailed = (file: string) =>
     setFailed((prev) => {
+      const key = `${root}\0${file}`;
+      if (prev.has(key)) return prev;
+      const next = new Set(prev);
+      next.add(key);
+      return next;
+    });
+  const markPixelated = (file: string) =>
+    setPixelated((prev) => {
       const key = `${root}\0${file}`;
       if (prev.has(key)) return prev;
       const next = new Set(prev);
@@ -1037,14 +1080,24 @@ function StepFiles({ files, root, onOpenFile }: { files: string[]; root: string;
         const isAudio = AUDIO.test(file);
         if (isAudio) {
           return (
-            <div key={file} className="tool-artifact-tile tool-artifact-tile-audio" title={file}>
+            <div key={file} className="tool-artifact-tile">
               <AudioArtifactTile url={url} name={name} onOpen={onOpenFile ? () => onOpenFile(file) : undefined} />
             </div>
           );
         }
         const Kind = isModel ? Box : isVideo ? Film : Music2;
         const tile = isPicture ? (
-          <img src={url} alt={name} loading="lazy" onError={() => markFailed(file)} />
+          <img
+            src={url}
+            alt={name}
+            loading="lazy"
+            className={pixelated.has(`${root}\0${file}`) ? "is-pixelated" : undefined}
+            onLoad={(event) => {
+              const { naturalWidth, naturalHeight } = event.currentTarget;
+              if (naturalWidth && Math.max(naturalWidth, naturalHeight) <= PIXEL_ART) markPixelated(file);
+            }}
+            onError={() => markFailed(file)}
+          />
         ) : isVideo ? (
           <>
             <video src={url} muted preload="metadata" onError={() => markFailed(file)} />
@@ -1061,7 +1114,7 @@ function StepFiles({ files, root, onOpenFile }: { files: string[]; root: string;
           </span>
         );
         return (
-          <div key={file} className={`tool-artifact-tile${isPicture ? " tool-artifact-tile-image" : ""}`} title={file}>
+          <div key={file} className={`tool-artifact-tile${isPicture ? " tool-artifact-tile-image" : ""}`}>
             {onOpenFile ? (
               <button type="button" className="tool-artifact-open" aria-label={t("chat.openFile", { name })} onClick={() => onOpenFile(file)}>
                 {tile}

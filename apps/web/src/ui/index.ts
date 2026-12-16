@@ -39,7 +39,7 @@ export {
   useToast,
   useModal,
 } from "./overlay.js";
-export type { Command, MenuEntry, MenuItem } from "./overlay.js";
+export type { Command, DialogNav, MenuEntry, MenuItem } from "./overlay.js";
 export {
   Alert,
   Avatar,

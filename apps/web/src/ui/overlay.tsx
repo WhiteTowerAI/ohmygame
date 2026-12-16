@@ -16,7 +16,7 @@ import {
   type RefObject,
 } from "react";
 import { createPortal } from "react-dom";
-import { Check, CircleCheck, DangerCircle, InfoCircle, Search, X } from "../icons.js";
+import { Check, ChevronLeft, ChevronRight, CircleCheck, DangerCircle, InfoCircle, Search, X } from "../icons.js";
 import { t } from "../i18n.js";
 import { isComposing } from "../keys.ts";
 import { Button, IconButton } from "./button.js";
@@ -559,6 +559,14 @@ export function useModal(open: boolean, onClose: () => void) {
   return panel;
 }
 
+/** Previous/next item navigation in a Dialog's header, with ArrowLeft / ArrowRight shortcuts. */
+export interface DialogNav {
+  index: number;
+  total: number;
+  onPrev?: () => void;
+  onNext?: () => void;
+}
+
 /** A centered modal. Closes on Esc, the close button, or a click on the backdrop. */
 export function Dialog({
   open,
@@ -568,6 +576,7 @@ export function Dialog({
   footer,
   size = "md",
   media,
+  nav,
   className,
   children,
 }: {
@@ -579,11 +588,32 @@ export function Dialog({
   size?: "sm" | "md" | "lg";
   /** Art across the top, above the title, such as a new game type's picture. */
   media?: ReactNode;
+  nav?: DialogNav;
   className?: string;
   children?: ReactNode;
 }) {
   const panel = useModal(open, onClose);
   const id = useId();
+  const hasNav = Boolean(nav && nav.total > 1);
+  const onPrev = nav?.onPrev;
+  const onNext = nav?.onNext;
+  useEffect(() => {
+    if (!open || !hasNav) return;
+    const onKey = (event: KeyboardEvent) => {
+      if (event.metaKey || event.ctrlKey || event.altKey) return;
+      const target = event.target as HTMLElement | null;
+      if (target && (["INPUT", "TEXTAREA", "SELECT", "AUDIO", "VIDEO"].includes(target.tagName) || target.isContentEditable)) return;
+      if (event.key === "ArrowLeft" && onPrev) {
+        event.preventDefault();
+        onPrev();
+      } else if (event.key === "ArrowRight" && onNext) {
+        event.preventDefault();
+        onNext();
+      }
+    };
+    document.addEventListener("keydown", onKey);
+    return () => document.removeEventListener("keydown", onKey);
+  }, [open, hasNav, onPrev, onNext]);
   if (!open) return null;
   return createPortal(
     <div
@@ -610,14 +640,29 @@ export function Dialog({
               <p className="ui-dialog-description">{description}</p>
             ) : null}
           </div>
-          <IconButton
-            size="sm"
-            label={t("common.close")}
-            className="ui-dialog-close"
-            onClick={onClose}
-          >
-            <X size="md" />
-          </IconButton>
+          <div className="ui-dialog-controls">
+            {hasNav && nav ? (
+              <>
+                <span className="ui-dialog-count" aria-live="polite">
+                  {nav.index + 1} / {nav.total}
+                </span>
+                <IconButton size="sm" label={t("common.previous")} disabled={!nav.onPrev} onClick={nav.onPrev}>
+                  <ChevronLeft size="sm" />
+                </IconButton>
+                <IconButton size="sm" label={t("common.next")} disabled={!nav.onNext} onClick={nav.onNext}>
+                  <ChevronRight size="sm" />
+                </IconButton>
+              </>
+            ) : null}
+            <IconButton
+              size="sm"
+              label={t("common.close")}
+              className="ui-dialog-close"
+              onClick={onClose}
+            >
+              <X size="md" />
+            </IconButton>
+          </div>
         </div>
         {children ? <div className="ui-dialog-body">{children}</div> : null}
         {footer ? <div className="ui-dialog-footer">{footer}</div> : null}

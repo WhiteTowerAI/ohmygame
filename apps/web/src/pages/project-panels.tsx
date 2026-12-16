@@ -598,6 +598,10 @@ export function AssetsPanel({ root, cover, icon, assets, jobs, actions, onChange
   const shown = assets
     .filter((asset) => (shownKind === "all" || asset.kind === shownKind) && (!words || asset.path.toLowerCase().includes(words) || !!asset.prompt?.toLowerCase().includes(words)))
     .sort(SORTS[sort]);
+  const gallery = [...shown.filter((asset) => asset.inGame), ...shown.filter((asset) => !asset.inGame)].map((asset) => ({
+    path: asset.path,
+    details: <AssetFacts asset={asset} />,
+  }));
   const group = (title: string, inGame: boolean) => {
     const items = shown.filter((asset) => asset.inGame === inGame);
     if (!items.length) return null;
@@ -655,7 +659,7 @@ export function AssetsPanel({ root, cover, icon, assets, jobs, actions, onChange
                     ) : undefined
                   }
                   actionReveal={asset.kind !== "audio"}
-                  onClick={() => (stop(), openFile(asset.path, <AssetFacts asset={asset} />))}
+                  onClick={() => (stop(), openFile(asset.path, <AssetFacts asset={asset} />, gallery))}
                   draggable
                   onDragStart={(event) => {
                     event.dataTransfer.setData("text/plain", asset.path);
