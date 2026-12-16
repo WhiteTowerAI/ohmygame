@@ -4,7 +4,7 @@ import { type ReactNode, useEffect, useRef, useState } from "react";
 import { fileUrl } from "../engine.ts";
 import { t } from "../i18n.ts";
 import { Box, Pause, Play, TriangleAlert } from "../icons.ts";
-import { Button, CategoryMark, Dialog, Select, Spinner } from "../ui/index.ts";
+import { Button, CategoryMark, Dialog, type DialogNav, Select, Spinner } from "../ui/index.ts";
 import { onceSeen } from "../seen.ts";
 import type { ModelScene } from "./model-scene.ts";
 
@@ -163,10 +163,10 @@ export function ModelView({ url, label, interactive = true, controls = true, aut
 }
 
 /** A model opened from the assets or the files: as big as the window allows, its first clip playing; `details` under it. */
-export function ModelDialog({ url, name, details, onClose }: { url: string; name: string; details?: ReactNode; onClose: () => void }) {
+export function ModelDialog({ url, name, details, nav, onClose }: { url: string; name: string; details?: ReactNode; nav?: DialogNav; onClose: () => void }) {
   return (
-    <Dialog open onClose={onClose} size="lg" title={name} className="model-dialog">
-      <ModelView url={url} label={name} autoPlay />
+    <Dialog open onClose={onClose} size="lg" title={name} nav={nav} className="model-dialog">
+      <ModelView key={url} url={url} label={name} autoPlay />
       {details}
     </Dialog>
   );

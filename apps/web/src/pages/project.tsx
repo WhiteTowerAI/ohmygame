@@ -17,6 +17,7 @@ import {
   ChevronDown,
   Circle,
   Copy,
+  Download,
   Globe2,
   MoreHorizontal,
   MousePointer2,
@@ -41,8 +42,9 @@ import { type ProjectNavChatContext, ProjectNavList } from "../project-list.tsx"
 import { CanvasModelsButton, useProjectMenu } from "./project-menu.tsx";
 import { useProjectPlugins } from "./project-plugins-dialog.tsx";
 import { useFileActions } from "./code-actions.tsx";
-import { Button, type Command, Dialog, DropdownMenu, Empty, IconButton, Input, Loading, Skeleton, Tooltip, useToast } from "../ui/index.ts";
+import { Button, CategoryMark, type Command, Dialog, type DialogNav, DropdownMenu, Empty, IconButton, Input, Loading, Skeleton, Tooltip, useToast } from "../ui/index.ts";
 import { useCopied } from "../clipboard.ts";
+import { download } from "../download.ts";
 import { ImageDialog } from "../image-viewer.tsx";
 import { useMediaTools } from "../media-tools.ts";
 import { openCommandMenu, useCommands } from "../command-menu.tsx";
@@ -1268,27 +1270,62 @@ function pickedElement(value: unknown): PickedElement | undefined {
   return { tag, ...(typeof text === "string" && text.trim() ? { text: text.replace(/\s+/g, " ").trim().slice(0, 120) } : {}), selector: selector.slice(0, 500), box: { x: x!, y: y!, width: width!, height: height! }, page: page.slice(0, 2000) };
 }
 
+/** One entry in a media viewer gallery (path + optional details rendered below the viewer footer). */
+export interface MediaItem {
+  path: string;
+  details?: ReactNode;
+}
+
+export type OpenFile = (path: string, details?: ReactNode, gallery?: readonly MediaItem[]) => void;
+
 /**
  * Opens a file: a picture, a sound, a model or a video in its viewer (a video where it can be trimmed, a picture where
- * it can be cropped), `details` under it; the rest in a tab of their own. `onMade`: the viewer saved new files.
+ * it can be cropped), `details` under it, and optional `gallery` for prev/next navigation; the rest in a tab of their
+ * own. `onMade`: the viewer saved new files.
  */
 export function useOpenFile(
   root: string,
   onMade?: () => void,
   options?: { onOpenCode?: (path: string) => void; editable?: boolean },
-): [(path: string, details?: ReactNode) => void, ReactNode] {
+): [OpenFile, ReactNode] {
   const onOpenCode = options?.onOpenCode;
   const editable = options?.editable ?? true;
-  const [shown, setShown] = useState<{ path: string; details?: ReactNode }>();
+  const [shown, setShown] = useState<{ items: MediaItem[]; index: number }>();
   const toast = useToast();
-  const openFile = useCallback(
-    (path: string, details?: ReactNode) => (viewable(path) || MEDIA[extensionOf(path)] ? setShown({ path, details }) : onOpenCode ? onOpenCode(path) : open(fileUrl(root, path), "_blank")),
+  const openFile = useCallback<OpenFile>(
+    (path, details, gallery) => {
+      if (!viewable(path) && !MEDIA[extensionOf(path)]) {
+        if (onOpenCode) onOpenCode(path);
+        else open(fileUrl(root, path), "_blank");
+        return;
+      }
+      if (gallery?.length) {
+        const items = gallery.filter((item) => viewable(item.path) || MEDIA[extensionOf(item.path)]);
+        const index = items.findIndex((item) => item.path === path);
+        if (index >= 0) {
+          setShown({ items, index });
+          return;
+        }
+      }
+      setShown({ items: [{ path, details }], index: 0 });
+    },
     [root, onOpenCode],
   );
   if (!shown) return [openFile, null];
-  const { path, details } = shown;
+  const current = shown.items[shown.index];
+  if (!current) return [openFile, null];
+  const { path, details } = current;
   const name = path.slice(path.lastIndexOf("/") + 1);
   const close = () => setShown(undefined);
+  const nav: DialogNav | undefined =
+    shown.items.length > 1
+      ? {
+          index: shown.index,
+          total: shown.items.length,
+          onPrev: shown.index > 0 ? () => setShown((prev) => (prev && prev.index > 0 ? { ...prev, index: prev.index - 1 } : prev)) : undefined,
+          onNext: shown.index < shown.items.length - 1 ? () => setShown((prev) => (prev && prev.index < prev.items.length - 1 ? { ...prev, index: prev.index + 1 } : prev)) : undefined,
+        }
+      : undefined;
   const made = (paths: string[]) => {
     close();
     onMade?.();
@@ -1296,28 +1333,73 @@ export function useOpenFile(
   };
   const kind = MEDIA[extensionOf(path)];
   const dialog = viewable(path) ? (
-    <ModelDialog url={fileUrl(root, path)} name={name} details={details} onClose={close} />
+    <ModelDialog url={fileUrl(root, path)} name={name} details={details} nav={nav} onClose={close} />
   ) : kind === "video" ? (
-    <VideoDialog root={root} path={path} details={details} onClose={close} onSaved={(saved) => made([saved])} />
+    <VideoDialog root={root} path={path} details={details} nav={nav} onClose={close} onSaved={(saved) => made([saved])} />
   ) : kind === "image" ? (
     editable ? (
-      <PictureDialog root={root} path={path} details={details} onClose={close} onSaved={made} />
+      <PictureDialog root={root} path={path} details={details} nav={nav} onClose={close} onSaved={made} />
     ) : (
-      <ImageDialog root={root} path={path} editable={false} details={details} onClose={close} onSaved={made} />
+      <ImageDialog root={root} path={path} editable={false} details={details} nav={nav} onClose={close} onSaved={made} />
     )
   ) : (
-    <Dialog open size="sm" title={name} onClose={close}>
-      <audio className="audio-dialog-player" src={fileUrl(root, path)} controls autoPlay />
-      {details}
-    </Dialog>
+    <AudioDialog root={root} path={path} details={details} nav={nav} onClose={close} />
   );
   return [openFile, dialog];
 }
 
 /** A project picture in the viewer, with the tools there are for pictures. */
-function PictureDialog(props: { root: string; path: string; details: ReactNode; onClose: () => void; onSaved: (paths: string[]) => void }) {
+function PictureDialog(props: { root: string; path: string; details: ReactNode; nav?: DialogNav; onClose: () => void; onSaved: (paths: string[]) => void }) {
   const tools = useMediaTools(props.root);
   return <ImageDialog {...props} tools={tools.filter((tool) => tool.media.includes("image"))} />;
+}
+
+/** Formats seconds as `m:ss` (or `h:mm:ss`) for audio viewer metadata. */
+function formatAudioDuration(seconds: number): string {
+  const total = Math.max(0, Math.round(seconds));
+  const hours = Math.floor(total / 3600);
+  const minutes = Math.floor((total % 3600) / 60);
+  const rest = total % 60;
+  return hours > 0 ? `${hours}:${String(minutes).padStart(2, "0")}:${String(rest).padStart(2, "0")}` : `${minutes}:${String(rest).padStart(2, "0")}`;
+}
+
+/** A project sound in the same lg viewer frame as pictures, videos and models: centered stage + footer with duration and download. */
+function AudioDialog({ root, path, details, nav, onClose }: { root: string; path: string; details?: ReactNode; nav?: DialogNav; onClose: () => void }) {
+  const url = fileUrl(root, path);
+  const name = path.slice(path.lastIndexOf("/") + 1);
+  const ext = extensionOf(path).toUpperCase();
+  const [duration, setDuration] = useState<number>();
+  useEffect(() => setDuration(undefined), [url]);
+  const meta = [ext, duration !== undefined && Number.isFinite(duration) ? formatAudioDuration(duration) : undefined].filter(Boolean).join(" · ");
+  return (
+    <Dialog open size="lg" title={name} nav={nav} onClose={onClose} className="image-viewer-dialog audio-viewer-dialog">
+      <div className="image-viewer">
+        <div className="audio-viewer-stage">
+          <span className="audio-viewer-mark" aria-hidden="true">
+            <CategoryMark category="audio" size={28} />
+          </span>
+          <audio
+            key={url}
+            className="audio-dialog-player"
+            src={url}
+            controls
+            autoPlay
+            onLoadedMetadata={(event) => {
+              const value = event.currentTarget.duration;
+              if (Number.isFinite(value) && value >= 0) setDuration(value);
+            }}
+          />
+        </div>
+        <div className="image-viewer-footer">
+          <span className="image-viewer-size">{meta}</span>
+          <IconButton label={t("imageViewer.download")} onClick={() => download(url, name)}>
+            <Download size="md" />
+          </IconButton>
+        </div>
+        {details}
+      </div>
+    </Dialog>
+  );
 }
 
 /** Local network QR code and copyable address for playing the current preview on a paired phone. */

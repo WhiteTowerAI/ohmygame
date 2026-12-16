@@ -21,6 +21,7 @@ import { lastModel, pickerModels, useAgentModels, validSpeed, type PickerModel }
 import { Event, Thread, Question, Questions } from "./chat-thread.tsx";
 import { useTextPick } from "./text-pick.tsx";
 import { type Picks, type Asks, Composer } from "./chat-composer.tsx";
+import type { OpenFile } from "./project.tsx";
 
 interface Agent {
   name: string;
@@ -700,7 +701,7 @@ export function ChatActions({ state }: { state: ChatState }) {
 }
 
 /** The chat panel, as OhMyGame's agent pane: the timeline, then a question waiting for an answer, then the composer. */
-export function ChatPane({ state, input, onOpenFile }: { state: ChatState; input: ReactNode; onOpenFile?: (file: string) => void }) {
+export function ChatPane({ state, input, onOpenFile }: { state: ChatState; input: ReactNode; onOpenFile?: OpenFile }) {
   const { chats, agents, items, failed } = state;
   const paneRef = useRef<HTMLElement>(null);
   const body = useRef<HTMLDivElement>(null);

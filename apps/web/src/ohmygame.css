@@ -7535,51 +7535,12 @@ summary.work-summary:hover {
   background-size: 12px 12px;
   background-position: 0 0, 0 6px, 6px -6px, -6px 0;
 }
-.tool-artifact-tile-audio {
-  width: auto;
-  min-width: 148px;
-  max-width: 220px;
-  height: 44px;
-  padding: 0 10px 0 6px;
-}
-.tool-artifact-audio {
-  display: flex;
-  width: 100%;
-  align-items: center;
-  gap: 8px;
-  min-width: 0;
-}
-.tool-artifact-play {
-  display: inline-grid;
-  flex: none;
-  width: 28px;
-  height: 28px;
-  place-items: center;
-  padding: 0;
-  border: 0;
-  border-radius: var(--radius-pill);
-  background: var(--color-hover);
-  color: var(--color-text);
-  cursor: pointer;
-}
-.tool-artifact-play:hover {
-  background: var(--color-selected);
-}
-.tool-artifact-audio-name {
-  min-width: 0;
-  padding: 0;
-  border: 0;
-  background: none;
-  color: var(--color-text-secondary);
-  font: inherit;
-  font-size: var(--text-xs);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  cursor: pointer;
-}
-.tool-artifact-audio-name:hover {
-  color: var(--color-text);
+.tool-artifact-play.ui-icon-button {
+  position: absolute;
+  top: 6px;
+  left: 6px;
+  width: 24px;
+  height: 24px;
 }
 .tool-artifact-badge {
   position: absolute;
@@ -7604,6 +7565,11 @@ summary.work-summary:hover {
 /* A picture is the result itself, so all of it shows. */
 .tool-artifact-tile img {
   object-fit: contain;
+}
+.tool-artifact-tile img.is-pixelated {
+  box-sizing: border-box;
+  padding: 4px;
+  image-rendering: pixelated;
 }
 .tool-artifact-open {
   display: grid;
