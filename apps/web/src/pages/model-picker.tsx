@@ -22,6 +22,8 @@ export interface PickerModel {
   agent: string;
   id: string;
   title: string;
+  /** Where an agent that serves several providers' models gets it (OpenCode's provider), shown beside its title. */
+  source?: string;
   /** Its group: the agent's name, or for Pi the company in its id. */
   group: string;
   groupName: string;
@@ -57,10 +59,13 @@ export function pickerModels(agent: { name: string; title: string }, models: rea
   return models.map((model) => {
     const slash = model.id.indexOf("/");
     const company = agent.name === "pi" && slash > 0 ? model.id.slice(0, slash) : undefined;
+    // OpenCode titles a namespaced model `<provider> / <name>`: the name, and the provider beside it.
+    const split = !company && slash > 0 ? model.title.indexOf(" / ") : -1;
     return {
       agent: agent.name,
       id: model.id,
-      title: model.title,
+      title: split > 0 ? model.title.slice(split + 3) : model.title,
+      ...(split > 0 ? { source: model.title.slice(0, split) } : {}),
       group: company ?? agent.name,
       groupName: company ? (COMPANIES[company] ?? COMPANIES[vendorOf(company)] ?? company) : agent.title,
       ...(model.efforts ? { efforts: model.efforts } : {}),
@@ -262,7 +267,7 @@ const same = (a: { agent: string; id: string }, b: { agent: string; id: string }
 function filterModels(models: PickerModel[], query: string): PickerModel[] {
   const words = query.trim().toLowerCase().split(/\s+/).filter(Boolean);
   return models.filter((model) => {
-    const text = `${model.title} ${model.id} ${model.groupName}`.toLowerCase();
+    const text = `${model.title} ${model.source ?? ""} ${model.id} ${model.groupName}`.toLowerCase();
     return words.every((word) => text.includes(word));
   });
 }
@@ -354,6 +359,11 @@ export function ModelPicker({
   const listed = groups.flatMap((group) => group.models);
   const tabs = open && listing ? grouped(all) : [];
   const rowCount = listing ? listed.length : canSelect ? recentRows.length + 1 : 0;
+  // The gear manages where the models shown come from: the browsed tab's agent, else the current model's. Pi's come
+  // from providers; another agent's, from its own settings.
+  const managed = (listing && !query.trim() && groupFilter ? all.find((model) => model.group === groupFilter) : undefined) ?? value;
+  const manageAgent = managed && managed.agent !== "pi" ? managed : undefined;
+  const manageLabel = manageAgent ? t("settings.agentManage", { name: manageAgent.groupName }) : t("modelSelector.manage");
   const rowId = (index: number) => `${menuId}-row-${index}`;
   const unavailable = status === "loading" ? t("modelSelector.loading") : status === "error" ? t("modelSelector.error") : t("modelSelector.none");
 
@@ -509,7 +519,7 @@ export function ModelPicker({
 
   useEffect(() => setOpen(false), [disabled]);
 
-  const settings = (section: "agents" | "providers") => {
+  const settings = (section: string) => {
     close();
     navigate(`/settings/${section}`);
   };
@@ -570,7 +580,7 @@ export function ModelPicker({
         onClick={toggle}
       >
         {value ? <ProviderMark provider={value.group} model={value.id} name={value.groupName} /> : null}
-        <span className="model-selector-name" title={value?.title}>{value?.title ?? unavailable}</span>
+        <span className="model-selector-name" title={value?.source ? `${value.title} · ${value.source}` : value?.title}>{value?.title ?? unavailable}</span>
         {levelText ? <span className="model-selector-reasoning-value">{levelText}</span> : null}
         {activeSpeed ? <BoltBold className={`model-selector-fast${isUltraSpeed(activeSpeed.id) ? " is-ultra" : ""}`} aria-hidden="true" size="sm" /> : null}
         <ChevronDown className="model-selector-caret" aria-hidden="true" size="sm" />
@@ -618,7 +628,7 @@ export function ModelPicker({
                     }}
                     onKeyDown={onSearchKeyDown}
                   />
-                  <button className="model-picker-icon" type="button" aria-label={t("modelSelector.manage")} title={t("modelSelector.manage")} onClick={() => settings(value?.agent === "pi" || !value ? "providers" : "agents")}>
+                  <button className="model-picker-icon" type="button" aria-label={manageLabel} title={manageLabel} onClick={() => settings(manageAgent ? `agents/${encodeURIComponent(manageAgent.agent)}` : "providers")}>
                     <Settings aria-hidden="true" size="sm" />
                   </button>
                 </div>
@@ -655,14 +665,15 @@ export function ModelPicker({
                           {group.models.map((model) => {
                             index += 1;
                             const selected = same(model, value);
-                            // Names an agent gives more than one of (its aliases set to one model) say which.
-                            const repeated = group.models.some((other) => other !== model && other.title === model.title);
+                            // Names an agent gives more than one of from one source (its aliases set to one model) say which.
+                            const repeated = group.models.some((other) => other !== model && other.title === model.title && other.source === model.source);
+                            const detail = repeated ? model.id : model.source;
                             return row(
                               index,
                               <>
                                 {AGGREGATOR_PROVIDERS.has(group.group) ? <ProviderMark provider={group.group} model={model.id} name={group.groupName} /> : null}
                                 <span className="model-picker-item-name">{model.title}</span>
-                                {repeated ? <span className="model-picker-item-source">{model.id}</span> : null}
+                                {detail ? <span className="model-picker-item-source">{detail}</span> : null}
                                 {selected ? <Check className="model-picker-check" aria-hidden="true" size="sm" /> : null}
                               </>,
                               { title: model.id, selected },
@@ -720,13 +731,13 @@ export function ModelPicker({
                     <div className="model-picker-list" ref={list} id={`${menuId}-rows`} role="listbox" aria-label={t("models.title")}>
                       {recentRows.length ? <div className="model-picker-heading">{t("modelSelector.recent")}</div> : null}
                       {recentRows.map((recent, index) => {
-                        const showSource = multiGroup && modelIconProvider(recent.model.group, recent.model.id) !== recent.model.group;
+                        const source = recent.model.source ?? (multiGroup && modelIconProvider(recent.model.group, recent.model.id) !== recent.model.group ? recent.model.groupName : undefined);
                         return row(
                           index,
                           <>
                             <ProviderMark provider={recent.model.group} model={recent.model.id} name={recent.model.groupName} />
                             <span className="model-picker-item-name">{recent.model.title}</span>
-                            {showSource ? <span className="model-picker-item-source">{recent.model.groupName}</span> : null}
+                            {source ? <span className="model-picker-item-source">{source}</span> : null}
                             {recent.speedTier ? <BoltBold className={`model-selector-fast${isUltraSpeed(recent.speedTier.id) ? " is-ultra" : ""}`} size="xs" aria-label={speedLabel(recent.speedTier)} /> : null}
                             {recent.effort ? <span className="model-picker-item-level">{effortLabel(recent.effort)}</span> : null}
                           </>,
