@@ -15,6 +15,15 @@ import { DropdownMenu, Empty, IconButton, useConfirm, useToast } from "../ui/ind
 type State = Omit<BrowserChangedEvent, "project">;
 type Input = { type: string } & Record<string, unknown>;
 
+/** `a` and then `b`, as one array. */
+const joined = (a: Uint8Array<ArrayBuffer>, b: Uint8Array<ArrayBuffer>): Uint8Array<ArrayBuffer> => {
+  if (!a.length) return b;
+  const both = new Uint8Array(a.length + b.length);
+  both.set(a);
+  both.set(b, a.length);
+  return both;
+};
+
 /** Keys the page gets as presses; other single characters arrive as text through the hidden field. */
 const PRESSED = new Set(["Enter", "Backspace", "Delete", "Tab", "Escape", "ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", "Home", "End", "PageUp", "PageDown"]);
 
@@ -25,7 +34,6 @@ export function BrowserPanel({ root, client }: { root: string; client: EngineCli
   const [opening, setOpening] = useState(false);
   const [size, setSize] = useState<{ width: number; height: number }>();
   const [streamKey, setStreamKey] = useState(0);
-  const retryTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const view = useRef<HTMLDivElement>(null);
   const frame = useRef<HTMLImageElement>(null);
   const typing = useRef<HTMLTextAreaElement>(null);
@@ -53,34 +61,59 @@ export function BrowserPanel({ root, client }: { root: string; client: EngineCli
     });
     const stopResync = onResync(() => {
       loadState();
-      clearTimeout(retryTimer.current);
-      retryTimer.current = undefined;
       setStreamKey((count) => count + 1);
     });
     return () => {
       alive = false;
-      clearTimeout(retryTimer.current);
-      retryTimer.current = undefined;
       stop();
       stopResync();
     };
   }, [client, root]);
+  const streaming = Boolean(state.open && size);
+  // Frames come through fetch rather than as the <img>'s own src: WebKit keeps an <img>'s stream open after it gets a
+  // new src or goes, and six held at once leave the page no connection for anything else. Aborting closes it.
   useEffect(() => {
-    if (state.open) return;
-    clearTimeout(retryTimer.current);
-    retryTimer.current = undefined;
-  }, [state.open]);
-  const scheduleReconnect = () => {
-    if (!state.open || retryTimer.current !== undefined) return;
-    retryTimer.current = setTimeout(() => {
-      retryTimer.current = undefined;
-      setStreamKey((count) => count + 1);
-    }, 1000);
-  };
-  const clearReconnect = () => {
-    clearTimeout(retryTimer.current);
-    retryTimer.current = undefined;
-  };
+    const image = frame.current;
+    if (!streaming || !image) return;
+    const stop = new AbortController();
+    let shown: string | undefined;
+    let retry: ReturnType<typeof setTimeout> | undefined;
+    const show = (jpeg: Uint8Array<ArrayBuffer>) => {
+      const previous = shown;
+      shown = URL.createObjectURL(new Blob([jpeg], { type: "image/jpeg" }));
+      image.src = shown;
+      if (previous) URL.revokeObjectURL(previous);
+    };
+    void (async () => {
+      try {
+        const response = await fetch(`/v1/browser-frames?${new URLSearchParams({ project: root })}`, { signal: stop.signal });
+        const reader = response.ok ? response.body?.getReader() : undefined;
+        let buffered: Uint8Array<ArrayBuffer> = new Uint8Array(0);
+        while (reader) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          buffered = joined(buffered, value);
+          // Each frame comes after its length; only the latest whole one is worth showing.
+          let latest: Uint8Array<ArrayBuffer> | undefined;
+          while (buffered.length >= 4) {
+            const length = new DataView(buffered.buffer, buffered.byteOffset, 4).getUint32(0);
+            if (buffered.length < 4 + length) break;
+            latest = buffered.subarray(4, 4 + length);
+            buffered = buffered.subarray(4 + length);
+          }
+          if (latest) show(latest);
+        }
+      } catch {
+        // Aborted, or the engine went: the latter tries again below.
+      }
+      if (!stop.signal.aborted) retry = setTimeout(() => setStreamKey((count) => count + 1), 1000);
+    })();
+    return () => {
+      stop.abort();
+      clearTimeout(retry);
+      if (shown) URL.revokeObjectURL(shown);
+    };
+  }, [streaming, root, streamKey]);
   const url = state.url && state.url !== "about:blank" ? state.url : undefined;
   useEffect(() => {
     if (!editing) setAddress(url ?? "");
@@ -298,11 +331,8 @@ export function BrowserPanel({ root, client }: { root: string; client: EngineCli
             <img
               ref={frame}
               className="browser-frame"
-              src={`/v1/browser-frames?${new URLSearchParams({ project: root, s: String(streamKey) })}`}
               alt={state.title ?? ""}
               draggable={false}
-              onLoad={clearReconnect}
-              onError={scheduleReconnect}
             />
             <textarea ref={typing} className="browser-typing" aria-label={t("browser.typeInPage")} onKeyDown={onKeyDown} onInput={(event) => !(event.nativeEvent as InputEvent).isComposing && onTyped()} onCompositionEnd={onTyped} />
           </>
