@@ -8,7 +8,7 @@ import { type ChatCommand, type ChatLaterEvent, type ChatModel, type ChatPermiss
 import { type Static, Type } from "typebox";
 import { defineEntry } from "../core/entry.ts";
 import { EngineError } from "../core/errors.ts";
-import { refreshUserPath } from "../core/process.ts";
+import { refreshUserPath, userPathRead } from "../core/process.ts";
 import type { EngineModule } from "../core/module.ts";
 import { projectRoot } from "../project/module.ts";
 import { insideProjectFile } from "../project/edit.ts";
@@ -449,7 +449,7 @@ export function chatModule(options: ChatOptions): EngineModule {
         experimental: true,
         input: Type.Object({ archived: Type.Optional(Type.Boolean({ description: "List the archived chats instead" })), panel: panelInput }),
         async run(input, call) {
-          await refreshUserPath();
+          await userPathRead();
           const list = chats.list(await project(call.cwd), input.archived ?? false, input.panel);
           const text = list.length
             ? list.map((chat) => `${chat.id}  ${chat.agent.padEnd(8)}  ${chat.status.padEnd(7)}  ${localTime(chat.updatedAt)}  ${chat.title || "(no messages)"}`).join("\n")
@@ -480,7 +480,7 @@ export function chatModule(options: ChatOptions): EngineModule {
         scope: "global",
         input: Type.Object({}),
         async run() {
-          await refreshUserPath();
+          await userPathRead();
           const hidden = chats.hidden;
           const programs = agentPrograms(context.home);
           const found = await Promise.all(

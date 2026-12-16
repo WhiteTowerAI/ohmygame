@@ -294,7 +294,9 @@ export class Chats {
 
   /** An agent's program changed: drop its cached auth, models, limits and commands, and restart its processes. */
   programChanged(agent: string): void {
+    this.#installed.delete(agent);
     this.#auth.delete(agent);
+    this.#asking.delete(agent);
     this.#models.delete(agent);
     this.#limits.delete(agent);
     this.#limitsAt.delete(agent);
@@ -332,30 +334,56 @@ export class Chats {
     return this.#context.config.get("chat.claude.identifyAsOhMyGame").value !== "off";
   }
 
-  /** Whether an agent's program is on this computer now. */
-  installed(agent: string): boolean {
-    return this.#drivers[agent]?.installed?.() ?? true;
+  readonly #installed = new Map<string, { at: number; path: string | undefined; value: boolean }>();
+
+  /**
+   * Whether an agent's program is on this computer now. Looked for once in two seconds while the PATH stays the same:
+   * one list asks it of every agent several times, and on Windows each look tries every PATH folder and extension.
+   * `again`: look now, for what acts on the answer (it may have been installed a moment ago).
+   */
+  installed(agent: string, again = false): boolean {
+    const known = this.#installed.get(agent);
+    const pathNow = inheritedPath();
+    if (!again && known && known.path === pathNow && Date.now() - known.at < 2_000) return known.value;
+    const value = this.#drivers[agent]?.installed?.() ?? true;
+    this.#installed.set(agent, { at: Date.now(), path: pathNow, value });
+    return value;
   }
 
   readonly #auth = new Map<string, { at: number; value: import("./driver.ts").AgentAuth | undefined }>();
+  readonly #asking = new Map<string, Promise<import("./driver.ts").AgentAuth | undefined>>();
 
   /**
    * Whether an agent's program is signed in (and its account/method), as it says (`AgentDriver.auth`), asked at most
-   * once a minute; undefined when it isn't installed, can't tell, or has no sign-in of its own (Pi).
+   * once a minute and once at a time; undefined when it isn't installed, can't tell, or has no sign-in of its own (Pi).
+   * Signed in a minute ago is said at once while it is asked again: asking starts the program, seconds on Windows.
    */
   async auth(agent: string): Promise<import("./driver.ts").AgentAuth | undefined> {
     const driver = this.#drivers[agent];
     if (!driver?.auth) return undefined;
     if (!this.installed(agent)) {
       await refreshUserPath();
-      if (!this.installed(agent)) return undefined;
+      if (!this.installed(agent, true)) return undefined;
     }
     const known = this.#auth.get(agent);
-    // Signed out is asked again sooner: the person may be signing in in a terminal now.
+    // Signed out is asked again sooner, and waited for: the person may be signing in in a terminal now.
     if (known && Date.now() - known.at < (known.value?.signedIn === false ? 5_000 : 60_000)) return known.value;
-    const value = await driver.auth().catch(() => undefined);
-    this.#auth.set(agent, { at: Date.now(), value });
-    return value;
+    let asking = this.#asking.get(agent);
+    if (!asking) {
+      const started = Date.now();
+      asking = driver
+        .auth()
+        .catch(() => undefined)
+        .then((value) => {
+          // Not over what a turn said meanwhile (signed out) or a program change (which drops this ask).
+          const now = this.#auth.get(agent);
+          if (this.#asking.get(agent) === asking && (now === known || (now && now.at < started))) this.#auth.set(agent, { at: Date.now(), value });
+          return value;
+        })
+        .finally(() => this.#asking.get(agent) === asking && this.#asking.delete(agent));
+      this.#asking.set(agent, asking);
+    }
+    return known?.value?.signedIn ? known.value : asking;
   }
 
   /** Whether the agent said it is signed out the last time it was asked. */
@@ -693,7 +721,7 @@ export class Chats {
   #driver(agent: string | undefined): AgentDriver {
     if (!agent || !this.#drivers[agent])
       throw new EngineError("invalid_input", this.agents.length ? `No agent ${agent}; choose ${this.agents.join(" or ")}.` : "No coding agent can be used for chats yet.");
-    if (!this.installed(agent)) throw this.#notInstalled(agent);
+    if (!this.installed(agent, true)) throw this.#notInstalled(agent);
     return this.#drivers[agent];
   }
 
@@ -1254,7 +1282,7 @@ export class Chats {
    */
   async #switchAgent(chat: Chat, to: string): Promise<ChatItem> {
     if (!this.#drivers[to]) throw new EngineError("invalid_input", `There is no agent ${to}; \`omg chat agents\` lists them.`, { next: "omg chat agents" });
-    if (!this.installed(to)) throw this.#notInstalled(to);
+    if (!this.installed(to, true)) throw this.#notInstalled(to);
     await this.#closeAgent(chat);
     const from = chat.meta.agent;
     const items = [...chat.items.values()];
@@ -1564,7 +1592,7 @@ export class Chats {
     if (chat.agent) return chat.agent;
     const driver = this.#drivers[chat.meta.agent];
     if (!driver) throw new EngineError("unavailable", `This chat's agent, ${chat.meta.agent}, can't be used here.`);
-    if (!this.installed(chat.meta.agent)) throw this.#notInstalled(chat.meta.agent);
+    if (!this.installed(chat.meta.agent, true)) throw this.#notInstalled(chat.meta.agent);
     const ids = new Map<string, string>();
     const handle = { session: undefined as unknown as DriverSession, ids };
     // Reports from a process that has since been replaced are dropped. Drivers may report while starting.

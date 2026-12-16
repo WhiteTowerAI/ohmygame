@@ -310,6 +310,16 @@ export function refreshUserPath(options?: { force?: boolean }): Promise<void> | 
   return userPathRefresh;
 }
 
+/**
+ * For a list (chats, agents, plugins): waits for the user's PATH only until it has been read once. Later refreshes run
+ * in the background, as a lookup's do (`onPath`), so a list never waits for one: on Windows it starts PowerShell,
+ * seconds before it answers (#1810). Something not found still waits for a fresh one (`refreshUserPath`).
+ */
+export function userPathRead(): Promise<void> | undefined {
+  const refreshing = refreshUserPath();
+  return userPathReadAt === -Infinity ? refreshing : undefined;
+}
+
 /** The inherited PATH merged with discovered user PATH entries (Windows registry or POSIX login shell). */
 export function inheritedPath(): string | undefined {
   return mergePath(envValue(process.env, "PATH"), cachedUserPath);
