@@ -181,7 +181,7 @@ describe("play", () => {
     expect(data.errors).toEqual(["player 2: boom"]);
     expect(data.rooms).toBe(`all 2 players in ${one!.multiplayer.roomId} at 1 (playing)`);
     expect(data.screenshots.map((file) => path.basename(file))).toEqual(["1-p1.png", "2-p2.png"]);
-    expect(result.text).toContain(`Played "Pair" as 2 players with 4 steps; 2 screenshots.`);
+    expect(result.text).toContain(`Played "Pair" as 2 players with 4 steps; 2 screenshots, 1 page error.`);
     expect(result.text).toContain("Player 2's state: ");
     // Without the code, player 2 stays in a room of its own.
     expect((await client().run("play", { players: 2, settle: 100 })).text).toMatch(/Rooms: not the same: player 1 in R\w+ at 1 \(playing, 0 seated\); player 2 in R\w+/);
