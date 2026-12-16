@@ -338,11 +338,12 @@ export class Chats {
   /**
    * Whether an agent's program is on this computer now. Looked for once in two seconds while the PATH stays the same:
    * one list asks it of every agent several times, and on Windows each look tries every PATH folder and extension.
+   * `again`: look now, for what acts on the answer (it may have been installed a moment ago).
    */
-  installed(agent: string): boolean {
+  installed(agent: string, again = false): boolean {
     const known = this.#installed.get(agent);
     const pathNow = inheritedPath();
-    if (known && known.path === pathNow && Date.now() - known.at < 2_000) return known.value;
+    if (!again && known && known.path === pathNow && Date.now() - known.at < 2_000) return known.value;
     const value = this.#drivers[agent]?.installed?.() ?? true;
     this.#installed.set(agent, { at: Date.now(), path: pathNow, value });
     return value;
@@ -361,7 +362,7 @@ export class Chats {
     if (!driver?.auth) return undefined;
     if (!this.installed(agent)) {
       await refreshUserPath();
-      if (!this.installed(agent)) return undefined;
+      if (!this.installed(agent, true)) return undefined;
     }
     const known = this.#auth.get(agent);
     // Signed out is asked again sooner, and waited for: the person may be signing in in a terminal now.
@@ -719,7 +720,7 @@ export class Chats {
   #driver(agent: string | undefined): AgentDriver {
     if (!agent || !this.#drivers[agent])
       throw new EngineError("invalid_input", this.agents.length ? `No agent ${agent}; choose ${this.agents.join(" or ")}.` : "No coding agent can be used for chats yet.");
-    if (!this.installed(agent)) throw this.#notInstalled(agent);
+    if (!this.installed(agent, true)) throw this.#notInstalled(agent);
     return this.#drivers[agent];
   }
 
@@ -1280,7 +1281,7 @@ export class Chats {
    */
   async #switchAgent(chat: Chat, to: string): Promise<ChatItem> {
     if (!this.#drivers[to]) throw new EngineError("invalid_input", `There is no agent ${to}; \`omg chat agents\` lists them.`, { next: "omg chat agents" });
-    if (!this.installed(to)) throw this.#notInstalled(to);
+    if (!this.installed(to, true)) throw this.#notInstalled(to);
     await this.#closeAgent(chat);
     const from = chat.meta.agent;
     const items = [...chat.items.values()];
@@ -1590,7 +1591,7 @@ export class Chats {
     if (chat.agent) return chat.agent;
     const driver = this.#drivers[chat.meta.agent];
     if (!driver) throw new EngineError("unavailable", `This chat's agent, ${chat.meta.agent}, can't be used here.`);
-    if (!this.installed(chat.meta.agent)) throw this.#notInstalled(chat.meta.agent);
+    if (!this.installed(chat.meta.agent, true)) throw this.#notInstalled(chat.meta.agent);
     const ids = new Map<string, string>();
     const handle = { session: undefined as unknown as DriverSession, ids };
     // Reports from a process that has since been replaced are dropped. Drivers may report while starting.
