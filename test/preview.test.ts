@@ -189,7 +189,7 @@ describe("play", () => {
     expect(data.errors).toEqual(["player 2: boom"]);
     expect(data.rooms).toBe(`all 2 players in ${one!.multiplayer.roomId} at 1 (playing)`);
     expect(data.screenshots.map((file) => path.basename(file))).toEqual(["1-p1.png", "2-p2.png"]);
-    expect(result.text).toContain(`Played "Pair" as 2 players with 4 steps; 2 screenshots.`);
+    expect(result.text).toContain(`Played "Pair" as 2 players with 4 steps; 2 screenshots, 1 page error.`);
     expect(result.text).toContain("Player 2's state: ");
     // Without the code, player 2 stays in a room of its own.
     expect((await client().run("play", { players: 2, settle: 100 })).text).toMatch(/Rooms: not the same: player 1 in R\w+ at 1 \(playing, 0 seated\); player 2 in R\w+/);
@@ -203,16 +203,20 @@ describe("play", () => {
     await expect(client().run("play", { engine: "webkit", record: true })).rejects.toMatchObject({ body: { code: "invalid_input", message: expect.stringContaining("--record uses Chromium") } });
     await expect(client().run("play", { step: ["jump 3"] })).rejects.toMatchObject({ body: { code: "invalid_input", message: expect.stringContaining("unknown step jump") } });
     await expect(client().run("play", { step: ["hold Space"] })).rejects.toMatchObject({ body: { code: "invalid_input" } });
-    await expect(client().run("play", { step: ["wait 40000", "wait 30000"] })).rejects.toMatchObject({ body: { message: expect.stringContaining("60 seconds") } });
+    // The total, not the step that crossed it: a 1 ms hold after a long wait isn't the problem.
+    await expect(client().run("play", { step: ["wait 59999", "hold left 1", "hold right 1"] })).rejects.toMatchObject({ body: { message: expect.stringContaining("The steps wait and hold 60.001 seconds in all; a playtest gets 60.") } });
   });
 
   test("a step that can't be done stops the steps but keeps the report", async () => {
     writeFileSync(path.join(game, "index.html"), "<title>Menu</title><button disabled>Start</button>");
     const result = await client().run("play", { step: ["shot", "click text=Start", "press Space"], settle: 0 });
+    expect(result.text).toMatch(/^Played "Menu" but stopped at step 2 of 3; 2 screenshots\.\n/);
     expect(result.text).toContain("Stopped at step 2 of 3: could not click text=Start: it is disabled.");
     expect(result.text).not.toContain("No errors.");
     expect((result.data as { screenshots: string[] }).screenshots).toHaveLength(2);
+    writeFileSync(path.join(game, "index.html"), `<title>Broken</title><script>throw new Error("play-probe")</script>`);
     const missing = await client().run("play", { step: ["click #nothing"], settle: 0 });
+    expect(missing.text).toMatch(/^Played "Broken" but stopped at step 1 of 1; 1 screenshot, 1 page error\./);
     expect(missing.text).toContain("could not click #nothing: nothing matches it");
     // `wait <selector>` waits for what comes later, instead of a guessed pause.
     writeFileSync(path.join(game, "index.html"), `<title>Later</title><button onclick="setTimeout(() => document.body.insertAdjacentHTML('beforeend', '<p id=done>ok</p>'), 400)">Go</button>`);

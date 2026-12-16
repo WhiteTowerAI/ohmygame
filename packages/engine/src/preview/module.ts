@@ -400,7 +400,8 @@ export function previewModule(): EngineModule {
             progress: (message) => context.progress(message),
           });
           const text = [
-            `Played ${report.title ? `"${report.title}"` : preview.url}${report.engine === "webkit" ? " in WebKit" : ""}${input.players > 1 ? ` as ${input.players} players` : ""} with ${steps.length} step${steps.length === 1 ? "" : "s"}; ${report.screenshots.length} screenshot${report.screenshots.length === 1 ? "" : "s"}.`,
+            // The first line says whether it got through, and with page errors: a chat shows it as the step's result.
+            `Played ${report.title ? `"${report.title}"` : preview.url}${report.engine === "webkit" ? " in WebKit" : ""}${input.players > 1 ? ` as ${input.players} players` : ""} ${report.stoppedAt ? `but stopped at ${/^step \d+ of \d+/.exec(report.stoppedAt)?.[0]}` : `with ${steps.length} step${steps.length === 1 ? "" : "s"}`}; ${report.screenshots.length} screenshot${report.screenshots.length === 1 ? "" : "s"}${report.errors.length ? `, ${report.errors.length} page error${report.errors.length === 1 ? "" : "s"}` : ""}.`,
             ...describeReport(report),
           ].join("\n");
           return { text, data: { url: preview.url, ...report }, files: [...report.screenshots, ...(report.video ? [report.video] : [])] };

@@ -59,7 +59,9 @@ look at the screenshots it lists (read them as images).
     omg play --step "press Enter" --step "hold Space+ArrowLeft 1500" --step shot --step "hold right 800"
 
 Steps run in order: `wait <ms>` or `wait <selector>`, `press <key>`, `hold <keys> <ms>`,
-`click <x> <y>` or `click <selector>`, `type <text>`, `shot`. A screenshot is
+`click <x> <y>` or `click <selector>`, `type <text>`, `shot`. Timed waits and
+holds get 60 seconds in all; `wait <selector>` waits up to 10 seconds for it
+to show. A screenshot is
 always taken at the end. Click buttons by their text (`click text=Start`)
 rather than guessing coordinates. A step that can't be done stops the rest
 and the report says why; the last screenshot shows where it stopped. A heavy
