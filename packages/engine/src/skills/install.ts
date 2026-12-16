@@ -4,17 +4,16 @@
 // the repository as it is, or the folder an address names. A Skill goes to the engine's `skills/` (every project) or
 // a project's `.agents/skills/`, as the folder its name says. `skills.json` keeps where each came from.
 import { createHash, randomBytes } from "node:crypto";
-import { cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
-import os from "node:os";
+import { cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { EngineError } from "../core/errors.ts";
 import { extractTarGz } from "../core/process.ts";
 import { netFetch } from "../core/network.ts";
-import { readStored, refuseUnreadable, type Stored, writeStored } from "../core/stored.ts";
+import { readStored, refuseUnreadable, replaceWith, type Stored, writeStored } from "../core/stored.ts";
 import { unzip } from "../core/zip.ts";
 import { globalSkills, PROJECT_SKILLS, readSkill, SKILL_NAME, SKILL_NAME_MAX } from "./library.ts";
 import { downloadSkill, MAX_SKILL_BYTES, type MarketIndex, type MarketSkill, withLinks } from "./market.ts";
-import { relativePath } from "../core/relative.ts";
+import { expandTilde, isInsidePath, isWithinPath, relativePath } from "../core/relative.ts";
 
 const MAX_FILES = 5_000;
 const SCRIPT_FILE = /\.(sh|py|js|mjs|cjs|ts|rb|ps1|bat)$/i;
@@ -119,7 +118,7 @@ function checkFolder(folder: string, name: string, boundary?: string): boolean {
   if (lstatSync(folder).isSymbolicLink()) throw new EngineError("invalid_input", `${name} is a link; Skills can't have links`);
   const realRoot = realpathSync(folder);
   const realBoundary = boundary ? realpathSync(boundary) : realRoot;
-  if (realRoot !== realBoundary && !realRoot.startsWith(`${realBoundary}${path.sep}`))
+  if (!isWithinPath(realBoundary, realRoot))
     throw new EngineError("invalid_input", `${name} escapes its source folder`);
   const walk = (dir: string) => {
     for (const entry of readdirSync(dir)) {
@@ -128,7 +127,7 @@ function checkFolder(folder: string, name: string, boundary?: string): boolean {
       if (info.isSymbolicLink() || (!info.isFile() && !info.isDirectory()))
         throw new EngineError("invalid_input", `${name} has a link (${relativePath(folder, full)}); Skills can't have links`);
       const realFull = realpathSync(full);
-      if (!realFull.startsWith(`${realRoot}${path.sep}`)) throw new EngineError("invalid_input", `${name} has a path outside its folder`);
+      if (!isInsidePath(realRoot, realFull)) throw new EngineError("invalid_input", `${name} has a path outside its folder`);
       if (info.isDirectory()) walk(full);
       else {
         files++;
@@ -190,7 +189,7 @@ async function fromGitHub(owner: string, repo: string, ref: string | undefined, 
     root = path.join(root, sub);
     if (!existsSync(root)) throw new EngineError("not_found", `${owner}/${repo} has no ${sub}`);
     const realTarget = realpathSync(root);
-    if (realTarget !== realOut && !realTarget.startsWith(`${realOut}${path.sep}`))
+    if (!isWithinPath(realOut, realTarget))
       throw new EngineError("not_found", `${owner}/${repo} has no ${sub}`);
     root = realTarget;
   }
@@ -214,17 +213,17 @@ export async function stageSource(home: string, source: string, cwd: string | un
   const dir = stagingDir(home);
   const done = () => rmSync(dir, { recursive: true, force: true });
   try {
-    const local = path.resolve(cwd ?? process.cwd(), source.replace(/^~(?=$|\/)/, os.homedir()));
+    const local = path.resolve(cwd ?? process.cwd(), expandTilde(source));
     const github = /^https:\/\/github\.com\/([\w.-]+)\/([\w.-]+?)(?:\.git)?(?:\/(?:tree|blob)\/([^/]+)(?:\/(.*?))?)?\/?$/.exec(source) ?? /^github:([\w.-]+)\/([\w.-]+)(?:@([^/]+))?(?:\/(.+))?$/.exec(source);
     if (!github && existsSync(local)) {
       // Staged under the source's own name: a Skill whose SKILL.md names none is named as its folder.
       if (statSync(local).isDirectory()) {
         const copy = path.join(dir, path.basename(local) || "source");
-        cpSync(local, copy, { recursive: true, verbatimSymlinks: true, filter: (from) => !/(^|\/)(\.git|node_modules)$/.test(from) });
+        cpSync(local, copy, { recursive: true, verbatimSymlinks: true, filter: (from) => !/(^|[\\/])(\.git|node_modules)$/.test(from) });
         return { skills: skillsIn(copy), source: local, done };
       }
-      if (local.endsWith(".zip")) {
-        const out = path.join(dir, path.basename(local, ".zip") || "source");
+      if (/\.zip$/i.test(local)) {
+        const out = path.join(dir, path.basename(local).replace(/\.zip$/i, "") || "source");
         await unzip(readFileSync(local), out, { maxFiles: MAX_FILES, maxBytes: MAX_SKILL_BYTES });
         return { skills: skillsIn(out), source: local, done };
       }
@@ -365,7 +364,7 @@ export function install(home: string, place: Place, staged: Staged, skills: Foun
     if (!skill.id && !readSkill(temporary)) ensureSkillName(path.join(temporary, "SKILL.md"), skill.name);
     const installedFolder = path.join(folder, skill.name);
     rmSync(installedFolder, { recursive: true, force: true });
-    renameSync(temporary, installedFolder);
+    replaceWith(temporary, installedFolder);
     const sha256 = skill.id ? hashSkillFolder(installedFolder) : undefined;
     (records.places[placeKey(place)] ??= {})[skill.name] = { source: staged.source, ...(skill.id ? { id: skill.id, version: skill.version!, ...(sha256 ? { sha256 } : {}) } : {}), at: new Date().toISOString() };
   }
@@ -403,7 +402,7 @@ export function move(home: string, from: Place, to: Place, name: string, replace
   const temporary = path.join(folder, `.ohmygame-staging-${randomBytes(4).toString("hex")}`);
   cpSync(source, temporary, { recursive: true, verbatimSymlinks: true });
   rmSync(target, { recursive: true, force: true });
-  renameSync(temporary, target);
+  replaceWith(temporary, target);
   rmSync(source, { recursive: true, force: true });
   const stored = loadRecords(home);
   if (!stored.unreadable) {

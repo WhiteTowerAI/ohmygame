@@ -1,6 +1,6 @@
 // The Skills entries (`omg skill …`), the only way the web UI reaches Skills. See library.ts.
+import { expandTilde, isWithinPath } from "../core/relative.ts";
 import { existsSync, readdirSync, readFileSync, realpathSync, rmSync } from "node:fs";
-import os from "node:os";
 import path from "node:path";
 import { Type } from "typebox";
 import { defineEntry } from "../core/entry.ts";
@@ -343,7 +343,7 @@ export function skillsModule(): EngineModule {
           if (!files.includes(file)) throw new EngineError("not_found", `${skill.name} has no ${file}`, { next: `omg skill show ${skill.name}` });
           const folderReal = realpathSync(skill.folder);
           const targetReal = realpathSync(path.join(skill.folder, file));
-          if (targetReal !== folderReal && !targetReal.startsWith(`${folderReal}${path.sep}`)) {
+          if (!isWithinPath(folderReal, targetReal)) {
             throw new EngineError("invalid_input", `${file} points outside ${skill.name}`);
           }
           const bytes = readFileSync(targetReal);
@@ -393,7 +393,7 @@ export function skillsModule(): EngineModule {
           } finally {
             staged.done();
             // A page's uploaded ZIP (PUT /v1/uploads) is consumed once when installed.
-            const resolved = path.resolve(context.cwd ?? process.cwd(), input.source.replace(/^~(?=$|\/)/, os.homedir()));
+            const resolved = path.resolve(context.cwd ?? process.cwd(), expandTilde(input.source));
             if (path.dirname(resolved) === path.join(home, UPLOADS)) rmSync(resolved, { force: true });
           }
         },

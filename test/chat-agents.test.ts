@@ -330,7 +330,8 @@ describe.each(AGENTS)("$title", (agent) => {
     const previous = { cloud: process.env.OMG_CLOUD_URL, auth: process.env.OMG_AUTH_URL, key: process.env.OMG_AUTH_KEY };
     try {
       await engine.close();
-      Object.assign(process.env, { OMG_CLOUD_URL: cloud.url, OMG_AUTH_URL: "http://auth.invalid", OMG_AUTH_KEY: "key" });
+      // An engine started from a Claude Code or Codex desktop terminal has their markers, which its agents must not get (#1806).
+      Object.assign(process.env, { OMG_CLOUD_URL: cloud.url, OMG_AUTH_URL: "http://auth.invalid", OMG_AUTH_KEY: "key", CLAUDECODE: "1", CODEX_WINDOWS_REGISTERED_CORE: "1" });
       const account = { version: 1, service: "http://auth.invalid", accessToken: "access-1", refreshToken: "refresh-1", expiresAt: Math.floor(Date.now() / 1000) + 3600, user: { id: FAKE_USER.id, name: FAKE_USER.name } };
       mkdirSync(path.join(temp, "home"), { recursive: true });
       writeFileSync(path.join(temp, "home/account.json"), JSON.stringify(account), { mode: 0o600 });
@@ -373,6 +374,8 @@ describe.each(AGENTS)("$title", (agent) => {
       for (const [name, value] of [["OMG_CLOUD_URL", previous.cloud], ["OMG_AUTH_URL", previous.auth], ["OMG_AUTH_KEY", previous.key]] as const)
         if (value === undefined) delete process.env[name];
         else process.env[name] = value;
+      delete process.env.CLAUDECODE;
+      delete process.env.CODEX_WINDOWS_REGISTERED_CORE;
       await cloud.close();
     }
   });
@@ -1433,6 +1436,17 @@ describe("Pi", () => {
     expect(texts(((await client.run("chat_send", { text: "hello again" })).data as Turn).items).at(-1)).toBe("agent:You said: hello again");
     expect(model.requests.map((request) => request.key)).toEqual(["Bearer deepseek-key"]);
     for (const file of readdirSync(path.join(temp, "home/pi"))) if (file.endsWith(".json")) expect(readFileSync(path.join(temp, "home/pi", file), "utf8")).not.toContain("deepseek-key");
+    // Other providers get Pi's own identity; OpenRouter credits OhMyGame in answers and chats, under the person's own headers.
+    expect(model.requests.at(-1)?.headers?.["x-openrouter-title"]).toBeUndefined();
+    const settings = path.join(temp, "home/pi");
+    writeFileSync(path.join(settings, "models.json"), JSON.stringify({ providers: { openrouter: { baseUrl: model.url, apiKey: "$FAKE_MODEL_KEY", headers: { "X-OpenRouter-Categories": "mine" } } } }));
+    writeFileSync(path.join(settings, "settings.json"), JSON.stringify({ defaultProvider: "openrouter", defaultModel: "openai/gpt-4o-mini" }));
+    const attribution = { "http-referer": "https://ohmygame.ai/", "x-openrouter-title": "OhMyGame", "x-openrouter-categories": "mine" };
+    await piDriver().answer!({ prompt: "credited", cwd: path.join(temp, "answers"), env: { OMG_HOME: path.join(temp, "home") }, signal: AbortSignal.timeout(30_000) });
+    expect(model.requests.at(-1)?.headers).toMatchObject(attribution);
+    await client.run("chat_start", { agent: "pi", model: "openrouter/openai/gpt-4o-mini" });
+    await send("credited too");
+    expect(model.requests.at(-1)?.headers).toMatchObject(attribution);
 
     await engine.close();
     await start({ pi: piDriver({ command: [path.join(temp, "no-pi")] }) });

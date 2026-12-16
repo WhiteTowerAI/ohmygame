@@ -322,9 +322,12 @@ fn native_clipboard_paths() -> Vec<PathBuf> {
 fn native_clipboard_paths() -> Vec<PathBuf> {
     use std::ffi::OsString;
     use std::os::windows::ffi::OsStringExt;
+    use std::time::Duration;
 
     const CF_HDROP: u32 = 15;
     const QUERY_COUNT: u32 = 0xFFFF_FFFF;
+    const OPEN_ATTEMPTS: usize = 10;
+    const OPEN_RETRY_DELAY: Duration = Duration::from_millis(10);
 
     #[link(name = "user32")]
     extern "system" {
@@ -340,7 +343,17 @@ fn native_clipboard_paths() -> Vec<PathBuf> {
 
     // SAFETY: Win32 clipboard API is always paired with CloseClipboard when OpenClipboard succeeds.
     unsafe {
-        if OpenClipboard(0) == 0 {
+        let mut opened = false;
+        for attempt in 0..OPEN_ATTEMPTS {
+            if OpenClipboard(0) != 0 {
+                opened = true;
+                break;
+            }
+            if attempt + 1 < OPEN_ATTEMPTS {
+                std::thread::sleep(OPEN_RETRY_DELAY);
+            }
+        }
+        if !opened {
             return Vec::new();
         }
         let mut paths = Vec::new();

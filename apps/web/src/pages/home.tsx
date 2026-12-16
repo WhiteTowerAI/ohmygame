@@ -16,7 +16,7 @@ import { shortcut } from "../command-menu.tsx";
 import { Missing, ProjectCard, readProjectsFolder, suggestFolder, useChecks } from "./projects.tsx";
 import { usePluginPages } from "../plugin-pages.tsx";
 import { PluginPanel } from "./plugin-panel.tsx";
-import { KINDS, kindHint, kindName, openNewGame, PLUGIN_ART, usePluginTemplates } from "./new-game.tsx";
+import { KINDS, kindHint, kindName, openNewGame, templateArt, usePluginTemplates } from "./new-game.tsx";
 import { useProjectAlerts } from "../run-alerts.ts";
 import { failure } from "./settings.tsx";
 
@@ -98,11 +98,11 @@ export function Home() {
               {pluginTemplates.map((each) => (
                 <button key={each.name} type="button" className="new-game-card" onClick={(event) => openNewGame({ template: each.name, from: event.currentTarget })}>
                   <span className="new-game-art" aria-hidden="true">
-                    <img src={PLUGIN_ART} alt="" draggable={false} />
+                    <img src={templateArt(each.plugin)} alt="" draggable={false} />
                   </span>
                   <span className="new-game-card-copy">
                     <span className="new-game-glyph">
-                      <PluginTile size="sm" slug={each.plugin} name={wordsIn(each.title)} icon={each.icon} />
+                      <PluginTile size="xs" slug={each.plugin} name={wordsIn(each.title)} icon={each.icon} />
                     </span>
                     <span className="new-game-card-name">{wordsIn(each.title)}</span>
                     <span className="new-game-card-hint">{wordsIn(each.description)}</span>

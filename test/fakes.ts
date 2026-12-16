@@ -9,7 +9,7 @@ import path from "node:path";
 import { agentSetting } from "../packages/engine/src/chat/acp.ts";
 import { writeZip } from "../packages/engine/src/share/pack.ts";
 import { TAR } from "../packages/engine/src/core/process.ts";
-import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
+import { createServer, type IncomingHttpHeaders, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
 
 /**
@@ -674,8 +674,8 @@ export async function fakeProxy(answers: Record<string, string> = {}): Promise<F
 export interface FakeModel {
   /** The OpenAI-style base URL, ending in /v1. */
   url: string;
-  /** Each request: the model asked for, the messages sent, the key it came with, and its reasoning effort if any. */
-  requests: { model: string; messages: Record<string, any>[]; key?: string; effort?: string }[];
+  /** Each request: the model asked for, the messages sent, the key it came with, its reasoning effort if any, and a chat's headers. */
+  requests: { model: string; messages: Record<string, any>[]; key?: string; effort?: string; headers?: IncomingHttpHeaders }[];
   close(): Promise<void>;
 }
 
@@ -739,7 +739,7 @@ export async function fakeModel(): Promise<FakeModel> {
       return response.end(JSON.stringify({ data: [{ b64_json: PIXEL }] }));
     }
     const sent = JSON.parse((await body(request)).toString() || "{}") as { model: string; messages: Record<string, any>[]; reasoning_effort?: string };
-    requests.push({ model: sent.model, messages: sent.messages, ...(request.headers.authorization ? { key: request.headers.authorization } : {}), ...(sent.reasoning_effort ? { effort: sent.reasoning_effort } : {}) });
+    requests.push({ model: sent.model, messages: sent.messages, ...(request.headers.authorization ? { key: request.headers.authorization } : {}), ...(sent.reasoning_effort ? { effort: sent.reasoning_effort } : {}), headers: request.headers });
     const messages = sent.messages ?? [];
     const lastUser = messages.findLast((message) => message.role === "user");
     const parts: Record<string, any>[] = typeof lastUser?.content === "string" ? [{ type: "text", text: lastUser.content }] : (lastUser?.content ?? []);

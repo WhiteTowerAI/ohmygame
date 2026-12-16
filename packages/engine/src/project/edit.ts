@@ -6,12 +6,13 @@ import { onPath, openProgram, refreshUserPath, userPathRead } from "../core/proc
 import { randomUUID } from "node:crypto";
 import { spawnSync } from "node:child_process";
 import { constants, existsSync } from "node:fs";
-import { copyFile, lstat, mkdir, readdir, readFile, realpath, rename, rm, stat, writeFile } from "node:fs/promises";
+import { copyFile, lstat, mkdir, readdir, readFile, realpath, rm, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { Type } from "typebox";
 import type { CanvasChangedEvent, EventType, ProjectChangedEvent } from "@omg/protocol";
 import { defineEntry, type Entry } from "../core/entry.ts";
 import { EngineError } from "../core/errors.ts";
+import { isWithinPath, samePath } from "../core/relative.ts";
 import { keyedLock, replaceFile } from "../core/stored.ts";
 import { changeSettings, PROJECT_FILE, projectRoot } from "./paths.ts";
 import { moveAssets, registerAsset, withCanvasLock } from "../canvas/store.ts";
@@ -163,7 +164,7 @@ export function fileEntries(publish?: (type: EventType, data: unknown) => void):
         const cwd = context.cwd ?? process.cwd();
         const root = await projectRoot(cwd);
         const source = input.from ? path.resolve(cwd, input.from) : undefined;
-        const uploaded = Boolean(source && path.dirname(source) === path.join(context.home, UPLOADS));
+        const uploaded = Boolean(source && samePath(path.dirname(source), path.join(context.home, UPLOADS)));
         try {
           if (input.from && input.folder) throw new EngineError("invalid_input", "--from copies a file; leave out --folder.");
           let full = await inside(root, input.path, !!input.from);
@@ -277,8 +278,8 @@ export function fileEntries(publish?: (type: EventType, data: unknown) => void):
         const renamed = relativeOf(root, to);
         if (to === from) return { text: `${relative} is already called that.`, data: { root, from: relative, path: renamed } };
         // Not over anything, not even a name that differs only in case on a case-insensitive disk.
-        if (existsSync(to) && (await realpath(to)) !== (await realpath(from))) throw new EngineError("conflict", `${renamed} is already there; give another name.`);
-        await rename(from, to);
+        if (existsSync(to) && !samePath(await realpath(to), await realpath(from))) throw new EngineError("conflict", `${renamed} is already there; give another name.`);
+        await replaceFile(from, to);
         // Media assets, canvas document/file nodes, and ohmygame.json's design/cover/icon follow the renamed path.
         const canvasMoved = await moveAssets(root, relative, renamed);
         if (canvasMoved) publish?.("canvas.changed", { project: root } satisfies CanvasChangedEvent);
@@ -321,7 +322,7 @@ export function fileEntries(publish?: (type: EventType, data: unknown) => void):
         await mkdir(folder, { recursive: true });
         const id = `d${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
         const item: Deleted = { id, path: relative, folder: info.isDirectory(), deletedAt: new Date().toISOString() };
-        await rename(full, path.join(folder, id));
+        await replaceFile(full, path.join(folder, id));
         await writeFile(path.join(folder, `${id}.json`), `${JSON.stringify(item, null, 2)}\n`);
         return { text: `Deleted ${relative}; \`omg file restore ${id}\` brings it back for 7 days.`, data: { root, ...item } };
       },
@@ -350,7 +351,7 @@ export function fileEntries(publish?: (type: EventType, data: unknown) => void):
         if (await lstat(to).catch(() => undefined)) throw new EngineError("conflict", `${item.path} is there again; rename or delete it first.`);
         const folder = path.join(root, TRASH);
         await mkdir(path.dirname(to), { recursive: true });
-        await rename(path.join(folder, item.id), to);
+        await replaceFile(path.join(folder, item.id), to);
         await rm(path.join(folder, `${item.id}.json`), { force: true });
         return { text: `Brought back ${item.path}.`, data: { root, path: item.path, folder: item.folder } };
       },
@@ -381,7 +382,7 @@ export function fileEntries(publish?: (type: EventType, data: unknown) => void):
         const relative = relativeOf(root, full) || ".";
         const real = await realpath(full).catch(() => undefined);
         if (!real) throw new EngineError("not_found", `There is no ${relative} in the project.`);
-        if (real !== root && !real.startsWith(`${root}${path.sep}`)) throw new EngineError("invalid_input", `${relative} leads outside the project.`);
+        if (!isWithinPath(root, real)) throw new EngineError("invalid_input", `${relative} leads outside the project.`);
         const info = await lstat(real);
         const way = input.with as Way;
         const editor = EDITORS.find((each) => each.id === way);

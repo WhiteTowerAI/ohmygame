@@ -1008,7 +1008,7 @@ describe("with the engine", () => {
     const godot = (...args: string[]) => run({ home: godotHome, env: { PATH: `${bin}${path.delimiter}${process.env.PATH}` } }, args);
     try {
       expect(godot("plugin", "add", path.join(root, "plugins/godot"), "--yes").code).toBe(0);
-      expect(godot("new", "space", "--template", "godot/2d").stdout).toContain("Made space from the Godot 2D template:");
+      expect(godot("new", "space", "--template", "godot/2d").stdout).toContain("Made space from the Godot Game template:");
       const inGame = (...args: string[]) => run({ home: godotHome, cwd: path.join(godotHome, "space"), env: { PATH: `${bin}${path.delimiter}${process.env.PATH}` } }, args);
       expect(inGame("godot", "run", "--frames", "10")).toMatchObject({ code: 0, stdout: expect.stringMatching(/^Ran 10 frames with no errors \(exit 0\)\./) });
       const played = inGame("play", "--settle", "100");
@@ -1046,8 +1046,12 @@ describe("with the engine", () => {
     const inGame = (...args: string[]) => run({ home: makerHome, cwd: game, env }, args);
     const tokenless = (result: { stdout: string; stderr: string }) => expect(`${result.stdout}${result.stderr}`).not.toContain("SECRET-TOKEN");
     try {
-      expect(maker("plugin", "add", path.join(root, "plugins/taptap-maker"), "--yes").stdout).toContain("Installed taptap-maker 0.1.2: 10 entries");
-      expect(maker("new", "lantern", "--kind", "general").code).toBe(0);
+      expect(maker("plugin", "add", path.join(root, "plugins/taptap-maker"), "--yes").stdout).toContain("Installed taptap-maker 0.1.4: 10 entries");
+      const { templates } = JSON.parse(maker("templates", "--json").stdout).result.data;
+      expect(templates).toContainEqual(expect.objectContaining({ name: "taptap-maker/game", plugin: "taptap-maker", title: { en: "TapTap Maker Game", "zh-CN": "TapTap Maker 游戏" } }));
+      // Leave Maker's game files and AGENTS.md to its own checkout.
+      expect(JSON.parse(maker("new", "lantern", "--template", "taptap-maker/game", "--json").stdout).result.data.files).toEqual([".gitignore", "ohmygame.json"]);
+      expect(JSON.parse(readFileSync(path.join(game, "ohmygame.json"), "utf8")).plugins).toEqual(["taptap-maker"]);
       expect(inGame("taptap-maker", "status").stdout).toContain("Maker's tools aren't prepared yet");
       expect(inGame("taptap-maker", "tools").stderr).toContain("omg taptap-maker prepare");
 
@@ -1056,8 +1060,9 @@ describe("with the engine", () => {
       mkdirSync(path.join(cli, "bin"), { recursive: true });
       writeFileSync(path.join(cli, "package.json"), JSON.stringify({ name: "@taptap/maker", version: "0.0.39", type: "module" }));
       copyFileSync(path.join(root, "test/fixtures/fake-maker.mjs"), path.join(cli, "bin/taptap-maker"));
-      mkdirSync(path.join(data, "python/bin"), { recursive: true });
-      writeFileSync(path.join(data, "python/bin/python"), "#!/bin/sh\n", { mode: 0o755 });
+      const python = path.join(data, "python", process.platform === "win32" ? "Scripts/python.exe" : "bin/python");
+      mkdirSync(path.dirname(python), { recursive: true });
+      writeFileSync(python, "", { mode: 0o755 });
 
       expect(inGame("taptap-maker", "status").stdout).toContain("Not signed in to Maker");
       const signedIn = maker("taptap-maker", "sign-in");
@@ -1695,7 +1700,7 @@ describe("with the engine", () => {
       expect(await runAsync({ home, cwd: game2 }, ["browser", "input", "--type", "resize", "--width", "500", "--height", "400"])).toMatchObject({ code: 0 });
       expect(JSON.parse((await runAsync({ home, cwd: game2 }, ["browser", "state", "--json"])).stdout).result.data).toMatchObject({ viewport: { width: 500, height: 400 } });
       frames.abort();
-      expect(await inGame("browser", "clear")).toMatchObject({ code: 0 });
+      expect(await inGame("browser", "clear")).toMatchObject({ code: 0, stderr: "" });
       expect(existsSync(path.join(home, "browser"))).toBe(false);
     } finally {
       server.close();

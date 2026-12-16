@@ -112,6 +112,8 @@ export function Settings({ section, detail }: { section?: SettingsSection | Plug
   const pluginShown = pluginPages.find((page) => pluginSection(page) === shown);
   return (
     <div className="page-frame is-bare">
+      {/* In the desktop shell, the page's top edge drags the window across both section and narrow list views. */}
+      {framelessWindow() ? <div className="window-drag-region" aria-hidden="true" data-tauri-drag-region /> : null}
       <div className={`page-sheet page-sheet-with-aside${shown ? " has-settings-section" : ""}`}>
         <aside className="page-aside">
           <nav className="settings-nav" aria-label={t("settings.nav.label")}>
@@ -154,8 +156,6 @@ export function Settings({ section, detail }: { section?: SettingsSection | Plug
         </aside>
         {shown ? (
           <main className="settings-scroll">
-            {/* In the desktop shell, the page's top edge drags the window, as OhMyGame's. */}
-            {framelessWindow() ? <div className="window-drag-region" aria-hidden="true" data-tauri-drag-region /> : null}
             <div className="settings-body">
 {/* A page one step in has its own head, with the way back. */}
               {detail ? null : (

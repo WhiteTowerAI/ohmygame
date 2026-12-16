@@ -46,14 +46,21 @@ async function godot(host) {
   return { executable, build };
 }
 
-/** Where Godot looks for its data when the export runs from the plugin's folder: HOME and XDG folders there. */
+/** Where Godot looks for its data when the export runs from the plugin's folder: HOME, XDG and Windows' AppData there. */
 const godotHome = (host) => path.join(host.data, "godot-home");
-const templatesFolder = (host, build) =>
-  path.join(godotHome(host), ...(process.platform === "darwin" ? ["Library", "Application Support", "Godot"] : [".local", "share", "godot"]), "export_templates", build.version);
+const DATA_FOLDER = { darwin: ["Library", "Application Support", "Godot"], win32: ["AppData", "Roaming", "Godot"] }[process.platform] ?? [".local", "share", "godot"];
+const templatesFolder = (host, build) => path.join(godotHome(host), ...DATA_FOLDER, "export_templates", build.version);
 const ownTemplates = (host, build) => existsSync(path.join(templatesFolder(host, build), TEMPLATE_FILES[0]));
 const homeEnvironment = (host) => {
   const home = godotHome(host);
-  return { HOME: home, XDG_DATA_HOME: path.join(home, ".local", "share"), XDG_CONFIG_HOME: path.join(home, ".config"), XDG_CACHE_HOME: path.join(home, ".cache") };
+  return {
+    HOME: home,
+    XDG_DATA_HOME: path.join(home, ".local", "share"),
+    XDG_CONFIG_HOME: path.join(home, ".config"),
+    XDG_CACHE_HOME: path.join(home, ".cache"),
+    APPDATA: path.join(home, "AppData", "Roaming"),
+    LOCALAPPDATA: path.join(home, "AppData", "Local"),
+  };
 };
 
 function templatesProblem(build) {

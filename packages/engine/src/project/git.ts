@@ -3,6 +3,7 @@
 // Only read: git runs without optional locks or the fsmonitor, so a person's own Git never finds the index locked,
 // and nothing is staged or committed for them. A project inside another repository isn't one: its parent's changes
 // aren't its own.
+import { isInsidePath } from "../core/relative.ts";
 import { execFile } from "node:child_process";
 import { existsSync } from "node:fs";
 import { lstat, readFile, realpath } from "node:fs/promises";
@@ -145,7 +146,7 @@ export async function gitChanges(root: string): Promise<GitChanges> {
     const info = await lstat(full).catch(() => undefined);
     if (info?.isFile() && info.size <= MAX_BYTES) {
       const real = await realpath(full).catch(() => undefined);
-      if (real && real.startsWith(`${rootReal}${path.sep}`)) {
+      if (real && isInsidePath(rootReal, real)) {
         const shown = compareBytes(change, undefined, await readFile(real).catch(() => undefined));
         if (shown.hunks) Object.assign(change, { added: shown.added, removed: 0 });
       }
@@ -160,7 +161,7 @@ export async function gitChanges(root: string): Promise<GitChanges> {
 export async function gitDiff(root: string, given: string): Promise<FileDiff & { change: "added" | "modified" | "removed"; unsupported?: true; head?: string }> {
   const file = given.trim().replace(/\\/g, "/").replace(/^\.\/+/, "");
   const full = path.resolve(root, file);
-  if (!file || !full.startsWith(`${root}${path.sep}`)) throw new EngineError("invalid_input", `${given} isn't in the project.`);
+  if (!file || !isInsidePath(root, full)) throw new EngineError("invalid_input", `${given} isn't in the project.`);
   const repo = await repository(root);
   if (!repo) throw new EngineError("not_found", "This project isn't a Git repository.");
   const relative = path.relative(root, full).split(path.sep).join("/");
@@ -175,7 +176,7 @@ export async function gitDiff(root: string, given: string): Promise<FileDiff & {
   if (info) {
     const rootReal = await realpath(root).catch(() => root);
     real = await realpath(full).catch(() => undefined);
-    if (!real || !real.startsWith(`${rootReal}${path.sep}`)) throw new EngineError("invalid_input", `${given} isn't in the project.`);
+    if (!real || !isInsidePath(rootReal, real)) throw new EngineError("invalid_input", `${given} isn't in the project.`);
   }
   const beforeSize = entry ? Number((await git(root, ["cat-file", "-s", entry[3]!])).toString().trim()) : 0;
   if (beforeSize > MAX_BYTES || (info?.size ?? 0) > MAX_BYTES) return { path: relative, change, added: 0, removed: 0, large: true, bytes: { ...(entry ? { before: beforeSize } : {}), ...(info ? { after: info.size } : {}) }, ...head };

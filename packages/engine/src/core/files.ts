@@ -4,6 +4,7 @@ import { readFile, realpath, stat } from "node:fs/promises";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import path from "node:path";
 import { pipeline } from "node:stream/promises";
+import { isWithinPath } from "./relative.ts";
 
 const TYPES: Record<string, string> = {
   ".html": "text/html; charset=utf-8",
@@ -102,10 +103,10 @@ export async function serveFile(
   } catch {
     return fail(400, "Bad path");
   }
-  let file = path.join(root, pathname);
+  const realRoot = await realpath(root).catch(() => path.resolve(root));
+  let file = path.join(realRoot, pathname);
   // Only files inside the project, even through symlinks.
-  const inside = (candidate: string) => candidate === root || candidate.startsWith(`${root}${path.sep}`);
-  if (!inside(file)) return fail(404, "Not found");
+  if (!isWithinPath(realRoot, file)) return fail(404, "Not found");
   let info = await stat(file).catch(() => undefined);
   if (info?.isDirectory()) {
     file = path.join(file, "index.html");
@@ -113,11 +114,11 @@ export async function serveFile(
   }
   if (!info?.isFile()) return fail(404, "Not found");
   const real = await realpath(file).catch(() => "");
-  if (!inside(real)) return fail(404, "Not found");
+  if (!isWithinPath(realRoot, real)) return fail(404, "Not found");
   // Chats can hold anything a person pasted; frontends read them through the chat entries. Only their pictures are
   // served: a page sent as a file would run as the engine's own. Told by where the file really is, in any case, as a
   // case-insensitive disk reads .OHMYGAME/CHATS as the same folder.
-  const parts = path.relative(root, real).toLowerCase().split(path.sep);
+  const parts = path.relative(realRoot, real).toLowerCase().split(path.sep);
   const picture = options.chatPictures && parts.length === 5 && parts[3] === "files" && /\.(png|jpe?g|webp|gif)$/.test(real.toLowerCase());
   if (parts.slice(0, 2).join("/") === ".ohmygame/chats" && !picture) return fail(404, "Not found");
   if (options.inject && /\.html?$/i.test(file)) {

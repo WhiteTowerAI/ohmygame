@@ -84,8 +84,7 @@ fn write(file: &Path, text: &str) -> Result<(), CliError> {
         fs::create_dir_all(parent).map_err(fail)?;
     }
     let temporary = file.with_extension(format!("{}.tmp", std::process::id()));
-    fs::write(&temporary, text).map_err(fail)?;
-    fs::rename(&temporary, file).map_err(fail)
+    crate::engine::write_replacing(&temporary, file, text).map_err(fail)
 }
 
 /// The config with our server table added or replaced; everything else, including

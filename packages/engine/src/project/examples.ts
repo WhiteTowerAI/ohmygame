@@ -95,8 +95,9 @@ async function fetchExample(destination: string, base: string, commit: string, k
       throw new EngineError("failed", `The ${key} download has no index.html.`);
     });
     await rename(staging, destination).catch(async (cause: NodeJS.ErrnoException) => {
-      // Another engine got there first.
-      if (cause.code !== "ENOTEMPTY" && cause.code !== "EEXIST") throw cause;
+      // Another engine got there first (Windows reports EPERM when renaming a folder onto an existing one).
+      const alreadyThere = cause.code === "EPERM" && (await stat(destination).then((found) => found.isDirectory(), () => false));
+      if (cause.code !== "ENOTEMPTY" && cause.code !== "EEXIST" && !alreadyThere) throw cause;
     });
   } finally {
     await rm(staging, { recursive: true, force: true });

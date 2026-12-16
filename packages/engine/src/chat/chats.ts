@@ -7,7 +7,6 @@ import { OHMYGAME_PROVIDER, readDisabledProviders, readHiddenModels } from "../p
 import { createHash, randomBytes } from "node:crypto";
 import { readdirSync, readFileSync, realpathSync, rmSync, statSync } from "node:fs";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
-import os from "node:os";
 import path from "node:path";
 import type { ChatAnswer, ChatChangedEvent, ChatQuestion, ChatQuestionAnswers, ChatCommand, ChatItem, ChatItemEvent, ChatModel, ChatPermissionMode, ChatQueued, ChatQueueEvent, ChatStatus, ChatStatusEvent, ChatStep, ChatSummary, ChatDeltaEvent, ChatFinishedEvent, JobState, ProjectChangedEvent } from "@omg/protocol";
 import { EngineError, fileProblem } from "../core/errors.ts";
@@ -15,7 +14,7 @@ import { inheritedPath, refreshUserPath } from "../core/process.ts";
 import type { ModuleContext } from "../core/module.ts";
 import { disabledProviderOwners, providerKeys } from "../providers/module.ts";
 import { KeepAwake } from "../core/keep-awake.ts";
-import { shownPath } from "../core/relative.ts";
+import { expandTilde, shownPath } from "../core/relative.ts";
 import { mcpServers } from "../mcp/module.ts";
 import { PROJECT_FILE } from "../project/paths.ts";
 import { activeProjectPlugins, PROJECT_SKILLS, readSkill, sessionSkills } from "../skills/library.ts";
@@ -2004,7 +2003,7 @@ function mediaFiles(project: string, files: readonly string[]): string[] {
 /** Validates a candidate path as an existing non-empty project media file (excluding ephemeral internal folders). */
 function resolveMediaFile(project: string, roots: readonly string[], named: string, since?: number): string | undefined {
   if (!MEDIA.test(named)) return undefined;
-  const full = path.resolve(project, named.replace(/^~(?=$|[\\/])/, os.homedir()));
+  const full = path.resolve(project, expandTilde(named));
   const relative = roots.map((root) => path.relative(root, full)).find((each) => each && !each.startsWith("..") && !path.isAbsolute(each));
   if (!relative) return undefined;
   const normalized = relative.split(path.sep).join("/");

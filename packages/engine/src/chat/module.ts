@@ -272,6 +272,9 @@ export function chatModule(options: ChatOptions): EngineModule {
   return (context) => {
     const { catalog } = context;
     const chats = new Chats(options, context);
+    // Messages take their places in the order they arrive: finding the project and checking the model take varying
+    // time, so each chat_send waits for the one before it to claim its place (prepareAndSend) before doing either.
+    let arrived = Promise.resolve();
     context.onRelease((root) => chats.release(root), { check: (root) => chats.busyReason(root) });
     const later = new Later(
       context.home,
@@ -686,40 +689,51 @@ export function chatModule(options: ChatOptions): EngineModule {
           speed: Type.Optional(Type.String({ pattern: "^[a-zA-Z0-9_-]{1,32}$", description: "Speed tier for the model: one of its `speeds` (see `omg chat models`, e.g. `priority`, `ultrafast`, `fast`), `standard` for normal speed, or `default` for the agent's own; kept until the model changes" })),
         }),
         async run(input, call) {
-          const root = await project(call.cwd);
-          const found = input.chat === undefined && input.agent !== undefined ? undefined : chats.find(root, input.chat);
-          const named = input.agent ?? found?.meta.agent ?? chats.defaultAgent;
-          // Another agent for this chat: its models and levels are its own, from where the chat left it if it had it.
-          const switching = found && input.agent && input.agent !== found.meta.agent ? input.agent : undefined;
-          if (input.plan && !(named && chats.drivers[named]?.plans)) throw new EngineError("invalid_input", `${named ? titleOf(named) : "This agent"} has no plan mode; Claude Code and Codex do.`);
-          const checkEffort = Boolean(named && input.effort && input.effort !== "default");
-          const checkSpeed = Boolean(named && input.speed && input.speed !== "default" && input.speed !== "standard");
-          if (checkEffort || checkSpeed) {
-            // Checked against the model's own capabilities when the agent lists them; when it can't, the agent itself says.
-            const model = input.model ?? (switching ? found?.meta.others?.[switching]?.model : found?.meta.model) ?? undefined;
-            const offered = (await Promise.resolve(named!).then((agent) => chats.models(agent)).catch((): ChatModel[] => [])).find((each) => (model ? each.id === model : each.default));
-            if (checkEffort && offered && !offered.efforts?.includes(input.effort!))
-              throw new EngineError("invalid_input", offered.efforts ? `${offered.title} thinks at ${offered.efforts.join(", ")}, or "default"; not ${input.effort}.` : `${offered.title} has no effort levels to choose from.`, { next: "omg chat models" });
-            if (checkSpeed && offered && !offered.speeds?.some((tier) => tier.id === input.speed))
-              throw new EngineError("invalid_input", offered.speeds?.length ? `${offered.title} offers speed ${offered.speeds.map((tier) => tier.id).join(", ")}, "standard", or "default"; not ${input.speed}.` : `${offered.title} has no speed tiers to choose from.`, { next: "omg chat models" });
+          const before = arrived;
+          let placed!: () => void;
+          arrived = new Promise((resolve) => (placed = resolve));
+          let sending: ReturnType<Chats["prepareAndSend"]>;
+          let chat: Chat;
+          try {
+            await before;
+            const root = await project(call.cwd);
+            const found = input.chat === undefined && input.agent !== undefined ? undefined : chats.find(root, input.chat);
+            const named = input.agent ?? found?.meta.agent ?? chats.defaultAgent;
+            // Another agent for this chat: its models and levels are its own, from where the chat left it if it had it.
+            const switching = found && input.agent && input.agent !== found.meta.agent ? input.agent : undefined;
+            if (input.plan && !(named && chats.drivers[named]?.plans)) throw new EngineError("invalid_input", `${named ? titleOf(named) : "This agent"} has no plan mode; Claude Code and Codex do.`);
+            const checkEffort = Boolean(named && input.effort && input.effort !== "default");
+            const checkSpeed = Boolean(named && input.speed && input.speed !== "default" && input.speed !== "standard");
+            if (checkEffort || checkSpeed) {
+              // Checked against the model's own capabilities when the agent lists them; when it can't, the agent itself says.
+              const model = input.model ?? (switching ? found?.meta.others?.[switching]?.model : found?.meta.model) ?? undefined;
+              const offered = (await Promise.resolve(named!).then((agent) => chats.models(agent)).catch((): ChatModel[] => [])).find((each) => (model ? each.id === model : each.default));
+              if (checkEffort && offered && !offered.efforts?.includes(input.effort!))
+                throw new EngineError("invalid_input", offered.efforts ? `${offered.title} thinks at ${offered.efforts.join(", ")}, or "default"; not ${input.effort}.` : `${offered.title} has no effort levels to choose from.`, { next: "omg chat models" });
+              if (checkSpeed && offered && !offered.speeds?.some((tier) => tier.id === input.speed))
+                throw new EngineError("invalid_input", offered.speeds?.length ? `${offered.title} offers speed ${offered.speeds.map((tier) => tier.id).join(", ")}, "standard", or "default"; not ${input.speed}.` : `${offered.title} has no speed tiers to choose from.`, { next: "omg chat models" });
+            }
+            chat = found ?? chats.start(root, input.agent, "", input.model, undefined, input.mode as ChatPermissionMode | undefined);
+            if (found && input.mode) chats.setMode(chat, input.mode as ChatPermissionMode);
+            const prepare = async (): Promise<Outgoing> => {
+              const control = isSlashControlCommand(input.text);
+              const images = input.images?.length ? await savePictures(root, chat.meta.id, call.cwd ?? root, input.images) : [];
+              const { files, folders } = input.files?.length ? await saveFiles(root, chat.meta.id, call.cwd ?? root, call.home, input.files, input.names ?? [], images) : { files: [], folders: [] };
+              const canvas = !control && input.board ? await canvasContext(root, input.board, input.nodes ?? []) : undefined;
+              const picked = input.elements?.length ? elementContext(input.elements) : undefined;
+              if (input.style && !(input.skill && input.nodes?.length)) throw new EngineError("invalid_input", "--style goes with --skill and the pictures' --nodes.");
+              const sent = input.document ? await documentContext(root, input.document) : undefined;
+              const mentioned = control ? "" : mentionContext(input.text, call.home, root, catalog.document().entries, chat.meta.panel);
+              const design = control ? "" : await designContext(chat);
+              const context = design + mentioned + (sent?.context ?? "") + (canvas?.context ?? "") + (picked?.context ?? "") + (input.skill ? SAVE_SKILL + (input.style ? SAVE_STYLE : "") : "");
+              const outgoing: Outgoing = { text: input.text, ...(switching ? { agent: switching } : {}), images, ...(files.length ? { files } : {}), ...(folders.length ? { folders } : {}), ...(input.model ? { model: input.model } : {}), ...(input.effort ? { effort: input.effort } : {}), ...(input.speed ? { speed: input.speed } : {}), ...(context ? { context } : {}), ...(canvas ? { canvas: canvas.canvas } : {}), ...(picked ? { elements: picked.elements } : {}), ...(input.skill ? { skill: true } : {}), ...(input.style ? { style: true } : {}), ...(sent ? { document: sent.title } : {}), ...(input.plan ? { plan: true } : {}) };
+              return outgoing;
+            };
+            sending = chats.prepareAndSend(chat, prepare, (message) => call.progress(message), call.signal);
+          } finally {
+            placed();
           }
-          const chat = found ?? chats.start(root, input.agent, "", input.model, undefined, input.mode as ChatPermissionMode | undefined);
-          if (found && input.mode) chats.setMode(chat, input.mode as ChatPermissionMode);
-          const prepare = async (): Promise<Outgoing> => {
-            const control = isSlashControlCommand(input.text);
-            const images = input.images?.length ? await savePictures(root, chat.meta.id, call.cwd ?? root, input.images) : [];
-            const { files, folders } = input.files?.length ? await saveFiles(root, chat.meta.id, call.cwd ?? root, call.home, input.files, input.names ?? [], images) : { files: [], folders: [] };
-            const canvas = !control && input.board ? await canvasContext(root, input.board, input.nodes ?? []) : undefined;
-            const picked = input.elements?.length ? elementContext(input.elements) : undefined;
-            if (input.style && !(input.skill && input.nodes?.length)) throw new EngineError("invalid_input", "--style goes with --skill and the pictures' --nodes.");
-            const sent = input.document ? await documentContext(root, input.document) : undefined;
-            const mentioned = control ? "" : mentionContext(input.text, call.home, root, catalog.document().entries, chat.meta.panel);
-            const design = control ? "" : await designContext(chat);
-            const context = design + mentioned + (sent?.context ?? "") + (canvas?.context ?? "") + (picked?.context ?? "") + (input.skill ? SAVE_SKILL + (input.style ? SAVE_STYLE : "") : "");
-            const outgoing: Outgoing = { text: input.text, ...(switching ? { agent: switching } : {}), images, ...(files.length ? { files } : {}), ...(folders.length ? { folders } : {}), ...(input.model ? { model: input.model } : {}), ...(input.effort ? { effort: input.effort } : {}), ...(input.speed ? { speed: input.speed } : {}), ...(context ? { context } : {}), ...(canvas ? { canvas: canvas.canvas } : {}), ...(picked ? { elements: picked.elements } : {}), ...(input.skill ? { skill: true } : {}), ...(input.style ? { style: true } : {}), ...(sent ? { document: sent.title } : {}), ...(input.plan ? { plan: true } : {}) };
-            return outgoing;
-          };
-          const turn = await chats.prepareAndSend(chat, prepare, (message) => call.progress(message), call.signal);
+          const turn = await sending;
           const agent = titleOf(chat.meta.agent);
           const said = turn.items.filter((item) => item.kind !== "user").map((item) => describeItem(item, agent, titleOf));
           const text = said.length ? said.join("\n") : `${agent} said nothing.`;

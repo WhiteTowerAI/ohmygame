@@ -72,7 +72,8 @@ pub fn run(agent: &str, args: &[String]) -> Result<i32, CliError> {
         // `-c` before anything else applies to every Codex command; config.toml is untouched.
         let provider = format!("model_providers.ohmygame={{ name = \"OhMyGame\", base_url = {}, env_key = \"OMG_GATEWAY_KEY\", wire_api = \"responses\" }}", json!(format!("{gateway}/v1")));
         command.args(["-c", &provider, "-c", "model_provider=\"ohmygame\"", "-c", &format!("model={}", json!(model))]);
-        command.env("OMG_GATEWAY_KEY", &endpoint.token);
+        // Not a Codex desktop terminal's marker of its own process: this Codex's Windows sandbox would refuse commands (#1806).
+        command.env("OMG_GATEWAY_KEY", &endpoint.token).env_remove("CODEX_WINDOWS_REGISTERED_CORE");
     }
     command.args(rest);
     eprintln!("{title} on OhMyGame's {model}, paid from your OhMyGame account.");

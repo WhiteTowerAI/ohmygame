@@ -33,6 +33,29 @@ pub fn user_dir() -> Option<PathBuf> {
     env::var_os("HOME").or_else(|| env::var_os("USERPROFILE")).filter(|value| !value.is_empty()).map(PathBuf::from)
 }
 
+/// Writes `text` to `temporary`, then renames it over `file`, on Windows waiting out a program that holds `file` open
+/// (access denied, sharing or lock violation). `temporary` goes when either step fails.
+pub fn write_replacing(temporary: &Path, file: &Path, text: &str) -> std::io::Result<()> {
+    if let Err(cause) = fs::write(temporary, text) {
+        let _ = fs::remove_file(temporary);
+        return Err(cause);
+    }
+    let mut tries = 0;
+    loop {
+        match fs::rename(temporary, file) {
+            Ok(()) => return Ok(()),
+            Err(cause) if cfg!(windows) && tries < 20 && matches!(cause.raw_os_error(), Some(5 | 32 | 33)) => {
+                tries += 1;
+                std::thread::sleep(Duration::from_millis(25));
+            }
+            Err(cause) => {
+                let _ = fs::remove_file(temporary);
+                return Err(cause);
+            }
+        }
+    }
+}
+
 #[cfg(windows)]
 fn engine_working_dir(home: &Path) -> Option<PathBuf> {
     let real_home = real_path(home).ok()?;

@@ -14,7 +14,7 @@ import { useProjectMenu } from "./project-menu.tsx";
 import { Alert, Button, Checkbox, ContextMenu, Dialog, DropdownMenu, Empty, Field, IconButton, Input, Loading, SearchInput, SegmentedControl, Select, Tooltip, useToast } from "../ui/index.ts";
 import { openNewGame } from "./new-game.tsx";
 import { filesInEntry, filesInPicked } from "../pick.ts";
-import { pathName, pathParent, slugOf, windowsPath, within } from "../paths.ts";
+import { joinPath, pathName, pathParent, samePath, slugOf, windowsPath, within } from "../paths.ts";
 import { forgetProject } from "../preferences.ts";
 import { type PickedFile, zipFiles } from "../zip.ts";
 import { Generating } from "./parts.tsx";
@@ -635,7 +635,7 @@ export function suggestFolder(projects: Project[], folder?: string, base = "my-g
   const taken = new Set(projects.map((project) => project.name));
   let name = base;
   for (let number = 2; taken.has(name); number++) name = `${base}-${number}`;
-  return `${parent}/${name}`;
+  return joinPath(parent, name);
 }
 
 /** A game to start from, dropped or picked: a ZIP, a browser-picked folder's files, or a desktop local folder/ZIP path. */
@@ -675,11 +675,6 @@ async function droppedSources(transfer: DataTransfer): Promise<Source[] | string
 }
 
 const fileSize = (bytes: number) => (bytes < 1024 * 1024 ? `${Math.max(1, Math.round(bytes / 1024))} KB` : `${(bytes / 1024 / 1024).toFixed(1)} MB`);
-
-const joinFolder = (parent: string, name: string) => {
-  const trimmed = parent.trim();
-  return /[\\/]$/.test(trimmed) ? `${trimmed}${name}` : `${trimmed}/${name}`;
-};
 
 function uniqueSlug(name: string, taken: Set<string>): string {
   const base = slugOf(name);
@@ -722,7 +717,7 @@ function sourceDetail(item: Source): string {
  */
 export function NewProject({ projects, suggested, dropped, onClose }: { projects: Project[]; suggested: string; dropped?: Source[]; onClose: () => void }) {
   const parentDefault = pathParent(suggested);
-  const named = (chosen: Source) => joinFolder(parentDefault, slugOf(chosen.name));
+  const named = (chosen: Source) => joinPath(parentDefault, slugOf(chosen.name));
   const initial = dropped ? mergeSources([], dropped) : [];
   const [sources, setSources] = useState<Source[]>(initial);
   const [folder, setFolder] = useState(initial.length === 1 ? named(initial[0]!) : suggested);
@@ -743,7 +738,7 @@ export function NewProject({ projects, suggested, dropped, onClose }: { projects
 
   const existingFor = (item: Source) =>
     "path" in item
-      ? projects.find((project) => !project.missing && (project.root === item.path || within(project.root, item.path) !== undefined))
+      ? projects.find((project) => !project.missing && (samePath(project.root, item.path) || within(project.root, item.path) !== undefined))
       : undefined;
 
   const batch = sources.length > 1;
@@ -818,7 +813,7 @@ export function NewProject({ projects, suggested, dropped, onClose }: { projects
       } else {
         const leaf = pathName(folder.trim()) || (single ? slugOf(single.name) : "my-game");
         setRenamed(true);
-        setFolder(joinFolder(picked, leaf));
+        setFolder(joinPath(picked, leaf));
       }
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : String(cause));
@@ -890,7 +885,7 @@ export function NewProject({ projects, suggested, dropped, onClose }: { projects
         continue;
       }
       try {
-        await importOne(item, joinFolder(parentFolder, uniqueSlug(item.name, taken)));
+        await importOne(item, joinPath(parentFolder, uniqueSlug(item.name, taken)));
         imported++;
       } catch (cause) {
         failed.push({ item, message: cause instanceof Error ? cause.message : String(cause) });
@@ -909,7 +904,7 @@ export function NewProject({ projects, suggested, dropped, onClose }: { projects
       return;
     }
     setSources(failed.map((entry) => entry.item));
-    if (failed.length === 1) setFolder(joinFolder(parentFolder, slugOf(failed[0]!.item.name)));
+    if (failed.length === 1) setFolder(joinPath(parentFolder, slugOf(failed[0]!.item.name)));
     setItemErrors(new Map(failed.map((entry) => [entry.item, entry.message])));
     setBusy(false);
     if (imported > 0) toast({ title: t("newProject.importedSome", { count: imported, failed: failed.length }) });

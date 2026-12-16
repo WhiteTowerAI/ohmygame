@@ -2,13 +2,14 @@
 // `codex app-server` per picture, in an empty folder, with a thread that can use nothing but Codex's built-in
 // image generation: no shell, no MCP servers, no project instructions, no approvals. As the old app does it
 // (src/daemon/agent-runtimes/codex-image-provider.ts), so the same Codex versions work.
+import { isInsidePath } from "../core/relative.ts";
 import { type Message, spawnProgram } from "../core/process.ts";
 import { createHash } from "node:crypto";
 import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { Type } from "typebox";
-import { CODEX_INSTALL, codexPath } from "../chat/codex.ts";
+import { CODEX_ENV, CODEX_INSTALL, codexPath } from "../chat/codex.ts";
 import { AgentProcess, couldNotRun } from "../chat/driver.ts";
 import { defineEntry, type Entry } from "../core/entry.ts";
 import { EngineError } from "../core/errors.ts";
@@ -48,6 +49,8 @@ function sealed(configured: Message | undefined): Message {
     "features.image_generation": true,
     "features.multi_agent_v2.enabled": false,
     "agents_md.max_total": 0,
+    // Without it Codex still reads project instructions, which the Windows sandbox refuses for this profile (#1806).
+    project_doc_max_bytes: 0,
     "skills.include_instructions": false,
     developer_instructions: "",
     web_search: "disabled",
@@ -69,7 +72,7 @@ class AppServer {
     const [program, ...first] = command;
     let ended!: (why: string) => void;
     this.exited = new Promise((resolve) => (ended = resolve));
-    this.#process = new AgentProcess(spawnProgram(program!, [...first, "app-server"], { cwd, env: process.env, stdio: ["pipe", "pipe", "pipe"] }), {
+    this.#process = new AgentProcess(spawnProgram(program!, [...first, "app-server"], { cwd, env: { ...process.env, ...CODEX_ENV }, stdio: ["pipe", "pipe", "pipe"] }), {
       title: "Codex",
       notRun: (cause) => couldNotRun("Codex", program ?? "codex", cause, CODEX_INSTALL, "OMG_CODEX"),
       record: (message) => this.#handle(message),
@@ -109,7 +112,7 @@ async function readPicture(item: Message, threadId: string): Promise<Buffer> {
   if (typeof item.savedPath !== "string" || !/^[A-Za-z0-9_-]+$/.test(threadId)) throw new Error("Codex returned no picture");
   const folder = path.join(await realpath(process.env.CODEX_HOME || path.join(os.homedir(), ".codex")), "generated_images", threadId);
   const file = await realpath(item.savedPath);
-  if (!file.startsWith(`${folder}${path.sep}`)) throw new Error("Codex's picture is outside this thread's folder");
+  if (!isInsidePath(folder, file)) throw new Error("Codex's picture is outside this thread's folder");
   const bytes = await readFile(file);
   if (bytes.length > MAX_BYTES) throw new Error("Codex's picture is too large");
   return bytes;

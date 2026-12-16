@@ -1,8 +1,8 @@
 // The agents plugins declare (manifest `agents`): the bundled plugins' always (their manifests come with Next and
 // run nothing until a chat uses the agent), and the installed ones', which win. An "acp" agent gets the ACP driver;
 // the engine's own drivers (Claude Code, Codex, Pi) are given by main.ts and win over any plugin's of the same id.
+import { expandTilde } from "../core/relative.ts";
 import { existsSync, readFileSync, readdirSync, statSync } from "node:fs";
-import os from "node:os";
 import path from "node:path";
 import { type AgentSpec, readAgents } from "../plugins/manifest.ts";
 import { bundledFolder } from "../plugins/bundled.ts";
@@ -108,7 +108,7 @@ export const programFromEnv = (agent: string) => started.has(agentSetting(agent)
  * agent's id or `<plugin>/<program>`; an agent's drivers use it as `OMG_<AGENT>`. Returns the path saved.
  */
 export function setProgram(home: string, key: string, typed: string | undefined): string | undefined {
-  const file = typed?.trim().replace(/^~(?=$|[\\/])/, os.homedir());
+  const file = typed === undefined ? undefined : expandTilde(typed.trim());
   if (file !== undefined && !(path.isAbsolute(file) && programAt(file))) throw new EngineError("invalid_input", `${typed} isn't a program on this computer: give the absolute path of its file.`);
   const stored = readPrograms(home);
   refuseUnreadable(stored, programsFile(home));

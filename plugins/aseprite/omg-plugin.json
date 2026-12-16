@@ -22,7 +22,9 @@
         "~/.steam/steam/steamapps/common/Aseprite/aseprite",
         "~/.local/share/Steam/steamapps/common/Aseprite/aseprite",
         "/usr/bin/aseprite",
-        "/usr/local/bin/aseprite"
+        "/usr/local/bin/aseprite",
+        "C:/Program Files/Aseprite/Aseprite.exe",
+        "C:/Program Files (x86)/Steam/steamapps/common/Aseprite/Aseprite.exe"
       ]
     }
   },
