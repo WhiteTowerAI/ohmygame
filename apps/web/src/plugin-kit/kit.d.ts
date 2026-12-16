@@ -7,5 +7,6 @@ declare module "virtual:plugin-ui" {
 }
 
 declare module "virtual:changelog" {
+  export const version: string;
   export const entries: { version: string; date?: string; notes: string }[];
 }

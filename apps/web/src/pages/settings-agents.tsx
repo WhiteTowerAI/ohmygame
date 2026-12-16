@@ -98,16 +98,16 @@ function useAgents() {
   const [failed, setFailed] = useState<string>();
   const [limits, setLimits] = useState<Record<string, AgentLimit[]>>({});
   const load = useCallback(async () => {
+    engine.run("chat_limits", {}).then(
+      (result) => setLimits(Object.fromEntries((result.data as { agents: { agent: string; limits: AgentLimit[] }[] }).agents.map((each) => [each.agent, each.limits]))),
+      () => {},
+    );
     try {
       setAgents(((await engine.run("agents", {})).data as { agents: AgentRow[] }).agents);
       setFailed(undefined);
     } catch (cause) {
       setFailed(failure(cause));
     }
-    engine.run("chat_limits", {}).then(
-      (result) => setLimits(Object.fromEntries((result.data as { agents: { agent: string; limits: AgentLimit[] }[] }).agents.map((each) => [each.agent, each.limits]))),
-      () => {},
-    );
   }, []);
   useEffect(() => {
     void load();
@@ -600,7 +600,7 @@ export function Diagnostics() {
       {failed ? (
         <Alert tone="danger" title={failed} />
       ) : !checks ? (
-        <Row title={t("common.loading")} />
+        <Row className="settings-diagnostics-loading" title={t("common.loading")} />
       ) : (
         <Collapsible
           key={worst === "fail" ? "open" : "closed"}

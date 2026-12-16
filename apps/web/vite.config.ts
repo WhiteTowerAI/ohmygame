@@ -46,6 +46,8 @@ function changelog(): Plugin {
     async load(resolved) {
       if (resolved !== `\0${id}`) return undefined;
       const text = await readFile(path.resolve(import.meta.dirname, "../../CHANGELOG.md"), "utf8").catch(() => "");
+      const versionSource = await readFile(path.resolve(import.meta.dirname, "../../packages/engine/src/core/version.ts"), "utf8").catch(() => "");
+      const appVersion = versionSource.match(/ENGINE_VERSION\s*=\s*"([^"]+)"/)?.[1] ?? "";
       const entries: { version: string; date?: string; notes: string }[] = [];
       let current: { version: string; date?: string; lines: string[] } | undefined;
       for (const line of text.replace(/\r\n?/g, "\n").split("\n")) {
@@ -59,7 +61,7 @@ function changelog(): Plugin {
         }
       }
       if (current) entries.push({ version: current.version, ...(current.date ? { date: current.date } : {}), notes: current.lines.join("\n").trim() });
-      return `export const entries = ${JSON.stringify(entries.slice(0, 12))};`;
+      return `export const version = ${JSON.stringify(appVersion)};\nexport const entries = ${JSON.stringify(entries.slice(0, 12))};`;
     },
   };
 }

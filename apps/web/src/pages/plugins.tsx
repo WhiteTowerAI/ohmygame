@@ -884,7 +884,7 @@ export function Plugins({ selected }: { selected?: string }) {
               <div className="plugins-browse" aria-busy="true" aria-label={t("common.loading")}>
                 <div className="plugins-rail plugins-rail-skeleton" aria-hidden="true">
                   {Array.from({ length: 6 }, (_, index) => (
-                    <Skeleton key={index} width={index === 0 ? "55%" : "78%"} height={26} radius={6} />
+                    <span key={index} className="ui-skeleton plugins-rail-skeleton-item" />
                   ))}
                 </div>
                 <div className="plugins-browse-main">
