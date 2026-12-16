@@ -23,6 +23,14 @@ let game: string;
 let engine: RunningEngine;
 const client = (cwd = game) => new EngineClient({ url: engine.url, token: engine.token, cwd });
 
+/**
+ * Whether the preview at `url` stopped. The freed port can go to another test's
+ * server at once (CI saw a 503 from one), so anything but our page counts.
+ */
+function stopped(url: string): Promise<boolean> {
+  return get(url, "/").then((response) => !response.body.includes("/__ohmygame/bridge.js"), () => true);
+}
+
 /** A raw GET, so `..` reaches the server as sent. */
 function get(url: string, pathname: string): Promise<{ status: number; type: string; body: string }> {
   return new Promise((resolve, reject) => {
@@ -86,13 +94,13 @@ describe("preview", () => {
     expect((await get(first, "/")).body).toContain("<h1>changed</h1>");
     expect((await client(path.join(game, "src")).run("preview", {})).text).toBe(first);
     expect((await client().run("preview", { stop: true })).text).toContain("Stopped");
-    await expect(get(first, "/")).rejects.toThrow();
+    expect(await stopped(first)).toBe(true);
   });
 
   test("previews stop with the engine", async () => {
     const url = (await client().run("preview", {})).text;
     await engine.close();
-    await expect(get(url, "/")).rejects.toThrow();
+    expect(await stopped(url)).toBe(true);
   });
 
   test("a game with the SDK saves, signs in and ranks on this computer's game service, which stops with the engine", async () => {
