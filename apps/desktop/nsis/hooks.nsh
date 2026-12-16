@@ -1,10 +1,12 @@
 ; Tauri v2 NSIS lifecycle hooks for OhMyGame (included by Tauri's built-in installer.nsi).
 
 Var OmgDesktopWasRunning
+Var OmgPowerShell
 
-; Stops the engine (`omg stop --no-start`) and any remaining processes running from DIR. The installer is 32-bit, so
-; its powershell.exe is too: Get-Process leaves .Path empty for 64-bit programs, Win32_Process's ExecutablePath doesn't.
+; Stops the engine (`omg stop --no-start`) and any remaining processes running from DIR.
 ; Leaves the PowerShell exit code on the stack (2 if ${MAINBINARYNAME}.exe was running, 0 otherwise).
+; The installer is 32-bit, and a 32-bit PowerShell sees no path for 64-bit programs (Get-Process and Win32_Process
+; alike), so this runs the native one through Sysnative: otherwise the open window goes unseen and isn't reopened.
 !macro OMG_STOP_RUNNING DIR
   ${If} ${FileExists} "${DIR}\bin\omg.exe"
     nsExec::ExecToLog '"${DIR}\bin\omg.exe" stop --no-start'
@@ -12,7 +14,11 @@ Var OmgDesktopWasRunning
   ${EndIf}
   System::Call 'kernel32::SetEnvironmentVariableW(w "OMG_SETUP_DIR", w "${DIR}")'
   System::Call 'kernel32::SetEnvironmentVariableW(w "OMG_DESKTOP_EXE", w "${MAINBINARYNAME}.exe")'
-  nsExec::Exec 'powershell.exe -NoProfile -NonInteractive -WindowStyle Hidden -Command "$$d = $$env:OMG_SETUP_DIR.TrimEnd([char[]]\"\\/\") + \"\\\"; $$app = Join-Path $$env:OMG_SETUP_DIR $$env:OMG_DESKTOP_EXE; $$found = @(Get-CimInstance Win32_Process | Where-Object { $$_.ExecutablePath -and $$_.ExecutablePath.StartsWith($$d, \"OrdinalIgnoreCase\") }); $$had = @(($$found | Where-Object { $$_.ExecutablePath.Equals($$app, \"OrdinalIgnoreCase\") })).Count -gt 0; $$ps = @($$found | ForEach-Object { Get-Process -Id $$_.ProcessId -ErrorAction SilentlyContinue }); if ($$ps.Count) { $$signaled = @(); foreach ($$p in $$ps) { $$ev = $$null; try { $$ev = [System.Threading.EventWaitHandle]::OpenExisting(\"Local\OhMyGameDesktopQuit_\" + $$p.Id); $$null = $$ev.Set(); $$ev.Dispose(); $$signaled += $$p } catch { if ($$p.CloseMainWindow()) { $$signaled += $$p } } }; if ($$signaled.Count) { $$end = (Get-Date).AddMilliseconds(2500); while ((Get-Date) -lt $$end -and (@($$signaled | Where-Object { -not $$_.HasExited }).Count -gt 0)) { Start-Sleep -Milliseconds 100 } }; $$left = @($$ps | Where-Object { -not $$_.HasExited }); if ($$left.Count) { $$left | Stop-Process -Force -ErrorAction SilentlyContinue; $$left | Wait-Process -Timeout 10 -ErrorAction SilentlyContinue } }; if ($$had) { exit 2 } else { exit 0 }"'
+  StrCpy $OmgPowerShell "$WINDIR\Sysnative\WindowsPowerShell\v1.0\powershell.exe"
+  ${IfNot} ${FileExists} $OmgPowerShell
+    StrCpy $OmgPowerShell "powershell.exe"
+  ${EndIf}
+  nsExec::Exec '"$OmgPowerShell" -NoProfile -NonInteractive -WindowStyle Hidden -Command "$$d = $$env:OMG_SETUP_DIR.TrimEnd([char[]]\"\\/\") + \"\\\"; $$app = Join-Path $$env:OMG_SETUP_DIR $$env:OMG_DESKTOP_EXE; $$ps = @(Get-Process -ErrorAction SilentlyContinue | Where-Object { $$_.Path -and $$_.Path.StartsWith($$d, \"OrdinalIgnoreCase\") }); $$had = @(($$ps | Where-Object { $$_.Path.Equals($$app, \"OrdinalIgnoreCase\") })).Count -gt 0; if ($$ps.Count) { $$signaled = @(); foreach ($$p in $$ps) { $$ev = $$null; try { $$ev = [System.Threading.EventWaitHandle]::OpenExisting(\"Local\OhMyGameDesktopQuit_\" + $$p.Id); $$null = $$ev.Set(); $$ev.Dispose(); $$signaled += $$p } catch { if ($$p.CloseMainWindow()) { $$signaled += $$p } } }; if ($$signaled.Count) { $$end = (Get-Date).AddMilliseconds(2500); while ((Get-Date) -lt $$end -and (@($$signaled | Where-Object { -not $$_.HasExited }).Count -gt 0)) { Start-Sleep -Milliseconds 100 } }; $$left = @($$ps | Where-Object { -not $$_.HasExited }); if ($$left.Count) { $$left | Stop-Process -Force -ErrorAction SilentlyContinue; $$left | Wait-Process -Timeout 10 -ErrorAction SilentlyContinue } }; if ($$had) { exit 2 } else { exit 0 }"'
 !macroend
 
 ; Adds or removes DIR in HKCU\Environment\Path without truncating long PATH values or expanding %VAR%.
