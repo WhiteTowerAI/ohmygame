@@ -1056,8 +1056,9 @@ describe("with the engine", () => {
       mkdirSync(path.join(cli, "bin"), { recursive: true });
       writeFileSync(path.join(cli, "package.json"), JSON.stringify({ name: "@taptap/maker", version: "0.0.39", type: "module" }));
       copyFileSync(path.join(root, "test/fixtures/fake-maker.mjs"), path.join(cli, "bin/taptap-maker"));
-      mkdirSync(path.join(data, "python/bin"), { recursive: true });
-      writeFileSync(path.join(data, "python/bin/python"), "#!/bin/sh\n", { mode: 0o755 });
+      const python = path.join(data, "python", process.platform === "win32" ? "Scripts/python.exe" : "bin/python");
+      mkdirSync(path.dirname(python), { recursive: true });
+      writeFileSync(python, "", { mode: 0o755 });
 
       expect(inGame("taptap-maker", "status").stdout).toContain("Not signed in to Maker");
       const signedIn = maker("taptap-maker", "sign-in");
