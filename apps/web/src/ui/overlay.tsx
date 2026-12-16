@@ -221,26 +221,54 @@ export function Tooltip({
   const hide = () => setOpen(false);
   useEffect(() => {
     if (!open) return;
-    const dismiss = (event: KeyboardEvent) => { if (event.key === "Escape") setOpen(false); };
-    document.addEventListener("keydown", dismiss);
-    return () => document.removeEventListener("keydown", dismiss);
+    const onKey = (event: KeyboardEvent) => { if (event.key === "Escape") setOpen(false); };
+    const onPointerDown = (event: PointerEvent) => {
+      if (!anchor.current?.contains(event.target as Node)) setOpen(false);
+    };
+    const away = () => setOpen(false);
+    document.addEventListener("keydown", onKey);
+    document.addEventListener("pointerdown", onPointerDown, true);
+    document.addEventListener("wheel", away, { capture: true, passive: true });
+    window.addEventListener("blur", away);
+    return () => {
+      document.removeEventListener("keydown", onKey);
+      document.removeEventListener("pointerdown", onPointerDown, true);
+      document.removeEventListener("wheel", away, true);
+      window.removeEventListener("blur", away);
+    };
   }, [open]);
   if (!isValidElement(children)) return children;
+  const childProps = children.props;
+  const childRef = childProps.ref as ((node: HTMLElement | null) => void) | RefObject<HTMLElement | null> | undefined;
   return (
     <>
       {cloneElement(children, {
         ref: (node: HTMLElement | null) => {
           anchor.current = node;
+          if (typeof childRef === "function") childRef(node);
+          else if (childRef && typeof childRef === "object" && "current" in childRef) childRef.current = node;
         },
-        onPointerEnter: show,
-        onPointerLeave: hide,
-        onFocus: show,
-        onBlur: hide,
+        onPointerEnter: (event: React.PointerEvent) => {
+          show();
+          (childProps.onPointerEnter as ((event: React.PointerEvent) => void) | undefined)?.(event);
+        },
+        onPointerLeave: (event: React.PointerEvent) => {
+          hide();
+          (childProps.onPointerLeave as ((event: React.PointerEvent) => void) | undefined)?.(event);
+        },
+        onFocus: (event: React.FocusEvent) => {
+          show();
+          (childProps.onFocus as ((event: React.FocusEvent) => void) | undefined)?.(event);
+        },
+        onBlur: (event: React.FocusEvent) => {
+          hide();
+          (childProps.onBlur as ((event: React.FocusEvent) => void) | undefined)?.(event);
+        },
         // A click that does something hides the tip; on a mark that only
         // explains, such as a help icon, it shows it.
         onClick: (event: React.MouseEvent) => {
-          const onClick = children.props.onClick as ((event: React.MouseEvent) => void) | undefined;
-          if (!onClick && !children.props.href) return show();
+          const onClick = childProps.onClick as ((event: React.MouseEvent) => void) | undefined;
+          if (!onClick && !childProps.href) return show();
           hide();
           onClick?.(event);
         },
@@ -448,6 +476,7 @@ export function MenuAtPoint({ point, items, onClose, className = "" }: {
         )
       : null}
     <Popover
+      key={point ? `${point.x}:${point.y}` : undefined}
       open={!!point}
       onClose={onClose}
       anchor={anchor}
@@ -552,8 +581,11 @@ export function useModal(open: boolean, onClose: () => void) {
     document.addEventListener("keydown", onKey);
     return () => {
       document.removeEventListener("keydown", onKey);
-      openModals.splice(openModals.indexOf(panel), 1);
-      previous?.focus();
+      const index = openModals.indexOf(panel);
+      if (index >= 0) openModals.splice(index, 1);
+      const top = openModals.at(-1)?.current;
+      if (previous?.isConnected && (!top || top.contains(previous))) previous.focus();
+      else top?.focus();
     };
   }, [open]);
   return panel;
