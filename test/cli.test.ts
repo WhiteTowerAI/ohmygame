@@ -945,6 +945,11 @@ describe("with the engine", () => {
     expect((JSON.parse(omg("provider", "list", "--json").stdout) as { result: { data: { hiddenModels: string[] } } }).result.data.hiddenModels).toContain("pics/pic-2");
     expect(omg("provider", "models", "--show", "pics/pic-2").code).toBe(0);
     expect(providers().find((provider) => provider.id === "openai")).toMatchObject({ defaultBaseUrl: "https://api.openai.com/v1" });
+    // A key from MiniMax's platform in China is MiniMax (China)'s, apart from the global one's.
+    expect(omg("provider", "key", "minimax-cn", "cn-secret").code).toBe(0);
+    expect(omg("provider", "list").stdout).toMatch(/minimax-cn +set +MiniMax \(China\): language\n/);
+    expect(omg("provider", "list").stdout).toMatch(/minimax +not set +MiniMax: language, video\n/);
+    expect(omg("provider", "key", "minimax-cn", "").code).toBe(0);
     expect(omg("provider", "url", "openai", "https://relay.example.test/v1")).toMatchObject({ code: 0, stdout: expect.stringContaining("https://relay.example.test/v1") });
     expect(omg("provider", "url", "openai", "")).toMatchObject({ code: 0, stdout: expect.stringContaining("default") });
     expect(omg("provider", "remove", "pics").code).toBe(0);

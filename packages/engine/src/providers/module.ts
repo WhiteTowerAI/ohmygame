@@ -72,6 +72,10 @@ export const PROVIDERS: ProviderSpec[] = [
   { id: "mistral", title: "Mistral", kinds: ["language"], keyUrl: "https://console.mistral.ai/api-keys", pi: { provider: "mistral", env: "MISTRAL_API_KEY", api: "openai-completions", defaultUrl: "https://api.mistral.ai/v1" } },
   { id: "groq", title: "Groq", kinds: ["language"], keyUrl: "https://console.groq.com/keys", pi: { provider: "groq", env: "GROQ_API_KEY", api: "openai-completions", defaultUrl: "https://api.groq.com/openai/v1" } },
   { id: "moonshot", title: "Moonshot AI (Kimi)", kinds: ["language"], keyUrl: "https://platform.moonshot.ai/console/api-keys", pi: { provider: "moonshotai", env: "MOONSHOT_API_KEY", api: "openai-completions", defaultUrl: "https://api.moonshot.ai/v1" } },
+  // Keys from these companies' platforms in China work only there: Pi has each region as a provider of its own.
+  { id: "minimax-cn", title: "MiniMax (China)", kinds: ["language"], keyUrl: "https://platform.minimaxi.com", pi: { provider: "minimax-cn", env: "MINIMAX_CN_API_KEY", api: "openai-completions", defaultUrl: "https://api.minimaxi.com/v1" } },
+  { id: "zhipu", title: "Zhipu (GLM Coding Plan)", kinds: ["language"], keyUrl: "https://open.bigmodel.cn/usercenter/apikeys", pi: { provider: "zai-coding-cn", env: "ZAI_CODING_CN_API_KEY", api: "openai-completions", defaultUrl: "https://open.bigmodel.cn/api/coding/paas/v4" } },
+  { id: "zai", title: "Z.ai (GLM Coding Plan)", kinds: ["language"], keyUrl: "https://z.ai/manage-apikey/apikey-list", pi: { provider: "zai", env: "ZAI_API_KEY", api: "openai-completions", defaultUrl: "https://api.z.ai/api/coding/paas/v4" } },
 ];
 
 /** The provider whose key a plugin's secret is, when it is one. */

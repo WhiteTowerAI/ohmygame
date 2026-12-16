@@ -21,7 +21,7 @@ import { Button, Empty, IconButton, Input, Tooltip } from "../ui/index.ts";
 import { PluginPageIcon, pluginSection, usePluginPages } from "../plugin-pages.tsx";
 import { PluginPanel } from "./plugin-panel.tsx";
 import { BrandLogo } from "../brand/brand-logo.tsx";
-import { PROVIDER_ICONS } from "../providers/icons.ts";
+import { PROVIDER_ICONS, vendorOf } from "../providers/icons.ts";
 import { Providers } from "./providers.tsx";
 import { McpConnections } from "./mcp-settings.tsx";
 import { McpServer } from "./mcp-server-settings.tsx";
@@ -75,7 +75,7 @@ export function SettingsMark({ id, name }: { id: string; name: string }) {
       </span>
     );
   }
-  const icon = PROVIDER_ICONS[id];
+  const icon = PROVIDER_ICONS[vendorOf(id)];
   return (
     <span className={`settings-mark${!icon ? " is-initial" : icon.tone === "monochrome" ? " is-monochrome" : " is-color"}`} aria-hidden="true">
       {icon ? <img src={icon.src} alt="" /> : name.charAt(0)}
