@@ -37,9 +37,8 @@ export function isWithinPath(root: string, candidate: string, platform: NodeJS.P
 export const isInsidePath = (root: string, candidate: string, platform: NodeJS.Platform = process.platform): boolean =>
   isWithinPath(root, candidate, platform) && !samePath(root, candidate, platform);
 
-/** The person's folder: HOME first off Windows, as Bun's `os.homedir()` keeps the HOME it started with (a test's would
- * be ignored); on Windows `os.homedir()`, which is USERPROFILE (Git Bash's HOME is its own). */
-export const userHome = (): string => (process.platform === "win32" ? os.homedir() : process.env.HOME || os.homedir());
+/** The person's folder: HOME first, as Bun's `os.homedir()` keeps the HOME it started with (a test's would be ignored). */
+export const userHome = (): string => process.env.HOME || os.homedir();
 
 /** `~` at the start of a typed folder, as the person's folder (also `~\` on Windows). */
 export const expandTilde = (value: string): string => value.replace(process.platform === "win32" ? /^~(?=$|[\\/])/ : /^~(?=$|\/)/, userHome());

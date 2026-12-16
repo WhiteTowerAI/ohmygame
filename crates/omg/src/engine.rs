@@ -28,11 +28,9 @@ pub fn home() -> PathBuf {
     user_dir().unwrap_or_default().join(".ohmygame")
 }
 
-/// The person's own folder: `USERPROFILE` (else `HOME`) on Windows, as Node's `os.homedir()`; `HOME` elsewhere.
+/// The person's own folder: `HOME`, or `USERPROFILE` on Windows.
 pub fn user_dir() -> Option<PathBuf> {
-    let (first, second) = if cfg!(windows) { ("USERPROFILE", "HOME") } else { ("HOME", "USERPROFILE") };
-    let set = |name| env::var_os(name).filter(|value| !value.is_empty());
-    set(first).or_else(|| set(second)).map(PathBuf::from)
+    env::var_os("HOME").or_else(|| env::var_os("USERPROFILE")).filter(|value| !value.is_empty()).map(PathBuf::from)
 }
 
 /// Writes `text` to `temporary`, then renames it over `file`, on Windows waiting out a program that holds `file` open

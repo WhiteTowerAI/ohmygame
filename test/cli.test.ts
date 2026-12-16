@@ -1046,7 +1046,7 @@ describe("with the engine", () => {
     const inGame = (...args: string[]) => run({ home: makerHome, cwd: game, env }, args);
     const tokenless = (result: { stdout: string; stderr: string }) => expect(`${result.stdout}${result.stderr}`).not.toContain("SECRET-TOKEN");
     try {
-      expect(maker("plugin", "add", path.join(root, "plugins/taptap-maker"), "--yes").stdout).toContain("Installed taptap-maker 0.1.2: 10 entries");
+      expect(maker("plugin", "add", path.join(root, "plugins/taptap-maker"), "--yes").stdout).toContain("Installed taptap-maker 0.1.3: 10 entries");
       expect(maker("new", "lantern", "--kind", "general").code).toBe(0);
       expect(inGame("taptap-maker", "status").stdout).toContain("Maker's tools aren't prepared yet");
       expect(inGame("taptap-maker", "tools").stderr).toContain("omg taptap-maker prepare");
@@ -1211,7 +1211,7 @@ describe("with the engine", () => {
     writeProgram(path.join(bin, "aseprite"), path.join(root, "test/fixtures/fake-aseprite.ts"));
     const there = (cwd: string, ...args: string[]) => run({ home: asepriteHome, cwd, env: { PATH: `${bin}${path.delimiter}${process.env.PATH}` } }, args);
     try {
-      expect(there(asepriteHome, "plugin", "add", path.join(root, "plugins/aseprite"), "--yes")).toMatchObject({ code: 0, stdout: expect.stringContaining("Installed aseprite 0.1.0: 4 entries") });
+      expect(there(asepriteHome, "plugin", "add", path.join(root, "plugins/aseprite"), "--yes")).toMatchObject({ code: 0, stdout: expect.stringContaining("Installed aseprite 0.1.1: 4 entries") });
       expect(there(asepriteHome, "new", "sprites").code).toBe(0);
       const game = path.join(asepriteHome, "sprites");
       writeFileSync(path.join(game, "hero.aseprite"), "ASE");
@@ -1469,7 +1469,7 @@ describe("with the engine", () => {
     mkdirSync(tiledHome);
     const there = (cwd: string, ...args: string[]) => run({ home: tiledHome, cwd }, args);
     try {
-      expect(there(tiledHome, "plugin", "add", path.join(root, "plugins/tiled"), "--yes")).toMatchObject({ code: 0, stdout: expect.stringContaining("Installed tiled 0.1.0: 3 entries") });
+      expect(there(tiledHome, "plugin", "add", path.join(root, "plugins/tiled"), "--yes")).toMatchObject({ code: 0, stdout: expect.stringContaining("Installed tiled 0.1.1: 3 entries") });
       expect(there(tiledHome, "new", "level", "--template", "tiled/phaser").stdout).toContain("Made level from the Phaser + Tiled template:");
       const game = path.join(tiledHome, "level");
       expect(there(game, "tiled", "export", "maps/level.tmj")).toMatchObject({ code: 0, stdout: expect.stringContaining("maps/level.tmj is ready for Phaser: 40×15 tiles of 32×32") });
@@ -1828,7 +1828,7 @@ describe("with the engine", () => {
     mkdirSync(blenderHome);
     const there = (cwd: string, ...args: string[]) => run({ home: blenderHome, cwd }, args);
     try {
-      expect(there(blenderHome, "plugin", "add", path.join(root, "plugins/blender"), "--yes")).toMatchObject({ code: 0, stdout: expect.stringContaining("Installed blender 0.1.0: 4 entries") });
+      expect(there(blenderHome, "plugin", "add", path.join(root, "plugins/blender"), "--yes")).toMatchObject({ code: 0, stdout: expect.stringContaining("Installed blender 0.1.1: 4 entries") });
       expect(there(blenderHome, "new", "robot", "--template", "blender/three").stdout).toContain("Made robot from the Three.js + Blender template:");
       const played = JSON.parse(there(path.join(blenderHome, "robot"), "play", "--json", "--settle", "800", "--step", "hold ArrowLeft 300").stdout);
       expect(played.result.data).toMatchObject({ state: { loaded: true, animations: ["Idle", "Walk"] }, errors: [] });
