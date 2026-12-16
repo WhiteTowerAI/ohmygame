@@ -470,6 +470,8 @@
 /*  projects.css  */
 .projects-import-region {
   position: relative;
+  display: flex;
+  flex-direction: column;
   min-height: calc(100dvh - 80px);
   container: projects / inline-size;
 }
@@ -3687,6 +3689,12 @@ button.skills-open-row:hover::before,
 .settings-agent-row .agent-usage-inline small:last-child {
   text-align: right;
 }
+@media (max-width: 760px) {
+  /* Narrow agent rows lack room for inline meters; keeping them in the agent detail page avoids late-load wrapping shifts. */
+  .settings-agent-row .agent-usage-inline {
+    display: none;
+  }
+}
 .settings-body a.ui-button {
   text-decoration: none;
 }
@@ -4191,7 +4199,7 @@ button.skills-open-row:hover::before,
 .community-game-page {
   gap: var(--space-3);
   width: 100%;
-  max-width: max(640px, calc((100vh - 300px) * 16 / 9));
+  max-width: max(640px, calc((100dvh - 300px) * 16 / 9));
   margin: 0 auto;
 }
 .community-back {
@@ -5114,6 +5122,8 @@ body {
   padding-top: 32px;
 }
 .sidebar-page {
+  display: flex;
+  flex-direction: column;
   min-width: 0;
   min-height: 0;
   overflow: auto;
@@ -5121,6 +5131,8 @@ body {
   scrollbar-gutter: stable;
 }
 .sidebar-page-inner {
+  display: flex;
+  flex-direction: column;
   width: min(var(--page-width), 100%);
   margin: 0 auto;
 }
@@ -5128,12 +5140,8 @@ body {
 .sidebar-page-inner:has(> .page-wide) {
   width: min(var(--page-width-wide), 100%);
 }
-/* A page whose content is an empty state centres it in the space below its header: the page and each box down to
-   it grow (a split list keeps its own layout). */
-.sidebar-page:has(.ui-empty.is-fill) {
-  display: flex;
-  flex-direction: column;
-}
+/* A page whose content is an empty state centres it in the space below its header: each box down to
+   it grows (a split list keeps its own layout). */
 .sidebar-page-inner:has(.ui-empty.is-fill),
 .sidebar-page-inner :not(.is-split, .is-split *):has(.ui-empty.is-fill) {
   display: flex;

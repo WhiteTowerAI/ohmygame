@@ -1,7 +1,7 @@
 // Settings' General, Appearance, Network and About sections (settings.tsx holds the page and its rows).
 
 import { type ReactNode, useEffect, useState, useSyncExternalStore } from "react";
-import { entries as CHANGELOG_ENTRIES } from "virtual:changelog";
+import { entries as CHANGELOG_ENTRIES, version as BUNDLED_VERSION } from "virtual:changelog";
 import { navigate } from "../app.tsx";
 import { BrandLogo } from "../brand/brand-logo.tsx";
 import { ExternalLink, Globe2, GripVertical, MessageCircle } from "../icons.ts";
@@ -51,7 +51,7 @@ export function General() {
   const desktop = inShell();
   const [permission, setPermission] = useState<NotificationPermission>(() => (webNotify ? Notification.permission : "denied"));
   const config = useConfig();
-  const [platform, setPlatform] = useState<string>();
+  const [platform, setPlatform] = useState<string | undefined>(() => (isLocal() ? (IS_MAC ? "darwin" : /Win/i.test(navigator.platform) ? "win32" : undefined) : undefined));
   useEffect(() => {
     if (!notifying || permission !== "default") return;
     let active = true;
@@ -560,7 +560,7 @@ const CREDITS = [
 
 /** About, as OhMyGame's: the version with its links and update, what this computer has (`omg doctor`), and credits. */
 export function About() {
-  const [version, setVersion] = useState<string>();
+  const [version, setVersion] = useState<string | undefined>(() => BUNDLED_VERSION || undefined);
   const [starHover, setStarHover] = useState(false);
   const update = useUpdate();
   const local = isLocal();
