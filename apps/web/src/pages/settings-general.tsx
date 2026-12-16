@@ -590,7 +590,7 @@ export function About() {
     addEventListener("popstate", consume);
     return () => removeEventListener("popstate", consume);
   }, [local]);
-  // The engine looks for a newer version once a day; Check asks now.
+  // The engine checks periodically for a newer version; Check asks now.
   const description =
     update.state === "available"
       ? t("settings.updateAvailable", { latest: update.version, version: version ?? "" })
