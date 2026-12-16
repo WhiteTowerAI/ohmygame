@@ -26,13 +26,19 @@
       main { max-width: 32rem; padding: 2rem; }
       h1 { font-size: 16px; font-weight: 600; margin: 0 0 0.5rem; }
       pre { white-space: pre-wrap; font: 12.5px/1.5 ui-monospace, monospace; color: var(--muted); margin: 0 0 1rem; overflow-wrap: anywhere; }
+      pre.prose { font: 13.5px/1.6 -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Microsoft YaHei", system-ui, sans-serif; }
       /* Windows: the window has no title bar (main.rs); this row drags it, and closes it at its end. */
       .title-bar { display: none; position: fixed; top: 0; right: 0; left: 0; height: 32px; justify-content: flex-end; }
       .desktop-windows .title-bar { display: flex; }
       .title-bar button { width: 46px; border: 0; border-radius: 0; font-size: 16px; }
       .title-bar button:hover { background: #c42b1c; color: #fff; }
-      button { font: inherit; padding: 0.35rem 0.9rem; border-radius: 8px; border: 1px solid var(--border); background: none; color: inherit; cursor: pointer; }
-      button:hover { border-color: var(--ink); }
+      .actions { display: flex; flex-wrap: wrap; gap: 0.5rem; }
+      button { font: inherit; padding: 0.4rem 0.95rem; border-radius: 8px; border: 1px solid var(--border); background: none; color: inherit; cursor: pointer; }
+      button:hover:not(:disabled) { border-color: var(--ink); }
+      button.primary { background: var(--ink); color: var(--bg); border-color: var(--ink); font-weight: 500; }
+      button.primary:hover:not(:disabled) { opacity: 0.88; }
+      button:disabled { opacity: 0.55; cursor: default; }
+      [hidden] { display: none; }
     </style>
   </head>
   <body>
@@ -42,22 +48,48 @@
     <main>
       <h1 id="heading">OhMyGame couldn't start its engine</h1>
       <pre id="detail"></pre>
-      <button id="retry-btn" onclick="location.href = 'retry://'">Try again</button>
+      <div class="actions">
+        <button id="stop-btn" class="primary" type="button" hidden>Stop other engine &amp; launch</button>
+        <button id="retry-btn" type="button">Try again</button>
+      </div>
     </main>
     <script>
       function closeWindow() {
         const shell = window.__TAURI_INTERNALS__;
         shell?.invoke("plugin:window|close", { label: shell.metadata?.currentWindow?.label });
       }
-      if (/^zh\b/i.test(navigator.language || "")) {
+      const params = new URLSearchParams(location.search);
+      const lang = params.get("lang");
+      const zh = lang === "zh" || (lang !== "en" && /^zh\b/i.test(navigator.language || ""));
+      const canStop = params.get("stop") === "1";
+      const heading = document.getElementById("heading");
+      const detail = document.getElementById("detail");
+      const stopBtn = document.getElementById("stop-btn");
+      const retryBtn = document.getElementById("retry-btn");
+      if (zh) {
         document.documentElement.lang = "zh-CN";
-        document.getElementById("heading").textContent = "OhMyGame 没能启动引擎";
-        document.getElementById("retry-btn").textContent = "重试";
+        heading.textContent = canStop ? "另一个 OhMyGame 引擎正在运行" : "OhMyGame 没能启动引擎";
+        stopBtn.textContent = "停止旧引擎并启动";
+        retryBtn.textContent = "重试";
         const closeBtn = document.getElementById("close-btn");
         closeBtn.setAttribute("aria-label", "关闭");
         closeBtn.setAttribute("title", "关闭");
+      } else if (canStop) {
+        heading.textContent = "Another OhMyGame engine is running";
       }
-      document.getElementById("detail").textContent = new URLSearchParams(location.search).get("error") ?? "";
+      if (canStop) {
+        detail.classList.add("prose");
+        stopBtn.hidden = false;
+      }
+      detail.textContent = params.get("error") ?? "";
+      function launch(scheme, activeButton, pendingLabel) {
+        stopBtn.disabled = true;
+        retryBtn.disabled = true;
+        activeButton.textContent = pendingLabel;
+        location.href = scheme;
+      }
+      stopBtn.addEventListener("click", () => launch("stop-and-retry://", stopBtn, zh ? "正在停止…" : "Stopping…"));
+      retryBtn.addEventListener("click", () => launch("retry://", retryBtn, zh ? "正在重试…" : "Trying again…"));
     </script>
   </body>
 </html>

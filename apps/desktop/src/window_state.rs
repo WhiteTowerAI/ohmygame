@@ -330,6 +330,23 @@ pub fn parse_saved_app_icon(raw: &str) -> u8 {
     if value["values"]["omg.appIcon"].as_str() == Some("blue") { 1 } else { 0 }
 }
 
+/// Reads the saved `omg.language` choice from `<home>/ui.json` (`Some(true)` for Chinese, `Some(false)` for English, `None` for system).
+pub fn parse_saved_chinese(raw: &str) -> Option<bool> {
+    let value: serde_json::Value = serde_json::from_str(raw).ok()?;
+    match value["values"]["omg.language"].as_str() {
+        Some("zh-CN") => Some(true),
+        Some("en") => Some(false),
+        _ => None,
+    }
+}
+
+/// Saved UI language override from `<home>/ui.json`, if the user chose one instead of following the system.
+pub fn saved_chinese() -> Option<bool> {
+    omg_home()
+        .and_then(|home| fs::read_to_string(home.join("ui.json")).ok())
+        .and_then(|raw| parse_saved_chinese(&raw))
+}
+
 /// Startup app icon kind (`0` = black, `1` = blue) from `<home>/ui.json`.
 pub fn initial_app_icon() -> u8 {
     omg_home()
@@ -428,5 +445,11 @@ mod tests {
         assert_eq!(parse_saved_app_icon(r#"{"version":1,"values":{"omg.appIcon":"black"}}"#), 0);
         assert_eq!(parse_saved_app_icon(r#"{"version":1,"values":{}}"#), 0);
         assert_eq!(parse_saved_app_icon("not json"), 0);
+
+        assert_eq!(parse_saved_chinese(r#"{"version":1,"values":{"omg.language":"zh-CN"}}"#), Some(true));
+        assert_eq!(parse_saved_chinese(r#"{"version":1,"values":{"omg.language":"en"}}"#), Some(false));
+        assert_eq!(parse_saved_chinese(r#"{"version":1,"values":{"omg.language":"system"}}"#), None);
+        assert_eq!(parse_saved_chinese(r#"{"version":1,"values":{}}"#), None);
+        assert_eq!(parse_saved_chinese("not json"), None);
     }
 }
