@@ -8,6 +8,8 @@ import { type ClipboardEvent, type CSSProperties, type DragEvent, type FormEvent
 import { createPortal } from "react-dom";
 import { handlePasteFiles } from "../clipboard.ts";
 import { fileUrl, upload } from "../engine.ts";
+import { filesInEntry } from "../pick.ts";
+import { zipFiles } from "../zip.ts";
 import { language, t } from "../i18n.ts";
 import { ArrowUp, Check, ChevronDown, Circle, ClipboardList, Clock, CornerDownRight, FileText, Hand, InfoCircle, Layers3, Minimize, Skill as SkillMark, MousePointer2, Pencil, Plus, ShieldCheck, ShieldWarning, Spinner, Stop, Trash2, Upload, WandSparkles, X } from "../icons.ts";
 import { PluginTile } from "../plugin-tile.tsx";
@@ -479,6 +481,16 @@ export function Composer({ state, busy, waiting = false, blocked, autoFocus = fa
       event.preventDefault();
       depth.current = 0;
       setDropping(false);
+      // A folder isn't a file the page can read: it goes as a ZIP of it, as the engine asks. Its entries are taken
+      // now, while the drop's data is there.
+      const dropped = [...event.dataTransfer.items].map((item) => ({ entry: item.webkitGetAsEntry?.(), file: item.getAsFile() }));
+      if (dropped.some(({ entry }) => entry?.isDirectory)) {
+        void Promise.all(dropped.map(async ({ entry, file }) => (entry?.isDirectory ? new File([await zipFiles(await filesInEntry(entry as FileSystemDirectoryEntry))], `${entry.name}.zip`, { type: "application/zip" }) : file))).then(
+          (files) => add(files.filter((file): file is File => file !== null)),
+          () => setNotice(t("chat.folderTooLarge")),
+        );
+        return;
+      }
       if (event.dataTransfer.files.length) {
         add([...event.dataTransfer.files]);
         return;
