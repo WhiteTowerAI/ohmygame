@@ -267,6 +267,7 @@
   color: var(--color-text-secondary);
   font-size: var(--text-md);
   line-height: 1.55;
+  overflow-wrap: anywhere;
 }
 
 .ui-dialog-body {
