@@ -1530,6 +1530,8 @@ export default {
     size: "Size",
     sizes: { fit: "Fit the panel", tablet: "Tablet · 768 × 1024", mobile: "Phone · 375 × 667", landscape: "Phone landscape · 667 × 375" },
     openInBrowser: "Open in browser",
+    playInWindow: "Play in a window",
+    returnToWindow: "Return to game window",
     playOnPhone: "Play on phone (QR)",
     playOnPhoneHint: "Scan with a paired phone on the same Wi-Fi network.",
     more: "More game actions",

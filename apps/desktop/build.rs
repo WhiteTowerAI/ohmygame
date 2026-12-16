@@ -1,5 +1,5 @@
 fn main() {
-    // The page's commands for the game's own view (src/game_view.rs), a community game's window and a terminal (src/main.rs);
+    // The page's commands for the game's own view (src/game_view.rs), a standalone game window and a terminal (src/main.rs);
     // capabilities/main.json allows them.
     let commands = &[
         "game_place",
@@ -8,7 +8,7 @@ fn main() {
         "game_tell",
         "game_capture",
         "game_fullscreen",
-        "community_window",
+        "game_window",
         "open_terminal",
         "pick_folder",
         "pick_folders",
