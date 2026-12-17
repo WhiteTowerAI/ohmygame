@@ -2313,6 +2313,22 @@ const zhCN: typeof en = {
     petPup: "摸摸柴犬小狗",
     pupBark: "汪！",
   },
+  letter: {
+    title: "致一路同行的你",
+    opening: "感谢一路陪伴。OhMyGame 从 Beta 5 走到了 Beta 6，这是迄今最大的一次改版：整个应用从头重写，做游戏更快、更稳，也更由你做主。",
+    changedTitle: "这次带来了什么",
+    engine: "一个引擎，处处可用：桌面 app、浏览器、omg 命令行、同一 Wi-Fi 下的手机和你自己的 Agent，打开的都是同一批项目。",
+    folders: "项目就是普通文件夹：画布、设计文档和对话都是里面的文件，什么工具都能打开。",
+    agents: "可以和内置 Agent、Claude Code、Codex、Antigravity、OpenCode 等对话，聊到一半也能换 Agent。",
+    more: "Godot、Unity、Unreal Engine、Blender 等插件，技能，还有 Agent 能用、你能在旁边看着的浏览器面板。",
+    movedTitle: "你的东西都搬过来了",
+    moved: "项目、画布、对话、发布过的游戏、密钥、服务商、MCP 服务器、技能和设置都已从 Beta 5 迁移过来。发现少了什么，请告诉我们。",
+    pluginsTitle: "写给插件开发者",
+    plugins: "很抱歉：插件换了新格式，Beta 5 的插件无法在 Beta 6 里运行。它们都完整保存在项目文件夹的 OhMyGame-v5-archive 里。在「插件 › 我的」点「用 AI 创建」，把旧插件交给 Agent，它会帮你换成新格式。",
+    closing: "谢谢你做过的每一个游戏、报过的每一个问题、提过的每一个想法。用着有不顺手的地方，随时告诉我们。Beta 6 只是开始。",
+    sign: "OhMyGame 团队",
+    start: "开始使用",
+  },
 };
 
 export default zhCN;

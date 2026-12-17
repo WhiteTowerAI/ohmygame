@@ -510,6 +510,10 @@ Ships from `chore/beta-5-15-move-over` (tagged there, never merged into `main`) 
 
 Decided by the maintainers. `projects.folder` falls back to `Games` in the home folder (`~/Games` on macOS and Linux, `%USERPROFILE%\Games` on Windows), computed by the engine and given as `fallback` beside an unset value (not as the value: beta.5.15's move-over takes a missing value to mean it may bring its own folder over), so every frontend and Settings › General name the same place (the legacy move-over also falls back to it). It used to follow the newest project's parent folder, which moved with whatever a person last imported and gave no answer to "where do my games go". Settings › General still sets another folder; a package can't ship one.
 
+### A release letter is one dialog, shown once, and deleted two releases later (2026-12-17)
+
+Decided by the maintainers. A letter to people updating (the first one thanks beta.5 users and apologises to plugin makers) lives in one file, `apps/web/src/update-letter.tsx`, with its text in the locales. Reading it keeps `omg.letterSeen = <version>` in the engine's `ui.json`, so every window and browser on that computer counts it as read; finishing first-run setup marks it read too, so new users don't get a letter about a version they never had. It shows only on the computer's own pages, after the engine's choices are in. Release notes stay in the changelog; no remote announcement service. The beta.6 letter goes at beta.8.
+
 ## Documentation and tests
 
 ### Dev launcher manages only its own child processes (2026-12-09)

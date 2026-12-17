@@ -6380,3 +6380,40 @@ a:not(:where(.markdown-content, .assistant-message, .user-message, .skill-markdo
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+
+/* The beta.6 letter (update-letter.tsx); goes with it at beta.8. */
+.update-letter .ui-dialog-body {
+  gap: var(--space-2);
+  color: var(--color-text-secondary);
+  font-size: var(--text-sm);
+  line-height: 1.6;
+}
+
+.update-letter .ui-dialog-body p,
+.update-letter .ui-dialog-body ul {
+  margin: 0;
+}
+
+.update-letter .ui-dialog-body ul {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  padding-left: 1.2em;
+}
+
+.update-letter .ui-dialog-body h3 {
+  margin: var(--space-2) 0 0;
+  color: var(--color-text);
+  font-size: var(--text-sm);
+  font-weight: 600;
+}
+
+.update-letter .update-letter-closing {
+  margin-top: var(--space-2);
+}
+
+.update-letter .update-letter-sign {
+  margin-top: var(--space-1);
+  color: var(--color-text);
+  text-align: right;
+}

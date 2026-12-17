@@ -32,6 +32,7 @@ const NAMES = new Set([
   "ohmygame:chat-permission",
   "ohmygame:new-game-kind",
   "omg.onboarding",
+  "omg.letterSeen",
 ]);
 /** One per project: its layout, the design document shown. */
 const PREFIXES = ["ohmygame:layout:", "design-document:"];
