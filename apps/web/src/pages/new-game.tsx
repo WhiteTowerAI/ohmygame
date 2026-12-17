@@ -23,7 +23,7 @@ import { projectPath, refreshProjects, useProjectsState } from "../shell.tsx";
 import { Button, Dialog } from "../ui/index.ts";
 import { fetchMentions, type Mention } from "./chat.tsx";
 import { ComposerMenu, PromptMentionMirror, mentionMenuRows } from "./chat-composer.tsx";
-import { lastModel, ModelPicker, pickerModels, useAgentModels, validSpeed, type PickerModel } from "./model-picker.tsx";
+import { lastModel, ModelPicker, pickerFallback, pickerModels, useAgentModels, validSpeed, type PickerModel } from "./model-picker.tsx";
 import { NewProject, readProjectsFolder, suggestFolder, useProjectsFolder } from "./projects.tsx";
 import webGame from "../project-types/web-game.webp";
 import general from "../project-types/general.webp";
@@ -200,8 +200,8 @@ function useNewChatModel() {
   const ownDefault = Array.isArray(own) ? own.find((each) => each.default)?.id : undefined;
   const title = ready.find((each) => each.name === agent)?.title ?? agent ?? "";
   const value: PickerModel | undefined = picked
-    ? (loaded.find((each) => each.agent === picked.agent && each.id === picked.model) ?? { agent: picked.agent, id: picked.model, title: picked.model, group: picked.agent, groupName: title })
-    : (loaded.find((each) => each.agent === agent && each.id === ownDefault) ?? (agent ? { agent, id: "", title, group: agent, groupName: title } : undefined));
+    ? (loaded.find((each) => each.agent === picked.agent && each.id === picked.model) ?? pickerFallback(picked.agent, title, picked.model))
+    : (loaded.find((each) => each.agent === agent && each.id === ownDefault) ?? (agent ? pickerFallback(agent, title) : undefined));
   return {
     /** Still checking which agents are ready. */
     loading: agents === undefined,

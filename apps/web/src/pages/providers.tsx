@@ -14,6 +14,7 @@ import { openSignIn, useUser } from "./account.tsx";
 import { EditableRow, failure, Group, Row, SettingsMark, useConfig } from "./settings.tsx";
 import { type AgentRow, agentStateOf, setAgentShown } from "./settings-agents.tsx";
 import { PluginTile } from "../plugin-tile.tsx";
+import { mediaModelName, providerLabel } from "../providers/icons.ts";
 import { effortLabel, ProviderMark } from "./model-picker.tsx";
 import { type AccountSubscription, money } from "./settings-account.tsx";
 
@@ -195,14 +196,14 @@ function ProviderList() {
           const automatic = list.find((model) => model.default) ?? list[0];
           const options = [
             automatic
-              ? { value: "", label: t("settings.automaticModel", { model: automatic.label ?? automatic.name }), icon: mark(automatic) }
+              ? { value: "", label: t("settings.automaticModel", { model: mediaModelName(automatic) }), icon: mark(automatic) }
               : { value: "", label: t("settings.automatic") },
             { value: "off", label: t("settings.mediaOff"), icon: <Ban size="sm" /> },
             ...list.map((model) => {
               const providerId = model.name.split("/")[0]!;
               const from = providers?.find((each) => each.id === providerId || each.plugin === providerId);
-              const description = from ? nameOf(from) : providerId === "ohmygame" ? "OhMyGame" : undefined;
-              return { value: model.name, label: model.label ?? model.name, description, icon: mark(model) };
+              const description = from ? nameOf(from) : providerLabel(providerId);
+              return { value: model.name, label: mediaModelName(model), description, icon: mark(model) };
             }),
             // Set to one this page doesn't list (the app's, or a plugin since removed): still shown.
             ...(current && current !== "off" && !list.some((model) => model.name === current) ? [{ value: current, label: current }] : []),
@@ -1142,7 +1143,8 @@ function ModelList({
             } else if (config?.maxTokens) {
               caps.push(`≤${formatTokenCount(config.maxTokens)}`);
             }
-            const showId = Boolean(model.label && model.label !== id);
+            const title = mediaModelName(model);
+            const showId = title !== id;
             const description =
               showId || caps.length ? (
                 <span className="provider-model-meta">
@@ -1155,16 +1157,16 @@ function ModelList({
                 </span>
               ) : undefined;
             return (
-              <Row key={model.name} compact className="provider-model" title={model.label ?? id} description={description}>
+              <Row key={model.name} compact className="provider-model" title={title} description={description}>
                 {editing ? (
                   <Switch
                     checked={visible}
                     disabled={busy}
-                    label={t("settings.providerShowModel", { name: model.label ?? id })}
+                    label={t("settings.providerShowModel", { name: title })}
                     onChange={(checked) => void change(checked ? [] : [model.name], checked ? [model.name] : [])}
                   />
                 ) : onConfigure && (!configurableIds || configurableIds.has(id)) ? (
-                  <IconButton size="sm" label={t("settings.providerModelConfigure", { name: model.label ?? id })} onClick={() => onConfigure(id)}>
+                  <IconButton size="sm" label={t("settings.providerModelConfigure", { name: title })} onClick={() => onConfigure(id)}>
                     <SlidersHorizontal size="sm" />
                   </IconButton>
                 ) : null}

@@ -13,7 +13,7 @@ import { onNewEvents } from "../engine.ts";
 import { t } from "../i18n.ts";
 import { isComposing } from "../keys.ts";
 import { Bolt, BoltBold, Check, ChevronDown, ChevronLeft, ChevronRight, Plug, Search, Settings } from "../icons.ts";
-import { AGGREGATOR_PROVIDERS, modelIconProvider, PROVIDER_ICONS, vendorOf } from "../providers/icons.ts";
+import { AGGREGATOR_PROVIDERS, displayModelName, modelIconProvider, PROVIDER_ICONS, providerLabel } from "../providers/icons.ts";
 import { Button, IconButton, SegmentedControl } from "../ui/index.ts";
 import { keepChoice } from "../choices.ts";
 
@@ -33,47 +33,40 @@ export interface PickerModel {
   defaultSpeed?: string;
 }
 
-/** What Pi's ids start with, by the names the companies go by. */
-const COMPANIES: Record<string, string> = {
-  openai: "OpenAI",
-  anthropic: "Anthropic",
-  google: "Google",
-  openrouter: "OpenRouter",
-  deepseek: "DeepSeek",
-  volcengine: "Volcengine",
-  minimax: "MiniMax",
-  xai: "xAI",
-  mistral: "Mistral",
-  groq: "Groq",
-  moonshot: "Moonshot",
-  zhipu: "Zhipu",
-  zai: "Z.ai",
-  ohmygame: "OhMyGame",
-  // A region Pi has as a provider of its own, beside the maker's global one.
-  "minimax-cn": "MiniMax (China)",
-  "moonshotai-cn": "Moonshot (China)",
-};
-
 /** An agent's models as the picker lists them. */
 export function pickerModels(agent: { name: string; title: string }, models: readonly ChatModel[]): PickerModel[] {
   return models.map((model) => {
     const slash = model.id.indexOf("/");
     const company = agent.name === "pi" && slash > 0 ? model.id.slice(0, slash) : undefined;
+    const group = company ?? agent.name;
     // OpenCode titles a namespaced model `<provider> / <name>`: the name, and the provider beside it.
     const split = !company && slash > 0 ? model.title.indexOf(" / ") : -1;
+    const rawTitle = split > 0 ? model.title.slice(split + 3) : model.title;
+    const source =
+      split > 0
+        ? model.title.slice(0, split)
+        : !company && model.id.startsWith("ohmygame/")
+          ? (model.description ?? "OhMyGame")
+          : undefined;
     return {
       agent: agent.name,
       id: model.id,
-      title: split > 0 ? model.title.slice(split + 3) : model.title,
-      ...(split > 0 ? { source: model.title.slice(0, split) } : {}),
-      group: company ?? agent.name,
-      groupName: company ? (COMPANIES[company] ?? COMPANIES[vendorOf(company)] ?? company) : agent.title,
+      title: displayModelName(rawTitle, { provider: group, modelId: model.id }),
+      ...(source ? { source } : {}),
+      group,
+      groupName: company ? providerLabel(company) : agent.title,
       ...(model.efforts ? { efforts: model.efforts } : {}),
       ...(model.defaultEffort ? { defaultEffort: model.defaultEffort } : {}),
       ...(model.speeds?.length ? { speeds: model.speeds } : {}),
       ...(model.defaultSpeed ? { defaultSpeed: model.defaultSpeed } : {}),
     };
   });
+}
+
+/** Placeholder picker value for an agent/model before its full model list has loaded. */
+export function pickerFallback(agent: string, agentTitle: string, model?: string): PickerModel {
+  if (!model) return { agent, id: "", title: agentTitle, group: agent, groupName: agentTitle };
+  return pickerModels({ name: agent, title: agentTitle }, [{ id: model, title: model }])[0]!;
 }
 
 const EFFORT_LABELS = new Set(["off", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"]);

@@ -13,6 +13,7 @@ import { pathName, pathParent } from "../paths.ts";
 import { ModelDialog, ModelView, viewable } from "./model-view.tsx";
 import { ImageDialog } from "../image-viewer.tsx";
 import type { MediaTool } from "../media-tools.ts";
+import { displayModelName, providerLabel } from "../providers/icons.ts";
 import { VideoDialog } from "../video-trimmer.tsx";
 
 /** One upstream or library reference attached to a media node, resolved for display. */
@@ -445,12 +446,16 @@ function Form({ node, inputs, running, jobId, error }: { node: CanvasNode; input
       : list === "failed"
         ? [{ label: t("canvas.modelsFailed"), disabled: true }]
         : options.length
-          ? options.map((option) => ({
-              label: option.name,
-              checked: option === chosen,
-              radio: true,
-              onSelect: () => void change([{ op: "update", id: node.id, data: { model: { provider: option.provider, id: option.id } } }]),
-            }))
+          ? options.map((option) => {
+              const repeated = options.some((other) => other !== option && other.name === option.name);
+              return {
+                label: option.name,
+                ...(repeated ? { description: providerLabel(option.provider) } : {}),
+                checked: option === chosen,
+                radio: true,
+                onSelect: () => void change([{ op: "update", id: node.id, data: { model: { provider: option.provider, id: option.id } } }]),
+              };
+            })
           : [{ label: t("canvas.noModels"), disabled: true }]),
     ...(openProjectModels ? ["separator" as const, { label: t("canvas.projectDefaultModels"), icon: <SlidersHorizontal size="sm" />, onSelect: openProjectModels }] : []),
   ];
@@ -562,7 +567,9 @@ function Form({ node, inputs, running, jobId, error }: { node: CanvasNode; input
           <DropdownMenu
             items={modelItems}
             trigger={(props) => {
-              const modelLabel = isDefaultOff ? t("canvas.modelOff") : (chosen?.name ?? model?.id ?? t("canvas.defaultModel"));
+              const modelLabel = isDefaultOff
+                ? t("canvas.modelOff")
+                : (chosen?.name ?? (model?.id ? displayModelName(model.id, { provider: model.provider, modelId: model.provider ? `${model.provider}/${model.id}` : model.id }) : t("canvas.defaultModel")));
               return (
                 <button {...props} type="button" className={`canvas-chip${isDefaultOff ? " is-off" : ""}`} aria-label={`${t("canvas.model")}: ${modelLabel}`}>
                   {isDefaultOff && <Ban size="xs" aria-hidden="true" />}
