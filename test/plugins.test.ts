@@ -2598,11 +2598,29 @@ describe("the media plugins: fal, OpenAI, Gemini, Meshy, Tripo, Hyper3D, MiniMax
     expect((china.requests[0]!.body as { content: { role?: string }[] }).content.map((part) => part.role)).toEqual([undefined, "reference_image", "reference_image", "reference_image"]);
     expect(china.failed).toBe("MiniMax China: Sensitive content");
 
+    // Reference videos and audio clips switch images to reference_image and allow explicit aspect ratios.
+    const multi = await sent("minimax", "video", { prompt: "sync to beat", images: ["a.png"], videos: ["ref.mp4"], audios: ["bgm.mp3"], aspectRatio: "16:9" }, (url) =>
+      url.endsWith("/video_generation") ? json({ task_id: "v3" }) : json({ task: { status: "failed", error: { message: "stop" } } }),
+    );
+    expect(multi.requests[0]!.body).toMatchObject({
+      ratio: "16:9",
+      content: [
+        { type: "text", text: "sync to beat" },
+        { type: "image_url", image_url: { url: expect.stringMatching(/^data:image\/png;base64,/) }, role: "reference_image" },
+        { type: "video_url", video_url: { url: expect.stringMatching(/^data:video\/mp4;base64,/) }, role: "reference_video" },
+        { type: "audio_url", audio_url: { url: expect.stringMatching(/^data:audio\/mpeg;base64,/) }, role: "reference_audio" },
+      ],
+    });
+
     const refused = (input: Record<string, unknown>) => sent("minimax", "video", { prompt: "waves", ...input }, () => json({})).then((result) => result.failed);
     expect(await refused({ images: ["a.png", "b.png", "c.png"] })).toBe("As frames, MiniMax takes a first and a last picture; use imagesAs reference for more");
     expect(await refused({ images: ["a.png"], aspectRatio: "16:9" })).toBe('With frames, MiniMax takes the frames\' shape ("adaptive"), not 16:9');
     expect(await refused({ model: "MiniMax-H3-Max", resolution: "2K" })).toBe("MiniMax H3 Max makes 480p or 768p");
     expect(await refused({ model: "MiniMax-H3-Max", seconds: 4 })).toBe("MiniMax H3 Max makes 5 to 15 seconds");
+    expect(await refused({ audios: ["bgm.mp3"] })).toBe("MiniMax H3 requires at least one reference image or video when using reference audio");
+    expect(await refused({ videos: ["1.mp4", "2.mp4", "3.mp4", "4.mp4"] })).toBe("MiniMax H3 takes up to 3 reference videos");
+    expect(await refused({ images: ["a.png"], audios: ["1.mp3", "2.mp3", "3.mp3", "4.mp3"] })).toBe("MiniMax H3 takes up to 3 reference audio clips");
+    expect(await refused({ images: Array.from({ length: 9 }, (_, i) => `${i}.png`), videos: ["1.mp4", "2.mp4", "3.mp4"], audios: ["1.mp3"] })).toBe("MiniMax H3 takes up to 12 reference files in total");
     expect((await sent("minimax", "video", { prompt: "waves" }, () => new Response("{}", { status: 401 }))).failed).toContain("omg plugin config minimax apiKey <value>");
   });
 
@@ -2633,11 +2651,33 @@ describe("the media plugins: fal, OpenAI, Gemini, Meshy, Tripo, Hyper3D, MiniMax
     });
     expect(video.saved[0]).toMatch(/^seedance-\d+\.mp4$/);
 
+    // Seedance 2.5 accepts reference videos/audios (including audio-only) and auto-switches images to reference_image.
+    const multi = await sent("volcengine", "video", { prompt: "dance", images: ["a.png"], videos: ["ref.mp4"], audios: ["bgm.mp3"], aspectRatio: "16:9" }, (url) =>
+      url.endsWith("/tasks") ? json({ id: "t2" }) : json({ status: "expired" }),
+    );
+    expect(multi.requests[0]!.body).toMatchObject({
+      ratio: "16:9",
+      content: [
+        { type: "text", text: "dance" },
+        { type: "image_url", image_url: { url: expect.stringMatching(/^data:image\/png;base64,/) }, role: "reference_image" },
+        { type: "video_url", video_url: { url: expect.stringMatching(/^data:video\/mp4;base64,/) }, role: "reference_video" },
+        { type: "audio_url", audio_url: { url: expect.stringMatching(/^data:audio\/mpeg;base64,/) }, role: "reference_audio" },
+      ],
+    });
+    const audioOnly = await sent("volcengine", "video", { prompt: "beat", audios: ["bgm.wav"] }, (url) => (url.endsWith("/tasks") ? json({ id: "t3" }) : json({ status: "expired" })));
+    expect((audioOnly.requests[0]!.body as { content: { role?: string }[] }).content).toEqual([
+      { type: "text", text: "beat" },
+      { type: "audio_url", audio_url: { url: expect.stringMatching(/^data:audio\/wav;base64,/) }, role: "reference_audio" },
+    ]);
+
     const refused = (input: Record<string, unknown>) => sent("volcengine", "video", { prompt: "waves", ...input }, () => json({})).then((result) => result.failed);
     expect(await refused({ images: ["a.png"], aspectRatio: "16:9" })).toBe('With frames, Doubao Seedance 2.5 takes the frames\' shape ("adaptive"), not 16:9');
     expect(await refused({ resolution: "4K" })).toBe("Doubao Seedance 2.5 makes 480p, 720p, 1080p");
     expect(await refused({ model: "doubao-seedance-2-0-260128", seconds: 20 })).toBe("Doubao Seedance 2.0 makes 4 to 15 seconds");
     expect(await refused({ model: "doubao-seedance-2-0-260128", imagesAs: "reference", images: Array.from({ length: 10 }, (_, index) => `${index}.png`) })).toBe("Doubao Seedance 2.0 takes up to 9 reference pictures");
+    expect(await refused({ model: "doubao-seedance-2-0-260128", audios: ["bgm.mp3"] })).toBe("Doubao Seedance 2.0 requires at least one reference image or video when using reference audio");
+    expect(await refused({ model: "doubao-seedance-2-0-260128", videos: ["1.mp4", "2.mp4", "3.mp4", "4.mp4"] })).toBe("Doubao Seedance 2.0 takes up to 3 reference videos");
+    expect(await refused({ model: "doubao-seedance-2-0-260128", images: ["a.png"], audios: ["1.mp3", "2.mp3", "3.mp3", "4.mp3"] })).toBe("Doubao Seedance 2.0 takes up to 3 reference audio clips");
     expect((await sent("volcengine", "video", { prompt: "waves" }, (url) => (url.endsWith("/tasks") ? json({ id: "t" }) : json({ status: "expired" })))).failed).toBe("Volcengine Ark: the video expired");
     expect((await sent("volcengine", "image", { prompt: "a castle" }, () => new Response("{}", { status: 401 }))).failed).toContain("omg plugin config volcengine apiKey <value>");
   });
@@ -2718,6 +2758,37 @@ describe("the media plugins: fal, OpenAI, Gemini, Meshy, Tripo, Hyper3D, MiniMax
 
     const frames = await sent("openrouter", "video", { prompt: "waves", images: ["a.png"] }, (url) => (url.endsWith("/models") ? json(catalog) : json({})));
     expect(frames.requests[1]!.body).toMatchObject({ model: "bytedance/seedance-2.0-mini", duration: 5, resolution: "480p", frame_images: [expect.objectContaining({ frame_type: "first_frame" })] });
+    // Video and audio references go in input_references when the catalog says the model accepts them.
+    const modalCatalog = {
+      data: [
+        { id: "bytedance/seedance-2.5", name: "Seedance 2.5", description: "Multimodal reference video", supported_durations: [5], supported_resolutions: ["720p"], supported_aspect_ratios: ["16:9"], architecture: { input_modalities: ["text", "image", "video", "audio"] } },
+        { id: "acme/omni-video-1", name: "Omni Video 1", description: "Multimodal", supported_durations: [5], supported_resolutions: ["720p"], supported_aspect_ratios: ["16:9"], architecture: { input_modalities: ["text", "video", "audio"] } },
+        { id: "google/veo-3.1", name: "Veo 3.1", description: "Text and image-to-video", supported_durations: [4], supported_resolutions: ["720p"], supported_aspect_ratios: ["16:9"], architecture: { input_modalities: ["text", "image"] } },
+      ],
+    };
+    const multi = await sent("openrouter", "video", { prompt: "sync", model: "bytedance/seedance-2.5", images: ["a.png"], videos: ["ref.mp4"], audios: ["bgm.mp3"] }, (url) => (url.endsWith("/models") ? json(modalCatalog) : json({})));
+    expect(multi.requests[1]!.body).toMatchObject({
+      model: "bytedance/seedance-2.5",
+      input_references: [
+        { type: "image_url", image_url: { url: expect.stringMatching(/^data:image\/png;base64,/) } },
+        { type: "video_url", video_url: { url: expect.stringMatching(/^data:video\/mp4;base64,/) } },
+        { type: "audio_url", audio_url: { url: expect.stringMatching(/^data:audio\/mpeg;base64,/) } },
+      ],
+    });
+    // Dynamic video models via `other` also accept video/audio references when the catalog reports them.
+    const dynamic = await sent("openrouter", "video", { prompt: "sync", other: "acme/omni-video-1", videos: ["ref.mp4"], audios: ["bgm.mp3"] }, (url) => (url.endsWith("/models") ? json(modalCatalog) : json({})));
+    expect(dynamic.requests[1]!.body).toMatchObject({
+      model: "acme/omni-video-1",
+      input_references: [
+        { type: "video_url", video_url: { url: expect.stringMatching(/^data:video\/mp4;base64,/) } },
+        { type: "audio_url", audio_url: { url: expect.stringMatching(/^data:audio\/mpeg;base64,/) } },
+      ],
+    });
+    expect((await sent("openrouter", "video", { prompt: "sync", model: "google/veo-3.1", videos: ["ref.mp4"] }, () => json(modalCatalog))).failed).toBe("Veo 3.1 takes no reference videos");
+    expect((await sent("openrouter", "video", { prompt: "sync", model: "google/veo-3.1", audios: ["bgm.mp3"] }, () => json(modalCatalog))).failed).toBe("Veo 3.1 takes no reference audio");
+    // Image-to-video entries without explicit input_modalities must not falsely claim video/audio support.
+    expect((await sent("openrouter", "video", { prompt: "sync", model: "google/veo-3.1", videos: ["ref.mp4"] }, () => json(catalog))).failed).toBe("Veo 3.1 takes no reference videos");
+
     const refused = (input: Record<string, unknown>) => sent("openrouter", "video", { prompt: "waves", ...input }, () => json(catalog)).then((result) => result.failed);
     expect(await refused({ seconds: 6 })).toBe("Seedance 2.0 Mini makes 5, 10 seconds");
     expect(await refused({ images: ["a.png"], imagesAs: "reference" })).toBe("Seedance 2.0 Mini takes pictures only as frames");
