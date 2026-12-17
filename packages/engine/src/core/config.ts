@@ -17,7 +17,7 @@ interface KeySpec {
   path?: boolean;
   /** A package may ship a default for it (`defaults.json`). */
   builtIn?: boolean;
-  /** The value when nothing else gives one, worked out on this computer. */
+  /** What is used while it is unset, worked out on this computer; output shows it beside the missing value. */
   fallback?: () => string;
   /** Why a value can't be used, or undefined. */
   check?: (value: string) => string | undefined;
@@ -238,7 +238,7 @@ export class Config {
     if (env && process.env[env]) return { value: process.env[env], from: "env" };
     const value = this.#read().value[key];
     if (value !== undefined) return { value, from: "file" };
-    const fallback = this.#defaults[key] ?? (CONFIG_KEYS[key] as KeySpec).fallback?.();
+    const fallback = this.#defaults[key];
     return fallback === undefined ? { value: undefined, from: "unset" } : { value: fallback, from: "default" };
   }
 
@@ -261,6 +261,12 @@ export class Config {
 /** A value as output (and the diagnostics) may show it. */
 export const shown = (key: ConfigKey, value: string | undefined) => (value === undefined ? value : ((CONFIG_KEYS[key] as KeySpec).show?.(value) ?? value));
 
+/** What an unset setting falls back to, as `fallback`. */
+export const fallbackOf = (key: ConfigKey, value: string | undefined): { fallback?: string } => {
+  const fallback = value === undefined ? (CONFIG_KEYS[key] as KeySpec).fallback?.() : undefined;
+  return fallback === undefined ? {} : { fallback };
+};
+
 export function configEntries(config: Config): Entry[] {
   const key = Type.Union(KEYS.map((name) => Type.Literal(name)), { description: "The setting" });
   return [
@@ -275,10 +281,10 @@ export function configEntries(config: Config): Entry[] {
       async run() {
         const settings = KEYS.map((name) => {
           const { value, from } = config.get(name);
-          return { key: name, value: shown(name, value), from, description: CONFIG_KEYS[name].description };
+          return { key: name, value: shown(name, value), from, ...fallbackOf(name, value), description: CONFIG_KEYS[name].description };
         });
         const text = settings
-          .map((setting) => `${setting.key} = ${setting.value ?? "(unset)"}${setting.from === "env" ? `  (from ${(CONFIG_KEYS[setting.key] as KeySpec).env})` : setting.from === "default" ? "  (default)" : ""}`)
+          .map((setting) => `${setting.key} = ${setting.value ?? (setting.fallback ? `(unset: ${setting.fallback})` : "(unset)")}${setting.from === "env" ? `  (from ${(CONFIG_KEYS[setting.key] as KeySpec).env})` : setting.from === "default" ? "  (default)" : ""}`)
           .join("\n");
         return { text, data: { settings } };
       },
@@ -295,7 +301,11 @@ export function configEntries(config: Config): Entry[] {
       async run(input) {
         const { value, from } = config.get(input.key);
         // A setting not set is an answer, not an error: pages read their settings this way on every load.
-        if (value === undefined) return { text: `${input.key} is not set (omg config set ${input.key} <value>)`, data: { key: input.key, from } };
+        // An unset one has no `value`, even with a fallback: beta.5.15's move-over reads that to bring its folder over.
+        if (value === undefined) {
+          const unset = fallbackOf(input.key, value);
+          return { text: `${input.key} is not set${unset.fallback ? `, so it is ${unset.fallback}` : ""} (omg config set ${input.key} <value>)`, data: { key: input.key, from, ...unset } };
+        }
         return { text: shown(input.key, value)!, data: { key: input.key, value: shown(input.key, value), from } };
       },
     }),

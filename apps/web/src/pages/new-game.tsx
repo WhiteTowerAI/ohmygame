@@ -237,7 +237,7 @@ async function makeProject(choice: StartChoice, projects: Project[]): Promise<{ 
   const input = {
     ...choice,
     autoName: true,
-    ...("kind" in choice && choice.kind === "plugin" ? {} : { folder: suggestFolder(projects, (await readProjectsFolder()).value) }),
+    ...("kind" in choice && choice.kind === "plugin" ? {} : { folder: suggestFolder(projects, await readProjectsFolder()) }),
   };
   const made = (await engine.run("project_new", input)).data as { root: string };
   await refreshProjects();

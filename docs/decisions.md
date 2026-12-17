@@ -508,7 +508,7 @@ Ships from `chore/beta-5-15-move-over` (tagged there, never merged into `main`) 
 
 ### New projects go to a fixed Games folder in the home folder (2026-12-17)
 
-Decided by the maintainers. `projects.folder` falls back to `Games` in the home folder (`~/Games` on macOS and Linux, `%USERPROFILE%\Games` on Windows), computed by the engine, so every frontend and Settings › General name the same place (the legacy move-over also falls back to it). It used to follow the newest project's parent folder, which moved with whatever a person last imported and gave no answer to "where do my games go". Settings › General still sets another folder; a package can't ship one.
+Decided by the maintainers. `projects.folder` falls back to `Games` in the home folder (`~/Games` on macOS and Linux, `%USERPROFILE%\Games` on Windows), computed by the engine and given as `fallback` beside an unset value (not as the value: beta.5.15's move-over takes a missing value to mean it may bring its own folder over), so every frontend and Settings › General name the same place (the legacy move-over also falls back to it). It used to follow the newest project's parent folder, which moved with whatever a person last imported and gave no answer to "where do my games go". Settings › General still sets another folder; a package can't ship one.
 
 ## Documentation and tests
 

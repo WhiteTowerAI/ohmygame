@@ -2238,7 +2238,7 @@ describe("with the engine", () => {
       const log = readFileSync(path.join(unpacked, "engine.log"), "utf8");
       expect(log).toContain("started with [removed]\nfetch failed: Authorization: Bearer [removed]\nhttps://x.test/a?token=[removed]&page=2");
       expect(log).not.toContain(token);
-      expect(readFileSync(path.join(unpacked, "settings.txt"), "utf8")).toContain(`projects.folder = ${path.join(os.homedir(), "Games")}  (default)`);
+      expect(readFileSync(path.join(unpacked, "settings.txt"), "utf8")).toContain("projects.folder = (unset)");
       expect(there("doctor", "--bundle", "report.zip")).toMatchObject({ code: 2, stderr: expect.stringContaining("report.zip is already there; give another name.") });
       // The settings page downloads the same zip.
       const endpoint = JSON.parse(readFileSync(path.join(doctorHome, "run/endpoint.json"), "utf8")) as { url: string; token: string };
@@ -2368,8 +2368,10 @@ describe("installed as `bun run package` lays it out", () => {
       if (windows) expect(execFileSync("powershell", ["-NoProfile", "-Command", `(Get-Process -Id ${pid}).Path`], { encoding: "utf8" }).trim().toLowerCase()).toBe(path.join(installed, "lib/omg/node.exe").toLowerCase());
       else expect(execFileSync("ps", ["-o", "command=", "-p", String(pid)], { encoding: "utf8" })).toMatch(new RegExp(`^${path.join(installed, "lib/omg/node")} --disable-warning=ExperimentalWarning ${path.join(engine, "main.mjs")} serve`));
       expect(omgThere("config", "list").stdout).toContain("cloud.url = https://cloud.example.test  (default)\nauth.url = (unset)");
-      // A package can't set where projects go: it is Games in the home folder on every platform.
-      expect(omgThere("config", "list").stdout).toContain(`projects.folder = ${path.join(os.homedir(), "Games")}  (default)`);
+      // A package can't set where projects go: unset, it is Games in the home folder on every platform. It stays without
+      // a `value`, which beta.5.15's move-over reads to bring its own projects folder over.
+      expect(omgThere("config", "list").stdout).toContain(`projects.folder = (unset: ${path.join(os.homedir(), "Games")})`);
+      expect(JSON.parse(omgThere("config", "get", "projects.folder", "--json").stdout).result.data).toEqual({ key: "projects.folder", from: "unset", fallback: path.join(os.homedir(), "Games") });
       expect(omgThere("config", "set", "cloud.url", "https://mine.example.test").stdout).toBe("cloud.url = https://mine.example.test");
       expect(omgThere("config", "get", "cloud.url").stdout).toBe("https://mine.example.test");
       expect(omgThere("config", "unset", "cloud.url").stdout).toBe("cloud.url back to its default, https://cloud.example.test");
