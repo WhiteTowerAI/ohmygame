@@ -1,5 +1,5 @@
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
-import { createServer } from "node:http";
+import { createServer, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
 import os from "node:os";
 import path from "node:path";
@@ -216,6 +216,72 @@ describe("events", () => {
     const again = new EngineClient({ url: engine.url, token: engine.token });
     for await (const _ of again.events({ stallMs: 100, onOpen: (info) => opened.push(info) }));
     expect(opened[1]!.boot).not.toBe(opened[0]!.boot);
+  });
+
+  test("aborts the underlying fetch on stall, early break, and pre-aborted signals so connections close cleanly", async () => {
+    const responses = new Set<ServerResponse>();
+    const srv = createServer((_req, res) => {
+      responses.add(res);
+      res.on("close", () => responses.delete(res));
+      res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-store" });
+      res.write(`id: 1\nevent: engine.ready\ndata: ${JSON.stringify({ id: 1, type: "engine.ready", at: "2026-01-01T00:00:00Z", data: {} })}\n\n`);
+    });
+    await new Promise<void>((resolve) => srv.listen(0, "127.0.0.1", resolve));
+    const url = `http://127.0.0.1:${(srv.address() as AddressInfo).port}`;
+    const signals: (AbortSignal | null | undefined)[] = [];
+    const trackedFetch: typeof fetch = (input, init) => {
+      signals.push(init?.signal);
+      return fetch(input, init);
+    };
+    const client = new EngineClient({ url, token: "test", fetch: trackedFetch });
+    try {
+      // Stall timeout aborts fetch (required so WebKit closes the HTTP/1.1 socket) and releases the server stream.
+      for await (const _ of client.events({ stallMs: 120 }));
+      expect(signals).toHaveLength(1);
+      expect(signals[0]?.aborted).toBe(true);
+      await expect.poll(() => responses.size, { timeout: 2_000 }).toBe(0);
+
+      // Breaking out of the async iterator early also aborts fetch and closes the server connection.
+      for await (const _ of client.events()) break;
+      expect(signals).toHaveLength(2);
+      expect(signals[1]?.aborted).toBe(true);
+      await expect.poll(() => responses.size, { timeout: 2_000 }).toBe(0);
+
+      // A pre-aborted caller signal returns cleanly without opening a request.
+      const already = new AbortController();
+      already.abort();
+      const seen: EngineEvent[] = [];
+      for await (const event of client.events({ signal: already.signal })) seen.push(event);
+      expect(seen).toEqual([]);
+      expect(signals).toHaveLength(2);
+
+      // Multi-byte UTF-8 split across chunks decodes cleanly via TextDecoder without pipeThrough.
+      const utf8 = new TextEncoder().encode(`data: ${JSON.stringify({ id: 1, type: "engine.ready", at: "2026-01-01T00:00:00Z", data: { note: "你好🎮" } })}\n\n`);
+      const splitAt = utf8.indexOf(0xe4) + 1;
+      const chunkedClient = new EngineClient({
+        url: "http://127.0.0.1:1",
+        fetch: async (_input, init) => {
+          signals.push(init?.signal);
+          return new Response(
+            new ReadableStream<Uint8Array>({
+              start(controller) {
+                controller.enqueue(utf8.subarray(0, splitAt));
+                controller.enqueue(utf8.subarray(splitAt));
+                controller.close();
+              },
+            }),
+            { status: 200, headers: { "content-type": "text/event-stream" } },
+          );
+        },
+      });
+      const decoded: EngineEvent[] = [];
+      for await (const event of chunkedClient.events()) decoded.push(event);
+      expect(decoded).toEqual([{ id: 1, type: "engine.ready", at: "2026-01-01T00:00:00Z", data: { note: "你好🎮" } }]);
+      expect(signals[2]?.aborted).toBe(true);
+    } finally {
+      for (const res of responses) res.destroy();
+      srv.close();
+    }
   });
 });
 
