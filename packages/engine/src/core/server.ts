@@ -16,8 +16,8 @@ import type { UiChoices } from "./ui.ts";
 import type { Jobs } from "./jobs.ts";
 import { CALLBACK_PATH, type Account } from "../account/module.ts";
 import type { Gateway } from "../gateway/module.ts";
-import { deviceCookie, type Lan } from "../lan/module.ts";
-import { browserMayAsk, serveApp, sessionCookie, type WebAccess } from "./web.ts";
+import type { Lan } from "../lan/module.ts";
+import { browserMayAsk, serveApp, type WebAccess } from "./web.ts";
 
 /** A read-only route a module adds under /v1/, behind the same sign-in as the rest. */
 export type RouteHandler = (url: URL, response: ServerResponse, request?: IncomingMessage) => Promise<void>;
@@ -130,7 +130,7 @@ export function createEngineServer(options: ServerOptions): Server {
       const session = typeof code === "string" ? options.web.redeem(code) : undefined;
       if (!session) return fail(response, new EngineError("unauthorized", "This sign-in link was used or has expired. Run `omg open` for a new one."));
       options.onActivity?.();
-      response.setHeader("set-cookie", sessionCookie(session));
+      response.setHeader("set-cookie", options.web.cookie(session));
       return send(response, 200, { ok: true });
     }
     if (request.method === "POST" && parts[1] === "pair" && parts.length === 2 && options.lan) {
@@ -145,7 +145,7 @@ export function createEngineServer(options: ServerOptions): Server {
       options.lan.reconcileIdle();
       // Kept before the phone gets its cookie, so an engine that restarts right after still knows it.
       await options.lan.devices.flush();
-      response.setHeader("set-cookie", deviceCookie(token));
+      response.setHeader("set-cookie", options.lan.devices.cookie(token));
       return send(response, 200, { ok: true, device });
     }
     if (!authorized(request))

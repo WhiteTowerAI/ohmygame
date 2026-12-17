@@ -21,7 +21,7 @@ import { zipFiles } from "../apps/web/src/zip.ts";
 import { EngineClient } from "../packages/client/src/index.ts";
 import { saveCheckpoint, snapshot } from "../packages/engine/src/chat/checkpoints.ts";
 import { streamFile } from "../packages/engine/src/core/files.ts";
-import { openBrowser } from "../packages/engine/src/core/web.ts";
+import { homeCookie, openBrowser, WebAccess } from "../packages/engine/src/core/web.ts";
 import { projectModule, startEngine, type RunningEngine } from "../packages/engine/src/index.ts";
 import { findWebKit, launchBrowser } from "../packages/engine/src/preview/browser.ts";
 
@@ -49,13 +49,14 @@ afterEach(async () => {
 const tokenClient = (cwd?: string) => new EngineClient({ url: engine.url, token: engine.token, ...(cwd ? { cwd } : {}) });
 
 /** Signs in like the page does and returns the cookie. */
-async function signIn(): Promise<string> {
-  const { data } = await tokenClient().run("web_open", { browser: false });
+async function signIn(target: RunningEngine = engine): Promise<string> {
+  const client = new EngineClient({ url: target.url, token: target.token });
+  const { data } = await client.run("web_open", { browser: false });
   const code = new URL((data as { url: string }).url).hash.slice(1);
-  const response = await fetch(`${engine.url}/v1/login`, { method: "POST", headers: { "x-omg-web": "1" }, body: JSON.stringify({ code }) });
+  const response = await fetch(`${target.url}/v1/login`, { method: "POST", headers: { "x-omg-web": "1" }, body: JSON.stringify({ code }) });
   expect(response.status).toBe(200);
   const cookie = response.headers.get("set-cookie")!;
-  expect(cookie).toMatch(/^omg_session=[\w-]+; HttpOnly; SameSite=Strict; Path=\/; Max-Age=2592000$/);
+  expect(cookie).toMatch(/^omg_session_[0-9a-f]{8}=[\w-]+; HttpOnly; SameSite=Strict; Path=\/$/);
   return cookie.split(";")[0]!;
 }
 
@@ -206,7 +207,48 @@ describe("web UI", () => {
     expect((await call({ "x-omg-web": "1" })).status).toBe(200);
     // A game preview on another local port is the same site, but not the same origin.
     expect((await call({ "x-omg-web": "1", origin: "http://127.0.0.1:1234" })).status).toBe(401);
+    const cookieName = cookie.split("=")[0]!;
+    expect((await fetch(`${engine.url}/v1/catalog`, { headers: { cookie: `${cookieName}=forged` } })).status).toBe(401);
     expect((await fetch(`${engine.url}/v1/catalog`, { headers: { cookie: "omg_session=forged" } })).status).toBe(401);
+  });
+
+  test("each OMG_HOME gets its own cookie name so multiple instances coexist on 127.0.0.1; default ~/.ohmygame keeps omg_session", async () => {
+    // Two concurrent engines on 127.0.0.1 issue distinct cookies and stay signed in when a browser sends both.
+    const secondHome = realpathSync(mkdtempSync(path.join(os.tmpdir(), "omg-web-second-")));
+    const second = await startEngine({ home: secondHome, modules: [projectModule()] });
+    try {
+      const cookieA = await signIn(engine);
+      const cookieB = await signIn(second);
+      expect(cookieA.split("=")[0]).not.toBe(cookieB.split("=")[0]);
+      const combined = `${cookieA}; ${cookieB}`;
+      expect((await fetch(`${engine.url}/v1/catalog`, { headers: { cookie: combined } })).status).toBe(200);
+      expect((await fetch(`${second.url}/v1/catalog`, { headers: { cookie: combined } })).status).toBe(200);
+      expect((await fetch(`${second.url}/v1/catalog`, { headers: { cookie: cookieA } })).status).toBe(401);
+    } finally {
+      await second.close();
+      rmSync(secondHome, { recursive: true, force: true, maxRetries: 20 });
+    }
+
+    // Default ~/.ohmygame keeps the unsuffixed cookie with 30-day Max-Age; persistent non-default homes suffix a hash with Max-Age.
+    const previousHome = process.env.HOME;
+    const fakeProfile = mkdtempSync(path.join(os.tmpdir(), "omg-profile-"));
+    try {
+      process.env.HOME = fakeProfile;
+      const usual = path.join(fakeProfile, ".ohmygame");
+      mkdirSync(usual, { recursive: true });
+      expect(homeCookie("omg_session", usual)).toEqual({ name: "omg_session", temporary: false });
+      expect(new WebAccess(usual).cookie("tok")).toBe("omg_session=tok; HttpOnly; SameSite=Strict; Path=/; Max-Age=2592000");
+
+      const persistentNonDefault = path.resolve(path.parse(os.tmpdir()).root, "omg-persistent-home-check");
+      expect(homeCookie("omg_session", persistentNonDefault).temporary).toBe(false);
+      expect(new WebAccess(persistentNonDefault).cookie("tok")).toMatch(
+        /^omg_session_[0-9a-f]{8}=tok; HttpOnly; SameSite=Strict; Path=\/; Max-Age=2592000$/,
+      );
+    } finally {
+      if (previousHome === undefined) delete process.env.HOME;
+      else process.env.HOME = previousHome;
+      rmSync(fakeProfile, { recursive: true, force: true, maxRetries: 20 });
+    }
   });
 
   test("a folder the page packs uploads with the web header and starts a project as it was", async () => {

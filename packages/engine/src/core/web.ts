@@ -1,12 +1,13 @@
 // The web UI: the engine serves the built app (apps/web/dist) on its own
 // address, and a browser signs in with a one-time code from `omg open`, traded
 // for a cookie.
-import { isInsidePath } from "./relative.ts";
+import { isInsidePath, isWithinPath, userHome } from "./relative.ts";
 import { spawn } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
-import { createReadStream, existsSync } from "node:fs";
+import { createReadStream, existsSync, realpathSync } from "node:fs";
 import { readFile, stat } from "node:fs/promises";
 import type { IncomingMessage, ServerResponse } from "node:http";
+import os from "node:os";
 import { promisify } from "node:util";
 import { brotliCompress, constants, gzip } from "node:zlib";
 import path from "node:path";
@@ -31,6 +32,44 @@ interface SessionRecord {
 
 const hashOf = (session: string) => createHash("sha256").update(session).digest("hex");
 
+function canonicalHome(target: string): string {
+  let current = path.resolve(target);
+  const tail: string[] = [];
+  let resolved = current;
+  for (;;) {
+    try {
+      const base = realpathSync(current);
+      resolved = tail.length ? path.join(base, ...tail.reverse()) : base;
+      break;
+    } catch {
+      const parent = path.dirname(current);
+      if (parent === current) break;
+      tail.push(path.basename(current));
+      current = parent;
+    }
+  }
+  return process.platform === "win32" ? resolved.toLowerCase() : resolved;
+}
+
+/**
+ * Cookie name scoped to an engine home so multiple OMG_HOME instances on the same host (such as
+ * `~/.ohmygame`, `~/.ohmygame-dev`, and temp test homes) never overwrite each other's cookies.
+ * The default `~/.ohmygame` home keeps the unsuffixed name; non-default homes under `os.tmpdir()`
+ * omit `Max-Age` so manual trials don't leave 30-day cookies behind.
+ */
+export function homeCookie(base: string, home?: string): { name: string; temporary: boolean } {
+  if (!home) return { name: base, temporary: false };
+  const actual = canonicalHome(home);
+  const usual = canonicalHome(path.join(userHome(), ".ohmygame"));
+  if (actual === usual) return { name: base, temporary: false };
+  return { name: `${base}_${hashOf(actual).slice(0, 8)}`, temporary: isWithinPath(canonicalHome(os.tmpdir()), actual) };
+}
+
+export function formatCookie(name: string, value: string, maxAgeSeconds?: number): string {
+  const expiry = maxAgeSeconds === undefined ? "" : `; Max-Age=${maxAgeSeconds}`;
+  return `${name}=${value}; HttpOnly; SameSite=Strict; Path=/${expiry}`;
+}
+
 /**
  * One-time codes, which end with the engine, and the browser sessions they became. Sessions and the engine's port
  * are kept in <home>/web.json (only the cookies' SHA-256, owner only), as paired devices are, so a page left open
@@ -40,6 +79,8 @@ export class WebAccess {
   readonly #codes = new Map<string, { expires: number; ephemeral?: boolean }>();
   readonly #ephemeral = new Map<string, number>();
   readonly #file: string | undefined;
+  readonly cookieName: string;
+  readonly #temporary: boolean;
   #sessions: SessionRecord[] = [];
   /** The port the engine last listened on. */
   port: number | undefined;
@@ -47,6 +88,9 @@ export class WebAccess {
   readonly #unreadable: boolean = false;
 
   constructor(home?: string) {
+    const cookie = homeCookie(SESSION_COOKIE, home);
+    this.cookieName = cookie.name;
+    this.#temporary = cookie.temporary;
     if (!home) return;
     this.#file = path.join(home, WEB_FILE);
     const stored = readStored(this.#file, undefined as { port?: number; sessions: SessionRecord[] } | undefined, (document) =>
@@ -102,9 +146,14 @@ export class WebAccess {
     return session;
   }
 
+  /** Formats this home's Set-Cookie header for a redeemed session. */
+  cookie(session: string): string {
+    return formatCookie(this.cookieName, session, this.#temporary ? undefined : SESSION_DAYS * 86_400);
+  }
+
   /** Whether the request carries a session cookie this engine gave out, from a page this engine served. */
   allows(request: IncomingMessage): boolean {
-    const session = readCookie(request, SESSION_COOKIE);
+    const session = readCookie(request, this.cookieName);
     if (!session || !browserMayAsk(request)) return false;
     const hash = hashOf(session);
     const ephemeralUntil = this.#ephemeral.get(hash);
@@ -139,10 +188,6 @@ export function readCookie(request: IncomingMessage, name: string): string | und
     if (key === name) return value.join("=");
   }
   return undefined;
-}
-
-export function sessionCookie(session: string): string {
-  return `${SESSION_COOKIE}=${session}; HttpOnly; SameSite=Strict; Path=/; Max-Age=${SESSION_DAYS * 86_400}`;
 }
 
 /** The built web UI: OMG_WEB_DIR, else web/ beside the bundled engine, else apps/web/dist in this checkout. */
