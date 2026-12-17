@@ -6417,3 +6417,42 @@ a:not(:where(.markdown-content, .assistant-message, .user-message, .skill-markdo
   color: var(--color-text);
   text-align: right;
 }
+
+.update-letter .ui-dialog-body code {
+  font-family: var(--font-mono);
+  font-size: 0.92em;
+  color: var(--color-text);
+}
+
+.update-letter-contacts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-1) var(--space-4);
+}
+
+.update-letter-contacts a {
+  color: var(--color-accent);
+  text-decoration: none;
+}
+
+.update-letter-contacts a:hover {
+  text-decoration: underline;
+}
+
+/* The date in the bottom-left corner; the pup sits by the button. */
+.update-letter .ui-dialog-footer {
+  align-items: flex-end;
+}
+
+.update-letter-date {
+  margin-right: auto;
+  align-self: center;
+  color: var(--color-text-tertiary);
+  font-size: var(--text-xs);
+}
+
+.update-letter .onboarding-pup {
+  position: relative;
+  top: auto;
+  right: auto;
+}
