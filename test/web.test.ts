@@ -15,6 +15,7 @@ import { titleIcon as icon } from "../apps/web/src/pages/step-icons.ts";
 import { Bolt, FileText, Pencil, Search, Terminal, WandSparkles } from "../apps/web/src/icons.ts";
 import type { ChatItem } from "../packages/protocol/src/index.ts";
 import { defaultLayout, resolveLayout } from "../apps/web/src/pages/panel-layout.ts";
+import { GROUP_EXPAND_PAD, GROUP_EXPAND_TOP_PAD, MAX_GROUP_SIZE, planDragEdits, type DragNode } from "../apps/web/src/pages/canvas-drag.ts";
 import { splitOrderedProjects, visibleUnpinnedProjects } from "../apps/web/src/project-order.ts";
 import { isKeyboardFocusModality, watchFocusModality, type FocusModalityDocument } from "../apps/web/src/ui/focus-modality.ts";
 import { zipFiles } from "../apps/web/src/zip.ts";
@@ -714,4 +715,70 @@ test("focus modality stays off until real keyboard navigation and clears on poin
   expect(isKeyboardFocusModality(doc)).toBe(false);
   emit("keydown", { key: "Tab" });
   expect(isKeyboardFocusModality(doc)).toBe(false);
+});
+
+test("canvas drag planning reparents nodes, expands overflowing groups bottom-up, and clamps at 4096", () => {
+  const byId = (edits: ReturnType<typeof planDragEdits>) => Object.fromEntries(edits.map((edit) => [edit.id, edit]));
+
+  // Dragging a node into a group across its top-left corner reparents it, expands the group, and keeps siblings fixed on screen.
+  const dropInto = byId(
+    planDragEdits(
+      [
+        { id: "g1", type: "group", parentId: null, position: { x: 100, y: 100 }, width: 400, height: 300 },
+        { id: "sib", type: "text", parentId: "g1", position: { x: 200, y: 120 }, width: 100, height: 80 },
+        // Center at (130, 120) lands inside g1, while top-left (80, 90) overflows g1 by (-20, -10).
+        { id: "moved", type: "text", parentId: null, position: { x: 80, y: 90 }, width: 100, height: 60 },
+      ],
+      new Set(["moved"]),
+    ),
+  );
+  const shiftX = 20 + GROUP_EXPAND_PAD;
+  const shiftY = 10 + GROUP_EXPAND_TOP_PAD;
+  expect(dropInto.g1).toEqual({ op: "update", id: "g1", position: { x: 100 - shiftX, y: 100 - shiftY }, width: 400 + shiftX, height: 300 + shiftY });
+  expect(dropInto.moved).toEqual({ op: "update", id: "moved", parentId: "g1", position: { x: GROUP_EXPAND_PAD, y: GROUP_EXPAND_TOP_PAD } });
+  expect(dropInto.sib).toEqual({ op: "update", id: "sib", position: { x: 200 + shiftX, y: 120 + shiftY } });
+
+  // Dragging a child completely outside its group detaches it without growing the group.
+  const detach = byId(
+    planDragEdits(
+      [
+        { id: "g1", type: "group", parentId: null, position: { x: 100, y: 100 }, width: 300, height: 300 },
+        { id: "child", type: "text", parentId: "g1", position: { x: 400, y: 50 }, width: 100, height: 80 },
+      ],
+      new Set(["child"]),
+    ),
+  );
+  expect(detach.g1).toBeUndefined();
+  expect(detach.child).toEqual({ op: "update", id: "child", parentId: null, position: { x: 500, y: 150 } });
+
+  // Nested groups: moving a node in outer and a node in inner simultaneously (outer listed first) expands inner first,
+  // then propagates upward so outer encloses the newly expanded inner group.
+  const nestedNodes: DragNode[] = [
+    { id: "outer", type: "group", parentId: null, position: { x: 0, y: 0 }, width: 500, height: 400 },
+    { id: "inner", type: "group", parentId: "outer", position: { x: 100, y: 100 }, width: 300, height: 200 },
+    { id: "inOuter", type: "text", parentId: "outer", position: { x: 20, y: 60 }, width: 60, height: 60 },
+    // Center stays inside inner ([100, 400]), while right edge (410) overflows inner and cascades past outer (500).
+    { id: "inInner", type: "text", parentId: "inner", position: { x: 180, y: 80 }, width: 230, height: 60 },
+  ];
+  const nested = byId(planDragEdits(nestedNodes, new Set(["inOuter", "inInner"])));
+  const expectedInnerW = 180 + 230 + GROUP_EXPAND_PAD;
+  const expectedOuterW = 100 + expectedInnerW + GROUP_EXPAND_PAD;
+  expect(nested.inner).toEqual({ op: "update", id: "inner", position: { x: 100, y: 100 }, width: expectedInnerW, height: 200 });
+  expect(nested.outer).toEqual({ op: "update", id: "outer", position: { x: 0, y: 0 }, width: expectedOuterW, height: 400 });
+
+  // Simultaneous left + right overflow near MAX_GROUP_SIZE splits the remaining budget and never exceeds 4096.
+  const clamped = byId(
+    planDragEdits(
+      [
+        { id: "big", type: "group", parentId: null, position: { x: 200, y: 0 }, width: 4000, height: 400 },
+        { id: "leftEdge", type: "text", parentId: "big", position: { x: -60, y: 100 }, width: 200, height: 80 },
+        { id: "rightEdge", type: "text", parentId: "big", position: { x: 3860, y: 100 }, width: 200, height: 80 },
+      ],
+      new Set(["leftEdge", "rightEdge"]),
+    ),
+  );
+  // Left needs 60 + 40 = 100, right needs 60 + 40 = 100, remaining budget = 96 -> 48 each.
+  expect(clamped.big).toEqual({ op: "update", id: "big", position: { x: 152, y: 0 }, width: MAX_GROUP_SIZE, height: 400 });
+  expect(clamped.leftEdge).toEqual({ op: "update", id: "leftEdge", position: { x: -12, y: 100 } });
+  expect(clamped.rightEdge).toEqual({ op: "update", id: "rightEdge", position: { x: 3908, y: 100 } });
 });
