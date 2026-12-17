@@ -22,6 +22,7 @@ import { zipFiles } from "../zip.ts";
 import { pathName } from "../paths.ts";
 import { intoProject, MediaPicker, type Picked } from "./media-picker.tsx";
 import { runTool, useMediaTools } from "../media-tools.ts";
+import { mediaModelName } from "../providers/icons.ts";
 import { documentTitle, isMarkdownFile, sortMarkdownPaths } from "./design.tsx";
 import type { ProjectFile } from "./project.tsx";
 
@@ -507,7 +508,7 @@ function Board({ client, root, phone, files, knownFiles, onFocus, onSaveStyle, o
           if (latest.current.get(media) !== request) return;
           const entry = (result.data as { media: { models: Listed[]; off?: boolean }[] }).media[0];
           const listed = entry?.models ?? [];
-          const shown = listed.map((model) => ({ ...model.node, name: model.label ?? model.name, settings: model.settings, ...(model.maxImages !== undefined ? { maxImages: model.maxImages } : {}), ...(model.default ? { default: true } : {}) }));
+          const shown = listed.map((model) => ({ ...model.node, name: mediaModelName(model), settings: model.settings, ...(model.maxImages !== undefined ? { maxImages: model.maxImages } : {}), ...(model.default ? { default: true } : {}) }));
           setMediaModels((list) => ({ ...list, [media]: { models: shown, ...(entry?.off ? { off: true } : {}) } }));
         },
         () => {

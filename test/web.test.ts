@@ -8,7 +8,7 @@ import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import { formatTargetPath, joinPath, pathName, pathParent, previewErrorFile, projectFile, samePath, slugOf, within } from "../apps/web/src/paths.ts";
 import { isComposing } from "../apps/web/src/keys.ts";
 import { blocks } from "../apps/web/src/markdown-blocks.ts";
-import { modelIconProvider } from "../apps/web/src/providers/vendor.ts";
+import { displayModelName, mediaModelName, modelIconProvider, providerLabel } from "../apps/web/src/providers/vendor.ts";
 import { mcpStep, shellStep } from "../packages/engine/src/chat/driver.ts";
 import { foldGenerationWaits } from "../apps/web/src/pages/generation-steps.ts";
 import { titleIcon as icon } from "../apps/web/src/pages/step-icons.ts";
@@ -444,6 +444,7 @@ describe("web UI", () => {
     expect(modelIconProvider("ohmygame", "ohmygame/custom-model")).toBe("ohmygame");
     expect(modelIconProvider("openrouter", "openrouter/x-ai/grok-4")).toBe("xai");
     expect(modelIconProvider("openrouter", "openrouter/z-ai/glm-4.6")).toBe("zai");
+    expect(modelIconProvider("openrouter", "openrouter/bytedance-seed/seedream-5-0-lite")).toBe("volcengine");
     expect(modelIconProvider("openrouter", "openrouter/unknown/foo")).toBe("openrouter");
     // Direct providers and agents keep their own mark.
     expect(modelIconProvider("claude", "ohmygame/claude-sonnet-4-5")).toBe("claude");
@@ -452,6 +453,28 @@ describe("web UI", () => {
     expect(modelIconProvider("minimax-cn")).toBe("minimax");
     expect(modelIconProvider("zai-coding-cn", "zai-coding-cn/glm-5.3")).toBe("zhipu");
     expect(modelIconProvider("ohmygame")).toBe("ohmygame");
+
+    // Model display names strip redundant namespace prefixes without altering human titles.
+    expect(displayModelName("openai/gpt-5.4", { provider: "ohmygame", modelId: "ohmygame/openai/gpt-5.4" })).toBe("gpt-5.4");
+    expect(displayModelName("anthropic/claude-sonnet-4-6", { provider: "ohmygame", modelId: "ohmygame/anthropic/claude-sonnet-4-6" })).toBe("claude-sonnet-4-6");
+    expect(displayModelName("accounts/fireworks/models/deepseek-r1")).toBe("deepseek-r1");
+    expect(displayModelName("Anthropic: Claude Sonnet 4.6", { provider: "openrouter", modelId: "openrouter/anthropic/claude-sonnet-4.6" })).toBe("Claude Sonnet 4.6");
+    expect(displayModelName("Z.AI: GLM 4.6", { provider: "openrouter", modelId: "openrouter/z-ai/glm-4.6" })).toBe("GLM 4.6");
+    expect(displayModelName("Mistral AI: Mistral Large", { provider: "openrouter", modelId: "openrouter/mistralai/mistral-large" })).toBe("Mistral Large");
+    // Unknown-icon vendors keep their colon prefix so the maker stays visible.
+    expect(displayModelName("Meta: Llama 4 Maverick", { provider: "openrouter", modelId: "openrouter/meta-llama/llama-4-maverick" })).toBe("Meta: Llama 4 Maverick");
+    expect(displayModelName("GPT-4o / Mini")).toBe("GPT-4o / Mini");
+    // Media models drop leading provider and aggregator vendor prefixes when unlabeled or raw-slugged.
+    expect(mediaModelName({ name: "fal/flux-schnell" })).toBe("flux-schnell");
+    expect(mediaModelName({ name: "openai/gpt-image-2.5-flare" })).toBe("gpt-image-2.5-flare");
+    expect(mediaModelName({ name: "gemini/gemini-nano-banana-2.1" })).toBe("gemini-nano-banana-2.1");
+    expect(mediaModelName({ name: "ohmygame/openai/gpt-image-1", label: "openai/gpt-image-1" })).toBe("gpt-image-1");
+    expect(mediaModelName({ name: "openrouter/openai/gpt-image-2.5-flare", label: "GPT Image 2.5 Flare" })).toBe("GPT Image 2.5 Flare");
+    expect(mediaModelName({ name: "codex/codex-image", label: "Codex Image" })).toBe("Codex Image");
+    expect(providerLabel("fal")).toBe("fal.ai");
+    expect(providerLabel("ohmygame")).toBe("OhMyGame");
+    expect(providerLabel("minimax-cn")).toBe("MiniMax (China)");
+    expect(providerLabel("zai-coding-cn")).toBe("Zhipu");
 
     // Default panels per project front, and clean starts for newly created projects.
     expect(defaultLayout("game").center).toMatchObject({ panels: ["game", "canvas"], active: "game" });

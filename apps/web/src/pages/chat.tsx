@@ -17,7 +17,7 @@ import { Alert, Button, Empty, IconButton, Loading } from "../ui/index.ts";
 import { scrollMotion } from "../ui/motion.ts";
 import type { CanvasFocus } from "./canvas.tsx";
 import { ChatHistory } from "./chat-history.tsx";
-import { lastModel, pickerModels, useAgentModels, validSpeed, type PickerModel } from "./model-picker.tsx";
+import { lastModel, pickerFallback, pickerModels, useAgentModels, validSpeed, type PickerModel } from "./model-picker.tsx";
 import { Event, Thread, Question, Questions } from "./chat-thread.tsx";
 import { useTextPick } from "./text-pick.tsx";
 import { type Picks, type Asks, Composer } from "./chat-composer.tsx";
@@ -430,7 +430,7 @@ export function useChat(client: EngineClient, root: string, { fresh = false, ini
   const shownSpeed = validSpeed(shownModel, speed);
   // Until the list is asked for (the menu opens), the chat's model by its id, or its agent on its default, as the
   // new-game dialog shows it: nothing is loading yet.
-  const pickerValue = picker.models?.find((option) => option.agent === agent && option.id === shownModel?.id) ?? (agent ? { agent, id: model ?? "", title: model ?? agentTitle, group: agent, groupName: agentTitle } : undefined);
+  const pickerValue = picker.models?.find((option) => option.agent === agent && option.id === shownModel?.id) ?? (agent ? pickerFallback(agent, agentTitle, model) : undefined);
 
   // Preloaded in the background for the active ready agent (and re-fetched after Skills/plugin changes) so `/` opens immediately.
   /** The installed plugins with commands, and the Skills on here, for the @ menu: read when it first opens. */
