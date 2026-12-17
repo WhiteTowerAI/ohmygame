@@ -2,7 +2,7 @@
   "version": 1,
   "source": {
     "repository": "WhiteTowerAI/ohmygame-examples",
-    "commit": "0b40472ac8643471d5746a50de0e2dc8b591648a"
+    "commit": "b7bd822ccef2369e393ed8ad29b845057dc71813"
   },
   "examples": [
     {
@@ -23,8 +23,8 @@
     },
     {
       "id": "life-restart",
-      "name": "Life Restart · Pixel Chronicles",
-      "description": "Walk from infancy to age 100 across a dynamic WebGL2 2D normal-lit pixel street with day-dusk-night weather, 10-pull pixel talent cards, interactive mid-life dilemma choices, 1,700+ branching life events, celebrity souls, and 165 achievements. WebGL2 PixelCore, React, TypeScript and Vite.",
+      "name": "Life Restart",
+      "description": "Draft three starting talents from a ten-card pull, split twenty attribute points, and walk from childhood to old age down a lantern-lit pixel street as 1,700+ life events, crossroads choices, celebrity lives and 165 achievements unfold. WebGL2, React, TypeScript and Vite, in Chinese.",
       "build": true
     },
     {
