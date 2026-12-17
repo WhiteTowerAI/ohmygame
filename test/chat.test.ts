@@ -1,6 +1,6 @@
 // Chats (M6): entries, events and the record in .ohmygame/chats/, driven by the scripted fake agent.
 import { execFileSync } from "node:child_process";
-import { appendFileSync, chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { appendFileSync, chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
@@ -592,6 +592,55 @@ describe("chats", () => {
     await new Promise((resolve) => setTimeout(resolve, 200));
     expect(existsSync(checkpoint(fourth))).toBe(true);
     expect(await failure(client.run("config_set", { key: "files.historyDays", value: "3" }, { yes: true }))).toMatchObject({ code: "invalid_input" });
+  });
+
+  test("failed, aborted and read-only turns reclaim unreferenced snapshot objects without breaking concurrent turns or checkpoints", async () => {
+    const objectsDir = path.join(project, ".ohmygame", "checkpoints", "objects");
+    const objectCount = () =>
+      existsSync(objectsDir)
+        ? readdirSync(objectsDir).reduce((sum, prefix) => sum + readdirSync(path.join(objectsDir, prefix)).length, 0)
+        : 0;
+
+    writeFileSync(path.join(project, "big.bin"), "x".repeat(4096));
+
+    // Read-only turn writes snapshot objects beforehand, produces no checkpoint, and reclaims them afterwards.
+    await send("hello");
+    expect(objectCount()).toBe(0);
+    expect((await client.run("file_history")).data).toMatchObject({ turns: 0, bytes: 0 });
+
+    // Crashed/failed turn also reclaims newly created snapshot objects.
+    await expect(send("crash")).rejects.toThrow();
+    expect(objectCount()).toBe(0);
+
+    // Concurrent turn safety: a read-only turn finishing in chat 2 must not delete objects pinned by chat 1's active turn,
+    // and once chat 1 also ends without changes the deferred cleanup reclaims them.
+    const chat1 = ((await client.run("chat_start", { title: "one" })).data as ChatSummary).id;
+    const chat2 = ((await client.run("chat_start", { title: "two" })).data as ChatSummary).id;
+    const slow = await sendLater("slow please", { chat: chat1 });
+    const replying = async () => ((await client.run("chat_show", { chat: chat1 })).data as { items: ChatItem[] }).items.at(-1)?.kind === "agent";
+    for (let tries = 0; tries < 200 && !(await replying()); tries++) await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(objectCount()).toBeGreaterThan(0);
+    await send("hello", { chat: chat2 });
+    expect(objectCount()).toBeGreaterThan(0);
+    await client.run("chat_stop", { chat: chat1 });
+    await finished(slow);
+    expect(objectCount()).toBe(0);
+
+    // Objects belonging to a saved checkpoint stay intact when later turns fail or change nothing; only new orphans go.
+    const edit = (await send("write a.txt one", { chat: chat1 })).items.at(-1) as ChatItem & { kind: "changes"; checkpoint: string };
+    const afterEdit = objectCount();
+    expect(afterEdit).toBeGreaterThan(0);
+    writeFileSync(path.join(project, "orphan.bin"), "orphan-bytes-only-seen-by-read-only-turn");
+    await send("hello", { chat: chat2 });
+    expect(objectCount()).toBe(afterEdit);
+    expect((await client.run("chat_undo", { chat: chat1, item: edit.id })).text).toBe("Put back 1 file: a.txt");
+    expect(existsSync(path.join(project, "a.txt"))).toBe(false);
+
+    // Unreadable checkpoints from a newer version prevent pruning any objects.
+    writeFileSync(path.join(project, ".ohmygame", "checkpoints", "future01.json"), JSON.stringify({ version: 99, createdAt: new Date().toISOString() }));
+    writeFileSync(path.join(project, "kept-for-future.bin"), "keep-me");
+    await send("hello", { chat: chat2 });
+    expect(objectCount()).toBeGreaterThan(afterEdit);
   });
 
   test("going back to a message folds what came after, puts its files back and carries on from there; a branch is a new chat", async () => {
