@@ -13,7 +13,7 @@ import { closeBrowser, launchBrowser, playwrightProxy } from "../packages/engine
 import { play } from "../packages/engine/src/preview/play.ts";
 import { Previews } from "../packages/engine/src/preview/module.ts";
 import { projectArchiveFiles } from "../packages/engine/src/project/archive.ts";
-import { chosenDesign } from "../packages/engine/src/project/paths.ts";
+import { chosenDesign, writeInside } from "../packages/engine/src/project/paths.ts";
 import { ProjectRegistry } from "../packages/engine/src/project/registry.ts";
 import { gitChanges, gitDiff } from "../packages/engine/src/project/git.ts";
 import { fakeExamples, linkIfAllowed } from "./fakes.ts";
@@ -537,6 +537,27 @@ describe("projects", () => {
     await expect(client(root).run("file_write", { path: ".OHMYGAME/assets.json", content: "{}" })).rejects.toMatchObject({ body: { code: "invalid_input" } });
     await expect(client(root).run("file_delete", { path: ".OHMYGAME/assets.json" })).rejects.toMatchObject({ body: { code: "invalid_input" } });
     await expect(client(root).run("file_new", { path: ".GIT/hooks/pre-commit" })).rejects.toMatchObject({ body: { code: "invalid_input" } });
+
+    // Cross-platform/Windows name checks apply across file_write, file_new, file_rename targets, and writeInside, leaving no leftovers.
+    for (const bad of ["aux.ts", "nul.js", "notes.txt ", "dots.md.", "sub /a.txt", "stream.txt:hidden", "col:on.md"]) {
+      await expect(client(root).run("file_write", { path: bad, content: "x" })).rejects.toMatchObject({ body: { code: "invalid_input" } });
+      await expect(client(root).run("file_new", { path: bad })).rejects.toMatchObject({ body: { code: "invalid_input" } });
+    }
+    expect(existsSync(path.join(root, "notes.txt"))).toBe(false);
+    expect(existsSync(path.join(root, "sub "))).toBe(false);
+    await expect(writeInside(root, "sub /tile.png", new Uint8Array([1]))).rejects.toThrow("can't be a name");
+    await expect(writeInside(root, "aux.png", new Uint8Array([1]))).rejects.toThrow("Windows keeps aux for a device");
+    await client(root).run("file_write", { path: "ok.txt", content: "hi" });
+    await expect(client(root).run("file_rename", { path: "ok.txt", name: "ok.txt " })).rejects.toMatchObject({ body: { code: "invalid_input" } });
+    if (process.platform !== "win32") {
+      // Pre-existing files with invalid names can still be renamed or deleted.
+      writeFileSync(path.join(root, "legacy.txt "), "old");
+      await client(root).run("file_rename", { path: "legacy.txt ", name: "legacy.txt" });
+      expect(readFileSync(path.join(root, "legacy.txt"), "utf8")).toBe("old");
+      writeFileSync(path.join(root, "dots.md."), "old");
+      await client(root).run("file_delete", { path: "dots.md." });
+      expect(existsSync(path.join(root, "dots.md."))).toBe(false);
+    }
 
     // chosenDesign guards case-insensitively and returns canonical on-disk casing.
     mkdirSync(path.join(root, "Notes"), { recursive: true });

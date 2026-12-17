@@ -1300,7 +1300,12 @@ describe("with the engine", () => {
       // Names Windows can't hold, anywhere on the way, are refused on every computer: projects go to Windows too.
       expect(there(game, "file", "new", "src/aux.js")).toMatchObject({ code: 2, stderr: expect.stringContaining("Windows keeps aux for a device") });
       expect(there(game, "file", "new", "trail./x.js")).toMatchObject({ code: 2, stderr: expect.stringContaining("doesn't end in a dot or a space") });
+      expect(there(game, "file", "new", "sub /x.js")).toMatchObject({ code: 2, stderr: expect.stringContaining("doesn't end in a dot or a space") });
       expect(there(game, "file", "new", "q?.txt")).toMatchObject({ code: 2, stderr: expect.stringContaining("without < > :") });
+      expect(there(game, "file", "write", "aux.ts", "--content", "x")).toMatchObject({ code: 2, stderr: expect.stringContaining("Windows keeps aux for a device") });
+      expect(there(game, "file", "write", "notes.txt ", "--content", "x")).toMatchObject({ code: 2, stderr: expect.stringContaining("doesn't end in a dot or a space") });
+      expect(there(game, "file", "write", "col:on.md", "--content", "x")).toMatchObject({ code: 2, stderr: expect.stringContaining("without < > :") });
+      expect(existsSync(path.join(game, "notes.txt"))).toBe(false);
       // Nothing outside the project, through .. or a symlink, nor in what OhMyGame and Git keep.
       expect(there(game, "file", "new", "../out.js")).toMatchObject({ code: 2, stderr: expect.stringContaining("../out.js isn't in the project.") });
       mkdirSync(path.join(filesHome, "outside"));

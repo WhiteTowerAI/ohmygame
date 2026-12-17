@@ -295,6 +295,8 @@ describe("with plugins", () => {
     expect(saved.text).toContain("Copied to ../assets/ship.png (the file is .png).");
     expect(existsSync(path.join(game, "assets/ship.png"))).toBe(true);
     await expect(client().run("gen_image", { prompt: "a ship", model: "pics/sketch", steps: 7, saveAs: "../away.png" })).rejects.toMatchObject({ body: { code: "invalid_input" } });
+    await expect(client().run("gen_image", { prompt: "a ship", model: "pics/sketch", steps: 7, saveAs: "aux.png" })).rejects.toMatchObject({ body: { code: "invalid_input", message: expect.stringContaining("Windows keeps aux for a device") } });
+    await expect(client().run("gen_image", { prompt: "a ship", model: "pics/sketch", steps: 7, saveAs: "sub /ship.png" })).rejects.toMatchObject({ body: { code: "invalid_input", message: expect.stringContaining("doesn't end in a dot or a space") } });
     // Rejected in prepare() before invoking the paid model.
     expect(existsSync(path.join(game, ".ohmygame/media/plugins/pics/drawing-7.png"))).toBe(false);
   });
