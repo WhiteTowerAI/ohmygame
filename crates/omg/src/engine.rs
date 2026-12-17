@@ -379,12 +379,9 @@ fn installed(relative: &str) -> Option<PathBuf> {
     let exe = real_path(&exe).unwrap_or(exe);
     let bin = exe.parent()?;
     let base = bin.parent()?;
+    // OhMyGame.app keeps lib/omg as Contents/Resources/omg.
     let path = if cfg!(target_os = "macos") && bin.ends_with("MacOS") && base.ends_with("Contents") {
-        match relative {
-            "lib/omg/node" => bin.join("node"),
-            "lib/omg/engine/main.mjs" => base.join("Resources/omg/engine/main.mjs"),
-            _ => return None,
-        }
+        base.join("Resources/omg").join(relative.strip_prefix("lib/omg/")?)
     } else {
         base.join(relative)
     };
