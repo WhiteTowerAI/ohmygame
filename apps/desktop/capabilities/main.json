@@ -25,6 +25,8 @@
     "allow-set-zoom",
     "allow-focus-window",
     "allow-notify-run",
+    "allow-notification-permission",
+    "allow-open-notification-settings",
     "allow-set-badge",
     "allow-request-attention",
     "allow-read-clipboard-files",

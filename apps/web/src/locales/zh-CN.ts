@@ -302,6 +302,8 @@ const zhCN: typeof en = {
       runNotifications: "运行完成时通知",
       runNotificationsHint: "不在这个项目时发通知。",
       notificationsBlocked: "被浏览器拦下了：在这个页面的网站设置里允许通知。",
+      notificationsSystemBlocked: "已在系统设置中关闭：请在系统设置 › 通知中允许 OhMyGame 发送通知。",
+      openSystemSettings: "打开系统设置",
       notificationsUnavailable: "这个浏览器不能为这个页面发通知。",
       runSound: "提示音",
     },

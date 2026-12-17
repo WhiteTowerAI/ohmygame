@@ -301,6 +301,8 @@ export default {
       runNotifications: "Notify when a run ends",
       runNotificationsHint: "Notifies you when you're not in that project.",
       notificationsBlocked: "Blocked by the browser: allow notifications for this page in its site settings.",
+      notificationsSystemBlocked: "Blocked in System Settings: allow notifications for OhMyGame in System Settings › Notifications.",
+      openSystemSettings: "Open System Settings",
       notificationsUnavailable: "This browser can't show notifications for this page.",
       runSound: "Sound",
     },
