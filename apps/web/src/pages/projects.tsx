@@ -207,7 +207,7 @@ export function Projects({ paid }: { paid: Set<string> }) {
       </div>
       {selection.bar}
       {selection.dialogs}
-      {importing && projects && <NewProject projects={projects} suggested={suggestFolder(projects, projectsFolder)} dropped={importing.sources} onClose={() => setImporting(false)} />}
+      {importing && projects && projectsFolder && <NewProject projects={projects} suggested={suggestFolder(projects, projectsFolder)} dropped={importing.sources} onClose={() => setImporting(false)} />}
     </PageFrame>
   );
 }
@@ -604,18 +604,14 @@ function ProjectRow({ project, working = false, waiting = false, selection }: { 
   );
 }
 
-/** Settings › General's folder for new projects (`projects.folder`), when set. */
-export const readProjectsFolder = () =>
-  engine.run("config_get", { key: "projects.folder" }).then(
-    (result) => (result.data as { value?: string }).value,
-    () => undefined,
-  );
+/** Where new projects go (`projects.folder`): Settings › General's folder, else the engine's default, Games in the home folder. */
+export const readProjectsFolder = async () => (await engine.run("config_get", { key: "projects.folder" })).data as { value: string };
 
 export function useProjectsFolder(): string | undefined {
   const [folder, setFolder] = useState<string>();
   useEffect(() => {
     let live = true;
-    void readProjectsFolder().then((value) => live && setFolder(value));
+    void readProjectsFolder().then(({ value }) => live && setFolder(value), () => {});
     return () => {
       live = false;
     };
@@ -623,19 +619,12 @@ export function useProjectsFolder(): string | undefined {
   return folder;
 }
 
-/** Where new projects go when `projects.folder` is unset: beside the newest game project, else `~/Games`. */
-export function defaultProjectsFolder(projects?: Project[]): string {
-  const latest = projects?.find((project) => !project.missing && !project.plugin);
-  return latest ? pathParent(latest.root) : "~/Games";
-}
-
-/** In the folder Settings names, else beside the newest game project, else ~/Games; named `base`, numbered while taken. */
-export function suggestFolder(projects: Project[], folder?: string, base = "my-game"): string {
-  const parent = folder ?? defaultProjectsFolder(projects);
+/** In `folder` (where new projects go), named `base`, numbered while taken. */
+export function suggestFolder(projects: Project[], folder: string, base = "my-game"): string {
   const taken = new Set(projects.map((project) => project.name));
   let name = base;
   for (let number = 2; taken.has(name); number++) name = `${base}-${number}`;
-  return joinPath(parent, name);
+  return joinPath(folder, name);
 }
 
 /** A game to start from, dropped or picked: a ZIP, a browser-picked folder's files, or a desktop local folder/ZIP path. */

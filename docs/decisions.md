@@ -506,6 +506,10 @@ macOS users drag a self-contained `OhMyGame.app` (containing `Contents/MacOS/{oh
 
 Ships from `chore/beta-5-15-move-over` (tagged there, never merged into `main`) only after the new release is the latest on the mirror and GitHub, because it reads `desktop/omg/latest/` and the legacy feed has no draft step. On launch it takes the whole window, downloads and verifies the newest release, migrates, and opens it. On macOS it swaps the new `OhMyGame.app` into the legacy one's place (same bundle id, so no twin apps). On Windows it installs the NSIS package silently and, once it has exited, runs the legacy per-user uninstaller with `--keep-shortcuts` (the new installer wrote the same shortcut names); an all-users install is left in place rather than asking for admin rights. The legacy data folder is never deleted. On Linux it links to the website. The legacy update feed (`desktop/latest*.yml`) stays at this version, so every older legacy install passes through it.
 
+### New projects go to a fixed Games folder in the home folder (2026-12-17)
+
+Decided by the maintainers. `projects.folder` falls back to `Games` in the home folder (`~/Games` on macOS and Linux, `%USERPROFILE%\Games` on Windows), computed by the engine, so every frontend and Settings › General name the same place (the legacy move-over also falls back to it). It used to follow the newest project's parent folder, which moved with whatever a person last imported and gave no answer to "where do my games go". Settings › General still sets another folder; a package can't ship one.
+
 ## Documentation and tests
 
 ### Dev launcher manages only its own child processes (2026-12-09)

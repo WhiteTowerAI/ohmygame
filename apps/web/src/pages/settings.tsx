@@ -197,7 +197,7 @@ export function Settings({ section, detail }: { section?: SettingsSection | Plug
 }
 
 /** The settings `omg config` keeps: what they are set to here (not their defaults), and a way to change one. */
-export function useConfig(): { value: (key: string) => string | undefined; change: (key: string, value: string) => Promise<boolean>; failed?: string } {
+export function useConfig(): { value: (key: string) => string | undefined; defaultValue: (key: string) => string | undefined; change: (key: string, value: string) => Promise<boolean>; failed?: string } {
   const [settings, setSettings] = useState<{ key: string; value?: string; from: string }[]>([]);
   const [failed, setFailed] = useState<string>();
   const load = useCallback(async () => {
@@ -211,6 +211,7 @@ export function useConfig(): { value: (key: string) => string | undefined; chang
   useEffect(() => void load(), [load]);
   return {
     value: (key) => settings.find((setting) => setting.key === key && setting.from !== "default")?.value,
+    defaultValue: (key) => settings.find((setting) => setting.key === key && setting.from === "default")?.value,
     change: async (key, value) => {
       try {
         if (value) await engine.run("config_set", { key, value }, { yes: true });
