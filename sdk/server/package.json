@@ -37,7 +37,7 @@
     "@ohmygame/game-sdk": "workspace:*",
     "esbuild": "0.28.2",
     "express": "^5.2.1",
-    "jose": "^6.2.12",
+    "jose": "^6.3.1",
     "pg": "^8"
   },
   "devDependencies": {
