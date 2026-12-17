@@ -135,38 +135,50 @@ export class EngineClient {
    * dropped without saying. `onOpen` gets this run of the engine and the oldest event it still keeps, before any event.
    */
   async *events(options: { since?: number; signal?: AbortSignal; stallMs?: number; onOpen?: (stream: EventStreamInfo) => void } = {}): AsyncGenerator<EngineEvent> {
-    const response = await this.#fetch(`${this.url}/v1/events?since=${options.since ?? 0}`, {
-      headers: { ...this.#auth(), accept: "text/event-stream" },
-      ...(options.signal ? { signal: options.signal } : {}),
-    });
-    if (!response.ok || !response.body) {
-      const payload = (await response.json().catch(() => undefined)) as { error?: ErrorBody } | undefined;
-      if (payload?.error) throw new EngineCallError(payload.error);
-      throw new EngineCallError({
-        code: response.status === 401 ? "unauthorized" : "failed",
-        message: `Event stream failed with HTTP ${response.status}`,
-        retryable: response.status !== 401,
-      });
-    }
-    options.onOpen?.({
-      boot: response.headers.get(EVENTS_BOOT_HEADER) ?? "",
-      oldest: Number(response.headers.get(EVENTS_OLDEST_HEADER) ?? 1) || 1,
-      latest: Number(response.headers.get(EVENTS_LATEST_HEADER) ?? 0) || 0,
-    });
-    const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
-    let buffer = "";
+    if (options.signal?.aborted) return;
+    const stop = new AbortController();
+    const forward = () => stop.abort(options.signal?.reason);
+    options.signal?.addEventListener("abort", forward, { once: true });
+    let stalled = false;
     let stall: ReturnType<typeof setTimeout> | undefined;
-    const watch = () => {
-      if (!options.stallMs) return;
-      clearTimeout(stall);
-      stall = setTimeout(() => void reader.cancel().catch(() => {}), options.stallMs);
-    };
+    let reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
     try {
+      const response = await this.#fetch(`${this.url}/v1/events?since=${options.since ?? 0}`, {
+        headers: { ...this.#auth(), accept: "text/event-stream" },
+        signal: stop.signal,
+      });
+      if (!response.ok || !response.body) {
+        const payload = (await response.json().catch(() => undefined)) as { error?: ErrorBody } | undefined;
+        if (payload?.error) throw new EngineCallError(payload.error);
+        throw new EngineCallError({
+          code: response.status === 401 ? "unauthorized" : "failed",
+          message: `Event stream failed with HTTP ${response.status}`,
+          retryable: response.status !== 401,
+        });
+      }
+      options.onOpen?.({
+        boot: response.headers.get(EVENTS_BOOT_HEADER) ?? "",
+        oldest: Number(response.headers.get(EVENTS_OLDEST_HEADER) ?? 1) || 1,
+        latest: Number(response.headers.get(EVENTS_LATEST_HEADER) ?? 0) || 0,
+      });
+      if (stop.signal.aborted) return;
+      // Read raw bytes directly (not pipeThrough) and abort the fetch on stall or exit: WebKit can keep an
+      // HTTP/1.1 connection open after reader.cancel() alone, filling its 6-per-origin connection pool.
+      reader = response.body.getReader();
+      const decoder = new TextDecoder();
+      let buffer = "";
       for (;;) {
-        watch();
+        if (options.stallMs) {
+          stall = setTimeout(() => {
+            stalled = true;
+            stop.abort();
+            void reader?.cancel().catch(() => {});
+          }, options.stallMs);
+        }
         const { value, done } = await reader.read();
+        clearTimeout(stall);
         if (done) return;
-        buffer += value;
+        buffer += decoder.decode(value, { stream: true });
         let end: number;
         while ((end = buffer.indexOf("\n\n")) >= 0) {
           const block = buffer.slice(0, end);
@@ -180,11 +192,14 @@ export class EngineClient {
         }
       }
     } catch (cause) {
-      if (options.signal?.aborted) return;
+      if (stalled || options.signal?.aborted) return;
       throw cause;
     } finally {
       clearTimeout(stall);
-      reader.releaseLock();
+      options.signal?.removeEventListener("abort", forward);
+      stop.abort();
+      void reader?.cancel().catch(() => {});
+      reader?.releaseLock();
     }
   }
 }

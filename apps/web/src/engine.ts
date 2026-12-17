@@ -175,37 +175,56 @@ const isPageActive = (): boolean =>
   (typeof document === "undefined" || document.visibilityState !== "hidden") &&
   (typeof navigator === "undefined" || navigator.onLine !== false);
 
+const streamLife = new AbortController();
+if (import.meta.hot) {
+  import.meta.hot.dispose(() => {
+    streamLife.abort();
+  });
+}
+
 /** Waits until the page is visible and online before reconnecting the event stream. */
-function waitUntilActive(): Promise<void> {
-  if (isPageActive() || typeof window === "undefined") return Promise.resolve();
+function waitUntilActive(signal: AbortSignal): Promise<void> {
+  if (signal.aborted || isPageActive() || typeof window === "undefined") return Promise.resolve();
   return new Promise<void>((resolve) => {
-    const check = () => {
-      if (!isPageActive()) return;
+    const done = () => {
       document.removeEventListener("visibilitychange", check);
       window.removeEventListener("online", check);
+      signal.removeEventListener("abort", done);
       resolve();
+    };
+    const check = () => {
+      if (isPageActive()) done();
     };
     document.addEventListener("visibilitychange", check);
     window.addEventListener("online", check);
+    signal.addEventListener("abort", done, { once: true });
   });
 }
 
 /** Waits up to `ms`, waking early if the tab returns to the foreground or the network comes back online. */
-function waitBackoff(ms: number): Promise<boolean> {
-  if (typeof window === "undefined") return new Promise((resolve) => setTimeout(() => resolve(false), ms));
+function waitBackoff(ms: number, signal: AbortSignal): Promise<boolean> {
+  if (signal.aborted) return Promise.resolve(false);
   return new Promise<boolean>((resolve) => {
+    const hasWindow = typeof window !== "undefined";
     const finish = (woke: boolean) => {
       clearTimeout(timer);
-      document.removeEventListener("visibilitychange", wake);
-      window.removeEventListener("online", wake);
+      if (hasWindow) {
+        document.removeEventListener("visibilitychange", wake);
+        window.removeEventListener("online", wake);
+      }
+      signal.removeEventListener("abort", abort);
       resolve(woke);
     };
     const wake = () => {
       if (isPageActive()) finish(true);
     };
-    const timer = setTimeout(() => finish(false), ms);
-    document.addEventListener("visibilitychange", wake);
-    window.addEventListener("online", wake);
+    const abort = () => finish(false);
+    const timer = setTimeout(abort, ms);
+    if (hasWindow) {
+      document.addEventListener("visibilitychange", wake);
+      window.addEventListener("online", wake);
+    }
+    signal.addEventListener("abort", abort, { once: true });
   });
 }
 
@@ -218,7 +237,7 @@ function waitBackoff(ms: number): Promise<boolean> {
 export function onEvents(listener: (event: EngineEvent) => void): () => void {
   for (const event of seen) listener(event);
   listeners.add(listener);
-  if (!following) {
+  if (!following && !streamLife.signal.aborted) {
     following = true;
     void follow();
   }
@@ -230,8 +249,8 @@ async function follow(): Promise<void> {
   let last = 0;
   let boot = "";
   for (let failures = 0; ; ) {
-    await waitUntilActive();
-    if (!listeners.size) {
+    await waitUntilActive(streamLife.signal);
+    if (streamLife.signal.aborted || !listeners.size) {
       following = false;
       return;
     }
@@ -241,6 +260,7 @@ async function follow(): Promise<void> {
     try {
       const stream = engine.events({
         since: last,
+        signal: streamLife.signal,
         stallMs: STALL_MS,
         onOpen: (opened) => {
           openedAt = Date.now();
@@ -270,6 +290,10 @@ async function follow(): Promise<void> {
     } catch (cause) {
       if (cause instanceof EngineCallError && cause.body.code === "unauthorized") unauthorized = true;
     }
+    if (streamLife.signal.aborted) {
+      following = false;
+      return;
+    }
     if (unauthorized) {
       following = false;
       streamOpened = false;
@@ -284,7 +308,7 @@ async function follow(): Promise<void> {
     else failures++;
     const cap = Math.min(MAX_BACKOFF_MS, INITIAL_BACKOFF_MS * 2 ** Math.min(failures, 6));
     const delay = Math.round(cap * (0.5 + Math.random() * 0.5));
-    const woke = await waitBackoff(delay);
+    const woke = await waitBackoff(delay, streamLife.signal);
     if (woke) failures = 0;
   }
 }
