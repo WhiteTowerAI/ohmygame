@@ -94,7 +94,8 @@ the package by hand.
    `macos-update.json`, `install.sh`, `install.ps1`, and `SHA256SUMS` on a draft
    release, and copies them to the mirror's `desktop/omg/v<version>/` on R2
    (the DMGs and the Windows installer also to the CNB mirror for mainland
-   China). Install the draft's packages on macOS and Windows before going on.
+   China, in a job of its own: if it fails, re-run it, or run the Release
+   workflow by hand with the tag). Install the draft's packages on macOS and Windows before going on.
    Publish the release (not as a pre-release, and as the latest): the workflow
    then copies that version to the mirror's `latest/` (archives first, then
    `*.version` and `macos-update.json`). `install.sh`, `install.ps1`, and
