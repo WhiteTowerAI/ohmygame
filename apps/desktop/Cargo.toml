@@ -15,7 +15,7 @@ tauri-plugin-single-instance = "2"
 
 [target.'cfg(windows)'.dependencies]
 webview2-com = "0.39.1"
-windows = { version = "0.62", features = ["Data_Xml_Dom", "UI_Notifications", "Win32_UI_Input_KeyboardAndMouse"] }
+windows = { version = "0.101", features = ["Data_Xml_Dom", "UI_Notifications", "Win32_UI_Input_KeyboardAndMouse"] }
 
 # The game's own view (game_view.rs): its configuration, its stills, and the pointer while it has the keys.
 [target.'cfg(target_os = "macos")'.dependencies]
