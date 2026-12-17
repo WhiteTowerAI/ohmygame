@@ -4,6 +4,7 @@
 import type { ChatItem, ChatStep } from "@omg/protocol";
 import { t } from "../i18n.ts";
 import { formatTargetPath } from "../paths.ts";
+import { titleIcon } from "./step-icons.ts";
 import {
   Bolt,
   Box,
@@ -270,13 +271,3 @@ function phrase(category: string, tools: Tool[]): string {
 /** Joined mid-sentence, as the other phrases are; the summary capitalizes its first. Chinese has no case. */
 const lowerFirst = (value: string) => (value ? value[0]!.toLowerCase() + value.slice(1) : value);
 
-/** For chats from before steps: an icon from the verb the engine's title starts with. */
-function titleIcon(title: string): IconComponent {
-  const verb = title.split(" ", 1)[0]!.toLowerCase();
-  if (verb === "ran") return Terminal;
-  if (verb === "read" || verb === "listed") return FileText;
-  if (verb === "edited" || verb === "wrote" || verb === "created") return Pencil;
-  if (verb === "searched" || verb === "found") return Search;
-  if (/^(generat|spend)/.test(verb)) return WandSparkles;
-  return Bolt;
-}
