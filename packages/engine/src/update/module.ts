@@ -29,7 +29,7 @@ export const DEFAULT_DOWNLOADS = ["https://updates.ohmygame.ai/desktop/omg/lates
 const EXE = process.platform === "win32" ? ".exe" : "";
 const UPDATE_PREFIX = ".omg-update-";
 /** How often a running engine looks for a newer version. */
-const CHECK_EVERY_MS = 4 * 60 * 60_000;
+const CHECK_EVERY_MS = 2 * 60 * 60_000;
 /** Minimum gap before a fresh engine startup re-queries the update server. */
 const STARTUP_CHECK_COOLDOWN_MS = 30 * 60_000;
 const METADATA_TIMEOUT_MS = 15_000;
