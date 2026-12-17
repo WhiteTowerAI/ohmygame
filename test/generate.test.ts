@@ -295,6 +295,8 @@ describe("with plugins", () => {
     expect(saved.text).toContain("Copied to ../assets/ship.png (the file is .png).");
     expect(existsSync(path.join(game, "assets/ship.png"))).toBe(true);
     await expect(client().run("gen_image", { prompt: "a ship", model: "pics/sketch", steps: 7, saveAs: "../away.png" })).rejects.toMatchObject({ body: { code: "invalid_input" } });
+    await expect(client().run("gen_image", { prompt: "a ship", model: "pics/sketch", steps: 7, saveAs: "aux.png" })).rejects.toMatchObject({ body: { code: "invalid_input", message: expect.stringContaining("Windows keeps aux for a device") } });
+    await expect(client().run("gen_image", { prompt: "a ship", model: "pics/sketch", steps: 7, saveAs: "sub /ship.png" })).rejects.toMatchObject({ body: { code: "invalid_input", message: expect.stringContaining("doesn't end in a dot or a space") } });
     // Rejected in prepare() before invoking the paid model.
     expect(existsSync(path.join(game, ".ohmygame/media/plugins/pics/drawing-7.png"))).toBe(false);
   });
@@ -535,6 +537,80 @@ describe("on the canvas", () => {
     expect((await batch).text.split("\n")).toEqual([
       "up: .ohmygame/media/plugins/pics/drawing.png",
       "down: skipped: node was removed while the batch ran",
+    ]);
+  });
+
+  test("canvas gen splits video node references into images, videos and audios and rejects unsupported models", async () => {
+    await start();
+    const clipsDir = path.join(home, "clips");
+    mkdirSync(clipsDir);
+    writeFileSync(path.join(clipsDir, "omg-plugin.json"), JSON.stringify({ name: "clips", version: "1.0.0", description: "Videos for tests", entries: "./entries.mjs" }));
+    writeFileSync(
+      path.join(clipsDir, "entries.mjs"),
+      `export default [{
+        name: "film", summary: "Make a clip", risk: "paid", scope: "project", provides: "video", positional: ["prompt"],
+        input: {
+          type: "object",
+          properties: {
+            prompt: { type: "string" },
+            model: { enum: ["omni", "frames"], default: "omni" },
+            images: { type: "array", items: { type: "string" } },
+          },
+          allOf: [{
+            if: { properties: { model: { const: "omni" } } },
+            then: { properties: { videos: { type: "array", items: { type: "string" } }, audios: { type: "array", items: { type: "string" } } } },
+          }],
+          required: ["prompt"],
+        },
+        run: async (input, host) => {
+          const out = await host.save("clip-" + input.model + ".mp4", "mp4");
+          return { text: "Filmed " + out.split(/[\\\\/]/).pop(), data: { model: input.model, images: input.images ?? [], videos: input.videos ?? [], audios: input.audios ?? [] } };
+        },
+      }];`,
+    );
+    await client().run("plugin_add", { source: clipsDir }, { yes: true });
+    writeFileSync(path.join(game, "ref.png"), "png");
+    writeFileSync(path.join(game, "ref.mov"), "mov");
+    writeFileSync(path.join(game, "ref.mp3"), "mp3");
+
+    // `models video` exposes maxVideos/maxAudios cleanly without leaking videos/audios into settings.
+    const listed = await client().run("models", { media: "video" });
+    const videoModels = (listed.data as { media: { models: { name: string; settings: Record<string, unknown>; maxVideos?: number; maxAudios?: number }[] }[] }).media[0]!.models;
+    const omniModel = videoModels.find((model) => model.name === "clips/omni")!;
+    const framesModel = videoModels.find((model) => model.name === "clips/frames")!;
+    expect(omniModel.settings).toEqual({});
+    expect(omniModel.maxVideos).toBeUndefined();
+    expect(omniModel.maxAudios).toBeUndefined();
+    expect(framesModel.settings).toEqual({});
+    expect(framesModel.maxVideos).toBe(0);
+    expect(framesModel.maxAudios).toBe(0);
+
+    // Direct gen_video accepts videos/audios on omni and rejects them on frames without silently stripping.
+    const direct = await client().run("gen_video", { prompt: "dance", model: "clips/omni", images: ["ref.png"], videos: ["ref.mov"], audios: ["ref.mp3"] });
+    expect(direct.data).toMatchObject({ model: "clips/omni", images: ["ref.png"], videos: ["ref.mov"], audios: ["ref.mp3"] });
+    await expect(client().run("gen_video", { prompt: "dance", model: "clips/frames", videos: ["ref.mov"] })).rejects.toMatchObject({ body: { code: "invalid_input", message: "clips/frames takes no videos." } });
+    await expect(client().run("gen_video", { prompt: "dance", model: "clips/frames", audios: ["ref.mp3"] })).rejects.toMatchObject({ body: { code: "invalid_input", message: "clips/frames takes no audios." } });
+
+    await client().run("canvas_edit", {
+      edits: [
+        { op: "add", type: "asset", id: "imgRef", path: "ref.png" },
+        { op: "add", type: "asset", id: "vidRef", path: "ref.mov" },
+        { op: "add", type: "asset", id: "audRef", path: "ref.mp3" },
+        { op: "add", type: "video", id: "omniVid", data: { prompt: "mix all", model: { provider: "clips", id: "omni" } } },
+        { op: "add", type: "video", id: "framesVid", data: { prompt: "needs video", model: { provider: "clips", id: "frames" } } },
+        { op: "add", type: "video", id: "framesAud", data: { prompt: "needs audio", model: { provider: "clips", id: "frames" } } },
+        { op: "connect", from: "imgRef", to: "omniVid" },
+        { op: "connect", from: "vidRef", to: "omniVid" },
+        { op: "connect", from: "audRef", to: "omniVid" },
+        { op: "connect", from: "vidRef", to: "framesVid" },
+        { op: "connect", from: "audRef", to: "framesAud" },
+      ],
+    });
+    const ran = await client().run("canvas_gen", { nodes: ["omniVid", "framesVid", "framesAud"] });
+    expect(ran.text.split("\n")).toEqual([
+      "omniVid: .ohmygame/media/plugins/clips/clip-omni.mp4",
+      "framesVid: failed: clips/frames takes no videos.",
+      "framesAud: failed: clips/frames takes no audios.",
     ]);
   });
 });

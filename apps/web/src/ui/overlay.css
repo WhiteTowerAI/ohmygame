@@ -66,9 +66,12 @@
   cursor: pointer;
 }
 
-.ui-menu-item:hover,
 .ui-menu-item:focus-visible {
   outline: none;
+}
+
+.ui-menu-item:hover,
+:where(:root[data-focus-modality="keyboard"]) .ui-menu-item:focus-visible {
   background: var(--color-hover);
 }
 
@@ -278,6 +281,7 @@
   padding: var(--space-2) var(--dialog-inset) var(--space-4);
   overflow: auto;
   overscroll-behavior: contain;
+  scrollbar-gutter: stable;
 }
 
 .ui-dialog-footer {
@@ -324,6 +328,7 @@
   padding: var(--space-2) var(--dialog-inset) var(--dialog-inset);
   overflow: auto;
   overscroll-behavior: contain;
+  scrollbar-gutter: stable;
 }
 
 /* toast */
@@ -458,7 +463,7 @@
 }
 
 .ui-toast-action:focus-visible {
-  outline: 2px solid var(--color-focus);
+  outline: var(--focus-ring);
   outline-offset: 2px;
 }
 
@@ -519,6 +524,7 @@
 .ui-command-list {
   overflow: auto;
   overscroll-behavior: contain;
+  scrollbar-gutter: stable;
   padding: var(--space-1) var(--space-2) var(--space-2);
 }
 

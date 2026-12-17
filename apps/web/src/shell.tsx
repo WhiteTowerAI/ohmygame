@@ -50,6 +50,7 @@ import { ProjectNavList, renameProjectChoices } from "./project-list.tsx";
 import { UpdatePill } from "./update.tsx";
 import { DropdownMenu, IconButton, MenuAtPoint, type MenuEntry, useToast } from "./ui/index.ts";
 import { keepChoice, readChoice, subscribeChoice, useChoice } from "./choices.ts";
+import { keepLocal, keptLocal } from "./kept.ts";
 
 const NARROW = "(max-width: 720px)";
 const COLLAPSED_KEY = "ohmygame:sidebar-collapsed";
@@ -155,9 +156,15 @@ function notifyProjects(): void {
   for (const listener of projectListeners) listener(snapshot);
 }
 
+const parseProjectCount = (raw: unknown): number | undefined => (typeof raw === "number" && Number.isInteger(raw) && raw >= 0 ? raw : undefined);
+
+/** Last known count of live non-plugin projects, so Home and Projects reserve matching skeletons on cold reload. */
+export const cachedProjectCount = (): number | undefined => keptLocal("project-count", parseProjectCount);
+
 function publishProjects(list: Project[]): void {
   projects = list;
   projectsError = undefined;
+  keepLocal("project-count", list.filter((project) => !project.missing && !project.plugin).length);
   notifyProjects();
 }
 

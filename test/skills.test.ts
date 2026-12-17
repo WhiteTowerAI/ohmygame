@@ -60,11 +60,47 @@ const add = (input: Record<string, unknown>, cwd = game) => client(cwd).run("ski
 
 const list = async (cwd: string) => {
   const result = await new EngineClient({ url: engine.url, token: engine.token, cwd }).run("skill_list");
-  return { text: result.text, skills: (result.data as { skills: { name: string; scope: string; on: boolean; off?: string; agents: string[]; description: string }[] }).skills };
+  return {
+    text: result.text,
+    skills: (
+      result.data as {
+        skills: {
+          name: string;
+          scope: string;
+          on: boolean;
+          off?: string;
+          agents: string[];
+          description: string;
+          displayName?: Record<string, string>;
+          summary?: Record<string, string>;
+          categories?: string[];
+        }[];
+      }
+    ).skills,
+  };
 };
 
 test("lists OhMyGame's own, the ones for every project and the project's, and which apply there", async () => {
-  skill(path.join(home, "skills"), "hit-feel", "name: hit-feel\ndescription: >\n  Makes hits feel heavy:\n  shake, pause, flash.");
+  skill(
+    path.join(home, "skills"),
+    "hit-feel",
+    [
+      "name: hit-feel",
+      "description: >",
+      "  Makes hits feel heavy:",
+      "  shake, pause, flash.",
+      "metadata: # display fields",
+      "  # comments and nested lists under metadata do not drop following keys",
+      "  tags:",
+      "    - action",
+      '  ohmygame-title: "Hit Feel"',
+      "  ohmygame-title-zh-CN: 打击感",
+      "  ohmygame-description-zh-CN: >",
+      "    让每次命中更有份量：",
+      "    震屏、顿帧、闪白。",
+      "  ohmygame-categories: feel art-style feel",
+    ].join("\n"),
+  );
   skill(path.join(home, "skills"), "pixel", "name: pixel\ndescription: 'Pixel art, the ''proper'' way'");
   skill(path.join(home, "skills"), "muted", 'name: muted\ndescription: "Off in the game"');
   // Not Skills: no SKILL.md name, a hidden folder.
@@ -83,7 +119,13 @@ test("lists OhMyGame's own, the ones for every project and the project's, and wh
     { name: "pixel", scope: "project", on: true, agents: "claude codex pi" },
     { name: "only-claude", scope: "project", on: true, agents: "claude" },
   ]);
-  expect(inside.skills.find((each) => each.name === "hit-feel")?.description).toBe("Makes hits feel heavy: shake, pause, flash.");
+  expect(inside.skills.find((each) => each.name === "hit-feel")).toMatchObject({
+    name: "hit-feel",
+    description: "Makes hits feel heavy: shake, pause, flash.",
+    displayName: { en: "Hit Feel", "zh-CN": "打击感" },
+    summary: { "zh-CN": "让每次命中更有份量： 震屏、顿帧、闪白。" },
+    categories: ["feel", "art-style"],
+  });
   expect(inside.skills.filter((each) => each.name === "pixel").map((each) => each.description)).toEqual(["Pixel art, the 'proper' way", "This game's pixels"]);
   expect(inside.text).toContain("muted  every project (off here)");
   expect(inside.text).toContain("only-claude  this project, Claude Code only");
@@ -202,22 +244,57 @@ describe("installing", () => {
       release.signature = sign(null, Buffer.from(`ohmygame-skill-release:2\n${release.id}\n${release.version}\n${sha256}`), privateKey).toString("base64");
       return { id: `ada/${name}`, name, publisher: "ada", description: `The ${name} Skill`, categories: [], links, scripts: false, size: 10, release };
     };
-    const skills = [{ ...(await entry("juice", ["ada/feel"])), cover: "covers/juice.png", motion: "https://elsewhere.example/juice.mp4" }, await entry("feel"), await entry("bent", [], true)];
+    const skills = [
+      {
+        ...(await entry("juice", ["ada/feel"])),
+        displayName: { en: "Juice", "zh-CN": "爽感", "bad locale": "drop" },
+        summary: { "zh-CN": "增加画面与反馈张力", en: "" },
+        cover: "covers/juice.png",
+        motion: "https://elsewhere.example/juice.mp4",
+      },
+      await entry("feel"),
+      await entry("bent", [], true),
+    ];
     const unsigned = await entry("sneaky");
     unsigned.release.signature = Buffer.alloc(64).toString("base64");
     const origin = await serve(routes);
     for (const each of [...skills, unsigned]) each.release.url = `${origin}/skills/packages/${each.name}.zip`;
-    const index = Buffer.from(JSON.stringify({ schemaVersion: 2, categories: [], publishers: {}, collections: [], skills: [...skills, unsigned] }));
+    const collections = [
+      {
+        id: "ada/feel-pack",
+        title: "Feel Pack",
+        displayName: { "zh-CN": "手感套装", "bad!": "drop" },
+        description: "Juice and feel together.",
+        summary: { "zh-CN": "爽感与打击感合集" },
+        skills: ["ada/juice", "ada/feel"],
+      },
+    ];
+    const index = Buffer.from(JSON.stringify({ schemaVersion: 2, categories: [], publishers: {}, collections, skills: [...skills, unsigned] }));
     const digest = createHash("sha256").update(index).digest("hex");
     routes[`/skills/v2/index.${digest}.json`] = { body: index };
     routes["/skills/v2/index.json"] = { body: JSON.stringify({ schemaVersion: 1, latest: `index.${digest}.json`, sha256: digest }) };
     process.env.OMG_SKILLS_URL = `${origin}/skills/v2/index.json`;
 
-    // The listing: signed Skills only, pictures from the market's own host as addresses, which ones are installed.
-    const market = async () => (await client().run("skill_market", {})).data as { skills: { id: string; cover?: string; motion?: string }[]; installed: string[]; saved?: boolean };
+    // The listing: signed Skills only, pictures from the market's own host as addresses, sanitized i18n, and installed flags.
+    const market = async () =>
+      (await client().run("skill_market", {})).data as {
+        collections: { id: string; displayName?: Record<string, string>; summary?: Record<string, string> }[];
+        skills: { id: string; cover?: string; motion?: string; displayName?: Record<string, string>; summary?: Record<string, string> }[];
+        installed: string[];
+        saved?: boolean;
+      };
     const before = await market();
     expect(before.skills.map((each) => each.id)).toEqual(["ada/juice", "ada/feel", "ada/bent"]);
-    expect(before.skills[0]).toMatchObject({ cover: `${origin}/skills/v2/covers/juice.png` });
+    expect(before.skills[0]).toMatchObject({
+      cover: `${origin}/skills/v2/covers/juice.png`,
+      displayName: { en: "Juice", "zh-CN": "爽感" },
+      summary: { "zh-CN": "增加画面与反馈张力" },
+    });
+    expect(before.collections[0]).toMatchObject({
+      id: "ada/feel-pack",
+      displayName: { "zh-CN": "手感套装" },
+      summary: { "zh-CN": "爽感与打击感合集" },
+    });
     expect(before.skills[0]).not.toHaveProperty("motion");
     expect(before.installed).toEqual([]);
 
@@ -370,10 +447,27 @@ describe("publishing", () => {
 
     expect((await publish({ names: ["hit-feel"] })).data).toEqual({ id: "octo/hit-feel", repository: "https://github.com/Octo/hit-feel", unchanged: true });
     rmSync(path.join(global, "hit-feel", "scripts"), { recursive: true });
-    writeFileSync(path.join(global, "hit-feel", "SKILL.md"), "---\nname: hit-feel\ndescription: Make hits feel heavier\n---\nShake less.\n");
-    expect((await publish({ names: ["hit-feel"] })).data).toHaveProperty("release");
-    expect([...repo.files.keys()]).toEqual(["SKILL.md"]);
+    const localWithMeta = "---\nname: hit-feel\ndescription: Make hits feel heavier\nmetadata:\n  ohmygame-title-zh-CN: 打击感\n---\nShake less.\n";
+    writeFileSync(path.join(global, "hit-feel", "SKILL.md"), localWithMeta);
+    const png = Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), Buffer.alloc(16)]);
+    expect((await publish({ names: ["hit-feel"], cover: `data:image/png;base64,${png.toString("base64")}`, categories: ["feel", "art-style"] })).data).toHaveProperty("release");
+    expect([...repo.files.keys()].sort()).toEqual(["SKILL.md", "cover.png"]);
+    expect(repo.files.get("SKILL.md")!.toString("utf8")).toContain("ohmygame-title-zh-CN: 打击感");
+    expect(repo.files.get("SKILL.md")!.toString("utf8")).toContain("ohmygame-categories: feel art-style");
+    // Publishing categories does not mutate the local SKILL.md on disk.
+    expect(readFileSync(path.join(global, "hit-feel", "SKILL.md"), "utf8")).toBe(localWithMeta);
     expect(repo.releases).toHaveLength(2);
+
+    // Re-publishing without a new cover preserves cover.png on GitHub, and new categories replace existing ones cleanly even when metadata has comments.
+    writeFileSync(path.join(global, "hit-feel", "SKILL.md"), "---\nname: hit-feel\ndescription: Make hits feel heavier\nmetadata: # keep existing block\n  # comment inside metadata\n  ohmygame-categories: feel\n---\nShake just right.\n");
+    expect((await publish({ names: ["hit-feel"], categories: ["testing"] })).data).toHaveProperty("release");
+    expect([...repo.files.keys()].sort()).toEqual(["SKILL.md", "cover.png"]);
+    const updatedSkillMd = repo.files.get("SKILL.md")!.toString("utf8");
+    expect(updatedSkillMd).toContain("ohmygame-categories: testing");
+    expect(updatedSkillMd).not.toContain("ohmygame-categories: feel");
+    expect(updatedSkillMd.match(/^metadata:/gm)).toHaveLength(1);
+    expect(repo.releases).toHaveLength(3);
+    await expect(publish({ names: ["hit-feel"], categories: ["Bad Category"] })).rejects.toMatchObject({ body: { code: "invalid_input" } });
 
     // A repository of the name that isn't this Skill is left alone.
     skill(global, "other", "name: other\ndescription: Another");
@@ -407,10 +501,12 @@ describe("publishing", () => {
     await expect(publish({ names: ["level-tips", "boss-patterns"], project: true, repository: "game-skills", title: "Game", cover: "data:image/png;base64,AAAA" })).rejects.toMatchObject({ body: { message: expect.stringContaining("A cover is") } });
 
     const png = Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), Buffer.alloc(16)]);
-    const result = await publish({ names: ["level-tips", "boss-patterns"], project: true, repository: "Game-Skills", title: "Meteor  Run", description: "Bosses and levels.", cover: `data:image/png;base64,${png.toString("base64")}` });
+    const result = await publish({ names: ["level-tips", "boss-patterns"], project: true, repository: "Game-Skills", title: "Meteor  Run", description: "Bosses and levels.", cover: `data:image/png;base64,${png.toString("base64")}`, categories: ["feel"] });
     expect(result.data).toMatchObject({ id: "octo/game-skills", repository: "https://github.com/Octo/Game-Skills" });
     const repo = fake.repos.get("octo/game-skills")!;
     expect([...repo.files.keys()].sort()).toEqual(["README.md", "cover.png", "skills/boss-patterns/SKILL.md", "skills/level-tips/SKILL.md"]);
+    expect(repo.files.get("skills/level-tips/SKILL.md")!.toString("utf8")).toContain("metadata:\n  ohmygame-categories: feel");
+    expect(repo.files.get("skills/boss-patterns/SKILL.md")!.toString("utf8")).toContain("metadata:\n  ohmygame-categories: feel");
     expect(repo.files.get("README.md")!.toString()).toBe(
       "# Meteor Run\n\nBosses and levels.\n\n## Skills\n\n- [`level-tips`](skills/level-tips/SKILL.md): How levels get harder\n- [`boss-patterns`](skills/boss-patterns/SKILL.md): How the boss fires\n",
     );

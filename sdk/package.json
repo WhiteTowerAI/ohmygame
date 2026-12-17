@@ -28,9 +28,9 @@
     "@types/express": "^5.0.6",
     "@types/node": "^24.3.0",
     "esbuild": "0.28.2",
-    "jose": "^6.2.12",
+    "jose": "^6.3.1",
     "typescript": "^5.9.2",
-    "vite": "8.4.1",
-    "vitest": "5.0.5"
+    "vite": "8.4.2",
+    "vitest": "5.1.2"
   }
 }

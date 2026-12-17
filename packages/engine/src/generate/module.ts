@@ -15,6 +15,7 @@ import type { EngineModule } from "../core/module.ts";
 import { codexFound, codexImageEntry, type CodexImageOptions } from "./codex-image.ts";
 import { CODEX_INSTALL } from "../chat/codex.ts";
 import { changeSettings, findProject, PROJECT_FILE, projectRoot, projectSetting } from "../project/module.ts";
+import { assetKind } from "../project/contents.ts";
 import { assertProjectOutput, canonicalCwd } from "../project/paths.ts";
 import { chooseBoard, finishRun, NODE_TYPE, readAssets, readBoard, readIndex, recordNodeFailure, startRun, type Asset, type NodeRun } from "../canvas/store.ts";
 import { insideProjectFile } from "../project/edit.ts";
@@ -37,10 +38,14 @@ export interface Model {
   description?: string;
   /** The entry that runs it. */
   entry: string;
-  /** What can be set for it beyond the prompt and pictures (aspectRatio, seconds, its own inputs), as JSON Schema. */
+  /** What can be set for it beyond the prompt and reference media (aspectRatio, seconds, its own inputs), as JSON Schema. */
   settings: Properties;
   /** Maximum reference images the model accepts (0 when it takes none; undefined when unbounded). */
   maxImages?: number;
+  /** Maximum reference videos the model accepts (video models only; 0 when unsupported, undefined when unbounded). */
+  maxVideos?: number;
+  /** Maximum reference audio clips the model accepts (video models only; 0 when unsupported, undefined when unbounded). */
+  maxAudios?: number;
   default?: boolean;
 }
 
@@ -62,7 +67,11 @@ function inputsOf(descriptor: EntryDescriptor, id?: string): Properties {
   return properties;
 }
 /** What a model has set by `gen` itself, not shown as its settings. */
-const GIVEN = new Set(["prompt", "model", "images"]);
+const GIVEN = new Set(["prompt", "model", "images", "videos", "audios"]);
+const maxOf = (property: Properties[string] | undefined): number | undefined => {
+  const limit = property as { maxItems?: number } | undefined;
+  return limit ? (typeof limit.maxItems === "number" ? limit.maxItems : undefined) : 0;
+};
 const choices = (property: Properties[string] | undefined): string[] | undefined => {
   const values = property?.enum ?? property?.anyOf?.map((option) => option.const) ?? (property?.const === undefined ? undefined : [property.const]);
   return values?.every((value) => typeof value === "string") ? (values as string[]) : undefined;
@@ -84,10 +93,20 @@ export function entryModels(catalog: EntryCatalog, media: GenMedia): Model[] {
       const titles = new Map(properties.model?.anyOf?.map((option) => [option.const, option.title]));
       return ids.map((id) => {
         const allInputs = inputsOf(entry, named ? id : undefined);
-        const imagesProp = allInputs.images as { maxItems?: number } | undefined;
-        const maxImages = imagesProp ? (typeof imagesProp.maxItems === "number" ? imagesProp.maxItems : undefined) : 0;
+        const maxImages = maxOf(allInputs.images);
+        const maxVideos = media === "video" ? maxOf(allInputs.videos) : undefined;
+        const maxAudios = media === "video" ? maxOf(allInputs.audios) : undefined;
         const settings = Object.fromEntries(Object.entries(allInputs).filter(([key]) => !GIVEN.has(key)));
-        return { name: `${owner}/${id}`, ...(titles.get(id) ? { label: titles.get(id) } : {}), entry: entry.name, ...(entry.summary ? { description: entry.summary } : {}), settings, ...(maxImages !== undefined ? { maxImages } : {}) };
+        return {
+          name: `${owner}/${id}`,
+          ...(titles.get(id) ? { label: titles.get(id) } : {}),
+          entry: entry.name,
+          ...(entry.summary ? { description: entry.summary } : {}),
+          settings,
+          ...(maxImages !== undefined ? { maxImages } : {}),
+          ...(maxVideos !== undefined ? { maxVideos } : {}),
+          ...(maxAudios !== undefined ? { maxAudios } : {}),
+        };
       });
     });
 }
@@ -179,13 +198,19 @@ const input = (media: GenMedia) =>
     ...(media !== "audio" ? { resolution: Type.Optional(Type.String({ minLength: 1, description: "e.g. 1K or 720p, if the model takes one" })) } : {}),
     ...(media === "video" || media === "audio" ? { seconds: Type.Optional(Type.Number({ exclusiveMinimum: 0, description: "How long, if the model takes it" })) } : {}),
     images: Type.Optional(Type.Array(Type.String({ minLength: 1 }), { minItems: 1, description: "Reference pictures in the project" })),
+    ...(media === "video"
+      ? {
+          videos: Type.Optional(Type.Array(Type.String({ minLength: 1 }), { minItems: 1, description: "Reference videos in the project" })),
+          audios: Type.Optional(Type.Array(Type.String({ minLength: 1 }), { minItems: 1, description: "Reference audio clips in the project" })),
+        }
+      : {}),
     options: Type.Optional(Type.Record(Type.String(), Type.Unknown(), { description: "The model's own inputs, beyond these, as `omg models` and the model's command list them" })),
     saveAs: Type.Optional(Type.String({ minLength: 1, description: "Also copy the result to this path in the project, e.g. assets/player.png" })),
     board: Type.Optional(Type.String({ minLength: 1, maxLength: 100, description: "The canvas board it goes on; the first when left out" })),
     node: Type.Optional(Type.String({ minLength: 1, maxLength: 120, description: "Make a new version of this canvas node instead of adding a node" })),
     title: Type.Optional(Type.String({ maxLength: 200, description: "The canvas node's title" })),
   });
-type GenInput = Static<ReturnType<typeof input>> & { aspectRatio?: string; resolution?: string; seconds?: number };
+type GenInput = Static<ReturnType<typeof input>> & { aspectRatio?: string; resolution?: string; seconds?: number; videos?: string[]; audios?: string[] };
 
 /** The node a run puts its file on, and what the canvas shows meanwhile. */
 interface Placing {
@@ -196,7 +221,7 @@ interface Placing {
 /** What the entry takes, from `gen`'s input; says which asked-for setting the model has no place for. */
 function entryInput(choice: Choice, value: GenInput): Record<string, unknown> {
   const properties = inputsOf(choice.entry.descriptor, choice.id);
-  const asked: Record<string, unknown> = { prompt: value.prompt, aspectRatio: value.aspectRatio, resolution: value.resolution, seconds: value.seconds, images: value.images };
+  const asked: Record<string, unknown> = { prompt: value.prompt, aspectRatio: value.aspectRatio, resolution: value.resolution, seconds: value.seconds, images: value.images, videos: value.videos, audios: value.audios };
   const result: Record<string, unknown> = choice.id ? { model: choice.id } : {};
   for (const [key, item] of Object.entries(asked)) {
     if (item === undefined) continue;
@@ -364,14 +389,31 @@ async function nodeRequest(root: string, board: Board, node: Json, assets: Recor
   }
   const prompt = [linked, typeof data.prompt === "string" ? data.prompt : ""].map((part) => part?.trim()).filter(Boolean).join("\n\n");
   const references = (node.type === "video" ? data.references : data.images) as Json[] | undefined;
-  const images = (references ?? []).flatMap((reference) => {
+  const images: string[] = [];
+  const videos: string[] = [];
+  const audios: string[] = [];
+  const refKind = (reference: Json, asset: Asset): "image" | "video" | "audio" => {
+    if (reference.type === "node") {
+      const from = byId.get(reference.nodeId);
+      const media = from?.type === "asset" ? from.data?.mediaType : from?.type;
+      if (media === "video" || media === "audio" || media === "image") return media;
+    }
+    const detected = assetKind(asset.path);
+    return detected === "video" || detected === "audio" ? detected : "image";
+  };
+  for (const reference of references ?? []) {
     const assetId = reference.type === "library" ? reference.assetId : byId.get(reference.nodeId)?.data?.assetId;
     const asset = typeof assetId === "string" ? assets[assetId] : undefined;
-    if (asset) return [asset.path];
-    if (lenient) return [];
-    if (reference.type === "library") throw new EngineError("not_found", `Node ${String(node.id)} references a missing file. Remove or replace that reference image.`);
-    throw new EngineError("conflict", `Node ${String(node.id)} reads a node with nothing made yet. Generate that one first.`);
-  });
+    if (!asset) {
+      if (lenient) continue;
+      if (reference.type === "library") throw new EngineError("not_found", `Node ${String(node.id)} references a missing file. Remove or replace that reference.`);
+      throw new EngineError("conflict", `Node ${String(node.id)} reads a node with nothing made yet. Generate that one first.`);
+    }
+    const kind = node.type === "video" ? refKind(reference, asset) : "image";
+    if (kind === "video") videos.push(asset.path);
+    else if (kind === "audio") audios.push(asset.path);
+    else images.push(asset.path);
+  }
   const modelSource = data.source as Json | undefined;
   let sourceFile: string | undefined;
   if (modelSource && (modelSource.type === "node" || modelSource.type === "library")) {
@@ -394,6 +436,8 @@ async function nodeRequest(root: string, board: Board, node: Json, assets: Recor
     ...(prompt ? { prompt } : {}),
     ...(model?.provider && model.id ? { model: `${model.provider}/${model.id}` } : {}),
     ...(images.length ? { images } : {}),
+    ...(videos.length ? { videos } : {}),
+    ...(audios.length ? { audios } : {}),
     ...(typeof params.aspectRatio === "string" && params.aspectRatio !== "adaptive" ? { aspectRatio: params.aspectRatio } : {}),
     ...(typeof params.resolution === "string" ? { resolution: params.resolution } : {}),
     ...(typeof params.duration === "number" ? { seconds: params.duration } : {}),
@@ -407,6 +451,7 @@ function fitted(choice: Choice, value: GenInput): GenInput {
   const fits = (key: string, item: unknown) => key in properties && (key === "images" || Value.Check(properties[key]!, item));
   const kept = { ...value } as Record<string, unknown>;
   if (kept.prompt !== undefined && !("prompt" in properties)) delete kept.prompt;
+  // Intentionally keep `videos` and `audios` so `entryInput` rejects unsupported video/audio references explicitly instead of dropping them silently.
   for (const key of ["aspectRatio", "resolution", "seconds", "images"]) if (kept[key] !== undefined && !fits(key, kept[key])) delete kept[key];
   if (value.options) kept.options = Object.fromEntries(Object.entries(value.options).filter(([key, item]) => fits(key, item)));
   return kept as GenInput;

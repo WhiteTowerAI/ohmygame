@@ -12,9 +12,11 @@ import { defineEntry, type Entry } from "../core/entry.ts";
 import { EngineError } from "../core/errors.ts";
 import { listenHttp, rememberedHttpPort } from "../core/listen.ts";
 import { readStored, replaceFile } from "../core/stored.ts";
-import { browserMayAsk, readCookie } from "../core/web.ts";
+import { browserMayAsk, formatCookie, homeCookie, readCookie } from "../core/web.ts";
 
 export const DEVICE_COOKIE = "omg_device";
+// 400 days, the most browsers keep a cookie.
+const DEVICE_COOKIE_MAX_AGE = 34_560_000;
 const FILE = "devices.json";
 const CODE_TTL_MS = 5 * 60_000;
 /** Wrong codes in a row before every open code is dropped. */
@@ -40,6 +42,8 @@ const hash = (token: string) => createHash("sha256").update(token).digest("hex")
 /** The paired devices, in <home>/devices.json, and the port phones know the engine by. */
 export class Devices {
   readonly #file: string;
+  readonly cookieName: string;
+  readonly #temporary: boolean;
   #records: DeviceRecord[] = [];
   #port: number | undefined;
   /** There, but not a version this engine reads: never written over. */
@@ -48,6 +52,9 @@ export class Devices {
   readonly #revokeListeners = new Set<() => void>();
 
   constructor(home: string) {
+    const cookie = homeCookie(DEVICE_COOKIE, home);
+    this.cookieName = cookie.name;
+    this.#temporary = cookie.temporary;
     this.#file = path.join(home, FILE);
     const stored = readStored(this.#file, undefined as { port?: number; devices: DeviceRecord[] } | undefined, (document) =>
       document.version === 1 && Array.isArray(document.devices) ? (document as { port?: number; devices: DeviceRecord[] }) : undefined);
@@ -83,6 +90,11 @@ export class Devices {
     void this.#save();
     const { tokenHash: _hash, ...device } = record;
     return { device, token };
+  }
+
+  /** Formats this home's Set-Cookie header for a paired device. */
+  cookie(token: string): string {
+    return formatCookie(this.cookieName, token, this.#temporary ? undefined : DEVICE_COOKIE_MAX_AGE);
   }
 
   /** The device this cookie belongs to; notes that it was seen. */
@@ -270,7 +282,7 @@ export class Lan implements LanAccess {
   }
 
   allows(request: IncomingMessage): boolean {
-    const token = readCookie(request, DEVICE_COOKIE);
+    const token = readCookie(request, this.devices.cookieName);
     return !!token && !!this.devices.find(token);
   }
 
@@ -379,11 +391,6 @@ export class Lan implements LanAccess {
   get listening(): boolean {
     return !!this.#server;
   }
-}
-
-export function deviceCookie(token: string): string {
-  // 400 days, the most browsers keep a cookie.
-  return `${DEVICE_COOKIE}=${token}; HttpOnly; SameSite=Strict; Path=/; Max-Age=34560000`;
 }
 
 /** The QR code as text, two rows to a line. Light modules are blocks, so it reads on a dark terminal. */

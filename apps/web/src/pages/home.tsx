@@ -9,11 +9,11 @@ import { t, wordsIn } from "../i18n.ts";
 import { CircleHelp, Maximize, Pencil, Play, Plus, Spinner, X } from "../icons.ts";
 import { pathName } from "../paths.ts";
 import { PluginTile } from "../plugin-tile.tsx";
-import { PageFrame, projectPath, refreshProjects, useProjectsState } from "../shell.tsx";
+import { cachedProjectCount, PageFrame, projectPath, refreshProjects, useProjectsState } from "../shell.tsx";
 import { Alert, Button, IconButton, Skeleton, Tooltip, useModal } from "../ui/index.ts";
 import { keep, kept } from "../kept.ts";
 import { shortcut } from "../command-menu.tsx";
-import { Missing, ProjectCard, readProjectsFolder, suggestFolder, useChecks } from "./projects.tsx";
+import { Missing, ProjectCard, ProjectCardSkeleton, readProjectsFolder, suggestFolder, useChecks } from "./projects.tsx";
 import { usePluginPages } from "../plugin-pages.tsx";
 import { PluginPanel } from "./plugin-panel.tsx";
 import { KINDS, kindHint, kindName, openNewGame, templateArt, usePluginTemplates } from "./new-game.tsx";
@@ -45,6 +45,9 @@ export function Home() {
   // Plugin projects are listed in Plugins › Mine.
   const live = projects?.filter((project) => !project.missing && !project.plugin) ?? [];
   const loadingProjects = projects === undefined && !projectsError;
+  const expectedProjects = cachedProjectCount();
+  const showContinueSkeleton = loadingProjects && expectedProjects !== 0;
+  const continueSkeletonCount = expectedProjects ? Math.min(expectedProjects, continueColumns) : continueColumns;
   const homePages = usePluginPages("home") ?? [];
 
   return (
@@ -112,7 +115,7 @@ export function Home() {
             </div>
           </section>
 
-          {loadingProjects || live.length ? (
+          {showContinueSkeleton || live.length ? (
             <section className="home-section home-continue" aria-labelledby="home-continue-heading">
               <header className="home-section-head">
                 <h2 id="home-continue-heading">{t("home.continue")}</h2>
@@ -124,17 +127,9 @@ export function Home() {
                   </span>
                 ) : null}
               </header>
-              <div className="home-continue-body" ref={continueGrid} aria-busy={loadingProjects || undefined} aria-label={loadingProjects ? t("common.loading") : undefined}>
-                {loadingProjects
-                  ? Array.from({ length: continueColumns }, (_, index) => (
-                      <div key={index} className="project-card project-card-skeleton">
-                        <Skeleton height="auto" radius={12} />
-                        <span className="project-card-skeleton-copy">
-                          <Skeleton width="60%" height={17} />
-                          <Skeleton width="38%" height={14} />
-                        </span>
-                      </div>
-                    ))
+              <div className="home-continue-body" ref={continueGrid} aria-busy={showContinueSkeleton || undefined} aria-label={showContinueSkeleton ? t("common.loading") : undefined}>
+                {showContinueSkeleton
+                  ? Array.from({ length: continueSkeletonCount }, (_, index) => <ProjectCardSkeleton key={index} />)
                   : live.slice(0, continueColumns).map((project) => (
                       <ProjectCard key={project.root} project={project} working={isProjectWorking(working, project.root)} waiting={alerts.waiting.has(project.root)} />
                     ))}
@@ -294,10 +289,6 @@ function ExamplePlayer({
   const [progress, setProgress] = useState<string>();
   const [loadError, setLoadError] = useState<string>();
   const [attempt, setAttempt] = useState(0);
-
-  useEffect(() => {
-    closeButton.current?.focus();
-  }, []);
 
   useEffect(() => {
     let live = true;

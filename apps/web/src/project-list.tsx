@@ -12,6 +12,7 @@ import { Check, Copy, FolderOpen, MessageSquarePlus, Pencil, Pin, Plus, Spinner,
 import { ForgetProjectDialog, RenameProjectDialog } from "./pages/project-menu.tsx";
 import { useProjectAlerts } from "./run-alerts.ts";
 import { ProjectCover, follow, projectPath } from "./shell.tsx";
+import { splitOrderedProjects, visibleUnpinnedProjects } from "./project-order.ts";
 import { IconButton, MenuAtPoint, type MenuEntry, useAnchoredPosition, useToast } from "./ui/index.ts";
 
 const PINNED_KEY = "ohmygame:pinned-projects";
@@ -98,30 +99,6 @@ export function renameProjectChoices(from: string, to: string): void {
       keepChoice(`${prefix}${from}`, null);
     }
   }
-}
-
-/** Splits projects into pinned (stable user order) and recent (newly created first, then manual order / lastUsedAt). */
-export function splitOrderedProjects(items: readonly Project[], pinnedRoots: readonly string[], orderRoots: readonly string[]): { pinned: Project[]; recent: Project[] } {
-  const byRoot = new Map(items.map((project) => [project.root, project]));
-  const pinnedSet = new Set<string>();
-  const pinned: Project[] = [];
-  for (const root of pinnedRoots) {
-    const project = byRoot.get(root);
-    if (project) {
-      pinned.push(project);
-      pinnedSet.add(root);
-    }
-  }
-  const orderIndex = new Map(orderRoots.map((root, index) => [root, index]));
-  const fresh: Project[] = [];
-  const ordered: Project[] = [];
-  for (const project of items) {
-    if (pinnedSet.has(project.root)) continue;
-    if (orderIndex.has(project.root)) ordered.push(project);
-    else fresh.push(project);
-  }
-  ordered.sort((a, b) => (orderIndex.get(a.root) ?? 0) - (orderIndex.get(b.root) ?? 0));
-  return { pinned, recent: [...fresh, ...ordered] };
 }
 
 /** Reorders `fromRoot` relative to `targetRoot` using fresh choices read at commit time (crossing the divider pins/unpins). */
@@ -249,8 +226,9 @@ interface DropIndicator {
 }
 
 /**
- * Renders pinned + recent projects with pointer drag-to-reorder, right-click pin/actions menu, keyboard Alt+Up/Down
- * reordering, and (in `rail` variant) a right-side hover/keyboard conversation popover.
+ * Renders pinned + unpinned projects in stable spatial order (pinned first, then newly added by `addedAt` + manual drag
+ * order) with pointer drag-to-reorder, right-click pin/actions menu, keyboard Alt+Up/Down reordering, and (in `rail`
+ * variant) a right-side hover/keyboard conversation popover.
  */
 export function ProjectNavList({
   items,
@@ -262,7 +240,7 @@ export function ProjectNavList({
   items: readonly Project[];
   variant: "rail" | "sidebar";
   activeRoot?: string;
-  /** Max total items in expanded/collapsed Quick access (0 = all). Pinned projects are never truncated. */
+  /** Max total items in expanded/collapsed Quick access (0 = all). Pinned and active-attention projects are never truncated. */
   limit?: number;
   chatContext?: ProjectNavChatContext;
 }) {
@@ -273,7 +251,17 @@ export function ProjectNavList({
   const toast = useToast();
 
   const { pinned, recent } = useMemo(() => splitOrderedProjects(items, pinnedRoots, orderRoots), [items, pinnedRoots, orderRoots]);
-  const shownRecent = useMemo(() => (limit > 0 ? recent.slice(0, Math.max(0, limit - pinned.length)) : recent), [limit, pinned.length, recent]);
+  const keepVisible = useMemo(() => {
+    if (limit <= 0) return undefined;
+    const set = new Set<string>();
+    for (const project of items) {
+      if (project.root === activeRoot || isProjectWorking(working, project.root) || alerts.waiting.has(project.root) || alerts.unread.has(project.root)) {
+        set.add(project.root);
+      }
+    }
+    return set;
+  }, [limit, items, activeRoot, working, alerts.waiting, alerts.unread]);
+  const shownRecent = useMemo(() => visibleUnpinnedProjects(recent, pinned.length, limit, keepVisible), [recent, pinned.length, limit, keepVisible]);
   const visible = useMemo(() => [...pinned, ...shownRecent], [pinned, shownRecent]);
   const pinnedSet = useMemo(() => new Set(pinned.map((project) => project.root)), [pinned]);
 
@@ -281,6 +269,20 @@ export function ProjectNavList({
   const itemsRef = useRef(items);
   itemsRef.current = items;
   const itemNodes = useRef(new Map<string, HTMLAnchorElement>());
+  const scrolledActive = useRef<string | undefined>(undefined);
+
+  // Reveal the active project once when switching to one further down a scrollable rail (e.g. from ⌘K or Projects).
+  useEffect(() => {
+    if (!activeRoot) {
+      scrolledActive.current = undefined;
+      return;
+    }
+    if (scrolledActive.current === activeRoot) return;
+    const node = itemNodes.current.get(activeRoot);
+    if (!node) return;
+    scrolledActive.current = activeRoot;
+    node.scrollIntoView?.({ block: "nearest" });
+  }, [activeRoot, visible]);
 
   const [dragging, setDragging] = useState<string>();
   const [drop, setDrop] = useState<DropIndicator>();

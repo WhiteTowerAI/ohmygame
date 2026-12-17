@@ -56,7 +56,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
       # The Node that runs the engine in the package is this one.
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24
       - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
@@ -146,10 +146,10 @@ jobs:
       AWS_DEFAULT_REGION: auto
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24
-      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           path: ${{ runner.temp }}/release
           merge-multiple: true
@@ -199,7 +199,8 @@ jobs:
           mkdir installers && cd installers
           curl -fsS "$folder/SHA256SUMS?run=$GITHUB_RUN_ID" -o SHA256SUMS
           names=$(awk '{print $2}' SHA256SUMS | sed 's/^\*//' | grep -E '\.dmg$|-setup\.exe$')
-          for name in $names; do curl -fsS --retry 3 "$folder/$name" -o "$name"; done
+          # Past the CDN's cache, which may still hold a build of the same tag from before it was tagged again.
+          for name in $names; do curl -fsS --retry 3 "$folder/$name?run=$GITHUB_RUN_ID" -o "$name"; done
           grep -E '\.dmg$|-setup\.exe$' SHA256SUMS | sha256sum -c -
 
           api="https://api.cnb.cool/$CNB_RELEASE_REPO/-/releases"

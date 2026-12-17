@@ -26,9 +26,18 @@ import {
 } from "../appearance.ts";
 import { LANGUAGE_NAMES, type LanguageChoice, languageChoice, setLanguage, t } from "../i18n.ts";
 import { Markdown } from "../markdown.tsx";
-import { Alert, Button, Collapsible, Input, SegmentedControl, Select, Switch, Tooltip } from "../ui/index.ts";
+import { Alert, Button, Collapsible, Input, SegmentedControl, Select, Skeleton, Switch, Tooltip } from "../ui/index.ts";
 import { IS_MAC, openTo, runNotifications, runSound, sendKey, setOpenTo, setRunNotifications, setRunSound, setSendKey } from "../preferences.ts";
-import { chime, ensureShellNotifications, notificationsAvailable } from "../run-alerts.ts";
+import {
+  chime,
+  ensureShellNotifications,
+  type NativeNotificationPermission,
+  notificationsAvailable,
+  openNativeNotificationSettings,
+  queryNativeNotificationPermission,
+  requestNativeNotificationPermission,
+  usesNativeNotifications,
+} from "../run-alerts.ts";
 import { useChoiceValue } from "../choices.ts";
 import { type SidebarEntry, useSidebarEntries } from "../sidebar-entries.tsx";
 import { SystemThemePreview, ThemePreview } from "./theme-preview.tsx";
@@ -45,13 +54,38 @@ export function General() {
   const sending = useChoiceValue(sendKey);
   const notifying = useChoiceValue(runNotifications);
   const sounding = useChoiceValue(runSound);
+  const nativeNotify = usesNativeNotifications();
   const webNotify = notificationsAvailable();
   const desktop = inShell();
-  const [permission, setPermission] = useState<NotificationPermission>(() => (webNotify ? Notification.permission : "denied"));
+  const [permission, setPermission] = useState<NativeNotificationPermission>(() => (nativeNotify ? "default" : webNotify ? Notification.permission : "unsupported"));
   const config = useConfig();
   const [platform, setPlatform] = useState<string | undefined>(() => (isLocal() ? (IS_MAC ? "darwin" : /Win/i.test(navigator.platform) ? "win32" : undefined) : undefined));
   useEffect(() => {
-    if (!notifying || permission !== "default") return;
+    if (!nativeNotify && !webNotify) return;
+    let active = true;
+    const refresh = () => {
+      if (nativeNotify) {
+        void queryNativeNotificationPermission().then((next) => {
+          if (active) setPermission(next);
+        });
+      } else {
+        setPermission(Notification.permission);
+      }
+    };
+    refresh();
+    const onVisibility = () => {
+      if (document.visibilityState === "visible") refresh();
+    };
+    addEventListener("focus", refresh);
+    document.addEventListener("visibilitychange", onVisibility);
+    return () => {
+      active = false;
+      removeEventListener("focus", refresh);
+      document.removeEventListener("visibilitychange", onVisibility);
+    };
+  }, [nativeNotify, webNotify]);
+  useEffect(() => {
+    if (!webNotify || !notifying || permission !== "default") return;
     let active = true;
     void ensureShellNotifications().then((next) => {
       if (active) setPermission(next);
@@ -59,7 +93,7 @@ export function General() {
     return () => {
       active = false;
     };
-  }, [notifying, permission]);
+  }, [webNotify, notifying, permission]);
   useEffect(() => {
     void engine.run("status", {}).then(
       (status) => setPlatform((status.data as { platform?: string }).platform),
@@ -130,15 +164,19 @@ export function General() {
       <Group title={t("settings.general.projects")}>
         {local && desktop && !pickerUnavailable ? (
           <Row title={t("settings.general.projectLocation")}>
-            <Tooltip content={currentFolder}>
-              <span className="settings-folder-path">{currentFolder}</span>
-            </Tooltip>
+            {currentFolder ? (
+              <Tooltip content={currentFolder}>
+                <span className="settings-folder-path">{currentFolder}</span>
+              </Tooltip>
+            ) : !config.loaded ? (
+              <Skeleton width={120} height={14} />
+            ) : null}
             {folder ? (
               <Button size="sm" variant="ghost" disabled={pickingFolder} onClick={() => void config.change("projects.folder", "")}>
                 {t("settings.general.projectLocationReset")}
               </Button>
             ) : null}
-            <Button size="sm" disabled={pickingFolder} onClick={() => void pickFolder()}>
+            <Button size="sm" disabled={pickingFolder || !config.loaded} onClick={() => void pickFolder()}>
               {t("settings.change")}
             </Button>
           </Row>
@@ -148,6 +186,7 @@ export function General() {
             value={folder}
             defaultValue={currentFolder}
             editable={local}
+            loading={!config.loaded}
             placeholder={currentFolder ?? ""}
             onSave={(next) => config.change("projects.folder", next)}
           />
@@ -170,27 +209,47 @@ export function General() {
         <Row
           title={t("settings.general.runNotifications")}
           description={
-            !webNotify
-              ? desktop
-                ? t("settings.general.runNotificationsHint")
-                : t("settings.general.notificationsUnavailable")
-              : permission === "denied"
-                ? t("settings.general.notificationsBlocked")
+            nativeNotify
+              ? permission === "denied"
+                ? t("settings.general.notificationsSystemBlocked")
                 : t("settings.general.runNotificationsHint")
+              : desktop
+                ? t("settings.general.runNotificationsHint")
+                : !webNotify
+                  ? t("settings.general.notificationsUnavailable")
+                  : permission === "denied"
+                    ? t("settings.general.notificationsBlocked")
+                    : t("settings.general.runNotificationsHint")
           }
         >
+          {nativeNotify && permission === "denied" ? (
+            <Button size="sm" variant="secondary" onClick={() => void openNativeNotificationSettings()}>
+              {t("settings.general.openSystemSettings")}
+            </Button>
+          ) : null}
           <Switch
-            checked={notifying && (webNotify ? permission === "granted" : desktop)}
-            disabled={webNotify ? permission === "denied" : !desktop}
+            checked={notifying && (nativeNotify ? permission !== "denied" : desktop || (webNotify && permission === "granted"))}
+            disabled={nativeNotify ? permission === "denied" : !desktop && (!webNotify || permission === "denied")}
             label={t("settings.general.runNotifications")}
             onChange={async (on) => {
-              if (on && webNotify && Notification.permission === "default") {
+              if (nativeNotify) {
+                if (on && permission === "default") {
+                  const next = await requestNativeNotificationPermission();
+                  setPermission(next);
+                  setRunNotifications(next !== "denied");
+                  return;
+                }
+                setRunNotifications(on);
+                return;
+              }
+              if (!desktop && on && webNotify && Notification.permission === "default") {
                 const next = await Notification.requestPermission();
                 setPermission(next);
                 setRunNotifications(next === "granted");
                 return;
               }
               setRunNotifications(on);
+              if (desktop && on) void ensureShellNotifications().then(setPermission);
             }}
           />
         </Row>

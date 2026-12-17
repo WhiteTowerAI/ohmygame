@@ -23,6 +23,12 @@ export type SkillScope = "builtin" | "plugin" | "global" | "project";
 export interface Skill {
   name: string;
   description: string;
+  /** Localized display title for UI (from SKILL.md `metadata.ohmygame-title*`); `name` stays the slug for agents. */
+  displayName?: Record<string, string>;
+  /** Localized short summary for UI (from SKILL.md `metadata.ohmygame-description*`); `description` stays for agents. */
+  summary?: Record<string, string>;
+  /** Category ids declared in SKILL.md `metadata.ohmygame-categories`. */
+  categories?: string[];
   scope: SkillScope;
   /** The plugin it comes with, for a plugin's. */
   plugin?: string;
@@ -39,8 +45,20 @@ export interface Skill {
 export type AgentName = "claude" | "codex" | "pi";
 const EVERY_AGENT: AgentName[] = ["claude", "codex", "pi"];
 
-/** The `name` and `description` of a SKILL.md's front matter; undefined when it has none or no name. */
-export function readSkill(folder: string): { name: string; description: string } | undefined {
+export interface SkillMeta {
+  name: string;
+  description: string;
+  displayName?: Record<string, string>;
+  summary?: Record<string, string>;
+  categories?: string[];
+}
+
+export const LOCALE_TAG = /^[A-Za-z]{2,3}(?:-[A-Za-z0-9]{2,8})*$/;
+export const MAX_DISPLAY_NAME = 120;
+export const MAX_SUMMARY = 500;
+
+/** The `name`, `description`, and optional UI metadata of a SKILL.md's front matter; undefined when it has none or no name. */
+export function readSkill(folder: string): SkillMeta | undefined {
   let text: string;
   try {
     text = readFileSync(path.join(folder, "SKILL.md"), "utf8");
@@ -51,41 +69,122 @@ export function readSkill(folder: string): { name: string; description: string }
 }
 
 /** `readSkill` of a SKILL.md's text. */
-export function readSkillText(text: string): { name: string; description: string } | undefined {
+export function readSkillText(text: string): SkillMeta | undefined {
   const front = /^---\r?\n([\s\S]*?)\r?\n---/.exec(text)?.[1];
   if (front === undefined) return undefined;
-  const fields = frontMatter(front);
+  const { fields, metadata } = frontMatter(front);
   const name = fields.name?.trim();
   if (!name) return undefined;
-  return { name, description: (fields.description ?? "").trim() };
+  const displayName = localizedMetadata(metadata, "ohmygame-title", MAX_DISPLAY_NAME);
+  const summary = localizedMetadata(metadata, "ohmygame-description", MAX_SUMMARY);
+  const categories = parseCategoryList(metadata["ohmygame-categories"]);
+  return {
+    name,
+    description: (fields.description ?? "").trim(),
+    ...(displayName ? { displayName } : {}),
+    ...(summary ? { summary } : {}),
+    ...(categories?.length ? { categories } : {}),
+  };
+}
+
+function localizedMetadata(metadata: Record<string, string>, prefix: string, maxLength: number): Record<string, string> | undefined {
+  const out: Record<string, string> = {};
+  const plain = metadata[prefix]?.trim();
+  if (plain) out.en = plain.slice(0, maxLength);
+  for (const [key, raw] of Object.entries(metadata)) {
+    if (!key.startsWith(`${prefix}-`)) continue;
+    const locale = key.slice(prefix.length + 1);
+    const value = raw.trim();
+    if (!value || !LOCALE_TAG.test(locale)) continue;
+    out[locale] = value.slice(0, maxLength);
+  }
+  return Object.keys(out).length ? out : undefined;
+}
+
+function parseCategoryList(raw: string | undefined): string[] | undefined {
+  if (!raw) return undefined;
+  const seen = new Set<string>();
+  for (const token of raw.split(/\s+/)) {
+    if (SKILL_NAME.test(token) && token.length <= SKILL_NAME_MAX) seen.add(token);
+    if (seen.size >= 5) break;
+  }
+  return seen.size ? [...seen] : undefined;
+}
+
+function unquoteScalar(raw: string): string {
+  const value = raw.trim();
+  if (/^"(.*)"$/.test(value)) {
+    try {
+      return JSON.parse(value) as string;
+    } catch {
+      return value.slice(1, -1);
+    }
+  }
+  if (/^'(.*)'$/.test(value)) return value.slice(1, -1).replaceAll("''", "'");
+  return value;
+}
+
+function readYamlValue(lines: readonly string[], startAt: number, raw: string, minIndent: number): { value: string; endAt: number } {
+  const value = raw.trim();
+  if (!/^[>|][+-]?$/.test(value)) return { value: unquoteScalar(value), endAt: startAt };
+  const block: string[] = [];
+  let at = startAt;
+  while (at + 1 < lines.length) {
+    const sub = lines[at + 1]!;
+    if (sub.trim() === "") {
+      block.push("");
+      at++;
+      continue;
+    }
+    const leading = /^([ \t]+)/.exec(sub)?.[1]?.length ?? 0;
+    if (leading <= minIndent) break;
+    block.push(sub.trim());
+    at++;
+  }
+  return { value: (value.startsWith(">") ? block.join(" ").replace(/\s+/g, " ") : block.join("\n")).trim(), endAt: at };
 }
 
 /**
- * The top-level text fields of YAML front matter: `key: value`, quoted or not, and `>` or `|` blocks. Enough for a
- * Skill's name and description; nested maps (`metadata`) are skipped.
+ * The top-level text fields and flat `metadata` map of YAML front matter: `key: value`, quoted or not, and `>` or `|`
+ * blocks. Enough for a Skill's name, description, and Agent Skills `metadata` string entries.
  */
-function frontMatter(yaml: string): Record<string, string> {
+function frontMatter(yaml: string): { fields: Record<string, string>; metadata: Record<string, string> } {
   const fields: Record<string, string> = {};
+  const metadata: Record<string, string> = {};
   const lines = yaml.split(/\r?\n/);
   for (let at = 0; at < lines.length; at++) {
     const match = /^([A-Za-z0-9_-]+):\s*(.*)$/.exec(lines[at]!);
     if (!match) continue;
     const [, key, raw] = match as unknown as [string, string, string];
-    let value = raw.trim();
-    if (/^[>|][+-]?$/.test(value)) {
-      const block: string[] = [];
-      while (at + 1 < lines.length && (/^\s+\S/.test(lines[at + 1]!) || lines[at + 1] === "")) block.push(lines[++at]!.trim());
-      value = value.startsWith(">") ? block.join(" ").replace(/\s+/g, " ") : block.join("\n");
-    } else if (/^"(.*)"$/.test(value)) {
-      try {
-        value = JSON.parse(value) as string;
-      } catch {
-        value = value.slice(1, -1);
+    if (key === "metadata" && /^\s*(?:#.*)?$/.test(raw)) {
+      let entryIndent: number | undefined;
+      while (at + 1 < lines.length) {
+        const next = lines[at + 1]!;
+        const trimmed = next.trim();
+        if (trimmed === "" || trimmed.startsWith("#")) {
+          at++;
+          continue;
+        }
+        const leading = /^([ \t]+)/.exec(next)?.[1]?.length ?? 0;
+        if (leading === 0) break;
+        if (entryIndent !== undefined && leading > entryIndent) {
+          at++;
+          continue;
+        }
+        const entry = /^([ \t]+)([A-Za-z0-9_.-]+):\s*(.*)$/.exec(next);
+        if (!entry) break;
+        entryIndent ??= entry[1]!.length;
+        const parsed = readYamlValue(lines, at + 1, entry[3]!, entry[1]!.length);
+        metadata[entry[2]!] = parsed.value;
+        at = parsed.endAt;
       }
-    } else if (/^'(.*)'$/.test(value)) value = value.slice(1, -1).replaceAll("''", "'");
-    fields[key] = value;
+      continue;
+    }
+    const parsed = readYamlValue(lines, at, raw, 0);
+    fields[key] = parsed.value;
+    at = parsed.endAt;
   }
-  return fields;
+  return { fields, metadata };
 }
 
 /** OhMyGame's own Skill (how to use `omg`): in a source checkout the repository's, in the package a copy beside the bundle. */
@@ -174,7 +273,7 @@ function pluginSkills(home: string): (Found & { plugin: string })[] {
   });
 }
 
-type Found = { name: string; description: string; folder: string };
+type Found = SkillMeta & { folder: string };
 
 /** Every Skill there is for `project` (or outside one), the ones that don't apply included. */
 export function listSkills(home: string, project?: string): Skill[] {

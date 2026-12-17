@@ -15,11 +15,19 @@ import { AGENT_ID, APP_VERSION, httpsUrl, ICON_TYPES, MAX_ABOUT, MAX_AGENTS, MAX
 
 export const TOPIC = "ohmygame-plugin";
 export const MAX_ARCHIVE_BYTES = 50 * 1024 * 1024;
+export const DEFAULT_REFRESH_MINUTES = 5;
 const MAX_INDEX_BYTES = 20 * 1024 * 1024;
-const FRESH_MS = 30 * 60_000;
 const TIMEOUT_MS = 15_000;
 const ARCHIVE_TIMEOUT_MS = 120_000;
 const PLUGIN_ID = /^[A-Za-z0-9-]{1,39}\/[a-z][a-z0-9]*(?:-[a-z0-9]+)*$/;
+
+/** Parses `plugins.refresh` minutes into milliseconds (`0` = manual only → `Infinity`). */
+export function refreshIntervalMs(setting: string | undefined): number {
+  if (setting === "0") return Number.POSITIVE_INFINITY;
+  const parsed = setting !== undefined && /^\d+$/.test(setting) ? Number(setting) : DEFAULT_REFRESH_MINUTES;
+  const minutes = parsed >= 1 && parsed <= 1440 ? parsed : DEFAULT_REFRESH_MINUTES;
+  return minutes * 60_000;
+}
 
 /**
  * The market's keys (public, Ed25519): the OhMyGame plugin market's own, which signs the index
@@ -107,6 +115,19 @@ async function read(url: string, maxBytes: number, timeoutMs = TIMEOUT_MS): Prom
   const bytes = Buffer.from(await response.arrayBuffer());
   if (bytes.length > maxBytes) throw new Error(`${url} is larger than expected`);
   return bytes;
+}
+
+async function readPointer(url: string, etag: string | undefined): Promise<{ status: 304 } | { status: 200; bytes: Buffer; etag?: string }> {
+  const response = await netFetch(url, {
+    ...(etag ? { headers: { "if-none-match": etag } } : {}),
+    signal: AbortSignal.timeout(TIMEOUT_MS),
+  });
+  if (response.status === 304) return { status: 304 };
+  if (!response.ok) throw new Error(`${response.status} from ${url}`);
+  const bytes = Buffer.from(await response.arrayBuffer());
+  if (bytes.length > 64 * 1024) throw new Error(`${url} is larger than expected`);
+  const nextEtag = response.headers.get("etag") ?? undefined;
+  return { status: 200, bytes, ...(nextEtag ? { etag: nextEtag } : {}) };
 }
 
 const sha256 = (bytes: Buffer) => createHash("sha256").update(bytes).digest("hex");
@@ -207,6 +228,8 @@ interface Kept {
   release?: string;
   at: number;
   from: string;
+  etag?: string;
+  sha256?: string;
   index: PluginIndex;
 }
 
@@ -223,10 +246,16 @@ export function keptIndex(home: string, url: string, release: string | undefined
 }
 
 /**
- * The index for this OhMyGame (`release`, as in tooNew): the kept one while it is fresh, else read again; when that
- * fails, the kept one with `saved` set (`refresh` reads again regardless).
+ * The index for this OhMyGame (`release`, as in tooNew): the kept one while it is fresh, else read again using ETag
+ * and pointer digest short-circuits; when that fails, the kept one with `saved` set (`refresh` re-checks regardless).
  */
-export async function readIndex(home: string, url: string, release: string | undefined, refresh = false): Promise<{ index: PluginIndex; from: string; saved?: boolean; problem?: string }> {
+export async function readIndex(
+  home: string,
+  url: string,
+  release: string | undefined,
+  refresh = false,
+  freshMs = DEFAULT_REFRESH_MINUTES * 60_000,
+): Promise<{ index: PluginIndex; from: string; saved?: boolean; problem?: string }> {
   let kept: Kept | undefined;
   try {
     kept = JSON.parse(readFileSync(keptFile(home), "utf8")) as Kept;
@@ -235,19 +264,32 @@ export async function readIndex(home: string, url: string, release: string | und
   } catch {
     kept = undefined;
   }
-  if (kept && !refresh && Date.now() - kept.at < FRESH_MS) return { index: kept.index, from: kept.from };
+  if (kept && !refresh && Date.now() - kept.at < freshMs) return { index: kept.index, from: kept.from };
   try {
-    const pointer = JSON.parse((await read(url, 64 * 1024)).toString("utf8")) as { latest?: unknown; sha256?: unknown };
+    const pointerResult = await readPointer(url, kept?.etag);
+    if (pointerResult.status === 304 && kept) {
+      await writeStoredAsync(keptFile(home), { ...kept, at: Date.now() } satisfies Kept);
+      return { index: kept.index, from: kept.from };
+    }
+    if (pointerResult.status === 304) throw new Error("the plugin index answered 304 without a cached copy");
+    const pointer = JSON.parse(pointerResult.bytes.toString("utf8")) as { latest?: unknown; sha256?: unknown };
     if (typeof pointer.latest !== "string" || !pointer.latest.trim() || typeof pointer.sha256 !== "string" || !/^[0-9a-f]{64}$/.test(pointer.sha256))
       throw new Error("the plugin index's address doesn't name an index");
     const resolved = new URL(pointer.latest, url);
     if (resolved.origin !== new URL(url).origin) throw new Error("the plugin index's address points to another host");
     const from = resolved.href;
+    if (kept && kept.sha256 === pointer.sha256 && kept.from === from) {
+      await writeStoredAsync(keptFile(home), { ...kept, at: Date.now(), ...(pointerResult.etag ? { etag: pointerResult.etag } : {}) } satisfies Kept);
+      return { index: kept.index, from: kept.from };
+    }
     const bytes = await read(from, MAX_INDEX_BYTES);
     if (sha256(bytes) !== pointer.sha256) throw new Error("the plugin index isn't the one its address names");
     const index = trusted(JSON.parse(bytes.toString("utf8")), release);
     await withIcons(index, from, kept?.index);
-    await writeStoredAsync(keptFile(home), { url, ...(release ? { release } : {}), at: Date.now(), from, index } satisfies Kept);
+    await writeStoredAsync(
+      keptFile(home),
+      { url, ...(release ? { release } : {}), at: Date.now(), from, ...(pointerResult.etag ? { etag: pointerResult.etag } : {}), sha256: pointer.sha256, index } satisfies Kept,
+    );
     return { index, from };
   } catch (cause) {
     const problem = cause instanceof Error ? cause.message : String(cause);

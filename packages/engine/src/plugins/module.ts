@@ -24,10 +24,10 @@ import { ManagedProcesses } from "./processes.ts";
 import { pluginProgram, setProgram } from "../chat/agents.ts";
 import { PluginProcesses } from "./runner.ts";
 import { newer } from "../update/module.ts";
-import { downloadPlugin, indexUrl, keptIndex, type MarketPlugin, readIndex } from "./market.ts";
+import { downloadPlugin, indexUrl, keptIndex, type MarketPlugin, readIndex, refreshIntervalMs } from "./market.ts";
 import { pluginFiles, pluginSkill, scaffold } from "./scaffold.ts";
 import { pluginHost, withDefaults } from "./host.ts";
-import { download, hashFolder, unpack } from "./archive.ts";
+import { download, fetchReleaseMeta, hashFolder, parseGitHubSource, unpack } from "./archive.ts";
 import { folderProblems } from "./check.ts";
 import { publishPlugin } from "./publish.ts";
 import { pluginPages } from "./pages.ts";
@@ -37,7 +37,6 @@ import { expandTilde, isWithinPath, relativePath, shellPath } from "../core/rela
 import { editedSince } from "../core/watch.ts";
 import { openFolder, refreshUserPath, userPathRead } from "../core/process.ts";
 
-const GITHUB = /^([A-Za-z0-9-]+)\/([A-Za-z0-9._-]+)(?:@(.+))?$/;
 /** What a plugin's keys are and where each goes, for lists and previews; an older bundled copy inherits secret titles from the shipped copy. */
 const keyFacts = (manifest: Manifest | undefined, shipped?: Manifest) => ({
   keyNotes: Object.fromEntries(Object.entries(manifest?.secrets ?? {}).map(([key, { about }]) => [key, about])),
@@ -112,6 +111,7 @@ export function pluginsModule(): EngineModule {
   return ({ home, release, catalog, config, log, loading, check, ask, publish, subscribe, activity, files, pageCalls, onRelease }) => {
     const folder = path.join(home, "plugins");
     const stateFile = path.join(home, "plugins.json");
+    const githubCacheFile = path.join(home, "plugins-github.json");
     const keys = new Secret(home, "plugin-keys.json", "plugin keys");
     const loaded = new Map<string, Loaded>();
     /** Per-plugin runtime logs kept in memory (ring buffer), with stored keys redacted on write. */
@@ -313,43 +313,54 @@ export function pluginsModule(): EngineModule {
     const folderOf = (given: string, cwd: string | undefined) => path.resolve(cwd ?? process.cwd(), expandTilde(given));
 
     /** Fetches or copies a source into a new folder and reads its manifest; nothing in it runs. */
-    const stage = async (source: string, cwd: string | undefined, index = true): Promise<{ dir: string; root: string; manifest: Manifest; source: string; cleanup(): Promise<void> }> => {
+    const stage = async (
+      source: string,
+      cwd: string | undefined,
+      index = true,
+      downloadUrl?: string,
+    ): Promise<{ dir: string; root: string; manifest: Manifest; source: string; cleanup(): Promise<void> }> => {
       const dir = await mkdtemp(path.join(os.tmpdir(), "omg-plugin-"));
       const cleanup = () => rm(dir, { recursive: true, force: true });
       try {
-        const local = folderOf(source, cwd);
+        const trimmed = source.trim();
+        const local = folderOf(trimmed, cwd);
         let root: string;
         let recorded: string;
         // A bundled plugin's name wins over a folder of that name here, and so does OhMyGame's own in the index
         // (`godot` is ohmygame/godot); `./fal` is the folder.
-        const bundled = BUNDLED_NAME.test(source) ? (await bundledPlugins()).find((plugin) => plugin.manifest.name === source) : undefined;
-        const official = BUNDLED_NAME.test(source) && !bundled && index ? await fromIndex(`ohmygame/${source}`, false) : undefined;
+        const bundled = BUNDLED_NAME.test(trimmed) ? (await bundledPlugins()).find((plugin) => plugin.manifest.name === trimmed) : undefined;
+        const official = BUNDLED_NAME.test(trimmed) && !bundled && index ? await fromIndex(`ohmygame/${trimmed}`, false) : undefined;
         if (bundled) {
           root = path.join(dir, "plugin");
           await cp(bundled.folder, root, { recursive: true });
-          recorded = source;
+          recorded = trimmed;
         } else if (official) {
           root = await unpack(await downloadPlugin(official, config.get("plugins.download").value), dir, official.id);
           recorded = `market:${official.id}`;
-        } else if (existsSync(local) || source.startsWith(".") || path.isAbsolute(source)) {
+        } else if (existsSync(local) || trimmed.startsWith(".") || path.isAbsolute(trimmed)) {
           if (!existsSync(local)) throw new EngineError("not_found", `No folder ${local}`);
           root = path.join(dir, "plugin");
           await cp(local, root, { recursive: true, filter: (from) => !from.split(path.sep).includes(".git") });
           recorded = local;
         } else {
-          if (BUNDLED_NAME.test(source))
-            throw new EngineError("invalid_input", `${source} is neither a plugin that comes with OhMyGame, a folder, nor ohmygame/${source} in the plugin index`, { next: "omg plugin list --all" });
-          const match = GITHUB.exec(source.replace(/^market:/, ""));
-          if (!match)
-            throw new EngineError("invalid_input", `${source} is neither a plugin that comes with OhMyGame, a folder, a plugin in the index nor a GitHub owner/repo[@tag]`, { next: "omg plugin list --all" });
+          if (BUNDLED_NAME.test(trimmed))
+            throw new EngineError("invalid_input", `${trimmed} is neither a plugin that comes with OhMyGame, a folder, nor ohmygame/${trimmed} in the plugin index`, { next: "omg plugin list --all" });
+          const isMarket = trimmed.startsWith("market:");
+          const ref = parseGitHubSource(isMarket ? trimmed.slice("market:".length) : trimmed);
+          if (!ref || (isMarket && ref.tag))
+            throw new EngineError("invalid_input", `${trimmed} is neither a plugin that comes with OhMyGame, a folder, a plugin in the index nor a GitHub repository (owner/repo[@tag] or https://github.com/owner/repo)`, { next: "omg plugin list --all" });
           // owner/name from the index when it has it: signed, from its mirror or GitHub; else a GitHub release.
-          const listed = match[3] || !index ? undefined : await fromIndex(`${match[1]}/${match[2]}`, source.startsWith("market:"));
+          const listed = ref.tag || (!isMarket && !index) ? undefined : await fromIndex(`${ref.owner}/${ref.repo}`, isMarket);
           if (listed) {
             root = await unpack(await downloadPlugin(listed, config.get("plugins.download").value), dir, listed.id);
             recorded = `market:${listed.id}`;
           } else {
-            root = await download(match[1]!, match[2]!, match[3], dir);
-            recorded = source;
+            const token = GitHubAccount.for(home).token();
+            root = await download(ref.owner, ref.repo, ref.tag, dir, {
+              ...(token ? { token } : {}),
+              ...(downloadUrl ? { url: downloadUrl } : {}),
+            });
+            recorded = ref.tag ? `${ref.owner}/${ref.repo}@${ref.tag}` : `${ref.owner}/${ref.repo}`;
           }
         }
         const manifest = await readManifest(root);
@@ -410,6 +421,75 @@ export function pluginsModule(): EngineModule {
       note: string;
     }
 
+    interface GitHubCachedRelease {
+      at: number;
+      etag?: string;
+      tag?: string;
+      version?: string;
+    }
+
+    const readGitHubCache = (): Record<string, GitHubCachedRelease> =>
+      parseStored(readText(githubCacheFile), { version: 1, repos: {} as Record<string, GitHubCachedRelease> }, (value) =>
+        value.version === 1 && value.repos && typeof value.repos === "object" && !Array.isArray(value.repos)
+          ? (value as unknown as { version: 1; repos: Record<string, GitHubCachedRelease> })
+          : undefined,
+      ).value.repos;
+
+    const writeGitHubCache = async (repos: Record<string, GitHubCachedRelease>) => {
+      if (Object.keys(repos).length) await writeStoredAsync(githubCacheFile, { version: 1, repos });
+      else await rm(githubCacheFile, { force: true });
+    };
+
+    const githubRepoOf = (name: string, installed: Installed): { key: string; owner: string; repo: string } | undefined => {
+      if (installed.dev || installed.source === name || installed.source.startsWith("market:") || path.isAbsolute(installed.source)) return undefined;
+      const ref = parseGitHubSource(installed.source);
+      return ref ? { key: `${ref.owner.toLowerCase()}/${ref.repo.toLowerCase()}`, owner: ref.owner, repo: ref.repo } : undefined;
+    };
+
+    const githubOfferedVersion = (name: string, installed: Installed): string | undefined => {
+      const repo = githubRepoOf(name, installed);
+      return repo ? readGitHubCache()[repo.key]?.version : undefined;
+    };
+
+    /** Checks latest GitHub releases for directly-installed GitHub plugins using ETag conditional requests. */
+    const refreshGitHubUpdates = async (state: State, force: boolean): Promise<void> => {
+      const targets = new Map<string, { owner: string; repo: string }>();
+      for (const [name, installed] of Object.entries(state.plugins)) {
+        const repo = githubRepoOf(name, installed);
+        if (repo) targets.set(repo.key, { owner: repo.owner, repo: repo.repo });
+      }
+      const prev = readGitHubCache();
+      if (!targets.size) {
+        if (Object.keys(prev).length) await writeGitHubCache({});
+        return;
+      }
+      const freshMs = refreshIntervalMs(config.get("plugins.refresh").value);
+      const token = GitHubAccount.for(home).token();
+      const next: Record<string, GitHubCachedRelease> = {};
+      let dirty = Object.keys(prev).some((key) => !targets.has(key));
+      await Promise.all(
+        [...targets.entries()].map(async ([key, { owner, repo }]) => {
+          const existing = prev[key];
+          if (existing && !force && Date.now() - existing.at < freshMs) {
+            next[key] = existing;
+            return;
+          }
+          try {
+            const meta = await fetchReleaseMeta(owner, repo, { ...(existing?.etag ? { etag: existing.etag } : {}), ...(token ? { token } : {}) });
+            dirty = true;
+            if (meta.status === 304 && existing) {
+              next[key] = { ...existing, at: Date.now() };
+            } else if (meta.status === 200) {
+              next[key] = { at: Date.now(), ...(meta.etag ? { etag: meta.etag } : {}), ...(meta.tag ? { tag: meta.tag } : {}), ...(meta.version ? { version: meta.version } : {}) };
+            }
+          } catch {
+            if (existing) next[key] = existing;
+          }
+        }),
+      );
+      if (dirty) await writeGitHubCache(next);
+    };
+
     /** The newest version of `market:<id>` in the index as last read, without the network. */
     const indexedVersion = (source: string): string | undefined => {
       const url = indexUrl(config.get("plugins.url").value);
@@ -417,21 +497,24 @@ export function pluginsModule(): EngineModule {
       return url ? keptIndex(home, url, release)?.index.plugins.find((plugin) => plugin.id.toLowerCase() === id)?.version : undefined;
     };
 
-    /** Where a plugin's newer version comes from: what comes with OhMyGame, its GitHub repository; a folder can't say. */
+    /** Where a plugin's newer version comes from: what comes with OhMyGame, the index, or its GitHub repository; a folder can't say. */
     const updateSource = (name: string, installed: Installed): string | undefined => {
       if (installed.source === name || installed.source.startsWith("market:")) return installed.source;
-      const github = path.isAbsolute(installed.source) ? undefined : GITHUB.exec(installed.source);
-      return github ? `${github[1]}/${github[2]}` : undefined;
+      const ref = path.isAbsolute(installed.source) ? undefined : parseGitHubSource(installed.source);
+      return ref ? `${ref.owner}/${ref.repo}` : undefined;
     };
 
     const updates = async (only: string | undefined, cwd: string | undefined): Promise<UpdatePlan[]> => {
       const state = await readState();
       if (only && !state.plugins[only]) throw new EngineError("not_found", `${only} isn't installed`, { next: "omg plugin list" });
       const bundled = new Map((await bundledPlugins()).map((plugin) => [plugin.manifest.name, plugin.manifest]));
+      const githubCache = readGitHubCache();
+      let githubCacheDirty = false;
       const plans: UpdatePlan[] = [];
       try {
         for (const [name, installed] of Object.entries(state.plugins)) {
-          if (only ? name !== only : installed.source !== name && !installed.source.startsWith("market:")) continue;
+          const githubRepo = githubRepoOf(name, installed);
+          if (only ? name !== only : installed.source !== name && !installed.source.startsWith("market:") && !githubRepo) continue;
           let source = updateSource(name, installed);
           // One that came with OhMyGame and no longer does is OhMyGame's in the index now (plugins/market.json).
           if (source === name && !bundled.has(name)) source = `market:ohmygame/${name}`;
@@ -454,36 +537,68 @@ export function pluginsModule(): EngineModule {
             plans.push({ ...unchanged, note: `${name} ${installed.version} is the newest in the plugin index as last read (omg plugin market --refresh reads it again).` });
             continue;
           }
-          // A GitHub one stays a GitHub one, even when the index has it too.
-          const staged = await stage(source, cwd, source === name || source.startsWith("market:"));
-          const next = staged.manifest;
-          if (next.name !== name || !newer(next.version, installed.version)) {
-            await staged.cleanup();
-            plans.push({ ...unchanged, note: next.name !== name ? `${source}'s latest release is the plugin ${next.name}, not ${name}; left as it is.` : `${name} ${installed.version} is the newest${source === name ? " that comes with this OhMyGame" : source.startsWith("market:") ? " in the plugin index" : ` release of ${source}`}.` });
+          // Without a name, a GitHub plugin only updates when the cached release check saw a newer version.
+          if (!only && githubRepo && !newer(githubCache[githubRepo.key]?.version ?? "0", installed.version)) {
             continue;
           }
-          const earlier = loaded.get(name)?.manifest ?? (await readManifest(path.join(folder, name)).catch(() => undefined));
-          const had = (list: string[] | undefined) => new Set(list ?? []);
-          plans.push({
-            name,
-            from: installed.version,
-            to: next.version,
-            source: staged.source,
-            staged,
-            changes: {
-              secrets: Object.keys(next.secrets).filter((key) => !earlier?.secrets[key]),
-              keyHosts: Object.fromEntries(
-                Object.entries(next.secrets)
-                  .filter(([key]) => earlier?.secrets[key])
-                  .map(([key, { hosts }]) => [key, hosts.filter((host) => !earlier!.secrets[key]!.hosts.includes(host))] as const)
-                  .filter(([, added]) => added.length),
-              ),
-              programs: Object.keys(next.programs).filter((program) => !had(Object.keys(earlier?.programs ?? {})).has(program)),
-              uses: (next.uses ?? []).filter((wanted) => !had(earlier?.uses).has(wanted)),
-            },
-            note: "",
-          });
+          try {
+            let preflightUrl: string | undefined;
+            if (githubRepo) {
+              const existing = githubCache[githubRepo.key];
+              const token = GitHubAccount.for(home).token();
+              const meta = await fetchReleaseMeta(githubRepo.owner, githubRepo.repo, { ...(existing?.etag ? { etag: existing.etag } : {}), ...(token ? { token } : {}) });
+              if (meta.status === 304 && existing) {
+                githubCache[githubRepo.key] = { ...existing, at: Date.now() };
+                githubCacheDirty = true;
+                if (existing.version && !newer(existing.version, installed.version)) {
+                  plans.push({ ...unchanged, note: `${name} ${installed.version} is the newest release of ${source}.` });
+                  continue;
+                }
+              } else if (meta.status === 200) {
+                githubCache[githubRepo.key] = { at: Date.now(), ...(meta.etag ? { etag: meta.etag } : {}), ...(meta.tag ? { tag: meta.tag } : {}), ...(meta.version ? { version: meta.version } : {}) };
+                githubCacheDirty = true;
+                if (meta.version && !newer(meta.version, installed.version)) {
+                  plans.push({ ...unchanged, note: `${name} ${installed.version} is the newest release of ${source}.` });
+                  continue;
+                }
+                preflightUrl = meta.url;
+              }
+            }
+            // A GitHub one stays a GitHub one, even when the index has it too.
+            const staged = await stage(source, cwd, source === name || source.startsWith("market:"), preflightUrl);
+            const next = staged.manifest;
+            if (next.name !== name || !newer(next.version, installed.version)) {
+              await staged.cleanup();
+              plans.push({ ...unchanged, note: next.name !== name ? `${source}'s latest release is the plugin ${next.name}, not ${name}; left as it is.` : `${name} ${installed.version} is the newest${source === name ? " that comes with this OhMyGame" : source.startsWith("market:") ? " in the plugin index" : ` release of ${source}`}.` });
+              continue;
+            }
+            const earlier = loaded.get(name)?.manifest ?? (await readManifest(path.join(folder, name)).catch(() => undefined));
+            const had = (list: string[] | undefined) => new Set(list ?? []);
+            plans.push({
+              name,
+              from: installed.version,
+              to: next.version,
+              source: staged.source,
+              staged,
+              changes: {
+                secrets: Object.keys(next.secrets).filter((key) => !earlier?.secrets[key]),
+                keyHosts: Object.fromEntries(
+                  Object.entries(next.secrets)
+                    .filter(([key]) => earlier?.secrets[key])
+                    .map(([key, { hosts }]) => [key, hosts.filter((host) => !earlier!.secrets[key]!.hosts.includes(host))] as const)
+                    .filter(([, added]) => added.length),
+                ),
+                programs: Object.keys(next.programs).filter((program) => !had(Object.keys(earlier?.programs ?? {})).has(program)),
+                uses: (next.uses ?? []).filter((wanted) => !had(earlier?.uses).has(wanted)),
+              },
+              note: "",
+            });
+          } catch (cause) {
+            if (only) throw cause;
+            plans.push({ ...unchanged, note: `${name}: ${cause instanceof Error ? cause.message : String(cause)}` });
+          }
         }
+        if (githubCacheDirty) await writeGitHubCache(githubCache);
       } catch (cause) {
         await Promise.all(plans.map((plan) => plan.staged?.cleanup()));
         throw cause;
@@ -1344,8 +1459,13 @@ export function pluginsModule(): EngineModule {
             const manifest = manifests.get(name);
             const provides = madeBy(current?.entries ?? []);
             const icon = icons.get(name);
-            // A newer version that comes with this version of OhMyGame, or in the plugin index as last read.
-            const offered = installed.source === name ? (shipped.get(name) ?? indexedVersion(`market:ohmygame/${name}`)) : installed.source.startsWith("market:") ? indexedVersion(installed.source) : undefined;
+            // A newer version that comes with this version of OhMyGame, in the plugin index as last read, or in cached GitHub release checks.
+            const offered =
+              installed.source === name
+                ? (shipped.get(name) ?? indexedVersion(`market:ohmygame/${name}`))
+                : installed.source.startsWith("market:")
+                  ? indexedVersion(installed.source)
+                  : githubOfferedVersion(name, installed);
             const update = offered && newer(offered, installed.version) ? offered : undefined;
             const secrets = manifest ? Object.keys(manifest.secrets) : [];
             const errorCount = errorCountOf(name);
@@ -1471,7 +1591,7 @@ export function pluginsModule(): EngineModule {
               `${plugin.name} ${plugin.version}${plugin.disabled ? "  (disabled)" : ""}${plugin.starred ? "  ★" : ""}  ${plugin.entries.length} entr${plugin.entries.length === 1 ? "y" : "ies"}${plugin.templates.length ? `, ${plugin.templates.length} template${plugin.templates.length === 1 ? "" : "s"}` : ""}${plugin.skills.length ? `, ${plugin.skills.length} Skill${plugin.skills.length === 1 ? "" : "s"}` : ""}${plugin.pages?.length ? `, ${plugin.pages.length} page${plugin.pages.length === 1 ? "" : "s"}` : ""}${unset.length ? `  needs ${unset.join(", ")}` : ""}`,
               ...(plugin.description ? [`  ${wordsIn(plugin.description)}`] : []),
               ...(plugin.dev ? [`  linked from ${plugin.source} (omg plugin dev)`] : []),
-              ...(plugin.update ? [`  ${plugin.update} ${plugin.source.startsWith("market:") || !shipped.has(plugin.name) ? "is in the plugin index" : "comes with this OhMyGame"}: omg plugin update ${plugin.name}`] : []),
+              ...(plugin.update ? [`  ${plugin.update} ${plugin.source === plugin.name && shipped.has(plugin.name) ? "comes with this OhMyGame" : plugin.source.startsWith("market:") || plugin.source === plugin.name ? "is in the plugin index" : `is on GitHub (${plugin.source})`}: omg plugin update ${plugin.name}`] : []),
               ...plugin.problems.map((problem) => `  problem: ${problem}`),
             ].join("\n");
           });
@@ -1484,15 +1604,21 @@ export function pluginsModule(): EngineModule {
         command: ["plugin", "market"],
         summary: "List the plugins in the plugin index (plugins.url): checked, signed releases from GitHub, newest version of each",
         description:
-          "Off until OhMyGame's plugin index runs (plugins.url). The last index read serves for half an hour, and when it can't be reached, saying so; --refresh reads it again. Install one with omg plugin add <owner/name>; it downloads from the index's mirror or GitHub (plugins.download) and installs only if it is the archive the index signed.",
+          "Off until OhMyGame's plugin index runs (plugins.url). The last index read is cached for plugins.refresh minutes (default 5), and when it can't be reached, saying so; --refresh reads it again. Install one with omg plugin add <owner/name>; it downloads from the index's mirror or GitHub (plugins.download) and installs only if it is the archive the index signed.",
         risk: "read",
         scope: "global",
         input: Type.Object({ refresh: Type.Optional(Type.Boolean({ description: "Read the index again now" })) }),
         run: async (input) => {
-          const url = indexUrl(config.get("plugins.url").value);
-          if (!url) return { text: "The plugin index is off: OhMyGame's index doesn't run yet (plugins.url). The plugins that come with OhMyGame: omg plugin list --all.", data: { off: true, plugins: [], featured: [] } };
-          const { index, saved, problem } = await readIndex(home, url, release, input.refresh === true);
           const state = await readState();
+          const url = indexUrl(config.get("plugins.url").value);
+          if (!url) {
+            await refreshGitHubUpdates(state, input.refresh === true);
+            return { text: "The plugin index is off: OhMyGame's index doesn't run yet (plugins.url). The plugins that come with OhMyGame: omg plugin list --all.", data: { off: true, plugins: [], featured: [] } };
+          }
+          const [{ index, saved, problem }] = await Promise.all([
+            readIndex(home, url, release, input.refresh === true, refreshIntervalMs(config.get("plugins.refresh").value)),
+            refreshGitHubUpdates(state, input.refresh === true),
+          ]);
           const installed = new Map(Object.entries(state.plugins).filter(([, each]) => each.source.startsWith("market:")).map(([name, each]) => [each.source.slice("market:".length).toLowerCase(), { name, version: each.version }]));
           const plugins = index.plugins.map(({ release: _release, github: _github, iconFrom: _iconFrom, secrets, uses, ...plugin }) => {
             const mine = installed.get(plugin.id.toLowerCase());

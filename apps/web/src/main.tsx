@@ -5,12 +5,13 @@ import { onResync } from "./engine.ts";
 import { followAppearance } from "./appearance.ts";
 import { language, onLanguage } from "./i18n.ts";
 import { startPath } from "./preferences.ts";
-import { ToastProvider, TooltipLayer } from "./ui/index.ts";
+import { ToastProvider, TooltipLayer, watchFocusModality } from "./ui/index.ts";
 import { WindowControls } from "./shell.tsx";
 import "./ohmygame.css";
 import "./app.css";
 
 followAppearance();
+watchFocusModality();
 // Opened at Home: the last project instead, when Settings › General asks for it (only as the page loads).
 const start = location.pathname === "/" ? startPath() : undefined;
 if (start) history.replaceState(null, "", start);

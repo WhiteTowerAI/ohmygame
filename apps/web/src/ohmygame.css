@@ -34,6 +34,10 @@
   font-family: var(--font-sans);
   scrollbar-width: none;
 }
+.sidebar::-webkit-scrollbar,
+.sidebar-project-list::-webkit-scrollbar {
+  display: none;
+}
 
 .sidebar-head {
   display: flex;
@@ -101,7 +105,7 @@
   color: var(--color-text-secondary);
 }
 .sidebar-label-fold:focus-visible {
-  outline: 2px solid var(--color-focus);
+  outline: var(--focus-ring);
   outline-offset: -2px;
 }
 .sidebar-label-caret {
@@ -183,7 +187,7 @@
 .sidebar-item:focus-visible,
 .sidebar-account:focus-visible,
 .sidebar-brand:focus-visible {
-  outline: 2px solid var(--color-focus);
+  outline: var(--focus-ring);
   outline-offset: -2px;
 }
 
@@ -277,7 +281,7 @@
 }
 
 .sidebar-resizer:hover::after,
-.sidebar-resizer:focus-visible::after {
+:where(:root[data-focus-modality="keyboard"]) .sidebar-resizer:focus-visible::after {
   background: var(--color-border-strong);
   transition-delay: 150ms;
 }
@@ -366,7 +370,7 @@
 }
 
 .sidebar-app:focus-visible {
-  outline: 2px solid var(--color-focus);
+  outline: var(--focus-ring);
   outline-offset: 2px;
   opacity: 1;
 }
@@ -602,7 +606,7 @@
   cursor: pointer;
 }
 .project-card-open:focus-visible {
-  outline: 2px solid var(--color-focus);
+  outline: var(--focus-ring);
   outline-offset: 4px;
 }
 .project-card-preview {
@@ -766,7 +770,7 @@
   cursor: pointer;
 }
 .project-row-open:focus-visible {
-  outline: 2px solid var(--color-focus);
+  outline: var(--focus-ring);
   outline-offset: 4px;
 }
 .project-row .project-card-preview {
@@ -1057,6 +1061,9 @@
   overflow-x: auto;
   scrollbar-width: none;
 }
+.dock-tab-list::-webkit-scrollbar {
+  display: none;
+}
 /* No tabs: + sits at the start. */
 .dock-tab-list:empty {
   min-width: 0;
@@ -1089,7 +1096,7 @@
 }
 .dock-tab:has(.dock-tab-button:focus-visible),
 .dock-tab-close:focus-visible {
-  outline: 2px solid var(--color-focus);
+  outline: var(--focus-ring);
   outline-offset: -2px;
 }
 .dock-tab.is-dragged {
@@ -1167,10 +1174,12 @@
   translate: 0 -50%;
   transition: background-color var(--duration-fast), color var(--duration-fast);
 }
-.dock-tab:is(:hover, :has(:focus-visible)) .dock-tab-close {
+.dock-tab:hover .dock-tab-close,
+:where(:root[data-focus-modality="keyboard"]) .dock-tab:has(:focus-visible) .dock-tab-close {
   display: grid;
 }
-.dock-tab:is(:hover, :has(:focus-visible)):has(.dock-tab-close) .dock-tab-button {
+.dock-tab:hover:has(.dock-tab-close) .dock-tab-button,
+:where(:root[data-focus-modality="keyboard"]) .dock-tab:has(:focus-visible):has(.dock-tab-close) .dock-tab-button {
   mask-image: linear-gradient(to left, transparent 24px, black 34px);
 }
 .dock-tab-close:hover {
@@ -1280,7 +1289,7 @@
   height: 1px;
 }
 .dock-resizer:hover::after,
-.dock-resizer:focus-visible::after {
+:where(:root[data-focus-modality="keyboard"]) .dock-resizer:focus-visible::after {
   background: var(--color-border-strong);
   transition-delay: 150ms;
 }
@@ -1516,6 +1525,9 @@
   border-bottom: 1px solid var(--color-border);
   scrollbar-width: none;
 }
+.model-picker-tabs::-webkit-scrollbar {
+  display: none;
+}
 .model-picker-tabs.is-searching {
   opacity: 0.45;
 }
@@ -1550,7 +1562,7 @@
   color: var(--color-text);
 }
 .model-picker-tabs button:focus-visible {
-  outline: 2px solid var(--color-focus);
+  outline: var(--focus-ring);
   outline-offset: -2px;
   color: var(--color-text);
 }
@@ -1563,6 +1575,7 @@
   min-height: 0;
   overflow: auto;
   overscroll-behavior: contain;
+  scrollbar-gutter: stable;
 }
 .model-picker-group + .model-picker-group {
   margin-top: var(--space-1);
@@ -1593,10 +1606,12 @@
   text-align: left;
   cursor: pointer;
 }
-.model-picker-item.is-active,
-.model-picker-item:hover,
 .model-picker-item:focus-visible {
   outline: none;
+}
+.model-picker-item.is-active,
+.model-picker-item:hover,
+:where(:root[data-focus-modality="keyboard"]) .model-picker-item:focus-visible {
   background: var(--color-hover);
 }
 .model-picker-item-name {
@@ -1726,12 +1741,13 @@
   cursor: zoom-in;
 }
 .plugin-shot > button:focus-visible {
-  outline: 2px solid var(--color-focus);
+  outline: var(--focus-ring);
   outline-offset: 2px;
 }
 .plugin-shot img {
   display: block;
   height: 220px;
+  min-width: 160px;
   width: auto;
   max-width: 420px;
   object-fit: cover;
@@ -1775,7 +1791,7 @@
   cursor: pointer;
 }
 .plugin-card-link:focus-visible {
-  outline: 2px solid var(--color-focus);
+  outline: var(--focus-ring);
   outline-offset: -2px;
 }
 .plugin-card .plugin-tile {
@@ -1874,7 +1890,6 @@
   overflow-x: hidden;
   overflow-y: auto;
   overscroll-behavior: contain;
-  scrollbar-width: thin;
 }
 .plugins-rail-item {
   display: flex;
@@ -1888,6 +1903,7 @@
   color: var(--color-text-secondary);
   font: inherit;
   font-size: var(--text-md);
+  font-weight: var(--weight-medium);
   text-align: left;
   cursor: pointer;
 }
@@ -1905,7 +1921,6 @@
 .plugins-rail-item[aria-current="true"] {
   background: var(--color-selected);
   color: var(--color-text);
-  font-weight: var(--weight-medium);
 }
 .plugins-rail-sections {
   display: flex;
@@ -1921,7 +1936,6 @@
 }
 .plugins-rail-item[data-within="true"] {
   color: var(--color-text);
-  font-weight: var(--weight-medium);
 }
 .plugins-rail-item:disabled {
   color: var(--color-text-tertiary);
@@ -1932,7 +1946,7 @@
   background: none;
 }
 .plugins-rail-item:focus-visible {
-  outline: 2px solid var(--color-focus);
+  outline: var(--focus-ring);
   outline-offset: -2px;
 }
 .plugins-rail-count {
@@ -1953,6 +1967,9 @@
     padding-right: var(--rail-fade);
     scrollbar-width: none;
     mask-image: linear-gradient(to right, var(--color-text) calc(100% - var(--rail-fade)), transparent);
+  }
+  .plugins-rail::-webkit-scrollbar {
+    display: none;
   }
 
   .plugins-rail-item {
@@ -2036,6 +2053,7 @@
   overflow-x: hidden;
   overflow-y: auto;
   overscroll-behavior: contain;
+  scrollbar-gutter: stable;
 }
 .installed-plugin-group {
   display: flex;
@@ -2108,7 +2126,7 @@
   cursor: pointer;
 }
 .installed-plugin-open:focus-visible {
-  outline: 2px solid var(--color-focus);
+  outline: var(--focus-ring);
   outline-offset: -2px;
 }
 .installed-plugin-open .plugin-tile {
@@ -2178,6 +2196,7 @@
   overflow-x: hidden;
   overflow-y: auto;
   overscroll-behavior: contain;
+  scrollbar-gutter: stable;
 }
 .discover-row-text {
   overflow: hidden;
@@ -2483,7 +2502,7 @@
 }
 .skills-from-plugins-toggle:focus-visible {
   border-radius: var(--radius-sm);
-  outline: 2px solid var(--color-focus);
+  outline: var(--focus-ring);
 }
 .skills-from-plugins-toggle > span {
   font-weight: var(--weight-regular);
@@ -2508,7 +2527,7 @@
   min-width: 0;
 }
 .skills-chip:focus-visible {
-  outline: 2px solid var(--color-focus);
+  outline: var(--focus-ring);
   outline-offset: 2px;
 }
 .skills-card-description {
@@ -2538,9 +2557,13 @@
     background var(--duration-fast),
     color var(--duration-fast);
 }
-.skills-chip:hover {
+.skills-chip:hover:not(:disabled) {
   background: color-mix(in srgb, var(--color-hover) 60%, transparent);
   color: var(--color-text);
+}
+.skills-chip:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
 }
 .skills-chip[aria-pressed="true"] {
   background: var(--color-hover);
@@ -2601,7 +2624,7 @@
   outline: none;
 }
 .skills-card-open:focus-visible .skills-market-cover {
-  outline: 2px solid var(--color-focus);
+  outline: var(--focus-ring);
   outline-offset: 3px;
 }
 .skills-card-text {
@@ -2641,6 +2664,9 @@
   display: inline-flex;
   align-items: center;
   gap: 3px;
+}
+.skills-card-count {
+  font-variant-numeric: tabular-nums;
 }
 .skills-card-installed {
   color: var(--color-success);
@@ -3120,6 +3146,7 @@ button.skills-open-row:hover::before,
   padding: var(--space-6);
   outline: none;
   overscroll-behavior: contain;
+  scrollbar-gutter: stable;
   /* A long path or address in a description wraps rather than running under the side column. */
   overflow-wrap: anywhere;
 }
@@ -3204,7 +3231,7 @@ button.skills-open-row:hover::before,
 }
 .settings-nav-back:focus-visible,
 .settings-nav-item:focus-visible {
-  outline: 2px solid var(--color-focus);
+  outline: var(--focus-ring);
   outline-offset: -2px;
 }
 .settings-nav-item.is-current {
@@ -3403,6 +3430,7 @@ button.skills-open-row:hover::before,
   flex: none;
   flex-wrap: wrap;
   align-items: center;
+  min-height: 24px;
   gap: var(--space-2);
   max-width: 60%;
 }
@@ -3526,6 +3554,7 @@ button.skills-open-row:hover::before,
   color: var(--color-text-secondary);
   font: inherit;
   font-size: var(--text-sm);
+  font-weight: var(--weight-medium);
   text-align: left;
   cursor: pointer;
 }
@@ -3537,10 +3566,10 @@ button.skills-open-row:hover::before,
 .theme-tile small {
   color: var(--color-text-tertiary);
   font-size: var(--text-xs);
+  font-weight: var(--weight-regular);
 }
 .theme-tile.is-selected {
   color: var(--color-text);
-  font-weight: var(--weight-medium);
 }
 .theme-tile:focus-visible {
   outline: none;
@@ -3552,8 +3581,8 @@ button.skills-open-row:hover::before,
 }
 .theme-tile:hover .theme-preview,
 .theme-tile:hover .theme-preview-split,
-.theme-tile:focus-visible .theme-preview,
-.theme-tile:focus-visible .theme-preview-split {
+:where(:root[data-focus-modality="keyboard"]) .theme-tile:focus-visible .theme-preview,
+:where(:root[data-focus-modality="keyboard"]) .theme-tile:focus-visible .theme-preview-split {
   box-shadow: 0 0 0 1px var(--color-border-strong);
 }
 .theme-tile.is-selected .theme-preview,
@@ -3834,6 +3863,7 @@ button.skills-open-row:hover::before,
   margin-right: auto;
   color: var(--color-text-tertiary);
   font-size: var(--text-sm);
+  font-variant-numeric: tabular-nums;
 }
 .agent-instructions-count.is-over {
   color: var(--color-danger);
@@ -3942,7 +3972,7 @@ button.skills-open-row:hover::before,
 }
 .community-state {
   display: flex;
-  min-height: min(420px, 60vh);
+  min-height: min(420px, 60dvh);
 }
 .community-section {
   display: flex;
@@ -4024,7 +4054,7 @@ button.skills-open-row:hover::before,
   filter: brightness(0.97);
 }
 .community-card:has(.community-card-open:focus-visible) .community-card-cover {
-  outline: 2px solid var(--color-focus);
+  outline: var(--focus-ring);
   outline-offset: 3px;
 }
 .community-card-title {
@@ -4187,6 +4217,7 @@ button.skills-open-row:hover::before,
   margin: 0;
   color: var(--color-text-tertiary);
   font-size: var(--text-sm);
+  font-variant-numeric: tabular-nums;
 }
 .community-avatar.is-large {
   width: 56px;
@@ -4264,6 +4295,7 @@ button.skills-open-row:hover::before,
   color: var(--color-text-tertiary);
   font-size: var(--text-sm);
   font-weight: normal;
+  font-variant-numeric: tabular-nums;
 }
 .community-comment-form,
 .community-comment {
@@ -4475,7 +4507,7 @@ button.skills-open-row:hover::before,
   min-width: 0;
   min-height: 0;
   overflow: auto;
-  scrollbar-gutter: stable;
+  scrollbar-gutter: stable both-edges;
 }
 .home-body {
   display: flex;
@@ -4586,7 +4618,7 @@ button.skills-open-row:hover::before,
   }
 }
 .new-game-card:focus-visible {
-  outline: 2px solid var(--color-focus);
+  outline: var(--focus-ring);
   outline-offset: 2px;
 }
 .new-game-card > .new-game-art {
@@ -4710,7 +4742,7 @@ button.skills-open-row:hover::before,
   color: var(--color-text);
 }
 .new-game-type:focus-visible {
-  outline: 2px solid var(--color-focus);
+  outline: var(--focus-ring);
   outline-offset: 2px;
 }
 .new-game-type:disabled {
@@ -4766,14 +4798,6 @@ button.skills-open-row:hover::before,
   flex-direction: column;
   min-width: 0;
 }
-.library-skeleton {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-2);
-}
-.library-skeleton > .ui-skeleton:first-child {
-  aspect-ratio: 4 / 3;
-}
 .library-sheet-preview {
   display: grid;
   place-items: center;
@@ -4786,7 +4810,7 @@ button.skills-open-row:hover::before,
 .library-sheet-preview > video {
   display: block;
   width: 100%;
-  max-height: 50vh;
+  max-height: 50dvh;
   object-fit: contain;
 }
 .library-sheet-props {
@@ -4864,54 +4888,55 @@ button.skills-open-row:hover::before,
   --home-sidebar-hover: rgb(0 0 0 / 5%);
   --home-surface: #ffffff;
 }
-@font-face {
-  font-family: Inter;
-  src: url("./fonts/inter-500.woff2") format("woff2");
-  font-style: normal;
-  font-weight: var(--weight-medium);
-  font-display: swap;
-}
-@font-face {
-  font-family: Inter;
-  src: url("./fonts/inter-600.woff2") format("woff2");
-  font-style: normal;
-  font-weight: var(--weight-semibold);
-  font-display: swap;
-}
-@font-face {
-  font-family: Inter;
-  src: url("./fonts/inter-700.woff2") format("woff2");
-  font-style: normal;
-  font-weight: 700;
-  font-display: swap;
-}
 * {
   box-sizing: border-box;
-  scrollbar-width: thin;
-  scrollbar-color: var(--scrollbar-thumb) transparent;
 }
-.scroll-on-hover {
-  scrollbar-color: transparent transparent;
+/* Use the thin 8px pill ::-webkit-scrollbar uniformly across desktop Blink and WebKit (both
+   browsers and desktop shells) while keeping native 0px overlay scrollbars on touch devices;
+   standard scrollbar-width/color would override ::-webkit-scrollbar, so scope them to Firefox. */
+@media (hover: hover) {
+  *::-webkit-scrollbar {
+    width: 8px;
+    height: 8px;
+  }
+  *::-webkit-scrollbar-track {
+    background: transparent;
+  }
+  *::-webkit-scrollbar-thumb {
+    border: 2px solid transparent;
+    border-radius: var(--radius-pill);
+    background-color: var(--scrollbar-thumb);
+    background-clip: padding-box;
+  }
+  *::-webkit-scrollbar-thumb:hover {
+    background-color: var(--scrollbar-thumb-hover);
+  }
+  *::-webkit-scrollbar-corner {
+    background: transparent;
+  }
+  .scroll-on-hover::-webkit-scrollbar-thumb {
+    background-color: transparent;
+  }
+  .scroll-on-hover:hover::-webkit-scrollbar-thumb,
+  .agent-pane:hover > .agent-body.scroll-on-hover::-webkit-scrollbar-thumb {
+    background-color: var(--scrollbar-thumb);
+  }
+  .scroll-on-hover::-webkit-scrollbar-thumb:hover {
+    background-color: var(--scrollbar-thumb-hover);
+  }
 }
-.scroll-on-hover:hover,
-.agent-pane:hover > .agent-body.scroll-on-hover {
-  scrollbar-color: var(--scrollbar-thumb) transparent;
-}
-*::-webkit-scrollbar {
-  width: 8px;
-  height: 8px;
-}
-*::-webkit-scrollbar-track {
-  background: transparent;
-}
-*::-webkit-scrollbar-thumb {
-  border: 2px solid transparent;
-  border-radius: var(--radius-pill);
-  background: var(--scrollbar-thumb);
-  background-clip: padding-box;
-}
-*::-webkit-scrollbar-thumb:hover {
-  background-color: var(--scrollbar-thumb-hover);
+@supports not selector(::-webkit-scrollbar) {
+  * {
+    scrollbar-width: thin;
+    scrollbar-color: var(--scrollbar-thumb) transparent;
+  }
+  .scroll-on-hover {
+    scrollbar-color: transparent transparent;
+  }
+  .scroll-on-hover:hover,
+  .agent-pane:hover > .agent-body.scroll-on-hover {
+    scrollbar-color: var(--scrollbar-thumb) transparent;
+  }
 }
 html,
 body,
@@ -5016,7 +5041,7 @@ body {
   border-radius: var(--radius-sm);
   background: var(--settings-row-surface-emphasis);
   color: var(--color-text);
-  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-family: var(--font-mono);
   font-size: 16px;
   font-weight: 700;
   letter-spacing: 0.08em;
@@ -5042,12 +5067,13 @@ body {
   user-select: none;
 }
 
-/* Windows: the window's controls, drawn by the page over its top right
-   corner (WindowControls in shell.tsx). They take no space, so each page's
-   own top row reaches the window's edge. */
+/* Windows: window caption controls (WindowControls in shell.tsx) are embedded at
+   the top-right corner so page sheets keep their flush card silhouette while
+   starting scroll containers and page headers cleanly below them. */
 .desktop-windows {
   --window-button-width: 46px;
   --window-controls-width: calc(3 * var(--window-button-width));
+  --window-titlebar-height: 36px;
 }
 
 .window-controls {
@@ -5062,7 +5088,7 @@ body {
 .window-controls button {
   display: grid;
   width: var(--window-button-width);
-  height: 32px;
+  height: var(--window-titlebar-height);
   padding: 0;
   border: 0;
   border-radius: 0;
@@ -5070,18 +5096,51 @@ body {
   color: inherit;
   place-items: center;
   cursor: default;
+  transition: background 80ms ease, color 80ms ease;
 }
 
-.window-controls button:hover,
-.window-controls button:focus-visible {
-  background: var(--color-hover);
+.window-controls button:not(.window-close):is(:hover, :focus-visible) {
+  background: rgb(255 255 255 / 8%);
+  color: var(--color-text);
   outline: 0;
 }
 
-.window-controls .window-close:hover,
-.window-controls .window-close:focus-visible {
+.window-controls button:not(.window-close):active {
+  background: rgb(255 255 255 / 5%);
+}
+
+:root[data-appearance="light"] .window-controls button:not(.window-close):is(:hover, :focus-visible) {
+  background: rgb(0 0 0 / 6%);
+}
+
+:root[data-appearance="light"] .window-controls button:not(.window-close):active {
+  background: rgb(0 0 0 / 10%);
+}
+
+.window-controls .window-close:is(:hover, :focus-visible) {
   background: #c42b1c;
   color: #ffffff;
+  outline: 0;
+}
+
+.window-controls .window-close:active {
+  background: #b22619;
+  color: #ffffff;
+}
+
+/* Keep caption controls legible over full-window dark modal scrims in light mode;
+   right-side drawers (.ui-backdrop-sheet) keep their light surface beneath them. */
+:root[data-appearance="light"].desktop-windows:has(.ui-backdrop:not(.ui-backdrop-sheet), .example-player-backdrop) .window-controls {
+  color: rgb(255 255 255 / 88%);
+}
+
+:root[data-appearance="light"].desktop-windows:has(.ui-backdrop:not(.ui-backdrop-sheet), .example-player-backdrop) .window-controls button:not(.window-close):is(:hover, :focus-visible) {
+  background: rgb(255 255 255 / 14%);
+  color: #ffffff;
+}
+
+:root[data-appearance="light"].desktop-windows:has(.ui-backdrop:not(.ui-backdrop-sheet), .example-player-backdrop) .window-controls button:not(.window-close):active {
+  background: rgb(255 255 255 / 10%);
 }
 
 .window-glyph {
@@ -5092,27 +5151,64 @@ body {
   stroke-width: 1;
 }
 
-/* As tall as the project's title bar, so its actions and the window's
-   controls share a row. */
+/* Match the project's title bar so its actions and the window controls share a row. */
 .desktop-windows:has(.project-frame) .window-controls button {
   height: var(--titlebar-height, 42px);
 }
 
-/* The page sheet's own top inset holds the controls, so the page and its
-   scrollbar begin below them instead of under them. */
+/* Balance the sidebar header with the embedded card top (6px margin) and keep
+   empty space between the brand link and icons draggable. */
+.desktop-windows .page-frame .sidebar-head {
+  height: 44px;
+}
+
+.desktop-windows .page-frame:not(.is-sidebar-collapsed) .sidebar-brand {
+  flex: 0 1 auto;
+  margin-inline-end: auto;
+}
+
+/* The embedded page sheet holds a top inset for the caption controls so content
+   and scrollbars begin cleanly below them without double page padding. */
 .desktop-windows .page-sheet {
   padding-top: 32px;
 }
 
-/* Each page's top edge drags the window, stopping short of the controls. */
+.desktop-windows .page-frame.is-bare > .page-sheet {
+  padding-top: var(--window-titlebar-height);
+}
+
+.desktop-windows .home-body,
+.desktop-windows .sidebar-page-header {
+  padding-top: var(--space-3);
+}
+
+.desktop-windows .page-sheet-with-aside > .page-aside,
+.desktop-windows .settings-body {
+  padding-top: var(--space-2);
+}
+
+.desktop-windows .projects-import-region {
+  min-height: calc(100dvh - 112px);
+}
+
+.desktop-windows .plugins-rail {
+  max-height: calc(100dvh - 64px);
+}
+
+/* Each page's top strip drags the window, stopping short of the controls. */
 .desktop-windows .window-drag-region {
   position: fixed;
   z-index: 2;
   top: 0;
   right: var(--window-controls-width);
   left: var(--sidebar-width, 232px);
-  height: 32px;
+  height: var(--window-titlebar-height);
   user-select: none;
+}
+
+/* Tighten the project rail's top gap so the first project tile aligns with the card headers. */
+.desktop-windows .project-rail > .sidebar-head {
+  margin-bottom: -12px;
 }
 
 /* The project's actions end the title bar, short of the window's controls. */
@@ -5120,9 +5216,9 @@ body {
   padding-right: calc(var(--window-controls-width) + 4px);
 }
 
-/* A sheet shares the window's top corner: its header starts below them. */
+/* A right-side drawer stays embedded at the corner and starts its header below the controls. */
 .desktop-windows .ui-sheet {
-  padding-top: 32px;
+  padding-top: var(--window-titlebar-height);
 }
 .sidebar-page {
   display: flex;
@@ -5131,7 +5227,7 @@ body {
   min-height: 0;
   overflow: auto;
   padding: 0 36px 48px;
-  scrollbar-gutter: stable;
+  scrollbar-gutter: stable both-edges;
 }
 .sidebar-page-inner {
   display: flex;
@@ -5333,6 +5429,7 @@ body {
   display: flex;
   justify-content: space-between;
   gap: 8px;
+  font-variant-numeric: tabular-nums;
 }
 .publish-dialog {
   outline: 0;
@@ -5505,7 +5602,7 @@ body {
   color: var(--color-text);
 }
 .publication-link-field a.ui-icon-button:focus-visible {
-  outline: 2px solid var(--color-focus);
+  outline: var(--focus-ring);
   outline-offset: -2px;
 }
 .publication-copy-status {
@@ -5543,9 +5640,7 @@ body {
 .video-trimmer > video {
   display: block;
   width: 100%;
-  height: 100%;
-  max-height: min(56dvh, 560px);
-  min-height: 200px;
+  height: min(46dvh, 440px);
   object-fit: contain;
   background: #000;
   cursor: pointer;
@@ -6107,7 +6202,7 @@ button {
   color: #fff;
 }
 :is(.canvas-media-reference, .composer-image) > button:focus-visible {
-  outline: 2px solid var(--color-focus);
+  outline: var(--focus-ring);
   outline-offset: -1px;
 }
 @media (hover: none) {
@@ -6185,7 +6280,7 @@ button {
   color: var(--color-text);
 }
 .canvas-chip:has(> select:focus-visible) {
-  outline: 2px solid var(--color-focus);
+  outline: var(--focus-ring);
   outline-offset: 2px;
 }
 .canvas-chip > span {
@@ -6277,6 +6372,8 @@ button {
 .canvas-toolbar .canvas-zoom-value {
   display: inline-flex;
   width: auto;
+  min-width: 5ch;
+  justify-content: center;
   align-items: center;
   gap: 2px;
   padding: 0 6px 0 8px;
@@ -6290,7 +6387,7 @@ button {
   color: var(--color-text);
 }
 .canvas-toolbar button:focus-visible {
-  outline: 2px solid var(--color-focus);
+  outline: var(--focus-ring);
   outline-offset: -2px;
 }
 .canvas-toolbar button:disabled {
@@ -6368,7 +6465,6 @@ button {
   overflow-y: auto;
   scroll-padding-bottom: calc(var(--chat-input-height, 0px) + 24px);
   scrollbar-gutter: stable;
-  scrollbar-width: thin;
 }
 .conversation-popover {
   width: 260px;
@@ -6393,8 +6489,7 @@ button {
   overflow-x: hidden;
   overflow-y: auto;
   overscroll-behavior: contain;
-  scrollbar-color: var(--scrollbar-thumb) transparent;
-  scrollbar-width: thin;
+  scrollbar-gutter: stable;
 }
 .conversation-row {
   position: relative;
@@ -6424,6 +6519,8 @@ button {
 }
 .conversation-option:focus-visible {
   outline: none;
+}
+:where(:root[data-focus-modality="keyboard"]) .conversation-option:focus-visible {
   background: var(--color-hover);
 }
 .conversation-option-mark {
@@ -6444,6 +6541,7 @@ button {
 .conversation-option-meta {
   color: var(--color-text-tertiary);
   font-size: var(--text-xs);
+  font-variant-numeric: tabular-nums;
   white-space: nowrap;
 }
 .conversation-rename-button,
@@ -6496,6 +6594,9 @@ button {
 }
 .conversation-row.is-archived .conversation-option-meta {
   opacity: 1;
+}
+.conversation-row.is-archived:has(.is-confirming) .conversation-option-meta {
+  opacity: 0;
 }
 .conversation-rename-button:disabled {
   cursor: default;
@@ -6945,7 +7046,7 @@ button {
   background: var(--color-hover);
 }
 .turn-changes button:focus-visible {
-  outline: 2px solid var(--color-focus);
+  outline: var(--focus-ring);
   outline-offset: -2px;
 }
 .turn-changes-controls {
@@ -7281,7 +7382,7 @@ summary.work-summary:hover {
   color: var(--color-text-secondary);
 }
 :is(.work-summary, .tool-group-summary, .tool-activity-details > summary, .questionnaire-outcome > summary):focus-visible {
-  outline: 2px solid var(--color-focus);
+  outline: var(--focus-ring);
   outline-offset: 2px;
   border-radius: var(--radius-sm);
 }
@@ -7597,7 +7698,7 @@ summary.work-summary:hover {
   color: var(--color-text);
 }
 .tool-artifact-open:focus-visible {
-  outline: 2px solid var(--color-focus);
+  outline: var(--focus-ring);
   outline-offset: -2px;
 }
 .tool-artifact-name {
@@ -7826,7 +7927,6 @@ summary.work-summary:hover {
   border-left: 1px solid var(--color-hairline);
   overflow-y: auto;
   overscroll-behavior-y: contain;
-  scrollbar-width: thin;
 }
 .tool-activity-group[open] > .tool-group-items {
   padding-top: 1px;
@@ -7909,6 +8009,10 @@ summary.work-summary:hover {
 }
 .markdown-content > :last-child {
   margin-bottom: 0;
+}
+.markdown-content img {
+  max-width: 100%;
+  height: auto;
 }
 .markdown-content p {
   margin: 0 0 10px;
@@ -8201,6 +8305,7 @@ summary.work-summary:hover {
   gap: 2px;
   color: var(--color-text-secondary);
   font-size: var(--text-xs);
+  font-variant-numeric: tabular-nums;
 }
 .questionnaire-navigation button {
   display: grid;
@@ -8307,7 +8412,7 @@ summary.work-summary:hover {
   color: var(--color-text);
 }
 .questionnaire-card button:not(.ui-button):focus-visible {
-  outline: 2px solid var(--color-focus);
+  outline: var(--focus-ring);
   outline-offset: -2px;
 }
 .questionnaire-card button:not(.ui-button):disabled {
@@ -8316,7 +8421,7 @@ summary.work-summary:hover {
 }
 .questionnaire-card:not(.approval-card) {
   gap: var(--space-2);
-  max-height: min(46vh, 420px);
+  max-height: min(46dvh, 420px);
   overflow-y: auto;
   overscroll-behavior: contain;
 }
@@ -8344,6 +8449,7 @@ summary.work-summary:hover {
 .questionnaire-hint {
   color: var(--color-text-secondary);
   font-size: var(--text-xs);
+  font-variant-numeric: tabular-nums;
 }
 .questionnaire-answers {
   display: grid;
@@ -8535,8 +8641,7 @@ summary.work-summary:hover {
   overflow-x: hidden;
   overflow-y: auto;
   overscroll-behavior: contain;
-  scrollbar-color: var(--scrollbar-thumb) transparent;
-  scrollbar-width: thin;
+  scrollbar-gutter: stable;
 }
 .composer-context-menu-section {
   padding: 6px 8px 4px;
@@ -8840,6 +8945,7 @@ summary.work-summary:hover {
 .message-queue-time {
   flex: none;
   color: var(--color-text-tertiary);
+  font-variant-numeric: tabular-nums;
 }
 .message-queue-time.is-missed {
   color: var(--color-warning);
@@ -9629,5 +9735,5 @@ summary.work-summary:hover {
 .canvas-port[aria-disabled="true"] { pointer-events: none; }
 .canvas-port[aria-disabled="true"] .canvas-port-icon { display: none; }
 .canvas-port:focus-visible { outline: none; }
-.canvas-port:focus-visible .canvas-port-icon { outline: 2px solid var(--color-focus); outline-offset: 2px; }
+.canvas-port:focus-visible .canvas-port-icon { outline: var(--focus-ring); outline-offset: 2px; }
 @media (prefers-reduced-motion: reduce) { .canvas-port-icon { transition: none; } }

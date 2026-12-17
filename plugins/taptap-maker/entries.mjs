@@ -84,7 +84,7 @@ async function maker(host, args, { report = false, timeoutMs = 2 * MINUTE } = {}
   if (report && !signedOut) {
     try {
       const value = JSON.parse(ran.stdout);
-      if (value && typeof value.state === "string") return value;
+      if (value && (typeof value.state === "string" || typeof value.outcome === "string" || typeof value.status === "string")) return value;
     } catch {}
   }
   const lines = jsonLines(ran.stdout);
@@ -495,6 +495,73 @@ async function tools(host) {
   return (listed?.tools ?? []).map((tool) => ({ name: tool.name, description: tool.description ?? "", inputSchema: tool.inputSchema ?? { type: "object" }, public: PUBLIC_TOOLS.includes(tool.name) }));
 }
 
+async function resources(host) {
+  const listed = await host.mcp(server(host), "resources/list");
+  return (listed?.resources ?? []).map((item) => ({
+    uri: String(item.uri),
+    ...(item.name ? { name: String(item.name) } : {}),
+    ...(item.description ? { description: String(item.description) } : {}),
+    ...(item.mimeType ? { mimeType: String(item.mimeType) } : {}),
+  }));
+}
+
+async function readResource(host, uri) {
+  const result = await host.mcp(server(host), "resources/read", { uri });
+  const contents = (result?.contents ?? []).map((item) => ({
+    uri: String(item.uri ?? uri),
+    ...(item.mimeType ? { mimeType: String(item.mimeType) } : {}),
+    ...(typeof item.text === "string" ? { text: item.text } : {}),
+    ...(typeof item.blob === "string" ? { blob: item.blob } : {}),
+  }));
+  const text = contents
+    .map((item) => (typeof item.text === "string" ? item.text : `[binary ${item.mimeType ?? "data"}]`))
+    .join("\n\n")
+    .trim();
+  if (!text) throw new Error(`Maker returned no content for ${uri}. omg taptap-maker resources lists available URIs.`);
+  return { text, data: { uri, contents } };
+}
+
+/** Checks ahead/behind against Maker's origin/main without changing local files. */
+async function gitStatus(host) {
+  const raw = await maker(host, ["git", "status", "--target-dir", host.project], { report: true, timeoutMs: 30_000 });
+  if (!raw || typeof raw !== "object") return undefined;
+  const behindCount = Number(raw.behindCount ?? raw.behind ?? 0) || 0;
+  const aheadCount = Number(raw.aheadCount ?? raw.ahead ?? 0) || 0;
+  const state = typeof raw.status === "string" ? raw.status : undefined;
+  return { status: state ?? (behindCount > 0 ? "needs_pull" : "up_to_date"), aheadCount, behindCount };
+}
+
+/** Pulls remote Maker commits (such as follow-up commits after a build) via Maker's own `git sync`. */
+async function gitSync(host) {
+  const raw = await maker(host, ["git", "sync", "--target-dir", host.project], { report: true, timeoutMs: 5 * MINUTE });
+  const outcome = typeof raw?.outcome === "string" ? raw.outcome : undefined;
+  const conflictFiles = Array.isArray(raw?.conflictFiles) ? raw.conflictFiles.map(String) : [];
+  const pulled = Number(raw?.pulled ?? raw?.pulledCount ?? raw?.behindCount ?? 0) || 0;
+  if (!outcome && pulled === 0) {
+    throw new MakerFailed("Maker's `git sync` returned an unexpected response. Inspect local Git status and try again.", Array.isArray(raw?.lines) ? raw.lines : []);
+  }
+  const resolved = outcome ?? "updated";
+  const data = {
+    outcome: resolved,
+    ...(pulled > 0 ? { pulled } : {}),
+    ...(conflictFiles.length ? { conflictFiles } : {}),
+  };
+  if (resolved === "conflict") {
+    const files = conflictFiles.length ? `: ${conflictFiles.join(", ")}` : "";
+    return { text: `Sync stopped due to merge conflicts (merge aborted; local files unchanged)${files}. Resolve the conflicts, commit, then run omg taptap-maker sync again.`, data };
+  }
+  if (resolved === "blocked") {
+    return { text: "Sync is blocked and could not finish cleanly. Inspect local Git status before retrying.", data };
+  }
+  if (resolved === "updated" || pulled > 0) {
+    return { text: pulled > 0 ? `Synced with TapTap Maker (pulled ${pulled} remote ${pulled === 1 ? "commit" : "commits"}).` : "Synced with TapTap Maker.", data };
+  }
+  if (resolved === "up_to_date" || resolved === "already_up_to_date" || resolved === "noop") {
+    return { text: "Already up to date with TapTap Maker.", data };
+  }
+  return { text: `Sync ended with outcome "${resolved}". Inspect local Git status before retrying.`, data };
+}
+
 /** Calls one of Maker's tools in this project, with the project as its `target_dir` where it takes one. */
 async function callTool(host, name, given) {
   const tool = (await tools(host)).find((each) => each.name === name);
@@ -635,16 +702,74 @@ export default [
     },
   },
   {
+    name: "resources",
+    summary: "List Maker's MCP resources and guides (such as maker://ads-integration-guide)",
+    description: "omg taptap-maker resource <uri> reads one of the listed resources.",
+    risk: "read",
+    scope: "project",
+    input: { type: "object", properties: {} },
+    async run(_input, host) {
+      await needConnected(host);
+      const listed = await resources(host);
+      return {
+        text: listed.map((item) => `${item.uri}${item.description ? `: ${item.description.split("\n")[0]}` : item.name ? `: ${item.name}` : ""}`).join("\n") || "Maker listed no resources.",
+        data: { resources: listed },
+      };
+    },
+  },
+  {
+    name: "resource",
+    summary: "Read one of Maker's MCP resources (such as maker://ads-integration-guide)",
+    risk: "read",
+    scope: "project",
+    positional: ["uri"],
+    input: {
+      type: "object",
+      properties: { uri: { type: "string", minLength: 1, description: "The resource URI, as omg taptap-maker resources lists it" } },
+      required: ["uri"],
+    },
+    async run({ uri }, host) {
+      await needConnected(host);
+      return readResource(host, uri);
+    },
+  },
+  {
+    name: "sync",
+    summary: "Pull remote Maker commits into this project (such as follow-up commits added after a build)",
+    description: "Runs Maker's `git sync` to fetch and fast-forward or merge origin/main while keeping local uncommitted edits. Aborts cleanly and reports conflictFiles if remote changes conflict with local commits.",
+    risk: "write",
+    scope: "project",
+    input: { type: "object", properties: {} },
+    async run(_input, host) {
+      await needConnected(host);
+      return gitSync(host);
+    },
+  },
+  {
     name: "publish",
     summary: "Submit a Maker build, make a test link, or add testers: Maker's tools that put the game in front of people",
-    description: "maker_build_current_directory commits and pushes the project's main branch, then builds it on Maker and answers the build's page; generate_test_qrcode makes a test link; add_test_whitelist adds testers. Only when the person asks for it.",
+    description: "maker_build_current_directory commits and pushes the project's main branch, then builds it on Maker and answers the build's page (and checks whether Maker added a follow-up commit to pull with omg taptap-maker sync); generate_test_qrcode makes a test link; add_test_whitelist adds testers. Only when the person asks for it.",
     risk: "public",
     scope: "project",
     positional: ["name"],
     input: toolInput(PUBLIC_TOOLS),
     async run(input, host) {
       await needConnected(host);
-      return callTool(host, input.name, input.arguments);
+      const result = await callTool(host, input.name, input.arguments);
+      if (input.name === "maker_build_current_directory") {
+        const pending = await gitStatus(host).catch(() => undefined);
+        if (pending && (pending.status === "needs_pull" || pending.behindCount > 0)) {
+          const count = pending.behindCount;
+          const what = count > 0 ? `${count} remote ${count === 1 ? "commit" : "commits"}` : "remote changes";
+          const pronoun = count === 1 ? "it" : "them";
+          return {
+            ...result,
+            text: `${result.text}\nMaker added ${what} after the build. Run \`omg taptap-maker sync\` to pull ${pronoun} locally.`,
+            data: { ...result.data, syncPending: pending },
+          };
+        }
+      }
+      return result;
     },
   },
 ];

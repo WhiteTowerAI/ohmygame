@@ -396,9 +396,9 @@ function GridSkeleton({ count: cards }: { count: number }) {
     <div className="community-grid" aria-busy="true" aria-label={t("community.loading")}>
       {Array.from({ length: cards }, (_, index) => (
         <div className="community-card community-card-skeleton" key={index}>
-          <Skeleton height="auto" radius={10} />
-          <Skeleton width="62%" height={14} />
-          <Skeleton width="38%" />
+          <Skeleton height="auto" radius={12} />
+          <Skeleton width="62%" height={16} />
+          <Skeleton width="38%" height={16} />
         </div>
       ))}
     </div>
@@ -1296,10 +1296,10 @@ function Comments({ game, onCount }: { game: Game; onCount: (count: number) => v
         <div className="community-comment-list" aria-busy="true" aria-label={t("community.loadingComments")}>
           {[0, 1].map((index) => (
             <div className="community-comment" key={index}>
-              <Skeleton width={24} height={24} radius={12} />
+              <Skeleton width={28} height={28} radius={14} />
               <div className="community-comment-main">
-                <Skeleton width={140} height={12} />
-                <Skeleton width="70%" />
+                <Skeleton width={140} height={16} />
+                <Skeleton width="70%" height={18} />
               </div>
             </div>
           ))}

@@ -493,8 +493,9 @@ describe("updating", () => {
     process.env.OMG_GITHUB_API = origin;
     process.env.OMG_PLUGINS_DIR = path.join(home, "none");
     await start();
-    await client().run("plugin_add", { source: "maker/demo@v1" }, { yes: true });
-    // Without a name only what comes with Next is looked at, so GitHub isn't asked.
+    await client().run("plugin_add", { source: "https://github.com/maker/demo/releases/tag/v1" }, { yes: true });
+    expect(JSON.parse(readFileSync(path.join(home, "plugins.json"), "utf8")).plugins.demo).toMatchObject({ source: "maker/demo@v1", version: "0.1.0" });
+    // Without a name and before a release check has seen a newer version, GitHub isn't asked.
     expect((await client().run("plugin_update", {})).text).toBe("None of the installed plugins comes with OhMyGame; name one to update it from GitHub (omg plugin update <name>).");
     expect((await client().run("plugin_update", { name: "demo" })).text).toBe("demo 0.1.0 is the newest release of maker/demo.");
     writePlugin(source, { ...manifest, version: "0.3.0" });
@@ -505,6 +506,80 @@ describe("updating", () => {
     await client().run("plugin_add", { source }, { yes: true });
     expect((await client().run("plugin_update", { name: "demo" })).text).toBe(`demo came from ${source}: add that folder again to update it (omg plugin add ${JSON.stringify(source)}).`);
     await expect(client().run("plugin_update", { name: "nope" })).rejects.toMatchObject({ body: { code: "not_found" } });
+  });
+
+  test("GitHub plugins surface updates after refresh with ETag 304 caching and join update-all", async () => {
+    let tag = "v0.1.0";
+    let etag = '"rel-1"';
+    let tarballDownloads = 0;
+    let notModifiedCount = 0;
+    let failTarball = false;
+    const pack = (ver: string) => {
+      writePlugin(source, { ...manifest, version: ver });
+      execFileSync(TAR, ["-czf", path.join(home, "demo.tar.gz"), "-C", home, "source"]);
+    };
+    pack("0.1.0");
+    const gh = createServer((req, res) => {
+      if (req.url === "/repos/acme/demo/releases/latest") {
+        if (req.headers["if-none-match"] === etag) {
+          notModifiedCount++;
+          return void res.writeHead(304).end();
+        }
+        return void res
+          .writeHead(200, { "content-type": "application/json", etag })
+          .end(JSON.stringify({ tag_name: tag, tarball_url: `${ghOrigin}/tarball` }));
+      }
+      if (req.url === "/tarball") {
+        if (failTarball) return void res.writeHead(500).end("boom");
+        tarballDownloads++;
+        return void res.writeHead(200).end(readFileSync(path.join(home, "demo.tar.gz")));
+      }
+      res.writeHead(404).end();
+    });
+    await new Promise<void>((resolve) => gh.listen(0, "127.0.0.1", resolve));
+    const ghOrigin = `http://127.0.0.1:${(gh.address() as AddressInfo).port}`;
+    try {
+      process.env.OMG_GITHUB_API = ghOrigin;
+      process.env.OMG_PLUGINS_DIR = path.join(home, "none");
+      process.env.OMG_PLUGINS_URL = "off";
+      await start();
+
+      await client().run("plugin_add", { source: "https://github.com/acme/demo.git" }, { yes: true });
+      expect(tarballDownloads).toBe(1);
+      expect(JSON.parse(readFileSync(path.join(home, "plugins.json"), "utf8")).plugins.demo).toMatchObject({ source: "acme/demo", version: "0.1.0" });
+
+      // Publish v0.2.0 and refresh (even with plugins.url=off): plugin_list surfaces the update and caches ETag.
+      tag = "v0.2.0";
+      etag = '"rel-2"';
+      pack("0.2.0");
+      await client().run("plugin_market", { refresh: true });
+      const listed = await client().run("plugin_list", {});
+      expect(listed.data).toMatchObject({ plugins: [{ name: "demo", version: "0.1.0", update: "0.2.0" }] });
+      expect(listed.text).toContain("  0.2.0 is on GitHub (acme/demo): omg plugin update demo");
+
+      // A second refresh gets 304 Not Modified without losing the cached update.
+      await client().run("plugin_market", { refresh: true });
+      expect(notModifiedCount).toBe(1);
+      expect((await client().run("plugin_list", {})).data).toMatchObject({ plugins: [{ name: "demo", version: "0.1.0", update: "0.2.0" }] });
+
+      // A failing GitHub download during batch update-all is reported in notes rather than aborting other plugins.
+      failTarball = true;
+      expect((await client().run("plugin_update", {}, { yes: true })).text).toContain("demo:");
+      await expect(client().run("plugin_update", { name: "demo" }, { yes: true })).rejects.toThrow();
+      failTarball = false;
+
+      // Update-all updates GitHub plugins that have a cached newer release.
+      expect((await client().run("plugin_update", {}, { yes: true })).text).toContain("Updated demo 0.1.0 → 0.2.0");
+      expect(tarballDownloads).toBe(2);
+      expect((await client().run("plugin_list", {})).data).not.toMatchObject({ plugins: [{ update: expect.anything() }] });
+
+      // Checking for updates again gets 304 and skips downloading the tarball completely.
+      const before = tarballDownloads;
+      expect((await client().run("plugin_update", { name: "demo" })).text).toBe("demo 0.2.0 is the newest release of acme/demo.");
+      expect(tarballDownloads).toBe(before);
+    } finally {
+      gh.close();
+    }
   });
 });
 
@@ -1220,9 +1295,19 @@ describe("the plugin index", () => {
     index.fail.github = true;
     index.requests.length = 0;
     expect((await client().run("plugin_add", { source: "ada/tint" }, { yes: true })).text).toContain("Installed tint 0.1.0: 1 entry");
-    expect(index.requests).toEqual(["/plugins/v3/index.json", expect.stringMatching(/^\/plugins\/v3\/index\./), "/github/ada/tint/0.1.0.tar.gz", "/plugins/mirror/ada/tint/0.1.0.tar.gz"]);
+    // The preview already cached the index with matching digest, so install checks the pointer without re-downloading the index body.
+    expect(index.requests).toEqual(["/plugins/v3/index.json", "/github/ada/tint/0.1.0.tar.gz", "/plugins/mirror/ada/tint/0.1.0.tar.gz"]);
     expect((await client().run("tint_hello", {})).text).toBe("Hello from ada/tint 0.1.0");
     expect((await client().run("plugin_market", {})).data).toMatchObject({ plugins: [{ id: "ada/tint", installed: "0.1.0" }, { id: "bob/openai" }, { id: "ohmygame/sprites" }] });
+
+    // `plugins.refresh=0` keeps serving the cached index until `--refresh` is explicitly requested.
+    await client().run("config_set", { key: "plugins.refresh", value: "0" });
+    const cachedFile = path.join(home, "plugins-index.json");
+    writeFileSync(cachedFile, JSON.stringify({ ...JSON.parse(readFileSync(cachedFile, "utf8")), at: 0 }));
+    index.requests.length = 0;
+    await client().run("plugin_market", {});
+    expect(index.requests).toEqual([]);
+    await client().run("config_unset", { key: "plugins.refresh" });
 
     // A new release: the list says so from the index as last read, and the update downloads it as signed.
     index.release("0.2.0");
@@ -2282,17 +2367,17 @@ describe("the media plugins: fal, OpenAI, Gemini, Meshy, Tripo, Hyper3D, MiniMax
     await expect(client().run("gemini_image", { prompt: "a ship" })).rejects.toMatchObject({ body: { code: "auth_required", next: "omg plugin config gemini apiKey <value>" } });
     await expect(client().run("fal_image", { prompt: "a ship" })).rejects.toMatchObject({ body: { code: "auth_required", next: "omg plugin config fal apiKey <value>" } });
     await expect(client().run("openai_image", { prompt: "a ship" })).rejects.toMatchObject({ body: { code: "auth_required", next: "omg plugin config openai apiKey <value>" } });
-    for (const name of ["meshy", "tripo", "hyper3d"]) {
-      expect((await client().run("plugin_add", { source: path.resolve(`plugins/${name}`) }, { yes: true })).text).toContain(`Installed ${name} 0.1.1: 1 entry`);
+    for (const [name, version] of [["meshy", "0.1.2"], ["tripo", "0.1.1"], ["hyper3d", "0.1.1"]]) {
+      expect((await client().run("plugin_add", { source: path.resolve(`plugins/${name}`) }, { yes: true })).text).toContain(`Installed ${name} ${version}: 1 entry`);
       await expect(client().run(`${name}_model`, { prompt: "a crate" })).rejects.toMatchObject({ body: { code: "auth_required", next: `omg plugin config ${name} apiKey <value>` } });
     }
-    expect((await client().run("plugin_add", { source: path.resolve("plugins/minimax") }, { yes: true })).text).toContain("Installed minimax 0.1.1: 1 entry");
+    expect((await client().run("plugin_add", { source: path.resolve("plugins/minimax") }, { yes: true })).text).toContain("Installed minimax 0.1.2: 1 entry");
     // The China models ask for the China key.
     await expect(client().run("minimax_video", { prompt: "waves", model: "MiniMax-H3-cn" })).rejects.toMatchObject({ body: { code: "auth_required", next: "omg plugin config minimax chinaKey <value>" } });
-    expect((await client().run("plugin_add", { source: path.resolve("plugins/volcengine") }, { yes: true })).text).toContain("Installed volcengine 0.2.1: 5 entries");
+    expect((await client().run("plugin_add", { source: path.resolve("plugins/volcengine") }, { yes: true })).text).toContain("Installed volcengine 0.2.2: 5 entries");
     await expect(client().run("volcengine_speak", { text: "Hi" })).rejects.toMatchObject({ body: { code: "auth_required", next: "omg plugin config volcengine speechKey <value>" } });
     await expect(client().run("volcengine_video", { prompt: "waves", model: "dreamina-seedance-2-0-260128" })).rejects.toMatchObject({ body: { code: "auth_required", next: "omg plugin config volcengine byteplusKey <value>" } });
-    expect((await client().run("plugin_add", { source: path.resolve("plugins/openrouter") }, { yes: true })).text).toContain("Installed openrouter 0.1.1: 3 entries");
+    expect((await client().run("plugin_add", { source: path.resolve("plugins/openrouter") }, { yes: true })).text).toContain("Installed openrouter 0.1.2: 3 entries");
     await expect(client().run("openrouter_models", {})).rejects.toMatchObject({ body: { code: "auth_required", next: "omg plugin config openrouter apiKey <value>" } });
     expect((await client().run("plugin_add", { source: path.resolve("plugins/fish-audio") }, { yes: true })).text).toContain("Installed fish-audio 0.1.0: 2 entries");
     await expect(client().run("fish_audio_voices", {})).rejects.toMatchObject({ body: { code: "auth_required", next: "omg plugin config fish-audio apiKey <value>" } });
@@ -2386,35 +2471,48 @@ describe("the media plugins: fal, OpenAI, Gemini, Meshy, Tripo, Hyper3D, MiniMax
     expect(urls.at(-1)).toBe("PUT https://queue.fal.run/r/cancel");
   });
 
-  test("Meshy makes the shape, then paints it, from a prompt; pictures go as data URIs", async () => {
-    const tasks: Record<string, string[]> = { "https://api.meshy.ai/openapi/v2/text-to-3d/p1": ["IN_PROGRESS", "SUCCEEDED"], "https://api.meshy.ai/openapi/v2/text-to-3d/r1": ["SUCCEEDED"] };
+  test("Meshy makes and paints the model in one v2 task, from a prompt or pictures sent as data URIs", async () => {
+    const reads: Record<string, string[]> = { "https://api.meshy.ai/openapi/v2/tasks/t1": ["IN_PROGRESS", "SUCCEEDED"] };
     let dropped = false;
     const made = await sent("meshy", "model", { prompt: "a wooden crate", model: "meshy-6" }, (url, init) => {
-      if (url === "https://api.meshy.ai/openapi/v2/text-to-3d" && init.method === "POST") return json({ result: JSON.parse(String(init.body)).mode === "preview" ? "p1" : "r1" });
+      if (url === "https://api.meshy.ai/openapi/v2/text-to-3d" && init.method === "POST") return json({ id: "t1", status: "PENDING" });
       // One dropped status check doesn't lose the task.
-      if (url.endsWith("/p1") && !dropped) {
+      if (url.endsWith("/t1") && !dropped) {
         dropped = true;
         throw new TypeError("fetch failed");
       }
-      if (tasks[url]) return json({ status: tasks[url]!.shift(), progress: 50, model_urls: { glb: "https://assets.meshy.ai/1/model.glb" } });
+      if (reads[url]) return json({ id: "t1", status: reads[url]!.shift(), progress: 50, output: { model_urls: { glb: "https://assets.meshy.ai/1/model.glb" } } });
       return new Response(new Uint8Array([0x67, 0x6c, 0x54, 0x46]));
     });
     expect(made.failed).toBeUndefined();
-    expect(made.requests[0]).toEqual({ url: "https://api.meshy.ai/openapi/v2/text-to-3d", method: "POST", body: { mode: "preview", prompt: "a wooden crate", ai_model: "meshy-6", model_type: "standard", should_remesh: true, target_polycount: 30000, topology: "triangle" } });
-    expect(made.requests.find((request) => (request.body as { mode?: string } | undefined)?.mode === "refine")!.body).toEqual({ mode: "refine", preview_task_id: "p1", enable_pbr: false });
+    expect(made.requests[0]).toEqual({ url: "https://api.meshy.ai/openapi/v2/text-to-3d", method: "POST", body: { prompt: "a wooden crate", ai_model: "meshy-6", should_texture: true, texture_model: "meshy-7", enable_pbr: false, target_polycount: 30000, should_remesh: true, topology: "triangle" } });
+    expect(made.requests.filter((request) => request.method === "POST")).toHaveLength(1);
     expect(made.requests.at(-1)!.url).toBe("https://assets.meshy.ai/1/model.glb");
     expect(made.saved[0]).toMatch(/^meshy-6-\d+\.glb$/);
+    expect((made.result as { text: string }).text).toBe("Made it with Meshy 6:");
 
-    // Pictures: up to four for Meshy 6 and later, one for T2.5, which is low poly.
+    // Pictures: one goes to Image to 3D, two to four to Multi-Image to 3D; T2.5, which is low poly, takes one.
     const pictures = await sent("meshy", "model", { images: ["front.png", "back.png"], texture: false }, (url, init) =>
-      init.method === "POST" ? json({ result: "m1" }) : url.endsWith("/m1") ? json({ status: "FAILED", task_error: { message: "The picture has no object" } }) : json({}),
+      init.method === "POST" ? json({ id: "m1" }) : url.endsWith("/tasks/m1") ? json({ id: "m1", status: "FAILED", task_error: { message: "The picture has no object" } }) : json({}),
     );
-    expect(pictures.requests[0]).toMatchObject({ url: "https://api.meshy.ai/openapi/v1/multi-image-to-3d", body: { ai_model: "latest", should_texture: false, enable_pbr: false, image_urls: [expect.stringMatching(/^data:image\/png;base64,/), expect.any(String)] } });
+    expect(pictures.requests[0]).toEqual({ url: "https://api.meshy.ai/openapi/v2/multi-image-to-3d", method: "POST", body: { image_urls: [expect.stringMatching(/^data:image\/png;base64,/), expect.any(String)], ai_model: "latest", should_texture: false, target_polycount: 30000, should_remesh: true, topology: "triangle" } });
     expect(pictures.failed).toBe("Meshy: The picture has no object");
-    expect((await sent("meshy", "model", { images: ["a.png", "b.png"], model: "meshy-t2.5" }, () => json({}))).failed).toBe("Meshy T2.5 (low poly) takes one picture");
-    expect((await sent("meshy", "model", { prompt: "a crate", model: "meshy-t2.5", faces: 50_000 }, () => json({}))).failed).toBe("Meshy T2.5 (low poly) makes 100 to 30,000 faces");
-    expect((await sent("meshy", "model", { images: ["a.webp"] }, () => json({}))).failed).toBe("Meshy takes PNG or JPEG pictures, not a.webp");
+    const lowPoly = await sent("meshy", "model", { images: ["front.jpg"], model: "meshy-t2.5" }, (_url, init) => (init.method === "POST" ? json({ id: "s1" }) : json({ id: "s1", status: "SUCCEEDED", output: { model_urls: {} } })));
+    expect(lowPoly.requests[0]).toEqual({ url: "https://api.meshy.ai/openapi/v2/image-to-3d", method: "POST", body: { image_url: expect.stringMatching(/^data:image\/jpeg;base64,/), ai_model: "meshy-t2.5", should_texture: true, texture_model: "meshy-7", enable_pbr: false, target_polycount: 15000 } });
+    expect(lowPoly.failed).toBe("Meshy finished without a GLB");
+
+    // What a model can't do fails before a paid request.
+    const refused = async (input: Record<string, unknown>) => {
+      const result = await sent("meshy", "model", input, () => json({}));
+      expect(result.requests).toEqual([]);
+      return result.failed;
+    };
+    expect(await refused({ images: ["a.png", "b.png"], model: "meshy-t2.5" })).toBe("Meshy T2.5 (low poly) takes one picture");
+    expect(await refused({ prompt: "a crate", model: "meshy-t2.5", faces: 50_000 })).toBe("Meshy T2.5 (low poly) makes 100 to 30,000 faces");
+    expect(await refused({ images: ["a.webp"] })).toBe("Meshy takes PNG or JPEG pictures, not a.webp");
+    expect(await refused({ prompt: "a crate", model: "meshy-7" })).toBe("Meshy has no model meshy-7; it has latest, meshy-7.5, meshy-7.1, meshy-6, meshy-6-lite, meshy-t2.5");
     expect((await sent("meshy", "model", { prompt: "a crate" }, () => new Response("{}", { status: 401 }))).failed).toContain("Meshy turned the API key down");
+    expect((await sent("meshy", "model", { prompt: "a crate" }, () => new Response(JSON.stringify({ code: "moderation_blocked_nsfw", message: "The prompt was blocked by content moderation" }), { status: 403 }))).failed).toBe("Meshy: The prompt was blocked by content moderation");
   });
 
   test("Tripo uploads the pictures, makes the model from their tokens and downloads it", async () => {
@@ -2511,11 +2609,29 @@ describe("the media plugins: fal, OpenAI, Gemini, Meshy, Tripo, Hyper3D, MiniMax
     expect((china.requests[0]!.body as { content: { role?: string }[] }).content.map((part) => part.role)).toEqual([undefined, "reference_image", "reference_image", "reference_image"]);
     expect(china.failed).toBe("MiniMax China: Sensitive content");
 
+    // Reference videos and audio clips switch images to reference_image and allow explicit aspect ratios.
+    const multi = await sent("minimax", "video", { prompt: "sync to beat", images: ["a.png"], videos: ["ref.mp4"], audios: ["bgm.mp3"], aspectRatio: "16:9" }, (url) =>
+      url.endsWith("/video_generation") ? json({ task_id: "v3" }) : json({ task: { status: "failed", error: { message: "stop" } } }),
+    );
+    expect(multi.requests[0]!.body).toMatchObject({
+      ratio: "16:9",
+      content: [
+        { type: "text", text: "sync to beat" },
+        { type: "image_url", image_url: { url: expect.stringMatching(/^data:image\/png;base64,/) }, role: "reference_image" },
+        { type: "video_url", video_url: { url: expect.stringMatching(/^data:video\/mp4;base64,/) }, role: "reference_video" },
+        { type: "audio_url", audio_url: { url: expect.stringMatching(/^data:audio\/mpeg;base64,/) }, role: "reference_audio" },
+      ],
+    });
+
     const refused = (input: Record<string, unknown>) => sent("minimax", "video", { prompt: "waves", ...input }, () => json({})).then((result) => result.failed);
     expect(await refused({ images: ["a.png", "b.png", "c.png"] })).toBe("As frames, MiniMax takes a first and a last picture; use imagesAs reference for more");
     expect(await refused({ images: ["a.png"], aspectRatio: "16:9" })).toBe('With frames, MiniMax takes the frames\' shape ("adaptive"), not 16:9');
     expect(await refused({ model: "MiniMax-H3-Max", resolution: "2K" })).toBe("MiniMax H3 Max makes 480p or 768p");
     expect(await refused({ model: "MiniMax-H3-Max", seconds: 4 })).toBe("MiniMax H3 Max makes 5 to 15 seconds");
+    expect(await refused({ audios: ["bgm.mp3"] })).toBe("MiniMax H3 requires at least one reference image or video when using reference audio");
+    expect(await refused({ videos: ["1.mp4", "2.mp4", "3.mp4", "4.mp4"] })).toBe("MiniMax H3 takes up to 3 reference videos");
+    expect(await refused({ images: ["a.png"], audios: ["1.mp3", "2.mp3", "3.mp3", "4.mp3"] })).toBe("MiniMax H3 takes up to 3 reference audio clips");
+    expect(await refused({ images: Array.from({ length: 9 }, (_, i) => `${i}.png`), videos: ["1.mp4", "2.mp4", "3.mp4"], audios: ["1.mp3"] })).toBe("MiniMax H3 takes up to 12 reference files in total");
     expect((await sent("minimax", "video", { prompt: "waves" }, () => new Response("{}", { status: 401 }))).failed).toContain("omg plugin config minimax apiKey <value>");
   });
 
@@ -2546,11 +2662,33 @@ describe("the media plugins: fal, OpenAI, Gemini, Meshy, Tripo, Hyper3D, MiniMax
     });
     expect(video.saved[0]).toMatch(/^seedance-\d+\.mp4$/);
 
+    // Seedance 2.5 accepts reference videos/audios (including audio-only) and auto-switches images to reference_image.
+    const multi = await sent("volcengine", "video", { prompt: "dance", images: ["a.png"], videos: ["ref.mp4"], audios: ["bgm.mp3"], aspectRatio: "16:9" }, (url) =>
+      url.endsWith("/tasks") ? json({ id: "t2" }) : json({ status: "expired" }),
+    );
+    expect(multi.requests[0]!.body).toMatchObject({
+      ratio: "16:9",
+      content: [
+        { type: "text", text: "dance" },
+        { type: "image_url", image_url: { url: expect.stringMatching(/^data:image\/png;base64,/) }, role: "reference_image" },
+        { type: "video_url", video_url: { url: expect.stringMatching(/^data:video\/mp4;base64,/) }, role: "reference_video" },
+        { type: "audio_url", audio_url: { url: expect.stringMatching(/^data:audio\/mpeg;base64,/) }, role: "reference_audio" },
+      ],
+    });
+    const audioOnly = await sent("volcengine", "video", { prompt: "beat", audios: ["bgm.wav"] }, (url) => (url.endsWith("/tasks") ? json({ id: "t3" }) : json({ status: "expired" })));
+    expect((audioOnly.requests[0]!.body as { content: { role?: string }[] }).content).toEqual([
+      { type: "text", text: "beat" },
+      { type: "audio_url", audio_url: { url: expect.stringMatching(/^data:audio\/wav;base64,/) }, role: "reference_audio" },
+    ]);
+
     const refused = (input: Record<string, unknown>) => sent("volcengine", "video", { prompt: "waves", ...input }, () => json({})).then((result) => result.failed);
     expect(await refused({ images: ["a.png"], aspectRatio: "16:9" })).toBe('With frames, Doubao Seedance 2.5 takes the frames\' shape ("adaptive"), not 16:9');
     expect(await refused({ resolution: "4K" })).toBe("Doubao Seedance 2.5 makes 480p, 720p, 1080p");
     expect(await refused({ model: "doubao-seedance-2-0-260128", seconds: 20 })).toBe("Doubao Seedance 2.0 makes 4 to 15 seconds");
     expect(await refused({ model: "doubao-seedance-2-0-260128", imagesAs: "reference", images: Array.from({ length: 10 }, (_, index) => `${index}.png`) })).toBe("Doubao Seedance 2.0 takes up to 9 reference pictures");
+    expect(await refused({ model: "doubao-seedance-2-0-260128", audios: ["bgm.mp3"] })).toBe("Doubao Seedance 2.0 requires at least one reference image or video when using reference audio");
+    expect(await refused({ model: "doubao-seedance-2-0-260128", videos: ["1.mp4", "2.mp4", "3.mp4", "4.mp4"] })).toBe("Doubao Seedance 2.0 takes up to 3 reference videos");
+    expect(await refused({ model: "doubao-seedance-2-0-260128", images: ["a.png"], audios: ["1.mp3", "2.mp3", "3.mp3", "4.mp3"] })).toBe("Doubao Seedance 2.0 takes up to 3 reference audio clips");
     expect((await sent("volcengine", "video", { prompt: "waves" }, (url) => (url.endsWith("/tasks") ? json({ id: "t" }) : json({ status: "expired" })))).failed).toBe("Volcengine Ark: the video expired");
     expect((await sent("volcengine", "image", { prompt: "a castle" }, () => new Response("{}", { status: 401 }))).failed).toContain("omg plugin config volcengine apiKey <value>");
   });
@@ -2610,6 +2748,17 @@ describe("the media plugins: fal, OpenAI, Gemini, Meshy, Tripo, Hyper3D, MiniMax
       body: { model: "openai/gpt-image-2.5-flare", prompt: "a castle", aspect_ratio: "16:9", input_references: [{ type: "image_url", image_url: { url: expect.stringMatching(/^data:image\/png;base64,/) } }] },
     });
     expect(picture.saved[0]).toMatch(/^gpt-image-2\.5-flare-\d+\.png$/);
+    // An image returned as an external CDN URL is downloaded without sending OpenRouter's API key header.
+    let downloadAuth: string | null = "unset";
+    const externalUrl = await sent("openrouter", "image", { prompt: "a castle" }, (url, init) => {
+      if (url.startsWith("https://cdn.example/")) {
+        downloadAuth = new Headers(init.headers).get("authorization");
+        return new Response(new Uint8Array([0x89, 0x50, 0x4e, 0x47]));
+      }
+      return json({ data: [{ url: "https://cdn.example/castle.png", media_type: "image/png" }] });
+    });
+    expect(externalUrl.failed).toBeUndefined();
+    expect(downloadAuth).toBeNull();
     const named = await sent("openrouter", "image", { prompt: "a castle", other: "black-forest-labs/flux.2-pro" }, () => new Response(JSON.stringify({ error: { message: "Model is down" } }), { status: 503 }));
     expect((named.requests[0]!.body as { model: string }).model).toBe("black-forest-labs/flux.2-pro");
     expect(named.failed).toBe("OpenRouter: Model is down");
@@ -2631,6 +2780,37 @@ describe("the media plugins: fal, OpenAI, Gemini, Meshy, Tripo, Hyper3D, MiniMax
 
     const frames = await sent("openrouter", "video", { prompt: "waves", images: ["a.png"] }, (url) => (url.endsWith("/models") ? json(catalog) : json({})));
     expect(frames.requests[1]!.body).toMatchObject({ model: "bytedance/seedance-2.0-mini", duration: 5, resolution: "480p", frame_images: [expect.objectContaining({ frame_type: "first_frame" })] });
+    // Video and audio references go in input_references when the catalog says the model accepts them.
+    const modalCatalog = {
+      data: [
+        { id: "bytedance/seedance-2.5", name: "Seedance 2.5", description: "Multimodal reference video", supported_durations: [5], supported_resolutions: ["720p"], supported_aspect_ratios: ["16:9"], architecture: { input_modalities: ["text", "image", "video", "audio"] } },
+        { id: "acme/omni-video-1", name: "Omni Video 1", description: "Multimodal", supported_durations: [5], supported_resolutions: ["720p"], supported_aspect_ratios: ["16:9"], architecture: { input_modalities: ["text", "video", "audio"] } },
+        { id: "google/veo-3.1", name: "Veo 3.1", description: "Text and image-to-video", supported_durations: [4], supported_resolutions: ["720p"], supported_aspect_ratios: ["16:9"], architecture: { input_modalities: ["text", "image"] } },
+      ],
+    };
+    const multi = await sent("openrouter", "video", { prompt: "sync", model: "bytedance/seedance-2.5", images: ["a.png"], videos: ["ref.mp4"], audios: ["bgm.mp3"] }, (url) => (url.endsWith("/models") ? json(modalCatalog) : json({})));
+    expect(multi.requests[1]!.body).toMatchObject({
+      model: "bytedance/seedance-2.5",
+      input_references: [
+        { type: "image_url", image_url: { url: expect.stringMatching(/^data:image\/png;base64,/) } },
+        { type: "video_url", video_url: { url: expect.stringMatching(/^data:video\/mp4;base64,/) } },
+        { type: "audio_url", audio_url: { url: expect.stringMatching(/^data:audio\/mpeg;base64,/) } },
+      ],
+    });
+    // Dynamic video models via `other` also accept video/audio references when the catalog reports them.
+    const dynamic = await sent("openrouter", "video", { prompt: "sync", other: "acme/omni-video-1", videos: ["ref.mp4"], audios: ["bgm.mp3"] }, (url) => (url.endsWith("/models") ? json(modalCatalog) : json({})));
+    expect(dynamic.requests[1]!.body).toMatchObject({
+      model: "acme/omni-video-1",
+      input_references: [
+        { type: "video_url", video_url: { url: expect.stringMatching(/^data:video\/mp4;base64,/) } },
+        { type: "audio_url", audio_url: { url: expect.stringMatching(/^data:audio\/mpeg;base64,/) } },
+      ],
+    });
+    expect((await sent("openrouter", "video", { prompt: "sync", model: "google/veo-3.1", videos: ["ref.mp4"] }, () => json(modalCatalog))).failed).toBe("Veo 3.1 takes no reference videos");
+    expect((await sent("openrouter", "video", { prompt: "sync", model: "google/veo-3.1", audios: ["bgm.mp3"] }, () => json(modalCatalog))).failed).toBe("Veo 3.1 takes no reference audio");
+    // Image-to-video entries without explicit input_modalities must not falsely claim video/audio support.
+    expect((await sent("openrouter", "video", { prompt: "sync", model: "google/veo-3.1", videos: ["ref.mp4"] }, () => json(catalog))).failed).toBe("Veo 3.1 takes no reference videos");
+
     const refused = (input: Record<string, unknown>) => sent("openrouter", "video", { prompt: "waves", ...input }, () => json(catalog)).then((result) => result.failed);
     expect(await refused({ seconds: 6 })).toBe("Seedance 2.0 Mini makes 5, 10 seconds");
     expect(await refused({ images: ["a.png"], imagesAs: "reference" })).toBe("Seedance 2.0 Mini takes pictures only as frames");

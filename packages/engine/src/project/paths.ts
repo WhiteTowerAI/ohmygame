@@ -4,7 +4,7 @@ import { lstat, mkdir, readFile, realpath, stat, writeFile } from "node:fs/promi
 import path from "node:path";
 import { PROJECT_SYMBOLS, PROJECT_TONES } from "@omg/protocol";
 import { EngineError } from "../core/errors.ts";
-import { isInsidePath, isWithinPath } from "../core/relative.ts";
+import { isInsidePath, isWithinPath, nameProblem } from "../core/relative.ts";
 import { keyedLock, parseJson, writeStoredAsync } from "../core/stored.ts";
 import { PLUGIN_NAME } from "../plugins/manifest.ts";
 
@@ -215,10 +215,24 @@ export async function resolveProjectInput(root: string, cwd: string, file: strin
   return { full, real, base };
 }
 
+/**
+ * Refuses any segment in `target` (relative to `root`) that Windows or other computers can't hold:
+ * device names (CON, AUX, NUL, …), trailing dots or spaces, `<>:"|?*`, or control characters.
+ */
+export function assertProjectPathNames(root: string, target: string): void {
+  const relative = path.relative(root, target);
+  if (!relative || relative.startsWith("..") || path.isAbsolute(relative)) return;
+  for (const part of relative.split(path.sep)) {
+    const problem = nameProblem(part);
+    if (problem) throw new EngineError("invalid_input", `${part} can't be a name; ${problem}.`);
+  }
+}
+
 /** Verifies an output path `target` (resolved against a canonical base) stays inside `root` (even through symlinks) and won't overwrite a symlink or directory. */
 export async function assertProjectOutput(root: string, target: string, label: string): Promise<void> {
   const rootReal = await realpath(root).catch(() => path.resolve(root));
   if (!isInsidePath(rootReal, target)) throw new EngineError("invalid_input", `${label} must be inside the project (${rootReal}).`);
+  assertProjectPathNames(rootReal, target);
   let folder = path.dirname(target);
   while (!existsSync(folder)) {
     const parent = path.dirname(folder);
@@ -237,6 +251,7 @@ export async function assertProjectOutput(root: string, target: string, label: s
 /** Writes `relative` under `root`, refusing a path that a link leads out of it. */
 export async function writeInside(root: string, relative: string, body: Uint8Array): Promise<string> {
   const target = path.join(root, relative);
+  assertProjectPathNames(root, target);
   // Check the deepest folder that exists before making any.
   let existing = path.dirname(target);
   while (!existsSync(existing)) {

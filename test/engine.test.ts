@@ -1,5 +1,5 @@
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
-import { createServer } from "node:http";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { createServer, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
 import os from "node:os";
 import path from "node:path";
@@ -22,6 +22,7 @@ import { editedSince } from "../packages/engine/src/core/watch.ts";
 import { unzip } from "../packages/engine/src/core/zip.ts";
 import { findProgram, versionedSubdirs } from "../packages/engine/src/chat/driver.ts";
 import { Config } from "../packages/engine/src/core/config.ts";
+import { cliStatus, isTransientMacApp } from "../packages/engine/src/mcp/clients.ts";
 import { McpOAuth, probeMcpServer } from "../packages/engine/src/mcp/probe.ts";
 import { WebSearch } from "../packages/engine/src/search/module.ts";
 import { fakeProxy } from "./fakes.ts";
@@ -216,6 +217,72 @@ describe("events", () => {
     const again = new EngineClient({ url: engine.url, token: engine.token });
     for await (const _ of again.events({ stallMs: 100, onOpen: (info) => opened.push(info) }));
     expect(opened[1]!.boot).not.toBe(opened[0]!.boot);
+  });
+
+  test("aborts the underlying fetch on stall, early break, and pre-aborted signals so connections close cleanly", async () => {
+    const responses = new Set<ServerResponse>();
+    const srv = createServer((_req, res) => {
+      responses.add(res);
+      res.on("close", () => responses.delete(res));
+      res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-store" });
+      res.write(`id: 1\nevent: engine.ready\ndata: ${JSON.stringify({ id: 1, type: "engine.ready", at: "2026-01-01T00:00:00Z", data: {} })}\n\n`);
+    });
+    await new Promise<void>((resolve) => srv.listen(0, "127.0.0.1", resolve));
+    const url = `http://127.0.0.1:${(srv.address() as AddressInfo).port}`;
+    const signals: (AbortSignal | null | undefined)[] = [];
+    const trackedFetch: typeof fetch = (input, init) => {
+      signals.push(init?.signal);
+      return fetch(input, init);
+    };
+    const client = new EngineClient({ url, token: "test", fetch: trackedFetch });
+    try {
+      // Stall timeout aborts fetch (required so WebKit closes the HTTP/1.1 socket) and releases the server stream.
+      for await (const _ of client.events({ stallMs: 120 }));
+      expect(signals).toHaveLength(1);
+      expect(signals[0]?.aborted).toBe(true);
+      await expect.poll(() => responses.size, { timeout: 2_000 }).toBe(0);
+
+      // Breaking out of the async iterator early also aborts fetch and closes the server connection.
+      for await (const _ of client.events()) break;
+      expect(signals).toHaveLength(2);
+      expect(signals[1]?.aborted).toBe(true);
+      await expect.poll(() => responses.size, { timeout: 2_000 }).toBe(0);
+
+      // A pre-aborted caller signal returns cleanly without opening a request.
+      const already = new AbortController();
+      already.abort();
+      const seen: EngineEvent[] = [];
+      for await (const event of client.events({ signal: already.signal })) seen.push(event);
+      expect(seen).toEqual([]);
+      expect(signals).toHaveLength(2);
+
+      // Multi-byte UTF-8 split across chunks decodes cleanly via TextDecoder without pipeThrough.
+      const utf8 = new TextEncoder().encode(`data: ${JSON.stringify({ id: 1, type: "engine.ready", at: "2026-01-01T00:00:00Z", data: { note: "你好🎮" } })}\n\n`);
+      const splitAt = utf8.indexOf(0xe4) + 1;
+      const chunkedClient = new EngineClient({
+        url: "http://127.0.0.1:1",
+        fetch: async (_input, init) => {
+          signals.push(init?.signal);
+          return new Response(
+            new ReadableStream<Uint8Array>({
+              start(controller) {
+                controller.enqueue(utf8.subarray(0, splitAt));
+                controller.enqueue(utf8.subarray(splitAt));
+                controller.close();
+              },
+            }),
+            { status: 200, headers: { "content-type": "text/event-stream" } },
+          );
+        },
+      });
+      const decoded: EngineEvent[] = [];
+      for await (const event of chunkedClient.events()) decoded.push(event);
+      expect(decoded).toEqual([{ id: 1, type: "engine.ready", at: "2026-01-01T00:00:00Z", data: { note: "你好🎮" } }]);
+      expect(signals[2]?.aborted).toBe(true);
+    } finally {
+      for (const res of responses) res.destroy();
+      srv.close();
+    }
   });
 });
 
@@ -1135,5 +1202,66 @@ rl.on("line", (line) => {
     expect(goneResult.data).toEqual({ root: goneRoot, trashed: false });
     expect(goneResult.text).toContain("already gone");
     expect(trashed).toEqual([trashRoot]);
+  });
+
+  test("cliStatus detects PATH presence, shadowing, and macOS transient mounts", async () => {
+    const temp = realpathSync(mkdtempSync(path.join(os.tmpdir(), "omg-cli-status-")));
+    try {
+      const ext = process.platform === "win32" ? ".cmd" : "";
+      const ownDir = path.join(temp, "own");
+      const otherDir = path.join(temp, "other");
+      const emptyDir = path.join(temp, "empty");
+      mkdirSync(ownDir, { recursive: true });
+      mkdirSync(otherDir, { recursive: true });
+      mkdirSync(emptyDir, { recursive: true });
+      const ownCli = path.join(ownDir, `omg${ext}`);
+      const otherCli = path.join(otherDir, `omg${ext}`);
+      writeFileSync(ownCli, process.platform === "win32" ? "@echo off\r\n" : "#!/bin/sh\n", { mode: 0o755 });
+      writeFileSync(otherCli, process.platform === "win32" ? "@echo off\r\n" : "#!/bin/sh\n", { mode: 0o755 });
+
+      const missing = await cliStatus({ env: { OMG_CLI: ownCli, PATH: emptyDir } });
+      expect(missing).toEqual({ command: ownCli, onPath: false });
+
+      const ready = await cliStatus({ env: { OMG_CLI: ownCli, PATH: ownDir } });
+      expect(ready).toEqual({ command: ownCli, onPath: true, found: ownCli });
+
+      const shadowed = await cliStatus({ env: { OMG_CLI: ownCli, PATH: `${otherDir}${path.delimiter}${ownDir}` } });
+      expect(shadowed).toEqual({ command: ownCli, onPath: false, found: otherCli, shadowed: true });
+
+      if (process.platform !== "win32") {
+        const volumes = path.join(temp, "Volumes");
+        const dmg = path.join(volumes, "OhMyGame");
+        const dmgCli = path.join(dmg, "OhMyGame.app/Contents/MacOS/omg");
+        mkdirSync(path.dirname(dmgCli), { recursive: true });
+        writeFileSync(dmgCli, "#!/bin/sh\n", { mode: 0o755 });
+        symlinkSync("/Applications", path.join(dmg, "Applications"));
+
+        const ssdCli = path.join(volumes, "MySSD/OhMyGame.app/Contents/MacOS/omg");
+        mkdirSync(path.dirname(ssdCli), { recursive: true });
+        writeFileSync(ssdCli, "#!/bin/sh\n", { mode: 0o755 });
+
+        const linkedDir = path.join(temp, "usr-local-bin");
+        mkdirSync(linkedDir, { recursive: true });
+        symlinkSync(ssdCli, path.join(linkedDir, "omg"));
+
+        expect(isTransientMacApp(dmgCli, volumes)).toBe(true);
+        expect(isTransientMacApp(ssdCli, volumes)).toBe(false);
+        expect(isTransientMacApp("/private/var/folders/x/AppTranslocation/id/d/OhMyGame.app/Contents/MacOS/omg", volumes)).toBe(true);
+
+        const macTransient = await cliStatus({ env: { OMG_CLI: dmgCli, PATH: emptyDir }, platform: "darwin", volumesRoot: volumes });
+        expect(macTransient).toEqual({ command: dmgCli, onPath: false, macApp: true, transient: true });
+
+        const macLinked = await cliStatus({ env: { OMG_CLI: ssdCli, PATH: linkedDir }, platform: "darwin", volumesRoot: volumes });
+        expect(macLinked).toEqual({ command: ssdCli, onPath: true, found: path.join(linkedDir, "omg"), macApp: true });
+
+        const movedCli = path.join(temp, "Applications/OhMyGame.app/Contents/MacOS/omg");
+        mkdirSync(path.dirname(movedCli), { recursive: true });
+        writeFileSync(movedCli, "#!/bin/sh\n", { mode: 0o755 });
+        const macStale = await cliStatus({ env: { OMG_CLI: movedCli, PATH: linkedDir }, platform: "darwin", volumesRoot: volumes });
+        expect(macStale).toEqual({ command: movedCli, onPath: false, found: path.join(linkedDir, "omg"), shadowed: true, stale: true, macApp: true });
+      }
+    } finally {
+      rmSync(temp, { recursive: true, force: true });
+    }
   });
 });

@@ -5,11 +5,11 @@
 import type { ChatItemEvent, ChatStatusEvent } from "@omg/protocol";
 import { useSyncExternalStore } from "react";
 import { navigate } from "./app.tsx";
-import { inShell, shellInvoke } from "./appearance.ts";
+import { inShell, macWindow, shellInvoke } from "./appearance.ts";
 import { isHistoricalEvent, onEvents, onResync } from "./engine.ts";
 import { t } from "./i18n.ts";
 import { pathName } from "./paths.ts";
-import { runNotifications, runSound } from "./preferences.ts";
+import { IS_MAC, runNotifications, runSound } from "./preferences.ts";
 import { ensureProjects, projectLabelForRoot, projectPath } from "./shell.tsx";
 
 export interface ProjectAlerts {
@@ -48,12 +48,50 @@ export function useProjectAlerts(): ProjectAlerts {
   );
 }
 
+export type NativeNotificationPermission = NotificationPermission | "unsupported";
+
+/** True in the macOS desktop shell, where WKWebView cannot authorize Web Notifications and the shell bridges UNUserNotificationCenter. */
+export const usesNativeNotifications = (): boolean => inShell() && (macWindow() || IS_MAC);
+
 /** Whether this browser/WebView can show Web Notifications (not plain HTTP on LAN, and not macOS WKWebView). */
-export const notificationsAvailable = () => "Notification" in window && isSecureContext;
+export const notificationsAvailable = (): boolean => !usesNativeNotifications() && "Notification" in window && isSecureContext;
+
+function parseNativePermission(value: unknown): NativeNotificationPermission {
+  return value === "granted" || value === "denied" || value === "default" ? value : "unsupported";
+}
+
+let nativePermissionRequest: Promise<NativeNotificationPermission> | undefined;
+
+/** Queries the macOS desktop shell's native notification permission without prompting. */
+export async function queryNativeNotificationPermission(): Promise<NativeNotificationPermission> {
+  if (!usesNativeNotifications()) return "unsupported";
+  try {
+    return parseNativePermission(await shellInvoke("notification_permission"));
+  } catch {
+    return "unsupported";
+  }
+}
+
+/** Prompts macOS for native notification permission when not yet decided (deduplicated across concurrent callers). */
+export async function requestNativeNotificationPermission(): Promise<NativeNotificationPermission> {
+  if (!usesNativeNotifications()) return "unsupported";
+  nativePermissionRequest ??= shellInvoke("notification_permission", { prompt: true })
+    .then(parseNativePermission)
+    .catch(() => "unsupported" as const)
+    .finally(() => {
+      nativePermissionRequest = undefined;
+    });
+  return nativePermissionRequest;
+}
+
+/** Opens macOS System Settings › Notifications so the user can re-enable blocked app notifications. */
+export function openNativeNotificationSettings(): Promise<unknown> {
+  return shellInvoke("open_notification_settings").catch(() => {});
+}
 
 let permissionRequest: Promise<NotificationPermission> | undefined;
 
-/** In the desktop shell, silently obtains notification permission for this loopback port when notifications are enabled. */
+/** In the Windows desktop shell, silently obtains Web Notification permission for this loopback port when notifications are enabled. */
 export async function ensureShellNotifications(): Promise<NotificationPermission> {
   if (!notificationsAvailable()) return "denied";
   if (inShell() && runNotifications() && Notification.permission === "default") {
@@ -190,29 +228,55 @@ export function watchRuns(): () => void {
     }
     if (kind !== "question") unread.set(chat, { where, project });
     sync();
+    if (usesNativeNotifications()) {
+      const wantNotify = runNotifications();
+      if ((!wantNotify && !runSound()) || !claim(event.id)) return;
+      if (runSound()) chime();
+      if (!wantNotify) return;
+      void (async () => {
+        let perm = await queryNativeNotificationPermission();
+        if (perm === "default") perm = await requestNativeNotificationPermission();
+        if (perm === "denied") return;
+        void shellInvoke("request_attention").catch(() => {});
+        if (perm !== "granted") return;
+        await ensureProjects().catch(() => {});
+        const title = projectLabelForRoot(project);
+        const body = t(`runAlerts.${kind}`);
+        await shellInvoke("notify_run", { title, body, route: where, tag: chat }).catch(() => {});
+      })();
+      return;
+    }
     const canWebNotify = notificationsAvailable() && (Notification.permission === "granted" || (inShell() && Notification.permission === "default"));
-    const notify = runNotifications() && canWebNotify;
+    const notify = runNotifications() && (inShell() || canWebNotify);
     const attention = inShell() && runNotifications();
     if ((!notify && !attention && !runSound()) || !claim(event.id)) return;
     if (runSound()) chime();
     if (attention) void shellInvoke("request_attention").catch(() => {});
     if (!notify) return;
-    const showNote = () => {
-      void ensureProjects()
-        .catch(() => {})
-        .finally(() => {
-          const body = t(`runAlerts.${kind}`);
-          const note = new Notification(projectLabelForRoot(project), { body, tag: chat });
+    void ensureProjects()
+      .catch(() => {})
+      .then(async () => {
+        const title = projectLabelForRoot(project);
+        const body = t(`runAlerts.${kind}`);
+        if (inShell()) {
+          // On desktop shells, send a native OS notification attributed to OhMyGame instead of localhost:<port>.
+          const handled = (await shellInvoke("notify_run", { title, body, route: where, tag: chat }).catch(() => false)) === true;
+          if (handled) return;
+        }
+        if (!canWebNotify) return;
+        const showWeb = () => {
+          const note = new Notification(title, { body, tag: chat });
           note.onclick = () => {
             if (inShell()) void shellInvoke("focus_window").catch(() => {});
             window.focus();
             if (location.pathname !== where) navigate(where);
             note.close();
           };
-        });
-    };
-    if (Notification.permission === "granted") showNote();
-    else void ensureShellNotifications().then((perm) => perm === "granted" && showNote());
+        };
+        if (Notification.permission === "granted") showWeb();
+        else void ensureShellNotifications().then((perm) => perm === "granted" && showWeb());
+      })
+      .catch(() => {});
   });
 
   return () => {

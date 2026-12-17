@@ -887,10 +887,10 @@ describe("with the engine", () => {
     expect(omg("plugin", "remove", "opencode", "--yes").code).not.toBe(0);
     // The name wins over a folder of that name where the command runs.
     mkdirSync(path.join(home, "openrouter"));
-    expect(omg("plugin", "add", "openrouter")).toMatchObject({ code: 7, stdout: expect.stringContaining("Install openrouter 0.1.1, which comes with OhMyGame: ") });
-    expect(omg("plugin", "add", "openrouter", "--yes")).toMatchObject({ code: 0, stdout: expect.stringContaining("Installed openrouter 0.1.1") });
+    expect(omg("plugin", "add", "openrouter")).toMatchObject({ code: 7, stdout: expect.stringContaining("Install openrouter 0.1.2, which comes with OhMyGame: ") });
+    expect(omg("plugin", "add", "openrouter", "--yes")).toMatchObject({ code: 0, stdout: expect.stringContaining("Installed openrouter 0.1.2") });
     // Up to date: it says so without asking for --yes.
-    expect(omg("plugin", "update")).toMatchObject({ code: 0, stdout: "openrouter 0.1.1 is the newest that comes with this OhMyGame." });
+    expect(omg("plugin", "update")).toMatchObject({ code: 0, stdout: "openrouter 0.1.2 is the newest that comes with this OhMyGame." });
     const after = (JSON.parse(omg("plugin", "list", "--all", "--json").stdout) as { result: { data: { plugins: Row[] } } }).result.data.plugins;
     // Installed, what it makes comes from the entries it loaded.
     expect(after.filter((plugin) => plugin.name === "openrouter")).toEqual([expect.objectContaining({ displayName: "OpenRouter", source: "openrouter", categories: ["gateway"], provides: ["image", "video"] })]);
@@ -992,7 +992,7 @@ describe("with the engine", () => {
     mkdirSync(crate);
     const here = (...args: string[]) => run({ home, cwd: crate }, args);
     expect(here("init").code).toBe(0);
-    for (const name of ["meshy", "tripo", "hyper3d"]) expect(omg("plugin", "add", name, "--yes")).toMatchObject({ code: 0, stdout: expect.stringContaining(`Installed ${name} 0.1.1`) });
+    for (const [name, version] of [["meshy", "0.1.2"], ["tripo", "0.1.1"], ["hyper3d", "0.1.1"]]) expect(omg("plugin", "add", name!, "--yes")).toMatchObject({ code: 0, stdout: expect.stringContaining(`Installed ${name} ${version}`) });
     const models = omg("models", "3d");
     expect(models.stdout).toContain("meshy/latest");
     expect(models.stdout).toContain("meshy/meshy-t2.5");
@@ -1075,7 +1075,7 @@ describe("with the engine", () => {
     const inGame = (...args: string[]) => run({ home: makerHome, cwd: game, env }, args);
     const tokenless = (result: { stdout: string; stderr: string }) => expect(`${result.stdout}${result.stderr}`).not.toContain("SECRET-TOKEN");
     try {
-      expect(maker("plugin", "add", path.join(root, "plugins/taptap-maker"), "--yes").stdout).toContain("Installed taptap-maker 0.1.4: 10 entries");
+      expect(maker("plugin", "add", path.join(root, "plugins/taptap-maker"), "--yes").stdout).toContain("Installed taptap-maker 0.1.5: 13 entries");
       const { templates } = JSON.parse(maker("templates", "--json").stdout).result.data;
       expect(templates).toContainEqual(expect.objectContaining({ name: "taptap-maker/game", plugin: "taptap-maker", title: { en: "TapTap Maker Game", "zh-CN": "TapTap Maker 游戏" } }));
       // Leave Maker's game files and AGENTS.md to its own checkout.
@@ -1147,7 +1147,28 @@ describe("with the engine", () => {
       expect(inGame("taptap-maker", "tool", "maker_status_lite").stderr).toContain("Maker's maker_status_lite failed: Nothing to do");
       expect(inGame("taptap-maker", "tool", "maker_build_current_directory").stderr).toContain("run it with omg taptap-maker publish maker_build_current_directory");
       expect(inGame("taptap-maker", "publish", "maker_build_current_directory", "--yes").stdout).toBe("Build 7 is ready: https://maker.taptap.cn/app/app-1/build/7");
+      // Maker's MCP resources (such as maker://ads-integration-guide) reuse the same MCP server process.
+      const guides = JSON.parse(inGame("taptap-maker", "resources", "--json").stdout).result.data.resources;
+      expect(guides).toEqual([expect.objectContaining({ uri: "maker://ads-integration-guide", name: "Ads Integration Guide" })]);
+      expect(inGame("taptap-maker", "resource", "maker://ads-integration-guide").stdout).toBe("# Ads Integration Guide\nCall get_ad_config first.");
       expect(readFileSync(path.join(state, "servers"), "utf8").trim().split("\n")).toEqual([realpathSync(game)]);
+
+      // When Maker adds a follow-up commit after a remote build, publish surfaces the pending sync and `sync` pulls it cleanly.
+      writeFileSync(path.join(state, "needs-pull"), "");
+      const pendingBuild = JSON.parse(inGame("taptap-maker", "publish", "maker_build_current_directory", "--yes", "--json").stdout).result;
+      expect(pendingBuild.text).toContain("Build 7 is ready: https://maker.taptap.cn/app/app-1/build/7");
+      expect(pendingBuild.text).toContain("omg taptap-maker sync");
+      expect(pendingBuild.data.syncPending).toMatchObject({ status: "needs_pull", behindCount: 1 });
+      expect(inGame("taptap-maker", "sync").stdout).toBe("Synced with TapTap Maker (pulled 1 remote commit).");
+      expect(inGame("taptap-maker", "sync").stdout).toBe("Already up to date with TapTap Maker.");
+      writeFileSync(path.join(state, "sync-conflict"), "");
+      const conflictSync = inGame("taptap-maker", "sync");
+      expect(conflictSync.stdout).toContain("scripts/main.lua");
+      tokenless(conflictSync);
+      rmSync(path.join(state, "sync-conflict"));
+      writeFileSync(path.join(state, "sync-bad"), "");
+      expect(inGame("taptap-maker", "sync")).toMatchObject({ code: 1, stderr: expect.stringContaining("unexpected response") });
+      rmSync(path.join(state, "sync-bad"));
 
       // What Maker prints when it fails isn't shown: it can hold a token.
       writeFileSync(path.join(state, "broken"), "");
@@ -1298,9 +1319,18 @@ describe("with the engine", () => {
       expect(JSON.parse(there(game, "project", "files", "--json").stdout).result.data.folders).toEqual(expect.arrayContaining(["levels", "src"]));
       expect(there(game, "file", "new", "game.js")).toMatchObject({ code: 1, stderr: expect.stringContaining("game.js is already there") });
       // Names Windows can't hold, anywhere on the way, are refused on every computer: projects go to Windows too.
+      expect(there(filesHome, "new", "NUL")).toMatchObject({ code: 2, stderr: expect.stringContaining("Windows keeps NUL for a device") });
+      expect(there(filesHome, "new", "aux/my-game")).toMatchObject({ code: 2, stderr: expect.stringContaining("Windows keeps aux for a device") });
       expect(there(game, "file", "new", "src/aux.js")).toMatchObject({ code: 2, stderr: expect.stringContaining("Windows keeps aux for a device") });
+      expect(there(game, "file", "new", "NUL/x.js")).toMatchObject({ code: 2, stderr: expect.stringContaining("Windows keeps NUL for a device") });
       expect(there(game, "file", "new", "trail./x.js")).toMatchObject({ code: 2, stderr: expect.stringContaining("doesn't end in a dot or a space") });
+      expect(there(game, "file", "new", "sub /x.js")).toMatchObject({ code: 2, stderr: expect.stringContaining("doesn't end in a dot or a space") });
       expect(there(game, "file", "new", "q?.txt")).toMatchObject({ code: 2, stderr: expect.stringContaining("without < > :") });
+      expect(there(game, "file", "write", "aux.ts", "--content", "x")).toMatchObject({ code: 2, stderr: expect.stringContaining("Windows keeps aux for a device") });
+      expect(there(game, "file", "write", "CON/x.ts", "--content", "x")).toMatchObject({ code: 2, stderr: expect.stringContaining("Windows keeps CON for a device") });
+      expect(there(game, "file", "write", "notes.txt ", "--content", "x")).toMatchObject({ code: 2, stderr: expect.stringContaining("doesn't end in a dot or a space") });
+      expect(there(game, "file", "write", "col:on.md", "--content", "x")).toMatchObject({ code: 2, stderr: expect.stringContaining("without < > :") });
+      expect(existsSync(path.join(game, "notes.txt"))).toBe(false);
       // Nothing outside the project, through .. or a symlink, nor in what OhMyGame and Git keep.
       expect(there(game, "file", "new", "../out.js")).toMatchObject({ code: 2, stderr: expect.stringContaining("../out.js isn't in the project.") });
       mkdirSync(path.join(filesHome, "outside"));
@@ -2161,6 +2191,9 @@ describe("with the engine", () => {
       expect(there("spark", "ping").code).not.toBe(0);
       expect(there("plugin", "enable", "spark", "--enabled", "--yes").code).toBe(0);
       expect(there("spark", "ping")).toMatchObject({ code: 0, stdout: "pong" });
+      expect(there("config", "set", "plugins.refresh", "10").code).toBe(0);
+      expect(there("config", "set", "plugins.refresh", "9999").code).not.toBe(0);
+      expect(there("config", "unset", "plugins.refresh").code).toBe(0);
 
       expect(there("plugin", "remove", "spark", "--keep-data", "--yes").code).toBe(0);
       expect(there("plugin", "add", src, "--yes").code).toBe(0);
@@ -2187,10 +2220,20 @@ describe("with the engine", () => {
       expect(there("new", gameDir).code).toBe(0);
       const skillSrc = path.join(pluginHome, "retro-fx");
       mkdirSync(skillSrc, { recursive: true });
-      writeFileSync(path.join(skillSrc, "SKILL.md"), "---\nname: retro-fx\ndescription: Retro shader tips\n---\nKeep it crisp.\n");
+      writeFileSync(
+        path.join(skillSrc, "SKILL.md"),
+        "---\nname: retro-fx\ndescription: Retro shader tips\nmetadata:\n  ohmygame-title-zh-CN: 复古特效\n  ohmygame-description-zh-CN: 复古像素与着色器技巧\n  ohmygame-categories: art-style feel\n---\nKeep it crisp.\n",
+      );
       writeFileSync(path.join(skillSrc, "shot.png"), Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), Buffer.alloc(12)]));
       expect(there("skill", "add", skillSrc, "--yes").code).toBe(0);
       const inGame = (...args: string[]) => run({ home: pluginHome, cwd: gameDir }, args);
+      expect(JSON.parse(inGame("skill", "list", "--json").stdout).result.data.skills.find((each: { name: string }) => each.name === "retro-fx")).toMatchObject({
+        name: "retro-fx",
+        description: "Retro shader tips",
+        displayName: { "zh-CN": "复古特效" },
+        summary: { "zh-CN": "复古像素与着色器技巧" },
+        categories: ["art-style", "feel"],
+      });
       expect(inGame("skill", "enable", "retro-fx", "--no-enabled", "--yes").code).toBe(0);
       expect(JSON.parse(inGame("skill", "list", "--json").stdout).result.data.skills.find((each: { name: string }) => each.name === "retro-fx")).toMatchObject({ on: false, off: "turned-off" });
       expect(inGame("skill", "enable", "retro-fx", "--enabled", "--yes").code).toBe(0);
@@ -2491,6 +2534,48 @@ describe("generating", () => {
     const read = withCodex("canvas", "read").stdout;
     expect(read).toContain("ship");
     expect(read).toContain("brief");
+
+    // Video generation flags (--videos, --audios) and schema-projected model caps cross the Rust CLI <-> engine boundary.
+    const clipsPlugin = path.join(genHome, "clips-plugin");
+    mkdirSync(clipsPlugin);
+    writeFileSync(path.join(clipsPlugin, "omg-plugin.json"), JSON.stringify({ name: "clips", version: "1.0.0", description: "Video test plugin", entries: "./entries.mjs" }));
+    writeFileSync(
+      path.join(clipsPlugin, "entries.mjs"),
+      `export default [{
+        name: "video", summary: "Make a clip", risk: "paid", scope: "project", provides: "video", positional: ["prompt"],
+        input: {
+          type: "object",
+          properties: {
+            prompt: { type: "string", minLength: 1 },
+            model: { enum: ["omni", "frames"], default: "omni" },
+            images: { type: "array", items: { type: "string" }, maxItems: 9 },
+          },
+          allOf: [{
+            if: { properties: { model: { const: "omni" } } },
+            then: { properties: { videos: { type: "array", items: { type: "string" }, maxItems: 3 }, audios: { type: "array", items: { type: "string" }, maxItems: 2 } } },
+          }],
+          required: ["prompt"],
+        },
+        run: async (input, host) => {
+          await host.save("clip.mp4", "mp4");
+          return { text: "Filmed", data: { videos: input.videos ?? [], audios: input.audios ?? [] } };
+        },
+      }];`,
+    );
+    expect(withCodex("plugin", "add", clipsPlugin, "--yes").code).toBe(0);
+    const videoModelsJson = withCodex("models", "video", "--json");
+    expect(videoModelsJson.code).toBe(0);
+    const videoList = (JSON.parse(videoModelsJson.stdout) as { result: { data: { media: { models: { name: string; settings: Record<string, unknown>; maxVideos?: number; maxAudios?: number }[] }[] } } }).result.data.media[0]!.models;
+    expect(videoList.find((m) => m.name === "clips/omni")).toMatchObject({ settings: {}, maxVideos: 3, maxAudios: 2 });
+    expect(videoList.find((m) => m.name === "clips/frames")).toMatchObject({ settings: {}, maxVideos: 0, maxAudios: 0 });
+    writeFileSync(path.join(game, "clip-ref.mp4"), "mp4");
+    writeFileSync(path.join(game, "beat.mp3"), "mp3");
+    const genVideo = withCodex("gen", "video", "sync beat", "--model", "clips/omni", "--videos", "clip-ref.mp4", "--audios", "beat.mp3", "--yes", "--json");
+    expect(genVideo.code).toBe(0);
+    expect((JSON.parse(genVideo.stdout) as { result: { data: unknown } }).result.data).toMatchObject({ videos: ["clip-ref.mp4"], audios: ["beat.mp3"] });
+    const rejected = withCodex("gen", "video", "sync beat", "--model", "clips/frames", "--videos", "clip-ref.mp4", "--yes");
+    expect(rejected.code).not.toBe(0);
+    expect(rejected.stderr).toContain("clips/frames takes no videos.");
   });
 });
 
@@ -2639,7 +2724,14 @@ describe("omg mcp", () => {
     await callTool("test_echo", { message: "a" });
     await callTool("test_echo", { message: "b" });
     const listed = JSON.parse(run({ home }, ["mcp-clients", "--json"]).stdout).result.data;
-    expect(listed).toMatchObject({ enabled: true, connect: { args: ["mcp"] }, setup: ["omg setup claude", "omg setup codex"], clients: [{ name: "Zed Agent", calls: 2 }, { name: "test" }] });
+    expect(listed).toMatchObject({
+      enabled: true,
+      connect: { args: ["mcp"] },
+      cli: { command: expect.any(String), onPath: expect.any(Boolean) },
+      setup: ["omg setup claude", "omg setup codex"],
+      clients: [{ name: "Zed Agent", calls: 2 }, { name: "test" }],
+    });
+    expect(listed.cli.command).toBe(listed.connect.command);
     expect(run({ home }, ["mcp-clients"]).stdout).toMatch(/^OhMyGame's MCP server is on\.\nConnect Claude Code or Codex: omg setup claude, omg setup codex\.\nAny other MCP client: .+ mcp/);
     expect(run({ home }, ["config", "set", "mcp.server", "off"]).code).toBe(0);
     const refused = await callTool("test_echo", { message: "c" });

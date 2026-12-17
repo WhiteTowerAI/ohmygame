@@ -127,7 +127,11 @@ try {
   for (const scheme of ["light", "dark"] as const) {
     const phone = process.env.OMG_SHOTS_PHONE === "1";
     const page = await browser.newPage({ viewport: phone ? { width: 390, height: 844 } : size, colorScheme: scheme, locale: process.env.OMG_SHOTS_LOCALE || "en-US", ...(phone ? { isMobile: true, hasTouch: true, deviceScaleFactor: 2 } : {}) });
-    if (desktop) await page.addInitScript(`(function mark() { if (document.documentElement) document.documentElement.classList.add('${desktop}'); else document.addEventListener('readystatechange', mark, { once: true }); })();`);
+    if (desktop)
+      await page.addInitScript(
+        `(function mark() { if (document.documentElement) document.documentElement.classList.add('${desktop}'); else document.addEventListener('readystatechange', mark, { once: true }); })();` +
+          (desktop === "desktop-windows" ? `Object.defineProperty(navigator, 'platform', { get: () => 'Win32' });` : ""),
+      );
     page.on("pageerror", (error) => console.error(`page error: ${error.message}`));
     page.on("console", (message) => message.type() === "error" && console.error(`console: ${message.text()}`));
     page.on("requestfailed", (request) => console.error(`failed: ${request.method()} ${request.url()} ${request.failure()?.errorText}`));

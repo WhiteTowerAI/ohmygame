@@ -16,12 +16,14 @@ import { shortcut } from "../command-menu.tsx";
 import { Button, Dialog, DropdownMenu, Input, MenuAtPoint, type MenuEntry, Spinner, useConfirm } from "../ui/index.ts";
 import { BoardMenu, boardName, NameDialog } from "./canvas-boards.tsx";
 import { Actions, DocumentNode, FileNode, GEN_MEDIA, GroupNode, mediaKind, mediaKindOfPath, type MediaModel, type MediaModelList, MediaNode, type NodeInputs, type NodeMediaInput, OtherNode, type PortMenu, type Shown, TextNode, WIDTH } from "./canvas-nodes.tsx";
+import { planDragEdits } from "./canvas-drag.ts";
 import { TableNode } from "./canvas-table.tsx";
 import { filesInEntry } from "../pick.ts";
 import { zipFiles } from "../zip.ts";
 import { pathName } from "../paths.ts";
 import { intoProject, MediaPicker, type Picked } from "./media-picker.tsx";
 import { runTool, useMediaTools } from "../media-tools.ts";
+import { mediaModelName } from "../providers/icons.ts";
 import { documentTitle, isMarkdownFile, sortMarkdownPaths } from "./design.tsx";
 import type { ProjectFile } from "./project.tsx";
 
@@ -35,6 +37,8 @@ interface Listed {
   node: { provider: string; id: string };
   settings: MediaModel["settings"];
   maxImages?: number;
+  maxVideos?: number;
+  maxAudios?: number;
   default?: boolean;
 }
 
@@ -108,7 +112,7 @@ type Dropped = File | { folder: string; entry: FileSystemDirectoryEntry } | { pa
 
 const kind = (node: CanvasNode, filePath?: string) => (mediaKind(node, filePath) ? "media" : node.type === "text" || node.type === "group" || node.type === "document" || node.type === "table" || node.type === "file" ? node.type : "other");
 /** What Add, a double-click on the board and a node's ports make, as the old app's, without its 3D animation or plugin nodes. */
-type AddType = "text" | "document" | "table" | "image" | "video" | "audio" | "model-3d";
+type AddType = "text" | "document" | "table" | "image" | "video" | "audio" | "model-3d" | "group";
 const ADDABLE: { type: AddType; icon: IconComponent; label: string }[] = [
   { type: "text", icon: Type, label: "canvas.kind.text" },
   { type: "document", icon: FileText, label: "canvas.kind.document" },
@@ -117,6 +121,7 @@ const ADDABLE: { type: AddType; icon: IconComponent; label: string }[] = [
   { type: "video", icon: Film, label: "canvas.kind.video" },
   { type: "audio", icon: Music2, label: "canvas.kind.audio" },
   { type: "model-3d", icon: Box, label: "canvas.kind.model" },
+  { type: "group", icon: WindowFrame, label: "canvas.group" },
 ];
 /** Whether a `to` node can read a node of type `from` (an asset by its media), as the engine's `connect` allows (`readsAs`). */
 function canRead(from: string, to: string): boolean {
@@ -127,7 +132,7 @@ function canRead(from: string, to: string): boolean {
   if (text && ["image", "video", "audio", "model-3d"].includes(to)) return true;
   if (to === "image") return image;
   if (to === "model-3d") return image || model;
-  if (to === "video") return image || from === "video";
+  if (to === "video") return image || from === "video" || from === "audio";
   return false;
 }
 const readType = (node: CanvasNode, filePath?: string) => mediaKind(node, filePath) ?? node.type;
@@ -139,6 +144,9 @@ const SIZED: Record<string, { width: number; height: number }> = { text: { width
 let copied: { root: string; nodes: CanvasNode[]; fresh?: boolean } | undefined;
 /** A document's or a table's copy would share what it holds; those aren't copied. Groups copy with their children. */
 const copyable = (node: CanvasNode) => !["document", "table"].includes(node.type);
+
+/** Grouped nodes share a group, or none, before they are grouped. */
+const groupable = (chosen: Shown[]) => chosen.length > 1 && chosen.every((node) => node.parentId === chosen[0]!.parentId && !chosen.some((other) => other.id === node.parentId));
 
 /** Orders nodes so parent groups always precede their children (required by React Flow), keeping relative order when already valid. */
 function orderParentsFirst(list: CanvasNode[]): CanvasNode[] {
@@ -188,7 +196,7 @@ function nodeInputs(node: CanvasNode, data: CanvasBoardData, root: string, byId:
         const assetId = typeof source.data.assetId === "string" ? source.data.assetId : undefined;
         const asset = assetId ? data.assets[assetId] : undefined;
         const rawKind = mediaKind(source, asset?.path);
-        const inputKind: NodeMediaInput["kind"] = rawKind === "video" || rawKind === "model" ? rawKind : "image";
+        const inputKind: NodeMediaInput["kind"] = rawKind === "video" || rawKind === "audio" || rawKind === "model" ? rawKind : "image";
         media.push({
           type: "node",
           id: source.id,
@@ -200,7 +208,7 @@ function nodeInputs(node: CanvasNode, data: CanvasBoardData, root: string, byId:
       } else if (entry?.type === "library" && typeof entry.assetId === "string") {
         const asset = data.assets[entry.assetId];
         const rawKind = mediaKindOfPath(asset?.path);
-        const inputKind: NodeMediaInput["kind"] = rawKind === "video" || rawKind === "model" ? rawKind : "image";
+        const inputKind: NodeMediaInput["kind"] = rawKind === "video" || rawKind === "audio" || rawKind === "model" ? rawKind : "image";
         media.push({
           type: "library",
           id: entry.assetId,
@@ -507,7 +515,15 @@ function Board({ client, root, phone, files, knownFiles, onFocus, onSaveStyle, o
           if (latest.current.get(media) !== request) return;
           const entry = (result.data as { media: { models: Listed[]; off?: boolean }[] }).media[0];
           const listed = entry?.models ?? [];
-          const shown = listed.map((model) => ({ ...model.node, name: model.label ?? model.name, settings: model.settings, ...(model.maxImages !== undefined ? { maxImages: model.maxImages } : {}), ...(model.default ? { default: true } : {}) }));
+          const shown = listed.map((model) => ({
+            ...model.node,
+            name: mediaModelName(model),
+            settings: model.settings,
+            ...(model.maxImages !== undefined ? { maxImages: model.maxImages } : {}),
+            ...(model.maxVideos !== undefined ? { maxVideos: model.maxVideos } : {}),
+            ...(model.maxAudios !== undefined ? { maxAudios: model.maxAudios } : {}),
+            ...(model.default ? { default: true } : {}),
+          }));
           setMediaModels((list) => ({ ...list, [media]: { models: shown, ...(entry?.off ? { off: true } : {}) } }));
         },
         () => {
@@ -573,10 +589,16 @@ function Board({ client, root, phone, files, knownFiles, onFocus, onSaveStyle, o
 
   // Several nodes selected, or a group: the ones in it that make something run together, each after what it reads.
   const [confirm, confirmDialog] = useConfirm();
-  const picked = new Set(nodes.filter((node) => node.selected).map((node) => node.id));
+  const selectedNodes = nodes.filter((node) => node.selected);
+  const picked = new Set(selectedNodes.map((node) => node.id));
   const multiSelected = picked.size > 1;
   const batch = nodes.filter((node) => GEN_MEDIA[node.data.node.type] && (picked.has(node.id) || (node.parentId !== undefined && picked.has(node.parentId))));
   const offerBatch = !phone && (batch.length > 1 || (batch.length === 1 && !picked.has(batch[0]!.id)));
+  const selectedGroups = selectedNodes.filter((node) => node.data.node.type === "group");
+  const canGroupSelected = !phone && groupable(selectedNodes);
+  const canUngroupSelected = !phone && selectedGroups.length > 0;
+  const singleSelectedGroup = !phone && selectedNodes.length === 1 && selectedGroups.length === 1 ? selectedGroups[0] : undefined;
+  const showSelectionToolbar = offerBatch || canGroupSelected || canUngroupSelected;
   const runBatch = async (list = batch) => {
     if (!current || !(await confirm({ title: t("canvas.runSelectedTitle", { count: list.length }), description: t("canvas.runSelectedDescription"), confirmLabel: t("canvas.run") }))) return;
     await startGen(list.map((node) => node.id));
@@ -636,7 +658,7 @@ function Board({ client, root, phone, files, knownFiles, onFocus, onSaveStyle, o
       else await createAndPlaceDocument(at, from);
       return;
     }
-    const title = type === "image" ? t("canvas.newImage") : type === "table" ? t(`canvas.kind.${type}`) : undefined;
+    const title = type === "image" ? t("canvas.newImage") : type === "group" ? t("canvas.group") : type === "table" ? t(`canvas.kind.${type}`) : undefined;
     await placeNode(type, title ? { title } : {}, at, from);
   };
   const addItems = (at?: { x: number; y: number }, from?: PortMenu): MenuEntry[] => {
@@ -756,8 +778,8 @@ function Board({ client, root, phone, files, knownFiles, onFocus, onSaveStyle, o
   const [renaming, setRenaming] = useState<CanvasNode>();
   const renameNode = useCallback((node: CanvasNode) => setRenaming(node), []);
   const openPort = useCallback((menu: PortMenu) => setPortMenu(menu), []);
-  const [pickingRefsFor, setPickingRefsFor] = useState<{ node: CanvasNode; max: number }>();
-  const pickReferences = useCallback((node: CanvasNode, max: number) => setPickingRefsFor({ node, max }), []);
+  const [pickingRefsFor, setPickingRefsFor] = useState<{ node: CanvasNode; max: number; kinds: ("image" | "video" | "audio")[] }>();
+  const pickReferences = useCallback((node: CanvasNode, max: number, kinds: ("image" | "video" | "audio")[]) => setPickingRefsFor({ node, max, kinds }), []);
   // Clear reference picker state if the target node disappears or reaches its reference cap.
   useEffect(() => {
     if (!pickingRefsFor) return;
@@ -918,8 +940,18 @@ function Board({ client, root, phone, files, knownFiles, onFocus, onSaveStyle, o
     const box = surface.current?.getBoundingClientRect();
     void place(copied.nodes, at ?? (here ? undefined : flow.screenToFlowPosition({ x: (box?.left ?? 0) + (box?.width ?? 0) / 3, y: (box?.top ?? 0) + (box?.height ?? 0) / 3 })));
   };
-  /** Grouped nodes share a group, or none, before they are grouped. */
-  const groupable = (chosen: Shown[]) => chosen.length > 1 && chosen.every((node) => node.parentId === chosen[0]!.parentId && !chosen.some((other) => other.id === node.parentId));
+
+  const groupNodes = (chosen: Shown[]) => {
+    if (!groupable(chosen)) return false;
+    void change([{ op: "group", ids: chosen.map((node) => node.id), name: t("canvas.group") }]);
+    return true;
+  };
+  const ungroupNodes = (groups: Shown[]) => {
+    if (!groups.length) return false;
+    void change(groups.map((group) => ({ op: "remove", id: group.id })));
+    return true;
+  };
+
   shortcutKeys.current = {
     copy: () => {
       const chosen = nodes.filter((node) => node.selected);
@@ -954,18 +986,8 @@ function Board({ client, root, phone, files, knownFiles, onFocus, onSaveStyle, o
       void place(expanded);
       return true;
     },
-    group: () => {
-      const chosen = nodes.filter((node) => node.selected);
-      if (!groupable(chosen)) return false;
-      void change([{ op: "group", ids: chosen.map((node) => node.id), name: t("canvas.group") }]);
-      return true;
-    },
-    ungroup: () => {
-      const groups = nodes.filter((node) => node.selected && node.data.node.type === "group");
-      if (!groups.length) return false;
-      void change(groups.map((group) => ({ op: "remove", id: group.id })));
-      return true;
-    },
+    group: () => groupNodes(nodes.filter((node) => node.selected)),
+    ungroup: () => ungroupNodes(nodes.filter((node) => node.selected && node.data.node.type === "group")),
   };
   const attachReferences = async (target: CanvasNode, max: number, items: (Picked | File)[]) => {
     if (!items.length) return;
@@ -1030,6 +1052,7 @@ function Board({ client, root, phone, files, knownFiles, onFocus, onSaveStyle, o
     const chosen = menu.node.selected ? nodes.filter((node) => node.selected) : [menu.node];
     const copies = chosen.some((node) => copyable(node.data.node));
     const one = chosen.length === 1 ? chosen[0] : undefined;
+    const chosenGroups = chosen.filter((node) => node.data.node.type === "group");
     const files = chosen.flatMap((node) => (node.data.file ? [node.data.file] : []));
     const running: MenuEntry[] = batch.length > 1 ? [{ label: t("canvas.runSelected", { count: batch.length }), icon: <Play size="sm" />, onSelect: () => void runBatch() }] : one && GEN_MEDIA[one.data.node.type] ? [{ label: t("canvas.run"), icon: <Play size="sm" />, disabled: one.data.run?.status === "running", onSelect: () => void run(one.id) }] : [];
     const chain = one && batch.length <= 1 ? following(one.id) : [];
@@ -1048,9 +1071,9 @@ function Board({ client, root, phone, files, knownFiles, onFocus, onSaveStyle, o
             { label: t("canvas.duplicate"), icon: <Layers3 size="sm" />, shortcut: shortcut("D"), onSelect: () => void place(expandForCopy(chosen.map((node) => node.id))) },
           ]
         : []),
-      ...(groupable(chosen) ? [{ label: t("canvas.group"), icon: <WindowFrame size="sm" />, shortcut: shortcut("G"), onSelect: () => void change([{ op: "group", ids: chosen.map((node) => node.id), name: t("canvas.group") }]) }] : []),
+      ...(groupable(chosen) ? [{ label: t("canvas.group"), icon: <WindowFrame size="sm" />, shortcut: shortcut("G"), onSelect: () => void groupNodes(chosen) }] : []),
       // A group taken away leaves what it held where it was.
-      ...(one?.data.node.type === "group" ? [{ label: t("canvas.ungroup"), icon: <WindowFrame size="sm" />, shortcut: shortcut("G", true), onSelect: () => void change([{ op: "remove", id: one.id }]) }] : []),
+      ...(chosenGroups.length > 0 ? [{ label: t("canvas.ungroup"), icon: <WindowFrame size="sm" />, shortcut: shortcut("G", true), onSelect: () => void ungroupNodes(chosenGroups) }] : []),
       ...usable.map((tool) => ({ label: tool.title, icon: <WandSparkles size="sm" />, onSelect: () => void applyTool(one!.id, tool.name, path!) })),
       ...(files.length ? [{ label: t("canvas.download"), icon: <Download size="sm" />, onSelect: () => files.forEach((file) => download(file, pathName(fileOfUrl(file) ?? "file"))) }] : []),
       ...(pictures ? [{ label: t("chat.saveStyleSkill"), icon: <Skill size="sm" />, onSelect: () => onSaveStyle() }] : []),
@@ -1069,65 +1092,21 @@ function Board({ client, root, phone, files, knownFiles, onFocus, onSaveStyle, o
   }, [current, named, selection, clicks, onFocus]);
   useEffect(() => () => onFocus?.(undefined), [onFocus]);
 
-  // Saves moved positions and reparents nodes dragged into or out of groups.
+  // Saves moved positions, reparents nodes dragged into or out of groups, and expands groups when children overflow an edge.
   const handleNodeDragStop = (moved: Shown[]) => {
+    if (!moved.length) return;
     const all = flow.getNodes();
     const byId = new Map(all.map((node) => [node.id, node]));
     for (const node of moved) byId.set(node.id, node);
-    const movedIds = new Set(moved.map((node) => node.id));
-    const lineage = (id: string) => {
-      let x = 0;
-      let y = 0;
-      let depth = 0;
-      const ancestors = new Set<string>();
-      const seen = new Set<string>();
-      for (let cursor = byId.get(id); cursor && !seen.has(cursor.id); cursor = cursor.parentId ? byId.get(cursor.parentId) : undefined) {
-        seen.add(cursor.id);
-        x += cursor.position.x;
-        y += cursor.position.y;
-        if (cursor.id !== id) {
-          ancestors.add(cursor.id);
-          depth++;
-        }
-      }
-      return { x, y, depth, ancestors };
-    };
-    const groups = all.filter((node) => node.data.node.type === "group" && !movedIds.has(node.id));
-    const edits = moved.map((node) => {
-      if (node.parentId && movedIds.has(node.parentId)) {
-        return { op: "update", id: node.id, position: { x: Math.round(node.position.x), y: Math.round(node.position.y) } };
-      }
-      const abs = lineage(node.id);
-      const width = node.measured?.width ?? node.data.node.width ?? SIZED[node.data.node.type]?.width ?? WIDTH;
-      const height = node.measured?.height ?? node.data.node.height ?? SIZED[node.data.node.type]?.height ?? WIDTH;
-      const cx = abs.x + width / 2;
-      const cy = abs.y + height / 2;
-      let targetGroup: { id: string; x: number; y: number } | undefined;
-      let bestDepth = -1;
-      for (const group of groups) {
-        if (group.id === node.id) continue;
-        const g = lineage(group.id);
-        if (g.ancestors.has(node.id)) continue;
-        const gw = group.measured?.width ?? group.data.node.width ?? SIZED.group!.width;
-        const gh = group.measured?.height ?? group.data.node.height ?? SIZED.group!.height;
-        if (cx >= g.x && cx <= g.x + gw && cy >= g.y && cy <= g.y + gh && g.depth >= bestDepth) {
-          bestDepth = g.depth;
-          targetGroup = { id: group.id, x: g.x, y: g.y };
-        }
-      }
-      const nextParentId = targetGroup?.id ?? null;
-      const prevParentId = node.parentId ?? null;
-      if (nextParentId !== prevParentId) {
-        const parentAbs = targetGroup ?? { x: 0, y: 0 };
-        return {
-          op: "update",
-          id: node.id,
-          parentId: nextParentId,
-          position: { x: Math.round(abs.x - parentAbs.x), y: Math.round(abs.y - parentAbs.y) },
-        };
-      }
-      return { op: "update", id: node.id, position: { x: Math.round(node.position.x), y: Math.round(node.position.y) } };
-    });
+    const snapshot = [...byId.values()].map((node) => ({
+      id: node.id,
+      type: node.data.node.type,
+      parentId: node.parentId ?? null,
+      position: node.position,
+      width: node.measured?.width ?? node.data.node.width ?? SIZED[node.data.node.type]?.width ?? WIDTH,
+      height: node.measured?.height ?? node.data.node.height ?? SIZED[node.data.node.type]?.height ?? WIDTH,
+    }));
+    const edits = planDragEdits(snapshot, new Set(moved.map((node) => node.id)));
     if (edits.length) void change(edits);
   };
 
@@ -1233,12 +1212,32 @@ function Board({ client, root, phone, files, knownFiles, onFocus, onSaveStyle, o
           </svg>
           <Background variant={BackgroundVariant.Dots} gap={24} size={1} color="var(--canvas-grid)" />
           <ZoomVariable target={surface} />
-          {offerBatch && (
-            <NodeToolbar nodeId={[...picked]} isVisible position={Position.Top} offset={10} className="canvas-batch-toolbar nodrag nopan nowheel">
-              <button type="button" className="canvas-batch-button" disabled={batch.some((node) => node.data.run?.status === "running")} onClick={() => void runBatch()}>
-                <Play size="md" aria-hidden="true" />
-                <span>{t("canvas.runSelected", { count: batch.length })}</span>
-              </button>
+          {showSelectionToolbar && (
+            <NodeToolbar nodeId={[...picked]} isVisible position={Position.Top} offset={selectedGroups.length ? 30 : 10} className="canvas-batch-toolbar nodrag nopan nowheel">
+              {offerBatch && (
+                <button type="button" className="canvas-batch-button" disabled={batch.some((node) => node.data.run?.status === "running")} onClick={() => void runBatch()}>
+                  <Play size="md" aria-hidden="true" />
+                  <span>{t("canvas.runSelected", { count: batch.length })}</span>
+                </button>
+              )}
+              {canGroupSelected && (
+                <button type="button" className="canvas-batch-button" data-tooltip={shortcut("G")} onClick={() => void groupNodes(selectedNodes)}>
+                  <WindowFrame size="md" aria-hidden="true" />
+                  <span>{t("canvas.group")}</span>
+                </button>
+              )}
+              {canUngroupSelected && (
+                <button type="button" className="canvas-batch-button" data-tooltip={shortcut("G", true)} onClick={() => void ungroupNodes(selectedGroups)}>
+                  <WindowFrame size="md" aria-hidden="true" />
+                  <span>{t("canvas.ungroup")}</span>
+                </button>
+              )}
+              {singleSelectedGroup && (
+                <button type="button" className="canvas-batch-button" onClick={() => renameNode(singleSelectedGroup.data.node)}>
+                  <Pencil size="md" aria-hidden="true" />
+                  <span>{t("canvas.rename")}</span>
+                </button>
+              )}
             </NodeToolbar>
           )}
           <Panel className="canvas-toolbar" position="bottom-center">
@@ -1315,8 +1314,8 @@ function Board({ client, root, phone, files, knownFiles, onFocus, onSaveStyle, o
             <MediaPicker
               title={t("canvas.addReferences")}
               root={root}
-              kinds={["image"]}
-              upload="image/*"
+              kinds={pickingRefsFor.kinds}
+              upload={pickingRefsFor.kinds.map((kind) => `${kind}/*`).join(",")}
               multiple={{ max: remaining, action: (count) => t("mediaPicker.add", { count }) }}
               onClose={() => setPickingRefsFor(undefined)}
               onPick={(items) => {

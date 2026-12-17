@@ -1,5 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from "react";
 import { createPortal } from "react-dom";
+import { isKeyboardFocusModality } from "./focus-modality.js";
 
 /** How long the pointer rests on a control before its tip shows. */
 const SHOW_DELAY_MS = 550;
@@ -134,7 +135,9 @@ export function TooltipLayer() {
       const element = sourceOf(event.target);
       if (!element || element !== event.target) return;
       let keyboard = false;
-      try { keyboard = element.matches(":focus-visible"); } catch { keyboard = false; }
+      if (isKeyboardFocusModality()) {
+        try { keyboard = element.matches(":focus-visible"); } catch { keyboard = false; }
+      }
       if (keyboard) start(element, 0);
     };
     const blur = (event: FocusEvent) => {

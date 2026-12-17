@@ -8,18 +8,21 @@ import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import { formatTargetPath, joinPath, pathName, pathParent, previewErrorFile, projectFile, samePath, slugOf, within } from "../apps/web/src/paths.ts";
 import { isComposing } from "../apps/web/src/keys.ts";
 import { blocks } from "../apps/web/src/markdown-blocks.ts";
-import { modelIconProvider } from "../apps/web/src/providers/vendor.ts";
+import { displayModelName, mediaModelName, modelIconProvider, providerLabel } from "../apps/web/src/providers/vendor.ts";
 import { mcpStep, shellStep } from "../packages/engine/src/chat/driver.ts";
 import { foldGenerationWaits } from "../apps/web/src/pages/generation-steps.ts";
 import { titleIcon as icon } from "../apps/web/src/pages/step-icons.ts";
 import { Bolt, FileText, Pencil, Search, Terminal, WandSparkles } from "../apps/web/src/icons.ts";
 import type { ChatItem } from "../packages/protocol/src/index.ts";
 import { defaultLayout, resolveLayout } from "../apps/web/src/pages/panel-layout.ts";
+import { GROUP_EXPAND_PAD, GROUP_EXPAND_TOP_PAD, MAX_GROUP_SIZE, planDragEdits, type DragNode } from "../apps/web/src/pages/canvas-drag.ts";
+import { splitOrderedProjects, visibleUnpinnedProjects } from "../apps/web/src/project-order.ts";
+import { isKeyboardFocusModality, watchFocusModality, type FocusModalityDocument } from "../apps/web/src/ui/focus-modality.ts";
 import { zipFiles } from "../apps/web/src/zip.ts";
 import { EngineClient } from "../packages/client/src/index.ts";
 import { saveCheckpoint, snapshot } from "../packages/engine/src/chat/checkpoints.ts";
 import { streamFile } from "../packages/engine/src/core/files.ts";
-import { openBrowser } from "../packages/engine/src/core/web.ts";
+import { homeCookie, openBrowser, WebAccess } from "../packages/engine/src/core/web.ts";
 import { projectModule, startEngine, type RunningEngine } from "../packages/engine/src/index.ts";
 import { findWebKit, launchBrowser } from "../packages/engine/src/preview/browser.ts";
 
@@ -47,13 +50,14 @@ afterEach(async () => {
 const tokenClient = (cwd?: string) => new EngineClient({ url: engine.url, token: engine.token, ...(cwd ? { cwd } : {}) });
 
 /** Signs in like the page does and returns the cookie. */
-async function signIn(): Promise<string> {
-  const { data } = await tokenClient().run("web_open", { browser: false });
+async function signIn(target: RunningEngine = engine): Promise<string> {
+  const client = new EngineClient({ url: target.url, token: target.token });
+  const { data } = await client.run("web_open", { browser: false });
   const code = new URL((data as { url: string }).url).hash.slice(1);
-  const response = await fetch(`${engine.url}/v1/login`, { method: "POST", headers: { "x-omg-web": "1" }, body: JSON.stringify({ code }) });
+  const response = await fetch(`${target.url}/v1/login`, { method: "POST", headers: { "x-omg-web": "1" }, body: JSON.stringify({ code }) });
   expect(response.status).toBe(200);
   const cookie = response.headers.get("set-cookie")!;
-  expect(cookie).toMatch(/^omg_session=[\w-]+; HttpOnly; SameSite=Strict; Path=\/; Max-Age=2592000$/);
+  expect(cookie).toMatch(/^omg_session_[0-9a-f]{8}=[\w-]+; HttpOnly; SameSite=Strict; Path=\/$/);
   return cookie.split(";")[0]!;
 }
 
@@ -204,7 +208,48 @@ describe("web UI", () => {
     expect((await call({ "x-omg-web": "1" })).status).toBe(200);
     // A game preview on another local port is the same site, but not the same origin.
     expect((await call({ "x-omg-web": "1", origin: "http://127.0.0.1:1234" })).status).toBe(401);
+    const cookieName = cookie.split("=")[0]!;
+    expect((await fetch(`${engine.url}/v1/catalog`, { headers: { cookie: `${cookieName}=forged` } })).status).toBe(401);
     expect((await fetch(`${engine.url}/v1/catalog`, { headers: { cookie: "omg_session=forged" } })).status).toBe(401);
+  });
+
+  test("each OMG_HOME gets its own cookie name so multiple instances coexist on 127.0.0.1; default ~/.ohmygame keeps omg_session", async () => {
+    // Two concurrent engines on 127.0.0.1 issue distinct cookies and stay signed in when a browser sends both.
+    const secondHome = realpathSync(mkdtempSync(path.join(os.tmpdir(), "omg-web-second-")));
+    const second = await startEngine({ home: secondHome, modules: [projectModule()] });
+    try {
+      const cookieA = await signIn(engine);
+      const cookieB = await signIn(second);
+      expect(cookieA.split("=")[0]).not.toBe(cookieB.split("=")[0]);
+      const combined = `${cookieA}; ${cookieB}`;
+      expect((await fetch(`${engine.url}/v1/catalog`, { headers: { cookie: combined } })).status).toBe(200);
+      expect((await fetch(`${second.url}/v1/catalog`, { headers: { cookie: combined } })).status).toBe(200);
+      expect((await fetch(`${second.url}/v1/catalog`, { headers: { cookie: cookieA } })).status).toBe(401);
+    } finally {
+      await second.close();
+      rmSync(secondHome, { recursive: true, force: true, maxRetries: 20 });
+    }
+
+    // Default ~/.ohmygame keeps the unsuffixed cookie with 30-day Max-Age; persistent non-default homes suffix a hash with Max-Age.
+    const previousHome = process.env.HOME;
+    const fakeProfile = mkdtempSync(path.join(os.tmpdir(), "omg-profile-"));
+    try {
+      process.env.HOME = fakeProfile;
+      const usual = path.join(fakeProfile, ".ohmygame");
+      mkdirSync(usual, { recursive: true });
+      expect(homeCookie("omg_session", usual)).toEqual({ name: "omg_session", temporary: false });
+      expect(new WebAccess(usual).cookie("tok")).toBe("omg_session=tok; HttpOnly; SameSite=Strict; Path=/; Max-Age=2592000");
+
+      const persistentNonDefault = path.resolve(path.parse(os.tmpdir()).root, "omg-persistent-home-check");
+      expect(homeCookie("omg_session", persistentNonDefault).temporary).toBe(false);
+      expect(new WebAccess(persistentNonDefault).cookie("tok")).toMatch(
+        /^omg_session_[0-9a-f]{8}=tok; HttpOnly; SameSite=Strict; Path=\/; Max-Age=2592000$/,
+      );
+    } finally {
+      if (previousHome === undefined) delete process.env.HOME;
+      else process.env.HOME = previousHome;
+      rmSync(fakeProfile, { recursive: true, force: true, maxRetries: 20 });
+    }
   });
 
   test("a folder the page packs uploads with the web header and starts a project as it was", async () => {
@@ -249,12 +294,15 @@ describe("web UI", () => {
     const game = path.join(home, "game");
     mkdirSync(path.join(game, "assets"), { recursive: true });
     writeFileSync(path.join(game, "assets", "ship 1.png"), "png");
+    writeFileSync(path.join(game, "assets", "intro.mov"), "MOV");
     writeFileSync(path.join(home, "secret.txt"), "secret");
     const files = (root: string, file: string) => fetch(`${engine.url}/v1/files?${new URLSearchParams({ root, path: file })}`, { headers: { authorization: `Bearer ${engine.token}` } });
     expect((await files(game, "assets/ship 1.png")).status).toBe(404);
     await tokenClient(game).run("project_init", {});
     const image = await files(game, "assets/ship 1.png");
     expect([image.status, image.headers.get("content-type"), await image.text()]).toEqual([200, "image/png", "png"]);
+    const clip = await files(game, "assets/intro.mov");
+    expect([clip.status, clip.headers.get("content-type"), await clip.text()]).toEqual([200, "video/quicktime", "MOV"]);
     expect((await files(game, "../secret.txt")).status).toBe(404);
     expect((await files(home, "secret.txt")).status).toBe(404);
   });
@@ -265,15 +313,17 @@ describe("web UI", () => {
     writeFileSync(path.join(game, "assets", "hero.png"), "PNG-OLD");
     await tokenClient(game).run("project_init", {});
 
-    const before = await snapshot(game);
+    const before = (await snapshot(game)).files;
     writeFileSync(path.join(game, "assets", "hero.png"), "PNG-NEW-DATA");
     writeFileSync(path.join(game, "assets", "bgm.mp3"), "ID3-AUDIO-BYTES");
+    writeFileSync(path.join(game, "assets", "clip.mov"), "MOV-VIDEO-BYTES");
     writeFileSync(path.join(game, "index.html"), "<script>alert(1)</script>");
-    const after = await snapshot(game);
+    const after = (await snapshot(game)).files;
     const checkpoint = await saveCheckpoint(game, before, after);
 
     // Working-tree deletion or mutation must not break historical checkpoint previews.
     rmSync(path.join(game, "assets", "bgm.mp3"));
+    rmSync(path.join(game, "assets", "clip.mov"));
     writeFileSync(path.join(game, "assets", "hero.png"), "PNG-LATER");
 
     const fetchCp = (params: Record<string, string>, headers: Record<string, string> = {}) =>
@@ -299,6 +349,8 @@ describe("web UI", () => {
     const imgAfter = await fetchCp({ path: "assets/hero.png", side: "after" });
     expect([imgBefore.status, imgBefore.headers.get("content-type"), await imgBefore.text()]).toEqual([200, "image/png", "PNG-OLD"]);
     expect([imgAfter.status, imgAfter.headers.get("content-type"), await imgAfter.text()]).toEqual([200, "image/png", "PNG-NEW-DATA"]);
+    const movAfter = await fetchCp({ path: "assets/clip.mov", side: "after" });
+    expect([movAfter.status, movAfter.headers.get("content-type"), await movAfter.text()]).toEqual([200, "video/quicktime", "MOV-VIDEO-BYTES"]);
 
     // Unsafe extensions, plugin context, missing sides, and invalid ids/sides are rejected.
     expect((await fetchCp({ path: "index.html", side: "after" })).status).toBe(404);
@@ -444,6 +496,7 @@ describe("web UI", () => {
     expect(modelIconProvider("ohmygame", "ohmygame/custom-model")).toBe("ohmygame");
     expect(modelIconProvider("openrouter", "openrouter/x-ai/grok-4")).toBe("xai");
     expect(modelIconProvider("openrouter", "openrouter/z-ai/glm-4.6")).toBe("zai");
+    expect(modelIconProvider("openrouter", "openrouter/bytedance-seed/seedream-5-0-lite")).toBe("volcengine");
     expect(modelIconProvider("openrouter", "openrouter/unknown/foo")).toBe("openrouter");
     // Direct providers and agents keep their own mark.
     expect(modelIconProvider("claude", "ohmygame/claude-sonnet-4-5")).toBe("claude");
@@ -452,6 +505,28 @@ describe("web UI", () => {
     expect(modelIconProvider("minimax-cn")).toBe("minimax");
     expect(modelIconProvider("zai-coding-cn", "zai-coding-cn/glm-5.3")).toBe("zhipu");
     expect(modelIconProvider("ohmygame")).toBe("ohmygame");
+
+    // Model display names strip redundant namespace prefixes without altering human titles.
+    expect(displayModelName("openai/gpt-5.4", { provider: "ohmygame", modelId: "ohmygame/openai/gpt-5.4" })).toBe("gpt-5.4");
+    expect(displayModelName("anthropic/claude-sonnet-4-6", { provider: "ohmygame", modelId: "ohmygame/anthropic/claude-sonnet-4-6" })).toBe("claude-sonnet-4-6");
+    expect(displayModelName("accounts/fireworks/models/deepseek-r1")).toBe("deepseek-r1");
+    expect(displayModelName("Anthropic: Claude Sonnet 4.6", { provider: "openrouter", modelId: "openrouter/anthropic/claude-sonnet-4.6" })).toBe("Claude Sonnet 4.6");
+    expect(displayModelName("Z.AI: GLM 4.6", { provider: "openrouter", modelId: "openrouter/z-ai/glm-4.6" })).toBe("GLM 4.6");
+    expect(displayModelName("Mistral AI: Mistral Large", { provider: "openrouter", modelId: "openrouter/mistralai/mistral-large" })).toBe("Mistral Large");
+    // Unknown-icon vendors keep their colon prefix so the maker stays visible.
+    expect(displayModelName("Meta: Llama 4 Maverick", { provider: "openrouter", modelId: "openrouter/meta-llama/llama-4-maverick" })).toBe("Meta: Llama 4 Maverick");
+    expect(displayModelName("GPT-4o / Mini")).toBe("GPT-4o / Mini");
+    // Media models drop leading provider and aggregator vendor prefixes when unlabeled or raw-slugged.
+    expect(mediaModelName({ name: "fal/flux-schnell" })).toBe("flux-schnell");
+    expect(mediaModelName({ name: "openai/gpt-image-2.5-flare" })).toBe("gpt-image-2.5-flare");
+    expect(mediaModelName({ name: "gemini/gemini-nano-banana-2.1" })).toBe("gemini-nano-banana-2.1");
+    expect(mediaModelName({ name: "ohmygame/openai/gpt-image-1", label: "openai/gpt-image-1" })).toBe("gpt-image-1");
+    expect(mediaModelName({ name: "openrouter/openai/gpt-image-2.5-flare", label: "GPT Image 2.5 Flare" })).toBe("GPT Image 2.5 Flare");
+    expect(mediaModelName({ name: "codex/codex-image", label: "Codex Image" })).toBe("Codex Image");
+    expect(providerLabel("fal")).toBe("fal.ai");
+    expect(providerLabel("ohmygame")).toBe("OhMyGame");
+    expect(providerLabel("minimax-cn")).toBe("MiniMax (China)");
+    expect(providerLabel("zai-coding-cn")).toBe("Zhipu");
 
     // Default panels per project front, and clean starts for newly created projects.
     expect(defaultLayout("game").center).toMatchObject({ panels: ["game", "canvas"], active: "game" });
@@ -472,6 +547,41 @@ describe("web UI", () => {
     expect(inherited.center).toMatchObject({ panels: ["files", "game"], active: "game" });
     expect(inherited.right.panels).toEqual(["browser"]);
     expect(resolveLayout(undefined, defaultLayout("canvas"), defaultLayout("game"), false)).toEqual(defaultLayout("game"));
+
+    // Sidebar project navigation keeps stable spatial order (pinned, then addedAt descending + manual order),
+    // never reshuffling when an older project's lastUsedAt moves ahead.
+    const alpha = { root: "/g/alpha", addedAt: "2026-12-01T00:00:00.000Z" };
+    const beta = { root: "/g/beta", addedAt: "2026-12-02T00:00:00.000Z" };
+    const gamma = { root: "/g/gamma", addedAt: "2026-12-03T00:00:00.000Z" };
+    const delta = { root: "/g/delta", addedAt: "2026-12-04T00:00:00.000Z" };
+    // Even if the engine returns alpha first because it was just edited (lastUsedAt), default sidebar order follows addedAt.
+    expect(splitOrderedProjects([alpha, gamma, beta, delta], [], []).recent.map((p) => p.root)).toEqual([
+      "/g/delta",
+      "/g/gamma",
+      "/g/beta",
+      "/g/alpha",
+    ]);
+    // Pinned items stay first in user order; newly added items sit ahead of manually ordered unpinned items.
+    const mixed = splitOrderedProjects([alpha, beta, gamma, delta], ["/g/beta"], ["/g/alpha", "/g/gamma"]);
+    expect(mixed.pinned.map((p) => p.root)).toEqual(["/g/beta"]);
+    expect(mixed.recent.map((p) => p.root)).toEqual(["/g/delta", "/g/alpha", "/g/gamma"]);
+    // Identical timestamps break ties deterministically by root path.
+    const tieA = { root: "/g/a", addedAt: "2026-12-05T00:00:00.000Z" };
+    const tieB = { root: "/g/b", addedAt: "2026-12-05T00:00:00.000Z" };
+    expect(splitOrderedProjects([tieB, tieA], [], []).recent.map((p) => p.root)).toEqual(["/g/a", "/g/b"]);
+    // Quick access limit preserves slots 0..slots-1 and keeps out-of-limit active/attention projects visible at the end.
+    expect(visibleUnpinnedProjects([delta, gamma, beta, alpha], 1, 3, new Set(["/g/alpha"])).map((p) => p.root)).toEqual([
+      "/g/delta",
+      "/g/gamma",
+      "/g/alpha",
+    ]);
+    expect(visibleUnpinnedProjects([delta, gamma, beta, alpha], 1, 3).map((p) => p.root)).toEqual(["/g/delta", "/g/gamma"]);
+    expect(visibleUnpinnedProjects([delta, gamma, beta, alpha], 1, 0).map((p) => p.root)).toEqual([
+      "/g/delta",
+      "/g/gamma",
+      "/g/beta",
+      "/g/alpha",
+    ]);
   });
 
   test("desktop WebKit movement shim restores coalesced movementX/Y without double-counting coalesced children", async () => {
@@ -543,4 +653,139 @@ test("generation steps fold only waits for known jobs and keep the error and com
     const tools = [tool, wait(target)];
     expect(foldGenerationWaits(tools)).toEqual(tools);
   }
+});
+
+test("focus modality stays off until real keyboard navigation and clears on pointer input", () => {
+  const listeners = new Map<string, Set<(event: Record<string, unknown>) => void>>();
+  const doc: FocusModalityDocument = {
+    documentElement: { dataset: { focusModality: "keyboard" } },
+    addEventListener(type, listener) {
+      let set = listeners.get(type);
+      if (!set) listeners.set(type, (set = new Set()));
+      set.add(listener as (event: Record<string, unknown>) => void);
+    },
+    removeEventListener(type, listener) {
+      listeners.get(type)?.delete(listener as (event: Record<string, unknown>) => void);
+    },
+  };
+  const emit = (type: string, event: Record<string, unknown> = {}) => {
+    for (const listener of listeners.get(type) ?? []) listener(event);
+  };
+
+  const stop = watchFocusModality(doc);
+  try {
+    // Starts suppressed so cold load / window reactivation / programmatic focus draws no ring.
+    expect(isKeyboardFocusModality(doc)).toBe(false);
+    // Cmd+Tab / Ctrl+Tab window/tab switches and IME composition must not turn keyboard rings on.
+    for (const ignored of [
+      { key: "Tab", metaKey: true },
+      { key: "Tab", ctrlKey: true },
+      { key: "Tab", isComposing: true },
+    ]) {
+      emit("keydown", ignored);
+      emit("keyup", ignored);
+      expect(isKeyboardFocusModality(doc)).toBe(false);
+    }
+    // Plain Tab, Shift+Tab, and macOS WebKit Option+Tab turn keyboard modality on; pointerdown clears it.
+    emit("keydown", { key: "Tab" });
+    expect(isKeyboardFocusModality(doc)).toBe(true);
+    emit("pointerdown");
+    expect(isKeyboardFocusModality(doc)).toBe(false);
+    emit("keyup", { key: "Tab", shiftKey: true });
+    expect(isKeyboardFocusModality(doc)).toBe(true);
+    emit("pointerdown");
+    expect(isKeyboardFocusModality(doc)).toBe(false);
+    emit("keydown", { key: "Tab", altKey: true });
+    expect(isKeyboardFocusModality(doc)).toBe(true);
+    emit("pointerdown");
+    expect(isKeyboardFocusModality(doc)).toBe(false);
+
+    // Arrow keys inside text inputs, textareas, contentEditable, or comboboxes stay suppressed.
+    for (const target of [
+      { localName: "input", type: "text" },
+      { localName: "textarea" },
+      { localName: "div", isContentEditable: true },
+      { localName: "button", getAttribute: (name: string) => (name === "role" ? "combobox" : null) },
+    ]) {
+      emit("keydown", { key: "ArrowDown", target });
+      expect(isKeyboardFocusModality(doc)).toBe(false);
+    }
+    // Arrow keys on buttons or non-text inputs (radio/range) enable keyboard modality.
+    emit("keydown", { key: "ArrowDown", target: { localName: "button" } });
+    expect(isKeyboardFocusModality(doc)).toBe(true);
+    emit("pointerdown");
+    emit("keydown", { key: "ArrowRight", target: { localName: "input", type: "radio" } });
+    expect(isKeyboardFocusModality(doc)).toBe(true);
+  } finally {
+    stop();
+  }
+  expect(isKeyboardFocusModality(doc)).toBe(false);
+  emit("keydown", { key: "Tab" });
+  expect(isKeyboardFocusModality(doc)).toBe(false);
+});
+
+test("canvas drag planning reparents nodes, expands overflowing groups bottom-up, and clamps at 4096", () => {
+  const byId = (edits: ReturnType<typeof planDragEdits>) => Object.fromEntries(edits.map((edit) => [edit.id, edit]));
+
+  // Dragging a node into a group across its top-left corner reparents it, expands the group, and keeps siblings fixed on screen.
+  const dropInto = byId(
+    planDragEdits(
+      [
+        { id: "g1", type: "group", parentId: null, position: { x: 100, y: 100 }, width: 400, height: 300 },
+        { id: "sib", type: "text", parentId: "g1", position: { x: 200, y: 120 }, width: 100, height: 80 },
+        // Center at (130, 120) lands inside g1, while top-left (80, 90) overflows g1 by (-20, -10).
+        { id: "moved", type: "text", parentId: null, position: { x: 80, y: 90 }, width: 100, height: 60 },
+      ],
+      new Set(["moved"]),
+    ),
+  );
+  const shiftX = 20 + GROUP_EXPAND_PAD;
+  const shiftY = 10 + GROUP_EXPAND_TOP_PAD;
+  expect(dropInto.g1).toEqual({ op: "update", id: "g1", position: { x: 100 - shiftX, y: 100 - shiftY }, width: 400 + shiftX, height: 300 + shiftY });
+  expect(dropInto.moved).toEqual({ op: "update", id: "moved", parentId: "g1", position: { x: GROUP_EXPAND_PAD, y: GROUP_EXPAND_TOP_PAD } });
+  expect(dropInto.sib).toEqual({ op: "update", id: "sib", position: { x: 200 + shiftX, y: 120 + shiftY } });
+
+  // Dragging a child completely outside its group detaches it without growing the group.
+  const detach = byId(
+    planDragEdits(
+      [
+        { id: "g1", type: "group", parentId: null, position: { x: 100, y: 100 }, width: 300, height: 300 },
+        { id: "child", type: "text", parentId: "g1", position: { x: 400, y: 50 }, width: 100, height: 80 },
+      ],
+      new Set(["child"]),
+    ),
+  );
+  expect(detach.g1).toBeUndefined();
+  expect(detach.child).toEqual({ op: "update", id: "child", parentId: null, position: { x: 500, y: 150 } });
+
+  // Nested groups: moving a node in outer and a node in inner simultaneously (outer listed first) expands inner first,
+  // then propagates upward so outer encloses the newly expanded inner group.
+  const nestedNodes: DragNode[] = [
+    { id: "outer", type: "group", parentId: null, position: { x: 0, y: 0 }, width: 500, height: 400 },
+    { id: "inner", type: "group", parentId: "outer", position: { x: 100, y: 100 }, width: 300, height: 200 },
+    { id: "inOuter", type: "text", parentId: "outer", position: { x: 20, y: 60 }, width: 60, height: 60 },
+    // Center stays inside inner ([100, 400]), while right edge (410) overflows inner and cascades past outer (500).
+    { id: "inInner", type: "text", parentId: "inner", position: { x: 180, y: 80 }, width: 230, height: 60 },
+  ];
+  const nested = byId(planDragEdits(nestedNodes, new Set(["inOuter", "inInner"])));
+  const expectedInnerW = 180 + 230 + GROUP_EXPAND_PAD;
+  const expectedOuterW = 100 + expectedInnerW + GROUP_EXPAND_PAD;
+  expect(nested.inner).toEqual({ op: "update", id: "inner", position: { x: 100, y: 100 }, width: expectedInnerW, height: 200 });
+  expect(nested.outer).toEqual({ op: "update", id: "outer", position: { x: 0, y: 0 }, width: expectedOuterW, height: 400 });
+
+  // Simultaneous left + right overflow near MAX_GROUP_SIZE splits the remaining budget and never exceeds 4096.
+  const clamped = byId(
+    planDragEdits(
+      [
+        { id: "big", type: "group", parentId: null, position: { x: 200, y: 0 }, width: 4000, height: 400 },
+        { id: "leftEdge", type: "text", parentId: "big", position: { x: -60, y: 100 }, width: 200, height: 80 },
+        { id: "rightEdge", type: "text", parentId: "big", position: { x: 3860, y: 100 }, width: 200, height: 80 },
+      ],
+      new Set(["leftEdge", "rightEdge"]),
+    ),
+  );
+  // Left needs 60 + 40 = 100, right needs 60 + 40 = 100, remaining budget = 96 -> 48 each.
+  expect(clamped.big).toEqual({ op: "update", id: "big", position: { x: 152, y: 0 }, width: MAX_GROUP_SIZE, height: 400 });
+  expect(clamped.leftEdge).toEqual({ op: "update", id: "leftEdge", position: { x: -12, y: 100 } });
+  expect(clamped.rightEdge).toEqual({ op: "update", id: "rightEdge", position: { x: 3908, y: 100 } });
 });

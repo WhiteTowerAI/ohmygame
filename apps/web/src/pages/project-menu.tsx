@@ -19,6 +19,7 @@ import { useProjectSkillsPanel } from "./project-skills-dialog.tsx";
 import { ProjectCover, projectPath, refreshProjects, SYMBOL_ICONS } from "../shell.tsx";
 import { PROJECT_SYMBOLS, PROJECT_TONES, projectSymbol, UNTITLED_PROJECT } from "@omg/protocol";
 import { Alert, Button, Checkbox, Dialog, IconButton, Input, Loading, type MenuEntry, Popover, Select, Tabs, useToast } from "../ui/index.ts";
+import { mediaModelName, providerLabel } from "../providers/icons.ts";
 import { ProviderMark } from "./model-picker.tsx";
 import { Group, Row } from "./settings.tsx";
 
@@ -567,7 +568,10 @@ function ProjectModelsPanel({ project, compact = false }: { project: Project; co
       setFailed(failure(cause));
     }
   };
-  const labelOf = (list: MediaModels, name: string) => list.models.find((model) => model.name === name)?.label ?? name;
+  const labelOf = (list: MediaModels, name: string) => {
+    const found = list.models.find((model) => model.name === name);
+    return mediaModelName(found ?? { name });
+  };
   // A kind shows once some model makes it, or a default / off override was set.
   const shown = lists?.filter((list) => list.models.length || list.project || list.computer?.trim().toLowerCase() === "off");
   const renderSelect = (list: MediaModels) => {
@@ -587,7 +591,15 @@ function ProjectModelsPanel({ project, compact = false }: { project: Project; co
             ...(list.computer ? { icon: computerOff ? <Ban size="sm" /> : <ProviderMark provider={list.computer.split("/")[0]} model={list.computer} /> } : {}),
           },
           { value: "off", label: t("settings.mediaOff"), icon: <Ban size="sm" /> },
-          ...list.models.map((model) => ({ value: model.name, label: model.label ?? model.name, icon: <ProviderMark provider={model.name.split("/")[0]} model={model.name} /> })),
+          ...list.models.map((model) => {
+            const providerId = model.name.split("/")[0]!;
+            return {
+              value: model.name,
+              label: mediaModelName(model),
+              description: providerLabel(providerId),
+              icon: <ProviderMark provider={providerId} model={model.name} />,
+            };
+          }),
           ...(value && value !== "off" && !list.models.some((model) => model.name === value) ? [{ value, label: value }] : []),
         ]}
         onChange={(next) => void choose(list.media, next)}

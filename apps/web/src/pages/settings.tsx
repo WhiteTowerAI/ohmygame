@@ -17,7 +17,8 @@ import { framelessWindow } from "../appearance.ts";
 import { t } from "../i18n.ts";
 import { follow, useSidebarLayout } from "../shell.tsx";
 import { ArrowLeft, Chart, ChevronLeft, Cpu, InfoCircle, Key, Palette as PaletteIcon, Pencil, Plug, Routing, Search, Server, SettingsMinimal, Trash2, User, type IconComponent } from "../icons.ts";
-import { Button, Empty, IconButton, Input, Tooltip } from "../ui/index.ts";
+import { Button, Empty, IconButton, Input, Skeleton, Tooltip } from "../ui/index.ts";
+import { keep, kept } from "../kept.ts";
 import { PluginPageIcon, pluginSection, usePluginPages } from "../plugin-pages.tsx";
 import { PluginPanel } from "./plugin-panel.tsx";
 import { BrandLogo } from "../brand/brand-logo.tsx";
@@ -196,22 +197,27 @@ export function Settings({ section, detail }: { section?: SettingsSection | Plug
   );
 }
 
+type ConfigSetting = { key: string; value?: string; from: string; fallback?: string };
+
 /** The settings `omg config` keeps: what they are set to here (not their defaults), and a way to change one. */
-export function useConfig(): { value: (key: string) => string | undefined; fallback: (key: string) => string | undefined; change: (key: string, value: string) => Promise<boolean>; failed?: string } {
-  const [settings, setSettings] = useState<{ key: string; value?: string; from: string; fallback?: string }[]>([]);
+export function useConfig(): { loaded: boolean; value: (key: string) => string | undefined; fallback: (key: string) => string | undefined; change: (key: string, value: string) => Promise<boolean>; failed?: string } {
+  const [settings, setSettings] = useState<ConfigSetting[] | undefined>(() => kept<ConfigSetting[]>("config"));
   const [failed, setFailed] = useState<string>();
   const load = useCallback(async () => {
     try {
-      setSettings(((await engine.run("config_list", {})).data as { settings: { key: string; value?: string; from: string; fallback?: string }[] }).settings);
+      const next = ((await engine.run("config_list", {})).data as { settings: ConfigSetting[] }).settings;
+      setSettings(keep("config", next));
       setFailed(undefined);
     } catch (cause) {
       setFailed(failure(cause));
     }
   }, []);
   useEffect(() => void load(), [load]);
+  const list = settings ?? [];
   return {
-    value: (key) => settings.find((setting) => setting.key === key && setting.from !== "default")?.value,
-    fallback: (key) => settings.find((setting) => setting.key === key)?.fallback,
+    loaded: settings !== undefined,
+    value: (key) => list.find((setting) => setting.key === key && setting.from !== "default")?.value,
+    fallback: (key) => list.find((setting) => setting.key === key)?.fallback,
     change: async (key, value) => {
       try {
         if (value) await engine.run("config_set", { key, value }, { yes: true });
@@ -238,6 +244,7 @@ export interface EditableRowProps {
   set?: boolean;
   defaultOpen?: boolean;
   editable?: boolean;
+  loading?: boolean;
   placeholder: string;
   prefill?: boolean;
   mono?: boolean;
@@ -259,6 +266,7 @@ export function EditableRow({
   set = false,
   defaultOpen = false,
   editable = true,
+  loading = false,
   placeholder,
   prefill,
   mono = true,
@@ -269,7 +277,8 @@ export function EditableRow({
   const [busy, setBusy] = useState(false);
   const [failed, setFailed] = useState<string>();
   const hasValue = secret ? Boolean(set) : Boolean(value);
-  const autoOpen = Boolean(defaultOpen && editable && !hasValue);
+  const locked = busy || loading;
+  const autoOpen = Boolean(defaultOpen && editable && !locked && !hasValue);
   const open = Boolean(editable && (editing || autoOpen));
   const canCancel = editing && !autoOpen;
   const inputLabel = label ?? (typeof title === "string" ? title : placeholder);
@@ -331,14 +340,16 @@ export function EditableRow({
             <Tooltip content={shown}>
               <span className={`settings-folder-path${value ? "" : " is-muted"}${mono ? "" : " is-sans"}`}>{shown}</span>
             </Tooltip>
+          ) : loading ? (
+            <Skeleton width={120} height={14} />
           ) : null}
           {editable ? (
             <>
-              <IconButton size="sm" label={hasValue ? t("settings.change") : t("settings.set")} disabled={busy} onClick={startEdit}>
+              <IconButton size="sm" label={hasValue ? t("settings.change") : t("settings.set")} disabled={locked} onClick={startEdit}>
                 <Pencil size="sm" />
               </IconButton>
               {hasValue ? (
-                <IconButton size="sm" label={t("plugins.clearKey")} disabled={busy} onClick={() => void save("")}>
+                <IconButton size="sm" label={t("plugins.clearKey")} disabled={locked} onClick={() => void save("")}>
                   <Trash2 size="sm" />
                 </IconButton>
               ) : null}

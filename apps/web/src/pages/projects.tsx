@@ -8,10 +8,10 @@ import { type DroppedEntry, useFileDrop } from "../file-drop.ts";
 import { ago, engine, isProjectWorking, onNewEvents, type Project, projectClient, projectDisplayName, upload, useWorkingProjects } from "../engine.ts";
 import { language, t } from "../i18n.ts";
 import { Archive, Check, Download, FilePlus, FolderOpen, Import, LayoutGrid, List, MoreHorizontal, Plus, Search, Spinner, Trash2, X } from "../icons.ts";
-import { follow, PageFrame, PageHeader, ProjectCover, projectPath, refreshProjects, useProjectsState } from "../shell.tsx";
+import { cachedProjectCount, follow, PageFrame, PageHeader, ProjectCover, projectPath, refreshProjects, useProjectsState } from "../shell.tsx";
 import { openSignIn } from "./account.tsx";
 import { useProjectMenu } from "./project-menu.tsx";
-import { Alert, Button, Checkbox, ContextMenu, Dialog, DropdownMenu, Empty, Field, IconButton, Input, Loading, SearchInput, SegmentedControl, Select, Tooltip, useToast } from "../ui/index.ts";
+import { Alert, Button, Checkbox, ContextMenu, Dialog, DropdownMenu, Empty, Field, IconButton, Input, Loading, SearchInput, SegmentedControl, Select, Skeleton, Tooltip, useToast } from "../ui/index.ts";
 import { openNewGame } from "./new-game.tsx";
 import { filesInEntry, filesInPicked } from "../pick.ts";
 import { joinPath, pathName, pathParent, samePath, slugOf, windowsPath, within } from "../paths.ts";
@@ -169,6 +169,14 @@ export function Projects({ paid }: { paid: Set<string> }) {
                 </Button>
               }
             />
+          ) : cachedProjectCount() === 0 ? (
+            <Loading />
+          ) : layout === "grid" ? (
+            <div className="projects-grid" aria-busy="true" aria-label={t("common.loading")}>
+              {Array.from({ length: Math.min(cachedProjectCount() ?? 4, 8) }, (_, index) => (
+                <ProjectCardSkeleton key={index} />
+              ))}
+            </div>
           ) : (
             <Loading />
           )
@@ -431,6 +439,18 @@ function SelectMark({ name, selection }: { name: string; selection: ProjectSelec
     >
       {selection.selected ? <Check size="xs" /> : null}
     </button>
+  );
+}
+
+export function ProjectCardSkeleton() {
+  return (
+    <div className="project-card project-card-skeleton">
+      <Skeleton height="auto" radius={12} />
+      <span className="project-card-skeleton-copy">
+        <Skeleton width="60%" height={17} />
+        <Skeleton width="38%" height={14} />
+      </span>
+    </div>
   );
 }
 

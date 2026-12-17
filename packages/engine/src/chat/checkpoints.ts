@@ -9,7 +9,7 @@
 import { createHash, randomBytes } from "node:crypto";
 import { execFile } from "node:child_process";
 import { createReadStream } from "node:fs";
-import { copyFile, lstat, mkdir, readdir, readFile, rm, writeFile } from "node:fs/promises";
+import { copyFile, lstat, mkdir, readdir, readFile, rm, rmdir, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { EngineError } from "../core/errors.ts";
 import { countLines, type DiffHunk, lineDiff } from "../core/line-diff.ts";
@@ -26,6 +26,11 @@ const VERSION = 1;
 
 /** Project path → SHA-256 of its content. */
 export type Snapshot = Record<string, string>;
+/** Result of `snapshot`: the project's file hashes and how many objects were newly written to the store. */
+export interface SnapshotResult {
+  files: Snapshot;
+  created: number;
+}
 export type ChangeKind = "added" | "modified" | "removed" | "renamed";
 export interface FileChange {
   path: string;
@@ -145,7 +150,7 @@ async function assetsRecord(root: string): Promise<ProjectFile[]> {
  * content not kept yet: undoing a turn undoes its canvas edits too, and puts back a picture it deleted, with the record
  * the canvas shows it by, or one the person sent.
  */
-export async function snapshot(root: string, ignore?: ReadonlySet<string>): Promise<Snapshot> {
+export async function snapshot(root: string, ignore?: ReadonlySet<string>): Promise<SnapshotResult> {
   const skipped = await gitIgnored(root);
   // Every file, not the first MAX_FILES a list shows: a change past them would have no undo.
   const files = [...(await projectFiles(root, Infinity, skipped ? { skipPaths: skipped } : undefined)).files, ...(await filesUnder(root, CANVAS_FOLDER.split(path.sep).join("/"))), ...(await filesUnder(root, MEDIA_FOLDER)), ...(await assetsRecord(root)), ...(await chatFiles(root))];
@@ -163,7 +168,7 @@ export async function snapshot(root: string, ignore?: ReadonlySet<string>): Prom
     for (let next = queue.shift(); next; next = queue.shift()) await keep(objectFile(root, next[0]), next[1].source, next[1].size);
   };
   await Promise.all(Array.from({ length: KEEPING_AT_ONCE }, worker));
-  return result;
+  return { files: result, created: missing.size };
 }
 
 /** Every path whose hash differs between `before` and `after`, sorted: what undo and redo actually write or remove. */
@@ -323,6 +328,33 @@ export async function history(root: string, before?: number): Promise<History> {
   return { turns: turns.length, bytes, ...(oldest ? { oldest } : {}), ...(clearable ? { clearable } : {}) };
 }
 
+/** Deletes object files for `shas` and removes any two-hex prefix buckets left empty. */
+async function removeObjects(root: string, shas: Iterable<string>): Promise<void> {
+  const prefixes = new Set<string>();
+  for (const sha of shas) {
+    await rm(objectFile(root, sha), { force: true });
+    prefixes.add(sha.slice(0, 2));
+  }
+  const objects = path.join(folder(root), "objects");
+  for (const prefix of prefixes) await rmdir(path.join(objects, prefix)).catch(() => {});
+}
+
+/**
+ * Removes objects in `.ohmygame/checkpoints/objects/` that no saved checkpoint (or active turn snapshot in
+ * `keepShas`) references. Honors unreadable checkpoints from other versions through `plan(root, 0)`.
+ */
+export async function pruneUnreferencedObjects(root: string, keepShas?: ReadonlySet<string>): Promise<{ removed: number; keptInFlight: number }> {
+  const { freed } = await plan(root, 0);
+  const removable: string[] = [];
+  let keptInFlight = 0;
+  for (const sha of freed) {
+    if (keepShas?.has(sha)) keptInFlight++;
+    else removable.push(sha);
+  }
+  if (removable.length) await removeObjects(root, removable);
+  return { removed: removable.length, keptInFlight };
+}
+
 /**
  * Clears the turns from before `before`: they can't be undone or redone after. Contents no turn left refers to go
  * too, so this runs only while nothing in the project is taking a snapshot (no agent working there).
@@ -334,10 +366,8 @@ export async function clearHistory(root: string, before: number): Promise<{ turn
     await rm(path.join(folder(root), `${turn.id}.json`), { force: true });
     bytes += turn.bytes;
   }
-  for (const sha of freed) {
-    await rm(objectFile(root, sha), { force: true });
-    bytes += objects.get(sha) ?? 0;
-  }
+  for (const sha of freed) bytes += objects.get(sha) ?? 0;
+  if (freed.length) await removeObjects(root, freed);
   forgetProjectHashes(root);
   return { turns: going.length, bytes };
 }

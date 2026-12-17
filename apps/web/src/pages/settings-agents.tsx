@@ -7,6 +7,7 @@ import { copyText } from "../clipboard.ts";
 import { engine, isLocal } from "../engine.ts";
 import { t } from "../i18n.ts";
 import { ChevronLeft, ChevronRight, CircleCheck, CircleX, FileText, FolderOpen, Plug, RefreshCw, TriangleAlert } from "../icons.ts";
+import { displayModelName } from "../providers/icons.ts";
 import { Alert, Badge, Button, Collapsible, Empty, IconButton, Loading, Select, Switch, Textarea } from "../ui/index.ts";
 import { CopyCommand } from "./parts.tsx";
 import { AgentUsageInline, AgentUsageRows } from "./agent-usage.tsx";
@@ -456,14 +457,15 @@ function AgentModels({ agent }: { agent: string }) {
       ) : (
         <>
           {shown.map((model) => {
-            const detail = [model.title !== model.id ? model.id : undefined, model.description].filter(Boolean).join(" · ");
+            const title = displayModelName(model.title);
+            const detail = [title !== model.id ? model.id : undefined, model.description].filter(Boolean).join(" · ");
             return (
               <Row
                 key={model.id}
                 compact
                 title={
                   <>
-                    {model.title}
+                    {title}
                     {model.default ? <Badge tone="outline">{t("settings.agentDefault")}</Badge> : null}
                   </>
                 }

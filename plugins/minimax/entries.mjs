@@ -22,6 +22,18 @@ const MODELS = Object.fromEntries(
 );
 const RATIOS = ["adaptive", "21:9", "16:9", "4:3", "1:1", "3:4", "9:16"];
 const MAX_REFERENCES = 9;
+const MAX_VIDEOS = 3;
+const MAX_AUDIOS = 3;
+const MAX_TOTAL_FILES = 12;
+const MAX_IMAGE_BYTES = 20 * 1024 * 1024;
+const MAX_VIDEO_BYTES = 50 * 1024 * 1024;
+const MAX_AUDIO_BYTES = 20 * 1024 * 1024;
+
+const MEDIA = {
+  image: { part: "image_url", label: "PNG, JPEG or WebP pictures", maxBytes: MAX_IMAGE_BYTES, mimes: [[/\.png$/i, "image/png"], [/\.jpe?g$/i, "image/jpeg"], [/\.webp$/i, "image/webp"]] },
+  video: { part: "video_url", label: "MP4 or MOV videos", maxBytes: MAX_VIDEO_BYTES, mimes: [[/\.mp4$/i, "video/mp4"], [/\.mov$/i, "video/quicktime"]] },
+  audio: { part: "audio_url", label: "MP3 or WAV audio", maxBytes: MAX_AUDIO_BYTES, mimes: [[/\.mp3$/i, "audio/mpeg"], [/\.wav$/i, "audio/wav"]] },
+};
 
 const wait = (ms, signal) =>
   new Promise((resolve, reject) => {
@@ -40,12 +52,14 @@ async function call(host, region, url, init = {}) {
   throw new Error(`${region.name}: ${detail(body.error) ?? detail(body.message) ?? `HTTP ${response.status}`}`);
 }
 
-/** A picture in the project as the data URI MiniMax takes. */
-async function picture(host, file, role) {
-  const type = /\.png$/i.test(file) ? "image/png" : /\.jpe?g$/i.test(file) ? "image/jpeg" : /\.webp$/i.test(file) ? "image/webp" : undefined;
-  if (!type) throw new Error(`MiniMax takes PNG, JPEG or WebP pictures, not ${file}`);
+/** A reference file in the project as the data URI content part MiniMax takes. */
+async function mediaPart(host, file, kind, role) {
+  const spec = MEDIA[kind];
+  const type = spec.mimes.find(([pattern]) => pattern.test(file))?.[1];
+  if (!type) throw new Error(`MiniMax takes ${spec.label}, not ${file}`);
   const bytes = await host.read(file);
-  return { type: "image_url", image_url: { url: `data:${type};base64,${Buffer.from(bytes).toString("base64")}` }, role };
+  if (bytes.byteLength > spec.maxBytes) throw new Error(`${file} is over MiniMax's ${Math.round(spec.maxBytes / (1024 * 1024))} MB limit`);
+  return { type: spec.part, [spec.part]: { url: `data:${type};base64,${Buffer.from(bytes).toString("base64")}` }, role };
 }
 
 export default [
@@ -64,6 +78,8 @@ export default [
         prompt: { type: "string", minLength: 1, description: "What happens, and how the camera moves" },
         model: { anyOf: Object.entries(MODELS).map(([id, model]) => ({ const: id, title: model.title })), default: "MiniMax-H3" },
         images: { type: "array", items: { type: "string", minLength: 1 }, minItems: 1, maxItems: MAX_REFERENCES, description: "The first frame, then optionally the last; or reference pictures with imagesAs reference" },
+        videos: { type: "array", items: { type: "string", minLength: 1 }, minItems: 1, maxItems: MAX_VIDEOS, description: "Reference videos in the project (up to 3, MP4 or MOV)" },
+        audios: { type: "array", items: { type: "string", minLength: 1 }, minItems: 1, maxItems: MAX_AUDIOS, description: "Reference audio clips in the project (up to 3, MP3 or WAV)" },
         imagesAs: { enum: ["frame", "reference"], default: "frame", description: "frame: the pictures are the first and last frames; reference: the video keeps their look" },
         seconds: { type: "integer", minimum: 4, maximum: 15, description: "4 to 15 (H3 Max: 5 to 15); the shortest when not given" },
         resolution: { enum: ["480p", "768p", "2K"], description: "H3: 768p or 2K; H3 Max: 480p or 768p" },
@@ -77,19 +93,28 @@ export default [
       if (!model) throw new Error(`MiniMax has no model ${name}; it has ${Object.keys(MODELS).join(", ")}`);
       const region = REGIONS[model.region];
       const images = input.images ?? [];
-      const asReference = (input.imagesAs ?? "frame") === "reference";
+      const videos = input.videos ?? [];
+      const audios = input.audios ?? [];
+      const hasMediaRef = videos.length > 0 || audios.length > 0;
+      const asReference = (input.imagesAs ?? "frame") === "reference" || hasMediaRef;
       const seconds = input.seconds ?? model.seconds[0];
       if (!model.seconds.includes(seconds)) throw new Error(`${model.title} makes ${model.seconds[0]} to ${model.seconds.at(-1)} seconds`);
       const resolution = input.resolution ?? model.resolutions[0];
       if (!model.resolutions.includes(resolution)) throw new Error(`${model.title} makes ${model.resolutions.join(" or ")}`);
       if (!asReference && images.length > 2) throw new Error("As frames, MiniMax takes a first and a last picture; use imagesAs reference for more");
+      if (videos.length > MAX_VIDEOS) throw new Error(`${model.title} takes up to ${MAX_VIDEOS} reference videos`);
+      if (audios.length > MAX_AUDIOS) throw new Error(`${model.title} takes up to ${MAX_AUDIOS} reference audio clips`);
+      if (images.length + videos.length + audios.length > MAX_TOTAL_FILES) throw new Error(`${model.title} takes up to ${MAX_TOTAL_FILES} reference files in total`);
+      if (audios.length && !images.length && !videos.length) throw new Error(`${model.title} requires at least one reference image or video when using reference audio`);
       // Frames decide the shape.
       const ratios = images.length && !asReference ? ["adaptive"] : RATIOS;
       const ratio = input.aspectRatio ?? ratios[0];
       if (!ratios.includes(ratio)) throw new Error(`With frames, MiniMax takes the frames' shape ("adaptive"), not ${ratio}`);
       const content = [
         { type: "text", text: input.prompt },
-        ...(await Promise.all(images.map((file, index) => picture(host, file, asReference ? "reference_image" : index === 0 ? "first_frame" : "last_frame")))),
+        ...(await Promise.all(images.map((file, index) => mediaPart(host, file, "image", asReference ? "reference_image" : index === 0 ? "first_frame" : "last_frame")))),
+        ...(await Promise.all(videos.map((file) => mediaPart(host, file, "video", "reference_video")))),
+        ...(await Promise.all(audios.map((file) => mediaPart(host, file, "audio", "reference_audio")))),
       ];
       host.progress(`Sending to ${region.name}`);
       const created = await call(host, region, `${region.api}/v2/video_generation`, {

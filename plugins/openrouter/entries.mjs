@@ -36,10 +36,19 @@ async function call(host, url, init = {}) {
 }
 const json = async (host, url, init) => (await call(host, url, init)).json();
 
-async function dataUri(host, file) {
-  const type = /\.png$/i.test(file) ? "image/png" : /\.jpe?g$/i.test(file) ? "image/jpeg" : /\.webp$/i.test(file) ? "image/webp" : undefined;
-  if (!type) throw new Error(`OpenRouter takes PNG, JPEG or WebP pictures, not ${file}`);
-  return { type: "image_url", image_url: { url: `data:${type};base64,${Buffer.from(await host.read(file)).toString("base64")}` } };
+const MEDIA = {
+  image: { part: "image_url", label: "PNG, JPEG or WebP pictures", maxBytes: 20 * 1024 * 1024, mimes: [[/\.png$/i, "image/png"], [/\.jpe?g$/i, "image/jpeg"], [/\.webp$/i, "image/webp"]] },
+  video: { part: "video_url", label: "MP4, MOV or WebM videos", maxBytes: 50 * 1024 * 1024, mimes: [[/\.mp4$/i, "video/mp4"], [/\.mov$/i, "video/quicktime"], [/\.webm$/i, "video/webm"]] },
+  audio: { part: "audio_url", label: "MP3, WAV, OGG or M4A audio", maxBytes: 20 * 1024 * 1024, mimes: [[/\.mp3$/i, "audio/mpeg"], [/\.wav$/i, "audio/wav"], [/\.ogg$/i, "audio/ogg"], [/\.m4a$/i, "audio/mp4"]] },
+};
+
+async function mediaRef(host, file, kind = "image") {
+  const spec = MEDIA[kind];
+  const type = spec.mimes.find(([pattern]) => pattern.test(file))?.[1];
+  if (!type) throw new Error(`OpenRouter takes ${spec.label}, not ${file}`);
+  const bytes = await host.read(file);
+  if (bytes.byteLength > spec.maxBytes) throw new Error(`${file} is over OpenRouter's ${Math.round(spec.maxBytes / (1024 * 1024))} MB limit`);
+  return { type: spec.part, [spec.part]: { url: `data:${type};base64,${Buffer.from(bytes).toString("base64")}` } };
 }
 
 /** The model to run: `other` when given, else --model. */
@@ -55,12 +64,15 @@ function videoModel(record) {
   const resolutions = strings(record.supported_resolutions);
   const aspectRatios = strings(record.supported_aspect_ratios);
   const reference = /reference|image-to-video/i.test(typeof record.description === "string" ? record.description : "");
-  return { id: record.id, name: record.name ?? record.id, durations, resolutions, aspectRatios, references: reference ? 9 : Math.min(2, strings(record.supported_frame_images).length), mode: reference ? "reference" : "frame" };
+  const modalities = strings(record.architecture?.input_modalities ?? record.supported_input_modalities);
+  const supportsVideo = modalities.includes("video");
+  const supportsAudio = modalities.includes("audio");
+  return { id: record.id, name: record.name ?? record.id, durations, resolutions, aspectRatios, references: reference ? 9 : Math.min(2, strings(record.supported_frame_images).length), mode: reference ? "reference" : "frame", supportsVideo, supportsAudio };
 }
 
 const prompt = { type: "string", minLength: 1, description: "What to make" };
 const other = { type: "string", description: "Any other OpenRouter model id, e.g. from `omg openrouter models`; takes the place of model" };
-const images = (max, description) => ({ type: "array", items: { type: "string", minLength: 1 }, minItems: 1, maxItems: max, description });
+const refs = (max, description) => ({ type: "array", items: { type: "string", minLength: 1 }, minItems: 1, maxItems: max, description });
 const PAYS = "Your OpenRouter account pays per request at the model's price on openrouter.ai/models.";
 
 export default [
@@ -80,7 +92,7 @@ export default [
         other,
         aspectRatio: { enum: ["1:1", "2:3", "3:2", "3:4", "4:3", "4:5", "5:4", "9:16", "16:9", "21:9"], description: "If the model takes it" },
         resolution: { enum: ["1K", "2K", "4K"], description: "If the model takes it" },
-        images: images(16, "Reference pictures in the project"),
+        images: refs(16, "Reference pictures in the project"),
       },
       required: ["prompt"],
     },
@@ -95,14 +107,19 @@ export default [
           prompt: input.prompt,
           ...(input.resolution ? { resolution: input.resolution } : {}),
           ...(input.aspectRatio ? { aspect_ratio: input.aspectRatio } : {}),
-          ...(input.images ? { input_references: await Promise.all(input.images.map((file) => dataUri(host, file))) } : {}),
+          ...(input.images ? { input_references: await Promise.all(input.images.map((file) => mediaRef(host, file, "image"))) } : {}),
         }),
       });
       const result = body.data?.[0];
       const type = typeof result?.media_type === "string" ? result.media_type : "image/png";
       let bytes;
       if (typeof result?.b64_json === "string" && result.b64_json) bytes = Buffer.from(result.b64_json, "base64");
-      else if (typeof result?.url === "string" && result.url.startsWith("https://")) bytes = await (await call(host, result.url)).arrayBuffer();
+      else if (typeof result?.url === "string" && result.url.startsWith("https://")) {
+        const sameOrigin = new URL(result.url).hostname === "openrouter.ai";
+        const file = sameOrigin ? await call(host, result.url) : await host.fetch(result.url, { signal: host.signal });
+        if (!file.ok) throw new Error(`Could not download OpenRouter's picture (HTTP ${file.status})`);
+        bytes = await file.arrayBuffer();
+      }
       else throw new Error("OpenRouter made no picture");
       const extension = type === "image/jpeg" ? "jpg" : type === "image/webp" ? "webp" : "png";
       await host.save(`${model.split("/").pop()}-${Date.now()}.${extension}`, bytes);
@@ -123,7 +140,9 @@ export default [
         prompt: { ...prompt, description: "What happens, and how the camera moves" },
         model: { anyOf: Object.entries(VIDEO_MODELS).map(([id, title]) => ({ const: id, title })), default: "bytedance/seedance-2.0-mini" },
         other,
-        images: images(9, "The first frame and optionally the last, or reference pictures"),
+        images: refs(9, "The first frame and optionally the last, or reference pictures"),
+        videos: refs(10, "Reference videos in the project, if the model takes them"),
+        audios: refs(10, "Reference audio clips in the project, if the model takes them"),
         imagesAs: { enum: ["frame", "reference"], description: "frame: first and last frames; reference: the video keeps their look. As the model takes them when not given" },
         seconds: { type: "integer", minimum: 1, maximum: 30 },
         resolution: { type: "string", description: "e.g. 720p, if the model takes it" },
@@ -143,12 +162,20 @@ export default [
       if (!model.resolutions.includes(resolution)) throw new Error(`${model.name} makes ${model.resolutions.join(", ")}`);
       if (!model.aspectRatios.includes(aspectRatio)) throw new Error(`${model.name} takes ${model.aspectRatios.join(", ")}`);
       const pictures = input.images ?? [];
-      const mode = input.imagesAs ?? model.mode;
-      if (pictures.length && mode !== model.mode) throw new Error(`${model.name} takes pictures only as ${model.mode === "frame" ? "frames" : "references"}`);
+      const videos = input.videos ?? [];
+      const audios = input.audios ?? [];
+      if (videos.length && !model.supportsVideo) throw new Error(`${model.name} takes no reference videos`);
+      if (audios.length && !model.supportsAudio) throw new Error(`${model.name} takes no reference audio`);
+      const hasMediaRef = videos.length > 0 || audios.length > 0;
+      const mode = hasMediaRef ? "reference" : (input.imagesAs ?? model.mode);
+      if (pictures.length && !hasMediaRef && mode !== model.mode) throw new Error(`${model.name} takes pictures only as ${model.mode === "frame" ? "frames" : "references"}`);
       const most = mode === "frame" ? Math.min(2, model.references) : model.references;
       if (pictures.length > most) throw new Error(most ? `${model.name} takes up to ${most} picture${most === 1 ? "" : "s"} as ${mode === "frame" ? "frames" : "references"}` : `${model.name} takes no pictures`);
-      const items = await Promise.all(pictures.map((file) => dataUri(host, file)));
-      const references = !items.length ? {} : mode === "frame" ? { frame_images: items.map((item, index) => ({ ...item, frame_type: index === 0 ? "first_frame" : "last_frame" })) } : { input_references: items };
+      const pictureItems = await Promise.all(pictures.map((file) => mediaRef(host, file, "image")));
+      const videoItems = await Promise.all(videos.map((file) => mediaRef(host, file, "video")));
+      const audioItems = await Promise.all(audios.map((file) => mediaRef(host, file, "audio")));
+      const allRefs = [...pictureItems, ...videoItems, ...audioItems];
+      const references = !allRefs.length ? {} : mode === "frame" ? { frame_images: pictureItems.map((item, index) => ({ ...item, frame_type: index === 0 ? "first_frame" : "last_frame" })) } : { input_references: allRefs };
       host.progress("Sending to OpenRouter");
       const created = await json(host, "/videos", {
         method: "POST",

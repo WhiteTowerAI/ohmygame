@@ -14,7 +14,7 @@ import { defineEntry, type Entry } from "../core/entry.ts";
 import { EngineError } from "../core/errors.ts";
 import { isWithinPath, nameProblem, samePath } from "../core/relative.ts";
 import { keyedLock, replaceFile } from "../core/stored.ts";
-import { changeSettings, PROJECT_FILE, projectRoot } from "./paths.ts";
+import { assertProjectPathNames, changeSettings, PROJECT_FILE, projectRoot } from "./paths.ts";
 import { moveAssets, registerAsset, withCanvasLock } from "../canvas/store.ts";
 import { UPLOADS } from "../core/server.ts";
 import { assetKind, IMPORTED_MEDIA } from "./contents.ts";
@@ -47,11 +47,11 @@ export async function insideProjectFile(root: string, given: string, media = fal
   return { full, relative: relativeOf(root, full) };
 }
 
-async function inside(root: string, given: string, media = false): Promise<string> {
-  const cleaned = given.trim().replace(/\\/g, "/").replace(/^\.\/+/, "").replace(/\/+$/, "");
+async function inside(root: string, given: string, media = false, checkNames = false): Promise<string> {
+  const cleaned = given.replace(/\\/g, "/").replace(/^\.\/+/, "").replace(/\/+$/, "");
   const full = path.resolve(root, cleaned);
   const relative = path.relative(root, full);
-  if (!cleaned || !relative || relative.startsWith("..") || path.isAbsolute(relative)) throw new EngineError("invalid_input", `${given} isn't in the project.`);
+  if (!cleaned.trim() || !relative || relative.startsWith("..") || path.isAbsolute(relative)) throw new EngineError("invalid_input", `${given} isn't in the project.`);
   const segments = relative.split(path.sep);
   const top = segments[0]!;
   const topLower = top.toLowerCase();
@@ -59,6 +59,7 @@ async function inside(root: string, given: string, media = false): Promise<strin
   const inMedia = media && segments.length > 2 && topLower === ".ohmygame" && segments[1]!.toLowerCase() === "media";
   if (OWN.has(topLower) && !inMedia) throw new EngineError("invalid_input", `${top} is kept by OhMyGame and Git; its files aren't changed from here.`);
   if (relative.toLowerCase() === PROJECT_FILE) throw new EngineError("invalid_input", `${PROJECT_FILE} makes the folder a project; it isn't renamed or deleted from here.`);
+  if (checkNames) assertProjectPathNames(root, full);
   // The nearest folder that is there must really be in the project, and not, through a link, in what it keeps.
   let folder = path.dirname(full);
   while (!existsSync(folder)) {
@@ -77,12 +78,11 @@ async function inside(root: string, given: string, media = false): Promise<strin
   return full;
 }
 
-/** A file or folder's name, trimmed, as `nameProblem` allows. */
+/** A file or folder's name, as `nameProblem` allows. */
 function checkName(name: string): string {
-  const trimmed = name.trim();
-  const problem = nameProblem(trimmed);
+  const problem = nameProblem(name);
   if (problem) throw new EngineError("invalid_input", `${name} can't be a name; ${problem}.`);
-  return trimmed;
+  return name;
 }
 
 async function trashed(root: string): Promise<Deleted[]> {
@@ -168,8 +168,7 @@ export function fileEntries(publish?: (type: EventType, data: unknown) => void):
         const uploaded = Boolean(source && samePath(path.dirname(source), path.join(context.home, UPLOADS)));
         try {
           if (input.from && input.folder) throw new EngineError("invalid_input", "--from copies a file; leave out --folder.");
-          let full = await inside(root, input.path, !!input.from);
-          for (const part of path.relative(root, full).split(path.sep)) checkName(part);
+          let full = await inside(root, input.path, !!input.from, true);
           if (source && !(await stat(source).catch(() => undefined))?.isFile()) throw new EngineError("invalid_input", `There is no file ${input.from}.`);
           try {
             await mkdir(path.dirname(full), { recursive: true });
@@ -234,7 +233,7 @@ export function fileEntries(publish?: (type: EventType, data: unknown) => void):
       }),
       async run(input, context) {
         const root = await projectRoot(context.cwd ?? process.cwd());
-        const full = await inside(root, input.path, false);
+        const full = await inside(root, input.path, false, true);
         const relative = relativeOf(root, full);
         await writeLock(full.toLowerCase(), async () => {
           const info = await lstat(full).catch(() => undefined);

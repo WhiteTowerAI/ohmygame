@@ -130,6 +130,11 @@ export const CONFIG_KEYS = {
     check: (value: string) => (["auto", "mirror", "github"].includes(value) ? undefined : "plugins.download is auto, mirror or github"),
     localOnly: true,
   },
+  "plugins.refresh": {
+    description: "How often (in minutes) to re-check the plugin index and GitHub plugin releases: 5 by default, 0 for manual refresh only (up to 1440)",
+    check: (value: string) => (/^\d+$/.test(value) && Number(value) <= 1440 ? undefined : "plugins.refresh is whole minutes from 0 to 1440 (0 = manual only)"),
+    localOnly: true,
+  },
   "projects.folder": {
     description: "Where new projects go when no folder is given: Home and Projects in the web UI; when unset, Games in the home folder",
     path: true,

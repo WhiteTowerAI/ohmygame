@@ -15,7 +15,7 @@ import { engine, onNewEvents, projectClient, type Project } from "../engine.ts";
 import { language, t, type Words, wordsIn } from "../i18n.ts";
 import { ArrowUp, FilePlus, FolderOpen, GalleryWide, Gamepad2, Globe2, Lightbulb, Plus, Spinner, X } from "../icons.ts";
 import { isComposing } from "../keys.ts";
-import { keep, kept } from "../kept.ts";
+import { keepLocal, keptLocal } from "../kept.ts";
 import { PluginTile } from "../plugin-tile.tsx";
 import { readPermissionChoice, sendsMessage } from "../preferences.ts";
 import { pathName } from "../paths.ts";
@@ -23,7 +23,7 @@ import { projectPath, refreshProjects, useProjectsState } from "../shell.tsx";
 import { Button, Dialog } from "../ui/index.ts";
 import { fetchMentions, type Mention } from "./chat.tsx";
 import { ComposerMenu, PromptMentionMirror, mentionMenuRows } from "./chat-composer.tsx";
-import { lastModel, ModelPicker, pickerModels, useAgentModels, validSpeed, type PickerModel } from "./model-picker.tsx";
+import { lastModel, ModelPicker, pickerFallback, pickerModels, useAgentModels, validSpeed, type PickerModel } from "./model-picker.tsx";
 import { NewProject, readProjectsFolder, suggestFolder, useProjectsFolder } from "./projects.tsx";
 import webGame from "../project-types/web-game.webp";
 import general from "../project-types/general.webp";
@@ -60,6 +60,9 @@ export const kindHint = (kind: Kind) => t(`projectTypeDescription.${WORDS[kind]}
 const kindPlaceholder = (kind: Kind) => t(`newGame.placeholder.${WORDS[kind]}`);
 export const isKind = (value: string | null): value is Kind => value === "web" || value === "general" || value === "assets" || value === "plugin";
 
+const parseTemplates = (raw: unknown): PluginTemplate[] | undefined =>
+  Array.isArray(raw) ? raw.filter((each): each is PluginTemplate => Boolean(each && typeof each === "object" && typeof (each as PluginTemplate).name === "string" && typeof (each as PluginTemplate).plugin === "string")) : undefined;
+
 let loadingTemplates: Promise<PluginTemplate[]> | undefined;
 let templatesSeq = 0;
 let reloadTemplates = false;
@@ -78,7 +81,7 @@ function loadPluginTemplates(force = false): Promise<PluginTemplate[]> {
     .then((result) => {
       const list = ((result.data as { templates: (PluginTemplate & { plugin?: string })[] }).templates ?? []).filter((each): each is PluginTemplate => Boolean(each.plugin));
       if (seq === templatesSeq) {
-        keep("plugin-templates", list);
+        keepLocal("plugin-templates", list);
         for (const listener of templateListeners) listener(list);
       }
       return list;
@@ -94,9 +97,9 @@ function loadPluginTemplates(force = false): Promise<PluginTemplate[]> {
   return run;
 }
 
-/** Installed plugins' templates (`omg templates`), cached across page switches and refreshed when plugins change. */
+/** Installed plugins' templates (`omg templates`), cached across reloads and refreshed when plugins change. */
 export function usePluginTemplates(): PluginTemplate[] {
-  const [templates, setTemplates] = useState<PluginTemplate[]>(() => kept<PluginTemplate[]>("plugin-templates") ?? []);
+  const [templates, setTemplates] = useState<PluginTemplate[]>(() => keptLocal("plugin-templates", parseTemplates) ?? []);
   useEffect(() => {
     templateListeners.add(setTemplates);
     void loadPluginTemplates().catch(() => {});
@@ -200,8 +203,8 @@ function useNewChatModel() {
   const ownDefault = Array.isArray(own) ? own.find((each) => each.default)?.id : undefined;
   const title = ready.find((each) => each.name === agent)?.title ?? agent ?? "";
   const value: PickerModel | undefined = picked
-    ? (loaded.find((each) => each.agent === picked.agent && each.id === picked.model) ?? { agent: picked.agent, id: picked.model, title: picked.model, group: picked.agent, groupName: title })
-    : (loaded.find((each) => each.agent === agent && each.id === ownDefault) ?? (agent ? { agent, id: "", title, group: agent, groupName: title } : undefined));
+    ? (loaded.find((each) => each.agent === picked.agent && each.id === picked.model) ?? pickerFallback(picked.agent, title, picked.model))
+    : (loaded.find((each) => each.agent === agent && each.id === ownDefault) ?? (agent ? pickerFallback(agent, title) : undefined));
   return {
     /** Still checking which agents are ready. */
     loading: agents === undefined,

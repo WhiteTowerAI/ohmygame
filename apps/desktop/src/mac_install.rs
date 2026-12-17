@@ -1,12 +1,18 @@
-//! The self-contained macOS app owns its bundled CLI and can link `omg` / `ohmygame` into `~/.local/bin` or relaunch
-//! itself from its own volume after an engine-driven update replaces the bundle.
+//! The self-contained macOS app owns its bundled CLI: on startup it quietly keeps `~/.local/bin/{omg,ohmygame}`
+//! linked (and repoints any existing OhMyGame links in `/usr/local/bin` when writable), and when asked from the
+//! menu or Settings › External agents it links into `/usr/local/bin` (on macOS's default PATH without editing shell
+//! dotfiles) and can relaunch itself from its own volume after an engine-driven update replaces the bundle.
 use std::fs;
+use std::io::ErrorKind;
 use std::os::unix::fs::symlink;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::Mutex;
 use tauri::{AppHandle, Manager};
+
+const SYSTEM_BIN_DIR: &str = "/usr/local/bin";
+const CLI_NAMES: [&str; 2] = ["omg", "ohmygame"];
 
 static RESTART: Mutex<Option<PathBuf>> = Mutex::new(None);
 
@@ -137,6 +143,29 @@ pub fn check_engine() -> Result<(), super::StartupError> {
     Err(super::StartupError::engine_conflict(conflict_message(&status, super::preferred_chinese())))
 }
 
+/// True when `cli` lives inside a transient macOS mount that disappears after eject or relaunch:
+/// Gatekeeper AppTranslocation or a mounted OhMyGame DMG (with its `Applications` drop symlink).
+/// Writable external APFS volumes (e.g. `/Volumes/MySSD/OhMyGame.app`) return false.
+pub fn is_transient_app_path(cli: &Path) -> bool {
+    is_transient_app_path_in(cli, Path::new("/Volumes"))
+}
+
+fn is_transient_app_path_in(cli: &Path, volumes_root: &Path) -> bool {
+    if cli.components().any(|component| component.as_os_str() == "AppTranslocation") {
+        return true;
+    }
+    let Some(bundle_parent) = cli
+        .parent() // MacOS
+        .and_then(|macos| macos.parent()) // Contents
+        .and_then(|contents| contents.parent()) // OhMyGame.app
+        .and_then(|app| app.parent())
+    else {
+        return false;
+    };
+    bundle_parent.starts_with(volumes_root)
+        && fs::symlink_metadata(bundle_parent.join("Applications")).is_ok_and(|meta| meta.file_type().is_symlink())
+}
+
 /// True when a resolved symlink target clearly belongs to an OhMyGame installation (safe to repoint).
 fn is_ohmygame_link(resolved: &Path) -> bool {
     resolved.ends_with("OhMyGame.app/Contents/MacOS/omg") || resolved.ends_with("omg/bin/omg")
@@ -148,78 +177,290 @@ pub struct InstallCliOutcome {
     pub skipped: Vec<&'static str>,
 }
 
-/// Links both `omg` and `ohmygame` in `bin_dir` to `cli`, replacing stale OhMyGame symlinks without touching unrelated
-/// commands (`docs/decisions.md`).
-pub fn install_cli_links(bin_dir: &Path, cli: &Path) -> Result<InstallCliOutcome, std::io::Error> {
-    fs::create_dir_all(bin_dir)?;
-    let mut outcome = InstallCliOutcome::default();
-    for name in ["omg", "ohmygame"] {
+#[derive(Debug, Default, PartialEq, Eq)]
+struct LinkPlan {
+    already_linked: Vec<&'static str>,
+    to_link: Vec<&'static str>,
+    skipped: Vec<&'static str>,
+}
+
+/// Classifies `omg` and `ohmygame` in `bin_dir` without mutating the filesystem.
+fn plan_cli_links(bin_dir: &Path, cli: &Path) -> Result<LinkPlan, std::io::Error> {
+    let mut plan = LinkPlan::default();
+    for name in CLI_NAMES {
         let link = bin_dir.join(name);
         match fs::symlink_metadata(&link) {
             Ok(meta) if meta.file_type().is_symlink() => {
                 let target = fs::read_link(&link)?;
                 let resolved = if target.is_absolute() { target } else { bin_dir.join(&target) };
                 if same_real_path(&resolved, cli) {
-                    outcome.linked.push(name);
-                    continue;
+                    plan.already_linked.push(name);
+                } else if is_ohmygame_link(&resolved) {
+                    plan.to_link.push(name);
+                } else {
+                    plan.skipped.push(name);
                 }
-                if !is_ohmygame_link(&resolved) {
-                    outcome.skipped.push(name);
-                    continue;
-                }
-                fs::remove_file(&link)?;
-                symlink(cli, &link)?;
-                outcome.linked.push(name);
             }
             Ok(_) => {
                 // Regular file or directory owned by someone else: leave it alone.
-                outcome.skipped.push(name);
+                plan.skipped.push(name);
             }
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
-                symlink(cli, &link)?;
-                outcome.linked.push(name);
+            Err(err) if err.kind() == ErrorKind::NotFound => {
+                plan.to_link.push(name);
             }
             Err(err) => return Err(err),
         }
     }
-    Ok(outcome)
+    Ok(plan)
 }
 
-pub fn install_cli(app: &AppHandle) {
-    let zh = super::chinese();
+/// Applies `plan.to_link` into `bin_dir`, replacing any existing symlinks that `plan_cli_links` approved.
+fn apply_link_plan(bin_dir: &Path, cli: &Path, plan: &LinkPlan) -> Result<InstallCliOutcome, std::io::Error> {
+    if !plan.to_link.is_empty() {
+        fs::create_dir_all(bin_dir)?;
+    }
+    let mut linked = plan.already_linked.clone();
+    for &name in &plan.to_link {
+        let link = bin_dir.join(name);
+        if fs::symlink_metadata(&link).is_ok() {
+            fs::remove_file(&link)?;
+        }
+        symlink(cli, &link)?;
+        linked.push(name);
+    }
+    Ok(InstallCliOutcome { linked, skipped: plan.skipped.clone() })
+}
+
+/// Links both `omg` and `ohmygame` in `bin_dir` to `cli`, replacing stale OhMyGame symlinks without touching unrelated
+/// commands (`docs/decisions.md`).
+pub fn install_cli_links(bin_dir: &Path, cli: &Path) -> Result<InstallCliOutcome, std::io::Error> {
+    let plan = plan_cli_links(bin_dir, cli)?;
+    apply_link_plan(bin_dir, cli, &plan)
+}
+
+/// Repoints any *existing* OhMyGame symlinks in `bin_dir` without creating new links or touching foreign commands.
+/// Used on startup to keep previously installed `/usr/local/bin` links fresh if the app moved and `/usr/local/bin` is writable.
+fn repoint_existing_cli_links(bin_dir: &Path, cli: &Path) -> Result<Vec<&'static str>, std::io::Error> {
+    let plan = plan_cli_links(bin_dir, cli)?;
+    let mut updated = Vec::new();
+    for name in plan.to_link {
+        let link = bin_dir.join(name);
+        if fs::symlink_metadata(&link).is_err() {
+            continue;
+        }
+        fs::remove_file(&link)?;
+        symlink(cli, &link)?;
+        updated.push(name);
+    }
+    Ok(updated)
+}
+
+/// Silently ensures `~/.local/bin/{omg,ohmygame}` points at this `.app` on launch (zero prompts, zero dotfile edits),
+/// and refreshes any writable existing OhMyGame links in `/usr/local/bin`. Skipped for smoke/test/custom-home runs and
+/// transient DMG or AppTranslocation mounts.
+pub fn auto_link_cli(app: &AppHandle) {
+    if super::smoke()
+        || super::own_home().is_some()
+        || std::env::var_os("OMG_BIN").is_some_and(|value| !value.is_empty())
+    {
+        return;
+    }
     let Some(cli) = bundled_cli() else { return };
-    let result = app
-        .path()
-        .home_dir()
-        .map_err(std::io::Error::other)
-        .and_then(|home| install_cli_links(&home.join(".local/bin"), &cli));
-    let message = match result {
-        Ok(outcome) if outcome.skipped.is_empty() && zh => {
-            "已在 ~/.local/bin 安装 omg 和 ohmygame。请确认终端的 PATH 包含该目录。".to_owned()
+    if is_transient_app_path(&cli) {
+        return;
+    }
+    if let Ok(home) = app.path().home_dir() {
+        let _ = install_cli_links(&home.join(".local/bin"), &cli);
+    }
+    let _ = repoint_existing_cli_links(Path::new(SYSTEM_BIN_DIR), &cli);
+}
+
+fn shell_quote(value: &str) -> Result<String, String> {
+    if value.chars().any(|ch| ch == '\0' || ch == '\r' || ch == '\n') {
+        return Err("CLI path contains unsupported control characters.".to_owned());
+    }
+    Ok(format!("'{}'", value.replace('\'', r"'\''")))
+}
+
+fn escape_applescript_string(value: &str) -> String {
+    value.replace('\\', r"\\").replace('"', r#"\""#)
+}
+
+/// Builds a minimal POSIX shell snippet that links only allowlisted CLI aliases (`omg`, `ohmygame`) into `bin_dir`,
+/// refusing to overwrite any existing non-symlink file as defense in depth.
+fn build_privileged_link_script(bin_dir: &Path, cli: &Path, names: &[&str]) -> Result<String, String> {
+    let dir_str = bin_dir.to_str().ok_or_else(|| "Target bin path is not valid UTF-8.".to_owned())?;
+    let cli_str = cli.to_str().ok_or_else(|| "OhMyGame CLI path is not valid UTF-8.".to_owned())?;
+    let quoted_dir = shell_quote(dir_str)?;
+    let quoted_cli = shell_quote(cli_str)?;
+    let mut parts = vec![format!("mkdir -p {quoted_dir}")];
+    for &name in names {
+        if !CLI_NAMES.contains(&name) {
+            return Err(format!("Unsupported CLI alias: {name}"));
         }
-        Ok(outcome) if outcome.skipped.is_empty() => {
-            "Installed omg and ohmygame in ~/.local/bin. Make sure this directory is on your terminal's PATH.".to_owned()
-        }
-        Ok(outcome) if outcome.linked.is_empty() && zh => format!(
-            "未修改 ~/.local/bin：{} 已被其他程序占用。",
-            outcome.skipped.join("、")
-        ),
-        Ok(outcome) if outcome.linked.is_empty() => format!(
-            "No links were changed in ~/.local/bin; existing command(s) belong to another tool: {}.",
-            outcome.skipped.join(", ")
-        ),
-        Ok(outcome) if zh => format!(
-            "已在 ~/.local/bin 更新命令行链接，保留了其他程序占用的：{}。",
-            outcome.skipped.join("、")
-        ),
-        Ok(outcome) => format!(
-            "Updated ~/.local/bin links; left unrelated command(s) untouched: {}.",
-            outcome.skipped.join(", ")
-        ),
-        Err(err) if zh => format!("无法安装 omg 到 ~/.local/bin。请检查权限或处理已有的 omg 命令。\n{err}"),
-        Err(err) => format!("Could not install omg in ~/.local/bin. Check permissions or resolve the existing omg command.\n{err}"),
+        let dst = bin_dir.join(name);
+        let dst_str = dst.to_str().ok_or_else(|| "Target link path is not valid UTF-8.".to_owned())?;
+        let quoted_dst = shell_quote(dst_str)?;
+        parts.push(format!("([ ! -e {quoted_dst} ] || [ -L {quoted_dst} ]) && ln -sfn {quoted_cli} {quoted_dst}"));
+    }
+    Ok(parts.join(" && "))
+}
+
+enum PrivilegedError {
+    Cancelled,
+    Failed(String),
+}
+
+fn run_privileged_shell(script: &str) -> Result<(), PrivilegedError> {
+    let escaped = escape_applescript_string(script);
+    let output = Command::new("/usr/bin/osascript")
+        .args(["-e", &format!(r#"do shell script "{escaped}" with administrator privileges"#)])
+        .output()
+        .map_err(|err| PrivilegedError::Failed(err.to_string()))?;
+    if output.status.success() {
+        return Ok(());
+    }
+    let stderr = String::from_utf8_lossy(&output.stderr).trim().to_owned();
+    let lower = stderr.to_lowercase();
+    if stderr.contains("-128") || lower.contains("user canceled") || lower.contains("user cancelled") {
+        return Err(PrivilegedError::Cancelled);
+    }
+    Err(PrivilegedError::Failed(if stderr.is_empty() { "Administrator authorization failed.".to_owned() } else { stderr }))
+}
+
+struct InstallCliReport {
+    status: &'static str,
+    message: String,
+}
+
+fn outcome_report(linked: &[&'static str], skipped: &[&'static str], zh: bool) -> InstallCliReport {
+    let (status, message) = if skipped.is_empty() {
+        let msg = if zh {
+            "已在 /usr/local/bin 安装 omg 和 ohmygame，现在可以直接在终端使用。"
+        } else {
+            "Installed omg and ohmygame in /usr/local/bin. You can run omg in any terminal now."
+        };
+        ("installed", msg.to_owned())
+    } else if linked.is_empty() {
+        let msg = if zh {
+            format!("未修改 /usr/local/bin：{} 已被其他程序占用。", skipped.join("、"))
+        } else {
+            format!("No links were changed in /usr/local/bin; existing command(s) belong to another tool: {}.", skipped.join(", "))
+        };
+        ("skipped", msg)
+    } else {
+        let msg = if zh {
+            format!("已在 /usr/local/bin 更新命令行链接，保留了其他程序占用的：{}。", skipped.join("、"))
+        } else {
+            format!("Updated /usr/local/bin links; left unrelated command(s) untouched: {}.", skipped.join(", "))
+        };
+        ("partial", msg)
     };
-    super::webkit::alert_message("OhMyGame", &message);
+    InstallCliReport { status, message }
+}
+
+fn notify_cli_changed(app: &AppHandle) {
+    for (label, webview) in app.webviews() {
+        if label == super::MAIN || label.starts_with("page-") {
+            let _ = webview.eval("dispatchEvent(new Event('omg-cli-changed'))");
+        }
+    }
+}
+
+/// Links `omg` and `ohmygame` into `/usr/local/bin` (on macOS's default PATH without modifying shell dotfiles),
+/// prompting for macOS administrator privileges only when `/usr/local/bin` is not directly writable.
+fn install_cli_system(app: &AppHandle, zh: bool) -> Result<InstallCliReport, String> {
+    let Some(cli) = bundled_cli() else {
+        return Err(if zh { "当前不是打包后的 macOS 应用，无法安装内置 omg 命令。" } else { "Not running from a packaged OhMyGame.app bundle." }.to_owned());
+    };
+    if is_transient_app_path(&cli) {
+        return Ok(InstallCliReport {
+            status: "transient",
+            message: if zh {
+                "请先将 OhMyGame.app 拖到「应用程序」文件夹（或可写外置盘）再安装 omg 命令。"
+            } else {
+                "Move OhMyGame.app to Applications (or a writable drive) before installing the omg command."
+            }
+            .to_owned(),
+        });
+    }
+    // Keep ~/.local/bin in sync so an older symlink there never shadows /usr/local/bin, and so users who cancel
+    // elevation still have ~/.local/bin ready if they add it to PATH.
+    if let Ok(home) = app.path().home_dir() {
+        let _ = install_cli_links(&home.join(".local/bin"), &cli);
+    }
+    let system_bin = Path::new(SYSTEM_BIN_DIR);
+    let plan = plan_cli_links(system_bin, &cli).map_err(|err| err.to_string())?;
+    let report = if plan.to_link.is_empty() {
+        outcome_report(&plan.already_linked, &plan.skipped, zh)
+    } else {
+        match apply_link_plan(system_bin, &cli, &plan) {
+            Ok(outcome) => outcome_report(&outcome.linked, &outcome.skipped, zh),
+            Err(err) if err.kind() == ErrorKind::PermissionDenied => {
+                let script = build_privileged_link_script(system_bin, &cli, &plan.to_link)?;
+                match run_privileged_shell(&script) {
+                    Ok(()) => {
+                        let mut linked = plan.already_linked;
+                        linked.extend(plan.to_link);
+                        outcome_report(&linked, &plan.skipped, zh)
+                    }
+                    Err(PrivilegedError::Cancelled) => InstallCliReport {
+                        status: "cancelled",
+                        message: if zh {
+                            "已取消授权。你可以重试，或在终端手动创建链接。"
+                        } else {
+                            "Authorization cancelled. You can retry or link omg manually in a terminal."
+                        }
+                        .to_owned(),
+                    },
+                    Err(PrivilegedError::Failed(detail)) => {
+                        return Err(if zh {
+                            format!("无法安装 omg 到 /usr/local/bin。\n{detail}")
+                        } else {
+                            format!("Could not install omg in /usr/local/bin.\n{detail}")
+                        });
+                    }
+                }
+            }
+            Err(err) => {
+                return Err(if zh {
+                    format!("无法安装 omg 到 /usr/local/bin。\n{err}")
+                } else {
+                    format!("Could not install omg in /usr/local/bin.\n{err}")
+                });
+            }
+        }
+    };
+    Ok(report)
+}
+
+/// Triggered from the macOS menu bar (`OhMyGame → Install omg Command…`). Runs off the main thread so the
+/// macOS authorization prompt never stalls the UI, then shows a native alert on the main thread.
+pub fn install_cli(app: &AppHandle) {
+    let app = app.clone();
+    std::thread::spawn(move || {
+        let zh = super::chinese();
+        let message = match install_cli_system(&app, zh) {
+            Ok(report) if report.status == "cancelled" => return,
+            Ok(report) => {
+                if matches!(report.status, "installed" | "partial") {
+                    notify_cli_changed(&app);
+                }
+                report.message
+            }
+            Err(err) => err,
+        };
+        let _ = app.run_on_main_thread(move || super::webkit::alert_message("OhMyGame", &message));
+    });
+}
+
+/// Tauri command invoked from Settings › External agents to install `omg` into `/usr/local/bin`.
+pub fn install_cli_command(app: &AppHandle) -> Result<serde_json::Value, String> {
+    let report = install_cli_system(app, super::preferred_chinese())?;
+    Ok(serde_json::json!({
+        "status": report.status,
+        "message": report.message,
+    }))
 }
 
 #[cfg(test)]
@@ -284,6 +525,75 @@ mod tests {
         assert_eq!(fs::read_link(bin.join("ohmygame")).unwrap(), Path::new("../other/omg"));
 
         let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn repoint_existing_cli_links_only_updates_existing_ohmygame_symlinks() {
+        let root = temp_dir("repoint");
+        let bin = root.join("bin");
+        fs::create_dir_all(&bin).unwrap();
+        let app_cli = root.join("New/OhMyGame.app/Contents/MacOS/omg");
+        fs::create_dir_all(app_cli.parent().unwrap()).unwrap();
+        fs::write(&app_cli, "#!/bin/sh\n").unwrap();
+
+        // Empty directory: does not create new links.
+        assert!(repoint_existing_cli_links(&bin, &app_cli).unwrap().is_empty());
+        assert!(!bin.join("omg").exists());
+
+        // Stale OhMyGame link is updated; foreign link is untouched.
+        symlink(root.join("Old/OhMyGame.app/Contents/MacOS/omg"), bin.join("omg")).unwrap();
+        symlink(root.join("other/tool"), bin.join("ohmygame")).unwrap();
+        assert_eq!(repoint_existing_cli_links(&bin, &app_cli).unwrap(), vec!["omg"]);
+        assert_eq!(fs::read_link(bin.join("omg")).unwrap(), app_cli);
+        assert_eq!(fs::read_link(bin.join("ohmygame")).unwrap(), root.join("other/tool"));
+
+        // Second pass is a no-op once pointing at the same target.
+        assert!(repoint_existing_cli_links(&bin, &app_cli).unwrap().is_empty());
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn transient_app_path_detects_translocation_and_dmg_but_allows_external_drives() {
+        let root = temp_dir("transient");
+        let volumes = root.join("Volumes");
+
+        // AppTranslocation is always transient.
+        let translocated = root.join("AppTranslocation/1234/d/OhMyGame.app/Contents/MacOS/omg");
+        assert!(is_transient_app_path_in(&translocated, &volumes));
+
+        // Mounted OhMyGame DMG (has Applications symlink beside the app) is transient.
+        let dmg = volumes.join("OhMyGame");
+        fs::create_dir_all(dmg.join("OhMyGame.app/Contents/MacOS")).unwrap();
+        symlink(Path::new("/Applications"), dmg.join("Applications")).unwrap();
+        assert!(is_transient_app_path_in(&dmg.join("OhMyGame.app/Contents/MacOS/omg"), &volumes));
+
+        // Writable external APFS drive without DMG Applications symlink is permanent.
+        let ssd = volumes.join("MySSD");
+        fs::create_dir_all(ssd.join("OhMyGame.app/Contents/MacOS")).unwrap();
+        assert!(!is_transient_app_path_in(&ssd.join("OhMyGame.app/Contents/MacOS/omg"), &volumes));
+
+        // Standard /Applications install is permanent.
+        assert!(!is_transient_app_path_in(Path::new("/Applications/OhMyGame.app/Contents/MacOS/omg"), &volumes));
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn privileged_link_script_quotes_special_chars_and_validates_inputs() {
+        let cli = Path::new(r#"/Volumes/Bob's "SSD" $HOME/OhMyGame.app/Contents/MacOS/omg"#);
+        let script = build_privileged_link_script(Path::new("/usr/local/bin"), cli, &["omg", "ohmygame"]).unwrap();
+        assert!(script.starts_with("mkdir -p '/usr/local/bin' && "));
+        assert!(script.contains(r#"ln -sfn '/Volumes/Bob'\''s "SSD" $HOME/OhMyGame.app/Contents/MacOS/omg' '/usr/local/bin/omg'"#));
+        assert!(script.contains("ln -sfn"));
+        assert!(script.contains("'/usr/local/bin/ohmygame'"));
+
+        let escaped = escape_applescript_string(&script);
+        assert!(escaped.contains(r#"\"SSD\""#));
+        assert!(escaped.contains(r#"'\\''"#));
+
+        assert!(build_privileged_link_script(Path::new("/usr/local/bin"), Path::new("/tmp/bad\npath/omg"), &["omg"]).is_err());
+        assert!(build_privileged_link_script(Path::new("/usr/local/bin"), Path::new("/Applications/OhMyGame.app/Contents/MacOS/omg"), &["rm"]).is_err());
     }
 
     #[test]
