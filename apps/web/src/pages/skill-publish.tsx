@@ -6,6 +6,7 @@ import type { projectClient } from "../engine.ts";
 import { t } from "../i18n.ts";
 import { CircleCheck, ExternalLink, Spinner } from "../icons.ts";
 import { Alert, Avatar, Button, Checkbox, Dialog, Field, Input, Textarea } from "../ui/index.ts";
+import { localizedText } from "./skill-discover.tsx";
 
 interface Account {
   login?: string;
@@ -31,12 +32,29 @@ const readPicture = (file: File) =>
   });
 
 /** `client` is the Skill's project's, for a project's own; `choices` are the person's own Skills beside it. */
-export function SkillPublish({ name, project, choices, client, onClose }: { name: string; project: boolean; choices: string[]; client: ReturnType<typeof projectClient>; onClose: () => void }): ReactNode {
+export function SkillPublish({
+  name,
+  project,
+  choices,
+  categories,
+  initialCategories,
+  client,
+  onClose,
+}: {
+  name: string;
+  project: boolean;
+  choices: string[];
+  categories?: { id: string; name: Record<string, string> }[];
+  initialCategories?: string[];
+  client: ReturnType<typeof projectClient>;
+  onClose: () => void;
+}): ReactNode {
   const [account, setAccount] = useState<Account>();
   const [busy, setBusy] = useState(false);
   const [failed, setFailed] = useState<string>();
   const [published, setPublished] = useState<Published>();
   const [chosen, setChosen] = useState<string[]>([name]);
+  const [selectedCategories, setSelectedCategories] = useState<string[]>(() => (initialCategories ?? []).slice(0, 3));
   const [repository, setRepository] = useState("skills");
   const [title, setTitle] = useState("");
   const [description, setDescription] = useState("");
@@ -47,6 +65,9 @@ export function SkillPublish({ name, project, choices, client, onClose }: { name
   const many = chosen.length > 1;
   const target = many ? repository.trim() : chosen[0]!;
   const ready = chosen.length > 0 && (!many || (/^[A-Za-z0-9._-]+$/.test(target) && title.trim().length > 0));
+  const categoryName = (each: { id: string; name: Record<string, string> }) => localizedText(each.name, each.id);
+  const toggleCategory = (id: string) =>
+    setSelectedCategories((now) => (now.includes(id) ? now.filter((each) => each !== id) : now.length < 3 ? [...now, id] : now));
 
   const read = () =>
     client.run("github_status", {}).then((result) => {
@@ -94,9 +115,13 @@ export function SkillPublish({ name, project, choices, client, onClose }: { name
     });
   const publish = () =>
     run(async () => {
+      const common = {
+        ...(cover ? { cover: await readPicture(cover) } : {}),
+        ...(selectedCategories.length ? { categories: selectedCategories } : {}),
+      };
       const input = many
-        ? { names: chosen, repository: target, title: title.trim(), description: description.trim(), ...(cover ? { cover: await readPicture(cover) } : {}) }
-        : { names: chosen };
+        ? { names: chosen, repository: target, title: title.trim(), description: description.trim(), ...common }
+        : { names: chosen, ...common };
       setPublished((await client.run("skill_publish", { ...input, ...(project ? { project: true } : {}) }, { yes: true })).data as Published);
     });
 
@@ -179,25 +204,6 @@ export function SkillPublish({ name, project, choices, client, onClose }: { name
                   {(props) => <Input {...props} value={title} disabled={busy} placeholder={t("skillPublish.collectionTitlePlaceholder")} onChange={(event) => setTitle(event.target.value)} />}
                 </Field>
                 <Field label={t("skillPublish.description")}>{(props) => <Textarea {...props} rows={3} value={description} disabled={busy} onChange={(event) => setDescription(event.target.value)} />}</Field>
-                <div className="plugin-file-picker">
-                  <span className="plugin-file-picker-label">{t("skillPublish.cover")}</span>
-                  <div className="plugin-file-picker-control">
-                    <button className="plugin-file-picker-button" type="button" disabled={busy} onClick={() => coverInput.current?.click()}>
-                      {t("skillPublish.chooseCover")}
-                    </button>
-                    <span className={`plugin-file-picker-name${cover ? "" : " is-empty"}`}>{cover?.name ?? t("skillPublish.noCover")}</span>
-                  </div>
-                  <input
-                    ref={coverInput}
-                    type="file"
-                    accept="image/png,image/jpeg,image/webp"
-                    hidden
-                    onChange={(event) => {
-                      setCover(event.target.files?.[0]);
-                      event.target.value = "";
-                    }}
-                  />
-                </div>
               </div>
             ) : (
               <dl className="plugin-publish-facts">
@@ -209,6 +215,46 @@ export function SkillPublish({ name, project, choices, client, onClose }: { name
                 </div>
               </dl>
             )}
+            {categories?.length ? (
+              <fieldset className="skill-publish-skills">
+                <legend>
+                  {t("skillPublish.categories")} · {t("skillPublish.categoriesHint")}
+                </legend>
+                <div className="skills-chips" role="group" aria-label={t("skillPublish.categories")}>
+                  {categories.map((each) => (
+                    <button
+                      key={each.id}
+                      type="button"
+                      className="skills-chip"
+                      aria-pressed={selectedCategories.includes(each.id)}
+                      disabled={busy || (!selectedCategories.includes(each.id) && selectedCategories.length >= 3)}
+                      onClick={() => toggleCategory(each.id)}
+                    >
+                      {categoryName(each)}
+                    </button>
+                  ))}
+                </div>
+              </fieldset>
+            ) : null}
+            <div className="plugin-file-picker">
+              <span className="plugin-file-picker-label">{t("skillPublish.cover")}</span>
+              <div className="plugin-file-picker-control">
+                <button className="plugin-file-picker-button" type="button" disabled={busy} onClick={() => coverInput.current?.click()}>
+                  {t("skillPublish.chooseCover")}
+                </button>
+                <span className={`plugin-file-picker-name${cover ? "" : " is-empty"}`}>{cover?.name ?? t("skillPublish.noCover")}</span>
+              </div>
+              <input
+                ref={coverInput}
+                type="file"
+                accept="image/png,image/jpeg,image/webp"
+                hidden
+                onChange={(event) => {
+                  setCover(event.target.files?.[0]);
+                  event.target.value = "";
+                }}
+              />
+            </div>
             <p className="plugin-publish-note">{t("skillPublish.summary")}</p>
           </>
         ) : (

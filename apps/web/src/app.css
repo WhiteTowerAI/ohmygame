@@ -2684,9 +2684,29 @@ a.project-row-open {
   font-size: var(--text-xs);
 }
 
+/* Canonical Skill slug beside a localized display title on the Installed detail pane. */
+.skill-slug {
+  color: var(--color-text-tertiary);
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+  font-weight: var(--weight-regular);
+}
+
 /* The publish dialog's text, at the dialog's size: OhMyGame's page sets it on the body. */
 .skill-publish {
   font-size: var(--text-md);
+}
+
+.skill-publish .skills-chips {
+  gap: 6px;
+}
+
+.skill-publish .skills-chip {
+  border: 1px solid var(--color-border);
+}
+
+.skill-publish .skills-chip[aria-pressed="true"] {
+  border-color: transparent;
 }
 
 /* Going back to a message (chat_edit): what the edit puts back, and files edited since that stop it. */
