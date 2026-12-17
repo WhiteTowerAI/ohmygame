@@ -12,6 +12,8 @@ mod clipboard;
 mod game_view;
 #[cfg(target_os = "macos")]
 mod mac_install;
+#[cfg(target_os = "macos")]
+mod mac_notify;
 #[cfg(windows)]
 mod shortcuts;
 mod webkit;
@@ -33,7 +35,7 @@ use tauri::{AppHandle, Manager, Theme, Url, UserAttentionType, WebviewEvent, Web
 const MAIN: &str = "main";
 static WINDOWS: AtomicUsize = AtomicUsize::new(0);
 static ENGINE_ORIGIN: Mutex<Option<Url>> = Mutex::new(None);
-static PENDING_NAVIGATE: Mutex<Option<&'static str>> = Mutex::new(None);
+static PENDING_NAVIGATE: Mutex<Option<String>> = Mutex::new(None);
 static MAIN_LOADED: AtomicBool = AtomicBool::new(false);
 static SHOWING_MAIN: AtomicBool = AtomicBool::new(false);
 
@@ -699,7 +701,7 @@ fn show_windows_toast(app: AppHandle, label: String, title: &str, body: &str, ro
         let _ = toast.SetTag(&HSTRING::from(&normalized_tag));
         let _ = toast.SetGroup(&HSTRING::from("chat"));
     }
-    let safe_route = if route.starts_with('/') { route.to_owned() } else { String::new() };
+    let safe_route = if valid_app_route(route) { route.to_owned() } else { String::new() };
     let app_click = app.clone();
     let handler = TypedEventHandler::<ToastNotification, IInspectable>::new(move |_, _| {
         let app_ui = app_click.clone();
@@ -723,10 +725,14 @@ fn show_windows_toast(app: AppHandle, label: String, title: &str, body: &str, ro
     Ok(true)
 }
 
-/// Sends a native OS notification on Windows (attributed to OhMyGame instead of the local WebView2 origin).
+pub(crate) fn valid_app_route(route: &str) -> bool {
+    route.starts_with('/') && !route.starts_with("//")
+}
+
+/// Sends a native OS notification on Windows (WinRT Toast) or macOS (`UNUserNotificationCenter`).
 /// Returns `true` when handled natively, `false` when the web page should fall back to Web Notifications.
 #[tauri::command]
-fn notify_run(
+async fn notify_run(
     webview: tauri::Webview,
     #[allow(unused_variables)] app: AppHandle,
     #[allow(unused_variables)] title: String,
@@ -739,9 +745,47 @@ fn notify_run(
     {
         Ok(show_windows_toast(app, webview.label().to_owned(), &title, &body, &route, &tag).unwrap_or(false))
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "macos")]
+    {
+        Ok(mac_notify::send(&title, &body, Some(&tag), Some(&route)).await.is_ok())
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
     {
         Ok(false)
+    }
+}
+
+/// Returns native OS notification permission on macOS (`granted`, `denied`, `default`, or `unsupported`).
+/// When `prompt` is true, requests macOS authorization first if not yet decided.
+#[tauri::command]
+async fn notification_permission(webview: tauri::Webview, prompt: Option<bool>) -> Result<String, String> {
+    require_page(&webview)?;
+    #[cfg(target_os = "macos")]
+    {
+        if prompt == Some(true) {
+            Ok(mac_notify::request_permission().await)
+        } else {
+            Ok(mac_notify::permission().await)
+        }
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = prompt;
+        Ok("unsupported".to_owned())
+    }
+}
+
+/// Opens macOS System Settings › Notifications so the user can re-enable blocked app notifications.
+#[tauri::command]
+fn open_notification_settings(webview: tauri::Webview) -> Result<(), String> {
+    require_page(&webview)?;
+    #[cfg(target_os = "macos")]
+    {
+        mac_notify::open_settings()
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        Ok(())
     }
 }
 
@@ -985,11 +1029,11 @@ fn page_navigation_stays(url: &Url, engine: &Url, main_frame: bool) -> bool {
         || (!main_frame && (loopback(url) || community_game(url)))
 }
 
-fn take_pending_navigate() -> Option<&'static str> {
+fn take_pending_navigate() -> Option<String> {
     PENDING_NAVIGATE.lock().ok().and_then(|mut guard| guard.take())
 }
 
-fn queue_pending_navigate(route: &'static str) {
+fn queue_pending_navigate(route: String) {
     if let Ok(mut guard) = PENDING_NAVIGATE.lock() {
         *guard = Some(route);
     }
@@ -1002,7 +1046,7 @@ fn navigate_page(page: &tauri::Webview, route: &str) {
     ));
 }
 
-fn navigate_or_queue(app: &AppHandle, route: &'static str) {
+fn navigate_or_queue(app: &AppHandle, route: &str) {
     let windows = app.windows();
     let focused = windows
         .values()
@@ -1011,6 +1055,7 @@ fn navigate_or_queue(app: &AppHandle, route: &'static str) {
     if let Some(window) = focused {
         if window.label() != MAIN || MAIN_LOADED.load(Ordering::Relaxed) {
             if let Some(page) = app.get_webview(window.label()) {
+                reveal_window(window);
                 navigate_page(&page, route);
                 return;
             }
@@ -1023,7 +1068,7 @@ fn navigate_or_queue(app: &AppHandle, route: &'static str) {
             return;
         }
     }
-    queue_pending_navigate(route);
+    queue_pending_navigate(route.to_owned());
     show(app);
 }
 
@@ -1081,7 +1126,7 @@ fn make_main(app: &AppHandle, address: Result<Url, StartupError>) -> tauri::Resu
         Ok(mut url) => {
             if url.path() == "/login" && !url.query_pairs().any(|(key, _)| key == "then") {
                 if let Some(route) = take_pending_navigate() {
-                    url.query_pairs_mut().append_pair("then", route);
+                    url.query_pairs_mut().append_pair("then", &route);
                 }
             }
             (WebviewUrl::External(url.clone()), Some(url))
@@ -1342,7 +1387,7 @@ fn page_window<'a>(app: &'a AppHandle, label: &str, url: WebviewUrl, engine: Opt
                 if window.label() == MAIN {
                     MAIN_LOADED.store(true, Ordering::Relaxed);
                     if let Some(route) = take_pending_navigate() {
-                        navigate_page(window.as_ref(), route);
+                        navigate_page(window.as_ref(), &route);
                     }
                 }
             }
@@ -1823,6 +1868,8 @@ fn main() {
             set_zoom,
             focus_window,
             notify_run,
+            notification_permission,
+            open_notification_settings,
             set_badge,
             request_attention,
             clipboard::read_clipboard_files,
@@ -1843,6 +1890,7 @@ fn main() {
                 if icon == 1 {
                     set_macos_dock_icon(icon_bytes(icon));
                 }
+                mac_notify::install(app.handle().clone());
                 mac_install::auto_link_cli(app.handle());
             }
             game_view::keep_pointer();

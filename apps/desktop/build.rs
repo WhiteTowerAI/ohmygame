@@ -17,6 +17,8 @@ fn main() {
         "set_zoom",
         "focus_window",
         "notify_run",
+        "notification_permission",
+        "open_notification_settings",
         "set_badge",
         "request_attention",
         "read_clipboard_files",
