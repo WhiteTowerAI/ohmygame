@@ -205,8 +205,7 @@ stopping it. Pi already has OhMyGame's Skill; it needs a key for a model
 provider. `OMG_PI` points at another `pi`.
 
 Other agents come from plugins that declare them and speak ACP (the Agent
-Client Protocol): Antigravity (`--agent antigravity`), OpenCode (`--agent opencode`),
-CodeBuddy Code (`--agent codebuddy`) and Command Code (`--agent command-code`)
+Client Protocol): Antigravity (`--agent antigravity`) and OpenCode (`--agent opencode`)
 come with OhMyGame and run once their
 program is installed and signed in; `omg chat agents` says how. Each runs with your
 own settings and sign-in, gets `omg mcp` and your MCP servers for the chat, and

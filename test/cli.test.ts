@@ -840,7 +840,7 @@ describe("with the engine", () => {
   test("plugins that come with OhMyGame: the agents and model services count as installed (omg plugin list --all), omg plugin add <name>; a plugin that makes media is a provider", () => {
     type Row = { name: string; builtIn?: true; description: unknown; categories?: string[]; try?: unknown[]; keys: Record<string, boolean>; keyNotes: Record<string, unknown>; provides?: string[]; agents?: string[] };
     const listed = (JSON.parse(omg("plugin", "list", "--all", "--json").stdout) as { result: { data: { plugins: Row[]; available: { name: string }[] } } }).result.data;
-    expect(listed.plugins.map((plugin) => plugin.name)).toEqual(["antigravity-cli", "codebuddy-code", "command-code", "elevenlabs", "fal", "fish-audio", "gemini", "hyper3d", "meshy", "minimax", "openai", "opencode", "openrouter", "tripo", "volcengine"]);
+    expect(listed.plugins.map((plugin) => plugin.name)).toEqual(["antigravity-cli", "elevenlabs", "fal", "fish-audio", "gemini", "hyper3d", "meshy", "minimax", "openai", "opencode", "openrouter", "tripo", "volcengine"]);
     expect(listed.plugins.every((plugin) => plugin.builtIn)).toBe(true);
     expect(listed.available).toEqual([]);
     const both = { en: expect.any(String), "zh-CN": expect.any(String) };
@@ -2198,8 +2198,6 @@ describe("with the engine", () => {
         expect.stringMatching(/^  Codex: .+$/),
         expect.stringMatching(/^  Antigravity CLI: .+$/),
         expect.stringMatching(/^  OpenCode: .+$/),
-        "  CodeBuddy Code: npm install -g @tencent-ai/codebuddy-code",
-        "  Command Code: npm install -g command-code",
         `! Playtests: OMG_BROWSER is ${env.OMG_BROWSER}, which isn't there`,
         "  Point OMG_BROWSER at a Chrome or Chromium, or unset it.",
         "! Plugin needs-tool: 0.1.0; omg-nothere isn't on this computer, so the entries that start it fail",
@@ -2224,13 +2222,11 @@ describe("with the engine", () => {
       expect(checks.find((check) => check.code === "plugin.missing")?.values).toEqual({ version: "0.1.0", programs: "omg-nothere" });
       // omg chat agents: the same, with how to get each; Pi comes with OhMyGame, so it has no command.
       expect(there("chat", "agents").stdout.split("\n")).toEqual([
-        "pi            OhMyGame  not installed",
-        expect.stringMatching(/^claude {8}Claude Code  not installed: .+install/),
-        expect.stringMatching(/^codex {9}Codex  not installed: .+codex/),
-        expect.stringMatching(/^antigravity {3}Antigravity CLI  not installed: curl -fsSL https:\/\/antigravity\.google\/cli\/install\.sh \| bash$/),
-        expect.stringMatching(/^opencode {6}OpenCode  not installed: .+install/),
-        "codebuddy     CodeBuddy Code  not installed: npm install -g @tencent-ai/codebuddy-code",
-        "command-code  Command Code  not installed: npm install -g command-code",
+        "pi           OhMyGame  not installed",
+        expect.stringMatching(/^claude {7}Claude Code  not installed: .+install/),
+        expect.stringMatching(/^codex {8}Codex  not installed: .+codex/),
+        expect.stringMatching(/^antigravity {2}Antigravity CLI  not installed: curl -fsSL https:\/\/antigravity\.google\/cli\/install\.sh \| bash$/),
+        expect.stringMatching(/^opencode {5}OpenCode  not installed: .+install/),
       ]);
       // The bundle: the report, the log and the settings, with the engine's token and anything like a key taken out.
       const token = JSON.parse(readFileSync(path.join(doctorHome, "run/endpoint.json"), "utf8")).token as string;
@@ -2281,7 +2277,7 @@ describe("with the engine", () => {
         "  Claude Code: claude auth login",
         "  omg account login",
       ]);
-      expect(signedOut("chat", "agents").stdout.split("\n").find((line) => line.startsWith("claude"))).toBe("claude        Claude Code  2.9.0 (Claude Code)  (new chats)  not signed in: claude auth login");
+      expect(signedOut("chat", "agents").stdout.split("\n").find((line) => line.startsWith("claude"))).toBe("claude       Claude Code  2.9.0 (Claude Code)  (new chats)  not signed in: claude auth login");
     } finally {
       there("stop", "--no-start");
     }
