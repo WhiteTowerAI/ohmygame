@@ -1,6 +1,7 @@
 // Unpacks a zip into a folder: stored and deflated files only, each checked against its CRC. Names that would land
-// outside the folder (absolute, `..`, backslashes), links and zip64 are refused rather than guessed at; limits on
-// the number of files and their unpacked size stop a small archive from filling the disk.
+// outside the folder (absolute, `..`), links and zip64 are refused rather than guessed at; limits on the number of
+// files and their unpacked size stop a small archive from filling the disk. Windows' own zips are read as Windows
+// wrote them: backslashes between folders, and names in the system's code page rather than UTF-8.
 import { mkdir, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { crc32, inflateRawSync } from "node:zlib";
@@ -32,10 +33,12 @@ export async function unzip(archive: Buffer, folder: string, limits: UnzipLimits
     const commentLength = archive.readUInt16LE(offset + 32);
     const unixMode = archive.readUInt32LE(offset + 38) >>> 16;
     const local = archive.readUInt32LE(offset + 42);
-    const name = archive.toString("utf8", offset + 46, offset + 46 + nameLength);
+    const utf8 = (archive.readUInt16LE(offset + 8) & 0x0800) !== 0;
+    const name = nameOf(archive.subarray(offset + 46, offset + 46 + nameLength), utf8)?.replaceAll("\\", "/");
+    if (name === undefined) throw fail("its file names aren't in UTF-8 or this computer's language; zip it again with 7-Zip, or unzip it and add the folder");
     offset += 46 + nameLength + extraLength + commentLength;
 
-    if (!name || name.includes("\\") || name.startsWith("/") || /^[A-Za-z]:/.test(name) || name.split("/").includes("..")) throw fail(`an unsafe name, ${JSON.stringify(name)}`);
+    if (!name || name.startsWith("/") || /^[A-Za-z]:/.test(name) || name.split("/").includes("..")) throw fail(`an unsafe name, ${JSON.stringify(name)}`);
     // Windows can't hold every name another system can (aux.js, a name ending in a dot, ab:c.txt as a stream of ab).
     if (process.platform === "win32" && name.split("/").some((part) => part && nameProblem(part))) throw fail(`${JSON.stringify(name)}, a name Windows can't hold`);
     if ((unixMode & 0o170000) === 0o120000) throw fail(`a link, ${name}`);
@@ -61,4 +64,24 @@ export async function unzip(archive: Buffer, folder: string, limits: UnzipLimits
     written.push(name);
   }
   return written;
+}
+
+/**
+ * A file name as written: UTF-8 when the archive says so or the bytes are; otherwise, as Windows' Explorer writes
+ * them, in the code page of the system's language (only the East Asian ones, which a browser's decoders have). The
+ * POSIX locale variables come first, as they do for the rest of a POSIX system.
+ */
+function nameOf(bytes: Buffer, utf8: boolean): string | undefined {
+  if (utf8) return bytes.toString("utf8");
+  try {
+    return new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+  } catch {
+    const locale = (process.env.LC_ALL || process.env.LC_CTYPE || process.env.LANG || Intl.DateTimeFormat().resolvedOptions().locale).toLowerCase().replace("_", "-");
+    const encoding = /^zh-(tw|hk|mo|hant)/.test(locale) ? "big5" : locale.startsWith("zh") ? "gbk" : locale.startsWith("ja") ? "shift_jis" : locale.startsWith("ko") ? "euc-kr" : undefined;
+    try {
+      return encoding ? new TextDecoder(encoding, { fatal: true }).decode(bytes) : undefined;
+    } catch {
+      return undefined;
+    }
+  }
 }

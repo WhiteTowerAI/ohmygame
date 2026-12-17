@@ -643,6 +643,33 @@ describe("with the engine", () => {
     await writeZip(theirs, [{ path: "space/index.html", bytes: 20 }, { path: "space/node_modules/x/a.js", bytes: 1 }], path.join(home, "space.zip"));
     expect(omg("new", "space-copy", "--from", "space.zip")).toMatchObject({ code: 0, stdout: expect.stringContaining("Made space-copy from space.zip: 1 file, and ohmygame.json.") });
     expect([existsSync(path.join(home, "space-copy/index.html")), existsSync(path.join(home, "space-copy/node_modules")), existsSync(path.join(home, "space-copy/ohmygame.json"))]).toEqual([true, false, true]);
+    // Windows' own zips: Explorer writes names in the system's code page (GBK on Chinese Windows) without the UTF-8
+    // flag, and PowerShell 5's Compress-Archive puts backslashes between folders.
+    const windowsZip = async (name: string, written: Buffer, flags: number) => {
+      const stand = "abcd/ef.txt".slice(0, written.length);
+      mkdirSync(path.join(theirs, path.dirname(stand)), { recursive: true });
+      writeFileSync(path.join(theirs, stand), "x");
+      await writeZip(theirs, [{ path: stand, bytes: 1 }], path.join(home, name));
+      const zip = readFileSync(path.join(home, name));
+      for (let at = zip.indexOf(stand); at >= 0; at = zip.indexOf(stand, at + 1)) written.copy(zip, at);
+      for (const [signature, flag] of [[0x04034b50, 6], [0x02014b50, 8]] as const) for (let at = 0; at + 4 <= zip.length; at++) if (zip.readUInt32LE(at) === signature) zip.writeUInt16LE(flags, at + flag);
+      writeFileSync(path.join(home, name), zip);
+    };
+    await windowsZip("explorer.zip", Buffer.from([0xcb, 0xd8, 0xb2, 0xc4, 0x2f, 0xcd, 0xbc, 0x2e, 0x74, 0x78, 0x74]), 0);
+    // The engine unpacks, so the language is its own: one started in Chinese, one in English.
+    for (const language of ["zh", "en"]) mkdirSync(path.join(home, `${language}-home`));
+    const inLanguage = (language: string, LC_ALL: string, ...args: string[]) => run({ home: path.join(home, `${language}-home`), cwd: home, env: { LC_ALL } }, args);
+    try {
+      expect(inLanguage("zh", "zh_CN.UTF-8", "new", "from-explorer", "--from", "explorer.zip")).toMatchObject({ code: 0 });
+      expect(readFileSync(path.join(home, "from-explorer/图.txt"), "utf8")).toBe("x");
+      expect(inLanguage("en", "en_US.UTF-8", "new", "from-explorer-en", "--from", "explorer.zip")).toMatchObject({ code: 2, stderr: expect.stringContaining("its file names aren't in UTF-8 or this computer's language") });
+    } finally {
+      inLanguage("zh", "zh_CN.UTF-8", "stop", "--no-start");
+      inLanguage("en", "en_US.UTF-8", "stop", "--no-start");
+    }
+    await windowsZip("powershell.zip", Buffer.from("demo\\ef.txt"), 0x0800);
+    expect(omg("new", "from-powershell", "--from", "powershell.zip")).toMatchObject({ code: 0 });
+    expect(readFileSync(path.join(home, "from-powershell/ef.txt"), "utf8")).toBe("x");
     expect(omg("new", "space-folder", "--from", "theirs/space")).toMatchObject({ code: 0, stdout: expect.stringContaining("Made space-folder from space: 1 file, and ohmygame.json.") });
     expect(omg("new", "theirs/space/inner", "--from", "theirs/space")).toMatchObject({ code: 2, stderr: expect.stringContaining("The new project can't be inside the folder it starts from.") });
     writeFileSync(path.join(home, "not.zip"), "hello");
