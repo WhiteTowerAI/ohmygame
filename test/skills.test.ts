@@ -89,7 +89,10 @@ test("lists OhMyGame's own, the ones for every project and the project's, and wh
       "description: >",
       "  Makes hits feel heavy:",
       "  shake, pause, flash.",
-      "metadata:",
+      "metadata: # display fields",
+      "  # comments and nested lists under metadata do not drop following keys",
+      "  tags:",
+      "    - action",
       '  ohmygame-title: "Hit Feel"',
       "  ohmygame-title-zh-CN: 打击感",
       "  ohmygame-description-zh-CN: >",
@@ -455,12 +458,14 @@ describe("publishing", () => {
     expect(readFileSync(path.join(global, "hit-feel", "SKILL.md"), "utf8")).toBe(localWithMeta);
     expect(repo.releases).toHaveLength(2);
 
-    // Re-publishing without a new cover preserves cover.png on GitHub, and new categories replace existing ones cleanly.
-    writeFileSync(path.join(global, "hit-feel", "SKILL.md"), "---\nname: hit-feel\ndescription: Make hits feel heavier\nmetadata:\n  ohmygame-categories: feel\n---\nShake just right.\n");
+    // Re-publishing without a new cover preserves cover.png on GitHub, and new categories replace existing ones cleanly even when metadata has comments.
+    writeFileSync(path.join(global, "hit-feel", "SKILL.md"), "---\nname: hit-feel\ndescription: Make hits feel heavier\nmetadata: # keep existing block\n  # comment inside metadata\n  ohmygame-categories: feel\n---\nShake just right.\n");
     expect((await publish({ names: ["hit-feel"], categories: ["testing"] })).data).toHaveProperty("release");
     expect([...repo.files.keys()].sort()).toEqual(["SKILL.md", "cover.png"]);
-    expect(repo.files.get("SKILL.md")!.toString("utf8")).toContain("ohmygame-categories: testing");
-    expect(repo.files.get("SKILL.md")!.toString("utf8")).not.toContain("ohmygame-categories: feel");
+    const updatedSkillMd = repo.files.get("SKILL.md")!.toString("utf8");
+    expect(updatedSkillMd).toContain("ohmygame-categories: testing");
+    expect(updatedSkillMd).not.toContain("ohmygame-categories: feel");
+    expect(updatedSkillMd.match(/^metadata:/gm)).toHaveLength(1);
     expect(repo.releases).toHaveLength(3);
     await expect(publish({ names: ["hit-feel"], categories: ["Bad Category"] })).rejects.toMatchObject({ body: { code: "invalid_input" } });
 

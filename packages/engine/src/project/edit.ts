@@ -47,7 +47,7 @@ export async function insideProjectFile(root: string, given: string, media = fal
   return { full, relative: relativeOf(root, full) };
 }
 
-async function inside(root: string, given: string, media = false): Promise<string> {
+async function inside(root: string, given: string, media = false, checkNames = false): Promise<string> {
   const cleaned = given.replace(/\\/g, "/").replace(/^\.\/+/, "").replace(/\/+$/, "");
   const full = path.resolve(root, cleaned);
   const relative = path.relative(root, full);
@@ -59,6 +59,7 @@ async function inside(root: string, given: string, media = false): Promise<strin
   const inMedia = media && segments.length > 2 && topLower === ".ohmygame" && segments[1]!.toLowerCase() === "media";
   if (OWN.has(topLower) && !inMedia) throw new EngineError("invalid_input", `${top} is kept by OhMyGame and Git; its files aren't changed from here.`);
   if (relative.toLowerCase() === PROJECT_FILE) throw new EngineError("invalid_input", `${PROJECT_FILE} makes the folder a project; it isn't renamed or deleted from here.`);
+  if (checkNames) assertProjectPathNames(root, full);
   // The nearest folder that is there must really be in the project, and not, through a link, in what it keeps.
   let folder = path.dirname(full);
   while (!existsSync(folder)) {
@@ -167,8 +168,7 @@ export function fileEntries(publish?: (type: EventType, data: unknown) => void):
         const uploaded = Boolean(source && samePath(path.dirname(source), path.join(context.home, UPLOADS)));
         try {
           if (input.from && input.folder) throw new EngineError("invalid_input", "--from copies a file; leave out --folder.");
-          let full = await inside(root, input.path, !!input.from);
-          assertProjectPathNames(root, full);
+          let full = await inside(root, input.path, !!input.from, true);
           if (source && !(await stat(source).catch(() => undefined))?.isFile()) throw new EngineError("invalid_input", `There is no file ${input.from}.`);
           try {
             await mkdir(path.dirname(full), { recursive: true });
@@ -233,8 +233,7 @@ export function fileEntries(publish?: (type: EventType, data: unknown) => void):
       }),
       async run(input, context) {
         const root = await projectRoot(context.cwd ?? process.cwd());
-        const full = await inside(root, input.path, false);
-        assertProjectPathNames(root, full);
+        const full = await inside(root, input.path, false, true);
         const relative = relativeOf(root, full);
         await writeLock(full.toLowerCase(), async () => {
           const info = await lstat(full).catch(() => undefined);

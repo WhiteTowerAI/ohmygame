@@ -156,15 +156,24 @@ function frontMatter(yaml: string): { fields: Record<string, string>; metadata: 
     const match = /^([A-Za-z0-9_-]+):\s*(.*)$/.exec(lines[at]!);
     if (!match) continue;
     const [, key, raw] = match as unknown as [string, string, string];
-    if (key === "metadata" && raw.trim() === "") {
+    if (key === "metadata" && /^\s*(?:#.*)?$/.test(raw)) {
+      let entryIndent: number | undefined;
       while (at + 1 < lines.length) {
         const next = lines[at + 1]!;
-        if (next.trim() === "") {
+        const trimmed = next.trim();
+        if (trimmed === "" || trimmed.startsWith("#")) {
+          at++;
+          continue;
+        }
+        const leading = /^([ \t]+)/.exec(next)?.[1]?.length ?? 0;
+        if (leading === 0) break;
+        if (entryIndent !== undefined && leading > entryIndent) {
           at++;
           continue;
         }
         const entry = /^([ \t]+)([A-Za-z0-9_.-]+):\s*(.*)$/.exec(next);
         if (!entry) break;
+        entryIndent ??= entry[1]!.length;
         const parsed = readYamlValue(lines, at + 1, entry[3]!, entry[1]!.length);
         metadata[entry[2]!] = parsed.value;
         at = parsed.endAt;
