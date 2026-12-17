@@ -41,7 +41,7 @@ async function pair(): Promise<{ lan: string; cookie: string }> {
   const lan = new URL(url).origin;
   const paired = await send(`${lan}/v1/pair`, { method: "POST", headers: { "x-omg-web": "1" }, body: JSON.stringify({ code }) });
   expect(paired.status).toBe(200);
-  expect(paired.cookie).toMatch(/^omg_device=[\w-]+; HttpOnly; SameSite=Strict; Path=\/; Max-Age=34560000$/);
+  expect(paired.cookie).toMatch(/^omg_device_[0-9a-f]{8}=[\w-]+; HttpOnly; SameSite=Strict; Path=\/$/);
   return { lan, cookie: paired.cookie!.split(";")[0]! };
 }
 
@@ -271,6 +271,27 @@ describe("pairing", () => {
       }
     } finally {
       await lan.stop();
+    }
+  });
+
+  test("device cookies scope by OMG_HOME and keep omg_device with 400-day Max-Age for ~/.ohmygame", () => {
+    const previousHome = process.env.HOME;
+    const fakeProfile = mkdtempSync(path.join(os.tmpdir(), "omg-lan-profile-"));
+    try {
+      process.env.HOME = fakeProfile;
+      const usual = path.join(fakeProfile, ".ohmygame");
+      mkdirSync(usual, { recursive: true });
+      expect(new Devices(usual).cookie("tok")).toBe("omg_device=tok; HttpOnly; SameSite=Strict; Path=/; Max-Age=34560000");
+
+      const persistentNonDefault = path.resolve(path.parse(os.tmpdir()).root, "omg-persistent-lan-check");
+      expect(new Devices(persistentNonDefault).cookie("tok")).toMatch(
+        /^omg_device_[0-9a-f]{8}=tok; HttpOnly; SameSite=Strict; Path=\/; Max-Age=34560000$/,
+      );
+      expect(new Devices(home).cookieName).not.toBe(new Devices(persistentNonDefault).cookieName);
+    } finally {
+      if (previousHome === undefined) delete process.env.HOME;
+      else process.env.HOME = previousHome;
+      rmSync(fakeProfile, { recursive: true, force: true, maxRetries: 20 });
     }
   });
 });
