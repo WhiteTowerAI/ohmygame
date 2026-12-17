@@ -5221,11 +5221,6 @@ a:not(:where(.markdown-content, .assistant-message, .user-message, .skill-markdo
   font-size: var(--text-sm);
 }
 
-.settings-plan-badge-accent {
-  background: color-mix(in srgb, var(--color-accent) 16%, transparent);
-  color: var(--color-accent);
-}
-
 .settings-plan-price {
   display: flex;
   align-items: baseline;
@@ -5278,40 +5273,6 @@ a:not(:where(.markdown-content, .assistant-message, .user-message, .skill-markdo
 
 .settings-plan-card.is-free .settings-plan-features > li::before {
   border-color: var(--color-text-tertiary);
-}
-
-.settings-plan-models {
-  min-width: 0;
-  flex: 1;
-}
-
-.settings-plan-models > summary {
-  cursor: pointer;
-  user-select: none;
-  color: var(--color-text);
-}
-
-.settings-plan-model-list {
-  display: grid;
-  gap: var(--space-1);
-  margin: var(--space-2) 0 0;
-  padding: 0;
-  list-style: none;
-}
-
-.settings-plan-model-list > li {
-  display: flex;
-  align-items: baseline;
-  justify-content: space-between;
-  gap: var(--space-2);
-  font-size: var(--text-xs);
-}
-
-.settings-plan-model-list code {
-  min-width: 0;
-  overflow-wrap: anywhere;
-  font-family: var(--font-mono);
-  color: var(--color-text);
 }
 
 .settings-plan-action {
