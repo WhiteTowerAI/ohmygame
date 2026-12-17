@@ -72,7 +72,7 @@ export function General() {
     { value: "zh-CN", label: LANGUAGE_NAMES["zh-CN"] },
   ];
   const folder = config.value("projects.folder");
-  const currentFolder = folder ?? config.defaultValue("projects.folder");
+  const currentFolder = folder ?? config.fallback("projects.folder");
   const local = isLocal();
   const [pickingFolder, setPickingFolder] = useState(false);
   const [pickerUnavailable, setPickerUnavailable] = useState(false);

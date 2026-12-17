@@ -605,13 +605,16 @@ function ProjectRow({ project, working = false, waiting = false, selection }: { 
 }
 
 /** Where new projects go (`projects.folder`): Settings › General's folder, else the engine's default, Games in the home folder. */
-export const readProjectsFolder = async () => (await engine.run("config_get", { key: "projects.folder" })).data as { value: string };
+export const readProjectsFolder = async () => {
+  const { value, fallback } = (await engine.run("config_get", { key: "projects.folder" })).data as { value?: string; fallback: string };
+  return value ?? fallback;
+};
 
 export function useProjectsFolder(): string | undefined {
   const [folder, setFolder] = useState<string>();
   useEffect(() => {
     let live = true;
-    void readProjectsFolder().then(({ value }) => live && setFolder(value), () => {});
+    void readProjectsFolder().then((found) => live && setFolder(found), () => {});
     return () => {
       live = false;
     };

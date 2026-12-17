@@ -194,7 +194,7 @@ function Examples({ projects }: { projects: Project[] | undefined }) {
     setStarting(example.id);
     setFailed(undefined);
     try {
-      const made = (await engine.run("project_new", { folder: suggestFolder(projects, (await readProjectsFolder()).value, example.id), example: example.id, autoName: true })).data as { root: string };
+      const made = (await engine.run("project_new", { folder: suggestFolder(projects, await readProjectsFolder(), example.id), example: example.id, autoName: true })).data as { root: string };
       await refreshProjects();
       setPlaying(undefined);
       navigate(projectPath({ name: pathName(made.root) }));
