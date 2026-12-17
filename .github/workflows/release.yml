@@ -199,7 +199,8 @@ jobs:
           mkdir installers && cd installers
           curl -fsS "$folder/SHA256SUMS?run=$GITHUB_RUN_ID" -o SHA256SUMS
           names=$(awk '{print $2}' SHA256SUMS | sed 's/^\*//' | grep -E '\.dmg$|-setup\.exe$')
-          for name in $names; do curl -fsS --retry 3 "$folder/$name" -o "$name"; done
+          # Past the CDN's cache, which may still hold a build of the same tag from before it was tagged again.
+          for name in $names; do curl -fsS --retry 3 "$folder/$name?run=$GITHUB_RUN_ID" -o "$name"; done
           grep -E '\.dmg$|-setup\.exe$' SHA256SUMS | sha256sum -c -
 
           api="https://api.cnb.cool/$CNB_RELEASE_REPO/-/releases"
