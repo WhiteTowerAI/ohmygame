@@ -206,7 +206,8 @@ provider. `OMG_PI` points at another `pi`.
 
 Other agents come from plugins that declare them and speak ACP (the Agent
 Client Protocol): Antigravity (`--agent antigravity`) and OpenCode (`--agent opencode`)
-come with OhMyGame and run once their
+come with OhMyGame, and CodeBuddy Code (`--agent codebuddy`) and Command Code
+(`--agent command-code`) install from Plugins › Discover. Each runs once its
 program is installed and signed in; `omg chat agents` says how. Each runs with your
 own settings and sign-in, gets `omg mcp` and your MCP servers for the chat, and
 asks in the chat before steps that change things. Their models, thinking
