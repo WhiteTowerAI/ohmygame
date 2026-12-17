@@ -6484,3 +6484,24 @@ a:not(:where(.markdown-content, .assistant-message, .user-message, .skill-markdo
   top: auto;
   right: auto;
 }
+
+/* Settings › External agents: single-card one-sentence prompt with clean sans-serif wrapping. */
+.mcp-prompt .ui-code-block {
+  background: var(--color-surface-raised);
+  box-shadow: var(--shadow-edge);
+}
+
+[data-appearance="light"] .mcp-prompt .ui-code-block {
+  background: var(--color-stage);
+}
+
+.mcp-prompt .ui-code-block :is(pre, code) {
+  font-family: var(--font-sans);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.mcp-prompt .ui-code-block-copy {
+  top: 10px;
+  right: 10px;
+}

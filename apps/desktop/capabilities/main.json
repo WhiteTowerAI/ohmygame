@@ -27,6 +27,7 @@
     "allow-set-badge",
     "allow-request-attention",
     "allow-read-clipboard-files",
-    "allow-relaunch-desktop"
+    "allow-relaunch-desktop",
+    "allow-install-cli"
   ]
 }
