@@ -1,6 +1,6 @@
 // Plugins: installing from a folder or a GitHub release, their entries in the catalog, the child process's
 // limits, and keys that only the engine puts into requests to the plugin's own hosts.
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { createServer, type Server } from "node:http";
@@ -435,6 +435,11 @@ describe("archives", () => {
     }
     expect(tarFailure({ error: new Error("spawn ENOENT"), status: null })).toMatch(/couldn't start \(spawn ENOENT\)/);
     expect(tarFailure({ status: 2, stderr: "  \n" })).toBe("tar exited with code 2 and said nothing");
+    const overflow = spawnSync(process.execPath, ["-e", "process.stdout.write('x'.repeat(4096))"], {
+      encoding: "utf8", maxBuffer: 1024, windowsHide: true,
+    });
+    expect(overflow.error?.code).toBe("ENOBUFS");
+    expect(tarFailure(overflow)).toBe(`${path.basename(TAR)} exceeded the output capture limit`);
   });
 
   test.runIf(process.platform !== "win32")("unpack rejects archives containing symlinks", async () => {
