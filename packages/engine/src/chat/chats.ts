@@ -19,7 +19,7 @@ import { mcpServers } from "../mcp/module.ts";
 import { PROJECT_FILE } from "../project/paths.ts";
 import { activeProjectPlugins, PROJECT_SKILLS, readSkill, sessionSkills } from "../skills/library.ts";
 import { stagingFolder } from "../skills/module.ts";
-import { applyCheckpoint, checkpointDiff, clearHistory, diff, forgetProjectHashes, saveCheckpoint, snapshot, type Snapshot } from "./checkpoints.ts";
+import { applyCheckpoint, checkpointDiff, clearHistory, diff, forgetProjectHashes, pruneUnreferencedObjects, saveCheckpoint, snapshot, type Snapshot, type SnapshotResult } from "./checkpoints.ts";
 import { type AgentDriver, type AgentLimit, type DriverSession, isSlashControlCommand } from "./driver.ts";
 import { LIMIT_MARGIN_MS } from "./later.ts";
 import { appendItem, appendMeta, appendTurn, chatExists, createChat, deleteChat, handoffOf, listChats, readChat, type AgentStay, type ChatMeta, type TurnPoint } from "./store.ts";
@@ -223,8 +223,14 @@ export class Chats {
   readonly #limitsAsked = new Map<string, { at: number; asking: Promise<void> }>();
   readonly #unwatch: () => void;
   readonly #awake: KeepAwake;
-  /** File history being cleared, by project: a turn's snapshot waits for it. */
+  /** File history being cleared or pruned, by project: a turn's snapshot waits for it. */
   readonly #clearing = new Map<string, Promise<unknown>>();
+  /** Snapshots currently being taken, by project: orphan pruning waits for them before scanning references. */
+  readonly #snapshotting = new Map<string, Set<Promise<unknown>>>();
+  /** Snapshots held by turns in flight (before a checkpoint is saved), by project. */
+  readonly #inFlightSnapshots = new Map<string, Set<Snapshot>>();
+  /** Projects where an earlier turn deferred orphan pruning while another turn was in flight. */
+  readonly #dirtyObjects = new Set<string>();
   #lastPlugins: string | undefined;
 
   constructor(options: ChatOptions, context: ChatContext) {
@@ -891,29 +897,44 @@ export class Chats {
     const stop = () => this.stop(chat);
     signal.addEventListener("abort", stop, { once: true });
     // What the project was before, so the turn's changes can be undone; a failure here doesn't hold up the chat.
-    // A clearing of the file history running now goes first: it may remove contents the snapshot would keep.
-    await this.#clearing.get(chat.project);
-    const before = await snapshot(chat.project, this.#queuedFiles(chat.project)).catch((cause: unknown) => void this.#context.log(`chat ${chat.meta.id}: files not noted: ${cause instanceof Error ? cause.message : String(cause)}`));
-    const skillsBefore = message.skill ? projectSkillFiles(chat.project) : undefined;
-    // If the agent was already detached (e.g. stop forced close during snapshot), don't send to the dead session.
-    if (chat.agent === agent) {
-      agent.session.send({ text: text + (message.context ?? "") + handoff, images, ...(files.length ? { files } : {}), ...(folders.length ? { folders } : {}), ...(chat.meta.model ? { model: chat.meta.model } : {}), ...(chat.meta.effort ? { effort: chat.meta.effort } : {}), ...(chat.meta.speed ? { speed: chat.meta.speed } : {}), permission: permissionOf(chat.meta), ...(message.plan ? { plan: true } : {}) });
-      // Stopped while the files were noted: the agent had nothing to stop then, so it is stopped now it has the message.
-      if (signal.aborted || chat.turn?.stopWanted) this.stop(chat);
-    }
-    let result: TurnResult;
+    const beforeResult = await this.#takeSnapshot(chat.project).catch((cause: unknown) => {
+      this.#dirtyObjects.add(chat.project);
+      this.#context.log(`chat ${chat.meta.id}: files not noted: ${cause instanceof Error ? cause.message : String(cause)}`);
+      return undefined;
+    });
+    let createdObjects = (beforeResult?.created ?? 0) > 0;
+    let savedCheckpoint = false;
+    let settling: Promise<{ item?: ChatItem; created: number; saved: boolean }> | undefined;
     try {
-      result = await finished;
+      const skillsBefore = message.skill ? projectSkillFiles(chat.project) : undefined;
+      // If the agent was already detached (e.g. stop forced close during snapshot), don't send to the dead session.
+      if (chat.agent === agent) {
+        agent.session.send({ text: text + (message.context ?? "") + handoff, images, ...(files.length ? { files } : {}), ...(folders.length ? { folders } : {}), ...(chat.meta.model ? { model: chat.meta.model } : {}), ...(chat.meta.effort ? { effort: chat.meta.effort } : {}), ...(chat.meta.speed ? { speed: chat.meta.speed } : {}), permission: permissionOf(chat.meta), ...(message.plan ? { plan: true } : {}) });
+        // Stopped while the files were noted: the agent had nothing to stop then, so it is stopped now it has the message.
+        if (signal.aborted || chat.turn?.stopWanted) this.stop(chat);
+      }
+      let result: TurnResult;
+      try {
+        result = await finished;
+      } finally {
+        signal.removeEventListener("abort", stop);
+      }
+      if (skillsBefore) result = { ...result, items: [...result.items, ...this.#noteSkills(chat, skillsBefore)] };
+      if (!beforeResult) return result;
+      settling = this.#noteChanges(chat, beforeResult.files);
+      chat.settling = settling;
+      const settled = await settling;
+      if (settled.created > 0) createdObjects = true;
+      savedCheckpoint = settled.saved;
+      return settled.item ? { ...result, items: [...result.items, settled.item] } : result;
     } finally {
       signal.removeEventListener("abort", stop);
+      if (beforeResult) this.#unpinSnapshot(chat.project, beforeResult.files);
+      if (!savedCheckpoint && (createdObjects || this.#dirtyObjects.has(chat.project))) {
+        await this.#pruneOrphanObjects(chat.project);
+      }
+      if (settling && chat.settling === settling) chat.settling = undefined;
     }
-    if (skillsBefore) result = { ...result, items: [...result.items, ...this.#noteSkills(chat, skillsBefore)] };
-    if (!before) return result;
-    const settling = this.#noteChanges(chat, before);
-    chat.settling = settling;
-    const changes = await settling;
-    if (chat.settling === settling) chat.settling = undefined;
-    return changes ? { ...result, items: [...result.items, changes] } : result;
   }
 
   /**
@@ -1063,12 +1084,71 @@ export class Chats {
     return paths;
   }
 
-  /** Adds what the turn changed in the project's files, if anything, as an item that can be undone. */
-  async #noteChanges(chat: Chat, before: Snapshot): Promise<ChatItem | undefined> {
+  #pinSnapshot(project: string, snap: Snapshot): void {
+    let held = this.#inFlightSnapshots.get(project);
+    if (!held) this.#inFlightSnapshots.set(project, (held = new Set()));
+    held.add(snap);
+  }
+
+  #unpinSnapshot(project: string, snap: Snapshot): void {
+    const held = this.#inFlightSnapshots.get(project);
+    if (!held) return;
+    held.delete(snap);
+    if (!held.size) this.#inFlightSnapshots.delete(project);
+  }
+
+  /** Takes a project snapshot after any history clear/prune, pinning it in `#inFlightSnapshots` before settling. */
+  async #takeSnapshot(project: string): Promise<SnapshotResult> {
+    while (this.#clearing.has(project)) await this.#clearing.get(project)?.catch(() => {});
+    const pending = snapshot(project, this.#queuedFiles(project)).then((result) => {
+      this.#pinSnapshot(project, result.files);
+      return result;
+    });
+    let active = this.#snapshotting.get(project);
+    if (!active) this.#snapshotting.set(project, (active = new Set()));
+    active.add(pending);
     try {
-      const after = await snapshot(chat.project, this.#queuedFiles(chat.project));
+      return await pending;
+    } finally {
+      active.delete(pending);
+      if (!active.size) this.#snapshotting.delete(project);
+    }
+  }
+
+  /** Reclaims checkpoint objects written by a turn that saved no checkpoint, sparing any held by active turns. */
+  async #pruneOrphanObjects(project: string): Promise<void> {
+    while (this.#clearing.has(project)) await this.#clearing.get(project)?.catch(() => {});
+    const pruning = (async () => {
+      const active = this.#snapshotting.get(project);
+      if (active?.size) await Promise.allSettled(active);
+      const keepShas = new Set<string>();
+      for (const held of this.#inFlightSnapshots.get(project) ?? []) {
+        for (const sha of Object.values(held)) keepShas.add(sha);
+      }
+      const { keptInFlight } = await pruneUnreferencedObjects(project, keepShas);
+      if (keptInFlight > 0) this.#dirtyObjects.add(project);
+      else this.#dirtyObjects.delete(project);
+    })().catch((cause: unknown) => {
+      this.#context.log(`${project}: unreferenced checkpoint objects not pruned: ${cause instanceof Error ? cause.message : String(cause)}`);
+    });
+    this.#clearing.set(project, pruning);
+    try {
+      await pruning;
+    } finally {
+      if (this.#clearing.get(project) === pruning) this.#clearing.delete(project);
+    }
+  }
+
+  /** Adds what the turn changed in the project's files, if anything, as an item that can be undone. */
+  async #noteChanges(chat: Chat, before: Snapshot): Promise<{ item?: ChatItem; created: number; saved: boolean }> {
+    let after: Snapshot | undefined;
+    let created = 0;
+    try {
+      const taken = await this.#takeSnapshot(chat.project);
+      after = taken.files;
+      created = taken.created;
       const files = diff(before, after);
-      if (!files.length) return undefined;
+      if (!files.length) return { created, saved: false };
       if (files.some((file) => file.path === PROJECT_FILE)) {
         this.#context.publish("project.changed", { project: chat.project, files: [PROJECT_FILE] } satisfies ProjectChangedEvent);
       }
@@ -1085,10 +1165,12 @@ export class Chats {
         ...(!file.binary && !file.large && file.change !== "renamed" ? { added: file.added, removed: file.removed } : {}),
         ...(file.binary || file.large || file.change === "renamed" ? { bytes: file.bytes } : {}),
       }));
-      return this.#add(chat, { kind: "changes", checkpoint, files: summary, count: files.length, ...lines });
+      return { item: this.#add(chat, { kind: "changes", checkpoint, files: summary, count: files.length, ...lines }), created, saved: true };
     } catch (cause) {
       this.#context.log(`chat ${chat.meta.id}: changes not noted: ${cause instanceof Error ? cause.message : String(cause)}`);
-      return undefined;
+      return { created, saved: false };
+    } finally {
+      if (after) this.#unpinSnapshot(chat.project, after);
     }
   }
 
@@ -1115,14 +1197,15 @@ export class Chats {
   async clearHistory(project: string, before: number): Promise<{ turns: number; bytes: number }> {
     const working = this.working(project);
     if (working) throw new EngineError("conflict", "An agent is working in this project; wait for it, or stop it first.", { next: `omg chat stop --chat ${working.meta.id}` });
-    const running = this.#clearing.get(project);
-    if (running) await running;
+    while (this.#clearing.has(project)) await this.#clearing.get(project)?.catch(() => {});
     const clearing = clearHistory(project, before);
     this.#clearing.set(project, clearing);
     try {
-      return await clearing;
+      const result = await clearing;
+      this.#dirtyObjects.delete(project);
+      return result;
     } finally {
-      this.#clearing.delete(project);
+      if (this.#clearing.get(project) === clearing) this.#clearing.delete(project);
     }
   }
 
@@ -1545,6 +1628,7 @@ export class Chats {
       if (cachedKey.startsWith(`${project}\0`)) this.#commands.delete(cachedKey);
     }
     forgetProjectHashes(project);
+    this.#dirtyObjects.delete(project);
     return undefined;
   }
 

@@ -267,11 +267,11 @@ describe("web UI", () => {
     writeFileSync(path.join(game, "assets", "hero.png"), "PNG-OLD");
     await tokenClient(game).run("project_init", {});
 
-    const before = await snapshot(game);
+    const before = (await snapshot(game)).files;
     writeFileSync(path.join(game, "assets", "hero.png"), "PNG-NEW-DATA");
     writeFileSync(path.join(game, "assets", "bgm.mp3"), "ID3-AUDIO-BYTES");
     writeFileSync(path.join(game, "index.html"), "<script>alert(1)</script>");
-    const after = await snapshot(game);
+    const after = (await snapshot(game)).files;
     const checkpoint = await saveCheckpoint(game, before, after);
 
     // Working-tree deletion or mutation must not break historical checkpoint previews.
