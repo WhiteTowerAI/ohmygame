@@ -4,7 +4,7 @@ User-visible changes are collected here when maintainers prepare a release.
 Older versions are documented in
 [GitHub Releases](https://github.com/WhiteTowerAI/ohmygame/releases).
 
-## [0.0.0-beta.6] - 2026-12-16
+## [0.0.0-beta.6] - 2026-12-17
 
 ### Changed
 
@@ -14,6 +14,8 @@ Older versions are documented in
   ([#1427](https://github.com/WhiteTowerAI/ohmygame/pull/1427) by @dogxii, [#1711](https://github.com/WhiteTowerAI/ohmygame/pull/1711) by @dogxii)
 - Coming from beta.5: its last update, beta.5.15, installs this version and brings your projects, canvas, chats, shared games, keys, providers, MCP servers, Skills and settings over.
   ([#1472](https://github.com/WhiteTowerAI/ohmygame/pull/1472) by @dogxii)
+- New projects go to Games in your home folder unless Settings › General names another folder.
+  ([#1837](https://github.com/WhiteTowerAI/ohmygame/pull/1837) by @dogxii)
 
 ### Added
 
@@ -58,6 +60,8 @@ Older versions are documented in
   ([#1829](https://github.com/WhiteTowerAI/ohmygame/pull/1829) by @dogxii)
 - A playtest says how long its waits may take in all, and a stopped run says where it stopped first.
   ([#1812](https://github.com/WhiteTowerAI/ohmygame/pull/1812) by @dogxii)
+- On macOS, tools an agent starts no longer show a node icon in the Dock.
+  ([#1834](https://github.com/WhiteTowerAI/ohmygame/pull/1834) by @dogxii)
 - The model picker shows OpenCode's provider beside the model name.
   ([#1828](https://github.com/WhiteTowerAI/ohmygame/pull/1828) by @dogxii)
 - Home offers TapTap Maker again, and the Godot starter says it needs Godot 4.3 or later.
