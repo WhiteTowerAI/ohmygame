@@ -176,6 +176,21 @@ fn relaunch_desktop(_app: AppHandle, webview: tauri::Webview) -> Result<(), Stri
     Err("Desktop relaunch is only used on macOS.".to_owned())
 }
 
+/// Links the bundled macOS `omg` / `ohmygame` CLI into `/usr/local/bin` (elevating via macOS authorization only if needed).
+#[tauri::command]
+async fn install_cli(_app: AppHandle, webview: tauri::Webview) -> Result<serde_json::Value, String> {
+    require_page(&webview)?;
+    #[cfg(target_os = "macos")]
+    {
+        let app = _app.clone();
+        tauri::async_runtime::spawn_blocking(move || mac_install::install_cli_command(&app))
+            .await
+            .map_err(|cause| cause.to_string())?
+    }
+    #[cfg(not(target_os = "macos"))]
+    Err("CLI installation from the desktop shell is only used on macOS.".to_owned())
+}
+
 /// Whether `command` is a plain single command safe to run in a terminal: words of letters (in any script, as a
 /// Windows user folder may be named), digits and `-._/:@=`, so nothing is chained or expanded. Windows also takes `\`
 /// and `'`, and a program path in double quotes at the start, for a folder with spaces or parentheses
@@ -1812,6 +1827,7 @@ fn main() {
             request_attention,
             clipboard::read_clipboard_files,
             relaunch_desktop,
+            install_cli,
         ])
         .setup(|app| {
             #[cfg(windows)]
@@ -1823,8 +1839,11 @@ fn main() {
             let icon = window_state::initial_app_icon();
             APP_ICON.store(icon, Ordering::Relaxed);
             #[cfg(target_os = "macos")]
-            if icon == 1 {
-                set_macos_dock_icon(icon_bytes(icon));
+            {
+                if icon == 1 {
+                    set_macos_dock_icon(icon_bytes(icon));
+                }
+                mac_install::auto_link_cli(app.handle());
             }
             game_view::keep_pointer();
             game_view::watch_escape(app.handle().clone());

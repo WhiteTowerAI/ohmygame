@@ -2675,7 +2675,14 @@ describe("omg mcp", () => {
     await callTool("test_echo", { message: "a" });
     await callTool("test_echo", { message: "b" });
     const listed = JSON.parse(run({ home }, ["mcp-clients", "--json"]).stdout).result.data;
-    expect(listed).toMatchObject({ enabled: true, connect: { args: ["mcp"] }, setup: ["omg setup claude", "omg setup codex"], clients: [{ name: "Zed Agent", calls: 2 }, { name: "test" }] });
+    expect(listed).toMatchObject({
+      enabled: true,
+      connect: { args: ["mcp"] },
+      cli: { command: expect.any(String), onPath: expect.any(Boolean) },
+      setup: ["omg setup claude", "omg setup codex"],
+      clients: [{ name: "Zed Agent", calls: 2 }, { name: "test" }],
+    });
+    expect(listed.cli.command).toBe(listed.connect.command);
     expect(run({ home }, ["mcp-clients"]).stdout).toMatch(/^OhMyGame's MCP server is on\.\nConnect Claude Code or Codex: omg setup claude, omg setup codex\.\nAny other MCP client: .+ mcp/);
     expect(run({ home }, ["config", "set", "mcp.server", "off"]).code).toBe(0);
     const refused = await callTool("test_echo", { message: "c" });
