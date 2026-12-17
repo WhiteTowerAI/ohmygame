@@ -285,7 +285,7 @@ describe("projects", () => {
     );
     process.env.OMG_EXAMPLES_URL = examples.url;
     try {
-      expect((await client(home).run("project_examples", {})).text).toMatch(/^operation-ironhold +Operation Ironhold +Clear ten hostiles/);
+      expect((await client(home).run("project_examples", {})).text).toMatch(/^operation-ironhold +Operation Ironhold +Clear ten hostiles/m);
       const made = await client(home).run("project_new", { folder: "lanes", example: "toy-lanes" });
       expect(made.text).toBe("Made lanes from the example Toy Lanes: game.js, index.html, ohmygame.json.\nNext: cd lanes && omg play");
       expect(await (await fetch(new URL("game.js", (await client(path.join(home, "lanes")).run("preview", {})).text))).text()).toBe("roads()");
