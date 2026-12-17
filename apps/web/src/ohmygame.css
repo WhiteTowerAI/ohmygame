@@ -101,7 +101,7 @@
   color: var(--color-text-secondary);
 }
 .sidebar-label-fold:focus-visible {
-  outline: 2px solid var(--color-focus);
+  outline: var(--focus-ring);
   outline-offset: -2px;
 }
 .sidebar-label-caret {
@@ -183,7 +183,7 @@
 .sidebar-item:focus-visible,
 .sidebar-account:focus-visible,
 .sidebar-brand:focus-visible {
-  outline: 2px solid var(--color-focus);
+  outline: var(--focus-ring);
   outline-offset: -2px;
 }
 
@@ -277,7 +277,7 @@
 }
 
 .sidebar-resizer:hover::after,
-.sidebar-resizer:focus-visible::after {
+:where(:root[data-focus-modality="keyboard"]) .sidebar-resizer:focus-visible::after {
   background: var(--color-border-strong);
   transition-delay: 150ms;
 }
@@ -366,7 +366,7 @@
 }
 
 .sidebar-app:focus-visible {
-  outline: 2px solid var(--color-focus);
+  outline: var(--focus-ring);
   outline-offset: 2px;
   opacity: 1;
 }
@@ -602,7 +602,7 @@
   cursor: pointer;
 }
 .project-card-open:focus-visible {
-  outline: 2px solid var(--color-focus);
+  outline: var(--focus-ring);
   outline-offset: 4px;
 }
 .project-card-preview {
@@ -766,7 +766,7 @@
   cursor: pointer;
 }
 .project-row-open:focus-visible {
-  outline: 2px solid var(--color-focus);
+  outline: var(--focus-ring);
   outline-offset: 4px;
 }
 .project-row .project-card-preview {
@@ -1089,7 +1089,7 @@
 }
 .dock-tab:has(.dock-tab-button:focus-visible),
 .dock-tab-close:focus-visible {
-  outline: 2px solid var(--color-focus);
+  outline: var(--focus-ring);
   outline-offset: -2px;
 }
 .dock-tab.is-dragged {
@@ -1167,10 +1167,12 @@
   translate: 0 -50%;
   transition: background-color var(--duration-fast), color var(--duration-fast);
 }
-.dock-tab:is(:hover, :has(:focus-visible)) .dock-tab-close {
+.dock-tab:hover .dock-tab-close,
+:where(:root[data-focus-modality="keyboard"]) .dock-tab:has(:focus-visible) .dock-tab-close {
   display: grid;
 }
-.dock-tab:is(:hover, :has(:focus-visible)):has(.dock-tab-close) .dock-tab-button {
+.dock-tab:hover:has(.dock-tab-close) .dock-tab-button,
+:where(:root[data-focus-modality="keyboard"]) .dock-tab:has(:focus-visible):has(.dock-tab-close) .dock-tab-button {
   mask-image: linear-gradient(to left, transparent 24px, black 34px);
 }
 .dock-tab-close:hover {
@@ -1280,7 +1282,7 @@
   height: 1px;
 }
 .dock-resizer:hover::after,
-.dock-resizer:focus-visible::after {
+:where(:root[data-focus-modality="keyboard"]) .dock-resizer:focus-visible::after {
   background: var(--color-border-strong);
   transition-delay: 150ms;
 }
@@ -1550,7 +1552,7 @@
   color: var(--color-text);
 }
 .model-picker-tabs button:focus-visible {
-  outline: 2px solid var(--color-focus);
+  outline: var(--focus-ring);
   outline-offset: -2px;
   color: var(--color-text);
 }
@@ -1593,10 +1595,12 @@
   text-align: left;
   cursor: pointer;
 }
-.model-picker-item.is-active,
-.model-picker-item:hover,
 .model-picker-item:focus-visible {
   outline: none;
+}
+.model-picker-item.is-active,
+.model-picker-item:hover,
+:where(:root[data-focus-modality="keyboard"]) .model-picker-item:focus-visible {
   background: var(--color-hover);
 }
 .model-picker-item-name {
@@ -1726,7 +1730,7 @@
   cursor: zoom-in;
 }
 .plugin-shot > button:focus-visible {
-  outline: 2px solid var(--color-focus);
+  outline: var(--focus-ring);
   outline-offset: 2px;
 }
 .plugin-shot img {
@@ -1775,7 +1779,7 @@
   cursor: pointer;
 }
 .plugin-card-link:focus-visible {
-  outline: 2px solid var(--color-focus);
+  outline: var(--focus-ring);
   outline-offset: -2px;
 }
 .plugin-card .plugin-tile {
@@ -1932,7 +1936,7 @@
   background: none;
 }
 .plugins-rail-item:focus-visible {
-  outline: 2px solid var(--color-focus);
+  outline: var(--focus-ring);
   outline-offset: -2px;
 }
 .plugins-rail-count {
@@ -2108,7 +2112,7 @@
   cursor: pointer;
 }
 .installed-plugin-open:focus-visible {
-  outline: 2px solid var(--color-focus);
+  outline: var(--focus-ring);
   outline-offset: -2px;
 }
 .installed-plugin-open .plugin-tile {
@@ -2483,7 +2487,7 @@
 }
 .skills-from-plugins-toggle:focus-visible {
   border-radius: var(--radius-sm);
-  outline: 2px solid var(--color-focus);
+  outline: var(--focus-ring);
 }
 .skills-from-plugins-toggle > span {
   font-weight: var(--weight-regular);
@@ -2508,7 +2512,7 @@
   min-width: 0;
 }
 .skills-chip:focus-visible {
-  outline: 2px solid var(--color-focus);
+  outline: var(--focus-ring);
   outline-offset: 2px;
 }
 .skills-card-description {
@@ -2605,7 +2609,7 @@
   outline: none;
 }
 .skills-card-open:focus-visible .skills-market-cover {
-  outline: 2px solid var(--color-focus);
+  outline: var(--focus-ring);
   outline-offset: 3px;
 }
 .skills-card-text {
@@ -3208,7 +3212,7 @@ button.skills-open-row:hover::before,
 }
 .settings-nav-back:focus-visible,
 .settings-nav-item:focus-visible {
-  outline: 2px solid var(--color-focus);
+  outline: var(--focus-ring);
   outline-offset: -2px;
 }
 .settings-nav-item.is-current {
@@ -3556,8 +3560,8 @@ button.skills-open-row:hover::before,
 }
 .theme-tile:hover .theme-preview,
 .theme-tile:hover .theme-preview-split,
-.theme-tile:focus-visible .theme-preview,
-.theme-tile:focus-visible .theme-preview-split {
+:where(:root[data-focus-modality="keyboard"]) .theme-tile:focus-visible .theme-preview,
+:where(:root[data-focus-modality="keyboard"]) .theme-tile:focus-visible .theme-preview-split {
   box-shadow: 0 0 0 1px var(--color-border-strong);
 }
 .theme-tile.is-selected .theme-preview,
@@ -4028,7 +4032,7 @@ button.skills-open-row:hover::before,
   filter: brightness(0.97);
 }
 .community-card:has(.community-card-open:focus-visible) .community-card-cover {
-  outline: 2px solid var(--color-focus);
+  outline: var(--focus-ring);
   outline-offset: 3px;
 }
 .community-card-title {
@@ -4590,7 +4594,7 @@ button.skills-open-row:hover::before,
   }
 }
 .new-game-card:focus-visible {
-  outline: 2px solid var(--color-focus);
+  outline: var(--focus-ring);
   outline-offset: 2px;
 }
 .new-game-card > .new-game-art {
@@ -4714,7 +4718,7 @@ button.skills-open-row:hover::before,
   color: var(--color-text);
 }
 .new-game-type:focus-visible {
-  outline: 2px solid var(--color-focus);
+  outline: var(--focus-ring);
   outline-offset: 2px;
 }
 .new-game-type:disabled {
@@ -5509,7 +5513,7 @@ body {
   color: var(--color-text);
 }
 .publication-link-field a.ui-icon-button:focus-visible {
-  outline: 2px solid var(--color-focus);
+  outline: var(--focus-ring);
   outline-offset: -2px;
 }
 .publication-copy-status {
@@ -6111,7 +6115,7 @@ button {
   color: #fff;
 }
 :is(.canvas-media-reference, .composer-image) > button:focus-visible {
-  outline: 2px solid var(--color-focus);
+  outline: var(--focus-ring);
   outline-offset: -1px;
 }
 @media (hover: none) {
@@ -6189,7 +6193,7 @@ button {
   color: var(--color-text);
 }
 .canvas-chip:has(> select:focus-visible) {
-  outline: 2px solid var(--color-focus);
+  outline: var(--focus-ring);
   outline-offset: 2px;
 }
 .canvas-chip > span {
@@ -6294,7 +6298,7 @@ button {
   color: var(--color-text);
 }
 .canvas-toolbar button:focus-visible {
-  outline: 2px solid var(--color-focus);
+  outline: var(--focus-ring);
   outline-offset: -2px;
 }
 .canvas-toolbar button:disabled {
@@ -6428,6 +6432,8 @@ button {
 }
 .conversation-option:focus-visible {
   outline: none;
+}
+:where(:root[data-focus-modality="keyboard"]) .conversation-option:focus-visible {
   background: var(--color-hover);
 }
 .conversation-option-mark {
@@ -6949,7 +6955,7 @@ button {
   background: var(--color-hover);
 }
 .turn-changes button:focus-visible {
-  outline: 2px solid var(--color-focus);
+  outline: var(--focus-ring);
   outline-offset: -2px;
 }
 .turn-changes-controls {
@@ -7285,7 +7291,7 @@ summary.work-summary:hover {
   color: var(--color-text-secondary);
 }
 :is(.work-summary, .tool-group-summary, .tool-activity-details > summary, .questionnaire-outcome > summary):focus-visible {
-  outline: 2px solid var(--color-focus);
+  outline: var(--focus-ring);
   outline-offset: 2px;
   border-radius: var(--radius-sm);
 }
@@ -7601,7 +7607,7 @@ summary.work-summary:hover {
   color: var(--color-text);
 }
 .tool-artifact-open:focus-visible {
-  outline: 2px solid var(--color-focus);
+  outline: var(--focus-ring);
   outline-offset: -2px;
 }
 .tool-artifact-name {
@@ -8311,7 +8317,7 @@ summary.work-summary:hover {
   color: var(--color-text);
 }
 .questionnaire-card button:not(.ui-button):focus-visible {
-  outline: 2px solid var(--color-focus);
+  outline: var(--focus-ring);
   outline-offset: -2px;
 }
 .questionnaire-card button:not(.ui-button):disabled {
@@ -9633,5 +9639,5 @@ summary.work-summary:hover {
 .canvas-port[aria-disabled="true"] { pointer-events: none; }
 .canvas-port[aria-disabled="true"] .canvas-port-icon { display: none; }
 .canvas-port:focus-visible { outline: none; }
-.canvas-port:focus-visible .canvas-port-icon { outline: 2px solid var(--color-focus); outline-offset: 2px; }
+.canvas-port:focus-visible .canvas-port-icon { outline: var(--focus-ring); outline-offset: 2px; }
 @media (prefers-reduced-motion: reduce) { .canvas-port-icon { transition: none; } }

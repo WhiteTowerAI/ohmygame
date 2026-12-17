@@ -528,6 +528,9 @@ function modalFor(target: EventTarget | null): RefObject<HTMLDivElement | null> 
   return holding.find((modal) => holding.every((other) => other === modal || !modal.current?.contains(other.current))) ?? openModals.at(-1);
 }
 
+const MODAL_INITIAL_FOCUS =
+  '[autofocus]:not(:disabled), input:not([type="hidden"], [type="checkbox"], [type="radio"], [type="file"], [type="range"], [type="button"], [type="submit"], [type="reset"], :disabled), textarea:not(:disabled), select:not(:disabled)';
+
 /** Focus, Esc and Tab handling for a modal panel, nested modals included. */
 export function useModal(open: boolean, onClose: () => void) {
   const panel = useRef<HTMLDivElement>(null);
@@ -539,11 +542,13 @@ export function useModal(open: boolean, onClose: () => void) {
     if (!open) return;
     openModals.push(panel);
     const previous = document.activeElement as HTMLElement | null;
-    // Content that focused its own field on mount keeps it.
+    // Content that focused its own field on mount keeps it. Otherwise focus an
+    // explicit target or text/select field, falling back to the modal container
+    // itself so info/media dialogs never highlight an arbitrary button on open.
     if (!panel.current?.contains(document.activeElement)) {
       const target = panel.current?.querySelector<HTMLElement>("[data-modal-initial-focus]")
-        ?? panel.current?.querySelector<HTMLElement>("[autofocus], input, textarea, select, button:not(.ui-dialog-close)");
-      (target ?? panel.current)?.focus();
+        ?? panel.current?.querySelector<HTMLElement>(MODAL_INITIAL_FOCUS);
+      (target ?? panel.current)?.focus({ preventScroll: true });
     }
     const onKey = (event: KeyboardEvent) => {
       if (modalFor(event.target) !== panel) return;

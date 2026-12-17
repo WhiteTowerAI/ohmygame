@@ -1,10 +1,35 @@
 /*
- * styles.css removes focus outlines so a click draws none. Keyboard focus
- * (:focus-visible) draws one ring on any control, everywhere in the app; a
+ * Removes UA focus outlines so clicks and programmatic focus never draw a ring.
+ * Keyboard focus (`:focus-visible` while `focus-modality.ts` marks the document
+ * with `data-focus-modality="keyboard"`) draws `--focus-ring` on any control; a
  * control that shows focus its own way, such as a menu row's fill, sets
- * `outline: 0` in its own :focus-visible rule. Text fields show focus on their
- * own frame instead.
+ * `outline: 0` in its own `:focus-visible` rule. Text fields show focus on
+ * their own frame instead.
  */
+:root,
+[data-appearance] {
+  --focus-ring: none;
+}
+
+:root[data-focus-modality="keyboard"],
+:root[data-focus-modality="keyboard"] [data-appearance] {
+  --focus-ring: 2px solid var(--color-focus);
+}
+
+:where(
+  button,
+  a[href],
+  input,
+  textarea,
+  select,
+  summary,
+  dialog,
+  [tabindex],
+  [contenteditable]:not([contenteditable="false"])
+) {
+  outline: 0;
+}
+
 :where(
   button,
   a[href],
@@ -22,7 +47,7 @@
   .ui-slider input,
   input:is([type="checkbox"], [type="radio"], [type="range"])
 ):focus-visible {
-  outline: 2px solid var(--color-focus);
+  outline: var(--focus-ring);
   outline-offset: 2px;
 }
 

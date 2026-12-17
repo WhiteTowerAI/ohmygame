@@ -16,6 +16,7 @@ import { Bolt, FileText, Pencil, Search, Terminal, WandSparkles } from "../apps/
 import type { ChatItem } from "../packages/protocol/src/index.ts";
 import { defaultLayout, resolveLayout } from "../apps/web/src/pages/panel-layout.ts";
 import { splitOrderedProjects, visibleUnpinnedProjects } from "../apps/web/src/project-order.ts";
+import { isKeyboardFocusModality, watchFocusModality, type FocusModalityDocument } from "../apps/web/src/ui/focus-modality.ts";
 import { zipFiles } from "../apps/web/src/zip.ts";
 import { EngineClient } from "../packages/client/src/index.ts";
 import { saveCheckpoint, snapshot } from "../packages/engine/src/chat/checkpoints.ts";
@@ -602,4 +603,73 @@ test("generation steps fold only waits for known jobs and keep the error and com
     const tools = [tool, wait(target)];
     expect(foldGenerationWaits(tools)).toEqual(tools);
   }
+});
+
+test("focus modality stays off until real keyboard navigation and clears on pointer input", () => {
+  const listeners = new Map<string, Set<(event: Record<string, unknown>) => void>>();
+  const doc: FocusModalityDocument = {
+    documentElement: { dataset: { focusModality: "keyboard" } },
+    addEventListener(type, listener) {
+      let set = listeners.get(type);
+      if (!set) listeners.set(type, (set = new Set()));
+      set.add(listener as (event: Record<string, unknown>) => void);
+    },
+    removeEventListener(type, listener) {
+      listeners.get(type)?.delete(listener as (event: Record<string, unknown>) => void);
+    },
+  };
+  const emit = (type: string, event: Record<string, unknown> = {}) => {
+    for (const listener of listeners.get(type) ?? []) listener(event);
+  };
+
+  const stop = watchFocusModality(doc);
+  try {
+    // Starts suppressed so cold load / window reactivation / programmatic focus draws no ring.
+    expect(isKeyboardFocusModality(doc)).toBe(false);
+    // Cmd+Tab / Ctrl+Tab window/tab switches and IME composition must not turn keyboard rings on.
+    for (const ignored of [
+      { key: "Tab", metaKey: true },
+      { key: "Tab", ctrlKey: true },
+      { key: "Tab", isComposing: true },
+    ]) {
+      emit("keydown", ignored);
+      emit("keyup", ignored);
+      expect(isKeyboardFocusModality(doc)).toBe(false);
+    }
+    // Plain Tab, Shift+Tab, and macOS WebKit Option+Tab turn keyboard modality on; pointerdown clears it.
+    emit("keydown", { key: "Tab" });
+    expect(isKeyboardFocusModality(doc)).toBe(true);
+    emit("pointerdown");
+    expect(isKeyboardFocusModality(doc)).toBe(false);
+    emit("keyup", { key: "Tab", shiftKey: true });
+    expect(isKeyboardFocusModality(doc)).toBe(true);
+    emit("pointerdown");
+    expect(isKeyboardFocusModality(doc)).toBe(false);
+    emit("keydown", { key: "Tab", altKey: true });
+    expect(isKeyboardFocusModality(doc)).toBe(true);
+    emit("pointerdown");
+    expect(isKeyboardFocusModality(doc)).toBe(false);
+
+    // Arrow keys inside text inputs, textareas, contentEditable, or comboboxes stay suppressed.
+    for (const target of [
+      { localName: "input", type: "text" },
+      { localName: "textarea" },
+      { localName: "div", isContentEditable: true },
+      { localName: "button", getAttribute: (name: string) => (name === "role" ? "combobox" : null) },
+    ]) {
+      emit("keydown", { key: "ArrowDown", target });
+      expect(isKeyboardFocusModality(doc)).toBe(false);
+    }
+    // Arrow keys on buttons or non-text inputs (radio/range) enable keyboard modality.
+    emit("keydown", { key: "ArrowDown", target: { localName: "button" } });
+    expect(isKeyboardFocusModality(doc)).toBe(true);
+    emit("pointerdown");
+    emit("keydown", { key: "ArrowRight", target: { localName: "input", type: "radio" } });
+    expect(isKeyboardFocusModality(doc)).toBe(true);
+  } finally {
+    stop();
+  }
+  expect(isKeyboardFocusModality(doc)).toBe(false);
+  emit("keydown", { key: "Tab" });
+  expect(isKeyboardFocusModality(doc)).toBe(false);
 });
