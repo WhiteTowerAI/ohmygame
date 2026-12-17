@@ -1075,7 +1075,7 @@ describe("with the engine", () => {
     const inGame = (...args: string[]) => run({ home: makerHome, cwd: game, env }, args);
     const tokenless = (result: { stdout: string; stderr: string }) => expect(`${result.stdout}${result.stderr}`).not.toContain("SECRET-TOKEN");
     try {
-      expect(maker("plugin", "add", path.join(root, "plugins/taptap-maker"), "--yes").stdout).toContain("Installed taptap-maker 0.1.4: 10 entries");
+      expect(maker("plugin", "add", path.join(root, "plugins/taptap-maker"), "--yes").stdout).toContain("Installed taptap-maker 0.1.4: 13 entries");
       const { templates } = JSON.parse(maker("templates", "--json").stdout).result.data;
       expect(templates).toContainEqual(expect.objectContaining({ name: "taptap-maker/game", plugin: "taptap-maker", title: { en: "TapTap Maker Game", "zh-CN": "TapTap Maker 游戏" } }));
       // Leave Maker's game files and AGENTS.md to its own checkout.
@@ -1147,7 +1147,25 @@ describe("with the engine", () => {
       expect(inGame("taptap-maker", "tool", "maker_status_lite").stderr).toContain("Maker's maker_status_lite failed: Nothing to do");
       expect(inGame("taptap-maker", "tool", "maker_build_current_directory").stderr).toContain("run it with omg taptap-maker publish maker_build_current_directory");
       expect(inGame("taptap-maker", "publish", "maker_build_current_directory", "--yes").stdout).toBe("Build 7 is ready: https://maker.taptap.cn/app/app-1/build/7");
+      // Maker's MCP resources (such as maker://ads-integration-guide) reuse the same MCP server process.
+      const guides = JSON.parse(inGame("taptap-maker", "resources", "--json").stdout).result.data.resources;
+      expect(guides).toEqual([expect.objectContaining({ uri: "maker://ads-integration-guide", name: "Ads Integration Guide" })]);
+      expect(inGame("taptap-maker", "resource", "maker://ads-integration-guide").stdout).toBe("# Ads Integration Guide\nCall get_ad_config first.");
       expect(readFileSync(path.join(state, "servers"), "utf8").trim().split("\n")).toEqual([realpathSync(game)]);
+
+      // When Maker adds a follow-up commit after a remote build, publish surfaces the pending sync and `sync` pulls it cleanly.
+      writeFileSync(path.join(state, "needs-pull"), "");
+      const pendingBuild = JSON.parse(inGame("taptap-maker", "publish", "maker_build_current_directory", "--yes", "--json").stdout).result;
+      expect(pendingBuild.text).toContain("Build 7 is ready: https://maker.taptap.cn/app/app-1/build/7");
+      expect(pendingBuild.text).toContain("omg taptap-maker sync");
+      expect(pendingBuild.data.syncPending).toMatchObject({ status: "needs_pull", behindCount: 1 });
+      expect(inGame("taptap-maker", "sync").stdout).toBe("Synced with TapTap Maker (pulled 1 remote commit).");
+      expect(inGame("taptap-maker", "sync").stdout).toBe("Already up to date with TapTap Maker.");
+      writeFileSync(path.join(state, "sync-conflict"), "");
+      const conflictSync = inGame("taptap-maker", "sync");
+      expect(conflictSync.stdout).toContain("scripts/main.lua");
+      tokenless(conflictSync);
+      rmSync(path.join(state, "sync-conflict"));
 
       // What Maker prints when it fails isn't shown: it can hold a token.
       writeFileSync(path.join(state, "broken"), "");

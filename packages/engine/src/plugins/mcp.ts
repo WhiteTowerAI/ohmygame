@@ -1,8 +1,9 @@
 // MCP servers a plugin's code talks to (`host.mcp`): a program from its manifest's "programs" that speaks MCP over
 // stdio, as TapTap Maker's CLI does. The engine starts it in the project's folder, keeps it while it is used (a
 // server's tools may hold state, and starting one can take seconds), and stops it when idle, when the plugin goes
-// and when the engine stops. Only tools are passed through: `tools/list` and `tools/call`. What the server prints
-// on stderr never leaves the engine: servers print tokens there.
+// and when the engine stops. Only tools and resources are passed through: `tools/list`, `tools/call`,
+// `resources/list` and `resources/read`. What the server prints on stderr never leaves the engine: servers print
+// tokens there.
 import { killProcessTree, type Message, readRecords, recordLine, spawnProgram } from "../core/process.ts";
 import type { ChildProcess } from "node:child_process";
 import path from "node:path";
@@ -15,7 +16,7 @@ const IDLE_MS = 10 * 60_000;
 const START_MS = 60_000;
 const DEFAULT_CALL_MS = 10 * 60_000;
 const MAX_CALL_MS = 60 * 60_000;
-export const MCP_METHODS = ["tools/list", "tools/call"] as const;
+export const MCP_METHODS = ["tools/list", "tools/call", "resources/list", "resources/read"] as const;
 
 export interface McpRequest {
   /** One of the plugin's "programs". */
