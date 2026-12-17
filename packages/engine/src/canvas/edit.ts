@@ -119,7 +119,7 @@ function readsAs(from: Json, to: Json, input?: string): string | undefined {
   if (to.type === "image") return image ? "images" : undefined;
   if (to.type === "model-3d") return image ? "images" : model ? "source" : undefined;
   if (to.type === "animate-3d") return model ? "source" : undefined;
-  if (to.type === "video") return image || media === "video" ? "references" : undefined;
+  if (to.type === "video") return image || media === "video" || media === "audio" ? "references" : undefined;
   return undefined;
 }
 
@@ -344,7 +344,8 @@ export async function applyEdits(board: Board, edits: Edit[], media: (file: stri
         continue;
       }
       const asset = await media(item.path);
-      if (asset.mediaType !== "image") throw fail(`${item.path} isn't a picture`);
+      const allowed = type === "video" ? asset.mediaType === "image" || asset.mediaType === "video" || asset.mediaType === "audio" : asset.mediaType === "image";
+      if (!allowed) throw fail(type === "video" ? `${item.path} isn't a picture, video or audio file` : `${item.path} isn't a picture`);
       resolved.push({ type: "library", assetId: asset.assetId });
     }
     return { ...data, [field]: resolved };

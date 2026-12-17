@@ -36,6 +36,8 @@ interface Listed {
   node: { provider: string; id: string };
   settings: MediaModel["settings"];
   maxImages?: number;
+  maxVideos?: number;
+  maxAudios?: number;
   default?: boolean;
 }
 
@@ -128,7 +130,7 @@ function canRead(from: string, to: string): boolean {
   if (text && ["image", "video", "audio", "model-3d"].includes(to)) return true;
   if (to === "image") return image;
   if (to === "model-3d") return image || model;
-  if (to === "video") return image || from === "video";
+  if (to === "video") return image || from === "video" || from === "audio";
   return false;
 }
 const readType = (node: CanvasNode, filePath?: string) => mediaKind(node, filePath) ?? node.type;
@@ -189,7 +191,7 @@ function nodeInputs(node: CanvasNode, data: CanvasBoardData, root: string, byId:
         const assetId = typeof source.data.assetId === "string" ? source.data.assetId : undefined;
         const asset = assetId ? data.assets[assetId] : undefined;
         const rawKind = mediaKind(source, asset?.path);
-        const inputKind: NodeMediaInput["kind"] = rawKind === "video" || rawKind === "model" ? rawKind : "image";
+        const inputKind: NodeMediaInput["kind"] = rawKind === "video" || rawKind === "audio" || rawKind === "model" ? rawKind : "image";
         media.push({
           type: "node",
           id: source.id,
@@ -201,7 +203,7 @@ function nodeInputs(node: CanvasNode, data: CanvasBoardData, root: string, byId:
       } else if (entry?.type === "library" && typeof entry.assetId === "string") {
         const asset = data.assets[entry.assetId];
         const rawKind = mediaKindOfPath(asset?.path);
-        const inputKind: NodeMediaInput["kind"] = rawKind === "video" || rawKind === "model" ? rawKind : "image";
+        const inputKind: NodeMediaInput["kind"] = rawKind === "video" || rawKind === "audio" || rawKind === "model" ? rawKind : "image";
         media.push({
           type: "library",
           id: entry.assetId,
@@ -508,7 +510,15 @@ function Board({ client, root, phone, files, knownFiles, onFocus, onSaveStyle, o
           if (latest.current.get(media) !== request) return;
           const entry = (result.data as { media: { models: Listed[]; off?: boolean }[] }).media[0];
           const listed = entry?.models ?? [];
-          const shown = listed.map((model) => ({ ...model.node, name: mediaModelName(model), settings: model.settings, ...(model.maxImages !== undefined ? { maxImages: model.maxImages } : {}), ...(model.default ? { default: true } : {}) }));
+          const shown = listed.map((model) => ({
+            ...model.node,
+            name: mediaModelName(model),
+            settings: model.settings,
+            ...(model.maxImages !== undefined ? { maxImages: model.maxImages } : {}),
+            ...(model.maxVideos !== undefined ? { maxVideos: model.maxVideos } : {}),
+            ...(model.maxAudios !== undefined ? { maxAudios: model.maxAudios } : {}),
+            ...(model.default ? { default: true } : {}),
+          }));
           setMediaModels((list) => ({ ...list, [media]: { models: shown, ...(entry?.off ? { off: true } : {}) } }));
         },
         () => {
@@ -757,8 +767,8 @@ function Board({ client, root, phone, files, knownFiles, onFocus, onSaveStyle, o
   const [renaming, setRenaming] = useState<CanvasNode>();
   const renameNode = useCallback((node: CanvasNode) => setRenaming(node), []);
   const openPort = useCallback((menu: PortMenu) => setPortMenu(menu), []);
-  const [pickingRefsFor, setPickingRefsFor] = useState<{ node: CanvasNode; max: number }>();
-  const pickReferences = useCallback((node: CanvasNode, max: number) => setPickingRefsFor({ node, max }), []);
+  const [pickingRefsFor, setPickingRefsFor] = useState<{ node: CanvasNode; max: number; kinds: ("image" | "video" | "audio")[] }>();
+  const pickReferences = useCallback((node: CanvasNode, max: number, kinds: ("image" | "video" | "audio")[]) => setPickingRefsFor({ node, max, kinds }), []);
   // Clear reference picker state if the target node disappears or reaches its reference cap.
   useEffect(() => {
     if (!pickingRefsFor) return;
@@ -1316,8 +1326,8 @@ function Board({ client, root, phone, files, knownFiles, onFocus, onSaveStyle, o
             <MediaPicker
               title={t("canvas.addReferences")}
               root={root}
-              kinds={["image"]}
-              upload="image/*"
+              kinds={pickingRefsFor.kinds}
+              upload={pickingRefsFor.kinds.map((kind) => `${kind}/*`).join(",")}
               multiple={{ max: remaining, action: (count) => t("mediaPicker.add", { count }) }}
               onClose={() => setPickingRefsFor(undefined)}
               onPick={(items) => {

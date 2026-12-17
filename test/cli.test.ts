@@ -2527,6 +2527,48 @@ describe("generating", () => {
     const read = withCodex("canvas", "read").stdout;
     expect(read).toContain("ship");
     expect(read).toContain("brief");
+
+    // Video generation flags (--videos, --audios) and schema-projected model caps cross the Rust CLI <-> engine boundary.
+    const clipsPlugin = path.join(genHome, "clips-plugin");
+    mkdirSync(clipsPlugin);
+    writeFileSync(path.join(clipsPlugin, "omg-plugin.json"), JSON.stringify({ name: "clips", version: "1.0.0", description: "Video test plugin", entries: "./entries.mjs" }));
+    writeFileSync(
+      path.join(clipsPlugin, "entries.mjs"),
+      `export default [{
+        name: "video", summary: "Make a clip", risk: "paid", scope: "project", provides: "video", positional: ["prompt"],
+        input: {
+          type: "object",
+          properties: {
+            prompt: { type: "string", minLength: 1 },
+            model: { enum: ["omni", "frames"], default: "omni" },
+            images: { type: "array", items: { type: "string" }, maxItems: 9 },
+          },
+          allOf: [{
+            if: { properties: { model: { const: "omni" } } },
+            then: { properties: { videos: { type: "array", items: { type: "string" }, maxItems: 3 }, audios: { type: "array", items: { type: "string" }, maxItems: 2 } } },
+          }],
+          required: ["prompt"],
+        },
+        run: async (input, host) => {
+          await host.save("clip.mp4", "mp4");
+          return { text: "Filmed", data: { videos: input.videos ?? [], audios: input.audios ?? [] } };
+        },
+      }];`,
+    );
+    expect(withCodex("plugin", "add", clipsPlugin, "--yes").code).toBe(0);
+    const videoModelsJson = withCodex("models", "video", "--json");
+    expect(videoModelsJson.code).toBe(0);
+    const videoList = (JSON.parse(videoModelsJson.stdout) as { result: { data: { media: { models: { name: string; settings: Record<string, unknown>; maxVideos?: number; maxAudios?: number }[] }[] } } }).result.data.media[0]!.models;
+    expect(videoList.find((m) => m.name === "clips/omni")).toMatchObject({ settings: {}, maxVideos: 3, maxAudios: 2 });
+    expect(videoList.find((m) => m.name === "clips/frames")).toMatchObject({ settings: {}, maxVideos: 0, maxAudios: 0 });
+    writeFileSync(path.join(game, "clip-ref.mp4"), "mp4");
+    writeFileSync(path.join(game, "beat.mp3"), "mp3");
+    const genVideo = withCodex("gen", "video", "sync beat", "--model", "clips/omni", "--videos", "clip-ref.mp4", "--audios", "beat.mp3", "--yes", "--json");
+    expect(genVideo.code).toBe(0);
+    expect((JSON.parse(genVideo.stdout) as { result: { data: unknown } }).result.data).toMatchObject({ videos: ["clip-ref.mp4"], audios: ["beat.mp3"] });
+    const rejected = withCodex("gen", "video", "sync beat", "--model", "clips/frames", "--videos", "clip-ref.mp4", "--yes");
+    expect(rejected.code).not.toBe(0);
+    expect(rejected.stderr).toContain("clips/frames takes no videos.");
   });
 });
 

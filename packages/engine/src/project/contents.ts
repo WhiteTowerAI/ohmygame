@@ -99,6 +99,7 @@ const KINDS: Record<string, AssetKind> = {
   ".m4a": "audio",
   ".mp4": "video",
   ".webm": "video",
+  ".mov": "video",
   ".glb": "model",
   ".gltf": "model",
   ".fbx": "model",

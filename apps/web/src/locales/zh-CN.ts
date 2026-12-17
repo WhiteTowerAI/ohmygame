@@ -2268,6 +2268,9 @@ const zhCN: typeof en = {
     seconds: "时长（秒）",
     secondsShort: "{{count}} 秒",
     settings: "设置",
+    unsupportedVideoRef: "{{model}} 不支持视频参考，请切换模型或移除视频参考。",
+    unsupportedAudioRef: "{{model}} 不支持音频参考，请切换模型或移除音频参考。",
+    unsupportedVideoAndAudioRef: "{{model}} 不支持视频和音频参考，请切换模型或移除相关参考。",
   },
   gate: {
     linkExpired: "登录链接已过期",

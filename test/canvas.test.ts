@@ -383,6 +383,56 @@ test("canvas edit makes the canvas as the app does and changes a board, all or n
   expect(existsSync(path.join(project, ".ohmygame/canvas/documents"))).toBe(false);
 });
 
+test("canvas edit connects audio and video nodes and assets to a video node as references", async () => {
+  writeFileSync(path.join(project, "bgm.mp3"), "mp3");
+  writeFileSync(path.join(project, "clip.mp4"), "mp4");
+  writeFileSync(path.join(project, "frame.png"), "png");
+  await edit([
+    { op: "add", type: "video", id: "out", data: { prompt: "animate with sound" } },
+    { op: "add", type: "audio", id: "a1", data: { prompt: "epic drums" } },
+    { op: "add", type: "video", id: "v0", data: { prompt: "reference motion" } },
+    { op: "add", type: "asset", id: "aAsset", path: "bgm.mp3" },
+    { op: "add", type: "asset", id: "vAsset", path: "clip.mp4" },
+    { op: "add", type: "asset", id: "iAsset", path: "frame.png" },
+    { op: "add", type: "image", id: "pic", data: { prompt: "still" } },
+    { op: "connect", from: "a1", to: "out" },
+    { op: "connect", from: "v0", to: "out" },
+    { op: "connect", from: "aAsset", to: "out" },
+    { op: "connect", from: "vAsset", to: "out" },
+    { op: "connect", from: "iAsset", to: "out" },
+  ]);
+  const index = file(".ohmygame/canvas/index.json");
+  const id = index.boards[0].id;
+  const readOut = () => file(`.ohmygame/canvas/boards/${id}.json`).nodes.find((node: { id: string }) => node.id === "out");
+  expect(readOut().data.references).toEqual([
+    { type: "node", nodeId: "a1" },
+    { type: "node", nodeId: "v0" },
+    { type: "node", nodeId: "aAsset" },
+    { type: "node", nodeId: "vAsset" },
+    { type: "node", nodeId: "iAsset" },
+  ]);
+  await edit([
+    { op: "disconnect", from: "a1", to: "out" },
+    { op: "disconnect", from: "v0", to: "out" },
+  ]);
+  expect(readOut().data.references).toEqual([
+    { type: "node", nodeId: "aAsset" },
+    { type: "node", nodeId: "vAsset" },
+    { type: "node", nodeId: "iAsset" },
+  ]);
+  // Audio still cannot connect to an image node.
+  await expect(edit([{ op: "connect", from: "a1", to: "pic" }])).rejects.toMatchObject({ body: { message: expect.stringContaining("image node can't read a audio node") } });
+  // Library references on a video node accept video and audio paths; image nodes still accept pictures only.
+  await edit([{ op: "update", id: "out", data: { references: [{ type: "library", path: "clip.mp4" }, { type: "library", path: "bgm.mp3" }] } }]);
+  expect(readOut().data.references).toEqual([
+    { type: "library", assetId: expect.any(String) },
+    { type: "library", assetId: expect.any(String) },
+  ]);
+  await expect(edit([{ op: "update", id: "pic", data: { images: [{ type: "library", path: "bgm.mp3" }] } }])).rejects.toMatchObject({
+    body: { message: expect.stringContaining("bgm.mp3 isn't a picture") },
+  });
+});
+
 test("canvas boards adds, renames, moves and removes boards as the app does", async () => {
   seed();
   const boards = async (input: Record<string, unknown>) => client.run("canvas_boards", input);
@@ -553,12 +603,13 @@ test("canvas edit resolves library reference paths on media nodes, preserves ass
   const registry = JSON.parse(readFileSync(path.join(project, ".ohmygame/assets.json"), "utf8")) as { assets: Record<string, { origin?: string; prompt?: string }> };
   expect(registry.assets["gen-hero"]).toMatchObject({ origin: "generated", prompt: "pixel hero" });
 
-  // Non-image files (including video on a video node) and outside-project paths are refused without mutating the board.
+  // Unsupported media kinds (video on an image node, 3D model on a video node) and outside-project paths are refused without mutating the board.
+  write("art/mesh.glb", "glb");
   await expect(client.run("canvas_edit", { edits: [{ op: "update", id: "shot", data: { images: [{ type: "library", path: "art/clip.mp4" }] } }] })).rejects.toMatchObject({
     body: { code: "invalid_input", message: expect.stringContaining("art/clip.mp4 isn't a picture") },
   });
-  await expect(client.run("canvas_edit", { edits: [{ op: "update", id: "vid", data: { references: [{ type: "library", path: "art/clip.mp4" }] } }] })).rejects.toMatchObject({
-    body: { code: "invalid_input", message: expect.stringContaining("art/clip.mp4 isn't a picture") },
+  await expect(client.run("canvas_edit", { edits: [{ op: "update", id: "vid", data: { references: [{ type: "library", path: "art/mesh.glb" }] } }] })).rejects.toMatchObject({
+    body: { code: "invalid_input", message: expect.stringContaining("art/mesh.glb isn't a picture, video or audio file") },
   });
   await expect(client.run("canvas_edit", { edits: [{ op: "update", id: "shot", data: { images: [{ type: "library", path: "../outside.png" }] } }] })).rejects.toMatchObject({
     body: { code: "invalid_input", message: expect.stringContaining("outside the project") },

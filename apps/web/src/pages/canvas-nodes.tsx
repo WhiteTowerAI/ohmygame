@@ -22,7 +22,7 @@ export interface NodeMediaInput {
   /** Connected node id, or library asset id. */
   id: string;
   label: string;
-  kind: "image" | "video" | "model";
+  kind: "image" | "video" | "audio" | "model";
   file?: string;
   missing?: boolean;
 }
@@ -73,8 +73,8 @@ export const Actions = createContext<{
   openDesign?: (filePath: string) => void;
   /** Opens the project's default media models settings dialog on the Models tab. */
   openProjectModels?: () => void;
-  /** Opens MediaPicker to attach library reference images to a media node (capped at `max`). */
-  pickReferences(node: CanvasNode, max: number): void;
+  /** Opens MediaPicker to attach library reference files to a media node (capped at `max`). */
+  pickReferences(node: CanvasNode, max: number, kinds: ("image" | "video" | "audio")[]): void;
   /** Removes a library reference atomically against the latest board state. */
   removeLibraryReference(nodeId: string, field: "images" | "references", assetId: string): void;
 }>(null!);
@@ -88,6 +88,10 @@ export interface MediaModel {
   settings: Record<string, Setting>;
   /** Maximum reference images the model accepts (0 when it takes none; undefined when unbounded). */
   maxImages?: number;
+  /** Maximum reference videos the model accepts (video models only; 0 when unsupported, undefined when unbounded). */
+  maxVideos?: number;
+  /** Maximum reference audio clips the model accepts (video models only; 0 when unsupported, undefined when unbounded). */
+  maxAudios?: number;
   /** What a node without a model of its own runs with. */
   default?: boolean;
 }
@@ -440,6 +444,18 @@ function Form({ node, inputs, running, jobId, error }: { node: CanvasNode; input
   const chosen = options.find((option) => option.provider === model?.provider && option.id === model?.id);
   // A node without a model of its own runs with the default: its settings are that one's.
   const shaped = chosen ?? (model || isDefaultOff ? undefined : options.find((option) => option.default));
+  const hasVideoRef = Boolean(inputs?.media.some((item) => item.kind === "video"));
+  const hasAudioRef = Boolean(inputs?.media.some((item) => item.kind === "audio"));
+  const unsupportedVideo = Boolean(node.type === "video" && shaped && hasVideoRef && shaped.maxVideos === 0);
+  const unsupportedAudio = Boolean(node.type === "video" && shaped && hasAudioRef && shaped.maxAudios === 0);
+  const refIssue =
+    unsupportedVideo && unsupportedAudio
+      ? t("canvas.unsupportedVideoAndAudioRef", { model: shaped!.name })
+      : unsupportedVideo
+        ? t("canvas.unsupportedVideoRef", { model: shaped!.name })
+        : unsupportedAudio
+          ? t("canvas.unsupportedAudioRef", { model: shaped!.name })
+          : undefined;
   const modelItems: MenuEntry[] = [
     ...(list === "loading"
       ? [{ label: t("canvas.loadingModels"), disabled: true }]
@@ -459,7 +475,15 @@ function Form({ node, inputs, running, jobId, error }: { node: CanvasNode; input
           : [{ label: t("canvas.noModels"), disabled: true }]),
     ...(openProjectModels ? ["separator" as const, { label: t("canvas.projectDefaultModels"), icon: <SlidersHorizontal size="sm" />, onSelect: openProjectModels }] : []),
   ];
-  const maxRefs = shaped?.maxImages ?? 14;
+  const imageCap = shaped ? (shaped.maxImages ?? 14) : 14;
+  const videoCap = node.type === "video" ? (shaped ? (shaped.maxVideos ?? 10) : 10) : 0;
+  const audioCap = node.type === "video" ? (shaped ? (shaped.maxAudios ?? 10) : 10) : 0;
+  const maxRefs = imageCap + videoCap + audioCap;
+  const refKinds: ("image" | "video" | "audio")[] = [
+    ...(imageCap > 0 ? (["image"] as const) : []),
+    ...(videoCap > 0 ? (["video"] as const) : []),
+    ...(audioCap > 0 ? (["audio"] as const) : []),
+  ];
   const acceptsRefs = (node.type === "image" || node.type === "video" || node.type === "model-3d") && maxRefs > 0;
   const refCount = inputs?.media.length ?? 0;
   const canAddRefs = acceptsRefs && refCount < maxRefs;
@@ -530,6 +554,8 @@ function Form({ node, inputs, running, jobId, error }: { node: CanvasNode; input
                   <TriangleAlert size="md" aria-hidden="true" />
                 ) : item.kind === "video" ? (
                   <Film size="md" aria-hidden="true" />
+                ) : item.kind === "audio" ? (
+                  <Music2 size="md" aria-hidden="true" />
                 ) : (
                   <Image size="md" aria-hidden="true" />
                 )}
@@ -546,7 +572,7 @@ function Form({ node, inputs, running, jobId, error }: { node: CanvasNode; input
               disabled={running}
               aria-label={t("canvas.addReferences")}
               title={t("canvas.addReferences")}
-              onClick={() => pickReferences(node, maxRefs)}
+              onClick={() => pickReferences(node, maxRefs, refKinds)}
             >
               <Plus size={18} aria-hidden="true" />
             </button>
@@ -561,6 +587,7 @@ function Form({ node, inputs, running, jobId, error }: { node: CanvasNode; input
         )}
         <textarea placeholder={placeholder} value={prompt} onChange={(event) => setPrompt(event.target.value)} onBlur={() => void save()} aria-label={t("canvas.prompt")} rows={expanded ? 16 : 3} autoFocus={expanded} />
       </div>
+      {refIssue && <p role="alert">{refIssue}</p>}
       {error && <p>{error}</p>}
       <div className="canvas-media-controls">
         {media && (
@@ -591,7 +618,7 @@ function Form({ node, inputs, running, jobId, error }: { node: CanvasNode; input
             aria-label={isDefaultOff ? t("canvas.runDisabledOff") : t("canvas.run")}
             title={isDefaultOff ? t("canvas.runDisabledOff") : t("canvas.run")}
             data-tooltip={isDefaultOff ? t("canvas.runDisabledOff") : undefined}
-            disabled={running || !canRun || isDefaultOff}
+            disabled={running || !canRun || isDefaultOff || Boolean(refIssue)}
             onClick={async () => {
               await save();
               setExpanded(false);

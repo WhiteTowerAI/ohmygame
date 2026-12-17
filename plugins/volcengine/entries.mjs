@@ -29,8 +29,8 @@ const SEEDREAM = {
 
 const range = (first, last) => Array.from({ length: last - first + 1 }, (_, index) => first + index);
 const VIDEO_RATIOS = ["adaptive", "21:9", "16:9", "4:3", "1:1", "3:4", "9:16"];
-const V25 = { resolutions: ["480p", "720p", "1080p"], seconds: range(4, 30), references: 30, frameRatios: ["adaptive"] };
-const V20 = { resolutions: ["480p", "720p", "1080p", "4K"], seconds: range(4, 15), references: 9, frameRatios: VIDEO_RATIOS };
+const V25 = { resolutions: ["480p", "720p", "1080p"], seconds: range(4, 30), references: 30, maxVideos: 10, maxAudios: 10, audioOnly: true, frameRatios: ["adaptive"] };
+const V20 = { resolutions: ["480p", "720p", "1080p", "4K"], seconds: range(4, 15), references: 9, maxVideos: 3, maxAudios: 3, audioOnly: false, frameRatios: VIDEO_RATIOS };
 const SEEDANCE = {
   "doubao-seedance-2-5-260628": { title: "Doubao Seedance 2.5", service: "ark", ...V25 },
   "doubao-seedance-2-0-260128": { title: "Doubao Seedance 2.0", service: "ark", ...V20 },
@@ -54,11 +54,20 @@ async function call(host, service, path, init = {}) {
   throw new Error(`${service.name}: ${detail(body.error) ?? detail(body.message) ?? `HTTP ${response.status}`}`);
 }
 
-/** A picture in the project as a data URI. */
-async function dataUri(host, file) {
-  const type = /\.png$/i.test(file) ? "image/png" : /\.jpe?g$/i.test(file) ? "image/jpeg" : /\.webp$/i.test(file) ? "image/webp" : undefined;
-  if (!type) throw new Error(`Volcengine takes PNG, JPEG or WebP pictures, not ${file}`);
-  return `data:${type};base64,${Buffer.from(await host.read(file)).toString("base64")}`;
+const MEDIA = {
+  image: { label: "PNG, JPEG or WebP pictures", maxBytes: 30 * 1024 * 1024, mimes: [[/\.png$/i, "image/png"], [/\.jpe?g$/i, "image/jpeg"], [/\.webp$/i, "image/webp"]] },
+  video: { label: "MP4, MOV or WebM videos", maxBytes: 50 * 1024 * 1024, mimes: [[/\.mp4$/i, "video/mp4"], [/\.mov$/i, "video/quicktime"], [/\.webm$/i, "video/webm"]] },
+  audio: { label: "MP3, WAV, OGG or M4A audio", maxBytes: 20 * 1024 * 1024, mimes: [[/\.mp3$/i, "audio/mpeg"], [/\.wav$/i, "audio/wav"], [/\.ogg$/i, "audio/ogg"], [/\.m4a$/i, "audio/mp4"]] },
+};
+
+/** A project media file as a data URI, enforcing format and size limits before base64 encoding. */
+async function mediaDataUri(host, file, kind = "image") {
+  const spec = MEDIA[kind];
+  const type = spec.mimes.find(([pattern]) => pattern.test(file))?.[1];
+  if (!type) throw new Error(`Volcengine takes ${spec.label}, not ${file}`);
+  const bytes = await host.read(file);
+  if (bytes.byteLength > spec.maxBytes) throw new Error(`${file} is over Volcengine's ${Math.round(spec.maxBytes / (1024 * 1024))} MB limit`);
+  return `data:${type};base64,${Buffer.from(bytes).toString("base64")}`;
 }
 
 const choice = (models) => ({ anyOf: Object.entries(models).map(([id, model]) => ({ const: id, title: model.title })) });
@@ -143,7 +152,7 @@ export default [
         body: JSON.stringify({
           model: id,
           prompt: input.prompt,
-          ...(images.length ? { image: await Promise.all(images.map((file) => dataUri(host, file))) } : {}),
+          ...(images.length ? { image: await Promise.all(images.map((file) => mediaDataUri(host, file, "image"))) } : {}),
           size,
           output_format: "png",
           response_format: "b64_json",
@@ -179,6 +188,8 @@ export default [
         prompt: { type: "string", minLength: 1, description: "What happens, and how the camera moves" },
         model: { ...choice(SEEDANCE), default: "doubao-seedance-2-5-260628" },
         images: { type: "array", items: { type: "string", minLength: 1 }, minItems: 1, maxItems: 30, description: "The first frame, then optionally the last; or reference pictures with imagesAs reference" },
+        videos: { type: "array", items: { type: "string", minLength: 1 }, minItems: 1, maxItems: 10, description: "Reference videos in the project (Seedance 2.5 up to 10, 2.0 up to 3)" },
+        audios: { type: "array", items: { type: "string", minLength: 1 }, minItems: 1, maxItems: 10, description: "Reference audio clips in the project (Seedance 2.5 up to 10, 2.0 up to 3)" },
         imagesAs: { enum: ["frame", "reference"], default: "frame", description: "frame: the pictures are the first and last frames; reference: the video keeps their look" },
         seconds: { type: "integer", minimum: 4, maximum: 30, description: "4 to 30 (2.0: 4 to 15); 4 when not given" },
         resolution: { enum: ["480p", "720p", "1080p", "4K"], description: "4K only on 2.0; 480p when not given" },
@@ -192,19 +203,27 @@ export default [
       if (!model) throw new Error(`Seedance has no model ${id}; it has ${Object.keys(SEEDANCE).join(", ")}`);
       const service = SERVICES[model.service];
       const images = input.images ?? [];
-      const asReference = (input.imagesAs ?? "frame") === "reference";
+      const videos = input.videos ?? [];
+      const audios = input.audios ?? [];
+      const hasMediaRef = videos.length > 0 || audios.length > 0;
+      const asReference = (input.imagesAs ?? "frame") === "reference" || hasMediaRef;
       const seconds = input.seconds ?? model.seconds[0];
       if (!model.seconds.includes(seconds)) throw new Error(`${model.title} makes ${model.seconds[0]} to ${model.seconds.at(-1)} seconds`);
       const resolution = input.resolution ?? model.resolutions[0];
       if (!model.resolutions.includes(resolution)) throw new Error(`${model.title} makes ${model.resolutions.join(", ")}`);
       if (!asReference && images.length > 2) throw new Error("As frames, Seedance takes a first and a last picture; use imagesAs reference for more");
       if (images.length > model.references) throw new Error(`${model.title} takes up to ${model.references} reference pictures`);
+      if (videos.length > model.maxVideos) throw new Error(`${model.title} takes up to ${model.maxVideos} reference videos`);
+      if (audios.length > model.maxAudios) throw new Error(`${model.title} takes up to ${model.maxAudios} reference audio clips`);
+      if (audios.length && !model.audioOnly && !images.length && !videos.length) throw new Error(`${model.title} requires at least one reference image or video when using reference audio`);
       const ratios = images.length && !asReference ? model.frameRatios : VIDEO_RATIOS;
       const ratio = input.aspectRatio ?? ratios[0];
       if (!ratios.includes(ratio)) throw new Error(`With frames, ${model.title} takes the frames' shape ("adaptive"), not ${ratio}`);
       const content = [
         { type: "text", text: input.prompt },
-        ...(await Promise.all(images.map(async (file, index) => ({ type: "image_url", image_url: { url: await dataUri(host, file) }, role: asReference ? "reference_image" : index === 0 ? "first_frame" : "last_frame" })))),
+        ...(await Promise.all(images.map(async (file, index) => ({ type: "image_url", image_url: { url: await mediaDataUri(host, file, "image") }, role: asReference ? "reference_image" : index === 0 ? "first_frame" : "last_frame" })))),
+        ...(await Promise.all(videos.map(async (file) => ({ type: "video_url", video_url: { url: await mediaDataUri(host, file, "video") }, role: "reference_video" })))),
+        ...(await Promise.all(audios.map(async (file) => ({ type: "audio_url", audio_url: { url: await mediaDataUri(host, file, "audio") }, role: "reference_audio" })))),
       ];
       host.progress(`Sending to ${service.name}`);
       const created = await call(host, service, "/contents/generations/tasks", {
