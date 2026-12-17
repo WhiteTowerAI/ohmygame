@@ -15,6 +15,8 @@ import { titleIcon as icon } from "../apps/web/src/pages/step-icons.ts";
 import { Bolt, FileText, Pencil, Search, Terminal, WandSparkles } from "../apps/web/src/icons.ts";
 import type { ChatItem } from "../packages/protocol/src/index.ts";
 import { defaultLayout, resolveLayout } from "../apps/web/src/pages/panel-layout.ts";
+import { splitOrderedProjects, visibleUnpinnedProjects } from "../apps/web/src/project-order.ts";
+import { isKeyboardFocusModality, watchFocusModality, type FocusModalityDocument } from "../apps/web/src/ui/focus-modality.ts";
 import { zipFiles } from "../apps/web/src/zip.ts";
 import { EngineClient } from "../packages/client/src/index.ts";
 import { saveCheckpoint, snapshot } from "../packages/engine/src/chat/checkpoints.ts";
@@ -265,11 +267,11 @@ describe("web UI", () => {
     writeFileSync(path.join(game, "assets", "hero.png"), "PNG-OLD");
     await tokenClient(game).run("project_init", {});
 
-    const before = await snapshot(game);
+    const before = (await snapshot(game)).files;
     writeFileSync(path.join(game, "assets", "hero.png"), "PNG-NEW-DATA");
     writeFileSync(path.join(game, "assets", "bgm.mp3"), "ID3-AUDIO-BYTES");
     writeFileSync(path.join(game, "index.html"), "<script>alert(1)</script>");
-    const after = await snapshot(game);
+    const after = (await snapshot(game)).files;
     const checkpoint = await saveCheckpoint(game, before, after);
 
     // Working-tree deletion or mutation must not break historical checkpoint previews.
@@ -495,6 +497,41 @@ describe("web UI", () => {
     expect(inherited.center).toMatchObject({ panels: ["files", "game"], active: "game" });
     expect(inherited.right.panels).toEqual(["browser"]);
     expect(resolveLayout(undefined, defaultLayout("canvas"), defaultLayout("game"), false)).toEqual(defaultLayout("game"));
+
+    // Sidebar project navigation keeps stable spatial order (pinned, then addedAt descending + manual order),
+    // never reshuffling when an older project's lastUsedAt moves ahead.
+    const alpha = { root: "/g/alpha", addedAt: "2026-12-01T00:00:00.000Z" };
+    const beta = { root: "/g/beta", addedAt: "2026-12-02T00:00:00.000Z" };
+    const gamma = { root: "/g/gamma", addedAt: "2026-12-03T00:00:00.000Z" };
+    const delta = { root: "/g/delta", addedAt: "2026-12-04T00:00:00.000Z" };
+    // Even if the engine returns alpha first because it was just edited (lastUsedAt), default sidebar order follows addedAt.
+    expect(splitOrderedProjects([alpha, gamma, beta, delta], [], []).recent.map((p) => p.root)).toEqual([
+      "/g/delta",
+      "/g/gamma",
+      "/g/beta",
+      "/g/alpha",
+    ]);
+    // Pinned items stay first in user order; newly added items sit ahead of manually ordered unpinned items.
+    const mixed = splitOrderedProjects([alpha, beta, gamma, delta], ["/g/beta"], ["/g/alpha", "/g/gamma"]);
+    expect(mixed.pinned.map((p) => p.root)).toEqual(["/g/beta"]);
+    expect(mixed.recent.map((p) => p.root)).toEqual(["/g/delta", "/g/alpha", "/g/gamma"]);
+    // Identical timestamps break ties deterministically by root path.
+    const tieA = { root: "/g/a", addedAt: "2026-12-05T00:00:00.000Z" };
+    const tieB = { root: "/g/b", addedAt: "2026-12-05T00:00:00.000Z" };
+    expect(splitOrderedProjects([tieB, tieA], [], []).recent.map((p) => p.root)).toEqual(["/g/a", "/g/b"]);
+    // Quick access limit preserves slots 0..slots-1 and keeps out-of-limit active/attention projects visible at the end.
+    expect(visibleUnpinnedProjects([delta, gamma, beta, alpha], 1, 3, new Set(["/g/alpha"])).map((p) => p.root)).toEqual([
+      "/g/delta",
+      "/g/gamma",
+      "/g/alpha",
+    ]);
+    expect(visibleUnpinnedProjects([delta, gamma, beta, alpha], 1, 3).map((p) => p.root)).toEqual(["/g/delta", "/g/gamma"]);
+    expect(visibleUnpinnedProjects([delta, gamma, beta, alpha], 1, 0).map((p) => p.root)).toEqual([
+      "/g/delta",
+      "/g/gamma",
+      "/g/beta",
+      "/g/alpha",
+    ]);
   });
 
   test("desktop WebKit movement shim restores coalesced movementX/Y without double-counting coalesced children", async () => {
@@ -566,4 +603,73 @@ test("generation steps fold only waits for known jobs and keep the error and com
     const tools = [tool, wait(target)];
     expect(foldGenerationWaits(tools)).toEqual(tools);
   }
+});
+
+test("focus modality stays off until real keyboard navigation and clears on pointer input", () => {
+  const listeners = new Map<string, Set<(event: Record<string, unknown>) => void>>();
+  const doc: FocusModalityDocument = {
+    documentElement: { dataset: { focusModality: "keyboard" } },
+    addEventListener(type, listener) {
+      let set = listeners.get(type);
+      if (!set) listeners.set(type, (set = new Set()));
+      set.add(listener as (event: Record<string, unknown>) => void);
+    },
+    removeEventListener(type, listener) {
+      listeners.get(type)?.delete(listener as (event: Record<string, unknown>) => void);
+    },
+  };
+  const emit = (type: string, event: Record<string, unknown> = {}) => {
+    for (const listener of listeners.get(type) ?? []) listener(event);
+  };
+
+  const stop = watchFocusModality(doc);
+  try {
+    // Starts suppressed so cold load / window reactivation / programmatic focus draws no ring.
+    expect(isKeyboardFocusModality(doc)).toBe(false);
+    // Cmd+Tab / Ctrl+Tab window/tab switches and IME composition must not turn keyboard rings on.
+    for (const ignored of [
+      { key: "Tab", metaKey: true },
+      { key: "Tab", ctrlKey: true },
+      { key: "Tab", isComposing: true },
+    ]) {
+      emit("keydown", ignored);
+      emit("keyup", ignored);
+      expect(isKeyboardFocusModality(doc)).toBe(false);
+    }
+    // Plain Tab, Shift+Tab, and macOS WebKit Option+Tab turn keyboard modality on; pointerdown clears it.
+    emit("keydown", { key: "Tab" });
+    expect(isKeyboardFocusModality(doc)).toBe(true);
+    emit("pointerdown");
+    expect(isKeyboardFocusModality(doc)).toBe(false);
+    emit("keyup", { key: "Tab", shiftKey: true });
+    expect(isKeyboardFocusModality(doc)).toBe(true);
+    emit("pointerdown");
+    expect(isKeyboardFocusModality(doc)).toBe(false);
+    emit("keydown", { key: "Tab", altKey: true });
+    expect(isKeyboardFocusModality(doc)).toBe(true);
+    emit("pointerdown");
+    expect(isKeyboardFocusModality(doc)).toBe(false);
+
+    // Arrow keys inside text inputs, textareas, contentEditable, or comboboxes stay suppressed.
+    for (const target of [
+      { localName: "input", type: "text" },
+      { localName: "textarea" },
+      { localName: "div", isContentEditable: true },
+      { localName: "button", getAttribute: (name: string) => (name === "role" ? "combobox" : null) },
+    ]) {
+      emit("keydown", { key: "ArrowDown", target });
+      expect(isKeyboardFocusModality(doc)).toBe(false);
+    }
+    // Arrow keys on buttons or non-text inputs (radio/range) enable keyboard modality.
+    emit("keydown", { key: "ArrowDown", target: { localName: "button" } });
+    expect(isKeyboardFocusModality(doc)).toBe(true);
+    emit("pointerdown");
+    emit("keydown", { key: "ArrowRight", target: { localName: "input", type: "radio" } });
+    expect(isKeyboardFocusModality(doc)).toBe(true);
+  } finally {
+    stop();
+  }
+  expect(isKeyboardFocusModality(doc)).toBe(false);
+  emit("keydown", { key: "Tab" });
+  expect(isKeyboardFocusModality(doc)).toBe(false);
 });

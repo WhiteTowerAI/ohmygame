@@ -13,10 +13,13 @@ const failure = (cause: unknown) => (cause as { body?: { message?: string } }).b
 const stripFrontmatter = (text: string) => text.replace(/^---[ \t]*\r?\n[\s\S]*?\r?\n---[ \t]*(?:\r?\n|$)/, "");
 
 type DownloadSource = "auto" | "mirror" | "github";
+const STANDARD_REFRESH = new Set(["5", "30", "0"]);
 
-/** Plugin index address (`plugins.url`) and preferred download mirror (`plugins.download`). */
+/** Plugin index address (`plugins.url`), refresh frequency (`plugins.refresh`), and preferred download mirror (`plugins.download`). */
 export function PluginSourcesDialog({ onClose, onSaved }: { onClose: () => void; onSaved: () => Promise<void> }) {
   const [download, setDownload] = useState<DownloadSource>("auto");
+  const [refresh, setRefresh] = useState("5");
+  const [customRefresh, setCustomRefresh] = useState<string>();
   const [url, setUrl] = useState("");
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
@@ -24,11 +27,19 @@ export function PluginSourcesDialog({ onClose, onSaved }: { onClose: () => void;
 
   useEffect(() => {
     let active = true;
-    Promise.all([engine.run("config_get", { key: "plugins.download" }), engine.run("config_get", { key: "plugins.url" })]).then(
-      ([dl, idx]) => {
+    Promise.all([
+      engine.run("config_get", { key: "plugins.download" }),
+      engine.run("config_get", { key: "plugins.refresh" }),
+      engine.run("config_get", { key: "plugins.url" }),
+    ]).then(
+      ([dl, ref, idx]) => {
         if (!active) return;
         const dlValue = (dl.data as { value?: string }).value;
         setDownload(dlValue === "mirror" || dlValue === "github" ? dlValue : "auto");
+        const refValue = (ref.data as { value?: string }).value;
+        const normalized = refValue !== undefined && /^\d+$/.test(refValue) ? refValue : "5";
+        setRefresh(normalized);
+        if (!STANDARD_REFRESH.has(normalized)) setCustomRefresh(normalized);
         setUrl((idx.data as { value?: string }).value ?? "");
         setLoading(false);
       },
@@ -50,6 +61,8 @@ export function PluginSourcesDialog({ onClose, onSaved }: { onClose: () => void;
     try {
       if (download === "auto") await engine.run("config_unset", { key: "plugins.download" }, { yes: true });
       else await engine.run("config_set", { key: "plugins.download", value: download }, { yes: true });
+      if (refresh === "5") await engine.run("config_unset", { key: "plugins.refresh" }, { yes: true });
+      else await engine.run("config_set", { key: "plugins.refresh", value: refresh }, { yes: true });
       const trimmed = url.trim();
       if (!trimmed) await engine.run("config_unset", { key: "plugins.url" }, { yes: true });
       else await engine.run("config_set", { key: "plugins.url", value: trimmed }, { yes: true });
@@ -60,6 +73,13 @@ export function PluginSourcesDialog({ onClose, onSaved }: { onClose: () => void;
       setSaving(false);
     }
   };
+
+  const refreshOptions = [
+    { value: "5", label: t("plugins.refreshMinutes", { minutes: 5 }) },
+    { value: "30", label: t("plugins.refreshMinutes", { minutes: 30 }) },
+    { value: "0", label: t("plugins.refreshManual") },
+    ...(customRefresh ? [{ value: customRefresh, label: t("plugins.refreshMinutes", { minutes: customRefresh }) }] : []),
+  ];
 
   return (
     <Dialog
@@ -96,6 +116,9 @@ export function PluginSourcesDialog({ onClose, onSaved }: { onClose: () => void;
                 ]}
               />
             )}
+          </Field>
+          <Field label={t("plugins.refreshInterval")} hint={t("plugins.refreshIntervalHint")}>
+            {() => <SegmentedControl<string> label={t("plugins.refreshInterval")} value={refresh} onChange={setRefresh} options={refreshOptions} />}
           </Field>
           <Field label={t("plugins.indexUrl")} hint={t("plugins.indexUrlHint")}>
             {(field) => (

@@ -17,7 +17,7 @@ import { Markdown } from "../markdown.tsx";
 import { PluginTile } from "../plugin-tile.tsx";
 import { PageFrame, PageHeader, projectPath, useSidebarLayout } from "../shell.tsx";
 import { Alert, Button, Dialog, DropdownMenu, Empty, Field, IconButton, Loading, SearchInput, Select, Switch, Tabs, useConfirm } from "../ui/index.ts";
-import { AddSkill, type Market, SkillDiscover, type Target } from "./skill-discover.tsx";
+import { AddSkill, localizedText, type Market, type MarketCollection, searchableWords, SkillDiscover, type Target } from "./skill-discover.tsx";
 import { SkillPublish } from "./skill-publish.tsx";
 import { TryProject } from "./plugins.tsx";
 
@@ -26,6 +26,9 @@ type Scope = "builtin" | "plugin" | "global" | "project";
 interface Skill {
   name: string;
   description: string;
+  displayName?: Record<string, string>;
+  summary?: Record<string, string>;
+  categories?: string[];
   scope: Scope;
   plugin?: string;
   folder: string;
@@ -45,8 +48,6 @@ interface Listed {
   skills: Skill[];
   projects: { name: string; title?: string; root: string; skills: Skill[] }[];
 }
-
-type MarketCollection = NonNullable<Market["collections"]>[number];
 
 interface InstalledPack {
   kind: "pack";
@@ -176,17 +177,24 @@ export function Skills() {
     return map;
   }, [market?.collections]);
   const marketSkillById = useMemo(() => new Map((market?.skills ?? []).map((skill) => [skill.id, skill])), [market?.skills]);
-  const coverOf = (skill: Skill): string | undefined => {
+  const marketEntryOf = (skill: Skill) => {
     const id = marketIdOf(skill);
-    return id ? marketSkillById.get(id)?.cover : undefined;
+    return id ? marketSkillById.get(id) : undefined;
   };
+  const coverOf = (skill: Skill) => marketEntryOf(skill)?.cover;
+  const displayNameOf = (skill: Skill) => skill.displayName ?? marketEntryOf(skill)?.displayName;
+  const summaryMapOf = (skill: Skill) => skill.summary ?? marketEntryOf(skill)?.summary;
+  const titleOf = (skill: Skill) => localizedText(displayNameOf(skill), skill.name);
+  const summaryOf = (skill: Skill) => localizedText(summaryMapOf(skill), skill.description);
   const packOf = (skill: Skill): MarketCollection | undefined => {
     const id = marketIdOf(skill);
     return id ? collectionsBySkill.get(id) : undefined;
   };
 
   const words = query.trim().toLowerCase();
-  const matches = (skill: Skill) => !words || `${skill.name} ${skill.description} ${skill.plugin ? pluginName(skill.plugin) : ""}`.toLowerCase().includes(words);
+  const matches = (skill: Skill) =>
+    !words ||
+    `${skill.name} ${skill.description} ${searchableWords(displayNameOf(skill))} ${searchableWords(summaryMapOf(skill))} ${skill.plugin ? pluginName(skill.plugin) : ""}`.toLowerCase().includes(words);
   const groupEntries = (skills: Skill[], scope: "global" | "project", root?: string): InstalledEntry[] => {
     const byPack = new Map<string, { collection: MarketCollection; skills: Skill[] }>();
     const singles: InstalledSingle[] = [];
@@ -202,7 +210,10 @@ export function Skills() {
     }
     const packs: InstalledPack[] = [];
     for (const { collection, skills: members } of byPack.values()) {
-      const packMatches = !words || `${collection.title} ${collection.description}`.toLowerCase().includes(words) || members.some(matches);
+      const packMatches =
+        !words ||
+        `${collection.title} ${collection.description} ${searchableWords(collection.displayName)} ${searchableWords(collection.summary)}`.toLowerCase().includes(words) ||
+        members.some(matches);
       if (!packMatches) continue;
       // Lead skill first, then remaining skills in the collection's own order.
       const order = new Map(collection.skills.map((id, index) => [id, index]));
@@ -288,6 +299,8 @@ export function Skills() {
     const disabled = pack.scope === "global" && enabledCount === 0;
     const countLabel = pack.scope === "global" && enabledCount > 0 && enabledCount < pack.skills.length ? `${enabledCount}/${pack.skills.length}` : String(pack.skills.length);
     const rowKey = `pack:${pack.root ?? pack.scope}/${pack.collection.id}`;
+    const packTitle = localizedText(pack.collection.displayName, pack.collection.title);
+    const packDesc = localizedText(pack.collection.summary, pack.collection.description);
     return (
       <li key={rowKey} className={`installed-plugin-row${disabled ? " is-disabled" : ""}`}>
         <button
@@ -300,7 +313,7 @@ export function Skills() {
           <span className="installed-plugin-label">
             <span className="installed-plugin-title">
               <span className="installed-plugin-identity">
-                <span className="installed-plugin-name">{pack.collection.title}</span>
+                <span className="installed-plugin-name">{packTitle}</span>
               </span>
               {hasUpdate ? (
                 <span className="plugin-mark-quiet is-accent">{t("skills.update")}</span>
@@ -312,7 +325,7 @@ export function Skills() {
               )}
             </span>
             <span className="installed-plugin-meta">
-              <span className="discover-row-text">{pack.collection.description || t("skillDiscover.count", { count: pack.skills.length })}</span>
+              <span className="discover-row-text">{packDesc || t("skillDiscover.count", { count: pack.skills.length })}</span>
             </span>
           </span>
         </button>
@@ -321,7 +334,7 @@ export function Skills() {
             size="sm"
             checked={!disabled}
             disabled={toggling !== undefined}
-            label={t("skills.enableLabel", { name: pack.collection.title })}
+            label={t("skills.enableLabel", { name: packTitle })}
             onChange={(on) =>
               void toggleGlobal(
                 rowKey,
@@ -338,6 +351,8 @@ export function Skills() {
   const skillRow = (skill: Skill, root?: string) => {
     const disabled = isGlobalDisabled(skill);
     const rowKey = `${root ?? skill.scope}/${skill.plugin ?? ""}/${skill.name}`;
+    const skillTitle = titleOf(skill);
+    const skillDesc = summaryOf(skill);
     return (
       <li key={rowKey} className={`installed-plugin-row${disabled ? " is-disabled" : ""}`}>
         <button
@@ -350,7 +365,7 @@ export function Skills() {
           <span className="installed-plugin-label">
             <span className="installed-plugin-title">
               <span className="installed-plugin-identity">
-                <span className="installed-plugin-name">{skill.name}</span>
+                <span className="installed-plugin-name">{skillTitle}</span>
               </span>
               {skill.update ? (
                 <span className="plugin-mark-quiet is-accent">{t("skills.update")}</span>
@@ -359,7 +374,7 @@ export function Skills() {
               ) : null}
             </span>
             <span className="installed-plugin-meta">
-              <span className="discover-row-text">{skill.scope === "plugin" ? pluginName(skill.plugin!) : skill.scope === "builtin" ? "OhMyGame" : skill.description || t("skills.noDescription")}</span>
+              <span className="discover-row-text">{skill.scope === "plugin" ? pluginName(skill.plugin!) : skill.scope === "builtin" ? "OhMyGame" : skillDesc || t("skills.noDescription")}</span>
             </span>
           </span>
         </button>
@@ -368,7 +383,7 @@ export function Skills() {
             size="sm"
             checked={!disabled}
             disabled={toggling !== undefined}
-            label={t("skills.enableLabel", { name: skill.name })}
+            label={t("skills.enableLabel", { name: skillTitle })}
             onChange={(on) => void toggleGlobal(rowKey, [skill.name], on)}
           />
         ) : null}
@@ -441,6 +456,8 @@ export function Skills() {
                 key={`pack:${open.pack.root ?? open.pack.scope}/${open.pack.collection.id}`}
                 pack={open.pack}
                 projectName={projectOf(open.pack.root)}
+                titleOf={titleOf}
+                summaryOf={summaryOf}
                 toggling={toggling !== undefined}
                 onToggle={(names, enabled) => toggleGlobal(`pack:${open.pack.collection.id}`, names, enabled)}
                 onOpenSkill={(skill) => setChosen({ kind: "skill", name: skill.name, scope: skill.scope, ...(open.pack.root ? { root: open.pack.root } : {}) })}
@@ -458,12 +475,15 @@ export function Skills() {
               <SkillPage
                 key={`${open.root ?? open.skill.scope}/${open.skill.plugin ?? ""}/${open.skill.name}`}
                 skill={open.skill}
+                displayTitle={titleOf(open.skill)}
+                displaySummary={summaryOf(open.skill)}
                 cover={coverOf(open.skill)}
                 pluginTile={pluginTileOf(open.skill)}
+                marketCategories={market?.categories}
                 backToPack={
                   open.fromPack
                     ? {
-                        title: open.fromPack.collection.title,
+                        title: localizedText(open.fromPack.collection.displayName, open.fromPack.collection.title),
                         onBack: () => setChosen({ kind: "pack", collectionId: open.fromPack!.collection.id, scope: open.fromPack!.scope, ...(open.fromPack!.root ? { root: open.fromPack!.root } : {}) }),
                       }
                     : undefined
@@ -578,6 +598,8 @@ const githubRepoUrl = (source: string | undefined): string | undefined => {
 function InstalledCollectionPage({
   pack,
   projectName,
+  titleOf,
+  summaryOf,
   toggling,
   onToggle,
   onOpenSkill,
@@ -586,6 +608,8 @@ function InstalledCollectionPage({
 }: {
   pack: InstalledPack;
   projectName?: string;
+  titleOf: (skill: Skill) => string;
+  summaryOf: (skill: Skill) => string;
   toggling: boolean;
   onToggle: (names: string[], enabled: boolean) => Promise<void>;
   onOpenSkill: (skill: Skill) => void;
@@ -601,6 +625,8 @@ function InstalledCollectionPage({
   const usedIn = projectName ?? t("skills.everyProject");
   const allDisabled = pack.scope === "global" && pack.skills.every(isGlobalDisabled);
   const canToggle = local && pack.scope === "global";
+  const packTitle = localizedText(pack.collection.displayName, pack.collection.title);
+  const packDescription = localizedText(pack.collection.summary, pack.collection.description);
 
   const updateAll = async () => {
     if (!outdated.length) return;
@@ -620,7 +646,7 @@ function InstalledCollectionPage({
         }
       }
       if (modified) {
-        if (!(await confirm({ title: t("skills.updateTitle", { name: pack.collection.title }), description: t("skills.updateChanged"), confirmLabel: t("skills.update") }))) return;
+        if (!(await confirm({ title: t("skills.updateTitle", { name: packTitle }), description: t("skills.updateChanged"), confirmLabel: t("skills.update") }))) return;
       }
       for (const skill of pending) {
         await client.run("skill_update", { name: skill.name, ...(pack.scope === "project" ? { project: true } : {}) }, { yes: true });
@@ -635,7 +661,7 @@ function InstalledCollectionPage({
 
   const removePack = async () => {
     const confirmed = await confirm({
-      title: t("skills.removeTitle", { name: pack.collection.title }),
+      title: t("skills.removeTitle", { name: packTitle }),
       description: projectName
         ? t("skills.removePackFromProject", { count: pack.skills.length, project: projectName })
         : t("skills.removePackFromEveryProject", { count: pack.skills.length }),
@@ -660,9 +686,9 @@ function InstalledCollectionPage({
         <SkillTile cover={pack.collection.cover} large />
         <div>
           <h1>
-            <span>{pack.collection.title}</span>
+            <span>{packTitle}</span>
           </h1>
-          <p>{pack.collection.description}</p>
+          <p>{packDescription}</p>
         </div>
         {local ? (
           <div className="plugin-head-actions">
@@ -675,7 +701,7 @@ function InstalledCollectionPage({
               <Switch
                 checked={!allDisabled}
                 disabled={toggling}
-                label={t("skills.enableLabel", { name: pack.collection.title })}
+                label={t("skills.enableLabel", { name: packTitle })}
                 onChange={(on) =>
                   void onToggle(
                     pack.skills.filter((skill) => (on ? isGlobalDisabled(skill) : !isGlobalDisabled(skill))).map((skill) => skill.name),
@@ -688,7 +714,7 @@ function InstalledCollectionPage({
               placement="bottom-end"
               items={[{ label: t("skills.remove"), icon: <Trash2 size="sm" />, danger: true, onSelect: () => void removePack() }]}
               trigger={(props) => (
-                <IconButton {...props} label={t("skills.more", { name: pack.collection.title })}>
+                <IconButton {...props} label={t("skills.more", { name: packTitle })}>
                   <MoreHorizontal size="md" />
                 </IconButton>
               )}
@@ -705,15 +731,17 @@ function InstalledCollectionPage({
             <ul className="skills-open-list">
               {pack.skills.map((skill) => {
                 const skillDisabled = isGlobalDisabled(skill);
+                const memberTitle = titleOf(skill);
+                const memberDesc = summaryOf(skill);
                 return (
                   <li key={skill.name} className={`skills-open-item${skillDisabled ? " is-disabled" : ""}`}>
                     <button type="button" className="skills-open-row" onClick={() => onOpenSkill(skill)}>
                       <span className="skills-open-row-text">
                         <strong>
-                          {skill.name}
+                          {memberTitle}
                           {marketIdOf(skill) === pack.collection.id ? <em>{t("skillDiscover.lead")}</em> : null}
                         </strong>
-                        <small>{skill.description || t("skills.noDescription")}</small>
+                        <small>{memberDesc || t("skills.noDescription")}</small>
                       </span>
                       {skill.update ? <span className="plugin-mark-quiet is-accent">{t("skills.update")}</span> : null}
                       {!canToggle ? <ChevronRight size="sm" className="skills-open-row-go" aria-hidden="true" /> : null}
@@ -723,7 +751,7 @@ function InstalledCollectionPage({
                         size="sm"
                         checked={!skillDisabled}
                         disabled={toggling}
-                        label={t("skills.enableLabel", { name: skill.name })}
+                        label={t("skills.enableLabel", { name: memberTitle })}
                         onChange={(on) => void onToggle([skill.name], on)}
                       />
                     ) : null}
@@ -752,8 +780,11 @@ function InstalledCollectionPage({
 
 function SkillPage({
   skill,
+  displayTitle,
+  displaySummary,
   cover,
   pluginTile,
+  marketCategories,
   backToPack,
   root,
   projectName,
@@ -768,8 +799,11 @@ function SkillPage({
   onUpdated,
 }: {
   skill: Skill;
+  displayTitle: string;
+  displaySummary: string;
   cover?: string;
   pluginTile?: { slug: string; name: string; icon?: string };
+  marketCategories?: { id: string; name: Record<string, string> }[];
   backToPack?: { title: string; onBack: () => void };
   root?: string;
   projectName?: string;
@@ -891,9 +925,10 @@ function SkillPage({
         <SkillTile cover={cover} plugin={pluginTile} large />
         <div>
           <h1>
-            <span>{skill.name}</span>
+            <span>{displayTitle}</span>
+            {displayTitle !== skill.name ? <span className="skill-slug">{skill.name}</span> : null}
           </h1>
-          <p>{skill.description || t("skills.noDescription")}</p>
+          <p>{displaySummary || t("skills.noDescription")}</p>
         </div>
         <div className="plugin-head-actions">
           {local && availableUpdate ? (
@@ -908,7 +943,7 @@ function SkillPage({
           ) : null}
           {skill.scope === "plugin" ? <Button onClick={() => navigate(`/plugins/${encodeURIComponent(skill.plugin!)}`)}>{t("skills.openPlugin")}</Button> : null}
           {local && onToggleGlobal ? (
-            <Switch checked={!globallyDisabled} disabled={toggling} label={t("skills.enableLabel", { name: skill.name })} onChange={(on) => void onToggleGlobal(on)} />
+            <Switch checked={!globallyDisabled} disabled={toggling} label={t("skills.enableLabel", { name: displayTitle })} onChange={(on) => void onToggleGlobal(on)} />
           ) : null}
           {manageable ? (
             <DropdownMenu
@@ -1025,6 +1060,8 @@ function SkillPage({
           name={skill.name}
           project={skill.scope === "project"}
           choices={beside.filter((each) => isOwn(each) && each.scope === skill.scope).map((each) => each.name)}
+          categories={marketCategories}
+          initialCategories={skill.categories}
           client={client}
           onClose={() => setPublishing(false)}
         />

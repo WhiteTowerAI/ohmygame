@@ -6,7 +6,7 @@ import { useRef, useState } from "react";
 import { ConfirmRequired, type EngineClient } from "@omg/client";
 import { inShell, shellInvoke } from "../appearance.ts";
 import { engine, type Project, projectClient, projectDisplayName, upload } from "../engine.ts";
-import { language, t } from "../i18n.ts";
+import { t, wordsIn } from "../i18n.ts";
 import { Check, ChevronDown, ChevronLeft, ChevronRight, FolderOpen, Search, Skill as SkillMark, Spinner } from "../icons.ts";
 import { Alert, Button, Checkbox, Dialog, DropdownMenu, Empty, Field, Input, type MenuEntry, Select, Skeleton } from "../ui/index.ts";
 import { ModalPanel } from "./plugins.tsx";
@@ -14,8 +14,10 @@ import { ModalPanel } from "./plugins.tsx";
 export interface MarketSkill {
   id: string;
   name: string;
+  displayName?: Record<string, string>;
   publisher: string;
   description: string;
+  summary?: Record<string, string>;
   categories: string[];
   collection?: string;
   links?: string[];
@@ -25,14 +27,29 @@ export interface MarketSkill {
   size: number;
 }
 
+export interface MarketCollection {
+  id: string;
+  title: string;
+  displayName?: Record<string, string>;
+  description: string;
+  summary?: Record<string, string>;
+  cover?: string;
+  skills: string[];
+}
+
 export interface Market {
   off?: true;
   categories?: { id: string; name: Record<string, string> }[];
-  collections?: { id: string; title: string; description: string; cover?: string; skills: string[] }[];
+  collections?: MarketCollection[];
   skills?: MarketSkill[];
   installed?: string[];
   saved?: boolean;
 }
+
+/** Picks localized UI text from a Skill or collection locale map, falling back to its canonical string. */
+export const localizedText = (map: Record<string, string> | undefined, fallback: string) => (map ? wordsIn(map) : "") || fallback;
+/** Joins every locale entry so search matches English, Chinese, and canonical slugs alike. */
+export const searchableWords = (map: Record<string, string> | undefined) => (map ? Object.values(map).join(" ") : "");
 
 /** Where Install puts it: for every project, or one project's own. */
 export type Target = { scope: "global" } | { scope: "project"; root: string };
@@ -100,20 +117,24 @@ export function SkillDiscover({ market, failed, query, projects, onRetry, onInst
   const skills = market.skills ?? [];
   const installed = new Set(market.installed ?? []);
   const words = query.trim().toLowerCase();
-  const matches = (skill: MarketSkill) => !words || `${skill.name} ${skill.publisher} ${skill.description}`.toLowerCase().includes(words);
-  const inCategory = (skill: MarketSkill) => !category || skill.categories.includes(category);
   const used = new Set(skills.flatMap((skill) => skill.categories));
   const categories = (market.categories ?? []).filter(({ id }) => used.has(id));
-  const nameOf = (id: string) => {
-    const names = market.categories?.find((each) => each.id === id)?.name ?? {};
-    return names[language()] ?? names.en ?? id;
-  };
+  const nameOf = (id: string) => localizedText(market.categories?.find((each) => each.id === id)?.name, id);
+  const categoryWords = (id: string) => `${id} ${searchableWords(market.categories?.find((each) => each.id === id)?.name)}`;
+  const matches = (skill: MarketSkill) =>
+    !words ||
+    `${skill.name} ${skill.publisher} ${skill.description} ${searchableWords(skill.displayName)} ${searchableWords(skill.summary)} ${skill.categories.map(categoryWords).join(" ")}`.toLowerCase().includes(words);
+  const inCategory = (skill: MarketSkill) => !category || skill.categories.includes(category);
   const membersOf = (collection: { id: string; skills: string[] }) => {
     const members = collection.skills.flatMap((id) => skills.find((skill) => skill.id === id) ?? []);
     return [...members.filter((skill) => skill.id === collection.id), ...members.filter((skill) => skill.id !== collection.id)];
   };
   // A collection shows while one of its Skills is in the category and matches, or the search names it.
-  const collections = (market.collections ?? []).filter((each) => membersOf(each).some((skill) => inCategory(skill) && matches(skill)) || (!category && !!words && `${each.title} ${each.description}`.toLowerCase().includes(words)));
+  const collections = (market.collections ?? []).filter(
+    (each) =>
+      membersOf(each).some((skill) => inCategory(skill) && matches(skill)) ||
+      (!category && !!words && `${each.title} ${each.description} ${searchableWords(each.displayName)} ${searchableWords(each.summary)}`.toLowerCase().includes(words)),
+  );
   const inCollections = new Set((market.collections ?? []).flatMap((each) => each.skills));
   const loose = skills.filter((skill) => !inCollections.has(skill.id) && inCategory(skill) && matches(skill));
   const openCollection = open && "collection" in open ? market.collections?.find((each) => each.id === open.collection) : undefined;
@@ -151,21 +172,38 @@ export function SkillDiscover({ market, failed, query, projects, onRetry, onInst
       {collections.length || loose.length ? (
         <ul className="skills-cards">
           {collections.map((each) => (
-            <MarketCard key={`collection:${each.id}`} title={each.title} description={each.description} cover={each.cover} count={membersOf(each).length} installed={membersOf(each).every((skill) => installed.has(skill.id))} onOpen={() => setOpen({ collection: each.id })} />
+            <MarketCard
+              key={`collection:${each.id}`}
+              title={localizedText(each.displayName, each.title)}
+              description={localizedText(each.summary, each.description)}
+              cover={each.cover}
+              count={membersOf(each).length}
+              installed={membersOf(each).every((skill) => installed.has(skill.id))}
+              onOpen={() => setOpen({ collection: each.id })}
+            />
           ))}
           {loose.map((skill) => (
-            <MarketCard key={skill.id} title={skill.name} description={skill.description} cover={skill.cover} motion={skill.motion} meta={skill.categories.slice(0, 1).map(nameOf).join("")} installed={installed.has(skill.id)} onOpen={() => setOpen({ skill: skill.id })} />
+            <MarketCard
+              key={skill.id}
+              title={localizedText(skill.displayName, skill.name)}
+              description={localizedText(skill.summary, skill.description)}
+              cover={skill.cover}
+              motion={skill.motion}
+              meta={skill.categories.slice(0, 1).map(nameOf).join("")}
+              installed={installed.has(skill.id)}
+              onOpen={() => setOpen({ skill: skill.id })}
+            />
           ))}
         </ul>
       ) : (
         <Empty fill icon={<Search size="md" />} title={t("skills.noMatch")} />
       )}
       {openCollection ? (
-        <ModalPanel label={openCollection.title} onClose={() => setOpen(undefined)}>
+        <ModalPanel label={localizedText(openCollection.displayName, openCollection.title)} onClose={() => setOpen(undefined)}>
           <CollectionView collection={openCollection} members={membersOf(openCollection)} all={skills} installed={installed} projects={projects} nameOf={nameOf} onInstalled={done} />
         </ModalPanel>
       ) : openSkill ? (
-        <ModalPanel label={openSkill.name} onClose={() => setOpen(undefined)}>
+        <ModalPanel label={localizedText(openSkill.displayName, openSkill.name)} onClose={() => setOpen(undefined)}>
           <SkillView
             skill={openSkill}
             all={skills}
@@ -184,21 +222,23 @@ export function SkillDiscover({ market, failed, query, projects, onRetry, onInst
 }
 
 /** A collection, opened: its cover, what it is, Install for all of it, and its Skills, each opening in place. */
-function CollectionView({ collection, members, all, installed, projects, nameOf, onInstalled }: { collection: { id: string; title: string; description: string; cover?: string }; members: MarketSkill[]; all: MarketSkill[]; installed: Set<string>; projects: Project[]; nameOf: (id: string) => string; onInstalled: (name: string, target: Target, collectionId?: string) => void }) {
+function CollectionView({ collection, members, all, installed, projects, nameOf, onInstalled }: { collection: MarketCollection; members: MarketSkill[]; all: MarketSkill[]; installed: Set<string>; projects: Project[]; nameOf: (id: string) => string; onInstalled: (name: string, target: Target, collectionId?: string) => void }) {
   const [inner, setInner] = useState<string>();
   const skill = inner ? all.find(({ id }) => id === inner) : undefined;
-  if (skill) return <SkillView skill={skill} all={all} installed={installed} projects={projects} nameOf={nameOf} back={{ label: collection.title, onBack: () => setInner(undefined) }} onOpenSkill={setInner} onInstalled={(target) => onInstalled(skill.name, target)} />;
+  const title = localizedText(collection.displayName, collection.title);
+  const description = localizedText(collection.summary, collection.description);
+  if (skill) return <SkillView skill={skill} all={all} installed={installed} projects={projects} nameOf={nameOf} back={{ label: title, onBack: () => setInner(undefined) }} onOpenSkill={setInner} onInstalled={(target) => onInstalled(skill.name, target)} />;
   const lead = members.find(({ id }) => id === collection.id) ?? members[0];
   return (
     <article className="skills-open">
       <div className="skills-open-main">
         <MarketCover cover={collection.cover} large />
         <header className="skills-open-title">
-          <h1>{collection.title}</h1>
+          <h1>{title}</h1>
           <p>{t("skillDiscover.count", { count: members.length })}</p>
         </header>
-        <InstallMenu sources={members.map((each) => each.id)} label={t("skillDiscover.installCollection")} title={collection.title} installed={members.every((each) => installed.has(each.id))} projects={projects} onInstalled={(target) => lead && onInstalled(lead.name, target, collection.id)} />
-        <p className="skills-open-text">{collection.description}</p>
+        <InstallMenu sources={members.map((each) => each.id)} label={t("skillDiscover.installCollection")} title={title} installed={members.every((each) => installed.has(each.id))} projects={projects} onInstalled={(target) => lead && onInstalled(lead.name, target, collection.id)} />
+        <p className="skills-open-text">{description}</p>
       </div>
       <div className="skills-open-side">
         <section className="skills-open-section" aria-label={t("skillDiscover.collectionSkills")}>
@@ -211,8 +251,11 @@ function CollectionView({ collection, members, all, installed, projects, nameOf,
 }
 
 /** A market Skill, opened: what it is, Install, and the Skills it brings with it. */
-function SkillView({ skill, all, installed, projects, nameOf, partOf, back, onOpenCollection, onOpenSkill, onInstalled }: { skill: MarketSkill; all: MarketSkill[]; installed: Set<string>; projects: Project[]; nameOf: (id: string) => string; partOf?: { id: string; title: string }; back?: { label: string; onBack: () => void }; onOpenCollection?: (id: string) => void; onOpenSkill: (id: string) => void; onInstalled: (target: Target) => void }) {
+function SkillView({ skill, all, installed, projects, nameOf, partOf, back, onOpenCollection, onOpenSkill, onInstalled }: { skill: MarketSkill; all: MarketSkill[]; installed: Set<string>; projects: Project[]; nameOf: (id: string) => string; partOf?: MarketCollection; back?: { label: string; onBack: () => void }; onOpenCollection?: (id: string) => void; onOpenSkill: (id: string) => void; onInstalled: (target: Target) => void }) {
   const links = (skill.links ?? []).flatMap((id) => all.find((each) => each.id === id) ?? []);
+  const title = localizedText(skill.displayName, skill.name);
+  const description = localizedText(skill.summary, skill.description);
+  const subtitle = [...(title !== skill.name ? [skill.name] : []), ...skill.categories.map(nameOf)].join(" · ");
   return (
     <article className="skills-open">
       <div className="skills-open-main">
@@ -230,11 +273,11 @@ function SkillView({ skill, all, installed, projects, nameOf, partOf, back, onOp
           </span>
         )}
         <header className="skills-open-title">
-          <h1>{skill.name}</h1>
-          <p>{skill.categories.map(nameOf).join(" · ")}</p>
+          <h1>{title}</h1>
+          <p>{subtitle}</p>
         </header>
-        <InstallMenu sources={[skill.id]} label={t("skillDiscover.install")} title={skill.name} installed={installed.has(skill.id)} projects={projects} onInstalled={onInstalled} />
-        <p className="skills-open-text">{skill.description}</p>
+        <InstallMenu sources={[skill.id]} label={t("skillDiscover.install")} title={title} installed={installed.has(skill.id)} projects={projects} onInstalled={onInstalled} />
+        <p className="skills-open-text">{description}</p>
       </div>
       <div className="skills-open-side">
         <section className="skills-open-section" aria-label={t("skills.information")}>
@@ -255,7 +298,7 @@ function SkillView({ skill, all, installed, projects, nameOf, partOf, back, onOp
                 <dt>{t("skillDiscover.partOf")}</dt>
                 <dd>
                   <button type="button" className="skills-link" onClick={() => onOpenCollection(partOf.id)}>
-                    {partOf.title}
+                    {localizedText(partOf.displayName, partOf.title)}
                   </button>
                 </dd>
               </>
@@ -285,10 +328,10 @@ function SkillRows({ skills, lead, installed, onOpen }: { skills: MarketSkill[];
             </span>
             <span className="skills-open-row-text">
               <strong>
-                {each.name}
+                {localizedText(each.displayName, each.name)}
                 {each.id === lead ? <em>{t("skillDiscover.lead")}</em> : null}
               </strong>
-              <small>{each.description}</small>
+              <small>{localizedText(each.summary, each.description)}</small>
             </span>
             {installed.has(each.id) ? (
               <span className="skills-open-row-done" title={t("skillDiscover.installed")}>

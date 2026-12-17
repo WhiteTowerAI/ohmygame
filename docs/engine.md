@@ -27,8 +27,10 @@ On macOS, `bun run package` builds a self-contained `OhMyGame.app` (with `omg`,
 Node, the bundled engine, web UI, and Pi inside the bundle), a drag-install
 `.dmg`, an `.app.tar.gz` update archive (plus `.sha256` and optional `.sig`),
 and `macos-update.json` in `dist/`. Open the DMG and drag `OhMyGame.app` to
-Applications or a writable APFS external drive; choose **OhMyGame → Install omg
-Command…** to link `omg` and `ohmygame` in `~/.local/bin`.
+Applications or a writable APFS external drive; on launch it quietly links `omg`
+and `ohmygame` in `~/.local/bin`, and choosing **OhMyGame → Install omg
+Command…** (or the button in **Settings › External agents**) links them in
+`/usr/local/bin` so they are immediately available in any terminal.
 
 On Linux and Windows, `bun run package` builds one folder and a `.tar.gz` of it,
 in `dist/`: `bin/omg`, a copy of Node, the bundled engine and Pi, which need

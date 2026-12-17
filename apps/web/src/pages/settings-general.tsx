@@ -170,27 +170,28 @@ export function General() {
         <Row
           title={t("settings.general.runNotifications")}
           description={
-            !webNotify
-              ? desktop
-                ? t("settings.general.runNotificationsHint")
-                : t("settings.general.notificationsUnavailable")
-              : permission === "denied"
-                ? t("settings.general.notificationsBlocked")
-                : t("settings.general.runNotificationsHint")
+            desktop
+              ? t("settings.general.runNotificationsHint")
+              : !webNotify
+                ? t("settings.general.notificationsUnavailable")
+                : permission === "denied"
+                  ? t("settings.general.notificationsBlocked")
+                  : t("settings.general.runNotificationsHint")
           }
         >
           <Switch
-            checked={notifying && (webNotify ? permission === "granted" : desktop)}
-            disabled={webNotify ? permission === "denied" : !desktop}
+            checked={notifying && (desktop || (webNotify && permission === "granted"))}
+            disabled={!desktop && (!webNotify || permission === "denied")}
             label={t("settings.general.runNotifications")}
             onChange={async (on) => {
-              if (on && webNotify && Notification.permission === "default") {
+              if (!desktop && on && webNotify && Notification.permission === "default") {
                 const next = await Notification.requestPermission();
                 setPermission(next);
                 setRunNotifications(next === "granted");
                 return;
               }
               setRunNotifications(on);
+              if (desktop && on) void ensureShellNotifications().then(setPermission);
             }}
           />
         </Row>

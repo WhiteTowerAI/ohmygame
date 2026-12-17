@@ -81,6 +81,11 @@ export class GitHubAccount {
     return { ...(login ? { login } : {}), ...(this.#signIn ? { signIn: this.#signIn.view } : {}), ...(this.#problem ? { problem: this.#problem } : {}) };
   }
 
+  /** Saved OAuth token for optional authenticated GitHub reads (never returned in views or output). */
+  token(): string | undefined {
+    return this.#saved()?.token;
+  }
+
   /** Where the token is kept, for people. */
   get keptIn(): string {
     return this.#secret.keptIn;

@@ -1233,7 +1233,7 @@ function Rail({ current, projects, chatContext }: { current: ProjectInfo; projec
           title={isPlugin ? t("plugins.mineTab") : t("sidebar.brandHome")}
           onClick={(event) => follow(event, isPlugin ? "/plugins?tab=mine" : "/")}
         >
-          {isPlugin ? <ArrowLeft size="md" /> : <BrandLogo size={32} />}
+          {isPlugin ? <ArrowLeft size="md" /> : <BrandLogo size={windowsWindow() ? 24 : 32} />}
         </a>
       </div>
       <div className="sidebar-group sidebar-recent">

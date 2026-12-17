@@ -1,9 +1,9 @@
 // Packing a game to share: which files go, building first, the zip itself, and `omg share publish --dry-run`.
-import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { crc32, inflateRawSync } from "node:zlib";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import { ConfirmRequired, EngineClient } from "../packages/client/src/index.ts";
 import { fakeAuth, fakeCloud, FAKE_USER, type FakeCloud, linkIfAllowed } from "./fakes.ts";
@@ -19,8 +19,49 @@ const write = (file: string, text: string | Buffer) => {
   writeFileSync(path.join(game, file), text);
 };
 
-const zipRead = (zip: string, entry: string) =>
-  execFileSync("python3", ["-c", "import sys, zipfile; sys.stdout.buffer.write(zipfile.ZipFile(sys.argv[1]).read(sys.argv[2]))", zip, entry]);
+interface ZipEntry {
+  name: string;
+  method: number;
+  utf8: boolean;
+  bytes: Buffer;
+}
+
+/** Reads every entry from a standard ZIP archive in pure TypeScript, checking headers, UTF-8 flag and CRC32. */
+function readZipEntries(archive: Buffer): ZipEntry[] {
+  const end = archive.lastIndexOf(Buffer.from([0x50, 0x4b, 0x05, 0x06]));
+  if (end < 0 || end + 22 > archive.length) throw new Error("ZIP missing end of central directory");
+  const count = archive.readUInt16LE(end + 10);
+  let offset = archive.readUInt32LE(end + 16);
+  const entries: ZipEntry[] = [];
+  for (let i = 0; i < count; i++) {
+    if (archive.readUInt32LE(offset) !== 0x02014b50) throw new Error("ZIP central directory corrupt");
+    const flags = archive.readUInt16LE(offset + 8);
+    const method = archive.readUInt16LE(offset + 10);
+    const crc = archive.readUInt32LE(offset + 16);
+    const packed = archive.readUInt32LE(offset + 20);
+    const size = archive.readUInt32LE(offset + 24);
+    const nameLen = archive.readUInt16LE(offset + 28);
+    const extraLen = archive.readUInt16LE(offset + 30);
+    const commentLen = archive.readUInt16LE(offset + 32);
+    const local = archive.readUInt32LE(offset + 42);
+    const name = archive.subarray(offset + 46, offset + 46 + nameLen).toString("utf8");
+    offset += 46 + nameLen + extraLen + commentLen;
+    if (archive.readUInt32LE(local) !== 0x04034b50) throw new Error(`ZIP local header corrupt for ${name}`);
+    const localFlags = archive.readUInt16LE(local + 6);
+    const start = local + 30 + archive.readUInt16LE(local + 26) + archive.readUInt16LE(local + 28);
+    const raw = archive.subarray(start, start + packed);
+    const bytes = method === 0 ? Buffer.from(raw) : method === 8 ? inflateRawSync(raw) : (() => { throw new Error(`Unsupported ZIP method ${method}`); })();
+    if (bytes.length !== size || crc32(bytes) !== crc) throw new Error(`ZIP checksum mismatch for ${name}`);
+    entries.push({ name, method, utf8: (flags & 0x0800) !== 0 && (localFlags & 0x0800) !== 0, bytes });
+  }
+  return entries;
+}
+
+const zipRead = (zip: string, entry: string) => {
+  const found = readZipEntries(readFileSync(zip)).find((each) => each.name === entry);
+  if (!found) throw new Error(`ZIP entry ${entry} not found`);
+  return found.bytes;
+};
 
 beforeEach(() => {
   home = realpathSync(mkdtempSync(path.join(os.tmpdir(), "omg-share-")));
@@ -121,12 +162,12 @@ describe("the zip", () => {
     const data = readFileSync(zip);
     expect(bytes).toBe(data.length);
     expect(sha256).toBe(createHash("sha256").update(data).digest("hex"));
-    // Python's zipfile reads the UTF-8 name flag; macOS's unzip lists such names garbled, and newer Windows runners omit unzip.
-    const infos = JSON.parse(execFileSync("python3", ["-c", "import json, sys, zipfile; z = zipfile.ZipFile(sys.argv[1]); assert z.testzip() is None; print(json.dumps([[i.filename, i.compress_type] for i in z.infolist()]))", zip], { encoding: "utf8" })) as [string, number][];
-    expect(infos.map(([name]) => name)).toEqual(["assets/ship.png", "assets/名字.txt", "index.html", "src/game.js"]);
+    const entries = readZipEntries(data);
+    expect(entries.map((entry) => entry.name)).toEqual(["assets/ship.png", "assets/名字.txt", "index.html", "src/game.js"]);
+    expect(entries.find((entry) => entry.name === "assets/名字.txt")?.utf8).toBe(true);
     expect(zipRead(zip, "src/game.js").toString("utf8")).toBe(script);
     expect(zipRead(zip, "assets/ship.png").equals(picture)).toBe(true);
-    const methods = Object.fromEntries(infos);
+    const methods = Object.fromEntries(entries.map((entry) => [entry.name, entry.method]));
     expect(methods["assets/ship.png"]).toBe(0);
     expect(methods["src/game.js"]).toBe(8);
     expect(bytes).toBeLessThan(script.length);
@@ -167,11 +208,7 @@ describe("omg share publish", () => {
   });
 
   const client = (cwd = game) => new EngineClient({ url: engine!.url, token: engine!.token, cwd });
-  const zipNames = (zip: Buffer) => {
-    const file = path.join(home, "check.zip");
-    writeFileSync(file, zip);
-    return JSON.parse(execFileSync("python3", ["-c", "import json, sys, zipfile; print(json.dumps(zipfile.ZipFile(sys.argv[1]).namelist()))", file], { encoding: "utf8" })) as string[];
-  };
+  const zipNames = (zip: Buffer) => readZipEntries(zip).map((entry) => entry.name);
 
   test("previews what would go, without building or the network; then shares it in the community and remembers the game", async () => {
     await client(home).run("project_new", { folder: "game" });

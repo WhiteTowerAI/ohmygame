@@ -81,6 +81,14 @@ Var OmgPowerShell
     Pop $0
   ${EndIf}
 
+  # compat: since 0.0.0-beta.7, remove from 0.1.0 and 2027-06-01. Clean up dead electron-updater cache at %LOCALAPPDATA%\ohmygame-updater (never %APPDATA%\ohmygame).
+  ${If} $INSTDIR != "$LOCALAPPDATA\ohmygame-updater"
+    ${If} ${FileExists} "$LOCALAPPDATA\ohmygame-updater\installer.exe"
+    ${OrIf} ${FileExists} "$LOCALAPPDATA\ohmygame-updater\pending\*.*"
+      RMDir /r "$LOCALAPPDATA\ohmygame-updater"
+    ${EndIf}
+  ${EndIf}
+
   ; Silent update restart: reopen desktop app if it was running, else restart engine for CLI/browser users.
   ; Uses /OMG_RESTART (not /R*) because Tauri's .onInstSuccess checks ${GetOptions} "/R" via prefix match.
   ${If} ${Silent}

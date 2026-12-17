@@ -176,6 +176,21 @@ fn relaunch_desktop(_app: AppHandle, webview: tauri::Webview) -> Result<(), Stri
     Err("Desktop relaunch is only used on macOS.".to_owned())
 }
 
+/// Links the bundled macOS `omg` / `ohmygame` CLI into `/usr/local/bin` (elevating via macOS authorization only if needed).
+#[tauri::command]
+async fn install_cli(_app: AppHandle, webview: tauri::Webview) -> Result<serde_json::Value, String> {
+    require_page(&webview)?;
+    #[cfg(target_os = "macos")]
+    {
+        let app = _app.clone();
+        tauri::async_runtime::spawn_blocking(move || mac_install::install_cli_command(&app))
+            .await
+            .map_err(|cause| cause.to_string())?
+    }
+    #[cfg(not(target_os = "macos"))]
+    Err("CLI installation from the desktop shell is only used on macOS.".to_owned())
+}
+
 /// Whether `command` is a plain single command safe to run in a terminal: words of letters (in any script, as a
 /// Windows user folder may be named), digits and `-._/:@=`, so nothing is chained or expanded. Windows also takes `\`
 /// and `'`, and a program path in double quotes at the start, for a folder with spaces or parentheses
@@ -605,6 +620,131 @@ fn focus_window(webview: tauri::Webview) -> Result<(), String> {
     Ok(())
 }
 
+#[cfg(windows)]
+const WINDOWS_APP_ID: &str = "ai.ohmygame.desktop";
+
+#[cfg(windows)]
+static ACTIVE_TOASTS: Mutex<Vec<(String, windows::UI::Notifications::ToastNotification)>> = Mutex::new(Vec::new());
+
+#[cfg(any(windows, test))]
+fn escape_xml(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for ch in text.chars() {
+        if ch < '\u{20}' && !matches!(ch, '\t' | '\n' | '\r') {
+            continue;
+        }
+        match ch {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            '\'' => out.push_str("&apos;"),
+            _ => out.push(ch),
+        }
+    }
+    out
+}
+
+#[cfg(any(windows, test))]
+fn toast_xml(title: &str, body: &str) -> String {
+    // Silent audio: the web page owns the user's sound toggle (`runSound`), avoiding double chimes.
+    format!(
+        "<toast><visual><binding template=\"ToastGeneric\"><text>{}</text><text>{}</text></binding></visual><audio silent=\"true\"/></toast>",
+        escape_xml(title),
+        escape_xml(body),
+    )
+}
+
+#[cfg(any(windows, test))]
+fn toast_tag(raw: &str) -> String {
+    // WinRT ToastNotification.Tag is limited to 16 chars on older Windows 10 builds; hash longer or non-ASCII tags.
+    if raw.is_empty() {
+        return String::new();
+    }
+    if raw.len() <= 16 && raw.is_ascii() {
+        return raw.to_owned();
+    }
+    format!("{:016x}", fnv1a64(raw))
+}
+
+#[cfg(windows)]
+fn retain_toast(key: String, toast: windows::UI::Notifications::ToastNotification) {
+    let mut toasts = ACTIVE_TOASTS.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    if !key.is_empty() {
+        toasts.retain(|(existing, _)| existing != &key);
+    }
+    toasts.push((key, toast));
+    while toasts.len() > 32 {
+        toasts.remove(0);
+    }
+}
+
+#[cfg(windows)]
+fn show_windows_toast(app: AppHandle, label: String, title: &str, body: &str, route: &str, tag: &str) -> windows::core::Result<bool> {
+    use windows::{
+        core::{HSTRING, IInspectable},
+        Data::Xml::Dom::XmlDocument,
+        Foundation::TypedEventHandler,
+        UI::Notifications::{NotificationSetting, ToastNotification, ToastNotificationManager},
+    };
+    let notifier = ToastNotificationManager::CreateToastNotifierWithId(&HSTRING::from(WINDOWS_APP_ID))?;
+    if matches!(notifier.Setting(), Ok(NotificationSetting::DisabledByManifest)) {
+        return Ok(false);
+    }
+    let doc = XmlDocument::new()?;
+    doc.LoadXml(&HSTRING::from(toast_xml(title, body)))?;
+    let toast = ToastNotification::CreateToastNotification(&doc)?;
+    let normalized_tag = toast_tag(tag);
+    if !normalized_tag.is_empty() {
+        let _ = toast.SetTag(&HSTRING::from(&normalized_tag));
+        let _ = toast.SetGroup(&HSTRING::from("chat"));
+    }
+    let safe_route = if route.starts_with('/') { route.to_owned() } else { String::new() };
+    let app_click = app.clone();
+    let handler = TypedEventHandler::<ToastNotification, IInspectable>::new(move |_, _| {
+        let app_ui = app_click.clone();
+        let label_ui = label.clone();
+        let route_ui = safe_route.clone();
+        let _ = app_click.run_on_main_thread(move || {
+            if let Some(window) = app_ui.get_window(&label_ui).or_else(|| app_ui.get_window(MAIN)) {
+                reveal_window(&window);
+            }
+            if !route_ui.is_empty() {
+                if let Some(page) = app_ui.get_webview(&label_ui).or_else(|| app_ui.get_webview(MAIN)) {
+                    navigate_page(&page, &route_ui);
+                }
+            }
+        });
+        Ok(())
+    });
+    let _ = toast.Activated(&handler);
+    notifier.Show(&toast)?;
+    retain_toast(normalized_tag, toast);
+    Ok(true)
+}
+
+/// Sends a native OS notification on Windows (attributed to OhMyGame instead of the local WebView2 origin).
+/// Returns `true` when handled natively, `false` when the web page should fall back to Web Notifications.
+#[tauri::command]
+fn notify_run(
+    webview: tauri::Webview,
+    #[allow(unused_variables)] app: AppHandle,
+    #[allow(unused_variables)] title: String,
+    #[allow(unused_variables)] body: String,
+    #[allow(unused_variables)] route: String,
+    #[allow(unused_variables)] tag: String,
+) -> Result<bool, String> {
+    require_page(&webview)?;
+    #[cfg(windows)]
+    {
+        Ok(show_windows_toast(app, webview.label().to_owned(), &title, &body, &route, &tag).unwrap_or(false))
+    }
+    #[cfg(not(windows))]
+    {
+        Ok(false)
+    }
+}
+
 /// Per-webview badge counts so closing or unmounting one window never clears another window's active badge.
 static BADGES: Mutex<Option<HashMap<String, u32>>> = Mutex::new(None);
 
@@ -630,24 +770,47 @@ fn publish_badge(app: &AppHandle, count: u32) {
     }
 }
 
-#[cfg(windows)]
-fn windows_badge_dot() -> Image<'static> {
-    // 16x16 anti-aliased OhMyGame blue dot (#2563eb) with a subtle white rim for Windows taskbar overlay.
-    const SIZE: usize = 16;
+#[cfg(any(windows, test))]
+fn render_windows_badge_dot() -> (Vec<u8>, u32) {
+    // 32x32 SDF-antialiased OhMyGame blue dot (#2563eb) with a crisp white rim, sized smaller and
+    // tucked slightly toward the lower-right corner so Windows taskbar overlays don't obscure the icon.
+    const SIZE: usize = 32;
+    const CENTER: f32 = 18.5;
+    const INNER_R: f32 = 7.0;
+    const OUTER_R: f32 = 9.5;
+    const AA: f32 = 0.75;
+
+    let smoothstep = |edge: f32, dist: f32| -> f32 {
+        let t = ((edge + AA - dist) / (2.0 * AA)).clamp(0.0, 1.0);
+        t * t * (3.0 - 2.0 * t)
+    };
+
     let mut rgba = vec![0u8; SIZE * SIZE * 4];
-    let center = 7.5_f32;
     for y in 0..SIZE {
         for x in 0..SIZE {
-            let dist = ((x as f32 - center).powi(2) + (y as f32 - center).powi(2)).sqrt();
-            let offset = (y * SIZE + x) * 4;
-            if dist <= 5.5 {
-                rgba[offset..offset + 4].copy_from_slice(&[0x25, 0x63, 0xeb, 0xff]);
-            } else if dist <= 7.0 {
-                rgba[offset..offset + 4].copy_from_slice(&[0xff, 0xff, 0xff, 0xff]);
+            let dist = ((x as f32 - CENTER).powi(2) + (y as f32 - CENTER).powi(2)).sqrt();
+            let alpha = smoothstep(OUTER_R, dist);
+            if alpha <= 0.0 {
+                continue;
             }
+            let fill = smoothstep(INNER_R, dist);
+            let blend = |rim: f32, dot: f32| -> u8 { (rim + (dot - rim) * fill).round() as u8 };
+            let offset = (y * SIZE + x) * 4;
+            rgba[offset..offset + 4].copy_from_slice(&[
+                blend(255.0, 0x25 as f32),
+                blend(255.0, 0x63 as f32),
+                blend(255.0, 0xeb as f32),
+                (alpha * 255.0).round() as u8,
+            ]);
         }
     }
-    Image::new_owned(rgba, SIZE as u32, SIZE as u32)
+    (rgba, SIZE as u32)
+}
+
+#[cfg(windows)]
+fn windows_badge_dot() -> Image<'static> {
+    let (rgba, size) = render_windows_badge_dot();
+    Image::new_owned(rgba, size, size)
 }
 
 fn update_webview_badge(app: &AppHandle, label: &str, count: Option<u32>) {
@@ -1536,10 +1699,13 @@ fn own_home() -> Option<String> {
     (window_state::default_home().map(|default| spell_home(&default)) != Some(spelled.clone())).then_some(spelled)
 }
 
+fn fnv1a64(text: &str) -> u64 {
+    text.bytes().fold(0xcbf2_9ce4_8422_2325u64, |hash, byte| (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3))
+}
+
 /// One shell per home, told apart by the app's id: `<identifier>.home<FNV-1a of the home>`, a name D-Bus takes too.
 fn instance_id(identifier: &str, home: &str) -> String {
-    let hash = home.bytes().fold(0xcbf2_9ce4_8422_2325u64, |hash, byte| (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3));
-    format!("{identifier}.home{hash:016x}")
+    format!("{identifier}.home{:016x}", fnv1a64(home))
 }
 
 /// Listens for a session-local quit event (`Local\OhMyGameDesktopQuit_<pid>`) so the NSIS installer can ask a
@@ -1656,10 +1822,12 @@ fn main() {
             set_app_icon,
             set_zoom,
             focus_window,
+            notify_run,
             set_badge,
             request_attention,
             clipboard::read_clipboard_files,
             relaunch_desktop,
+            install_cli,
         ])
         .setup(|app| {
             #[cfg(windows)]
@@ -1671,8 +1839,11 @@ fn main() {
             let icon = window_state::initial_app_icon();
             APP_ICON.store(icon, Ordering::Relaxed);
             #[cfg(target_os = "macos")]
-            if icon == 1 {
-                set_macos_dock_icon(icon_bytes(icon));
+            {
+                if icon == 1 {
+                    set_macos_dock_icon(icon_bytes(icon));
+                }
+                mac_install::auto_link_cli(app.handle());
             }
             game_view::keep_pointer();
             game_view::watch_escape(app.handle().clone());
@@ -1721,6 +1892,23 @@ mod tests {
         assert_ne!(a, b);
         assert!(a.starts_with("ai.ohmygame.desktop.home"));
         assert_eq!(a.len(), "ai.ohmygame.desktop.home".len() + 16);
+    }
+
+    #[test]
+    fn windows_toast_xml_and_tags_are_safe() {
+        let xml = toast_xml("Cats & <Dogs>\u{0007}", "It's \"ready\" > now");
+        assert!(xml.contains("<text>Cats &amp; &lt;Dogs&gt;</text>"));
+        assert!(xml.contains("<text>It&apos;s &quot;ready&quot; &gt; now</text>"));
+        assert!(xml.contains("<audio silent=\"true\"/>"));
+        assert_eq!(toast_tag(""), "");
+        assert_eq!(toast_tag("6c6396a3"), "6c6396a3");
+        let long = toast_tag("a-very-long-chat-identifier-over-sixteen");
+        assert_eq!(long.len(), 16);
+        assert!(long.chars().all(|c| c.is_ascii_hexdigit()));
+        assert_eq!(long, toast_tag("a-very-long-chat-identifier-over-sixteen"));
+        let unicode = toast_tag("项目通知");
+        assert_eq!(unicode.len(), 16);
+        assert!(unicode.chars().all(|c| c.is_ascii_hexdigit()));
     }
 
     #[test]
@@ -1821,6 +2009,25 @@ mod tests {
 
         assert_eq!(game_window_label(&Url::parse("https://meteor-run.ohmygame.zone/").unwrap()), "play-meteor-run");
         assert_eq!(game_window_label(&Url::parse("http://localhost:54321/").unwrap()), "play-local-54321");
+    }
+
+    #[test]
+    fn windows_badge_dot_is_compact_antialiased_and_clear_at_edges() {
+        let (rgba, size) = render_windows_badge_dot();
+        assert_eq!(size, 32);
+        assert_eq!(rgba.len(), 32 * 32 * 4);
+        let pixel = |x: usize, y: usize| -> [u8; 4] {
+            let i = (y * 32 + x) * 4;
+            [rgba[i], rgba[i + 1], rgba[i + 2], rgba[i + 3]]
+        };
+        // Center of the dot is opaque OhMyGame blue; rim is opaque white; corners stay transparent.
+        assert_eq!(pixel(18, 18), [0x25, 0x63, 0xeb, 0xff]);
+        assert_eq!(pixel(18, 10), [0xff, 0xff, 0xff, 0xff]);
+        for (x, y) in [(0, 0), (31, 0), (0, 31), (31, 31), (4, 4)] {
+            assert_eq!(pixel(x, y)[3], 0, "expected transparent pixel at ({x}, {y})");
+        }
+        // Anti-aliased outer edge has partial-alpha pixels rather than hard binary staircases.
+        assert!(rgba.chunks_exact(4).any(|px| px[3] > 0 && px[3] < 255));
     }
 
     #[cfg(not(windows))]

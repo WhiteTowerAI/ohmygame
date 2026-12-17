@@ -24,9 +24,11 @@
     "allow-set-app-icon",
     "allow-set-zoom",
     "allow-focus-window",
+    "allow-notify-run",
     "allow-set-badge",
     "allow-request-attention",
     "allow-read-clipboard-files",
-    "allow-relaunch-desktop"
+    "allow-relaunch-desktop",
+    "allow-install-cli"
   ]
 }

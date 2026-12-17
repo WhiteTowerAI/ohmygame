@@ -711,6 +711,12 @@ textarea.prompt-editor {
   box-shadow: inset 0 0.5px 0 var(--color-border);
 }
 
+@media (max-resolution: 1.5dppx) {
+  .desktop-windows .sidebar-order > * + * {
+    box-shadow: inset 0 1px 0 var(--color-border);
+  }
+}
+
 .sidebar-order-row[data-draggable="true"] {
   cursor: grab;
 }
@@ -720,7 +726,7 @@ textarea.prompt-editor {
 }
 
 .sidebar-order-row:focus-visible {
-  outline: 2px solid var(--color-focus);
+  outline: var(--focus-ring);
   outline-offset: -2px;
 }
 
@@ -1246,27 +1252,6 @@ textarea.prompt-editor {
 .plugin-add-source-row > :first-child {
   flex: 1;
   min-width: 0;
-}
-
-.plugin-add-dev {
-  display: flex;
-  align-items: flex-start;
-  gap: var(--space-3);
-  padding: var(--space-3);
-  border: 1px solid var(--color-border);
-  border-radius: var(--radius-md);
-}
-
-.plugin-add-dev-text {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  font-size: var(--text-sm);
-}
-
-.plugin-add-dev-text small {
-  color: var(--color-text-secondary);
-  font-size: var(--text-xs);
 }
 
 .plugin-logs-footer {
@@ -1972,7 +1957,7 @@ a.settings-nav-item {
 
 /* The project's name in its page's top bar opens the project's menu. */
 button.project-name:focus-visible {
-  outline: 2px solid var(--color-focus);
+  outline: var(--focus-ring);
   outline-offset: -2px;
 }
 
@@ -2684,9 +2669,29 @@ a.project-row-open {
   font-size: var(--text-xs);
 }
 
+/* Canonical Skill slug beside a localized display title on the Installed detail pane. */
+.skill-slug {
+  color: var(--color-text-tertiary);
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+  font-weight: var(--weight-regular);
+}
+
 /* The publish dialog's text, at the dialog's size: OhMyGame's page sets it on the body. */
 .skill-publish {
   font-size: var(--text-md);
+}
+
+.skill-publish .skills-chips {
+  gap: 6px;
+}
+
+.skill-publish .skills-chip {
+  border: 1px solid var(--color-border);
+}
+
+.skill-publish .skills-chip[aria-pressed="true"] {
+  border-color: transparent;
 }
 
 /* Going back to a message (chat_edit): what the edit puts back, and files edited since that stop it. */
@@ -3271,7 +3276,7 @@ a.project-row-open {
   transition: background var(--duration-fast) var(--ease-out), border-color var(--duration-fast) var(--ease-out);
 }
 .design-doc-switcher:hover { background: var(--color-hover); border-color: var(--color-border-strong); }
-.design-doc-switcher:focus-visible { outline: 2px solid var(--color-focus); outline-offset: 1px; }
+.design-doc-switcher:focus-visible { outline: var(--focus-ring); outline-offset: 1px; }
 .design-doc-switcher > svg { flex: none; }
 .design-doc-switcher-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .design-doc-switcher-star { flex: none; color: var(--color-accent); }
@@ -3342,7 +3347,7 @@ a.project-row-open {
 .design-doc-outline-item.is-h3 { padding-left: 20px; font-size: var(--text-xs); }
 .design-doc-outline-item:hover,
 .design-doc-outline-item.is-current { background: var(--color-hover); color: var(--color-text); }
-.design-doc-outline-item:focus-visible { outline: 2px solid var(--color-focus); outline-offset: -2px; }
+.design-doc-outline-item:focus-visible { outline: var(--focus-ring); outline-offset: -2px; }
 .design-doc-page { position: relative; flex: 1; min-width: 0; padding: var(--space-6) var(--space-6) 32px; overflow: auto; }
 .design-doc-page[hidden] { display: none; }
 .design-doc-source {
@@ -3471,14 +3476,14 @@ a.project-row-open {
 }
 
 /* The game takes the keyboard: reaching it by Tab shows where focus went. */
-.preview-frame:focus {
-  outline: 2px solid var(--color-focus);
+.preview-frame:focus-visible {
+  outline: var(--focus-ring);
   outline-offset: -2px;
 }
 
 /* A theme reached by Tab is ringed as other controls are, not only outlined as on hover. */
-.theme-tile:focus-visible .theme-preview,
-.theme-tile:focus-visible .theme-preview-split {
+:where(:root[data-focus-modality="keyboard"]) .theme-tile:focus-visible .theme-preview,
+:where(:root[data-focus-modality="keyboard"]) .theme-tile:focus-visible .theme-preview-split {
   box-shadow: 0 0 0 2px var(--color-focus);
 }
 
@@ -3512,7 +3517,7 @@ a.project-row-open {
 }
 
 .app-icon-option:focus-visible {
-  outline: 2px solid var(--color-focus);
+  outline: var(--focus-ring);
   outline-offset: 2px;
 }
 
@@ -3535,27 +3540,29 @@ a:not(:where(.markdown-content, .assistant-message, .user-message, .skill-markdo
   user-select: text;
 }
 
-/* The desktop shell's WebKit can't hide a scrollbar by colour (scrollbar-color), and a `scrollbar-width` makes it
-   ignore the ::-webkit-scrollbar rules, so its bars stayed wide and always shown. There the copied ::-webkit-scrollbar
-   rules draw them, as thin as OhMyGame's, and a scroll-on-hover area shows its thumb only under the pointer.
-   :where() keeps this under the rules that hide a bar (scrollbar-width: none); the copied rules that ask for a thin
-   bar by class are named, or WebKit draws its own bar, track and all, beside the chat. */
-:where(.desktop-macos) *,
-.desktop-macos :is(.plugins-rail, .installed-plugin-inventory, .installed-plugin-document, .discover-dialog-body, .plugin-logs-list, .agent-body, .conversation-list, .tool-group-items, .composer-context-menu-list) {
+/* Both macOS WebKit and Windows WebView2 (Chromium 121+) ignore ::-webkit-scrollbar
+   whenever standard `scrollbar-width` or `scrollbar-color` is non-auto, falling back
+   to wide/system scrollbars (and on Windows, a wider 11px classic gutter). Resetting
+   both to `auto` lets the thin 8px pill ::-webkit-scrollbar rules render uniformly
+   across desktop shells, while :where() keeps `scrollbar-width: none` overrides intact. */
+:where(.desktop-macos, .desktop-windows),
+:where(.desktop-macos, .desktop-windows) *,
+:is(.desktop-macos, .desktop-windows) :is(.scroll-on-hover, .scroll-on-hover:hover, .agent-pane:hover > .agent-body.scroll-on-hover, .plugins-rail, .installed-plugin-inventory, .installed-plugin-document, .discover-dialog-body, .plugin-logs-list, .agent-body, .conversation-list, .tool-group-items, .composer-context-menu-list) {
   scrollbar-width: auto;
+  scrollbar-color: auto;
 }
-.desktop-macos .scroll-on-hover::-webkit-scrollbar-thumb {
+:is(.desktop-macos, .desktop-windows) .scroll-on-hover::-webkit-scrollbar-thumb {
   background-color: transparent;
 }
-.desktop-macos .scroll-on-hover:hover::-webkit-scrollbar-thumb,
-.desktop-macos .agent-pane:hover > .agent-body.scroll-on-hover::-webkit-scrollbar-thumb {
+:is(.desktop-macos, .desktop-windows) .scroll-on-hover:hover::-webkit-scrollbar-thumb,
+:is(.desktop-macos, .desktop-windows) .agent-pane:hover > .agent-body.scroll-on-hover::-webkit-scrollbar-thumb {
   background-color: var(--scrollbar-thumb);
 }
-.desktop-macos .scroll-on-hover::-webkit-scrollbar-thumb:hover {
+:is(.desktop-macos, .desktop-windows) .scroll-on-hover::-webkit-scrollbar-thumb:hover {
   background-color: var(--scrollbar-thumb-hover);
 }
 @media (max-width: 1000px) {
-  .desktop-macos .plugins-rail {
+  :is(.desktop-macos, .desktop-windows) .plugins-rail {
     scrollbar-width: none;
   }
 }
@@ -3569,7 +3576,7 @@ a:not(:where(.markdown-content, .assistant-message, .user-message, .skill-markdo
 
 /* The sidebar's edge, reached with Tab, shows it has focus as every control does (OhMyGame's line only darkens). */
 .sidebar-resizer:focus-visible {
-  outline: 2px solid var(--color-focus);
+  outline: var(--focus-ring);
   outline-offset: -2px;
 }
 
@@ -3688,24 +3695,24 @@ a:not(:where(.markdown-content, .assistant-message, .user-message, .skill-markdo
 }
 
 .sidebar-update:hover,
-.sidebar-update:focus-visible {
+:where(:root[data-focus-modality="keyboard"]) .sidebar-update:focus-visible {
   width: 72px;
   gap: 4px;
   background: color-mix(in srgb, var(--color-accent) 85%, black);
 }
 
 .sidebar-update.is-warning:hover,
-.sidebar-update.is-warning:focus-visible {
+:where(:root[data-focus-modality="keyboard"]) .sidebar-update.is-warning:focus-visible {
   background: color-mix(in srgb, var(--color-warning) 85%, white);
 }
 
 .sidebar-update:focus-visible {
-  outline: 2px solid var(--color-focus);
+  outline: var(--focus-ring);
   outline-offset: 2px;
 }
 
 .sidebar-update:hover span,
-.sidebar-update:focus-visible span {
+:where(:root[data-focus-modality="keyboard"]) .sidebar-update:focus-visible span {
   max-width: 48px;
   opacity: 1;
 }
@@ -3934,7 +3941,7 @@ a:not(:where(.markdown-content, .assistant-message, .user-message, .skill-markdo
   transition-duration: 60ms;
 }
 .agent-pane > .chat-latest:focus-visible {
-  outline: 2px solid var(--color-focus);
+  outline: var(--focus-ring);
   outline-offset: 2px;
 }
 @keyframes chat-latest-in {
@@ -4172,7 +4179,7 @@ a:not(:where(.markdown-content, .assistant-message, .user-message, .skill-markdo
   color: var(--color-danger);
 }
 .canvas-edge-delete:focus-visible {
-  outline: 2px solid var(--color-focus);
+  outline: var(--focus-ring);
   outline-offset: 2px;
 }
 
@@ -4490,14 +4497,18 @@ a:not(:where(.markdown-content, .assistant-message, .user-message, .skill-markdo
   cursor: pointer;
 }
 
+.usage-color-swatch:focus-visible {
+  outline: var(--focus-ring);
+  outline-offset: 2px;
+}
+
 .usage-color-swatch.is-selected {
   outline: 2px solid var(--color-text);
   outline-offset: 2px;
 }
 
-.usage-color-swatch:focus-visible {
-  outline: 2px solid var(--color-focus);
-  outline-offset: 2px;
+:where(:root[data-focus-modality="keyboard"]) .usage-color-swatch.is-selected:focus-visible {
+  outline-color: var(--color-focus);
 }
 
 .usage-share-controls {
@@ -4832,7 +4843,7 @@ a:not(:where(.markdown-content, .assistant-message, .user-message, .skill-markdo
 }
 
 .project-select-mark:focus-visible {
-  outline: 2px solid var(--color-focus);
+  outline: var(--focus-ring);
   outline-offset: 2px;
 }
 
@@ -5353,8 +5364,12 @@ a:not(:where(.markdown-content, .assistant-message, .user-message, .skill-markdo
   z-index: 3;
 }
 
+/* On Windows the window's own Close button occupies the top-right corner; place the
+   replay close control at the top-left of the title bar strip to avoid stacked × buttons. */
 .desktop-windows .onboarding-close {
-  top: calc(32px + var(--space-3));
+  top: calc((var(--window-titlebar-height) - 26px) / 2);
+  right: auto;
+  left: var(--space-3);
 }
 
 .onboarding-content {
@@ -5750,7 +5765,7 @@ a:not(:where(.markdown-content, .assistant-message, .user-message, .skill-markdo
   outline: 0;
 }
 
-.onboarding-pup-trigger:focus-visible {
+:where(:root[data-focus-modality="keyboard"]) .onboarding-pup-trigger:focus-visible {
   border-radius: var(--radius-sm);
   box-shadow: 0 0 0 2px var(--color-focus);
 }
@@ -6147,7 +6162,7 @@ a:not(:where(.markdown-content, .assistant-message, .user-message, .skill-markdo
 }
 
 .rail-popover-chat:focus-visible {
-  outline: 2px solid var(--color-focus);
+  outline: var(--focus-ring);
   outline-offset: -2px;
 }
 
@@ -6207,11 +6222,15 @@ a:not(:where(.markdown-content, .assistant-message, .user-message, .skill-markdo
   cursor: pointer;
 }
 
-.dock-picker-star:hover,
 .dock-picker-star:focus-visible,
-.project-plugin-star:hover,
 .project-plugin-star:focus-visible {
   outline: none;
+}
+
+.dock-picker-star:hover,
+:where(:root[data-focus-modality="keyboard"]) .dock-picker-star:focus-visible,
+.project-plugin-star:hover,
+:where(:root[data-focus-modality="keyboard"]) .project-plugin-star:focus-visible {
   background: var(--color-hover);
   color: var(--color-text);
 }
@@ -6455,4 +6474,25 @@ a:not(:where(.markdown-content, .assistant-message, .user-message, .skill-markdo
   position: relative;
   top: auto;
   right: auto;
+}
+
+/* Settings › External agents: single-card one-sentence prompt with clean sans-serif wrapping. */
+.mcp-prompt .ui-code-block {
+  background: var(--color-surface-raised);
+  box-shadow: var(--shadow-edge);
+}
+
+[data-appearance="light"] .mcp-prompt .ui-code-block {
+  background: var(--color-stage);
+}
+
+.mcp-prompt .ui-code-block :is(pre, code) {
+  font-family: var(--font-sans);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.mcp-prompt .ui-code-block-copy {
+  top: 10px;
+  right: 10px;
 }

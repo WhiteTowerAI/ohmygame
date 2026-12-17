@@ -296,10 +296,6 @@ function ExamplePlayer({
   const [attempt, setAttempt] = useState(0);
 
   useEffect(() => {
-    closeButton.current?.focus();
-  }, []);
-
-  useEffect(() => {
     let live = true;
     setUrl(undefined);
     setLoadError(undefined);

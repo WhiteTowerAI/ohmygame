@@ -19,6 +19,20 @@ A Skill is a standard [Agent Skills](https://agentskills.io) folder: a `SKILL.md
 
 Agents carry every active Skill's `name` and `description` on every turn, while reading the full `SKILL.md` body only when needed (see [decisions](decisions.md), "Skill descriptions cost tokens on every step"). Keep `description` to one or two sentences under 300 characters, put detailed procedures in the `SKILL.md` body and companion files, and install game-specific Skills into that project rather than globally.
 
+## Optional UI localization and categories
+
+`name` (slug) and `description` stay canonical for agents. To show localized titles and summaries in the UI or tag categories for Discover—while staying compliant with the [Agent Skills](https://agentskills.io) flat `metadata` map—add optional string keys under `metadata:` in `SKILL.md`:
+
+```yaml
+metadata:
+  ohmygame-title: Hit Feel
+  ohmygame-title-zh-CN: 打击感
+  ohmygame-description-zh-CN: 通过震屏、顿帧与闪白强化命中反馈。
+  ohmygame-categories: feel art-style
+```
+
+The marketplace index (`skill_market`) also accepts optional `displayName` and `summary` locale maps on Skills and collections, falling back to canonical `name`/`title` and `description` when absent. Search in Discover and Installed matches localized text, category names, and raw slugs alike.
+
 ## How agents receive Skills
 
 OhMyGame stages active Skills when starting an agent process for a chat and removes the staged copy when the process closes:
@@ -42,7 +56,7 @@ OhMyGame stages active Skills when starting an agent process for a chat and remo
 - `omg skill market [--refresh]`: lists Skills and collections from the marketplace and marks installed ones, falling back to the cached index with a notice when offline.
 - `omg skill show <name> [--scope …] [--plugin …] [--file <path>]`: reads the active Skill's `SKILL.md` (or another text or image file inside it) along with its file listing.
 - `omg skill move <name> --to global|project [--replace]`: moves a Skill between the current project and all projects, preserving its recorded install source.
-- `omg skill publish <name>… [--project] [--repository <repo> --title <title> [--description …] [--cover <image>]]`: publishes to the marketplace; see [Publishing](#publishing) below.
+- `omg skill publish <name>… [--project] [--cover <image>] [--categories a,b] [--repository <repo> --title <title> [--description …]]`: publishes to the marketplace; see [Publishing](#publishing) below.
 - `omg github login [--background]`, `omg github status`, `omg github logout`: manages the GitHub account used for publishing.
 
 ## Saving from a chat
@@ -74,8 +88,9 @@ OhMyGame reads the Skills marketplace (`skills.ohmygame.ai`, configured via `ski
 Matching the legacy app's **Publish to Discover**: Skills you authored (created locally or installed from a local folder or ZIP—not installed from the marketplace or GitHub) publish to a public repository under your own GitHub account and appear in Discover within 30 minutes.
 
 - **Sign-in**: `omg github login` uses GitHub's device flow (sharing the legacy Plugin Publisher OAuth App and requesting only `public_repo`): enter the displayed code on GitHub. The token and login are stored in the engine's secret store (system keychain or owner-only file) and never appear in output. If GitHub rejects the token later, the engine signs out automatically.
-- **Single Skill**: publishes to `<login>/<name>` with files at the repository root and marketplace id `<lowercase-login>/<name>`.
-- **Collection (multiple Skills)**: publishes to a user-named repository (`--repository`), placing each Skill under `skills/<name>/`, generating a root `README.md` (title, summary, and one line per Skill), and optionally attaching a cover image (PNG, JPEG, or WebP up to 5 MB).
+- **Single Skill**: publishes to `<login>/<name>` with files at the repository root and marketplace id `<lowercase-login>/<name>`, optionally attaching a root cover image (`--cover`, PNG/JPEG/WebP up to 5 MB).
+- **Collection (multiple Skills)**: publishes to a user-named repository (`--repository`), placing each Skill under `skills/<name>/`, generating a root `README.md` (title, summary, and one line per Skill), and optionally attaching a root cover image (`--cover`).
+- **Categories (`--categories`)**: optionally sets `metadata.ohmygame-categories` in the published `SKILL.md` copy without mutating local files on disk (in the web UI, selectable from the marketplace's category list, up to 3).
 - Adds the `ohmygame-skill` repository topic and creates a Release tagged by content hash: re-publishing unchanged content is a no-op; removed Skill files are deleted from the repository while unrelated files added by the author (such as `LICENSE` or GitHub workflows) are left intact.
 - Validates marketplace rules before pushing: `SKILL.md`'s `name` must match its folder name, `description` is required (up to 1,024 characters), each Skill is at most 20 MB and 5,000 files, and any relative links pointing into a sibling Skill require publishing that sibling in the same collection. An existing repository with the same name that does not belong to this Skill is left untouched.
 - Publishing is a `public` action: without `--yes` it previews what will be published and where; when invoked by an agent inside a chat, the chat prompts for confirmation first.

@@ -12,16 +12,100 @@ import { MANIFEST } from "./manifest.ts";
 const MAX_DOWNLOAD = 50 * 1024 * 1024;
 const MAX_UNPACKED = 250 * 1024 * 1024;
 const MAX_ARCHIVE_ENTRIES = 10_000;
+const GITHUB_SHORT = /^([A-Za-z0-9-]+)\/([A-Za-z0-9._-]+)(?:@(.+))?$/;
+const SEMVER_TAG = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/;
 
-/** Downloads a GitHub release: its first .tar.gz asset if it has one, else the source tarball. */
-export async function download(owner: string, repo: string, tag: string | undefined, dir: string): Promise<string> {
+export interface GitHubRef {
+  owner: string;
+  repo: string;
+  tag?: string;
+}
+
+/**
+ * Parses `owner/repo[@tag]`, `github:owner/repo[@tag]`, or `https://github.com/owner/repo[.git][/releases/tag/<tag>]`.
+ */
+export function parseGitHubSource(raw: string): GitHubRef | undefined {
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.startsWith("market:")) return undefined;
+  const fromUrl = /^https?:\/\/(?:www\.)?github\.com\/([^/?#]+)\/([^/?#]+)(?:\/([^?#]*))?/i.exec(trimmed);
+  if (fromUrl) {
+    const owner = fromUrl[1]!;
+    const repo = fromUrl[2]!.replace(/\.git$/i, "");
+    const tail = (fromUrl[3] ?? "").replace(/\/+$/, "");
+    let tag: string | undefined;
+    if (tail) {
+      const tagMatch = /^releases\/tag\/([^/]+)$/i.exec(tail);
+      if (tagMatch) {
+        try {
+          tag = decodeURIComponent(tagMatch[1]!);
+        } catch {
+          return undefined;
+        }
+      } else if (!/^releases(?:\/latest)?$/i.test(tail)) {
+        return undefined;
+      }
+    }
+    if (!/^[A-Za-z0-9-]+$/.test(owner) || !/^(?!\.\.?$)[A-Za-z0-9._-]+$/.test(repo)) return undefined;
+    return { owner, repo, ...(tag ? { tag } : {}) };
+  }
+  const match = GITHUB_SHORT.exec(trimmed.replace(/^github:/i, ""));
+  if (!match) return undefined;
+  const owner = match[1]!;
+  const repo = match[2]!.replace(/\.git$/i, "");
+  const tag = match[3]?.trim() || undefined;
+  if (!/^(?!\.\.?$)[A-Za-z0-9._-]+$/.test(repo)) return undefined;
+  return { owner, repo, ...(tag ? { tag } : {}) };
+}
+
+/** Extracts a semver string from a GitHub release tag such as `v0.2.0` or `0.2.0`; undefined for non-semver tags. */
+export function parseReleaseVersion(tag: string | undefined): string | undefined {
+  const clean = tag?.trim().replace(/^v(?=\d)/i, "");
+  return clean && SEMVER_TAG.test(clean) ? clean : undefined;
+}
+
+export type ReleaseMeta =
+  | { status: 304 }
+  | { status: 200; etag?: string; tag?: string; version?: string; url?: string };
+
+/** Reads a GitHub release's metadata with optional ETag conditional request and optional OAuth token. */
+export async function fetchReleaseMeta(
+  owner: string,
+  repo: string,
+  options?: { tag?: string; etag?: string; token?: string },
+): Promise<ReleaseMeta> {
   const api = process.env.OMG_GITHUB_API || "https://api.github.com";
-  const release = await netFetch(`${api}/repos/${owner}/${repo}/releases/${tag ? `tags/${encodeURIComponent(tag)}` : "latest"}`, { headers: { accept: "application/vnd.github+json" }, signal: AbortSignal.timeout(30_000) });
-  if (release.status === 404) throw new EngineError("not_found", `${owner}/${repo} has no release${tag ? ` ${tag}` : ""} on GitHub`);
+  const endpoint = `${api}/repos/${owner}/${repo}/releases/${options?.tag ? `tags/${encodeURIComponent(options.tag)}` : "latest"}`;
+  const request = (withToken: boolean) =>
+    netFetch(endpoint, {
+      headers: {
+        accept: "application/vnd.github+json",
+        ...(options?.etag ? { "if-none-match": options.etag } : {}),
+        ...(withToken && options?.token ? { authorization: `Bearer ${options.token}` } : {}),
+      },
+      signal: AbortSignal.timeout(30_000),
+    });
+  let release = await request(Boolean(options?.token));
+  // A revoked publish token must not block reading public releases.
+  if (release.status === 401 && options?.token) release = await request(false);
+  if (release.status === 304) return { status: 304 };
+  if (release.status === 404) throw new EngineError("not_found", `${owner}/${repo} has no release${options?.tag ? ` ${options.tag}` : ""} on GitHub`);
   if (!release.ok) throw new EngineError("unavailable", `GitHub answered ${release.status} for ${owner}/${repo}`, { retryable: true });
-  const body = (await release.json()) as { tarball_url?: string; assets?: { name: string; browser_download_url: string }[] };
+  const body = (await release.json()) as { tag_name?: string; tarball_url?: string; assets?: { name: string; browser_download_url: string }[] };
   const asset = body.assets?.find((item) => /\.(tar\.gz|tgz)$/.test(item.name));
   const url = asset?.browser_download_url ?? body.tarball_url;
+  const tag = typeof body.tag_name === "string" ? body.tag_name : undefined;
+  const version = parseReleaseVersion(tag);
+  const etag = release.headers.get("etag") ?? undefined;
+  return { status: 200, ...(etag ? { etag } : {}), ...(tag ? { tag } : {}), ...(version ? { version } : {}), ...(url ? { url } : {}) };
+}
+
+/** Downloads a GitHub release: its first .tar.gz asset if it has one, else the source tarball. */
+export async function download(owner: string, repo: string, tag: string | undefined, dir: string, options?: { token?: string; url?: string }): Promise<string> {
+  let url = options?.url;
+  if (!url) {
+    const meta = await fetchReleaseMeta(owner, repo, { ...(tag ? { tag } : {}), ...(options?.token ? { token: options.token } : {}) });
+    if (meta.status === 200) url = meta.url;
+  }
   if (!url) throw new EngineError("not_found", `${owner}/${repo}'s release has nothing to download`);
   const response = await netFetch(url, { signal: AbortSignal.timeout(120_000) });
   if (!response.ok) throw new EngineError("unavailable", `Downloading ${url} failed: ${response.status}`, { retryable: true });

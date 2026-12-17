@@ -69,6 +69,7 @@ export interface Project {
   title?: string;
   root: string;
   missing: boolean;
+  addedAt: string;
   lastUsedAt: string;
   cover?: string;
   /** Its own icon (`omg project icon`): the sidebar shows it before the cover. */

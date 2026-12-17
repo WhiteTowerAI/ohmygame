@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { createServer, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
 import os from "node:os";
@@ -22,6 +22,7 @@ import { editedSince } from "../packages/engine/src/core/watch.ts";
 import { unzip } from "../packages/engine/src/core/zip.ts";
 import { findProgram, versionedSubdirs } from "../packages/engine/src/chat/driver.ts";
 import { Config } from "../packages/engine/src/core/config.ts";
+import { cliStatus, isTransientMacApp } from "../packages/engine/src/mcp/clients.ts";
 import { McpOAuth, probeMcpServer } from "../packages/engine/src/mcp/probe.ts";
 import { WebSearch } from "../packages/engine/src/search/module.ts";
 import { fakeProxy } from "./fakes.ts";
@@ -1201,5 +1202,66 @@ rl.on("line", (line) => {
     expect(goneResult.data).toEqual({ root: goneRoot, trashed: false });
     expect(goneResult.text).toContain("already gone");
     expect(trashed).toEqual([trashRoot]);
+  });
+
+  test("cliStatus detects PATH presence, shadowing, and macOS transient mounts", async () => {
+    const temp = realpathSync(mkdtempSync(path.join(os.tmpdir(), "omg-cli-status-")));
+    try {
+      const ext = process.platform === "win32" ? ".cmd" : "";
+      const ownDir = path.join(temp, "own");
+      const otherDir = path.join(temp, "other");
+      const emptyDir = path.join(temp, "empty");
+      mkdirSync(ownDir, { recursive: true });
+      mkdirSync(otherDir, { recursive: true });
+      mkdirSync(emptyDir, { recursive: true });
+      const ownCli = path.join(ownDir, `omg${ext}`);
+      const otherCli = path.join(otherDir, `omg${ext}`);
+      writeFileSync(ownCli, process.platform === "win32" ? "@echo off\r\n" : "#!/bin/sh\n", { mode: 0o755 });
+      writeFileSync(otherCli, process.platform === "win32" ? "@echo off\r\n" : "#!/bin/sh\n", { mode: 0o755 });
+
+      const missing = await cliStatus({ env: { OMG_CLI: ownCli, PATH: emptyDir } });
+      expect(missing).toEqual({ command: ownCli, onPath: false });
+
+      const ready = await cliStatus({ env: { OMG_CLI: ownCli, PATH: ownDir } });
+      expect(ready).toEqual({ command: ownCli, onPath: true, found: ownCli });
+
+      const shadowed = await cliStatus({ env: { OMG_CLI: ownCli, PATH: `${otherDir}${path.delimiter}${ownDir}` } });
+      expect(shadowed).toEqual({ command: ownCli, onPath: false, found: otherCli, shadowed: true });
+
+      if (process.platform !== "win32") {
+        const volumes = path.join(temp, "Volumes");
+        const dmg = path.join(volumes, "OhMyGame");
+        const dmgCli = path.join(dmg, "OhMyGame.app/Contents/MacOS/omg");
+        mkdirSync(path.dirname(dmgCli), { recursive: true });
+        writeFileSync(dmgCli, "#!/bin/sh\n", { mode: 0o755 });
+        symlinkSync("/Applications", path.join(dmg, "Applications"));
+
+        const ssdCli = path.join(volumes, "MySSD/OhMyGame.app/Contents/MacOS/omg");
+        mkdirSync(path.dirname(ssdCli), { recursive: true });
+        writeFileSync(ssdCli, "#!/bin/sh\n", { mode: 0o755 });
+
+        const linkedDir = path.join(temp, "usr-local-bin");
+        mkdirSync(linkedDir, { recursive: true });
+        symlinkSync(ssdCli, path.join(linkedDir, "omg"));
+
+        expect(isTransientMacApp(dmgCli, volumes)).toBe(true);
+        expect(isTransientMacApp(ssdCli, volumes)).toBe(false);
+        expect(isTransientMacApp("/private/var/folders/x/AppTranslocation/id/d/OhMyGame.app/Contents/MacOS/omg", volumes)).toBe(true);
+
+        const macTransient = await cliStatus({ env: { OMG_CLI: dmgCli, PATH: emptyDir }, platform: "darwin", volumesRoot: volumes });
+        expect(macTransient).toEqual({ command: dmgCli, onPath: false, macApp: true, transient: true });
+
+        const macLinked = await cliStatus({ env: { OMG_CLI: ssdCli, PATH: linkedDir }, platform: "darwin", volumesRoot: volumes });
+        expect(macLinked).toEqual({ command: ssdCli, onPath: true, found: path.join(linkedDir, "omg"), macApp: true });
+
+        const movedCli = path.join(temp, "Applications/OhMyGame.app/Contents/MacOS/omg");
+        mkdirSync(path.dirname(movedCli), { recursive: true });
+        writeFileSync(movedCli, "#!/bin/sh\n", { mode: 0o755 });
+        const macStale = await cliStatus({ env: { OMG_CLI: movedCli, PATH: linkedDir }, platform: "darwin", volumesRoot: volumes });
+        expect(macStale).toEqual({ command: movedCli, onPath: false, found: path.join(linkedDir, "omg"), shadowed: true, stale: true, macApp: true });
+      }
+    } finally {
+      rmSync(temp, { recursive: true, force: true });
+    }
   });
 });
