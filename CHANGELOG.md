@@ -14,8 +14,10 @@ Older versions are documented in
   ([#1427](https://github.com/WhiteTowerAI/ohmygame/pull/1427) by @dogxii, [#1711](https://github.com/WhiteTowerAI/ohmygame/pull/1711) by @dogxii)
 - Coming from beta.5: its last update, beta.5.15, installs this version and brings your projects, canvas, chats, shared games, keys, providers, MCP servers, Skills and settings over.
   ([#1472](https://github.com/WhiteTowerAI/ohmygame/pull/1472) by @dogxii)
-- New projects go to Games in your home folder unless Settings › General names another folder.
-  ([#1837](https://github.com/WhiteTowerAI/ohmygame/pull/1837) by @dogxii)
+- New projects go to Games in your home folder unless Settings › General names another folder; a folder set in beta.5 comes along.
+  ([#1837](https://github.com/WhiteTowerAI/ohmygame/pull/1837) by @dogxii, [#1844](https://github.com/WhiteTowerAI/ohmygame/pull/1844) by @dogxii)
+- People coming from beta.5 get a letter from the team once.
+  ([#1847](https://github.com/WhiteTowerAI/ohmygame/pull/1847) by @dogxii)
 
 ### Added
 
@@ -62,6 +64,10 @@ Older versions are documented in
   ([#1812](https://github.com/WhiteTowerAI/ohmygame/pull/1812) by @dogxii)
 - On macOS, tools an agent starts no longer show a node icon in the Dock.
   ([#1834](https://github.com/WhiteTowerAI/ohmygame/pull/1834) by @dogxii)
+- Chats brought over from beta.5 show commands, reads and edits with their own icons.
+  ([#1849](https://github.com/WhiteTowerAI/ohmygame/pull/1849) by @dogxii)
+- On Windows, ZIPs made with Explorer keep their Chinese, Japanese or Korean file names, ZIPs made with PowerShell import, and a file open in another program says so when it can't be saved, renamed or deleted.
+  ([#1848](https://github.com/WhiteTowerAI/ohmygame/pull/1848) by @dogxii, [#1850](https://github.com/WhiteTowerAI/ohmygame/pull/1850) by @dogxii)
 - The model picker shows OpenCode's provider beside the model name.
   ([#1828](https://github.com/WhiteTowerAI/ohmygame/pull/1828) by @dogxii)
 - Home offers TapTap Maker again, and the Godot starter says it needs Godot 4.3 or later.
