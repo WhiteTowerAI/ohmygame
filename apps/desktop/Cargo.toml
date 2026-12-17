@@ -1,6 +1,6 @@
 [package]
 name = "ohmygame-desktop"
-version = "0.0.0-beta.6"
+version = "0.0.0-beta.6.1"
 edition = "2021"
 description = "OhMyGame's desktop shell: the engine's web UI in a window"
 publish = false
