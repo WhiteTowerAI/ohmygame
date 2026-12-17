@@ -191,28 +191,36 @@ export function watchRuns(): () => void {
     if (kind !== "question") unread.set(chat, { where, project });
     sync();
     const canWebNotify = notificationsAvailable() && (Notification.permission === "granted" || (inShell() && Notification.permission === "default"));
-    const notify = runNotifications() && canWebNotify;
+    const notify = runNotifications() && (inShell() || canWebNotify);
     const attention = inShell() && runNotifications();
     if ((!notify && !attention && !runSound()) || !claim(event.id)) return;
     if (runSound()) chime();
     if (attention) void shellInvoke("request_attention").catch(() => {});
     if (!notify) return;
-    const showNote = () => {
-      void ensureProjects()
-        .catch(() => {})
-        .finally(() => {
-          const body = t(`runAlerts.${kind}`);
-          const note = new Notification(projectLabelForRoot(project), { body, tag: chat });
+    void ensureProjects()
+      .catch(() => {})
+      .then(async () => {
+        const title = projectLabelForRoot(project);
+        const body = t(`runAlerts.${kind}`);
+        if (inShell()) {
+          // On Windows desktop, send a native WinRT Toast attributed to OhMyGame instead of localhost:<port>.
+          const handled = (await shellInvoke("notify_run", { title, body, route: where, tag: chat }).catch(() => false)) === true;
+          if (handled) return;
+        }
+        if (!canWebNotify) return;
+        const showWeb = () => {
+          const note = new Notification(title, { body, tag: chat });
           note.onclick = () => {
             if (inShell()) void shellInvoke("focus_window").catch(() => {});
             window.focus();
             if (location.pathname !== where) navigate(where);
             note.close();
           };
-        });
-    };
-    if (Notification.permission === "granted") showNote();
-    else void ensureShellNotifications().then((perm) => perm === "granted" && showNote());
+        };
+        if (Notification.permission === "granted") showWeb();
+        else void ensureShellNotifications().then((perm) => perm === "granted" && showWeb());
+      })
+      .catch(() => {});
   });
 
   return () => {

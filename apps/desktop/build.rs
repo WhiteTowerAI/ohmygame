@@ -16,6 +16,7 @@ fn main() {
         "set_app_icon",
         "set_zoom",
         "focus_window",
+        "notify_run",
         "set_badge",
         "request_attention",
         "read_clipboard_files",
