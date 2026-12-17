@@ -1,4 +1,4 @@
-import { existsSync } from "node:fs";
+import { accessSync, constants, existsSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import type { ErrorBody, ErrorCode, InputIssue } from "@omg/protocol";
@@ -50,21 +50,34 @@ export function errorBody(cause: unknown): ErrorBody {
 const READS = new Set(["read", "scandir", "opendir", "stat", "lstat", "access", "readlink"]);
 
 /**
- * A file the engine couldn't write (or read) for want of permission or space, said in words: the path as the project
- * knows it, never the temporary file written beside it. Undefined for any other error.
+ * A file the engine couldn't write (or read) for want of permission or space, or because another program has it open,
+ * said in words: the path as the project knows it, never the temporary file written beside it. Undefined for any
+ * other error.
  */
 export function fileProblem(cause: unknown): string | undefined {
-  const error = cause as NodeJS.ErrnoException | undefined;
+  const error = cause as (NodeJS.ErrnoException & { dest?: string }) | undefined;
   if (!(error instanceof Error) || typeof error.path !== "string") return undefined;
+  const file = error.path.replace(/\.(?:[0-9a-f-]{8,}|\d+)\.tmp$|\.tmp$/i, "");
+  // Windows won't move, replace or delete a file another program opened without sharing it: EBUSY, or EPERM when
+  // replacing one that isn't read-only.
+  if (error.code === "EBUSY" || (process.platform === "win32" && error.code === "EPERM" && error.syscall === "rename" && writable(error.dest)))
+    return `${shown(error.code === "EPERM" ? error.dest! : file)} is open in another program. Close it there, then try again.`;
   const why =
     error.code === "EACCES" || error.code === "EPERM" ? "there's no permission. Check that the folder isn't read-only, then try again." :
     error.code === "EROFS" ? "the disk is read-only." :
     error.code === "ENOSPC" ? "the disk is full. Free some space, then try again." :
     undefined;
   if (!why) return undefined;
-  const file = error.path.replace(/\.(?:[0-9a-f-]{8,}|\d+)\.tmp$|\.tmp$/i, "");
   return `Can't ${READS.has(error.syscall ?? "") ? "read" : "write"} ${shown(file)}: ${why}`;
 }
+
+const writable = (file: string | undefined) => {
+  try {
+    return file !== undefined && existsSync(file) && (accessSync(file, constants.W_OK), true);
+  } catch {
+    return false;
+  }
+};
 
 /** A path inside a project relative to it; anything else from the home folder (~) on. */
 function shown(file: string): string {

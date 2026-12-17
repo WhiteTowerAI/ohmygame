@@ -2283,6 +2283,24 @@ describe("with the engine", () => {
     }
   }, 60_000);
 
+  test.runIf(process.platform === "win32")("a file another program holds open: writing, renaming and deleting it say so, and it's left as it was", async () => {
+    expect(omg("new", "locked-files").code).toBe(0);
+    const game = path.join(home, "locked-files");
+    const locked = path.join(game, "locked.txt");
+    writeFileSync(locked, "kept");
+    // Opened for reading, shared for reading only, as some editors do.
+    const holder = spawn("powershell", ["-NoProfile", "-Command", `$h = [IO.File]::Open('${locked}', 'Open', 'Read', 'Read'); 'ready'; Start-Sleep 60`]);
+    try {
+      await new Promise<void>((resolve) => holder.stdout.on("data", (data: Buffer) => data.toString().includes("ready") && resolve()));
+      const inUse = "locked.txt is open in another program. Close it there, then try again.";
+      for (const args of [["file", "write", "locked.txt", "--content", "edited"], ["file", "rename", "locked.txt", "renamed.txt"], ["file", "delete", "locked.txt"]])
+        expect(run({ home, cwd: game }, [...args, "--yes"])).toMatchObject({ code: 1, stderr: expect.stringContaining(inUse) });
+      expect(readFileSync(locked, "utf8")).toBe("kept");
+    } finally {
+      holder.kill();
+    }
+  });
+
   test.runIf(process.platform === "win32")("omg chat agents can run an npm-style wrapper with a stale PATH", () => {
     const there = path.join(home, "stale-path");
     mkdirSync(there);
