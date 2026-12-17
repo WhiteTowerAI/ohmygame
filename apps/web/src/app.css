@@ -6380,3 +6380,79 @@ a:not(:where(.markdown-content, .assistant-message, .user-message, .skill-markdo
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+
+/* The beta.6 letter (update-letter.tsx); goes with it at beta.8. */
+.update-letter .ui-dialog-body {
+  gap: var(--space-2);
+  color: var(--color-text-secondary);
+  font-size: var(--text-sm);
+  line-height: 1.6;
+}
+
+.update-letter .ui-dialog-body p,
+.update-letter .ui-dialog-body ul {
+  margin: 0;
+}
+
+.update-letter .ui-dialog-body ul {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  padding-left: 1.2em;
+}
+
+.update-letter .ui-dialog-body h3 {
+  margin: var(--space-2) 0 0;
+  color: var(--color-text);
+  font-size: var(--text-sm);
+  font-weight: 600;
+}
+
+.update-letter .ui-dialog-body .update-letter-closing {
+  margin-top: var(--space-2);
+}
+
+.update-letter .ui-dialog-body .update-letter-sign {
+  margin-top: var(--space-1);
+  color: var(--color-text);
+  text-align: right;
+}
+
+.update-letter .ui-dialog-body code {
+  font-family: var(--font-mono);
+  font-size: 0.92em;
+  color: var(--color-text);
+}
+
+.update-letter-contacts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-1) var(--space-4);
+}
+
+.update-letter-contacts a {
+  color: var(--color-accent);
+  text-decoration: none;
+}
+
+.update-letter-contacts a:hover {
+  text-decoration: underline;
+}
+
+/* The date in the bottom-left corner; the pup sits by the button. */
+.update-letter .ui-dialog-footer {
+  align-items: flex-end;
+}
+
+.update-letter-date {
+  margin-right: auto;
+  align-self: center;
+  color: var(--color-text-tertiary);
+  font-size: var(--text-xs);
+}
+
+.update-letter .onboarding-pup {
+  position: relative;
+  top: auto;
+  right: auto;
+}

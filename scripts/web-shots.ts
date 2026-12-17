@@ -47,8 +47,9 @@ const omg = (args: string[], cwd = work) => execFileSync(omgBinary, args, { cwd,
 
 try {
   // Seed first-run onboarding as completed so default "/" screenshots render Home; "/welcome" still renders Onboarding directly.
+  // The beta.6 letter shows only with OMG_SHOTS_LETTER=1 (it goes at beta.8, see apps/web/src/update-letter.tsx).
   mkdirSync(env.OMG_HOME, { recursive: true });
-  writeFileSync(path.join(env.OMG_HOME, "ui.json"), `${JSON.stringify({ version: 1, values: { "omg.choicesMoved": "1", "omg.onboarding": "done" } })}\n`);
+  writeFileSync(path.join(env.OMG_HOME, "ui.json"), `${JSON.stringify({ version: 1, values: { "omg.choicesMoved": "1", "omg.onboarding": "done", ...(process.env.OMG_SHOTS_LETTER === "1" ? {} : { "omg.letterSeen": "0.0.0-beta.6" }) } })}\n`);
   for (const name of process.env.OMG_SHOTS_EMPTY === "1" ? [] : ["meteor-run", "tiny-farm"]) {
     omg(["new", name]);
     omg(["play", "--step", "hold right 400", "--settle", "300"], path.join(work, name));

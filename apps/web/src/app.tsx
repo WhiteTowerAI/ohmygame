@@ -21,6 +21,7 @@ import { watchRuns } from "./run-alerts.ts";
 import { SignedOut } from "./pages/signed-out.tsx";
 import { Onboarding } from "./pages/onboarding.tsx";
 import { followChoices, keepChoice, keepChoicesHere, readChoice } from "./choices.ts";
+import { LETTER, LETTER_KEY, UpdateLetter } from "./update-letter.tsx";
 
 function usePath(): string {
   return useSyncExternalStore(
@@ -47,6 +48,8 @@ export function App() {
   const [paid, setPaid] = useState(new Set<string>());
   const [onboardingDone, setOnboardingDone] = useState(readOnboardingDone);
   const [choicesReady, setChoicesReady] = useState(() => !isLocal() || readOnboardingDone());
+  // The engine's choices are in: what this page read before may be another window's old copy.
+  const [choicesSettled, setChoicesSettled] = useState(false);
 
   const authPage = path === "/login" || path === "/pair";
   useEffect(() => {
@@ -137,6 +140,7 @@ export function App() {
     return followChoices(onNewEvents, () => {
       setOnboardingDone(readOnboardingDone());
       setChoicesReady(true);
+      setChoicesSettled(true);
     });
   }, [signedIn]);
 
@@ -157,6 +161,7 @@ export function App() {
   }, []);
 
   const finishOnboarding = () => {
+    keepChoice(LETTER_KEY, LETTER);
     keepChoice(ONBOARDING_KEY, "done");
     setOnboardingDone(true);
     if (path === "/welcome") navigate("/");
@@ -227,6 +232,7 @@ export function App() {
         <Home />
       )}
       <SignInHost />
+      <UpdateLetter ready={isLocal() && choicesSettled && onboardingDone} />
       <CommandMenuHost />
       <NewGameHost />
     </>
