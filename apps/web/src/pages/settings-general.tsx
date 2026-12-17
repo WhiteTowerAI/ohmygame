@@ -26,7 +26,7 @@ import {
 } from "../appearance.ts";
 import { LANGUAGE_NAMES, type LanguageChoice, languageChoice, setLanguage, t } from "../i18n.ts";
 import { Markdown } from "../markdown.tsx";
-import { Alert, Button, Collapsible, Input, SegmentedControl, Select, Switch, Tooltip } from "../ui/index.ts";
+import { Alert, Button, Collapsible, Input, SegmentedControl, Select, Skeleton, Switch, Tooltip } from "../ui/index.ts";
 import { IS_MAC, openTo, runNotifications, runSound, sendKey, setOpenTo, setRunNotifications, setRunSound, setSendKey } from "../preferences.ts";
 import { chime, ensureShellNotifications, notificationsAvailable } from "../run-alerts.ts";
 import { useChoiceValue } from "../choices.ts";
@@ -130,15 +130,19 @@ export function General() {
       <Group title={t("settings.general.projects")}>
         {local && desktop && !pickerUnavailable ? (
           <Row title={t("settings.general.projectLocation")}>
-            <Tooltip content={currentFolder}>
-              <span className="settings-folder-path">{currentFolder}</span>
-            </Tooltip>
+            {currentFolder ? (
+              <Tooltip content={currentFolder}>
+                <span className="settings-folder-path">{currentFolder}</span>
+              </Tooltip>
+            ) : !config.loaded ? (
+              <Skeleton width={120} height={14} />
+            ) : null}
             {folder ? (
               <Button size="sm" variant="ghost" disabled={pickingFolder} onClick={() => void config.change("projects.folder", "")}>
                 {t("settings.general.projectLocationReset")}
               </Button>
             ) : null}
-            <Button size="sm" disabled={pickingFolder} onClick={() => void pickFolder()}>
+            <Button size="sm" disabled={pickingFolder || !config.loaded} onClick={() => void pickFolder()}>
               {t("settings.change")}
             </Button>
           </Row>
@@ -148,6 +152,7 @@ export function General() {
             value={folder}
             defaultValue={currentFolder}
             editable={local}
+            loading={!config.loaded}
             placeholder={currentFolder ?? ""}
             onSave={(next) => config.change("projects.folder", next)}
           />

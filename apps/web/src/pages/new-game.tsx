@@ -15,7 +15,7 @@ import { engine, onNewEvents, projectClient, type Project } from "../engine.ts";
 import { language, t, type Words, wordsIn } from "../i18n.ts";
 import { ArrowUp, FilePlus, FolderOpen, GalleryWide, Gamepad2, Globe2, Lightbulb, Plus, Spinner, X } from "../icons.ts";
 import { isComposing } from "../keys.ts";
-import { keep, kept } from "../kept.ts";
+import { keepLocal, keptLocal } from "../kept.ts";
 import { PluginTile } from "../plugin-tile.tsx";
 import { readPermissionChoice, sendsMessage } from "../preferences.ts";
 import { pathName } from "../paths.ts";
@@ -60,6 +60,9 @@ export const kindHint = (kind: Kind) => t(`projectTypeDescription.${WORDS[kind]}
 const kindPlaceholder = (kind: Kind) => t(`newGame.placeholder.${WORDS[kind]}`);
 export const isKind = (value: string | null): value is Kind => value === "web" || value === "general" || value === "assets" || value === "plugin";
 
+const parseTemplates = (raw: unknown): PluginTemplate[] | undefined =>
+  Array.isArray(raw) ? raw.filter((each): each is PluginTemplate => Boolean(each && typeof each === "object" && typeof (each as PluginTemplate).name === "string" && typeof (each as PluginTemplate).plugin === "string")) : undefined;
+
 let loadingTemplates: Promise<PluginTemplate[]> | undefined;
 let templatesSeq = 0;
 let reloadTemplates = false;
@@ -78,7 +81,7 @@ function loadPluginTemplates(force = false): Promise<PluginTemplate[]> {
     .then((result) => {
       const list = ((result.data as { templates: (PluginTemplate & { plugin?: string })[] }).templates ?? []).filter((each): each is PluginTemplate => Boolean(each.plugin));
       if (seq === templatesSeq) {
-        keep("plugin-templates", list);
+        keepLocal("plugin-templates", list);
         for (const listener of templateListeners) listener(list);
       }
       return list;
@@ -94,9 +97,9 @@ function loadPluginTemplates(force = false): Promise<PluginTemplate[]> {
   return run;
 }
 
-/** Installed plugins' templates (`omg templates`), cached across page switches and refreshed when plugins change. */
+/** Installed plugins' templates (`omg templates`), cached across reloads and refreshed when plugins change. */
 export function usePluginTemplates(): PluginTemplate[] {
-  const [templates, setTemplates] = useState<PluginTemplate[]>(() => kept<PluginTemplate[]>("plugin-templates") ?? []);
+  const [templates, setTemplates] = useState<PluginTemplate[]>(() => keptLocal("plugin-templates", parseTemplates) ?? []);
   useEffect(() => {
     templateListeners.add(setTemplates);
     void loadPluginTemplates().catch(() => {});

@@ -281,6 +281,7 @@
   padding: var(--space-2) var(--dialog-inset) var(--space-4);
   overflow: auto;
   overscroll-behavior: contain;
+  scrollbar-gutter: stable;
 }
 
 .ui-dialog-footer {
@@ -327,6 +328,7 @@
   padding: var(--space-2) var(--dialog-inset) var(--dialog-inset);
   overflow: auto;
   overscroll-behavior: contain;
+  scrollbar-gutter: stable;
 }
 
 /* toast */
@@ -522,6 +524,7 @@
 .ui-command-list {
   overflow: auto;
   overscroll-behavior: contain;
+  scrollbar-gutter: stable;
   padding: var(--space-1) var(--space-2) var(--space-2);
 }
 

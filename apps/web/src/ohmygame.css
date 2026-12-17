@@ -34,6 +34,10 @@
   font-family: var(--font-sans);
   scrollbar-width: none;
 }
+.sidebar::-webkit-scrollbar,
+.sidebar-project-list::-webkit-scrollbar {
+  display: none;
+}
 
 .sidebar-head {
   display: flex;
@@ -1057,6 +1061,9 @@
   overflow-x: auto;
   scrollbar-width: none;
 }
+.dock-tab-list::-webkit-scrollbar {
+  display: none;
+}
 /* No tabs: + sits at the start. */
 .dock-tab-list:empty {
   min-width: 0;
@@ -1518,6 +1525,9 @@
   border-bottom: 1px solid var(--color-border);
   scrollbar-width: none;
 }
+.model-picker-tabs::-webkit-scrollbar {
+  display: none;
+}
 .model-picker-tabs.is-searching {
   opacity: 0.45;
 }
@@ -1565,6 +1575,7 @@
   min-height: 0;
   overflow: auto;
   overscroll-behavior: contain;
+  scrollbar-gutter: stable;
 }
 .model-picker-group + .model-picker-group {
   margin-top: var(--space-1);
@@ -1736,6 +1747,7 @@
 .plugin-shot img {
   display: block;
   height: 220px;
+  min-width: 160px;
   width: auto;
   max-width: 420px;
   object-fit: cover;
@@ -1878,7 +1890,6 @@
   overflow-x: hidden;
   overflow-y: auto;
   overscroll-behavior: contain;
-  scrollbar-width: thin;
 }
 .plugins-rail-item {
   display: flex;
@@ -1892,6 +1903,7 @@
   color: var(--color-text-secondary);
   font: inherit;
   font-size: var(--text-md);
+  font-weight: var(--weight-medium);
   text-align: left;
   cursor: pointer;
 }
@@ -1909,7 +1921,6 @@
 .plugins-rail-item[aria-current="true"] {
   background: var(--color-selected);
   color: var(--color-text);
-  font-weight: var(--weight-medium);
 }
 .plugins-rail-sections {
   display: flex;
@@ -1925,7 +1936,6 @@
 }
 .plugins-rail-item[data-within="true"] {
   color: var(--color-text);
-  font-weight: var(--weight-medium);
 }
 .plugins-rail-item:disabled {
   color: var(--color-text-tertiary);
@@ -1957,6 +1967,9 @@
     padding-right: var(--rail-fade);
     scrollbar-width: none;
     mask-image: linear-gradient(to right, var(--color-text) calc(100% - var(--rail-fade)), transparent);
+  }
+  .plugins-rail::-webkit-scrollbar {
+    display: none;
   }
 
   .plugins-rail-item {
@@ -2040,6 +2053,7 @@
   overflow-x: hidden;
   overflow-y: auto;
   overscroll-behavior: contain;
+  scrollbar-gutter: stable;
 }
 .installed-plugin-group {
   display: flex;
@@ -2182,6 +2196,7 @@
   overflow-x: hidden;
   overflow-y: auto;
   overscroll-behavior: contain;
+  scrollbar-gutter: stable;
 }
 .discover-row-text {
   overflow: hidden;
@@ -2649,6 +2664,9 @@
   display: inline-flex;
   align-items: center;
   gap: 3px;
+}
+.skills-card-count {
+  font-variant-numeric: tabular-nums;
 }
 .skills-card-installed {
   color: var(--color-success);
@@ -3128,6 +3146,7 @@ button.skills-open-row:hover::before,
   padding: var(--space-6);
   outline: none;
   overscroll-behavior: contain;
+  scrollbar-gutter: stable;
   /* A long path or address in a description wraps rather than running under the side column. */
   overflow-wrap: anywhere;
 }
@@ -3411,6 +3430,7 @@ button.skills-open-row:hover::before,
   flex: none;
   flex-wrap: wrap;
   align-items: center;
+  min-height: 24px;
   gap: var(--space-2);
   max-width: 60%;
 }
@@ -3534,6 +3554,7 @@ button.skills-open-row:hover::before,
   color: var(--color-text-secondary);
   font: inherit;
   font-size: var(--text-sm);
+  font-weight: var(--weight-medium);
   text-align: left;
   cursor: pointer;
 }
@@ -3545,10 +3566,10 @@ button.skills-open-row:hover::before,
 .theme-tile small {
   color: var(--color-text-tertiary);
   font-size: var(--text-xs);
+  font-weight: var(--weight-regular);
 }
 .theme-tile.is-selected {
   color: var(--color-text);
-  font-weight: var(--weight-medium);
 }
 .theme-tile:focus-visible {
   outline: none;
@@ -3842,6 +3863,7 @@ button.skills-open-row:hover::before,
   margin-right: auto;
   color: var(--color-text-tertiary);
   font-size: var(--text-sm);
+  font-variant-numeric: tabular-nums;
 }
 .agent-instructions-count.is-over {
   color: var(--color-danger);
@@ -3950,7 +3972,7 @@ button.skills-open-row:hover::before,
 }
 .community-state {
   display: flex;
-  min-height: min(420px, 60vh);
+  min-height: min(420px, 60dvh);
 }
 .community-section {
   display: flex;
@@ -4195,6 +4217,7 @@ button.skills-open-row:hover::before,
   margin: 0;
   color: var(--color-text-tertiary);
   font-size: var(--text-sm);
+  font-variant-numeric: tabular-nums;
 }
 .community-avatar.is-large {
   width: 56px;
@@ -4272,6 +4295,7 @@ button.skills-open-row:hover::before,
   color: var(--color-text-tertiary);
   font-size: var(--text-sm);
   font-weight: normal;
+  font-variant-numeric: tabular-nums;
 }
 .community-comment-form,
 .community-comment {
@@ -4483,7 +4507,7 @@ button.skills-open-row:hover::before,
   min-width: 0;
   min-height: 0;
   overflow: auto;
-  scrollbar-gutter: stable;
+  scrollbar-gutter: stable both-edges;
 }
 .home-body {
   display: flex;
@@ -4774,14 +4798,6 @@ button.skills-open-row:hover::before,
   flex-direction: column;
   min-width: 0;
 }
-.library-skeleton {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-2);
-}
-.library-skeleton > .ui-skeleton:first-child {
-  aspect-ratio: 4 / 3;
-}
 .library-sheet-preview {
   display: grid;
   place-items: center;
@@ -4794,7 +4810,7 @@ button.skills-open-row:hover::before,
 .library-sheet-preview > video {
   display: block;
   width: 100%;
-  max-height: 50vh;
+  max-height: 50dvh;
   object-fit: contain;
 }
 .library-sheet-props {
@@ -4872,57 +4888,55 @@ button.skills-open-row:hover::before,
   --home-sidebar-hover: rgb(0 0 0 / 5%);
   --home-surface: #ffffff;
 }
-@font-face {
-  font-family: Inter;
-  src: url("./fonts/inter-500.woff2") format("woff2");
-  font-style: normal;
-  font-weight: var(--weight-medium);
-  font-display: swap;
-}
-@font-face {
-  font-family: Inter;
-  src: url("./fonts/inter-600.woff2") format("woff2");
-  font-style: normal;
-  font-weight: var(--weight-semibold);
-  font-display: swap;
-}
-@font-face {
-  font-family: Inter;
-  src: url("./fonts/inter-700.woff2") format("woff2");
-  font-style: normal;
-  font-weight: 700;
-  font-display: swap;
-}
 * {
   box-sizing: border-box;
-  scrollbar-width: thin;
-  scrollbar-color: var(--scrollbar-thumb) transparent;
 }
-.scroll-on-hover {
-  scrollbar-color: transparent transparent;
+/* Use the thin 8px pill ::-webkit-scrollbar uniformly across desktop Blink and WebKit (both
+   browsers and desktop shells) while keeping native 0px overlay scrollbars on touch devices;
+   standard scrollbar-width/color would override ::-webkit-scrollbar, so scope them to Firefox. */
+@media (hover: hover) {
+  *::-webkit-scrollbar {
+    width: 8px;
+    height: 8px;
+  }
+  *::-webkit-scrollbar-track {
+    background: transparent;
+  }
+  *::-webkit-scrollbar-thumb {
+    border: 2px solid transparent;
+    border-radius: var(--radius-pill);
+    background-color: var(--scrollbar-thumb);
+    background-clip: padding-box;
+  }
+  *::-webkit-scrollbar-thumb:hover {
+    background-color: var(--scrollbar-thumb-hover);
+  }
+  *::-webkit-scrollbar-corner {
+    background: transparent;
+  }
+  .scroll-on-hover::-webkit-scrollbar-thumb {
+    background-color: transparent;
+  }
+  .scroll-on-hover:hover::-webkit-scrollbar-thumb,
+  .agent-pane:hover > .agent-body.scroll-on-hover::-webkit-scrollbar-thumb {
+    background-color: var(--scrollbar-thumb);
+  }
+  .scroll-on-hover::-webkit-scrollbar-thumb:hover {
+    background-color: var(--scrollbar-thumb-hover);
+  }
 }
-.scroll-on-hover:hover,
-.agent-pane:hover > .agent-body.scroll-on-hover {
-  scrollbar-color: var(--scrollbar-thumb) transparent;
-}
-*::-webkit-scrollbar {
-  width: 8px;
-  height: 8px;
-}
-*::-webkit-scrollbar-track {
-  background: transparent;
-}
-*::-webkit-scrollbar-thumb {
-  border: 2px solid transparent;
-  border-radius: var(--radius-pill);
-  background: var(--scrollbar-thumb);
-  background-clip: padding-box;
-}
-*::-webkit-scrollbar-thumb:hover {
-  background-color: var(--scrollbar-thumb-hover);
-}
-*::-webkit-scrollbar-corner {
-  background: transparent;
+@supports not selector(::-webkit-scrollbar) {
+  * {
+    scrollbar-width: thin;
+    scrollbar-color: var(--scrollbar-thumb) transparent;
+  }
+  .scroll-on-hover {
+    scrollbar-color: transparent transparent;
+  }
+  .scroll-on-hover:hover,
+  .agent-pane:hover > .agent-body.scroll-on-hover {
+    scrollbar-color: var(--scrollbar-thumb) transparent;
+  }
 }
 html,
 body,
@@ -5213,7 +5227,7 @@ body {
   min-height: 0;
   overflow: auto;
   padding: 0 36px 48px;
-  scrollbar-gutter: stable;
+  scrollbar-gutter: stable both-edges;
 }
 .sidebar-page-inner {
   display: flex;
@@ -5415,6 +5429,7 @@ body {
   display: flex;
   justify-content: space-between;
   gap: 8px;
+  font-variant-numeric: tabular-nums;
 }
 .publish-dialog {
   outline: 0;
@@ -5625,9 +5640,7 @@ body {
 .video-trimmer > video {
   display: block;
   width: 100%;
-  height: 100%;
-  max-height: min(56dvh, 560px);
-  min-height: 200px;
+  height: min(46dvh, 440px);
   object-fit: contain;
   background: #000;
   cursor: pointer;
@@ -6359,6 +6372,8 @@ button {
 .canvas-toolbar .canvas-zoom-value {
   display: inline-flex;
   width: auto;
+  min-width: 5ch;
+  justify-content: center;
   align-items: center;
   gap: 2px;
   padding: 0 6px 0 8px;
@@ -6450,7 +6465,6 @@ button {
   overflow-y: auto;
   scroll-padding-bottom: calc(var(--chat-input-height, 0px) + 24px);
   scrollbar-gutter: stable;
-  scrollbar-width: thin;
 }
 .conversation-popover {
   width: 260px;
@@ -6475,8 +6489,7 @@ button {
   overflow-x: hidden;
   overflow-y: auto;
   overscroll-behavior: contain;
-  scrollbar-color: var(--scrollbar-thumb) transparent;
-  scrollbar-width: thin;
+  scrollbar-gutter: stable;
 }
 .conversation-row {
   position: relative;
@@ -6528,6 +6541,7 @@ button {
 .conversation-option-meta {
   color: var(--color-text-tertiary);
   font-size: var(--text-xs);
+  font-variant-numeric: tabular-nums;
   white-space: nowrap;
 }
 .conversation-rename-button,
@@ -6580,6 +6594,9 @@ button {
 }
 .conversation-row.is-archived .conversation-option-meta {
   opacity: 1;
+}
+.conversation-row.is-archived:has(.is-confirming) .conversation-option-meta {
+  opacity: 0;
 }
 .conversation-rename-button:disabled {
   cursor: default;
@@ -7910,7 +7927,6 @@ summary.work-summary:hover {
   border-left: 1px solid var(--color-hairline);
   overflow-y: auto;
   overscroll-behavior-y: contain;
-  scrollbar-width: thin;
 }
 .tool-activity-group[open] > .tool-group-items {
   padding-top: 1px;
@@ -7993,6 +8009,10 @@ summary.work-summary:hover {
 }
 .markdown-content > :last-child {
   margin-bottom: 0;
+}
+.markdown-content img {
+  max-width: 100%;
+  height: auto;
 }
 .markdown-content p {
   margin: 0 0 10px;
@@ -8285,6 +8305,7 @@ summary.work-summary:hover {
   gap: 2px;
   color: var(--color-text-secondary);
   font-size: var(--text-xs);
+  font-variant-numeric: tabular-nums;
 }
 .questionnaire-navigation button {
   display: grid;
@@ -8400,7 +8421,7 @@ summary.work-summary:hover {
 }
 .questionnaire-card:not(.approval-card) {
   gap: var(--space-2);
-  max-height: min(46vh, 420px);
+  max-height: min(46dvh, 420px);
   overflow-y: auto;
   overscroll-behavior: contain;
 }
@@ -8428,6 +8449,7 @@ summary.work-summary:hover {
 .questionnaire-hint {
   color: var(--color-text-secondary);
   font-size: var(--text-xs);
+  font-variant-numeric: tabular-nums;
 }
 .questionnaire-answers {
   display: grid;
@@ -8619,8 +8641,7 @@ summary.work-summary:hover {
   overflow-x: hidden;
   overflow-y: auto;
   overscroll-behavior: contain;
-  scrollbar-color: var(--scrollbar-thumb) transparent;
-  scrollbar-width: thin;
+  scrollbar-gutter: stable;
 }
 .composer-context-menu-section {
   padding: 6px 8px 4px;
@@ -8924,6 +8945,7 @@ summary.work-summary:hover {
 .message-queue-time {
   flex: none;
   color: var(--color-text-tertiary);
+  font-variant-numeric: tabular-nums;
 }
 .message-queue-time.is-missed {
   color: var(--color-warning);

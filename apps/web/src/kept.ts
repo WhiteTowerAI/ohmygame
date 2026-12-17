@@ -25,3 +25,31 @@ export function keep<T>(key: string, value: T): T {
   }
   return value;
 }
+
+const LOCAL_PREFIX = "ohmygame:";
+
+/** Like `kept`, also hydrating once from localStorage across cold reloads so the first paint holds the last shape. */
+export function keptLocal<T>(key: string, parse?: (raw: unknown) => T | undefined): T | undefined {
+  const hit = kept<T>(key);
+  if (hit !== undefined) return hit;
+  try {
+    const raw = localStorage.getItem(`${LOCAL_PREFIX}${key}`);
+    if (raw === null) return undefined;
+    const parsed = JSON.parse(raw) as unknown;
+    const value = parse ? parse(parsed) : (parsed as T);
+    return value === undefined ? undefined : keep(key, value);
+  } catch {
+    return undefined;
+  }
+}
+
+/** Like `keep`, also persisting to localStorage for cold reloads (storage failures fall back to in-memory SWR). */
+export function keepLocal<T>(key: string, value: T): T {
+  keep(key, value);
+  try {
+    localStorage.setItem(`${LOCAL_PREFIX}${key}`, JSON.stringify(value));
+  } catch {
+    // Storage may be unavailable; in-memory SWR cache still applies.
+  }
+  return value;
+}

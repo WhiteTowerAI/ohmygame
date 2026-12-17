@@ -723,8 +723,8 @@ export function chatTitle(state: ChatState): string {
 export function ChatActions({ state }: { state: ChatState }) {
   return (
     <div className="chat-header-actions">
-      {/* As OhMyGame's: history is always there, empty while there is none. */}
-      {state.chats && <ChatHistory state={state} />}
+      {/* As OhMyGame's: history is always there, disabled while loading and empty while there is none. */}
+      <ChatHistory state={state} />
       <IconButton size="sm" label={t("chat.newConversation")} onClick={state.startNew} disabled={!state.current}>
         <MessageSquarePlus size="sm" />
       </IconButton>

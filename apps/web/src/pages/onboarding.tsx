@@ -223,50 +223,56 @@ export function Onboarding({ replaying = false, onFinish, onClose }: { replaying
               <p>{t("onboarding.connectHint")}</p>
             </header>
 
-            {agents.length ? (
-              <section className="onboarding-section" aria-labelledby="onboarding-agents">
-                <h2 id="onboarding-agents" className="onboarding-section-title">
-                  {t("onboarding.detectedAgents")}
-                </h2>
+            {!providers || keysOpen === undefined ? (
+              <section className="onboarding-section" aria-label={t("onboarding.providers")}>
                 <div className="onboarding-card">
-                  {agents.map((agent) => (
-                    <div key={agent.name} className="onboarding-row">
-                      <SettingsMark id={agent.name} name={agent.title} />
-                      <span className="onboarding-row-copy">
-                        <strong>{agent.title}</strong>
-                        {agent.needs ? <small>{agent.needs === "signIn" ? t("onboarding.agentSignedOut") : t("onboarding.agentNeedsModel")}</small> : null}
-                      </span>
-                      {agent.needs === "signIn" ? (
-                        <Button size="sm" onClick={() => {
-                            // Its sign-in is on the agent's settings page: the setup ends there.
-                            onFinish();
-                            navigate(`/settings/agents/${encodeURIComponent(agent.name)}`);
-                          }}>
-                          {t("sidebar.signIn")}
-                        </Button>
-                      ) : agent.needs ? null : (
-                        <ReadyTag />
-                      )}
-                    </div>
-                  ))}
-                </div>
-              </section>
-            ) : null}
-
-            <section className="onboarding-section" aria-labelledby="onboarding-keys">
-              <div className="onboarding-section-head">
-                <h2 id="onboarding-keys" className="onboarding-section-title">
-                  {t("onboarding.providers")}
-                </h2>
-                {keysOpen ? <span className="onboarding-section-note">{t("onboarding.keyLocal")}</span> : null}
-              </div>
-              <div className="onboarding-card">
-                {!providers || keysOpen === undefined ? (
                   <p className="onboarding-card-status" role="status">
                     <Spinner size="sm" />
                     {t("onboarding.loadingProviders")}
                   </p>
-                ) : !keysOpen ? (
+                </div>
+              </section>
+            ) : (
+              <>
+                {agents.length ? (
+                  <section className="onboarding-section" aria-labelledby="onboarding-agents">
+                    <h2 id="onboarding-agents" className="onboarding-section-title">
+                      {t("onboarding.detectedAgents")}
+                    </h2>
+                    <div className="onboarding-card">
+                      {agents.map((agent) => (
+                        <div key={agent.name} className="onboarding-row">
+                          <SettingsMark id={agent.name} name={agent.title} />
+                          <span className="onboarding-row-copy">
+                            <strong>{agent.title}</strong>
+                            {agent.needs ? <small>{agent.needs === "signIn" ? t("onboarding.agentSignedOut") : t("onboarding.agentNeedsModel")}</small> : null}
+                          </span>
+                          {agent.needs === "signIn" ? (
+                            <Button size="sm" onClick={() => {
+                                // Its sign-in is on the agent's settings page: the setup ends there.
+                                onFinish();
+                                navigate(`/settings/agents/${encodeURIComponent(agent.name)}`);
+                              }}>
+                              {t("sidebar.signIn")}
+                            </Button>
+                          ) : agent.needs ? null : (
+                            <ReadyTag />
+                          )}
+                        </div>
+                      ))}
+                    </div>
+                  </section>
+                ) : null}
+
+                <section className="onboarding-section" aria-labelledby="onboarding-keys">
+                  <div className="onboarding-section-head">
+                    <h2 id="onboarding-keys" className="onboarding-section-title">
+                      {t("onboarding.providers")}
+                    </h2>
+                    {keysOpen ? <span className="onboarding-section-note">{t("onboarding.keyLocal")}</span> : null}
+                  </div>
+                  <div className="onboarding-card">
+                    {!keysOpen ? (
                   <button type="button" className="onboarding-row onboarding-unfold" aria-expanded="false" onClick={() => setKeysOpen(true)}>
                     <span className="onboarding-row-mark" aria-hidden="true">
                       <Key size="md" />
@@ -356,6 +362,8 @@ export function Onboarding({ replaying = false, onFinish, onClose }: { replaying
                 )}
               </div>
             </section>
+              </>
+            )}
           </div>
         )}
       </div>

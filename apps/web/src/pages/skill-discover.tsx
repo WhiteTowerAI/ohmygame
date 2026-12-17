@@ -97,16 +97,24 @@ export function SkillDiscover({ market, failed, query, projects, onRetry, onInst
         }
       />
     );
-  // The cards' shapes, the first time the market is read.
+  // The chips and cards' shapes, the first time the market is read.
   if (!market)
     return (
-      <div className="skills-discover">
-        <ul className="skills-cards" aria-busy="true" aria-label={t("common.loading")}>
+      <div className="skills-discover" aria-busy="true" aria-label={t("common.loading")}>
+        <div className="skills-chips-skeleton" aria-hidden="true">
+          {[52, 74, 86, 68, 78].map((width, index) => (
+            <Skeleton key={index} width={width} height={28} radius={999} />
+          ))}
+        </div>
+        <ul className="skills-cards">
           {Array.from({ length: 8 }, (_, index) => (
             <li key={index} className="skills-card skills-card-skeleton">
               <Skeleton height="auto" radius={12} />
-              <Skeleton width="55%" height={14} />
-              <Skeleton width="85%" />
+              <span className="skills-card-skeleton-copy">
+                <Skeleton width="55%" height={16} />
+                <Skeleton width="90%" height={14} />
+                <Skeleton width="68%" height={14} />
+              </span>
             </li>
           ))}
         </ul>

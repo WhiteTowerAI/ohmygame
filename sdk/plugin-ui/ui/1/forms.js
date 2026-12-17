@@ -621,12 +621,13 @@ class OmgSegmented extends OmgRadioChoice {
     css(`
       :host { align-items: flex-start; }
       .segments { display: inline-flex; max-width: 100%; overflow-x: auto; scrollbar-width: none; gap: 2px; padding: 3px; border-radius: var(--radius-md); background: var(--color-fill, var(--color-hover)); }
+      .segments::-webkit-scrollbar { display: none; }
       label.choice {
         position: relative; display: inline-flex; align-items: center; height: 26px; padding: 0 10px; border-radius: var(--radius-sm);
-        color: var(--color-text-secondary); white-space: nowrap; cursor: pointer; transition: background var(--duration-fast), color var(--duration-fast);
+        color: var(--color-text-secondary); font-weight: var(--weight-medium); white-space: nowrap; cursor: pointer; transition: background var(--duration-fast), color var(--duration-fast);
       }
       label.choice:hover { color: var(--color-text); }
-      label.choice:has(:checked) { background: var(--color-segment, var(--color-surface)); box-shadow: var(--shadow-segment, var(--shadow-hairline)); color: var(--color-text); font-weight: var(--weight-medium); }
+      label.choice:has(:checked) { background: var(--color-segment, var(--color-surface)); box-shadow: var(--shadow-segment, var(--shadow-hairline)); color: var(--color-text); }
       label.choice:has(:focus-visible) { outline: var(--_omg-focus-ring, 2px solid var(--color-focus)); outline-offset: -2px; }
       label.choice:has(:disabled) { opacity: 0.4; cursor: default; }
       input { position: absolute; inset: 0; margin: 0; opacity: 0; cursor: inherit; }

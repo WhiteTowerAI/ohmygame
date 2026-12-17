@@ -158,5 +158,6 @@
 .ui-media-meta {
   color: var(--color-text-tertiary);
   font-size: var(--text-xs);
+  font-variant-numeric: tabular-nums;
   line-height: 1.35;
 }

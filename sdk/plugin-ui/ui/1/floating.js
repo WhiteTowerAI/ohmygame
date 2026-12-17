@@ -5,7 +5,7 @@ import { css, containsFocus } from "./base.js";
 export const FLOATING = css(`
   .floating {
     position: fixed; inset: auto; margin: 0; border: 0; padding: var(--space-1);
-    max-width: calc(100vw - 16px); max-height: min(420px, calc(100vh - 16px)); overflow: auto;
+    max-width: calc(100vw - 16px); max-height: min(420px, calc(100dvh - 16px)); overflow: auto;
     border-radius: var(--radius-lg); background: var(--color-surface-raised);
     color: var(--color-text); box-shadow: var(--shadow-float); font: inherit;
   }

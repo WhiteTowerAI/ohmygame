@@ -42,7 +42,8 @@ export function WebSearch() {
       title={title}
       secret
       set={Boolean(keys?.[service])}
-      editable={Boolean(local && keys)}
+      editable={local}
+      loading={!keys}
       placeholder={t("settings.search.keyPlaceholder")}
       onSave={(next) => setKey(service, next)}
     />
