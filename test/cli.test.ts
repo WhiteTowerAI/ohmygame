@@ -2161,6 +2161,9 @@ describe("with the engine", () => {
       expect(there("spark", "ping").code).not.toBe(0);
       expect(there("plugin", "enable", "spark", "--enabled", "--yes").code).toBe(0);
       expect(there("spark", "ping")).toMatchObject({ code: 0, stdout: "pong" });
+      expect(there("config", "set", "plugins.refresh", "10").code).toBe(0);
+      expect(there("config", "set", "plugins.refresh", "9999").code).not.toBe(0);
+      expect(there("config", "unset", "plugins.refresh").code).toBe(0);
 
       expect(there("plugin", "remove", "spark", "--keep-data", "--yes").code).toBe(0);
       expect(there("plugin", "add", src, "--yes").code).toBe(0);

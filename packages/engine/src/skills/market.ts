@@ -14,8 +14,8 @@ import { LOCALE_TAG, MAX_DISPLAY_NAME, MAX_SUMMARY, SKILL_NAME, SKILL_NAME_MAX }
 export const SKILLS_INDEX = "https://skills.ohmygame.ai/skills/v2/index.json";
 export const MAX_SKILL_BYTES = 50 * 1024 * 1024;
 const MAX_INDEX_BYTES = 20 * 1024 * 1024;
-/** Read again after this long; until then the kept one serves. */
-const FRESH_MS = 30 * 60_000;
+/** Read again after this long; until then the kept one serves (revalidated via ETag/digest). */
+const FRESH_MS = 5 * 60_000;
 const TIMEOUT_MS = 15_000;
 const ARCHIVE_TIMEOUT_MS = 120_000;
 
@@ -159,6 +159,8 @@ interface Kept {
   at: number;
   /** The index's own address, against which its pictures are read. */
   from: string;
+  etag?: string;
+  sha256?: string;
   index: MarketIndex;
 }
 
@@ -188,16 +190,32 @@ export async function readMarket(home: string, url: string, refresh = false): Pr
   }
   if (kept && !refresh && Date.now() - kept.at < FRESH_MS) return { index: kept.index, from: kept.from };
   try {
-    const pointer = JSON.parse((await read(url, 64 * 1024)).toString("utf8")) as { latest?: unknown; sha256?: unknown };
+    const pointerResponse = await netFetch(url, {
+      ...(kept?.etag ? { headers: { "if-none-match": kept.etag } } : {}),
+      signal: AbortSignal.timeout(TIMEOUT_MS),
+    });
+    if (pointerResponse.status === 304 && kept) {
+      await writeStoredAsync(file, { ...kept, at: Date.now() } satisfies Kept);
+      return { index: kept.index, from: kept.from };
+    }
+    if (!pointerResponse.ok) throw new Error(`${pointerResponse.status} from ${url}`);
+    const pointerBytes = Buffer.from(await pointerResponse.arrayBuffer());
+    if (pointerBytes.length > 64 * 1024) throw new Error(`${url} is larger than expected`);
+    const nextEtag = pointerResponse.headers.get("etag") ?? undefined;
+    const pointer = JSON.parse(pointerBytes.toString("utf8")) as { latest?: unknown; sha256?: unknown };
     if (typeof pointer.latest !== "string" || !pointer.latest.trim() || typeof pointer.sha256 !== "string" || !/^[0-9a-f]{64}$/.test(pointer.sha256))
       throw new Error("the market's address doesn't name an index");
     const resolved = new URL(pointer.latest, url);
     if (resolved.origin !== new URL(url).origin) throw new Error("the market's address points to another host");
     const from = resolved.href;
+    if (kept && kept.sha256 === pointer.sha256 && kept.from === from) {
+      await writeStoredAsync(file, { ...kept, at: Date.now(), ...(nextEtag ? { etag: nextEtag } : {}) } satisfies Kept);
+      return { index: kept.index, from: kept.from };
+    }
     const bytes = await read(from, MAX_INDEX_BYTES);
     if (sha256(bytes) !== pointer.sha256) throw new Error("the market's index isn't the one its address names");
     const index = trusted(JSON.parse(bytes.toString("utf8")), url);
-    await writeStoredAsync(file, { url, at: Date.now(), from, index } satisfies Kept);
+    await writeStoredAsync(file, { url, at: Date.now(), from, ...(nextEtag ? { etag: nextEtag } : {}), sha256: pointer.sha256, index } satisfies Kept);
     return { index, from };
   } catch (cause) {
     const problem = cause instanceof Error ? cause.message : String(cause);
