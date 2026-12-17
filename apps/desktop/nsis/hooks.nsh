@@ -81,7 +81,7 @@ Var OmgPowerShell
     Pop $0
   ${EndIf}
 
-  # compat: since 0.0.0-beta.7, remove from 0.1.0 and 2027-06-01. Clean up dead electron-updater cache at %LOCALAPPDATA%\ohmygame-updater (never %APPDATA%\ohmygame).
+  # compat: since 0.0.0-beta.6.1, remove from 0.1.0 and 2027-06-01. Clean up dead electron-updater cache at %LOCALAPPDATA%\ohmygame-updater (never %APPDATA%\ohmygame).
   ${If} $INSTDIR != "$LOCALAPPDATA\ohmygame-updater"
     ${If} ${FileExists} "$LOCALAPPDATA\ohmygame-updater\installer.exe"
     ${OrIf} ${FileExists} "$LOCALAPPDATA\ohmygame-updater\pending\*.*"

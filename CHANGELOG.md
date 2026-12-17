@@ -4,6 +4,51 @@ User-visible changes are collected here when maintainers prepare a release.
 Older versions are documented in
 [GitHub Releases](https://github.com/WhiteTowerAI/ohmygame/releases).
 
+## [0.0.0-beta.6.1] - 2026-12-17
+
+### Added
+
+- Canvas video generation supports audio and video references on models that accept them (MiniMax, OpenRouter, Seedance), and `.mov` videos play and preview cleanly.
+  ([#1865](https://github.com/WhiteTowerAI/ohmygame/pull/1865) by @xinyang6879, [#1885](https://github.com/WhiteTowerAI/ohmygame/pull/1885) by @dogxii)
+- Canvas groups gain full group, ungroup, and rename actions, and expand automatically as you drag nodes inside or across their edges.
+  ([#1869](https://github.com/WhiteTowerAI/ohmygame/pull/1869) by @xinyang6879)
+- Plugins installed from GitHub check for new releases on a configurable refresh interval (`plugins.refresh`), and **Plugins › Add** separates GitHub, local folder, and ZIP dialogs.
+  ([#1872](https://github.com/WhiteTowerAI/ohmygame/pull/1872) by @dogxii, [#1886](https://github.com/WhiteTowerAI/ohmygame/pull/1886) by @dogxii)
+- Skills support localized display titles and descriptions, publishing categories, and single-skill cover images.
+  ([#1870](https://github.com/WhiteTowerAI/ohmygame/pull/1870) by @dogxii, [#1886](https://github.com/WhiteTowerAI/ohmygame/pull/1886) by @dogxii)
+- TapTap Maker exposes MCP resources (`omg taptap-maker resources` and `resource`) and post-build Git sync (`omg taptap-maker sync`).
+  ([#1879](https://github.com/WhiteTowerAI/ohmygame/pull/1879) by @dogxii, [#1885](https://github.com/WhiteTowerAI/ohmygame/pull/1885) by @dogxii)
+
+### Changed
+
+- On macOS, launching `OhMyGame.app` automatically links `omg` and `ohmygame` in `~/.local/bin` (with one-click `/usr/local/bin` install from the menu or **Settings › External agents**) and offers a copyable setup prompt for external agents.
+  ([#1874](https://github.com/WhiteTowerAI/ohmygame/pull/1874) by @dogxii)
+- Sidebar project navigation keeps a stable spatial order as you switch between projects.
+  ([#1868](https://github.com/WhiteTowerAI/ohmygame/pull/1868) by @dogxii)
+- Chat and media model pickers strip redundant vendor prefixes from model names.
+  ([#1864](https://github.com/WhiteTowerAI/ohmygame/pull/1864) by @dogxii)
+- Meshy moves to API v2, generating and painting each 3D model in one task with Meshy 7.
+  ([#1664](https://github.com/WhiteTowerAI/ohmygame/pull/1664) by @ChenZiHong-Gavin, [#1885](https://github.com/WhiteTowerAI/ohmygame/pull/1885) by @dogxii)
+
+### Fixed
+
+- Run completion and question alerts now deliver natively on macOS (`UNUserNotificationCenter`, with click-to-open and a System Settings link) and Windows (native Toast notifications as OhMyGame), and the Windows taskbar unread badge is smoother and smaller.
+  ([#1881](https://github.com/WhiteTowerAI/ohmygame/pull/1881) by @dogxii, [#1878](https://github.com/WhiteTowerAI/ohmygame/pull/1878) by @dogxii, [#1877](https://github.com/WhiteTowerAI/ohmygame/pull/1877) by @dogxii)
+- Polished the Windows frameless window layout, scrollbars, and system typography, eliminated page layout shifts with unified scrollbar gutters, and restricted focus rings to keyboard navigation.
+  ([#1873](https://github.com/WhiteTowerAI/ohmygame/pull/1873) by @dogxii, [#1884](https://github.com/WhiteTowerAI/ohmygame/pull/1884) by @dogxii, [#1871](https://github.com/WhiteTowerAI/ohmygame/pull/1871) by @dogxii)
+- Event streams abort cleanly on stall or exit so closed views and clients no longer leak connections.
+  ([#1866](https://github.com/WhiteTowerAI/ohmygame/pull/1866) by @ShiYioo)
+- Web and paired-device session cookies are scoped per `OMG_HOME` so dev and test instances never collide with your main session.
+  ([#1883](https://github.com/WhiteTowerAI/ohmygame/pull/1883) by @dogxii)
+- Unreferenced checkpoint snapshot objects are reclaimed after failed or read-only chat turns.
+  ([#1876](https://github.com/WhiteTowerAI/ohmygame/pull/1876) by @dogxii)
+- Cross-platform Windows file-name checks apply consistently across all project file and folder creation paths.
+  ([#1875](https://github.com/WhiteTowerAI/ohmygame/pull/1875) by @dogxii, [#1886](https://github.com/WhiteTowerAI/ohmygame/pull/1886) by @dogxii)
+- OpenRouter image generation downloads external CDN URLs without sending the OpenRouter API key header.
+  ([#1885](https://github.com/WhiteTowerAI/ohmygame/pull/1885) by @dogxii)
+- The Windows installer removes leftover legacy `electron-updater` cache folders on install.
+  ([#1882](https://github.com/WhiteTowerAI/ohmygame/pull/1882) by @dogxii)
+
 ## [0.0.0-beta.6] - 2026-12-17
 
 ### Changed
