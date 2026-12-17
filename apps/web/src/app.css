@@ -6408,11 +6408,11 @@ a:not(:where(.markdown-content, .assistant-message, .user-message, .skill-markdo
   font-weight: 600;
 }
 
-.update-letter .update-letter-closing {
+.update-letter .ui-dialog-body .update-letter-closing {
   margin-top: var(--space-2);
 }
 
-.update-letter .update-letter-sign {
+.update-letter .ui-dialog-body .update-letter-sign {
   margin-top: var(--space-1);
   color: var(--color-text);
   text-align: right;
