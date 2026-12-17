@@ -1,292 +1,84 @@
 # Skills
 
-A Skill teaches an agent how to do one kind of work: draw in a pixel style,
-add hit feel, package a WeChat mini game. Besides the Skills that come with
-plugins, the person installs Skills of their own, for every project or for one
-project. They are lighter than plugins: a Skill runs nothing in the app, asks
-for no permissions and has no settings. Installing one copies a folder. The
-plan, with what comes next (moving the plugins that only carry Skills, saving
-work as a Skill), is [skills-plan.zh-CN.md](skills-plan.zh-CN.md), tracked in
-[#1276](https://github.com/WhiteTowerAI/ohmygame/issues/1276).
+A Skill is a standard [Agent Skills](https://agentskills.io) folder: a `SKILL.md` file starting with `name` and `description` frontmatter, alongside any supporting files it references. OhMyGame delivers active Skills to every agent in a chat (Claude Code, Codex, Pi, and ACP agents). For background and trade-offs from the legacy app, see [the earlier Skills research](https://github.com/WhiteTowerAI/ohmygame/blob/5aaea739/docs/research/skills.zh-CN.md).
 
-## A Skill's folder
+## Where Skills live
 
-A Skill is an [Agent Skills](https://agentskills.io) folder, so the same folder
-works in Claude Code, Codex and OpenCode. OhMyGame reads a few more files,
-all optional:
-
-```
-pixel-16/
-  SKILL.md        for the agent: `name` and `description` in its frontmatter
-  README.md       for people: the Skill's page shows it
-  cover.*         its cover image; without one, the README's first image
-  preview/        media the README shows (a suggestion, not required)
-  references/ scripts/ assets/
-```
-
-- The folder's name is the Skill's name: lower-case words joined by single
-  hyphens, at most 64 characters. Installing renames a Skill whose
-  frontmatter name isn't one, and rewrites its frontmatter to match.
-- The cover and the README's images must be inside the folder. A cover is
-  `cover.png`, `.jpg`, `.gif`, `.webp`, `.avif` or `.svg`.
-- `cover.*` and `preview/` are for people. They aren't copied when a coding
-  agent's Skills are staged for its session, so a `SKILL.md` shouldn't refer
-  to them. The README is copied, as a `SKILL.md` may point to it.
-
-## Where Skills are installed
-
-| Scope | Folder | Who reads it |
+| Scope | Folder | Notes |
 | --- | --- | --- |
-| Every project | `<data>/skill-library/skills/<name>/` | Every project's agents, through OhMyGame, as plugins' Skills are |
-| One project | `<project>/.agents/skills/<name>/` | Pi, Codex and OpenCode by themselves; OhMyGame stages them for Claude Code and agents provided by plugins |
+| Built-in | `skills/ohmygame` in the install | OhMyGame's own Skill (how to use `omg`), included in every chat |
+| Plugin | Folder named by a plugin manifest's `skills` | Active in projects where the plugin is starred or open as a panel; see [plugin Skills](plugins.md#skills) |
+| Global (all projects) | `skills/<name>/` under `<home>` | Included in chats across every project |
+| Project | `<project>/.agents/skills/<name>/` | Checked into Git and included in project exports |
 
-A project's installed Skills travel with it in Git and in project archives. Archives
-exclude temporary copies made while installing or moving a Skill. Publishing a
-game leaves them out, as it leaves out every folder whose name starts with a
-dot.
+- When names collide, a project's own Skill overrides a global Skill, and a global Skill overrides a plugin's Skill.
+- A project can disable a shared (global, active plugin, or built-in) Skill—or enable an unstarred plugin's Skill—in `ohmygame.json`: `{ "skills": { "hit-feel": false, "tiled-maps": true } }`.
+- Skills placed in `<project>/.claude/skills` are read natively by Claude Code only; OhMyGame lists them for visibility without forwarding them to other agents.
 
-A project turns off a Skill installed for every project in its
-`ohmygame.json`:
+## Keeping descriptions short
 
-```json
-{ "type": "general", "skills": { "hit-feel": false } }
-```
+Agents carry every active Skill's `name` and `description` on every turn, while reading the full `SKILL.md` body only when needed (see [decisions](decisions.md), "Skill descriptions cost tokens on every step"). Keep `description` to one or two sentences under 300 characters, put detailed procedures in the `SKILL.md` body and companion files, and install game-specific Skills into that project rather than globally.
 
-Turning it back on removes the entry. A project's own Skill wins over one for
-every project with the same name: the latter isn't loaded there. An older
-OhMyGame ignores `skills`.
+## How agents receive Skills
 
-A Skill for every project can name the kinds of project it's for in its
-`SKILL.md`, separated by spaces, as a plugin's `appliesTo` does:
+OhMyGame stages active Skills when starting an agent process for a chat and removes the staged copy when the process closes:
 
-```yaml
-metadata:
-  ohmygame-project-types: web-game
-```
+- **Claude Code**: packaged as a per-chat plugin named `ohmygame`, appearing in the `/` menu as `/ohmygame:<name>`.
+- **Codex**: copied into a staged directory and registered via `skills/extraRoots/set`; Codex reads `<project>/.agents/skills` natively.
+- **Pi**: passed via `--skill <folder>` for each Skill.
+- **ACP agents** (Antigravity, OpenCode, etc.): copied into a staged directory, passed via session `additionalDirectories` when supported, and summarized in the opening turn context.
 
-It takes `general`, `web-game`, `asset-canvas` and `godot-game`, matched
-against what the project is in the app. It isn't loaded in other kinds of
-project, and its page lists the kinds under **Project types**. Without it, a
-Skill suits every project. A project's own Skills are always loaded there.
+## Commands
 
-`<data>/skill-library/sources.json` (`version: 1`) remembers where each Skill
-came from, for its page and later updates: its source, the collection it came
-with and when. Project Skills are listed by the project's real folder. A file
-from a newer OhMyGame is left as it is, and installing waits until it can be
-read.
+- `omg skill list`: lists Skills visible to agents here, including any disabled or shadowed by the project.
+- `omg skill add <source> [--project] [--names a,b] [--replace]`: previews what will be installed and where; requires `--yes` to install. `<source>` can be:
+  - A local folder or `.zip`, where every folder containing `SKILL.md` counts as a Skill;
+  - A marketplace id `publisher/name` (installed together with any sibling Skills it links to);
+  - GitHub: `owner/repo[@tag]` (when no marketplace entry matches that id), `github:owner/repo` (latest Release tarball, falling back to the repository's default branch), or `https://github.com/owner/repo/tree/<branch>/<folder>`.
+- `omg skill remove <name> [--project]`.
+- `omg skill update [name] [--project]`: checks for and applies updates to marketplace-installed Skills, warning in the preview if local files were modified since installation.
+- `omg skill enable <name> --enabled/--no-enabled [--global]`: enables or disables a shared Skill (global, plugin, or built-in) in the current project's `ohmygame.json`, or with `--global`, toggles a global Skill across all projects in `<home>/skills.json`.
+- `omg skill open <name> [--scope …] [--plugin …]`: opens the Skill's folder in the system file manager (local machine only).
+- `omg skill market [--refresh]`: lists Skills and collections from the marketplace and marks installed ones, falling back to the cached index with a notice when offline.
+- `omg skill show <name> [--scope …] [--plugin …] [--file <path>]`: reads the active Skill's `SKILL.md` (or another text or image file inside it) along with its file listing.
+- `omg skill move <name> --to global|project [--replace]`: moves a Skill between the current project and all projects, preserving its recorded install source.
+- `omg skill publish <name>… [--project] [--repository <repo> --title <title> [--description …] [--cover <image>]]`: publishes to the marketplace; see [Publishing](#publishing) below.
+- `omg github login [--background]`, `omg github status`, `omg github logout`: manages the GitHub account used for publishing.
 
-## Installing
+## Saving from a chat
 
-A source holds one Skill or many. Every `SKILL.md` it reaches becomes a Skill,
-the way [packaging a repository of Skills](plugins.md#packaging-a-repository-of-skills)
-finds them (`copySkills` in `src/daemon/plugin-conversion.ts`): a Skill nested
-in another's folder gets its own, and a file a `SKILL.md` links to outside its
-folder is copied into its `_shared/` folder. Hidden files and `node_modules`
-are left out, and a link anywhere refuses the source.
+The first item in the chat composer's `/` menu is **Save as Skill** (provided by OhMyGame regardless of whether the agent supports native slash commands). Selecting it adds a **Save as Skill** chip above the composer where you can describe what to capture—or send it blank, which defaults to `"Save this as a Skill."` OhMyGame appends instructions telling the agent to write `<project>/.agents/skills/<name>/SKILL.md` with `name` and `description` frontmatter, omit secrets and machine-specific absolute paths, and update an existing related Skill rather than duplicating it.
 
-- **GitHub:** a public repository's address, or a folder in it:
-  `https://github.com/acme/skills/tree/main/skills/pixel-16`. A `/blob/…/SKILL.md`
-  link means its folder. The branch or tag after `/tree/` may contain
-  slashes; the shortest one that exists wins, as on GitHub. The commit is
-  downloaded from `codeload.github.com`, with the plugin sources' network.
-- **A folder** on this computer, by its full path.
-- **A ZIP,** as the request's body. A ZIP that wraps everything in one folder
-  is unwrapped, and macOS's `__MACOSX` folder is left out.
+When the turn finishes, the engine compares `<project>/.agents/skills/*/SKILL.md` before and after the turn. Any created or updated Skill adds a notice row in the chat ("Saved Skill X" or "Updated Skill X") with **View** (opens it in the Skills page) and **Use in all projects** (`omg skill move X --to global`, also available from a project Skill's menu on the Skills page).
 
-Downloads and ZIPs are at most 50 MB and 5,000 files. Installing refuses when a
-Skill of the same name is already there, unless the request says `replace`;
-nothing is installed then. `names` installs only some of a source's Skills,
-with the Skills they link to (`../other/…`). Moving a Skill to the other scope
-doesn't move the Skills it links to, so those links break until they move too.
+## Skills page
 
-## The Skills page
+**Skills** sits in the sidebar ahead of **Plugins**, with two tabs (**Discover** opens first when marketplace entries exist):
 
-**Skills**, in the sidebar before Plugins (`#/skills`), has two tabs:
-**Discover** (`#/skills?tab=discover`), the market's Skills, and **Installed**
-(`?tab=installed`). Without a tab in the address it opens on Discover when the
-market lists Skills, and otherwise on Installed, which is laid out as the
-Plugins page's: a list on the left, and the open page beside it, with the
-tabs, search and **Add** staying above.
+- **Discover**: category-filtered cover cards—with collections shown as a single card ("N Skills") and animated previews on hover. Clicking a card opens a detail sheet showing its description, **Install** / **Install collection** (choosing all projects or one project), metadata (publisher, size, whether scripts are included, parent collection), and any linked Skills installed alongside it. Name collisions prompt before replacing. When the marketplace is unreachable, the page explains why and notes that Skills can still be added from GitHub or this computer; when disabled, it says so. Cover images load strictly from the marketplace host.
+- **Add** (local machine only): accepts a GitHub URL or a local folder/ZIP path, lets you choose all projects or a single project, and previews discovered Skills before installing.
+- **Installed**: groups global Skills on the left under **All projects** (folding installed market collections into pack rows with covers and global on/off switches), with per-project Skills and plugin/OhMyGame Skills folded below; the right pane renders the selected Skill pack or Skill's `SKILL.md` and file tree, with global toggles and delete actions on the local machine. Plugin Skills follow their plugin's lifecycle and are read-only here, with **Open plugin** jumping to the Plugins page.
 
-**Installed** lists the Skills for every project, then each project's own under
-the project's name. Two or more Skills from one collection (the market's, or a
-repository or folder that held several) are one row first, by title, with the
-collection's logo, the middle of its market cover, and how many there are.
-It is folded until clicked, as a group in the Plugins page's side list, or
-while a search finds some of its Skills, and then shows their names, one line
-each, its main Skill first and marked; folded, it is marked while one of its
-Skills is shown. A Skill from a market collection has its logo on its
-page too. Below them, folded until opened or matched by a search, are
-the plugins that are on and bring Skills, one line each, which open the
-plugin's page: those Skills are managed in Plugins. The Skill in the address is
-open beside the list, else the first one. Its page's **⋯** menu moves it to one
-project or to every project, shows its folder (desktop app) and removes it.
+Symlinks inside Skills are rejected, and a single source archive/folder may not exceed 50 MB or 5,000 files. Install provenance is tracked in `<home>/skills.json` (never overwritten if unreadable).
 
-**Add** reads a GitHub address, a folder or a ZIP first (`/skills/inspect`),
-lists the Skills it holds to choose from, says which would replace one already
-there, and installs the chosen ones for every project or for a project.
+## Marketplace
 
-A Skill's page (`#/skills/<scope>/<name>`, with `?project=<id>` for a
-project's own) shows:
+OhMyGame reads the Skills marketplace (`skills.ohmygame.ai`, configured via `skills.url`, or `off` to disable):
 
-- **Pictures:** the cover, then the images and video its README shows, then
-  the rest of `preview/`, to pick from below the large one.
-- **About:** its README, or its `SKILL.md` without the frontmatter. Markdown's
-  image syntax shows an image, a video (`.mp4`, `.webm`, `.mov`), a sound
-  (`.mp3`, `.wav`, `.ogg`, `.m4a`) or a 3D model (`.glb`), from the Skill's
-  folder only: a web address is shown as its text, never loaded.
-- **Files:** its files beside the chosen one: Markdown rendered, text as it
-  is, media played.
-- Above them, its name and description, and **Try it**, which starts a
-  conversation with `$<name>` in the message box, in its project or in one the
-  person picks.
-- Beside them, under **Information**: where it is used, how to call it, its
-  source, when it was installed, its size and whether it has scripts.
+- The pointer file resolves a content-addressed index verified by SHA-256;
+- Every Skill Release is signature-verified against the marketplace public key, tarballs must come from the index's own host without redirects, and downloads verify both byte size and SHA-256;
+- The verified index is cached in `<home>/skills-market.json` for 30 minutes and reused with a notice when offline.
 
-In a project, **Plugins & Skills** in the project menu opens the project's
-panel. Its **Skills** tab lists the project's own Skills, which open their
-page; the Skills for every project, each with a switch for this project (off
-and greyed out where the project has its own of the same name); and the
-plugins on here that bring Skills. Below them it counts the Skills on here,
-asks the project's agent to make one (as below) and adds a Skill to the
-project.
+## Publishing
 
-## Saving as a Skill
+Matching the legacy app's **Publish to Discover**: Skills you authored (created locally or installed from a local folder or ZIP—not installed from the marketplace or GitHub) publish to a public repository under your own GitHub account and appear in Discover within 30 minutes.
 
-An agent writes a Skill into the project's `.agents/skills/<name>/` when a
-message asks it to save one. The message carries a `skill-request` context
-(`src/shared/skill-request.ts`): the conversation shows its label, and the
-agent reads how to write the folder (the name rules, `SKILL.md`'s `name` and
-`description`, files in `assets/`, a README for people, a cover, nothing
-secret) and to say afterwards that `$<name>` calls it. Three ways ask:
+- **Sign-in**: `omg github login` uses GitHub's device flow (sharing the legacy Plugin Publisher OAuth App and requesting only `public_repo`): enter the displayed code on GitHub. The token and login are stored in the engine's secret store (system keychain or owner-only file) and never appear in output. If GitHub rejects the token later, the engine signs out automatically.
+- **Single Skill**: publishes to `<login>/<name>` with files at the repository root and marketplace id `<lowercase-login>/<name>`.
+- **Collection (multiple Skills)**: publishes to a user-named repository (`--repository`), placing each Skill under `skills/<name>/`, generating a root `README.md` (title, summary, and one line per Skill), and optionally attaching a cover image (PNG, JPEG, or WebP up to 5 MB).
+- Adds the `ohmygame-skill` repository topic and creates a Release tagged by content hash: re-publishing unchanged content is a no-op; removed Skill files are deleted from the repository while unrelated files added by the author (such as `LICENSE` or GitHub workflows) are left intact.
+- Validates marketplace rules before pushing: `SKILL.md`'s `name` must match its folder name, `description` is required (up to 1,024 characters), each Skill is at most 20 MB and 5,000 files, and any relative links pointing into a sibling Skill require publishing that sibling in the same collection. An existing repository with the same name that does not belong to this Skill is left untouched.
+- Publishing is a `public` action: without `--yes` it previews what will be published and where; when invoked by an agent inside a chat, the chat prompts for confirmation first.
+- **Web UI**: own Skills under **Skills › Installed** include **Publish to Discover** in their menu—prompting for GitHub device sign-in first if needed ("Copy code and open GitHub"), then allowing sibling Skills from the same scope to be checked and published together as a collection.
 
-- **Save as Skill** in a project conversation's `/` list keeps what worked in
-  the conversation, or makes the Skill the message describes. It can be sent
-  without more text.
-- **Save style as Skill** in a canvas image's menu keeps the look of the
-  selected images: the canvas's selection goes with the message, and the
-  agent copies the images into `assets/` as references.
-- **Make with AI** in the Skills page's Add menu (and the project panel's
-  Skills tab) starts a conversation with the request in a project the person
-  picks.
-
-Once the agent is done, the chat's `$` list reads the Skills again, and a
-notice names each Skill the project gained or changed, with a link to its page.
-The Skill is the project's own; the Skills page can move it to every project.
-
-## The Skills market
-
-The market is the [ohmygame-skills](https://github.com/WhiteTowerAI/ohmygame-skills)
-repository. Its index job packs each Skill as a ZIP, signs it with the Skills
-market's own key (`ohmygame-skills-1`, apart from the plugin market's), and
-publishes them to its own mirror:
-`https://skills.ohmygame.ai/skills/v1/index.json` points to the index by its
-digest, and the index lists the categories, collections and Skills, with each
-Skill's cover, moving preview and release. `OHMYGAME_SKILL_INDEX_URL` replaces
-the address; set empty, it turns the market off. The index is read as the
-plugin market's is (`MarketSource` in `src/daemon/plugin-market.ts`): it is
-saved, shown from the saved copy first and read again every half hour, and a
-saved copy shown because the market can't be reached says so.
-
-A Skill's version is a hash of its files, so it changes only when they do. A
-release's signature covers
-`ohmygame-skill-release:1\n<name>\n<version>\n<sha256>` and must come from a
-key that signs for every publisher; a Skill whose signature doesn't check, or
-whose archive isn't on the index's own host, isn't listed. The index itself
-isn't signed, so archives are downloaded without following redirects, and an
-archive holding a Skill its release doesn't name is refused. Pictures come
-only by a name the index lists for a Skill that is listed, checked against the
-digest in it. Each market address keeps its own saved index.
-
-**Discover** shows the market as one grid of cards, with a filter for each
-category that has Skills: a card for each collection, with how many Skills it
-holds, then one for each Skill that isn't in a collection, whose moving preview
-plays on hover. A card without a cover shows the Skill mark. A collection shows
-while one of its Skills is in the chosen category. A card opens in a dialog
-over the cards (`DiscoverDialog`, as on the Plugins page); ← and → step to the
-card before or after it, and Esc or a click outside closes it. In it, what the
-card is and **Install** are on the left, and what's in it on the right, each
-column scrolling by itself. A collection's dialog shows its cover and lists its
-Skills, the one named as the collection first; a Skill opens in place there,
-with the way back. **Install collection**
-installs that first Skill, which links to the rest, or each Skill when there
-is no such one. A Skill's dialog shows the Skills it installs with and its
-facts. **Install** picks where: every project or one
-project. Installing
-brings the Skills it links to (`links` in the index), and those they link to,
-except ones installed there already; it fails when the market lacks one.
-**Replace** replaces only the Skill that was opened. It records `{ type: "market", version }` as their source with
-a hash of the files as they were installed.
-
-**Updates:** when the market's version of an installed Skill changes, the
-Installed tab is marked, and the Skill's row and page have **Update**, which asks first
-when the Skill's files (their contents, whether they run, and links) were
-changed since they were installed. The daemon checks again as it updates, and
-refuses changed files (`skill-changed`) unless the request is `confirmed`.
-Updating replaces one Skill alone, and only one that came from the market.
-
-## Preinstalled Skills
-
-The app brings the Web Game Studio and Game Studio collections, which used to
-be plugins, as Skills for every project. `config/preinstalled-skills.json`
-pins each of their Skills to the market's signed release; `bun run
-pin:preinstalled-skills` pins them again to what the market lists now.
-`bun run prepare:preinstalled-plugins` downloads and checks them into
-`.runtime/preinstalled-plugins/skills/`, which ships with the app.
-
-When the app starts, it installs the pinned Skills missing for every project,
-as installing them from the market would, so the market updates them later.
-`<data>/skill-library/preinstalled.json` remembers the version it installed,
-and it updates only that copy, unchanged, to a newer pin. One the person
-removed, or moved into a project, doesn't come back.
-
-Moving over from the plugins (compat, until beta.9 and 2027-03-01): the first
-start installs a plugin's Skills unless the person had removed the plugin, or
-turned it off for every project and on in none, then removes the plugin. If
-it was off for every project but on in some, the other projects get the
-plugin's `false` written in their `ohmygame.json` first, so they keep it off;
-a project that carries its own copy of the plugin, or whose file the app
-can't read, is left alone. A project whose
-`ohmygame.json` turned the plugin off (`"plugins": { "ohmygame/web-game-studio":
-false }`) has its Skills off; turning one on there writes `"skills": { "<name>":
-true }`, which outlasts that switch.
-
-## Routes
-
-`project` is a project's id.
-
-| Route | Does |
-| --- | --- |
-| `GET /skills?project=` | The Skills for every project and, with a project, its own. With a project, each Skill for every project says whether it is `on` there. With `projects=all` instead, `projects` lists every project that has Skills of its own. |
-| `POST /skills` | Installs from `{ source: { type: "github", url } \| { type: "directory", path }, scope, project?, names?, replace? }` |
-| `POST /skills/inspect` | What `{ source, scope, project? }` holds, without installing it: `{ skills, taken, notes }`, where `taken` are the ones already installed there |
-| `POST /skills/archive?scope=&project=&name=&names=&replace=` | Installs from a ZIP (`application/zip`) |
-| `POST /skills/archive/inspect?scope=&project=&name=` | What a ZIP holds, as `/skills/inspect` |
-| `DELETE /skills/:scope/:name?project=` | Removes a Skill |
-| `POST /skills/:scope/:name/move` | Moves a Skill to the other scope: `{ project }` is the project it goes to or comes from |
-| `GET /skills/market?locale=` | The market's `{ status: "ok" \| "unavailable" \| "off", stale?, categories, collections, skills }`, in the locale |
-| `GET /skills/market/asset?path=` | A cover or moving preview the index lists |
-| `POST /skills/market/install` | Installs `{ name, scope, project?, replace? }` from the market, with the Skills it links to |
-| `POST /skills/market/update` | Replaces `{ name, scope, project?, confirmed? }`, installed from the market, with its newest version |
-| `GET /skills/market/updates` | The market Skills installed anywhere that have a newer version: `{ name, scope, project?, version, latest, modified }` |
-| `PUT /projects/:id/skills/:name` | `{ on }` for a Skill for every project, in that project |
-| `GET /skills/:scope/:name/folder?project=` | The Skill's folder, for the desktop app to show it |
-| `GET /skills/:scope/:name/files?project=` | A Skill's files, without hidden ones |
-| `GET /skills/:scope/:name/file?project=&path=` | One of them. Text files come as `text/plain`, media with its type, everything with `nosniff` and a sandboxing CSP. |
-
-A change restarts the sessions that load the Skill: every project's for a Skill
-for every project, the project's for its own.
-
-## Code
-
-`src/daemon/skill-library.ts` (the library), `src/daemon/skill-routes.ts`,
-`src/daemon/skill-market.ts` (the market), `src/daemon/preinstalled-skills.ts`
-(preinstalled Skills, with `scripts/pin-preinstalled-skills.ts` and
-`scripts/prepare-preinstalled-plugins.ts`), `src/shared/skills.ts` (the
-shapes), and in `src/daemon/app.ts`,
-`projectPluginSkills`, which gives agent sessions plugins' Skills and these.
-The page: `src/renderer/skills.tsx`, `skill-discover.tsx`, `skill-detail.tsx`,
-`skill-add-dialog.tsx` and `skill-media.tsx`; saving as a Skill:
-`src/shared/skill-request.ts` and `src/renderer/composer.tsx`. Tests:
-`test/skill-library.test.ts`, `test/skill-market.test.ts`,
-`test/skills-page.test.tsx`.
+Automated tests run strictly against the fake GitHub server (`OMG_GITHUB_API`, `OMG_GITHUB_LOGIN`), never against real GitHub.

@@ -1,0 +1,232 @@
+// Which browser `omg play` and the Browser panel drive. No browser ships with the engine (yet):
+// Chromium (default): OMG_BROWSER, then one Playwright already downloaded, then an installed one.
+// WebKit (opt-in via `omg play --engine webkit`): OMG_WEBKIT, then Playwright's downloaded WebKit.
+import { existsSync, readdirSync } from "node:fs";
+import { createRequire } from "node:module";
+import os from "node:os";
+import path from "node:path";
+import { chromium, webkit, type Browser, type BrowserContext } from "playwright-core";
+import { EngineError } from "../core/errors.ts";
+import { bypassInUse, proxyInUse } from "../core/network.ts";
+
+export type PlayEngine = "chromium" | "webkit";
+
+/** What to do without one: most people have one of these, or can install it in a minute. */
+export const BROWSER_HELP = "Install Google Chrome (google.com/chrome) or Microsoft Edge (microsoft.com/edge), then try again.";
+/**
+ * How to get Playwright's WebKit once, only when someone asks for `--engine webkit`: the build this engine's
+ * playwright-core drives, which an unversioned `npx playwright-core` (the latest) may not download.
+ */
+const WEBKIT_INSTALL = `npx playwright-core@${createRequire(import.meta.url)("playwright-core/package.json").version} install webkit`;
+
+function playwrightCache(): string {
+  if (process.env.PLAYWRIGHT_BROWSERS_PATH) return process.env.PLAYWRIGHT_BROWSERS_PATH;
+  if (process.platform === "darwin") return path.join(os.homedir(), "Library", "Caches", "ms-playwright");
+  if (process.platform === "win32") return path.join(process.env.LOCALAPPDATA ?? path.join(os.homedir(), "AppData", "Local"), "ms-playwright");
+  return path.join(process.env.XDG_CACHE_HOME ?? path.join(os.homedir(), ".cache"), "ms-playwright");
+}
+
+/** Playwright's headless shells, newest first. */
+function downloaded(): string[] {
+  const cache = playwrightCache();
+  let names: string[];
+  try {
+    names = readdirSync(cache);
+  } catch {
+    return [];
+  }
+  const revision = (name: string) => Number(name.split("-").pop()) || 0;
+  const executable = process.platform === "win32" ? "chrome-headless-shell.exe" : "chrome-headless-shell";
+  return names
+    .filter((name) => name.startsWith("chromium_headless_shell-"))
+    .sort((a, b) => revision(b) - revision(a))
+    .flatMap((name) => {
+      const folder = path.join(cache, name);
+      try {
+        return readdirSync(folder)
+          .filter((sub) => sub.startsWith("chrome-headless-shell-"))
+          .map((sub) => path.join(folder, sub, executable));
+      } catch {
+        return [];
+      }
+    });
+}
+
+function installed(): string[] {
+  if (process.platform === "darwin")
+    return ["Google Chrome", "Chromium", "Microsoft Edge", "Brave Browser"].map((app) => `/Applications/${app}.app/Contents/MacOS/${app}`);
+  if (process.platform === "win32") {
+    const roots = [process.env.PROGRAMFILES, process.env["PROGRAMFILES(X86)"], process.env.LOCALAPPDATA].filter(Boolean) as string[];
+    return roots.flatMap((root) => [path.join(root, "Google/Chrome/Application/chrome.exe"), path.join(root, "Microsoft/Edge/Application/msedge.exe")]);
+  }
+  return ["/usr/bin/google-chrome", "/usr/bin/google-chrome-stable", "/usr/bin/chromium", "/usr/bin/chromium-browser", "/snap/bin/chromium", "/usr/bin/microsoft-edge", "/usr/bin/microsoft-edge-stable"];
+}
+
+/** The browser to use and where it was found, or undefined when there is none. */
+export function findBrowser(): { path: string; from: "OMG_BROWSER" | "playwright" | "installed" } | undefined {
+  if (process.env.OMG_BROWSER) return { path: process.env.OMG_BROWSER, from: "OMG_BROWSER" };
+  const shell = downloaded().find((file) => existsSync(file));
+  if (shell) return { path: shell, from: "playwright" };
+  const app = installed().find((file) => existsSync(file));
+  return app ? { path: app, from: "installed" } : undefined;
+}
+
+/** Where this engine's playwright-core wants its WebKit build, there or not. */
+function webkitBuild(): string | undefined {
+  try {
+    return webkit.executablePath() || undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/** Path to Playwright's WebKit when installed (or OMG_WEBKIT), or undefined when absent. */
+export function findWebKit(): string | undefined {
+  if (process.env.OMG_WEBKIT) return process.env.OMG_WEBKIT;
+  const file = webkitBuild();
+  return file && existsSync(file) ? file : undefined;
+}
+
+// The headless shell renders WebGL in software (SwiftShader) unless told otherwise: 2.6 fps
+// against 63 on an M4 for a three.js scene (H5). Elsewhere software stays, as on CI.
+const GPU_ARGS = process.platform === "darwin" ? ["--use-angle=metal"] : [];
+
+/** The browser found, or unavailable with how to get one; `what` says what it was wanted for. */
+function needBrowser(what: string): string {
+  const found = findBrowser();
+  if (!found) throw new EngineError("unavailable", `No Chromium-based browser was found for ${what}. ${BROWSER_HELP}`);
+  return found.path;
+}
+
+const couldNotStart = (where: string, next = BROWSER_HELP) => (cause: unknown) => {
+  throw new EngineError("unavailable", `Could not start the browser at ${where}: ${cause instanceof Error ? cause.message.split("\n")[0] : String(cause)}`, { next });
+};
+
+export interface PlaywrightProxy {
+  server: string;
+  bypass: string;
+  username?: string;
+  password?: string;
+}
+
+const LOOPBACK_BYPASS = ["localhost", "127.0.0.1", "::1", "[::1]"] as const;
+
+/** Translates OhMyGame's `network.proxy` and `network.bypass` into Playwright's proxy option, keeping loopback direct. */
+export function playwrightProxy(value: string | undefined = proxyInUse(), bypassEntries: readonly string[] = bypassInUse()): PlaywrightProxy | undefined {
+  if (!value) return undefined;
+  let url: URL;
+  try {
+    url = new URL(value);
+  } catch {
+    return undefined;
+  }
+  const bypass = [...new Set([...LOOPBACK_BYPASS, ...bypassEntries])].join(",");
+  const decode = (part: string) => {
+    try {
+      return decodeURIComponent(part);
+    } catch {
+      return part;
+    }
+  };
+  const username = url.username ? decode(url.username) : undefined;
+  const password = url.password ? decode(url.password) : undefined;
+  return {
+    server: `${url.protocol}//${url.host}`,
+    bypass,
+    ...(username ? { username } : {}),
+    ...(password ? { password } : {}),
+  };
+}
+
+/** Races `promise` against a timer so a hung browser call cannot stall the engine indefinitely. */
+export function withTimeout<T>(promise: Promise<T>, ms: number, label = "operation"): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timeout = new Promise<never>((_resolve, reject) => {
+    timer = setTimeout(() => reject(new Error(`${label} timed out after ${ms} ms`)), ms);
+    timer.unref();
+  });
+  return Promise.race([promise, timeout]).finally(() => clearTimeout(timer));
+}
+
+type BrowserInternal = Browser & {
+  process?: () => { pid?: number; kill?: (signal?: NodeJS.Signals) => boolean } | null;
+  _connection?: {
+    toImpl?: (target: unknown) => {
+      options?: {
+        browserProcess?: {
+          process?: { pid?: number; kill?: (signal?: NodeJS.Signals) => boolean };
+          kill?: () => Promise<void>;
+        };
+      };
+    } | undefined;
+  };
+};
+
+/** Closes a Playwright browser with a bounded timeout and SIGKILL fallback if the process hangs. */
+export async function closeBrowser(browser: Browser, timeoutMs = 5_000): Promise<void> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const hung = await Promise.race([
+    browser.close().then(
+      () => false,
+      () => false,
+    ),
+    new Promise<boolean>((resolve) => {
+      timer = setTimeout(() => resolve(true), timeoutMs);
+      timer.unref();
+    }),
+  ]);
+  clearTimeout(timer);
+  if (!hung) return;
+  const internal = browser as BrowserInternal;
+  const browserProcess = internal._connection?.toImpl?.(browser)?.options?.browserProcess;
+  const proc = internal.process?.() ?? browserProcess?.process;
+  if (proc?.pid) {
+    try {
+      process.kill(proc.pid, "SIGKILL");
+    } catch {
+      try {
+        proc.kill?.("SIGKILL");
+      } catch {}
+    }
+  } else {
+    try {
+      proc?.kill?.("SIGKILL");
+    } catch {}
+  }
+  if (browserProcess?.kill) await withTimeout(browserProcess.kill(), 2_000, "killing browser process").catch(() => {});
+}
+
+/** Starts the headless browser playtests use; fails as unavailable with how to get one. */
+export async function launchBrowser(engine: PlayEngine = "chromium"): Promise<Browser> {
+  const proxy = playwrightProxy();
+  if (engine === "webkit") {
+    const executablePath = findWebKit();
+    if (!executablePath) {
+      const expected = webkitBuild();
+      // Another build there doesn't count: Playwright drives only the build it was made with.
+      throw new EngineError("unavailable", `Playwright's WebKit${expected ? ` (${path.basename(path.dirname(expected))})` : ""} isn't installed for playtesting${expected ? `: there is no ${expected}` : ""}. Install it once with \`${WEBKIT_INSTALL}\`, then try again.`, { next: WEBKIT_INSTALL });
+    }
+    if (!existsSync(executablePath))
+      throw new EngineError("unavailable", `OMG_WEBKIT is ${executablePath}, which isn't there.`, { next: "Point OMG_WEBKIT at Playwright's WebKit, or unset it." });
+    return webkit.launch({ executablePath, headless: true, ...(proxy ? { proxy } : {}) }).catch(couldNotStart(executablePath, WEBKIT_INSTALL));
+  }
+  const executablePath = needBrowser("playtesting");
+  return chromium.launch({ executablePath, headless: true, ...(proxy ? { proxy } : {}), args: ["--autoplay-policy=no-user-gesture-required", "--mute-audio", ...GPU_ARGS] }).catch(couldNotStart(executablePath));
+}
+
+/** Starts the browser the Browser panel shows and agents browse with, keeping its sign-ins and cookies in `profile`. */
+export async function launchProfile(profile: string, viewport: { width: number; height: number }, deviceScaleFactor = 2): Promise<BrowserContext> {
+  const executablePath = needBrowser("browsing");
+  const proxy = playwrightProxy();
+  return chromium
+    .launchPersistentContext(profile, {
+      executablePath,
+      headless: true,
+      viewport,
+      deviceScaleFactor,
+      acceptDownloads: true,
+      ...(proxy ? { proxy } : {}),
+      args: [`--force-device-scale-factor=${deviceScaleFactor}`, ...GPU_ARGS],
+    })
+    .catch(couldNotStart(executablePath));
+}

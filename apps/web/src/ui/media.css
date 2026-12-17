@@ -1,0 +1,162 @@
+.ui-media {
+  display: flex;
+  flex-direction: column;
+  /* WebKit's UA button stylesheet sets align-items: flex-start; stretch keeps preview and text full width. */
+  align-items: stretch;
+  gap: 6px;
+  width: 100%;
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--color-text);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.ui-media:focus-visible {
+  outline: none;
+}
+
+.ui-media:focus-visible .ui-media-preview {
+  outline: 2px solid var(--color-focus);
+  outline-offset: 2px;
+}
+
+.ui-media-preview {
+  position: relative;
+  display: grid;
+  place-items: center;
+  width: 100%;
+  overflow: hidden;
+  border: 1px solid var(--color-hairline);
+  border-radius: var(--radius-lg);
+  background: var(--color-surface-raised);
+  transition:
+    border-color var(--duration-fast),
+    box-shadow var(--duration-fast);
+}
+
+/* Soft transparency grid so light cutouts, dark sprites and 3D stills read on both light and dark themes. */
+.ui-media-preview.is-checker {
+  background-color: var(--color-surface-raised);
+  background-image: repeating-conic-gradient(var(--color-hover) 0 25%, transparent 0 50%);
+  background-size: 16px 16px;
+}
+
+.ui-media:hover .ui-media-preview,
+.ui-media-holder:hover .ui-media-preview {
+  border-color: var(--color-border-strong);
+  box-shadow: var(--shadow-surface);
+}
+
+.ui-media.is-selected .ui-media-preview {
+  border-color: var(--color-ink);
+  box-shadow: 0 0 0 1px var(--color-ink);
+}
+
+.ui-media-preview > img,
+.ui-media-preview > video {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+}
+
+/* Game art and spritesheets stay uncropped; video thumbnails fill their frame. */
+.ui-media-preview > img {
+  object-fit: contain;
+}
+
+.ui-media-preview > img.is-pixelated {
+  box-sizing: border-box;
+  padding: var(--space-2);
+  image-rendering: pixelated;
+}
+
+.ui-media-preview > video {
+  object-fit: cover;
+}
+
+.ui-media-badge {
+  position: absolute;
+  top: var(--space-2);
+  right: var(--space-2);
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  height: 20px;
+  padding: 0 7px;
+  border: 1px solid var(--color-hairline);
+  border-radius: var(--radius-pill);
+  background: color-mix(in srgb, var(--color-surface) 84%, transparent);
+  backdrop-filter: blur(8px);
+  color: var(--color-text);
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+}
+
+.ui-media-holder {
+  position: relative;
+  display: flex;
+  min-width: 0;
+}
+
+.ui-media-holder > .ui-media {
+  flex: 1;
+}
+
+.ui-media-action {
+  position: absolute;
+  top: var(--space-2);
+  left: var(--space-2);
+}
+
+.ui-media-action.is-reveal {
+  opacity: 0;
+  transition: opacity var(--duration-reveal) var(--ease-out);
+}
+
+.ui-media-holder:hover .ui-media-action.is-reveal,
+.ui-media-holder:focus-within .ui-media-action.is-reveal {
+  opacity: 1;
+}
+
+@media (hover: none) {
+  .ui-media-action.is-reveal {
+    opacity: 1;
+  }
+}
+
+.ui-media-text {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  width: 100%;
+  min-width: 0;
+  padding: 0 2px;
+}
+
+.ui-media-name {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  font-size: var(--text-sm);
+  font-weight: var(--weight-medium);
+  line-height: 1.35;
+}
+
+.ui-media-name-text,
+.ui-media-meta {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ui-media-meta {
+  color: var(--color-text-tertiary);
+  font-size: var(--text-xs);
+  line-height: 1.35;
+}

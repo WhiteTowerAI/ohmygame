@@ -1,0 +1,1958 @@
+// Plugins: folders with an omg-plugin.json whose entries join the catalog under the plugin's name
+// (`omg elevenlabs speak`). `omg plugin add` installs from a folder or a GitHub release into <home>/plugins/;
+// <home>/plugins.json lists what is installed. Keys live with the sign-in (keychain or a private file) and only
+// the engine uses them. See docs/plugins.md.
+import { existsSync, watch } from "node:fs";
+import { copyFile, cp, lstat, mkdir, mkdtemp, readdir, readFile, realpath, rm, rmdir, symlink, writeFile } from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
+import { Type } from "typebox";
+import type { PluginEventData } from "@omg/protocol";
+import { type CallContext, defineEntry, requireLocal, type Entry } from "../core/entry.ts";
+import { EngineError } from "../core/errors.ts";
+import type { Check, EngineModule } from "../core/module.ts";
+import { changeSettings, chosenPlugin, findProject, PROJECT_FILE, projectPlugins, projectPluginsFrom, projectRoot } from "../project/paths.ts";
+import { pluginTemplates, templatesOf } from "../project/templates.ts";
+import { PROJECT_SKILLS, skillsOf } from "../skills/library.ts";
+import { PROVIDERS, providerKeys, sharedProvider } from "../providers/module.ts";
+import { Secret } from "../core/secrets.ts";
+import { parseJson, parseStored, readText, refuseUnreadable, replaceFile, stringMapsOf, type Stored, writeStoredAsync } from "../core/stored.ts";
+import { BUNDLED_NAME, bundledPlugins } from "./bundled.ts";
+import { checkEntry, entryPrefix, iconOf, type Manifest, PLUGIN_NAME, readManifest, tooNew, wordsIn } from "./manifest.ts";
+import { DATA } from "./programs.ts";
+import { ManagedProcesses } from "./processes.ts";
+import { pluginProgram, setProgram } from "../chat/agents.ts";
+import { PluginProcesses } from "./runner.ts";
+import { newer } from "../update/module.ts";
+import { downloadPlugin, indexUrl, keptIndex, type MarketPlugin, readIndex } from "./market.ts";
+import { pluginFiles, pluginSkill, scaffold } from "./scaffold.ts";
+import { pluginHost, withDefaults } from "./host.ts";
+import { download, hashFolder, unpack } from "./archive.ts";
+import { folderProblems } from "./check.ts";
+import { publishPlugin } from "./publish.ts";
+import { pluginPages } from "./pages.ts";
+import { pluginEvents } from "./events.ts";
+import { GitHubAccount } from "../github/account.ts";
+import { expandTilde, isWithinPath, relativePath, shellPath } from "../core/relative.ts";
+import { editedSince } from "../core/watch.ts";
+import { openFolder, refreshUserPath, userPathRead } from "../core/process.ts";
+
+const GITHUB = /^([A-Za-z0-9-]+)\/([A-Za-z0-9._-]+)(?:@(.+))?$/;
+/** What a plugin's keys are and where each goes, for lists and previews; an older bundled copy inherits secret titles from the shipped copy. */
+const keyFacts = (manifest: Manifest | undefined, shipped?: Manifest) => ({
+  keyNotes: Object.fromEntries(Object.entries(manifest?.secrets ?? {}).map(([key, { about }]) => [key, about])),
+  keyTitles: Object.fromEntries(
+    Object.entries(manifest?.secrets ?? {}).flatMap(([key, { title }]) => {
+      const resolved = title ?? shipped?.secrets[key]?.title;
+      return resolved ? [[key, resolved]] : [];
+    }),
+  ),
+  keyHosts: Object.fromEntries(Object.entries(manifest?.secrets ?? {}).map(([key, { hosts }]) => [key, hosts])),
+});
+
+interface Installed {
+  source: string;
+  version: string;
+  sha256: string;
+  installedAt: string;
+  /** Linked from `source` by `omg plugin dev`: its files are used where they are and load again when they change. */
+  dev?: boolean;
+  /** Temporarily turned off (`omg plugin enable <name> --no-enabled`), keeping its files, data, and keys. */
+  disabled?: boolean;
+}
+
+interface PluginLogEntry {
+  at: string;
+  level: "info" | "error";
+  text: string;
+}
+
+const MAX_PLUGIN_LOGS = 200;
+
+interface State {
+  version: 1;
+  plugins: Record<string, Installed>;
+  /** The plugins the person let use their AI (`plugin_ai`): they call entries marked `ai` without asking. */
+  ai?: string[];
+  /** Previous source of a plugin removed with `--keep-data`: another source installing the same name won't inherit its keys or AI consent. */
+  retained?: Record<string, string>;
+}
+
+interface Loaded {
+  manifest: Manifest;
+  process?: PluginProcesses;
+  entries: string[];
+  problems: string[];
+}
+
+/**
+ * The plugins that come with OhMyGame as part of it: one that adds agents, or one Settings › Providers names as a
+ * company's models. They count as installed from the start (`plugin list --all`), and nothing removes them.
+ */
+const comesInstalled = (manifest: Manifest) => Boolean(manifest.agents?.length) || PROVIDERS.some((provider) => provider.plugin?.name === manifest.name);
+
+const TOOL_CATEGORIES = new Set(["engine", "art", "3d", "audio", "video", "design", "story", "templates", "testing", "publishing", "online", "workflow", "integration", "theme", "learning"]);
+
+/** Whether a plugin is a project tool, panel, or engine (rather than a global coding agent or AI model service). */
+function isProjectTool(manifest: Manifest | undefined, provides: readonly string[] = []): boolean {
+  if (!manifest) return true;
+  if (manifest.pages?.some((page) => page.place === "project") || manifest.skills || manifest.templates || manifest.web) return true;
+  const categories = manifest.categories ?? [];
+  if (categories.includes("engine")) return true;
+  if (manifest.agents?.length || categories.includes("agent")) return false;
+  if (provides.length || categories.includes("gateway")) return false;
+  if (Object.keys(manifest.secrets).length && !categories.some((category) => TOOL_CATEGORIES.has(category))) return false;
+  return true;
+}
+
+/** A plugin's pages as the web UI places them, without their files. */
+const pagesOf = (manifest: Manifest) => (manifest.pages ?? []).map(({ file: _file, ...page }) => page);
+
+export function pluginsModule(): EngineModule {
+  return ({ home, release, catalog, config, log, loading, check, ask, publish, subscribe, activity, files, pageCalls, onRelease }) => {
+    const folder = path.join(home, "plugins");
+    const stateFile = path.join(home, "plugins.json");
+    const keys = new Secret(home, "plugin-keys.json", "plugin keys");
+    const loaded = new Map<string, Loaded>();
+    /** Per-plugin runtime logs kept in memory (ring buffer), with stored keys redacted on write. */
+    const pluginLogs = new Map<string, PluginLogEntry[]>();
+    /** Plugins linked with `omg plugin dev`: stops watching their folders and clears any pending reload timer. */
+    const watchers = new Map<string, () => void>();
+    // Loading, installing and removing take turns, so a load at start can't land after an install replaced it.
+    let busy: Promise<unknown> = Promise.resolve();
+    const exclusive = <T>(work: () => Promise<T>): Promise<T> => {
+      const turn = busy.then(work);
+      busy = turn.catch(() => {});
+      return turn;
+    };
+
+    const loadState = (): Stored<State> =>
+      parseStored(readText(stateFile), { version: 1, plugins: {} } as State, (value) =>
+        value.version === 1 && value.plugins && typeof value.plugins === "object" ? (value as unknown as State) : undefined);
+    const readState = async (): Promise<State> => loadState().value;
+    const writeState = async (state: State) => {
+      refuseUnreadable(loadState(), stateFile);
+      await writeStoredAsync(stateFile, state);
+    };
+    const shared = providerKeys(home);
+    /** Each plugin's own keys, as stored: what writes start from. */
+    const loadKeys = (strict = false): Stored<Record<string, Record<string, string>>> => parseStored(keys.read({ strict }), {}, stringMapsOf);
+    const ownKeys = () => loadKeys().value;
+    let cachedSecrets: string[] | undefined;
+    const collectSecrets = (): string[] => [
+      ...Object.values(ownKeys()).flatMap((map) => Object.values(map)),
+      ...Object.values(shared.read()),
+    ].filter((secret) => secret.length >= 6);
+    const secretCache = () => (cachedSecrets ??= collectSecrets());
+    /** Keeps each plugin's own keys; refuses over ones it can't read. */
+    const writeKeys = (all: Record<string, Record<string, string>>) => {
+      refuseUnreadable(loadKeys(true), `The plugin keys (in ${keys.keptIn})`);
+      for (const name of Object.keys(all)) if (!Object.keys(all[name]!).length) delete all[name];
+      if (Object.keys(all).length) keys.write(JSON.stringify(all));
+      else keys.delete();
+      cachedSecrets = undefined;
+    };
+    /** The keys plugins use: their own, with a provider's shared key in place of the secret it is (OpenAI's apiKey). */
+    const readKeys = (): Record<string, Record<string, string>> => {
+      const all = ownKeys();
+      const providers = shared.read();
+      for (const [name, manifest] of [...loaded].map(([name, current]) => [name, current.manifest] as const))
+        for (const secret of Object.keys(manifest.secrets)) {
+          const provider = sharedProvider(name, secret);
+          if (provider && providers[provider.id]) (all[name] ??= {})[secret] = providers[provider.id]!;
+        }
+      return all;
+    };
+    // Redact the full text BEFORE truncating so a secret crossing the length boundary never leaves a visible prefix.
+    const redactLog = (text: string, secrets = secretCache()): string => {
+      let clean = text.trim();
+      for (const secret of secrets) clean = clean.split(secret).join("[redacted]");
+      clean = clean.replace(/\b(Bearer\s+)[A-Za-z0-9._~+/=-]{12,}/gi, "$1[redacted]").replace(/\bsk-[A-Za-z0-9_-]{16,}\b/g, "[redacted]");
+      return clean.length > 1000 ? `${clean.slice(0, 1000)}…` : clean;
+    };
+    const recordLog = (name: string, level: "info" | "error", text: string) => {
+      const clean = redactLog(text);
+      if (!clean) return;
+      const list = pluginLogs.get(name) ?? [];
+      list.push({ at: new Date().toISOString(), level, text: clean });
+      if (list.length > MAX_PLUGIN_LOGS) list.splice(0, list.length - MAX_PLUGIN_LOGS);
+      pluginLogs.set(name, list);
+    };
+    const errorCountOf = (name: string) => (pluginLogs.get(name) ?? []).filter((entry) => entry.level === "error").length;
+    /** Drops keys and AI consent left by `--keep-data` if a different source now installs the same plugin name. */
+    const reconcileRetained = (state: State, name: string, source: string) => {
+      const keptSource = state.retained?.[name];
+      if (!keptSource) return;
+      if (keptSource !== source) {
+        const all = ownKeys();
+        if (all[name]) {
+          delete all[name];
+          writeKeys(all);
+        }
+        if (state.ai?.includes(name)) {
+          state.ai = state.ai.filter((each) => each !== name);
+          if (!state.ai.length) delete state.ai;
+        }
+      }
+      delete state.retained![name];
+      if (!Object.keys(state.retained!).length) delete state.retained;
+    };
+
+    const allowsAi = (name: string) => loadState().value.ai?.includes(name) ?? false;
+    /** Lets the plugin use the person's AI (`plugin_ai`), or stops it; inside `exclusive`. */
+    const letUseAi = async (name: string, allow: boolean) => {
+      const stored = loadState();
+      refuseUnreadable(stored, stateFile);
+      const state = stored.value;
+      const others = (state.ai ?? []).filter((each) => each !== name);
+      state.ai = allow ? [...others, name] : others;
+      if (!state.ai.length) delete state.ai;
+      await writeState(state);
+    };
+    const processes = new ManagedProcesses({
+      redact: (text) => redactLog(text),
+      onLog: recordLog,
+      onChange: (event) => {
+        activity();
+        publish("plugin.event", {
+          event: "process.changed",
+          plugin: event.plugin,
+          ...(event.project ? { project: event.project } : {}),
+          data: {
+            id: event.id,
+            program: event.program,
+            status: event.status,
+            ...(event.pid !== undefined ? { pid: event.pid } : {}),
+            ...(event.status === "exited" ? { exitCode: event.exitCode ?? null, signal: event.signal ?? null, ...(event.stopped ? { stopped: true } : {}) } : {}),
+          },
+        } satisfies PluginEventData);
+      },
+    });
+    const { dataOf, programAt, toEntries, pageCall } = pluginHost({ home, catalog, ask, readKeys, allowsAi, ownEntries: (name) => loaded.get(name)?.entries ?? [], processes });
+
+    /** The entries a plugin calls, with their commands where this engine has them. */
+    const usesOf = (manifest: { uses?: string[] } | undefined) =>
+      (manifest?.uses ?? []).map((wanted) => {
+        const entry = catalog.get(wanted)?.descriptor;
+        return { name: wanted, ...(entry ? { command: entry.command.join(" "), risk: entry.risk, ...(entry.ai ? { ai: true } : {}) } : {}) };
+      });
+
+
+    /** What doesn't fit between its manifest and the entries it loaded: an entry "web" names that it hasn't. */
+    const wiringProblems = (manifest: Manifest, entries: Entry[]): string[] => {
+      const has = (entry: string) => entries.some((each) => each.descriptor.name === `${entryPrefix(manifest.name)}_${entry}`);
+      const problems: string[] = [];
+      if (manifest.web && !has(manifest.web.build)) problems.push(`"web" builds with ${manifest.web.build}, which isn't one of its entries`);
+      return problems;
+    };
+
+    const load = async (name: string): Promise<Loaded> => {
+      const pluginFolder = await realpath(path.join(folder, name));
+      const manifest = await readManifest(pluginFolder);
+      const previous = loaded.get(name);
+      previous?.process?.stop();
+      if (previous) {
+        const changedPrograms = new Set<string>();
+        for (const [programName, prevSpec] of Object.entries(previous.manifest.programs)) {
+          const nextSpec = manifest.programs[programName];
+          if (!nextSpec || JSON.stringify(prevSpec.find) !== JSON.stringify(nextSpec.find)) changedPrograms.add(programName);
+        }
+        await processes.stopPrograms(name, changedPrograms);
+      }
+      let state: Loaded = { manifest, entries: [], problems: [] };
+      // Installed by a newer OhMyGame than this one (it went back a version): its entries may need what this one lacks.
+      const old = tooNew(manifest, release);
+      if (old) {
+        await processes.stopPlugin(name);
+        catalog.replaceGroup(`plugin:${name}`, []);
+        state = { ...state, problems: [`${old}, so its entries are off`] };
+      } else if (manifest.entries) {
+        const data = dataOf(name);
+        await mkdir(data, { recursive: true });
+        const runner = new PluginProcesses(name, pluginFolder, path.join(pluginFolder, manifest.entries), await realpath(data), (level, text) => recordLog(name, level, text));
+        state = { ...state, process: runner };
+        try {
+          const { entries, problems } = toEntries(name, manifest, runner, await runner.entries());
+          // Loaded before the catalog says it changed, so what reads the plugin then finds it.
+          loaded.set(name, { ...state, entries: entries.map((entry) => entry.descriptor.name), problems: [...problems] });
+          problems.push(...catalog.replaceGroup(`plugin:${name}`, entries));
+          state = { ...state, entries: entries.filter((entry) => catalog.get(entry.descriptor.name) === entry).map((entry) => entry.descriptor.name), problems };
+          problems.push(...wiringProblems(manifest, entries.filter((entry) => state.entries.includes(entry.descriptor.name))));
+        } catch (cause) {
+          catalog.replaceGroup(`plugin:${name}`, []);
+          state = { ...state, problems: [cause instanceof Error ? cause.message : String(cause)] };
+        }
+      } else {
+        catalog.replaceGroup(`plugin:${name}`, []);
+      }
+      for (const problem of state.problems) {
+        recordLog(name, "error", problem);
+        log(`plugin ${name}: ${problem}`);
+      }
+      loaded.set(name, state);
+      return state;
+    };
+
+    const unload = async (name: string) => {
+      watchers.get(name)?.();
+      watchers.delete(name);
+      loaded.get(name)?.process?.stop();
+      await processes.stopPlugin(name);
+      loaded.delete(name);
+      pageFiles.clearPlugin(name);
+      catalog.replaceGroup(`plugin:${name}`, []);
+    };
+
+    /** Refuses a plugin made for a newer OhMyGame than this one. */
+    const runnable = (manifest: Manifest) => {
+      const reason = tooNew(manifest, release);
+      if (reason) throw new EngineError("conflict", `${reason}. Update OhMyGame first.`, { next: "omg update" });
+    };
+
+    /** A folder named on the command line, from the caller's folder. */
+    const folderOf = (given: string, cwd: string | undefined) => path.resolve(cwd ?? process.cwd(), expandTilde(given));
+
+    /** Fetches or copies a source into a new folder and reads its manifest; nothing in it runs. */
+    const stage = async (source: string, cwd: string | undefined, index = true): Promise<{ dir: string; root: string; manifest: Manifest; source: string; cleanup(): Promise<void> }> => {
+      const dir = await mkdtemp(path.join(os.tmpdir(), "omg-plugin-"));
+      const cleanup = () => rm(dir, { recursive: true, force: true });
+      try {
+        const local = folderOf(source, cwd);
+        let root: string;
+        let recorded: string;
+        // A bundled plugin's name wins over a folder of that name here, and so does OhMyGame's own in the index
+        // (`godot` is ohmygame/godot); `./fal` is the folder.
+        const bundled = BUNDLED_NAME.test(source) ? (await bundledPlugins()).find((plugin) => plugin.manifest.name === source) : undefined;
+        const official = BUNDLED_NAME.test(source) && !bundled && index ? await fromIndex(`ohmygame/${source}`, false) : undefined;
+        if (bundled) {
+          root = path.join(dir, "plugin");
+          await cp(bundled.folder, root, { recursive: true });
+          recorded = source;
+        } else if (official) {
+          root = await unpack(await downloadPlugin(official, config.get("plugins.download").value), dir, official.id);
+          recorded = `market:${official.id}`;
+        } else if (existsSync(local) || source.startsWith(".") || path.isAbsolute(source)) {
+          if (!existsSync(local)) throw new EngineError("not_found", `No folder ${local}`);
+          root = path.join(dir, "plugin");
+          await cp(local, root, { recursive: true, filter: (from) => !from.split(path.sep).includes(".git") });
+          recorded = local;
+        } else {
+          if (BUNDLED_NAME.test(source))
+            throw new EngineError("invalid_input", `${source} is neither a plugin that comes with OhMyGame, a folder, nor ohmygame/${source} in the plugin index`, { next: "omg plugin list --all" });
+          const match = GITHUB.exec(source.replace(/^market:/, ""));
+          if (!match)
+            throw new EngineError("invalid_input", `${source} is neither a plugin that comes with OhMyGame, a folder, a plugin in the index nor a GitHub owner/repo[@tag]`, { next: "omg plugin list --all" });
+          // owner/name from the index when it has it: signed, from its mirror or GitHub; else a GitHub release.
+          const listed = match[3] || !index ? undefined : await fromIndex(`${match[1]}/${match[2]}`, source.startsWith("market:"));
+          if (listed) {
+            root = await unpack(await downloadPlugin(listed, config.get("plugins.download").value), dir, listed.id);
+            recorded = `market:${listed.id}`;
+          } else {
+            root = await download(match[1]!, match[2]!, match[3], dir);
+            recorded = source;
+          }
+        }
+        const manifest = await readManifest(root);
+        runnable(manifest);
+        if (recorded.startsWith("market:") && manifest.name !== recorded.split("/")[1])
+          throw new EngineError("invalid_input", `${recorded.slice("market:".length)} downloaded as the plugin ${manifest.name}`);
+        return { dir, root, manifest, source: recorded, cleanup };
+      } catch (cause) {
+        await cleanup();
+        throw cause;
+      }
+    };
+
+    /** A plugin in the index, its newest version; `required` when only the index will do. */
+    const fromIndex = async (id: string, required: boolean): Promise<MarketPlugin | undefined> => {
+      const url = indexUrl(config.get("plugins.url").value);
+      if (!url) {
+        if (required) throw new EngineError("unavailable", "The plugin index is off (plugins.url)", { next: "omg config set plugins.url <address>" });
+        return undefined;
+      }
+      const found = (await readIndex(home, url, release, true).catch((cause: unknown) => (required ? Promise.reject(cause) : undefined)))?.index.plugins.find((plugin) => plugin.id.toLowerCase() === id.toLowerCase());
+      if (!found && required) throw new EngineError("not_found", `The plugin index has no ${id}`, { next: "omg plugin market" });
+      return found;
+    };
+
+    /**
+     * A plugin's keys and settings belong to where it came from: one from the index doesn't take the place of one of
+     * the same name from elsewhere, nor the other way round, until that one is removed.
+     */
+    const replaceable = async (name: string, source: string) => {
+      const earlier = (await readState()).plugins[name];
+      if (earlier?.source === name && source === `market:ohmygame/${name}`) return; // came with OhMyGame, now OhMyGame's in the index
+      if (earlier && earlier.source !== source && (earlier.source.startsWith("market:") || source.startsWith("market:")))
+        throw new EngineError("conflict", `${name} is installed from ${earlier.source}; remove it first, with its keys (omg plugin remove ${name}), to install ${name} from ${source}`, { next: `omg plugin remove ${name}` });
+    };
+
+    const describe = (manifest: Manifest, source: string, earlier: Installed | undefined) =>
+      [
+        // A bundled plugin's source is its name; a folder's is a path, a release's owner/repo.
+        `${earlier ? `Replace ${manifest.name} ${earlier.version} with` : "Install"} ${manifest.name} ${manifest.version}${source === manifest.name ? ", which comes with OhMyGame" : source.startsWith("market:") ? ` from the plugin index (${source.slice("market:".length)}, checked and signed)` : ` from ${source}`}: ${wordsIn(manifest.description)}`,
+        `Keys: ${Object.entries(manifest.secrets).map(([key, { about, hosts }]) => `${key} (${wordsIn(about)}; sent only to ${hosts.join(", ")})`).join("; ") || "none"}`,
+        ...(manifest.uses?.length ? [`Calls: ${usesOf(manifest).map((each) => (each.command ? `omg ${each.command}` : `${each.name} (not in this engine)`)).join(", ")}`] : []),
+        ...(Object.keys(manifest.programs).length ? [`Runs: ${Object.entries(manifest.programs).map(([program, { about }]) => `${program} (${wordsIn(about)})`).join("; ")}, in the project's folder`] : []),
+        manifest.entries ? "Its code runs on this computer, uses the internet and can read only its own folder and the project it runs in. Install plugins you trust." : "It has no code.",
+      ].join("\n");
+
+    type Staged = Awaited<ReturnType<typeof stage>>;
+    interface UpdatePlan {
+      name: string;
+      from: string;
+      to: string;
+      source: string;
+      /** Set when there's a newer version to put in place. */
+      staged?: Staged;
+      /** New keys, keys sent to more hosts than before (key → the new hosts), and new programs. */
+      changes: { secrets: string[]; keyHosts: Record<string, string[]>; programs: string[]; uses: string[] };
+      /** Why there's nothing to do, when there isn't. */
+      note: string;
+    }
+
+    /** The newest version of `market:<id>` in the index as last read, without the network. */
+    const indexedVersion = (source: string): string | undefined => {
+      const url = indexUrl(config.get("plugins.url").value);
+      const id = source.slice("market:".length).toLowerCase();
+      return url ? keptIndex(home, url, release)?.index.plugins.find((plugin) => plugin.id.toLowerCase() === id)?.version : undefined;
+    };
+
+    /** Where a plugin's newer version comes from: what comes with OhMyGame, its GitHub repository; a folder can't say. */
+    const updateSource = (name: string, installed: Installed): string | undefined => {
+      if (installed.source === name || installed.source.startsWith("market:")) return installed.source;
+      const github = path.isAbsolute(installed.source) ? undefined : GITHUB.exec(installed.source);
+      return github ? `${github[1]}/${github[2]}` : undefined;
+    };
+
+    const updates = async (only: string | undefined, cwd: string | undefined): Promise<UpdatePlan[]> => {
+      const state = await readState();
+      if (only && !state.plugins[only]) throw new EngineError("not_found", `${only} isn't installed`, { next: "omg plugin list" });
+      const bundled = new Map((await bundledPlugins()).map((plugin) => [plugin.manifest.name, plugin.manifest]));
+      const plans: UpdatePlan[] = [];
+      try {
+        for (const [name, installed] of Object.entries(state.plugins)) {
+          if (only ? name !== only : installed.source !== name && !installed.source.startsWith("market:")) continue;
+          let source = updateSource(name, installed);
+          // One that came with OhMyGame and no longer does is OhMyGame's in the index now (plugins/market.json).
+          if (source === name && !bundled.has(name)) source = `market:ohmygame/${name}`;
+          const unchanged = { name, from: installed.version, to: installed.version, source: installed.source, changes: { secrets: [], keyHosts: {}, programs: [], uses: [] } };
+          if (installed.dev) {
+            plans.push({ ...unchanged, note: `${name} is linked from ${installed.source} (omg plugin dev): it loads again as its files change.` });
+            continue;
+          }
+          if (!source) {
+            plans.push({ ...unchanged, note: `${name} came from ${installed.source}: add that folder again to update it (omg plugin add ${JSON.stringify(installed.source)}).` });
+            continue;
+          }
+          // What comes with OhMyGame is known without fetching anything.
+          if (source === name && !newer(bundled.get(name)?.version ?? "0", installed.version)) {
+            plans.push({ ...unchanged, note: `${name} ${installed.version} is the newest that comes with this OhMyGame.` });
+            continue;
+          }
+          // Without a name, one from the index updates when the index as last read has a newer version.
+          if (!only && source.startsWith("market:") && !newer(indexedVersion(source) ?? "0", installed.version)) {
+            plans.push({ ...unchanged, note: `${name} ${installed.version} is the newest in the plugin index as last read (omg plugin market --refresh reads it again).` });
+            continue;
+          }
+          // A GitHub one stays a GitHub one, even when the index has it too.
+          const staged = await stage(source, cwd, source === name || source.startsWith("market:"));
+          const next = staged.manifest;
+          if (next.name !== name || !newer(next.version, installed.version)) {
+            await staged.cleanup();
+            plans.push({ ...unchanged, note: next.name !== name ? `${source}'s latest release is the plugin ${next.name}, not ${name}; left as it is.` : `${name} ${installed.version} is the newest${source === name ? " that comes with this OhMyGame" : source.startsWith("market:") ? " in the plugin index" : ` release of ${source}`}.` });
+            continue;
+          }
+          const earlier = loaded.get(name)?.manifest ?? (await readManifest(path.join(folder, name)).catch(() => undefined));
+          const had = (list: string[] | undefined) => new Set(list ?? []);
+          plans.push({
+            name,
+            from: installed.version,
+            to: next.version,
+            source: staged.source,
+            staged,
+            changes: {
+              secrets: Object.keys(next.secrets).filter((key) => !earlier?.secrets[key]),
+              keyHosts: Object.fromEntries(
+                Object.entries(next.secrets)
+                  .filter(([key]) => earlier?.secrets[key])
+                  .map(([key, { hosts }]) => [key, hosts.filter((host) => !earlier!.secrets[key]!.hosts.includes(host))] as const)
+                  .filter(([, added]) => added.length),
+              ),
+              programs: Object.keys(next.programs).filter((program) => !had(Object.keys(earlier?.programs ?? {})).has(program)),
+              uses: (next.uses ?? []).filter((wanted) => !had(earlier?.uses).has(wanted)),
+            },
+            note: "",
+          });
+        }
+      } catch (cause) {
+        await Promise.all(plans.map((plan) => plan.staged?.cleanup()));
+        throw cause;
+      }
+      return plans;
+    };
+
+    const describeUpdate = (plan: UpdatePlan) => {
+      if (!plan.staged) return plan.note;
+      const { secrets, keyHosts, programs, uses } = plan.changes;
+      const keys = plan.staged.manifest.secrets;
+      return [
+        `Update ${plan.name} ${plan.from} → ${plan.to}${plan.source === plan.name ? ", which comes with OhMyGame" : ` from ${plan.source}`}: ${wordsIn(plan.staged.manifest.description)}`,
+        ...(secrets.length ? [`New keys: ${secrets.map((key) => `${key} (${wordsIn(keys[key]!.about)}; sent only to ${keys[key]!.hosts.join(", ")})`).join("; ")}`] : []),
+        ...Object.entries(keyHosts).map(([key, hosts]) => `${key} is now also sent to ${hosts.join(", ")}`),
+        ...(programs.length ? [`Now runs: ${programs.join(", ")}`] : []),
+        ...(uses.length ? [`Now calls: ${uses.map((wanted) => { const entry = catalog.get(wanted)?.descriptor; return entry ? `omg ${entry.command.join(" ")}` : wanted; }).join(", ")}`] : []),
+        "Its keys and settings stay.",
+      ].join("\n");
+    };
+
+    /** Why a plugin can't be called `name`: the engine has a command of that word. */
+    const nameTaken = (name: string) => {
+      const taken = catalog.document().entries.find((entry) => entry.command[0] === name && !loaded.get(name)?.entries.includes(entry.name));
+      return taken || name === "plugin" ? `"${name}" is already a command of the engine; the plugin needs another name` : undefined;
+    };
+
+    /**
+     * A plugin linked with `omg plugin dev` loads again a moment after its files change (not hidden ones or
+     * node_modules), and its pages are told to show it anew.
+     */
+    const watchDev = (name: string, root: string) => {
+      watchers.get(name)?.();
+      watchers.delete(name);
+      let timer: NodeJS.Timeout | undefined;
+      let stopped = false;
+      const stopWatch = () => {
+        if (stopped) return;
+        stopped = true;
+        clearTimeout(timer);
+        watcher.close();
+      };
+      const reload = () =>
+        exclusive(async () => {
+          if (stopped || !watchers.has(name)) return;
+          const nextManifest = await readManifest(root).catch(() => undefined);
+          if (nextManifest && nextManifest.name !== name) {
+            const state = await readState();
+            const installed = state.plugins[name];
+            if (installed?.dev && !installed.disabled) {
+              const taken = nameTaken(nextManifest.name);
+              if (taken || Object.hasOwn(state.plugins, nextManifest.name)) {
+                const reason = taken ?? `Another plugin named "${nextManifest.name}" is already installed`;
+                log(`plugin ${name}: ${reason}`);
+                const current = loaded.get(name);
+                if (current) current.problems = [reason];
+                publish("plugin.changed", { name, version: nextManifest.version, problems: [reason] });
+                return;
+              }
+              const oldPrograms = Object.keys(loaded.get(name)?.manifest.programs ?? {});
+              await unload(name);
+              pluginLogs.delete(name);
+              await rm(path.join(folder, name), { recursive: true, force: true, maxRetries: 10 });
+              await symlink(root, path.join(folder, nextManifest.name), process.platform === "win32" ? "junction" : "dir");
+              delete state.plugins[name];
+              state.plugins[nextManifest.name] = { ...installed, version: nextManifest.version };
+              if (state.ai?.includes(name)) state.ai = [...new Set(state.ai.map((item) => (item === name ? nextManifest.name : item)))];
+              await writeState(state);
+              const allKeys = ownKeys();
+              if (allKeys[name]) {
+                allKeys[nextManifest.name] = { ...allKeys[name], ...allKeys[nextManifest.name] };
+                delete allKeys[name];
+                writeKeys(allKeys);
+              }
+              if (existsSync(dataOf(name)) && !existsSync(dataOf(nextManifest.name))) {
+                await replaceFile(dataOf(name), dataOf(nextManifest.name)).catch(() => {});
+              }
+              for (const program of oldPrograms) {
+                const customPath = pluginProgram(home, name, program);
+                if (customPath) {
+                  setProgram(home, `${name}/${program}`, undefined);
+                  if (program in nextManifest.programs) setProgram(home, `${nextManifest.name}/${program}`, customPath);
+                }
+              }
+              watchDev(nextManifest.name, root);
+              const result = await load(nextManifest.name);
+              publish("plugin.changed", { name, removed: true });
+              publish("plugin.changed", { name: nextManifest.name, version: result.manifest.version, problems: result.problems, installed: true });
+              return;
+            }
+          }
+          const result = await load(name);
+          const state = await readState();
+          const installed = state.plugins[name];
+          if (installed && installed.version !== result.manifest.version) {
+            installed.version = result.manifest.version;
+            await writeState(state);
+          }
+          publish("plugin.changed", { name, version: result.manifest.version, problems: result.problems });
+        }).catch((cause: unknown) => {
+          const problem = cause instanceof Error ? cause.message : String(cause);
+          log(`plugin ${name}: ${problem}`);
+          publish("plugin.changed", { name, version: loaded.get(name)?.manifest.version ?? "", problems: [problem] });
+        });
+      const edited = editedSince(root);
+      const watcher = watch(root, { recursive: true }, (event, file) => {
+        if (stopped) return;
+        if (file) {
+          const parts = file.split(/[\\/]/);
+          if (parts.some((part) => part.startsWith(".") || part === "node_modules") || !edited(event, file)) return;
+        }
+        clearTimeout(timer);
+        timer = setTimeout(() => void reload(), 200);
+        timer.unref();
+      });
+      watcher.on("error", (cause) => {
+        log(`plugin ${name}: watching ${root} stopped: ${cause.message}`);
+        stopWatch();
+        if (watchers.get(name) === stopWatch) watchers.delete(name);
+      });
+      watchers.set(name, stopWatch);
+    };
+
+    interface ExampleRun {
+      entry: string;
+      about?: string;
+      input: Record<string, unknown>;
+      /** Run and answered (true), run and failed (false), or not run (null: it writes or spends, or needs a project). */
+      ok: boolean | null;
+      text: string;
+    }
+
+    /**
+     * Everything `omg plugin check` looks at in a plugin's folder: the manifest, the files it names, the entries its
+     * module exports, what it uses, its size; then each entry's examples against its schema, and the ones of entries
+     * that only read, run (in the caller's project for a project entry). Nothing is installed.
+     */
+    const checkFolder = async (root: string, context: CallContext) => {
+      const examples: ExampleRun[] = [];
+      const manifest = await readManifest(root);
+      const { problems, files, bytes, templates, skills } = await folderProblems(root, manifest);
+      const taken = nameTaken(manifest.name);
+      if (taken) problems.unshift(taken);
+      const missing = (file: string) => !existsSync(path.join(root, file));
+      let entries: Entry[] = [];
+      if (manifest.entries && !missing(manifest.entries)) {
+        const data = await mkdtemp(path.join(os.tmpdir(), "omg-plugin-check-"));
+        const resolved = await realpath(root);
+        // Stage published files without node_modules/ when present so dev-only types pass while unbundled runtime dependencies fail here before publish.
+        const hasNodeModules = existsSync(path.join(resolved, "node_modules"));
+        const stageDir = hasNodeModules ? await mkdtemp(path.join(os.tmpdir(), "omg-plugin-stage-")) : undefined;
+        if (stageDir) {
+          for (const file of files) {
+            await mkdir(path.dirname(path.join(stageDir, file)), { recursive: true });
+            await cp(path.join(resolved, file), path.join(stageDir, file));
+          }
+        }
+        const runRoot = stageDir ? await realpath(stageDir) : resolved;
+        const realData = await realpath(data);
+        const runner = new PluginProcesses(manifest.name, runRoot, path.join(runRoot, manifest.entries), realData);
+        const checkProcesses = new ManagedProcesses({ redact: (text) => redactLog(text) });
+        // Only an already-installed/dev-linked copy at this exact path may use saved secrets or run local programs during check.
+        const installed = (await readState()).plugins[manifest.name];
+        const installedPath = installed
+          ? await realpath(installed.dev ? installed.source : path.join(folder, manifest.name)).catch(() => undefined)
+          : undefined;
+        const trusted = Boolean(installed && !installed.disabled && installedPath === resolved);
+        try {
+          const specs = await runner.entries().catch((cause: unknown) => {
+            const message = cause instanceof Error ? cause.message : String(cause);
+            const note = hasNodeModules && /ERR_MODULE_NOT_FOUND|Cannot find package/i.test(message) ? " (node_modules/ is excluded when publishing; bundle runtime dependencies into the plugin folder)" : "";
+            problems.push(`Its entries module didn't load: ${message}${note}`);
+            return [] as unknown[];
+          });
+          const made = toEntries(manifest.name, manifest, runner, specs, {
+            data: realData,
+            processes: checkProcesses,
+            untrusted: !trusted,
+          });
+          problems.push(...made.problems);
+          entries = made.entries;
+          const seen = new Set<string>();
+          for (const entry of entries) {
+            const command = entry.descriptor.command.join(" ");
+            if (seen.has(entry.descriptor.name) || seen.has(command)) problems.push(`Two entries are called ${entry.descriptor.name} or omg ${command}`);
+            seen.add(entry.descriptor.name);
+            seen.add(command);
+          }
+          problems.push(...wiringProblems(manifest, entries));
+          const project = context.cwd ? await findProject(context.cwd) : undefined;
+          for (const value of specs) {
+            const spec = checkEntry(value);
+            if (typeof spec === "string") continue;
+            const entry = entries.find((each) => each.descriptor.name === `${entryPrefix(manifest.name)}_${spec.name}`);
+            if (!entry) continue;
+            for (const example of spec.examples ?? []) {
+              const run: ExampleRun = { entry: entry.descriptor.name, ...(example.about ? { about: example.about } : {}), input: example.input, ok: null, text: "" };
+              examples.push(run);
+              try {
+                catalog.validate(entry, withDefaults(spec.input, example.input));
+              } catch (cause) {
+                run.ok = false;
+                run.text = cause instanceof Error ? cause.message : String(cause);
+                problems.push(`An example of ${spec.name} doesn't fit its input: ${run.text}`);
+                continue;
+              }
+              if (spec.risk !== "read") {
+                run.text = `not run: it ${spec.risk === "paid" ? "spends" : "writes"}`;
+                continue;
+              }
+              if (spec.scope === "project" && !project) {
+                run.text = "not run: it works in a project; check from inside one to run it";
+                continue;
+              }
+              try {
+                const signal = AbortSignal.any([context.signal, AbortSignal.timeout(60_000)]);
+                const result = await entry.run(withDefaults(spec.input, example.input) as never, { home, ...(project ? { cwd: project } : {}), signal, progress: () => {} });
+                run.ok = true;
+                run.text = result.text;
+              } catch (cause) {
+                run.ok = false;
+                run.text = cause instanceof Error ? cause.message : String(cause);
+                problems.push(`An example of ${spec.name} failed: ${run.text}`);
+              }
+            }
+          }
+        } finally {
+          runner.stop();
+          await checkProcesses.stopAll();
+          await rm(data, { recursive: true, force: true, maxRetries: 10 });
+          if (stageDir) await rm(stageDir, { recursive: true, force: true, maxRetries: 10 });
+        }
+      }
+      const own = entries.map((entry) => entry.descriptor.name);
+      for (const wanted of manifest.uses ?? []) if (!own.includes(wanted) && !catalog.get(wanted)) problems.push(`"uses" lists ${wanted}, which this engine doesn't have`);
+      return { manifest, problems, examples, entries: own, files, bytes, templates, skills };
+    };
+
+    /** A plugin's folder, checked: what `checkFolder` found, or an error listing every problem. */
+    const checked = async (given: string, context: CallContext) => {
+      const root = folderOf(given, context.cwd);
+      if (!existsSync(root)) throw new EngineError("not_found", `No folder ${root}`);
+      const found = await checkFolder(root, context);
+      const { manifest, problems, examples, files, bytes } = found;
+      const tried = examples.map((run) => `  ${run.ok === true ? "ok" : run.ok === false ? "failed" : "skipped"}  ${run.entry} ${JSON.stringify(run.input)}${run.text ? `: ${run.text.split("\n")[0]}` : ""}`);
+      const size = `${files.length} file${files.length === 1 ? "" : "s"}, ${bytes < 1024 * 1024 ? `${Math.ceil(bytes / 1024)} KB` : `${(bytes / 1024 / 1024).toFixed(1)} MB`}`;
+      if (problems.length)
+        throw new EngineError("invalid_input", [`${manifest.name} ${manifest.version} has ${problems.length} problem${problems.length === 1 ? "" : "s"}:`, ...problems.map((problem) => `- ${problem}`), ...(tried.length ? ["Examples:", ...tried] : [])].join("\n"), { next: `omg plugin check ${shellPath(given)}` });
+      return { ...found, root, tried, size };
+    };
+
+    /** Puts a staged plugin in place of any with its name and loads it (unless preserving a disabled state on update). */
+    const install = async (staged: { root: string; manifest: Manifest; source: string }, options: { preserveDisabled?: boolean } = {}) => {
+      const { manifest } = staged;
+      const taken = nameTaken(manifest.name);
+      if (taken) throw new EngineError("conflict", taken);
+      await mkdir(folder, { recursive: true });
+      const target = path.join(folder, manifest.name);
+      const sha256 = await hashFolder(staged.root);
+      await unload(manifest.name);
+      await rm(target, { recursive: true, force: true, maxRetries: 10 });
+      await cp(staged.root, target, { recursive: true });
+      const state = await readState();
+      const existed = Boolean(state.plugins[manifest.name]);
+      const keepDisabled = Boolean(options.preserveDisabled && state.plugins[manifest.name]?.disabled);
+      reconcileRetained(state, manifest.name, staged.source);
+      state.plugins[manifest.name] = { source: staged.source, version: manifest.version, sha256, installedAt: new Date().toISOString(), ...(keepDisabled ? { disabled: true } : {}) };
+      await writeState(state);
+      const result = keepDisabled ? { entries: [] as string[], problems: [] as string[] } : await load(manifest.name);
+      publish("plugin.changed", { name: manifest.name, version: manifest.version, problems: result.problems, ...(!existed ? { installed: true } : {}) });
+      const missing = Object.keys(manifest.secrets).filter((key) => !readKeys()[manifest.name]?.[key]);
+      const lines = [
+        keepDisabled
+          ? `Installed ${manifest.name} ${manifest.version} (remains disabled)`
+          : `Installed ${manifest.name} ${manifest.version}: ${result.entries.length} entr${result.entries.length === 1 ? "y" : "ies"} (omg ${manifest.name} --help)`,
+      ];
+      for (const problem of result.problems) lines.push(`Problem: ${problem}`);
+      for (const key of missing) lines.push(`Needs ${key}: omg plugin config ${manifest.name} ${key} <value>`);
+      return { text: lines.join("\n"), data: { name: manifest.name, version: manifest.version, entries: result.entries, problems: result.problems, missingKeys: missing } };
+    };
+
+    const pageFiles = pluginPages({ home, plugin: (name) => { const current = loaded.get(name); return current && { manifest: current.manifest, folder: path.join(folder, name) }; }, dataOf, files, publish });
+    catalog.register(...pageFiles.entries);
+    const matchesRoot = (candidate: string, roots: readonly string[]) =>
+      roots.some((root) => isWithinPath(root, candidate));
+    onRelease(
+      async (project, options) => {
+        const realProject = await realpath(project).catch(() => project);
+        const roots = realProject === project ? [project] : [project, realProject];
+        for (const each of loaded.values()) {
+          for (const root of roots) each.process?.release(root);
+        }
+        for (const root of roots) await processes.stopFor(root);
+        for (const root of roots) pageFiles.clearProject(root);
+        if (options?.moving) {
+          for (const [pluginName, installed] of Object.entries(loadState().value.plugins)) {
+            if (installed.dev && matchesRoot(installed.source, roots)) {
+              watchers.get(pluginName)?.();
+              watchers.delete(pluginName);
+              loaded.get(pluginName)?.process?.stop();
+              await processes.stopPlugin(pluginName);
+            }
+          }
+        }
+        return undefined;
+      },
+      {
+        moved: (from, to) =>
+          exclusive(async () => {
+            if (!from || !to || from === to) return;
+            const realFromParent = await realpath(path.dirname(from)).catch(() => path.dirname(from));
+            const realFrom = path.join(realFromParent, path.basename(from));
+            const fromRoots = realFrom === from ? [from] : [from, realFrom];
+            const state = await readState();
+            const moved: string[] = [];
+            for (const [pluginName, installed] of Object.entries(state.plugins)) {
+              if (!installed.dev) continue;
+              const matched = fromRoots.find((root) => isWithinPath(root, installed.source));
+              if (!matched) continue;
+              const nextSource = path.join(to, path.relative(matched, installed.source));
+              if (!existsSync(nextSource)) continue;
+              installed.source = await realpath(nextSource);
+              moved.push(pluginName);
+            }
+            if (!moved.length) return;
+            await writeState(state);
+            await mkdir(folder, { recursive: true });
+            for (const pluginName of moved) {
+              const current = state.plugins[pluginName]!;
+              watchers.get(pluginName)?.();
+              watchers.delete(pluginName);
+              loaded.get(pluginName)?.process?.stop();
+              const target = path.join(folder, pluginName);
+              await rm(target, { recursive: true, force: true, maxRetries: 10 });
+              await symlink(current.source, target, process.platform === "win32" ? "junction" : "dir");
+              if (current.disabled) continue;
+              watchDev(pluginName, current.source);
+              const result = await load(pluginName);
+              publish("plugin.changed", { name: pluginName, version: result.manifest.version, problems: result.problems });
+            }
+          }),
+      },
+    );
+    const liveManifest = async (name: string, fallback: Manifest) =>
+      (await readState()).plugins[name]?.dev ? await readManifest(path.join(folder, name)).catch(() => fallback) : fallback;
+    subscribe(pluginEvents({ catalog, publish }));
+    // A page's calls: what its plugin may call (host.ts), and its chats its own.
+    pageCalls(async (page, entry, input) => {
+      const [name = "", pageId] = page.split("/");
+      const current = loaded.get(name);
+      if (!current?.manifest.pages?.some((each) => each.id === pageId)) throw new EngineError("not_found", `No plugin page ${page}`);
+      const { ask: why } = pageCall(name, current.manifest, entry.descriptor.name);
+      const given = (entry.descriptor.name === "chat_start" || entry.descriptor.name === "chats") && input && typeof input === "object" ? { ...input, panel: page } : input;
+      if (!why) return { input: given };
+      const title = current.manifest.displayName ? wordsIn(current.manifest.displayName) : name;
+      const command = `omg ${entry.descriptor.command.join(" ")}`;
+      const text = why === "ai" ? `${title} wants to use your AI (${command}): your agent answers or works for it, with your subscription or credits. You can stop it on its page in Plugins.` : `${title} wants to ${why === "paid" ? "spend credits" : "make something public"}: ${command}`;
+      return { input: given, confirm: { text, data: { plugin: name, why, command } }, ...(why === "ai" ? { confirmed: () => exclusive(() => letUseAi(name, true)) } : {}) };
+    });
+
+    catalog.register(
+      defineEntry({
+        name: "plugin_add",
+        command: ["plugin", "add"],
+        localOnly: true,
+        summary: "Install a plugin that comes with OhMyGame (by name), from a folder, from the plugin index (owner/name) or from a GitHub release (owner/repo[@tag])",
+        description: "Shows the keys the plugin keeps and where each goes, and installs it with --yes. owner/name comes from the plugin index when it has it (checked and signed; omg plugin market lists it), else from GitHub. Installing one with the same name replaces it, except that one from the index and one from elsewhere don't replace each other: remove the other first. omg plugin list --all lists the ones that come with OhMyGame.",
+        risk: "write",
+        scope: "global",
+        positional: ["source"],
+        input: Type.Object({ source: Type.String({ minLength: 1, description: "A plugin's name (one that comes with OhMyGame), a folder, a plugin in the index (owner/name), or a GitHub owner/repo with an optional @tag" }) }),
+        preview: async (input, context) => {
+          const staged = await stage(input.source, context.cwd);
+          try {
+            const { manifest } = staged;
+            await replaceable(manifest.name, staged.source);
+            const earlier = (await readState()).plugins[manifest.name];
+            const templates = (await templatesOf(staged.root, manifest)).map(({ name, title }) => ({ name, title }));
+            const skills = skillsOf(staged.root, manifest.skills);
+            return {
+              text: [
+                describe(manifest, staged.source, earlier),
+                ...(templates.length ? [`Templates: ${templates.map((template) => template.name).join(", ")} (omg new <folder> --template <name>)`] : []),
+                ...(skills.length ? [`Skills for projects using it: ${skills.join(", ")}`] : []),
+              ].join("\n"),
+              data: {
+                name: manifest.name,
+                ...(manifest.displayName ? { displayName: manifest.displayName } : {}),
+                version: manifest.version,
+                description: manifest.description,
+                source: staged.source,
+                ...(earlier ? { replaces: earlier.version } : {}),
+                programs: Object.keys(manifest.programs),
+                secrets: Object.keys(manifest.secrets),
+                ...keyFacts(manifest),
+                uses: usesOf(manifest),
+                code: Boolean(manifest.entries),
+                ...(manifest.pages ? { pages: pagesOf(manifest) } : {}),
+                ...(templates.length ? { templates } : {}),
+                ...(skills.length ? { skills } : {}),
+              },
+            };
+          } finally {
+            await staged.cleanup();
+          }
+        },
+        run: async (input, context) => {
+          const staged = await stage(input.source, context.cwd);
+          try {
+            await replaceable(staged.manifest.name, staged.source);
+            return await exclusive(() => install(staged));
+          } finally {
+            await staged.cleanup();
+          }
+        },
+      }),
+      defineEntry({
+        name: "plugin_update",
+        command: ["plugin", "update"],
+        localOnly: true,
+        summary: "Update plugins: the ones that come with OhMyGame to the version this OhMyGame has, a GitHub one to its latest release",
+        description:
+          "Without a name, updates every plugin that comes with OhMyGame and has a newer version here (after `omg update`, say); with one, also a plugin from GitHub, to its latest release. A plugin installed from a folder is updated by adding the folder again. Shows what changes (version, new keys or hosts a key goes to, programs) and updates with --yes; its keys and settings stay.",
+        risk: "write",
+        scope: "global",
+        positional: ["name"],
+        input: Type.Object({ name: Type.Optional(Type.String({ minLength: 1, description: "The plugin; every one that comes with OhMyGame by default" })) }),
+        preview: async (input, context) => {
+          const plans = await updates(input.name, context.cwd);
+          try {
+            if (!plans.some((plan) => plan.staged)) return undefined;
+            return {
+              text: plans.map(describeUpdate).join("\n\n"),
+              data: { updates: plans.filter((plan) => plan.staged).map(({ name, from, to, source, changes }) => ({ name, from, to, source, ...changes })) },
+            };
+          } finally {
+            await Promise.all(plans.map((plan) => plan.staged?.cleanup()));
+          }
+        },
+        run: async (input, context) => {
+          const plans = await updates(input.name, context.cwd);
+          try {
+            const updated: { name: string; from: string; to: string }[] = [];
+            const lines: string[] = [];
+            for (const plan of plans) {
+              if (!plan.staged) {
+                lines.push(plan.note);
+                continue;
+              }
+              const result = await exclusive(() => install(plan.staged!, { preserveDisabled: true }));
+              updated.push({ name: plan.name, from: plan.from, to: plan.to });
+              lines.push(result.text.replace(`Installed ${plan.name} `, `Updated ${plan.name} ${plan.from} → `));
+            }
+            const none = Object.keys((await readState()).plugins).length ? "None of the installed plugins comes with OhMyGame; name one to update it from GitHub (omg plugin update <name>)." : "No plugins installed.";
+            return { text: lines.join("\n") || none, data: { updated } };
+          } finally {
+            await Promise.all(plans.map((plan) => plan.staged?.cleanup()));
+          }
+        },
+      }),
+      defineEntry({
+        name: "plugin_new",
+        command: ["plugin", "new"],
+        localOnly: true,
+        summary: "Make a new plugin to work on: a folder with its manifest and one entry, and a page or a Skill when asked",
+        description:
+          "The folder must not exist yet, or be empty; its name is the plugin's unless --name says otherwise (lowercase words joined by -). It gets omg-plugin.json, entries.mjs with one entry that only reads and an example, a README.md, and with --page a project panel built from OhMyGame's page components, with --skill a Skill. Then: omg plugin check <folder>, and omg plugin dev <folder> to use it while working on it. docs/plugins.md has the rest.",
+        risk: "write",
+        scope: "global",
+        positional: ["folder"],
+        input: Type.Object({
+          folder: Type.String({ minLength: 1, description: "The folder to make, relative to here, or ~/..." }),
+          name: Type.Optional(Type.String({ minLength: 1, description: "The plugin's name, the first word of its commands; the folder's name by default" })),
+          page: Type.Optional(Type.Boolean({ description: "Add a project panel" })),
+          skill: Type.Optional(Type.Boolean({ description: "Add a Skill" })),
+        }),
+        run: async (input, context) => {
+          const target = folderOf(input.folder, context.cwd);
+          const name = input.name ?? path.basename(target);
+          if (!PLUGIN_NAME.test(name) || name.length > 40) throw new EngineError("invalid_input", `"${name}" can't be a plugin's name: lowercase letters and digits, words joined by "-"`, { next: `omg plugin new ${shellPath(input.folder)} --name <name>` });
+          const taken = nameTaken(name);
+          if (taken) throw new EngineError("conflict", taken, { next: `omg plugin new ${shellPath(input.folder)} --name <name>` });
+          if (existsSync(target) && (await readdir(target)).length) throw new EngineError("conflict", `${target} isn't empty`);
+          const files = scaffold(name, { page: input.page === true, skill: input.skill === true });
+          for (const [file, text] of Object.entries(files)) {
+            await mkdir(path.dirname(path.join(target, file)), { recursive: true });
+            await writeFile(path.join(target, file), text);
+          }
+          return {
+            text: [`Made the plugin ${name} in ${target}: ${Object.keys(files).join(", ")}`, `Next: omg plugin check ${shellPath(input.folder)}, then omg plugin dev ${shellPath(input.folder)} to use it while working on it.`].join("\n"),
+            data: { name, folder: target, files: Object.keys(files) },
+            files: Object.keys(files).map((file) => path.join(target, file)),
+          };
+        },
+      }),
+      defineEntry({
+        name: "plugin_fork",
+        command: ["plugin", "fork"],
+        localOnly: true,
+        summary: "Copy an installed or built-in plugin into a local folder to customize it",
+        description:
+          "Copies an installed or built-in plugin's files (skipping hidden files, symlinks, and node_modules) into a new or empty folder so you can edit it and link it with `omg plugin dev <folder>`. Pass --name to fork under a new name (recommended when keeping a plugin-index copy installed; pages referencing the old command prefix need their names updated).",
+        risk: "write",
+        scope: "global",
+        positional: ["plugin", "folder"],
+        input: Type.Object({
+          plugin: Type.String({ minLength: 1, description: "The installed or built-in plugin to copy" }),
+          folder: Type.Optional(Type.String({ minLength: 1, description: "Destination folder (relative to here, or ~/...); defaults to ./<name>" })),
+          name: Type.Optional(Type.String({ minLength: 1, description: "Optional new plugin name in omg-plugin.json (lowercase words joined by -)" })),
+        }),
+        run: async (input, context) => {
+          const state = await readState();
+          const installed = Object.hasOwn(state.plugins, input.plugin) ? state.plugins[input.plugin] : undefined;
+          const sourceFolder = installed
+            ? installed.dev
+              ? installed.source
+              : path.join(folder, input.plugin)
+            : (await bundledPlugins()).find((each) => each.manifest.name === input.plugin)?.folder;
+          if (!sourceFolder || !existsSync(sourceFolder)) {
+            throw new EngineError("not_found", `No installed or built-in plugin ${input.plugin}.`, { next: "omg plugin list --all" });
+          }
+          const sourceRoot = await realpath(sourceFolder);
+          const finalName = input.name ?? input.plugin;
+          if (input.name && input.name !== input.plugin) {
+            if (!PLUGIN_NAME.test(input.name) || input.name.length > 40) {
+              throw new EngineError("invalid_input", `"${input.name}" can't be a plugin's name: lowercase letters and digits, words joined by "-"`);
+            }
+            const taken = nameTaken(input.name);
+            if (taken) throw new EngineError("conflict", taken);
+          }
+          const targetArg = input.folder ?? finalName;
+          const target = folderOf(targetArg, context.cwd);
+          const existing = await lstat(target).catch(() => undefined);
+          if (existing) {
+            if (!existing.isDirectory()) throw new EngineError("conflict", `${target} exists and isn't a folder.`);
+            if ((await readdir(target)).length) throw new EngineError("conflict", `${target} isn't empty.`);
+          }
+          // Walk up to the nearest existing ancestor to catch symlinks and prevent copying a plugin inside itself.
+          let ancestor = target;
+          while (!existsSync(ancestor)) {
+            const parent = path.dirname(ancestor);
+            if (parent === ancestor) break;
+            ancestor = parent;
+          }
+          const realAncestor = existsSync(ancestor) ? await realpath(ancestor) : ancestor;
+          const resolvedTarget = path.join(realAncestor, path.relative(ancestor, target));
+          if (isWithinPath(sourceRoot, resolvedTarget)) {
+            throw new EngineError("invalid_input", `Destination ${target} cannot be inside the source plugin folder.`);
+          }
+          const { files } = await pluginFiles(sourceRoot);
+          const parent = path.dirname(target);
+          await mkdir(parent, { recursive: true });
+          const staged = await mkdtemp(path.join(parent, ".omg-fork-"));
+          let stagedManifest: Manifest;
+          try {
+            for (const file of files) {
+              const dest = path.join(staged, file);
+              await mkdir(path.dirname(dest), { recursive: true });
+              await copyFile(path.join(sourceRoot, file), dest);
+            }
+            const manifestPath = path.join(staged, "omg-plugin.json");
+            if (input.name && input.name !== input.plugin && existsSync(manifestPath)) {
+              const raw = parseJson(await readFile(manifestPath, "utf8")) as Record<string, unknown>;
+              raw.name = input.name;
+              await writeFile(manifestPath, `${JSON.stringify(raw, null, 2)}\n`);
+            }
+            stagedManifest = await readManifest(staged);
+            const { problems } = await folderProblems(staged, stagedManifest);
+            if (problems.length) {
+              throw new EngineError("invalid_input", `Couldn't fork ${input.plugin} cleanly (hidden files and symlinks are skipped): ${problems.join("; ")}`);
+            }
+            try {
+              if (existing) await rmdir(target);
+              await replaceFile(staged, target);
+            } catch (cause) {
+              const code = (cause as NodeJS.ErrnoException).code;
+              if (code === "EEXIST" || code === "ENOTEMPTY" || code === "ENOTDIR" || code === "EPERM") {
+                throw new EngineError("conflict", `${target} isn't empty.`);
+              }
+              throw cause;
+            }
+          } catch (cause) {
+            await rm(staged, { recursive: true, force: true }).catch(() => {});
+            throw cause;
+          }
+          const sameMarket = Boolean(installed?.source.startsWith("market:") && finalName === input.plugin);
+          const next = sameMarket
+            ? `Next: omg plugin check ${shellPath(targetArg)}, then omg plugin remove ${input.plugin} and omg plugin dev ${shellPath(targetArg)} (or fork with --name to keep both).`
+            : `Next: omg plugin check ${shellPath(targetArg)}, then omg plugin dev ${shellPath(targetArg)} to use your copy while editing it.`;
+          const notes = finalName !== input.plugin && stagedManifest.pages?.length
+            ? [`Note: update any ${input.plugin}_* command names in this plugin's pages to ${finalName}_*.`]
+            : [];
+          return {
+            text: [
+              `Forked ${input.plugin}${finalName !== input.plugin ? ` as ${finalName}` : ""} into ${target} (${files.length} file${files.length === 1 ? "" : "s"}).`,
+              ...notes,
+              next,
+            ].join("\n"),
+            data: { source: input.plugin, name: finalName, folder: target, files },
+            files: files.map((file) => path.join(target, file)),
+          };
+        },
+      }),
+      defineEntry({
+        name: "plugin_check",
+        command: ["plugin", "check"],
+        localOnly: true,
+        summary: "Check a plugin's folder as installing would, and run its entries' examples",
+        description:
+          "Checks omg-plugin.json, the files it names (entries module, pages, icon, templates, Skills), the entries the module exports, that what it \"uses\" is in this engine, and its size (at most 50 MB, hidden files and node_modules aside). Then each entry's \"examples\" are checked against its input, and those of entries that only read are run: in the project you're in for a project entry. Its code runs as an installed plugin's does, with the plugin's own keys if it is installed. Fails, listing every problem, when there are any. Installs nothing.",
+        risk: "read",
+        scope: "global",
+        positional: ["folder"],
+        input: Type.Object({ folder: Type.String({ minLength: 1, description: "The plugin's folder, the one with omg-plugin.json" }) }),
+        run: async (input, context) => {
+          const { root, manifest, examples, entries, files, bytes, tried, size, templates, skills } = await checked(input.folder, context);
+          const pages = manifest.pages?.length ?? 0;
+          const notes: string[] = [];
+          if (pages) {
+            for (const file of files) {
+              if (file === manifest.entries || !/\.(?:html?|m?js|tsx?)$/i.test(file)) continue;
+              const source = (await readFile(path.join(root, file), "utf8").catch(() => "")).replace(/<!--[\s\S]*?-->/g, "");
+              if (/<select(?=[\s>/])|\bcreateElement\(\s*["'`]select["'`]\s*\)/i.test(source)) {
+                notes.push("A page uses native <select>; prefer <omg-select> so macOS WebKit opens OhMyGame's dropdown instead of an OS-native menu.");
+                break;
+              }
+            }
+          }
+          const parts = [
+            `${entries.length} entr${entries.length === 1 ? "y" : "ies"}`,
+            `${pages} page${pages === 1 ? "" : "s"}`,
+            ...(templates ? [`${templates} template${templates === 1 ? "" : "s"}`] : []),
+            ...(skills ? [`${skills} Skill${skills === 1 ? "" : "s"}`] : []),
+            size,
+          ];
+          const exampleLines = tried.length
+            ? ["Examples:", ...tried]
+            : entries.length
+              ? ["No entry has examples; add some for check to run."]
+              : [];
+          return {
+            text: [
+              `${manifest.name} ${manifest.version} is ready: ${parts.join(", ")}.`,
+              ...exampleLines,
+              ...notes.map((note) => `Note: ${note}`),
+              `Next: omg plugin dev ${shellPath(input.folder)} to use it as you work on it.`,
+            ].join("\n"),
+            data: { name: manifest.name, version: manifest.version, entries, examples, templates, skills, files: files.length, bytes, ...(notes.length ? { notes } : {}) },
+          };
+        },
+      }),
+      defineEntry({
+        name: "plugin_publish",
+        command: ["plugin", "publish"],
+        localOnly: true,
+        summary: "Publish a plugin's folder to GitHub from your account, as a release OhMyGame's plugin index can list",
+        description:
+          "Checks the folder as omg plugin check does (and stops at any problem), then puts its files (hidden ones and node_modules aside) in the public repository <your GitHub login>/<name> (--repository for another name), adds the ohmygame-plugin topic, and makes the release v<version> with the plugin packed as <name>-<version>.tar.gz. omg plugin add <login>/<repository> installs it from there; OhMyGame's plugin index lists it as <login>/<name>. A version is published once: raise \"version\" to publish again. A repository of that name that isn't this plugin is left alone. Needs omg github login.",
+        risk: "public",
+        scope: "global",
+        positional: ["folder"],
+        input: Type.Object({
+          folder: Type.String({ minLength: 1, description: "The plugin's folder, the one with omg-plugin.json" }),
+          repository: Type.Optional(Type.String({ minLength: 1, maxLength: 100, pattern: "^(?!\\.\\.?$)[A-Za-z0-9._-]+$", description: "The repository's name; the plugin's by default" })),
+        }),
+        preview: async (input, context) => {
+          const login = GitHubAccount.for(home).view().login;
+          if (!login) throw new EngineError("auth_required", "Sign in to GitHub first", { next: "omg github login" });
+          const { manifest, files, size } = await checked(input.folder, context);
+          const repository = `github.com/${login}/${input.repository ?? manifest.name}`;
+          return {
+            text: `Publish ${manifest.name} ${manifest.version} to the public repository ${repository} (${size}) with the release v${manifest.version}; omg plugin add ${login}/${input.repository ?? manifest.name} installs it, and OhMyGame's plugin index lists it as ${login.toLowerCase()}/${manifest.name}.`,
+            data: { login, repository: `https://${repository}`, id: `${login.toLowerCase()}/${manifest.name}`, name: manifest.name, version: manifest.version, files: files.length },
+          };
+        },
+        run: async (input, context) => {
+          const { root, manifest, files } = await checked(input.folder, context);
+          const published = await GitHubAccount.for(home).session((github) => publishPlugin(github, root, manifest, files, input.repository));
+          return { text: `Published ${manifest.name} ${manifest.version}: ${published.release} (${published.asset}).`, data: published };
+        },
+      }),
+      defineEntry({
+        name: "project_plugin",
+        command: ["project", "plugin"],
+        summary: "The plugin a plugin project makes: its manifest, whether omg plugin dev has it linked, its commands and pages",
+        description: "A plugin project (omg new --kind plugin) keeps its plugin in the folder ohmygame.json names (\"plugin\": \"plugin\"). Says what the manifest says, and whether the plugin is linked from that folder (omg plugin dev plugin), with the entries and problems it loaded with; another plugin of its name installed from elsewhere is named.",
+        risk: "read",
+        scope: "project",
+        input: Type.Object({}),
+        run: async (_input, context) => {
+          await busy;
+          const root = await projectRoot(context.cwd!);
+          const found = await chosenPlugin(root);
+          if (!found) return { text: 'This project doesn\'t make a plugin: its ohmygame.json names no "plugin" folder.', data: { plugin: null } };
+          const skillFile = path.join(root, PROJECT_SKILLS, "ohmygame-plugin", "SKILL.md");
+          if (existsSync(skillFile)) {
+            const latestSkill = pluginSkill();
+            const currentSkill = await readFile(skillFile, "utf8").catch(() => "");
+            if (currentSkill && currentSkill !== latestSkill) await writeFile(skillFile, latestSkill).catch(() => {});
+          }
+          const relative = relativePath(root, found);
+          let manifest: Manifest;
+          try {
+            manifest = await readManifest(found);
+          } catch (cause) {
+            const problem = cause instanceof Error ? cause.message : String(cause);
+            return { text: `${relative}/ isn't a plugin yet: ${problem}`, data: { plugin: { folder: found, relative, problem } } };
+          }
+          const realFound = await realpath(found);
+          const storedState = await readState();
+          const installed = storedState.plugins[manifest.name];
+          const linked = Boolean(installed?.dev && installed.source === realFound);
+          const previousName = !linked ? Object.entries(storedState.plugins).find(([, each]) => each.dev && each.source === realFound)?.[0] : undefined;
+          const current = linked ? loaded.get(manifest.name) : previousName ? loaded.get(previousName) : undefined;
+          const icon = await iconOf(found, manifest);
+          const setKeys = readKeys()[manifest.name] ?? {};
+          const plugin = {
+            folder: found,
+            relative,
+            name: manifest.name,
+            ...(manifest.displayName ? { displayName: manifest.displayName } : {}),
+            version: manifest.version,
+            description: manifest.description,
+            ...(icon ? { icon } : {}),
+            keys: Object.fromEntries(Object.keys(manifest.secrets).map((key) => [key, Boolean(setKeys[key])])),
+            ...keyFacts(manifest),
+            uses: usesOf(manifest),
+            programs: Object.keys(manifest.programs),
+            pages: pagesOf(manifest),
+            linked,
+            ...(linked && allowsAi(manifest.name) ? { ai: true } : {}),
+            ...(installed && !linked ? { installedFrom: installed.source } : {}),
+            entries: current?.entries ?? [],
+            problems: current?.problems ?? [],
+            errorCount: errorCountOf(manifest.name),
+          };
+          const state = linked ? `linked (omg plugin dev ${relative}): ${plugin.entries.length} entr${plugin.entries.length === 1 ? "y" : "ies"}${plugin.problems.length ? `, problems: ${plugin.problems.join("; ")}` : ""}` : installed ? `not linked; a ${manifest.name} from ${installed.source} is installed` : `not linked: omg plugin dev ${relative}`;
+          return { text: `${manifest.name} ${manifest.version} in ${relative}/, ${state}`, data: { plugin } };
+        },
+      }),
+      defineEntry({
+        name: "plugin_dev",
+        command: ["plugin", "dev"],
+        localOnly: true,
+        summary: "Install a plugin's folder as it is, to work on it: saving a file loads it again",
+        description:
+          "Links the folder into the installed plugins instead of copying it, and loads the plugin again a moment after any of its files change (hidden ones and node_modules aside): its entries, pages and Skills follow the folder. Shows the keys it keeps and where each goes first, as omg plugin add does, and links with --yes. Replaces an installed plugin of the same name. omg plugin remove <name> unlinks it, keeping the folder.",
+        risk: "write",
+        scope: "global",
+        positional: ["folder"],
+        input: Type.Object({ folder: Type.String({ minLength: 1, description: "The plugin's folder, the one with omg-plugin.json" }) }),
+        preview: async (input, context) => {
+          const root = await realpath(folderOf(input.folder, context.cwd)).catch(() => {
+            throw new EngineError("not_found", `No folder ${folderOf(input.folder, context.cwd)}`);
+          });
+          const manifest = await readManifest(root);
+          runnable(manifest);
+          await replaceable(manifest.name, root);
+          const earlier = (await readState()).plugins[manifest.name];
+          const templates = (await templatesOf(root, manifest)).map(({ name, title }) => ({ name, title }));
+          const skills = skillsOf(root, manifest.skills);
+          return {
+            text: [describe(manifest, root, earlier), "Linked, not copied: saving a file in the folder loads the plugin again."].join("\n"),
+            data: {
+              name: manifest.name,
+              ...(manifest.displayName ? { displayName: manifest.displayName } : {}),
+              version: manifest.version,
+              description: manifest.description,
+              source: root,
+              ...(earlier ? { replaces: earlier.version } : {}),
+              programs: Object.keys(manifest.programs),
+              secrets: Object.keys(manifest.secrets),
+              ...keyFacts(manifest),
+              uses: usesOf(manifest),
+              code: Boolean(manifest.entries),
+              ...(manifest.pages ? { pages: pagesOf(manifest) } : {}),
+              ...(templates.length ? { templates } : {}),
+              ...(skills.length ? { skills } : {}),
+            },
+          };
+        },
+        run: async (input, context) => {
+          const root = await realpath(folderOf(input.folder, context.cwd)).catch(() => {
+            throw new EngineError("not_found", `No folder ${folderOf(input.folder, context.cwd)}`);
+          });
+          return exclusive(async () => {
+            const manifest = await readManifest(root);
+            runnable(manifest);
+            await replaceable(manifest.name, root);
+            const taken = nameTaken(manifest.name);
+            if (taken) throw new EngineError("conflict", taken);
+            await mkdir(folder, { recursive: true });
+            const target = path.join(folder, manifest.name);
+            await unload(manifest.name);
+            await rm(target, { recursive: true, force: true, maxRetries: 10 });
+            await symlink(root, target, process.platform === "win32" ? "junction" : "dir");
+            const state = await readState();
+            const existed = Boolean(state.plugins[manifest.name]);
+            reconcileRetained(state, manifest.name, root);
+            state.plugins[manifest.name] = { source: root, version: manifest.version, sha256: "", installedAt: new Date().toISOString(), dev: true };
+            await writeState(state);
+            watchDev(manifest.name, root);
+            const result = await load(manifest.name);
+            publish("plugin.changed", { name: manifest.name, version: manifest.version, problems: result.problems, ...(!existed ? { installed: true } : {}) });
+            const lines = [`Linked ${manifest.name} ${manifest.version} from ${root}: ${result.entries.length} entr${result.entries.length === 1 ? "y" : "ies"} (omg ${manifest.name} --help). Saving a file loads it again; omg plugin remove ${manifest.name} unlinks it and keeps the folder.`];
+            for (const problem of result.problems) lines.push(`Problem: ${problem}`);
+            return { text: lines.join("\n"), data: { name: manifest.name, version: manifest.version, folder: root, entries: result.entries, problems: result.problems } };
+          });
+        },
+      }),
+      defineEntry({
+        name: "plugin_list",
+        command: ["plugin", "list"],
+        summary: "List installed plugins, their entries and which keys are set; --all adds the ones that come with OhMyGame (its agents and model services as installed)",
+        risk: "read",
+        scope: "global",
+        input: Type.Object({ all: Type.Optional(Type.Boolean({ description: "Also list the plugins that come with OhMyGame: the agents and model services, part of it, as installed (builtIn), the others as available" })) }),
+        run: async (input, context) => {
+          await busy;
+          await userPathRead();
+          const project = context.cwd ? await findProject(context.cwd) : undefined;
+          const starred = project ? projectPlugins(project) : [];
+          const starredSet = new Set(starred);
+          const state = await readState();
+          const setKeys = readKeys();
+          const templates = await pluginTemplates(home);
+          // A newer version that comes with this version of OhMyGame (after `omg update`); GitHub releases aren't asked here.
+          const bundled = await bundledPlugins();
+          const shipped = new Map(bundled.map((plugin) => [plugin.manifest.name, plugin.manifest.version]));
+          // A plugin from before names and categories takes the ones the copy that comes with OhMyGame has.
+          const shippedManifests = new Map(bundled.map((plugin) => [plugin.manifest.name, plugin.manifest]));
+          // Icons as data: URLs; one installed before it had an icon takes the one its copy that comes with OhMyGame has.
+          const manifests = new Map(
+            await Promise.all(
+              Object.entries(state.plugins).map(async ([name, installed]) => {
+                const current = loaded.get(name)?.manifest;
+                if (current) return [name, current] as const;
+                if (installed.disabled) return [name, await readManifest(path.join(folder, name)).catch(() => undefined)] as const;
+                return [name, undefined] as const;
+              }),
+            ),
+          );
+          const icons = new Map(
+            await Promise.all(
+              Object.entries(state.plugins).map(async ([name, installed]) => {
+                const manifest = manifests.get(name);
+                const shippedOne = installed.source === name ? bundled.find((plugin) => plugin.manifest.name === name) : undefined;
+                const icon = (manifest && (await iconOf(path.join(folder, name), manifest))) ?? (shippedOne && (await iconOf(shippedOne.folder, shippedOne.manifest)));
+                return [name, icon] as const;
+              }),
+            ),
+          );
+          // What it makes for `omg gen`, from the entries it loaded.
+          const madeBy = (entries: string[]) => [...new Set(entries.flatMap((entry) => { const made = catalog.get(entry)?.descriptor.provides; return made ? [made] : []; }))];
+          const agentsOf = (manifest: Manifest | undefined) => (manifest?.agents?.length ? { agents: manifest.agents.map((agent) => agent.id) } : {});
+          const installedRows = Object.entries(state.plugins).map(([name, installed]) => {
+            const current = loaded.get(name);
+            const manifest = manifests.get(name);
+            const provides = madeBy(current?.entries ?? []);
+            const icon = icons.get(name);
+            // A newer version that comes with this version of OhMyGame, or in the plugin index as last read.
+            const offered = installed.source === name ? (shipped.get(name) ?? indexedVersion(`market:ohmygame/${name}`)) : installed.source.startsWith("market:") ? indexedVersion(installed.source) : undefined;
+            const update = offered && newer(offered, installed.version) ? offered : undefined;
+            const secrets = manifest ? Object.keys(manifest.secrets) : [];
+            const errorCount = errorCountOf(name);
+            const runningProcesses = processes.runningCount(name);
+            const shippedOne = installed.source === name ? shippedManifests.get(name) : undefined;
+            const effectiveManifest = manifest ?? shippedOne;
+            return {
+              name,
+              version: installed.version,
+              source: installed.source,
+              ...(installed.dev ? { dev: true } : {}),
+              ...(installed.disabled ? { disabled: true } : {}),
+              ...(starredSet.has(name) ? { starred: true } : {}),
+              ...(isProjectTool(effectiveManifest, provides) ? { projectTool: true } : {}),
+              ...(update ? { update } : {}),
+              ...(manifest ? { description: manifest.description, programs: Object.keys(manifest.programs), ...(!installed.disabled && manifest.pages ? { pages: pagesOf(manifest) } : {}) } : {}),
+              ...((own, shipped) => ({
+                ...((own?.displayName ?? shipped?.displayName) ? { displayName: own?.displayName ?? shipped?.displayName } : {}),
+                ...((own?.about ?? shipped?.about) ? { about: own?.about ?? shipped?.about } : {}),
+                ...((own?.homepage ?? shipped?.homepage) ? { homepage: own?.homepage ?? shipped?.homepage } : {}),
+                ...((own?.categories ?? shipped?.categories) ? { categories: own?.categories ?? shipped?.categories } : {}),
+                ...((own?.try ?? shipped?.try) ? { try: own?.try ?? shipped?.try } : {}),
+              }))(manifest, shippedOne),
+              ...(icon ? { icon } : {}),
+              entries: current?.entries ?? [],
+              ...(provides.length ? { provides } : {}),
+              ...agentsOf(manifest),
+              templates: templates.filter((template) => template.plugin === name).map(({ name, title }) => ({ name, title })),
+              skills: installed.disabled ? [] : skillsOf(path.join(folder, name), manifest?.skills),
+              keys: Object.fromEntries(secrets.map((key) => [key, Boolean(setKeys[name]?.[key])])),
+              ...keyFacts(manifest, shippedOne),
+              uses: usesOf(manifest),
+              ...(allowsAi(name) ? { ai: true } : {}),
+              ...(errorCount ? { errorCount } : {}),
+              ...(runningProcesses ? { runningProcesses } : {}),
+              problems: installed.disabled ? [] : (current?.problems ?? ["Not loaded"]),
+            };
+          });
+          // The agents and model services that come with OhMyGame, as installed: an agent works without adding it, and
+          // a model service's plugin is installed with its key (Settings › Providers), so it loads nothing before.
+          const providerSet = shared.read();
+          const builtIns = await Promise.all(
+            (input.all ? bundled : [])
+              .filter(({ manifest }) => !state.plugins[manifest.name] && comesInstalled(manifest))
+              .map(async ({ folder: shippedFolder, manifest }) => {
+              const made = PROVIDERS.find((provider) => provider.plugin?.name === manifest.name)?.plugin?.kinds ?? [];
+              const icon = await iconOf(shippedFolder, manifest);
+              return {
+                name: manifest.name,
+                version: manifest.version,
+                source: manifest.name,
+                builtIn: true as const,
+                description: manifest.description,
+                ...(manifest.about ? { about: manifest.about } : {}),
+                ...(manifest.homepage ? { homepage: manifest.homepage } : {}),
+                programs: Object.keys(manifest.programs),
+                ...(manifest.pages ? { pages: pagesOf(manifest) } : {}),
+                ...(manifest.displayName ? { displayName: manifest.displayName } : {}),
+                ...(manifest.categories ? { categories: manifest.categories } : {}),
+                ...(manifest.try ? { try: manifest.try } : {}),
+                ...(icon ? { icon } : {}),
+                entries: [],
+                ...(made.length ? { provides: made } : {}),
+                ...agentsOf(manifest),
+                templates: (await templatesOf(shippedFolder, manifest)).map(({ name, title }) => ({ name, title })),
+                skills: skillsOf(shippedFolder, manifest.skills),
+                keys: Object.fromEntries(Object.keys(manifest.secrets).map((key) => [key, Boolean(setKeys[manifest.name]?.[key] || providerSet[sharedProvider(manifest.name, key)?.id ?? ""])])),
+                ...keyFacts(manifest),
+                uses: usesOf(manifest),
+                problems: [] as string[],
+              };
+            }),
+          );
+          const plugins = [...installedRows, ...builtIns];
+          // What comes with OhMyGame and isn't installed: what each does and what it needs before it's any use.
+          const available = input.all
+            ? await Promise.all(
+              bundled
+                .filter(({ manifest }) => !state.plugins[manifest.name] && !comesInstalled(manifest))
+                .map(async ({ folder, manifest }) => ({
+                  name: manifest.name,
+                  ...(manifest.displayName ? { displayName: manifest.displayName } : {}),
+                  version: manifest.version,
+                  description: manifest.description,
+                  ...(manifest.about ? { about: manifest.about } : {}),
+                  ...(manifest.homepage ? { homepage: manifest.homepage } : {}),
+                  ...keyFacts(manifest),
+                  uses: usesOf(manifest),
+                  programs: Object.entries(manifest.programs).map(([program, about]) => ({ name: program, about: about.about, found: Boolean(programAt(manifest.name, program, about)) })),
+                  templates: (await templatesOf(folder, manifest)).map(({ name, title }) => ({ name, title })),
+                  skills: skillsOf(folder, manifest.skills),
+                  ...agentsOf(manifest),
+                  ...(manifest.pages ? { pages: pagesOf(manifest) } : {}),
+                  ...(manifest.categories ? { categories: manifest.categories } : {}),
+                  ...(manifest.try ? { try: manifest.try } : {}),
+                  ...(starredSet.has(manifest.name) ? { starred: true } : {}),
+                  ...(isProjectTool(manifest) ? { projectTool: true } : {}),
+                  ...(await iconOf(folder, manifest).then((icon) => (icon ? { icon } : {}))),
+                })),
+            )
+            : undefined;
+          const extra = { ...(available ? { available } : {}), ...(project ? { project, starred } : {}) };
+          const missingStarred = project ? starred.filter((name) => !state.plugins[name]) : [];
+          const disabledStarred = project ? starred.filter((name) => state.plugins[name]?.disabled) : [];
+          const starredNotes = [
+            ...(missingStarred.length ? [`Starred in ${path.basename(project!)} (not installed): ${missingStarred.join(", ")} (omg plugin add <name>)`] : []),
+            ...(disabledStarred.length ? [`Starred in ${path.basename(project!)} (disabled): ${disabledStarred.join(", ")} (omg plugin enable <name>)`] : []),
+          ];
+          const offered = (available ?? []).map((plugin) => {
+            const needs = [...Object.keys(plugin.keyNotes), ...plugin.programs.map((program) => `${program.name}${program.found ? "" : " (not found)"}`)];
+            return `  ${plugin.name}  ${wordsIn(plugin.description)}${needs.length ? `  needs ${needs.join(", ")}` : ""}`;
+          });
+          const offer = offered.length ? ["", "Come with OhMyGame (omg plugin add <name>):", ...offered] : [];
+          if (!plugins.length)
+            return {
+              text: [input.all ? "No plugins installed." : "No plugins installed. omg plugin list --all lists the ones that come with OhMyGame; omg plugin add <name | folder | owner/repo> installs one.", ...(starredNotes.length ? ["", ...starredNotes] : []), ...offer].join("\n"),
+              data: { plugins, ...extra },
+            };
+          const unsetOf = (plugin: { keys: Record<string, boolean> }) => Object.entries(plugin.keys).filter(([, set]) => !set).map(([key]) => key);
+          const lines = installedRows.map((plugin) => {
+            const unset = unsetOf(plugin);
+            return [
+              `${plugin.name} ${plugin.version}${plugin.disabled ? "  (disabled)" : ""}${plugin.starred ? "  ★" : ""}  ${plugin.entries.length} entr${plugin.entries.length === 1 ? "y" : "ies"}${plugin.templates.length ? `, ${plugin.templates.length} template${plugin.templates.length === 1 ? "" : "s"}` : ""}${plugin.skills.length ? `, ${plugin.skills.length} Skill${plugin.skills.length === 1 ? "" : "s"}` : ""}${plugin.pages?.length ? `, ${plugin.pages.length} page${plugin.pages.length === 1 ? "" : "s"}` : ""}${unset.length ? `  needs ${unset.join(", ")}` : ""}`,
+              ...(plugin.description ? [`  ${wordsIn(plugin.description)}`] : []),
+              ...(plugin.dev ? [`  linked from ${plugin.source} (omg plugin dev)`] : []),
+              ...(plugin.update ? [`  ${plugin.update} ${plugin.source.startsWith("market:") || !shipped.has(plugin.name) ? "is in the plugin index" : "comes with this OhMyGame"}: omg plugin update ${plugin.name}`] : []),
+              ...plugin.problems.map((problem) => `  problem: ${problem}`),
+            ].join("\n");
+          });
+          const ready = builtIns.map((plugin) => `  ${plugin.name} ${plugin.version}${unsetOf(plugin).length ? `  needs ${unsetOf(plugin).join(", ")} (omg provider key)` : ""}`);
+          return { text: [...lines, ...(starredNotes.length ? ["", ...starredNotes] : []), ...(ready.length ? [...(lines.length ? [""] : []), "Part of OhMyGame:", ...ready] : []), ...offer].join("\n"), data: { plugins, ...extra } };
+        },
+      }),
+      defineEntry({
+        name: "plugin_market",
+        command: ["plugin", "market"],
+        summary: "List the plugins in the plugin index (plugins.url): checked, signed releases from GitHub, newest version of each",
+        description:
+          "Off until OhMyGame's plugin index runs (plugins.url). The last index read serves for half an hour, and when it can't be reached, saying so; --refresh reads it again. Install one with omg plugin add <owner/name>; it downloads from the index's mirror or GitHub (plugins.download) and installs only if it is the archive the index signed.",
+        risk: "read",
+        scope: "global",
+        input: Type.Object({ refresh: Type.Optional(Type.Boolean({ description: "Read the index again now" })) }),
+        run: async (input) => {
+          const url = indexUrl(config.get("plugins.url").value);
+          if (!url) return { text: "The plugin index is off: OhMyGame's index doesn't run yet (plugins.url). The plugins that come with OhMyGame: omg plugin list --all.", data: { off: true, plugins: [], featured: [] } };
+          const { index, saved, problem } = await readIndex(home, url, release, input.refresh === true);
+          const state = await readState();
+          const installed = new Map(Object.entries(state.plugins).filter(([, each]) => each.source.startsWith("market:")).map(([name, each]) => [each.source.slice("market:".length).toLowerCase(), { name, version: each.version }]));
+          const plugins = index.plugins.map(({ release: _release, github: _github, iconFrom: _iconFrom, secrets, uses, ...plugin }) => {
+            const mine = installed.get(plugin.id.toLowerCase());
+            return {
+              ...plugin,
+              uses: usesOf({ uses }),
+              keyNotes: Object.fromEntries(Object.entries(secrets ?? {}).map(([key, { about }]) => [key, about])),
+              keyTitles: Object.fromEntries(Object.entries(secrets ?? {}).flatMap(([key, { title }]) => (title ? [[key, title]] : []))),
+              keyHosts: Object.fromEntries(Object.entries(secrets ?? {}).map(([key, { hosts }]) => [key, hosts])),
+              ...(mine ? { installed: mine.version } : {}),
+            };
+          });
+          const lines = plugins.map((plugin) => `${plugin.id} ${plugin.version}${plugin.installed ? ` (installed ${plugin.installed})` : ""}  ${wordsIn(plugin.description)}`);
+          const note = saved ? [`The plugin index can't be reached (${problem}); this is the one read before.`] : [];
+          return {
+            text: [...note, ...(lines.length ? lines : ["The plugin index lists no plugins yet."]), ...(lines.length ? ["", "omg plugin add <owner/name> installs one."] : [])].join("\n"),
+            data: { plugins, featured: index.featured, ...(saved ? { saved: true } : {}) },
+          };
+        },
+      }),
+      defineEntry({
+        name: "plugin_ui",
+        command: ["plugin", "ui"],
+        agents: false,
+        summary: "The HTML of one of a plugin's pages, for the web UI to show",
+        description: "Its first page when --page is left out. The web UI shows a page in a sandboxed frame that can call the plugin's own entries and those its manifest uses, as host.call can.",
+        risk: "read",
+        scope: "global",
+        positional: ["plugin"],
+        input: Type.Object({ plugin: Type.String({ minLength: 1 }), page: Type.Optional(Type.String({ minLength: 1, description: "The page's id" })) }),
+        run: async (input) => {
+          await busy;
+          const current = loaded.get(input.plugin);
+          const pages = current?.manifest.pages ?? [];
+          const page = input.page === undefined ? pages[0] : pages.find((each) => each.id === input.page);
+          if (!page) throw new EngineError("not_found", input.page === undefined || !pages.length ? `${input.plugin} has no pages` : `${input.plugin} has no page ${input.page}; it has ${pages.map((each) => each.id).join(", ")}`, { next: "omg plugin list" });
+          const html = await readFile(path.join(folder, input.plugin, page.file), "utf8");
+          return { text: `${input.plugin}'s ${page.id} page (${page.place}), ${html.length} characters of HTML`, data: { html, base: pageFiles.base(input.plugin, page.file), page: page.id, place: page.place } };
+        },
+      }),
+      defineEntry({
+        name: "plugin_remove",
+        command: ["plugin", "remove"],
+        localOnly: true,
+        summary: "Uninstall a plugin with its downloads and keys (or keep them with --keep-data)",
+        risk: "write",
+        scope: "global",
+        positional: ["name"],
+        input: Type.Object({
+          name: Type.String({ minLength: 1 }),
+          keepData: Type.Boolean({ default: false, description: "Keep saved keys and downloaded data for a future reinstall" }),
+        }),
+        run: (input) => exclusive(async () => {
+          const stored = loadState();
+          refuseUnreadable(stored, stateFile);
+          const state = stored.value;
+          const previous = state.plugins[input.name];
+          if (!previous) throw new EngineError("not_found", `No plugin ${input.name}`, { next: "omg plugin list" });
+          delete state.plugins[input.name];
+          if (input.keepData) {
+            (state.retained ??= {})[input.name] = previous.source;
+          } else {
+            if (state.retained?.[input.name]) {
+              delete state.retained[input.name];
+              if (!Object.keys(state.retained).length) delete state.retained;
+            }
+            if (state.ai?.includes(input.name)) state.ai = state.ai.filter((name) => name !== input.name);
+          }
+          await writeState(state);
+          if (!input.keepData) {
+            for (const program of Object.keys(loaded.get(input.name)?.manifest.programs ?? {})) if (pluginProgram(home, input.name, program)) setProgram(home, `${input.name}/${program}`, undefined);
+          }
+          await unload(input.name);
+          pluginLogs.delete(input.name);
+          // Retried: on Windows a stopped plugin's process lets go of its files a moment later.
+          await rm(path.join(folder, input.name), { recursive: true, force: true, maxRetries: 10 });
+          if (!input.keepData) {
+            await rm(dataOf(input.name), { recursive: true, force: true, maxRetries: 10 });
+            const all = ownKeys();
+            if (all[input.name]) {
+              delete all[input.name];
+              writeKeys(all);
+            }
+          }
+          publish("plugin.changed", { name: input.name, removed: true });
+          return { text: input.keepData ? `Removed ${input.name} (kept its keys and data)` : `Removed ${input.name} with its downloads and keys` };
+        }),
+      }),
+      defineEntry({
+        name: "plugin_enable",
+        command: ["plugin", "enable"],
+        agents: false,
+        localOnly: true,
+        summary: "Enable or disable an installed plugin while keeping its files, data, and keys",
+        risk: "write",
+        scope: "global",
+        positional: ["name"],
+        input: Type.Object({
+          name: Type.String({ minLength: 1 }),
+          enabled: Type.Boolean({ default: true, description: "Use --no-enabled to disable" }),
+        }),
+        run: (input) => exclusive(async () => {
+          const stored = loadState();
+          refuseUnreadable(stored, stateFile);
+          const state = stored.value;
+          const installed = state.plugins[input.name];
+          if (!installed) throw new EngineError("not_found", `No installed plugin ${input.name}`, { next: "omg plugin list" });
+          if (input.enabled) {
+            delete installed.disabled;
+            await writeState(state);
+            const result = await load(input.name);
+            if (installed.dev && existsSync(installed.source)) watchDev(input.name, installed.source);
+            publish("plugin.changed", { name: input.name, enabled: true, problems: result.problems });
+            return { text: `Enabled ${input.name} (${result.entries.length} entr${result.entries.length === 1 ? "y" : "ies"}).`, data: { name: input.name, enabled: true, entries: result.entries, problems: result.problems } };
+          }
+          installed.disabled = true;
+          await writeState(state);
+          await unload(input.name);
+          publish("plugin.changed", { name: input.name, enabled: false });
+          return { text: `Disabled ${input.name}. Its files, data, and keys were kept.`, data: { name: input.name, enabled: false } };
+        }),
+      }),
+      defineEntry({
+        name: "plugin_star",
+        command: ["plugin", "star"],
+        agents: false,
+        summary: "Star or unstar a plugin for this project in ohmygame.json",
+        description: "Starred plugins show at the top of this project's + panel menu and @ mentions, activate their bundled Skills and agent context here, and prompt to install when the project opens on another computer.",
+        risk: "write",
+        scope: "project",
+        positional: ["name"],
+        input: Type.Object({
+          name: Type.String({ minLength: 1 }),
+          starred: Type.Boolean({ default: true, description: "Use --no-starred to remove the star from this project" }),
+        }),
+        run: async (input, context) => {
+          const root = context.cwd ? await findProject(context.cwd) : undefined;
+          if (!root) throw new EngineError("not_found", "Not inside a project.", { next: "cd into a project folder" });
+          if (!PLUGIN_NAME.test(input.name) || input.name.length > 40) throw new EngineError("invalid_input", `Invalid plugin name: ${input.name}`);
+          if (input.starred) {
+            const current = loaded.get(input.name);
+            const manifest = current?.manifest ?? (await readManifest(path.join(folder, input.name)).catch(() => undefined)) ?? (await bundledPlugins()).find((each) => each.manifest.name === input.name)?.manifest;
+            const provides = (current?.entries ?? []).flatMap((entry) => {
+              const made = catalog.get(entry)?.descriptor.provides;
+              return made ? [made] : [];
+            });
+            if (manifest && (!isProjectTool(manifest, provides) || comesInstalled(manifest))) {
+              const isAgent = Boolean(manifest.agents?.length || manifest.categories?.includes("agent"));
+              throw new EngineError(
+                "invalid_input",
+                isAgent
+                  ? `${input.name} is a coding agent plugin available across all projects; pick it in chat or with omg chat start --agent.`
+                  : `${input.name} is an AI model plugin available across all projects; choose project models with omg project models instead.`,
+              );
+            }
+          }
+          let next: string[] = [];
+          await changeSettings(root, (settings) => {
+            if (settings.plugins !== undefined && !Array.isArray(settings.plugins)) {
+              throw new EngineError("conflict", `"plugins" in ${PROJECT_FILE} isn't one this version reads, so it was left as it is.`);
+            }
+            const existing = projectPluginsFrom(settings);
+            next = input.starred ? (existing.includes(input.name) ? existing : [...existing, input.name]) : existing.filter((name) => name !== input.name);
+            if (next.length) settings.plugins = next;
+            else delete settings.plugins;
+          });
+          publish("project.plugins", { project: root, plugins: next });
+          return {
+            text: input.starred ? `Starred ${input.name} in ${path.basename(root)}.` : `Unstarred ${input.name} in ${path.basename(root)}.`,
+            data: { name: input.name, starred: input.starred, plugins: next, root },
+          };
+        },
+      }),
+      defineEntry({
+        name: "plugin_logs",
+        command: ["plugin", "logs"],
+        agents: false,
+        localOnly: true,
+        summary: "Show or clear a plugin's runtime logs (with saved keys redacted)",
+        risk: "read",
+        scope: "global",
+        positional: ["name"],
+        input: Type.Object({
+          name: Type.String({ minLength: 1 }),
+          clear: Type.Boolean({ default: false, description: "Clear the plugin's kept log entries" }),
+        }),
+        run: async (input) => {
+          const state = await readState();
+          if (!state.plugins[input.name]) throw new EngineError("not_found", `No installed plugin ${input.name}`, { next: "omg plugin list" });
+          if (input.clear) {
+            pluginLogs.delete(input.name);
+            return { text: `Cleared ${input.name}'s logs.`, data: { name: input.name, logs: [], errorCount: 0 } };
+          }
+          // Refresh secrets once on read and re-redact defensively in case a shared provider key changed since capture.
+          cachedSecrets = collectSecrets();
+          const logs = (pluginLogs.get(input.name) ?? []).map((entry) => ({ ...entry, text: redactLog(entry.text, cachedSecrets) }));
+          const errorCount = logs.filter((entry) => entry.level === "error").length;
+          const text = logs.length ? logs.map((entry) => `[${entry.at}] ${entry.level}: ${entry.text}`).join("\n") : `No logs recorded for ${input.name} since OhMyGame started.`;
+          return { text, data: { name: input.name, logs, errorCount } };
+        },
+      }),
+      defineEntry({
+        name: "plugin_processes",
+        command: ["plugin", "processes"],
+        agents: false,
+        localOnly: true,
+        summary: "List running and recent background processes started by plugins",
+        risk: "read",
+        scope: "global",
+        positional: ["plugin"],
+        input: Type.Object({
+          plugin: Type.Optional(Type.String({ minLength: 1, description: "Filter to one installed plugin" })),
+        }),
+        run: async (input) => {
+          if (input.plugin) {
+            const state = await readState();
+            if (!state.plugins[input.plugin]) throw new EngineError("not_found", `No installed plugin ${input.plugin}`, { next: "omg plugin list" });
+          }
+          cachedSecrets = collectSecrets();
+          const list = processes.listAll(input.plugin);
+          const text = list.length
+            ? list
+                .map((each) => {
+                  const detail = each.status === "running" ? `running  pid ${each.pid ?? "?"}` : each.stopped ? "stopped" : `exited (${each.signal ?? each.exitCode ?? 0})`;
+                  return `${each.plugin}  ${each.id}  ${each.program}  ${detail}${each.project ? `  ${each.project}` : ""}`;
+                })
+                .join("\n")
+            : input.plugin
+              ? `No background processes for ${input.plugin}.`
+              : "No plugin background processes.";
+          return { text, data: { processes: list } };
+        },
+      }),
+      defineEntry({
+        name: "plugin_process_stop",
+        command: ["plugin", "process", "stop"],
+        agents: false,
+        localOnly: true,
+        summary: "Stop a running background process started by a plugin",
+        risk: "write",
+        scope: "global",
+        positional: ["plugin", "id"],
+        input: Type.Object({
+          plugin: Type.String({ minLength: 1 }),
+          id: Type.String({ minLength: 1 }),
+          project: Type.Optional(Type.String({ minLength: 1, description: "Project folder, when the same id runs in multiple projects" })),
+          global: Type.Optional(Type.Boolean({ description: "Stop the global-scoped process when a project process shares the same id" })),
+        }),
+        run: async (input) => {
+          const state = await readState();
+          if (!state.plugins[input.plugin]) throw new EngineError("not_found", `No installed plugin ${input.plugin}`, { next: "omg plugin list" });
+          if (input.project && input.global) throw new EngineError("invalid_input", "Pass either --project or --global, not both.");
+          const scope = input.project ? await realpath(input.project).catch(() => input.project) : undefined;
+          const result = await processes.stopById(input.plugin, input.id, input.global ? { global: true } : scope ? { project: scope } : {});
+          return {
+            text: result.stopped ? `Stopped ${input.plugin}/${result.id}.` : `${input.plugin}/${result.id} is not running.`,
+            data: { plugin: input.plugin, id: result.id, stopped: result.stopped, ...(result.project ? { project: result.project } : {}) },
+          };
+        },
+      }),
+      defineEntry({
+        name: "plugin_open",
+        command: ["plugin", "open"],
+        agents: false,
+        localOnly: true,
+        summary: "Open an installed plugin's folder in the file manager",
+        risk: "read",
+        scope: "global",
+        positional: ["name"],
+        input: Type.Object({ name: Type.String({ minLength: 1 }) }),
+        run: async (input) => {
+          const state = await readState();
+          const installed = state.plugins[input.name];
+          if (!installed) throw new EngineError("not_found", `No installed plugin ${input.name}`, { next: "omg plugin list" });
+          const target = installed.dev ? installed.source : path.join(folder, input.name);
+          if (!existsSync(target)) throw new EngineError("not_found", `Folder ${target} does not exist.`);
+          await openFolder(target);
+          return { text: `Opened ${target}.`, data: { name: input.name, folder: target } };
+        },
+      }),
+      defineEntry({
+        name: "plugin_ai",
+        command: ["plugin", "ai"],
+        agents: false,
+        summary: "Let a plugin use your AI, or stop it; without --allow, say whether it may",
+        description: "A plugin that may has your agent answer (ai_answer) and work in its panel's chats (chat_send) without asking each time; it uses your subscription or credits as a chat does. Otherwise it asks in a chat, or on its page, first.",
+        risk: "write",
+        scope: "global",
+        positional: ["plugin"],
+        input: Type.Object({ plugin: Type.String({ minLength: 1 }), allow: Type.Optional(Type.Boolean({ description: "true lets it, false stops it" })) }),
+        run: (input, context) => {
+          if (input.allow !== undefined) requireLocal(context);
+          return exclusive(async () => {
+            const current = loaded.get(input.plugin);
+            if (!current) throw new EngineError("not_found", `No plugin ${input.plugin}`, { next: "omg plugin list" });
+            const title = current.manifest.displayName ? wordsIn(current.manifest.displayName) : input.plugin;
+            if (input.allow === undefined) {
+              const allowed = allowsAi(input.plugin);
+              return { text: allowed ? `${title} may use your AI.` : `${title} asks before it uses your AI.`, data: { plugin: input.plugin, allowed } };
+            }
+            await letUseAi(input.plugin, input.allow);
+            return { text: input.allow ? `${title} may use your AI now.` : `${title} asks again before it uses your AI.`, data: { plugin: input.plugin, allowed: input.allow } };
+          });
+        },
+      }),
+      defineEntry({
+        name: "plugin_program",
+        command: ["plugin", "program"],
+        agents: false,
+        summary: "Say where a plugin's program is, when OhMyGame doesn't find it; without a program, list where each is",
+        description: "Without a path, the program is looked for again where the plugin says. As `omg chat program` for agents.",
+        risk: "write",
+        scope: "global",
+        positional: ["plugin", "program", "path"],
+        input: Type.Object({
+          plugin: Type.String({ minLength: 1 }),
+          program: Type.Optional(Type.String({ minLength: 1 })),
+          path: Type.Optional(Type.String({ minLength: 1, description: "The program's absolute path (~ for home)" })),
+        }),
+        run: async (input, context) => {
+          if (input.program !== undefined) requireLocal(context);
+          await busy;
+          const current = loaded.get(input.plugin);
+          if (!current) throw new EngineError("not_found", `No plugin ${input.plugin}`, { next: "omg plugin list" });
+          await userPathRead();
+          const manifest = await liveManifest(input.plugin, current.manifest);
+          const where = (name: string) => programAt(input.plugin, name, manifest.programs[name]!);
+          const set = (name: string) => pluginProgram(home, input.plugin, name);
+          if (input.program === undefined) {
+            const programs = Object.entries(manifest.programs).map(([name, spec]) => ({ name, about: spec.about, found: where(name) ?? null, set: set(name) ?? null }));
+            const text = programs.map((each) => `${each.name}  ${each.found ?? "not found"}${each.set ? " (set by you)" : ""}`).join("\n");
+            return { text: text || `${input.plugin} starts no programs.`, data: { programs } };
+          }
+          if (!(input.program in manifest.programs)) throw new EngineError("invalid_input", `${input.plugin} starts no program ${input.program}; it has ${Object.keys(manifest.programs).join(", ") || "none"}`);
+          const typed = setProgram(home, `${input.plugin}/${input.program}`, input.path);
+          const found = where(input.program);
+          return { text: typed ? `${input.plugin} runs ${input.program} at ${typed}.` : `${input.program} is looked for again: ${found ?? "not found"}.`, data: { program: input.program, found: found ?? null, set: typed ?? null } };
+        },
+      }),
+      defineEntry({
+        name: "plugin_config",
+        command: ["plugin", "config"],
+        summary: "Set or clear a plugin's key, or list which are set",
+        description: "Keys are kept like the sign-in (the system keychain, else a file only you can read) and never printed. Only the engine uses them, in requests to the plugin's own hosts.",
+        risk: "secret",
+        scope: "global",
+        positional: ["plugin", "key", "value"],
+        input: Type.Object({
+          plugin: Type.String({ minLength: 1 }),
+          key: Type.Optional(Type.String({ minLength: 1 })),
+          value: Type.Optional(Type.String({ description: "The key's value; an empty one clears it" })),
+        }),
+        run: async (input, context) => {
+          if (input.value !== undefined) requireLocal(context);
+          await busy;
+          let current = loaded.get(input.plugin);
+          const shipped = !current && !(await readState()).plugins[input.plugin]
+            ? (await bundledPlugins()).find((each) => each.manifest.name === input.plugin && comesInstalled(each.manifest))
+            : undefined;
+          if (!current && !shipped) throw new EngineError("not_found", `No plugin ${input.plugin}`, { next: "omg plugin list" });
+          const manifest = current ? await liveManifest(input.plugin, current.manifest) : shipped!.manifest;
+          const savedOwn = readKeys()[input.plugin] ?? {};
+          const mine: Record<string, string> = { ...savedOwn };
+          if (!current) {
+            const providerSet = shared.read();
+            for (const key of Object.keys(manifest.secrets)) {
+              const sharedOne = sharedProvider(input.plugin, key);
+              if (sharedOne && providerSet[sharedOne.id]) mine[key] = providerSet[sharedOne.id]!;
+            }
+          }
+          const listed = () => Object.entries(manifest.secrets).map(([key, { about }]) => `${key}  ${mine[key] ? "set" : "not set"}  ${wordsIn(about)}`);
+          if (input.key === undefined)
+            return { text: listed().join("\n") || `${input.plugin} keeps no keys`, data: { keys: Object.fromEntries(Object.keys(manifest.secrets).map((key) => [key, Boolean(mine[key])])) } };
+          if (!(input.key in manifest.secrets))
+            throw new EngineError("invalid_input", `${input.plugin} has no key ${input.key}; it has ${Object.keys(manifest.secrets).join(", ") || "none"}`);
+          if (input.value === undefined) return { text: `${input.key} is ${mine[input.key] ? "set" : "not set"}`, data: { set: Boolean(mine[input.key]) } };
+          const value = input.value;
+          // Auto-install a bundled model-service plugin on its first saved key (matching `provider_key`).
+          let installedBundled = false;
+          if (value && !current && shipped) {
+            await exclusive(async () => {
+              if (loaded.get(input.plugin)) return;
+              const staged = await stage(input.plugin, undefined, false);
+              try {
+                await install(staged);
+                installedBundled = true;
+              } finally {
+                await staged.cleanup();
+              }
+            });
+            current = loaded.get(input.plugin);
+          }
+          // A provider's key is kept once, for Pi and the plugin alike.
+          const provider = sharedProvider(input.plugin, input.key);
+          if (provider) {
+            shared.set(provider.id, value);
+            publish("providers.changed", { provider: provider.id });
+            return { text: `${value ? "Set" : "Cleared"} ${input.plugin} ${input.key}, ${provider.title}'s key for every use (kept in ${shared.keptIn})`, data: { set: Boolean(value), keptIn: shared.keptIn, provider: provider.id, ...(installedBundled ? { installed: input.plugin } : {}) } };
+          }
+          const all = ownKeys();
+          const own = all[input.plugin] ?? {};
+          if (value) own[input.key] = value;
+          else delete own[input.key];
+          all[input.plugin] = own;
+          writeKeys(all);
+          if (current?.entries.some((entryName) => catalog.get(entryName)?.descriptor.provides) || installedBundled) publish("providers.changed", { provider: input.plugin });
+          return { text: `${value ? "Set" : "Cleared"} ${input.plugin} ${input.key} (kept in ${keys.keptIn})`, data: { set: Boolean(value), keptIn: keys.keptIn, ...(installedBundled ? { installed: input.plugin } : {}) } };
+        },
+      }),
+    );
+
+    // omg doctor: each plugin's programs, found or not, and plugins that didn't load.
+    check(async () => {
+      await busy;
+      const state = await readState();
+      const names = Object.keys(state.plugins).sort();
+      if (!names.length) return [{ name: "Plugins", status: "ok", detail: "none installed", code: "plugins.none" }];
+      await refreshUserPath();
+      return names.map((name): Check => {
+        const installed = state.plugins[name]!;
+        const version = installed.version;
+        if (installed.disabled) return { name: `Plugin ${name}`, status: "ok", detail: `${version} (disabled)`, code: "plugin.ok", values: { version } };
+        const current = loaded.get(name);
+        if (!current || current.problems.length) {
+          const problems = (current?.problems ?? ["not loaded"]).join("; ");
+          return { name: `Plugin ${name}`, status: "fail", detail: `${version} didn't load: ${problems}`, fix: "Remove it and add it again.", commands: [{ command: `omg plugin remove ${name}` }], code: "plugin.broken", values: { version, problems } };
+        }
+        // A program the plugin downloads into its own folder is its business until then.
+        const programs = Object.entries(current.manifest.programs)
+          .filter(([, spec]) => !spec.find.every((place) => place.startsWith(DATA)))
+          .map(([program, spec]) => ({ program, spec, found: programAt(name, program, spec) }));
+        const missing = programs.filter((each) => !each.found);
+        // The fix is the plugin's own words for each program, so a page shows it as written.
+        if (missing.length)
+          return { name: `Plugin ${name}`, status: "warn", detail: `${version}; ${missing.map((each) => `${each.program} isn't on this computer`).join(", ")}, so the entries that start it fail`, fix: missing.map((each) => `${each.program}: ${wordsIn(each.spec.about)}`).join("; "), code: "plugin.missing", values: { version, programs: missing.map((each) => each.program).join(", ") } };
+        if (!programs.length) return { name: `Plugin ${name}`, status: "ok", detail: version, code: "plugin.ok", values: { version } };
+        return { name: `Plugin ${name}`, status: "ok", detail: `${version}; ${programs.map((each) => `${each.program} at ${each.found}`).join(", ")}`, code: "plugin.programs", values: { version, programs: programs.map((each) => `${each.program} ${each.found}`).join(", ") } };
+      });
+    });
+
+    loading(
+      exclusive(async () => {
+        const state = await readState();
+        const enabled = Object.entries(state.plugins).filter(([, installed]) => !installed.disabled);
+        for (const [name, installed] of enabled)
+          if (installed.dev && existsSync(installed.source)) watchDev(name, installed.source);
+        await Promise.all(enabled.map(([name]) => load(name).catch((cause: unknown) => log(`plugin ${name}: ${cause instanceof Error ? cause.message : String(cause)}`))));
+        if (enabled.length) publish("plugin.changed", { startup: true });
+      }),
+    );
+
+    return {
+      activeProcesses: () => processes.runningCount(),
+      async stop() {
+        for (const close of watchers.values()) close();
+        watchers.clear();
+        for (const current of loaded.values()) current.process?.stop();
+        await processes.stopAll();
+        pageFiles.stop();
+      },
+    };
+  };
+}

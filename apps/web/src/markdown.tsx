@@ -1,0 +1,284 @@
+// The little Markdown agents write in chat replies: paragraphs, lists, headings, code blocks, `code`, **bold**
+// and links: http(s) ones open in a tab (right-click: in the project's Browser panel, or copy it), a project file's
+// (`[ship](assets/ship.png)`) opens the file, as OhMyGame's replies open workspace files, and a project picture
+// (`![hero](assets/hero.png)`) shows. Built as React elements, never as HTML, so a reply can't put markup in the page.
+// Anything else stays as the text it is. Half-written replies (streaming) render as far as they go.
+import { createContext, Fragment, memo, type ReactNode, useContext, useEffect, useState } from "react";
+import { copyText, useCopied } from "./clipboard.ts";
+import { t } from "./i18n.ts";
+import { Check, Copy, ExternalLink, Globe2 } from "./icons.ts";
+import { fileUrl } from "./engine.ts";
+import { blocks, type ListBlock } from "./markdown-blocks.ts";
+import { projectFile } from "./paths.ts";
+import { ContextMenu } from "./ui/index.ts";
+
+/** In a project: opens a web address in its Browser panel. */
+export const Browse = createContext<((url: string) => void) | undefined>(undefined);
+
+function WebLink({ href, children }: { href: string; children: ReactNode }) {
+  const browse = useContext(Browse);
+  return (
+    <ContextMenu
+      inline
+      items={[
+        ...(browse ? [{ label: t("browser.openHere"), icon: <Globe2 size="sm" />, onSelect: () => browse(href) }] : []),
+        { label: t("browser.openOutside"), icon: <ExternalLink size="sm" />, onSelect: () => void window.open(href, "_blank", "noreferrer") },
+        { label: t("browser.copyAddress"), icon: <Copy size="sm" />, onSelect: () => void copyText(href) },
+      ]}
+    >
+      <a href={href} target="_blank" rel="noreferrer">
+        {children}
+      </a>
+    </ContextMenu>
+  );
+}
+
+/** Project image embedded in Markdown; degrades to the filename instead of a broken-image icon if the file was moved or deleted. */
+function MarkdownImage({ root, file, alt, onOpen }: { root: string; file: string; alt: string; onOpen?: (file: string) => void }) {
+  const [failed, setFailed] = useState(false);
+  const src = fileUrl(root, file);
+  useEffect(() => {
+    setFailed(false);
+  }, [src]);
+  if (failed) {
+    const label = alt || file.split("/").at(-1) || file;
+    return <code title={file}>{label}</code>;
+  }
+  const img = <img src={src} alt={alt} loading="lazy" onError={() => setFailed(true)} />;
+  return onOpen ? (
+    <button type="button" className="markdown-image-open" onClick={() => onOpen(file)} aria-label={alt || file}>
+      {img}
+    </button>
+  ) : (
+    img
+  );
+}
+
+type Files = { root?: string; baseDir?: string; knownFiles?: ReadonlySet<string>; open?: (file: string) => void };
+
+/** Finds the closing `**` for a bold span starting at `from`, skipping inline `code` spans. */
+function findBoldEnd(text: string, from: number): number {
+  for (let i = from; i < text.length; i++) {
+    if (text[i] === "`") {
+      const close = text.indexOf("`", i + 1);
+      if (close > i + 1) {
+        i = close;
+        continue;
+      }
+    }
+    if (text[i] === "*" && text[i + 1] === "*" && i > from) return i;
+  }
+  return -1;
+}
+
+/** `code`, **bold**, *italic*, ~~strike~~, [text](https://… or a project file) and ![a project picture](its path) in one line. */
+function inline(text: string, files: Files, inStrong = false): ReactNode[] {
+  const parts: ReactNode[] = [];
+  const pattern = inStrong
+    ? /`([^`]+)`|~~([^~\n]+)~~|\*([^*\n]+)\*|(!?)\[([^\]]*)\]\((<[^>]+>|[^\s)]+)\)/g
+    : /`([^`]+)`|\*\*|~~([^~\n]+)~~|\*([^*\n]+)\*|(!?)\[([^\]]*)\]\((<[^>]+>|[^\s)]+)\)/g;
+  let at = 0;
+  let match: RegExpExecArray | null;
+  while ((match = pattern.exec(text)) !== null) {
+    const key = match.index;
+    if (!inStrong && match[0] === "**") {
+      const end = findBoldEnd(text, key + 2);
+      if (end < 0) continue;
+      if (key > at) parts.push(text.slice(at, key));
+      parts.push(
+        <strong key={key}>
+          {inline(text.slice(key + 2, end), files, true)}
+        </strong>,
+      );
+      at = end + 2;
+      pattern.lastIndex = at;
+      continue;
+    }
+    if (key > at) parts.push(text.slice(at, key));
+    const code = match[1];
+    const strike = match[2];
+    const em = match[3];
+    const bang = match[4];
+    const label = match[5];
+    const href = match[6];
+    if (code !== undefined)
+      parts.push(
+        <code key={key}>
+          {code}
+        </code>,
+      );
+    else if (strike !== undefined)
+      parts.push(
+        <del key={key}>
+          {inline(strike, files, inStrong)}
+        </del>,
+      );
+    else if (em !== undefined)
+      parts.push(
+        <em key={key}>
+          {inline(em, files, inStrong)}
+        </em>,
+      );
+    else if (bang) {
+      // Only the project's own pictures: one from the web would tell its site the page was read.
+      const file = files.root ? projectFile(href!, files.root, files.baseDir, files.knownFiles) : undefined;
+      parts.push(file ? <MarkdownImage key={key} root={files.root!} file={file} alt={label ?? ""} onOpen={files.open} /> : match[0]);
+    } else if (!label) parts.push(match[0]);
+    else if (/^https?:\/\//.test(href!))
+      parts.push(
+        <WebLink key={key} href={href!}>
+          {label}
+        </WebLink>,
+      );
+    else {
+      const file = files.open ? projectFile(href!, files.root, files.baseDir, files.knownFiles) : undefined;
+      parts.push(
+        file ? (
+          <a
+            key={key}
+            href={`#${file}`}
+            title={file}
+            onClick={(event) => {
+              event.preventDefault();
+              files.open!(file);
+            }}
+          >
+            {label}
+          </a>
+        ) : (
+          match[0]
+        ),
+      );
+    }
+    at = key + match[0].length;
+  }
+  if (at < text.length) parts.push(text.slice(at));
+  return parts;
+}
+
+function CodeBlock({ text, lang }: { text: string; lang?: string }) {
+  const { copied, copy } = useCopied();
+  return (
+    <div className={`markdown-code-block${lang ? " has-header" : ""}`}>
+      {lang ? (
+        <div className="markdown-code-header">
+          <span>{lang}</span>
+          <button
+            type="button"
+            className={`markdown-code-copy${copied ? " is-copied" : ""}`}
+            aria-label={t(copied ? "common.copied" : "common.copy")}
+            title={t(copied ? "common.copied" : "common.copy")}
+            onClick={() => void copy(text)}
+          >
+            {copied ? <Check size="xs" /> : <Copy size="xs" />}
+          </button>
+        </div>
+      ) : null}
+      <pre>
+        <code>{text}</code>
+      </pre>
+      {!lang ? (
+        <button
+          type="button"
+          className={`markdown-code-copy${copied ? " is-copied" : ""}`}
+          aria-label={t(copied ? "common.copied" : "common.copy")}
+          title={t(copied ? "common.copied" : "common.copy")}
+          onClick={() => void copy(text)}
+        >
+          {copied ? <Check size="xs" /> : <Copy size="xs" />}
+        </button>
+      ) : null}
+    </div>
+  );
+}
+
+const lines = (list: string[], files: Files) =>
+  list.map((line, index) => (
+    <Fragment key={index}>
+      {index > 0 && <br />}
+      {inline(line, files)}
+    </Fragment>
+  ));
+
+function renderList(block: ListBlock, files: Files, key: number): ReactNode {
+  const List = block.kind;
+  return (
+    <List key={key} {...(block.kind === "ol" && block.start !== undefined && block.start !== 1 ? { start: block.start } : {})}>
+      {block.items.map((item, at) => (
+        <li key={at}>
+          {lines(item.lines, files)}
+          {item.children.map((child, childIndex) => renderList(child, files, childIndex))}
+        </li>
+      ))}
+    </List>
+  );
+}
+
+/**
+ * `root` and `onFile`: links to the project's files open them; without, they stay text. `baseDir`: folder of the
+ * Markdown document inside `root` (e.g. `docs/`) so relative links and images resolve against it. `levels`: headings
+ * keep their level (h1 to h3), for a document read whole; otherwise each is a plain h3, as a chat reply's.
+ */
+export const Markdown = memo(function Markdown({
+  text,
+  root,
+  baseDir,
+  knownFiles,
+  onFile,
+  levels,
+}: {
+  text: string;
+  root?: string;
+  baseDir?: string;
+  knownFiles?: ReadonlySet<string>;
+  onFile?: (file: string) => void;
+  levels?: boolean;
+}) {
+  const files: Files = { root, baseDir, knownFiles, open: onFile };
+  return (
+    // OhMyGame's markdown-content styles the plain elements.
+    <div className="markdown-content">
+      {blocks(text).map((block, index) =>
+        block.kind === "code" ? (
+          <CodeBlock key={index} text={block.lines.join("\n")} lang={block.lang} />
+        ) : block.kind === "hr" ? (
+          <hr key={index} />
+        ) : block.kind === "quote" ? (
+          <blockquote key={index}>
+            <p>{lines(block.lines, files)}</p>
+          </blockquote>
+        ) : block.kind === "table" ? (
+          <div key={index} className="markdown-table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  {block.headers.map((cell, col) => (
+                    <th key={col}>{inline(cell, files)}</th>
+                  ))}
+                </tr>
+              </thead>
+              <tbody>
+                {block.rows.map((row, r) => (
+                  <tr key={r}>
+                    {block.headers.map((_, col) => (
+                      <td key={col}>{inline(row[col] ?? "", files)}</td>
+                    ))}
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        ) : block.kind === "ul" || block.kind === "ol" ? (
+          renderList(block, files, index)
+        ) : block.kind === "h" ? (
+          (() => {
+            const Heading = levels ? (`h${Math.min(block.level, 3)}` as "h1" | "h2" | "h3") : "h3";
+            return <Heading key={index}>{lines(block.lines, files)}</Heading>;
+          })()
+        ) : (
+          <p key={index}>{lines((block as { lines: string[] }).lines, files)}</p>
+        ),
+      )}
+    </div>
+  );
+});

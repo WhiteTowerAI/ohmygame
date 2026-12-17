@@ -1,0 +1,748 @@
+// The project page's Game, Playtest and Assets panels (project.tsx lays them out).
+import { type DragEvent, type ReactNode, type RefObject, useEffect, useRef, useState } from "react";
+import { navigate } from "../app.tsx";
+import { copyText } from "../clipboard.ts";
+import { type DroppedEntry, useFileDrop } from "../file-drop.ts";
+import { nativeGame, useNativeGame } from "../native-game.tsx";
+import { ago, fileUrl, isLocal, projectClient, useNow } from "../engine.ts";
+import { within } from "../paths.ts";
+import { language, t } from "../i18n.ts";
+import { ChevronLeft, ChevronRight, DangerCircle, Eye, FolderOpen, Image, MessageCircle, Pause, Play, Running, Search, Spinner, Upload, X } from "../icons.ts";
+import { refreshProjects } from "../shell.tsx";
+import { Button, CategoryMark, ContextMenu, Empty, IconButton, MediaTile, SearchInput, Select, Tabs, useToast } from "../ui/index.ts";
+import { onceSeen } from "../seen.ts";
+import { beginPointerDrag, type ChatDropItem } from "./chat-drop.ts";
+import type { useFileActions } from "./code-actions.tsx";
+import { intoProject } from "./media-picker.tsx";
+import { ModelStill, viewable } from "./model-view.tsx";
+import { type Playtest, type Asset, useOpenFile } from "./project.tsx";
+import { size } from "./project-code.tsx";
+import { GameIcon } from "../game-icon.tsx";
+import { filesInEntry } from "../pick.ts";
+
+/** Sizes to try the game at, as a tablet or a phone sees it, in CSS pixels; "fit" fills the panel. */
+export const GAME_SIZES = { fit: undefined, tablet: [768, 1024], mobile: [375, 667], landscape: [667, 375] } as const;
+export type GameSize = keyof typeof GAME_SIZES;
+
+export interface GameRuntimeError {
+  /** Full error message (including `at <where>` when provided by the bridge). */
+  text: string;
+  /** Project-relative file path when `where` resolves to a file in the project. */
+  file?: string;
+}
+
+/** `error`: the preview didn't start; `crashes`: up to 5 runtime errors since the game loaded. Both can go to the chat's agent to fix (`onFix`). */
+export function GamePanel({
+  title,
+  preview,
+  empty,
+  reloads,
+  size = "fit",
+  error,
+  onRetry,
+  crashes = [],
+  onCrashClose,
+  onOpenFile,
+  onFix,
+  frame,
+  picking,
+  away = false,
+  onPlayHere,
+  onShowWindow,
+  onMaker,
+}: {
+  title: string;
+  preview?: string;
+  empty: false | "empty" | "taptap-maker";
+  reloads: number;
+  size?: GameSize;
+  error?: string;
+  onRetry: () => void;
+  crashes?: readonly GameRuntimeError[];
+  onCrashClose: () => void;
+  onOpenFile?: (path: string) => void;
+  onFix: (what: "start" | "crash", error: string) => void;
+  frame: RefObject<HTMLIFrameElement | null>;
+  picking: boolean;
+  away?: boolean;
+  onPlayHere?: () => void;
+  onShowWindow?: () => void;
+  onMaker?: () => void;
+}) {
+  // As OhMyGame's empty preview: where the game will be, and how to get one. A TapTap Maker game runs in Maker's own
+  // window, from the TapTap Maker plugin's panel; without the plugin, the Plugins page adds it.
+  if (empty && !error)
+    return (
+      <section className="viewer-pane coding-workspace" aria-label={t("panels.game")}>
+        <div className="coding-workspace-preview-panel">
+          {empty === "taptap-maker" ? (
+            <Empty
+              fill
+              title={t("game.makerTitle")}
+              description={t(onMaker ? "game.makerDescription" : "game.makerAdd")}
+              action={onMaker ? <Button onClick={onMaker}>{t("game.makerOpen")}</Button> : <Button onClick={() => navigate("/plugins")}>{t("game.makerPlugins")}</Button>}
+            />
+          ) : (
+            <Empty fill art={<GameIcon name="controller" tone="neutral" size={40} />} title={t("game.emptyTitle")} />
+          )}
+        </div>
+      </section>
+    );
+  if (error)
+    return (
+      <section className="viewer-pane coding-workspace" aria-label={t("panels.game")}>
+        <div className="coding-workspace-preview-panel">
+          <Empty
+            fill
+            title={t("game.notRunning")}
+            description={error}
+            tone="error"
+            action={
+              <>
+                <Button onClick={onRetry}>{t("common.retry")}</Button>
+                <Button onClick={() => onFix("start", error)}>{t("game.fix")}</Button>
+              </>
+            }
+          />
+        </div>
+      </section>
+    );
+  if (away && preview)
+    return (
+      <section className="viewer-pane coding-workspace" aria-label={t("panels.game")}>
+        <div className="coding-workspace-preview-panel">
+          <div className="community-player-away" role="status">
+            <strong>{t("community.poppedOut")}</strong>
+            <div className="community-player-away-actions">
+              {onPlayHere ? <Button onClick={onPlayHere}>{t("community.playHere")}</Button> : null}
+              {onShowWindow ? (
+                <Button variant="ghost" onClick={onShowWindow}>
+                  {t("community.showWindow")}
+                </Button>
+              ) : null}
+            </div>
+          </div>
+        </div>
+      </section>
+    );
+  return (
+    <section className="viewer-pane coding-workspace" aria-label={t("panels.game")}>
+      <div className="coding-workspace-preview-panel">
+        <div className="viewer-stage viewer-stage-fit">
+          {/* A device's size, smaller where the panel is: the game sees the size it really gets. */}
+          <div className="preview-frame-wrap" style={GAME_SIZES[size] ? { maxWidth: GAME_SIZES[size][0], maxHeight: GAME_SIZES[size][1] } : undefined}>
+            {preview && (nativeGame() ? <NativeGamePreview url={preview} reload={reloads} title={title} /> : <iframe ref={frame} key={reloads} className="preview-frame" src={preview} title={title} allow="autoplay; fullscreen; gamepad; clipboard-write" />)}
+          </div>
+        </div>
+        {picking ? (
+          <span className="preview-pick-hint" role="status">
+            {t("game.pickHint")}
+          </span>
+        ) : null}
+        {crashes.length ? (
+          <GameError
+            errors={crashes}
+            onFix={() => onFix("crash", crashes.map((item) => item.text).join("\n\n"))}
+            onOpenFile={onOpenFile}
+            onClose={onCrashClose}
+          />
+        ) : null}
+      </div>
+    </section>
+  );
+}
+
+/** The game's runtime errors, under it (the desktop's game view would cover anything over it): pager when multiple, file jump, copy, fix. */
+function GameError({
+  errors,
+  onFix,
+  onOpenFile,
+  onClose,
+}: {
+  errors: readonly GameRuntimeError[];
+  onFix: () => void;
+  onOpenFile?: (path: string) => void;
+  onClose: () => void;
+}) {
+  const toast = useToast();
+  const [index, setIndex] = useState(0);
+  const clamped = Math.min(index, errors.length - 1);
+  const active = errors[clamped]!;
+  const allText = errors.map((item) => item.text).join("\n\n");
+  return (
+    <div className="game-error" role="alert">
+      <DangerCircle size="sm" aria-hidden="true" />
+      {errors.length > 1 ? (
+        <span className="game-error-pager">
+          <IconButton size="sm" label={t("game.previousError")} disabled={clamped === 0} onClick={() => setIndex(Math.max(0, clamped - 1))}>
+            <ChevronLeft size="xs" />
+          </IconButton>
+          <span className="game-error-count">
+            {clamped + 1}/{errors.length}
+          </span>
+          <IconButton size="sm" label={t("game.nextError")} disabled={clamped >= errors.length - 1} onClick={() => setIndex(Math.min(errors.length - 1, clamped + 1))}>
+            <ChevronRight size="xs" />
+          </IconButton>
+        </span>
+      ) : null}
+      <span className="game-error-text" title={active.text}>
+        {t("game.crashed")}
+        <code>{active.text.split("\n")[0]}</code>
+      </span>
+      {active.file && onOpenFile ? (
+        <Button size="sm" variant="ghost" onClick={() => onOpenFile(active.file!)}>
+          {t("game.openFile")}
+        </Button>
+      ) : null}
+      <Button
+        size="sm"
+        variant="ghost"
+        onClick={() => void copyText(allText).then((copied) => copied && toast({ title: t("game.copied") }))}
+      >
+        {t("game.copyError")}
+      </Button>
+      <Button size="sm" onClick={onFix}>
+        {t("game.fix")}
+      </Button>
+      <IconButton size="sm" label={t("common.close")} onClick={onClose}>
+        <X size="sm" />
+      </IconButton>
+    </div>
+  );
+}
+
+/** The game in the desktop shell: its own view over this box (native-game.tsx), a still of it while a menu covers it. */
+function NativeGamePreview({ url, reload, title }: { url: string; reload: number; title: string }) {
+  const box = useRef<HTMLDivElement>(null);
+  const still = useNativeGame(box, url, reload);
+  return (
+    <div ref={box} className="preview-frame" data-native-game-preview="" role="region" aria-label={title}>
+      {still ? <img className="preview-frame-still" src={still} alt="" /> : null}
+    </div>
+  );
+}
+
+/** A playtest's outcome in a few words, and how it reads. */
+function outcome(playtest: Playtest): { text: string; tone: string; problems: string[] } {
+  const problems = [...(playtest.errors ?? []), ...(playtest.failedRequests ?? []), ...(playtest.console ?? []).filter((line) => line.startsWith("error"))];
+  if (playtest.incomplete) return { text: t("playtest.incomplete"), tone: "", problems };
+  if (playtest.stoppedAt) return { text: t("playtest.stopped"), tone: "is-danger", problems };
+  if (problems.length) return { text: t(problems.length === 1 ? "playtest.oneError" : "playtest.errors", { count: problems.length }), tone: "is-danger", problems };
+  return { text: t("playtest.clean"), tone: "is-success", problems };
+}
+
+/**
+ * The playtests kept, newest first: the one chosen with all its screenshots and its recording. An AI playtest is often
+ * several runs of `omg play`, so each can be looked at; a new one is shown as it comes.
+ */
+export function PlaytestPanel({ root, playtests, error, playing, onPlaytest, onAsk }: { root: string; playtests: Playtest[] | undefined; error?: string; playing: boolean; onPlaytest: () => void; onAsk: () => void }) {
+  const [chosen, setChosen] = useState<string>();
+  const newest = playtests?.[0]?.at;
+  const [seen, setSeen] = useState(newest);
+  if (newest !== seen) {
+    setSeen(newest);
+    setChosen(undefined);
+  }
+  if (playtests === undefined) return null;
+  // AI playtest: the chat's agent plays it, as the game toolbar's button asks; the quick check needs no agent.
+  const ask = (
+    <Button variant="primary" size="sm" icon={<Running size="sm" />} onClick={onAsk}>
+      {t("game.playtest")}
+    </Button>
+  );
+  const button = (
+    <Button variant="secondary" size="sm" disabled={playing} icon={playing ? <Spinner size="sm" /> : <Eye size="sm" />} onClick={onPlaytest}>
+      {t("playtest.quick")}
+    </Button>
+  );
+  const playtest = playtests.find((each) => each.at === chosen) ?? playtests[0];
+  if (!playtest)
+    return (
+      <Empty
+        fill
+        title={playing ? t("playtest.playing") : t("playtest.none")}
+        description={error}
+        tone={error ? "error" : undefined}
+        action={
+          playing ? undefined : (
+            <>
+              {ask}
+              {button}
+            </>
+          )
+        }
+      />
+    );
+  const { text, tone, problems } = outcome(playtest);
+  return (
+    <div className="playtest scroll-on-hover">
+      <div className="playtest-head">
+        {playtests.length > 1 ? (
+          <Select
+            size="sm"
+            label={t("playtest.runs")}
+            value={playtest.at}
+            onChange={setChosen}
+            options={playtests.map((each) => ({ value: each.at, label: t(each.screenshots.length === 1 ? "playtest.runOne" : "playtest.run", { time: ago(each.at), count: each.screenshots.length, outcome: outcome(each).text }) }))}
+          />
+        ) : (
+          <strong>{t("playtest.last")}</strong>
+        )}
+        <span className={`playtest-status ${tone}`}>{text}</span>
+        {/* The menu of runs says when each was; one alone says it here. */}
+        {playing || playtests.length === 1 ? <span className="playtest-time">{playing ? t("playtest.playing") : ago(playtest.at)}</span> : null}
+        <div className="playtest-actions">
+          {button}
+          {ask}
+        </div>
+      </div>
+      {error && <p className="playtest-problems is-danger">{error}</p>}
+      {playtest.video && (
+        // A playtest has no sound, so nothing to caption.
+        <video key={playtest.video} className="playtest-video" src={fileUrl(root, playtest.video)} controls muted playsInline aria-label={t("playtest.recording")} />
+      )}
+      <div className="playtest-shots">
+        {playtest.screenshots.map((shot) => (
+          <a key={shot} href={fileUrl(root, shot)} target="_blank" rel="noreferrer">
+            <img src={fileUrl(root, shot)} alt="" />
+          </a>
+        ))}
+      </div>
+      {(playtest.stoppedAt || problems.length > 0) && (
+        <ul className="playtest-problems is-danger">
+          {playtest.stoppedAt && <li>{t("playtest.stoppedAt", { step: playtest.stoppedAt })}</li>}
+          {problems.slice(0, 5).map((problem, index) => (
+            <li key={index} title={problem}>
+              {problem}
+            </li>
+          ))}
+        </ul>
+      )}
+      {playtest.state !== undefined && <p className="playtest-problems">{describeState(playtest.state)}</p>}
+    </div>
+  );
+}
+
+/** score: 300 · lives: 3 · player: {"x":12} */
+function describeState(state: unknown): string {
+  if (!state || typeof state !== "object" || Array.isArray(state)) return JSON.stringify(state);
+  return Object.entries(state)
+    .map(([key, value]) => `${key}: ${typeof value === "object" ? JSON.stringify(value) : String(value)}`)
+    .join(" · ");
+}
+
+function Job({ subject, startedAt }: { subject: string; startedAt: string }) {
+  const seconds = Math.max(0, Math.floor((useNow(true) - Date.parse(startedAt)) / 1000));
+  return (
+    <div className="asset-job">
+      <Spinner size="sm" />
+      <span className="asset-job-subject" title={subject}>
+        {subject}
+      </span>
+      <span className="asset-job-time">
+        {Math.floor(seconds / 60)}:{String(seconds % 60).padStart(2, "0")}
+      </span>
+    </div>
+  );
+}
+
+/** `cover` is the card's picture: a chosen one is an asset here, marked and with a menu to go back to the playtest's. */
+const KINDS = ["image", "audio", "video", "model"] as const satisfies readonly Asset["kind"][];
+/** Extensions `project_assets` recognizes, so every imported file appears in the list. */
+const ASSET_EXTENSIONS = new Set(["png", "jpg", "jpeg", "webp", "gif", "svg", "mp3", "wav", "ogg", "m4a", "mp4", "webm", "glb", "gltf", "fbx", "obj"]);
+const ASSET_ACCEPT = [...ASSET_EXTENSIONS].map((ext) => `.${ext}`).join(",");
+const MAX_IMPORT_BATCH = 50;
+const isSupportedAsset = (name: string) => {
+  const dot = name.lastIndexOf(".");
+  return dot > 0 && ASSET_EXTENSIONS.has(name.slice(dot + 1).toLowerCase());
+};
+
+const IS_MAC = /Mac/.test(navigator.platform);
+
+type AssetsProps = {
+  root: string;
+  cover: string | undefined;
+  icon: string | undefined;
+  assets: Asset[] | undefined;
+  jobs: { id: string; subject: string; startedAt: string }[];
+  /** The project's file actions: rename and delete. */
+  actions: ReturnType<typeof useFileActions>;
+  /** Files were made (a crop, a trim): the list is read again. */
+  onChanged: () => void;
+  /** Sends an asset into the project's chat box. */
+  onAttach?: (item: ChatDropItem) => void;
+  /** Shared drop/upload state so the panel header toolbar triggers the same picker. */
+  importer: ReturnType<typeof useAssetImport>;
+};
+
+const nameOf = (asset: Asset) => asset.path.slice(asset.path.lastIndexOf("/") + 1);
+const folderOf = (asset: Asset) => {
+  const slash = asset.path.lastIndexOf("/");
+  return slash > 0 ? asset.path.slice(0, slash) : "";
+};
+const SORTS = {
+  newest: (a: Asset, b: Asset) => b.modifiedAt.localeCompare(a.modifiedAt),
+  oldest: (a: Asset, b: Asset) => a.modifiedAt.localeCompare(b.modifiedAt),
+  largest: (a: Asset, b: Asset) => b.size - a.size,
+  smallest: (a: Asset, b: Asset) => a.size - b.size,
+  name: (a: Asset, b: Asset) => nameOf(a).localeCompare(nameOf(b), undefined, { numeric: true }),
+};
+type Sort = keyof typeof SORTS;
+
+/** What's known of an asset, under it in its viewer: where it came from, what made it, its size, time and path. */
+function AssetFacts({ asset }: { asset: Asset }) {
+  const credit = asset.credit;
+  const origin =
+    asset.origin === "generated"
+      ? t("assets.origin.generated")
+      : asset.origin === "uploaded"
+        ? t("assets.origin.uploaded")
+        : credit
+          ? [credit.source, credit.author, credit.license].filter(Boolean).join(" · ")
+          : undefined;
+  const row = (label: string, value: ReactNode) => (
+    <>
+      <dt>{label}</dt>
+      <dd>{value}</dd>
+    </>
+  );
+  return (
+    <dl className="library-sheet-props asset-facts">
+      {origin && row(t("assets.origin.label"), credit?.url && /^https?:\/\//i.test(credit.url) ? <a href={credit.url} target="_blank" rel="noreferrer">{origin}</a> : origin)}
+      {asset.model && row(t("assets.model"), asset.model)}
+      {asset.prompt && row(t("assets.prompt"), <span className="asset-facts-prompt">{asset.prompt}</span>)}
+      {row(t("assets.size"), size(asset.size))}
+      {row(t("assets.modified"), new Intl.DateTimeFormat(language(), { dateStyle: "medium", timeStyle: "short" }).format(Date.parse(asset.modifiedAt)))}
+      {row(t("assets.path"), asset.path)}
+    </dl>
+  );
+}
+
+/** A video's first frame, once it's on screen. */
+function VideoFrame({ url }: { url: string }) {
+  const [seen, setSeen] = useState(false);
+  const mark = useRef<HTMLSpanElement>(null);
+  useEffect(() => (mark.current ? onceSeen(mark.current, () => setSeen(true)) : undefined), []);
+  return seen ? (
+    <video src={`${url}#t=0.1`} preload="metadata" muted playsInline />
+  ) : (
+    <span ref={mark}>
+      <CategoryMark category="video" size={20} />
+    </span>
+  );
+}
+
+/** Drag-and-drop and file-picker import into `.ohmygame/media/imported/`, shared by AssetsPanel and its header toolbar. */
+export function useAssetImport(root: string, onImported: () => void) {
+  const toast = useToast();
+  const [dropping, setDropping] = useState(false);
+  const [importing, setImporting] = useState(false);
+  const dragDepth = useRef(0);
+  const picker = useRef<HTMLInputElement>(null);
+
+  const importFiles = async (incoming: (File | { path: string; name: string })[]) => {
+    if (!incoming.length || importing) return;
+    const supported = incoming.filter((file) => isSupportedAsset(file.name));
+    const skipped = incoming.length - supported.length;
+    if (!supported.length) {
+      toast({ title: t("assets.unsupported"), tone: "danger" });
+      return;
+    }
+    const batch = supported.slice(0, MAX_IMPORT_BATCH);
+    const overLimit = supported.length - batch.length;
+    setImporting(true);
+    const added: string[] = [];
+    let firstError: string | undefined;
+    try {
+      for (const file of batch) {
+        try {
+          const saved = await intoProject(root, file);
+          added.push(saved.slice(saved.lastIndexOf("/") + 1));
+        } catch (cause) {
+          firstError ??= (cause as { body?: { message?: string } }).body?.message ?? (cause instanceof Error ? cause.message : String(cause));
+        }
+      }
+    } finally {
+      setImporting(false);
+    }
+    if (added.length) {
+      onImported();
+      const notes = [
+        ...(skipped > 0 ? [t("assets.skipped", { count: skipped })] : []),
+        ...(overLimit > 0 ? [t("assets.limitReached", { max: MAX_IMPORT_BATCH })] : []),
+        ...(firstError ? [firstError] : []),
+      ];
+      toast({
+        title: added.length === 1 ? t("assets.importedOne", { name: added[0]! }) : t("assets.imported", { count: added.length }),
+        ...(notes.length ? { description: notes.join(" · ") } : {}),
+        tone: firstError ? "danger" : "success",
+      });
+    } else if (firstError) {
+      toast({ title: t("assets.importFailed"), description: firstError, tone: "danger" });
+    }
+  };
+  const importNative = (entries: DroppedEntry[]) => {
+    const files = entries.filter((entry) => !entry.dir).map((entry) => ({ path: entry.path, name: entry.name }));
+    void importFiles(files);
+  };
+
+  // External files only (in a browser/phone without the desktop shell).
+  const carriesFiles = (event: DragEvent) => event.dataTransfer.types.includes("Files");
+  const dropHandlers = {
+    onDragEnter: (event: DragEvent) => {
+      if (!carriesFiles(event)) return;
+      event.preventDefault();
+      event.stopPropagation();
+      dragDepth.current += 1;
+      setDropping(true);
+    },
+    onDragOver: (event: DragEvent) => {
+      if (!carriesFiles(event)) return;
+      event.preventDefault();
+      event.stopPropagation();
+      event.dataTransfer.dropEffect = "copy";
+    },
+    onDragLeave: (event: DragEvent) => {
+      if (!carriesFiles(event)) return;
+      dragDepth.current = Math.max(0, dragDepth.current - 1);
+      if (!dragDepth.current || !event.currentTarget.contains(event.relatedTarget as globalThis.Node | null)) {
+        dragDepth.current = 0;
+        setDropping(false);
+      }
+    },
+    onDrop: (event: DragEvent) => {
+      if (!carriesFiles(event)) return;
+      event.preventDefault();
+      event.stopPropagation();
+      dragDepth.current = 0;
+      setDropping(false);
+      // Directory entries must be read synchronously during the drop event before awaiting anything.
+      const entries = [...event.dataTransfer.items].flatMap((item): (File | FileSystemDirectoryEntry)[] => {
+        const entry = item.webkitGetAsEntry?.();
+        if (entry?.isDirectory) return [entry as FileSystemDirectoryEntry];
+        const file = item.getAsFile();
+        return file ? [file] : [];
+      });
+      const fallback = entries.length ? [] : [...event.dataTransfer.files];
+      void (async () => {
+        const expanded: File[] = [...fallback];
+        for (const item of entries) {
+          if (item instanceof File) expanded.push(item);
+          else {
+            try {
+              const nested = await filesInEntry(item);
+              expanded.push(...nested.map((each) => each.file));
+            } catch (cause) {
+              toast({ title: t("assets.importFailed"), description: cause instanceof Error ? cause.message : String(cause), tone: "danger" });
+            }
+          }
+        }
+        await importFiles(expanded);
+      })();
+    },
+  };
+
+  return {
+    dropping,
+    setDropping,
+    importing,
+    picker,
+    pick: () => picker.current?.click(),
+    importFiles,
+    importNative,
+    dropHandlers,
+  };
+}
+
+export function AssetsPanel({ root, cover, icon, assets, jobs, actions, onChanged, onAttach, importer }: AssetsProps) {
+  const [openFile, dialog] = useOpenFile(root, onChanged);
+  const toast = useToast();
+  const paneRef = useRef<HTMLDivElement>(null);
+  const [kind, setKind] = useState<"all" | Asset["kind"]>("all");
+  const [query, setQuery] = useState("");
+  const [sort, setSort] = useState<Sort>("newest");
+  useFileDrop(paneRef, {
+    disabled: importer.importing,
+    onHover: importer.setDropping,
+    onDrop: importer.importNative,
+  });
+  // One sound at a time plays on the tiles.
+  const player = useRef<HTMLAudioElement>(null);
+  const [playing, setPlaying] = useState<string>();
+  const local = isLocal();
+  const reveal = async (file: string) => {
+    try {
+      await projectClient(root).run("project_reveal", { file });
+    } catch (cause) {
+      toast({ title: t("assets.revealFailed"), description: (cause as { body?: { message?: string } }).body?.message ?? String(cause), tone: "danger" });
+    }
+  };
+  const setPicture = async (entry: "project_cover" | "project_icon", input: { image?: string; auto?: boolean; clear?: boolean }) => {
+    try {
+      await projectClient(root).run(entry, input);
+      await refreshProjects();
+    } catch (cause) {
+      toast({ title: t("assets.coverFailed"), description: (cause as { body?: { message?: string } }).body?.message ?? String(cause), tone: "danger" });
+    }
+  };
+  const stop = () => {
+    player.current?.pause();
+    setPlaying(undefined);
+  };
+  const listen = (path: string) => {
+    const audio = player.current;
+    if (!audio) return;
+    if (playing === path) return stop();
+    audio.src = fileUrl(root, path);
+    setPlaying(path);
+    // A sound picked before this one started is stopped by this one, not the other way round.
+    audio.play().catch(() => setPlaying((current) => (current === path ? undefined : current)));
+  };
+  if (!assets) return null;
+  const uploadButton = (
+    <Button variant="secondary" size="sm" icon={importer.importing ? <Spinner size="sm" /> : <Upload size="sm" />} disabled={importer.importing} onClick={importer.pick}>
+      {t(importer.importing ? "assets.importing" : "assets.upload")}
+    </Button>
+  );
+  // Kinds the project has, in the old app's order; with one kind there's nothing to pick.
+  const kinds = KINDS.filter((each) => assets.some((asset) => asset.kind === each));
+  const shownKind = kinds.includes(kind as Asset["kind"]) ? kind : "all";
+  const words = query.trim().toLowerCase();
+  const shown = assets
+    .filter((asset) => (shownKind === "all" || asset.kind === shownKind) && (!words || asset.path.toLowerCase().includes(words) || !!asset.prompt?.toLowerCase().includes(words)))
+    .sort(SORTS[sort]);
+  const openAsset = (asset: Asset) => {
+    stop();
+    const ordered = [...shown.filter((each) => each.inGame), ...shown.filter((each) => !each.inGame)];
+    openFile(
+      asset.path,
+      <AssetFacts asset={asset} />,
+      ordered.map((each) => ({ path: each.path, details: <AssetFacts asset={each} /> })),
+    );
+  };
+  const group = (title: string, inGame: boolean) => {
+    const items = shown.filter((asset) => asset.inGame === inGame);
+    if (!items.length) return null;
+    return (
+      <section className="asset-group">
+        <h3>
+          <span>{title}</span>
+          <span className="asset-group-count">{items.length}</span>
+        </h3>
+        <div className="asset-grid">
+          {items.map((asset) => {
+            const isCover = !!cover && within(root, cover) === asset.path;
+            const isIcon = !!icon && within(root, icon) === asset.path;
+            const canCover = asset.kind === "image" && /\.(png|jpe?g|webp|gif)$/i.test(asset.path);
+            const url = fileUrl(root, asset.path);
+            const dropItem: ChatDropItem = asset.kind === "image" ? { name: nameOf(asset), imageUrl: url } : { name: nameOf(asset), fileUrl: url };
+            const target = { path: asset.path, folder: false };
+            const items = [
+              ...(onAttach ? [{ label: t("assets.sendToChat"), icon: <MessageCircle size="sm" />, onSelect: () => onAttach(dropItem) }, "separator" as const] : []),
+              ...(canCover
+                ? [
+                    isCover ? { label: t("assets.autoCover"), icon: <Image size="sm" />, onSelect: () => void setPicture("project_cover", { auto: true }) } : { label: t("assets.setCover"), icon: <Image size="sm" />, onSelect: () => void setPicture("project_cover", { image: asset.path }) },
+                    isIcon ? { label: t("assets.clearIcon"), icon: <Image size="sm" />, onSelect: () => void setPicture("project_icon", { clear: true }) } : { label: t("assets.setIcon"), icon: <Image size="sm" />, onSelect: () => void setPicture("project_icon", { image: asset.path }) },
+                    "separator" as const,
+                  ]
+                : []),
+              ...actions.fileItems(target),
+              // Finder opens on the computer running the engine: of no use from a phone.
+              ...(local ? [{ label: IS_MAC ? t("assets.revealFinder") : t("assets.revealFolder"), icon: <FolderOpen size="sm" />, onSelect: () => void reveal(asset.path) }] : []),
+              "separator" as const,
+              actions.deleteItem(target),
+            ];
+            const listening = playing === asset.path;
+            const folder = inGame ? folderOf(asset) : "";
+            return (
+              <ContextMenu key={asset.path} items={items}>
+                <MediaTile
+                  src={asset.kind === "image" ? url : undefined}
+                  preview={asset.kind === "video" ? <VideoFrame url={url} /> : asset.kind === "model" && viewable(asset.path) ? <ModelStill url={url} version={asset.modifiedAt} /> : undefined}
+                  category={asset.kind}
+                  name={nameOf(asset)}
+                  title={asset.path}
+                  meta={folder ? `${folder} · ${size(asset.size)}` : size(asset.size)}
+                  ratio="1 / 1"
+                  badge={[isCover && t("assets.cover"), isIcon && t("assets.icon")].filter(Boolean).join(" · ") || undefined}
+                  action={
+                    asset.kind === "audio" ? (
+                      <IconButton className="asset-tile-action" label={listening ? t("assets.pause") : t("assets.play")} active={listening} onClick={() => listen(asset.path)}>
+                        {listening ? <Pause size="sm" /> : <Play size="sm" />}
+                      </IconButton>
+                    ) : onAttach ? (
+                      <IconButton className="asset-tile-action" label={t("assets.sendToChat")} onClick={() => onAttach(dropItem)}>
+                        <MessageCircle size="sm" />
+                      </IconButton>
+                    ) : undefined
+                  }
+                  actionReveal={asset.kind !== "audio"}
+                  onClick={() => openAsset(asset)}
+                  onPointerDown={(event) => beginPointerDrag(event, dropItem, root, "assets")}
+                />
+              </ContextMenu>
+            );
+          })}
+        </div>
+      </section>
+    );
+  };
+  return (
+    <div ref={paneRef} className="assets-pane" {...importer.dropHandlers}>
+      {importer.dropping ? (
+        <div className="assets-drop-overlay" role="status">
+          <Upload size="md" aria-hidden="true" />
+          <span>{t("assets.drop")}</span>
+        </div>
+      ) : null}
+      <input
+        ref={importer.picker}
+        className="visually-hidden"
+        type="file"
+        accept={ASSET_ACCEPT}
+        multiple
+        tabIndex={-1}
+        aria-hidden="true"
+        onChange={(event) => {
+          const picked = [...(event.target.files ?? [])];
+          event.target.value = "";
+          void importer.importFiles(picked);
+        }}
+      />
+      {!assets.length && !jobs.length ? (
+        <Empty fill art={<GameIcon name="palette" tone="neutral" size={40} />} title={t("assets.none")} action={uploadButton} />
+      ) : (
+        <div className="assets scroll-on-hover">
+          {assets.length > 0 && (
+            <div className="assets-toolbar">
+              {kinds.length > 1 && (
+                <Tabs
+                  variant="pills"
+                  label={t("assets.kinds")}
+                  value={shownKind}
+                  onChange={setKind}
+                  tabs={[
+                    { value: "all" as const, label: t("assets.kind.all"), count: assets.length },
+                    ...kinds.map((each) => ({ value: each, label: t(`assets.kind.${each}`), icon: <CategoryMark category={each} />, count: assets.filter((asset) => asset.kind === each).length })),
+                  ]}
+                />
+              )}
+              <div className="assets-search">
+                <SearchInput value={query} onChange={setQuery} label={t("assets.search")} placeholder={t("assets.search")} />
+              </div>
+              <Select size="sm" label={t("assets.sort.label")} value={sort} onChange={setSort} options={(Object.keys(SORTS) as Sort[]).map((value) => ({ value, label: t(`assets.sort.${value}`) }))} />
+            </div>
+          )}
+          {jobs.map((job) => (
+            <Job key={job.id} subject={job.subject} startedAt={job.startedAt} />
+          ))}
+          {group(t("assets.inGame"), true)}
+          {group(t("assets.generated"), false)}
+          {assets.length > 0 && !shown.length && <Empty icon={<Search size="md" />} title={t("assets.noMatch")} />}
+        </div>
+      )}
+      <audio ref={player} hidden onEnded={() => setPlaying(undefined)} />
+      {dialog}
+    </div>
+  );
+}

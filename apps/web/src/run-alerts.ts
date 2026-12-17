@@ -1,0 +1,229 @@
+// A run's end, as OhMyGame's (agent-notifications.ts): when a chat's agent finishes a turn or asks the person
+// something while they aren't in that project (another project, another tab, the window in the back), a notification
+// that opens the project, and a short sound when Settings › General asks for one. Several tabs of the page hear the
+// same event; the first one to claim it alerts.
+import type { ChatItemEvent, ChatStatusEvent } from "@omg/protocol";
+import { useSyncExternalStore } from "react";
+import { navigate } from "./app.tsx";
+import { inShell, shellInvoke } from "./appearance.ts";
+import { isHistoricalEvent, onEvents, onResync } from "./engine.ts";
+import { t } from "./i18n.ts";
+import { pathName } from "./paths.ts";
+import { runNotifications, runSound } from "./preferences.ts";
+import { ensureProjects, projectLabelForRoot, projectPath } from "./shell.tsx";
+
+export interface ProjectAlerts {
+  /** Project roots with a chat waiting for the user's answer or approval. */
+  waiting: ReadonlySet<string>;
+  /** Project roots whose chat finished while the user was looking elsewhere. */
+  unread: ReadonlySet<string>;
+}
+
+let alertsSnapshot: ProjectAlerts = { waiting: new Set(), unread: new Set() };
+const alertListeners = new Set<() => void>();
+
+function sameSet(a: ReadonlySet<string>, b: ReadonlySet<string>): boolean {
+  if (a.size !== b.size) return false;
+  for (const item of a) if (!b.has(item)) return false;
+  return true;
+}
+
+function publishAlerts(waiting: Map<string, string>, unread: Map<string, { where: string; project: string }>): void {
+  const nextWaiting = new Set(waiting.values());
+  const nextUnread = new Set<string>();
+  for (const entry of unread.values()) nextUnread.add(entry.project);
+  if (sameSet(alertsSnapshot.waiting, nextWaiting) && sameSet(alertsSnapshot.unread, nextUnread)) return;
+  alertsSnapshot = { waiting: nextWaiting, unread: nextUnread };
+  for (const listener of alertListeners) listener();
+}
+
+/** Reactive per-project waiting and unread states fed by the single `watchRuns` event subscription. */
+export function useProjectAlerts(): ProjectAlerts {
+  return useSyncExternalStore(
+    (listener) => {
+      alertListeners.add(listener);
+      return () => alertListeners.delete(listener);
+    },
+    () => alertsSnapshot,
+  );
+}
+
+/** Whether this browser/WebView can show Web Notifications (not plain HTTP on LAN, and not macOS WKWebView). */
+export const notificationsAvailable = () => "Notification" in window && isSecureContext;
+
+let permissionRequest: Promise<NotificationPermission> | undefined;
+
+/** In the desktop shell, silently obtains notification permission for this loopback port when notifications are enabled. */
+export async function ensureShellNotifications(): Promise<NotificationPermission> {
+  if (!notificationsAvailable()) return "denied";
+  if (inShell() && runNotifications() && Notification.permission === "default") {
+    permissionRequest ??= Notification.requestPermission()
+      .catch(() => Notification.permission)
+      .finally(() => {
+        permissionRequest = undefined;
+      });
+    return permissionRequest;
+  }
+  return Notification.permission;
+}
+
+let audio: AudioContext | undefined;
+
+/** Two soft notes, made here: no sound file to ship. */
+export function chime(): void {
+  try {
+    audio ??= new AudioContext();
+    void audio.resume();
+    const start = audio.currentTime;
+    for (const [index, pitch] of [880, 1320].entries()) {
+      const at = start + index * 0.12;
+      const tone = audio.createOscillator();
+      const volume = audio.createGain();
+      tone.frequency.value = pitch;
+      volume.gain.setValueAtTime(0.0001, at);
+      volume.gain.exponentialRampToValueAtTime(0.12, at + 0.01);
+      volume.gain.exponentialRampToValueAtTime(0.0001, at + 0.3);
+      tone.connect(volume).connect(audio.destination);
+      tone.start(at);
+      tone.stop(at + 0.32);
+    }
+  } catch {
+    // No sound where audio can't start.
+  }
+}
+
+/** True for the first tab to take the event; another that heard it a moment ago leaves it. */
+function claim(id: number): boolean {
+  const key = "omg.runAlert";
+  try {
+    const [taken, at] = (localStorage.getItem(key) ?? "").split(":");
+    if (taken === String(id) && Date.now() - Number(at) < 10_000) return false;
+    localStorage.setItem(key, `${id}:${Date.now()}`);
+  } catch {
+    // Storage refused: each tab alerts.
+  }
+  return true;
+}
+
+/** Listens for the page's whole life. */
+export function watchRuns(): () => void {
+  const last = new Map<string, string>();
+  const planned = new Set<string>();
+  const failed = new Set<string>();
+  const waiting = new Map<string, string>();
+  const unread = new Map<string, { where: string; project: string }>();
+  let lastBadge = -1;
+
+  const sync = () => {
+    publishAlerts(waiting, unread);
+    if (!inShell()) return;
+    const count = waiting.size + unread.size;
+    if (count === lastBadge) return;
+    lastBadge = count;
+    void shellInvoke("set_badge", { count }).catch(() => {});
+  };
+
+  const clearHere = () => {
+    if (document.visibilityState !== "visible" || !document.hasFocus()) return;
+    let changed = false;
+    for (const [chat, entry] of unread) {
+      if (location.pathname === entry.where) {
+        unread.delete(chat);
+        changed = true;
+      }
+    }
+    if (changed) sync();
+  };
+
+  addEventListener("focus", clearHere);
+  addEventListener("popstate", clearHere);
+  document.addEventListener("visibilitychange", clearHere);
+  void ensureShellNotifications();
+  void ensureProjects().catch(() => {});
+
+  const stopResync = onResync(() => {
+    last.clear();
+    planned.clear();
+    failed.clear();
+    waiting.clear();
+    sync();
+  });
+
+  const stop = onEvents((event) => {
+    const historical = isHistoricalEvent(event);
+    if (event.type === "chat.item") {
+      if (historical) return;
+      const { chat, item } = event.data as ChatItemEvent;
+      // A turn that proposed a plan ends with "a plan is ready" rather than "finished".
+      if (item.kind === "plan") planned.add(chat);
+      if (item.kind === "note" && (item.about === "error" || item.about === "limit" || item.about === "signedOut")) failed.add(chat);
+      return;
+    }
+    if (event.type !== "chat.status") return;
+    const { chat, project, status } = event.data as ChatStatusEvent;
+    const before = last.get(chat);
+    last.set(chat, status);
+    if (status === "waiting") waiting.set(chat, project);
+    else waiting.delete(chat);
+    if (historical) {
+      sync();
+      return;
+    }
+    const finished = status === "idle" && before === "working";
+    const crashed = status === "off" && before === "working" && failed.has(chat);
+    const kind = status === "waiting" ? "question" : (finished && failed.has(chat)) || crashed ? "failed" : finished && planned.has(chat) ? "plan" : finished ? "finished" : undefined;
+    if (status === "idle" || status === "off") {
+      planned.delete(chat);
+      failed.delete(chat);
+    }
+    if (!kind) {
+      sync();
+      return;
+    }
+    const name = pathName(project);
+    const where = projectPath({ name });
+    const lookingHere = document.visibilityState === "visible" && document.hasFocus() && location.pathname === where;
+    if (lookingHere) {
+      unread.delete(chat);
+      sync();
+      return;
+    }
+    if (kind !== "question") unread.set(chat, { where, project });
+    sync();
+    const canWebNotify = notificationsAvailable() && (Notification.permission === "granted" || (inShell() && Notification.permission === "default"));
+    const notify = runNotifications() && canWebNotify;
+    const attention = inShell() && runNotifications();
+    if ((!notify && !attention && !runSound()) || !claim(event.id)) return;
+    if (runSound()) chime();
+    if (attention) void shellInvoke("request_attention").catch(() => {});
+    if (!notify) return;
+    const showNote = () => {
+      void ensureProjects()
+        .catch(() => {})
+        .finally(() => {
+          const body = t(`runAlerts.${kind}`);
+          const note = new Notification(projectLabelForRoot(project), { body, tag: chat });
+          note.onclick = () => {
+            if (inShell()) void shellInvoke("focus_window").catch(() => {});
+            window.focus();
+            if (location.pathname !== where) navigate(where);
+            note.close();
+          };
+        });
+    };
+    if (Notification.permission === "granted") showNote();
+    else void ensureShellNotifications().then((perm) => perm === "granted" && showNote());
+  });
+
+  return () => {
+    stop();
+    stopResync();
+    removeEventListener("focus", clearHere);
+    removeEventListener("popstate", clearHere);
+    document.removeEventListener("visibilitychange", clearHere);
+    waiting.clear();
+    unread.clear();
+    publishAlerts(waiting, unread);
+    if (inShell() && lastBadge > 0) void shellInvoke("set_badge", { count: 0 }).catch(() => {});
+  };
+}

@@ -1,0 +1,1834 @@
+//! OhMyGame's desktop shell (H8): starts the engine through `omg` and shows the engine's web UI in a window.
+//! Everything else belongs to the engine; the shell holds only what the OS gives.
+//!
+//! `omg` is found from `OMG_BIN`, the package this app sits in, `~/.local/bin` (where install.sh links it; apps
+//! started from Finder don't get the shell's PATH) or `%LOCALAPPDATA%\omg\bin` (install.ps1's), or the PATH. With `OMG_DESKTOP_SMOKE=1` the shell prints the
+//! first page it finishes loading and quits (`OMG_DESKTOP_SMOKE_HOLD` milliseconds later): `bun run check:desktop` uses it. `OMG_DESKTOP_DEV_URL` opens the web UI's
+//! dev server instead of the engine's page (see `sign_in_address`).
+
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+mod clipboard;
+mod game_view;
+#[cfg(target_os = "macos")]
+mod mac_install;
+#[cfg(windows)]
+mod shortcuts;
+mod webkit;
+mod window_state;
+
+use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicUsize, Ordering};
+use std::sync::{Mutex, OnceLock};
+use std::time::Duration;
+
+#[cfg(not(target_os = "macos"))]
+use tauri::image::Image;
+use tauri::menu::{Menu, MenuItem, PredefinedMenuItem, Submenu};
+use tauri::webview::{NewWindowResponse, PageLoadEvent, PermissionKind, PermissionResponse};
+use tauri::{AppHandle, Manager, Theme, Url, UserAttentionType, WebviewEvent, WebviewUrl, WebviewWindowBuilder, WindowEvent};
+
+const MAIN: &str = "main";
+static WINDOWS: AtomicUsize = AtomicUsize::new(0);
+static ENGINE_ORIGIN: Mutex<Option<Url>> = Mutex::new(None);
+static PENDING_NAVIGATE: Mutex<Option<&'static str>> = Mutex::new(None);
+static MAIN_LOADED: AtomicBool = AtomicBool::new(false);
+static SHOWING_MAIN: AtomicBool = AtomicBool::new(false);
+
+struct ClearFlag(&'static AtomicBool);
+impl Drop for ClearFlag {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::Release);
+    }
+}
+
+pub(crate) fn require_page(webview: &tauri::Webview) -> Result<(), String> {
+    let label = webview.label();
+    if label != MAIN && !label.starts_with("page-") {
+        return Err("Only OhMyGame's page may use this.".to_owned());
+    }
+    let current = webview.url().map_err(|cause| cause.to_string())?;
+    let expected = ENGINE_ORIGIN.lock().ok().and_then(|guard| guard.clone());
+    if let Some(engine) = expected {
+        if !same_origin(&current, &engine) {
+            return Err("Only OhMyGame's page may use this.".to_owned());
+        }
+    }
+    Ok(())
+}
+
+fn smoke() -> bool {
+    std::env::var("OMG_DESKTOP_SMOKE").is_ok_and(|value| value == "1")
+}
+
+/// The `omg` to run: `OMG_BIN` first (dev/test override), then beside this executable (including `Contents/MacOS/omg`
+/// inside a self-contained macOS `.app`), then the legacy package/install folder, else on `PATH`.
+fn omg() -> PathBuf {
+    if let Some(path) = std::env::var_os("OMG_BIN").filter(|value| !value.is_empty()) {
+        return PathBuf::from(path);
+    }
+    let folder = std::env::current_exe().ok().and_then(|exe| std::fs::canonicalize(exe).ok()).and_then(|exe| exe.parent().map(Path::to_path_buf));
+    let name = format!("omg{}", std::env::consts::EXE_SUFFIX);
+    // Beside this binary first (self-contained OhMyGame.app/Contents/MacOS/omg or bin/omg.exe), then Windows NSIS (<dir>/bin/omg.exe), then legacy layout.
+    let beside = folder.iter().flat_map(|folder| [folder.join(&name), folder.join("bin").join(&name), folder.join("../../../bin/omg")]);
+    let installed = if cfg!(windows) {
+        std::env::var_os("LOCALAPPDATA").map(|data| Path::new(&data).join("omg").join("bin").join(&name))
+    } else {
+        std::env::var_os("HOME").map(|home| Path::new(&home).join(".local/bin/omg"))
+    };
+    beside.chain(installed).find(|path| path.is_file()).unwrap_or_else(|| PathBuf::from("omg"))
+}
+
+/// A command-line program, run without a console window flashing up on Windows.
+pub(crate) fn quiet(program: impl AsRef<std::ffi::OsStr>) -> Command {
+    #[allow(unused_mut)]
+    let mut command = Command::new(program);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        command.creation_flags(CREATE_NO_WINDOW);
+    }
+    command
+}
+
+fn run_omg(args: &[&str]) -> Result<serde_json::Value, String> {
+    let output = quiet(omg())
+        .args(args)
+        .arg("--json")
+        .output()
+        .map_err(|cause| format!("Could not run {}: {cause}", omg().display()))?;
+    let value: serde_json::Value = serde_json::from_slice(&output.stdout).map_err(|_| String::from_utf8_lossy(&output.stderr).trim().to_owned())?;
+    if value["ok"].as_bool() == Some(true) {
+        Ok(value["result"]["data"].clone())
+    } else {
+        Err(value["error"]["message"].as_str().unwrap_or("The engine refused.").to_owned())
+    }
+}
+
+#[derive(Debug)]
+pub(crate) struct StartupError {
+    pub message: String,
+    pub can_stop_other: bool,
+}
+
+impl StartupError {
+    pub fn other(message: impl Into<String>) -> Self {
+        Self { message: message.into(), can_stop_other: false }
+    }
+
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    pub fn engine_conflict(message: impl Into<String>) -> Self {
+        Self { message: message.into(), can_stop_other: true }
+    }
+}
+
+/// A one-time address that signs a window in to the engine; `omg` starts the engine first if it isn't running.
+/// For working on the page, `OMG_DESKTOP_DEV_URL` (the web UI's `bun run dev`, which passes /v1 to the engine) takes
+/// the engine's place, so the window reloads as the page's files change; a path on it (`/p/<project>`) opens that page.
+fn sign_in_address() -> Result<Url, StartupError> {
+    #[cfg(target_os = "macos")]
+    mac_install::check_engine()?;
+    let data = run_omg(&["open", "--no-browser"]).map_err(StartupError::other)?;
+    let mut url: Url = data["url"].as_str().and_then(|url| url.parse().ok()).ok_or_else(|| StartupError::other("The engine gave no address."))?;
+    if let Some(dev) = std::env::var("OMG_DESKTOP_DEV_URL").ok().filter(|value| !value.is_empty()) {
+        let dev: Url = dev.parse().map_err(|_| StartupError::other(format!("OMG_DESKTOP_DEV_URL isn't an address: {dev}")))?;
+        url.set_scheme(dev.scheme()).ok();
+        url.set_host(dev.host_str()).map_err(|cause| StartupError::other(cause.to_string()))?;
+        url.set_port(dev.port()).ok();
+        // A path on it is where the page goes once signed in, for trying one page in the window.
+        if dev.path() != "/" {
+            url.query_pairs_mut().append_pair("then", dev.path());
+        }
+    }
+    Ok(url)
+}
+
+/// External schemes allowed to be handed off to the OS default handler.
+fn is_allowed_external_url(url: &Url) -> bool {
+    matches!(url.scheme(), "http" | "https" | "mailto")
+}
+
+pub(crate) fn open_in_browser(url: &Url) {
+    if !is_allowed_external_url(url) {
+        return;
+    }
+    // Not `explorer <url>`: it drops a query's `&…` part and opens Documents for some addresses.
+    let (opener, first) = if cfg!(target_os = "macos") {
+        ("open", None)
+    } else if cfg!(windows) {
+        ("rundll32", Some("url.dll,FileProtocolHandler"))
+    } else {
+        ("xdg-open", None)
+    };
+    let _ = Command::new(opener).args(first).arg(url.as_str()).spawn();
+}
+
+/// Relaunches this macOS `.app` bundle after the engine has replaced it in place.
+#[tauri::command]
+fn relaunch_desktop(_app: AppHandle, webview: tauri::Webview) -> Result<(), String> {
+    require_page(&webview)?;
+    #[cfg(target_os = "macos")]
+    return mac_install::schedule_relaunch(&_app);
+    #[cfg(not(target_os = "macos"))]
+    Err("Desktop relaunch is only used on macOS.".to_owned())
+}
+
+/// Whether `command` is a plain single command safe to run in a terminal: words of letters (in any script, as a
+/// Windows user folder may be named), digits and `-._/:@=`, so nothing is chained or expanded. Windows also takes `\`
+/// and `'`, and a program path in double quotes at the start, for a folder with spaces or parentheses
+/// (`"C:\Program Files (x86)\…\claude.exe" auth login`); macOS takes neither, as AppleScript reads them in its quotes.
+fn is_plain_terminal_command(command: &str, windows: bool) -> bool {
+    let plain = |text: &str, more: &str| text.chars().all(|each| each.is_alphanumeric() || " -._/:@=".contains(each) || more.contains(each));
+    if command.trim().is_empty() || command.chars().count() > 300 {
+        return false;
+    }
+    if !windows {
+        return plain(command, "");
+    }
+    match command.trim().strip_prefix('"').and_then(|rest| rest.split_once('"')) {
+        Some((program, rest)) => plain(program, "\\'()") && plain(rest, "\\'"),
+        None => plain(command, "\\'"),
+    }
+}
+
+/// Builds the raw `cmd.exe` argument string for opening a new interactive terminal window on Windows.
+/// Using `/s /k "<command>"` makes the inner `cmd` unconditionally strip only the outer quote pair,
+/// preserving quoted executable paths (`"C:\Program Files (x86)\..."`).
+#[cfg(any(windows, test))]
+fn windows_terminal_cmd_args(command: &str) -> String {
+    format!(r#"/c start "" cmd /s /k "{}""#, command.trim())
+}
+
+/// A terminal window running `command`, such as an agent's sign-in (`claude auth login`), for the person to finish there.
+/// Only a plain command passes `is_plain_terminal_command`, so nothing is chained or expanded. macOS and Windows.
+#[tauri::command]
+fn open_terminal(webview: tauri::Webview, command: String) -> Result<(), String> {
+    require_page(&webview)?;
+    if !is_plain_terminal_command(&command, cfg!(windows)) {
+        return Err("Only a plain command opens in a terminal.".to_owned());
+    }
+    #[cfg(target_os = "macos")]
+    let started = Command::new("osascript")
+        .args(["-e", &format!("tell application \"Terminal\" to do script \"{}\"", command.trim()), "-e", "tell application \"Terminal\" to activate"])
+        .spawn();
+    #[cfg(windows)]
+    let started = {
+        use std::os::windows::process::CommandExt;
+        quiet("cmd").raw_arg(windows_terminal_cmd_args(&command)).spawn()
+    };
+    #[cfg(not(any(target_os = "macos", windows)))]
+    {
+        return Err("No terminal to open here.".to_owned());
+    }
+    #[cfg(any(target_os = "macos", windows))]
+    started.map(|_| ()).map_err(|cause| cause.to_string())
+}
+
+fn expand_initial_dir(initial: Option<String>) -> Option<PathBuf> {
+    initial.and_then(|raw| {
+        let trimmed = raw.trim();
+        let expanded = if let Some(rest) = trimmed.strip_prefix('~').filter(|rest| rest.is_empty() || rest.starts_with(['/', '\\'])) {
+            window_state::user_home().map(|home| home.join(rest.trim_start_matches(['/', '\\'])))
+        } else if !trimmed.is_empty() {
+            Some(PathBuf::from(trimmed))
+        } else {
+            None
+        };
+        // The Windows picker can't start in a folder written with `/`.
+        let expanded = if cfg!(windows) { expanded.map(|path| PathBuf::from(path.to_string_lossy().replace('/', "\\"))) } else { expanded };
+        expanded.filter(|path| path.is_dir())
+    })
+}
+
+fn parse_picked_paths(raw: &str, delimiter: char, trim_trailing_slash: bool) -> Vec<String> {
+    let stripped = raw.strip_suffix("\r\n").or_else(|| raw.strip_suffix('\n')).unwrap_or(raw);
+    stripped
+        .split(delimiter)
+        .filter(|entry| !entry.is_empty())
+        .map(|entry| {
+            if trim_trailing_slash && entry.len() > 1 {
+                entry.trim_end_matches('/').to_owned()
+            } else {
+                entry.to_owned()
+            }
+        })
+        .collect()
+}
+
+#[cfg(windows)]
+fn window_hwnd(webview: &tauri::Webview) -> Option<isize> {
+    webview.window().hwnd().ok().map(|hwnd| hwnd.0 as isize).filter(|hwnd| *hwnd != 0)
+}
+
+#[cfg(not(windows))]
+fn window_hwnd(_webview: &tauri::Webview) -> Option<isize> {
+    None
+}
+
+/// Opens the system folder picker and returns the chosen path, or None if cancelled.
+/// Runs on a blocking thread so the window stays responsive; `initial` is passed out-of-band (never interpolated).
+#[tauri::command]
+async fn pick_folder(webview: tauri::Webview, initial: Option<String>) -> Result<Option<String>, String> {
+    require_page(&webview)?;
+    let start = expand_initial_dir(initial);
+    let owner = window_hwnd(&webview);
+    tauri::async_runtime::spawn_blocking(move || pick_folders_blocking(start.as_deref(), false, owner).map(|mut paths| paths.pop()))
+        .await
+        .map_err(|cause| cause.to_string())?
+}
+
+/// Opens the system folder picker with multi-selection enabled and returns all chosen paths (empty if cancelled).
+#[tauri::command]
+async fn pick_folders(webview: tauri::Webview, initial: Option<String>) -> Result<Vec<String>, String> {
+    require_page(&webview)?;
+    let start = expand_initial_dir(initial);
+    let owner = window_hwnd(&webview);
+    tauri::async_runtime::spawn_blocking(move || pick_folders_blocking(start.as_deref(), true, owner))
+        .await
+        .map_err(|cause| cause.to_string())?
+}
+
+#[cfg(windows)]
+const WIN_FOLDER_PICKER_CS: &str = r#"
+using System;
+using System.Collections.Generic;
+using System.Runtime.InteropServices;
+
+public static class OmgFolderPicker {
+    [ComImport, Guid("DC1C5A9C-E88A-4dde-A5A1-60F82A20AEF7")]
+    private class DialogClass {}
+
+    [ComImport, Guid("d57c7288-d4ad-4768-be02-9d969532d960"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    private interface IOpenDialog {
+        [PreserveSig] int Show(IntPtr owner);
+        void SetFileTypes(uint count, IntPtr specs);
+        void SetFileTypeIndex(uint index);
+        void GetFileTypeIndex(out uint index);
+        void Advise(IntPtr events, out uint cookie);
+        void Unadvise(uint cookie);
+        void SetOptions(uint options);
+        void GetOptions(out uint options);
+        void SetDefaultFolder(IItem folder);
+        void SetFolder(IItem folder);
+        void GetFolder(out IItem folder);
+        void GetCurrentSelection(out IItem item);
+        void SetFileName([MarshalAs(UnmanagedType.LPWStr)] string name);
+        void GetFileName([MarshalAs(UnmanagedType.LPWStr)] out string name);
+        void SetTitle([MarshalAs(UnmanagedType.LPWStr)] string title);
+        void SetOkButtonLabel([MarshalAs(UnmanagedType.LPWStr)] string label);
+        void SetFileNameLabel([MarshalAs(UnmanagedType.LPWStr)] string label);
+        void GetResult(out IItem item);
+        void AddPlace(IItem item, int position);
+        void SetDefaultExtension([MarshalAs(UnmanagedType.LPWStr)] string ext);
+        void Close(int hr);
+        void SetClientGuid(ref Guid guid);
+        void ClearClientData();
+        void SetFilter(IntPtr filter);
+        void GetResults(out IItemArray items);
+        void GetSelectedItems(out IItemArray items);
+    }
+
+    [ComImport, Guid("43826d1e-e718-42ee-bc55-a1e261c37bfe"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    private interface IItem {
+        void BindToHandler(IntPtr bc, ref Guid bhid, ref Guid riid, out IntPtr result);
+        void GetParent(out IItem parent);
+        void GetDisplayName(uint sigdn, [MarshalAs(UnmanagedType.LPWStr)] out string name);
+        void GetAttributes(uint mask, out uint attrs);
+        void Compare(IItem other, uint hint, out int order);
+    }
+
+    [ComImport, Guid("b63ea76d-1f85-456f-a19c-48159efa858b"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    private interface IItemArray {
+        void BindToHandler(IntPtr bc, ref Guid bhid, ref Guid riid, out IntPtr result);
+        void GetPropertyStore(int flags, ref Guid riid, out IntPtr store);
+        void GetPropertyDescriptionList(IntPtr key, ref Guid riid, out IntPtr list);
+        void GetAttributes(int flags, uint mask, out uint attrs);
+        void GetCount(out uint count);
+        void GetItemAt(uint index, out IItem item);
+        void EnumItems(out IntPtr items);
+    }
+
+    [DllImport("shell32.dll", CharSet = CharSet.Unicode, PreserveSig = true)]
+    private static extern int SHCreateItemFromParsingName(string path, IntPtr bc, ref Guid riid, out IItem item);
+
+    public static string[] Pick(string initial, bool multiple, long owner) {
+        var dialog = (IOpenDialog)new DialogClass();
+        try {
+            uint options;
+            dialog.GetOptions(out options);
+            options |= 0x20u | 0x40u; // FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM
+            if (multiple) options |= 0x200u; // FOS_ALLOWMULTISELECT
+            dialog.SetOptions(options);
+            if (!string.IsNullOrEmpty(initial)) {
+                var iid = new Guid("43826d1e-e718-42ee-bc55-a1e261c37bfe");
+                IItem start;
+                if (SHCreateItemFromParsingName(initial, IntPtr.Zero, ref iid, out start) == 0 && start != null) {
+                    dialog.SetFolder(start);
+                    Marshal.ReleaseComObject(start);
+                }
+            }
+            if (dialog.Show(new IntPtr(owner)) != 0) return new string[0];
+            var found = new List<string>();
+            IItemArray results;
+            dialog.GetResults(out results);
+            try {
+                uint count;
+                results.GetCount(out count);
+                for (uint i = 0; i < count; i++) {
+                    IItem item;
+                    results.GetItemAt(i, out item);
+                    try {
+                        string path;
+                        item.GetDisplayName(0x80058000u, out path);
+                        if (!string.IsNullOrEmpty(path)) found.Add(path);
+                    } finally {
+                        Marshal.ReleaseComObject(item);
+                    }
+                }
+            } finally {
+                Marshal.ReleaseComObject(results);
+            }
+            return found.ToArray();
+        } finally {
+            Marshal.ReleaseComObject(dialog);
+        }
+    }
+}
+"#;
+
+#[cfg_attr(not(windows), allow(unused_variables))]
+fn pick_folders_blocking(initial: Option<&Path>, multiple: bool, owner: Option<isize>) -> Result<Vec<String>, String> {
+    #[cfg(target_os = "macos")]
+    {
+        let script = if multiple {
+            "on run argv\n\
+                if (count of argv) > 0 then\n\
+                    set chosen to choose folder default location (POSIX file (item 1 of argv)) with multiple selections allowed\n\
+                else\n\
+                    set chosen to choose folder with multiple selections allowed\n\
+                end if\n\
+                set out to \"\"\n\
+                repeat with each in chosen\n\
+                    set out to out & (POSIX path of each) & (character id 0)\n\
+                end repeat\n\
+                return out\n\
+            end run"
+        } else {
+            "on run argv\n\
+                if (count of argv) > 0 then\n\
+                    set chosen to choose folder default location (POSIX file (item 1 of argv))\n\
+                else\n\
+                    set chosen to choose folder\n\
+                end if\n\
+                return POSIX path of chosen\n\
+            end run"
+        };
+        let mut command = Command::new("osascript");
+        command.args(["-e", script, "--"]);
+        if let Some(dir) = initial {
+            command.arg(dir);
+        }
+        let output = command.output().map_err(|cause| cause.to_string())?;
+        if !output.status.success() {
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            if stderr.contains("-128") || stderr.to_lowercase().contains("cancel") {
+                return Ok(Vec::new());
+            }
+            return Err(stderr.trim().to_owned());
+        }
+        Ok(parse_picked_paths(&String::from_utf8_lossy(&output.stdout), '\0', true))
+    }
+    #[cfg(windows)]
+    {
+        let script = "[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; \
+            Add-Type -TypeDefinition $env:OMG_PICK_CS; \
+            $multi = $env:OMG_PICK_MULTI -eq '1'; \
+            $init = if ($env:OMG_PICK_INITIAL -and (Test-Path -LiteralPath $env:OMG_PICK_INITIAL)) { $env:OMG_PICK_INITIAL } else { '' }; \
+            foreach ($p in [OmgFolderPicker]::Pick($init, $multi, [Int64]$env:OMG_PICK_OWNER)) { [Console]::Out.Write($p); [Console]::Out.Write([char]0) }";
+        let mut command = quiet("powershell.exe");
+        command.args(["-NoProfile", "-NonInteractive", "-STA", "-Command", script]);
+        command.env("OMG_PICK_CS", WIN_FOLDER_PICKER_CS);
+        command.env("OMG_PICK_MULTI", if multiple { "1" } else { "0" });
+        if let Some(dir) = initial {
+            command.env("OMG_PICK_INITIAL", dir);
+        } else {
+            command.env_remove("OMG_PICK_INITIAL");
+        }
+        // Owned by the window, so the picker stays in front of it.
+        command.env("OMG_PICK_OWNER", owner.unwrap_or(0).to_string());
+        let output = command.output().map_err(|cause| cause.to_string())?;
+        if !output.status.success() {
+            return Err(String::from_utf8_lossy(&output.stderr).trim().to_owned());
+        }
+        Ok(parse_picked_paths(&String::from_utf8_lossy(&output.stdout), '\0', false))
+    }
+    #[cfg(not(any(target_os = "macos", windows)))]
+    {
+        let mut command = Command::new("zenity");
+        command.args(["--file-selection", "--directory"]);
+        if multiple {
+            command.args(["--multiple", "--separator=\x1f"]);
+        }
+        if let Some(dir) = initial {
+            command.arg(format!("--filename={}/", dir.display()));
+        }
+        let output = command.output().map_err(|cause| cause.to_string())?;
+        if !output.status.success() {
+            if output.status.code() == Some(1) {
+                return Ok(Vec::new());
+            }
+            let stderr = String::from_utf8_lossy(&output.stderr).trim().to_owned();
+            return Err(if stderr.is_empty() { "Folder picker failed.".to_owned() } else { stderr });
+        }
+        Ok(parse_picked_paths(&String::from_utf8_lossy(&output.stdout), '\x1f', true))
+    }
+}
+
+/// Applies `percent` (snapped to the nearest allowed zoom step) to every engine page webview and notifies it.
+/// Uses `app.webviews()` rather than `webview_windows()` because a window hosting a native game child webview
+/// is absent from `webview_windows()`.
+fn apply_zoom(app: &AppHandle, percent: u32) -> u32 {
+    let step = ZOOMS.into_iter().min_by_key(|each| each.abs_diff(percent)).unwrap_or(100);
+    ZOOM.store(step, Ordering::Relaxed);
+    for (label, each) in app.webviews() {
+        if label != MAIN && !label.starts_with("page-") {
+            continue;
+        }
+        let _ = each.set_zoom(f64::from(step) / 100.0);
+        // The page persists the zoom and places the game's view again (native-game.ts), in the new zoom's points.
+        let _ = each.eval(format!("dispatchEvent(new CustomEvent('omg-zoom', {{ detail: {{ percent: {step} }} }}))"));
+    }
+    step
+}
+
+/// Follows the page's appearance without starting a WebView navigation.
+#[tauri::command]
+fn set_appearance(webview: tauri::Webview, app: AppHandle, appearance: &str) -> Result<(), String> {
+    require_page(&webview)?;
+    let theme = match appearance {
+        "system" => None,
+        "light" => Some(Theme::Light),
+        "dark" => Some(Theme::Dark),
+        _ => return Err("Unknown appearance.".to_owned()),
+    };
+    app.set_theme(theme);
+    if smoke() {
+        println!("appearance {appearance}");
+    }
+    Ok(())
+}
+
+const ICON_BLACK: &[u8] = include_bytes!("../icons/icon.png");
+const ICON_BLUE: &[u8] = include_bytes!("../icons/icon-blue.png");
+static APP_ICON: AtomicU8 = AtomicU8::new(0);
+
+fn icon_bytes(kind: u8) -> &'static [u8] {
+    if kind == 1 { ICON_BLUE } else { ICON_BLACK }
+}
+
+#[cfg(not(target_os = "macos"))]
+fn current_icon() -> Option<Image<'static>> {
+    Image::from_bytes(icon_bytes(APP_ICON.load(Ordering::Relaxed))).ok()
+}
+
+#[cfg(target_os = "macos")]
+fn set_macos_dock_icon(bytes: &'static [u8]) {
+    use objc2::msg_send;
+    use objc2::runtime::{AnyClass, AnyObject};
+    unsafe {
+        let Some(app_cls) = AnyClass::get(c"NSApplication") else { return };
+        let Some(data_cls) = AnyClass::get(c"NSData") else { return };
+        let Some(img_cls) = AnyClass::get(c"NSImage") else { return };
+        let app: *mut AnyObject = msg_send![app_cls, sharedApplication];
+        let data: *mut AnyObject = msg_send![data_cls, dataWithBytes: bytes.as_ptr().cast::<std::ffi::c_void>(), length: bytes.len()];
+        if app.is_null() || data.is_null() {
+            return;
+        }
+        let alloc: *mut AnyObject = msg_send![img_cls, alloc];
+        let image: *mut AnyObject = msg_send![alloc, initWithData: data];
+        if image.is_null() {
+            return;
+        }
+        let _: () = msg_send![app, setApplicationIconImage: image];
+        let _: () = msg_send![image, release];
+    }
+}
+
+/// Switches the desktop app icon between the default classic black and blue variants.
+#[tauri::command]
+fn set_app_icon(webview: tauri::Webview, app: AppHandle, icon: &str) -> Result<(), String> {
+    require_page(&webview)?;
+    let kind: u8 = match icon {
+        "black" => 0,
+        "blue" => 1,
+        _ => return Err("Unknown app icon.".to_owned()),
+    };
+    APP_ICON.store(kind, Ordering::Relaxed);
+    #[cfg(target_os = "macos")]
+    {
+        let bytes = icon_bytes(kind);
+        let _ = app.run_on_main_thread(move || set_macos_dock_icon(bytes));
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        if let Some(image) = current_icon() {
+            for window in app.windows().into_values() {
+                let _ = window.set_icon(image.clone());
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Sets the desktop zoom from Settings › Appearance or startup restore.
+#[tauri::command]
+fn set_zoom(webview: tauri::Webview, app: AppHandle, percent: u32) -> Result<u32, String> {
+    require_page(&webview)?;
+    Ok(apply_zoom(&app, percent))
+}
+
+fn reveal_window(window: &tauri::Window) {
+    let _ = window.show();
+    let _ = window.unminimize();
+    game_view::sync_window_views(window);
+    let _ = window.set_focus();
+}
+
+/// Shows, unminimizes, and focuses the window (used when clicking a notification while the window is hidden or minimized).
+#[tauri::command]
+fn focus_window(webview: tauri::Webview) -> Result<(), String> {
+    require_page(&webview)?;
+    reveal_window(&webview.window());
+    Ok(())
+}
+
+/// Per-webview badge counts so closing or unmounting one window never clears another window's active badge.
+static BADGES: Mutex<Option<HashMap<String, u32>>> = Mutex::new(None);
+
+fn publish_badge(app: &AppHandle, count: u32) {
+    #[cfg(target_os = "macos")]
+    {
+        if let Some(window) = app.get_window(MAIN).or_else(|| app.windows().into_values().next()) {
+            let _ = window.set_badge_label(if count == 0 { None } else { Some(count.to_string()) });
+        }
+    }
+    #[cfg(windows)]
+    {
+        let dot = if count == 0 { None } else { Some(windows_badge_dot()) };
+        for window in app.windows().into_values() {
+            let _ = window.set_overlay_icon(dot.clone());
+        }
+    }
+    #[cfg(not(any(target_os = "macos", windows)))]
+    {
+        if let Some(window) = app.get_window(MAIN) {
+            let _ = window.set_badge_count(if count == 0 { None } else { Some(i64::from(count)) });
+        }
+    }
+}
+
+#[cfg(windows)]
+fn windows_badge_dot() -> Image<'static> {
+    // 16x16 anti-aliased OhMyGame blue dot (#2563eb) with a subtle white rim for Windows taskbar overlay.
+    const SIZE: usize = 16;
+    let mut rgba = vec![0u8; SIZE * SIZE * 4];
+    let center = 7.5_f32;
+    for y in 0..SIZE {
+        for x in 0..SIZE {
+            let dist = ((x as f32 - center).powi(2) + (y as f32 - center).powi(2)).sqrt();
+            let offset = (y * SIZE + x) * 4;
+            if dist <= 5.5 {
+                rgba[offset..offset + 4].copy_from_slice(&[0x25, 0x63, 0xeb, 0xff]);
+            } else if dist <= 7.0 {
+                rgba[offset..offset + 4].copy_from_slice(&[0xff, 0xff, 0xff, 0xff]);
+            }
+        }
+    }
+    Image::new_owned(rgba, SIZE as u32, SIZE as u32)
+}
+
+fn update_webview_badge(app: &AppHandle, label: &str, count: Option<u32>) {
+    let total = {
+        let mut lock = BADGES.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let map = lock.get_or_insert_with(HashMap::new);
+        match count {
+            Some(value) if value > 0 => {
+                map.insert(label.to_owned(), value);
+            }
+            _ => {
+                map.remove(label);
+            }
+        }
+        map.values().copied().max().unwrap_or(0)
+    };
+    publish_badge(app, total);
+}
+
+/// Updates the app-wide Dock badge (macOS) or taskbar overlay dot (Windows).
+#[tauri::command]
+fn set_badge(webview: tauri::Webview, app: AppHandle, count: u32) -> Result<(), String> {
+    require_page(&webview)?;
+    update_webview_badge(&app, webview.label(), Some(count));
+    Ok(())
+}
+
+/// Asks the OS for informational attention once (macOS Dock bounce / Windows taskbar flash).
+#[tauri::command]
+fn request_attention(webview: tauri::Webview) -> Result<(), String> {
+    require_page(&webview)?;
+    let _ = webview.window().request_user_attention(Some(UserAttentionType::Informational));
+    Ok(())
+}
+
+/// `name` in `folder`, or with " 2", " 3"… before its extension when that is taken.
+fn free_path(folder: &Path, name: &str) -> PathBuf {
+    let (stem, extension) = match name.rfind('.') {
+        Some(at) if at > 0 => (&name[..at], &name[at..]),
+        _ => (name, ""),
+    };
+    (1..)
+        .map(|number| folder.join(if number == 1 { name.to_owned() } else { format!("{stem} {number}{extension}") }))
+        .find(|path| !path.exists())
+        .expect("a free name")
+}
+
+fn reveal(path: &Path) {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        // Explorer reads the path from the same argument, quoted inside it.
+        let _ = Command::new("explorer").raw_arg(format!("/select,\"{}\"", path.display())).spawn();
+    }
+    #[cfg(target_os = "macos")]
+    let _ = Command::new("open").arg("-R").arg(path).spawn();
+    #[cfg(not(any(windows, target_os = "macos")))]
+    if let Some(folder) = path.parent() {
+        let _ = Command::new("xdg-open").arg(folder).spawn();
+    }
+}
+
+/// On this computer: the game's preview and other local pages the engine serves.
+fn loopback(url: &Url) -> bool {
+    matches!(url.scheme(), "http" | "https") && matches!(url.host_str(), Some("127.0.0.1" | "localhost" | "[::1]"))
+}
+
+/// A game in OhMyGame's community, which its page plays in a frame (`/community/<id>`).
+fn community_game(url: &Url) -> bool {
+    url.scheme() == "https" && url.host_str().is_some_and(|host| host.ends_with(".ohmygame.zone"))
+}
+
+/// A game allowed in a standalone Play window: a community game (`https://*.ohmygame.zone`) or a local project preview
+/// on loopback (`http://localhost:<port>` / `http://127.0.0.1:<port>`, never the engine's or page's own origin).
+fn playable_game(url: &Url, engine_origin: Option<&Url>, page_origin: Option<&Url>) -> bool {
+    community_game(url)
+        || (url.scheme() == "http"
+            && loopback(url)
+            && url.port().is_some()
+            && engine_origin.is_none_or(|engine| !same_origin(url, engine))
+            && page_origin.is_none_or(|page| !same_origin(url, page)))
+}
+
+fn game_window_label(url: &Url) -> String {
+    if community_game(url) {
+        let host = url.host_str().unwrap_or_default();
+        let slug: String = host.split('.').next().unwrap_or_default().chars().filter(|each| each.is_ascii_alphanumeric() || *each == '-').collect();
+        format!("play-{slug}")
+    } else {
+        format!("play-local-{}", url.port().unwrap_or_default())
+    }
+}
+
+/// A community game or local project preview in a window of its own: one window per game, which comes forward when asked
+/// again; `close` closes it and `reload` reloads it in place without stealing focus. When it closes, the page that opened
+/// it hears so (`omg-game-window` with the game's address) and resumes playing inline. Its page navigates and opens
+/// popups as the game's view's (`game_view::navigates`, `game_view::new_window`). Async: on Windows a window made from a
+/// synchronous command deadlocks (Tauri's docs).
+#[tauri::command]
+async fn game_window(webview: tauri::Webview, url: String, title: String, close: bool, reload: Option<bool>, width: Option<f64>, height: Option<f64>) -> Result<(), String> {
+    require_page(&webview)?;
+    let address = Url::parse(&url).map_err(|cause| cause.to_string())?;
+    let engine_origin = ENGINE_ORIGIN.lock().ok().and_then(|guard| guard.clone());
+    let page_origin = webview.url().ok();
+    if !playable_game(&address, engine_origin.as_ref(), page_origin.as_ref()) {
+        return Err("Only a game preview or community game opens in a window of its own.".to_owned());
+    }
+    let label = game_window_label(&address);
+    let app = webview.app_handle().clone();
+    if let Some(window) = app.get_webview_window(&label) {
+        if close {
+            return window.close().map_err(|cause| cause.to_string());
+        }
+        if reload == Some(true) {
+            return if window.url().ok().as_ref() == Some(&address) {
+                window.eval("location.reload()").map_err(|cause| cause.to_string())
+            } else {
+                window.navigate(address).map_err(|cause| cause.to_string())
+            };
+        }
+        let _ = window.unminimize();
+        return window.set_focus().map_err(|cause| cause.to_string());
+    }
+    if close || reload == Some(true) {
+        return Ok(());
+    }
+    let inner_width = width.filter(|value| value.is_finite()).map_or(1280.0, |value| value.clamp(240.0, 3840.0));
+    let inner_height = height.filter(|value| value.is_finite()).map_or(760.0, |value| value.clamp(240.0, 2160.0));
+    let builder = WebviewWindowBuilder::new(&app, &label, WebviewUrl::External(address.clone()))
+        .title(title)
+        .inner_size(inner_width, inner_height)
+        .disable_drag_drop_handler()
+        .on_navigation({
+            let home = address.clone();
+            move |url| game_view::navigates(url, Some(&home))
+        })
+        .on_new_window({
+            let app = app.clone();
+            move |url, features| game_view::new_window(&app, url, features)
+        });
+    #[cfg(not(target_os = "macos"))]
+    let builder = match webview_data() {
+        Some(folder) => builder.data_directory(folder),
+        None => builder,
+    };
+    let window = builder.build().map_err(|cause| cause.to_string())?;
+    #[cfg(not(target_os = "macos"))]
+    if let Some(image) = current_icon() {
+        let _ = window.set_icon(image);
+    }
+    game_view::configure_window(&window);
+    let page = webview.label().to_owned();
+    window.on_window_event(move |event| {
+        if matches!(event, WindowEvent::Destroyed) {
+            if let Some(page) = app.get_webview(&page) {
+                let _ = page.eval(format!("dispatchEvent(new CustomEvent('omg-game-window', {{ detail: {} }}))", serde_json::json!({ "url": url, "open": false })));
+            }
+        }
+    });
+    Ok(())
+}
+
+fn same_origin(a: &Url, b: &Url) -> bool {
+    a.scheme() == b.scheme() && a.host_str() == b.host_str() && a.port_or_known_default() == b.port_or_known_default()
+}
+
+/// Whether a navigation inside a page window stays in-place: the main frame is locked to the engine's own origin
+/// (plus internal `about`/`blob`/`data` documents), while subframes may also load loopback previews and community games.
+fn page_navigation_stays(url: &Url, engine: &Url, main_frame: bool) -> bool {
+    same_origin(url, engine)
+        || matches!(url.scheme(), "about" | "blob" | "data")
+        || (!main_frame && (loopback(url) || community_game(url)))
+}
+
+fn take_pending_navigate() -> Option<&'static str> {
+    PENDING_NAVIGATE.lock().ok().and_then(|mut guard| guard.take())
+}
+
+fn queue_pending_navigate(route: &'static str) {
+    if let Ok(mut guard) = PENDING_NAVIGATE.lock() {
+        *guard = Some(route);
+    }
+}
+
+fn navigate_page(page: &tauri::Webview, route: &str) {
+    let quoted = serde_json::to_string(route).unwrap_or_else(|_| "\"/\"".to_owned());
+    let _ = page.eval(format!(
+        "(() => {{ const to = {quoted}; if (location.pathname === '/login') {{ const u = new URL(location.href); u.searchParams.set('then', to); history.replaceState(null, '', u.pathname + u.search + u.hash); }} else {{ dispatchEvent(new CustomEvent('omg-navigate', {{ detail: to }})); }} }})()"
+    ));
+}
+
+fn navigate_or_queue(app: &AppHandle, route: &'static str) {
+    let windows = app.windows();
+    let focused = windows
+        .values()
+        .find(|window| window.is_focused().unwrap_or(false))
+        .filter(|window| window.label() == MAIN || window.label().starts_with("page-"));
+    if let Some(window) = focused {
+        if window.label() != MAIN || MAIN_LOADED.load(Ordering::Relaxed) {
+            if let Some(page) = app.get_webview(window.label()) {
+                navigate_page(&page, route);
+                return;
+            }
+        }
+    }
+    if app.get_window(MAIN).is_some() && MAIN_LOADED.load(Ordering::Relaxed) {
+        show(app);
+        if let Some(page) = app.get_webview(MAIN) {
+            navigate_page(&page, route);
+            return;
+        }
+    }
+    queue_pending_navigate(route);
+    show(app);
+}
+
+/// Shows the main window, making it (and starting the engine) when there is none.
+fn show(app: &AppHandle) {
+    // A window with a game child is no longer a WebviewWindow in Tauri's lookup.
+    if let Some(window) = app.get_window(MAIN) {
+        reveal_window(&window);
+        return;
+    }
+    if SHOWING_MAIN.compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire).is_err() {
+        return;
+    }
+    spawn_main(app.clone(), false);
+}
+
+/// Retries engine startup from the startup error page: holds `SHOWING_MAIN` across the error window's
+/// destruction so `ExitRequested` keeps the app alive until the replacement `MAIN` window opens.
+/// When `stop_first` is true, explicitly stops the conflicting engine before launching this app's engine.
+fn retry_main(app: &AppHandle, stop_first: bool) {
+    if SHOWING_MAIN.compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire).is_err() {
+        return;
+    }
+    if let Some(window) = app.get_webview_window(MAIN) {
+        let _ = window.destroy();
+    }
+    spawn_main(app.clone(), stop_first);
+}
+
+fn spawn_main(app: AppHandle, stop_first: bool) {
+    // Starting (or stopping) the engine can take a moment: not on the main thread.
+    std::thread::spawn(move || {
+        let guard = ClearFlag(&SHOWING_MAIN);
+        if stop_first {
+            let _ = run_omg(&["stop", "--no-start"]);
+        }
+        let address = sign_in_address();
+        let handle = app.clone();
+        let _ = app.run_on_main_thread(move || {
+            let _guard = guard;
+            if let Err(cause) = make_main(&handle, address) {
+                eprintln!("Could not open the window: {cause}");
+            }
+        });
+    });
+}
+
+fn make_main(app: &AppHandle, address: Result<Url, StartupError>) -> tauri::Result<()> {
+    if let Some(window) = app.get_window(MAIN) {
+        reveal_window(&window);
+        return Ok(());
+    }
+    MAIN_LOADED.store(false, Ordering::Relaxed);
+    let (url, engine) = match address {
+        Ok(mut url) => {
+            if url.path() == "/login" && !url.query_pairs().any(|(key, _)| key == "then") {
+                if let Some(route) = take_pending_navigate() {
+                    url.query_pairs_mut().append_pair("then", route);
+                }
+            }
+            (WebviewUrl::External(url.clone()), Some(url))
+        }
+        Err(error) => {
+            let mut page = Url::parse("tauri://localhost/index.html").expect("a URL");
+            page.query_pairs_mut().append_pair("error", &error.message);
+            page.query_pairs_mut().append_pair("lang", if preferred_chinese() { "zh" } else { "en" });
+            if error.can_stop_other {
+                page.query_pairs_mut().append_pair("stop", "1");
+            }
+            (WebviewUrl::App(format!("index.html?{}", page.query().unwrap_or_default()).into()), None)
+        }
+    };
+    if let Some(ref origin) = engine {
+        if let Ok(mut guard) = ENGINE_ORIGIN.lock() {
+            *guard = Some(origin.clone());
+        }
+    }
+    let bounds = window_state::resolve_initial_bounds(app, smoke());
+    let (theme, bg) = window_state::initial_appearance();
+    let mut builder = page_window(app, MAIN, url, engine.clone())
+        .title("OhMyGame")
+        .visible(false)
+        .min_inner_size(720.0, 480.0)
+        .background_color(bg);
+    if let Some(theme) = theme {
+        builder = builder.theme(Some(theme));
+    }
+    let window = builder.build()?;
+    window_state::apply_bounds(&window, &bounds);
+    frameless(&window);
+    let _ = window.show();
+    // On macOS closing hides to the Dock; elsewhere it closes the shell (the engine keeps running until idle).
+    // Track bounds so restarts restore where the user left the window.
+    let tracked = window.clone();
+    let last_bounds = Mutex::new(Some(bounds));
+    window.on_window_event(move |event| match event {
+        WindowEvent::CloseRequested {
+            #[cfg(target_os = "macos")]
+            api,
+            ..
+        } => {
+            if let Ok(mut guard) = last_bounds.lock() {
+                window_state::record_window_bounds(&tracked, &mut guard, smoke(), true);
+            } else {
+                window_state::flush_pending_bounds();
+            }
+            #[cfg(target_os = "macos")]
+            {
+                api.prevent_close();
+                let _ = tracked.hide();
+                game_view::sync_window_views(&tracked.as_ref().window());
+            }
+        }
+        WindowEvent::Moved(_) | WindowEvent::Resized(_) => {
+            if let Ok(mut guard) = last_bounds.lock() {
+                window_state::record_window_bounds(&tracked, &mut guard, smoke(), false);
+            }
+        }
+        WindowEvent::Destroyed => {
+            MAIN_LOADED.store(false, Ordering::Relaxed);
+            set_drag_active(tracked.label(), false);
+            update_webview_badge(tracked.app_handle(), tracked.label(), None);
+        }
+        _ => {}
+    });
+    Ok(())
+}
+
+static ACTIVE_DRAGS: Mutex<Option<HashSet<String>>> = Mutex::new(None);
+
+fn set_drag_active(label: &str, active: bool) -> bool {
+    let mut guard = ACTIVE_DRAGS.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let set = guard.get_or_insert_with(HashSet::new);
+    if active {
+        set.insert(label.to_owned())
+    } else {
+        set.remove(label)
+    }
+}
+
+fn is_drag_active(label: &str) -> bool {
+    let guard = ACTIVE_DRAGS.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    guard.as_ref().is_some_and(|set| set.contains(label))
+}
+
+/// Converts a Tauri `DragDropEvent` position into CSS viewport coordinates (`document.elementFromPoint`).
+/// wry's macOS WKWebView reports AppKit logical points (already divided by scale_factor), while Windows WebView2
+/// reports physical pixels from `ScreenToClient`; both need dividing by the page's zoom factor.
+fn drop_css_point(_webview: &tauri::Webview, position: tauri::PhysicalPosition<f64>) -> (f64, f64) {
+    #[cfg(target_os = "macos")]
+    let scale = 1.0;
+    #[cfg(not(target_os = "macos"))]
+    let scale = _webview.window().scale_factor().unwrap_or(1.0);
+    let zoom = f64::from(ZOOM.load(Ordering::Relaxed)).max(50.0) / 100.0;
+    let factor = scale * zoom;
+    (position.x / factor, position.y / factor)
+}
+
+fn dispatch_file_drop(webview: &tauri::Webview, detail: &serde_json::Value) {
+    if let Ok(json) = serde_json::to_string(detail) {
+        let _ = webview.eval(format!("dispatchEvent(new CustomEvent('omg-file-drop', {{ detail: {json} }}))"));
+    }
+}
+
+/// Forwards native OS file drags (`WebviewEvent::DragDrop`, used because Tauri's `unstable` multi-webview mode
+/// routes drags as webview events rather than window events) to the engine's page as `omg-file-drop` CustomEvents,
+/// carrying real disk paths (folders stay un-zipped, files stay un-uploaded on macOS and Windows alike).
+fn forward_file_drop(webview: &tauri::Webview, event: &tauri::DragDropEvent) {
+    if require_page(webview).is_err() {
+        return;
+    }
+    let label = webview.label();
+    match event {
+        tauri::DragDropEvent::Enter { paths, position } => {
+            if paths.is_empty() {
+                set_drag_active(label, false);
+                return;
+            }
+            set_drag_active(label, true);
+            let (x, y) = drop_css_point(webview, *position);
+            dispatch_file_drop(webview, &serde_json::json!({ "kind": "enter", "x": x, "y": y, "count": paths.len() }));
+        }
+        tauri::DragDropEvent::Over { position } => {
+            if !is_drag_active(label) {
+                return;
+            }
+            let (x, y) = drop_css_point(webview, *position);
+            dispatch_file_drop(webview, &serde_json::json!({ "kind": "over", "x": x, "y": y }));
+        }
+        tauri::DragDropEvent::Leave => {
+            if !set_drag_active(label, false) {
+                return;
+            }
+            dispatch_file_drop(webview, &serde_json::json!({ "kind": "leave" }));
+        }
+        tauri::DragDropEvent::Drop { paths, position } => {
+            set_drag_active(label, false);
+            if paths.is_empty() {
+                dispatch_file_drop(webview, &serde_json::json!({ "kind": "leave" }));
+                return;
+            }
+            let (x, y) = drop_css_point(webview, *position);
+            let target = webview.clone();
+            let dropped = paths.clone();
+            tauri::async_runtime::spawn(async move {
+                let entries = tauri::async_runtime::spawn_blocking(move || clipboard::collect_dropped_entries(&dropped)).await.unwrap_or_default();
+                if entries.is_empty() {
+                    dispatch_file_drop(&target, &serde_json::json!({ "kind": "leave" }));
+                    return;
+                }
+                dispatch_file_drop(&target, &serde_json::json!({ "kind": "drop", "x": x, "y": y, "entries": entries }));
+            });
+        }
+        _ => {}
+    }
+}
+
+/// A window on the engine. Its own pages and files open in more windows like it, signed in; anything else
+/// (a game's preview, a shared link) goes to the browser.
+fn page_window<'a>(app: &'a AppHandle, label: &str, url: WebviewUrl, engine: Option<Url>) -> WebviewWindowBuilder<'a, tauri::Wry, AppHandle> {
+    let navigation_engine = engine.clone();
+    let retry = app.clone();
+    let opener = app.clone();
+    // Native OS file drags come through Tauri's `WebviewEvent::DragDrop` (with real disk paths on macOS and Windows);
+    // in-page drags (panel tabs, sidebar order, asset tiles) use Pointer Events so they never conflict.
+    let builder = new_window(app, label, url)
+        .on_navigation(move |url| {
+            if navigation_engine.is_none() {
+                if url.scheme() == "retry" {
+                    retry_main(&retry, false);
+                    return false;
+                }
+                if url.scheme() == "stop-and-retry" {
+                    retry_main(&retry, true);
+                    return false;
+                }
+            }
+            // Every frame's navigations come here, not only the window's: the main frame stays locked to the engine's
+            // own origin, while subframes may load loopback previews, srcdoc plugin panels, and community games.
+            match &navigation_engine {
+                Some(engine) if !page_navigation_stays(url, engine, webkit::main_frame()) => {
+                    open_in_browser(url);
+                    false
+                }
+                _ => true,
+            }
+        })
+        .on_download(|_, event| {
+            // A download (Export ZIP, Export web build) goes to Downloads under a name not taken yet, and the
+            // finished file shows in Finder, as a browser does; WebKit saves nowhere without being told where.
+            static SAVED: std::sync::Mutex<Vec<(Url, PathBuf)>> = std::sync::Mutex::new(Vec::new());
+            match event {
+                tauri::webview::DownloadEvent::Requested { url, destination } => {
+                    let name = destination.file_name().map(|name| name.to_string_lossy().into_owned()).filter(|name| !name.is_empty()).unwrap_or_else(|| "download".to_owned());
+                    // WebView2's own choice keeps a Downloads folder the person moved; else ~/Downloads.
+                    let chosen = destination.parent().filter(|folder| cfg!(windows) && !folder.as_os_str().is_empty()).map(Path::to_path_buf);
+                    let Some(folder) = chosen.or_else(|| window_state::user_home().map(|home| home.join("Downloads"))) else {
+                        return false;
+                    };
+                    let _ = std::fs::create_dir_all(&folder);
+                    *destination = free_path(&folder, &name);
+                    if let Ok(mut saved) = SAVED.lock() {
+                        saved.push((url, destination.clone()));
+                    }
+                    true
+                }
+                tauri::webview::DownloadEvent::Finished { url, success, .. } => {
+                    let path = SAVED.lock().ok().and_then(|mut saved| saved.iter().position(|(each, _)| *each == url).map(|at| saved.remove(at).1));
+                    if let (true, Some(path)) = (success, path) {
+                        reveal(&path);
+                    }
+                    true
+                }
+                _ => true,
+            }
+        })
+        .on_new_window(move |url, features| match &engine {
+            Some(engine) if same_origin(&url, engine) => {
+                let label = format!("page-{}", WINDOWS.fetch_add(1, Ordering::Relaxed));
+                // Made blank: WebKit and WebView2 load the address into it themselves (WebView2 refuses one already loading).
+                let blank = Url::parse("about:blank").expect("about:blank is an address");
+                match page_window(&opener, &label, WebviewUrl::External(blank), Some(engine.clone()))
+                    .window_features(features)
+                    .title("OhMyGame")
+                    .build()
+                {
+                    Ok(window) => {
+                        let tracked = window.clone();
+                        window.on_window_event(move |event| {
+                            if matches!(event, WindowEvent::Destroyed) {
+                                set_drag_active(tracked.label(), false);
+                                update_webview_badge(tracked.app_handle(), tracked.label(), None);
+                            }
+                        });
+                        NewWindowResponse::Create { window }
+                    }
+                    Err(_) => NewWindowResponse::Deny,
+                }
+            }
+            _ => {
+                open_in_browser(&url);
+                NewWindowResponse::Deny
+            }
+        })
+        .on_page_load(move |window, payload| {
+            // A page loading anew starts without a game: the one the last page placed goes.
+            if matches!(payload.event(), PageLoadEvent::Started) {
+                if window.label() == MAIN {
+                    MAIN_LOADED.store(false, Ordering::Relaxed);
+                }
+                game_view::remove(window.app_handle(), &format!("{}{}", game_view::GAME, window.label()));
+            }
+            if matches!(payload.event(), PageLoadEvent::Finished) {
+                // The page tells the shell its appearance once it knows the shell is there (appearance.ts).
+                let _ = window.eval("document.documentElement.dataset.shell = 'desktop'; dispatchEvent(new Event('omg-shell'));");
+                if window.label() == MAIN {
+                    MAIN_LOADED.store(true, Ordering::Relaxed);
+                    if let Some(route) = take_pending_navigate() {
+                        navigate_page(window.as_ref(), route);
+                    }
+                }
+            }
+            if smoke() && matches!(payload.event(), PageLoadEvent::Finished) {
+                println!("loaded {}", payload.url());
+                let app = window.app_handle().clone();
+                std::thread::spawn(move || {
+                    // OMG_DESKTOP_SMOKE_HOLD: milliseconds more on screen, for a screenshot.
+                    let hold = std::env::var("OMG_DESKTOP_SMOKE_HOLD").ok().and_then(|ms| ms.parse().ok()).unwrap_or(500);
+                    std::thread::sleep(Duration::from_millis(hold));
+                    app.exit(0);
+                });
+            }
+        });
+    title_bar(builder, label)
+}
+
+/// On macOS, as OhMyGame's window: no title bar of its own; the page's top row (42px) is it, with the window's controls
+/// over its left end, centred on the row as the sidebar toggle is. Electron's `trafficLightPosition: { x: 13, y: 13 }`
+/// puts the buttons' top at 13; tao's y makes the buttons' strip y taller than a button and leaves each 6px up from its
+/// foot (AppKit's 16px button at y 6), so its 19 puts their middle at 21, where Electron's 13 does. The position goes on
+/// the window (tao keeps it there through redraws), not the builder's `traffic_light_position`: that one goes to the
+/// page's view, which with the game's view beside it (`unstable`, game_view.rs) is a child and ignores it.
+#[cfg(target_os = "macos")]
+fn new_window<'a>(app: &'a AppHandle, label: &str, url: WebviewUrl) -> WebviewWindowBuilder<'a, tauri::Wry, AppHandle> {
+    use tauri::utils::config::{LogicalPosition, WindowConfig};
+    let config = WindowConfig {
+        label: label.to_owned(),
+        url: url.clone(),
+        title_bar_style: tauri::TitleBarStyle::Overlay,
+        hidden_title: true,
+        traffic_light_position: Some(LogicalPosition { x: 13.0, y: 19.0 }),
+        ..WindowConfig::default()
+    };
+    // Only a parent window that is not there fails it; there is none.
+    WebviewWindowBuilder::from_config(app, &config).unwrap_or_else(|_| WebviewWindowBuilder::new(app, label, url))
+}
+
+/// On Windows the main window, as OhMyGame's: no title bar of its own; the page's top row is it, with the window's
+/// controls drawn by the page at its right end (WindowControls in shell.tsx) and the menu bar hidden (see
+/// `frameless`). More windows keep the system's: they may hold a file, not the page, so nothing would draw them.
+#[cfg(not(target_os = "macos"))]
+fn new_window<'a>(app: &'a AppHandle, label: &str, url: WebviewUrl) -> WebviewWindowBuilder<'a, tauri::Wry, AppHandle> {
+    let make = || {
+        let builder = WebviewWindowBuilder::new(app, label, url.clone()).decorations(!(cfg!(windows) && label == MAIN));
+        match webview_data() {
+            Some(folder) => builder.data_directory(folder),
+            None => builder,
+        }
+    };
+    current_icon().and_then(|image| make().icon(image).ok()).unwrap_or_else(make)
+}
+
+/// Where WebView2 keeps the pages' data on Windows: %LOCALAPPDATA%\ai.ohmygame.desktop, the folder Tauri picks, said
+/// outright. When Tauri can't resolve it, WebView2 falls back to a folder beside the program, inside the install
+/// that `omg update` replaces (and the package's own folder when it is tried). Other systems leave it to Tauri.
+#[cfg(not(target_os = "macos"))]
+pub(crate) fn webview_data() -> Option<PathBuf> {
+    if cfg!(windows) {
+        std::env::var_os("LOCALAPPDATA").map(|data| PathBuf::from(data).join("ai.ohmygame.desktop"))
+    } else {
+        None
+    }
+}
+
+/// The page knows it is in the shell's window with no title bar before it draws (desktop-macos, desktop-windows), and
+/// marks where it drags the window (data-tauri-drag-region, which capabilities/main.json lets the engine's page ask
+/// for); on Windows it also draws the window's controls.
+fn title_bar<'a>(builder: WebviewWindowBuilder<'a, tauri::Wry, AppHandle>, label: &str) -> WebviewWindowBuilder<'a, tauri::Wry, AppHandle> {
+    let mark = if cfg!(target_os = "macos") {
+        "desktop-macos"
+    } else if cfg!(windows) && label == MAIN {
+        "desktop-windows"
+    } else {
+        return builder;
+    };
+    builder.initialization_script(format!(
+        "(function mark() {{ if (document.documentElement) document.documentElement.classList.add('{mark}'); else document.addEventListener('readystatechange', mark, {{ once: true }}); }})();"
+    ))
+}
+
+/// The frameless window has no room for a Windows menu bar. WebView2 handles its shortcuts (shortcuts.rs).
+fn frameless(window: &tauri::WebviewWindow) {
+    if cfg!(windows) {
+        let _ = window.hide_menu();
+    }
+}
+
+/// The page zoom the View menu and Settings › Appearance set, in percent, as OhMyGame's (Electron's) steps.
+static ZOOM: AtomicU32 = AtomicU32::new(100);
+const ZOOMS: [u32; 13] = [50, 67, 75, 80, 90, 100, 110, 125, 150, 175, 200, 250, 300];
+
+#[cfg(not(windows))]
+fn parse_apple_languages_first(stdout: &str) -> Option<&str> {
+    let body = stdout.split_once('(').map_or(stdout, |(_, rest)| rest);
+    body.split([',', ')']).map(|entry| entry.trim().trim_matches('"')).find(|entry| !entry.is_empty())
+}
+
+/// Chinese when the system's first language is: the menu is the system's, so it follows the system, as OhMyGame's did.
+fn detect_chinese() -> bool {
+    #[cfg(windows)]
+    {
+        #[link(name = "kernel32")]
+        extern "system" {
+            fn GetUserDefaultUILanguage() -> u16;
+        }
+        const LANG_CHINESE: u16 = 0x04;
+        // SAFETY: takes nothing and only reads the user's setting.
+        (unsafe { GetUserDefaultUILanguage() } & 0x3ff) == LANG_CHINESE
+    }
+    #[cfg(not(windows))]
+    {
+        Command::new("defaults")
+            .args(["read", "-g", "AppleLanguages"])
+            .output()
+            .is_ok_and(|output| parse_apple_languages_first(&String::from_utf8_lossy(&output.stdout)).is_some_and(|first| first.starts_with("zh")))
+    }
+}
+
+fn chinese() -> bool {
+    static CHINESE: OnceLock<bool> = OnceLock::new();
+    *CHINESE.get_or_init(detect_chinese)
+}
+
+/// Preferred UI language for the desktop shell's startup error page: saved `omg.language` first, then system language.
+fn preferred_chinese() -> bool {
+    window_state::saved_chinese().unwrap_or_else(chinese)
+}
+
+/// OhMyGame's application menu: the usual App, File, Edit and Window, and View with Reload (⌘R), the developer
+/// tools, zoom and full screen. On Windows, in the window: File with Settings, Close Window and Quit, and View; the page edits text as it is.
+fn app_menu(app: &AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
+    let zh = chinese();
+    let say = |en: &'static str, cn: &'static str| if zh { cn } else { en };
+    let item = |id: &str, en: &'static str, cn: &'static str, keys: &str| MenuItem::with_id(app, id, say(en, cn), true, Some(keys));
+    let separator = || PredefinedMenuItem::separator(app);
+    if !cfg!(target_os = "macos") {
+        let file = Submenu::with_items(
+            app,
+            say("&File", "文件(&F)"),
+            true,
+            &[
+                &item("settings", "Settings…", "设置…", "Ctrl+,")?,
+                &separator()?,
+                &item("close-window", "Close Window", "关闭窗口", "Ctrl+W")?,
+                &item("quit", "Quit OhMyGame", "退出 OhMyGame", "Ctrl+Q")?,
+            ],
+        )?;
+        let view = Submenu::with_items(
+            app,
+            say("&View", "显示(&V)"),
+            true,
+            &[
+                &item("reload", "Reload", "重新加载", "Ctrl+R")?,
+                &item("force-reload", "Force Reload", "强制重新加载", "Ctrl+Shift+R")?,
+                &item("devtools", "Toggle Developer Tools", "切换开发者工具", "Ctrl+Shift+I")?,
+                &separator()?,
+                &item("zoom-reset", "Actual Size", "实际大小", "Ctrl+0")?,
+                &item("zoom-in", "Zoom In", "放大", "Ctrl+=")?,
+                &item("zoom-out", "Zoom Out", "缩小", "Ctrl+-")?,
+                &separator()?,
+                &item("fullscreen", "Toggle Full Screen", "切换全屏幕", "F11")?,
+            ],
+        )?;
+        return Menu::with_items(app, &[&file, &view]);
+    }
+    let application = Submenu::with_items(
+        app,
+        "OhMyGame",
+        true,
+        &[
+            &PredefinedMenuItem::about(app, Some(say("About OhMyGame", "关于 OhMyGame")), None)?,
+            #[cfg(target_os = "macos")]
+            &MenuItem::with_id(app, "check-updates", say("Check for Updates…", "检查更新…"), true, None::<&str>)?,
+            #[cfg(target_os = "macos")]
+            &MenuItem::with_id(app, "install-cli", say("Install omg Command…", "安装 omg 命令…"), mac_install::bundled_cli().is_some(), None::<&str>)?,
+            &separator()?,
+            &item("settings", "Settings…", "设置…", "CmdOrCtrl+,")?,
+            &separator()?,
+            &PredefinedMenuItem::services(app, Some(say("Services", "服务")))?,
+            &separator()?,
+            &PredefinedMenuItem::hide(app, Some(say("Hide OhMyGame", "隐藏 OhMyGame")))?,
+            &PredefinedMenuItem::hide_others(app, Some(say("Hide Others", "隐藏其他")))?,
+            &PredefinedMenuItem::show_all(app, Some(say("Show All", "全部显示")))?,
+            &separator()?,
+            &PredefinedMenuItem::quit(app, Some(say("Quit OhMyGame", "退出 OhMyGame")))?,
+        ],
+    )?;
+    let file = Submenu::with_items(app, say("File", "文件"), true, &[&PredefinedMenuItem::close_window(app, Some(say("Close Window", "关闭窗口")))?])?;
+    let edit = Submenu::with_items(
+        app,
+        say("Edit", "编辑"),
+        true,
+        &[
+            // The page's own undo first (the canvas's), then the text field's: the predefined items' native undo
+            // took the keys before the page saw them.
+            &item("undo", "Undo", "撤销", "CmdOrCtrl+Z")?,
+            &item("redo", "Redo", "重做", "Shift+CmdOrCtrl+Z")?,
+            &separator()?,
+            &PredefinedMenuItem::cut(app, Some(say("Cut", "剪切")))?,
+            &PredefinedMenuItem::copy(app, Some(say("Copy", "拷贝")))?,
+            &PredefinedMenuItem::paste(app, Some(say("Paste", "粘贴")))?,
+            &PredefinedMenuItem::select_all(app, Some(say("Select All", "全选")))?,
+        ],
+    )?;
+    let view = Submenu::with_items(
+        app,
+        say("View", "显示"),
+        true,
+        &[
+            &item("reload", "Reload", "重新加载", "CmdOrCtrl+R")?,
+            &item("force-reload", "Force Reload", "强制重新加载", "Shift+CmdOrCtrl+R")?,
+            &item("devtools", "Toggle Developer Tools", "切换开发者工具", "Alt+CmdOrCtrl+I")?,
+            &separator()?,
+            &item("zoom-reset", "Actual Size", "实际大小", "CmdOrCtrl+0")?,
+            &item("zoom-in", "Zoom In", "放大", "CmdOrCtrl+=")?,
+            &item("zoom-out", "Zoom Out", "缩小", "CmdOrCtrl+-")?,
+            &separator()?,
+            &PredefinedMenuItem::fullscreen(app, Some(say("Toggle Full Screen", "切换全屏幕")))?,
+        ],
+    )?;
+    let window = Submenu::with_items(
+        app,
+        say("Window", "窗口"),
+        true,
+        &[
+            &PredefinedMenuItem::minimize(app, Some(say("Minimize", "最小化")))?,
+            &PredefinedMenuItem::maximize(app, Some(say("Zoom", "缩放")))?,
+        ],
+    )?;
+    Menu::with_items(app, &[&application, &file, &edit, &view, &window])
+}
+
+/// Reloads the webview bypassing HTTP caches where the platform supports it (`reloadFromOrigin` on macOS WKWebView).
+fn force_reload(webview: &tauri::Webview) {
+    #[cfg(target_os = "macos")]
+    {
+        use objc2::msg_send;
+        use objc2::runtime::AnyObject;
+        let _ = webview.with_webview(|platform| unsafe {
+            let view: *mut AnyObject = platform.inner().cast();
+            let _: *mut AnyObject = msg_send![view, reloadFromOrigin];
+        });
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = webview.reload();
+    }
+}
+
+/// Native menu clicks use the front window. A WebView2 shortcut belongs to the window that received it,
+/// even if focus changed before dispatch. Never redirect a closing game's Ctrl+W to the main window.
+fn menu_action(app: &AppHandle, command: &str, source: Option<&str>) {
+    match command {
+        #[cfg(target_os = "macos")]
+        "install-cli" => return mac_install::install_cli(app),
+        "settings" => return navigate_or_queue(app, "/settings"),
+        "check-updates" => return navigate_or_queue(app, "/settings/about?check=1"),
+        "quit" => return app.exit(0),
+        _ => {}
+    }
+    let windows = app.windows();
+    let window = match source {
+        Some(label) => windows.get(label),
+        None => windows.values().find(|window| window.is_focused().unwrap_or(false)).or_else(|| windows.get(MAIN)),
+    };
+    let Some(window) = window else { return };
+    let page = app.get_webview(window.label());
+    let now = ZOOM.load(Ordering::Relaxed);
+    match command {
+        "close-window" => {
+            let _ = window.close();
+        }
+        "reload" => {
+            if let Some(page) = page {
+                let _ = page.reload();
+            }
+        }
+        "force-reload" => {
+            if let Some(page) = page {
+                force_reload(&page);
+            }
+        }
+        "devtools" => {
+            if let Some(page) = page {
+                if page.is_devtools_open() {
+                    page.close_devtools();
+                } else {
+                    page.open_devtools();
+                }
+            }
+        }
+        // `omg-edit` lets the page undo its own changes; one it doesn't take is the focused text field's.
+        "undo" | "redo" => {
+            if let Some(page) = page {
+                let _ = page.eval(format!("(() => {{ if (dispatchEvent(new CustomEvent('omg-edit', {{ cancelable: true, detail: '{command}' }}))) document.execCommand('{command}'); }})()"));
+            }
+        }
+        "fullscreen" => {
+            let _ = window.set_fullscreen(!window.is_fullscreen().unwrap_or(false));
+        }
+        "zoom-reset" => {
+            apply_zoom(app, 100);
+        }
+        "zoom-in" => {
+            apply_zoom(app, ZOOMS.into_iter().find(|step| *step > now).unwrap_or(now));
+        }
+        "zoom-out" => {
+            apply_zoom(app, ZOOMS.into_iter().rev().find(|step| *step < now).unwrap_or(now));
+        }
+        _ => {}
+    }
+}
+
+/// Resolves the existing part of a home before its first engine launch creates the rest.
+fn resolved_home(path: &Path) -> PathBuf {
+    if let Ok(real) = path.canonicalize() {
+        return real;
+    }
+    let absolute = std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
+    for parent in absolute.ancestors().skip(1) {
+        if let Ok(real) = parent.canonicalize() {
+            if let Ok(tail) = absolute.strip_prefix(parent) {
+                return real.join(tail);
+            }
+        }
+    }
+    absolute
+}
+
+/// Normalizes a path string for stable per-home single-instance hashing (preserving UNC shares, unifying separators).
+fn spell_home_text(text: &str, windows: bool) -> String {
+    let plain = if let Some(rest) = text.strip_prefix(r"\\?\UNC\") {
+        format!(r"\\{rest}")
+    } else if let Some(rest) = text.strip_prefix(r"\\?\") {
+        rest.to_owned()
+    } else {
+        text.to_owned()
+    };
+    let unified = if windows { plain.replace('/', r"\") } else { plain };
+    let trimmed = unified.trim_end_matches(['/', '\\']);
+    if windows { trimmed.to_lowercase() } else { trimmed.to_owned() }
+}
+
+fn spell_home(path: &Path) -> String {
+    let resolved = resolved_home(path);
+    spell_home_text(&resolved.to_string_lossy(), cfg!(windows))
+}
+
+/// The engine home this shell runs on, when it isn't ~/.ohmygame: `OMG_HOME`, spelled one way however it was given.
+fn own_home() -> Option<String> {
+    let home = std::env::var_os("OMG_HOME").filter(|home| !home.is_empty()).map(PathBuf::from)?;
+    let spelled = spell_home(&home);
+    (window_state::default_home().map(|default| spell_home(&default)) != Some(spelled.clone())).then_some(spelled)
+}
+
+/// One shell per home, told apart by the app's id: `<identifier>.home<FNV-1a of the home>`, a name D-Bus takes too.
+fn instance_id(identifier: &str, home: &str) -> String {
+    let hash = home.bytes().fold(0xcbf2_9ce4_8422_2325u64, |hash, byte| (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3));
+    format!("{identifier}.home{hash:016x}")
+}
+
+/// Listens for a session-local quit event (`Local\OhMyGameDesktopQuit_<pid>`) so the NSIS installer can ask a
+/// running desktop shell to exit cleanly (flushing window state) without a force kill.
+#[cfg(windows)]
+fn watch_quit_event(app: AppHandle) {
+    use std::ffi::c_void;
+    use std::os::windows::ffi::OsStrExt;
+
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn CreateEventW(attrs: *const c_void, manual_reset: i32, initial_state: i32, name: *const u16) -> *mut c_void;
+        fn WaitForSingleObject(handle: *mut c_void, millis: u32) -> u32;
+        fn CloseHandle(handle: *mut c_void) -> i32;
+    }
+    const INFINITE: u32 = 0xffff_ffff;
+    const WAIT_OBJECT_0: u32 = 0;
+
+    let name: Vec<u16> = std::ffi::OsStr::new(&format!("Local\\OhMyGameDesktopQuit_{}", std::process::id()))
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect();
+    // SAFETY: `name` is NUL-terminated UTF-16; handle is checked for null and closed before exiting the thread.
+    let handle = unsafe { CreateEventW(std::ptr::null(), 1, 0, name.as_ptr()) };
+    if handle.is_null() {
+        return;
+    }
+    let raw = handle as usize;
+    std::thread::spawn(move || {
+        let handle = raw as *mut c_void;
+        // SAFETY: `handle` is owned by this thread until `CloseHandle` below.
+        let waited = unsafe { WaitForSingleObject(handle, INFINITE) };
+        unsafe { CloseHandle(handle) };
+        if waited == WAIT_OBJECT_0 {
+            app.exit(0);
+        }
+    });
+}
+
+// compat: since 0.0.0-beta.6, remove from 0.1.0 and 2027-06-01. Clear loopback notification denials WebView2 cached before the shell granted PermissionKind::Notifications.
+#[cfg(windows)]
+fn clear_denied_loopback_notifications() {
+    let Some(data) = webview_data() else {
+        return;
+    };
+    let path = data.join("EBWebView").join("Default").join("Preferences");
+    let Ok(text) = std::fs::read_to_string(&path) else {
+        return;
+    };
+    let Ok(mut root) = serde_json::from_str::<serde_json::Value>(&text) else {
+        return;
+    };
+    let Some(entries) = root
+        .get_mut("profile")
+        .and_then(|v| v.get_mut("content_settings"))
+        .and_then(|v| v.get_mut("exceptions"))
+        .and_then(|v| v.get_mut("notifications"))
+        .and_then(|v| v.as_object_mut())
+    else {
+        return;
+    };
+    let before = entries.len();
+    entries.retain(|origin, value| {
+        let loopback_origin = origin.starts_with("http://127.0.0.1:") || origin.starts_with("http://localhost:") || origin.starts_with("http://[::1]:");
+        let denied = value.get("setting").and_then(|v| v.as_i64()) == Some(2);
+        !(loopback_origin && denied)
+    });
+    if entries.len() != before {
+        if let Ok(updated) = serde_json::to_string(&root) {
+            let tmp = path.with_extension("omg.tmp");
+            if std::fs::write(&tmp, updated).is_ok() && std::fs::rename(&tmp, &path).is_err() {
+                let _ = std::fs::remove_file(&tmp);
+            }
+        }
+    }
+}
+
+fn main() {
+    let mut context = tauri::generate_context!();
+    // Opening it again brings back the shell already running on the same home, not a second window,
+    // however close together the two starts. One on another OMG_HOME (`bun run dev`, the smoke
+    // check) is another instance and runs beside it.
+    if let Some(home) = own_home() {
+        let id = instance_id(&context.config().identifier, &home);
+        context.config_mut().identifier = id;
+    }
+    let app = tauri::Builder::default()
+        .plugin(tauri_plugin_single_instance::init(|app, _, _| show(app)))
+        .plugin(webkit::plugin())
+        .menu(app_menu)
+        .on_menu_event(|app, event| menu_action(app, event.id().as_ref(), None))
+        .on_window_event(game_view::window_event)
+        .on_webview_event(|webview, event| {
+            if let WebviewEvent::DragDrop(drop) = event {
+                forward_file_drop(webview, drop);
+            }
+        })
+        .on_permission_request(|webview, kind| match kind {
+            PermissionKind::Notifications if require_page(&webview).is_ok() => PermissionResponse::Allow,
+            _ => PermissionResponse::Default,
+        })
+        .invoke_handler(tauri::generate_handler![
+            game_view::game_place,
+            game_view::game_remove,
+            game_view::game_post,
+            game_view::game_tell,
+            game_view::game_capture,
+            game_view::game_fullscreen,
+            game_window,
+            open_terminal,
+            pick_folder,
+            pick_folders,
+            set_appearance,
+            set_app_icon,
+            set_zoom,
+            focus_window,
+            set_badge,
+            request_attention,
+            clipboard::read_clipboard_files,
+            relaunch_desktop,
+        ])
+        .setup(|app| {
+            #[cfg(windows)]
+            {
+                app.handle().plugin(tauri::plugin::Builder::<_>::new("shortcuts").on_webview_ready(shortcuts::install).build())?;
+                clear_denied_loopback_notifications();
+                watch_quit_event(app.handle().clone());
+            }
+            let icon = window_state::initial_app_icon();
+            APP_ICON.store(icon, Ordering::Relaxed);
+            #[cfg(target_os = "macos")]
+            if icon == 1 {
+                set_macos_dock_icon(icon_bytes(icon));
+            }
+            game_view::keep_pointer();
+            game_view::watch_escape(app.handle().clone());
+            show(app.handle());
+            Ok(())
+        })
+        .build(context)
+        .expect("the desktop shell could not start");
+    app.run(|_app, event| {
+        if let tauri::RunEvent::ExitRequested { ref api, code, .. } = event {
+            if code.is_none() && SHOWING_MAIN.load(Ordering::Acquire) {
+                api.prevent_exit();
+                return;
+            }
+        }
+        #[cfg(target_os = "macos")]
+        if let tauri::RunEvent::Reopen { .. } = event {
+            show(_app);
+            return;
+        }
+        if let tauri::RunEvent::Exit = event {
+            window_state::flush_pending_bounds();
+            #[cfg(target_os = "macos")]
+            mac_install::restart_on_exit(_app);
+        }
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn spell_home_text_normalizes_verbatim_unc_separators_and_case() {
+        assert_eq!(spell_home_text(r"\\?\C:\Users\Pat\.ohmygame\", true), r"c:\users\pat\.ohmygame");
+        assert_eq!(spell_home_text("C:/Users/Pat/.ohmygame/", true), r"c:\users\pat\.ohmygame");
+        assert_eq!(spell_home_text(r"\\?\UNC\server\share\home\", true), r"\\server\share\home");
+        assert_eq!(spell_home_text("/tmp/omg-home/", false), "/tmp/omg-home");
+    }
+
+    #[test]
+    fn instance_id_is_deterministic_and_dbus_safe() {
+        let a = instance_id("ai.ohmygame.desktop", "/tmp/home-a");
+        let b = instance_id("ai.ohmygame.desktop", "/tmp/home-b");
+        assert_eq!(a, instance_id("ai.ohmygame.desktop", "/tmp/home-a"));
+        assert_ne!(a, b);
+        assert!(a.starts_with("ai.ohmygame.desktop.home"));
+        assert_eq!(a.len(), "ai.ohmygame.desktop.home".len() + 16);
+    }
+
+    #[test]
+    fn parse_picked_paths_handles_single_multiple_spaces_and_root() {
+        assert_eq!(parse_picked_paths("/Users/pat/Games/my game/\n", '\0', true), vec!["/Users/pat/Games/my game"]);
+        assert_eq!(
+            parse_picked_paths("/Users/pat/Games/a/\0/Users/pat/Games/b /\0\n", '\0', true),
+            vec!["/Users/pat/Games/a", "/Users/pat/Games/b "]
+        );
+        assert_eq!(parse_picked_paths("/\n", '\0', true), vec!["/"]);
+        assert_eq!(parse_picked_paths("", '\0', true), Vec::<String>::new());
+        assert_eq!(
+            parse_picked_paths("C:\\Games\\a\0C:\\Games\\b\0", '\0', false),
+            vec!["C:\\Games\\a", "C:\\Games\\b"]
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_folder_picker_cs_compiles() {
+        let output = quiet("powershell.exe")
+            .args(["-NoProfile", "-NonInteractive", "-Command", "Add-Type -TypeDefinition $env:OMG_PICK_CS"])
+            .env("OMG_PICK_CS", WIN_FOLDER_PICKER_CS)
+            .output()
+            .expect("powershell.exe should run");
+        assert!(output.status.success(), "Add-Type failed: {}", String::from_utf8_lossy(&output.stderr));
+    }
+
+    #[test]
+    fn allowed_external_url_only_permits_http_https_and_mailto() {
+        for allowed in ["http://example.com", "https://ohmygame.ai/docs?a=1&b=2", "mailto:support@ohmygame.ai"] {
+            assert!(is_allowed_external_url(&Url::parse(allowed).unwrap()), "expected allowed: {allowed}");
+        }
+        for blocked in ["file:///etc/passwd", "smb://host/share", "ms-msdt:/id", "javascript:alert(1)", "about:blank", "data:text/html,hi"] {
+            assert!(!is_allowed_external_url(&Url::parse(blocked).unwrap()), "expected blocked: {blocked}");
+        }
+    }
+
+    #[test]
+    fn page_navigation_locks_main_frame_to_engine_origin_while_allowing_subframe_previews() {
+        let engine = Url::parse("http://127.0.0.1:4399/").unwrap();
+        let engine_page = Url::parse("http://127.0.0.1:4399/settings").unwrap();
+        let preview = Url::parse("http://127.0.0.1:51234/").unwrap();
+        let community = Url::parse("https://demo.ohmygame.zone/index.html").unwrap();
+        let external = Url::parse("https://example.com/").unwrap();
+
+        assert!(page_navigation_stays(&engine_page, &engine, true));
+        assert!(!page_navigation_stays(&preview, &engine, true));
+        assert!(!page_navigation_stays(&community, &engine, true));
+        assert!(!page_navigation_stays(&external, &engine, true));
+
+        assert!(page_navigation_stays(&preview, &engine, false));
+        assert!(page_navigation_stays(&community, &engine, false));
+        assert!(!page_navigation_stays(&external, &engine, false));
+    }
+
+    #[test]
+    fn clear_flag_resets_show_guard_on_drop() {
+        static TEST_FLAG: AtomicBool = AtomicBool::new(false);
+        assert!(TEST_FLAG.compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire).is_ok());
+        assert!(TEST_FLAG.compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire).is_err());
+        {
+            let _guard = ClearFlag(&TEST_FLAG);
+            assert!(TEST_FLAG.load(Ordering::Acquire));
+        }
+        assert!(!TEST_FLAG.load(Ordering::Acquire));
+    }
+
+    #[test]
+    fn plain_terminal_command_allows_windows_paths_and_blocks_shell_metacharacters() {
+        assert!(is_plain_terminal_command("claude auth login", false));
+        assert!(is_plain_terminal_command("/usr/local/bin/claude auth login", false));
+        assert!(!is_plain_terminal_command(r"C:\Users\dev\claude.cmd auth login", false));
+        assert!(!is_plain_terminal_command("'/Applications/My App/claude' auth login", false));
+        assert!(is_plain_terminal_command(r"C:\Users\张三\AppData\Roaming\npm\claude.cmd auth login", true));
+        assert!(is_plain_terminal_command(r#""C:\Program Files (x86)\Claude\claude.exe" auth login"#, true));
+        for unsafe_cmd in ["", "   ", "claude && rm -rf /", "claude; whoami", "claude | cat", r#"claude "hi""#, "claude & calc", "(calc)", "claude %COMSPEC%", "claude ^& calc", "claude\nwhoami"] {
+            assert!(!is_plain_terminal_command(unsafe_cmd, false), "should reject on macOS: {unsafe_cmd:?}");
+            assert!(!is_plain_terminal_command(unsafe_cmd, true), "should reject on Windows: {unsafe_cmd:?}");
+        }
+        assert_eq!(windows_terminal_cmd_args(r#""C:\Program Files (x86)\Claude\claude.exe" auth login"#), r#"/c start "" cmd /s /k ""C:\Program Files (x86)\Claude\claude.exe" auth login""#);
+    }
+
+    #[test]
+    fn playable_game_allows_community_and_local_previews_but_never_engine_or_external_hosts() {
+        let engine = Url::parse("http://127.0.0.1:4399/").unwrap();
+        let page = Url::parse("http://127.0.0.1:5173/p/demo").unwrap();
+
+        assert!(playable_game(&Url::parse("https://demo.ohmygame.zone/").unwrap(), Some(&engine), Some(&page)));
+        assert!(playable_game(&Url::parse("http://localhost:54321/").unwrap(), Some(&engine), Some(&page)));
+        assert!(playable_game(&Url::parse("http://127.0.0.1:54321/index.html").unwrap(), Some(&engine), Some(&page)));
+
+        assert!(!playable_game(&Url::parse("http://127.0.0.1:4399/v1/health").unwrap(), Some(&engine), Some(&page)));
+        assert!(!playable_game(&Url::parse("http://127.0.0.1:5173/settings").unwrap(), Some(&engine), Some(&page)));
+        assert!(!playable_game(&Url::parse("https://example.com/").unwrap(), Some(&engine), Some(&page)));
+        assert!(!playable_game(&Url::parse("https://localhost:54321/").unwrap(), Some(&engine), Some(&page)));
+        assert!(!playable_game(&Url::parse("http://localhost/").unwrap(), Some(&engine), Some(&page)));
+
+        assert_eq!(game_window_label(&Url::parse("https://meteor-run.ohmygame.zone/").unwrap()), "play-meteor-run");
+        assert_eq!(game_window_label(&Url::parse("http://localhost:54321/").unwrap()), "play-local-54321");
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn apple_languages_parser_handles_quoted_and_unquoted_entries() {
+        assert_eq!(parse_apple_languages_first("(\n    \"zh-Hans-CN\",\n    \"en-US\"\n)\n"), Some("zh-Hans-CN"));
+        assert_eq!(parse_apple_languages_first("(\n    en,\n    \"zh-Hans-CN\"\n)\n"), Some("en"));
+        assert_eq!(parse_apple_languages_first("(\n    zh\n)\n"), Some("zh"));
+        assert_eq!(parse_apple_languages_first("(\n)\n"), None);
+    }
+}

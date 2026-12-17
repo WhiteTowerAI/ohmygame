@@ -1,0 +1,270 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<link rel="stylesheet" href="/_ohmygame/plugin-ui.css">
+<script type="module" src="/_ohmygame/ui/1/index.js"></script>
+<style>
+  main { display: grid; grid-template-columns: repeat(auto-fill, minmax(148px, 1fr)); gap: 10px; padding: 12px; }
+  button.card { display: grid; gap: 6px; padding: 6px; border: 1px solid var(--color-border); border-radius: var(--radius-md, 8px); background: transparent; color: inherit; font: inherit; text-align: left; cursor: grab; user-select: none; -webkit-user-select: none; -webkit-user-drag: none; touch-action: pan-y; }
+  button.card:active { cursor: grabbing; }
+  button.card:hover { background: var(--color-hover); }
+  button.card.selected { border-color: var(--color-ink); background: var(--color-selected, var(--color-hover)); }
+  .thumb { position: relative; width: 100%; aspect-ratio: 16 / 10; border-radius: var(--radius-sm, 6px); overflow: hidden; background: var(--color-fill); }
+  .thumb img { width: 100%; height: 100%; object-fit: cover; display: block; pointer-events: none; -webkit-user-drag: none; }
+  .name { overflow: hidden; font-weight: 500; white-space: nowrap; text-overflow: ellipsis; }
+  .meta { overflow: hidden; color: var(--color-text-secondary); font-size: var(--text-xs, 11px); white-space: nowrap; text-overflow: ellipsis; }
+  footer { padding: 8px 12px 16px; color: var(--color-text-secondary); text-align: center; display: flex; flex-direction: column; align-items: center; gap: 8px; }
+  .error-text { max-width: 520px; color: var(--color-danger); overflow-wrap: anywhere; }
+  .detail { display: grid; gap: 8px; }
+  .detail-head { display: flex; align-items: start; justify-content: space-between; gap: 8px; }
+  .detail-title { font-weight: 600; overflow-wrap: anywhere; }
+  .detail-sub { color: var(--color-text-secondary); font-size: var(--text-xs, 11px); }
+  .detail-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+  .detail-actions a { color: var(--color-text-secondary); font-size: var(--text-xs, 11px); text-decoration: none; }
+  .detail-actions a:hover { color: var(--color-text); text-decoration: underline; }
+  .status { font-size: var(--text-xs, 11px); color: var(--color-text-secondary); }
+  .status:empty { display: none; }
+  .status.error { color: var(--color-danger); }
+</style>
+</head>
+<body>
+<omg-panel flush>
+  <omg-input slot="header" id="query" type="search"></omg-input>
+  <omg-select slot="header" id="collection" value="all"></omg-select>
+
+  <main id="grid" aria-live="polite"></main>
+  <footer id="footer"></footer>
+
+  <section slot="footer" id="detail" class="detail" hidden>
+    <div class="detail-head">
+      <div>
+        <div id="detail-title" class="detail-title"></div>
+        <div id="detail-sub" class="detail-sub"></div>
+      </div>
+      <omg-button id="close" variant="ghost" size="sm" icon>×</omg-button>
+    </div>
+    <div class="detail-actions">
+      <omg-button id="add" variant="primary" size="sm"></omg-button>
+      <omg-button id="send" size="sm"></omg-button>
+      <a id="open" target="_blank" rel="noreferrer"></a>
+    </div>
+    <div id="status" class="status"></div>
+  </section>
+</omg-panel>
+<script type="module">
+  const TEXT = {
+    en: {
+      search: "Search Sketchfab", example: "Search 3D models, e.g. low poly tree", collection: "Category",
+      collections: { all: "All", characters: "Characters", animals: "Animals", vehicles: "Vehicles", weapons: "Weapons", nature: "Nature", buildings: "Buildings", furniture: "Furniture", food: "Food", tech: "Tech" },
+      loading: "Loading…", none: "No models match", more: "Show more", retry: "Retry",
+      add: "Add to project", adding: "Downloading…", added: (file) => `Added ${file}`,
+      sendToChat: "Send to chat", sentToChat: "Sent to chat",
+      copyId: "Copy model ID", copiedId: "Copied model ID",
+      copyLink: "Copy link", copiedLink: "Copied link",
+      open: "Open on Sketchfab", close: "Close",
+    },
+    "zh-CN": {
+      search: "搜索 Sketchfab", example: "搜索 3D 模型，比如 low poly tree", collection: "分类",
+      collections: { all: "全部", characters: "角色", animals: "动物", vehicles: "载具", weapons: "武器", nature: "自然", buildings: "建筑", furniture: "家具", food: "食物", tech: "科技" },
+      loading: "加载中…", none: "没有匹配的模型", more: "显示更多", retry: "重试",
+      add: "添加到项目", adding: "正在下载…", added: (file) => `已添加 ${file}`,
+      sendToChat: "发送到对话框", sentToChat: "已发送到对话框",
+      copyId: "复制模型 ID", copiedId: "已复制模型 ID",
+      copyLink: "复制链接", copiedLink: "已复制链接",
+      open: "在 Sketchfab 打开", close: "关闭",
+    },
+  };
+  const text = TEXT[document.documentElement.lang] ?? TEXT.en;
+
+  const grid = document.getElementById("grid");
+  const footer = document.getElementById("footer");
+  const query = document.getElementById("query");
+  const collection = document.getElementById("collection");
+  const detail = document.getElementById("detail");
+  const detailTitle = document.getElementById("detail-title");
+  const detailSub = document.getElementById("detail-sub");
+  const addButton = document.getElementById("add");
+  const sendButton = document.getElementById("send");
+  const openLink = document.getElementById("open");
+  const closeButton = document.getElementById("close");
+  const status = document.getElementById("status");
+
+  query.setAttribute("placeholder", text.example);
+  query.setAttribute("aria-label", text.search);
+  collection.setAttribute("aria-label", text.collection);
+  collection.append(...Object.entries(text.collections).map(([value, name]) => new Option(name, value, value === "all", value === "all")));
+  sendButton.textContent = text.sendToChat;
+  openLink.textContent = text.open;
+  closeButton.setAttribute("aria-label", text.close);
+
+  let searchId = 0;
+  let selected = null;
+  let downloadingId = null;
+  const feedback = new Map();
+
+  function dragPayload(item) {
+    const details = [item.author, item.license].filter(Boolean).join(", ");
+    const ref = `Sketchfab 3D model: ${item.name} (id: ${item.id}${details ? `, ${details}` : ""}${item.url ? `, ${item.url}` : ""})`;
+    return { name: item.name, text: ref };
+  }
+
+  function publishState() {
+    omg.state(
+      selected ? `Selected Sketchfab 3D model "${selected.name}" (id ${selected.id})` : "",
+      selected ? { selected: { id: selected.id, name: selected.name, author: selected.author, license: selected.license, url: selected.url } } : null,
+    );
+  }
+
+  function syncDetail() {
+    if (!selected) return;
+    const isThis = downloadingId === selected.id;
+    addButton.textContent = isThis ? text.adding : text.add;
+    addButton.disabled = downloadingId !== null;
+    const noteEntry = feedback.get(selected.id);
+    status.textContent = noteEntry?.text ?? "";
+    status.className = noteEntry?.error ? "status error" : "status";
+  }
+
+  function showDetail(item, card) {
+    selected = item;
+    for (const node of grid.querySelectorAll("button.card.selected")) node.classList.remove("selected");
+    card?.classList.add("selected");
+    detailTitle.textContent = item.name;
+    detailSub.textContent = [item.author, item.license].filter(Boolean).join(" · ");
+    if (item.url) {
+      openLink.href = item.url;
+      openLink.hidden = false;
+    } else {
+      openLink.hidden = true;
+    }
+    syncDetail();
+    detail.hidden = false;
+    publishState();
+  }
+
+  closeButton.addEventListener("click", () => {
+    selected = null;
+    detail.hidden = true;
+    for (const node of grid.querySelectorAll("button.card.selected")) node.classList.remove("selected");
+    publishState();
+  });
+
+  function report(item, message, error = false) {
+    feedback.set(item.id, { text: message, error });
+    if (selected?.id === item.id) syncDetail();
+  }
+
+  async function addToProject(target) {
+    if (!target || downloadingId !== null) return;
+    downloadingId = target.id;
+    feedback.delete(target.id);
+    syncDetail();
+    try {
+      const result = await omg.call("sketchfab_add", { id: target.id }, ({ message }) => {
+        if (message) report(target, message);
+      });
+      const file = (result.data?.name ?? result.files?.[0] ?? target.name).split(/[\\/]/).pop();
+      report(target, text.added(file));
+    } catch (error) {
+      report(target, error.message, true);
+    } finally {
+      downloadingId = null;
+      syncDetail();
+    }
+  }
+
+  async function sendToChat(item) {
+    if (!item) return;
+    try {
+      await omg.attach(dragPayload(item));
+      report(item, text.sentToChat);
+    } catch (error) {
+      report(item, error.message, true);
+    }
+  }
+
+  async function copyTextValue(item, value, doneMessage) {
+    try {
+      await omg.copy(String(value));
+      report(item, doneMessage);
+    } catch (error) {
+      report(item, error.message, true);
+    }
+  }
+
+  addButton.addEventListener("click", () => void addToProject(selected));
+  sendButton.addEventListener("click", () => void sendToChat(selected));
+
+  async function load(cursor) {
+    const mine = cursor ? searchId : ++searchId;
+    if (!cursor) grid.replaceChildren();
+    footer.textContent = text.loading;
+    try {
+      const result = await omg.call("sketchfab_search", { query: query.value, collection: collection.value || "all", ...(cursor ? { cursor } : {}) });
+      if (mine !== searchId) return;
+      for (const item of result.data.items) {
+        const card = document.createElement("button");
+        card.className = "card";
+        card.type = "button";
+        if (selected?.id === item.id) card.classList.add("selected");
+        const thumb = document.createElement("div");
+        thumb.className = "thumb";
+        if (item.thumbnail) {
+          const img = new Image();
+          img.src = item.thumbnail;
+          img.alt = "";
+          img.draggable = false;
+          img.referrerPolicy = "no-referrer";
+          thumb.append(img);
+        }
+        const name = document.createElement("div");
+        name.className = "name";
+        name.textContent = item.name;
+        const meta = document.createElement("div");
+        meta.className = "meta";
+        meta.textContent = [item.author, item.license].filter(Boolean).join(" · ");
+        card.append(thumb, name, meta);
+        card.onclick = () => showDetail(item, card);
+        card.oncontextmenu = (event) => {
+          showDetail(item, card);
+          omg.menu(event, [
+            { label: text.add, onSelect: () => void addToProject(item) },
+            { label: text.sendToChat, onSelect: () => void sendToChat(item) },
+            { label: text.copyId, onSelect: () => void copyTextValue(item, item.id, text.copiedId) },
+            ...(item.url ? [{ label: text.copyLink, onSelect: () => void copyTextValue(item, item.url, text.copiedLink) }] : []),
+          ]);
+        };
+        omg.drag(card, () => dragPayload(item));
+        grid.append(card);
+      }
+      footer.replaceChildren();
+      if (!grid.children.length) footer.textContent = text.none;
+      if (result.data.next) {
+        const more = document.createElement("omg-button");
+        more.textContent = text.more;
+        more.addEventListener("click", () => load(result.data.next));
+        footer.append(more);
+      }
+    } catch (error) {
+      if (mine !== searchId) return;
+      const reason = document.createElement("div");
+      reason.className = "error-text";
+      reason.textContent = error.message;
+      const retry = document.createElement("omg-button");
+      retry.textContent = text.retry;
+      retry.addEventListener("click", () => load(cursor));
+      footer.replaceChildren(reason, retry);
+    }
+  }
+
+  let typing;
+  query.addEventListener("input", () => {
+    clearTimeout(typing);
+    typing = setTimeout(() => load(), 300);
+  });
+  collection.addEventListener("change", () => load());
+  load();
+</script>
+</body>
+</html>

@@ -35,14 +35,29 @@ instead of across five different apps.
 
 ## Download
 
-| Platform              | Download                                                   |
-| --------------------- | ---------------------------------------------------------- |
-| macOS (Apple silicon) | [OhMyGame for Mac](https://ohmygame.ai/download/mac)       |
-| Windows (x64)         | [OhMyGame for Windows](https://ohmygame.ai/download/windows) |
+| Platform                         | Download                                                   |
+| -------------------------------- | ---------------------------------------------------------- |
+| macOS (Apple silicon and Intel)  | [OhMyGame for Mac](https://ohmygame.ai/download/mac)       |
+| Windows (x64)                    | [OhMyGame for Windows](https://ohmygame.ai/download/windows) |
 
 Older builds and release notes are on [Releases](https://github.com/WhiteTowerAI/ohmygame/releases).
 The Windows build isn't code-signed yet, so SmartScreen may warn on first install.
-Intel Mac and Linux are [on the roadmap](https://github.com/WhiteTowerAI/ohmygame/issues).
+
+On macOS, open the DMG and drag OhMyGame to Applications or a writable APFS
+external drive (choose **OhMyGame → Install omg Command…** to link `omg` and
+`ohmygame` for your terminal). On Linux—or from a terminal on macOS—you can also
+install with the script below (on macOS this puts the app in `~/Applications`;
+Linux opens OhMyGame in the browser with `omg open`):
+
+```bash
+curl -fsSL https://github.com/WhiteTowerAI/ohmygame/releases/latest/download/install.sh | sh
+```
+
+On Windows, in PowerShell:
+`irm https://github.com/WhiteTowerAI/ohmygame/releases/latest/download/install.ps1 | iex`.
+Coming from an earlier OhMyGame? Its last update installs this one and brings
+your projects, canvas, chats, shared games, keys and settings over; on Windows
+it then uninstalls itself. Its own data folder stays as it was.
 
 OhMyGame ships without a model. On first launch, connect a provider or a
 coding agent you already use: [first run](https://ohmygame.ai/docs/first-run/).
@@ -58,19 +73,33 @@ coding agent you already use: [first run](https://ohmygame.ai/docs/first-run/).
   the [Community](https://ohmygame.ai/community/). A multiplayer game's rooms,
   and its players' sign-in, saves, and leaderboards, come with it.
 - **Extend it with plugins.** A plugin can teach the agent new skills, give it
-  new tools, and add panels and project types to the app. Preinstalled plugins cover
-  Godot, Unity, Unreal Engine, Blender, Aseprite, Tiled, and platforms like
-  WeChat and Douyin Mini Games. Or
+  new tools, and add panels, agents, and model providers to the app. Official
+  plugins cover Godot, Unity, Unreal Engine, Blender, Aseprite, Tiled, and TapTap Maker:
+  add one from **Discover** in **Plugins**, or with `omg plugin add godot`. Or
   [make your own](https://ohmygame.ai/docs/plugins/make/).
-- **Add Skills of your own.** A Skill teaches the agent one kind of work, like a
-  pixel style or hit feel. Add one from GitHub, a folder, or a ZIP, for every
-  project or for one project, and see its pictures, video, and sound on its
-  page in **Skills**.
-- **Bring your own agent.** Run OhMyGame on Claude Code, Codex, or OpenCode, or
-  on any of 40+ model providers with your own keys. No per-run credits. It
-  works the other way too: use the canvas, media generation, and playtesting
-  from your agent over MCP. [Models](https://ohmygame.ai/docs/models/) ·
-  [External agents](docs/external-agents.md)
+- **Add Skills.** A Skill teaches the agent one kind of work, like a pixel
+  style or hit feel. Install one from **Discover** in **Skills**, or from
+  GitHub, a folder, or a ZIP, for every project or for one project. Save one
+  from a conversation that went well, and
+  [publish your own](https://ohmygame.ai/docs/skills/publish/).
+- **Bring your own agent.** Run OhMyGame on the built-in Pi agent with
+  your own model providers' keys, or on Claude Code, Codex, Antigravity or
+  OpenCode. No per-run credits. It works the other way too: use the
+  canvas, media generation, and playtesting from your own agent, with
+  `omg setup` for Claude Code and Codex or `omg mcp` for any other.
+  [Models](https://ohmygame.ai/docs/models/) ·
+  [Agents](docs/engine.md#chats-and-agents)
+- **Use it from anywhere.** One local engine runs everything, and the desktop
+  app, the browser, the `omg` command line, and a phone on the same Wi-Fi are
+  equal ways into it. Whatever you can do, an agent can do too.
+
+<p>
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/engine-dark.svg" />
+    <source media="(prefers-color-scheme: light)" srcset="docs/assets/engine-light.svg" />
+    <img alt="OhMyGame's architecture: one engine on your computer, which the desktop app, the browser, the omg command line, a phone and your own agent all reach, running coding agents, plugins, Skills and the game SDK" src="docs/assets/engine-light.svg" width="100%" />
+  </picture>
+</p>
 
 ## What you can make
 
@@ -93,7 +122,7 @@ Three games our team made with OhMyGame:
 start. **General games** work with any engine or stack.
 Web games can be **multiplayer**, from board and card games to realtime arenas,
 played online with friends with no server of your own. See
-[Multiplayer](docs/multiplayer.md).
+[Multiplayer](sdk/multiplayer.md).
 [Play what others made](https://ohmygame.ai/community/).
 
 ## Documentation
@@ -101,42 +130,43 @@ played online with friends with no server of your own. See
 Guides for using OhMyGame are at **[ohmygame.ai/docs](https://ohmygame.ai/docs/)**:
 [install](https://ohmygame.ai/docs/install/),
 [first run](https://ohmygame.ai/docs/first-run/),
-[models](https://ohmygame.ai/docs/models/), and
+[models](https://ohmygame.ai/docs/models/),
+[Skills](https://ohmygame.ai/docs/skills/), and
 [plugins](https://ohmygame.ai/docs/plugins/).
 
-Technical references live in this repo under [`docs/`](docs/README.md), such as
-the [runtime](docs/runtime.md), [coding agents](docs/coding-agents.md),
-[custom models](docs/custom-models.md), and the
-[plugin contract](docs/plugins.md).
+Technical references live in this repo under [`docs/`](docs/), such as
+[the engine](docs/engine.md) (running, packaging, agents, the protocol),
+[decisions](docs/decisions.md), the [game SDK](sdk/README.md), the
+[plugin contract](docs/plugins.md), and [Skills](docs/skills.md).
 
 ## Build from source
 
-Requires [Bun](https://bun.sh) 1.4.5+ and Node.js 22.19+.
+Requires [Bun](https://bun.sh) 1.4.5+, Node.js 22.18+, and Rust.
 
 ```bash
 git clone https://github.com/WhiteTowerAI/ohmygame.git
 cd ohmygame
 bun install --frozen-lockfile
-bun run dev            # web renderer + local daemon
-bun run dev:desktop    # or the Electron app
+bun run dev            # builds the CLI, starts the engine, opens the app with hot reload
+bun run check          # typecheck, lint, and tests
 ```
 
-Builds from source send no telemetry. For branches, checks, and optional cloud
-setup, see [CONTRIBUTING.md](CONTRIBUTING.md).
+Packaging, the desktop app, and releasing are in [the engine](docs/engine.md);
+how to work in this repo is in [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## Privacy
 
 Your projects and API keys stay on your machine, and prompts go straight to the
-providers you choose. You only need an account to publish. Release builds send
-usage data and crash reports. Turn both off with **Send usage data and crash
-reports** in **Settings → About**.
-See [logs and diagnostics](docs/diagnostics.md).
+providers you choose. You only need an account to publish. OhMyGame sends no usage data or crash
+reports; `omg doctor --bundle report.zip` packs a log for a problem report,
+with tokens and keys taken out.
 
 ## Contributing
 
 Issues and pull requests are welcome. Branch from `dev` and open PRs against
-`dev`; `main` holds releases. Read [CONTRIBUTING.md](CONTRIBUTING.md), pick up a
-[`help wanted`](https://github.com/WhiteTowerAI/ohmygame/labels/help%20wanted)
+`dev`; `main` holds releases. Read [CONTRIBUTING.md](CONTRIBUTING.md), pick
+up a [`good first issue`](https://github.com/WhiteTowerAI/ohmygame/labels/good%20first%20issue)
+or [`help wanted`](https://github.com/WhiteTowerAI/ohmygame/labels/help%20wanted)
 issue, and report security problems privately through [SECURITY.md](SECURITY.md).
 
 ## Community

@@ -2,7 +2,7 @@
 
 Use [CONTRIBUTING.md](../CONTRIBUTING.md) for contributor-facing rules and
 [the label workflow](../.github/LABELS.md) for issue states. This guide covers
-maintainer decisions and the transition to `dev` as the development branch.
+maintainer decisions: review, dependencies, and releases.
 
 ## Branches
 
@@ -10,192 +10,132 @@ maintainer decisions and the transition to `dev` as the development branch.
 - `main` receives reviewed releases from `dev` and exceptional release fixes.
 - Contribution branches use the prefixes in `CONTRIBUTING.md`.
 
-Ordinary PRs can be squash-merged after review. Merge `dev` into `main` with a
-merge commit so both long-lived branches retain their shared history. Keep
-both branches; automatic cleanup should apply to finished contribution branches.
+Merge PRs with a merge commit, so both long-lived branches keep their shared
+history. Head branches are deleted after merge, so never open a PR whose head
+is `dev` or `main`: deleting `dev` closes every PR that targets it and
+retargets the rest to `main`. Release and sync PRs use a temporary `chore/`
+branch.
 
-## GitHub setup and transition
-
-Creating `dev` does not change GitHub's default branch or enable branch rules.
-Repository administrators should complete these steps when adopting the workflow:
-
-- [ ] Set the default branch to `dev`. This makes new PRs target development and
-      lets closing keywords resolve issues when those PRs merge.
-- [ ] Enable rules for both `dev` and `main`: require a PR, at least one review,
-      and the `check` status from CI. Confirm the status name in GitHub's selector.
-- [ ] Block branch deletion and force pushes on both long-lived branches.
-      These rules also keep GitHub's automatic head-branch deletion from
-      removing them.
-      Keep merge commits enabled for release and synchronization PRs.
-- [ ] Verify a fork PR into `dev` runs CI without release or cloud secrets.
-      Run the same public checks for docs PRs; contributors may use the lighter
-      local documentation checks described in `CONTRIBUTING.md`.
-- [ ] Review existing PRs targeting `main` with their authors. Retarget ordinary
-      contributions to `dev`, check the resulting diff and conflicts, and wait
-      for fresh CI and review. Keep actual release fixes on `main` when needed.
-- [ ] Check issue links during the transition. While `main` remains the default,
-      a PR merged into `dev` does not automatically close its linked issue.
-
-These settings are administrative work; editing documentation or workflows
-does not apply them. The CI workflow covers all PR targets and pushes to both
-long-lived branches.
+GitHub's default branch is still `main`, so new PRs may suggest it: check
+that ordinary PRs target `dev`. Setting the default branch to `dev`, and rules
+on both branches (a PR, a review, the `CI result` check, no deletion or force
+push), are repository settings an administrator makes. Require `CI result`
+rather than the jobs it waits for: their names change with what a PR touches,
+and a docs-only PR skips them.
 
 ## Issue triage and starter tasks
 
 Confirm reproduction details and choose a type and relevant areas. Use
 `flag: needs-info` for a specific missing detail, link duplicates to their
 original issue, and explain acceptance, postponement, or closure. Keep one
-status label on each open issue using the existing label workflow.
+status label on each open issue.
 
-Maintain a small set of three to five starter tasks when suitable work is
-available. Before adding `good first issue`, include:
-
-- The concrete problem and expected behavior.
-- The likely code/documents to read and a bounded scope.
-- Reproduction steps and useful tests or manual checks.
-- Acceptance criteria and any environment or private-service requirement.
-
-Use `help wanted` for accepted work open to community contributions. Confirm
-scope with a contributor before they begin substantial work, and record who
-is working on the task to avoid duplication. Assign issues when GitHub allows
-it; otherwise a comment is enough. Update progress and blocker flags as work
-moves into implementation and review.
+Keep three to five starter tasks when suitable work is available. Before
+adding `good first issue`, write down the problem and expected behavior, the
+code and documents to read, how to reproduce and check it, and what done
+looks like. Use `help wanted` for accepted work open to the community, and
+record who is working on a task to avoid duplication.
 
 ## Review and merge
 
-Check that ordinary contribution PRs target `dev`, have a focused scope and
-Conventional Commit title, and explain what changed, why, and how they were
-checked. An issue is optional for a straightforward fix or documentation
-correction. Release and urgent-fix PRs follow the release preparation below.
+Start with whether the problem is real and worth the complexity, and whether
+the change fixes the root cause across sibling paths directly rather than
+patching a symptom or adding detours and redundant code ([AGENTS.md](../AGENTS.md)).
+Check that ordinary PRs target `dev`, have a focused scope (no unrelated files
+in the diff) and a Conventional Commit title, and say what changed, why, and
+how they were checked. Review
+behavior, tests, public contracts, and documentation together, and the
+screenshots for UI changes. A change to stored data or a public contract
+follows [compatibility](compatibility.md). Confirm CI passed for the
+latest revision and resolve substantive review comments before merging.
 
-Review behavior, relevant tests, public contracts, and documentation together.
-Check screenshots or recordings for visual changes and validate desktop-specific
-flows in Electron when browser checks cannot exercise them. Confirm CI passed
-for the latest revision and resolve substantive review comments before merging.
+The checks use a fake cloud (`test/fakes.ts`). For changes to sign-in,
+sharing, or the model relay, a maintainer with cloud access tries them against
+staging and records the result in the PR; never share test games to the real
+community.
 
-Public checks do not require the private `ohmygame-cloud` repository.
-`test/publish.test.ts` skips its remote contract suite when that checkout or
-its dependencies are unavailable. For changes to the publishing boundary,
-a maintainer with access installs the cloud dependencies, selects the checkout
-with `OHMYGAME_CLOUD_ROOT` if needed, and runs `bun run test:publish-contract`.
-Confirm the remote suite ran without skips and record both repository revisions
-and results. Run staging checks when auth, provider behavior, quota settlement,
-or deployment compatibility is affected.
-
-After merging, close fully resolved issues or explain what remains. Clean up
-the contribution branch and keep `dev` and `main`. If a PR stalls, describe the
-remaining work and an actionable next step before closing it.
+After merging, close fully resolved issues or explain what remains.
 
 ## Dependency updates
 
-Dependabot opens pull requests into `dev` on the 1st and 15th of each month
-from `.github/dependabot.yml`: one for minor and patch updates of npm packages,
-one for each major update or set of packages released together, and one for
-GitHub Actions. GitHub reads that file from the default branch, so a change to
-it takes effect after the next release reaches `main`.
+Dependabot opens PRs into `dev` on the 1st and 15th of each month from
+[dependabot.yml](../.github/dependabot.yml), for the root workspace, `sdk/`,
+the Rust crates (`crates/omg`, `apps/desktop`), and GitHub Actions. GitHub reads that file from the default branch, so a
+change to it takes effect once it reaches `main`. Pi
+(`@earendil-works/pi-coding-agent`) and `typebox` move together: the engine
+drives Pi over its RPC, so run the chat tests on a Pi update.
 
 Dependabot does not open security updates for Bun. Run `bun audit` and raise
 the package by hand.
 
-Packages patched in `patches/`, and those kept at the same version as them, are
-left out. Raise them by hand together with their patch.
-
 ## Release preparation
 
-1. Prepare the version in `package.json` and its user-visible release notes in
-   [CHANGELOG.md](../CHANGELOG.md) through a focused `chore/<short-name>` branch
-   and PR into `dev`. Collect changes from merged PRs since the previous release;
-   ordinary PRs do not update the changelog. Follow the
-   [changelog format and checks](desktop-releases.md#release-notes).
-   Also list compatibility code that is due with `git grep -n "compat:"` and
-   remove it in a PR into `dev` first; see [compatibility](compatibility.md).
-2. Verify the release candidate's public checks and relevant platform, model,
-   OAuth, and cloud integration behavior. Record environment-dependent checks
-   that remain outstanding. When a change affects packaging or the installer,
-   build the packages with a
-   [manual release workflow run](desktop-releases.md#publishing) and install
-   them before tagging.
-3. Push a temporary branch at `dev`'s current commit, for example
-   `git push origin origin/dev:refs/heads/chore/release-v0.0.0-beta.4.7`, and
-   open the release PR from that branch into `main`, with a title such as
-   `chore(release): prepare v0.0.0-beta.4.7`. Review the included changes and
-   merge with a merge commit. Never use `dev` itself as the head: the
-   repository deletes head branches after merge, and deleting `dev` closes fork
-   PRs that target it and retargets the rest to `main`.
-4. Create the matching version tag on the reviewed `main` commit. Pushing a
-   `v*` tag starts the desktop release workflow, which validates the version and
-   changelog before either platform builds. See
-   [desktop-releases.md](desktop-releases.md) for credentials, packaging,
-   publication, and rollback.
-5. Synchronize `main` into `dev`, since the release merge commit exists only on
-   `main`. Push a temporary branch at `main`'s commit, for example
-   `chore/sync-main-v0.0.0-beta.4.7`, open a PR from it into `dev`, and merge
-   it with a merge commit.
+1. In a `chore/<short-name>` PR into `dev`, set the version in
+   `packages/engine/src/core/version.ts`, `crates/omg/Cargo.toml`, and the desktop
+   shell's `apps/desktop/Cargo.toml` and `tauri.conf.json` (`scripts/release.ts`
+   checks all four against the tag), and add the
+   release's section to [CHANGELOG.md](../CHANGELOG.md):
+   `## [0.0.0-beta.6] - YYYY-MM-DD` with Added, Changed, and Fixed, each item
+   linking its PRs. Ordinary PRs do not update the changelog. List compat code
+   that is due with `git grep -n "compat:"` and remove it first; `bun run lint`
+   fails once a marker's version is out.
+2. Check the candidate: `bun run check`, `bun run bench`, and the parts that
+   need a person (a real agent, sign-in, sharing, the desktop app on macOS and
+   Windows). Record what remains.
+3. Push a temporary branch at `dev`'s commit, for example
+   `git push origin origin/dev:refs/heads/chore/release-v0.0.0-beta.6`, and
+   open the release PR from it into `main`, titled
+   `chore(release): prepare v0.0.0-beta.6`. Merge it with a merge commit.
+4. Tag the merged `main` commit `v<version>` and push the tag. The
+   [release workflow](../.github/workflows/release.yml) checks that the tag
+   matches all four version files, packages macOS DMGs and update archives
+   (arm64 and x64), Linux (arm64 and x64), and Windows (x64, plus the NSIS
+   installer `OhMyGame-<version>-win-x64-setup.exe`), and puts them,
+   `macos-update.json`, `install.sh`, `install.ps1`, and `SHA256SUMS` on a draft
+   release, and copies them to the mirror's `desktop/omg/v<version>/` on R2
+   (the DMGs and the Windows installer also to the CNB mirror for mainland
+   China, in a job of its own: if it fails, re-run it, or run the Release
+   workflow by hand with the tag). Install the draft's packages on macOS and Windows before going on.
+   Publish the release (not as a pre-release, and as the latest): the workflow
+   then copies that version to the mirror's `latest/` (archives first, then
+   `*.version` and `macos-update.json`). `install.sh`, `install.ps1`, and
+   `omg update` read the mirror first and GitHub's latest release after it;
+   `https://updates.ohmygame.ai/desktop/omg/latest/install.sh` installs from
+   the mirror alone, and the website's download links read `latest/` too.
+   The legacy app's final release, `0.0.0-beta.5.15`, also installs from
+   `latest/`, so check its move-over against the release ([compatibility](compatibility.md)).
+5. Synchronize `main` into `dev`: push a temporary branch at `main`'s commit,
+   such as `chore/sync-main-v0.0.0-beta.6`, open a PR from it into `dev`, and
+   merge it with a merge commit.
 
-If `dev` is deleted anyway, push it back at its last commit
-(`git push origin <sha>:refs/heads/dev`), reopen the PRs GitHub closed when it
-disappeared, and retarget any PRs that GitHub moved to `main` back to `dev`.
-
-For an urgent released-version fix, start a `fix/<short-name>` branch from
-`main` and open a PR into `main`. After review and verification, synchronize
-`main` back into `dev` through a merge PR so the fix is included in later releases.
-
-## Publishing the plugin author packages
-
-`@ohmygame/plugin-ui`, `@ohmygame/plugin-cli` and `create-ohmygame-plugin`
-carry the plugin API version, `PLUGIN_HOST_API_VERSION` in
-`src/shared/plugin-manifest.ts`, and a test keeps their `version` equal to it.
-A plugin they make needs that plugin API, so they are published from a
-release's commit once the release is out.
-
-The [plugin packages workflow](../.github/workflows/release-plugin-packages.yml)
-does this after each successful tag run of the desktop release workflow. It
-runs the packages' tests, then publishes each package whose version isn't on
-npm yet, so a release that didn't raise the plugin API publishes nothing. It
-uses npm trusted publishing, with no token: each package's settings on npmjs.com
-name `WhiteTowerAI/ohmygame` and `release-plugin-packages.yml` as its trusted
-publisher. A manual run packs the packages without publishing them.
-
-If it fails, rerun it from the Actions page, or publish by hand from the
-release's commit, signed in to npm as a member of the `@ohmygame`
-organization, after checking each package's files with `npm pack --dry-run`:
+The macOS `.app` and `.dmg` artifacts are signed with the team's Developer ID
+and notarized when the repository has the secrets listed at the top of the
+release workflow (`scripts/sign.ts` signs nested `.node`/`.dylib`/`.so` modules,
+`omg`, `node` if unsigned, `OhMyGame.app`, and the `.dmg` from
+`OMG_CODESIGN_IDENTITY` and `OMG_NOTARY_PROFILE`); without them the app is
+signed ad hoc, which runs locally and after `install.sh` but a browser download
+of the DMG does not. When `OMG_MAC_UPDATE_PUBKEY` and
+`TAURI_SIGNING_PRIVATE_KEY` (with optional `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`)
+are configured, the build also embeds the minisign public key into the app and
+signs each `.app.tar.gz` with `--app-version`, enforcing cryptographic signature
+and version verification during updates. `scripts/release.ts` is what the
+workflow runs. To try it locally:
 
 ```sh
-(cd packages/plugin-ui && npm publish --access public)
-(cd packages/plugin-cli && npm publish --access public)
-(cd packages/create-ohmygame-plugin && npm publish)
+bun run release package --tag v<version> --out <folder>
+bun run release collect <folder> --tag v<version> --platforms darwin-arm64
+OMG_DOWNLOAD_URL=<folder> sh install.sh
 ```
 
-The last two build their `dist/` from the app's code before packing
-(`prepack`), so run them from a checkout with dependencies installed.
+For an urgent fix to a released version, start a `fix/<short-name>` branch
+from `main`, open a PR into `main`, and synchronize `main` back into `dev`
+afterwards.
 
-## Publishing the SDK
+If `dev` is deleted anyway, push it back at its last commit
+(`git push origin <sha>:refs/heads/dev`), reopen the PRs GitHub closed, and
+retarget the ones it moved to `main`.
 
-`@ohmygame/game-sdk` is released on its own, from the
-[SDK release workflow](../.github/workflows/release-game-sdk.yml), whenever its
-changes should reach games; the desktop app copies the SDK from this repository
-and does not wait for it.
+## The SDK packages
 
-1. In a PR into `dev`, raise `version` in `packages/game-sdk/package.json` and
-   add its section to `packages/game-sdk/CHANGELOG.md`, `## [0.0.2] - YYYY-MM-DD`,
-   listing what games and their developers can notice. Run `bun install` so
-   `bun.lock` records the new version. A change to the room protocol also
-   follows [protocol versions](multiplayer.md#protocol-versions): add a version,
-   never change one games already speak.
-2. Optionally run the workflow by hand on that branch: it runs every check and
-   packs the package without publishing it. GitHub offers the manual run only
-   once the workflow is on `main`.
-3. Once the PR is merged, tag the merge commit `game-sdk-v<version>`, for
-   example `git tag game-sdk-v0.0.2 <commit> && git push origin game-sdk-v0.0.2`.
-   The workflow checks that the tag, `package.json` and the changelog agree,
-   runs the SDK's tests, and publishes with npm provenance.
-
-The workflow uses npm Trusted Publishing (GitHub Actions OIDC), with no
-`NPM_TOKEN` secret: on npmjs.com, `@ohmygame/game-sdk` names
-`WhiteTowerAI/ohmygame` and the workflow file `release-game-sdk.yml` as its
-trusted publisher. Trusted Publishing is set up on a package that exists, so
-`0.0.1` was published by hand from `packages/game-sdk` (`npm publish --access
-public`) on 2026-11-19 to create it, and has no tag; every later version goes
-through the workflow. A tag whose version is already on npm fails at the
-publish step; raise the version instead.
-
+`@ohmygame/game-sdk` and `@ohmygame/plugin-ui` are released on their own,
+by tag, with npm trusted publishing: see [sdk/README.md](../sdk/README.md#publishing).

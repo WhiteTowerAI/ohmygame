@@ -1,0 +1,970 @@
+// The project page's chat with a coding agent (M6): what it says streams in, its tool calls fold into one line,
+// and its questions wait as cards anyone can answer, here or on another device. Everything comes from the chat
+// entries and the event stream; `omg chat` sees the same chat.
+import { EngineCallError, type EngineClient } from "@omg/client";
+import type { AgentLimit, ChatAnswer, ChatQuestionAnswers, ChatChangedEvent, ChatCommand, ChatDeltaEvent, ChatItem, ChatItemEvent, ChatLater, ChatLaterEvent, ChatPermissionMode, ChatQueued, ChatQueueEvent, ChatStatus, ChatStatusEvent, ChatSummary, JobState } from "@omg/protocol";
+import { type ReactNode, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { navigate } from "../app.tsx";
+import { useChoiceValue } from "../choices.ts";
+import { keepPermissionChoice, readPermissionChoice } from "../preferences.ts";
+import { isHistoricalEvent, onEvents, onNewEvents } from "../engine.ts";
+import { type FileDiff } from "../diff-view.tsx";
+import { t, type Words, wordsIn } from "../i18n.ts";
+import { ArrowDown, DangerCircle, ExternalLink, MessageSquarePlus } from "../icons.ts";
+import { CopyCommand } from "./parts.tsx";
+import { openSignIn } from "./account.tsx";
+import { Alert, Button, Empty, IconButton, Loading } from "../ui/index.ts";
+import { scrollMotion } from "../ui/motion.ts";
+import type { CanvasFocus } from "./canvas.tsx";
+import { ChatHistory } from "./chat-history.tsx";
+import { lastModel, pickerModels, useAgentModels, validSpeed, type PickerModel } from "./model-picker.tsx";
+import { Event, Thread, Question, Questions } from "./chat-thread.tsx";
+import { useTextPick } from "./text-pick.tsx";
+import { type Picks, type Asks, Composer } from "./chat-composer.tsx";
+import type { OpenFile } from "./project.tsx";
+
+interface Agent {
+  name: string;
+  title: string;
+  /** Whether its program is on this computer; the engine looks each time it lists chats. */
+  installed: boolean;
+  /** The one new chats use when no model chosen lately is ready: the first installed and signed in, Pi last. */
+  default?: boolean;
+  install?: { command: string; url: string; signIn: string };
+  /** A message sent now goes into the turn running rather than stopping it. */
+  steers?: boolean;
+  /** It has a plan mode (`chat_send --plan`). */
+  plans?: boolean;
+  /** What it needs before its own models answer: signing in to its program, or a language model's key (Pi). */
+  needs?: "signIn" | "key";
+  /** Left out of the pickers (Settings › Agent, chat.hidden); a chat already on it keeps it. */
+  hidden?: boolean;
+}
+
+export type ChatState = ReturnType<typeof useChat>;
+
+/** `chat_instructions`' data: OhMyGame's instructions for the agent, the person's own, and what else it gets. */
+export interface ChatInstructions {
+  agent: string;
+  instructions?: string;
+  own?: string;
+  skills: string[];
+  mcp: string[];
+}
+
+/** A plugin with commands, or a Skill, that `@name` in a message tells the agent about (the engine's `chat_send`). */
+export interface Mention {
+  kind: "plugin" | "skill";
+  name: string;
+  title?: string;
+  description?: string;
+  icon?: string;
+  starred?: boolean;
+}
+
+/** Reads installed plugins with commands and enabled (or unstarred plugin) Skills, for the `@` menu in projects and New Game. */
+export async function fetchMentions(client: EngineClient): Promise<Mention[]> {
+  const [plugins, skills] = await Promise.all([client.run("plugin_list", {}), client.run("skill_list", {})]);
+  return [
+    ...(plugins.data as { plugins: { name: string; displayName?: Words; description?: Words; icon?: string; disabled?: boolean; starred?: boolean; entries: string[]; skills?: string[] }[] }).plugins
+      .filter((plugin) => !plugin.disabled && (plugin.entries.length > 0 || (plugin.skills?.length ?? 0) > 0))
+      .map((plugin): Mention => ({
+        kind: "plugin",
+        name: plugin.name,
+        ...(plugin.displayName ? { title: wordsIn(plugin.displayName) } : {}),
+        ...(plugin.description ? { description: wordsIn(plugin.description) } : {}),
+        ...(plugin.icon ? { icon: plugin.icon } : {}),
+        ...(plugin.starred ? { starred: true } : {}),
+      })),
+    ...(skills.data as { skills: { name: string; description: string; on: boolean; off?: string }[] }).skills
+      .filter((skill) => skill.on || skill.off === "unstarred")
+      .map((skill): Mention => ({ kind: "skill", name: skill.name, description: skill.description, ...(skill.on ? { starred: true } : {}) })),
+  ];
+}
+
+/** An element picked in the game preview, as the preview's bridge describes it; chat_send takes up to six. */
+export interface PickedElement {
+  tag: string;
+  text?: string;
+  selector: string;
+  box: { x: number; y: number; width: number; height: number };
+  page: string;
+}
+export const MAX_PICKS = 6;
+/** `<button> "Start"`: a picked element as the chat names it, the engine's words for it. */
+export const pickLabel = (pick: Pick<PickedElement, "tag" | "text">) => `<${pick.tag}>${pick.text?.trim() ? ` "${pick.text.trim()}"` : ""}`;
+
+/**
+ * The chat each project showed last and what it said then, so coming back to a project shows it at once while it is
+ * read again (#1810). Kept for the few projects visited last, only in this page.
+ */
+const lastShown = new Map<string, { chat: string; items: ChatItem[]; status: ChatStatus }>();
+const LAST_SHOWN = 8;
+
+/** One project's chats: the list, the one shown, what it says, and what can be done with it. */
+/** `fresh`: start on a new chat instead of the latest ("Try it" from the plugins page puts its words in its box). */
+export function useChat(client: EngineClient, root: string, { fresh = false, initialChat }: { fresh?: boolean; initialChat?: string } = {}) {
+  const [agents, setAgents] = useState<Agent[]>([]);
+  const [chats, setChats] = useState<ChatSummary[]>();
+  /** What this project showed last, shown until the chat is read again. */
+  const [shownBefore] = useState(() => (fresh || initialChat ? undefined : lastShown.get(root)));
+  /** The chat shown; undefined while writing the first message of a new one. */
+  const [current, setCurrent] = useState<string | undefined>(shownBefore?.chat);
+  const [newAgent, setNewAgent] = useState<string>();
+  /**
+   * The model and effort picked for the next message: a new chat's, or a change to the shown chat's. Undefined: as
+   * it is; effort "default": the agent's own.
+   */
+  /** A model chosen in the menu for the next message; `agent`: another agent's, which the chat moves to with it. */
+  const [picked, setPicked] = useState<{ chat?: string; agent?: string; model?: string; effort?: string; speed?: string }>();
+  const { models, load: loadLists } = useAgentModels(client);
+  const [commands, setCommands] = useState<Record<string, ChatCommand[] | "loading" | "failed">>({});
+  /** Each agent's subscription windows, asked when the model menu opens (the engine asks its program once a minute). */
+  const [limits, setLimits] = useState<Record<string, AgentLimit[]>>({});
+  const [items, setItems] = useState<ChatItem[]>([]);
+  /** Text picked in the chat, quoted into the box; a new `at` quotes again. */
+  const [quote, setQuote] = useState<{ text: string; at: number }>();
+  const [loadingChat, setLoadingChat] = useState(Boolean(shownBefore));
+  /** The chat read through; only a read one is kept for coming back. */
+  const read = useRef<string>(undefined);
+  /** Whether what was shown before still stands in: only until the first chat is read. */
+  const standIn = useRef(Boolean(shownBefore));
+  const [status, setStatus] = useState<ChatStatus>("off");
+  /** Messages waiting for the agent's turn to end. */
+  const [queued, setQueued] = useState<ChatQueued[]>([]);
+  /** Messages set to go later (`/later`). */
+  const [later, setLater] = useState<ChatLater[]>([]);
+  const [failed, setFailed] = useState<string>();
+  const [stopping, setStopping] = useState(false);
+  /** Plan mode, as OhMyGame's composer: on until turned off, for an agent that has one. */
+  const [planning, setPlanning] = useState(false);
+  const [defaultPermission, setDefaultPermission] = useState<ChatPermissionMode>("accept-edits");
+  const rememberedPermission = useChoiceValue(readPermissionChoice);
+  const fail = useCallback((cause: unknown) => setFailed(cause instanceof Error ? cause.message : String(cause)), []);
+  const currentRef = useRef(current);
+  currentRef.current = current;
+  const chatsRef = useRef(chats);
+  chatsRef.current = chats;
+
+  const loadList = useCallback(
+    () =>
+      client.run("chats", {}).then((result) => {
+        const data = result.data as { chats: ChatSummary[]; agents: Agent[]; defaultPermission?: ChatPermissionMode };
+        setAgents(data.agents);
+        setChats(data.chats);
+        if (data.defaultPermission) setDefaultPermission(data.defaultPermission);
+        return data;
+      }),
+    [client],
+  );
+
+  const startFresh = useRef(fresh);
+  const startChat = useRef(initialChat);
+  const userChose = useRef(false);
+  useEffect(() => {
+    loadList().then(
+      (data) => {
+        if (userChose.current) return;
+        setCurrent(
+          (chosen) =>
+            // The one shown last, unless it has gone since (deleted, archived, or from another page).
+            (chosen && (chosen !== shownBefore?.chat || data.chats.some((each) => each.id === chosen)) ? chosen : undefined) ??
+            (startFresh.current
+              ? undefined
+              : startChat.current && data.chats.some((each) => each.id === startChat.current)
+                ? startChat.current
+                : data.chats[0]?.id),
+        );
+      },
+      fail,
+    );
+  }, [loadList, fail, shownBefore]);
+
+  // Without an agent, the person is likely installing one in a terminal: look again when they come back.
+  const ready = useMemo(() => agents.filter((candidate) => candidate.installed), [agents]);
+  const checkAgain = useCallback(() => void loadList().catch(fail), [loadList, fail]);
+  // Coming back from installing one, signing in in a terminal or adding a key: asked again.
+  const needed = !ready.length || agents.some((candidate) => candidate.needs);
+  useEffect(() => {
+    if (!agents.length || !needed) return;
+    addEventListener("focus", checkAgain);
+    return () => removeEventListener("focus", checkAgain);
+  }, [agents.length, needed, checkAgain]);
+
+  // The chosen chat: what it holds now, then what changes.
+  const pendingJobs = useRef<Set<string>>(new Set());
+  const failedJobs = useRef<Set<string>>(new Set());
+  const reportJobFailure = useCallback(
+    (jobId: string) => {
+      void client
+        .job(jobId, 0)
+        .then((result) => {
+          if (!result.ok && "error" in result) fail(new EngineCallError(result.error));
+        })
+        .catch(() => {});
+    },
+    [client, fail],
+  );
+  const resyncChat = useCallback(
+    (chatId: string) => {
+      void client
+        .run("chat_show", { chat: chatId })
+        .then((result) => {
+          if (currentRef.current !== chatId) return;
+          const data = result.data as { chat: ChatSummary; items: ChatItem[]; later?: ChatLater[] };
+          setItems((seen) => merge(data.items, seen));
+          setStatus(data.chat.status);
+          setQueued(data.chat.queued ?? []);
+          setLater(data.later ?? []);
+        })
+        .catch(() => {});
+    },
+    [client],
+  );
+  useEffect(() => {
+    setItems([]);
+    setStatus("off");
+    setStopping(false);
+    setQueued([]);
+    setLater([]);
+    if (!current) {
+      setLoadingChat(false);
+      return;
+    }
+    let stopped = false;
+    read.current = undefined;
+    setLoadingChat(true);
+    if (standIn.current && current === shownBefore?.chat) setStatus(shownBefore.status);
+    void client
+      .run("chat_show", { chat: current })
+      .then((result) => {
+        if (stopped) return;
+        const data = result.data as { chat: ChatSummary; items: ChatItem[]; later?: ChatLater[] };
+        // Events seen before (or while) reading may repeat what it says; items replace by id, text by offset.
+        setItems((seen) => merge(data.items, seen));
+        setStatus(data.chat.status);
+        setQueued(data.chat.queued ?? []);
+        setLater(data.later ?? []);
+        read.current = current;
+        setLoadingChat(false);
+        standIn.current = false;
+      })
+      .catch((cause: unknown) => {
+        if (!stopped) setLoadingChat(false);
+        standIn.current = false;
+        // The one shown last went while away: the list picks another.
+        if (current === shownBefore?.chat && cause instanceof EngineCallError && cause.body.code === "not_found") return;
+        fail(cause);
+      });
+    return () => {
+      stopped = true;
+    };
+  }, [client, current, fail, shownBefore]);
+
+  // Kept for coming back: what the chat says once read (and as it goes on), not a half-read one.
+  useEffect(() => {
+    if (!current || loadingChat || read.current !== current) return;
+    lastShown.delete(root);
+    lastShown.set(root, { chat: current, items, status });
+    for (const oldest of lastShown.keys()) if (lastShown.size > LAST_SHOWN) lastShown.delete(oldest);
+  }, [root, current, items, status, loadingChat]);
+  // Until it is read again, what it said before, with what has come since.
+  const prefilled = standIn.current && loadingChat && current !== undefined && current === shownBefore?.chat;
+  const shownItems = useMemo(() => (prefilled ? merge(shownBefore!.items, items) : items), [prefilled, shownBefore, items]);
+
+  useEffect(() => {
+    if (status !== "working" && status !== "waiting") setStopping(false);
+  }, [status]);
+
+  useEffect(() => {
+    // `onEvents` replays `seen` synchronously first; only live events trigger `loadList()` RPCs.
+    let live = false;
+    let deltaQueue: ChatDeltaEvent[] = [];
+    let deltaFrame: number | null = null;
+    let resyncTimer: number | null = null;
+    const scheduleResync = (chatId: string) => {
+      if (resyncTimer !== null) return;
+      resyncTimer = window.setTimeout(() => {
+        resyncTimer = null;
+        if (currentRef.current === chatId) resyncChat(chatId);
+      }, 150);
+    };
+    const flushDeltas = () => {
+      if (deltaFrame !== null) {
+        cancelAnimationFrame(deltaFrame);
+        deltaFrame = null;
+      }
+      if (!deltaQueue.length) return;
+      const batch = deltaQueue;
+      deltaQueue = [];
+      setItems((list) => {
+        let next = list;
+        for (const delta of batch) {
+          if (delta.chat !== currentRef.current) continue;
+          const index = next.findIndex((item) => item.id === delta.item && item.kind === "agent");
+          if (index === -1) {
+            scheduleResync(delta.chat);
+            continue;
+          }
+          const item = next[index] as ChatItem & { kind: "agent" };
+          if (item.text.length < delta.offset) {
+            scheduleResync(delta.chat);
+            continue;
+          }
+          if (next === list) next = [...list];
+          next[index] = { ...item, text: item.text.slice(0, delta.offset) + delta.text };
+        }
+        return next;
+      });
+    };
+    const stop = onEvents((event) => {
+      if (event.type === "job.finished") {
+        const job = event.data as JobState;
+        if (job.status === "failed") {
+          if (pendingJobs.current.delete(job.id)) {
+            reportJobFailure(job.id);
+          } else {
+            failedJobs.current.add(job.id);
+            if (failedJobs.current.size > 32) failedJobs.current.delete(failedJobs.current.values().next().value!);
+          }
+        } else {
+          pendingJobs.current.delete(job.id);
+        }
+        return;
+      }
+      if (!event.type.startsWith("chat.")) return;
+      const data = event.data as ChatStatusEvent | ChatItemEvent | ChatDeltaEvent | ChatQueueEvent | ChatLaterEvent;
+      if (data.project !== root) return;
+      if (event.type === "chat.changed") {
+        const { summary } = data as ChatChangedEvent;
+        // Renamed or brought back: in the list as it is now; archived or deleted: out of it, and no longer shown.
+        // A plugin page's own chat isn't the project's.
+        if (summary?.panel) return;
+        if (summary && !summary.archivedAt) setChats((list) => (list?.some((chat) => chat.id === summary.id) ? list.map((chat) => (chat.id === summary.id ? { ...chat, title: summary.title, auto: summary.auto, permission: summary.permission } : chat)) : [summary, ...(list ?? [])].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))));
+        else {
+          setChats((list) => list?.filter((chat) => chat.id !== data.chat));
+          if (data.chat === currentRef.current) setCurrent(undefined);
+        }
+        return;
+      }
+      if (event.type === "chat.later") {
+        if (data.chat === currentRef.current) setLater((data as ChatLaterEvent).later);
+        return;
+      }
+      if (event.type === "chat.queue") {
+        if (data.chat === currentRef.current) setQueued((data as ChatQueueEvent).queued);
+        return;
+      }
+      if (event.type === "chat.status") {
+        flushDeltas();
+        const { status: next } = data as ChatStatusEvent;
+        setChats((list) => list?.map((chat) => (chat.id === data.chat ? { ...chat, status: next } : chat)));
+        if (data.chat === currentRef.current) setStatus(next);
+        // A turn that ended may have found the agent signed out: what it needs is asked again.
+        if (live && !isHistoricalEvent(event) && next === "idle") void loadList().catch(() => {});
+        return;
+      }
+      if (event.type === "chat.item") {
+        flushDeltas();
+        const { item } = data as ChatItemEvent;
+        // A chat started elsewhere (the CLI, another device) joins the list.
+        if (live && !isHistoricalEvent(event) && chatsRef.current && !chatsRef.current.some((chat) => chat.id === data.chat)) void loadList().catch(() => {});
+        setChats((list) => list?.map((chat) => (chat.id === data.chat ? { ...chat, updatedAt: item.at, title: chat.title || (item.kind === "user" ? item.text : "") } : chat)));
+        if (data.chat === currentRef.current) setItems((list) => upsert(list, item));
+        return;
+      }
+      if (event.type !== "chat.delta" || data.chat !== currentRef.current) return;
+      deltaQueue.push(data as ChatDeltaEvent);
+      if (deltaFrame === null) deltaFrame = requestAnimationFrame(flushDeltas);
+    });
+    live = true;
+    return () => {
+      stop();
+      if (deltaFrame !== null) cancelAnimationFrame(deltaFrame);
+      if (resyncTimer !== null) clearTimeout(resyncTimer);
+    };
+  }, [root, loadList, resyncChat, reportJobFailure]);
+
+  const chat = chats?.find((candidate) => candidate.id === current);
+  // A new chat starts on the model chosen last, of whichever agent is ready; else on the engine's default agent.
+  const usual = ready.find((candidate) => candidate.default)?.name ?? ready[0]?.name ?? agents[0]?.name;
+  const last = useMemo(
+    () => (current || newAgent ? undefined : lastModel(ready.filter((candidate) => !candidate.hidden && !candidate.needs).map(({ name }) => name), models)),
+    [current, newAgent, ready, models, picked],
+  );
+  const mine = picked && picked.chat === current ? picked : last && { agent: last.agent, model: last.id, effort: last.effort, speed: last.speed };
+  // Another agent's model chosen in a chat: the chat moves to it with the next message.
+  const moving = chat && mine?.agent && mine.agent !== chat.agent ? mine.agent : undefined;
+  const agent = moving ?? chat?.agent ?? newAgent ?? last?.agent ?? usual;
+  const agentTitle = agents.find((candidate) => candidate.name === agent)?.title ?? agent ?? "the agent";
+  const model = mine?.model ?? (moving ? undefined : chat?.model);
+  // Another model starts at its own effort and speed, as the engine does it.
+  const effort = mine?.effort !== undefined ? (mine.effort === "default" ? undefined : mine.effort) : mine?.model && mine.model !== chat?.model ? undefined : chat?.effort;
+  const speed = mine?.speed !== undefined ? (mine.speed === "default" ? undefined : mine.speed) : mine?.model && mine.model !== chat?.model ? undefined : chat?.speed;
+
+  // Listing starts the agent's program, so it waits until the menu is opened; the engine keeps the list a while. Every
+  // ready agent's models are offered, so choosing one chooses its agent; in a chat, its own agent's come first.
+  const listedAgents = useMemo(() => (chat ? [...agents.filter((candidate) => candidate.name === chat.agent), ...ready.filter((candidate) => candidate.name !== chat.agent && !candidate.hidden)] : ready.filter((candidate) => !candidate.hidden)), [chat, agents, ready]);
+  const loadModels = useCallback(() => {
+    if (!agent) return;
+    client.run("chat_limits", { agent }).then(
+      (result) => setLimits((known) => ({ ...known, [agent]: (result.data as { agents: { limits: AgentLimit[] }[] }).agents[0]?.limits ?? [] })),
+      () => {},
+    );
+    loadLists(listedAgents.map(({ name }) => name));
+  }, [client, agent, listedAgents, loadLists]);
+  // The button names the model: an agent whose models were never listed here has them asked now.
+  useEffect(() => {
+    if (agent && !models[agent]) loadLists([agent]);
+  }, [agent, models, loadLists]);
+  /** What the picker lists: undefined while none has answered yet. */
+  const picker = useMemo(() => {
+    const lists = listedAgents.map((each) => ({ each, list: models[each.name] }));
+    const loaded = lists.flatMap(({ each, list }) => (Array.isArray(list) ? pickerModels(each, list) : []));
+    const pending = lists.some(({ list }) => list === "loading" || list === undefined);
+    return { models: loaded.length || !pending ? loaded : undefined, failed: !loaded.length && lists.length > 0 && lists.every(({ list }) => list === "failed") };
+  }, [listedAgents, models]);
+  const ownModels = agent ? models[agent] : undefined;
+  const ownList = Array.isArray(ownModels) ? ownModels : [];
+  const shownModel = ownList.find((option) => option.id === model) ?? (model ? undefined : ownList.find((option) => option.default));
+  const shownSpeed = validSpeed(shownModel, speed);
+  // Until the list is asked for (the menu opens), the chat's model by its id, or its agent on its default, as the
+  // new-game dialog shows it: nothing is loading yet.
+  const pickerValue = picker.models?.find((option) => option.agent === agent && option.id === shownModel?.id) ?? (agent ? { agent, id: model ?? "", title: model ?? agentTitle, group: agent, groupName: agentTitle } : undefined);
+
+  // Preloaded in the background for the active ready agent (and re-fetched after Skills/plugin changes) so `/` opens immediately.
+  /** The installed plugins with commands, and the Skills on here, for the @ menu: read when it first opens. */
+  const [mentions, setMentions] = useState<Mention[] | "loading" | "failed">();
+  const mentionsSeq = useRef(0);
+  const commandsSeq = useRef(0);
+  useEffect(
+    () =>
+      onNewEvents((event) => {
+        const target = (event.data as { project?: string }).project;
+        const hitsProject =
+          event.type === "plugin.changed" ||
+          (event.type === "project.plugins" && target === root) ||
+          (event.type === "skills.changed" && (!target || target === root));
+        if (!hitsProject) return;
+        mentionsSeq.current += 1;
+        commandsSeq.current += 1;
+        setMentions(undefined);
+        setCommands({});
+      }),
+    [root],
+  );
+  const loadMentions = useCallback(() => {
+    if (mentions) return;
+    const seq = ++mentionsSeq.current;
+    setMentions("loading");
+    fetchMentions(client).then(
+      (list) => {
+        if (mentionsSeq.current === seq) setMentions(list);
+      },
+      () => {
+        if (mentionsSeq.current === seq) setMentions("failed");
+      },
+    );
+  }, [client, mentions]);
+  const loadCommands = useCallback(() => {
+    if (!agent || commands[agent]) return;
+    const target = agent;
+    const seq = commandsSeq.current;
+    setCommands((known) => ({ ...known, [target]: "loading" }));
+    client.run("chat_commands", { agent: target }).then(
+      (result) => {
+        if (commandsSeq.current === seq) setCommands((known) => ({ ...known, [target]: (result.data as { commands: ChatCommand[] }).commands }));
+      },
+      () => {
+        if (commandsSeq.current === seq) setCommands((known) => ({ ...known, [target]: "failed" }));
+      },
+    );
+  }, [client, agent, commands]);
+  const agentReady = Boolean(agent && ready.some((candidate) => candidate.name === agent));
+  useEffect(() => {
+    if (agentReady && !commands[agent!]) loadCommands();
+  }, [agentReady, agent, commands, loadCommands]);
+
+  /**
+   * `images`: data: URLs; the engine keeps them in the chat's folder. `focus`: the canvas board it is about;
+   * `elements`: what was picked in the game. `skill`: save what the chat worked out as a Skill.
+   */
+  /** The chat shown, or a new one made for the first message. */
+  const ensureChat = async (): Promise<string> => {
+    if (current) return current;
+    const started = (await client.run("chat_start", { ...(agent ? { agent } : {}), ...(model ? { model } : {}), ...(rememberedPermission ? { mode: rememberedPermission } : {}) })).data as ChatSummary;
+    setChats((list) => [started, ...(list ?? [])]);
+    setCurrent(started.id);
+    return started.id;
+  };
+  const [sentCount, setSentCount] = useState(0);
+  /** `files`: other files the page uploaded, where the engine keeps them and their own names. */
+  /** `extra`: the Skill is the selected pictures' style; a canvas document the message carries whole. */
+  const send = async (text: string, images: string[] = [], focus?: CanvasFocus, elements: PickedElement[] = [], skill = false, plan = false, files: { path: string; name: string }[] = [], extra: { style?: boolean; document?: string } = {}) => {
+    setFailed(undefined);
+    try {
+      const id = await ensureChat();
+      // A model changed in the menu goes with the message, with its agent when that is another; the chat keeps them.
+      const change = model && (moving || model !== chats?.find((candidate) => candidate.id === id)?.model) ? model : undefined;
+      const level = mine?.effort;
+      const tier = mine?.speed === "default" ? "default" : validSpeed(shownModel, mine?.speed);
+      // Its reply comes through the event stream; the job runs until the turn ends.
+      const response = await client.call("chat_send", { text, chat: id, ...(images.length ? { images } : {}), ...(files.length ? { files: files.map((file) => file.path), names: files.map((file) => file.name) } : {}), ...(moving ? { agent: moving } : {}), ...(change ? { model: change } : {}), ...(level ? { effort: level } : {}), ...(tier ? { speed: tier } : {}), ...(focus ? { board: focus.board, nodes: focus.nodes } : {}), ...(elements.length ? { elements } : {}), ...(skill ? { skill: true } : {}), ...(skill && extra.style ? { style: true } : {}), ...(extra.document ? { document: extra.document } : {}), ...(plan ? { plan: true } : {}) }, { wait: 0 });
+      if (!response.ok) {
+        if ("error" in response) throw new EngineCallError(response.error);
+        throw new Error("Could not send the message.");
+      }
+      if ("job" in response && response.job?.id) {
+        const jobId = response.job.id;
+        if (response.job.status === "failed" || failedJobs.current.delete(jobId)) reportJobFailure(jobId);
+        else pendingJobs.current.add(jobId);
+      }
+      if (change || level || tier || moving) setChats((list) => list?.map((candidate) => (candidate.id === id ? { ...candidate, ...(moving ? { agent: moving } : {}), ...(change ? { model: change } : {}), ...(effort ? { effort } : { effort: undefined }), ...(shownSpeed ? { speed: shownSpeed } : { speed: undefined }) } : candidate)));
+      setPicked(undefined);
+      setSentCount((count) => count + 1);
+    } catch (cause) {
+      fail(cause);
+      throw cause;
+    }
+  };
+  const plans = Boolean(agents.find((candidate) => candidate.name === agent)?.plans);
+  const permission: ChatPermissionMode = chat ? (chat.permission ?? (chat.auto ? "auto" : "accept-edits")) : (rememberedPermission ?? defaultPermission);
+  const setPermission = (mode: ChatPermissionMode) => {
+    setPlanning(false);
+    keepPermissionChoice(mode);
+    if (!current) return;
+    void client
+      .run("chat_mode", { chat: current, mode })
+      .then((result) => {
+        const updated = (result.data as { chat: ChatSummary }).chat;
+        setChats((list) => list?.map((each) => (each.id === updated.id ? { ...each, auto: updated.auto, permission: updated.permission } : each)));
+      })
+      .catch(fail);
+  };
+  const canCompact = Boolean(
+    agent === "claude" ||
+      agent === "codex" ||
+      agent === "pi" ||
+      (agent && Array.isArray(commands[agent]) && commands[agent].some((command) => command.name === "compact")),
+  );
+  return {
+    agents,
+    /** Plan mode is on, for an agent that has one; `plans`: the chat's agent has one. */
+    planning: planning && plans,
+    plans,
+    setPlanning,
+    canCompact,
+    /** Unified native permission mode for the open (or pending new) chat. */
+    permission,
+    setPermission,
+    ready,
+    checkAgain,
+    chats,
+    chat,
+    current,
+    open: (id: string | undefined) => {
+      userChose.current = true;
+      setCurrent(id);
+      setPlanning(false);
+    },
+    /** A new chat starts with the next message. */
+    startNew: () => {
+      userChose.current = true;
+      setCurrent(undefined);
+      setPlanning(false);
+      // Back to the model chosen last.
+      setNewAgent(undefined);
+      setPicked(undefined);
+    },
+    root,
+    agent,
+    agentTitle,
+    chooseAgent: (name: string) => {
+      setNewAgent(name);
+      setPicked(undefined);
+    },
+    model,
+    models: ownModels,
+    /** The models the picker lists, its choice, and whether none could be listed. */
+    picker: { ...picker, value: pickerValue },
+    loadModels,
+    /** The agent's subscription windows, once the model menu asked for them. */
+    limits: agent ? (limits[agent] ?? []) : [],
+    /** The `/` commands the agent runs here, once asked for. */
+    commands: agent ? commands[agent] : undefined,
+    loadCommands,
+    mentions,
+    loadMentions,
+    chooseModel: (id: string) => setPicked({ chat: current, model: id }),
+    /** A model from the picker, of this agent or (in a new chat) another, at the level and speed it was last used at. */
+    pick: (option: PickerModel, level?: string, chosenSpeed?: string) => {
+      if (!chat) setNewAgent(option.agent);
+      const other = chat && option.agent !== chat.agent ? { agent: option.agent } : {};
+      setPicked({
+        chat: current,
+        ...other,
+        model: option.id,
+        ...(level ? { effort: level === option.defaultEffort ? "default" : level } : {}),
+        ...(chosenSpeed ? { speed: chosenSpeed === option.defaultSpeed ? "default" : chosenSpeed } : {}),
+      });
+    },
+    /** How hard the model thinks: one of its `efforts`, or "default" for the agent's own. */
+    effort,
+    chooseEffort: (level: string) => setPicked({ chat: current, ...(mine?.agent ? { agent: mine.agent } : {}), ...(mine?.model ? { model: mine.model } : {}), ...(mine?.speed ? { speed: mine.speed } : {}), effort: level }),
+    /** Speed tier for the model: one of its `speeds`, "standard", or undefined for the agent's own. */
+    speed: shownSpeed,
+    chooseSpeed: (tier: string) => setPicked({ chat: current, ...(mine?.agent ? { agent: mine.agent } : {}), ...(mine?.model ? { model: mine.model } : {}), ...(mine?.effort ? { effort: mine.effort } : {}), speed: tier }),
+    items: shownItems,
+    loadingChat: loadingChat && !prefilled,
+    quote,
+    quoteText: (text: string) => setQuote({ text, at: Date.now() }),
+    status,
+    stopping,
+    failed,
+    sentCount,
+    send,
+    stop: () => {
+      if (stopping) return;
+      setStopping(true);
+      void client.run("chat_stop", { chat: current }).catch((cause: unknown) => {
+        setStopping(false);
+        fail(cause);
+      });
+    },
+    queued,
+    later,
+    /** Sets a message to go later (`omg chat later`): `when` is 30m, 2h, 1d, 02:30 or limit. Rejects when it can't. */
+    schedule: async (when: string, text?: string) => {
+      setFailed(undefined);
+      const id = await ensureChat();
+      await client.run("chat_later", { when, chat: id, ...(text ? { text } : {}) });
+    },
+    unschedule: (id: string) =>
+      client.run("chat_unschedule", { id, chat: current }).then(
+        () => true,
+        (cause: unknown) => {
+          fail(cause);
+          return false;
+        },
+      ),
+    unqueue: (id: string) =>
+      client.run("chat_unqueue", { id, chat: current }).then(
+        () => true,
+        (cause: unknown) => {
+          fail(cause);
+          return false;
+        },
+      ),
+    /** Stops the turn; the message goes next. */
+    sendNow: (id: string) => void client.run("chat_send_now", { id, chat: current }).catch(fail),
+    answer: (question: string, reply: ChatAnswer) =>
+      client.run("chat_answer", { question, answer: reply, chat: current }).then(
+        () => true,
+        (cause: unknown) => {
+          fail(cause);
+          return false;
+        },
+      ),
+    /** Answers the agent's questions with choices, or skips them (undefined); false when the engine refused. */
+    answerQuestions: (item: string, answers: ChatQuestionAnswers | undefined) =>
+      client.run("chat_answer", { question: item, chat: current, ...(answers ? { answers } : { skip: true }) }).then(
+        () => true,
+        (cause: unknown) => {
+          fail(cause);
+          return false;
+        },
+      ),
+    /** The person started answering: the recommended answers don't go in by themselves. */
+    holdQuestions: (item: string) => void client.run("chat_answer", { question: item, chat: current, hold: true }).catch(() => {}),
+    /** Undoes or redoes a turn's file changes; the item changes through the event stream. */
+    undo: (item: string, direction: "undo" | "redo", conflicts?: "keep" | "overwrite") =>
+      client.run(`chat_${direction}`, { item, chat: current, ...(conflicts ? { conflicts } : {}) }).then((result) => result.data as { changed: string[]; kept: string[] }),
+    /** What a turn did to one file, line by line (`omg chat diff`). */
+    diff: (item: string, file: string) => client.run("chat_diff", { item, file, chat: current }).then((result) => (result.data as { files: FileDiff[] }).files[0]!),
+    /**
+     * Goes back to the person's message `item` and sends it again, as `text` when given (`omg chat edit`). Rejects
+     * with what stopped it (a file edited since: `conflicts` chooses); the turn then comes through the event stream.
+     */
+    edit: async (item: string, text?: string, conflicts?: "keep" | "overwrite") => {
+      setFailed(undefined);
+      // Held a moment, so what stops it before the turn starts comes back here.
+      const response = await client.call("chat_edit", { item, chat: current, ...(text !== undefined ? { text } : {}), ...(conflicts ? { conflicts } : {}) }, { wait: 2000 });
+      if ("error" in response) throw new EngineCallError(response.error);
+    },
+    rename: (id: string, title: string) => client.run("chat_rename", { title, chat: id }).then(() => undefined),
+    archive: (id: string) => client.run("chat_archive", { chat: id }).then(() => undefined),
+    /** The archived chats (`omg chat list --archived`), to bring back or delete. */
+    archived: () => client.run("chats", { archived: true }).then((result) => (result.data as { chats: ChatSummary[] }).chats),
+    restore: (id: string) => client.run("chat_archive", { chat: id, restore: true }).then(() => undefined),
+    /** For good: asked first in the menu. */
+    remove: (id: string) => client.run("chat_delete", { chat: id }, { yes: true }).then(() => undefined),
+    /** What OhMyGame tells the chat's agent (`omg chat instructions`). */
+    instructions: (id: string) => client.run("chat_instructions", { chat: id }).then((result) => result.data as ChatInstructions),
+    /** A new chat with the conversation through the turn `item` is in; it is shown. */
+    branch: (item: string) =>
+      void client
+        .run("chat_branch", { item, chat: current })
+        .then((result) => {
+          const branched = (result.data as { chat: ChatSummary }).chat;
+          setChats((list) => [branched, ...(list ?? []).filter((each) => each.id !== branched.id)]);
+          setCurrent(branched.id);
+        })
+        .catch(fail),
+    fail,
+  };
+}
+
+/** The chat's tab title: what its first message asked. */
+export function chatTitle(state: ChatState): string {
+  return state.chat?.title || t("chat.newConversation");
+}
+
+/** The chat panel's toolbar, as OhMyGame's: the history and a new conversation. */
+export function ChatActions({ state }: { state: ChatState }) {
+  return (
+    <div className="chat-header-actions">
+      {/* As OhMyGame's: history is always there, empty while there is none. */}
+      {state.chats && <ChatHistory state={state} />}
+      <IconButton size="sm" label={t("chat.newConversation")} onClick={state.startNew} disabled={!state.current}>
+        <MessageSquarePlus size="sm" />
+      </IconButton>
+    </div>
+  );
+}
+
+/** The chat panel, as OhMyGame's agent pane: the timeline, then a question waiting for an answer, then the composer. */
+export function ChatPane({ state, input, onOpenFile }: { state: ChatState; input: ReactNode; onOpenFile?: OpenFile }) {
+  const { chats, agents, items, failed } = state;
+  const paneRef = useRef<HTMLElement>(null);
+  const body = useRef<HTMLDivElement>(null);
+  const inputRef = useRef<HTMLDivElement>(null);
+  const following = useRef(true);
+  const prevScrollTop = useRef(0);
+  // Scrolled up from the end: Back to latest shows above the question and composer at the bottom.
+  const [behind, setBehind] = useState(false);
+  const readyPane = Boolean(chats && (state.ready.length || chats.length));
+  const timeline = useRef<HTMLDivElement>(null);
+  const pick = useTextPick(timeline, t("chat.quote"), state.quoteText);
+  // Switching chats or sending a message from this composer follows the bottom again.
+  useLayoutEffect(() => {
+    following.current = true;
+    setBehind(false);
+    if (body.current) {
+      body.current.scrollTop = body.current.scrollHeight;
+      prevScrollTop.current = body.current.scrollTop;
+    }
+  }, [state.current, state.sentCount]);
+  // Follow the bottom only when thread content changes, never on unrelated composer keystrokes or timer ticks.
+  useLayoutEffect(() => {
+    if (following.current && body.current) {
+      body.current.scrollTop = body.current.scrollHeight;
+      prevScrollTop.current = body.current.scrollTop;
+    }
+  }, [items, failed]);
+  // Keep the full-height scroll area padded clear of the anchored bottom composer and its right scrollbar gutter,
+  // and stay pinned to the bottom when the composer or timeline resizes while following.
+  useLayoutEffect(() => {
+    const pane = paneRef.current;
+    const element = body.current;
+    const slot = inputRef.current;
+    const list = timeline.current;
+    if (!pane || !element || !slot) return;
+    const updateMetrics = () => {
+      const nextGutter = Math.max(8, element.offsetWidth - element.clientWidth);
+      pane.style.setProperty("--chat-input-height", `${slot.offsetHeight}px`);
+      pane.style.setProperty("--chat-scrollbar-gutter", `${nextGutter}px`);
+    };
+    const sync = () => {
+      updateMetrics();
+      if (following.current) {
+        element.scrollTop = element.scrollHeight;
+        prevScrollTop.current = element.scrollTop;
+      }
+    };
+    sync();
+    const sizes = new ResizeObserver(sync);
+    sizes.observe(slot);
+    sizes.observe(element);
+    if (list) sizes.observe(list);
+    return () => sizes.disconnect();
+  }, [readyPane]);
+
+  if (chats === undefined)
+    return failed ? (
+      <Empty fill tone="error" title={t("chat.loadFailed")} description={failed} />
+    ) : (
+      <section className="agent-pane" aria-label={t("panels.chat")}>
+        <div className="chat-empty-loading">
+          <Loading />
+        </div>
+      </section>
+    );
+  if (!state.ready.length && !chats.length) return <NoAgent agents={agents} onCheck={state.checkAgain} />;
+  const showLatest = behind && items.length > 0;
+  return (
+    <section ref={paneRef} className="agent-pane" aria-label={t("panels.chat")}>
+      <div
+        ref={body}
+        className="agent-body scroll-on-hover"
+        onScroll={(event) => {
+          const element = event.currentTarget;
+          const gap = element.scrollHeight - element.scrollTop - element.clientHeight;
+          const scrollingUp = element.scrollTop < prevScrollTop.current - 2;
+          prevScrollTop.current = element.scrollTop;
+          // Any deliberate upward scroll immediately disengages auto-follow so streaming tokens never snap the reader back.
+          if (scrollingUp && gap > 8) {
+            following.current = false;
+            setBehind(true);
+            return;
+          }
+          const atBottom = gap < 36;
+          following.current = atBottom;
+          setBehind(!atBottom);
+        }}
+      >
+        <div ref={timeline} className="timeline" aria-live="polite" onMouseUp={pick.onMouseUp}>
+          {pick.button}
+          {items.length ? (
+            <Thread state={state} onOpenFile={onOpenFile} />
+          ) : state.loadingChat ? (
+            <div className="chat-empty-loading">
+              <Loading />
+            </div>
+          ) : null}
+          {failed && <Event icon={DangerCircle} error wrap text={failed} />}
+        </div>
+      </div>
+      <div ref={inputRef} className="chat-input">
+        {input}
+      </div>
+      {showLatest ? (
+        <button
+          type="button"
+          className="chat-latest"
+          onClick={() => {
+            following.current = true;
+            setBehind(false);
+            body.current?.scrollTo({ top: body.current.scrollHeight, behavior: scrollMotion() });
+          }}
+        >
+          <ArrowDown size="sm" aria-hidden="true" />
+          {t("chat.latest")}
+        </button>
+      ) : null}
+    </section>
+  );
+}
+
+/** The question waiting for an answer and the composer, which the chat panel and the floating bar take turns to hold. */
+export function ChatInput({ state, autoFocus, focus, picks, asks }: { state: ChatState; autoFocus?: boolean; focus?: CanvasFocus; picks?: Picks; asks?: Asks }) {
+  const { items, status, agentTitle } = state;
+  const busy = status === "working" || status === "waiting";
+  const isWaiting = status === "waiting";
+  const open = isWaiting ? items.filter((item): item is ChatItem & { kind: "confirm" } => item.kind === "confirm" && !item.answer) : [];
+  const waiting = open[0];
+  const asking = isWaiting ? items.find((item): item is ChatItem & { kind: "questions" } => item.kind === "questions" && !item.answers && !item.skipped) : undefined;
+  // OhMyGame's models run without the agent's own sign-in.
+  const agent = state.agents.find((candidate) => candidate.name === state.agent);
+  const needs = agent?.needs === "key" || (agent?.needs === "signIn" && !state.model?.startsWith("ohmygame/")) ? agent.needs : undefined;
+  return (
+    <>
+      {waiting ? <Question item={waiting} agentTitle={agentTitle} more={open.length - 1} onAnswer={state.answer} /> : asking ? <Questions key={`${state.current ?? ""}:${asking.id}`} chatId={state.current ?? ""} item={asking} onAnswer={state.answerQuestions} onHold={state.holdQuestions} /> : null}
+      {agent && needs ? <AgentSetup agent={agent} needs={needs} onCheck={state.checkAgain} /> : null}
+      <Composer state={state} busy={busy} waiting={isWaiting} blocked={Boolean(needs)} autoFocus={Boolean(autoFocus && !items.length)} focus={focus} picks={picks} asks={asks} />
+    </>
+  );
+}
+
+/**
+ * Above the composer while the chat's agent can't answer yet: Pi without a language model (sign in or add a key), or
+ * Claude Code or Codex signed out (their own command, run in a terminal). What was typed stays until it can go.
+ */
+function AgentSetup({ agent, needs, onCheck }: { agent: Agent; needs: "signIn" | "key"; onCheck: () => void }) {
+  if (needs === "key")
+    return (
+      <div className="chat-agent-setup">
+        <Alert
+          title={t("projects.keyMissing")}
+          action={
+            <>
+              <Button size="sm" variant="primary" onClick={openSignIn}>
+                {t("sidebar.signIn")}
+              </Button>
+              <Button size="sm" onClick={() => navigate("/settings/providers")}>
+                {t("projects.keyMissingAdd")}
+              </Button>
+            </>
+          }
+        >
+          {t("projects.keyMissingHint")}
+        </Alert>
+      </div>
+    );
+  return (
+    <div className="chat-agent-setup">
+      <Alert
+        title={t("chat.signedOut", { agent: agent.title })}
+        action={
+          <Button size="sm" onClick={onCheck}>
+            {t("chat.checkAgain")}
+          </Button>
+        }
+      >
+        {agent.install ? <CopyCommand command={agent.install.signIn} /> : null}
+        {t("chat.signedOutHint")}
+      </Alert>
+    </div>
+  );
+}
+
+/** OhMyGame's approval card, above the composer while it waits. */
+/** Neither Claude Code nor Codex is on this computer: how to get one, from their own install commands. */
+function NoAgent({ agents, onCheck }: { agents: Agent[]; onCheck: () => void }) {
+  return (
+    <Empty
+      fill
+      title={t("chat.noAgent")}
+      description={t("chat.noAgentHint")}
+      action={
+        <div className="agent-install">
+          {agents.flatMap((agent) => (agent.install ? [<InstallRow key={agent.name} title={agent.title} install={agent.install} />] : []))}
+          <Button onClick={onCheck}>{t("chat.checkAgain")}</Button>
+        </div>
+      }
+    />
+  );
+}
+
+function InstallRow({ title, install }: { title: string; install: NonNullable<Agent["install"]> }) {
+  return (
+    <div className="agent-install-row">
+      <div className="agent-install-head">
+        <strong>{title}</strong>
+        <a href={install.url} target="_blank" rel="noreferrer">
+          {t("chat.installGuide")}
+          <ExternalLink size="sm" />
+        </a>
+      </div>
+      <CopyCommand command={install.command} />
+    </div>
+  );
+}
+
+function upsert(list: ChatItem[], item: ChatItem): ChatItem[] {
+  const index = list.findIndex((candidate) => candidate.id === item.id);
+  if (index < 0) return [...list, item].sort(byId);
+  const next = [...list];
+  // A reply still streaming keeps the text it has when its item is resent empty.
+  const before = list[index]!;
+  next[index] = item.kind === "agent" && before.kind === "agent" && before.text.length > item.text.length && before.text.startsWith(item.text) ? { ...item, text: before.text } : item;
+  return next;
+}
+
+/** What the chat said when read, with anything newer the events already brought. */
+function merge(read: ChatItem[], seen: ChatItem[]): ChatItem[] {
+  let list = read;
+  for (const item of seen) list = upsert(list, item);
+  return list;
+}
+
+const byId = (a: ChatItem, b: ChatItem) => Number(a.id) - Number(b.id);

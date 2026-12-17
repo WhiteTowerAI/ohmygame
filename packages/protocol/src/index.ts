@@ -1,0 +1,759 @@
+// The public contract between the engine and every frontend. Plain HTTP and
+// JSON so any language can speak it; the Rust CLI re-declares these shapes and
+// end-to-end tests keep both sides in step. Runs in browsers too: no Node imports.
+export const PROTOCOL_VERSION = 1;
+
+/** How much an entry can affect: drives confirmation, budgets and permissions. */
+export const RISKS = ["read", "write", "paid", "public", "secret"] as const;
+export type Risk = (typeof RISKS)[number];
+
+/** What a generation makes. */
+export const PROVIDES = ["image", "video", "3d", "audio"] as const;
+export type Provides = (typeof PROVIDES)[number];
+/** The kinds of file a tool works on. */
+export const TOOL_MEDIA = ["image", "video", "audio", "3d"] as const;
+/**
+ * A tool for files of these kinds: it takes one as `file` (a path in the project), needs nothing else, and answers
+ * what it made as `files`. The canvas and the picture viewer offer it on such files, named `title` (text, or
+ * language → text with "en").
+ */
+export interface Tool {
+  media: (typeof TOOL_MEDIA)[number][];
+  title: string | Record<string, string>;
+}
+
+/** `project` entries act on the project the caller's working folder is in. */
+export type Scope = "global" | "project";
+
+/** A JSON Schema object, as produced by typebox. */
+export type JsonSchema = Record<string, unknown>;
+
+/** One capability, as every frontend sees it. */
+export interface EntryDescriptor {
+  /** Unique snake_case name, e.g. `generate_image`. */
+  name: string;
+  /** CLI path in kebab-case words, e.g. `["gen", "image"]`. */
+  command: string[];
+  /** One line, shown in lists. */
+  summary: string;
+  /** Longer help, shown for this entry alone. */
+  description?: string;
+  risk: Risk;
+  scope: Scope;
+  /** Input properties that may be given by position, in order. */
+  positional?: string[];
+  /** An object schema; its properties become CLI flags. */
+  input: JsonSchema;
+  /** Not part of the stable contract yet; may change or go. */
+  experimental?: boolean;
+  /**
+   * What it makes, for `omg gen` and the canvas: a model reached through those and by name (`omg call`), not a
+   * command of its own.
+   */
+  provides?: Provides;
+  tool?: Tool;
+  /** What only a person does (signing in, pairing a phone): agents don't get it as an MCP tool unless `omg mcp --all`. */
+  agents?: false;
+  /**
+   * It has the person's agent answer or work (their subscription or credits): a plugin may call it only once the
+   * person let that plugin use their AI (`plugin_ai`).
+   */
+  ai?: true;
+  /** Previews what it would do before doing it; pass `yes: true` (CLI `--yes`) to confirm. */
+  preview?: true;
+}
+
+export interface Catalog {
+  protocolVersion: number;
+  engineVersion: string;
+  entries: EntryDescriptor[];
+}
+
+/** What an entry returns. `text` is enough for people and agents; `data` is for `--json`. */
+export interface CallResult {
+  text: string;
+  data?: unknown;
+  /** Files the call wrote, as absolute paths. */
+  files?: string[];
+  /** URLs a person can open. */
+  links?: string[];
+}
+
+export const ERROR_CODES = [
+  "invalid_input",
+  "not_found",
+  "unauthorized",
+  "auth_required",
+  "unavailable",
+  "conflict",
+  "cancelled",
+  "failed",
+] as const;
+export type ErrorCode = (typeof ERROR_CODES)[number];
+
+export interface InputIssue {
+  /** JSON pointer into the input, `/` for the whole object. */
+  path: string;
+  message: string;
+}
+
+export interface ErrorBody {
+  code: ErrorCode;
+  message: string;
+  /** A command that moves things forward, e.g. `omg account login`. */
+  next?: string;
+  /** Whether repeating the same call may succeed. */
+  retryable: boolean;
+  /** Every problem with the input, found in one pass. */
+  issues?: InputIssue[];
+  /** Correlates an immediate generation error with its job in the originating chat. */
+  jobId?: string;
+  /** Bounded diagnostics for a failed model request. Never includes headers or raw response bodies. */
+  provider?: { model: string; httpStatus: number; code?: string; type?: string; requestId?: string };
+}
+
+export type JobStatus = "running" | "succeeded" | "failed" | "cancelled";
+
+export interface JobState {
+  id: string;
+  entry: string;
+  status: JobStatus;
+  /** The folder it was called from, for project entries. */
+  cwd?: string;
+  /** What it is about, shortly: the first argument, e.g. a prompt. */
+  subject?: string;
+  startedAt: string;
+  finishedAt?: string;
+  progress?: { message?: string; fraction?: number };
+  result?: CallResult;
+  error?: ErrorBody;
+}
+
+/** What a public entry would do; call again with `yes=1` to do it. */
+export interface ConfirmBody {
+  text: string;
+  data?: unknown;
+}
+
+export type CallResponse =
+  | { ok: true; result: CallResult }
+  | { ok: true; job: JobState }
+  | { ok: false; confirm: ConfirmBody }
+  | { ok: false; error: ErrorBody };
+
+export const EVENT_TYPES = [
+  "engine.ready",
+  "job.started",
+  "job.progress",
+  "job.finished",
+  "catalog.changed",
+  "chat.status",
+  "chat.finished",
+  "chat.item",
+  "chat.delta",
+  "chat.queue",
+  "chat.later",
+  "chat.changed",
+  "canvas.changed",
+  "preview.changed",
+  "project.changed",
+  "browser.changed",
+  "project.renamed",
+  "project.plugins",
+  "skills.changed",
+  "plugin.changed",
+  "plugin.event",
+  "providers.changed",
+  "account.changed",
+  "update.changed",
+  "ui.changed",
+] as const;
+export type EventType = (typeof EVENT_TYPES)[number];
+
+/** A project's folder took a new name: `omg project rename`, or its first chat message named it. Absolute paths. */
+/** The engine found a newer omg, downloaded one, or has none to offer any more. */
+export interface UpdateChangedEvent {
+  available?: string;
+  downloaded?: string;
+}
+
+/** Choices made in the pages on this computer changed (`omg ui set`): the new values, null for removed ones. */
+export interface UiChangedEvent {
+  values: Record<string, string | null>;
+}
+
+export interface ProjectRenamedEvent {
+  from: string;
+  to: string;
+}
+
+/** `project.plugins`: a project's starred plugins or open plugin panels changed. */
+export interface ProjectPluginsEvent {
+  project: string;
+  plugins: string[];
+}
+
+/** `skills.changed`: installed or project-toggled Skills changed (`project` omitted for global changes). */
+export interface SkillsChangedEvent {
+  project?: string;
+}
+
+/** `job.finished`'s data: a job ended (succeeded, failed or cancelled), with the files it wrote when it succeeded. */
+export interface JobFinishedEvent {
+  id: string;
+  entry: string;
+  status: JobStatus;
+  /** The folder it was called from, for project entries. */
+  cwd?: string;
+  subject?: string;
+  /** Absolute paths. */
+  files?: string[];
+}
+
+/** `chat.finished`'s data: a chat's agent ended its turn and waits for the next message. */
+export interface ChatFinishedEvent {
+  chat: string;
+  project: string;
+}
+
+/** The events plugin pages may subscribe to (`{ omg: "subscribe", events }`). */
+export const PLUGIN_EVENTS = ["job.finished", "chat.finished", "process.changed"] as const;
+export type PluginEvent = (typeof PLUGIN_EVENTS)[number];
+
+/**
+ * `plugin.event`'s data: one of PLUGIN_EVENTS as plugin pages get it, worked out once by the engine. Project-scoped
+ * events carry `project` (absolute path, with files relative to it); plugin-private events such as `process.changed`
+ * also carry `plugin` so only that plugin's pages receive them.
+ */
+export interface PluginEventData {
+  event: PluginEvent;
+  /** The project's folder, absolute; omitted for global plugin process events. */
+  project?: string;
+  /** Restricts delivery to pages belonging to this plugin. */
+  plugin?: string;
+  /** Event payload: job.finished (entry, status, subject?, files), chat.finished (chat), process.changed (id, program, status, pid?, exitCode?, signal?). */
+  data: Record<string, unknown>;
+}
+
+export interface EngineEvent {
+  /** Increasing; resume a stream with `?since=<id>`. */
+  id: number;
+  type: EventType;
+  at: string;
+  data: unknown;
+}
+
+/** A chat with a coding agent (Claude Code, Codex) that the engine drives for a project. */
+export interface ChatSummary {
+  id: string;
+  /** The project folder. */
+  project: string;
+  /** Which agent, e.g. `claude`. */
+  agent: string;
+  /** The agent's model for this chat, by the agent's own id (`chat_models`); the agent's default when absent. */
+  model?: string;
+  /** How hard its model thinks, one of the model's `efforts`; the agent's own when absent. A new model starts at its own. */
+  effort?: string;
+  /** Speed tier for its model (one of its `speeds`, or `"standard"`); the agent's own when absent. A new model starts at its own. */
+  speed?: string;
+  title: string;
+  createdAt: string;
+  updatedAt: string;
+  status: ChatStatus;
+  /** Auto (`chat_auto`): the agent's questions and spending are answered yes without asking; publishing still asks. */
+  auto?: true;
+  /** The chat's permission mode (`chat_mode`); absent means `"accept-edits"` (or `"auto"` when `auto` is true). */
+  permission?: ChatPermissionMode;
+  /** Messages waiting for the agent's turn to end, first to go first; absent when none wait. */
+  queued?: ChatQueued[];
+  /** When it was archived: out of the list until brought back (`chat_archive --restore`, or a message sent to it). */
+  archivedAt?: string;
+  /** A plugin page's own chat (`<plugin>/<page>`), out of the project's list. */
+  panel?: string;
+}
+
+/** A message sent while the agent was busy: it goes when the turn ends, unless taken out first. */
+export interface ChatQueued {
+  /** `q1`, `q2`…: what `chat_unqueue` and `chat_send_now` take. */
+  id: string;
+  text: string;
+  /** Pictures going with it, relative to the project. */
+  images?: string[];
+  /** Other files going with it, relative to the project. */
+  files?: string[];
+  /** Folders going with it, not copied: relative to the project when inside it, else absolute. */
+  folders?: string[];
+  at: string;
+}
+
+/**
+ * One window of an agent's subscription limit, as the agent reports it (`chat_limits`): `id` is `<bucket>/<window>`
+ * (`claude/five_hour`, `codex/primary`), how much is used, how long the window is, and when it resets (Unix seconds).
+ */
+export interface AgentLimit {
+  id: string;
+  usedPercent: number;
+  windowMinutes?: number;
+  resetsAt?: number;
+}
+
+/** A selectable speed tier offered by a model (e.g. Codex `priority`/`ultrafast`, Claude Code `fast`). */
+export interface ChatModelSpeed {
+  id: string;
+  label: string;
+  description?: string;
+}
+
+/** A model an agent offers, as `chat_models` lists them. */
+export interface ChatModel {
+  /** The agent's own id for it, e.g. `sonnet` or `gpt-6.2-sol`. */
+  id: string;
+  title: string;
+  description?: string;
+  /** The one the agent uses when none is chosen. */
+  default?: boolean;
+  /** How hard it can think, in the agent's words from least to most (`low`, `high`, Pi's `off`…); absent when there is no choice. */
+  efforts?: string[];
+  /** The level it thinks at when none is chosen, when the agent says. */
+  defaultEffort?: string;
+  /** Optional speed tiers offered by this model; absent when there is no choice. */
+  speeds?: ChatModelSpeed[];
+  /** The speed tier it runs at when none is chosen, when the agent says. */
+  defaultSpeed?: string;
+}
+
+/**
+ * A `/` command a chat's agent runs when a message starts with it: its Skills, the person's own commands, and the
+ * few built-in ones that work outside its terminal. `name` is what follows the `/`.
+ */
+export interface ChatCommand {
+  name: string;
+  description?: string;
+  /** What to write after it, as the agent says, e.g. `[instructions]`. */
+  argument?: string;
+}
+
+/** `waiting`: a confirm item needs an answer. `off`: no agent process right now; the next message starts one. */
+export type ChatStatus = "off" | "idle" | "working" | "waiting";
+export type ChatAnswer = "yes" | "always" | "no";
+/** Unified permission modes mapped onto each agent's native permission / sandbox system. */
+export const CHAT_PERMISSION_MODES = ["ask", "accept-edits", "auto", "bypass"] as const;
+export type ChatPermissionMode = (typeof CHAT_PERMISSION_MODES)[number];
+
+/**
+ * A question an agent asks the person (Claude Code's `AskUserQuestion`, Codex's `requestUserInput`). `header`: a short
+ * label for it. `multiple`: several options may be picked. `other`: the person may write an answer of their own; a
+ * question without options takes only that.
+ */
+export interface ChatQuestion {
+  id: string;
+  question: string;
+  header?: string;
+  options: { label: string; description?: string }[];
+  multiple?: boolean;
+  other: boolean;
+}
+
+/** One step of an agent's to-do list. */
+export interface ChatTodo {
+  text: string;
+  status: "pending" | "running" | "done";
+}
+
+/** The person's answers to a questions item, by question id: the options' labels picked, or what they wrote. */
+export type ChatQuestionAnswers = Record<string, string[]>;
+
+/**
+ * What a tool call (or a question about one) does, for a page to say in its own language; `title` says it in English.
+ * `target`: the command line for command; the file for read, edit, write and list; the pattern for search; the query
+ * for web_search; the URL for web_fetch; the request for helper. mcp: `server` and its tool's `name` (one of the
+ * engine's entries when `server` is "ohmygame"). other: the tool's `name`.
+ */
+export interface ChatStep {
+  /** Only for a standalone CLI or MCP wait, so a viewer may fold it into the referenced steps. */
+  waitForJobs?: string[];
+  action: "command" | "read" | "edit" | "write" | "list" | "search" | "web_search" | "web_fetch" | "todo" | "helper" | "mcp" | "other";
+  target?: string;
+  server?: string;
+  name?: string;
+}
+
+/** One thing in a chat. Items keep their id when they change (a tool finishing, a confirm answered). */
+export type ChatItem = { id: string; at: string } & (
+  /**
+   * `images`: pictures sent with it, project-relative, in the chat's own folder (`GET /v1/files` serves them).
+   * `files`: other files sent with it (documents, ZIPs, sounds…), the same way but not served; the agent got their paths.
+   * `folders`: folders sent with it, not copied: project-relative when inside the project, else absolute.
+   * `canvas`: the canvas board the person had open, and how many of its nodes were selected; the agent was told which.
+   * `elements`: what the person picked in the game preview, as the chat names each (`<button> "Start"`); the agent was
+   * told where they are. `skill`: the person asked for what the chat worked out to be saved as a Skill. `plan`: sent
+   * in plan mode: the agent plans and changes nothing (`chat_send --plan`). `steered`: sent into the turn running
+   * (`chat_send_now`), which carries on.
+   */
+  | { kind: "user"; text: string; images?: string[]; files?: string[]; folders?: string[]; canvas?: { name: string; selected: number }; elements?: string[]; skill?: true; style?: true; document?: string; plan?: true; steered?: true }
+  | { kind: "agent"; text: string }
+  /**
+   * A step the agent took. `detail`: what it returned, shortened. `files`: the project's pictures, models, sounds and
+   * videos it named once done (what an entry made, a picture the agent read), project-relative, at most 8.
+   * `generation`: the matched job whose lifecycle determines this step's status, even after the shell returns.
+   */
+  | { kind: "tool"; title: string; detail?: string; status: "running" | "done" | "failed"; step?: ChatStep; files?: string[]; generation?: { jobId: string; entry: string; error?: Pick<ErrorBody, "code" | "provider"> } }
+  /** The agent, or an entry it called, needs a yes; answer with `chat_answer`. `always` offers "always allow". */
+  | { kind: "confirm"; title: string; detail?: string; always: boolean; answer?: ChatAnswer; step?: ChatStep }
+  /**
+   * The agent asks the person one or more questions with choices and waits; answer with `chat_answer` (`answers`, or
+   * `skip`). Once answered it has `answers`, or `skipped` when the person skipped them or the turn ended first.
+   * `answerAt`: when each question's recommended option is picked by itself (the chat.answerAfter setting); `auto`:
+   * it was.
+   */
+  | { kind: "questions"; questions: ChatQuestion[]; answers?: ChatQuestionAnswers; skipped?: true; answerAt?: string; auto?: true }
+  /** The plan the agent proposed in plan mode (Markdown), for the person to read and then have it carried out. */
+  | { kind: "plan"; text: string }
+  /** The agent's to-do list for the turn, as it last updated it (one item a turn). */
+  | { kind: "todos"; todos: ChatTodo[] }
+  /** A Skill a turn asked to save one wrote in the project's .agents/skills, after it; `updated`: it was there before. */
+  | { kind: "skill"; name: string; description: string; updated: boolean }
+  /**
+   * Said by the engine: stopped, the agent quit, an error. `about` says which, for a page to word and offer what fits:
+   * `stopped` (the person stopped the turn), `error`, `limit` (at a usage limit; `resets`: when it can go on),
+   * `signedOut` or `retrying` (the agent's request to its model failed and it tries again by itself; `text` is its
+   * words, changed in place for each try). Absent in chats from before it was said.
+   */
+  | { kind: "note"; text: string; about?: "stopped" | "error" | "limit" | "signedOut" | "retrying"; resets?: string }
+  /**
+   * The project files a turn changed, after it (at most 200 listed; `count` is all). `chat_undo` with this item's id
+   * puts them back and sets `undone`; `chat_redo` puts the turn's versions again. `kept`: files edited since that the
+   * last undo or redo left as they were.
+   */
+  /** `added`, `removed`: the turn's lines, over its text files; absent in chats from before they were counted. */
+  | {
+      kind: "changes";
+      checkpoint: string;
+      files: {
+        path: string;
+        change: "added" | "modified" | "removed" | "renamed";
+        /** Previous path when `change === "renamed"`. */
+        from?: string;
+        added?: number;
+        removed?: number;
+        binary?: true;
+        large?: true;
+        bytes?: { before?: number; after?: number };
+      }[];
+      count: number;
+      added?: number;
+      removed?: number;
+      undone?: boolean;
+      kept?: number;
+    }
+  /**
+   * What a turn spent, as its agent reported it, after the turn; a turn the agent reported nothing for has none.
+   * `agent`: which agent ran the turn (absent in older chats, which fall back to the chat's agent);
+   * `model`: the model the chat had picked, by the agent's id; absent for the agent's default and in older chats.
+   */
+  | { kind: "usage"; usage: ChatUsage; agent?: string; model?: string }
+  /**
+   * The chat went back to before user item `from` (`chat_edit`): the items from `from` up to this one are folded, kept
+   * to read but no longer the conversation, and their file changes were undone. `edited`: the message was changed;
+   * else it was sent again as it was.
+   */
+  | { kind: "rewound"; from: string; edited: boolean }
+  /**
+   * From here the chat's messages go to `agent` (a name in `omg chat agents`), not `from` (`chat_send --agent`). Each agent
+   * keeps its own session: one the chat had before carries on, told what happened since it left.
+   */
+  | { kind: "switched"; agent: string; from: string }
+);
+
+/**
+ * Tokens a turn used, as the agent counts them: `input` read fresh, `cacheRead` read from its prompt cache,
+ * `cacheWrite` written to it, `output` written (reasoning included). `costUsd`: the agent's own figure at API prices
+ * (Claude Code reports one; a subscription isn't charged it).
+ */
+export interface ChatUsage {
+  input: number;
+  output: number;
+  cacheRead: number;
+  cacheWrite: number;
+  costUsd?: number;
+  /** How full the model's context was at the turn's last request: its tokens, and the model's window. */
+  context?: { used: number; window: number };
+}
+
+/** `chat.status`'s data. */
+export interface ChatStatusEvent {
+  chat: string;
+  project: string;
+  status: ChatStatus;
+}
+/** `chat.item`'s data: an item added or changed. */
+export interface ChatItemEvent {
+  chat: string;
+  project: string;
+  item: ChatItem;
+}
+/** `chat.queue`'s data: the chat's queue as it is now. */
+/**
+ * A message set to go later (`chat_later`): `l…` ids. `missed`: it came due while the engine was stopped, and waits for
+ * the person to send or remove it. `afterLimit`: set for when the agent's usage limit resets.
+ */
+export interface ChatLater {
+  id: string;
+  text: string;
+  at: string;
+  missed?: boolean;
+  afterLimit?: boolean;
+}
+/** `chat.changed`'s data: a chat was renamed, archived or brought back (its summary as it is now), or deleted. */
+export interface ChatChangedEvent {
+  chat: string;
+  project: string;
+  summary?: ChatSummary;
+  deleted?: true;
+}
+/** `chat.later`'s data: the chat's scheduled messages as they are now. */
+export interface ChatLaterEvent {
+  chat: string;
+  project: string;
+  later: ChatLater[];
+}
+export interface ChatQueueEvent {
+  chat: string;
+  project: string;
+  queued: ChatQueued[];
+}
+/** `chat.delta`'s data: more text for an agent item still being written. */
+export interface ChatDeltaEvent {
+  chat: string;
+  project: string;
+  item: string;
+  /** Where `text` starts in the item's text: a client that already has more (it read the chat meanwhile) skips what it has. */
+  offset: number;
+  text: string;
+}
+
+/**
+ * A project's canvas as `canvas_board` reads it from OhMyGame's canvas files. Nodes and
+ * edges are as the board file has them; the node kinds and their data are OhMyGame's, so they stay loosely typed.
+ */
+export interface CanvasBoardData {
+  boards: { id: string; name: string }[];
+  /** The board asked for, or the first; absent when there is none. */
+  board?: { id: string; name: string; nodes: CanvasNode[]; edges: CanvasEdge[] };
+  /** The files the board's nodes made (their current versions), by asset id; `missing` when the file isn't in the project any more (the record stays, so an undo that puts it back shows it again). */
+  assets: Record<string, { path: string; name: string; missing?: true }>;
+  /** Each node's latest generation. */
+  runs: Record<string, { status: "running" | "succeeded" | "failed" | "cancelled"; error?: string; at: string; jobId?: string }>;
+  /** Each node's versions: what its successful runs made, oldest first. Showing another sets the node's `data.assetId`. */
+  versions: Record<string, { assetId: string; at: string }[]>;
+  /** The board's document nodes' files, by project-relative path: their Markdown (truncated when very long) or `missing` when the file is gone. */
+  documents: Record<string, { markdown?: string; truncated?: boolean; missing?: true }>;
+  /** The game's main design document's project-relative path (`design` in ohmygame.json), when set and present. */
+  mainDocument?: string;
+  /** The board's table nodes' tables, by table id (.ohmygame/canvas/tables/<id>.json); a file that can't be read is left out and said in `issues`. */
+  tables: Record<string, CanvasTable>;
+  /** The board's file nodes' files and folders, by project path: a file's bytes, how many things a folder holds, or missing. */
+  files: Record<string, { bytes?: number; items?: number; missing?: true }>;
+  /** Files that couldn't be read, said for a person. What could be read is still there. */
+  issues: string[];
+}
+export type CanvasCell = string | number | boolean | null;
+/** A table as the OhMyGame app keeps it: columns and rows with ids, each row's cells by column id. */
+export interface CanvasTable {
+  version: 1;
+  id: string;
+  title: string;
+  columns: { id: string; title: string; type: "text" | "number" | "boolean"; width?: number }[];
+  rows: { id: string; cells: Record<string, CanvasCell> }[];
+}
+export interface CanvasNode {
+  id: string;
+  /** image, video, audio, model-3d, animate-3d, text, document, table, file, group, plugin… */
+  type: string;
+  position: { x: number; y: number };
+  width?: number;
+  height?: number;
+  parentId?: string;
+  title?: string;
+  description?: string;
+  data: Record<string, unknown>;
+}
+/** `target` reads `source`. */
+export interface CanvasEdge {
+  id: string;
+  source: string;
+  target: string;
+  sourceHandle?: string;
+}
+/** `canvas.changed`'s data: a project's canvas files changed; read it again. `board` when one board's file did. */
+export interface CanvasChangedEvent {
+  project: string;
+  board?: string;
+}
+
+/** Written by a running engine; readable only by its user. */
+export interface Endpoint {
+  protocolVersion: number;
+  url: string;
+  token: string;
+  pid: number;
+  startedAt: string;
+}
+
+/** HTTP status for each response kind; the body is always the envelope. */
+export const HTTP_STATUS = {
+  result: 200,
+  job: 202,
+  confirm: 428,
+  invalid_input: 400,
+  unauthorized: 401,
+  auth_required: 401,
+  not_found: 404,
+  conflict: 409,
+  cancelled: 409,
+  failed: 500,
+  unavailable: 503,
+} as const;
+
+/** Header carrying the caller's working folder, percent-encoded UTF-8. */
+export const CWD_HEADER = "x-omg-cwd";
+/** Names the chat a coding agent runs in (its `OMG_CHAT`): paid and public calls wait for the person to answer there. */
+export const CHAT_HEADER = "x-omg-chat";
+/**
+ * Names the plugin page a call comes from (`<plugin>/<page>`): the engine holds it to what that plugin may call and
+ * asks the person, through a preview, before what it must; its chats are its own.
+ */
+export const PAGE_HEADER = "x-omg-page";
+/** Names the outside MCP client `omg mcp` serves (its `clientInfo.name`), percent-encoded: Settings › MCP Server lists them. */
+export const MCP_CLIENT_HEADER = "x-omg-mcp-client";
+/** Sent by a signed-in browser (cookie, no token) on every request; required on those that change things. */
+export const WEB_HEADER = "x-omg-web";
+/** On `GET /v1/events`: this run of the engine (event ids start again at 1 in the next), the oldest event id it still
+ * keeps, and the latest event id published when the stream opened (so a client can tell replay apart from live events). */
+export const EVENTS_BOOT_HEADER = "x-omg-boot";
+export const EVENTS_OLDEST_HEADER = "x-omg-oldest";
+export const EVENTS_LATEST_HEADER = "x-omg-latest";
+
+/** Files under the engine's home (`OMG_HOME`, or `~/.ohmygame`). */
+export const ENDPOINT_FILE = "run/endpoint.json";
+export const LOCK_FILE = "run/engine.lock";
+export const CATALOG_FILE = "catalog.json";
+
+/** `plugin.changed`: a plugin linked with `omg plugin dev` loaded again after its files changed; its pages show it anew. */
+export interface PluginChangedEvent {
+  name: string;
+  version: string;
+  /** What didn't load, as `omg plugin list` says. */
+  problems: string[];
+}
+
+/** `preview.changed`: files of a previewed game changed (the engine's own folders aside), a moment after the last. */
+export interface PreviewChangedEvent {
+  project: string;
+  /** Up to 20, relative to the project. */
+  files: string[];
+}
+
+/** `project.changed`: project files or media assets under `.ohmygame/media/` changed, a moment after the last write. */
+export interface ProjectChangedEvent {
+  project: string;
+  /** Up to 20, relative to the project. */
+  files: string[];
+  /** Set when more than 20 files changed in the batch and the rest were omitted. */
+  truncated?: true;
+}
+
+/** `browser.changed`: a project's browser tab opened, went somewhere or closed (`browser_state`). */
+export interface BrowserChangedEvent {
+  /** The project's folder. */
+  project: string;
+  open: boolean;
+  url?: string;
+  title?: string;
+  canGoBack?: boolean;
+  viewport?: { width: number; height: number };
+}
+
+/**
+ * A project's default icon library, as OhMyGame's: a project without a picture of its own shows one of these on one
+ * of `PROJECT_TONES` backgrounds, its choice (`"symbol"` in ohmygame.json, `omg project icon --symbol`) or one picked
+ * from its name. Keep the order: projects that haven't chosen keep theirs.
+ */
+export const PROJECT_SYMBOLS = [
+  "planet", "leaf", "ghost", "compass", "cat", "rocket", "cup", "gamepad",
+  "moon", "balloon", "book", "palette", "cloud-sun", "crown", "music", "box",
+  "camera", "star", "ufo", "sun", "lightbulb", "umbrella", "globe", "fire",
+] as const;
+export type ProjectSymbol = (typeof PROJECT_SYMBOLS)[number];
+/** How many backgrounds the library has. */
+export const PROJECT_TONES = 4;
+/** Default placeholder display title seeded into ohmygame.json on auto-named new projects. */
+export const UNTITLED_PROJECT = "Untitled Project";
+
+/** The symbol and tone a project shows: what it chose, else one picked from its name (FNV-1a, as OhMyGame's from its id). */
+export function projectSymbol(name: string, chosen?: { icon?: string; tone?: number }): { icon: ProjectSymbol; tone: number } {
+  let hash = 2166136261;
+  for (const character of name) hash = Math.imul(hash ^ character.charCodeAt(0), 16777619) >>> 0;
+  const icon = PROJECT_SYMBOLS.find((symbol) => symbol === chosen?.icon);
+  const tone = chosen?.tone;
+  return {
+    icon: icon ?? PROJECT_SYMBOLS[hash % PROJECT_SYMBOLS.length]!,
+    tone: Number.isInteger(tone) && tone! >= 0 && tone! < PROJECT_TONES ? tone! : (hash >>> 16) % PROJECT_TONES,
+  };
+}
+
+/** How big a canvas table can be. */
+export const TABLE_LIMITS = { rows: 1000, columns: 100, cell: 10_000 } as const;
+
+/**
+ * A CSV or a spreadsheet's TSV: rows of fields, with quoted commas, newlines and doubled quotes. Throws past a table's
+ * limits (a header row besides its rows) and on a quote left open. The engine imports tables with it, the page pastes
+ * cells.
+ */
+export function parseDelimited(text: string, delimiter: "," | "\t"): string[][] {
+  const { rows: most, columns, cell } = TABLE_LIMITS;
+  text = text.replace(/^﻿/, "");
+  const rows: string[][] = [];
+  let row: string[] = [];
+  let field = "";
+  let quoted = false;
+  let closed = false;
+  const finish = () => {
+    row.push(field);
+    field = "";
+    closed = false;
+    if (row.length > columns) throw new Error(`Tables have at most ${columns} columns`);
+  };
+  for (let at = 0; at < text.length; at++) {
+    const char = text[at]!;
+    if (quoted) {
+      if (char !== '"') field += char;
+      else if (text[at + 1] === '"') {
+        field += '"';
+        at++;
+      } else {
+        quoted = false;
+        closed = true;
+      }
+    } else if (char === delimiter) finish();
+    else if (char === "\n" || char === "\r") {
+      finish();
+      rows.push(row);
+      row = [];
+      if (char === "\r" && text[at + 1] === "\n") at++;
+      if (rows.length > most + 1) throw new Error(`Tables have at most ${most.toLocaleString("en-US")} rows`);
+    } else if (char === '"' && !field && !closed) quoted = true;
+    else {
+      if (closed) throw new Error("Unexpected text after a quoted cell");
+      field += char;
+    }
+    if (field.length > cell) throw new Error(`Cells have at most ${cell.toLocaleString("en-US")} characters`);
+  }
+  if (quoted) throw new Error("A quoted cell is missing its closing quote");
+  if (field || row.length || closed || !rows.length) {
+    finish();
+    rows.push(row);
+  }
+  if (rows.length > most + 1) throw new Error(`Tables have at most ${most.toLocaleString("en-US")} rows`);
+  return rows;
+}

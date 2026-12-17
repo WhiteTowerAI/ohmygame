@@ -4,14 +4,81 @@ User-visible changes are collected here when maintainers prepare a release.
 Older versions are documented in
 [GitHub Releases](https://github.com/WhiteTowerAI/ohmygame/releases).
 
+## [0.0.0-beta.6] - 2026-12-17
+
+### Changed
+
+- OhMyGame is rebuilt around one engine on your computer. The desktop app (macOS on Apple silicon and Intel, Windows), the browser, the `omg` command line, a phone on the same Wi-Fi and your own agents all reach the same projects, and Linux opens it in the browser with `omg open`. A new version shows in the app and installs with one restart.
+  ([#1427](https://github.com/WhiteTowerAI/ohmygame/pull/1427) by @dogxii, [#1710](https://github.com/WhiteTowerAI/ohmygame/pull/1710) by @dogxii)
+- A project is an ordinary folder: its canvas is in `.ohmygame/canvas`, design documents are Markdown files in `docs/`, and chats are in `.ohmygame/chats`.
+  ([#1427](https://github.com/WhiteTowerAI/ohmygame/pull/1427) by @dogxii, [#1711](https://github.com/WhiteTowerAI/ohmygame/pull/1711) by @dogxii)
+- Coming from beta.5: its last update, beta.5.15, installs this version and brings your projects, canvas, chats, shared games, keys, providers, MCP servers, Skills and settings over.
+  ([#1472](https://github.com/WhiteTowerAI/ohmygame/pull/1472) by @dogxii)
+- New projects go to Games in your home folder unless Settings › General names another folder; a folder set in beta.5 comes along.
+  ([#1837](https://github.com/WhiteTowerAI/ohmygame/pull/1837) by @dogxii, [#1844](https://github.com/WhiteTowerAI/ohmygame/pull/1844) by @dogxii)
+- People coming from beta.5 get a letter from the team once.
+  ([#1847](https://github.com/WhiteTowerAI/ohmygame/pull/1847) by @dogxii)
+
+### Added
+
+- Chats run on the built-in agent or on Claude Code, Codex, Antigravity, OpenCode and other agent CLIs, with permission modes and Fast speed tiers, and can switch agent mid-chat.
+  ([#1619](https://github.com/WhiteTowerAI/ohmygame/pull/1619) by @dogxii, [#1680](https://github.com/WhiteTowerAI/ohmygame/pull/1680) by @dogxii, [#1722](https://github.com/WhiteTowerAI/ohmygame/pull/1722) by @dogxii)
+- Plugins for Godot, Unity, Unreal Engine, Blender, Aseprite, Tiled and TapTap Maker from Discover; star them per project, and make your own in a plugin project.
+  ([#1574](https://github.com/WhiteTowerAI/ohmygame/pull/1574) by @dogxii, [#1611](https://github.com/WhiteTowerAI/ohmygame/pull/1611) by @dogxii, [#1661](https://github.com/WhiteTowerAI/ohmygame/pull/1661) by @dogxii)
+- Skills from Discover, GitHub, a folder or a ZIP, with updates, a switch per project and moving between every project and one.
+  ([#1577](https://github.com/WhiteTowerAI/ohmygame/pull/1577) by @dogxii)
+- A Browser panel the agent can use and you can watch.
+  ([#1550](https://github.com/WhiteTowerAI/ohmygame/pull/1550) by @dogxii)
+- Projects can be pinned and reordered, imported in batches from folders and ZIPs, and moved to the Trash when removed.
+  ([#1604](https://github.com/WhiteTowerAI/ohmygame/pull/1604) by @dogxii, [#1683](https://github.com/WhiteTowerAI/ohmygame/pull/1683) by @dogxii, [#1735](https://github.com/WhiteTowerAI/ohmygame/pull/1735) by @dogxii)
+- Publishing can update or rename a game already in the Community.
+  ([#1733](https://github.com/WhiteTowerAI/ohmygame/pull/1733) by @dogxii)
+- Monthly subscriptions, usage filters, and a choice of app icon.
+  ([#1609](https://github.com/WhiteTowerAI/ohmygame/pull/1609) by @dogxii, [#1728](https://github.com/WhiteTowerAI/ohmygame/pull/1728) by @dogxii, [#1636](https://github.com/WhiteTowerAI/ohmygame/pull/1636) by @dogxii)
+- MiniMax (China), Zhipu GLM Coding Plan and Z.ai GLM Coding Plan as built-in providers.
+  ([#1807](https://github.com/WhiteTowerAI/ohmygame/pull/1807) by @dogxii)
+
+### Fixed
+
+- Many fixes to chats, updates, saving project files, previews, playtests and recordings found in the beta.6 review.
+  ([#1708](https://github.com/WhiteTowerAI/ohmygame/pull/1708) by @dogxii, [#1713](https://github.com/WhiteTowerAI/ohmygame/pull/1713) by @dogxii, [#1715](https://github.com/WhiteTowerAI/ohmygame/pull/1715) by @dogxii)
+- A failed generation shows its error in the chat step that started it.
+  ([#1801](https://github.com/WhiteTowerAI/ohmygame/pull/1801) by @ShiYioo)
+- Files and folders dropped from Finder or Explorer arrive with their paths on macOS and Windows, and the desktop app takes over an idle engine left by another copy of the app.
+  ([#1802](https://github.com/WhiteTowerAI/ohmygame/pull/1802) by @dogxii, [#1797](https://github.com/WhiteTowerAI/ohmygame/pull/1797) by @dogxii)
+- Long names, broken images and fast clicks no longer break pages, menus and dialogs.
+  ([#1796](https://github.com/WhiteTowerAI/ohmygame/pull/1796) by @dogxii, [#1798](https://github.com/WhiteTowerAI/ohmygame/pull/1798) by @dogxii, [#1799](https://github.com/WhiteTowerAI/ohmygame/pull/1799) by @dogxii)
+- In the desktop app, chats no longer stay loading after the Browser panel was opened a few times: a closed panel frees its connection.
+  ([#1783](https://github.com/WhiteTowerAI/ohmygame/pull/1783) by @ShiYioo)
+- While Claude Code waits to try a request again, the chat says so instead of showing Thinking.
+  ([#1790](https://github.com/WhiteTowerAI/ohmygame/pull/1790) by @ShiYioo)
+- Refreshing or replacing a custom provider keeps its model list and hidden models right.
+  ([#1777](https://github.com/WhiteTowerAI/ohmygame/pull/1777) by @sangcodex, [#1778](https://github.com/WhiteTowerAI/ohmygame/pull/1778) by @sangcodex)
+- On Windows, Codex chats and Codex Image work when OhMyGame was started from a Codex terminal, and folders and Skills with non-ASCII names, files saved with a BOM, Show in Explorer, cancelled builds, menu shortcuts and the address phones pair with all work.
+  ([#1811](https://github.com/WhiteTowerAI/ohmygame/pull/1811) by @dogxii, [#1819](https://github.com/WhiteTowerAI/ohmygame/pull/1819) by @dogxii, [#1826](https://github.com/WhiteTowerAI/ohmygame/pull/1826) by @dogxii, [#1830](https://github.com/WhiteTowerAI/ohmygame/pull/1830) by @dogxii, [#1831](https://github.com/WhiteTowerAI/ohmygame/pull/1831) by @dogxii)
+- Switching back to a project shows its last chat at once, and lists no longer wait on slow program checks.
+  ([#1813](https://github.com/WhiteTowerAI/ohmygame/pull/1813) by @dogxii, [#1814](https://github.com/WhiteTowerAI/ohmygame/pull/1814) by @dogxii)
+- Messages sent quickly one after another are answered in the order they were sent.
+  ([#1829](https://github.com/WhiteTowerAI/ohmygame/pull/1829) by @dogxii)
+- A playtest says how long its waits may take in all, and a stopped run says where it stopped first.
+  ([#1812](https://github.com/WhiteTowerAI/ohmygame/pull/1812) by @dogxii)
+- On macOS, tools an agent starts no longer show a node icon in the Dock.
+  ([#1834](https://github.com/WhiteTowerAI/ohmygame/pull/1834) by @dogxii)
+- Chats brought over from beta.5 show commands, reads and edits with their own icons.
+  ([#1849](https://github.com/WhiteTowerAI/ohmygame/pull/1849) by @dogxii)
+- On Windows, ZIPs made with Explorer keep their Chinese, Japanese or Korean file names, ZIPs made with PowerShell import, and a file open in another program says so when it can't be saved, renamed or deleted.
+  ([#1848](https://github.com/WhiteTowerAI/ohmygame/pull/1848) by @dogxii, [#1850](https://github.com/WhiteTowerAI/ohmygame/pull/1850) by @dogxii)
+- The model picker shows OpenCode's provider beside the model name.
+  ([#1828](https://github.com/WhiteTowerAI/ohmygame/pull/1828) by @dogxii)
+- Home offers TapTap Maker again, and the Godot starter says it needs Godot 4.3 or later.
+  ([#1821](https://github.com/WhiteTowerAI/ohmygame/pull/1821) by @dogxii)
+
 ## [0.0.0-beta.5.14] - 2026-12-04
 
 ### Added
 
 - First-run setup is two steps: pick the language, theme and palette with a live preview, then connect the coding agents found on this computer or a model provider, including Ollama, LM Studio and custom providers.
   ([#1322](https://github.com/WhiteTowerAI/ohmygame/pull/1322) by @dogxii)
-- Home ends with Community's popular games, the week's most played first, with a way to Community beside them.
-  ([#1329](https://github.com/WhiteTowerAI/ohmygame/pull/1329) by @dogxii)
 - The agent reads the Canvas in brief and edits it in one step with `canvas_read` and `canvas_edit`: adding, updating, grouping, connecting and removing nodes. External agents get the same tools over OhMyGame's MCP server.
   ([#1353](https://github.com/WhiteTowerAI/ohmygame/pull/1353) by @dogxii, [#1355](https://github.com/WhiteTowerAI/ohmygame/pull/1355) by @dogxii, [#1358](https://github.com/WhiteTowerAI/ohmygame/pull/1358) by @dogxii)
 - Codex subagents and commands still running after a turn show as Codex tasks, with their output and approvals, and can be stopped.

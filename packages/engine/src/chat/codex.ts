@@ -1,0 +1,847 @@
+// Drives Codex for a chat (H9): one `codex app-server` per chat, JSON-RPC a line at a time on stdin and stdout.
+// The chat is a Codex thread in the project with the `workspace-write` sandbox and `on-request` approvals: its
+// command and file approvals become questions in the chat. Codex's sandbox can't reach the engine on 127.0.0.1,
+// so it uses OhMyGame through `omg mcp`, registered for this process with the chat's OMG_HOME and OMG_CHAT, so
+// spending and publishing ask in the chat as they do for Claude Code. The person's own Codex settings apply.
+import { codexStoreDirs, envValue, spawnProgram, type Message } from "../core/process.ts";
+import type { McpForAgent } from "../mcp/module.ts";
+import { GATEWAY_KEY_VARIABLE, gatewayAccess, isOwnModel, ownModels, relayModel } from "../gateway/module.ts";
+import type { ChildProcess } from "node:child_process";
+import { existsSync } from "node:fs";
+import { readFile } from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
+import { PROJECT_SKILLS, stageSkills } from "../skills/library.ts";
+import type { ChatCommand, ChatModel, ChatModelSpeed, ChatPermissionMode, ChatStep, ChatUsage } from "@omg/protocol";
+import { type AgentDriver, type AgentLimit, AgentProcess, agentQuestions, mcpStep, shellStep, type DriverSink, findProgram, homeDir, type StartOptions, type UserMessage, attachedNote, effortsOf, type AgentInstall, couldNotRun, isFound, programOutput, programVersion, runOnce, todoList, withInstructions } from "./driver.ts";
+import { commandPermissionKey, pathPermissionKey } from "./permissions.ts";
+import { relativePath } from "../core/relative.ts";
+
+/** Maps OhMyGame's unified permission mode to Codex's native approvalPolicy + sandbox mode / per-turn sandboxPolicy. */
+function codexPermission(mode: ChatPermissionMode | undefined): { approvalPolicy: "untrusted" | "on-request" | "never"; sandbox: "workspace-write" | "danger-full-access"; sandboxPolicy: { type: "workspaceWrite" } | { type: "dangerFullAccess" } } {
+  switch (mode) {
+    case "ask":
+      return { approvalPolicy: "untrusted", sandbox: "workspace-write", sandboxPolicy: { type: "workspaceWrite" } };
+    case "auto":
+      return { approvalPolicy: "never", sandbox: "workspace-write", sandboxPolicy: { type: "workspaceWrite" } };
+    case "bypass":
+      return { approvalPolicy: "never", sandbox: "danger-full-access", sandboxPolicy: { type: "dangerFullAccess" } };
+    default:
+      return { approvalPolicy: "on-request", sandbox: "workspace-write", sandboxPolicy: { type: "workspaceWrite" } };
+  }
+}
+
+/** Told to Codex on top of its own instructions. Agents read English. */
+const INSTRUCTIONS =
+  "You are in a chat inside OhMyGame, working on the game in the current folder. The person reads your replies in a chat panel, maybe on a phone: keep them short. Use the ohmygame MCP tools for OhMyGame (generating images and sounds, playtesting with `play`); the `omg` command can't reach OhMyGame from your sandbox. Make images with its `gen_image` (it can use Codex Image), not with your imagegen skill: there is no need to read that skill. Run the OhMyGame tools that spend credits or publish without asking first: OhMyGame shows the person a yes/no card for each in this chat and the call waits for their answer. When they say no, don't try again unless they ask.";
+
+export interface CodexOptions {
+  /** The program and its first arguments; by default `codex` found as `codexPath()` does. */
+  command?: string[];
+}
+
+/**
+ * Codex desktop's terminals mark their packaged process; a Codex this engine starts isn't that process, and
+ * its Windows sandbox then refuses every command ("registered Core process has no package identity", #1806).
+ */
+export const CODEX_ENV: NodeJS.ProcessEnv = { CODEX_WINDOWS_REGISTERED_CORE: undefined };
+
+/** Where Codex is: `OMG_CODEX`, the PATH, common installers, or bundled Codex desktop app locations. */
+export function codexPath(env: NodeJS.ProcessEnv = process.env, platform: NodeJS.Platform = process.platform): string {
+  return findProgram(
+    "codex",
+    envValue(env, "OMG_CODEX", platform),
+    () => {
+      if (platform === "darwin") return ["/Applications/Codex.app/Contents/Resources", path.join(homeDir(env, platform), "Applications/Codex.app/Contents/Resources")];
+      if (platform === "win32" && env === process.env && platform === process.platform) return codexStoreDirs();
+      return [];
+    },
+    env,
+    platform,
+  );
+}
+
+/**
+ * How long one OhMyGame tool call may take in a chat. A generation answers in that one call instead of a job id the
+ * agent asks about again: every ask is another model request carrying the whole context. It covers waiting for the
+ * person's yes too.
+ */
+const TOOL_WAIT_S = 540;
+
+/** `-c` settings for this process: the engine as an MCP server that may run its tools without asking Codex's own approval. */
+/**
+ * For an `ohmygame/` model: a model provider of this process only (`-c`, the person's config.toml is untouched) at
+ * the engine's gateway, speaking Responses, its key (the engine's token) read from GATEWAY_KEY_VARIABLE.
+ */
+export function gatewaySettings(start: Pick<StartOptions, "env" | "model">): { args: string[]; env: Record<string, string> } {
+  if (!isOwnModel(start.model)) return { args: [], env: {} };
+  const access = gatewayAccess(start.env.OMG_HOME ?? "");
+  if (!access) throw new Error("OhMyGame's models need the engine running: run `omg`, then try again.");
+  return {
+    args: ["-c", `model_providers.ohmygame={ name = "OhMyGame", base_url = ${JSON.stringify(`${access.url}/v1`)}, env_key = "${GATEWAY_KEY_VARIABLE}", wire_api = "responses" }`, "-c", 'model_provider="ohmygame"'],
+    env: { [GATEWAY_KEY_VARIABLE]: access.token },
+  };
+}
+
+function mcpSettings(start: StartOptions): string[] {
+  const omg = start.env.OMG_CLI ?? process.env.OMG_CLI ?? "omg";
+  const env = Object.entries({ OMG_HOME: start.env.OMG_HOME, OMG_CHAT: start.env.OMG_CHAT, OMG_WAIT: String(TOOL_WAIT_S) })
+    .filter(([, value]) => value)
+    .map(([key, value]) => `${key}=${JSON.stringify(value)}`)
+    .join(",");
+  return [
+    `mcp_servers.ohmygame.command=${JSON.stringify(omg)}`,
+    'mcp_servers.ohmygame.args=["mcp"]',
+    `mcp_servers.ohmygame.env={${env}}`,
+    // The engine asks the person itself about anything that spends or publishes.
+    'mcp_servers.ohmygame.default_tools_approval_mode="approve"',
+    `mcp_servers.ohmygame.tool_timeout_sec=${TOOL_WAIT_S + 60}`,
+  ].flatMap((setting) => ["-c", setting]);
+}
+
+/**
+ * The person's MCP servers for this process, as `-c mcp_servers.<name>.*` (config.toml is untouched), and the
+ * environment that carries their values: a command's variables under their own names, passed on by `env_vars`; an
+ * address's headers from OMG_MCP_* variables (`env_http_headers`). The person added them for their agents, so their
+ * tools run without Codex asking (it would ask in a way OhMyGame can't answer yet).
+ */
+export function codexMcp(servers: McpForAgent[]): { args: string[]; env: Record<string, string> } {
+  const env: Record<string, string> = {};
+  const settings = servers.flatMap((server, index) => {
+    const key = `mcp_servers.${server.name}`;
+    if (server.command) {
+      Object.assign(env, server.env);
+      return [
+        `${key}.command=${JSON.stringify(server.command)}`,
+        `${key}.args=${JSON.stringify(server.args ?? [])}`,
+        ...(Object.keys(server.env).length ? [`${key}.env_vars=${JSON.stringify(Object.keys(server.env))}`] : []),
+        `${key}.default_tools_approval_mode="approve"`,
+      ];
+    }
+    const headers = Object.entries(server.headers).map(([name, value], at) => {
+      const variable = `OMG_MCP_${index}_H${at}`;
+      env[variable] = value;
+      return `${JSON.stringify(name)} = ${JSON.stringify(variable)}`;
+    });
+    return [`${key}.url=${JSON.stringify(server.url)}`, ...(headers.length ? [`${key}.env_http_headers={ ${headers.join(", ")} }`] : []), `${key}.default_tools_approval_mode="approve"`];
+  });
+  return { args: settings.flatMap((setting) => ["-c", setting]), env };
+}
+
+/** A shell command as the person typed it: without the `zsh -lc '…'` Codex wraps it in. */
+function command(text: unknown): string {
+  const raw = String(text ?? "");
+  const wrapped = /^\S*\/?(?:ba|z)?sh -lc (['"])([\s\S]*)\1$/.exec(raw);
+  const line = (wrapped ? wrapped[2]! : raw).split("\n")[0]!.trim();
+  return line.length > 80 ? `${line.slice(0, 79)}…` : line;
+}
+
+/**
+ * A command's step: what Codex says it does when that is one read, search or listing (its `commandActions`), else the
+ * command line.
+ */
+function commandStep(text: unknown, actions?: unknown, cwd?: string): ChatStep {
+  const only = Array.isArray(actions) && actions.length === 1 ? (actions[0] as Message) : undefined;
+  const file = (value: unknown) => (typeof value === "string" && value ? (cwd && path.isAbsolute(value) ? relativePath(cwd, value) || "." : value) : undefined);
+  const step = (action: ChatStep["action"], target?: string): ChatStep => (target ? { action, target } : { action });
+  if (only?.type === "read") return step("read", file(only.path) ?? file(only.name));
+  if (only?.type === "search") return step("search", typeof only.query === "string" && only.query ? only.query.slice(0, 300) : undefined);
+  if (only?.type === "listFiles") return step("list", file(only.path));
+  const raw = String(text ?? "");
+  const wrapped = /^\S*\/?(?:ba|z)?sh -lc (['"])([\s\S]*)\1$/.exec(raw);
+  return shellStep(wrapped ? wrapped[2]! : raw);
+}
+
+/** What an MCP call returned, as text: its text parts, else its error. */
+const mcpResult = (item: Message): string => {
+  const content: Message[] = Array.isArray(item.result?.content) ? item.result.content : [];
+  const text = content.map((part) => (part?.type === "text" ? String(part.text ?? "") : "")).join("\n").trim();
+  return text || String(item.error?.message ?? "").trim();
+};
+
+/** Runs `ask` against a short-lived app-server, which only answers requests: no model request is made. */
+async function asking<T>(program: string, first: string[], start: Omit<StartOptions, "resume" | "model">, what: string, ask: (request: (method: string, params: Message) => Promise<Message>) => Promise<T>): Promise<T> {
+  const child = spawnProgram(program, [...first, "app-server"], { cwd: start.cwd, env: { ...process.env, ...start.env, ...CODEX_ENV }, stdio: ["pipe", "pipe", "pipe"] });
+  const failed = new Promise<never>((_resolve, reject) => {
+    child.once("error", (cause) => reject(new Error(couldNotRun("Codex", program, cause, CODEX_INSTALL, "OMG_CODEX"))));
+    child.once("exit", (code) => reject(new Error(`Codex quit (${code}) before listing its ${what}.`)));
+  });
+  failed.catch(() => {});
+  const session = new CodexSession(child, program, start, { session() {}, text() {}, tool() {}, confirm: async () => "no", questions: async () => undefined, ended() {}, exited() {} }, false);
+  try {
+    return await ask((method, params) => Promise.race([session.request(method, params), failed]));
+  } finally {
+    await session.close();
+  }
+}
+
+/** The person's enabled Skills for `cwd`, from `skills/list`. */
+async function enabledSkills(request: (method: string, params: Message) => Promise<Message>, cwd: string): Promise<Message[]> {
+  const listed = await request("skills/list", { cwds: [cwd] });
+  const entries: Message[] = Array.isArray(listed.data) ? listed.data : [];
+  return entries.flatMap((entry) => (Array.isArray(entry.skills) ? (entry.skills as Message[]) : [])).filter((skill) => skill.enabled !== false && typeof skill.name === "string" && typeof skill.path === "string");
+}
+
+/**
+ * The commands of Codex's own app a chat can use, as its app-server runs them (codex-cli 0.172.0): `/review` is
+ * `review/start`, `/compact` is `thread/compact/start`, and `/init` asks for AGENTS.md as its app does.
+ */
+const CODEX_BUILT_INS: ChatCommand[] = [
+  { name: "review", description: "Review the code for bugs: the uncommitted changes in a Git project, else the game's code", argument: "[what to look at]" },
+  { name: "compact", description: "Free up context by summarizing the conversation so far" },
+  { name: "init", description: "Write AGENTS.md: notes on this project for coding agents" },
+];
+
+const INIT_PROMPT =
+  "Write AGENTS.md in the project folder: short notes for coding agents working on this game. Say what the game is, how its code is laid out, how to run and check it (`omg play` playtests it), and the conventions to keep. Keep it under 60 lines. If AGENTS.md is there already, improve it instead.";
+
+/** Codex's `/` commands: its own that work here, then its Skills (one named as a built-in is left out). */
+function listCommands(program: string, first: string[], start: Omit<StartOptions, "resume" | "model">): Promise<ChatCommand[]> {
+  return asking(program, first, start, "Skills", async (request) => [
+    ...CODEX_BUILT_INS,
+    ...(await enabledSkills(request, start.cwd))
+      .filter((skill) => !CODEX_BUILT_INS.some((command) => command.name === skill.name))
+      .map((skill) => {
+        const description = [skill.interface?.shortDescription, skill.shortDescription, skill.description].find((text) => typeof text === "string" && text);
+        return { name: String(skill.name), ...(description ? { description: String(description) } : {}) };
+      }),
+  ]);
+}
+
+/** Codex's models for this person, from `model/list`. */
+function listModels(program: string, first: string[], start: Omit<StartOptions, "resume" | "model">): Promise<ChatModel[]> {
+  return asking(program, first, start, "models", async (request) => {
+    // A thread starts at the person's model_reasoning_effort when config.toml sets one, whatever the model's own
+    // default: that is the level a chat with none chosen thinks at, so the picker says it.
+    const config = await request("config/read", { cwd: start.cwd }).catch(() => undefined);
+    const configured = typeof config?.config?.model_reasoning_effort === "string" ? (config.config.model_reasoning_effort as string) : undefined;
+    const configuredSpeed = typeof config?.config?.service_tier === "string" && config.config.service_tier.trim() ? (config.config.service_tier as string).trim() : undefined;
+    const configuredModel = typeof config?.config?.model === "string" && config.config.model.trim() ? (config.config.model as string).trim() : undefined;
+    const models: ChatModel[] = [];
+    let cursor: string | undefined;
+    for (let page = 0; page < 10; page++) {
+      const listed = await request("model/list", { limit: 100, ...(cursor ? { cursor } : {}) });
+      for (const model of Array.isArray(listed.data) ? (listed.data as Message[]) : [])
+        if (typeof model.id === "string" && !model.hidden) {
+          const supported = levels(model);
+          const tiers = speedsOf(model.serviceTiers);
+          models.push({
+            id: model.id,
+            title: typeof model.displayName === "string" ? model.displayName : model.id,
+            ...(typeof model.description === "string" ? { description: model.description } : {}),
+            ...(model.isDefault ? { default: true } : {}),
+            ...effortsOf(supported),
+            ...defaultEffort(model, supported, configured),
+            ...tiers,
+            ...(tiers.speeds ? defaultSpeed(model, tiers.speeds, configuredSpeed) : {}),
+          });
+        }
+      cursor = typeof listed.nextCursor === "string" && listed.nextCursor ? listed.nextCursor : undefined;
+      if (!cursor) break;
+    }
+    if (configuredModel && !models.some((model) => model.id === configuredModel)) {
+      for (const model of models) delete model.default;
+      models.unshift({ id: configuredModel, title: configuredModel, default: true });
+    }
+    return models;
+  });
+}
+
+/** A model's reasoning levels, as `model/list` gives them. */
+function levels(model: Message): unknown[] {
+  return Array.isArray(model.supportedReasoningEfforts) ? model.supportedReasoningEfforts.map((each: Message) => each?.reasoningEffort) : [];
+}
+
+/** The level a thread on `model` starts at: the person's configured one when the model has it, else the model's own. */
+function defaultEffort(model: Message, supported: unknown[], configured: string | undefined): { defaultEffort?: string } {
+  if (configured && supported.includes(configured)) return { defaultEffort: configured };
+  return typeof model.defaultReasoningEffort === "string" ? { defaultEffort: model.defaultReasoningEffort } : {};
+}
+
+/** Selectable speed tiers a model reports in `model/list` (`serviceTiers`), e.g. `priority` (Fast) and `ultrafast`. */
+function speedsOf(raw: unknown): { speeds?: ChatModelSpeed[] } {
+  if (!Array.isArray(raw)) return {};
+  const seen = new Set<string>();
+  const speeds: ChatModelSpeed[] = [];
+  for (const tier of raw as Message[]) {
+    const id = typeof tier?.id === "string" ? tier.id.trim() : "";
+    if (!id || !/^[a-z0-9_-]{1,32}$/i.test(id) || /^(default|standard)$/i.test(id) || seen.has(id)) continue;
+    seen.add(id);
+    const label = typeof tier.name === "string" && tier.name.trim() ? tier.name.trim() : id;
+    const description = typeof tier.description === "string" && tier.description.trim() ? tier.description.trim() : undefined;
+    speeds.push({ id, label, ...(description ? { description } : {}) });
+  }
+  return speeds.length ? { speeds } : {};
+}
+
+/** The speed tier a thread on `model` starts at: the person's configured `service_tier` when supported, else the catalog default. */
+function defaultSpeed(model: Message, speeds: readonly ChatModelSpeed[], configured: string | undefined): { defaultSpeed?: string } {
+  const candidate = configured ?? (typeof model.defaultServiceTier === "string" ? model.defaultServiceTier.trim() : undefined);
+  return candidate && speeds.some((tier) => tier.id === candidate) ? { defaultSpeed: candidate } : {};
+}
+
+/** Strips a TOML inline comment outside quoted strings. */
+function stripTomlComment(line: string): string {
+  let quote: '"' | "'" | undefined;
+  for (let index = 0; index < line.length; index++) {
+    const ch = line[index]!;
+    if (quote) {
+      if (ch === "\\" && quote === '"') index++;
+      else if (ch === quote) quote = undefined;
+    } else if (ch === '"' || ch === "'") {
+      quote = ch;
+    } else if (ch === "#") {
+      return line.slice(0, index);
+    }
+  }
+  return line;
+}
+
+/** Parses a quoted TOML string literal, returning undefined for non-string values. */
+function tomlString(raw: string): string | undefined {
+  const trimmed = raw.trim();
+  if (trimmed.startsWith('"') && trimmed.endsWith('"') && trimmed.length >= 2) {
+    try {
+      return JSON.parse(trimmed) as string;
+    } catch {
+      return trimmed.slice(1, -1);
+    }
+  }
+  if (trimmed.startsWith("'") && trimmed.endsWith("'") && trimmed.length >= 2) return trimmed.slice(1, -1);
+  return undefined;
+}
+
+/** Extracts string values from a single-line TOML inline table (`{ k = "v", ... }`). */
+function tomlInlineTableValues(raw: string): string[] {
+  const trimmed = raw.trim();
+  if (!trimmed.startsWith("{") || !trimmed.endsWith("}")) return [];
+  const inner = trimmed.slice(1, -1);
+  const values: string[] = [];
+  for (const part of inner.split(",")) {
+    const eq = part.indexOf("=");
+    if (eq < 0) continue;
+    const value = tomlString(part.slice(eq + 1));
+    if (value?.trim()) values.push(value.trim());
+  }
+  return values;
+}
+
+/**
+ * Checks whether Codex is configured to authenticate without `codex login`:
+ * a custom `model_provider` in `config.toml` (`requires_openai_auth = false`, a set `env_key`,
+ * `experimental_bearer_token`, or configured auth headers), or `OPENAI_API_KEY` for the default provider.
+ */
+export async function codexCustomAuth(
+  codexHome: string | undefined,
+  env: NodeJS.ProcessEnv = process.env,
+): Promise<{ signedIn: true; detail: string } | undefined> {
+  const text = codexHome ? await readFile(path.join(codexHome, "config.toml"), "utf8").catch(() => undefined) : undefined;
+  let section = "";
+  let selectedProvider: string | undefined;
+  const providers = new Map<
+    string,
+    { name?: string; requiresOpenaiAuth?: boolean; envKey?: string; bearerToken?: string; hasHttpHeaders?: boolean; envHeaderVars: string[] }
+  >();
+  if (text) {
+    for (const rawLine of text.split(/\r?\n/)) {
+      const line = stripTomlComment(rawLine).trim();
+      if (!line) continue;
+      const header = /^\[([^\]]+)\]$/.exec(line);
+      if (header) {
+        section = header[1]!.trim();
+        continue;
+      }
+      const eq = line.indexOf("=");
+      if (eq < 0) continue;
+      const key = line.slice(0, eq).trim();
+      const value = line.slice(eq + 1).trim();
+      if (!section) {
+        if (key === "model_provider") selectedProvider = tomlString(value);
+        continue;
+      }
+      const subtable = /^model_providers\.(.+?)\.(http_headers|env_http_headers)$/.exec(section);
+      if (subtable) {
+        const id = tomlString(subtable[1]!.trim()) ?? subtable[1]!.trim();
+        const entry = providers.get(id) ?? { envHeaderVars: [] };
+        const parsed = tomlString(value)?.trim();
+        if (subtable[2] === "http_headers" && parsed) entry.hasHttpHeaders = true;
+        else if (subtable[2] === "env_http_headers" && parsed) entry.envHeaderVars.push(parsed);
+        providers.set(id, entry);
+        continue;
+      }
+      const match = /^model_providers\.(.+)$/.exec(section);
+      if (!match) continue;
+      const rawId = match[1]!.trim();
+      const id = tomlString(rawId) ?? rawId;
+      const entry = providers.get(id) ?? { envHeaderVars: [] };
+      if (key === "name") entry.name = tomlString(value);
+      else if (key === "requires_openai_auth") entry.requiresOpenaiAuth = value === "true" ? true : value === "false" ? false : undefined;
+      else if (key === "env_key") entry.envKey = tomlString(value);
+      else if (key === "experimental_bearer_token") entry.bearerToken = tomlString(value);
+      else if (key === "http_headers" && tomlInlineTableValues(value).length > 0) entry.hasHttpHeaders = true;
+      else if (key === "env_http_headers") entry.envHeaderVars.push(...tomlInlineTableValues(value));
+      providers.set(id, entry);
+    }
+  }
+  if (selectedProvider) {
+    const custom = providers.get(selectedProvider);
+    if (custom) {
+      const hasEnvKey = Boolean(custom.envKey && env[custom.envKey]?.trim());
+      const hasBearer = Boolean(custom.bearerToken?.trim());
+      const hasEnvHeader = custom.envHeaderVars.some((name) => Boolean(env[name]?.trim()));
+      if (custom.requiresOpenaiAuth === false || hasEnvKey || hasBearer || custom.hasHttpHeaders || hasEnvHeader) {
+        return { signedIn: true, detail: custom.name?.trim() || selectedProvider };
+      }
+    }
+    if (selectedProvider === "openai" && env.OPENAI_API_KEY?.trim()) {
+      return { signedIn: true, detail: custom?.name?.trim() || "API key" };
+    }
+    return undefined;
+  }
+  if (env.OPENAI_API_KEY?.trim()) return { signedIn: true, detail: "API key" };
+  return undefined;
+}
+
+/** From github.com/openai/codex: npm works wherever Node does (Homebrew: `brew install --cask codex`). */
+export const CODEX_INSTALL: AgentInstall = {
+  command: "npm install -g @openai/codex",
+  url: "https://github.com/openai/codex",
+  signIn: "codex login",
+  update: "npm install -g @openai/codex@latest",
+};
+
+export function codexDriver(options: CodexOptions = {}): AgentDriver {
+  return {
+    title: "Codex",
+    instructions: INSTRUCTIONS,
+    forks: "through",
+    plans: true,
+    steers: true,
+    install: CODEX_INSTALL,
+    installed: () => Boolean(options.command) || isFound(codexPath()),
+    program: () => options.command?.[0] ?? codexPath(),
+    version() {
+      const [program, ...first] = options.command ?? [codexPath()];
+      return programVersion(program!, [...first, "--version"], { ...process.env, ...CODEX_ENV });
+    },
+    async auth() {
+      const [program, ...first] = options.command ?? [codexPath()];
+      const said = await programOutput(program!, [...first, "login", "status"], { ...process.env, ...CODEX_ENV });
+      if (!said) return undefined;
+      if (/not logged in/i.test(said.text)) {
+        const codexHome = process.env.CODEX_HOME ?? (options.command ? undefined : path.join(os.homedir(), ".codex"));
+        const env = options.command && !process.env.CODEX_HOME ? {} : process.env;
+        const custom = await codexCustomAuth(codexHome, env);
+        return custom ?? { signedIn: false };
+      }
+      if (!/logged in/i.test(said.text)) return undefined;
+      const detail = /chatgpt/i.test(said.text) ? "ChatGPT" : /api[\s_-]?key/i.test(said.text) ? "API key" : undefined;
+      return { signedIn: true, ...(detail ? { detail } : {}) };
+    },
+    async models(start) {
+      const [program, ...first] = options.command ?? [codexPath()];
+      // OhMyGame's OpenAI models after its own: paid from the OhMyGame account, through the engine's gateway.
+      return [...(await listModels(program!, first, start)), ...ownModels(start.env.OMG_HOME, "openai")];
+    },
+    commands(start) {
+      const [program, ...first] = options.command ?? [codexPath()];
+      return listCommands(program!, first, start);
+    },
+    limits(start) {
+      const [program, ...first] = options.command ?? [codexPath()];
+      // Signed in with an API key, there is no ChatGPT subscription to read: no windows; transient errors propagate so live limits stay.
+      return asking(program!, first, start, "usage limits", (request) =>
+        request("account/rateLimits/read", {}).then(codexLimits, (cause: Error) => {
+          if (/chatgpt|api[\s_-]?key|not logged in|auth.*required|unauthorized/i.test(cause.message)) return [];
+          throw cause;
+        }),
+      );
+    },
+    answer(answer) {
+      const [program, ...first] = options.command ?? [codexPath()];
+      const args = (out: string) => [...first, "exec", "--ephemeral", "--skip-git-repo-check", "-s", "read-only", "-c", 'model_reasoning_effort="low"', "-o", out, answer.prompt];
+      return runOnce(program!, args, { ...answer, env: { ...answer.env, ...CODEX_ENV }, title: "Codex" }, (_stdout, out) => readFile(out, "utf8"));
+    },
+    start(start, sink) {
+      const [program, ...first] = options.command ?? [codexPath()];
+      const gateway = gatewaySettings(start);
+      const mcp = codexMcp(start.mcp ?? []);
+      const child = spawnProgram(
+        program!,
+        [...first, "app-server", "-c", "features.default_mode_request_user_input=true", ...mcpSettings(start), ...mcp.args, ...gateway.args],
+        { cwd: start.cwd, env: { ...process.env, ...start.env, ...mcp.env, ...gateway.env, ...CODEX_ENV }, stdio: ["pipe", "pipe", "pipe"] },
+      );
+      return new CodexSession(child, program!, start, sink);
+    },
+  };
+}
+
+/** Codex's token breakdown (`inputTokens` counts the cached ones too) as a chat's usage. */
+function codexUsage(value: Message | undefined): ChatUsage | undefined {
+  if (!value || typeof value !== "object") return undefined;
+  const count = (field: unknown) => (typeof field === "number" && Number.isFinite(field) && field > 0 ? field : 0);
+  const cached = count(value.cachedInputTokens);
+  return { input: Math.max(0, count(value.inputTokens) - cached), output: count(value.outputTokens), cacheRead: cached, cacheWrite: count(value.cacheWriteInputTokens) };
+}
+
+const minus = (after: ChatUsage, before: ChatUsage): ChatUsage => ({
+  input: Math.max(0, after.input - before.input),
+  output: Math.max(0, after.output - before.output),
+  cacheRead: Math.max(0, after.cacheRead - before.cacheRead),
+  cacheWrite: Math.max(0, after.cacheWrite - before.cacheWrite),
+});
+
+class CodexSession {
+  readonly #process: AgentProcess;
+  readonly #sink: DriverSink;
+  readonly #cwd: string;
+  /** Agent messages whose text came as deltas. */
+  readonly #streamed = new Set<string>();
+  readonly #ready: Promise<string>;
+  #next = 0;
+  #turn: string | undefined;
+  /** The turn that ended last: one whose answer comes after its end isn't running. */
+  #ended: string | undefined;
+  /** The thread's token total as Codex last reported it, and what it was when this turn started. */
+  #total: ChatUsage | undefined;
+  #base: ChatUsage | undefined;
+  /** How full the thread's context was at its last request (`thread/tokenUsage/updated`). */
+  #context: ChatUsage["context"];
+  /** The thread's model as Codex names it, and its collaboration mode: plan mode needs the model said with it. */
+  #model: string | undefined;
+  #mode: "plan" | "default" = "default";
+  /** The effort the thread started at (its own), and the one a message set since; undefined: its own. */
+  #ownEffort: string | undefined;
+  #effort: string | undefined;
+  #stopWanted = false;
+  #resumeLost = false;
+  #planText = "";
+  #permission: ChatPermissionMode;
+  #appliedPermission: ChatPermissionMode;
+  readonly #start: StartOptions;
+
+  /** `thread`: false for a process that only answers requests, like listing models. */
+  #skills: StartOptions["skills"];
+
+  constructor(child: ChildProcess, program: string, start: StartOptions, sink: DriverSink, thread = true) {
+    this.#start = start;
+    this.#permission = start.permission ?? "accept-edits";
+    this.#appliedPermission = this.#permission;
+    this.#sink = sink;
+    this.#cwd = start.cwd;
+    this.#process = new AgentProcess(child, { title: "Codex", notRun: (cause) => couldNotRun("Codex", program, cause, CODEX_INSTALL, "OMG_CODEX"), record: (message) => this.#handle(message), exited: (why) => sink.exited(why) });
+    this.#skills = start.skills;
+    this.#ready = thread ? this.#open(start) : this.#handshake().then(() => "");
+    this.#ready.catch(() => {});
+  }
+
+  /** Starts Codex's side: the handshake, then the chat's thread, resumed when it has one. */
+  async #handshake(): Promise<void> {
+    await this.#request("initialize", { clientInfo: { name: "ohmygame", title: "OhMyGame", version: "0.1.0" }, capabilities: { experimentalApi: true } });
+    this.#notify("initialized");
+    // OhMyGame's Skills and the ones for every project, copied to a folder Codex is told to look in too; a project's
+    // .agents/skills it reads itself. A Codex without `skills/extraRoots/set` goes on without them.
+    const skills = this.#skills;
+    if (skills) {
+      const own = path.join(this.#cwd, PROJECT_SKILLS);
+      if (stageSkills(skills.folders.filter((folder) => path.dirname(folder) !== own), skills.staging).length) await this.#request("skills/extraRoots/set", { extraRoots: [skills.staging] }).catch(() => {});
+    }
+  }
+
+  async #open(start: StartOptions): Promise<string> {
+    await this.#handshake();
+    const { approvalPolicy, sandbox } = codexPermission(this.#permission);
+    const settings = { cwd: start.cwd, approvalPolicy, sandbox, developerInstructions: withInstructions(INSTRUCTIONS, start), ...(start.model ? { model: relayModel(start.model) } : {}) };
+    let thread: Message | undefined;
+    // Going back: a new thread with the old one's turns through the one named; if the source thread is gone, start fresh with handoff.
+    if (start.fork) {
+      thread = await this.#request("thread/fork", { threadId: start.fork.session, ...(start.fork.through ? { lastTurnId: start.fork.through } : {}), ...settings, excludeTurns: true }).catch(() => undefined);
+    } else if (start.resume) thread = await this.#request("thread/resume", { threadId: start.resume, ...settings, excludeTurns: true }).catch(() => undefined);
+    // A thread Codex no longer has starts over; the chat's record keeps what was said.
+    if (!thread) {
+      thread = await this.#request("thread/start", settings);
+      this.#total = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 };
+      this.#resumeLost = Boolean(start.resume || start.fork);
+    }
+    const id = String(thread.thread?.id ?? "");
+    if (!id) throw new Error("Codex started no thread.");
+    if (typeof thread.model === "string") this.#model = thread.model;
+    if (thread.collaborationMode?.mode === "plan") this.#mode = "plan";
+    if (typeof thread.reasoningEffort === "string") this.#ownEffort = thread.reasoningEffort;
+    this.#sink.session(id);
+    return id;
+  }
+
+  /** A request once the handshake is done, for a process that only answers requests. */
+  async request(method: string, params: Message): Promise<Message> {
+    await this.#ready;
+    return this.#request(method, params);
+  }
+
+  send(message: UserMessage): void {
+    this.#stopWanted = false;
+    this.#planText = "";
+    void (async () => {
+      try {
+        const threadId = await this.#ready;
+        if (this.#stopWanted) return this.#sink.ended({ stopped: true });
+        // `/<skill> …` runs one of its Skills, as `$<skill> …` with the Skill attached does in Codex's own app.
+        const trimmed = message.text.trim();
+        const command = /^\/(\S+)\s*([\s\S]*)$/.exec(trimmed);
+        const commandName = command?.[1]!.toLowerCase();
+        const builtIn = commandName && CODEX_BUILT_INS.some((each) => each.name === commandName) ? commandName : undefined;
+        if (builtIn === "review" || builtIn === "compact") return await this.#runBuiltIn(threadId, builtIn, command![2]!.trim());
+        const skill = command && !builtIn ? (await enabledSkills((method, params) => this.#request(method, params), this.#cwd).catch(() => [])).find((each) => each.name === command[1]) : undefined;
+        if (this.#stopWanted) return this.#sink.ended({ stopped: true });
+        const handoff = !builtIn && this.#resumeLost ? (this.#start.fallbackHandoff?.() ?? "") : "";
+        const text = (builtIn === "init" ? `${INIT_PROMPT}${command![2]!.trim() ? `\n\n${command![2]!.trim()}` : ""}` : skill ? `$${trimmed.slice(1)}` : message.text) + attachedNote(message, this.#cwd) + handoff;
+        const input = [{ type: "text", text, text_elements: [] }, ...(skill ? [{ type: "skill", name: skill.name, path: skill.path }] : []), ...message.images.map((file) => ({ type: "localImage", path: file }))];
+        this.#base = this.#total;
+        if (message.permission) this.#permission = message.permission;
+        // A model given for a turn stays the thread's from then on.
+        const modelChanged = Boolean(message.model && relayModel(message.model) !== this.#model);
+        if (message.model) this.#model = relayModel(message.model);
+        // Plan mode is Codex's collaboration mode, which stays until changed (or updated when model/effort changes in plan mode).
+        const mode = message.plan ? "plan" : "default";
+        if (mode !== this.#mode && !this.#model) throw new Error("it didn't say which model the thread uses, which its plan mode needs");
+        const needsCollab = mode !== this.#mode || (mode === "plan" && (modelChanged || message.effort !== this.#effort));
+        const collaboration = needsCollab && this.#model ? { collaborationMode: { mode, settings: { model: this.#model, reasoning_effort: message.effort ?? this.#ownEffort ?? null, developer_instructions: null } } } : {};
+        // An effort given for a turn also stays the thread's: said when it changes, back to the thread's own when cleared.
+        const effort = message.effort !== this.#effort ? (message.effort ?? this.#ownEffort) : undefined;
+        const turnPermission = this.#permission;
+        const permUpdate = turnPermission !== this.#appliedPermission ? codexPermission(turnPermission) : undefined;
+        // Per-turn speed tier: "standard" explicitly overrides a configured fast tier back to standard ("default" in Codex);
+        // omitted inherits the thread's own tier without modifying the person's config.
+        const serviceTierForTurn = !isOwnModel(message.model ?? this.#start.model) && message.speed ? (message.speed === "standard" ? "default" : message.speed) : undefined;
+        const started = await this.#request("turn/start", {
+          threadId,
+          input,
+          ...(message.model ? { model: relayModel(message.model) } : {}),
+          ...(effort ? { effort } : {}),
+          ...(serviceTierForTurn ? { serviceTierForTurn } : {}),
+          ...(permUpdate ? { approvalPolicy: permUpdate.approvalPolicy, sandboxPolicy: permUpdate.sandboxPolicy } : {}),
+          ...collaboration,
+        });
+        if (!builtIn) this.#resumeLost = false;
+        this.#mode = mode;
+        this.#effort = message.effort;
+        this.#appliedPermission = turnPermission;
+        // Its turn/started, and even turn/completed, can come in the same read as this answer and be handled first.
+        if (started.turn?.id && started.turn.id !== this.#ended && this.#turn !== started.turn.id) {
+          this.#turn = started.turn.id;
+          this.#sink.mark?.(this.#turn!);
+        }
+        if (this.#stopWanted) this.stop();
+      } catch (cause) {
+        if (this.#stopWanted) return this.#sink.ended({ stopped: true });
+        this.#sink.ended({ error: `Codex couldn't take the message: ${cause instanceof Error ? cause.message : String(cause)}` });
+      }
+    })();
+  }
+
+  /**
+   * `/review` and `/compact`: each runs as a turn of the thread, whose id comes with `turn/started` when the answer
+   * has none. A review looks at what the person asks for, else the uncommitted changes (in a Git project) or the code.
+   */
+  async #runBuiltIn(threadId: string, name: "review" | "compact", argument: string): Promise<void> {
+    this.#base = this.#total;
+    this.#turn = undefined;
+    const target = argument ? { type: "custom", instructions: argument } : existsSync(path.join(this.#cwd, ".git")) ? { type: "uncommittedChanges" } : { type: "custom", instructions: "Review the game's code for bugs and risky spots; say what to fix first." };
+    const started = name === "review" ? await this.#request("review/start", { threadId, target, delivery: "inline" }) : await this.#request("thread/compact/start", { threadId });
+    if (name === "compact") this.#context = undefined;
+    this.#mode = "default";
+    if (started.turn?.id && !this.#turn && started.turn.id !== this.#ended) {
+      this.#turn = started.turn.id;
+      this.#sink.mark?.(this.#turn!);
+    }
+    if (this.#stopWanted) this.stop();
+  }
+
+  /** Adds the person's message to the turn running (`turn/steer`): Codex reads it between its steps. */
+  async steer(message: UserMessage, accepted?: () => void): Promise<boolean> {
+    const turn = this.#turn;
+    if (!turn || this.#stopWanted) return false;
+    try {
+      const threadId = await this.#ready;
+      const input = [{ type: "text", text: message.text + attachedNote(message, this.#cwd), text_elements: [] }, ...message.images.map((file) => ({ type: "localImage", path: file }))];
+      const steered = await this.#request("turn/steer", { threadId, expectedTurnId: turn, input }, (reply) => {
+        if (reply.turnId === turn) accepted?.();
+      });
+      return steered.turnId === turn;
+    } catch {
+      return false;
+    }
+  }
+
+  setPermission(mode: ChatPermissionMode): void {
+    this.#permission = mode;
+  }
+
+  stop(): void {
+    this.#stopWanted = true;
+    if (!this.#turn) return;
+    void this.#ready.then((threadId) => this.#request("turn/interrupt", { threadId, turnId: this.#turn })).catch(() => {});
+  }
+
+  close(): Promise<void> {
+    return this.#process.close();
+  }
+
+  #notify(method: string, params?: Message): void {
+    this.#process.write({ method, ...(params ? { params } : {}) });
+  }
+
+  #request(method: string, params: Message, onReply?: (result: Message) => void): Promise<Message> {
+    const id = ++this.#next;
+    return this.#process.request(id, { id, method, params }, method, undefined, onReply);
+  }
+
+  #handle(message: Message): void {
+    // A response to one of ours.
+    if (message.id !== undefined && message.method === undefined) {
+      this.#process.settle(message.id, message.error ? new Error(String(message.error.message ?? "Codex refused")) : undefined, message.result);
+      return;
+    }
+    // A request from Codex: it waits for our answer.
+    if (message.id !== undefined) return void this.#answer(message);
+    const params: Message = message.params ?? {};
+    switch (message.method) {
+      case "item/agentMessage/delta":
+        this.#streamed.add(params.itemId);
+        this.#sink.text(params.itemId, String(params.delta ?? ""));
+        return;
+      case "item/plan/delta":
+        if (typeof params.delta === "string") this.#planText += params.delta;
+        return;
+      case "item/started":
+      case "item/completed":
+        return this.#item(params.item ?? {}, message.method === "item/completed");
+      case "turn/started":
+        // A turn the answer didn't name (a compaction's).
+        if (!this.#turn && typeof params.turn?.id === "string") {
+          this.#turn = params.turn.id;
+          this.#sink.mark?.(this.#turn!);
+        }
+        return;
+      case "turn/plan/updated":
+        return this.#sink.todos?.(`todos-${params.turnId}`, todoList(params.plan, "step"));
+      case "account/rateLimits/updated":
+        return this.#sink.limits?.(codexLimits(params));
+      // A request to the model failed and Codex tries again by itself, minutes apart when the model is at capacity
+      // ("Reconnecting... 1/5", the provider's words in additionalDetails). One that won't be tried again ends the
+      // turn, which turn/completed says.
+      case "error": {
+        if (params.willRetry !== true || !params.turnId) return;
+        const error: Message = params.error ?? {};
+        const details = typeof error.additionalDetails === "string" && error.additionalDetails ? `: ${error.additionalDetails}` : "";
+        return this.#sink.retrying?.(`retry-${params.turnId}`, `${String(error.message ?? "Retrying")}${details}`);
+      }
+      case "thread/tokenUsage/updated": {
+        const total = codexUsage(params.tokenUsage?.total);
+        const last = codexUsage(params.tokenUsage?.last);
+        if (!total) return;
+        // A resumed thread whose total wasn't reported before this turn: the turn started at its first request.
+        if (!this.#base && last) this.#base = minus(total, last);
+        this.#total = total;
+        const window = params.tokenUsage?.modelContextWindow;
+        const request = params.tokenUsage?.last;
+        if (typeof window === "number" && window > 0 && typeof request?.inputTokens === "number") this.#context = { used: request.inputTokens + (typeof request.outputTokens === "number" ? request.outputTokens : 0), window };
+        return;
+      }
+      case "turn/completed": {
+        const turn: Message = params.turn ?? {};
+        if (turn.id && this.#turn && turn.id !== this.#turn) return;
+        this.#turn = undefined;
+        this.#ended = turn.id;
+        this.#streamed.clear();
+        const spentNow = this.#base && this.#total ? minus(this.#total, this.#base) : undefined;
+        const usage = spentNow && this.#context ? { ...spentNow, context: this.#context } : spentNow;
+        this.#base = undefined;
+        const spent = usage && (usage.input || usage.output || usage.cacheRead || usage.cacheWrite) ? { usage } : {};
+        if (turn.status === "interrupted") return this.#sink.ended({ stopped: true, ...spent });
+        if (turn.status === "failed") return this.#sink.ended({ error: String(turn.error?.message ?? "Codex couldn't finish."), ...spent });
+        return this.#sink.ended(spent);
+      }
+    }
+  }
+
+  #item(item: Message, completed: boolean): void {
+    const status = (value: unknown): "running" | "done" | "failed" =>
+      !completed || value === "inProgress" ? "running" : value === "completed" ? "done" : "failed";
+    switch (item.type) {
+      case "agentMessage":
+        if (completed && item.text && !this.#streamed.has(item.id)) this.#sink.text(item.id, String(item.text));
+        return;
+      // What a review found.
+      case "exitedReviewMode":
+        if (completed && typeof item.review === "string" && item.review.trim()) this.#sink.text(item.id, item.review);
+        return;
+      case "contextCompaction":
+        if (completed) this.#context = undefined;
+        return this.#sink.tool(item.id, "Summarized the conversation to free up context", completed ? "done" : "running", undefined, { action: "other" });
+      // The plan it proposes in plan mode.
+      case "plan": {
+        const text = typeof item.text === "string" && item.text.trim() ? item.text : this.#planText.trim();
+        if (completed && text) this.#sink.plan?.(item.id, text);
+        return;
+      }
+      case "commandExecution": {
+        const done = status(item.status);
+        const failedExit = done === "done" && typeof item.exitCode === "number" && item.exitCode !== 0;
+        const output = completed ? String(item.aggregatedOutput ?? "").trim() : "";
+        return this.#sink.tool(item.id, `Ran ${command(item.command)}`, failedExit ? "failed" : done, output || undefined, commandStep(item.command, item.commandActions, this.#cwd));
+      }
+      case "fileChange": {
+        const files = (Array.isArray(item.changes) ? item.changes : []).map((change: Message) => (path.isAbsolute(change.path) ? relativePath(this.#cwd, change.path) : String(change.path)));
+        return this.#sink.tool(item.id, `Edited ${files.length ? files.join(", ") : "files"}`, status(item.status), undefined, files.length ? { action: "edit", target: files.join(", ") } : { action: "edit" });
+      }
+      case "mcpToolCall":
+        return this.#sink.tool(item.id, item.server === "ohmygame" ? `Used OhMyGame: ${item.tool}` : `Used ${item.server} ${item.tool}`, status(item.status), mcpResult(item) || undefined, mcpStep(String(item.server), String(item.tool), item.arguments));
+      case "webSearch":
+        return this.#sink.tool(item.id, `Searched the web${item.query ? ` for ${command(item.query)}` : ""}`, completed ? "done" : "running", undefined, item.query ? { action: "web_search", target: String(item.query).slice(0, 300) } : { action: "web_search" });
+    }
+  }
+
+  async #answer(message: Message): Promise<void> {
+    const params: Message = message.params ?? {};
+    const reply = (result: Message) => this.#process.write({ id: message.id, result });
+    const decisions: unknown[] = Array.isArray(params.availableDecisions) ? params.availableDecisions : ["accept", "acceptForSession", "decline"];
+    // Delegate "always" to Codex's native `acceptForSession` when available, while keeping a scoped fallback key.
+    const ask = async (title: string, key: string | undefined, step?: ChatStep) => {
+      const answer = await this.#sink.confirm({ title, ...(params.reason ? { detail: String(params.reason) } : {}), always: (decisions.includes("acceptForSession") || decisions.includes("accept")) && Boolean(key), ...(key ? { key } : {}), ...(step ? { step } : {}) });
+      if (answer === "no") return "decline";
+      if (answer === "always" && decisions.includes("acceptForSession")) return "acceptForSession";
+      return "accept";
+    };
+    switch (message.method) {
+      case "item/commandExecution/requestApproval":
+        // The command where it runs; a request without one (network access) is yes or no only.
+        return reply({ decision: await ask(`Run ${command(params.command)}`, typeof params.command === "string" ? commandPermissionKey("codex", params.command, params.cwd ?? null) : undefined, commandStep(params.command)) });
+      case "item/fileChange/requestApproval":
+        // Without a folder it doesn't say which files: yes or no only.
+        return reply({ decision: await ask(params.grantRoot ? `Change files in ${params.grantRoot}` : "Change files", params.grantRoot ? pathPermissionKey("codex", "files", String(params.grantRoot)) : undefined, params.grantRoot ? { action: "edit", target: String(params.grantRoot) } : { action: "edit" }) });
+      case "item/tool/requestUserInput": {
+        // Questions with choices: answered by each question's id; none when the person skips them.
+        const questions = agentQuestions(params.questions, "codex");
+        const answers = questions ? await this.#sink.questions(questions) : undefined;
+        return reply({ answers: Object.fromEntries(Object.entries(answers ?? {}).map(([id, given]) => [id, { answers: given }])) });
+      }
+      default:
+        // Sign-in forms and broader permissions need their own cards; until then Codex hears no.
+        this.#process.write({ id: message.id, error: { code: -32601, message: `OhMyGame doesn't handle ${message.method} yet.` } });
+    }
+  }
+}
+
+/** The account's usage windows from `account/rateLimits/updated` (as OhMyGame reads them): each bucket's primary and secondary. */
+export function codexLimits(value: Message): AgentLimit[] {
+  const buckets: Message = value?.rateLimitsByLimitId && typeof value.rateLimitsByLimitId === "object" ? value.rateLimitsByLimitId : { codex: value?.rateLimits };
+  const limits: AgentLimit[] = [];
+  for (const [bucket, windows] of Object.entries(buckets))
+    for (const name of ["primary", "secondary"]) {
+      const window = (windows as Message | undefined)?.[name];
+      if (typeof window?.usedPercent !== "number") continue;
+      limits.push({ id: `${bucket}/${name}`, usedPercent: Math.max(0, Math.min(100, window.usedPercent)), ...(typeof window.windowDurationMins === "number" ? { windowMinutes: window.windowDurationMins } : {}), ...(typeof window.resetsAt === "number" ? { resetsAt: window.resetsAt } : {}) });
+    }
+  return limits;
+}

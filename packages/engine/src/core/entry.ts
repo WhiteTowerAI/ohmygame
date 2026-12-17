@@ -1,0 +1,102 @@
+import type { CallResult, ConfirmBody, EntryDescriptor, Provides, Risk, Scope, Tool } from "@omg/protocol";
+import type { Static, TObject } from "typebox";
+import { EngineError } from "./errors.ts";
+
+export const LOCAL_ONLY_MESSAGE = "This action is only available on this computer.";
+
+/** What an entry gets besides its input. */
+export interface CallContext {
+  /** The caller's working folder, when it sent one. */
+  cwd?: string;
+  /** Aborted when the job is cancelled. */
+  signal: AbortSignal;
+  /** Reports progress on the running job; shown live by every frontend. */
+  progress(message: string, fraction?: number): void;
+  /** The engine's home directory. */
+  home: string;
+  /** The chat whose agent made this call, when one did. */
+  chat?: string;
+  /** The job this call runs as; absent in previews. */
+  jobId?: string;
+  /** True when the call came through the local network listener (a paired phone or tablet). */
+  lan?: boolean;
+}
+
+/** Refuses a call from a paired LAN device for mutations that must run on this computer. */
+export function requireLocal(context: CallContext): void {
+  if (context.lan) throw new EngineError("invalid_input", LOCAL_ONLY_MESSAGE);
+}
+
+interface EntrySpecBase<S extends TObject> {
+  name: string;
+  command: string[];
+  summary: string;
+  description?: string;
+  scope: Scope;
+  positional?: (keyof Static<S> & string)[];
+  input: S;
+  experimental?: boolean;
+  provides?: Provides;
+  tool?: Tool;
+  /** Only a person does it: left out of agents' MCP tools (see EntryDescriptor). Keys to set are left out anyway. */
+  agents?: false;
+  /** It has the person's agent answer or work: plugins need their yes first (see EntryDescriptor). */
+  ai?: true;
+  /** Refused on the LAN listener (paired phones/tablets): only available on this computer. */
+  localOnly?: true;
+  run(input: Static<S>, context: CallContext): Promise<CallResult>;
+}
+
+/** What a paid call would run on, for the person asked to say yes to it. */
+export interface Cost {
+  /** The model, as people know it. */
+  model: string;
+  /** True when it costs nothing beyond what the person already pays for (an agent CLI's plan, a free quota): no one is asked. */
+  free: boolean;
+}
+
+/**
+ * A public entry must say what it would do before it does it; a paid one may say what it would cost. Any other may
+ * preview too (installing a plugin): it then runs only with --yes, unless the preview finds nothing to change and
+ * returns undefined (every plugin already up to date).
+ */
+export type EntrySpec<S extends TObject> =
+  | (EntrySpecBase<S> & { risk: "paid"; preview?: undefined; cost?(input: Static<S>, context: CallContext): Promise<Cost | undefined> })
+  | (EntrySpecBase<S> & { risk: Exclude<Risk, "public" | "paid">; preview?(input: Static<S>, context: CallContext): Promise<ConfirmBody | undefined> })
+  | (EntrySpecBase<S> & { risk: "public"; preview(input: Static<S>, context: CallContext): Promise<ConfirmBody> });
+
+export interface Entry {
+  descriptor: EntryDescriptor;
+  schema: TObject;
+  localOnly?: true;
+  run(input: unknown, context: CallContext): Promise<CallResult>;
+  preview?(input: unknown, context: CallContext): Promise<ConfirmBody | undefined>;
+  cost?(input: unknown, context: CallContext): Promise<Cost | undefined>;
+}
+
+export function defineEntry<S extends TObject>(spec: EntrySpec<S>): Entry {
+  const descriptor: EntryDescriptor = {
+    name: spec.name,
+    command: spec.command,
+    summary: spec.summary,
+    ...(spec.description ? { description: spec.description } : {}),
+    risk: spec.risk,
+    scope: spec.scope,
+    ...(spec.positional?.length ? { positional: spec.positional } : {}),
+    input: spec.input as unknown as Record<string, unknown>,
+    ...(spec.experimental ? { experimental: true } : {}),
+    ...(spec.provides ? { provides: spec.provides } : {}),
+    ...(spec.tool ? { tool: spec.tool } : {}),
+    ...(spec.agents === false ? { agents: false as const } : {}),
+    ...(spec.ai ? { ai: true as const } : {}),
+    ...(spec.preview ? { preview: true as const } : {}),
+  };
+  return {
+    descriptor,
+    schema: spec.input,
+    ...(spec.localOnly ? { localOnly: true } : {}),
+    run: (input, context) => spec.run(input as Static<S>, context),
+    ...(spec.preview ? { preview: (input: unknown, context: CallContext) => spec.preview!(input as Static<S>, context) } : {}),
+    ...(spec.risk === "paid" && spec.cost ? { cost: (input: unknown, context: CallContext) => spec.cost!(input as Static<S>, context) } : {}),
+  };
+}

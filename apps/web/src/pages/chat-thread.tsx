@@ -1,0 +1,1622 @@
+// The chat's thread: turns folded as OhMyGame shows them, what changed in each, the steps a turn took, and the
+// agent's questions as cards anyone can answer (chat.tsx holds the chat's state).
+import { isComposing } from "../keys.ts";
+import { sendsMessage } from "../preferences.ts";
+import { EngineCallError } from "@omg/client";
+import type { ChatAnswer, ChatQuestionAnswers, ChatItem } from "@omg/protocol";
+import { type MouseEvent, type ReactNode, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { navigate } from "../app.tsx";
+import { fileUrl, isLocal, projectClient, useNow } from "../engine.ts";
+import { useCopied } from "../clipboard.ts";
+import { ChangeCounts, DiffHunks, type FileDiff } from "../diff-view.tsx";
+import { language, t } from "../i18n.ts";
+import { ArrowLeft, ArrowLeftRight, ArrowRight, Box, ChatSquare, Check, ChevronRight, ClipboardList, Copy, DangerCircle, ExternalLink, FilePlus, FileText, Film, Folder, GitBranch, type IconComponent, InfoCircle, Layers3, Pause, Skill as SkillMark, MousePointer2, Pencil, Play, RefreshCw, Spinner, Terminal, Trash2, X } from "../icons.ts";
+import { foldGenerationWaits } from "./generation-steps.ts";
+import { coalesceSteps, stepLine, type StepParts, stepsSummary, type Tool, words } from "./steps.ts";
+import { Markdown } from "../markdown.tsx";
+import { ModelStill, viewable } from "./model-view.tsx";
+import { Button, CategoryMark, IconButton, Input, Kbd, PIXEL_ART } from "../ui/index.ts";
+import { boardName } from "./canvas-boards.tsx";
+import { type ChatState } from "./chat.tsx";
+import { type OpenFile } from "./project.tsx";
+import { focusLabel, CARRY_OUT_PLAN, renderMentions } from "./chat-composer.tsx";
+
+/** The chat's turns; what a chat went back from is left out, shown folded where it went back (`rewound`). */
+function chatTurns(items: ChatItem[], folded: Set<string>) {
+  return turnsOf(group(items.filter((item) => item.kind !== "todos" && !folded.has(item.id) && !waitsForAnswer(item))));
+}
+
+/** A question still waiting: it shows above the composer, not in the chat. */
+export const waitsForAnswer = (item: ChatItem) => (item.kind === "confirm" && !item.answer) || (item.kind === "questions" && !item.answers && !item.skipped);
+
+/** The ids of the items a later `rewound` item folds, as the engine's `foldedItems`. */
+function foldedItems(items: ChatItem[]): Set<string> {
+  const folded = new Set<string>();
+  const ranges: [number, number][] = [];
+  for (const item of items) if (item.kind === "rewound") ranges.push([Number(item.from), Number(item.id)]);
+  if (!ranges.length) return folded;
+  for (const each of items) {
+    const id = Number(each.id);
+    if (ranges.some(([from, to]) => id >= from && id < to)) folded.add(each.id);
+  }
+  return folded;
+}
+
+const messageTimeFormatters = new Map<string, Intl.DateTimeFormat>();
+function formatMessageTime(at: string): string {
+  const locale = language();
+  let formatter = messageTimeFormatters.get(locale);
+  if (!formatter) {
+    formatter = new Intl.DateTimeFormat(locale, { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
+    messageTimeFormatters.set(locale, formatter);
+  }
+  return formatter.format(Date.parse(at));
+}
+
+/** Turns a thread draws at first, and how many more each "Show earlier" adds: a long chat opens as fast as a short one. */
+const TURNS_SHOWN = 60;
+
+export function Thread({ state, onOpenFile }: { state: ChatState; onOpenFile?: OpenFile }) {
+  const { items, status } = state;
+  const busy = status === "working" || status === "waiting";
+  const folded = useMemo(() => foldedItems(items), [items]);
+  const turns = useMemo(() => chatTurns(items, folded), [items, folded]);
+  const threadGallery = useMemo(() => {
+    const seen = new Set<string>();
+    const paths: { path: string }[] = [];
+    for (const turn of turns) {
+      if (turn.rewound) continue;
+      for (const each of turn.entries) {
+        if (!Array.isArray(each)) continue;
+        for (const step of each) {
+          for (const file of step.files ?? []) {
+            if (seen.has(file)) continue;
+            seen.add(file);
+            paths.push({ path: file });
+          }
+        }
+      }
+    }
+    return paths;
+  }, [turns]);
+  const openMedia = onOpenFile ? (file: string) => onOpenFile(file, undefined, threadGallery) : undefined;
+  // How many of the latest turns show, for this chat; another chat starts again from the latest.
+  const [shown, setShown] = useState({ chat: state.current, turns: TURNS_SHOWN });
+  const showing = shown.chat === state.current ? shown.turns : TURNS_SHOWN;
+  const from = Math.max(0, turns.length - showing);
+  const earlierRef = useRef<HTMLDivElement>(null);
+  const scrollBeforeEarlier = useRef<{ body: Element; top: number; height: number } | undefined>(undefined);
+  useLayoutEffect(() => {
+    const saved = scrollBeforeEarlier.current;
+    if (!saved) return;
+    scrollBeforeEarlier.current = undefined;
+    saved.body.scrollTop = saved.top + (saved.body.scrollHeight - saved.height);
+  }, [showing]);
+  const waiting = items.some(waitsForAnswer);
+  // The latest message the person sent: a turn after it that ended on an error can send it again.
+  const latestUser = turns.at(-1)?.user?.id;
+  // The running turn goes quiet: no step running and no reply being written (a reply still for a second). The agent is
+  // thinking, as OhMyGame says under its last step.
+  const running = busy ? turns.at(-1) : undefined;
+  const lastEntry = running?.entries.at(-1);
+  // Wait a full second after any new prose or finished tool before flipping to "Thinking", so fast tools (e.g. 30ms reads/edits) stay visible as they tick past.
+  const activityKey = !lastEntry
+    ? ""
+    : Array.isArray(lastEntry)
+      ? `tools:${lastEntry.length}:${lastEntry.filter((step) => step.status === "running").length}:${lastEntry.at(-1)?.id}:${lastEntry.at(-1)?.status}`
+      : lastEntry.kind === "agent"
+        ? `agent:${lastEntry.id}:${lastEntry.text.length}`
+        : `item:${lastEntry.id}`;
+  const settled = useSettled(activityKey, 1000);
+  // The chat's latest answer, below which nothing else answered: it keeps its buttons in sight.
+  const answered = turns.findLastIndex((turn, index) => !(busy && index === turns.length - 1) && !turn.rewound && splitTurn(turn.entries).final.length > 0);
+  const retryPending = !Array.isArray(lastEntry) && lastEntry?.kind === "note" && lastEntry.about === "retrying";
+  const quiet = Boolean(running && lastEntry && !retryPending && !waiting && !running.entries.some((entry) => Array.isArray(entry) && entry.some((step) => step.status === "running")) && settled);
+  // The chat's latest plan, while nothing the person said came after it.
+  const latest = items.findLast((item) => item.kind === "plan" || item.kind === "user");
+  const lastPlan = latest?.kind === "plan" ? latest.id : undefined;
+  /** The message being changed, and what it says so far. */
+  const [editing, setEditing] = useState<{ id: string; draft: string }>();
+  /** A retry that would roll back files from later turns waits for confirmation first. */
+  const [retrying, setRetrying] = useState<string>();
+  /** Going back stopped at files edited since: the person chooses to keep or overwrite them. */
+  const [conflict, setConflict] = useState<{ id: string; text?: string; message: string }>();
+  const { copied, copy } = useCopied<string>();
+  useEffect(() => {
+    if (busy) setRetrying(undefined);
+  }, [busy]);
+  const goBack = (id: string, text?: string, conflicts?: "keep" | "overwrite") => {
+    setConflict(undefined);
+    state.edit(id, text, conflicts).then(
+      () => setEditing(undefined),
+      (cause: unknown) => {
+        if (cause instanceof EngineCallError && cause.body.code === "conflict" && cause.body.message.includes("changed after the turn")) setConflict({ id, ...(text !== undefined ? { text } : {}), message: t("chat.editConflict") });
+        else state.fail(cause);
+      },
+    );
+  };
+  const { loadMentions } = state;
+  const hasMention = items.some((item) => item.kind === "user" && item.text.includes("@"));
+  useEffect(() => {
+    if (hasMention) loadMentions();
+  }, [hasMention, loadMentions]);
+  // Files later turns changed, which going back puts back.
+  const changedAfter = (id: string) => items.some((item) => item.kind === "changes" && !item.undone && Number(item.id) > Number(id) && !folded.has(item.id));
+  const userMessage = (item: ChatItem & { kind: "user" }) => (
+    <div key={item.id} className="user-input">
+      {item.images?.length ? (
+        <div className="user-message-images">
+          {item.images.map((file, number) =>
+            onOpenFile ? (
+              <button key={file} type="button" className="user-message-image-open" aria-label={t("chat.picture", { number: number + 1 })} onClick={() => onOpenFile(file, undefined, item.images!.map((path) => ({ path })))}>
+                <img src={fileUrl(state.root, file)} alt={t("chat.picture", { number: number + 1 })} />
+              </button>
+            ) : (
+              <img key={file} src={fileUrl(state.root, file)} alt={t("chat.picture", { number: number + 1 })} />
+            ),
+          )}
+        </div>
+      ) : null}
+      {item.files?.length || item.folders?.length ? (
+        <div className="user-message-attachments" aria-label={t("chat.files")}>
+          {[...(item.files ?? []).map((file) => ({ path: file, Icon: FileText })), ...(item.folders ?? []).map((folder) => ({ path: folder, Icon: Folder }))].map(({ path, Icon }) => (
+            <div key={path} className="user-message-attachment" title={path}>
+              <Icon size="sm" />
+              <span>{path.split(/[\\/]/).at(-1)}</span>
+            </div>
+          ))}
+        </div>
+      ) : null}
+      {editing?.id === item.id ? (
+        <div className="user-message-editor">
+          <textarea
+            autoFocus
+            value={editing.draft}
+            aria-label={t("chat.editMessage")}
+            onChange={(event) => setEditing({ id: item.id, draft: event.target.value })}
+            onFocus={(event) => event.currentTarget.setSelectionRange(event.currentTarget.value.length, event.currentTarget.value.length)}
+            onKeyDown={(event) => {
+              if (isComposing(event)) return;
+              if (event.key === "Escape") setEditing(undefined);
+              if (!sendsMessage(event)) return;
+              event.preventDefault();
+              if (editing.draft.trim() && !busy) goBack(item.id, editing.draft.trim());
+            }}
+          />
+          {changedAfter(item.id) && <p className="user-message-editor-note">{t("chat.editUndoes")}</p>}
+          <div className="user-message-editor-actions">
+            <button type="button" onClick={() => setEditing(undefined)}>
+              {t("common.cancel")}
+            </button>
+            <button className="primary" type="button" disabled={busy || !editing.draft.trim()} onClick={() => goBack(item.id, editing.draft.trim())}>
+              {t("chat.send")}
+            </button>
+          </div>
+        </div>
+      ) : (
+        <div className="user-message">{renderMentions(item.text, state.mentions, "message")}</div>
+      )}
+      {conflict?.id === item.id && (
+        <div className="chat-edit-conflict" role="alert">
+          <span>{conflict.message}</span>
+          <Button size="sm" variant="secondary" onClick={() => goBack(item.id, conflict.text, "keep")}>
+            {t("chat.keepMine")}
+          </Button>
+          <Button size="sm" variant="secondary" onClick={() => goBack(item.id, conflict.text, "overwrite")}>
+            {t("chat.overwrite")}
+          </Button>
+        </div>
+      )}
+      {item.plan || item.canvas || item.elements?.length || item.skill || item.document ? (
+        <div className="user-message-contexts" aria-label={t("chat.context")}>
+          {item.plan ? (
+            <div className="user-message-context">
+              <ClipboardList size={12} />
+              <span>{t("permissionMode.plan")}</span>
+            </div>
+          ) : null}
+          {item.skill ? (
+            <div className="user-message-context">
+              <SkillMark size={12} />
+              <span>{t(item.style ? "chat.saveStyleSkill" : "chat.saveSkill")}</span>
+            </div>
+          ) : null}
+          {item.document ? (
+            <div className="user-message-context" title={item.document}>
+              <FileText size={12} />
+              <span>{item.document}</span>
+            </div>
+          ) : null}
+          {item.canvas ? (
+            <div className="user-message-context" title={boardName(item.canvas.name)}>
+              <Layers3 size={12} />
+              <span>{focusLabel(boardName(item.canvas.name), item.canvas.selected)}</span>
+            </div>
+          ) : null}
+          {item.elements?.map((label, index) => (
+            <div key={index} className="user-message-context" title={label}>
+              <MousePointer2 size={12} />
+              <span>{label}</span>
+            </div>
+          ))}
+        </div>
+      ) : null}
+      {editing?.id !== item.id && (
+        <div className="user-message-actions">
+          <button
+            type="button"
+            className={copied === item.id ? "is-copied" : undefined}
+            aria-label={copied === item.id ? t("common.copied") : t("chat.copyMessage")}
+            title={copied === item.id ? t("common.copied") : t("common.copy")}
+            onClick={() => void copy(item.text, item.id)}
+          >
+            {copied === item.id ? <Check size="sm" /> : <Copy size="sm" />}
+          </button>
+          {!busy && (
+            <button
+              type="button"
+              aria-label={t("chat.editMessage")}
+              title={t("chat.edit")}
+              onClick={() => {
+                setRetrying(undefined);
+                setEditing({ id: item.id, draft: item.text });
+              }}
+            >
+              <Pencil size="sm" />
+            </button>
+          )}
+        </div>
+      )}
+      {retrying === item.id && (
+        <div className="chat-edit-conflict" role="alert">
+          <span>{t("chat.editUndoes")}</span>
+          <Button
+            size="sm"
+            variant="primary"
+            disabled={busy}
+            onClick={() => {
+              setRetrying(undefined);
+              goBack(item.id);
+            }}
+          >
+            {t("common.retry")}
+          </Button>
+          <Button size="sm" variant="ghost" onClick={() => setRetrying(undefined)}>
+            {t("common.cancel")}
+          </Button>
+        </div>
+      )}
+    </div>
+  );
+  // `live`: in the running turn, steps show what they made under them and keep a stable single-line slot; `latest`: the
+  // frontier tool group shows the latest single step while ticking and morphs into "Thinking" once `thinking` (`quiet`)
+  // settles, saving the group summary for when that phase finishes.
+  const entry = (item: Entry, live = false, latest = false, thinking = false) =>
+    Array.isArray(item) ? (
+      <Steps key={item[0]!.id} steps={item} live={live} latest={latest} thinking={thinking} root={state.root} onOpenFile={onOpenFile} onOpenMedia={openMedia} />
+    ) : item.kind === "agent" ? (
+      <div key={item.id} className="assistant-message">
+        <Markdown text={item.text} root={state.root} onFile={onOpenFile} />
+      </div>
+    ) : item.kind === "confirm" ? (
+      <Event key={item.id} icon={confirmIcon(item)} muted={item.answer === "no"} text={t(item.answer === "no" ? "chat.denied" : item.answer === "always" ? "chat.allowedAlways" : "chat.allowed", { subject: item.step?.target ?? item.title })} />
+    ) : item.kind === "questions" ? (
+      <QuestionsOutcome key={item.id} item={item} />
+    ) : item.kind === "plan" ? (
+      <section key={item.id} className="proposed-plan" aria-label={t("proposedPlan.label")}>
+        <span className="chat-card-kind">
+          <ClipboardList size="xs" aria-hidden="true" />
+          {t("proposedPlan.label")}
+        </span>
+        <Markdown text={item.text} root={state.root} onFile={onOpenFile} />
+        {/* The latest plan, once its turn ended: carried out by a message out of plan mode. */}
+        {!busy && item.id === lastPlan ? (
+          <footer className="proposed-plan-actions">
+            <Button
+              size="sm"
+              variant="primary"
+              onClick={() => {
+                state.setPlanning(false);
+                void state.send(CARRY_OUT_PLAN).catch(() => {});
+              }}
+            >
+              {t("proposedPlan.carryOut")}
+            </Button>
+          </footer>
+        ) : null}
+      </section>
+    ) : item.kind === "note" ? (
+      item.about === "stopped" ? null : item.about === "retrying" ? (
+        <Event key={item.id} icon={RefreshCw} wrap text={t("chat.modelRetrying", { detail: item.text })} />
+      ) : item.about ? (
+        <TurnError key={item.id} item={item} retry={latestUser && Number(item.id) > Number(latestUser) && !busy ? () => (changedAfter(latestUser) ? setRetrying(latestUser) : goBack(latestUser)) : undefined} state={state} />
+      ) : (
+        <Event key={item.id} icon={InfoCircle} wrap text={item.text} />
+      )
+    ) : item.kind === "switched" ? (
+      <Event key={item.id} icon={ArrowLeftRight} text={t("chat.switched", { agent: state.agents.find((each) => each.name === item.agent)?.title ?? item.agent })} />
+    ) : item.kind === "changes" ? (
+      <TurnChanges key={item.id} item={item} root={state.root} busy={busy} onUndo={state.undo} onDiff={state.diff} onOpenFile={onOpenFile} />
+    ) : item.kind === "skill" ? (
+      <SkillSaved key={item.id} item={item} root={state.root} />
+    ) : null;
+
+  return (
+    <>
+      {from > 0 && (
+        <div ref={earlierRef} className="chat-show-earlier">
+          <Button
+            size="sm"
+            variant="ghost"
+            onClick={() => {
+              const body = earlierRef.current?.closest(".agent-body");
+              if (body) scrollBeforeEarlier.current = { body, top: body.scrollTop, height: body.scrollHeight };
+              setShown({ chat: state.current, turns: showing + TURNS_SHOWN });
+            }}
+          >
+            {t("chat.showEarlier", { count: from })}
+          </Button>
+        </div>
+      )}
+      {turns.slice(from).map((turn, index) => {
+              const last = from + index === turns.length - 1;
+              if (turn.rewound) return <Earlier key={turn.rewound.id} rewound={turn.rewound} items={items} root={state.root} />;
+              const key = turn.user?.id ?? `turn-${from + index}`;
+              const since = turn.user?.at ?? firstAt(turn.entries[0]);
+              // The turn running: what it does so far, under how long it has worked.
+              if (last && busy) {
+                const lastIsTools = Array.isArray(turn.entries.at(-1));
+                return (
+                  <article key={key} className="agent-turn">
+                    {turn.user && userMessage(turn.user)}
+                    {/* Waiting on a question with nothing done yet: the card above the composer is all there is. */}
+                    {(!waiting || turn.entries.length > 0) && (
+                    <section className="work-activity work-activity-active">
+                      {!waiting && <Working since={since} started={turn.entries.length > 0} />}
+                      {turn.entries.length > 0 && (
+                        <div className="active-work-items">
+                          {turn.entries.map((each, eachIndex) => {
+                            const isFrontier = !waiting && lastIsTools && eachIndex === turn.entries.length - 1;
+                            return entry(each, true, isFrontier, isFrontier && quiet);
+                          })}
+                          {quiet && !lastIsTools && (
+                            <div className="thinking-activity" role="status">
+                              <Shimmer text={t("chat.thinking")} />
+                            </div>
+                          )}
+                        </div>
+                      )}
+                    </section>
+                    )}
+                  </article>
+                );
+              }
+              // A finished turn: its work folded under how long it took, the answer it ended with, its changes.
+              const { work, final, footer } = splitTurn(turn.entries);
+              const stopped = turn.entries.some((each) => !Array.isArray(each) && each.kind === "note" && each.about === "stopped");
+              const took = duration(since, lastAt(turn.entries));
+              const workTools = work.flatMap((each) => (Array.isArray(each) ? each : []));
+              const made = [...new Set(workTools.flatMap((step) => step.files ?? []))];
+              return (
+                <article key={key} className="agent-turn">
+                  {turn.user && userMessage(turn.user)}
+                  {/* No answer at the end (stopped, failed): the work is what there is, open, as OhMyGame's. */}
+                  {stopped && work.every((each) => !Array.isArray(each) && each.kind === "note") ? (
+                    <div className="stopped-work-note">{t("chat.stoppedBefore")}</div>
+                  ) : work.length > 0 && !final.length ? (
+                    <section className="work-activity work-activity-stopped">
+                      <div className="work-summary work-summary-stopped">
+                        <span className="work-summary-duration">{t(stopped ? "chat.stoppedAfter" : "chat.workedFor", { duration: took })}</span>
+                      </div>
+                      <div className="work-items">{work.map((each) => entry(each, false))}</div>
+                    </section>
+                  ) : work.length > 0 && (
+                    <details className="work-activity">
+                      <summary className="work-summary">
+                        <span className="work-summary-duration">{t(stopped ? "chat.stoppedAfter" : "chat.workedFor", { duration: took })}</span>
+                        <ChevronRight className="work-chevron" size="sm" />
+                      </summary>
+                      <div className="work-items">{work.map((each) => entry(each, false))}</div>
+                    </details>
+                  )}
+                  {made.length > 0 && <StepFiles files={made} root={state.root} onOpenFile={openMedia} />}
+                  {final.length > 0 ? (
+                    <FinalResponse items={final as (ChatItem & { kind: "agent" | "plan" })[]} latest={from + index === answered} usage={turnUsage(footer)} other={(each) => entry(each)} root={state.root} onFile={onOpenFile} onBranch={busy ? undefined : () => state.branch(final.at(-1) && !Array.isArray(final.at(-1)) ? (final.at(-1) as ChatItem).id : turn.user!.id)}>
+                      {footer.map((each) => entry(each))}
+                    </FinalResponse>
+                  ) : (
+                    footer.map((each) => entry(each))
+                  )}
+                </article>
+              );
+            })}
+    </>
+  );
+}
+
+/** What a chat went back from (`chat_edit`), folded where it went back: the messages and replies it had. */
+function Earlier({ rewound, items, root }: { rewound: ChatItem & { kind: "rewound" }; items: ChatItem[]; root: string }) {
+  const said = items.filter((item): item is ChatItem & { kind: "user" | "agent" } => Number(item.id) >= Number(rewound.from) && Number(item.id) < Number(rewound.id) && (item.kind === "user" || item.kind === "agent") && Boolean(item.text.trim()));
+  // Omit failed/stopped attempts that never produced an assistant reply so retrying a quota or network error stays clean.
+  if (!said.some((item) => item.kind === "agent")) return null;
+  return (
+    <details className="work-activity chat-earlier">
+      <summary className="work-summary">
+        <span>{t("chat.earlier")}</span>
+        <ChevronRight className="work-chevron" size="sm" />
+      </summary>
+      <div className="work-items chat-earlier-items">
+        {said.map((item) =>
+          item.kind === "user" ? (
+            <div key={item.id} className="user-input">
+              <div className="user-message">{item.text}</div>
+            </div>
+          ) : (
+            <div key={item.id} className="assistant-message">
+              <Markdown text={item.text} root={root} />
+            </div>
+          ),
+        )}
+      </div>
+    </details>
+  );
+}
+
+/** What a turn's agent read and wrote, for its time's tip: kept off the transcript, as OhMyGame shows none. */
+function turnUsage(entries: Entry[]): string | undefined {
+  const usage = entries.find((entry): entry is ChatItem & { kind: "usage" } => !Array.isArray(entry) && entry.kind === "usage")?.usage;
+  return usage && t("chat.usageTurn", { input: tokenCount(usage.input + usage.cacheRead + usage.cacheWrite), output: tokenCount(usage.output) });
+}
+
+/** The answer a turn ended with, its changes, and OhMyGame's footer: copy it, branch from it, and when it came. */
+/** `other` draws what isn't a reply: the plan a turn proposed. The chat's latest answer keeps its buttons in sight. */
+function FinalResponse({ items, latest, usage, other, root, onFile, onBranch, children }: { items: (ChatItem & { kind: "agent" | "plan" })[]; latest: boolean; usage?: string; other: (item: ChatItem) => ReactNode; root: string; onFile?: (file: string) => void; onBranch?: () => void; children: ReactNode }) {
+  const { copied, copy } = useCopied();
+  const text = items.map((item) => item.text).join("\n\n");
+  const at = items.at(-1)!.at;
+  return (
+    <div className={`assistant-response${latest ? " assistant-response-latest" : ""}`}>
+      {items.map((item) =>
+        item.kind === "agent" ? (
+          <div key={item.id} className="assistant-message">
+            <Markdown text={item.text} root={root} onFile={onFile} />
+          </div>
+        ) : (
+          other(item)
+        ),
+      )}
+      {children}
+      <div className="assistant-response-footer">
+        <button
+          type="button"
+          className={copied ? "is-copied" : undefined}
+          aria-label={copied ? t("common.copied") : t("chat.copyResponse")}
+          title={copied ? t("common.copied") : t("common.copy")}
+          onClick={() => void copy(text)}
+        >
+          {copied ? <Check size="sm" /> : <Copy size="sm" />}
+        </button>
+        <button type="button" aria-label={t("chat.branch")} title={t("chat.branch")} disabled={!onBranch} onClick={onBranch}>
+          <GitBranch size="sm" />
+        </button>
+        <time dateTime={at} title={usage}>{formatMessageTime(at)}</time>
+      </div>
+    </div>
+  );
+}
+
+type Entry = ChatItem | Tool[];
+
+type ChatTurn = { user?: ChatItem & { kind: "user" }; entries: Entry[]; rewound?: ChatItem & { kind: "rewound" } };
+
+/** The chat by turns: each message the person sent, with what came after it; where the chat went back, a turn of its own. */
+function turnsOf(entries: Entry[]): ChatTurn[] {
+  const turns: ChatTurn[] = [];
+  for (const item of entries) {
+    if (!Array.isArray(item) && item.kind === "user") turns.push({ user: item, entries: [] });
+    else if (!Array.isArray(item) && item.kind === "rewound") turns.push({ rewound: item, entries: [] });
+    else if (turns.length) turns.at(-1)!.entries.push(item);
+    else turns.push({ entries: [item] });
+  }
+  return turns;
+}
+
+/** As OhMyGame's turn: the work (steps, words on the way, questions), the answer it ended with (and its plan), then its changes, saved skills, and usage. */
+function splitTurn(entries: Entry[]): { work: Entry[]; final: Entry[]; footer: Entry[] } {
+  let end = entries.length;
+  while (end > 0 && !Array.isArray(entries[end - 1]) && ["changes", "usage", "skill"].includes((entries[end - 1] as ChatItem).kind)) end--;
+  let start = end;
+  // A plan proposed in plan mode shows with the answer, not folded into the work.
+  while (start > 0 && !Array.isArray(entries[start - 1]) && ["agent", "plan"].includes((entries[start - 1] as ChatItem).kind)) start--;
+  return { work: entries.slice(0, start), final: entries.slice(start, end), footer: entries.slice(end) };
+}
+
+const firstAt = (item: Entry | undefined) => (Array.isArray(item) ? item[0]?.at : item?.at);
+
+const lastAt = (entries: Entry[]) => {
+  const item = entries.at(-1);
+  return Array.isArray(item) ? item.at(-1)?.at : item?.at;
+};
+
+/** "12 秒", "1 分 3 秒": from `since` to `until`, or to now. */
+function duration(since: string | undefined, until?: string | number): string {
+  const end = typeof until === "number" ? until : until ? Date.parse(until) : Date.now();
+  const seconds = since ? Math.max(0, Math.round((end - Date.parse(since)) / 1000)) : 0;
+  return seconds < 60 ? t("chat.seconds", { seconds }) : t("chat.minutes", { minutes: Math.floor(seconds / 60), seconds: seconds % 60 });
+}
+
+/** 950, 12.3k, 1.2M. */
+function tokenCount(count: number): string {
+  return count < 1000 ? String(count) : count < 1_000_000 ? `${Number((count / 1000).toFixed(1))}k` : `${Number((count / 1_000_000).toFixed(1))}M`;
+}
+
+/** One line in the conversation: an answered question, a note from the engine, an error; `wrap`: said whole, over lines. */
+export function Event({ icon: Icon, text, muted = false, error = false, wrap = false }: { icon: IconComponent; text: string; muted?: boolean; error?: boolean; wrap?: boolean }) {
+  return (
+    <div className={`timeline-event${muted ? " timeline-event-muted" : ""}${error ? " timeline-event-error" : ""}${wrap ? " timeline-event-wrap" : ""}`} title={wrap ? undefined : text}>
+      <Icon size="sm" aria-hidden="true" />
+      <span className="approval-outcome">{text}</span>
+    </div>
+  );
+}
+
+/** "Saved the Skill level-tips": the Skill a turn asked to save one wrote; View opens it, and it can go to every project. */
+function SkillSaved({ item, root }: { item: ChatItem & { kind: "skill" }; root: string }) {
+  const [moved, setMoved] = useState(false);
+  const [working, setWorking] = useState(false);
+  const [error, setError] = useState<string>();
+  const view = () => navigate(`/skills?${new URLSearchParams({ name: item.name, ...(moved ? { scope: "global" } : { scope: "project", root }) })}`);
+  const share = async () => {
+    setWorking(true);
+    setError(undefined);
+    try {
+      await projectClient(root).run("skill_move", { name: item.name, to: "global" }, { yes: true });
+      setMoved(true);
+    } catch (cause) {
+      setError(callFailure(cause).message);
+    }
+    setWorking(false);
+  };
+  return (
+    <div className="chat-skill-saved">
+      <div className="chat-skill-saved-head">
+        <SkillMark size="sm" aria-hidden="true" />
+        <div className="chat-skill-saved-copy">
+          <span className="chat-skill-saved-title">{t(moved ? "chat.skillShared" : item.updated ? "chat.skillUpdated" : "chat.skillSaved", { name: item.name })}</span>
+          {item.description ? <span className="chat-skill-saved-description">{item.description}</span> : null}
+        </div>
+      </div>
+      <div className="chat-skill-actions">
+        <Button size="sm" variant="ghost" onClick={view}>
+          {t("chat.skillView")}
+        </Button>
+        {!moved && isLocal() ? (
+          <Button size="sm" variant="ghost" disabled={working} onClick={() => void share()}>
+            {t("chat.skillShare")}
+          </Button>
+        ) : null}
+      </div>
+      {error ? <p className="chat-skill-error timeline-event-error">{error}</p> : null}
+    </div>
+  );
+}
+
+type Changes = ChatItem & { kind: "changes" };
+
+const callFailure = (cause: unknown) => (cause as { body?: { code?: string; message?: string } }).body ?? { message: cause instanceof Error ? cause.message : String(cause) };
+
+/** Scrolls the chat so `element`, opened at the bottom, isn't clipped below the scrollable viewport. */
+function revealAboveComposer(element: Element | null | undefined) {
+  const body = element?.closest(".agent-body");
+  if (!element || !body) return;
+  const hidden = element.getBoundingClientRect().bottom - body.getBoundingClientRect().bottom + 8;
+  if (hidden > 0) body.scrollTop += hidden;
+}
+
+/** What a turn changed in the project's files, under its answer, with Undo and Reapply (OhMyGame's turn changes). */
+function TurnChanges({ item, root, busy, onUndo, onDiff, onOpenFile }: { item: Changes; root: string; busy: boolean; onUndo: ChatState["undo"]; onDiff: ChatState["diff"]; onOpenFile?: (file: string) => void }) {
+  const [open, setOpen] = useState(false);
+  const [working, setWorking] = useState(false);
+  const [result, setResult] = useState<string>();
+  const [error, setError] = useState<string>();
+  /** Files changed since, waiting for the person to keep or overwrite them. */
+  const [conflict, setConflict] = useState<{ direction: "undo" | "redo"; message: string }>();
+  // The choice opens below the list; it is scrolled up from under the composer, as it waits for an answer.
+  const panel = useRef<HTMLDivElement>(null);
+  useEffect(() => revealAboveComposer(panel.current), [conflict]);
+  const one = (key: string, count: number) => t(`chat.changes.${key}${count === 1 ? "One" : ""}`, { count });
+
+  const run = async (direction: "undo" | "redo", conflicts?: "keep" | "overwrite") => {
+    setWorking(true);
+    setError(undefined);
+    setResult(undefined);
+    try {
+      const { changed, kept } = await onUndo(item.id, direction, conflicts);
+      setConflict(undefined);
+      setResult([changed.length ? one(direction === "undo" ? "putBack" : "reapplied", changed.length) : t("chat.changes.nonePutBack"), ...(kept.length ? [one("kept", kept.length)] : [])].join(" "));
+    } catch (cause) {
+      const body = callFailure(cause);
+      if (body.code === "conflict" && !conflicts && /--conflicts/.test(body.message ?? "")) setConflict({ direction, message: (body.message ?? "").replace(/ Keep (it|them) \(--conflicts keep\).*$/, "") });
+      else setError(body.message);
+    }
+    setWorking(false);
+  };
+  const disabled = busy || working;
+
+  return (
+    <div className="turn-changes">
+      <button className="turn-changes-summary turn-changes-toggle" type="button" aria-expanded={open} onClick={() => setOpen(!open)}>
+        <span>{one("files", item.count)}</span>
+        <ChangeCounts added={item.added} removed={item.removed} />
+        {item.undone ? <span className="turn-changes-badge">{item.kept ? t("chat.changes.partlyUndone") : t("chat.changes.undone")}</span> : null}
+        <ChevronRight className={`turn-change-chevron${open ? " is-open" : ""}`} size="sm" aria-hidden="true" />
+      </button>
+      {open ? (
+        <div>
+          <ul className="turn-changes-list">
+            {item.files.map((file) => (
+              <ChangedFile key={file.path} item={item.id} checkpoint={item.checkpoint} root={root} file={file} load={onDiff} onOpenFile={onOpenFile} />
+            ))}
+            {item.count > item.files.length ? <li className="turn-changes-note">{t("chat.changes.andMore", { count: item.count - item.files.length })}</li> : null}
+          </ul>
+          <div className="turn-changes-controls">
+            {item.undone && item.kept ? (
+              <button className="turn-changes-undo" type="button" disabled={disabled} onClick={() => void run("undo")}>
+                {t("chat.changes.undoRest")}
+              </button>
+            ) : null}
+            <button className="turn-changes-undo" type="button" disabled={disabled} onClick={() => void run(item.undone ? "redo" : "undo")}>
+              {item.undone ? t("chat.changes.reapply") : t("chat.changes.undo")}
+            </button>
+          </div>
+          {result ? (
+            <p className="turn-changes-result" role="status">
+              {result}
+            </p>
+          ) : null}
+          {conflict ? (
+            <div ref={panel} className="turn-changes-panel" role="group" aria-label={t("chat.changes.undo")}>
+              <p>{conflict.message}</p>
+              <p>{t("chat.changes.conflictsHint")}</p>
+              <div className="turn-changes-actions">
+                <button className="primary" type="button" disabled={disabled} onClick={() => void run(conflict.direction, "keep")}>
+                  {t("chat.changes.keep")}
+                </button>
+                <button type="button" disabled={disabled} onClick={() => void run(conflict.direction, "overwrite")}>
+                  {t("chat.changes.overwrite")}
+                </button>
+                <button type="button" disabled={working} onClick={() => setConflict(undefined)}>
+                  {t("common.cancel")}
+                </button>
+              </div>
+            </div>
+          ) : null}
+          {error ? (
+            <p className="turn-changes-error" role="alert">
+              {error}
+            </p>
+          ) : null}
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
+const sizeOf = (bytes: number | undefined) => (bytes === undefined ? "—" : bytes < 1024 ? `${bytes} B` : bytes < 1024 ** 2 ? `${(bytes / 1024).toFixed(1)} KB` : `${(bytes / 1024 ** 2).toFixed(1)} MB`);
+
+/** Compact display for a moved file: `dir/{old → new}` when the parent folder stayed the same, else `from → to`. */
+function formatRename(from: string, to: string): string {
+  const slashFrom = from.lastIndexOf("/");
+  const slashTo = to.lastIndexOf("/");
+  const dirFrom = slashFrom >= 0 ? from.slice(0, slashFrom) : "";
+  const dirTo = slashTo >= 0 ? to.slice(0, slashTo) : "";
+  if (dirFrom === dirTo) return dirFrom ? `${dirFrom}/{${from.slice(slashFrom + 1)} → ${to.slice(slashTo + 1)}}` : `${from} → ${to}`;
+  return `${from} → ${to}`;
+}
+
+type ChangeEntry = Changes["files"][number];
+const AUDIO = /\.(?:mp3|wav|ogg|m4a)$/i;
+const PICTURE = /\.(?:png|jpe?g|webp|gif)$/i;
+const VIDEO = /\.(?:mp4|webm)$/i;
+const MODEL = /\.(?:glb|gltf)$/i;
+type PreviewMediaKind = "audio" | "image" | "video";
+const previewMediaKind = (file: string): PreviewMediaKind | undefined => (AUDIO.test(file) ? "audio" : PICTURE.test(file) ? "image" : VIDEO.test(file) ? "video" : undefined);
+
+/** Inline preview for added, removed, modified, or moved audio/image/video files from their kept checkpoint objects. */
+function MediaDiffPreview({ root, checkpoint, path, diff, kind }: { root: string; checkpoint: string; path: string; diff: FileDiff; kind: PreviewMediaKind }) {
+  const name = path.split("/").at(-1) ?? path;
+  const render = (side: "before" | "after") => {
+    const src = fileUrl(root, path, { id: checkpoint, side });
+    if (kind === "audio") return <audio className="turn-change-audio" src={src} controls preload="metadata" />;
+    if (kind === "video") return <video className="turn-change-video" src={src} controls preload="metadata" />;
+    return <img className="turn-change-image" src={src} alt={name} loading="lazy" />;
+  };
+  const hasBefore = (diff.bytes.before ?? 0) > 0;
+  const hasAfter = (diff.bytes.after ?? 0) > 0;
+  if (hasBefore && hasAfter && diff.change === "modified") {
+    return (
+      <div className={`turn-change-media turn-change-media-pair turn-change-media-${kind}`}>
+        <div className="turn-change-media-slot">
+          <span className="turn-change-media-label">
+            {t("chat.changes.before")} · {sizeOf(diff.bytes.before)}
+          </span>
+          {render("before")}
+        </div>
+        <div className="turn-change-media-slot">
+          <span className="turn-change-media-label">
+            {t("chat.changes.after")} · {sizeOf(diff.bytes.after)}
+          </span>
+          {render("after")}
+        </div>
+      </div>
+    );
+  }
+  const side: "before" | "after" = hasAfter ? "after" : "before";
+  const bytes = hasAfter ? diff.bytes.after : diff.bytes.before;
+  const label = hasAfter ? sizeOf(bytes) : `${t(diff.change === "removed" ? "chat.changes.beforeDeleted" : "chat.changes.before")} · ${sizeOf(bytes)}`;
+  return (
+    <div className={`turn-change-media turn-change-media-${kind}`}>
+      <div className="turn-change-media-slot">
+        <span className="turn-change-media-label">{label}</span>
+        {render(side)}
+      </div>
+    </div>
+  );
+}
+
+/** A file the turn changed; opening it shows what the turn did to it, line by line, as OhMyGame's. */
+function ChangedFile({ item, checkpoint, root, file, load, onOpenFile }: { item: string; checkpoint: string; root: string; file: ChangeEntry; load: ChatState["diff"]; onOpenFile?: (file: string) => void }) {
+  const { path, change, from } = file;
+  const [open, setOpen] = useState(false);
+  const [diff, setDiff] = useState<FileDiff | { failed: string }>();
+  useEffect(() => {
+    if (!open || diff) return;
+    load(item, path).then(setDiff, (cause: unknown) => setDiff({ failed: callFailure(cause).message ?? String(cause) }));
+  }, [open, diff, item, path, load]);
+  const row = useRef<HTMLLIElement>(null);
+  useEffect(() => {
+    if (open) revealAboveComposer(row.current);
+  }, [open, diff]);
+  const loaded = diff && !("failed" in diff) ? diff : undefined;
+  const added = loaded?.hunks ? loaded.added : file.added;
+  const removed = loaded?.hunks ? loaded.removed : file.removed;
+  const isBinary = Boolean(loaded?.binary ?? file.binary);
+  const isLarge = Boolean(loaded?.large ?? file.large);
+  const bytes = loaded?.bytes ?? file.bytes;
+  const label = change === "renamed" && from ? formatRename(from, path) : path;
+  const icon =
+    change === "added" ? (
+      <FilePlus size="xs" className="turn-change-icon-added" aria-hidden="true" />
+    ) : change === "removed" ? (
+      <Trash2 size="xs" className="turn-change-icon-removed" aria-hidden="true" />
+    ) : change === "renamed" ? (
+      <ArrowRight size="xs" className="turn-change-icon-renamed" aria-hidden="true" />
+    ) : (
+      <Pencil size="xs" aria-hidden="true" />
+    );
+  const meta = () => {
+    if (change === "renamed") {
+      return <span className="turn-change-kind">{bytes?.after !== undefined ? sizeOf(bytes.after) : t("chat.changes.kind.renamed")}</span>;
+    }
+    if (!isBinary && !isLarge && (added || removed)) return <ChangeCounts added={added} removed={removed} />;
+    if ((isBinary || isLarge) && bytes) {
+      if (change === "added" && bytes.after !== undefined) return <ChangeCounts added={sizeOf(bytes.after)} />;
+      if (change === "removed" && bytes.before !== undefined) return <ChangeCounts removed={sizeOf(bytes.before)} />;
+      if (bytes.before !== undefined && bytes.after !== undefined) return <span className="turn-change-kind">{`${sizeOf(bytes.before)} → ${sizeOf(bytes.after)}`}</span>;
+    }
+    return <span className="turn-change-kind">{t(`chat.changes.kind.${change}`)}</span>;
+  };
+  const body = () => {
+    if (!diff) return <p className="turn-changes-note">{t("chat.changes.loadingFile")}</p>;
+    if ("failed" in diff)
+      return (
+        <p className="turn-changes-error" role="alert">
+          {diff.failed}
+        </p>
+      );
+    const media = previewMediaKind(path);
+    const hasMedia = media && ((diff.bytes.before ?? 0) > 0 || (diff.bytes.after ?? 0) > 0);
+    if (diff.change === "renamed" && diff.from) {
+      return (
+        <>
+          <p className="turn-changes-note">{t("chat.changes.renamed", { from: diff.from })}</p>
+          {hasMedia ? <MediaDiffPreview root={root} checkpoint={checkpoint} path={path} diff={diff} kind={media} /> : null}
+        </>
+      );
+    }
+    if (hasMedia) return <MediaDiffPreview root={root} checkpoint={checkpoint} path={path} diff={diff} kind={media} />;
+    if (diff.binary || diff.large) return <p className="turn-changes-note">{t(diff.binary ? "chat.changes.binary" : "chat.changes.large", { before: sizeOf(diff.bytes.before), after: sizeOf(diff.bytes.after) })}</p>;
+    if (!diff.hunks?.length) return <p className="turn-changes-note">{t(diff.bytes.before && diff.bytes.after ? "chat.changes.sameLines" : "chat.changes.emptyFile")}</p>;
+    return (
+      <>
+        <DiffHunks hunks={diff.hunks} />
+        {diff.clipped ? <p className="turn-changes-note">{t("chat.changes.diffTruncated")}</p> : null}
+      </>
+    );
+  };
+  return (
+    <li ref={row} className="turn-change">
+      <div className="turn-change-head">
+        <button className="turn-change-row" type="button" aria-expanded={open} onClick={() => setOpen(!open)}>
+          <span className="turn-change-path">
+            {icon}
+            <span title={label}>{label}</span>
+          </span>
+          {meta()}
+          <ChevronRight className={`turn-change-chevron${open ? " is-open" : ""}`} size="xs" aria-hidden="true" />
+        </button>
+        {onOpenFile && file.change !== "removed" ? (
+          <button
+            type="button"
+            className="turn-change-open"
+            title={t("chat.openFile", { name: path.split("/").at(-1) ?? path })}
+            aria-label={t("chat.openFile", { name: path.split("/").at(-1) ?? path })}
+            onClick={() => onOpenFile(path)}
+          >
+            <ExternalLink size="xs" aria-hidden="true" />
+          </button>
+        ) : null}
+      </div>
+      {open ? body() : null}
+    </li>
+  );
+}
+
+/** Formats a step line so file basenames stay sharp while long directories truncate quietly. */
+function StepLabel({ label, parts, count = 1, active = false }: { label: string; parts?: StepParts; count?: number; active?: boolean }) {
+  return (
+    <span className={`tool-label${parts || count > 1 ? " tool-label-structured" : ""}`} title={label}>
+      {parts ? (
+        <>
+          {parts.before ? (active ? <Shimmer text={parts.before} className="tool-verb" /> : <span className="tool-verb">{parts.before}</span>) : null}
+          <span className="tool-target-name">{parts.name}</span>
+          {parts.dir ? <span className="tool-target-dir">{parts.dir}</span> : null}
+          {parts.after ? <span className="tool-verb">{parts.after}</span> : null}
+        </>
+      ) : count > 1 ? (
+        <span className="tool-label-text">{label}</span>
+      ) : active ? (
+        <Shimmer text={label} />
+      ) : (
+        label
+      )}
+      {count > 1 ? <span className="tool-count">×{count}</span> : null}
+    </span>
+  );
+}
+
+/** Tool calls in a row, folded into one stable line (morphing smoothly with "Thinking" while live) so expanded turns stay scannable. */
+function Steps({ steps: rawSteps, live = false, latest = false, thinking = false, root, onOpenFile, onOpenMedia }: { steps: Tool[]; live?: boolean; latest?: boolean; thinking?: boolean; root: string; onOpenFile?: (file: string) => void; onOpenMedia?: (file: string) => void }) {
+  const steps = foldGenerationWaits(rawSteps);
+  const merged = coalesceSteps(steps);
+  const running = steps.findLast((step) => step.status === "running");
+  // On the active frontier: show the running step, or briefly keep the just-finished step visible so fast tools don't
+  // vanish in one frame, then morph into "Thinking" after silence (`thinking`). Once the phase ends, show the group summary.
+  const shown = running ? stepLine(running) : latest && !thinking ? stepLine(steps.at(-1)!) : undefined;
+  const showThinking = !running && thinking;
+  const label = showThinking ? t("chat.thinking") : shown?.label ?? stepsSummary(steps);
+  const Icon = shown?.icon ?? stepLine(steps.at(-1)!).icon;
+  const made = [...new Set(rawSteps.flatMap((step) => step.files ?? []))];
+  const rows = merged.map(({ step, count }) => {
+    const { icon: StepIcon, label: line, parts } = stepLine(step);
+    const opens = stepDetails(step, onOpenFile);
+    const row = (
+      <div className={`tool-activity tool-row timeline-activity tool-${step.status === "done" ? "completed" : step.status === "running" ? "inProgress" : "failed"}${opens ? " tool-row-expandable" : ""}`}>
+        <StepIcon size={13} aria-hidden="true" />
+        <StepLabel label={line} parts={parts} count={count} active={step.status === "running"} />
+        {opens ? <ChevronRight className="tool-detail-chevron" size="xs" aria-hidden="true" /> : null}
+        <span className="tool-result" aria-label={step.status}>
+          {step.status === "failed" ? <X size="xs" /> : step.status === "running" ? <Spinner size="xs" /> : null}
+        </span>
+      </div>
+    );
+    return opens ? (
+      <details key={step.id} className="tool-activity-details">
+        <summary>{row}</summary>
+        {opens}
+      </details>
+    ) : (
+      <div key={step.id}>{row}</div>
+    );
+  });
+  return (
+    <>
+      {/* A single finished non-live step lists directly without a redundant 1-item group wrapper. */}
+      {!live && merged.length === 1 && !running ? (
+        <div className="tool-flat-list">{rows}</div>
+      ) : (
+        <details className="tool-activity-group">
+          <summary className={`tool-group-summary${showThinking ? " tool-group-thinking" : ""}`}>
+            {!showThinking && <Icon size={13} aria-hidden="true" />}
+            <Shimmer
+              text={showThinking ? label : shown?.parts ? [shown.parts.before, shown.parts.name, shown.parts.after].filter(Boolean).join(" ") : label}
+              active={Boolean(running) || showThinking}
+              role={showThinking ? "status" : undefined}
+              className="tool-label"
+              title={label}
+            />
+            <ChevronRight className="tool-group-chevron" size="sm" aria-hidden="true" />
+          </summary>
+          <div className="tool-group-items">{rows}</div>
+        </details>
+      )}
+      {live && made.length > 0 && <StepFiles files={made} root={root} onOpenFile={onOpenMedia ?? onOpenFile} />}
+    </>
+  );
+}
+
+/** What a step did, as fits its kind: the command and its output, the file it worked on, the page or search, the entry. */
+function stepDetails(step: Tool, onOpenFile?: (file: string) => void): ReactNode {
+  const { action, target, server, name } = step.step ?? {};
+  // One path in the project: the file opens; outside-project paths without output need no empty disclosure drawer.
+  const file = target && (action === "read" || action === "write" || action === "edit") && !target.includes(", ") && !target.startsWith("/") && !target.startsWith("..") ? target : undefined;
+  const head =
+    action === "command" && target ? (
+      <pre className="tool-shell-command">
+        <span className="tool-shell-prompt">$</span> {target}
+      </pre>
+    ) : file && onOpenFile ? (
+      <button type="button" className="tool-detail-open" onClick={() => onOpenFile(file)}>
+        {file}
+      </button>
+    ) : action === "web_fetch" && target && /^https?:\/\//.test(target) ? (
+      <a className="tool-detail-link" href={target} target="_blank" rel="noreferrer">
+        {target}
+      </a>
+    ) : action === "web_search" && target ? (
+      <div className="tool-detail-block">
+        <span className="tool-detail-label">{t("chat.searchedFor")}</span>
+        <span className="tool-detail-link">{target}</span>
+      </div>
+    ) : action === "helper" && target ? (
+      <span className="tool-detail-link">{target}</span>
+    ) : action === "mcp" && server && name && step.detail ? (
+      <span className="tool-detail-label">
+        {server} · {name}
+      </span>
+    ) : null;
+  const provider = step.generation?.error?.provider;
+  const detail = provider ? [
+    t("steps.generationModel", { model: provider.model }),
+    step.detail,
+    provider.code,
+    provider.type,
+    provider.requestId && t("steps.generationRequest", { id: provider.requestId }),
+  ].filter(Boolean).join("\n") : step.detail;
+  if (!head && !detail) return null;
+  const copyable = action === "command" ? [target, detail].filter(Boolean).join("\n") : detail;
+  return <ToolDetailsDrawer action={action} head={head} detail={detail} copyable={copyable} />;
+}
+
+function ToolDetailsDrawer({ action, head, detail, copyable }: { action?: string; head: ReactNode; detail?: string; copyable?: string }) {
+  const { copied, copy } = useCopied();
+  return (
+    <div className={`tool-details${action === "command" ? " tool-shell-details" : ""}`}>
+      {copyable ? (
+        <button
+          type="button"
+          className={`tool-details-copy${copied ? " is-copied" : ""}`}
+          aria-label={t(copied ? "common.copied" : "common.copy")}
+          title={t(copied ? "common.copied" : "common.copy")}
+          onClick={() => void copy(copyable)}
+        >
+          {copied ? <Check size="xs" /> : <Copy size="xs" />}
+        </button>
+      ) : null}
+      {head}
+      {detail ? <pre className={action === "command" ? "tool-shell-output" : undefined}>{detail}</pre> : null}
+    </div>
+  );
+}
+
+/** Inline play/pause toggle overlaid on a 96×96 generated sound tile so short SFX preview right in the thread. */
+function AudioArtifactTile({ url, name, onOpen }: { url: string; name: string; onOpen?: () => void }) {
+  const audioRef = useRef<HTMLAudioElement>(null);
+  const [playing, setPlaying] = useState(false);
+  const toggle = (event: MouseEvent<HTMLButtonElement>) => {
+    event.stopPropagation();
+    const audio = audioRef.current;
+    if (!audio) return;
+    if (audio.paused) {
+      void audio.play().then(
+        () => setPlaying(true),
+        () => setPlaying(false),
+      );
+    } else {
+      audio.pause();
+      setPlaying(false);
+    }
+  };
+  const open = () => {
+    if (audioRef.current && !audioRef.current.paused) {
+      audioRef.current.pause();
+      setPlaying(false);
+    }
+    onOpen?.();
+  };
+  const mark = <CategoryMark category="audio" size={20} />;
+  return (
+    <>
+      <audio ref={audioRef} src={url} preload="none" onEnded={() => setPlaying(false)} onPause={() => setPlaying(false)} />
+      {onOpen ? (
+        <button type="button" className="tool-artifact-open" aria-label={t("chat.openFile", { name })} onClick={open}>
+          {mark}
+        </button>
+      ) : (
+        mark
+      )}
+      <IconButton
+        size="sm"
+        className="asset-tile-action tool-artifact-play"
+        label={t(playing ? "assets.pause" : "assets.play")}
+        active={playing}
+        onClick={toggle}
+      >
+        {playing ? <Pause size="xs" /> : <Play size="xs" />}
+      </IconButton>
+    </>
+  );
+}
+
+/** Files steps made, as square tiles of one size: a picture or video itself, a model or sound matching Assets; each opens. */
+function StepFiles({ files, root, onOpenFile }: { files: string[]; root: string; onOpenFile?: (file: string) => void }) {
+  const [failed, setFailed] = useState<ReadonlySet<string>>(() => new Set());
+  const [pixelated, setPixelated] = useState<ReadonlySet<string>>(() => new Set());
+  const addFileKey = (set: typeof setFailed, file: string) =>
+    set((prev) => {
+      const key = `${root}\0${file}`;
+      if (prev.has(key)) return prev;
+      const next = new Set(prev);
+      next.add(key);
+      return next;
+    });
+  const visible = files.filter((file) => !failed.has(`${root}\0${file}`));
+  if (!visible.length) return null;
+  return (
+    <div className="tool-artifact-strip">
+      {visible.map((file) => {
+        const name = file.split("/").at(-1) ?? file;
+        const url = fileUrl(root, file);
+        const isPicture = PICTURE.test(file);
+        const isVideo = VIDEO.test(file);
+        const isModel = MODEL.test(file);
+        const isAudio = AUDIO.test(file);
+        if (isAudio) {
+          return (
+            <div key={file} className="tool-artifact-tile">
+              <AudioArtifactTile url={url} name={name} onOpen={onOpenFile ? () => onOpenFile(file) : undefined} />
+            </div>
+          );
+        }
+        const Kind = isModel ? Box : isVideo ? Film : FileText;
+        const tile = isPicture ? (
+          <img
+            src={url}
+            alt={name}
+            loading="lazy"
+            className={pixelated.has(`${root}\0${file}`) ? "is-pixelated" : undefined}
+            onLoad={(event) => {
+              const { naturalWidth, naturalHeight } = event.currentTarget;
+              if (naturalWidth && Math.max(naturalWidth, naturalHeight) <= PIXEL_ART) addFileKey(setPixelated, file);
+            }}
+            onError={() => addFileKey(setFailed, file)}
+          />
+        ) : isVideo ? (
+          <>
+            <video src={url} muted preload="metadata" onError={() => addFileKey(setFailed, file)} />
+            <span className="tool-artifact-badge" aria-hidden="true">
+              <Play size="xs" />
+            </span>
+          </>
+        ) : isModel && viewable(file) ? (
+          <ModelStill url={url} version={file} />
+        ) : (
+          <span className="tool-artifact-kind">
+            <Kind size="lg" aria-hidden="true" />
+            <span className="tool-artifact-name">{name}</span>
+          </span>
+        );
+        return (
+          <div key={file} className={`tool-artifact-tile${isPicture ? " tool-artifact-tile-image" : ""}`}>
+            {onOpenFile ? (
+              <button type="button" className="tool-artifact-open" aria-label={t("chat.openFile", { name })} onClick={() => onOpenFile(file)}>
+                {tile}
+              </button>
+            ) : (
+              tile
+            )}
+          </div>
+        );
+      })}
+    </div>
+  );
+}
+
+/** What a turn that ended on an error says, by why it ended. */
+const ENDED = {
+  failed: ["chat.endedFailed", "chat.endedFailedHint"],
+  limit: ["chat.endedLimit", "chat.endedLimitHint"],
+  signedOut: ["chat.endedSignedOut", "chat.endedSignedOutHint"],
+} as const;
+
+/**
+ * A turn that ended on an error, as OhMyGame shows one: what happened and what to do; the agent's own words behind
+ * Details. The latest turn's can send its message again, and one at a usage limit go on once it resets.
+ */
+function TurnError({ item, retry, state }: { item: ChatItem & { kind: "note" }; retry?: () => void; state: ChatState }) {
+  const [open, setOpen] = useState(false);
+  const { copied, copy } = useCopied();
+  const kind = item.about === "limit" ? "limit" : item.about === "signedOut" ? "signedOut" : "failed";
+  const [title, hint] = ENDED[kind];
+  const resets = item.resets ? new Intl.DateTimeFormat(language(), { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" }).format(Date.parse(item.resets)) : "";
+  const scheduled = state.later.some((each) => each.afterLimit);
+  const limitReset = kind === "limit" && item.resets && Date.parse(item.resets) > Date.now();
+  const urlMatch = /https:\/\/[^\s<>()]+/i.exec(item.text);
+  const rawUrl = urlMatch?.[0].replace(/["'`}\]).,;:!?]+$/, "");
+  const billingUrl =
+    rawUrl && /^https:\/\/[^/]+/.test(rawUrl) && (kind === "limit" || /\/(?:billing|upgrade|pricing|subscriptions?|account)\b/i.test(rawUrl))
+      ? rawUrl
+      : undefined;
+  const recovery: { label: string; to: string } | undefined =
+    kind === "signedOut"
+      ? { label: t("chat.openAgents"), to: state.agent ? `/settings/agents/${encodeURIComponent(state.agent)}` : "/settings/agents" }
+      : kind === "failed" && /no api key|provider .+ is disabled|settings [›→] providers|invalid.?api.?key|\b401\b|unauthorized/i.test(item.text)
+        ? { label: t("chat.openProviders"), to: "/settings/providers" }
+        : kind === "failed" && /proxy|econnrefused|enotfound|etimedout|econnreset|network|fetch failed|unable to connect|socket hang up/i.test(item.text)
+          ? { label: t("chat.openNetwork"), to: "/settings/network" }
+          : kind === "failed" && /isn't installed|could not run|program not found/i.test(item.text)
+            ? { label: t("chat.openAgents"), to: "/settings/agents" }
+            : undefined;
+  return (
+    <div className="agent-error-card" role="alert">
+      <div className="agent-error-head">
+        <DangerCircle size="sm" aria-hidden="true" />
+        <strong>{t(title)}</strong>
+        <span className="agent-error-spacer" />
+        <Button size="sm" variant="ghost" aria-expanded={open} onClick={() => setOpen((value) => !value)}>
+          {t("chat.showDetails")}
+        </Button>
+      </div>
+      {kind === "failed" ? (
+        <p className="agent-error-preview" title={item.text}>
+          {item.text.replace(/\s+/g, " ").trim()}
+        </p>
+      ) : null}
+      <p className="agent-error-text">{t(hint, { time: resets })}</p>
+      {open ? (
+        <dl className="agent-error-rows">
+          <div>
+            <dt>{t("chat.agentSaid")}</dt>
+            <dd>{item.text}</dd>
+          </div>
+        </dl>
+      ) : null}
+      {retry || open || recovery || billingUrl ? (
+        <div className="agent-error-actions">
+          {retry ? (
+            <Button size="sm" variant="primary" icon={<RefreshCw size="sm" />} onClick={retry}>
+              {t("common.retry")}
+            </Button>
+          ) : null}
+          {limitReset && retry ? (
+            <Button size="sm" disabled={scheduled} onClick={() => void state.schedule("limit").catch(state.fail)}>
+              {t(scheduled ? "chat.continuesAtReset" : "chat.continueAtReset")}
+            </Button>
+          ) : null}
+          {billingUrl ? (
+            <Button size="sm" variant="secondary" icon={<ExternalLink size="sm" />} onClick={() => window.open(billingUrl, "_blank", "noopener,noreferrer")}>
+              {t("chat.openBilling")}
+            </Button>
+          ) : null}
+          {recovery ? (
+            <Button size="sm" variant="secondary" onClick={() => navigate(recovery.to)}>
+              {recovery.label}
+            </Button>
+          ) : null}
+          {open ? (
+            <Button size="sm" variant="ghost" className={copied ? "is-copied" : undefined} onClick={() => void copy(item.text)}>
+              {t(copied ? "common.copied" : "chat.copyDetails")}
+            </Button>
+          ) : null}
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
+/** True when keyboard focus is inside a text input so card hotkeys never hijack typing. */
+function isEditableTarget(target: EventTarget | null): boolean {
+  if (!(target instanceof HTMLElement)) return false;
+  return target.isContentEditable || target.tagName === "INPUT" || target.tagName === "TEXTAREA" || target.tagName === "SELECT";
+}
+
+/** `more`: how many other questions wait after this one. */
+export function Question({ item, agentTitle, more = 0, onAnswer }: { item: ChatItem & { kind: "confirm" }; agentTitle: string; more?: number; onAnswer: (question: string, answer: ChatAnswer) => Promise<boolean> }) {
+  const asking = approvalOf(item, agentTitle);
+  const Icon = confirmIcon(item);
+  const [sending, setSending] = useState<ChatAnswer | false>(false);
+  // Brief guard when a chained approval takes the previous one's place so rapid clicks never auto-approve it.
+  const [guarding, setGuarding] = useState(false);
+  const prevId = useRef(item.id);
+  useEffect(() => {
+    setSending(false);
+    if (prevId.current !== item.id) {
+      prevId.current = item.id;
+      setGuarding(true);
+      const timer = window.setTimeout(() => setGuarding(false), 260);
+      return () => clearTimeout(timer);
+    }
+  }, [item.id]);
+  const locked = Boolean(sending) || guarding;
+  const reply = async (answer: ChatAnswer) => {
+    if (locked) return;
+    setSending(answer);
+    const ok = await onAnswer(item.id, answer);
+    if (!ok) setSending(false);
+  };
+  const replyRef = useRef(reply);
+  replyRef.current = reply;
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.defaultPrevented || event.metaKey || event.ctrlKey || event.altKey || isEditableTarget(event.target)) return;
+      const key = event.key.toLowerCase();
+      if (key === "y" || event.key === "Enter") {
+        event.preventDefault();
+        void replyRef.current("yes");
+      } else if (key === "a" && item.always) {
+        event.preventDefault();
+        void replyRef.current("always");
+      } else if (key === "n" || event.key === "Escape") {
+        event.preventDefault();
+        void replyRef.current("no");
+      }
+    };
+    addEventListener("keydown", onKeyDown);
+    return () => removeEventListener("keydown", onKeyDown);
+  }, [item.always]);
+  return (
+    <section className="questionnaire-card approval-card" aria-label={t("chat.approval")}>
+      <header>
+        <Icon size="sm" aria-hidden="true" />
+        <strong>{asking.title}</strong>
+        {more ? <small>{t("chat.approvalMore", { count: more })}</small> : null}
+      </header>
+      {asking.path ? (
+        <p className="approval-card-path">
+          <code>{asking.path}</code>
+        </p>
+      ) : asking.code ? (
+        <pre className="approval-card-detail">
+          <code>{asking.code}</code>
+        </pre>
+      ) : null}
+      {item.detail && <p className="approval-card-reason">{item.detail}</p>}
+      <footer>
+        <Button size="sm" variant="primary" aria-keyshortcuts="y" disabled={locked} onClick={() => void reply("yes")}>
+          {sending === "yes" ? <Spinner size="xs" /> : null}
+          {t("chat.allow")}
+          <span className="card-kbd" aria-hidden="true">
+            <Kbd>Y</Kbd>
+          </span>
+        </Button>
+        {item.always && (
+          <Button size="sm" aria-keyshortcuts="a" disabled={locked} onClick={() => void reply("always")}>
+            {sending === "always" ? <Spinner size="xs" /> : null}
+            {t("chat.alwaysAllow")}
+            <span className="card-kbd" aria-hidden="true">
+              <Kbd>A</Kbd>
+            </span>
+          </Button>
+        )}
+        <Button size="sm" variant="ghost" className="approval-card-deny" aria-keyshortcuts="n" disabled={locked} onClick={() => void reply("no")}>
+          {sending === "no" ? <Spinner size="xs" /> : null}
+          {t("chat.deny")}
+          <span className="card-kbd" aria-hidden="true">
+            <Kbd>N</Kbd>
+          </span>
+        </Button>
+      </footer>
+    </section>
+  );
+}
+
+/** Where a questions card is, per item: kept while the card closes and opens again (the floating bar, a reload of the chat). */
+const MAX_DRAFTS = 100;
+const drafts = new Map<string, { index: number; picked: ChatQuestionAnswers; own: Record<string, string>; writing: Record<string, boolean> }>();
+
+/**
+ * The agent's questions with choices, as OhMyGame's questionnaire card: one at a time with previous and next, options
+ * to pick (several where it takes them), "Answer manually" where it takes the person's own words, Skip and Submit.
+ */
+export function Questions({ chatId, item, onAnswer, onHold }: { chatId: string; item: ChatItem & { kind: "questions" }; onAnswer: (item: string, answers: ChatQuestionAnswers | undefined) => Promise<boolean>; onHold?: (item: string) => void }) {
+  const draftKey = `${chatId}:${item.id}`;
+  const [draft, setDraft] = useState(() => drafts.get(draftKey) ?? { index: 0, picked: {}, own: {}, writing: {} });
+  const [sending, setSending] = useState(false);
+  const update = (next: typeof draft) => {
+    // Touching the card stops the recommended answers going in by themselves (chat.answerAfter).
+    if (item.answerAt) onHold?.(item.id);
+    drafts.delete(draftKey);
+    drafts.set(draftKey, next);
+    while (drafts.size > MAX_DRAFTS) {
+      const oldest = drafts.keys().next().value;
+      if (oldest === undefined) break;
+      drafts.delete(oldest);
+    }
+    setDraft(next);
+  };
+  if (!item.questions.length) return null;
+  const index = Math.max(0, Math.min(draft.index, item.questions.length - 1));
+  const question = item.questions[index]!;
+  const writing = (id: string) => draft.writing[id] || !item.questions.find((each) => each.id === id)!.options.length;
+  const answerOf = (id: string): string[] => {
+    const multiple = item.questions.find((each) => each.id === id)!.multiple;
+    const own = draft.own[id]?.trim();
+    if (!writing(id)) return draft.picked[id] ?? [];
+    return [...new Set([...(multiple ? (draft.picked[id] ?? []) : []), ...(own ? [own] : [])])];
+  };
+  const answered = (id: string) => answerOf(id).length > 0;
+  const last = index === item.questions.length - 1;
+  const send = async (skip: boolean) => {
+    if (sending || (!skip && item.questions.some((each) => !answered(each.id)))) return;
+    setSending(true);
+    const ok = await onAnswer(item.id, skip ? undefined : Object.fromEntries(item.questions.map((each) => [each.id, answerOf(each.id)])));
+    if (ok) drafts.delete(draftKey);
+    else setSending(false);
+  };
+  const picked = draft.picked[question.id] ?? [];
+  const own = writing(question.id);
+  const keysRef = useRef({ draft, index, last, question, picked, sending, answered, update, send });
+  keysRef.current = { draft, index, last, question, picked, sending, answered, update, send };
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.defaultPrevented || event.metaKey || event.ctrlKey || event.altKey || isEditableTarget(event.target)) return;
+      const state = keysRef.current;
+      if (state.sending) return;
+      if (event.key >= "1" && event.key <= "9") {
+        const option = state.question.options[Number(event.key) - 1];
+        if (!option) return;
+        event.preventDefault();
+        state.update({
+          ...state.draft,
+          writing: { ...state.draft.writing, [state.question.id]: state.question.multiple ? Boolean(state.draft.writing[state.question.id]) : false },
+          picked: {
+            ...state.draft.picked,
+            [state.question.id]: state.question.multiple
+              ? state.picked.includes(option.label)
+                ? state.picked.filter((label) => label !== option.label)
+                : [...state.picked, option.label]
+              : [option.label],
+          },
+        });
+      } else if (event.key === "ArrowLeft" && state.index > 0) {
+        event.preventDefault();
+        state.update({ ...state.draft, index: state.index - 1 });
+      } else if (event.key === "ArrowRight" && !state.last) {
+        event.preventDefault();
+        state.update({ ...state.draft, index: state.index + 1 });
+      } else if (event.key === "Enter") {
+        if (state.last && !item.questions.some((each) => !state.answered(each.id))) {
+          event.preventDefault();
+          void state.send(false);
+        } else if (!state.last && state.answered(state.question.id)) {
+          event.preventDefault();
+          state.update({ ...state.draft, index: state.index + 1 });
+        }
+      }
+    };
+    addEventListener("keydown", onKeyDown);
+    return () => removeEventListener("keydown", onKeyDown);
+  }, [item.questions]);
+  return (
+    <section className="questionnaire-card" aria-label={t("questionnaire.label")}>
+      <header>
+        <div className="questionnaire-title">
+          {question.header ? <span className="questionnaire-header">{question.header}</span> : null}
+          <strong>{question.question}</strong>
+        </div>
+        {item.questions.length > 1 ? (
+          <div className="questionnaire-navigation">
+            <button type="button" disabled={sending || index === 0} aria-label={t("questionnaire.previous")} onClick={() => update({ ...draft, index: index - 1 })}>
+              <ArrowLeft size="sm" />
+            </button>
+            <span>{t("questionnaire.position", { current: index + 1, total: item.questions.length })}</span>
+            <button type="button" disabled={sending || last} aria-label={t("questionnaire.next")} onClick={() => update({ ...draft, index: index + 1 })}>
+              <ArrowRight size="sm" />
+            </button>
+          </div>
+        ) : null}
+      </header>
+      {question.multiple ? <span className="questionnaire-hint">{t("questionnaire.multiple")}</span> : null}
+      <div className="questionnaire-options" data-multiple={question.multiple || undefined}>
+        {question.options.map((option) => {
+          const checked = (!own || Boolean(question.multiple)) && picked.includes(option.label);
+          return (
+            <button
+              type="button"
+              key={option.label}
+              aria-pressed={checked}
+              disabled={sending}
+              className={checked ? "questionnaire-option-selected" : undefined}
+              onClick={() =>
+                update({
+                  ...draft,
+                  writing: { ...draft.writing, [question.id]: question.multiple ? Boolean(draft.writing[question.id]) : false },
+                  picked: { ...draft.picked, [question.id]: question.multiple ? (picked.includes(option.label) ? picked.filter((label) => label !== option.label) : [...picked, option.label]) : [option.label] },
+                })
+              }
+            >
+              <span className="questionnaire-option-mark" aria-hidden="true">
+                {checked ? <Check size="xs" /> : null}
+              </span>
+              <span className="questionnaire-option-copy">
+                <strong>{option.label}</strong>
+                {option.description ? <span>{option.description}</span> : null}
+              </span>
+            </button>
+          );
+        })}
+        {question.other && question.options.length > 0 ? (
+          <button
+            type="button"
+            aria-pressed={own}
+            aria-expanded={own}
+            disabled={sending}
+            className={own ? "questionnaire-option-selected" : undefined}
+            onClick={() => update({ ...draft, writing: { ...draft.writing, [question.id]: question.multiple ? !own : true } })}
+          >
+            <span className="questionnaire-option-mark" aria-hidden="true">
+              {own ? <Check size="xs" /> : null}
+            </span>
+            <span className="questionnaire-option-copy">
+              <strong>{t("questionnaire.answerManually")}</strong>
+            </span>
+          </button>
+        ) : null}
+        {question.other && own ? (
+          <Input
+            key={question.id}
+            className="questionnaire-text"
+            size="sm"
+            aria-label={question.options.length ? t("questionnaire.answerManually") : question.question}
+            autoFocus={question.options.length > 0}
+            placeholder={t("questionnaire.typeAnswer")}
+            disabled={sending}
+            maxLength={2000}
+            value={draft.own[question.id] ?? ""}
+            onChange={(event) => update({ ...draft, own: { ...draft.own, [question.id]: event.target.value } })}
+            onKeyDown={(event) => {
+              if (isComposing(event) || event.key !== "Enter" || event.shiftKey) return;
+              event.preventDefault();
+              if (last) {
+                if (!item.questions.some((each) => !answered(each.id))) void send(false);
+              } else if (answered(question.id)) {
+                update({ ...draft, index: index + 1 });
+              }
+            }}
+          />
+        ) : null}
+      </div>
+      <footer>
+        {item.answerAt ? <AnswersAt at={item.answerAt} /> : null}
+        <div className="questionnaire-actions">
+          <button type="button" className="questionnaire-skip" disabled={sending} onClick={() => void send(true)}>
+            {t("questionnaire.skip")}
+          </button>
+          <Button
+            size="sm"
+            variant="primary"
+            disabled={sending || (last ? item.questions.some((each) => !answered(each.id)) : !answered(question.id))}
+            onClick={() => (last ? void send(false) : update({ ...draft, index: index + 1 }))}
+          >
+            {sending ? <Spinner size="xs" /> : null}
+            {last ? t("questionnaire.submitAll") : t("questionnaire.next")}
+          </Button>
+        </div>
+      </footer>
+    </section>
+  );
+}
+
+/** "Recommended answers in 2:41", counting down to when the engine picks them. */
+function AnswersAt({ at }: { at: string }) {
+  const [now, setNow] = useState(Date.now());
+  useEffect(() => {
+    const timer = setInterval(() => setNow(Date.now()), 1000);
+    return () => clearInterval(timer);
+  }, []);
+  const seconds = Math.max(0, Math.ceil((Date.parse(at) - now) / 1000));
+  return <span className="questionnaire-hint">{t("questionnaire.autoIn", { time: `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}` })}</span>;
+}
+
+/** Questions answered or skipped, in the chat: folded, opening to each question and its answer, as OhMyGame's. */
+function QuestionsOutcome({ item }: { item: ChatItem & { kind: "questions" } }) {
+  return (
+    <details className="questionnaire-outcome">
+      <summary className={`timeline-event timeline-event-expandable${item.answers ? "" : " timeline-event-muted"}`}>
+        <ChatSquare size="sm" aria-hidden="true" />
+        <span>{t(item.auto ? "questionnaire.answeredAuto" : item.answers ? "questionnaire.answered" : "questionnaire.notAnswered")}</span>
+        <ChevronRight className="tool-detail-chevron" size="xs" aria-hidden="true" />
+      </summary>
+      <dl className="questionnaire-answers">
+        {item.questions.map((question) => (
+          <div key={question.id}>
+            <dt>{question.question}</dt>
+            {item.answers?.[question.id] ? <dd>{item.answers[question.id]!.join(", ")}</dd> : null}
+          </div>
+        ))}
+      </dl>
+    </details>
+  );
+}
+
+function confirmIcon(item: ChatItem & { kind: "confirm" }): IconComponent {
+  return item.step ? stepLine({ ...item, kind: "tool", status: "done", step: item.step }).icon : Terminal;
+}
+
+/** What OhMyGame's approval card says for a question: a command, files or a tool, from its step; the engine's own words otherwise. */
+function approvalOf(item: ChatItem & { kind: "confirm" }, agent: string): { title: string; code?: string; path?: string } {
+  const step = item.step;
+  if (step?.action === "command") return { title: t("chat.asksCommand", { agent }), code: step.target ?? item.title };
+  if (step && ["edit", "write", "read", "list"].includes(step.action)) return { title: t("chat.asksFiles", { agent }), ...(step.target ? { path: step.target } : {}) };
+  if (step && step.action !== "todo") {
+    const tool = step.action === "search" || step.action === "web_search" || step.action === "web_fetch" || step.action === "helper" ? stepLine({ ...item, kind: "tool", status: "running", step }).label : words(step.name ?? "");
+    if (tool) return { title: t("chat.asksTool", { agent, tool }), ...(step.target ? { code: step.target } : {}) };
+  }
+  return { title: t("chat.asks", { agent }), code: item.title };
+}
+
+/** OhMyGame's turn summary while the agent works: "Thinking" until it does something, then "Working for 12s". */
+function Working({ since, started }: { since?: string; started: boolean }) {
+  const now = useNow(started);
+  return (
+    <div className="work-summary work-summary-active">
+      {started ? (
+        <span className="work-summary-duration">{t("chat.workingFor", { duration: duration(since, now) })}</span>
+      ) : (
+        <Shimmer text={t("chat.thinking")} role="status" />
+      )}
+    </div>
+  );
+}
+
+/** Text with OhMyGame's sheen passing over it while it is live: the agent thinking, a step running. */
+function Shimmer({ text, active = true, className, title, role }: { text: string; active?: boolean; className?: string; title?: string; role?: "status" }) {
+  return (
+    <span className={[className, active ? "activity-shimmer" : undefined].filter(Boolean).join(" ") || undefined} title={title} role={role}>
+      {text}
+    </span>
+  );
+}
+
+/** Whether `key` has stayed the same for `ms`. */
+function useSettled(key: string, ms: number): boolean {
+  const [settled, setSettled] = useState<string>();
+  useEffect(() => {
+    const timer = setTimeout(() => setSettled(key), ms);
+    return () => clearTimeout(timer);
+  }, [key, ms]);
+  return settled === key;
+}
+
+/** Items in order; tool calls in a row become one group, and duplicate "always allowed" rows in one turn collapse. */
+function group(items: ChatItem[]): (ChatItem | Tool[])[] {
+  const out: (ChatItem | Tool[])[] = [];
+  const seenAlways = new Set<string>();
+  for (const item of items) {
+    if (item.kind === "user" || item.kind === "rewound") seenAlways.clear();
+    if (item.kind === "confirm" && item.answer === "always") {
+      const key = item.step ? `${item.step.action}:${item.step.server ?? ""}:${item.step.name ?? ""}:${item.step.target ?? item.title}` : item.title;
+      if (seenAlways.has(key)) continue;
+      seenAlways.add(key);
+    }
+    const last = out.at(-1);
+    if (item.kind === "tool" && Array.isArray(last)) last.push(item);
+    else out.push(item.kind === "tool" ? [item] : item);
+  }
+  // The turn's file changes are noted after its usage; the usage line closes the turn under them.
+  for (let index = 0; index < out.length - 1; index++) {
+    const [here, next] = [out[index]!, out[index + 1]!];
+    if (!Array.isArray(here) && here.kind === "usage" && !Array.isArray(next) && next.kind === "changes") [out[index], out[index + 1]] = [next, here];
+  }
+  return out;
+}

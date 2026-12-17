@@ -1,55 +1,45 @@
 # Compatibility
 
-What OhMyGame keeps working across versions, where that code goes, and when
-it is removed. The audit behind these rules is
-[#717](https://github.com/WhiteTowerAI/ohmygame/issues/717).
+Adapted from the legacy app's [compatibility.md](https://github.com/WhiteTowerAI/ohmygame/blob/2e054723/docs/compatibility.md): what keeps working across versions, where compatibility code goes, and when it is removed.
 
-## What needs compatibility
+**Effective from 0.0.0-beta.6** (the first release replacing the legacy Electron app). Moving data over from the legacy app is done by the legacy app's own final release; there is no legacy migration code here—see [When to remove it](#when-to-remove-it) below.
+
+## What stays compatible
 
 | Kind | Examples | Rule |
 | --- | --- | --- |
-| Internal code | Functions, modules, HTTP routes between the renderer and its own daemon | None. Change every caller in the same PR; leave no wrapper for the old shape. |
-| Stored data | Settings in the data directory, project files such as `.ohmygame/assets.json` and `canvas/`, conversations, browser storage, project archives | Migrate it when it loads, as below. |
-| Contracts with others | Plugin API and manifest, page components, the page bridge, the project archive format | Semantic versions: add without breaking, mark what goes as deprecated, remove it only in a new major version. See [plugins](plugins.md). |
+| Internal code | Functions, modules, and calls between the engine and its own `omg` CLI, web UI, and desktop shell | Not compatible. Update every caller in the same change; never keep a wrapper for the old shape. |
+| Stored data | Settings, account, plugin state, and `web.json` under `<home>`; `ohmygame.json`, `.ohmygame/`, canvas data, chat files, and file history inside a project | Migrate on read; see below. |
+| Public contracts | Plugin manifests and the `host` API, plugin page components, the HTTP/JSON protocol for third-party clients, exported project archives | Semantic versioning: additive only, no breaking changes; deprecate first and remove only in the next major version. |
+
+Older versions of OhMyGame ignore unknown manifest fields, so newly added capabilities do not break older builds—they simply are not active. Plugins that rely on a new capability set `minAppVersion` (see [plugins](plugins.md#omg-pluginjson)) so older builds refuse to list or install them instead of installing them and silently misbehaving. Requests sent by plugin pages follow the same rule: unknown request types receive an error reply so the page never hangs waiting.
+
+`omg` CLI commands, catalog entries, and bundled Skills ship together with the app and are treated as internal code: when renaming one, update the bundled Skills and documentation in the same change.
 
 ## Stored data
 
-- **A version for each store.** Every file or record OhMyGame writes carries
-  a `version`.
-- **Migrate once, where it loads.** Loading runs each step from the stored
-  version to the current one, `1 → 2 → 3`, and writes the result back. Code
-  after loading sees only the current shape; nothing elsewhere checks for an
-  old one. Keep the steps next to the store that owns the format.
-- **Never replace what it can't read.** A file from a newer version, or one
-  that is damaged, is left as it is. Refuse the change and say why, or skip
-  it when the work around it must go on, but never write an empty or partial
-  store over it.
-- **Test each step** with a fixture of the old data.
-- **Avoid needing it.** Store a key next to text that may be reworded, and
-  don't offer an agent or plugin a parameter only kept for old data.
+- **Every record has a `version`.** Every file and stored object written by the engine carries one.
+- **Migrate once, where it is read.** Step forward from the stored version to the current one (`1 → 2 → 3`) on read and write it back; code past the reader sees only the current shape and never branches on old versions elsewhere. Keep migration steps next to the code that owns the format.
+- **Never overwrite what cannot be read.** Leave files written by a newer version—or corrupted files—untouched: refuse the write and explain why, or skip the file when other work must continue, never writing empty or partial data back over it.
+- **Test every migration step** against a sample of the old data.
+- **Avoid needing migration when possible.** Store a stable key alongside user-facing text whose wording may change; never keep parameters for agents or plugins solely for legacy stored data.
 
-Reading old data without writing it back is a last resort, for data that
-can't be rewritten: a conversation's history, an archive on someone's disk,
-another program's files.
+Inside the engine, use `packages/engine/src/core/stored.ts`: read with `readStored` / `parseStored` (treating unreadable data as empty while recording that it could not be read), guard writes with `refuseUnreadable`, and write atomically with `writeStored` (write beside the target, then rename). Build new stores the same way and add them to the table in `test/stored.test.ts`. Keychain secrets (key-value entries) have no `version`, but follow the same rule: never overwrite an entry that cannot be read.
 
-## When it goes
+Reading old formats without writing them back is a last resort, reserved for data we cannot or should not rewrite in place: historical chat transcripts, exported project archives on someone else's machine, and files owned by external programs.
 
-Mark every piece of compatibility code where it starts:
+## When to remove it
+
+Mark the start of every piece of compatibility code with:
 
 ```ts
-// compat: since beta.4.8, remove from beta.6 and 2026-11-13. Pi 1.0.3 renamed the Azure provider.
+// compat: since 1.2.0, remove from 1.4 and 2027-03-01. The canvas board moved nodes out of the index.
 ```
 
-`since` is the first release that shipped it. `remove from` names a release
-series **two series later** (`beta.4.x` → `beta.6`) and a date **30 days**
-after `since` shipped; the code may go once both have passed. Updating from
-any release in that window keeps working. When a migration goes, data it
-would have handled should get a clear message, not be misread. Find what is
-due with `git grep -n "compat:"`.
+`since` is the first released version shipping the compatibility code. `remove from` names the version **two minor series later** (`1.2.x` → `1.4`) and the date **30 days** after `since` shipped; remove it only after both have passed so users updating from any version in between migrate cleanly. Once a migration is removed, data from before it must produce a clear message rather than being misread. Find due markers with `git grep -n "compat:"` (checked in `bun run lint` via `scripts/check-compat.ts`).
 
-Two cases have their own condition instead of a release:
+Exceptions with their own conditions:
 
-- **Another program's versions,** such as a coding agent CLI: remove when the
-  oldest version OhMyGame supports no longer needs it, and say which.
-- **Project archives:** importing keeps every archive format until a major
-  version, since archives live outside the app.
+- **External program versions** (such as agent CLIs): remove once the oldest affected version no longer needs to be supported, and name that version in the comment.
+- **Moving over from the legacy app**: the legacy app's final release (`0.0.0-beta.5.15`) installs the newest release and migrates into it with its own code. It calls public commands (`omg init`, `config`, `provider`, `plugin`, `skill`, `mcp-server`, `search-key`, `setup`, `stop`) and writes stored files directly: chats (`.ohmygame/chats/<id>.jsonl` at version 1, with `handoff`), `.ohmygame/share.json`, `ohmygame.json` (`title`, `design`, `cover`, `plugins`), `.ohmygame/canvas` (index version 1, boards version 2), `docs/*.md` and `<OMG_HOME>/ui.json`. Because every later release is what it installs, those commands keep their inputs (and `omg config get` leaves out `value` for a setting not set, which it reads to bring its projects folder over) and those formats stay readable (through the usual `stored.ts` migrations) for as long as `0.0.0-beta.5.15` is in use. This codebase does not read the legacy app's data directory or legacy formats; `omg import` and legacy canvas conversion were removed on 2026-12-08 without waiting two series.
+- **Exported project archives**: archives live outside the app, so import accepts all prior archive formats until the next major version.

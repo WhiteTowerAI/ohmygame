@@ -1,20 +1,21 @@
 # Contributing to OhMyGame
 
 OhMyGame is in beta. Bug reports, documentation improvements, small fixes,
-plugins, and feedback from making real games are welcome.
+plugins, Skills, and feedback from making real games are welcome.
 
 This guide covers the path from choosing work to getting a PR reviewed.
-See the [documentation index](docs/README.md) for module guides and the
-[中文快速指引](docs/contributing.zh-CN.md) for a short introduction in Chinese.
+How the engine runs, packages, and talks to its frontends is in
+[the engine](docs/engine.md); why things are as they are, in
+[decisions](docs/decisions.md).
 
 ## Choose something to work on
 
 - Search [existing issues](https://github.com/WhiteTowerAI/ohmygame/issues)
   before reporting a bug. Use the bug report form and include reproduction
-  steps, version, platform, and logs with credentials removed.
+  steps, version, platform, and the report `omg doctor --bundle report.zip`
+  makes (keys and tokens are taken out).
 - Discuss new features and large changes in an issue before implementation.
-  Small fixes and documentation corrections can go straight to a PR; an issue
-  is useful when the intended behavior needs discussion.
+  Small fixes and documentation corrections can go straight to a PR.
 - Look for [`good first issue`](https://github.com/WhiteTowerAI/ohmygame/labels/good%20first%20issue)
   or [`help wanted`](https://github.com/WhiteTowerAI/ohmygame/labels/help%20wanted).
   If none fit, describe the contribution you have in mind in an issue.
@@ -23,14 +24,14 @@ See the [documentation index](docs/README.md) for module guides and the
   can follow them.
 
 Maintainers manage type, area, and progress labels using
-[the label workflow](.github/LABELS.md). Acceptance of a feature request does
-not by itself mean implementation has been scheduled.
+[the label workflow](.github/LABELS.md). Accepting a feature request does not
+by itself mean it is scheduled.
 
 ## Fork and create a branch
 
-`dev` is the development integration branch. Start contribution branches from
-`dev` and open ordinary PRs against `dev`. `main` is the release branch;
-maintainers merge release PRs from `dev` into `main`.
+`dev` is the development branch. Start contribution branches from `dev` and
+open PRs against `dev`. `main` is the release branch; maintainers merge
+release PRs from `dev` into `main`.
 
 Fork [the repository](https://github.com/WhiteTowerAI/ohmygame/fork), then
 replace `YOUR_USERNAME` below with your GitHub username:
@@ -44,311 +45,140 @@ git switch --no-track -c fix/short-description upstream/dev
 ```
 
 Use `feat/<short-name>`, `fix/<short-name>`, `docs/<short-name>`,
-`chore/<short-name>`, or `refactor/<short-name>` for your branch. The long-lived
-`dev` and `main` branches are maintained separately. Contributors with write
-access can use the same branch conventions in the upstream repository.
-
-Choose the PR's base branch explicitly; GitHub may still suggest `main` during
-this transition. The [maintainer guide](docs/maintaining.md) covers migration
-and releases.
+`chore/<short-name>`, or `refactor/<short-name>` for your branch.
 
 ## Start local development
 
-Install Git, Bun 1.4.5 or newer, and Node.js 22.19 or newer, including npm.
-CI pins Bun 1.4.5 and Node.js 22.19.0. Use those versions when investigating a
-difference between local checks and CI.
+Install Git, [Bun](https://bun.sh) 1.4.5 or newer, Node.js 22.18 or newer, and
+[Rust](https://rustup.rs).
 
 ```bash
 bun install --frozen-lockfile
-bun run dev            # web renderer + local daemon
-# or
-bun run dev:desktop    # Electron app + local daemon
+bun run dev            # the engine and the web UI with hot reload, opened signed in
+bun run dev --desktop  # the same in the desktop shell
 ```
 
-For browser development, open <http://127.0.0.1:43120>. Vite forwards API
-requests to the daemon at `127.0.0.1:43110`.
+`bun run dev` builds the `omg` CLI (the first build takes a minute), starts the
+engine on the source and the web UI's dev server against it, and opens the page
+signed in; the page reloads as you edit it, and Ctrl-C stops both. Its data is
+in `~/.ohmygame-dev`, kept across restarts and reboots, never in your own
+`~/.ohmygame`; set `OMG_HOME` for another folder. Engine changes need a new
+run. To call the same engine from another terminal, set `OMG_HOME` to that
+folder and run `bun run omg <command>` (`bun run omg --help` lists every
+command). The community comes from OhMyGame's cloud; to sign in and share,
+copy [`.env.example`](.env.example) to `.env` and fill in the two public
+values it names. Shared games then go to the real community.
 
-No `.env.local`, Supabase setup, cloud repository access, or model credentials
-are needed to start the app and work on its interface or run the public checks.
-Development on localhost uses a local debug account when either Supabase value
-is missing. Click **Sign in** to use it. Local publishing builds the game and
-serves a temporary snapshot in Community while the daemon runs.
+No account, cloud access, or model keys are needed to work on the interface
+or run the checks: tests use fake agents, a fake cloud (`test/fakes.ts`), and
+test-only entries. To try real agents, have Claude Code, Codex, or another
+agent installed and signed in, or set a provider's key in Settings →
+Providers for the built-in Pi.
 
-New installations show a two-step setup before opening Home directly:
-preferences (live language, theme, and palette) and AI connection. Installed
-coding agent CLIs appear at the top for one-click activation, followed by model
-providers (cloud services, local Ollama and LM Studio presets, and custom
-OpenAI-compatible endpoints) and a collapsed disclosure for uninstalled CLIs.
-Choose the default model on the connection screen and click **Enter studio**, or
-click **Skip for now** when no model is connected yet to explore first.
-Providers and media models can also be set up in **Settings → Providers**, and
-coding agent CLIs in **Settings → Agents**. Public tests use fixtures and
-simulated providers.
+To try a package as people install it, see
+[packaging and installing](docs/engine.md#packaging-and-installing).
 
-Bun installs dependencies and runs the build/test toolchain. The standalone
-daemon and pinned plugin preparation use Node; desktop development runs the
-daemon with Electron's Node. Game workspaces retain their own package-manager
-choices. See [runtime.md](docs/runtime.md) for these boundaries.
+Rust's build output stays in each checkout: the desktop shell's is about 1 GB,
+and the first build of it in a new worktree takes about half a minute (`bun
+run dev --desktop`), later ones a second or two. Remove a worktree with `git
+worktree remove`, which takes its build output with it, and run `cargo clean`
+in a checkout you keep but no longer build. To reuse compiled crates across
+worktrees, you can set `RUSTC_WRAPPER=sccache` yourself; it saves time, not
+disk. Leave `CARGO_TARGET_DIR` and `build.build-dir` unset: a shared one makes
+worktrees wait for each other, and one outside the checkout outlives it.
 
-### First-start preparation and common problems
-
-- The development commands prepare pinned plugins under `.runtime/`.
-  First plugin preparation needs network access; prepared archives are reused
-  on later starts.
-- Plugin preparation is required, including before running tests. It also extracts
-  the locked npm packages to `.runtime/preinstalled-plugin-sources/` for integration
-  tests; edit plugins in `ohmygame-plugins`, not in this generated directory.
-  If its download or checksum check fails,
-  check the connection and run `bun run prepare:preinstalled-plugins` again.
-- **Start from a Template** uses the catalog and covers in `resources/examples/`.
-  The first Play or Remix downloads the files it needs. To preview a new example pin
-  before the downloads have been published, run `bun run prepare:examples`
-  to build the pinned example repository locally. Both dev modes can use
-  those prepared files.
-- Browser development uses fixed ports. Stop another local instance if either
-  port is occupied. Desktop development chooses a free daemon port.
-- Browser development does not provide Electron's `game_use` playtest tool.
-  Use `bun run dev:desktop` for desktop windows and agent playtesting.
-
-For local multiplayer games, the agent can call `multiplayer_setup` to start a
-daemon-owned Colyseus backend and write its SDK/configuration into the game.
-Local validation needs no cloud deployment. See [multiplayer integration](docs/multiplayer.md)
-for two-player testing, supported game rules, and the separate public publishing requirements.
-
-Browser development stores project data under `.data/`. Desktop development
-uses the app's user-data directory. Set `OHMYGAME_DATA_DIR` and
-`PI_CODING_AGENT_DIR` to separate temporary directories when a manual test needs
-isolated projects and agent settings. Neither directory belongs in a PR.
+The packages games and plugin pages import (`@ohmygame/game-sdk`,
+`@ohmygame/plugin-ui`) and the multiplayer room service are in
+[`sdk/`](sdk/README.md), a workspace of their own.
 
 ## Make and check your change
 
 Keep each PR focused on one feature, bug fix, documentation change, chore, or
-refactor. Use the [module map](docs/README.md#where-to-change-things) to find
-related code, documents, and tests. Update public behavior documentation when
-your change affects it. A change to stored data or a public contract follows
-the [compatibility rules](docs/compatibility.md).
+refactor. Everything a frontend does goes through the engine's command
+catalog: a new capability is an entry in `packages/engine`, and the CLI, web
+UI, MCP server, and agents all get it from there. A change to stored data or a
+public contract follows the [compatibility rules](docs/compatibility.md).
+Code and design rules are in [AGENTS.md](AGENTS.md) (root-cause fixes across
+sibling paths, built-in primitives before new dependencies, and no redundant
+helpers or wrappers).
 
 Maintainers update [CHANGELOG.md](CHANGELOG.md) during release preparation.
-Ordinary contribution PRs do not need a changelog entry; explain user-visible
-changes in the PR description so they can be summarized for the next release.
+Ordinary PRs do not need a changelog entry; explain user-visible changes in
+the PR description so they can be summarized for the next release.
 
-| Change                                    | Local verification                                                                                                                                                                                                             |
-| ----------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| Documentation only                        | Check local links, examples, and formatting; run `git diff --check`. Application builds and tests are optional locally.                                                                                                        |
-| Application behavior, dependencies, or CI | Run the public checks below. Add or update tests for new behavior and bug fixes; use a focused test while developing.                                                                                                          |
-| UI or desktop behavior                    | Run the public checks and exercise the affected flow in the browser or Electron as appropriate. Include screenshots or a short recording for visual changes; [design](docs/design.md#checking-a-change) lists what to look at. |
-| Plugin instructions or examples           | Check the relevant package/file contract and try the affected workflow in a project. If host behavior changes, run the public checks too.                                                                                      |
-| Cloud publishing integration              | Run the public checks and describe any cloud verification still needed. Maintainers with cloud access complete the remote contract and staging checks.                                                                         |
+| Change | Local verification |
+| --- | --- |
+| Documentation only | Check links and examples; run `git diff --check`. |
+| Engine, CLI, dependencies, or CI | Run `bun run check`. Add or extend tests for new behavior and bug fixes; a new or changed capability needs a case in `test/cli.test.ts`, where the Rust CLI and the engine meet. `bun run bench` when the CLI, engine startup, or the protocol changes. |
+| Web UI | Run `bun run check`, then `bun run build:web && node scripts/web-shots.ts <out>` and look at the pages in light and dark. Include screenshots in the PR. |
+| Desktop shell | `bun run check:desktop` lints, builds, and tries it in a temp home. |
+| `sdk/` | `cd sdk && bun install && bun run check`. |
+| Plugins and Skills | `omg plugin check <folder>` runs a plugin's examples; try the workflow in a project. See [plugins](docs/plugins.md) and [Skills](docs/skills.md). |
 
-Run `bun run docs:check` to check links, images, and heading anchors in tracked
-Markdown, plus repository paths in the module map. It reads local files and
-reports the source line for each broken reference. After staging a file move,
-`bun run docs:check --fix-renames HEAD` can update plain destinations for
-unique, content-identical moves. For a committed move, pass the commit before
-the move as the base. Review the diff and choose replacement targets for
-deleted, split, or edited files.
+`bun run check` runs the type checks, oxlint (warnings fail), the
+compatibility markers check, Clippy, the CLI's Rust tests, and the Vitest
+suite. Run one test file with `bunx vitest run test/preview.test.ts`.
+`cargo test` does not rebuild `target/debug/omg`; run `cargo build` before
+trying the binary by hand.
 
-For changes that need the public checks, run:
+UI work uses the tokens and components in `apps/web/src/ui/` and the page
+classes in `apps/web/src/ohmygame.css`; text goes through `t()` with English
+and Chinese. The look is flat (no shadows, outlined fields) with no motion by
+default.
 
-```bash
-bun run prepare:preinstalled-plugins
-bun run changelog:check
-bun run docs:check
-bun run typecheck
-bun run lint
-bun run test
-bun run build:renderer
-bun run test:node-runtime
-```
-
-For example, run a focused suite with `bun run test -- test/preview.test.ts`.
-`bun run lint` runs oxlint with the rules in [.oxlintrc.json](.oxlintrc.json)
-and fails on warnings. To turn a rule off, do it there with a comment saying
-why, rather than with inline disable comments.
-It then runs `bun run lint:styles`, which counts the colours, font sizes,
-weights, radii, shadows and z-indexes the renderer's stylesheets write out
-instead of reading the tokens in
-[src/renderer/ui/tokens.css](src/renderer/ui/tokens.css). A file may not add
-any beyond [the baseline](scripts/style-values-baseline.json); when a change
-moves styles onto the tokens, run `bun run lint:styles --update` to lock the
-lower counts in. Last, `bun run lint:icons` does the same for icons given a
-numeric `size` instead of `size="xs" | "sm" | "md" | "lg"` from
-[src/renderer/icons.ts](src/renderer/icons.ts), against
-[its baseline](scripts/icon-sizes-baseline.json). Import icons from that file;
-lint rejects `@solar-icons` imports anywhere else.
-A control's `title` shows as the app's own tip (`TooltipLayer`), so give icon
-buttons a `title` or use `IconButton`. App-wide layers use the `--z-*` tokens;
-keyboard focus draws one ring everywhere (`src/renderer/ui/base.css`), and with
-reduced motion asked for, animations and transitions end at once.
-The [CI workflow](.github/workflows/ci.yml) runs on PRs and pushes to `dev` and
-`main`, including documentation PRs. It checks the changelog, plugin
-preparation, types, lint, tests, the renderer build, and the Node daemon/player
-build and startup.
-`test:node-runtime` builds the host and player before checking Node startup, so
-this sequence covers the full application build without building them twice.
-These checks run on Ubuntu. Plugin preparation, types, tests and the Node
-startup check also run on macOS and Windows, the platforms the app ships for.
-Test shards run alongside the build checks: two on Ubuntu and macOS, and three
-on Windows, where the same tests take about twice as long.
-[vitest.config.ts](vitest.config.ts) distributes test files by descending size,
-dealing them to the shards in turn. Run `bun run test -- --shard=1/2` locally
-to run the files of one shard (`1/3` for a Windows shard).
-On macOS and Windows, the Node startup and Electron recording checks share
-one host build, and the build job also loads the plugins' panels in Electron.
-Windows jobs reuse `node_modules` for an exact match on the runner architecture,
-setup action, manifest, lockfile, Bun configuration, and dependency patches.
-On a miss they run a frozen install. The Windows build on pushes saves that
-install in four tar files before running checks. On a hit, Windows extracts
-the four files in parallel, each into its own set of top-level package paths.
-If extraction fails, CI removes the partial dependency tree and runs a frozen
-install. Packing or uploading the cache is optional. The `check` status
-requires every build and test shard to pass.
-When a test cannot hold on one platform, skip only the assertion that does not
-apply there, as the file permission checks do on Windows.
-CLI integration cases that execute POSIX script fixtures run on Ubuntu and macOS;
-Windows still runs the in-process adapter and protocol tests.
-
-Remote publishing contract tests in `test/publish.test.ts` skip when the private
-cloud repository or its dependencies are unavailable. That is expected for
-public-only checkouts; mention the skips in your PR. A passing public suite
-does not verify the hosted service. See [cloud integration](#cloud-integration)
-and the [maintainer guide](docs/maintaining.md#review-and-merge).
-
-For canvas drag changes, run `node --import tsx scripts/bench-canvas/run.cjs`.
-Pass another checkout directory to measure that revision using the same fixture
-and installed dependencies. A hidden, unthrottled Electron window runs the
-production renderer and processes mouse events on a 320-node board with 2,400 catalog entries. The benchmark checks the
-saved position after each drag and verifies renamed and missing assets. Compare
-the p50/p95 time spent preparing nodes separately from the wait for the next
-animation frame. Repeat both revisions on the same machine.
+The [CI workflow](.github/workflows/ci.yml) runs `bun run check` on Ubuntu
+and Windows for every PR, plus the SDK's checks. macOS runners often queue for
+long, so a PR runs macOS only when it touches what differs there (the CLI, the
+desktop shell, packaging, or a line naming `darwin` or `process.platform`);
+every push to `dev` runs macOS. The Windows package, the desktop shell, and the
+speed targets run when a PR changes what they cover. A docs-only PR runs no
+checks; `CI result` passes when every job it waits for passed or was skipped.
+A new push to a PR cancels its older run. Pushes to `dev` also run Ubuntu and
+the Windows package; pushes to `main` run everything. Actions are pinned to commit SHAs, which Dependabot raises.
 
 ### Keep tests and documentation focused
 
-- Extend an existing test or guide before adding one. Merge tests only when
-  they share setup and inputs at the same boundary, and keep every assertion.
-- Before removing a test, name the remaining test that guards its behavior or
-  state that the behavior is no longer supported. A passing suite or unchanged
-  line coverage is not proof; `bun run test:ablation` injects known faults and
-  reports which test groups catch them. Diagnose or quarantine slow and flaky
-  tests rather than deleting them or adding retries.
-- Keep each rule in one guide and link to it from indexes and summaries. Put
-  run-specific counts and logs in the PR. Translations and shipped agent
-  instructions have their own readers, even when the wording is similar.
-- AI can propose duplicates and merges; the evidence above and review decide.
+The rules are in [AGENTS.md](AGENTS.md#tests-and-documentation), the same for
+people and agents: extend before adding, test a behavior once at the layer
+that proves it best, name the test that still guards a behavior before
+removing one, and keep each rule in one document.
 
-## Formatting
+### Trying things safely
 
-Match the surrounding style when editing an existing file and keep formatting
-changes limited to the parts you touch. The repository has not been fully
-formatted with Prettier; whole-file checks are not required for existing files.
-
-Use the repository's Prettier configuration for new supported files:
-
-```bash
-bunx --bun --no-install prettier --check <new files>
-```
-
-Keep broad formatting cleanup in a separate PR. CI does not enforce
-repository-wide formatting.
+Never point a trial at your real data: `bun run dev` keeps its own, and anything else gets an `OMG_HOME` of its own; never
+share test games to the real cloud, since sharing lists them in the
+community. Try real agents in a folder under the system temp directory, not
+inside a git repository, and delete it afterwards: it may hold copied
+credentials. Secrets never appear in output, logs, or `--json`.
 
 ## Open a pull request
 
-Commit your change and push your contribution branch to your fork:
+Commit your change and push your branch to your fork:
 
 ```bash
 git push --set-upstream origin fix/short-description
 ```
 
 Open a PR against **`WhiteTowerAI/ohmygame:dev`**. Use a Conventional Commit
-title, such as `fix(runtime): handle missing tween state` or
-`docs(contributing): clarify local setup`.
+title, such as `fix(chat): keep the queue after a stop` or
+`docs(contributing): clarify local setup`. Code, comments, and commit messages
+are in English.
 
 Fill in the PR template with what changed, why it changed, and how it was
 checked. Link related issues; use `Closes #123` only when the PR fully resolves
 the issue. Record the commands, results, skipped checks, and any manual
-verification still needed. Include screenshots or a short recording for UI
-changes.
+verification still needed.
 
-Draft PRs are welcome for early feedback. Mark the PR ready when its intended
-scope is complete. Respond to review comments and push follow-up changes to
-the same branch. If it needs to catch up with development:
+Draft PRs are welcome for early feedback. Respond to review comments and push
+follow-up changes to the same branch. To catch up with development:
 
 ```bash
 git fetch upstream
 git merge upstream/dev
 ```
 
-Resolve conflicts and rerun the affected checks. If you get stuck, explain the
-blocker in the PR; maintainers can help narrow the remaining work. Maintainers
-review scope, behavior, and verification before merging. See
-[review and merge](docs/maintaining.md#review-and-merge) for that process.
-
-## Configuration
-
-Local development works with the defaults above. Use [.env.example](.env.example)
-as a reference when an integration needs configuration; put only the settings
-you need in an ignored `.env.local` and restart development after changing them.
-
-### Sign-in (Supabase)
-
-To test real authentication, use a Supabase project with Google, GitHub, and
-Email Auth enabled. Add the renderer URL to its allowed redirect URLs and set
-these public values:
-
-```dotenv
-VITE_SUPABASE_URL=https://your-project.supabase.co
-VITE_SUPABASE_PUBLISHABLE_KEY=sb_publishable_your-key
-```
-
-Configuring both values disables debug sign-in and local debug publishing.
-Production builds never enable the debug fallback. Real cloud publishing also
-requires a matching Cloud API deployment.
-
-For desktop OAuth, allow `http://127.0.0.1:*/auth/callback/**`. The app opens
-the system browser and receives the result through a temporary loopback server.
-
-Email sign-in sends a one-time code instead of a link, so it works in the
-desktop app without a redirect. Edit the project's **Confirm signup** and
-**Magic Link** email templates to show `{{ .Token }}` in place of the link:
-Supabase sends the first to a new address and the second to an existing
-account. The first code for an address
-creates its account; Supabase links it to a Google or GitHub account with the
-same verified address. Supabase's built-in mailer sends only a few emails an
-hour, so set up custom SMTP before real users sign in with email.
-
-### Cloud integration
-
-The Community website and hosted Publish service are in
-[`ohmygame-cloud`](https://github.com/WhiteTowerAI/ohmygame-cloud), which is
-currently private. Access is optional for contributing to this repository.
-The public client contract is [src/shared/publish-v1.ts](src/shared/publish-v1.ts);
-[free cloud models](docs/free-cloud-models.md) documents the model/quota boundary.
-
-If you have access, point the client at your local or preview Cloud API:
-
-```dotenv
-CLOUD_API_URL=http://127.0.0.1:43130
-```
-
-Cloud setup and the server contract are in that repository's
-[`docs/publish-v1.md`](https://github.com/WhiteTowerAI/ohmygame-cloud/blob/main/docs/publish-v1.md).
-Remote contract tests use an adjacent `ohmygame-cloud` checkout with its
-dependencies installed, or a checkout selected by `OHMYGAME_CLOUD_ROOT`.
-Contributors without access can describe the required cloud verification in
-their PR so a maintainer can complete it.
-
-### Projects, proxies, and desktop packaging
-
-- Removing a project that uses an existing workspace folder never deletes
-  that folder.
-- Network defaults to Direct. Select Automatic in **Settings → Network** to
-  honor `HTTP_PROXY`, `HTTPS_PROXY`, and `NO_PROXY` (either case), or select Manual
-  to set a proxy URL. Local traffic bypasses the proxy. See
-  [network proxy](docs/runtime.md#network-proxy).
-- The desktop app manages its own authenticated daemon; the renderer has no
-  Node.js access.
-- Signing, hosted update feeds, and release credentials are maintainer tasks.
-  See [desktop releases](docs/desktop-releases.md).
+Maintainers review scope, behavior, and verification before merging; see
+[the maintainer guide](docs/maintaining.md).
 
 ## Security and license
 

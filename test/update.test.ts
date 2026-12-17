@@ -1,0 +1,551 @@
+// `omg update`: comparing versions, checking and swapping in a downloaded package, and the entry on an installed engine.
+import { execFileSync, spawn } from "node:child_process";
+import { createHash, generateKeyPairSync, randomBytes, sign as edSign } from "node:crypto";
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { createServer, type Server } from "node:http";
+import type { AddressInfo } from "node:net";
+import os from "node:os";
+import path from "node:path";
+import { afterEach, beforeEach, describe, expect, test } from "vitest";
+import { EngineClient } from "../packages/client/src/index.ts";
+import { startEngine } from "../packages/engine/src/index.ts";
+import { verifyMinisignFile } from "../packages/engine/src/update/minisign.ts";
+import { applyUpdate, bySetup, findStaged, installStaged, isMacApp, macPlatformKey, newer, newest, packageName, setupName, setupUpdateArgs, stageUpdate } from "../packages/engine/src/update/module.ts";
+import { TAR } from "../packages/engine/src/core/process.ts";
+
+let temp: string;
+let root: string;
+let release: string;
+
+const omg = `omg${process.platform === "win32" ? ".exe" : ""}`;
+
+/** A package folder as `bun run package` lays it out, with a bin/omg that says which it is (on Windows, holds it). */
+function layout(folder: string, version: string) {
+  mkdirSync(path.join(folder, "bin"), { recursive: true });
+  mkdirSync(path.join(folder, "lib", "omg"), { recursive: true });
+  writeFileSync(path.join(folder, "bin", omg), `#!/bin/sh\necho ${version}\n`, { mode: 0o755 });
+  writeFileSync(path.join(folder, "lib", "omg", "VERSION"), `${version}\n`);
+}
+
+/** Publishes `version` to the release folder: archive, .sha256 and .version. */
+function publish(version: string, damage = false) {
+  const staging = path.join(temp, "staging");
+  rmSync(staging, { recursive: true, force: true, maxRetries: 20 });
+  layout(path.join(staging, packageName()), version);
+  const archive = path.join(release, `${packageName()}.tar.gz`);
+  execFileSync(TAR, ["-czf", archive, "-C", staging, packageName()], { env: { ...process.env, COPYFILE_DISABLE: "1" } });
+  const sha = createHash("sha256").update(readFileSync(archive)).digest("hex");
+  writeFileSync(`${archive}.sha256`, `${damage ? "0".repeat(64) : sha}  ${packageName()}.tar.gz\n`);
+  writeFileSync(path.join(release, `${packageName()}.version`), `${version}\n`);
+}
+
+beforeEach(() => {
+  temp = realpathSync(mkdtempSync(path.join(os.tmpdir(), "omg-update-")));
+  root = path.join(temp, "install", "omg");
+  release = path.join(temp, "release");
+  mkdirSync(release);
+  layout(root, "0.1.0");
+});
+
+afterEach(() => rmSync(temp, { recursive: true, force: true, maxRetries: 20 }));
+
+test("versions compare by their numbers, and a pre-release comes before its release", () => {
+  expect(newer("0.2.0", "0.1.9")).toBe(true);
+  expect(newer("0.10.0", "0.9.0")).toBe(true);
+  expect(newer("0.1.0", "0.1.0")).toBe(false);
+  expect(newer("0.1.0", "0.1.0-next")).toBe(true);
+  expect(newer("0.1.0-next", "0.1.0")).toBe(false);
+  expect(newer("v1.0.0", "0.9.9")).toBe(true);
+  expect(newer("0.0.0-beta.10", "0.0.0-beta.6")).toBe(true);
+  expect(newer("0.0.0-beta.6", "0.0.0-beta.5.14")).toBe(true);
+  expect(newer("0.0.0-beta.6.1", "0.0.0-beta.6")).toBe(true);
+  expect(newer("0.0.0-beta.1", "0.0.0-alpha.9")).toBe(true);
+  expect(newer("0.0.0-beta", "0.0.0-beta.1")).toBe(false);
+});
+
+describe("applying an update", () => {
+  test("swaps the checked package into the install's place and leaves nothing beside it", async () => {
+    publish("0.2.0");
+    expect(await applyUpdate(root, release)).toBe("0.2.0");
+    expect(readFileSync(path.join(root, "lib", "omg", "VERSION"), "utf8")).toBe("0.2.0\n");
+    if (process.platform === "win32") expect(readFileSync(path.join(root, "bin", omg), "utf8")).toContain("0.2.0");
+    else expect(execFileSync(path.join(root, "bin", omg), { encoding: "utf8" })).toBe("0.2.0\n");
+    expect(readdirSync(path.dirname(root))).toEqual(["omg"]);
+  });
+
+  test("a program running from the install doesn't stop it, and what it kept goes with the next update", async () => {
+    // The engine's own Node, running from the install as it does (Windows won't rename its folder meanwhile).
+    const node = path.join(root, "lib", "omg", path.basename(process.execPath));
+    copyFileSync(process.execPath, node);
+    const running = spawn(node, ["-e", "setInterval(() => {}, 1000)"], { cwd: temp, stdio: "ignore" });
+    await new Promise((resolve) => running.once("spawn", resolve));
+    const exited = new Promise((resolve) => running.once("exit", resolve));
+    try {
+      publish("0.2.0");
+      expect(await applyUpdate(root, release)).toBe("0.2.0");
+      expect(readFileSync(path.join(root, "lib", "omg", "VERSION"), "utf8")).toBe("0.2.0\n");
+      expect(existsSync(node)).toBe(false);
+    } finally {
+      running.kill();
+      await exited;
+    }
+    publish("0.3.0");
+    expect(await applyUpdate(root, release)).toBe("0.3.0");
+    expect(readdirSync(path.dirname(root))).toEqual(["omg"]);
+  });
+
+  test("a damaged download changes nothing", async () => {
+    publish("0.2.0", true);
+    await expect(applyUpdate(root, release)).rejects.toMatchObject({ code: "failed", message: expect.stringContaining("SHA-256 doesn't match") });
+    expect(readFileSync(path.join(root, "lib", "omg", "VERSION"), "utf8")).toBe("0.1.0\n");
+    expect(readdirSync(path.dirname(root))).toEqual(["omg"]);
+  });
+
+  test("validates version before setupName and accepts uppercase SHA-256 digests", async () => {
+    expect(() => setupName("../evil")).toThrow("invalid version");
+    expect(() => setupName("<html>error</html>")).toThrow("invalid version");
+    expect(() => setupName("")).toThrow("invalid version");
+
+    publish("0.2.0");
+    const shaFile = path.join(release, `${packageName()}.tar.gz.sha256`);
+    writeFileSync(shaFile, readFileSync(shaFile, "utf8").toUpperCase());
+    expect(await applyUpdate(root, release)).toBe("0.2.0");
+    expect(readFileSync(path.join(root, "lib", "omg", "VERSION"), "utf8")).toBe("0.2.0\n");
+  });
+
+  test("times out hung sources and fails over archive downloads with consistent per-source pairing", async () => {
+    publish("0.2.0");
+    // Source 1 serves a newer .version (0.3.0) but stalls/502s on the archive; Source 2 serves complete 0.2.0.
+    const broken: Server = createServer((request, response) => {
+      if (request.url?.endsWith(".version")) return void response.writeHead(200).end("0.3.0\n");
+      // Hang on archive download to exercise timeout failover.
+    });
+    const fallback: Server = createServer((request, response) => {
+      const file = path.join(release, path.basename(request.url ?? ""));
+      if (!existsSync(file)) return void response.writeHead(404).end();
+      const bytes = readFileSync(file);
+      response.writeHead(200, { "content-length": bytes.length }).end(bytes);
+    });
+    await Promise.all([
+      new Promise<void>((resolve) => broken.listen(0, "127.0.0.1", resolve)),
+      new Promise<void>((resolve) => fallback.listen(0, "127.0.0.1", resolve)),
+    ]);
+    try {
+      const brokenUrl = `http://127.0.0.1:${(broken.address() as AddressInfo).port}`;
+      const fallbackUrl = `http://127.0.0.1:${(fallback.address() as AddressInfo).port}`;
+      const staged = await stageUpdate(root, [brokenUrl, fallbackUrl], undefined, undefined, { timeoutMs: 250 });
+      expect(staged.version).toBe("0.2.0");
+      expect(staged.source).toBe(fallbackUrl);
+      // A later failed stage preserves the already-staged update on disk instead of wiping it.
+      await expect(stageUpdate(root, brokenUrl, undefined, undefined, { timeoutMs: 250 })).rejects.toThrow();
+      expect(findStaged(root)).toEqual(staged);
+      expect(await installStaged(root, staged)).toBe("0.2.0");
+    } finally {
+      broken.closeAllConnections();
+      broken.close();
+      fallback.closeAllConnections();
+      fallback.close();
+    }
+  });
+
+  test("downloads over http from this computer or the local network, refuses http elsewhere, and takes the first place that answers", async () => {
+    publish("0.3.0");
+    const server: Server = createServer((request, response) => {
+      const file = path.join(release, path.basename(request.url ?? ""));
+      if (!existsSync(file)) return void response.writeHead(404).end();
+      const bytes = readFileSync(file);
+      response.writeHead(200, { "content-length": bytes.length }).end(bytes);
+    });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    try {
+      const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}/`;
+      expect(await newest(["http://127.0.0.1:1/", url])).toEqual({ version: "0.3.0", source: url });
+      // How much has come, as it comes.
+      const fractions: number[] = [];
+      const staged = await stageUpdate(root, url, undefined, (fraction) => fractions.push(fraction));
+      expect(fractions.at(-1)).toBe(1);
+      expect(await installStaged(root, staged)).toBe("0.3.0");
+    } finally {
+      server.close();
+    }
+    await expect(applyUpdate(root, "http://downloads.example.test")).rejects.toMatchObject({ message: "Updates download over HTTPS, not http://downloads.example.test." });
+    await expect(newest(["http://downloads.example.test"])).rejects.toMatchObject({ message: "Updates download over HTTPS, not http://downloads.example.test." });
+  });
+
+  test("Windows NSIS update arguments keep /D= last and unquoted and toggle post-update restart", () => {
+    expect(setupName("0.2.0")).toBe("OhMyGame-0.2.0-win-x64-setup.exe");
+    const withRestart = setupUpdateArgs("C:\\Users\\demo\\AppData\\Local\\OhMyGame", { afterPid: 4242, restart: true });
+    expect(withRestart).toEqual([
+      "/S",
+      "/UPDATE",
+      "/NS",
+      "/AFTER=4242",
+      "/OMG_RESTART",
+      "/D=C:\\Users\\demo\\AppData\\Local\\OhMyGame",
+    ]);
+    // NSIS GetOptions prefix-matches Tauri's built-in /R flag; never emit a /R* flag.
+    expect(withRestart.some((arg) => arg.toUpperCase().startsWith("/R"))).toBe(false);
+    expect(setupUpdateArgs("C:\\Users\\demo\\AppData\\Local\\OhMyGame", { afterPid: 4242, restart: false })).toEqual([
+      "/S",
+      "/UPDATE",
+      "/NS",
+      "/AFTER=4242",
+      "/D=C:\\Users\\demo\\AppData\\Local\\OhMyGame",
+    ]);
+  });
+
+  test("Windows NSIS hooks stay under NSIS's 1024-char string limit so nsExec never truncates them", () => {
+    const hooks = readFileSync(path.resolve(import.meta.dirname, "../apps/desktop/nsis/hooks.nsh"), "utf8");
+    const commands: string[] = [];
+    for (const line of hooks.split(/\r?\n/)) {
+      const match = /^\s*nsExec::\w+\s+(['"`])([\s\S]*)\1\s*$/.exec(line);
+      if (!match) continue;
+      // Expand NSIS $$ escapes and typical runtime paths to check against default NSIS_MAX_STRLEN (1024 incl. NUL).
+      const expanded = match[2]!
+        .replace(/\$\$/g, "$")
+        .replace(/\$OmgPowerShell/g, "C:\\Windows\\Sysnative\\WindowsPowerShell\\v1.0\\powershell.exe")
+        .replace(/\$INSTDIR|\$\{DIR\}/g, "C:\\Users\\example-user\\AppData\\Local\\OhMyGame");
+      expect(expanded.length, line.trim()).toBeLessThan(1024);
+      commands.push(expanded);
+    }
+    expect(commands.length).toBeGreaterThanOrEqual(3);
+    if (process.platform === "win32") {
+      for (const command of commands) {
+        const ps = /-Command\s+"([\s\S]*)"$/.exec(command);
+        if (!ps) continue;
+        // Undo Windows CommandLineToArgvW \" escaping inside double quotes to get the script PowerShell parses.
+        const script = ps[1]!.replace(/(\\*)"/g, (_, slashes: string) => "\\".repeat(Math.floor(slashes.length / 2)) + '"');
+        const errors = execFileSync(
+          "powershell.exe",
+          ["-NoProfile", "-NonInteractive", "-Command", "$e = $null; $null = [System.Management.Automation.Language.Parser]::ParseInput($env:OMG_PS_CHECK, [ref]$null, [ref]$e); if ($e.Count) { $e | ForEach-Object { $_.Message }; exit 1 }"],
+          { encoding: "utf8", env: { ...process.env, OMG_PS_CHECK: script } },
+        );
+        expect(errors.trim()).toBe("");
+      }
+    }
+  });
+
+  test.runIf(process.platform === "win32")("an install Windows' NSIS installer made downloads and verifies the setup .exe beside the install", async () => {
+    writeFileSync(path.join(root, "uninstall.exe"), "");
+    expect(bySetup(root)).toBe(true);
+    const offer = (bytes: string, damage = false) => {
+      publish("0.2.0");
+      writeFileSync(path.join(release, setupName("0.2.0")), bytes);
+      const sha = createHash("sha256").update(bytes).digest("hex");
+      writeFileSync(path.join(release, `${setupName("0.2.0")}.sha256`), `${damage ? "0".repeat(64) : sha}  ${setupName("0.2.0")}\n`);
+    };
+    offer("the installer", true);
+    await expect(stageUpdate(root, release)).rejects.toMatchObject({ code: "failed", message: expect.stringContaining("SHA-256 doesn't match") });
+    offer("the installer");
+    const staged = await stageUpdate(root, release);
+    expect(staged.version).toBe("0.2.0");
+    expect(path.dirname(staged.folder)).toBe(path.dirname(root));
+    expect(readFileSync(path.join(staged.folder, "setup.exe"), "utf8")).toBe("the installer");
+    expect(findStaged(root)).toEqual(staged);
+    // Nothing in the install changed yet, and staging stayed beside `root` rather than in global temp.
+    expect(readFileSync(path.join(root, "lib", "omg", "VERSION"), "utf8")).toBe("0.1.0\n");
+    // Once the updated version starts, the already-applied staged folder is cleaned up automatically.
+    writeFileSync(path.join(root, "lib", "omg", "VERSION"), "0.2.0\n");
+    process.env.OMG_NO_UPDATE_CHECK = "1";
+    const engine = await startEngine({ home: path.join(temp, "home-setup"), installRoot: root });
+    try {
+      for (let i = 0; i < 40 && existsSync(staged.folder); i++) await new Promise((resolve) => setTimeout(resolve, 25));
+      expect(existsSync(staged.folder)).toBe(false);
+    } finally {
+      await engine.close();
+      delete process.env.OMG_NO_UPDATE_CHECK;
+    }
+  });
+});
+
+describe("omg update", () => {
+  const previous = process.env.OMG_DOWNLOAD_URL;
+  afterEach(() => {
+    if (previous === undefined) delete process.env.OMG_DOWNLOAD_URL;
+    else process.env.OMG_DOWNLOAD_URL = previous;
+  });
+
+  test("--check says what there is; --download keeps it beside the install; updating waits for running work, puts it in place and starts again; a source engine only reports", async () => {
+    process.env.OMG_DOWNLOAD_URL = release;
+    publish("0.1.0");
+    let engine = await startEngine({ home: path.join(temp, "home"), installRoot: root, testEntries: true });
+    let client = new EngineClient({ url: engine.url, token: engine.token });
+    expect((await client.run("update", { check: true })).text).toBe("omg 0.1.0 is the newest version.");
+    publish("0.2.0");
+    expect((await client.run("update", { check: true })).text).toBe("omg 0.2.0 is available (this is 0.1.0). `omg update` installs it.");
+    expect((await client.run("status", {})).text).toContain("omg 0.2.0 is available: omg update");
+    // Downloaded while work goes on: the install doesn't change yet.
+    expect((await client.run("update", { download: true })).text).toBe("Downloaded omg 0.2.0. `omg update` puts it in place and starts the engine again.");
+    expect((await client.run("status", {})).data).toMatchObject({ updateAvailable: "0.2.0", updateDownloaded: "0.2.0" });
+    expect(readFileSync(path.join(root, "lib", "omg", "VERSION"), "utf8")).toBe("0.1.0\n");
+    expect(readdirSync(path.dirname(root)).filter((entry) => entry !== "omg")).toHaveLength(1);
+    // An engine that starts again (it stopped when idle) still has it.
+    await engine.close();
+    engine = await startEngine({ home: path.join(temp, "home"), installRoot: root, testEntries: true });
+    client = new EngineClient({ url: engine.url, token: engine.token });
+    expect((await client.run("status", {})).data).toMatchObject({ updateDownloaded: "0.2.0" });
+    const seen: unknown[] = [];
+    void (async () => {
+      for await (const event of client.events()) if (event.type === "update.changed") seen.push(event.data);
+    })().catch(() => {});
+    // Put in place once the running generation has finished, from the download even with its source gone; one at a
+    // time; and the engine stops to start again from the new package, taking no new work meanwhile.
+    process.env.OMG_DOWNLOAD_URL = path.join(temp, "gone");
+    const slow = await client.call("test_slow", { ms: 1500 }, { wait: 0, yes: true });
+    const started = Date.now();
+    const updating = client.run("update", {});
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    await expect(client.run("update", {})).rejects.toMatchObject({ body: { code: "conflict", message: "OhMyGame is already being updated." } });
+    expect((await updating).text).toBe("Updated omg 0.1.0 → 0.2.0. The engine starts again with it.");
+    await expect(client.run("status", {})).rejects.toMatchObject({ body: { code: "unavailable", message: "OhMyGame is updating to 0.2.0 and starts again in a moment." } });
+    expect(seen).toContainEqual({});
+    expect(Date.now() - started).toBeGreaterThan(1000);
+    expect(await client.job((slow as { job: { id: string } }).job.id)).toMatchObject({ result: { text: "Done after 1500 ms" } });
+    expect(readFileSync(path.join(root, "lib", "omg", "VERSION"), "utf8")).toBe("0.2.0\n");
+    expect(readdirSync(path.dirname(root))).toEqual(["omg"]);
+    await engine.closed;
+    expect(engine.relaunch).toBe(path.join(root, "bin", omg));
+
+    // update.auto = on stages a new release in the background and installs it on clean exit.
+    process.env.OMG_DOWNLOAD_URL = release;
+    publish("0.3.0");
+    engine = await startEngine({ home: path.join(temp, "home"), installRoot: root, testEntries: true });
+    client = new EngineClient({ url: engine.url, token: engine.token });
+    await client.run("config_set", { key: "update.auto", value: "on" }, { yes: true });
+    await client.run("update", { check: true });
+    for (let tries = 0; tries < 60; tries++) {
+      const status = (await client.run("status", {})).data as { updateDownloaded?: string };
+      if (status.updateDownloaded === "0.3.0") break;
+      await new Promise((resolve) => setTimeout(resolve, 100));
+    }
+    expect((await client.run("status", {})).data).toMatchObject({ updateDownloaded: "0.3.0" });
+    await engine.close();
+    expect(readFileSync(path.join(root, "lib", "omg", "VERSION"), "utf8")).toBe("0.3.0\n");
+
+    process.env.OMG_DOWNLOAD_URL = release;
+    const source = await startEngine({ home: path.join(temp, "home"), installRoot: undefined });
+    publish("9.0.0");
+    await expect(new EngineClient({ url: source.url, token: source.token }).run("update", {})).rejects.toMatchObject({ body: { code: "invalid_input", message: expect.stringContaining("runs from the source repository") } });
+    await source.close();
+  });
+
+  test("persists update-check timestamp: skips within 30m startup cooldown and re-queries once elapsed", async () => {
+    publish("0.2.0");
+    let hits = 0;
+    const server: Server = createServer((request, response) => {
+      hits++;
+      const file = path.join(release, path.basename(request.url ?? ""));
+      if (!existsSync(file)) return void response.writeHead(404).end();
+      const bytes = readFileSync(file);
+      response.writeHead(200, { "content-length": bytes.length }).end(bytes);
+    });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const checkHome = path.join(temp, "daily-home");
+    try {
+      process.env.OMG_DOWNLOAD_URL = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+      const first = await startEngine({ home: checkHome, installRoot: root });
+      for (let i = 0; i < 40 && hits === 0; i++) await new Promise((resolve) => setTimeout(resolve, 25));
+      expect(hits).toBe(1);
+      // Wait for update-check.json to be written.
+      for (let i = 0; i < 40 && !existsSync(path.join(checkHome, "update-check.json")); i++) await new Promise((resolve) => setTimeout(resolve, 25));
+      expect(existsSync(path.join(checkHome, "update-check.json"))).toBe(true);
+      await first.close();
+
+      // Second start within 30 minutes restores cached availability without hitting the network.
+      const second = await startEngine({ home: checkHome, installRoot: root });
+      await new Promise((resolve) => setTimeout(resolve, 150));
+      expect(hits).toBe(1);
+      const client = new EngineClient({ url: second.url, token: second.token });
+      expect((await client.run("status", {})).data).toMatchObject({ updateAvailable: "0.2.0" });
+      await second.close();
+
+      // Restarting after the 30-minute cooldown re-queries the server and picks up a newer release.
+      const statePath = path.join(checkHome, "update-check.json");
+      const saved = JSON.parse(readFileSync(statePath, "utf8")) as { checkedAt: number };
+      saved.checkedAt = Date.now() - 31 * 60_000;
+      writeFileSync(statePath, `${JSON.stringify(saved, null, 2)}\n`);
+      publish("0.3.0");
+      const third = await startEngine({ home: checkHome, installRoot: root });
+      for (let i = 0; i < 40 && hits < 2; i++) await new Promise((resolve) => setTimeout(resolve, 25));
+      expect(hits).toBe(2);
+      const thirdClient = new EngineClient({ url: third.url, token: third.token });
+      for (let i = 0; i < 40 && ((await thirdClient.run("status", {})).data as { updateAvailable?: string }).updateAvailable !== "0.3.0"; i++) {
+        await new Promise((resolve) => setTimeout(resolve, 25));
+      }
+      expect((await thirdClient.run("status", {})).data).toMatchObject({ updateAvailable: "0.3.0" });
+      await third.close();
+    } finally {
+      server.closeAllConnections();
+      server.close();
+    }
+  });
+});
+
+/** Builds a Tauri/minisign-compatible Ed25519 key pair and signer for unit tests. */
+function makeMinisignKey() {
+  const { publicKey, privateKey } = generateKeyPairSync("ed25519");
+  const keyId = randomBytes(8);
+  const rawPub = publicKey.export({ format: "der", type: "spki" }).subarray(-32);
+  const pubBlock = Buffer.concat([Buffer.from("Ed"), keyId, rawPub]).toString("base64");
+  const pubkey = Buffer.from(`untrusted comment: minisign public key\n${pubBlock}\n`).toString("base64");
+  const signFile = (file: string, trustedComment: string, prehashed = true) => {
+    const bytes = readFileSync(file);
+    const payload = prehashed ? createHash("blake2b512").update(bytes).digest() : bytes;
+    const sig = edSign(null, payload, privateKey);
+    const sigLine = Buffer.concat([Buffer.from(prehashed ? "ED" : "Ed"), keyId, sig]).toString("base64");
+    const globalSig = edSign(null, Buffer.concat([sig, Buffer.from(trustedComment, "utf8")]), privateKey).toString("base64");
+    return Buffer.from(`untrusted comment: signature from test key\n${sigLine}\ntrusted comment: ${trustedComment}\n${globalSig}\n`).toString("base64");
+  };
+  return { pubkey, signFile };
+}
+
+describe("minisign verification with signed version binding", () => {
+  test("accepts valid prehashed and legacy signatures and rejects tampering, wrong key, or version mismatch", async () => {
+    const { pubkey, signFile } = makeMinisignKey();
+    const other = makeMinisignKey();
+    const sample = path.join(temp, "sample.tar.gz");
+    writeFileSync(sample, "archive-payload");
+    const comment = "timestamp:1796919385\tfile:sample.tar.gz\tversion:0.2.0";
+
+    const sigPrehashed = signFile(sample, comment, true);
+    const sigLegacy = signFile(sample, comment, false);
+    await expect(verifyMinisignFile(sample, sigPrehashed, pubkey, "0.2.0")).resolves.toBeUndefined();
+    await expect(verifyMinisignFile(sample, sigLegacy, pubkey, "0.2.0")).resolves.toBeUndefined();
+
+    // Downgrade / version mismatch is rejected (requireSignedVersion).
+    await expect(verifyMinisignFile(sample, sigPrehashed, pubkey, "0.3.0")).rejects.toThrow("is for version 0.2.0, not 0.3.0");
+    const noVersion = signFile(sample, "timestamp:1796919385\tfile:sample.tar.gz", true);
+    await expect(verifyMinisignFile(sample, noVersion, pubkey, "0.2.0")).rejects.toThrow("does not bind a version");
+    // Wrong key is rejected.
+    await expect(verifyMinisignFile(sample, sigPrehashed, other.pubkey, "0.2.0")).rejects.toThrow("does not match");
+    // Tampered file bytes are rejected.
+    writeFileSync(sample, "tampered-payload");
+    await expect(verifyMinisignFile(sample, sigPrehashed, pubkey, "0.2.0")).rejects.toThrow("verification failed");
+
+    // Real vector produced by `@tauri-apps/cli@2.13.0 tauri signer generate` + `sign --app-version 0.0.0-beta.6.1`.
+    const realVector = path.join(temp, "payload.bin");
+    writeFileSync(realVector, "ohmygame-real-tauri-signer-vector\n");
+    const realPub = "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDQyOEZCNkQwQkU0RTQyQ0QKUldUTlFrNiswTGFQUWxFb2RwMU5DM296NXBoVU93U0g0WWthMGlzN2JvYjY2dTZVNkZNVjJCTTkK";
+    const realSig =
+      "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVUTlFrNiswTGFQUW45YjQwd2JtVUZYTUM0ZFFnb2lSdGtjZ09mVmtMM3krWGhTc3B0dTJGQmhFTVFhVVNjUlZmNkF1ZjVxcDNVbXo0T2F1VUJ4aWVrdHgvL1IxRVlvK1EwPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk2OTU5NTczCWZpbGU6cGF5bG9hZC5iaW4JdmVyc2lvbjowLjAuMC1iZXRhLjYuMQorenQvRlFWQkh4bG5vc1FqVjZnMHdlMm1vNHVadkhWeWNzejFYYmZIR2xPRHFLbGpFQkx0YzV1RE9WRnE0N04vZnUySG1jVmhwMGxjMHMzS3ZCTXVBUT09Cg==";
+    await expect(verifyMinisignFile(realVector, realSig, realPub, "0.0.0-beta.6.1")).resolves.toBeUndefined();
+    const singleLinePub = Buffer.from(realPub, "base64").toString("utf8").trim().split("\n")[1]!;
+    await expect(verifyMinisignFile(realVector, realSig, singleLinePub, "0.0.0-beta.6.1")).resolves.toBeUndefined();
+    await expect(verifyMinisignFile(realVector, realSig, realPub, "0.0.0-beta.6.2")).rejects.toThrow("is for version 0.0.0-beta.6.1, not 0.0.0-beta.6.2");
+  });
+});
+
+describe("self-contained macOS .app bundle updates", () => {
+  const previous = process.env.OMG_DOWNLOAD_URL;
+  afterEach(() => {
+    if (previous === undefined) delete process.env.OMG_DOWNLOAD_URL;
+    else process.env.OMG_DOWNLOAD_URL = previous;
+  });
+
+  function makeApp(appPath: string, version: string, pubkey?: string) {
+    mkdirSync(path.join(appPath, "Contents/MacOS"), { recursive: true });
+    mkdirSync(path.join(appPath, "Contents/Resources/omg/engine"), { recursive: true });
+    writeFileSync(path.join(appPath, "Contents/MacOS/omg"), `#!/bin/sh\necho ${version}\n`, { mode: 0o755 });
+    writeFileSync(path.join(appPath, "Contents/MacOS/ohmygame-desktop"), `#!/bin/sh\necho ${version}\n`, { mode: 0o755 });
+    writeFileSync(path.join(appPath, "Contents/Resources/omg/VERSION"), `${version}\n`);
+    if (pubkey) writeFileSync(path.join(appPath, "Contents/Resources/omg/update-pubkey"), `${pubkey}\n`);
+  }
+
+  function publishMac(version: string, options: { signer?: ReturnType<typeof makeMinisignKey>; signedVersion?: string; omitSig?: boolean; mirrorUrl?: string } = {}) {
+    const staging = path.join(temp, "mac-staging");
+    rmSync(staging, { recursive: true, force: true, maxRetries: 20 });
+    makeApp(path.join(staging, "OhMyGame.app"), version, options.signer?.pubkey);
+    const arch = process.arch === "arm64" ? "arm64" : "x64";
+    const file = `OhMyGame-${version}-${arch}.app.tar.gz`;
+    const archive = path.join(release, file);
+    execFileSync(TAR, ["-czf", archive, "-C", staging, "OhMyGame.app"], { env: { ...process.env, COPYFILE_DISABLE: "1" } });
+    const sha = createHash("sha256").update(readFileSync(archive)).digest("hex");
+    writeFileSync(`${archive}.sha256`, `${sha}  ${file}\n`);
+    const signature =
+      options.signer && !options.omitSig
+        ? options.signer.signFile(archive, `timestamp:1796919385\tfile:${file}\tversion:${options.signedVersion ?? version}`)
+        : undefined;
+    const manifest = {
+      version,
+      platforms: {
+        [macPlatformKey()]: {
+          file,
+          sha256: sha,
+          ...(options.mirrorUrl ? { url: `${options.mirrorUrl}/${file}` } : {}),
+          ...(signature ? { signature } : {}),
+        },
+      },
+    };
+    writeFileSync(path.join(release, "macos-update.json"), `${JSON.stringify(manifest, null, 2)}\n`);
+  }
+
+  test("verifies signed version, streams download progress, swaps OhMyGame.app in place, and relaunches its bundled CLI", async () => {
+    const signer = makeMinisignKey();
+    const appDir = path.join(temp, "external-volume");
+    const appPath = path.join(appDir, "OhMyGame.app");
+    makeApp(appPath, "0.1.0", signer.pubkey);
+    expect(isMacApp(appPath)).toBe(true);
+
+    // Reject a mismatched signed version (downgrade attempt) without modifying OhMyGame.app.
+    publishMac("0.2.0", { signer, signedVersion: "0.1.5" });
+    await expect(applyUpdate(appPath, release, undefined, { verifyCodesign: false })).rejects.toThrow("is for version 0.1.5, not 0.2.0");
+    expect(readFileSync(path.join(appPath, "Contents/Resources/omg/VERSION"), "utf8")).toBe("0.1.0\n");
+
+    // Reject an unsigned update when the app embeds a public key.
+    publishMac("0.2.0", { signer, omitSig: true });
+    await expect(applyUpdate(appPath, release, undefined, { verifyCodesign: false })).rejects.toThrow("missing its signature");
+    expect(readFileSync(path.join(appPath, "Contents/Resources/omg/VERSION"), "utf8")).toBe("0.1.0\n");
+
+    // Reject malformed manifests, invalid URLs, and path-traversal archive names without modifying OhMyGame.app.
+    writeFileSync(path.join(release, "macos-update.json"), "null\n");
+    await expect(applyUpdate(appPath, release, undefined, { verifyCodesign: false })).rejects.toThrow("manifest is invalid");
+    writeFileSync(path.join(release, "macos-update.json"), JSON.stringify({ version: "0.2.0", platforms: { [macPlatformKey()]: { url: "not-a-url" } } }));
+    await expect(applyUpdate(appPath, release, undefined, { verifyCodesign: false })).rejects.toThrow("invalid URL");
+    writeFileSync(path.join(release, "macos-update.json"), JSON.stringify({ version: "0.2.0", platforms: { [macPlatformKey()]: { file: "../evil.tar.gz" } } }));
+    await expect(applyUpdate(appPath, release, undefined, { verifyCodesign: false })).rejects.toThrow("invalid file name");
+
+    // Valid signed release served over HTTP (including mirror fallback via sources).
+    publishMac("0.2.0", { signer });
+    const server: Server = createServer((request, response) => {
+      const file = path.join(release, path.basename(request.url ?? ""));
+      if (!existsSync(file)) return void response.writeHead(404).end();
+      const bytes = readFileSync(file);
+      response.writeHead(200, { "content-length": bytes.length }).end(bytes);
+    });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    try {
+      const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+      // First source unreachable → falls back cleanly to second source.
+      expect(await newest(["http://127.0.0.1:1", url], undefined, { macApp: true })).toEqual({ version: "0.2.0", source: url });
+
+      process.env.OMG_DOWNLOAD_URL = url;
+      const engine = await startEngine({ home: path.join(temp, "mac-home"), installRoot: appPath, verifyCodesign: false });
+      const client = new EngineClient({ url: engine.url, token: engine.token });
+      expect((await client.run("status", {})).data).toMatchObject({ engineVersion: "0.1.0", desktopRuntime: expect.any(String) });
+
+      const fractions: number[] = [];
+      const downloading = (async () => {
+        for await (const event of client.events()) {
+          if (event.type === "job.progress") {
+            const data = event.data as { entry?: string; progress?: { fraction?: number } };
+            if (data.entry === "update" && data.progress?.fraction !== undefined) fractions.push(data.progress.fraction);
+          }
+        }
+      })().catch(() => {});
+
+      expect((await client.run("update", { download: true })).text).toContain("Downloaded omg 0.2.0");
+      expect(fractions.length).toBeGreaterThan(0);
+      expect(fractions.at(-1)).toBe(1);
+      expect((await client.run("status", {})).data).toMatchObject({ updateAvailable: "0.2.0", updateDownloaded: "0.2.0" });
+
+      expect((await client.run("update", {})).text).toContain("Updated omg 0.1.0 → 0.2.0");
+      await engine.closed;
+      void downloading;
+      expect(readFileSync(path.join(appPath, "Contents/Resources/omg/VERSION"), "utf8")).toBe("0.2.0\n");
+      expect(engine.relaunch).toBe(path.join(appPath, "Contents/MacOS/omg"));
+      expect(readdirSync(appDir)).toEqual(["OhMyGame.app"]);
+    } finally {
+      server.close();
+    }
+  });
+});

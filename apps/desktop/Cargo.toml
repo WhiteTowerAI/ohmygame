@@ -1,0 +1,48 @@
+[package]
+name = "ohmygame-desktop"
+version = "0.0.0-beta.6"
+edition = "2021"
+description = "OhMyGame's desktop shell: the engine's web UI in a window"
+publish = false
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = ["image-png", "devtools", "unstable"] }
+serde_json = "1"
+tauri-plugin-single-instance = "2"
+
+[target.'cfg(windows)'.dependencies]
+webview2-com = "0.39.1"
+windows = { version = "0.62", features = ["Win32_UI_Input_KeyboardAndMouse"] }
+
+# The game's own view (game_view.rs): its configuration, its stills, and the pointer while it has the keys.
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6"
+block2 = "0.6"
+objc2-web-kit = { version = "0.3", default-features = false, features = ["std", "WKWebViewConfiguration", "WKPreferences"] }
+
+# Working on it: line numbers for our code, no debug info for the ~400 crates under it (a third less disk a
+# checkout, quicker links; a backtrace still names our lines).
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = false
+
+# What a package ships (scripts/package.ts): small, as Tauri recommends; the shell does little work of its own.
+[profile.release]
+opt-level = "s"
+panic = "abort"
+strip = true
+lto = true
+codegen-units = 1
+
+# What `bun run check:desktop` builds and tries: unoptimized, as quick to build as a dev build (a smoke check needs no
+# speed), but without debug assertions or debug info, so Windows gets no console, as shipped.
+[profile.check-desktop]
+inherits = "dev"
+debug = false
+debug-assertions = false
+overflow-checks = false

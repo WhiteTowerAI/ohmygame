@@ -1,0 +1,26 @@
+{
+  "name": "@omg/engine",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "dependencies": {
+    "@earendil-works/pi-coding-agent": "1.8.0",
+    "@ohmygame/game-sdk": "0.0.1",
+    "@omg/game-server": "workspace:*",
+    "@omg/protocol": "workspace:*",
+    "cross-spawn": "7.1.2",
+    "jpeg-js": "0.4.4",
+    "phaser": "4.2.1",
+    "playwright-core": "1.65.2",
+    "pngjs": "7.0.0",
+    "qrcode-generator": "2.0.4",
+    "three": "0.187.0",
+    "typebox": "1.3.27",
+    "undici": "7.30.5"
+  },
+  "devDependencies": {
+    "@types/cross-spawn": "6.0.6"
+  }
+}

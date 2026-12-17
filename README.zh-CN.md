@@ -32,12 +32,20 @@
 
 ## 下载
 
-| 平台                  | 下载                                                    |
-| --------------------- | ------------------------------------------------------- |
-| macOS（Apple 芯片）   | [下载 Mac 版](https://ohmygame.ai/download/mac)         |
-| Windows（x64）        | [下载 Windows 版](https://ohmygame.ai/download/windows) |
+| 平台                      | 下载                                                    |
+| ------------------------- | ------------------------------------------------------- |
+| macOS（Apple 芯片和 Intel） | [下载 Mac 版](https://ohmygame.ai/download/mac)         |
+| Windows（x64）            | [下载 Windows 版](https://ohmygame.ai/download/windows) |
 
-历史版本和更新说明见 [Releases](https://github.com/WhiteTowerAI/ohmygame/releases)。Windows 版暂未做代码签名，首次安装时可能会弹出 SmartScreen 警告。Intel Mac 和 Linux 版本已在[计划中](https://github.com/WhiteTowerAI/ohmygame/issues)。
+历史版本和更新说明见 [Releases](https://github.com/WhiteTowerAI/ohmygame/releases)。Windows 版暂未做代码签名，首次安装时可能会弹出 SmartScreen 警告。
+
+Mac 用户可直接打开 DMG 将 OhMyGame 拖进「应用程序」或可写 APFS 外置盘（在菜单选择 **OhMyGame → 安装 omg 命令…** 即可在终端使用 `omg` 和 `ohmygame`）。Linux 用户或习惯终端安装的 Mac 用户也可以运行（Mac 上同样会把应用装进 `~/Applications`；Linux 上用 `omg open` 在浏览器里打开 OhMyGame）：
+
+```bash
+curl -fsSL https://github.com/WhiteTowerAI/ohmygame/releases/latest/download/install.sh | sh
+```
+
+Windows 上在 PowerShell 里运行 `irm https://github.com/WhiteTowerAI/ohmygame/releases/latest/download/install.ps1 | iex`。用过旧版 OhMyGame？它的最后一次更新会装好新版，把项目、画布、对话、已发布的游戏、密钥和设置都搬过来；在 Windows 上搬完会卸载旧版。旧版的数据文件夹原样保留。
 
 OhMyGame 不内置模型。首次启动时，连接一个模型服务商，或者选择你已经在用的编程 Agent：见[首次运行](https://ohmygame.ai/docs/first-run/)。
 
@@ -46,9 +54,18 @@ OhMyGame 不内置模型。首次启动时，连接一个模型服务商，或�
 - **让 Agent 来做游戏。** Agent 起草设计文档、编写代码、在实时预览里运行游戏，然后亲自上手玩，发现问题就尝试修复。
 - **所有素材在一块画布上。** 用 AI 生成图片、视频、3D 模型、动画、配音、音效和音乐，在同一块画布上整理，直接用进游戏。
 - **发布成一个链接。** 任何人都能在浏览器里玩，游戏也会出现在[社区](https://ohmygame.ai/zh/community/)里。多人游戏的房间，以及玩家的登录、存档和排行榜，也会一起上线。
-- **用插件扩展。** 插件可以教 Agent 新技能、给它新工具，也可以给应用添加面板和项目类型。预装插件已覆盖 Godot、Unity、Unreal Engine、Blender、Aseprite、Tiled，以及微信小游戏、抖音小游戏等平台。也可以[自己做插件](https://ohmygame.ai/docs/plugins/make/)。
-- **添加自己的 Skill。** Skill 教 Agent 做一类事，比如某种像素风格、打击感。可以从 GitHub、文件夹或 ZIP 添加，给所有项目用或只给一个项目用，在 **Skills** 页里看它的图片、视频和声音。
-- **自带 Agent。** 用 Claude Code、Codex 或 OpenCode 来驱动 OhMyGame，也可以接入 40 多家模型服务商，用你自己的密钥。不按次收费。反过来也行：通过 MCP，在你的 Agent 里使用 OhMyGame 的画布、媒体生成和试玩能力。[模型](https://ohmygame.ai/docs/models/) · [外部 Agent](docs/external-agents.md)
+- **用插件扩展。** 插件可以教 Agent 新技能、给它新工具，也可以给应用添加面板、Agent 和模型服务商。官方插件覆盖 Godot、Unity、Unreal Engine、Blender、Aseprite、Tiled 和 TapTap Maker，在 **插件** 页的 **发现** 里添加，或者 `omg plugin add godot`。也可以[自己做插件](https://ohmygame.ai/docs/plugins/make/)。
+- **添加技能。** 技能教 Agent 做一类事，比如某种像素风格、打击感。可以在 **技能** 页的 **发现** 里安装，也可以从 GitHub、文件夹或 ZIP 添加，给所有项目用或只给一个项目用。还可以把一段顺利的对话存成技能，并[发布自己的技能](https://ohmygame.ai/docs/skills/publish/)。
+- **自带 Agent。** 用内置的 Pi Agent 配上你自己的模型服务商密钥来驱动 OhMyGame，也可以用 Claude Code、Codex、Antigravity 或 OpenCode。不按次收费。反过来也行：在你自己的 Agent 里使用 OhMyGame 的画布、媒体生成和试玩能力，Claude Code 和 Codex 用 `omg setup`，其他 Agent 接 `omg mcp`。[模型](https://ohmygame.ai/docs/models/) · [Agent](docs/engine.md#chats-and-agents)
+- **随处都能用。** 所有事都由本机的一个引擎来做，桌面应用、浏览器、`omg` 命令行和同一个 Wi-Fi 下的手机都是平等的入口。你能做的，Agent 也能做。
+
+<p>
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/engine-dark.zh-CN.svg" />
+    <source media="(prefers-color-scheme: light)" srcset="docs/assets/engine-light.zh-CN.svg" />
+    <img alt="OhMyGame 的结构：本机一个引擎，桌面应用、浏览器、omg 命令行、手机和你自己的 Agent 都连到它，由它运行编程 Agent、插件、技能和游戏 SDK" src="docs/assets/engine-light.zh-CN.svg" width="100%" />
+  </picture>
+</p>
 
 ## 你可以做什么
 
@@ -67,35 +84,35 @@ OhMyGame 不内置模型。首次启动时，连接一个模型服务商，或�
   </tr>
 </table>
 
-**网页游戏**（Phaser、Three.js、React Three Fiber）最适合入门。**General Game** 不限引擎和技术栈。网页游戏可以做成**多人联机**，从棋牌到实时对战，和朋友在线一起玩，不用自己架服务器，详见[多人联机](docs/multiplayer.md)。[去玩玩别人做的游戏](https://ohmygame.ai/zh/community/)。
+**网页游戏**（Phaser、Three.js、React Three Fiber）最适合入门。**General Game** 不限引擎和技术栈。网页游戏可以做成**多人联机**，从棋牌到实时对战，和朋友在线一起玩，不用自己架服务器，详见[多人联机](sdk/multiplayer.md)。[去玩玩别人做的游戏](https://ohmygame.ai/zh/community/)。
 
 ## 文档
 
-使用指南在 **[ohmygame.ai/docs](https://ohmygame.ai/docs/)**：[安装](https://ohmygame.ai/docs/install/)、[首次运行](https://ohmygame.ai/docs/first-run/)、[模型](https://ohmygame.ai/docs/models/)和[插件](https://ohmygame.ai/docs/plugins/)。
+使用指南在 **[ohmygame.ai/docs](https://ohmygame.ai/docs/)**：[安装](https://ohmygame.ai/docs/install/)、[首次运行](https://ohmygame.ai/docs/first-run/)、[模型](https://ohmygame.ai/docs/models/)、[技能](https://ohmygame.ai/docs/skills/)和[插件](https://ohmygame.ai/docs/plugins/)。
 
-技术文档在本仓库的 [`docs/`](docs/README.md) 下，比如[运行时](docs/runtime.md)、[编程 Agent](docs/coding-agents.md)、[自定义模型](docs/custom-models.md)和[插件规范](docs/plugins.md)。
+技术文档（英文）在本仓库的 [`docs/`](docs/) 下，比如[引擎](docs/engine.md)（运行、打包、Agent、协议）、[决策记录](docs/decisions.md)、[游戏 SDK](sdk/README.md)、[插件规范](docs/plugins.md)和[技能](docs/skills.md)。
 
 ## 从源码构建
 
-需要 [Bun](https://bun.sh) 1.4.5+ 和 Node.js 22.19+。
+需要 [Bun](https://bun.sh) 1.4.5+、Node.js 22.18+ 和 Rust。
 
 ```bash
 git clone https://github.com/WhiteTowerAI/ohmygame.git
 cd ohmygame
 bun install --frozen-lockfile
-bun run dev            # 网页渲染端 + 本地守护进程
-bun run dev:desktop    # 或者 Electron 桌面应用
+bun run dev            # 编译命令行、启动引擎、打开热更新的应用
+bun run check          # 类型检查、lint 和测试
 ```
 
-从源码构建的版本不发送任何遥测数据。分支、检查和可选的云端配置见 [CONTRIBUTING.md](CONTRIBUTING.md)。
+打包、桌面应用和发版见[引擎](docs/engine.md)；在这个仓库里怎么做事见 [CONTRIBUTING.md](CONTRIBUTING.md)。
 
 ## 隐私
 
-你的项目和 API 密钥都留在本机，提示词直接发给你选择的服务商。只有发布游戏时才需要账号。正式版会发送使用数据和崩溃报告。在 **设置 → 关于** 中关闭 **发送使用数据和崩溃报告** 可同时停用两项上报。见[日志与诊断](docs/diagnostics.md)。
+你的项目和 API 密钥都留在本机，提示词直接发给你选择的服务商。只有发布游戏时才需要账号。OhMyGame 不发送使用数据和崩溃报告；`omg doctor --bundle report.zip` 打包一份日志用来报告问题，令牌和密钥已去掉。
 
 ## 参与贡献
 
-欢迎提 Issue 和 PR。从 `dev` 拉分支，PR 也提到 `dev`；`main` 只用于发版。先读 [CONTRIBUTING.md](CONTRIBUTING.md)，可以从 [`help wanted`](https://github.com/WhiteTowerAI/ohmygame/labels/help%20wanted) 的 Issue 入手。安全问题请按 [SECURITY.md](SECURITY.md) 私下报告。
+欢迎提 Issue 和 PR。从 `dev` 拉分支，PR 也提到 `dev`；`main` 只用于发版。先读 [CONTRIBUTING.md](CONTRIBUTING.md)，可以从 [`good first issue`](https://github.com/WhiteTowerAI/ohmygame/labels/good%20first%20issue) 或 [`help wanted`](https://github.com/WhiteTowerAI/ohmygame/labels/help%20wanted) 的 Issue 入手。安全问题请按 [SECURITY.md](SECURITY.md) 私下报告。
 
 ## 社区
 

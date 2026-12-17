@@ -1,0 +1,233 @@
+// The person's choices in these pages (language, appearance, the sidebar, layouts, Settings'), kept in the engine's
+// home (GET and PUT /v1/ui) for every page and window on this computer. The browser keeps them for one address only, so a new
+// port, a cleared browser or another window lost them. localStorage holds a copy, read as the page starts, before the
+// engine answers. Caches stay in localStorage only. A phone's page keeps its own, in its browser.
+import { type EngineEvent, WEB_HEADER } from "@omg/protocol";
+import { useSyncExternalStore } from "react";
+
+const NAMES = new Set([
+  "omg.language",
+  "omg.appearance",
+  "omg.palette",
+  "omg.appIcon",
+  "omg.chatFont",
+  "omg.zoom",
+  "omg.openTo",
+  "omg.sendKey",
+  "omg.lastProject",
+  "omg.runNotifications",
+  "omg.runSound",
+  "omg.projects-sort",
+  "omg.projects-layout",
+  "ohmygame:usage-color",
+  "ohmygame:sidebar-collapsed",
+  "ohmygame:sidebar-width",
+  "ohmygame:quick-access-folded",
+  "ohmygame:quick-access-count",
+  "ohmygame:pinned-projects",
+  "ohmygame:project-order",
+  "ohmygame:project-rail-hidden",
+  "ohmygame:layout",
+  "ohmygame:model-recents",
+  "ohmygame:chat-permission",
+  "ohmygame:new-game-kind",
+  "omg.onboarding",
+  "omg.letterSeen",
+]);
+/** One per project: its layout, the design document shown. */
+const PREFIXES = ["ohmygame:layout:", "design-document:"];
+/** In the engine once this browser's choices went there, so a later browser takes the engine's instead of its own. */
+const MOVED = "omg.choicesMoved";
+
+const isChoice = (key: string) => NAMES.has(key) || PREFIXES.some((prefix) => key.startsWith(prefix));
+/** In-memory fallback for pages where localStorage is blocked (private windows). */
+const unstored = new Map<string, string | null>();
+const watchers = new Set<() => void>();
+const notify = () => {
+  for (const watcher of watchers) watcher();
+};
+
+/** Reads a kept choice, falling back to this page's memory when localStorage is unavailable. */
+export function readChoice(key: string): string | null {
+  try {
+    return localStorage.getItem(key);
+  } catch {
+    return unstored.get(key) ?? null;
+  }
+}
+
+/** Subscribes to choice updates from this page (`keepChoice`), another tab (`storage`), or the engine (`take`). */
+export function subscribeChoice(changed: () => void): () => void {
+  watchers.add(changed);
+  addEventListener("storage", changed);
+  return () => {
+    watchers.delete(changed);
+    removeEventListener("storage", changed);
+  };
+}
+
+/** A kept choice as it is now, following changes here, in another window, or from the engine. */
+export function useChoice(key: string): string | null {
+  return useSyncExternalStore(subscribeChoice, () => readChoice(key));
+}
+
+/** A parsed choice value derived from `read`, following changes here, in another window, or from the engine. */
+export function useChoiceValue<T>(read: () => T): T {
+  return useSyncExternalStore(subscribeChoice, read);
+}
+
+/** Changes a choice here and, on this computer, for every page: null removes it. */
+export function keepChoice(key: string, value: string | null): void {
+  try {
+    if (value === null) localStorage.removeItem(key);
+    else localStorage.setItem(key, value);
+    unstored.delete(key);
+  } catch {
+    // A private window may refuse storage; keep in memory while open, and the engine still keeps it.
+    if (value === null) unstored.delete(key);
+    else unstored.set(key, value);
+  }
+  notify();
+  if (!isChoice(key) || here) return;
+  pending.set(key, value);
+  unsent();
+  // Changes made together (a layout and the latest one) go together.
+  clearTimeout(timer);
+  timer = setTimeout(flush);
+}
+
+/**
+ * Changes the engine hasn't taken yet, kept in localStorage too: a page reloaded or closed right after a change sends
+ * it when it next follows the engine, instead of taking the engine's older value.
+ */
+const UNSENT = "omg.choicesUnsent";
+const pending = new Map<string, string | null>(
+  (() => {
+    try {
+      return Object.entries(JSON.parse(localStorage.getItem(UNSENT) ?? "{}") as Record<string, string | null>);
+    } catch {
+      return [];
+    }
+  })(),
+);
+const unsent = () => {
+  try {
+    if (pending.size) localStorage.setItem(UNSENT, JSON.stringify(Object.fromEntries(pending)));
+    else localStorage.removeItem(UNSENT);
+  } catch {
+    // Sent while the page is open.
+  }
+};
+let timer: ReturnType<typeof setTimeout> | undefined;
+/** A page on a paired phone: its choices stay in its browser. */
+let here = false;
+
+/** For a page that isn't on this computer (a phone's): nothing goes to the engine. */
+export function keepChoicesHere(): void {
+  here = true;
+  pending.clear();
+  unsent();
+}
+let send: ((values: Record<string, string | null>) => Promise<unknown>) | undefined;
+
+function flush(): void {
+  if (!send || !pending.size) return;
+  const values = Object.fromEntries(pending);
+  send(values).then(
+    () => {
+      // Taken: what changed again meanwhile stays to send.
+      for (const [key, value] of Object.entries(values)) if (pending.get(key) === value) pending.delete(key);
+      unsent();
+      if (pending.size) flush();
+    },
+    // Sent again with the next change, or when the page next follows the engine.
+    () => undefined,
+  );
+}
+
+/** Takes the engine's value for `key`, telling the page's parts as another tab's change would. */
+function take(key: string, value: string | null): void {
+  if (pending.has(key)) return;
+  let old: string | null = null;
+  try {
+    old = localStorage.getItem(key);
+    if (old === value) return;
+    if (value === null) localStorage.removeItem(key);
+    else localStorage.setItem(key, value);
+    unstored.delete(key);
+  } catch {
+    const prev = unstored.get(key) ?? null;
+    if (prev === value) return;
+    if (value === null) unstored.delete(key);
+    else unstored.set(key, value);
+    notify();
+    return;
+  }
+  dispatchEvent(new StorageEvent("storage", { key, oldValue: old, newValue: value, storageArea: localStorage }));
+}
+
+function localChoices(): Record<string, string> {
+  const found: Record<string, string> = {};
+  try {
+    for (let index = 0; index < localStorage.length; index++) {
+      const key = localStorage.key(index);
+      if (key && isChoice(key)) found[key] = localStorage.getItem(key)!;
+    }
+  } catch {
+    // Nothing to read.
+  }
+  return found;
+}
+
+async function answer(request: Promise<Response>): Promise<unknown> {
+  const response = await request;
+  if (!response.ok) throw new Error(`${response.status}`);
+  return response.json();
+}
+
+/**
+ * Follows the engine's choices once signed in: the first browser gives its own, later ones take the engine's, and
+ * each change any page makes comes in. Returns a function that stops following.
+ */
+export function followChoices(onEvents: (listener: (event: EngineEvent) => void) => () => void, onSettled?: () => void): () => void {
+  let stopped = false;
+  // The page hears the engine's recent events as it loads: only the changes after the values read count, the ones
+  // already in them would replay old choices. Until they are read, changes wait.
+  let since: number | undefined;
+  const waiting: EngineEvent[] = [];
+  const hear = (event: EngineEvent) => {
+    if (event.type !== "ui.changed") return;
+    if (since === undefined) return void waiting.push(event);
+    if (event.id <= since) return;
+    for (const [key, value] of Object.entries((event.data as { values: Record<string, string | null> }).values)) if (isChoice(key)) take(key, value);
+  };
+  const stopEvents = onEvents(hear);
+  void answer(fetch("/v1/ui")).then(
+    (result) => {
+      if (stopped) return;
+      const { values, event } = result as { values: Record<string, string>; event: number };
+      if (values[MOVED]) {
+        for (const key of Object.keys(localChoices())) if (!(key in values)) take(key, null);
+        for (const [key, value] of Object.entries(values)) if (isChoice(key)) take(key, value);
+      } else {
+        for (const [key, value] of Object.entries({ ...localChoices(), [MOVED]: "1" })) if (!pending.has(key)) pending.set(key, value);
+        unsent();
+      }
+      since = event;
+      for (const heard of waiting.splice(0)) hear(heard);
+      send = (changed) => answer(fetch("/v1/ui", { method: "PUT", headers: { [WEB_HEADER]: "1" }, body: JSON.stringify({ values: changed }) }));
+      flush();
+      onSettled?.();
+    },
+    () => {
+      waiting.length = 0;
+      stopEvents();
+      if (!stopped) onSettled?.();
+    },
+  );
+  return () => {
+    stopped = true;
+    send = undefined;
+    stopEvents();
+  };
+}

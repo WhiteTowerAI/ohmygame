@@ -1,0 +1,314 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<link rel="stylesheet" href="/_ohmygame/plugin-ui.css">
+<script type="module" src="/_ohmygame/ui/1/index.js"></script>
+<style>
+  main { display: grid; grid-template-columns: repeat(auto-fill, minmax(88px, 1fr)); gap: 8px; padding: 12px; }
+  button.sprite { display: grid; gap: 4px; padding: 8px; border: 1px solid transparent; border-radius: var(--radius-md, 8px); background: transparent; color: inherit; font: inherit; text-align: center; cursor: grab; user-select: none; -webkit-user-select: none; -webkit-user-drag: none; touch-action: pan-y; }
+  button.sprite:active { cursor: grabbing; }
+  button.sprite:hover { background: var(--color-hover); border-color: var(--color-border); }
+  button.sprite.selected { border-color: var(--color-ink); background: var(--color-selected, var(--color-hover)); }
+  button.sprite img { width: 64px; height: 64px; margin: 0 auto; image-rendering: pixelated; pointer-events: none; -webkit-user-drag: none; }
+  button.sprite span { overflow: hidden; color: var(--color-text-secondary); font-size: var(--text-xs, 11px); white-space: nowrap; text-overflow: ellipsis; }
+  footer { padding: 8px 12px 16px; color: var(--color-text-secondary); text-align: center; display: flex; flex-direction: column; align-items: center; gap: 8px; }
+  .error-text { max-width: 520px; color: var(--color-danger); overflow-wrap: anywhere; }
+  .detail { display: grid; gap: 8px; }
+  .detail-head { display: flex; align-items: center; gap: 10px; }
+  .detail-thumb { flex: none; width: 48px; height: 48px; padding: 4px; border: 1px solid var(--color-border); border-radius: var(--radius-md, 8px); background: var(--color-stage); display: grid; place-items: center; cursor: grab; user-select: none; -webkit-user-select: none; }
+  .detail-thumb:active { cursor: grabbing; }
+  .detail-thumb img { width: 100%; height: 100%; image-rendering: pixelated; pointer-events: none; -webkit-user-drag: none; }
+  .detail-info { flex: 1; min-width: 0; }
+  .detail-title { font-weight: 600; overflow-wrap: anywhere; }
+  .detail-sub { color: var(--color-text-secondary); font-size: var(--text-xs, 11px); }
+  .detail-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+  .status { font-size: var(--text-xs, 11px); color: var(--color-text-secondary); }
+  .status:empty { display: none; }
+  .status.error { color: var(--color-danger); }
+</style>
+</head>
+<body>
+<omg-panel flush>
+  <omg-input slot="header" id="query" type="search"></omg-input>
+  <omg-select slot="header" id="collection" value="all"></omg-select>
+  <omg-select slot="header" id="scale" value="4"></omg-select>
+
+  <main id="grid" aria-live="polite"></main>
+  <footer id="footer"></footer>
+
+  <section slot="footer" id="detail" class="detail" hidden>
+    <div class="detail-head">
+      <div id="detail-thumb" class="detail-thumb"><img id="detail-img" alt=""></div>
+      <div class="detail-info">
+        <div id="detail-title" class="detail-title"></div>
+        <div id="detail-sub" class="detail-sub"></div>
+      </div>
+      <omg-button id="close" variant="ghost" size="sm" icon>×</omg-button>
+    </div>
+    <div class="detail-actions">
+      <omg-button id="add" variant="primary" size="sm"></omg-button>
+      <omg-button id="send" size="sm"></omg-button>
+      <omg-button id="copy" size="sm"></omg-button>
+    </div>
+    <div id="status" class="status"></div>
+  </section>
+</omg-panel>
+<script type="module">
+  const TEXT = {
+    en: {
+      search: "Search sprites", example: "Search sprites, e.g. red dragon", collection: "Collection", scale: "Size",
+      scales: { 1: "16×16 (1×)", 4: "64×64 (4×)", 8: "128×128 (8×)" },
+      collections: { all: "All", weapon: "Weapons", armor: "Armor", potion: "Potions", food: "Food", magic: "Magic", monster: "Monsters", character: "Characters", animal: "Animals", plant: "Plants", tool: "Tools", furniture: "Furniture" },
+      first: "Searching… the first search downloads 12 MB once.", loading: "Loading…", none: "No sprites match", more: "Show more", retry: "Retry",
+      add: "Add to project", adding: "Adding…", added: (file) => `Added ${file}`,
+      sendToChat: "Send to chat", sentToChat: "Sent to chat",
+      copyImage: "Copy image", copiedImage: "Copied image",
+      copyId: "Copy sprite ID", copiedId: (id) => `Copied #${id}`,
+      close: "Close", dragHint: "Drag into chat or right-click for actions",
+    },
+    "zh-CN": {
+      search: "搜索精灵", example: "搜索精灵，比如 剑 或 red dragon", collection: "分类", scale: "尺寸",
+      scales: { 1: "16×16 (1×)", 4: "64×64 (4×)", 8: "128×128 (8×)" },
+      collections: { all: "全部", weapon: "武器", armor: "护甲", potion: "药水", food: "食物", magic: "魔法", monster: "怪物", character: "角色", animal: "动物", plant: "植物", tool: "工具", furniture: "家具" },
+      first: "搜索中… 第一次搜索会下载 12 MB，只下一次。", loading: "加载中…", none: "没有匹配的精灵", more: "显示更多", retry: "重试",
+      add: "添加到项目", adding: "正在添加…", added: (file) => `已添加 ${file}`,
+      sendToChat: "发送到对话框", sentToChat: "已发送到对话框",
+      copyImage: "复制图片", copiedImage: "已复制图片",
+      copyId: "复制精灵 ID", copiedId: (id) => `已复制 #${id}`,
+      close: "关闭", dragHint: "可直接拖入对话框，或右键查看更多操作",
+    },
+  };
+  const text = TEXT[document.documentElement.lang] ?? TEXT.en;
+
+  const grid = document.getElementById("grid");
+  const footer = document.getElementById("footer");
+  const query = document.getElementById("query");
+  const collection = document.getElementById("collection");
+  const scale = document.getElementById("scale");
+  const detail = document.getElementById("detail");
+  const detailThumb = document.getElementById("detail-thumb");
+  const detailImg = document.getElementById("detail-img");
+  const detailTitle = document.getElementById("detail-title");
+  const detailSub = document.getElementById("detail-sub");
+  const addButton = document.getElementById("add");
+  const sendButton = document.getElementById("send");
+  const copyButton = document.getElementById("copy");
+  const closeButton = document.getElementById("close");
+  const status = document.getElementById("status");
+
+  let search = 0;
+  let selected = null;
+  let addingId = null;
+  const feedback = new Map();
+  const images = new Map();
+
+  query.setAttribute("placeholder", text.example);
+  query.setAttribute("aria-label", text.search);
+  collection.setAttribute("aria-label", text.collection);
+  collection.append(...Object.entries(text.collections).map(([value, name]) => new Option(name, value, value === "all", value === "all")));
+  scale.setAttribute("aria-label", text.scale);
+  scale.append(...Object.entries(text.scales).map(([value, name]) => new Option(name, value, value === "4", value === "4")));
+  sendButton.textContent = text.sendToChat;
+  copyButton.textContent = text.copyImage;
+  closeButton.setAttribute("aria-label", text.close);
+
+  function fileNameFor(item, factor) {
+    const words = String(item.name ?? "").toLowerCase().match(/[a-z0-9]+/g) ?? [];
+    const base = `${words.slice(0, 8).join("-") || "sprite"}-${item.id}`;
+    return `${base}${factor > 1 ? `@${factor}x` : ""}.png`;
+  }
+
+  /** Renders the sprite synchronously at the chosen pixel scale (1x, 4x, or 8x) from its sharp 4x thumbnail. */
+  function scaledDataUrl(item, factor) {
+    if (factor === 4 || !item.thumbnail) return item.thumbnail;
+    const img = images.get(item.id);
+    if (!img || !img.complete || !img.naturalWidth) return item.thumbnail;
+    const side = 16 * factor;
+    const canvas = document.createElement("canvas");
+    canvas.width = side;
+    canvas.height = side;
+    const ctx = canvas.getContext("2d");
+    if (!ctx) return item.thumbnail;
+    ctx.imageSmoothingEnabled = false;
+    ctx.drawImage(img, 0, 0, side, side);
+    return canvas.toDataURL("image/png");
+  }
+
+  function dragPayload(item) {
+    const factor = Number(scale.value) || 4;
+    return { name: fileNameFor(item, factor), imageUrl: scaledDataUrl(item, factor) };
+  }
+
+  function publishState() {
+    const factor = Number(scale.value) || 4;
+    omg.state(
+      selected ? `Selected pixel sprite "${selected.name}" (id ${selected.id}, ${16 * factor}×${16 * factor})` : "",
+      selected ? { selected: { id: selected.id, name: selected.name, scale: factor } } : null,
+    );
+  }
+
+  function syncDetail() {
+    if (!selected) return;
+    const factor = Number(scale.value) || 4;
+    detailSub.textContent = `#${selected.id} · ${16 * factor}×${16 * factor} · CC0 1.0`;
+    addButton.textContent = addingId === selected.id ? text.adding : text.add;
+    addButton.disabled = addingId !== null;
+    const noteEntry = feedback.get(selected.id);
+    status.textContent = noteEntry?.text ?? "";
+    status.className = noteEntry?.error ? "status error" : "status";
+  }
+
+  function selectItem(item, card) {
+    selected = item;
+    for (const node of grid.querySelectorAll("button.sprite.selected")) node.classList.remove("selected");
+    card?.classList.add("selected");
+    detailImg.src = item.thumbnail;
+    detailTitle.textContent = item.name;
+    syncDetail();
+    detail.hidden = false;
+    publishState();
+  }
+
+  closeButton.addEventListener("click", () => {
+    selected = null;
+    detail.hidden = true;
+    for (const node of grid.querySelectorAll("button.sprite.selected")) node.classList.remove("selected");
+    publishState();
+  });
+
+  omg.drag(detailThumb, () => (selected ? dragPayload(selected) : null));
+
+  function report(item, message, error = false) {
+    feedback.set(item.id, { text: message, error });
+    if (selected?.id === item.id) syncDetail();
+  }
+
+  async function addToProject(item) {
+    if (!item || addingId !== null) return;
+    addingId = item.id;
+    feedback.delete(item.id);
+    syncDetail();
+    try {
+      const result = await omg.call("pixel_sprites_add", { id: item.id, scale: Number(scale.value) || 4 });
+      const file = (result.files?.[0] ?? item.name).split(/[\\/]/).pop();
+      report(item, text.added(file));
+    } catch (error) {
+      report(item, error.message, true);
+    } finally {
+      addingId = null;
+      syncDetail();
+    }
+  }
+
+  async function sendToChat(item) {
+    if (!item) return;
+    try {
+      await omg.attach(dragPayload(item));
+      report(item, text.sentToChat);
+    } catch (error) {
+      report(item, error.message, true);
+    }
+  }
+
+  async function copyImage(item) {
+    if (!item) return;
+    try {
+      await omg.copy({ imageUrl: scaledDataUrl(item, Number(scale.value) || 4) });
+      report(item, text.copiedImage);
+    } catch (error) {
+      report(item, error.message, true);
+    }
+  }
+
+  async function copyId(item) {
+    if (!item) return;
+    try {
+      await omg.copy(String(item.id));
+      report(item, text.copiedId(item.id));
+    } catch (error) {
+      report(item, error.message, true);
+    }
+  }
+
+  addButton.addEventListener("click", () => void addToProject(selected));
+  sendButton.addEventListener("click", () => void sendToChat(selected));
+  copyButton.addEventListener("click", () => void copyImage(selected));
+
+  async function load(page) {
+    const mine = page === 1 ? ++search : search;
+    if (page === 1) {
+      grid.replaceChildren();
+      images.clear();
+    }
+    footer.textContent = page === 1 ? text.first : text.loading;
+    try {
+      const result = await omg.call(
+        "pixel_sprites_search",
+        { query: query.value, collection: collection.value || "all", page, thumbnails: true },
+        ({ message }) => {
+          if (mine === search && message) footer.textContent = message;
+        },
+      );
+      if (mine !== search) return;
+      for (const item of result.data.items) {
+        const button = document.createElement("button");
+        button.className = "sprite";
+        button.type = "button";
+        button.title = `${item.name} — ${text.dragHint}`;
+        if (selected?.id === item.id) button.classList.add("selected");
+        const image = new Image();
+        image.src = item.thumbnail;
+        image.alt = "";
+        image.draggable = false;
+        images.set(item.id, image);
+        const label = document.createElement("span");
+        label.textContent = item.name;
+        button.append(image, label);
+        button.onclick = () => selectItem(item, button);
+        button.oncontextmenu = (event) => {
+          selectItem(item, button);
+          omg.menu(event, [
+            { label: text.add, onSelect: () => void addToProject(item) },
+            { label: text.sendToChat, onSelect: () => void sendToChat(item) },
+            { label: text.copyImage, onSelect: () => void copyImage(item) },
+            { label: text.copyId, onSelect: () => void copyId(item) },
+          ]);
+        };
+        omg.drag(button, () => dragPayload(item));
+        grid.append(button);
+      }
+      footer.replaceChildren();
+      if (!grid.children.length) footer.textContent = text.none;
+      if (result.data.next) {
+        const more = document.createElement("omg-button");
+        more.textContent = text.more;
+        more.addEventListener("click", () => load(result.data.next));
+        footer.append(more);
+      }
+    } catch (error) {
+      if (mine !== search) return;
+      const reason = document.createElement("div");
+      reason.className = "error-text";
+      reason.textContent = error.message;
+      const retry = document.createElement("omg-button");
+      retry.textContent = text.retry;
+      retry.addEventListener("click", () => load(page));
+      footer.replaceChildren(reason, retry);
+    }
+  }
+
+  let typing;
+  query.addEventListener("input", () => {
+    clearTimeout(typing);
+    typing = setTimeout(() => load(1), 300);
+  });
+  collection.addEventListener("change", () => load(1));
+  scale.addEventListener("change", () => {
+    syncDetail();
+    publishState();
+  });
+  load(1);
+</script>
+</body>
+</html>

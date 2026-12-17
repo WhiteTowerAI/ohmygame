@@ -1,0 +1,18 @@
+[gd_scene load_steps=2 format=3]
+
+[ext_resource type="Script" path="res://main.gd" id="1_main"]
+
+[node name="Main" type="Node2D"]
+script = ExtResource("1_main")
+
+[node name="Player" type="Polygon2D" parent="."]
+position = Vector2(480, 320)
+color = Color(0.36, 0.78, 0.62, 1)
+polygon = PackedVector2Array(-18, -18, 18, -18, 18, 18, -18, 18)
+
+[node name="Hint" type="Label" parent="."]
+offset_left = 24.0
+offset_top = 20.0
+offset_right = 600.0
+offset_bottom = 52.0
+text = "Arrow keys to move"

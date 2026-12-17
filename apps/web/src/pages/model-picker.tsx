@@ -1,0 +1,782 @@
+// The model picker, as OhMyGame's (model-selector.tsx): the composer's button shows the model's mark, its name and how
+// hard it thinks; it opens a small card (thinking, the last few models used) that becomes every model, grouped by
+// where it comes from, when you browse or type. Claude Code's and Codex's models are each one group under the agent's
+// logo; Pi's are grouped by the company in their id (`openai/gpt-…`). Choosing a model of another agent changes the
+// agent too, so a new chat (and a new project's first message) offers every ready agent's models in one list.
+import { type KeyboardEvent, type ReactNode, useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
+import type { EngineClient } from "@omg/client";
+import type { ChatModel, ChatModelSpeed } from "@omg/protocol";
+import { navigate } from "../app.tsx";
+import { BrandLogo } from "../brand/brand-logo.tsx";
+import { onNewEvents } from "../engine.ts";
+import { t } from "../i18n.ts";
+import { isComposing } from "../keys.ts";
+import { Bolt, BoltBold, Check, ChevronDown, ChevronLeft, ChevronRight, Plug, Search, Settings } from "../icons.ts";
+import { AGGREGATOR_PROVIDERS, modelIconProvider, PROVIDER_ICONS, vendorOf } from "../providers/icons.ts";
+import { Button, IconButton, SegmentedControl } from "../ui/index.ts";
+import { keepChoice } from "../choices.ts";
+
+/** A model as the picker lists it: which agent runs it, and the group it is listed under. */
+export interface PickerModel {
+  agent: string;
+  id: string;
+  title: string;
+  /** Where an agent that serves several providers' models gets it (OpenCode's provider), shown beside its title. */
+  source?: string;
+  /** Its group: the agent's name, or for Pi the company in its id. */
+  group: string;
+  groupName: string;
+  efforts?: string[];
+  defaultEffort?: string;
+  speeds?: ChatModelSpeed[];
+  defaultSpeed?: string;
+}
+
+/** What Pi's ids start with, by the names the companies go by. */
+const COMPANIES: Record<string, string> = {
+  openai: "OpenAI",
+  anthropic: "Anthropic",
+  google: "Google",
+  openrouter: "OpenRouter",
+  deepseek: "DeepSeek",
+  volcengine: "Volcengine",
+  minimax: "MiniMax",
+  xai: "xAI",
+  mistral: "Mistral",
+  groq: "Groq",
+  moonshot: "Moonshot",
+  zhipu: "Zhipu",
+  zai: "Z.ai",
+  ohmygame: "OhMyGame",
+  // A region Pi has as a provider of its own, beside the maker's global one.
+  "minimax-cn": "MiniMax (China)",
+  "moonshotai-cn": "Moonshot (China)",
+};
+
+/** An agent's models as the picker lists them. */
+export function pickerModels(agent: { name: string; title: string }, models: readonly ChatModel[]): PickerModel[] {
+  return models.map((model) => {
+    const slash = model.id.indexOf("/");
+    const company = agent.name === "pi" && slash > 0 ? model.id.slice(0, slash) : undefined;
+    // OpenCode titles a namespaced model `<provider> / <name>`: the name, and the provider beside it.
+    const split = !company && slash > 0 ? model.title.indexOf(" / ") : -1;
+    return {
+      agent: agent.name,
+      id: model.id,
+      title: split > 0 ? model.title.slice(split + 3) : model.title,
+      ...(split > 0 ? { source: model.title.slice(0, split) } : {}),
+      group: company ?? agent.name,
+      groupName: company ? (COMPANIES[company] ?? COMPANIES[vendorOf(company)] ?? company) : agent.title,
+      ...(model.efforts ? { efforts: model.efforts } : {}),
+      ...(model.defaultEffort ? { defaultEffort: model.defaultEffort } : {}),
+      ...(model.speeds?.length ? { speeds: model.speeds } : {}),
+      ...(model.defaultSpeed ? { defaultSpeed: model.defaultSpeed } : {}),
+    };
+  });
+}
+
+const EFFORT_LABELS = new Set(["off", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"]);
+
+/** An effort level in the page's language; one it doesn't know, as the agent says it. */
+export function effortLabel(level: string): string {
+  return EFFORT_LABELS.has(level) ? t(`effort.${level}`) : level;
+}
+
+/** A speed tier's display label in the page's language; unknown tiers keep the agent's own name. */
+function speedLabel(tier: ChatModelSpeed): string {
+  const id = tier.id.toLowerCase();
+  const label = tier.label.toLowerCase();
+  if (id === "priority" || id === "fast" || label === "fast") return t("modelSelector.fast");
+  if (id === "ultrafast" || id === "ultra_fast" || id === "ultra-fast" || label === "ultra fast") return t("modelSelector.ultraFast");
+  return tier.label;
+}
+
+const isUltraSpeed = (id: string) => /ultra/i.test(id);
+
+/** Returns `speed` only when `model` still accepts it (`"standard"` overrides a fast default). */
+export function validSpeed(model: Pick<ChatModel, "speeds" | "defaultSpeed"> | undefined, speed: string | undefined): string | undefined {
+  if (!speed || !model) return speed;
+  if (speed === "standard") return model.defaultSpeed ? "standard" : undefined;
+  return model.speeds?.some((tier) => tier.id === speed) ? speed : undefined;
+}
+
+/** A provider's or model's logo, or its first letter for one without. */
+export function ProviderMark({ provider, model, name, size = 14 }: { provider?: string; model?: string; name?: string; size?: number }) {
+  const key = provider ? modelIconProvider(provider, model) : undefined;
+  if (key === "ohmygame") {
+    return (
+      <span className="provider-mark is-color" style={{ width: size, height: size }} aria-hidden="true">
+        <BrandLogo size={size} />
+      </span>
+    );
+  }
+  const icon = key ? PROVIDER_ICONS[key] : undefined;
+  if (icon) return <img className={`provider-mark is-${icon.tone}`} src={icon.src} width={size} height={size} alt="" aria-hidden="true" />;
+  const initial = (name ?? provider ?? "").trim().charAt(0).toUpperCase();
+  return initial ? (
+    <span className="provider-mark is-initial" style={{ width: size, height: size, fontSize: Math.round(size * 0.62) }} aria-hidden="true">
+      {initial}
+    </span>
+  ) : null;
+}
+
+const RECENTS_KEY = "ohmygame:model-recents";
+/** Recent models the card offers besides the current one. */
+const RECENT_ROWS = 3;
+
+export interface Recent {
+  agent: string;
+  id: string;
+  effort?: string;
+  speed?: string;
+}
+
+function loadRecents(): Recent[] {
+  try {
+    const saved = JSON.parse(localStorage.getItem(RECENTS_KEY) ?? "[]") as unknown;
+    return Array.isArray(saved) ? saved.filter((entry): entry is Recent => typeof entry?.agent === "string" && typeof entry?.id === "string") : [];
+  } catch {
+    return [];
+  }
+}
+
+/** The models just used first, each once. */
+function remember(entries: Recent[]): void {
+  try {
+    const kept = [...entries, ...loadRecents()].filter((entry, index, all) => all.findIndex((other) => other.agent === entry.agent && other.id === entry.id) === index);
+    keepChoice(RECENTS_KEY, JSON.stringify(kept.slice(0, 8)));
+  } catch {
+    // Only the card's shortcuts are lost.
+  }
+}
+
+/**
+ * What a new chat starts on: the model chosen last of an agent in `ready`, while the agent's list (once read) still
+ * has it, at the level and speed it still offers. None such: the engine's default agent, on its own model.
+ */
+export function lastModel(ready: readonly string[], models: Record<string, ChatModel[] | "loading" | "failed">): Recent | undefined {
+  for (const entry of loadRecents()) {
+    if (!ready.includes(entry.agent)) continue;
+    const list = models[entry.agent];
+    if (!Array.isArray(list)) return entry;
+    const model = list.find((each) => each.id === entry.id);
+    if (!model) continue;
+    const speed = validSpeed(model, entry.speed);
+    return { agent: entry.agent, id: entry.id, ...(entry.effort && model.efforts?.includes(entry.effort) ? { effort: entry.effort } : {}), ...(speed ? { speed } : {}) };
+  }
+  return undefined;
+}
+
+const MODELS_KEY = "ohmygame:agent-models";
+
+function storedModels(): Record<string, ChatModel[]> {
+  try {
+    const saved = JSON.parse(localStorage.getItem(MODELS_KEY) ?? "{}") as Record<string, unknown>;
+    return Object.fromEntries(Object.entries(saved).filter((entry): entry is [string, ChatModel[]] => Array.isArray(entry[1]) && entry[1].every((model) => typeof model?.id === "string" && typeof model?.title === "string")));
+  } catch {
+    return {};
+  }
+}
+
+/**
+ * Each agent's models. Listing starts the agent's program, so the lists read last time show at once (the button names
+ * the model, not the agent) and each is asked again the first time it is needed while the page is open.
+ */
+export function useAgentModels(client: Pick<EngineClient, "run">) {
+  const [models, setModels] = useState<Record<string, ChatModel[] | "loading" | "failed">>(storedModels);
+  const asked = useRef(new Set<string>());
+  const tracked = useRef(new Set<string>());
+  const seq = useRef(new Map<string, number>());
+  const load = useCallback(
+    (agents: readonly string[]) => {
+      for (const agent of agents) {
+        tracked.current.add(agent);
+        if (asked.current.has(agent)) continue;
+        asked.current.add(agent);
+        const token = (seq.current.get(agent) ?? 0) + 1;
+        seq.current.set(agent, token);
+        setModels((known) => (Array.isArray(known[agent]) ? known : { ...known, [agent]: "loading" }));
+        client.run("chat_models", { agent }).then(
+          (result) => {
+            if (seq.current.get(agent) !== token) return;
+            const list = (result.data as { models: ChatModel[] }).models;
+            if (!list.length) asked.current.delete(agent);
+            setModels((known) => ({ ...known, [agent]: list }));
+            try {
+              localStorage.setItem(MODELS_KEY, JSON.stringify({ ...storedModels(), [agent]: list }));
+            } catch {
+              // Only the names shown before the menu opens are lost.
+            }
+          },
+          () => {
+            if (seq.current.get(agent) !== token) return;
+            asked.current.delete(agent);
+            setModels((known) => (Array.isArray(known[agent]) ? known : { ...known, [agent]: "failed" }));
+          },
+        );
+      }
+    },
+    [client],
+  );
+  useEffect(() => {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let invalidateAll = false;
+    const pendingAgents = new Set<string>();
+    const flush = () => {
+      timer = undefined;
+      const targets = invalidateAll ? [...tracked.current] : [...pendingAgents].filter((agent) => tracked.current.has(agent));
+      invalidateAll = false;
+      pendingAgents.clear();
+      if (!targets.length) return;
+      for (const agent of targets) asked.current.delete(agent);
+      load(targets);
+    };
+    const schedule = (only?: string) => {
+      if (only) pendingAgents.add(only);
+      else invalidateAll = true;
+      clearTimeout(timer);
+      timer = setTimeout(flush, 50);
+    };
+    const stop = onNewEvents((event) => {
+      if (event.type === "providers.changed") {
+        const data = event.data as { setting?: string; project?: string; provider?: string } | undefined;
+        if (data?.setting || data?.project) return;
+        schedule(data?.provider === "pi-catalog" ? "pi" : undefined);
+        return;
+      }
+      if (event.type === "account.changed") {
+        schedule();
+        return;
+      }
+      if (event.type === "plugin.changed" && !(event.data as { startup?: boolean })?.startup) {
+        schedule();
+      }
+    });
+    return () => {
+      stop();
+      clearTimeout(timer);
+    };
+  }, [load]);
+  return { models, load };
+}
+
+const same = (a: { agent: string; id: string }, b: { agent: string; id: string } | undefined) => !!b && a.agent === b.agent && a.id === b.id;
+
+/** Every word has to match, so "openrouter deepseek" finds that company's DeepSeek models. */
+function filterModels(models: PickerModel[], query: string): PickerModel[] {
+  const words = query.trim().toLowerCase().split(/\s+/).filter(Boolean);
+  return models.filter((model) => {
+    const text = `${model.title} ${model.source ?? ""} ${model.id} ${model.groupName}`.toLowerCase();
+    return words.every((word) => text.includes(word));
+  });
+}
+
+function grouped(models: PickerModel[]): { group: string; groupName: string; models: PickerModel[] }[] {
+  const groups = new Map<string, { group: string; groupName: string; models: PickerModel[] }>();
+  for (const model of models) {
+    const group = groups.get(model.group);
+    if (group) group.models.push(model);
+    else groups.set(model.group, { group: model.group, groupName: model.groupName, models: [model] });
+  }
+  return [...groups.values()];
+}
+
+/**
+ * `models`: undefined while asked for; `value`: the model chosen, or the agent's own when none is; `effort`: the level
+ * chosen, undefined for the model's own. `onPick` gets the level it was last used at, when it still offers it.
+ */
+export function ModelPicker({
+  models,
+  failed = false,
+  value,
+  effort,
+  speed,
+  placement = "above",
+  disabled = false,
+  extra,
+  onOpen,
+  onPick,
+  onEffort,
+  onSpeed,
+}: {
+  models: PickerModel[] | undefined;
+  failed?: boolean;
+  value: PickerModel | undefined;
+  effort: string | undefined;
+  speed?: string;
+  placement?: "above" | "below";
+  disabled?: boolean;
+  /** Below the card: the agent's subscription windows. */
+  extra?: ReactNode;
+  onOpen?: () => void;
+  onPick: (model: PickerModel, effort?: string, speed?: string) => void;
+  onEffort: (level: string) => void;
+  onSpeed?: (speed: string) => void;
+}) {
+  const [open, setOpen] = useState(false);
+  // It opens as a card; browsing or typing shows every model in the same popup.
+  const [browsing, setBrowsing] = useState(false);
+  const [query, setQuery] = useState("");
+  const [groupFilter, setGroupFilter] = useState<string>();
+  // The row the arrow keys point at while the search box keeps focus; -1 is none.
+  const [active, setActive] = useState(-1);
+  const [recents, setRecents] = useState<Recent[]>([]);
+  const [position, setPosition] = useState<{ top: number; left: number }>();
+  const trigger = useRef<HTMLButtonElement>(null);
+  const popover = useRef<HTMLDivElement>(null);
+  const search = useRef<HTMLInputElement>(null);
+  const list = useRef<HTMLDivElement>(null);
+  const menuId = useId();
+  const all = models ?? [];
+  const status = failed ? "error" : models ? "ready" : "loading";
+  const canSelect = all.length > 0;
+  const levels = value?.efforts ?? [];
+  const level = effort ?? value?.defaultEffort;
+  const speeds = value?.speeds ?? [];
+  const effectiveSpeed = speed === "standard" ? undefined : (speed ?? value?.defaultSpeed);
+  const activeSpeed = effectiveSpeed ? speeds.find((tier) => tier.id === effectiveSpeed) : undefined;
+  const listing = browsing || query !== "";
+  /** A remembered level counts only while the model still offers it. */
+  const offered = (model: PickerModel, remembered: string | undefined) => (remembered && model.efforts?.includes(remembered) ? remembered : undefined);
+  /** A remembered speed counts while the model still offers it (or `"standard"` to override a fast default). */
+  const offeredSpeed = (model: PickerModel, remembered: string | undefined) => validSpeed(model, remembered);
+  const recentRows =
+    open && canSelect && !listing
+      ? recents
+          .flatMap((entry) => {
+            const model = same(entry, value) ? undefined : all.find((each) => same(each, entry));
+            if (!model) return [];
+            const rememberedSpeed = offeredSpeed(model, entry.speed);
+            const shownSpeedId = rememberedSpeed === "standard" ? undefined : (rememberedSpeed ?? model.defaultSpeed);
+            const speedTier = shownSpeedId ? model.speeds?.find((tier) => tier.id === shownSpeedId) : undefined;
+            return [{ model, effort: offered(model, entry.effort), speed: rememberedSpeed, speedTier }];
+          })
+          .slice(0, RECENT_ROWS)
+      : [];
+  const multiGroup = new Set(all.map((model) => model.group)).size > 1;
+  const groups = grouped(open && listing ? (query.trim() ? filterModels(all, query) : groupFilter ? all.filter((model) => model.group === groupFilter) : all) : []);
+  const listed = groups.flatMap((group) => group.models);
+  const tabs = open && listing ? grouped(all) : [];
+  const rowCount = listing ? listed.length : canSelect ? recentRows.length + 1 : 0;
+  // The gear manages where the models shown come from: the browsed tab's agent, else the current model's. Pi's come
+  // from providers; another agent's, from its own settings.
+  const managed = (listing && !query.trim() && groupFilter ? all.find((model) => model.group === groupFilter) : undefined) ?? value;
+  const manageAgent = managed && managed.agent !== "pi" ? managed : undefined;
+  const manageLabel = manageAgent ? t("settings.agentManage", { name: manageAgent.groupName }) : t("modelSelector.manage");
+  const rowId = (index: number) => `${menuId}-row-${index}`;
+  const unavailable = status === "loading" ? t("modelSelector.loading") : status === "error" ? t("modelSelector.error") : t("modelSelector.none");
+
+  function close(restoreFocus = false): void {
+    setOpen(false);
+    if (restoreFocus) trigger.current?.focus();
+  }
+
+  function toggle(): void {
+    if (open) return close();
+    onOpen?.();
+    setQuery("");
+    setBrowsing(false);
+    setGroupFilter(undefined);
+    setActive(-1);
+    setRecents(loadRecents());
+    setPosition(undefined);
+    setOpen(true);
+  }
+
+  function backToCard(): void {
+    setBrowsing(false);
+    setQuery("");
+    setGroupFilter(undefined);
+    setActive(-1);
+    search.current?.focus();
+  }
+
+  function browse(group?: string): void {
+    setGroupFilter(group);
+    setQuery("");
+    setBrowsing(true);
+    setActive(-1);
+    search.current?.focus();
+  }
+
+  const currentEntry = (chosenEffort = effort, chosenSpeed = speed): Recent[] =>
+    value ? [{ agent: value.agent, id: value.id, ...(chosenEffort ? { effort: chosenEffort } : {}), ...(chosenSpeed ? { speed: chosenSpeed } : {}) }] : [];
+
+  /** A model comes back at the level and speed it was last used at; the one it replaces is remembered with its own. */
+  function select(model: PickerModel, last = recents.find((entry) => same(entry, model))): void {
+    if (!same(model, value)) {
+      const rememberedEffort = offered(model, last?.effort);
+      const rememberedSpeed = offeredSpeed(model, last?.speed);
+      remember([
+        { agent: model.agent, id: model.id, ...(rememberedEffort ? { effort: rememberedEffort } : {}), ...(rememberedSpeed ? { speed: rememberedSpeed } : {}) },
+        ...currentEntry(),
+      ]);
+      onPick(model, rememberedEffort, rememberedSpeed);
+    }
+    close(true);
+  }
+
+  function selectLevel(next: string): void {
+    if (next !== level) {
+      remember(currentEntry(next, speed));
+      onEffort(next);
+    }
+    close(true);
+  }
+
+  function selectSpeed(next: string | undefined): void {
+    if (activeSpeed?.id !== next) {
+      const stored = next ?? (value?.defaultSpeed ? "standard" : undefined);
+      const wire = next === value?.defaultSpeed ? "default" : (next ?? "standard");
+      remember(currentEntry(effort, stored));
+      onSpeed?.(wire);
+    }
+    close(true);
+  }
+
+  function chooseRow(index: number): void {
+    if (listing) {
+      const model = listed[index];
+      if (model) select(model);
+      return;
+    }
+    const recent = recentRows[index];
+    if (recent) select(recent.model, { agent: recent.model.agent, id: recent.model.id, effort: recent.effort, speed: recent.speed });
+    else if (canSelect) browse();
+  }
+
+  function onSearchKeyDown(event: KeyboardEvent<HTMLInputElement>): void {
+    if (isComposing(event)) return;
+    if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+      event.preventDefault();
+      if (!rowCount) return;
+      const step = event.key === "ArrowDown" ? 1 : -1;
+      setActive((index) => (index < 0 ? (step > 0 ? 0 : rowCount - 1) : (index + step + rowCount) % rowCount));
+    } else if (event.key === "Enter") {
+      event.preventDefault();
+      event.stopPropagation();
+      // On the card, Enter with nothing highlighted opens the list.
+      if (active >= 0 || !listing) chooseRow(active >= 0 ? active : recentRows.length);
+    } else if (event.key === "Backspace" && browsing && query === "") {
+      event.preventDefault();
+      backToCard();
+    }
+  }
+
+  // Beside the button, its right edges lined up, above or below as asked and flipped when there's no room.
+  useLayoutEffect(() => {
+    if (!open) return;
+    const place = () => {
+      const anchor = trigger.current?.getBoundingClientRect();
+      const el = popover.current;
+      if (!anchor || !el) return;
+      const width = el.offsetWidth;
+      const height = el.offsetHeight;
+      const above = anchor.top - height - 6;
+      const below = anchor.bottom + 6;
+      const fitsBelow = below + height <= innerHeight - 8;
+      const top = placement === "above" ? (above >= 8 || !fitsBelow ? above : below) : fitsBelow || above < 8 ? below : above;
+      setPosition({ top: Math.min(Math.max(8, top), innerHeight - height - 8), left: Math.min(Math.max(8, anchor.right - width), innerWidth - width - 8) });
+    };
+    place();
+    addEventListener("resize", place);
+    const resized = new ResizeObserver(place);
+    if (popover.current) resized.observe(popover.current);
+    return () => {
+      removeEventListener("resize", place);
+      resized.disconnect();
+    };
+    // The card and the list have their own heights, so it anchors again.
+  }, [open, listing, placement, models]);
+
+  useEffect(() => {
+    if (open && position && !matchMedia("(pointer: coarse)").matches) search.current?.focus();
+  }, [open, position !== undefined]);
+
+  useEffect(() => {
+    if (active >= 0) list.current?.querySelector(`[data-row="${active}"]`)?.scrollIntoView?.({ block: "nearest" });
+  }, [active]);
+
+  useEffect(() => {
+    if (!open) return;
+    const shut = () => setOpen(false);
+    const onPointerDown = (event: PointerEvent) => {
+      if (!trigger.current?.contains(event.target as Node) && !popover.current?.contains(event.target as Node)) shut();
+    };
+    const onMove = (event: Event) => {
+      if (!popover.current?.contains(event.target as Node)) shut();
+    };
+    document.addEventListener("pointerdown", onPointerDown, true);
+    addEventListener("wheel", onMove, { capture: true, passive: true });
+    addEventListener("scroll", onMove, true);
+    return () => {
+      document.removeEventListener("pointerdown", onPointerDown, true);
+      removeEventListener("wheel", onMove, true);
+      removeEventListener("scroll", onMove, true);
+    };
+  }, [open]);
+
+  useEffect(() => setOpen(false), [disabled]);
+
+  const settings = (section: string) => {
+    close();
+    navigate(`/settings/${section}`);
+  };
+
+  const row = (index: number, content: ReactNode, extraProps: { className?: string; title?: string; selected?: boolean } = {}) => (
+    <button
+      key={index}
+      id={rowId(index)}
+      data-row={index}
+      className={`model-picker-item${extraProps.className ? ` ${extraProps.className}` : ""}${index === active ? " is-active" : ""}`}
+      type="button"
+      role="option"
+      aria-selected={index === active}
+      aria-checked={extraProps.selected}
+      title={extraProps.title}
+      onPointerMove={() => index !== active && setActive(index)}
+      onClick={() => chooseRow(index)}
+    >
+      {content}
+    </button>
+  );
+
+  // With nothing to choose from, the button leads to where models are connected.
+  if (status === "ready" && !all.length && !value && !disabled) {
+    return (
+      <div className="model-selector">
+        <button className="model-selector-trigger model-selector-connect" type="button" onClick={() => settings("providers")}>
+          <Plug aria-hidden="true" size="sm" />
+          <span className="model-selector-name">{t("modelSelector.connect")}</span>
+        </button>
+      </div>
+    );
+  }
+
+  const levelText = levels.length > 1 && level ? effortLabel(level) : undefined;
+  const speedText = activeSpeed ? speedLabel(activeSpeed) : undefined;
+  const onlySpeed = speeds.length === 1 ? speeds[0] : undefined;
+  const fastHint = onlySpeed?.description ? `${speedLabel(onlySpeed)}: ${onlySpeed.description}` : t("modelSelector.fastHint");
+  const fastButton =
+    onlySpeed && onSpeed ? (
+      <IconButton size="sm" className="model-picker-fast" label={fastHint} active={Boolean(activeSpeed)} onClick={() => selectSpeed(activeSpeed ? undefined : onlySpeed.id)}>
+        {activeSpeed ? <BoltBold size="sm" /> : <Bolt size="sm" />}
+      </IconButton>
+    ) : null;
+  const triggerDescription = [levelText ? t("modelSelector.reasoning", { level: levelText }) : "", speedText ?? ""].filter(Boolean).join(", ") || undefined;
+  return (
+    <div className="model-selector">
+      <button
+        ref={trigger}
+        className="model-selector-trigger"
+        type="button"
+        aria-label={t("modelSelector.model")}
+        aria-description={triggerDescription}
+        aria-controls={open ? menuId : undefined}
+        aria-expanded={open}
+        aria-haspopup="dialog"
+        disabled={disabled}
+        onClick={toggle}
+      >
+        {value ? <ProviderMark provider={value.group} model={value.id} name={value.groupName} /> : null}
+        <span className="model-selector-name" title={value?.source ? `${value.title} · ${value.source}` : value?.title}>{value?.title ?? unavailable}</span>
+        {levelText ? <span className="model-selector-reasoning-value">{levelText}</span> : null}
+        {activeSpeed ? <BoltBold className={`model-selector-fast${isUltraSpeed(activeSpeed.id) ? " is-ultra" : ""}`} aria-hidden="true" size="sm" /> : null}
+        <ChevronDown className="model-selector-caret" aria-hidden="true" size="sm" />
+      </button>
+
+      {open
+        ? createPortal(
+            <div
+              className={`model-picker${listing ? " is-listing" : ""}`}
+              ref={popover}
+              id={menuId}
+              role="dialog"
+              aria-label={t("modelSelector.model")}
+              style={position ?? { top: 0, left: 0, visibility: "hidden" }}
+              onKeyDown={(event) => {
+                if (event.key !== "Escape" || isComposing(event)) return;
+                event.preventDefault();
+                event.stopPropagation();
+                if (listing) backToCard();
+                else close(true);
+              }}
+            >
+              <div className="model-picker-head">
+                {listing ? (
+                  <button className="model-picker-icon model-picker-back" type="button" aria-label={t("modelSelector.back")} title={t("modelSelector.back")} onClick={backToCard}>
+                    <ChevronLeft aria-hidden="true" size="sm" />
+                  </button>
+                ) : null}
+                <div className="model-picker-search">
+                  <Search size="sm" aria-hidden="true" />
+                  <input
+                    ref={search}
+                    value={query}
+                    placeholder={t("models.search")}
+                    aria-label={t("models.search")}
+                    role="combobox"
+                    aria-expanded={rowCount > 0}
+                    aria-controls={`${menuId}-rows`}
+                    aria-autocomplete="list"
+                    aria-activedescendant={active >= 0 && active < rowCount ? rowId(active) : undefined}
+                    onChange={(event) => {
+                      setQuery(event.target.value);
+                      // Enter takes the first match.
+                      setActive(event.target.value.trim() ? 0 : -1);
+                    }}
+                    onKeyDown={onSearchKeyDown}
+                  />
+                  <button className="model-picker-icon" type="button" aria-label={manageLabel} title={manageLabel} onClick={() => settings(manageAgent ? `agents/${encodeURIComponent(manageAgent.agent)}` : "providers")}>
+                    <Settings aria-hidden="true" size="sm" />
+                  </button>
+                </div>
+              </div>
+              {listing ? (
+                <>
+                  {tabs.length > 1 ? (
+                    <div className={`model-picker-tabs${query.trim() ? " is-searching" : ""}`} role="tablist" aria-label={t("modelSelector.providers")}>
+                      <button type="button" role="tab" aria-selected={!query.trim() && !groupFilter} onClick={() => browse()}>
+                        {t("modelSelector.allProviders")}
+                      </button>
+                      {tabs.map((group) => {
+                        const selected = !query.trim() && groupFilter === group.group;
+                        return (
+                          <button key={group.group} type="button" role="tab" aria-selected={selected} aria-label={group.groupName} title={group.groupName} onClick={() => browse(group.group)}>
+                            <ProviderMark provider={group.group} name={group.groupName} />
+                            {selected ? <span className="model-picker-tab-name">{group.groupName}</span> : null}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  ) : null}
+                  <div className="model-picker-list" ref={list} id={`${menuId}-rows`} role="listbox" aria-label={t("models.title")}>
+                    {(() => {
+                      let index = -1;
+                      return groups.map((group) => (
+                        <div className="model-picker-group" role="group" aria-label={group.groupName} key={group.group}>
+                          {groupFilter && !query.trim() ? null : (
+                            <div className="model-picker-heading">
+                              <ProviderMark provider={group.group} name={group.groupName} size={12} />
+                              {group.groupName}
+                            </div>
+                          )}
+                          {group.models.map((model) => {
+                            index += 1;
+                            const selected = same(model, value);
+                            // Names an agent gives more than one of from one source (its aliases set to one model) say which.
+                            const repeated = group.models.some((other) => other !== model && other.title === model.title && other.source === model.source);
+                            const detail = repeated ? model.id : model.source;
+                            return row(
+                              index,
+                              <>
+                                {AGGREGATOR_PROVIDERS.has(group.group) ? <ProviderMark provider={group.group} model={model.id} name={group.groupName} /> : null}
+                                <span className="model-picker-item-name">{model.title}</span>
+                                {detail ? <span className="model-picker-item-source">{detail}</span> : null}
+                                {selected ? <Check className="model-picker-check" aria-hidden="true" size="sm" /> : null}
+                              </>,
+                              { title: model.id, selected },
+                            );
+                          })}
+                        </div>
+                      ));
+                    })()}
+                    {listed.length === 0 ? (
+                      <p className="model-picker-empty" role="status">
+                        {status === "ready" && query.trim() ? t("modelSelector.noMatch") : unavailable}
+                      </p>
+                    ) : null}
+                  </div>
+                </>
+              ) : (
+                <>
+                  {/* Thinking levels and optional speed tiers: single-tier fast sits cleanly with Thinking; multi-tier gets its own Speed row. */}
+                  {levels.length > 1 ? (
+                    <div className={`model-picker-thinking${levels.length > 4 ? " is-stacked" : ""}`}>
+                      {levels.length > 4 ? (
+                        <div className="model-picker-thinking-head">
+                          <span className="model-picker-thinking-label">{t("modelSelector.thinking")}</span>
+                          {fastButton}
+                        </div>
+                      ) : (
+                        <span className="model-picker-thinking-label">{t("modelSelector.thinking")}</span>
+                      )}
+                      <SegmentedControl size="sm" label={t("modelSelector.thinking")} value={level ?? ""} onChange={selectLevel} options={levels.map((each) => ({ value: each, label: effortLabel(each) }))} />
+                      {levels.length <= 4 ? fastButton : null}
+                    </div>
+                  ) : fastButton ? (
+                    <div className="model-picker-thinking">
+                      <span className="model-picker-thinking-label">{speedLabel(onlySpeed!)}</span>
+                      <span className="model-picker-thinking-gap" />
+                      {fastButton}
+                    </div>
+                  ) : null}
+                  {speeds.length > 1 && onSpeed ? (
+                    <div className="model-picker-thinking">
+                      <span className="model-picker-thinking-label">{t("modelSelector.speed")}</span>
+                      <SegmentedControl
+                        size="sm"
+                        label={t("modelSelector.speed")}
+                        value={activeSpeed?.id ?? ""}
+                        onChange={(next) => selectSpeed(next || undefined)}
+                        options={[
+                          { value: "", label: t("modelSelector.speedStandard") },
+                          ...speeds.map((tier) => ({ value: tier.id, label: speedLabel(tier) })),
+                        ]}
+                      />
+                    </div>
+                  ) : null}
+                  {canSelect ? (
+                    <div className="model-picker-list" ref={list} id={`${menuId}-rows`} role="listbox" aria-label={t("models.title")}>
+                      {recentRows.length ? <div className="model-picker-heading">{t("modelSelector.recent")}</div> : null}
+                      {recentRows.map((recent, index) => {
+                        const source = recent.model.source ?? (multiGroup && modelIconProvider(recent.model.group, recent.model.id) !== recent.model.group ? recent.model.groupName : undefined);
+                        return row(
+                          index,
+                          <>
+                            <ProviderMark provider={recent.model.group} model={recent.model.id} name={recent.model.groupName} />
+                            <span className="model-picker-item-name">{recent.model.title}</span>
+                            {source ? <span className="model-picker-item-source">{source}</span> : null}
+                            {recent.speedTier ? <BoltBold className={`model-selector-fast${isUltraSpeed(recent.speedTier.id) ? " is-ultra" : ""}`} size="xs" aria-label={speedLabel(recent.speedTier)} /> : null}
+                            {recent.effort ? <span className="model-picker-item-level">{effortLabel(recent.effort)}</span> : null}
+                          </>,
+                          { title: `${recent.model.groupName} · ${recent.model.id}` },
+                        );
+                      })}
+                      {row(
+                        recentRows.length,
+                        <>
+                          <span className="model-picker-item-name">{t("modelSelector.allModels")}</span>
+                          <ChevronRight aria-hidden="true" size="xs" />
+                        </>,
+                        { className: "model-picker-more" },
+                      )}
+                    </div>
+                  ) : status === "ready" ? (
+                    // Nothing to choose: say where a model comes from.
+                    <div className="model-picker-setup" role="status">
+                      <p>{t("modelSelector.setup")}</p>
+                      <div>
+                        {(["providers", "agents"] as const).map((section) => (
+                          <Button key={section} size="sm" onClick={() => settings(section)}>
+                            {t(`settings.nav.${section}`)}
+                          </Button>
+                        ))}
+                      </div>
+                    </div>
+                  ) : (
+                    <p className="model-picker-empty" role="status">
+                      {unavailable}
+                    </p>
+                  )}
+                  {extra ? <div className="model-picker-extra">{extra}</div> : null}
+                </>
+              )}
+            </div>,
+            document.body,
+          )
+        : null}
+    </div>
+  );
+}

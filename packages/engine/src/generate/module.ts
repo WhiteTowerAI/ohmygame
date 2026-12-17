@@ -1,0 +1,702 @@
+// `omg gen <media>` and `omg models`: one way to generate, whoever does it. A model is an entry that `provides` the
+// media (a plugin's, or the engine's own), named `<plugin>/<model>`. `gen` picks the entry and does --save-as
+// itself, so providers only make the file. See docs/plugins.md, Generation.
+import { copyFile, mkdir, readFile } from "node:fs/promises";
+import path from "node:path";
+import type { CallResult, EntryDescriptor } from "@omg/protocol";
+import { Type, type Static } from "typebox";
+import { Value } from "typebox/value";
+import type { EntryCatalog } from "../core/catalog.ts";
+import type { Config, ConfigKey } from "../core/config.ts";
+import { defineEntry, type CallContext, type Cost, type Entry } from "../core/entry.ts";
+import { EngineError } from "../core/errors.ts";
+import { readPicture } from "../image/picture.ts";
+import type { EngineModule } from "../core/module.ts";
+import { codexFound, codexImageEntry, type CodexImageOptions } from "./codex-image.ts";
+import { CODEX_INSTALL } from "../chat/codex.ts";
+import { changeSettings, findProject, PROJECT_FILE, projectRoot, projectSetting } from "../project/module.ts";
+import { assertProjectOutput, canonicalCwd } from "../project/paths.ts";
+import { chooseBoard, finishRun, NODE_TYPE, readAssets, readBoard, readIndex, recordNodeFailure, startRun, type Asset, type NodeRun } from "../canvas/store.ts";
+import { insideProjectFile } from "../project/edit.ts";
+import { sourceIds, type Board, type Json } from "../canvas/edit.ts";
+import { relativePath } from "../core/relative.ts";
+import { disabledProviderOwners } from "../providers/module.ts";
+import { readHiddenModels } from "../providers/custom.ts";
+import { GEN_MEDIA, type GenMedia, recordMediaUsage } from "./usage.ts";
+
+export { GEN_MEDIA, type GenMedia };
+/** Reserved value for `gen.<media>` (and project `gen.<media>`) that turns off default generation. */
+export const MEDIA_OFF = "off";
+const isMediaOff = (value: string | undefined) => value?.trim().toLowerCase() === MEDIA_OFF;
+const MEDIA_TITLE: Record<GenMedia, string> = { image: "Image", video: "Video", "3d": "3D", audio: "Audio" };
+
+export interface Model {
+  /** What --model takes. */
+  name: string;
+  label?: string;
+  description?: string;
+  /** The entry that runs it. */
+  entry: string;
+  /** What can be set for it beyond the prompt and pictures (aspectRatio, seconds, its own inputs), as JSON Schema. */
+  settings: Properties;
+  /** Maximum reference images the model accepts (0 when it takes none; undefined when unbounded). */
+  maxImages?: number;
+  default?: boolean;
+}
+
+type Properties = Record<string, { enum?: unknown[]; const?: unknown; default?: unknown; description?: string; anyOf?: { const?: unknown; title?: string }[] }>;
+type Input = { properties?: Properties; allOf?: { if?: { properties?: Record<string, { const?: unknown; enum?: unknown[] }> }; then?: { properties?: Properties } }[] };
+/**
+ * An entry's inputs as model `id` takes them: its properties, with what an `allOf` part whose `if` names that model
+ * adds (`{ if: { properties: { model: { const: "fast" } } }, then: { properties: { seconds: { maximum: 10 } } } }`).
+ */
+function inputsOf(descriptor: EntryDescriptor, id?: string): Properties {
+  const input = descriptor.input as Input;
+  const properties = { ...input.properties };
+  for (const part of input.allOf ?? []) {
+    const when = part.if?.properties;
+    if (!when || Object.keys(when).join() !== "model" || !part.then?.properties || id === undefined) continue;
+    if (when.model!.const === undefined ? !when.model!.enum?.includes(id) : when.model!.const !== id) continue;
+    for (const [key, value] of Object.entries(part.then.properties)) properties[key] = { ...properties[key], ...value };
+  }
+  return properties;
+}
+/** What a model has set by `gen` itself, not shown as its settings. */
+const GIVEN = new Set(["prompt", "model", "images"]);
+const choices = (property: Properties[string] | undefined): string[] | undefined => {
+  const values = property?.enum ?? property?.anyOf?.map((option) => option.const) ?? (property?.const === undefined ? undefined : [property.const]);
+  return values?.every((value) => typeof value === "string") ? (values as string[]) : undefined;
+};
+
+/**
+ * The models entries that provide `media` offer: each value of their `model` enum, or the entry itself. A model's
+ * name for people is its option's `title` (`anyOf: [{ const, title }]`).
+ */
+export function entryModels(catalog: EntryCatalog, media: GenMedia): Model[] {
+  return catalog
+    .document()
+    .entries.filter((entry) => entry.provides === media)
+    .flatMap((entry) => {
+      const properties = inputsOf(entry);
+      const owner = entry.command[0]!;
+      const named = choices(properties.model);
+      const ids = named ?? [entry.command.slice(1).join("-")];
+      const titles = new Map(properties.model?.anyOf?.map((option) => [option.const, option.title]));
+      return ids.map((id) => {
+        const allInputs = inputsOf(entry, named ? id : undefined);
+        const imagesProp = allInputs.images as { maxItems?: number } | undefined;
+        const maxImages = imagesProp ? (typeof imagesProp.maxItems === "number" ? imagesProp.maxItems : undefined) : 0;
+        const settings = Object.fromEntries(Object.entries(allInputs).filter(([key]) => !GIVEN.has(key)));
+        return { name: `${owner}/${id}`, ...(titles.get(id) ? { label: titles.get(id) } : {}), entry: entry.name, ...(entry.summary ? { description: entry.summary } : {}), settings, ...(maxImages !== undefined ? { maxImages } : {}) };
+      });
+    });
+}
+
+/** The old app's names for models Next runs itself; canvas files keep the old app's, so both apps know them. */
+const ALIASES: Record<string, string> = { "codex-cli/codex-image": "codex/codex-image" };
+const own = (name: string) => ALIASES[name] ?? name;
+/** How a canvas node names a model: `{ provider, id }`, as the old app does. */
+export function nodeModel(name: string): { provider: string; id: string } {
+  const old = Object.entries(ALIASES).find(([, next]) => next === name)?.[0] ?? name;
+  return { provider: old.slice(0, old.indexOf("/")), id: old.slice(old.indexOf("/") + 1) };
+}
+
+const CODEX_IMAGE = "codex/codex-image";
+/**
+ * The order models are listed in, whose first is the default when none is set: what costs nothing extra (Codex
+ * Image), then OhMyGame's account, then the person's own keys in the order their plugins came.
+ */
+const rank = (model: Model) => (model.name === CODEX_IMAGE ? 0 : model.name.startsWith("ohmygame/") ? 1 : 2);
+
+/** A default set for `media`: the project's (`"gen"` in ohmygame.json) over this computer's (gen.<media>). */
+interface Chosen {
+  name: string;
+  /** Where it is set, for a message when it isn't a model there is. */
+  from: string;
+  project: boolean;
+}
+
+/** The project's own defaults, `{ "gen": { "image": "<model>" } }` in ohmygame.json. */
+async function projectDefaults(root: string | undefined): Promise<Partial<Record<GenMedia, string>>> {
+  const gen = root ? await projectSetting(root, "gen") : undefined;
+  if (!gen || typeof gen !== "object" || Array.isArray(gen)) return {};
+  return Object.fromEntries(Object.entries(gen).filter(([media, name]) => (GEN_MEDIA as readonly string[]).includes(media) && typeof name === "string" && name));
+}
+
+async function chosenDefault(config: Config, media: GenMedia, cwd: string | undefined): Promise<Chosen | undefined> {
+  const root = await findProject(cwd ?? process.cwd()).catch(() => undefined);
+  const project = (await projectDefaults(root))[media];
+  if (project) return { name: project, from: `gen.${media} in ${PROJECT_FILE}`, project: true };
+  const set = config.get(`gen.${media}` as ConfigKey).value;
+  return set ? { name: set, from: `gen.${media}`, project: false } : undefined;
+}
+
+interface Choice {
+  model: string;
+  entry: Entry;
+  /** The model id the entry's `model` input takes, when it has one. */
+  id?: string;
+}
+
+/** Which entry runs `model` (or the default set) for `media`, from `ours`, the models there are. */
+function choose(catalog: EntryCatalog, ours: Model[], media: GenMedia, model: string | undefined, set: Chosen | undefined): Choice {
+  if (!model && isMediaOff(set?.name)) {
+    const where = set!.project ? "Project Settings → Models" : "Settings → Providers";
+    const next = set!.project ? `omg project models ${media} --clear` : `omg config unset gen.${media}`;
+    throw new EngineError("unavailable", `${MEDIA_TITLE[media]} generation is turned off (${set!.from} is off). Choose a model in ${where} or pass --model.`, { next });
+  }
+  const named = model ?? set?.name;
+  const asked = named && own(named);
+  const pick = (found: Model): Choice => {
+    const entry = catalog.get(found.entry)!;
+    const id = choices(inputsOf(entry.descriptor).model) ? found.name.slice(found.name.indexOf("/") + 1) : undefined;
+    return { model: found.name, entry, ...(id ? { id } : {}) };
+  };
+  if (asked) {
+    // A model's own name without its plugin, when only one plugin has it: agents often leave the plugin out.
+    const alone = asked.includes("/") ? [] : ours.filter((candidate) => candidate.name.endsWith(`/${asked}`));
+    const found = ours.find((candidate) => candidate.name === asked) ?? (alone.length === 1 ? alone[0] : undefined);
+    if (found) return pick(found);
+    const names = ours.map((candidate) => candidate.name);
+    throw new EngineError("not_found", `No ${media} model ${asked}${model ? "" : ` (set as ${set!.from})`}.${names.length ? ` Models: ${names.join(", ")}.` : ""}`, { next: `omg models ${media}` });
+  }
+  if (ours[0]) return pick(ours[0]);
+  // Signed in to OhMyGame, there are pictures and 3D from the account.
+  const signIn =
+    media === "image"
+      ? ` Sign in to OhMyGame (\`omg account login\`) for its models, connect an image provider in Settings → Providers (\`omg provider key <provider> <key>\`), or install Codex (\`${CODEX_INSTALL.command}\`) to draw with your Codex sign-in.`
+      : media === "3d"
+        ? " Sign in to OhMyGame (`omg account login`) for its models, or connect a 3D provider in Settings → Providers (`omg provider key <provider> <key>`)."
+        : ` Connect a provider that makes ${media} in Settings → Providers (\`omg provider key <provider> <key>\`).`;
+  throw new EngineError("unavailable", `Nothing here makes ${media === "3d" ? "3D models" : media === "image" ? "images" : media} yet.${signIn}`, { next: media === "image" || media === "3d" ? "omg account login" : "omg provider key <provider> <key>" });
+}
+
+const input = (media: GenMedia) =>
+  Type.Object({
+    prompt: media === "3d" ? Type.Optional(Type.String({ minLength: 1, description: "What to make" })) : Type.String({ minLength: 1, description: "What to make" }),
+    model: Type.Optional(Type.String({ minLength: 1, description: `The model, as \`omg models ${media}\` names it; the default when left out` })),
+    ...(media === "image" || media === "video" ? { aspectRatio: Type.Optional(Type.String({ minLength: 1, description: "Width to height, e.g. 16:9, if the model takes one" })) } : {}),
+    ...(media !== "audio" ? { resolution: Type.Optional(Type.String({ minLength: 1, description: "e.g. 1K or 720p, if the model takes one" })) } : {}),
+    ...(media === "video" || media === "audio" ? { seconds: Type.Optional(Type.Number({ exclusiveMinimum: 0, description: "How long, if the model takes it" })) } : {}),
+    images: Type.Optional(Type.Array(Type.String({ minLength: 1 }), { minItems: 1, description: "Reference pictures in the project" })),
+    options: Type.Optional(Type.Record(Type.String(), Type.Unknown(), { description: "The model's own inputs, beyond these, as `omg models` and the model's command list them" })),
+    saveAs: Type.Optional(Type.String({ minLength: 1, description: "Also copy the result to this path in the project, e.g. assets/player.png" })),
+    board: Type.Optional(Type.String({ minLength: 1, maxLength: 100, description: "The canvas board it goes on; the first when left out" })),
+    node: Type.Optional(Type.String({ minLength: 1, maxLength: 120, description: "Make a new version of this canvas node instead of adding a node" })),
+    title: Type.Optional(Type.String({ maxLength: 200, description: "The canvas node's title" })),
+  });
+type GenInput = Static<ReturnType<typeof input>> & { aspectRatio?: string; resolution?: string; seconds?: number };
+
+/** The node a run puts its file on, and what the canvas shows meanwhile. */
+interface Placing {
+  /** The node's own settings stay as they are (`canvas gen` runs what is on the node). */
+  keep?: boolean;
+}
+
+/** What the entry takes, from `gen`'s input; says which asked-for setting the model has no place for. */
+function entryInput(choice: Choice, value: GenInput): Record<string, unknown> {
+  const properties = inputsOf(choice.entry.descriptor, choice.id);
+  const asked: Record<string, unknown> = { prompt: value.prompt, aspectRatio: value.aspectRatio, resolution: value.resolution, seconds: value.seconds, images: value.images };
+  const result: Record<string, unknown> = choice.id ? { model: choice.id } : {};
+  for (const [key, item] of Object.entries(asked)) {
+    if (item === undefined) continue;
+    const what = key === "aspectRatio" ? "aspect ratio" : key;
+    const next = { next: `omg ${choice.entry.descriptor.command.join(" ")} --help` };
+    if (!(key in properties)) throw new EngineError("invalid_input", `${choice.model} takes no ${what}.`, next);
+    // Said here, with what it does take, so a second try can get it right.
+    const allowed = choices(properties[key]);
+    if (allowed && typeof item === "string" && !allowed.includes(item)) throw new EngineError("invalid_input", `${choice.model} takes ${what} ${allowed.join(", ")}, not ${item}.`, next);
+    result[key] = item;
+  }
+  return { ...result, ...value.options };
+}
+
+/** Copies `source` to `saveAs` in the project, keeping its real extension. */
+async function copyInto(source: string, saveAs: string, cwd: string, root: string): Promise<{ file: string; base: string }> {
+  const base = await canonicalCwd(cwd);
+  let target = path.resolve(base, saveAs);
+  const extension = path.extname(source);
+  const named = path.extname(target);
+  if (named.toLowerCase() !== extension.toLowerCase()) target = `${target.slice(0, target.length - named.length)}${extension}`;
+  await assertProjectOutput(root, target, "--save-as");
+  await mkdir(path.dirname(target), { recursive: true });
+  await copyFile(source, target);
+  return { file: target, base };
+}
+
+/**
+ * --save-as for an entry's result: the first file is what it made. Never fails a paid call.
+ * `file` is what the canvas node shows.
+ */
+async function finish(result: CallResult, value: GenInput, context: CallContext): Promise<CallResult & { file?: string }> {
+  const made = result.files?.[0];
+  if (!value.saveAs) return { ...result, ...(made ? { file: made } : {}) };
+  const cwd = context.cwd ?? process.cwd();
+  if (!made) return { ...result, text: `${result.text}\nThe model named no file, so nothing was copied to ${value.saveAs}.` };
+  try {
+    const { file: copy, base } = await copyInto(made, value.saveAs, cwd, await projectRoot(cwd));
+    const note = path.extname(copy) !== path.extname(path.resolve(base, value.saveAs)) ? ` (the file is ${path.extname(made)})` : "";
+    return { ...result, text: `${result.text}\nCopied to ${relativePath(base, copy)}${note}.`, files: [...(result.files ?? []), copy], file: made };
+  } catch (cause) {
+    return { ...result, text: `${result.text}\nCould not copy to ${value.saveAs}: ${message(cause)}`, file: made };
+  }
+}
+
+const message = (cause: unknown) => (cause instanceof Error ? cause.message : String(cause));
+
+/**
+ * Runs an entry's model with the canvas following along, as the app's media tools do: the node (a new one, or
+ * `value.node`) shows as generating, then the file is its new version. A canvas that can't be written doesn't stop
+ * the generation; the result says so.
+ */
+async function runOnCanvas(media: GenMedia, choice: Choice, call: Record<string, unknown>, value: GenInput, context: CallContext, placing: Placing = {}): Promise<CallResult> {
+  const cwd = context.cwd ?? process.cwd();
+  const root = await projectRoot(cwd);
+  const params = { ...value.options, ...(value.aspectRatio ? { aspectRatio: value.aspectRatio } : {}), ...(value.resolution ? { resolution: value.resolution } : {}), ...(value.seconds ? { duration: value.seconds } : {}) };
+  const settings = placing.keep ? {} : { ...(value.prompt ? { prompt: value.prompt } : {}), model: nodeModel(choice.model), ...(Object.keys(params).length ? { params } : {}) };
+  let run: NodeRun | undefined;
+  let note = "";
+  try {
+    run = await startRun(
+      root,
+      {
+        ...(value.board ? { board: value.board } : {}),
+        ...(value.node ? { node: value.node } : {}),
+        ...(value.title ? { title: value.title } : {}),
+        ...(context.jobId ? { jobId: context.jobId } : {}),
+        ...(!placing.keep && value.images?.length ? { images: value.images, cwd } : {}),
+      },
+      NODE_TYPE[media],
+      settings,
+      value.prompt ?? "",
+    );
+  } catch (cause) {
+    // Asked for a node that isn't there, or is busy: nothing is spent.
+    if (value.node || value.board) throw cause;
+    note = `\nNot put on the canvas: ${message(cause)}`;
+  }
+  let result: CallResult & { file?: string };
+  const startedAt = Date.now();
+  try {
+    result = await finish(await choice.entry.run(call, context), value, context);
+  } catch (cause) {
+    if (run) await finishRun(run, { error: message(cause), cancelled: context.signal.aborted }).catch(() => {});
+    throw cause;
+  }
+  recordMediaUsage(context.home, { project: root, media, model: choice.model, durationMs: Date.now() - startedAt });
+  if (run) {
+    await finishRun(run, result.file ? { file: result.file, prompt: value.prompt ?? "" } : { error: "The model named no file" }).catch((cause: unknown) => (note = `\nNot put on the canvas: ${message(cause)}`));
+  }
+  const { file: _file, ...rest } = result;
+  // What the picture is, so the agent needn't open it to check its size or background: each check is another request.
+  if (media === "image") note = (await describePicture(rest.files?.at(-1), context.cwd ?? process.cwd())) + note;
+  return { ...rest, text: rest.text + note, data: { ...(rest.data as object | undefined), model: choice.model, ...(run ? { board: run.boardId, node: run.nodeId } : {}) } };
+}
+
+/** "\nassets/ship.png: 1254 × 1254 PNG, transparent background", or nothing for a picture this can't read. */
+async function describePicture(file: string | undefined, cwd: string): Promise<string> {
+  if (!file) return "";
+  try {
+    const picture = await readPicture(file);
+    let transparent = false;
+    for (let index = 3; index < picture.data.length; index += 4) {
+      if (picture.data[index]! < 255) {
+        transparent = true;
+        break;
+      }
+    }
+    const kind = path.extname(file).slice(1).toUpperCase() || "picture";
+    return `\n${relativePath(cwd, file)}: ${picture.width} × ${picture.height} ${kind}, ${transparent ? "transparent background" : "no transparency"}.`;
+  } catch {
+    return "";
+  }
+}
+
+/** The kind of media each node type makes. */
+const NODE_MEDIA: Record<string, GenMedia> = { image: "image", video: "video", audio: "audio", "model-3d": "3d" };
+
+/** The nodes a node reads (its text, its pictures, its source model) and the ones drawn into it with a line, each once. */
+function upstream(board: Board, id: string): string[] {
+  const node = board.nodes.find((candidate) => candidate.id === id);
+  const read = node ? sourceIds(node) : [];
+  const drawn = (board.edges as Json[]).flatMap((edge) => (edge.target === id && typeof edge.source === "string" ? [edge.source as string] : []));
+  return [...new Set([...read, ...drawn])].filter((source) => source !== id);
+}
+
+/** The chosen nodes each chosen node waits for; refuses nodes that wait for each other. */
+function runOrder(board: Board, ids: string[]): Map<string, string[]> {
+  const chosen = new Set(ids);
+  const waits = new Map(ids.map((id) => [id, upstream(board, id).filter((source) => chosen.has(source))]));
+  const state = new Map<string, "visiting" | "done">();
+  const visit = (id: string, path: string[]) => {
+    if (state.get(id) === "done") return;
+    if (state.get(id) === "visiting") throw new EngineError("invalid_input", `Nodes ${path.slice(path.indexOf(id)).join(", ")} read each other, so none can run first. Remove one of their lines.`);
+    state.set(id, "visiting");
+    for (const source of waits.get(id)!) visit(source, [...path, id]);
+    state.set(id, "done");
+  };
+  for (const id of ids) visit(id, []);
+  return waits;
+}
+
+/** At most this many of a batch's nodes run at once; models take few calls together. */
+const AT_ONCE = 3;
+
+/** A node not run because one it reads failed. */
+class Skipped extends Error {}
+
+/**
+ * A canvas node's run, as `gen` takes it: its prompt with the text it reads, its pictures, model and settings.
+ * `lenient` leaves out pictures not made yet, for telling the cost before what makes them has run.
+ */
+async function nodeRequest(root: string, board: Board, node: Json, assets: Record<string, Asset>, lenient = false): Promise<GenInput> {
+  const data = (node.data ?? {}) as Json;
+  const byId = new Map(board.nodes.map((candidate) => [candidate.id as string, candidate]));
+  let linked: string | undefined;
+  const source = data.promptSource as Json | undefined;
+  if (source?.type === "node") {
+    const from = byId.get(source.nodeId);
+    if (from?.type === "text") linked = String(from.data?.text ?? "");
+    else if (from?.type === "document" && typeof from.data?.path === "string") {
+      const checked = await insideProjectFile(root, from.data.path, false).catch(() => undefined);
+      linked = checked ? await readFile(checked.full, "utf8").catch(() => undefined) : undefined;
+    }
+  }
+  const prompt = [linked, typeof data.prompt === "string" ? data.prompt : ""].map((part) => part?.trim()).filter(Boolean).join("\n\n");
+  const references = (node.type === "video" ? data.references : data.images) as Json[] | undefined;
+  const images = (references ?? []).flatMap((reference) => {
+    const assetId = reference.type === "library" ? reference.assetId : byId.get(reference.nodeId)?.data?.assetId;
+    const asset = typeof assetId === "string" ? assets[assetId] : undefined;
+    if (asset) return [asset.path];
+    if (lenient) return [];
+    if (reference.type === "library") throw new EngineError("not_found", `Node ${String(node.id)} references a missing file. Remove or replace that reference image.`);
+    throw new EngineError("conflict", `Node ${String(node.id)} reads a node with nothing made yet. Generate that one first.`);
+  });
+  const modelSource = data.source as Json | undefined;
+  let sourceFile: string | undefined;
+  if (modelSource && (modelSource.type === "node" || modelSource.type === "library")) {
+    const assetId = modelSource.type === "library" ? modelSource.assetId : byId.get(modelSource.nodeId)?.data?.assetId;
+    const asset = typeof assetId === "string" ? assets[assetId] : undefined;
+    if (asset) sourceFile = asset.path;
+    else if (!lenient) {
+      if (modelSource.type === "library") throw new EngineError("not_found", `Node ${String(node.id)} references a missing file. Remove or replace that source model.`);
+      throw new EngineError("conflict", `Node ${String(node.id)} reads a node with nothing made yet. Generate that one first.`);
+    }
+  }
+  const params = (data.params ?? {}) as Json;
+  // The model's own inputs are kept beside the ones every model may have, by their names.
+  const options = {
+    ...Object.fromEntries(Object.entries(params).filter(([key]) => !["aspectRatio", "resolution", "duration"].includes(key))),
+    ...(sourceFile ? { source: sourceFile } : {}),
+  };
+  const model = data.model as { provider?: string; id?: string } | undefined;
+  return {
+    ...(prompt ? { prompt } : {}),
+    ...(model?.provider && model.id ? { model: `${model.provider}/${model.id}` } : {}),
+    ...(images.length ? { images } : {}),
+    ...(typeof params.aspectRatio === "string" && params.aspectRatio !== "adaptive" ? { aspectRatio: params.aspectRatio } : {}),
+    ...(typeof params.resolution === "string" ? { resolution: params.resolution } : {}),
+    ...(typeof params.duration === "number" ? { seconds: params.duration } : {}),
+    ...(Object.keys(options).length ? { options } : {}),
+  } as GenInput;
+}
+
+/** Without the settings a model has no place for: a node keeps them all, a model reads what it takes. */
+function fitted(choice: Choice, value: GenInput): GenInput {
+  const properties = inputsOf(choice.entry.descriptor, choice.id);
+  const fits = (key: string, item: unknown) => key in properties && (key === "images" || Value.Check(properties[key]!, item));
+  const kept = { ...value } as Record<string, unknown>;
+  if (kept.prompt !== undefined && !("prompt" in properties)) delete kept.prompt;
+  for (const key of ["aspectRatio", "resolution", "seconds", "images"]) if (kept[key] !== undefined && !fits(key, kept[key])) delete kept[key];
+  if (value.options) kept.options = Object.fromEntries(Object.entries(value.options).filter(([key, item]) => fits(key, item)));
+  return kept as GenInput;
+}
+
+/** A generation goes into a project (its media folder and canvas), never into whatever folder it was asked from. */
+async function inProject(cwd: string | undefined): Promise<void> {
+  if (!(await findProject(cwd ?? process.cwd()))) throw new EngineError("not_found", "This folder isn't an OhMyGame project, so there's nowhere to put what's made.", { next: "omg init" });
+}
+
+const MEDIA_WORD: Record<GenMedia, string> = { image: "an image", video: "a video", "3d": "a 3D model", audio: "a sound, music or speech" };
+
+export interface GenerateOptions {
+  /** How Codex Image runs Codex (tests use a fake one). */
+  codex?: CodexImageOptions;
+}
+
+export function generateModule(options: GenerateOptions = {}): EngineModule {
+  return ({ home, catalog, config, publish }) => {
+    // Looked for each time: Codex installed while the engine runs counts at once.
+    const codex = () => codexFound(options.codex ?? {});
+    const codexOn = () => codex() && config.get("gen.codex-image").value !== "off";
+    // A default or the Codex Image switch changed on this computer: pages listing models mark them anew.
+    config.onChange((key) => key.startsWith("gen.") && publish("providers.changed", { setting: key }));
+    /** The models there are for `media`, in the order the default is taken from. */
+    const listed = (media: GenMedia, includeHidden = false) => {
+      const disabledOwners = disabledProviderOwners(home, "plugin");
+      const hidden = includeHidden ? undefined : readHiddenModels(home);
+      return entryModels(catalog, media)
+        .filter((model) => {
+          if (model.name === CODEX_IMAGE && !codexOn()) return false;
+          const owner = model.name.slice(0, model.name.indexOf("/"));
+          if (owner && disabledOwners.has(owner)) return false;
+          if (hidden?.has(model.name)) return false;
+          return true;
+        })
+        .sort((one, other) => rank(one) - rank(other));
+    };
+    const chooseFor = async (media: GenMedia, model: string | undefined, cwd: string | undefined) => {
+      const saved = model ? undefined : await chosenDefault(config, media, cwd);
+      // Explicit models and saved defaults still resolve even when hidden from pickers; automatic fallback uses visible models.
+      const pool = model || saved ? listed(media, true) : listed(media, false);
+      return choose(catalog, pool, media, model, saved);
+    };
+    // Runs on the canvas still writing their records; stopping waits for them, so a cancelled run says so on disk.
+    const running = new Set<Promise<unknown>>();
+    const onCanvas: typeof runOnCanvas = (...args) => {
+      const work = runOnCanvas(...args);
+      const settled = work.catch(() => {}).finally(() => running.delete(settled));
+      running.add(settled);
+      return work;
+    };
+    const prepare = async (media: GenMedia, value: GenInput, cwd: string | undefined) => {
+      const choice = await chooseFor(media, value.model, cwd);
+      const call = entryInput(choice, value);
+      catalog.validate(choice.entry, call);
+      if (value.saveAs) {
+        const here = cwd ?? process.cwd();
+        const root = await projectRoot(here);
+        const base = await canonicalCwd(here);
+        await assertProjectOutput(root, path.resolve(base, value.saveAs), "--save-as");
+      }
+      return { choice, call };
+    };
+    catalog.register(
+      codexImageEntry(options.codex),
+      ...GEN_MEDIA.map((media) =>
+        defineEntry({
+          name: `gen_${media}`,
+          command: ["gen", media],
+          summary: `Make ${MEDIA_WORD[media]} with a model, into the project`,
+          description: `Runs the model --model names (\`omg models ${media}\` lists them), or the default: the project's (\`omg project models\`), else the gen.${media} setting, else the first model \`omg models ${media}\` lists. The file goes in the project; --save-as also copies it where the game wants it. Settings the model doesn't take are refused, not ignored; --options passes its own.`,
+          risk: "paid",
+          scope: "project",
+          positional: ["prompt"],
+          input: input(media),
+          async cost(value, context) {
+            await inProject(context.cwd);
+            const { choice, call } = await prepare(media, value as GenInput, context.cwd);
+            if (choice.entry.cost) return choice.entry.cost(call, context);
+            return { model: choice.model, free: false } satisfies Cost;
+          },
+          async run(value, context) {
+            await inProject(context.cwd);
+            const { choice, call } = await prepare(media, value as GenInput, context.cwd);
+            return onCanvas(media, choice, call, value as GenInput, context);
+          },
+        }),
+      ),
+      defineEntry({
+        name: "canvas_gen",
+        command: ["canvas", "gen"],
+        summary: "Run canvas nodes: each makes a new version of its file with its prompt, model and inputs",
+        description:
+          "Runs image, video, audio and 3D nodes as they are on the board; each node's file becomes its new version and the canvas shows them generating. A node that reads another of them (its text, its pictures, a line into it) runs once that one has made its file; the rest run together, a few at a time. Change a node's prompt or model with `omg canvas edit` first.",
+        risk: "paid",
+        scope: "project",
+        positional: ["nodes"],
+        input: Type.Object({
+          nodes: Type.Array(Type.String({ minLength: 1, maxLength: 120 }), { minItems: 1, maxItems: 24, uniqueItems: true, description: "The nodes to run" }),
+          board: Type.Optional(Type.String({ minLength: 1, maxLength: 100, description: "Their board; the first when left out" })),
+        }),
+        // Asked once for the whole batch: how many runs, on which models.
+        async cost(value, context) {
+          const root = await projectRoot(context.cwd ?? process.cwd());
+          const index = await readIndex(root);
+          if (!index) return undefined;
+          const board = await readBoard(root, chooseBoard(index, value.board));
+          const assets = await readAssets(root);
+          const costs = await Promise.all(
+            value.nodes.map(async (id) => {
+              const node = board.nodes.find((candidate) => candidate.id === id);
+              const media = node && NODE_MEDIA[node.type];
+              if (!media) return undefined;
+              try {
+                const request = await nodeRequest(root, board, node, assets, true);
+                // As the run sends it: without the settings its model has no place for.
+                return await catalog.get(`gen_${media}`)?.cost?.(fitted(await chooseFor(media, request.model, context.cwd), request), context);
+              } catch {
+                return undefined;
+              }
+            }),
+          );
+          const known = costs.filter((cost): cost is Cost => !!cost);
+          if (!known.length) return undefined;
+          if (value.nodes.length === 1) return known[0];
+          const models = [...new Set(known.map((cost) => cost.model))];
+          return { model: `${value.nodes.length} runs on ${models.join(", ")}`, free: known.length === value.nodes.length && known.every((cost) => cost.free) } satisfies Cost;
+        },
+        async run(value, context) {
+          const root = await projectRoot(context.cwd ?? process.cwd());
+          const index = await readIndex(root);
+          if (!index) throw new EngineError("not_found", "This project has no canvas yet.", { next: "omg canvas edit" });
+          const boardId = chooseBoard(index, value.board);
+          const board = await readBoard(root, boardId);
+          for (const id of value.nodes) {
+            const node = board.nodes.find((candidate) => candidate.id === id);
+            if (!node) throw new EngineError("not_found", `Board ${boardId} has no node ${id}.`);
+            if (!NODE_MEDIA[node.type]) throw new EngineError("invalid_input", `Node ${id} is a ${node.type} node, which makes nothing to run.`);
+          }
+          const waits = runOrder(board, value.nodes);
+          let free = AT_ONCE;
+          const queue: (() => void)[] = [];
+          const slot = async <T>(work: () => Promise<T>): Promise<T> => {
+            if (free > 0) free--;
+            else await new Promise<void>((resolve) => queue.push(resolve));
+            try {
+              return await work();
+            } finally {
+              const next = queue.shift();
+              if (next) next();
+              else free++;
+            }
+          };
+          const runs = new Map<string, Promise<string>>();
+          const runNode = (id: string): Promise<string> => {
+            const started = runs.get(id);
+            if (started) return started;
+            const work = (async () => {
+              const before = waits.get(id)!;
+              const settled = await Promise.allSettled(before.map(runNode));
+              const failed = before.filter((_, at) => settled[at]!.status === "rejected");
+              if (failed.length) throw new Skipped(`skipped: ${failed.join(", ")} failed`);
+              return slot(async () => {
+                if (context.signal.aborted) throw new EngineError("cancelled", "Cancelled");
+                // What ran first changed the board and the files it reads.
+                const now = before.length ? await readBoard(root, boardId) : board;
+                const node = now.nodes.find((candidate) => candidate.id === id);
+                if (!node) throw new Skipped("skipped: node was removed while the batch ran");
+                // The person said yes (or wasn't asked, it being free) to the models the nodes had when the batch began.
+                const was = board.nodes.find((candidate) => candidate.id === id)!;
+                if (JSON.stringify(node.data?.model) !== JSON.stringify(was.data?.model)) throw new Skipped("skipped: its model changed while the batch ran; run it again");
+                const media = NODE_MEDIA[node.type]!;
+                let choice: Choice;
+                let asked: GenInput;
+                let call: Record<string, unknown>;
+                try {
+                  const request = await nodeRequest(root, now, node, await readAssets(root));
+                  choice = await chooseFor(media, request.model, context.cwd);
+                  asked = { ...fitted(choice, request), board: boardId, node: id };
+                  call = entryInput(choice, asked);
+                  catalog.validate(choice.entry, call);
+                } catch (cause) {
+                  if (!context.signal.aborted) {
+                    await recordNodeFailure(root, boardId, node, message(cause), context.jobId).catch(() => {});
+                    publish("canvas.changed", { project: root, board: boardId });
+                  }
+                  throw cause;
+                }
+                const done = await onCanvas(media, choice, call, asked, { ...context, cwd: root }, { keep: true });
+                return (done.files ?? []).map((file) => relativePath(root, file)).join(", ") || done.text;
+              });
+            })();
+            runs.set(id, work);
+            return work;
+          };
+          const settled = await Promise.allSettled(value.nodes.map(runNode));
+          const lines = settled.map((outcome, at) => `${value.nodes[at]}: ${outcome.status === "fulfilled" ? outcome.value : outcome.reason instanceof Skipped ? outcome.reason.message : `failed: ${message(outcome.reason)}`}`);
+          if (settled.every((outcome) => outcome.status === "rejected")) throw new EngineError("failed", lines.join("\n"));
+          return { text: lines.join("\n"), data: { board: boardId } };
+        },
+      }),
+      defineEntry({
+        name: "models",
+        command: ["models"],
+        summary: "List the models `omg gen` can use, and which one it uses by default",
+        description:
+          "Models come from plugins that provide them, your OhMyGame account when you are signed in (pictures included in your subscription) and Codex Image while Codex is installed (gen.codex-image off hides it). Use a name with `omg gen <media> --model <name>`, or make it the default: `omg project models <media> <name>` for this project, `omg config set gen.<media> <name>` for this computer. With neither, the first listed is the default.",
+        risk: "read",
+        scope: "global",
+        positional: ["media"],
+        input: Type.Object({
+          media: Type.Optional(Type.Union(GEN_MEDIA.map((media) => Type.Literal(media)), { description: "Only this kind; all when left out" })),
+          all: Type.Optional(Type.Boolean({ default: false, description: "Include models hidden in Settings" })),
+        }),
+        async run(value, context) {
+          const lists = [];
+          const hidden = value.all ? readHiddenModels(home) : undefined;
+          for (const media of value.media ? [value.media] : GEN_MEDIA) {
+            const set = await chosenDefault(config, media, context.cwd);
+            const off = isMediaOff(set?.name);
+            const models = listed(media, Boolean(value.all)).map((model) => ({ ...model, node: nodeModel(model.name), default: !off && !!set && model.name === own(set.name), ...(hidden?.has(model.name) ? { hidden: true } : {}) }));
+            if (!set && models.find((model) => !("hidden" in model))) models.find((model) => !("hidden" in model))!.default = true;
+            // What it would be without the project's: for "this computer's" in a project's settings.
+            const computerValue = config.get(`gen.${media}` as ConfigKey).value;
+            const computer = isMediaOff(computerValue) ? MEDIA_OFF : set?.project ? (computerValue ?? models.find((model) => !("hidden" in model))?.name) : off ? MEDIA_OFF : models.find((model) => model.default)?.name;
+            lists.push({
+              media,
+              models,
+              ...(off ? { off: true } : {}),
+              ...(set?.project ? { project: isMediaOff(set.name) ? MEDIA_OFF : set.name } : {}),
+              ...(computer ? { computer: computer === MEDIA_OFF ? MEDIA_OFF : own(computer) } : {}),
+            });
+          }
+          const text = lists
+            .map(({ media, models, project, off }) =>
+              [`${media}:${off ? ` (${project ? "off for this project" : "off"})` : ""}`, ...(models.length ? models.map((model) => `  ${model.name}${model.label ? `  ${model.label}` : ""}${model.default ? (project ? "  (this project's default)" : "  (default)") : ""}`) : ["  none"])].join("\n"),
+            )
+            .join("\n");
+          return { text, data: { media: lists, ...(codex() ? { codexImage: codexOn() } : {}) } };
+        },
+      }),
+      defineEntry({
+        name: "project_models",
+        command: ["project", "models"],
+        agents: false,
+        summary: "Choose the models `omg gen` uses in this project",
+        description: `A project's own default for a kind of media, over this computer's (gen.<media>), kept in ${PROJECT_FILE} so it goes with the project. \`omg project models image openai/gpt-image-2\` sets one, \`omg project models image off\` turns default generation off for this project, \`--clear\` goes back to this computer's (all kinds when no media is named), and with nothing given it lists them. --model on \`omg gen\` still wins.`,
+        risk: "write",
+        scope: "project",
+        positional: ["media", "model"],
+        input: Type.Object({
+          media: Type.Optional(Type.Union(GEN_MEDIA.map((media) => Type.Literal(media)), { description: "The kind of media" })),
+          model: Type.Optional(Type.String({ minLength: 1, description: "The model, as `omg models <media>` names it, or `off` to turn default generation off" })),
+          clear: Type.Optional(Type.Boolean({ description: "Go back to this computer's default" })),
+        }),
+        async run(input, context) {
+          const root = await findProject(context.cwd ?? process.cwd());
+          if (!root) throw new EngineError("not_found", "This folder isn't an OhMyGame project.", { next: "omg init" });
+          if (input.model && !input.media) throw new EngineError("invalid_input", "Name the kind of media before the model: `omg project models image <model>`.");
+          if (input.model && input.clear) throw new EngineError("invalid_input", "Give a model or --clear, not both.");
+          if (input.model || input.clear) {
+            // Checked before it's kept: a default that isn't a model (or `off`) fails every generation later.
+            const name = input.model ? (isMediaOff(input.model) ? MEDIA_OFF : choose(catalog, listed(input.media!), input.media!, input.model, undefined).model) : undefined;
+            await changeSettings(root, (settings) => {
+              const gen = settings.gen && typeof settings.gen === "object" && !Array.isArray(settings.gen) ? { ...(settings.gen as Record<string, unknown>) } : {};
+              for (const media of input.media ? [input.media] : GEN_MEDIA) delete gen[media];
+              if (input.media && name) gen[input.media] = name;
+              if (Object.keys(gen).length) settings.gen = gen;
+              else delete settings.gen;
+            });
+            // Pages listing models (the canvas's) mark the default anew.
+            publish("providers.changed", { project: root });
+          }
+          const chosen = await projectDefaults(root);
+          const lines = GEN_MEDIA.map((media) => {
+            const computerValue = config.get(`gen.${media}` as ConfigKey).value;
+            const computer = isMediaOff(computerValue) ? MEDIA_OFF : (computerValue ?? listed(media)[0]?.name);
+            return `${media}: ${chosen[media] ?? `this computer's${computer ? ` (${computer})` : ""}`}`;
+          });
+          return { text: lines.join("\n"), data: { root, models: chosen } };
+        },
+      }),
+    );
+    return {
+      stop: async () => {
+        let timer: NodeJS.Timeout | undefined;
+        await Promise.race([Promise.all(running), new Promise((resolve) => (timer = setTimeout(resolve, 5000)))]);
+        clearTimeout(timer);
+      },
+    };
+  };
+}

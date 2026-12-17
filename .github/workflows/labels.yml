@@ -3,7 +3,9 @@ name: Labels
 on:
   issues:
     types: [opened, reopened, labeled, unlabeled, closed]
-  pull_request_target:
+  # Not pull_request_target: GitHub blocks it on public repositories unless a policy allows it (enforced since
+  # 2026-12-02). A pull request from a fork gets a read-only token here, so it is skipped and labeled by hand.
+  pull_request:
     types: [opened, reopened, edited, synchronize]
 
 permissions:
@@ -20,7 +22,7 @@ jobs:
     permissions:
       issues: write
     steps:
-      - uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8
+      - uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
         with:
           script: |
             const target = { ...context.repo, issue_number: context.payload.issue.number };
@@ -62,14 +64,14 @@ jobs:
             }
 
   pull-requests:
-    if: github.event_name == 'pull_request_target'
+    if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-latest
     permissions:
       contents: read
       pull-requests: write
     steps:
-      # Read metadata only; never check out the pull request's code.
-      - uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8
+      # Read metadata only; never check out or run the pull request's code.
+      - uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
         id: metadata
         with:
           script: |
@@ -85,7 +87,7 @@ jobs:
               agent: 'agent', composer: 'agent',
               canvas: 'canvas', assets: 'canvas',
               models: 'models', providers: 'models', generation: 'models',
-              story: 'story', runtime: 'runtime',
+              runtime: 'runtime',
               desktop: 'desktop', release: 'desktop',
               publish: 'publish', plugins: 'plugins',
               ui: 'ui', i18n: 'ui', studio: 'ui', projects: 'ui', examples: 'ui',
@@ -107,7 +109,7 @@ jobs:
             }
             core.setOutput('infer-areas-from-files', !area);
 
-      - uses: actions/labeler@b8dd2d9be0f68b860e7dae5dae7d772984eacd6d # v6
+      - uses: actions/labeler@bf12e9b00b37c5c0ca2b87b79b2daf7891dbda13 # v7.0.0
         if: steps.metadata.outputs.infer-areas-from-files == 'true'
         with:
           sync-labels: false

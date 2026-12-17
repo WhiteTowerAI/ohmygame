@@ -1,0 +1,423 @@
+// The page the engine served talks to that engine, signed in by its cookie.
+import { EngineCallError, EngineClient } from "@omg/client";
+import { type EngineEvent, EVENTS_BOOT_HEADER, EVENTS_LATEST_HEADER, type JobState, UNTITLED_PROJECT, WEB_HEADER } from "@omg/protocol";
+import { useEffect, useRef, useState } from "react";
+import { language, t, type Words, wordsIn } from "./i18n.ts";
+import { samePath, within } from "./paths.ts";
+
+let streamOpened = false;
+let currentBoot = "";
+let baselineBoot = "";
+let baselineId = Number.POSITIVE_INFINITY;
+
+/** Records the earliest pre-read event watermark for the current engine boot before the SSE stream opens. */
+function noteEventBaseline(boot: string, latest: number, startedBeforeStream: boolean): void {
+  if (!startedBeforeStream || !boot || !Number.isFinite(latest)) return;
+  if (!streamOpened) {
+    if (boot !== baselineBoot) {
+      baselineBoot = boot;
+      baselineId = latest;
+    } else if (latest < baselineId) {
+      baselineId = latest;
+    }
+    return;
+  }
+  // An initial read started before SSE opened and finished after: lower the cutoff and replay the missed gap from `seen`.
+  if (boot === currentBoot && latest < liveAfter) {
+    const previous = liveAfter;
+    liveAfter = latest;
+    for (const event of seen) {
+      if (event.id <= latest || event.id > previous) continue;
+      for (const each of Array.from(listeners)) each(event);
+    }
+  }
+}
+
+const trackedFetch: typeof fetch = async (input, init) => {
+  const startedBeforeStream = !streamOpened;
+  const response = await fetch(input, init);
+  if (startedBeforeStream) {
+    const boot = response.headers.get(EVENTS_BOOT_HEADER);
+    const latest = response.headers.get(EVENTS_LATEST_HEADER);
+    if (boot && latest !== null) noteEventBaseline(boot, Number(latest), startedBeforeStream);
+  }
+  return response;
+};
+
+export const engine = new EngineClient({ url: "", fetch: trackedFetch });
+
+/** Opened on this computer, not from a paired device on the network. */
+export function isLocal(): boolean {
+  return location.hostname === "127.0.0.1" || location.hostname === "localhost";
+}
+
+/** A client for one project's entries: they act on the folder a call comes from. */
+export function projectClient(root: string): EngineClient {
+  return new EngineClient({ url: "", cwd: root, fetch: trackedFetch });
+}
+
+export interface ProjectPluginInfo {
+  name: string;
+  displayName?: Words;
+  description?: Words;
+  icon?: string;
+}
+
+export interface Project {
+  name: string;
+  /** Human-facing display title stored in ohmygame.json (`omg project title`), decoupled from the folder name. */
+  title?: string;
+  root: string;
+  missing: boolean;
+  lastUsedAt: string;
+  cover?: string;
+  /** Its own icon (`omg project icon`): the sidebar shows it before the cover. */
+  icon?: string;
+  /** The library icon and background it chose (`omg project icon --symbol`). */
+  symbol?: { icon?: string; tone?: number };
+  /** It makes a plugin (a plugin project). */
+  plugin?: true;
+  /** Metadata from `<plugin>/omg-plugin.json` so rails, command menus, and Plugins › Mine show the plugin's title and icon even when unlinked. */
+  pluginInfo?: ProjectPluginInfo;
+}
+
+/** The human-facing title of a plugin: its manifest `displayName` in the current language, else its slug. */
+export const pluginTitle = (plugin: { name: string; displayName?: Words }): string =>
+  plugin.displayName ? wordsIn(plugin.displayName) : plugin.name;
+
+/** The human-facing title of a plugin secret: its manifest `title` in the current language, else its key name. */
+export const pluginSecretTitle = (plugin: { keyTitles?: Record<string, Words> } | undefined, key: string): string =>
+  plugin?.keyTitles?.[key] ? wordsIn(plugin.keyTitles[key]) : key;
+
+/** Human-facing label for a project: plugin manifest displayName for plugin projects, else ohmygame.json `title` (localized when still untitled), else folder name. */
+export const projectDisplayName = (project: Pick<Project, "name" | "title" | "plugin" | "pluginInfo">): string => {
+  if (project.plugin && project.pluginInfo) return pluginTitle(project.pluginInfo);
+  if (project.title) return project.title === UNTITLED_PROJECT ? t("projects.untitled") : project.title;
+  return project.name;
+};
+
+/** Sends a file to the engine (PUT /v1/uploads) and returns where it keeps it, for an entry such as `project_new --from`. */
+export async function upload(body: Blob, name?: string): Promise<string> {
+  // The name keeps the file's kind (its extension) for the entry that takes it.
+  const response = await fetch(`/v1/uploads${name ? `?${new URLSearchParams({ name })}` : ""}`, { method: "PUT", headers: { [WEB_HEADER]: "1" }, body });
+  const answer = (await response.json().catch(() => ({}))) as { ok?: boolean; path?: string; error?: { message?: string } };
+  if (!response.ok || !answer.path) throw new Error(answer.error?.message ?? `${response.status}`);
+  return answer.path;
+}
+
+export async function listProjects(): Promise<Project[]> {
+  return ((await engine.run("project_list", { all: true })).data as { projects: Project[] }).projects;
+}
+
+/** The address of a file in a known project, for <img> and links. */
+export function fileUrl(root: string, file: string, checkpoint?: { id: string; side: "before" | "after" }): string {
+  const relative = within(root, file) ?? file;
+  return `/v1/files?${new URLSearchParams({ root, path: relative, ...(checkpoint ? { checkpoint: checkpoint.id, side: checkpoint.side } : {}) })}`;
+}
+
+/** The project path a `fileUrl` address is for. */
+export const fileOfUrl = (url: string) => new URL(url, location.href).searchParams.get("path") ?? undefined;
+
+const pageLoaded = new Promise<void>((resolve) => {
+  if (document.readyState === "complete") resolve();
+  else addEventListener("load", () => resolve(), { once: true });
+});
+
+/**
+ * A second after the page has loaded, for what the first screen can do without (H3). The event stream holds one of the browser's six connections to the
+ * engine for good; opened at once, it slows the first screen's pictures on a phone (H3).
+ */
+export const pageSettled = pageLoaded.then(() => new Promise<void>((resolve) => setTimeout(resolve, 1000)));
+
+const listeners = new Set<(event: EngineEvent) => void>();
+const resyncs = new Set<() => void>();
+const unauthorizedListeners = new Set<() => void>();
+const seen: EngineEvent[] = [];
+let following = false;
+let liveAfter = 0;
+
+/** Called when the event stream is refused with HTTP 401 (expired or revoked session). Returns a function that stops listening. */
+export function onUnauthorized(listener: () => void): () => void {
+  unauthorizedListeners.add(listener);
+  return () => unauthorizedListeners.delete(listener);
+}
+
+/** Whether `event` is part of the initial/resync history replay rather than a live event. */
+export const isHistoricalEvent = (event: EngineEvent): boolean => event.id <= liveAfter;
+
+/** Engine events from now on, without the ones already seen or historical replay. Returns a function that stops listening. */
+export function onNewEvents(listener: (event: EngineEvent) => void): () => void {
+  let live = false;
+  const stop = onEvents((event) => live && !isHistoricalEvent(event) && listener(event));
+  live = true;
+  return stop;
+}
+
+/**
+ * Called when the page has to read the engine's state again: its event stream came back to an engine that started
+ * again (event ids start over), or to one that no longer had every event the page missed. Returns a function that
+ * stops listening.
+ */
+export function onResync(listener: () => void): () => void {
+  resyncs.add(listener);
+  return () => resyncs.delete(listener);
+}
+
+/** No event, not even the engine's keep-alive (every 15 s), for this long: the connection is gone (a sleep, the network). */
+const STALL_MS = 40_000;
+const INITIAL_BACKOFF_MS = 500;
+const MAX_BACKOFF_MS = 30_000;
+/** Minimum stream lifetime before resetting reconnect backoff, so rapid open/close loops still back off. */
+const STABLE_STREAM_MS = 5_000;
+
+const isPageActive = (): boolean =>
+  (typeof document === "undefined" || document.visibilityState !== "hidden") &&
+  (typeof navigator === "undefined" || navigator.onLine !== false);
+
+/** Waits until the page is visible and online before reconnecting the event stream. */
+function waitUntilActive(): Promise<void> {
+  if (isPageActive() || typeof window === "undefined") return Promise.resolve();
+  return new Promise<void>((resolve) => {
+    const check = () => {
+      if (!isPageActive()) return;
+      document.removeEventListener("visibilitychange", check);
+      window.removeEventListener("online", check);
+      resolve();
+    };
+    document.addEventListener("visibilitychange", check);
+    window.addEventListener("online", check);
+  });
+}
+
+/** Waits up to `ms`, waking early if the tab returns to the foreground or the network comes back online. */
+function waitBackoff(ms: number): Promise<boolean> {
+  if (typeof window === "undefined") return new Promise((resolve) => setTimeout(() => resolve(false), ms));
+  return new Promise<boolean>((resolve) => {
+    const finish = (woke: boolean) => {
+      clearTimeout(timer);
+      document.removeEventListener("visibilitychange", wake);
+      window.removeEventListener("online", wake);
+      resolve(woke);
+    };
+    const wake = () => {
+      if (isPageActive()) finish(true);
+    };
+    const timer = setTimeout(() => finish(false), ms);
+    document.addEventListener("visibilitychange", wake);
+    window.addEventListener("online", wake);
+  });
+}
+
+/**
+ * Engine events: the ones the page has seen first (from the engine's recent ones on), then each as it comes. The
+ * whole page shares one stream, from a second after load (H3). When it drops (the engine restarted, the computer
+ * slept, the network went), it comes back by itself: from the last event seen, so none is missed or comes twice; or,
+ * when that can't be, with a resync (`onResync`). Returns a function that stops listening.
+ */
+export function onEvents(listener: (event: EngineEvent) => void): () => void {
+  for (const event of seen) listener(event);
+  listeners.add(listener);
+  if (!following) {
+    following = true;
+    void follow();
+  }
+  return () => listeners.delete(listener);
+}
+
+async function follow(): Promise<void> {
+  await pageSettled;
+  let last = 0;
+  let boot = "";
+  for (let failures = 0; ; ) {
+    await waitUntilActive();
+    if (!listeners.size) {
+      following = false;
+      return;
+    }
+    let openedAt = 0;
+    let received = false;
+    let unauthorized = false;
+    try {
+      const stream = engine.events({
+        since: last,
+        stallMs: STALL_MS,
+        onOpen: (opened) => {
+          openedAt = Date.now();
+          const first = !streamOpened;
+          streamOpened = true;
+          const restarted = boot !== "" && opened.boot !== boot;
+          const missed = !restarted && last > 0 && opened.oldest > last + 1;
+          boot = opened.boot;
+          currentBoot = opened.boot;
+          if (first) liveAfter = baselineBoot === opened.boot && Number.isFinite(baselineId) ? Math.min(baselineId, opened.latest) : opened.latest;
+          if (!restarted && !missed) return;
+          if (restarted) last = 0;
+          liveAfter = opened.latest;
+          seen.length = 0;
+          for (const each of Array.from(resyncs)) each();
+        },
+      });
+      for await (const event of stream) {
+        received = true;
+        if (event.id <= last) continue;
+        last = event.id;
+        seen.push(event);
+        if (seen.length > 2_000) seen.shift();
+        // A copy: a listener added by another one gets this event from the replay, not twice.
+        for (const each of Array.from(listeners)) each(event);
+      }
+    } catch (cause) {
+      if (cause instanceof EngineCallError && cause.body.code === "unauthorized") unauthorized = true;
+    }
+    if (unauthorized) {
+      following = false;
+      streamOpened = false;
+      currentBoot = "";
+      baselineBoot = "";
+      baselineId = Number.POSITIVE_INFINITY;
+      seen.length = 0;
+      for (const each of Array.from(unauthorizedListeners)) each();
+      return;
+    }
+    if (received || (openedAt > 0 && Date.now() - openedAt >= STABLE_STREAM_MS)) failures = 0;
+    else failures++;
+    const cap = Math.min(MAX_BACKOFF_MS, INITIAL_BACKOFF_MS * 2 ** Math.min(failures, 6));
+    const delay = Math.round(cap * (0.5 + Math.random() * 0.5));
+    const woke = await waitBackoff(delay);
+    if (woke) failures = 0;
+  }
+}
+
+/** Generation jobs (paid entries) running now, kept current from the event stream; only those in `root` when given. */
+export function useGenerating(paid: Set<string>, root?: string, onFinished?: (job: JobState) => void): JobState[] {
+  const [jobs, setJobs] = useState(new Map<string, JobState>());
+  const finished = useRef(onFinished);
+  finished.current = onFinished;
+
+  useEffect(() => {
+    let stopped = false;
+    let stop = () => {};
+    // Not every job: reading the project is a job too, and refreshing on those would never end.
+    const mine = (job: Partial<JobState>) => paid.has(job.entry ?? "") && (!root || samePath(job.cwd ?? "", root) || within(root, job.cwd ?? "") !== undefined);
+    const update = (change: (next: Map<string, JobState>) => void) =>
+      setJobs((current) => {
+        const next = new Map(current);
+        change(next);
+        return next;
+      });
+    // No generators known yet (the catalog is still loading): nothing to show.
+    if (!paid.size) return;
+    void (async () => {
+      await pageSettled;
+      if (stopped) return;
+      let ready = false;
+      const buffered: EngineEvent[] = [];
+      let known = new Map<string, JobState>();
+      const apply = (event: EngineEvent) => {
+        const data = event.data as JobState;
+        if (event.type === "job.started" && mine(data)) {
+          known.set(data.id, { ...data, status: "running", startedAt: event.at });
+          update((next) => next.set(data.id, known.get(data.id)!));
+        } else if (event.type === "job.progress" && known.has(data.id)) {
+          update((next) => next.has(data.id) && next.set(data.id, { ...next.get(data.id)!, progress: data.progress! }));
+        } else if (event.type === "job.finished" && (known.has(data.id) || mine(data))) {
+          const job = known.get(data.id) ?? data;
+          known.delete(data.id);
+          update((next) => next.delete(data.id));
+          finished.current?.(job);
+        }
+      };
+      // Subscribe before the snapshot request so a completion observed mid-request still refreshes Assets once.
+      stop = onNewEvents((event) => {
+        if (!ready) buffered.push(event);
+        else apply(event);
+      });
+      const listed = (await engine.run("jobs_list", { running: true }).catch(() => undefined))?.data as { jobs: JobState[] } | undefined;
+      if (stopped) return;
+      known = new Map((listed?.jobs ?? []).filter(mine).map((job) => [job.id, job]));
+      setJobs(new Map(known));
+      ready = true;
+      for (const event of buffered) apply(event);
+      buffered.length = 0;
+    })();
+    return () => {
+      stopped = true;
+      stop();
+    };
+  }, [paid, root]);
+
+  return [...jobs.values()];
+}
+
+/** Project roots whose agent currently has a running `chat_send` job, kept live from the event stream. */
+export function useWorkingProjects(): Set<string> {
+  const [roots, setRoots] = useState<Set<string>>(() => new Set());
+  useEffect(() => {
+    let stopped = false;
+    let stop = () => {};
+    let stopResync = () => {};
+    const active = new Map<string, string>();
+    const sync = () => setRoots(new Set(active.values()));
+    const read = async () => {
+      const listed = (await engine.run("jobs_list", { running: true }).catch(() => undefined))?.data as { jobs: JobState[] } | undefined;
+      if (stopped) return;
+      active.clear();
+      for (const job of listed?.jobs ?? []) if (job.entry === "chat_send" && job.cwd) active.set(job.id, job.cwd);
+      sync();
+    };
+    void (async () => {
+      await pageSettled;
+      if (stopped) return;
+      await read();
+      if (stopped) return;
+      stop = onEvents((event) => {
+        const data = event.data as JobState;
+        if (event.type === "job.started" && data.entry === "chat_send" && data.cwd) {
+          active.set(data.id, data.cwd);
+          sync();
+        } else if (event.type === "job.finished" && active.delete(data.id)) {
+          sync();
+        }
+      });
+      stopResync = onResync(() => void read());
+    })();
+    return () => {
+      stopped = true;
+      stop();
+      stopResync();
+    };
+  }, []);
+  return roots;
+}
+
+/** Whether `root` (or a folder inside it) has a running chat turn. */
+export function isProjectWorking(working: Set<string>, root: string): boolean {
+  if (working.has(root)) return true;
+  for (const cwd of working) if (samePath(cwd, root) || within(root, cwd) !== undefined) return true;
+  return false;
+}
+
+/** The time now, updated every second while `on`, for running clocks. */
+export function useNow(on: boolean): number {
+  const [now, setNow] = useState(Date.now);
+  useEffect(() => {
+    if (!on) return;
+    const timer = setInterval(() => setNow(Date.now()), 1000);
+    return () => clearInterval(timer);
+  }, [on]);
+  return now;
+}
+
+/** "4m ago", "Just now", or the date after a week: as OhMyGame's project cards say it (project-card.tsx projectTime). */
+export function ago(value: string, now = new Date()): string {
+  const at = new Date(value);
+  const elapsed = now.getTime() - at.getTime();
+  if (!Number.isFinite(elapsed) || elapsed < 60_000) return t("projectCard.editedJustNow");
+  const minutes = Math.floor(elapsed / 60_000);
+  if (minutes < 60) return t("projectCard.editedMinutes", { count: minutes });
+  const hours = Math.floor(minutes / 60);
+  if (hours < 24) return t("projectCard.editedHours", { count: hours });
+  const days = Math.floor(hours / 24);
+  if (days < 7) return t("projectCard.editedDays", { count: days });
+  return at.toLocaleDateString(language(), { month: "short", day: "numeric", ...(at.getFullYear() === now.getFullYear() ? {} : { year: "numeric" }) });
+}

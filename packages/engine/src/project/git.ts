@@ -1,0 +1,235 @@
+// A project's Git changes for the code panel, the CLI and agents (`omg file changes`, `omg file diff <file>`), as
+// OhMyGame's: what changed since the last commit (or, before one, everything), files Git doesn't know yet included.
+// Only read: git runs without optional locks or the fsmonitor, so a person's own Git never finds the index locked,
+// and nothing is staged or committed for them. A project inside another repository isn't one: its parent's changes
+// aren't its own.
+import { isInsidePath } from "../core/relative.ts";
+import { execFile } from "node:child_process";
+import { existsSync } from "node:fs";
+import { lstat, readFile, realpath } from "node:fs/promises";
+import path from "node:path";
+import { Type } from "typebox";
+import { compareBytes, type FileDiff } from "../chat/checkpoints.ts";
+import { defineEntry, type Entry } from "../core/entry.ts";
+import { EngineError } from "../core/errors.ts";
+import { unified } from "../core/line-diff.ts";
+import { projectRoot } from "./paths.ts";
+
+/** Larger than this, a file is told in bytes only (as a turn's changes). */
+const MAX_BYTES = 1024 * 1024;
+/** The most changes listed. */
+const MAX_CHANGES = 1000;
+
+export interface GitChange {
+  path: string;
+  change: "added" | "modified" | "removed";
+  /** Not known to Git yet. */
+  untracked?: true;
+  /** Lines added and removed, when the file is text on both sides. */
+  added?: number;
+  removed?: number;
+}
+
+export type GitChanges = { available: false } | { available: true; head?: string; changes: GitChange[]; truncated?: true };
+
+class GitFailed extends Error {
+  readonly missing: boolean;
+  readonly status: number | undefined;
+  readonly stderr: string;
+  constructor(cause: { code?: number | string; stderr?: Buffer | string }) {
+    super(`git failed: ${String(cause.stderr ?? cause.code ?? "")}`.trim());
+    this.missing = cause.code === "ENOENT";
+    this.status = typeof cause.code === "number" ? cause.code : undefined;
+    this.stderr = String(cause.stderr ?? "");
+  }
+}
+
+function git(root: string, args: string[], maxBuffer = 16 * MAX_BYTES): Promise<Buffer> {
+  return new Promise((resolve, reject) => {
+    const child = execFile(
+      "git",
+      ["--no-optional-locks", "-c", "core.fsmonitor=false", "-C", root, ...args],
+      {
+        encoding: "buffer",
+        maxBuffer,
+        timeout: 10_000,
+        windowsHide: true,
+        // The person's GIT_DIR and the like are for their shell, not this project.
+        env: { ...Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith("GIT_"))), GIT_LITERAL_PATHSPECS: "1", LC_ALL: "C" },
+      },
+      (error, stdout, stderr) => (error ? reject(new GitFailed({ code: (error as NodeJS.ErrnoException).code ?? (error as { code?: number }).code, stderr })) : resolve(stdout)),
+    );
+    // hash-object --stdin reads nothing: the empty tree.
+    child.stdin?.end();
+  });
+}
+
+/** Whether `root` is the top of a Git repository and `git` is installed. */
+async function isRepositoryRoot(root: string): Promise<boolean> {
+  // Only a repository whose top is `root` counts (line below checks realpath(top) === realpath(root)), so skip spawning git when `.git` isn't there.
+  if (!existsSync(path.join(root, ".git"))) return false;
+  let top: string;
+  try {
+    top = (await git(root, ["rev-parse", "--show-toplevel"])).toString().trim();
+  } catch (cause) {
+    if (cause instanceof GitFailed && (cause.missing || /not a git repository/i.test(cause.stderr))) return false;
+    throw cause;
+  }
+  return (await realpath(top).catch(() => top)) === (await realpath(root).catch(() => root));
+}
+
+/** The repository the project is the top of, with its last commit; none when it isn't one or git isn't installed. */
+async function repository(root: string): Promise<{ head?: string } | undefined> {
+  if (!(await isRepositoryRoot(root))) return undefined;
+  try {
+    const head = (await git(root, ["rev-parse", "--verify", "--quiet", "HEAD"])).toString().trim();
+    return head ? { head } : {};
+  } catch (cause) {
+    if (cause instanceof GitFailed && cause.status === 1) return {};
+    throw cause;
+  }
+}
+
+/**
+ * Untracked files and whole directories ignored by Git in `root` (`.gitignore`, `.git/info/exclude`, global excludes),
+ * with forward slashes and no trailing slash, for pruning checkpoint snapshots; undefined outside a Git repository.
+ */
+export async function gitIgnored(root: string): Promise<ReadonlySet<string> | undefined> {
+  if (!(await isRepositoryRoot(root).catch(() => false))) return undefined;
+  const out = await git(root, ["ls-files", "--others", "--ignored", "--exclude-standard", "--directory", "-z"]).catch(() => undefined);
+  if (!out) return undefined;
+  const ignored = new Set<string>();
+  for (const entry of out.toString("utf8").split("\0")) {
+    if (!entry) continue;
+    ignored.add(entry.endsWith("/") ? entry.slice(0, -1) : entry);
+  }
+  return ignored.size ? ignored : undefined;
+}
+
+/** HEAD, or before a first commit the empty tree (in the repository's own hash). */
+async function baseline(root: string, head: string | undefined): Promise<string> {
+  return head ?? (await git(root, ["hash-object", "-t", "tree", "--stdin"])).toString().trim();
+}
+
+/** The engine's own work is not the game's, as in the file tree. */
+const own = (file: string) => file === ".ohmygame" || file.startsWith(".ohmygame/");
+
+const DIFF = ["diff", "-z", "--no-renames", "--no-ext-diff", "--no-textconv"];
+
+export async function gitChanges(root: string): Promise<GitChanges> {
+  const repo = await repository(root);
+  if (!repo) return { available: false };
+  const base = await baseline(root, repo.head);
+  const [status, counts, untracked] = await Promise.all([git(root, [...DIFF, "--name-status", base, "--"]), git(root, [...DIFF, "--numstat", base, "--"]), git(root, ["ls-files", "--others", "--exclude-standard", "-z"])]);
+  const changes = new Map<string, GitChange>();
+  const fields = status.toString().split("\0");
+  for (let index = 0; index + 1 < fields.length; index += 2) {
+    const [letter, file] = [fields[index]!, fields[index + 1]!];
+    if (!file || own(file)) continue;
+    changes.set(file, { path: file, change: letter === "A" ? "added" : letter === "D" ? "removed" : "modified" });
+  }
+  for (const record of counts.toString().split("\0")) {
+    const match = /^(\d+|-)\t(\d+|-)\t(.+)$/s.exec(record);
+    const change = match && changes.get(match[3]!);
+    if (change && match[1] !== "-") Object.assign(change, { added: Number(match[1]), removed: Number(match[2]) });
+  }
+  const rootReal = await realpath(root).catch(() => root);
+  let truncated = false;
+  for (const file of untracked.toString().split("\0")) {
+    if (!file || own(file) || changes.has(file)) continue;
+    if (changes.size >= MAX_CHANGES) {
+      truncated = true;
+      break;
+    }
+    const change: GitChange = { path: file, change: "added", untracked: true };
+    const full = path.join(root, file);
+    const info = await lstat(full).catch(() => undefined);
+    if (info?.isFile() && info.size <= MAX_BYTES) {
+      const real = await realpath(full).catch(() => undefined);
+      if (real && isInsidePath(rootReal, real)) {
+        const shown = compareBytes(change, undefined, await readFile(real).catch(() => undefined));
+        if (shown.hunks) Object.assign(change, { added: shown.added, removed: 0 });
+      }
+    }
+    changes.set(file, change);
+  }
+  const all = [...changes.values()].sort((a, b) => a.path.localeCompare(b.path));
+  return { available: true, ...(repo.head ? { head: repo.head } : {}), changes: all.slice(0, MAX_CHANGES), ...(truncated || all.length > MAX_CHANGES ? { truncated: true as const } : {}) };
+}
+
+/** One file against the last commit, line by line; links and submodules aren't compared. */
+export async function gitDiff(root: string, given: string): Promise<FileDiff & { change: "added" | "modified" | "removed"; unsupported?: true; head?: string }> {
+  const file = given.trim().replace(/\\/g, "/").replace(/^\.\/+/, "");
+  const full = path.resolve(root, file);
+  if (!file || !isInsidePath(root, full)) throw new EngineError("invalid_input", `${given} isn't in the project.`);
+  const repo = await repository(root);
+  if (!repo) throw new EngineError("not_found", "This project isn't a Git repository.");
+  const relative = path.relative(root, full).split(path.sep).join("/");
+  // What the last commit has there: a file, a link (120000) or a submodule (160000).
+  const entry = repo.head ? /^(\d{6}) (\w+) (\w+)\t/.exec((await git(root, ["ls-tree", "-z", repo.head, "--", relative])).toString()) : null;
+  const info = await lstat(full).catch(() => undefined);
+  const change: "added" | "modified" | "removed" = entry && info ? "modified" : entry ? "removed" : "added";
+  const head = repo.head ? { head: repo.head } : {};
+  if ((entry && entry[1] !== "100644" && entry[1] !== "100755") || (info && !info.isFile())) return { path: relative, change, added: 0, removed: 0, bytes: {}, unsupported: true, ...head };
+  if (!entry && !info) throw new EngineError("not_found", `There is no ${relative} in the project or its last commit.`);
+  let real: string | undefined;
+  if (info) {
+    const rootReal = await realpath(root).catch(() => root);
+    real = await realpath(full).catch(() => undefined);
+    if (!real || !isInsidePath(rootReal, real)) throw new EngineError("invalid_input", `${given} isn't in the project.`);
+  }
+  const beforeSize = entry ? Number((await git(root, ["cat-file", "-s", entry[3]!])).toString().trim()) : 0;
+  if (beforeSize > MAX_BYTES || (info?.size ?? 0) > MAX_BYTES) return { path: relative, change, added: 0, removed: 0, large: true, bytes: { ...(entry ? { before: beforeSize } : {}), ...(info ? { after: info.size } : {}) }, ...head };
+  const before = entry ? await git(root, ["cat-file", "blob", entry[3]!]) : undefined;
+  const after = real ? await readFile(real) : undefined;
+  return { ...compareBytes({ path: relative, change }, before, after), change, ...head };
+}
+
+export function gitEntries(): Entry[] {
+  return [
+    defineEntry({
+      name: "file_changes",
+      command: ["file", "changes"],
+      agents: false,
+      summary: "List the project's files changed since its last Git commit",
+      description: `When the project is the top of a Git repository: files changed, added (new ones Git doesn't know yet too) or removed since the last commit, or every file before a first commit, with lines added and removed. Leaves out .ohmygame; at most ${MAX_CHANGES}. Reads only: nothing is staged or committed.`,
+      risk: "read",
+      scope: "project",
+      input: Type.Object({}),
+      async run(_input, context) {
+        const root = await projectRoot(context.cwd ?? process.cwd());
+        const changes = await gitChanges(root);
+        if (!changes.available) return { text: "This project isn't a Git repository.", data: { root, ...changes } };
+        const mark = { added: "A", modified: "M", removed: "D" } as const;
+        const lines = changes.changes.map((each) => `${mark[each.change]}  ${each.path}${each.added === undefined ? "" : `  +${each.added} -${each.removed}`}${each.untracked ? "  (new to Git)" : ""}`);
+        const since = changes.head ? `Since the last commit (${changes.head.slice(0, 7)})` : "No commit yet; all of it is new";
+        const text = lines.length ? [`${since}:`, ...lines, ...(changes.truncated ? [`Stopped at ${MAX_CHANGES} files.`] : [])].join("\n") : changes.head ? "Nothing changed since the last commit." : "No commit yet, and no files.";
+        return { text, data: { root, ...changes } };
+      },
+    }),
+    defineEntry({
+      name: "file_diff",
+      command: ["file", "diff"],
+      agents: false,
+      summary: "Show how a file differs from the project's last Git commit",
+      description: "A unified diff of one file against the last commit (before a first commit, against nothing). Files over 1 MB or not text are told in bytes; links and submodules aren't compared.",
+      risk: "read",
+      scope: "project",
+      positional: ["path"],
+      input: Type.Object({ path: Type.String({ minLength: 1, description: "The file, relative to the project" }) }),
+      async run(input, context) {
+        const root = await projectRoot(context.cwd ?? process.cwd());
+        const diff = await gitDiff(root, input.path);
+        const size = (bytes: number | undefined) => (bytes === undefined ? "none" : `${bytes} bytes`);
+        const text = diff.unsupported
+          ? `${diff.path} is a link or a submodule; its change isn't compared.`
+          : diff.large || diff.binary
+            ? `${diff.path} ${diff.change}: ${diff.binary ? "not text" : "over 1 MB"}, ${size(diff.bytes.before)} before and ${size(diff.bytes.after)} now.`
+            : diff.hunks?.length
+              ? unified(diff.path, diff.change, diff.hunks) + (diff.clipped ? `\n… cut short: ${diff.added} lines added and ${diff.removed} removed in all` : "")
+              : `${diff.path}: no lines changed${diff.bytes.before && diff.bytes.after ? " (only line endings or its mode)" : ""}.`;
+        return { text, data: { root, ...diff } };
+      },
+    }),
+  ];
+}

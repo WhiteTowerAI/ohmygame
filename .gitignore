@@ -1,23 +1,33 @@
-docs/PRD/
-docs/DesignSpec/
-docs/TechSpec/
-.data/
 node_modules/
 dist/
-release/
-.runtime/
-.vite/
-coverage/
-.playwright-cli/
-/output/playwright/
-.DS_Store
+target/
+.data/
 *.log
+.DS_Store
+
+# Secrets: sdk/server/.env and any other; examples stay.
 .env
 .env.*
 !.env.example
-.claude/worktrees/
 
-# Local multiplayer persistence
+# The room service's local data (bun run start:multiplayer).
 *.sqlite
 *.sqlite-shm
 *.sqlite-wal
+
+# Local tools.
+.claude/worktrees/
+.claude/settings.local.json
+.playwright-cli/
+coverage/
+
+# Left in checkouts from before the switch (the Electron app's builds and private docs).
+release/
+.runtime/
+.vite/
+/output/
+docs/PRD/
+docs/DesignSpec/
+docs/TechSpec/
+
+apps/desktop/gen/

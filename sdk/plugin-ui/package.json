@@ -1,0 +1,29 @@
+{
+  "name": "@ohmygame/plugin-ui",
+  "version": "0.1.2",
+  "license": "Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/WhiteTowerAI/ohmygame.git",
+    "directory": "sdk/plugin-ui"
+  },
+  "description": "Styles, page components and the message types for OhMyGame plugin pages.",
+  "type": "module",
+  "exports": {
+    ".": {
+      "types": "./index.d.ts"
+    },
+    "./plugin-ui.css": "./plugin-ui.css",
+    "./ui/1": {
+      "types": "./ui/1/index.d.ts",
+      "default": "./ui/1/index.js"
+    },
+    "./ui/1/custom-elements.json": "./ui/1/custom-elements.json"
+  },
+  "files": [
+    "index.d.ts",
+    "plugin-ui.css",
+    "ui"
+  ],
+  "customElements": "ui/1/custom-elements.json"
+}

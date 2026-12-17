@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-game-place"
+description = "Enables the game_place command without any pre-configured scope."
+commands.allow = ["game_place"]
+
+[[permission]]
+identifier = "deny-game-place"
+description = "Denies the game_place command without any pre-configured scope."
+commands.deny = ["game_place"]

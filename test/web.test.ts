@@ -1,0 +1,546 @@
+// The engine as a web server: the app, browser sign-in, and GET /v1/files.
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { request as httpRequest } from "node:http";
+import { createServer } from "node:net";
+import os from "node:os";
+import path from "node:path";
+import { afterEach, beforeEach, describe, expect, test } from "vitest";
+import { formatTargetPath, joinPath, pathName, pathParent, previewErrorFile, projectFile, samePath, slugOf, within } from "../apps/web/src/paths.ts";
+import { isComposing } from "../apps/web/src/keys.ts";
+import { blocks } from "../apps/web/src/markdown-blocks.ts";
+import { modelIconProvider } from "../apps/web/src/providers/vendor.ts";
+import { mcpStep, shellStep } from "../packages/engine/src/chat/driver.ts";
+import { foldGenerationWaits } from "../apps/web/src/pages/generation-steps.ts";
+import { titleIcon as icon } from "../apps/web/src/pages/step-icons.ts";
+import { Bolt, FileText, Pencil, Search, Terminal, WandSparkles } from "../apps/web/src/icons.ts";
+import type { ChatItem } from "../packages/protocol/src/index.ts";
+import { defaultLayout, resolveLayout } from "../apps/web/src/pages/panel-layout.ts";
+import { zipFiles } from "../apps/web/src/zip.ts";
+import { EngineClient } from "../packages/client/src/index.ts";
+import { saveCheckpoint, snapshot } from "../packages/engine/src/chat/checkpoints.ts";
+import { streamFile } from "../packages/engine/src/core/files.ts";
+import { openBrowser } from "../packages/engine/src/core/web.ts";
+import { projectModule, startEngine, type RunningEngine } from "../packages/engine/src/index.ts";
+import { findWebKit, launchBrowser } from "../packages/engine/src/preview/browser.ts";
+
+let home: string;
+let engine: RunningEngine;
+const previousWebDir = process.env.OMG_WEB_DIR;
+
+beforeEach(async () => {
+  home = realpathSync(mkdtempSync(path.join(os.tmpdir(), "omg-web-")));
+  const app = path.join(home, "app");
+  mkdirSync(path.join(app, "assets"), { recursive: true });
+  writeFileSync(path.join(app, "index.html"), "<title>app</title>");
+  writeFileSync(path.join(app, "assets", "index-abc.js"), "console.log(1)");
+  process.env.OMG_WEB_DIR = app;
+  engine = await startEngine({ home, modules: [projectModule()] });
+});
+
+afterEach(async () => {
+  await engine.close();
+  rmSync(home, { recursive: true, force: true, maxRetries: 20 });
+  if (previousWebDir === undefined) delete process.env.OMG_WEB_DIR;
+  else process.env.OMG_WEB_DIR = previousWebDir;
+});
+
+const tokenClient = (cwd?: string) => new EngineClient({ url: engine.url, token: engine.token, ...(cwd ? { cwd } : {}) });
+
+/** Signs in like the page does and returns the cookie. */
+async function signIn(): Promise<string> {
+  const { data } = await tokenClient().run("web_open", { browser: false });
+  const code = new URL((data as { url: string }).url).hash.slice(1);
+  const response = await fetch(`${engine.url}/v1/login`, { method: "POST", headers: { "x-omg-web": "1" }, body: JSON.stringify({ code }) });
+  expect(response.status).toBe(200);
+  const cookie = response.headers.get("set-cookie")!;
+  expect(cookie).toMatch(/^omg_session=[\w-]+; HttpOnly; SameSite=Strict; Path=\/; Max-Age=2592000$/);
+  return cookie.split(";")[0]!;
+}
+
+describe("web UI", () => {
+  test("the app is served at / and its own routes, with hashed assets cached", async () => {
+    for (const route of ["/", "/p/anything", "/login"]) expect(await (await fetch(`${engine.url}${route}`)).text()).toBe("<title>app</title>");
+    const asset = await fetch(`${engine.url}/assets/index-abc.js`);
+    expect(asset.headers.get("cache-control")).toContain("immutable");
+    // Compressed for browsers that take it (fetch decodes it again): brotli first, else gzip.
+    for (const [accept, encoding] of [["gzip, deflate, br", "br"], ["gzip, deflate", "gzip"]]) {
+      const compressed = await fetch(`${engine.url}/assets/index-abc.js`, { headers: { "accept-encoding": accept! } });
+      expect(compressed.headers.get("content-encoding")).toBe(encoding);
+      expect(await compressed.text()).toBe("console.log(1)");
+    }
+    const plain = await fetch(`${engine.url}/assets/index-abc.js`, { headers: { "accept-encoding": "identity" } });
+    expect(plain.headers.get("content-encoding")).toBeNull();
+    expect((await fetch(`${engine.url}/v1/catalog`)).status).toBe(401);
+  });
+
+  test("an appearance picked in Settings is the first one drawn: no flash of the system's", async () => {
+    // The real index.html: its first script picks the appearance before anything paints.
+    writeFileSync(path.join(home, "app", "index.html"), readFileSync(path.join(import.meta.dirname, "../apps/web/index.html"), "utf8"));
+    const browser = await launchBrowser();
+    try {
+      const page = await browser.newPage({ colorScheme: "light" });
+      // Every value data-appearance takes, from before the page's own scripts. (Strings: these tests have no DOM types.)
+      await page.addInitScript({
+        content: `window.seen = []; new MutationObserver(() => window.seen.push(document.documentElement.dataset.appearance)).observe(document, { subtree: true, attributes: true, attributeFilter: ["data-appearance"] });`,
+      });
+      const seen = () => page.evaluate("window.seen") as Promise<string[]>;
+      await page.goto(`${engine.url}/login`);
+      expect(await seen()).toEqual(["light"]);
+      await page.evaluate(`localStorage.setItem("omg.appearance", "dark")`);
+      await page.reload();
+      expect(await seen()).toEqual(["dark"]);
+    } finally {
+      await browser.close();
+    }
+  });
+
+  test("a one-time code becomes a cookie that works once, and rejects cross-origin POST or non-loopback Host", async () => {
+    const { data } = await tokenClient().run("web_open", { browser: false });
+    const code = new URL((data as { url: string }).url).hash.slice(1);
+    const crossOrigin = await fetch(`${engine.url}/v1/login`, { method: "POST", headers: { "x-omg-web": "1", origin: "https://evil.example" }, body: JSON.stringify({ code }) });
+    expect(crossOrigin.status).toBe(401);
+    const missingHeader = await fetch(`${engine.url}/v1/login`, { method: "POST", headers: { origin: engine.url }, body: JSON.stringify({ code }) });
+    expect(missingHeader.status).toBe(401);
+    // Rejecting cross-origin or missing X-OMG-Web must not burn the valid code.
+    const first = await fetch(`${engine.url}/v1/login`, { method: "POST", headers: { "x-omg-web": "1", origin: engine.url }, body: JSON.stringify({ code }) });
+    expect(first.status).toBe(200);
+    const again = await fetch(`${engine.url}/v1/login`, { method: "POST", headers: { "x-omg-web": "1" }, body: JSON.stringify({ code }) });
+    expect(again.status).toBe(401);
+    expect(((await again.json()) as { error: { message: string } }).error.message).toContain("omg open");
+    // DNS rebinding against the loopback listener is refused.
+    const rebound = await new Promise<number>((resolve, reject) => {
+      const req = httpRequest(`${engine.url}/v1/health`, { agent: false, headers: { host: "evil.example:4399" } }, (res) => {
+        res.resume();
+        res.on("end", () => resolve(res.statusCode ?? 0));
+      });
+      req.on("error", reject);
+      req.end();
+    });
+    expect(rebound).toBe(404);
+  });
+
+  test("openBrowser rejects non-http(s) URLs and malformed input", () => {
+    for (const bad of ["file:///etc/passwd", "javascript:alert(1)", "smb://host/share", "ms-msdt:/id", "data:text/html,hi", "mailto:test@example.com", "not a url"]) {
+      expect(openBrowser(bad)).toBe(false);
+    }
+  });
+
+  test("a page left open finds the engine again after it restarts: same port, same cookie", async () => {
+    await engine.close();
+    engine = await startEngine({ home, port: "last", modules: [projectModule()] });
+    const cookie = await signIn();
+    const { url } = engine;
+    await engine.close();
+    engine = await startEngine({ home, port: "last", modules: [projectModule()] });
+    expect(engine.url).toBe(url);
+    // Node's fetch may first try its connection to the engine that stopped, as a browser does before it retries.
+    const read = () => fetch(`${engine.url}/v1/catalog`, { headers: { cookie } });
+    expect((await read().catch(read)).status).toBe(200);
+    // Taken by something else, another port for this run only: the next start has its own again.
+    await engine.close();
+    const squatter = createServer();
+    await new Promise<void>((listening) => squatter.listen(Number(new URL(url).port), "127.0.0.1", listening));
+    engine = await startEngine({ home, port: "last", modules: [projectModule()] });
+    expect(engine.url).not.toBe(url);
+    await engine.close();
+    await new Promise((closed) => squatter.close(closed));
+    engine = await startEngine({ home, port: "last", modules: [projectModule()] });
+    expect(engine.url).toBe(url);
+    // Only the cookie's hash is kept, readable by its owner only.
+    const kept = readFileSync(path.join(home, "web.json"), "utf8");
+    expect(kept).not.toContain(cookie.split("=")[1]);
+    // Windows files have no Unix modes; only this user can read their profile anyway.
+    if (process.platform !== "win32") expect(statSync(path.join(home, "web.json")).mode & 0o777).toBe(0o600);
+  });
+
+  test("the first start takes the port it is given, or any free one when that's taken; that one is kept", async () => {
+    await engine.close();
+    const squatter = createServer();
+    await new Promise<void>((listening) => squatter.listen(0, "127.0.0.1", listening));
+    const taken = (squatter.address() as { port: number }).port;
+    await new Promise((closed) => squatter.close(closed));
+    engine = await startEngine({ home, port: "last", firstPort: taken, modules: [projectModule()] });
+    expect(new URL(engine.url).port).toBe(String(taken));
+    await engine.close();
+    rmSync(path.join(home, "web.json"));
+    await new Promise<void>((listening) => squatter.listen(taken, "127.0.0.1", listening));
+    engine = await startEngine({ home, port: "last", firstPort: taken, modules: [projectModule()] });
+    const other = engine.url;
+    expect(new URL(other).port).not.toBe(String(taken));
+    await engine.close();
+    await new Promise((closed) => squatter.close(closed));
+    engine = await startEngine({ home, port: "last", firstPort: taken, modules: [projectModule()] });
+    expect(engine.url).toBe(other);
+  });
+
+  test("a remembered HTTP-blocked port is replaced on restart", async () => {
+    await engine.close();
+    await expect(startEngine({ home, port: 6667 })).rejects.toThrow("Browsers won't open port 6667");
+    writeFileSync(path.join(home, "web.json"), JSON.stringify({ version: 1, port: 6667, sessions: [] }));
+    engine = await startEngine({ home, port: "last", modules: [projectModule()] });
+    expect(new URL(engine.url).port).not.toBe("6667");
+    expect((await fetch(`${engine.url}/v1/health`)).status).toBe(200);
+  });
+
+  test("the pages' choices are kept in the home: read, changed with the web header, null removes one", async () => {
+    const cookie = await signIn();
+    const choices = (init: RequestInit = {}) => fetch(`${engine.url}/v1/ui`, { ...init, headers: { cookie, ...init.headers } });
+    // With the latest event's id: a page takes only the ui.changed events after it.
+    expect(await (await choices()).json()).toEqual({ ok: true, values: {}, event: expect.any(Number) });
+    const put = (values: unknown, headers: Record<string, string> = { "x-omg-web": "1" }) => choices({ method: "PUT", headers, body: JSON.stringify({ values }) });
+    expect((await put({ "omg.language": "zh-CN" }, {})).status).toBe(401);
+    expect(await (await put({ "omg.language": "zh-CN", "ohmygame:layout:/games/duel": '{"version":1}' })).json()).toEqual({ ok: true, changed: { "omg.language": "zh-CN", "ohmygame:layout:/games/duel": '{"version":1}' } });
+    expect(await (await put({ "omg.language": null, "ohmygame:layout:/games/duel": '{"version":1}' })).json()).toEqual({ ok: true, changed: { "omg.language": null } });
+    expect((await put({ "": "x" })).status).toBe(400);
+    expect(JSON.parse(readFileSync(path.join(home, "ui.json"), "utf8"))).toEqual({ version: 1, values: { "ohmygame:layout:/games/duel": '{"version":1}' } });
+    expect(await (await choices()).json()).toMatchObject({ ok: true, values: { "ohmygame:layout:/games/duel": '{"version":1}' } });
+  });
+
+  test("the cookie reads freely, changes only with the web header, and never from another origin", async () => {
+    const cookie = await signIn();
+    expect((await fetch(`${engine.url}/v1/catalog`, { headers: { cookie } })).status).toBe(200);
+    const call = (headers: Record<string, string>) => fetch(`${engine.url}/v1/call/project_list`, { method: "POST", headers: { cookie, ...headers }, body: "{}" });
+    expect((await call({})).status).toBe(401);
+    expect((await call({ "x-omg-web": "1" })).status).toBe(200);
+    // A game preview on another local port is the same site, but not the same origin.
+    expect((await call({ "x-omg-web": "1", origin: "http://127.0.0.1:1234" })).status).toBe(401);
+    expect((await fetch(`${engine.url}/v1/catalog`, { headers: { cookie: "omg_session=forged" } })).status).toBe(401);
+  });
+
+  test("a folder the page packs uploads with the web header and starts a project as it was", async () => {
+    const cookie = await signIn();
+    const picked = [
+      { path: "index.html", file: new File(["<title>Drop</title>"], "index.html") },
+      { path: "art/ship 1.png", file: new File([new Uint8Array([137, 80, 78, 71, 0, 255])], "ship 1.png") },
+      { path: "说明.txt", file: new File(["你好"], "说明.txt") },
+    ];
+    const zip = await zipFiles(picked);
+    const upload = (headers: Record<string, string>) => fetch(`${engine.url}/v1/uploads`, { method: "PUT", headers: { cookie, ...headers }, body: zip });
+    expect((await upload({})).status).toBe(401);
+    const sent = await upload({ "x-omg-web": "1" });
+    const { path: file } = (await sent.json()) as { path: string };
+    await tokenClient(home).run("project_new", { folder: "dropped", from: file });
+    expect([readFileSync(path.join(home, "dropped/index.html"), "utf8"), [...readFileSync(path.join(home, "dropped/art/ship 1.png"))], readFileSync(path.join(home, "dropped/说明.txt"), "utf8"), existsSync(file)]).toEqual(["<title>Drop</title>", [137, 80, 78, 71, 0, 255], "你好", false]);
+  });
+
+  test("the page finds a project's files in the paths the engine gives, Windows' too", () => {
+    expect(within("/games/ship", "/games/ship/assets/a.png")).toBe("assets/a.png");
+    expect(within("/games/ship", "/games/ship-2/a.png")).toBeUndefined();
+    expect(within("/games/ship", "/games/ship\\a.png")).toBeUndefined();
+    expect(within("D:\\games\\ship", "D:\\games\\ship\\.ohmygame\\playtest\\1\\1.png")).toBe(".ohmygame/playtest/1/1.png");
+    expect(within("D:\\games\\ship", "D:\\games\\ship/assets/a.png")).toBe("assets/a.png");
+    expect(within("D:\\games\\ship", "d:/Games/Ship/assets\\a.png")).toBe("assets/a.png");
+    expect(within("\\\\server\\games\\ship", "\\\\SERVER\\Games\\Ship/assets/a.png")).toBe("assets/a.png");
+    expect(within("D:\\games\\ship", "D:\\games\\ship2\\a.png")).toBeUndefined();
+    expect(pathName("D:\\games\\名字 QA\\ship")).toBe("ship");
+    expect(pathName("C:\\Users\\Pat\\Game\\")).toBe("Game");
+    expect(pathParent("D:\\games\\名字 QA\\ship")).toBe("D:\\games\\名字 QA");
+    expect(pathParent("C:\\my-game")).toBe("C:\\");
+    expect(pathName("\\\\server\\games\\ship")).toBe("ship");
+    expect(pathParent("D:\\games\\名字 QA/ship")).toBe("D:\\games\\名字 QA");
+    expect(pathName("/games/name\\with-backslash")).toBe("name\\with-backslash");
+    expect(joinPath("C:\\Users\\Pat\\Games", "my-game")).toBe("C:\\Users\\Pat\\Games\\my-game");
+    expect(joinPath("~/Games", "my-game")).toBe("~/Games/my-game");
+    expect(samePath("C:\\Users\\Pat\\Game", "c:/users/pat/game/")).toBe(true);
+    expect(samePath("/games/ship", "/games/Ship")).toBe(false);
+  });
+
+  test("GET /v1/files serves known projects' files only", async () => {
+    const game = path.join(home, "game");
+    mkdirSync(path.join(game, "assets"), { recursive: true });
+    writeFileSync(path.join(game, "assets", "ship 1.png"), "png");
+    writeFileSync(path.join(home, "secret.txt"), "secret");
+    const files = (root: string, file: string) => fetch(`${engine.url}/v1/files?${new URLSearchParams({ root, path: file })}`, { headers: { authorization: `Bearer ${engine.token}` } });
+    expect((await files(game, "assets/ship 1.png")).status).toBe(404);
+    await tokenClient(game).run("project_init", {});
+    const image = await files(game, "assets/ship 1.png");
+    expect([image.status, image.headers.get("content-type"), await image.text()]).toEqual([200, "image/png", "png"]);
+    expect((await files(game, "../secret.txt")).status).toBe(404);
+    expect((await files(home, "secret.txt")).status).toBe(404);
+  });
+
+  test("GET /v1/files serves checkpoint media with Range support and blocks unsafe types or plugins", async () => {
+    const game = path.join(home, "media-game");
+    mkdirSync(path.join(game, "assets"), { recursive: true });
+    writeFileSync(path.join(game, "assets", "hero.png"), "PNG-OLD");
+    await tokenClient(game).run("project_init", {});
+
+    const before = await snapshot(game);
+    writeFileSync(path.join(game, "assets", "hero.png"), "PNG-NEW-DATA");
+    writeFileSync(path.join(game, "assets", "bgm.mp3"), "ID3-AUDIO-BYTES");
+    writeFileSync(path.join(game, "index.html"), "<script>alert(1)</script>");
+    const after = await snapshot(game);
+    const checkpoint = await saveCheckpoint(game, before, after);
+
+    // Working-tree deletion or mutation must not break historical checkpoint previews.
+    rmSync(path.join(game, "assets", "bgm.mp3"));
+    writeFileSync(path.join(game, "assets", "hero.png"), "PNG-LATER");
+
+    const fetchCp = (params: Record<string, string>, headers: Record<string, string> = {}) =>
+      fetch(`${engine.url}/v1/files?${new URLSearchParams({ root: game, checkpoint, ...params })}`, {
+        headers: { authorization: `Bearer ${engine.token}`, ...headers },
+      });
+
+    const audio = await fetchCp({ path: "assets/bgm.mp3", side: "after" });
+    expect([
+      audio.status,
+      audio.headers.get("content-type"),
+      audio.headers.get("accept-ranges"),
+      audio.headers.get("x-content-type-options"),
+      audio.headers.get("cache-control"),
+      await audio.text(),
+    ]).toEqual([200, "audio/mpeg", "bytes", "nosniff", "private, immutable", "ID3-AUDIO-BYTES"]);
+
+    const range = await fetchCp({ path: "assets/bgm.mp3", side: "after" }, { range: "bytes=0-3" });
+    expect([range.status, range.headers.get("content-range"), await range.text()]).toEqual([206, "bytes 0-3/15", "ID3-"]);
+    expect((await fetchCp({ path: "assets/bgm.mp3", side: "after" }, { range: "bytes=99-100" })).status).toBe(416);
+
+    const imgBefore = await fetchCp({ path: "assets/hero.png", side: "before" });
+    const imgAfter = await fetchCp({ path: "assets/hero.png", side: "after" });
+    expect([imgBefore.status, imgBefore.headers.get("content-type"), await imgBefore.text()]).toEqual([200, "image/png", "PNG-OLD"]);
+    expect([imgAfter.status, imgAfter.headers.get("content-type"), await imgAfter.text()]).toEqual([200, "image/png", "PNG-NEW-DATA"]);
+
+    // Unsafe extensions, plugin context, missing sides, and invalid ids/sides are rejected.
+    expect((await fetchCp({ path: "index.html", side: "after" })).status).toBe(404);
+    expect((await fetchCp({ path: "assets/bgm.mp3", side: "after", for: "plugin" })).status).toBe(404);
+    expect((await fetchCp({ path: "assets/bgm.mp3", side: "before" })).status).toBe(404);
+    expect((await fetchCp({ path: "assets/bgm.mp3", side: "now" })).status).toBe(404);
+    expect((await fetchCp({ checkpoint: "../bad", path: "assets/bgm.mp3", side: "after" })).status).toBe(404);
+  });
+
+  test("a file removed before its stream opens fails the response without an uncaught stream error", async () => {
+    await engine.close();
+    engine = await startEngine({
+      home,
+      modules: [
+        ({ route }) => {
+          route("cleared-media", (_url, response, request) => streamFile(path.join(home, "cleared.mp3"), 16, "audio/mpeg", response, request));
+          return { async stop() {} };
+        },
+      ],
+    });
+    const authorization = `Bearer ${engine.token}`;
+    for (const range of [undefined, "bytes=0-3"]) {
+      const headers = { authorization, ...(range ? { range } : {}) };
+      await expect(fetch(`${engine.url}/v1/cleared-media`, { headers }).then((response) => response.arrayBuffer())).rejects.toThrow();
+    }
+    expect((await fetch(`${engine.url}/v1/catalog`, { headers: { authorization } })).status).toBe(200);
+  });
+
+  test("chat steps: paths keep filenames sharp and shorten deep or external folders; chats from beta.5 get their tools' icons", () => {
+    expect(["bash", "Bash", "bash: echo hello", "powershell: dir", "shell", "Ran npm test"].map(icon)).toEqual(Array(6).fill(Terminal));
+    expect(["read", "Read", "read: game.js", "opencode_native_tools__read", "ls"].map(icon)).toEqual(Array(5).fill(FileText));
+    expect(["edit", "Write", "edit: game.js", "apply_patch", "MultiEdit"].map(icon)).toEqual(Array(5).fill(Pencil));
+    expect(["grep", "Glob", "WebSearch"].map(icon)).toEqual(Array(3).fill(Search));
+    expect(["ohmygame/gen_image", "Generated an image"].map(icon)).toEqual(Array(2).fill(WandSparkles));
+    expect(["someone/odd_tool", "todo"].map(icon)).toEqual([Bolt, Bolt]);
+    expect(formatTargetPath("src/data.js")).toEqual({ name: "data.js", dir: "src" });
+    expect(formatTargetPath("../../.gemini/antigravity-cli/brain/SKILL.md")).toEqual({ name: "SKILL.md", dir: "…/brain" });
+    expect(formatTargetPath("packages/engine/src/chat/acp.ts")).toEqual({ name: "acp.ts", dir: "…/src/chat" });
+    expect(formatTargetPath("C:\\Users\\pat\\project\\src\\game.js")).toEqual({ name: "game.js", dir: "…/src" });
+    expect(formatTargetPath("a/one.js, b/two.js")).toEqual({ name: "one.js, two.js" });
+    expect(formatTargetPath("AGENTS.md")).toEqual({ name: "AGENTS.md" });
+  });
+
+  test("markdown projectFile resolves baseDir relative links, preserves .ohmygame paths, and blocks escapes", () => {
+    const known = new Set(["assets/hero.png", "docs/design.md", "docs/notes.md", "README.md"]);
+    expect(projectFile("../assets/hero.png", "/game", "docs/")).toBe("assets/hero.png");
+    expect(projectFile("./notes.md", "/game", "docs/")).toBe("docs/notes.md");
+    expect(projectFile("notes.md", "/game", "docs/", known)).toBe("docs/notes.md");
+    expect(projectFile("assets/hero.png", "/game", "docs/", known)).toBe("assets/hero.png");
+    expect(projectFile(".ohmygame/media/gen/boss.png", "/game", "docs/")).toBe(".ohmygame/media/gen/boss.png");
+    expect(projectFile("../.ohmygame/media/gen/boss.png", "/game", "docs/")).toBe(".ohmygame/media/gen/boss.png");
+    expect(projectFile("../../secret.txt", "/game", "docs/")).toBeUndefined();
+    expect(projectFile("/game/src/main.js", "/game", "docs/")).toBe("src/main.js");
+    expect(projectFile("file:///C:/Users/Pat/game/assets/hero.png", "C:\\Users\\Pat\\game", "docs/")).toBe("assets/hero.png");
+    expect(projectFile("https://example.com/a.png", "/game", "docs/")).toBeUndefined();
+  });
+
+  test("previewErrorFile maps bridge locations back to project files", () => {
+    const files = [{ path: "game.js" }, { path: "src/Main.js" }];
+    expect(previewErrorFile("/game.js:42", files)).toBe("game.js");
+    expect(previewErrorFile("/src/main.js:12:5", files)).toBe("src/Main.js");
+    expect(previewErrorFile("/src/Main.js?t=1:12", files)).toBe("src/Main.js");
+    expect(previewErrorFile("/dist/bundle.js:1", files)).toBeUndefined();
+    expect(previewErrorFile("https://cdn.example/lib.js:1", files)).toBeUndefined();
+
+    // Imported ZIP/folder slugs never collapse to "-", ".", or "..".
+    expect(slugOf("我的游戏.zip")).toBe("my-game");
+    expect(slugOf("我的游戏")).toBe("my-game");
+    expect(slugOf("..zip")).toBe("my-game");
+    expect(slugOf("...zip")).toBe("my-game");
+    expect(slugOf(".")).toBe("my-game");
+    expect(slugOf("..")).toBe("my-game");
+    expect(slugOf("---.zip")).toBe("my-game");
+    expect(slugOf("Space Invaders!.zip")).toBe("Space-Invaders");
+  });
+
+  test("IME composition keys are detected, including WebKit's keyCode 229 Enter after compositionend", () => {
+    expect(isComposing({ key: "Enter", keyCode: 13, nativeEvent: { isComposing: false, keyCode: 13 } })).toBe(false);
+    // Standard browsers: isComposing is true during IME confirmation.
+    expect(isComposing({ key: "Enter", keyCode: 229, nativeEvent: { isComposing: true, keyCode: 229 } })).toBe(true);
+    // macOS WebKit (Safari / WKWebView): compositionend fires before keydown, leaving isComposing false while keyCode is 229.
+    expect(isComposing({ key: "Enter", keyCode: 229, nativeEvent: { isComposing: false, keyCode: 229 } })).toBe(true);
+    expect(isComposing({ key: "Enter", nativeEvent: { isComposing: false, keyCode: 229 } })).toBe(true);
+    expect(isComposing({ key: "Process", isComposing: false })).toBe(true);
+    expect(isComposing({ key: "Escape", keyCode: 229, isComposing: false })).toBe(true);
+    expect(isComposing({ key: "Escape", keyCode: 27, isComposing: false })).toBe(false);
+  });
+
+  test("Markdown blocks keep ordered list numbering across nested sub-lists, blank lines, and interruptions", () => {
+    // Ordered list with indented sub-bullets and blank lines stays one continuous <ol> with nested <ul> children.
+    expect(
+      blocks([
+        "1. First item",
+        "   - Sub note A",
+        "   - Sub note B",
+        "",
+        "2. Second item",
+        "   - Sub note C",
+        "3. Third item",
+      ].join("\n")),
+    ).toEqual([
+      {
+        kind: "ol",
+        items: [
+          { lines: ["First item"], children: [{ kind: "ul", items: [{ lines: ["Sub note A"], children: [] }, { lines: ["Sub note B"], children: [] }] }] },
+          { lines: ["Second item"], children: [{ kind: "ul", items: [{ lines: ["Sub note C"], children: [] }] }] },
+          { lines: ["Third item"], children: [] },
+        ],
+      },
+    ]);
+
+    // Unindented bullets or code blocks between numbered items preserve the resumed `start` number instead of resetting to 1.
+    expect(
+      blocks([
+        "1. First",
+        "- Flat note",
+        "2. Second",
+        "",
+        "```js",
+        "ok();",
+        "```",
+        "",
+        "3. Third",
+      ].join("\n")),
+    ).toEqual([
+      { kind: "ol", items: [{ lines: ["First"], children: [] }] },
+      { kind: "ul", items: [{ lines: ["Flat note"], children: [] }] },
+      { kind: "ol", start: 2, items: [{ lines: ["Second"], children: [] }] },
+      { kind: "code", lang: "js", lines: ["ok();"] },
+      { kind: "ol", start: 3, items: [{ lines: ["Third"], children: [] }] },
+    ]);
+
+    // Aggregator models (OhMyGame, OpenRouter) resolve to their maker's icon key and fall back to the aggregator.
+    expect(modelIconProvider("ohmygame", "ohmygame/anthropic/claude-sonnet-4-5")).toBe("anthropic");
+    expect(modelIconProvider("ohmygame", "ohmygame/claude-opus-4-6")).toBe("anthropic");
+    expect(modelIconProvider("ohmygame", "ohmygame/gpt-5.4")).toBe("openai");
+    expect(modelIconProvider("ohmygame", "ohmygame/o4-mini")).toBe("openai");
+    expect(modelIconProvider("ohmygame", "ohmygame/gpt-image-1")).toBe("openai");
+    expect(modelIconProvider("ohmygame", "ohmygame/gemini-2.5-pro")).toBe("google");
+    expect(modelIconProvider("ohmygame", "ohmygame/deepseek-r1")).toBe("deepseek");
+    expect(modelIconProvider("ohmygame", "ohmygame/moonshotai/kimi-k2")).toBe("moonshot");
+    expect(modelIconProvider("ohmygame", "ohmygame/Gen-2.5-Medium")).toBe("hyper3d");
+    expect(modelIconProvider("ohmygame", "ohmygame/custom-model")).toBe("ohmygame");
+    expect(modelIconProvider("openrouter", "openrouter/x-ai/grok-4")).toBe("xai");
+    expect(modelIconProvider("openrouter", "openrouter/z-ai/glm-4.6")).toBe("zai");
+    expect(modelIconProvider("openrouter", "openrouter/unknown/foo")).toBe("openrouter");
+    // Direct providers and agents keep their own mark.
+    expect(modelIconProvider("claude", "ohmygame/claude-sonnet-4-5")).toBe("claude");
+    expect(modelIconProvider("anthropic", "claude-sonnet-4-5")).toBe("anthropic");
+    // A region Pi has as a provider of its own wears its maker's mark.
+    expect(modelIconProvider("minimax-cn")).toBe("minimax");
+    expect(modelIconProvider("zai-coding-cn", "zai-coding-cn/glm-5.3")).toBe("zhipu");
+    expect(modelIconProvider("ohmygame")).toBe("ohmygame");
+
+    // Default panels per project front, and clean starts for newly created projects.
+    expect(defaultLayout("game").center).toMatchObject({ panels: ["game", "canvas"], active: "game" });
+    expect(defaultLayout("canvas").center).toMatchObject({ panels: ["canvas", "assets"], active: "canvas" });
+    expect(defaultLayout("plugin", ["page:main"]).center).toMatchObject({ panels: ["page:main", "plugin"], active: "page:main" });
+
+    // A customized previous project's layout never bleeds into a newly created project (`made = true`).
+    const customGame = {
+      ...defaultLayout("game"),
+      center: { panels: ["files" as const, "game" as const], active: "files" as const, size: 0 },
+      right: { panels: ["browser" as const], active: "browser" as const, size: 320 },
+    };
+    expect(resolveLayout(customGame, customGame, defaultLayout("game"), true)).toEqual(defaultLayout("game"));
+    expect(resolveLayout(undefined, customGame, defaultLayout("canvas"), true)).toEqual(defaultLayout("canvas"));
+
+    // An imported game project (`made = false`) inherits a compatible game layout, but ignores an assets layout missing `game`.
+    const inherited = resolveLayout(undefined, customGame, defaultLayout("game"), false);
+    expect(inherited.center).toMatchObject({ panels: ["files", "game"], active: "game" });
+    expect(inherited.right.panels).toEqual(["browser"]);
+    expect(resolveLayout(undefined, defaultLayout("canvas"), defaultLayout("game"), false)).toEqual(defaultLayout("game"));
+  });
+
+  test("desktop WebKit movement shim restores coalesced movementX/Y without double-counting coalesced children", async () => {
+    if (!findWebKit()) return;
+    writeFileSync(
+      path.join(home, "app", "index.html"),
+      `<!doctype html><style>html,body{margin:0;height:100vh}</style><script>
+        window.totals = { pointerX: 0, pointerY: 0, mouseX: 0, mouseY: 0, coalescedX: 0, coalescedY: 0, maxCoalesced: 0 };
+        addEventListener("pointermove", (e) => {
+          window.totals.pointerX += e.movementX;
+          window.totals.pointerY += e.movementY;
+          const list = e.getCoalescedEvents ? e.getCoalescedEvents() : [];
+          window.totals.maxCoalesced = Math.max(window.totals.maxCoalesced, list.length);
+          for (const child of list) {
+            window.totals.coalescedX += child.movementX;
+            window.totals.coalescedY += child.movementY;
+          }
+        });
+        addEventListener("mousemove", (e) => {
+          window.totals.mouseX += e.movementX;
+          window.totals.mouseY += e.movementY;
+        });
+      </script>`,
+    );
+    const browser = await launchBrowser("webkit");
+    try {
+      const page = await browser.newPage();
+      await page.addInitScript({ content: readFileSync(path.join(import.meta.dirname, "../apps/desktop/src/webkit-movement.js"), "utf8") });
+      await page.goto(`${engine.url}/`);
+      await page.mouse.move(100, 100);
+      // Stall the main thread briefly while firing 10 moves so WebKit coalesces them into one frame.
+      const stall = page.evaluate(`(() => { const t = performance.now(); while (performance.now() - t < 50) {} })()`);
+      const moves = Array.from({ length: 10 }, (_, index) => page.mouse.move(100 + (index + 1) * 10, 100 + (index + 1) * 5));
+      await Promise.all([stall, ...moves]);
+      await page.waitForTimeout(100);
+      const totals = (await page.evaluate("window.totals")) as Record<string, number>;
+      expect(totals.maxCoalesced).toBeGreaterThan(1);
+      expect(totals.mouseX).toBe(100);
+      expect(totals.mouseY).toBe(50);
+      expect(totals.pointerX).toBe(100);
+      expect(totals.pointerY).toBe(50);
+      expect(totals.coalescedX).toBe(100);
+      expect(totals.coalescedY).toBe(50);
+    } finally {
+      await browser.close();
+    }
+  });
+});
+
+test("generation steps fold only waits for known jobs and keep the error and command available", () => {
+  const id = "cd333faf-dd41-44bd-9b81-b1c6210c1ba8";
+  const other = "84002ccf-352c-46c6-8e77-5501ce01cae5";
+  type Tool = Extract<ChatItem, { kind: "tool" }>;
+  const tool: Tool = {
+    kind: "tool", at: "", id: "1", status: "failed", title: "Run", detail: "openai_error",
+    step: { action: "command", target: "omg gen image ship --wait 0" },
+    generation: { jobId: id, entry: "gen_image" },
+  };
+  const wait = (target: string): Tool => ({ kind: "tool", at: "", id: "2", title: "Wait", status: "done", step: shellStep(target) });
+  const command = `omg job wait ${id} 2>&1 | tail -3`;
+  expect(foldGenerationWaits([tool, wait(command)])).toEqual([{ ...tool, detail: `openai_error\n$ ${command}` }]);
+  const second: Tool = { ...tool, id: "3", generation: { jobId: other, entry: "gen_image" } };
+  const batch: Tool = { ...wait(""), detail: "mixed batch output", step: mcpStep("ohmygame", "job_wait", { job_ids: [id, other] }) };
+  const foldedBatch = foldGenerationWaits([tool, second, batch]);
+  expect(foldedBatch.map((item) => item.id)).toEqual(["1", "3"]);
+  expect(foldedBatch[0]!.detail).toBe(`openai_error\njob_wait ${id} ${other}`);
+  expect(shellStep(`omg job wait ${id} | tail -n 3`).waitForJobs).toEqual([id]);
+  for (const target of [`${command}; ls`, `omg job wait ${id} ${other}`, "omg job wait unknown"]) {
+    const tools = [tool, wait(target)];
+    expect(foldGenerationWaits(tools)).toEqual(tools);
+  }
+});

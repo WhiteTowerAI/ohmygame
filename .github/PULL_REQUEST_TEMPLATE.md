@@ -9,7 +9,6 @@ use Closes #123 only for a full fix. -->
 
 ## How it was checked
 
-<!-- Follow CONTRIBUTING.md's checks for your change type. List commands and
-results, manual steps, and screenshots or recordings for UI changes. Record
-expected private cloud contract-test skips, checks still needed, and known
-limitations when applicable. -->
+<!-- Run `bun run check` (and `bun run check` in sdk/ when it changed). List
+commands and results, manual steps, and screenshots in dark and light for UI
+changes. Record checks still needed and known limitations. -->
