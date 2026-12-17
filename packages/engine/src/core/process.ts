@@ -335,8 +335,9 @@ export function tarPath(cwd: string, file: string): string {
   return path.relative(cwd, file) || ".";
 }
 
-/** Why a TAR run failed, in words for an error message: it didn't start, tar's own message, or how it ended. */
-export function tarFailure(result: { error?: Error; status: number | null; signal?: NodeJS.Signals | null; stderr?: string }): string {
+/** Why a TAR run failed, in words for an error message: its output exceeded the limit, it didn't start, tar's own message, or how it ended. */
+export function tarFailure(result: { error?: NodeJS.ErrnoException; status: number | null; signal?: NodeJS.Signals | null; stderr?: string }): string {
+  if (result.error?.code === "ENOBUFS") return `${path.basename(TAR)} exceeded the output capture limit`;
   if (result.error) return `${path.basename(TAR)} couldn't start (${result.error.message})`;
   const said = result.stderr?.trim();
   if (said) return said;
