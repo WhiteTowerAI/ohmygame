@@ -630,24 +630,47 @@ fn publish_badge(app: &AppHandle, count: u32) {
     }
 }
 
-#[cfg(windows)]
-fn windows_badge_dot() -> Image<'static> {
-    // 16x16 anti-aliased OhMyGame blue dot (#2563eb) with a subtle white rim for Windows taskbar overlay.
-    const SIZE: usize = 16;
+#[cfg(any(windows, test))]
+fn render_windows_badge_dot() -> (Vec<u8>, u32) {
+    // 32x32 SDF-antialiased OhMyGame blue dot (#2563eb) with a crisp white rim, sized smaller and
+    // tucked slightly toward the lower-right corner so Windows taskbar overlays don't obscure the icon.
+    const SIZE: usize = 32;
+    const CENTER: f32 = 18.5;
+    const INNER_R: f32 = 7.0;
+    const OUTER_R: f32 = 9.5;
+    const AA: f32 = 0.75;
+
+    let smoothstep = |edge: f32, dist: f32| -> f32 {
+        let t = ((edge + AA - dist) / (2.0 * AA)).clamp(0.0, 1.0);
+        t * t * (3.0 - 2.0 * t)
+    };
+
     let mut rgba = vec![0u8; SIZE * SIZE * 4];
-    let center = 7.5_f32;
     for y in 0..SIZE {
         for x in 0..SIZE {
-            let dist = ((x as f32 - center).powi(2) + (y as f32 - center).powi(2)).sqrt();
-            let offset = (y * SIZE + x) * 4;
-            if dist <= 5.5 {
-                rgba[offset..offset + 4].copy_from_slice(&[0x25, 0x63, 0xeb, 0xff]);
-            } else if dist <= 7.0 {
-                rgba[offset..offset + 4].copy_from_slice(&[0xff, 0xff, 0xff, 0xff]);
+            let dist = ((x as f32 - CENTER).powi(2) + (y as f32 - CENTER).powi(2)).sqrt();
+            let alpha = smoothstep(OUTER_R, dist);
+            if alpha <= 0.0 {
+                continue;
             }
+            let fill = smoothstep(INNER_R, dist);
+            let blend = |rim: f32, dot: f32| -> u8 { (rim + (dot - rim) * fill).round() as u8 };
+            let offset = (y * SIZE + x) * 4;
+            rgba[offset..offset + 4].copy_from_slice(&[
+                blend(255.0, 0x25 as f32),
+                blend(255.0, 0x63 as f32),
+                blend(255.0, 0xeb as f32),
+                (alpha * 255.0).round() as u8,
+            ]);
         }
     }
-    Image::new_owned(rgba, SIZE as u32, SIZE as u32)
+    (rgba, SIZE as u32)
+}
+
+#[cfg(windows)]
+fn windows_badge_dot() -> Image<'static> {
+    let (rgba, size) = render_windows_badge_dot();
+    Image::new_owned(rgba, size, size)
 }
 
 fn update_webview_badge(app: &AppHandle, label: &str, count: Option<u32>) {
@@ -1821,6 +1844,25 @@ mod tests {
 
         assert_eq!(game_window_label(&Url::parse("https://meteor-run.ohmygame.zone/").unwrap()), "play-meteor-run");
         assert_eq!(game_window_label(&Url::parse("http://localhost:54321/").unwrap()), "play-local-54321");
+    }
+
+    #[test]
+    fn windows_badge_dot_is_compact_antialiased_and_clear_at_edges() {
+        let (rgba, size) = render_windows_badge_dot();
+        assert_eq!(size, 32);
+        assert_eq!(rgba.len(), 32 * 32 * 4);
+        let pixel = |x: usize, y: usize| -> [u8; 4] {
+            let i = (y * 32 + x) * 4;
+            [rgba[i], rgba[i + 1], rgba[i + 2], rgba[i + 3]]
+        };
+        // Center of the dot is opaque OhMyGame blue; rim is opaque white; corners stay transparent.
+        assert_eq!(pixel(18, 18), [0x25, 0x63, 0xeb, 0xff]);
+        assert_eq!(pixel(18, 10), [0xff, 0xff, 0xff, 0xff]);
+        for (x, y) in [(0, 0), (31, 0), (0, 31), (31, 31), (4, 4)] {
+            assert_eq!(pixel(x, y)[3], 0, "expected transparent pixel at ({x}, {y})");
+        }
+        // Anti-aliased outer edge has partial-alpha pixels rather than hard binary staircases.
+        assert!(rgba.chunks_exact(4).any(|px| px[3] > 0 && px[3] < 255));
     }
 
     #[cfg(not(windows))]
