@@ -887,10 +887,10 @@ describe("with the engine", () => {
     expect(omg("plugin", "remove", "opencode", "--yes").code).not.toBe(0);
     // The name wins over a folder of that name where the command runs.
     mkdirSync(path.join(home, "openrouter"));
-    expect(omg("plugin", "add", "openrouter")).toMatchObject({ code: 7, stdout: expect.stringContaining("Install openrouter 0.1.1, which comes with OhMyGame: ") });
-    expect(omg("plugin", "add", "openrouter", "--yes")).toMatchObject({ code: 0, stdout: expect.stringContaining("Installed openrouter 0.1.1") });
+    expect(omg("plugin", "add", "openrouter")).toMatchObject({ code: 7, stdout: expect.stringContaining("Install openrouter 0.1.2, which comes with OhMyGame: ") });
+    expect(omg("plugin", "add", "openrouter", "--yes")).toMatchObject({ code: 0, stdout: expect.stringContaining("Installed openrouter 0.1.2") });
     // Up to date: it says so without asking for --yes.
-    expect(omg("plugin", "update")).toMatchObject({ code: 0, stdout: "openrouter 0.1.1 is the newest that comes with this OhMyGame." });
+    expect(omg("plugin", "update")).toMatchObject({ code: 0, stdout: "openrouter 0.1.2 is the newest that comes with this OhMyGame." });
     const after = (JSON.parse(omg("plugin", "list", "--all", "--json").stdout) as { result: { data: { plugins: Row[] } } }).result.data.plugins;
     // Installed, what it makes comes from the entries it loaded.
     expect(after.filter((plugin) => plugin.name === "openrouter")).toEqual([expect.objectContaining({ displayName: "OpenRouter", source: "openrouter", categories: ["gateway"], provides: ["image", "video"] })]);
@@ -1075,7 +1075,7 @@ describe("with the engine", () => {
     const inGame = (...args: string[]) => run({ home: makerHome, cwd: game, env }, args);
     const tokenless = (result: { stdout: string; stderr: string }) => expect(`${result.stdout}${result.stderr}`).not.toContain("SECRET-TOKEN");
     try {
-      expect(maker("plugin", "add", path.join(root, "plugins/taptap-maker"), "--yes").stdout).toContain("Installed taptap-maker 0.1.4: 13 entries");
+      expect(maker("plugin", "add", path.join(root, "plugins/taptap-maker"), "--yes").stdout).toContain("Installed taptap-maker 0.1.5: 13 entries");
       const { templates } = JSON.parse(maker("templates", "--json").stdout).result.data;
       expect(templates).toContainEqual(expect.objectContaining({ name: "taptap-maker/game", plugin: "taptap-maker", title: { en: "TapTap Maker Game", "zh-CN": "TapTap Maker 游戏" } }));
       // Leave Maker's game files and AGENTS.md to its own checkout.
@@ -1166,6 +1166,9 @@ describe("with the engine", () => {
       expect(conflictSync.stdout).toContain("scripts/main.lua");
       tokenless(conflictSync);
       rmSync(path.join(state, "sync-conflict"));
+      writeFileSync(path.join(state, "sync-bad"), "");
+      expect(inGame("taptap-maker", "sync")).toMatchObject({ code: 1, stderr: expect.stringContaining("unexpected response") });
+      rmSync(path.join(state, "sync-bad"));
 
       // What Maker prints when it fails isn't shown: it can hold a token.
       writeFileSync(path.join(state, "broken"), "");

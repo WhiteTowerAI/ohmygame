@@ -68,6 +68,10 @@ else if (args[0] === "apps") {
       print({ outcome: "conflict", conflictFiles: ["scripts/main.lua"] });
       process.exit(1);
     }
+    if (has("sync-bad")) {
+      print({ status: "error", message: "sync failed" });
+      process.exit(1);
+    }
     const had = has("needs-pull");
     rmSync(path.join(state, "needs-pull"), { force: true });
     print({ outcome: had ? "updated" : "up_to_date", ...(had ? { pulled: 1 } : {}) });

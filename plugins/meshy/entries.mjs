@@ -135,7 +135,7 @@ export default [
       const file = await host.fetch(glb, { signal: host.signal });
       if (!file.ok) throw new Error(`Could not download Meshy's model (HTTP ${file.status})`);
       await host.save(`${id}-${Date.now()}.glb`, await file.arrayBuffer());
-      return { text: `Made it with Meshy ${model.title}:`, data: { model: id, task: done.id } };
+      return { text: `Made it with ${model.title}:`, data: { model: id, task: done.id } };
     },
   },
 ];

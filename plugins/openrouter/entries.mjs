@@ -114,7 +114,12 @@ export default [
       const type = typeof result?.media_type === "string" ? result.media_type : "image/png";
       let bytes;
       if (typeof result?.b64_json === "string" && result.b64_json) bytes = Buffer.from(result.b64_json, "base64");
-      else if (typeof result?.url === "string" && result.url.startsWith("https://")) bytes = await (await call(host, result.url)).arrayBuffer();
+      else if (typeof result?.url === "string" && result.url.startsWith("https://")) {
+        const sameOrigin = new URL(result.url).hostname === "openrouter.ai";
+        const file = sameOrigin ? await call(host, result.url) : await host.fetch(result.url, { signal: host.signal });
+        if (!file.ok) throw new Error(`Could not download OpenRouter's picture (HTTP ${file.status})`);
+        bytes = await file.arrayBuffer();
+      }
       else throw new Error("OpenRouter made no picture");
       const extension = type === "image/jpeg" ? "jpg" : type === "image/webp" ? "webp" : "png";
       await host.save(`${model.split("/").pop()}-${Date.now()}.${extension}`, bytes);
