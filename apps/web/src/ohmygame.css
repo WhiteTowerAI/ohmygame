@@ -4921,6 +4921,9 @@ button.skills-open-row:hover::before,
 *::-webkit-scrollbar-thumb:hover {
   background-color: var(--scrollbar-thumb-hover);
 }
+*::-webkit-scrollbar-corner {
+  background: transparent;
+}
 html,
 body,
 #root {
@@ -5024,7 +5027,7 @@ body {
   border-radius: var(--radius-sm);
   background: var(--settings-row-surface-emphasis);
   color: var(--color-text);
-  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-family: var(--font-mono);
   font-size: 16px;
   font-weight: 700;
   letter-spacing: 0.08em;
@@ -5050,12 +5053,13 @@ body {
   user-select: none;
 }
 
-/* Windows: the window's controls, drawn by the page over its top right
-   corner (WindowControls in shell.tsx). They take no space, so each page's
-   own top row reaches the window's edge. */
+/* Windows: window caption controls (WindowControls in shell.tsx) are embedded at
+   the top-right corner so page sheets keep their flush card silhouette while
+   starting scroll containers and page headers cleanly below them. */
 .desktop-windows {
   --window-button-width: 46px;
   --window-controls-width: calc(3 * var(--window-button-width));
+  --window-titlebar-height: 36px;
 }
 
 .window-controls {
@@ -5070,7 +5074,7 @@ body {
 .window-controls button {
   display: grid;
   width: var(--window-button-width);
-  height: 32px;
+  height: var(--window-titlebar-height);
   padding: 0;
   border: 0;
   border-radius: 0;
@@ -5078,18 +5082,51 @@ body {
   color: inherit;
   place-items: center;
   cursor: default;
+  transition: background 80ms ease, color 80ms ease;
 }
 
-.window-controls button:hover,
-.window-controls button:focus-visible {
-  background: var(--color-hover);
+.window-controls button:not(.window-close):is(:hover, :focus-visible) {
+  background: rgb(255 255 255 / 8%);
+  color: var(--color-text);
   outline: 0;
 }
 
-.window-controls .window-close:hover,
-.window-controls .window-close:focus-visible {
+.window-controls button:not(.window-close):active {
+  background: rgb(255 255 255 / 5%);
+}
+
+:root[data-appearance="light"] .window-controls button:not(.window-close):is(:hover, :focus-visible) {
+  background: rgb(0 0 0 / 6%);
+}
+
+:root[data-appearance="light"] .window-controls button:not(.window-close):active {
+  background: rgb(0 0 0 / 10%);
+}
+
+.window-controls .window-close:is(:hover, :focus-visible) {
   background: #c42b1c;
   color: #ffffff;
+  outline: 0;
+}
+
+.window-controls .window-close:active {
+  background: #b22619;
+  color: #ffffff;
+}
+
+/* Keep caption controls legible over full-window dark modal scrims in light mode;
+   right-side drawers (.ui-backdrop-sheet) keep their light surface beneath them. */
+:root[data-appearance="light"].desktop-windows:has(.ui-backdrop:not(.ui-backdrop-sheet), .example-player-backdrop) .window-controls {
+  color: rgb(255 255 255 / 88%);
+}
+
+:root[data-appearance="light"].desktop-windows:has(.ui-backdrop:not(.ui-backdrop-sheet), .example-player-backdrop) .window-controls button:not(.window-close):is(:hover, :focus-visible) {
+  background: rgb(255 255 255 / 14%);
+  color: #ffffff;
+}
+
+:root[data-appearance="light"].desktop-windows:has(.ui-backdrop:not(.ui-backdrop-sheet), .example-player-backdrop) .window-controls button:not(.window-close):active {
+  background: rgb(255 255 255 / 10%);
 }
 
 .window-glyph {
@@ -5100,27 +5137,64 @@ body {
   stroke-width: 1;
 }
 
-/* As tall as the project's title bar, so its actions and the window's
-   controls share a row. */
+/* Match the project's title bar so its actions and the window controls share a row. */
 .desktop-windows:has(.project-frame) .window-controls button {
   height: var(--titlebar-height, 42px);
 }
 
-/* The page sheet's own top inset holds the controls, so the page and its
-   scrollbar begin below them instead of under them. */
+/* Balance the sidebar header with the embedded card top (6px margin) and keep
+   empty space between the brand link and icons draggable. */
+.desktop-windows .page-frame .sidebar-head {
+  height: 44px;
+}
+
+.desktop-windows .page-frame:not(.is-sidebar-collapsed) .sidebar-brand {
+  flex: 0 1 auto;
+  margin-inline-end: auto;
+}
+
+/* The embedded page sheet holds a top inset for the caption controls so content
+   and scrollbars begin cleanly below them without double page padding. */
 .desktop-windows .page-sheet {
   padding-top: 32px;
 }
 
-/* Each page's top edge drags the window, stopping short of the controls. */
+.desktop-windows .page-frame.is-bare > .page-sheet {
+  padding-top: var(--window-titlebar-height);
+}
+
+.desktop-windows .home-body,
+.desktop-windows .sidebar-page-header {
+  padding-top: var(--space-3);
+}
+
+.desktop-windows .page-sheet-with-aside > .page-aside,
+.desktop-windows .settings-body {
+  padding-top: var(--space-2);
+}
+
+.desktop-windows .projects-import-region {
+  min-height: calc(100dvh - 112px);
+}
+
+.desktop-windows .plugins-rail {
+  max-height: calc(100dvh - 64px);
+}
+
+/* Each page's top strip drags the window, stopping short of the controls. */
 .desktop-windows .window-drag-region {
   position: fixed;
   z-index: 2;
   top: 0;
   right: var(--window-controls-width);
   left: var(--sidebar-width, 232px);
-  height: 32px;
+  height: var(--window-titlebar-height);
   user-select: none;
+}
+
+/* Tighten the project rail's top gap so the first project tile aligns with the card headers. */
+.desktop-windows .project-rail > .sidebar-head {
+  margin-bottom: -12px;
 }
 
 /* The project's actions end the title bar, short of the window's controls. */
@@ -5128,9 +5202,9 @@ body {
   padding-right: calc(var(--window-controls-width) + 4px);
 }
 
-/* A sheet shares the window's top corner: its header starts below them. */
+/* A right-side drawer stays embedded at the corner and starts its header below the controls. */
 .desktop-windows .ui-sheet {
-  padding-top: 32px;
+  padding-top: var(--window-titlebar-height);
 }
 .sidebar-page {
   display: flex;

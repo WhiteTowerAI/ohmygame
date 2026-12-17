@@ -711,6 +711,12 @@ textarea.prompt-editor {
   box-shadow: inset 0 0.5px 0 var(--color-border);
 }
 
+@media (max-resolution: 1.5dppx) {
+  .desktop-windows .sidebar-order > * + * {
+    box-shadow: inset 0 1px 0 var(--color-border);
+  }
+}
+
 .sidebar-order-row[data-draggable="true"] {
   cursor: grab;
 }
@@ -3534,27 +3540,29 @@ a:not(:where(.markdown-content, .assistant-message, .user-message, .skill-markdo
   user-select: text;
 }
 
-/* The desktop shell's WebKit can't hide a scrollbar by colour (scrollbar-color), and a `scrollbar-width` makes it
-   ignore the ::-webkit-scrollbar rules, so its bars stayed wide and always shown. There the copied ::-webkit-scrollbar
-   rules draw them, as thin as OhMyGame's, and a scroll-on-hover area shows its thumb only under the pointer.
-   :where() keeps this under the rules that hide a bar (scrollbar-width: none); the copied rules that ask for a thin
-   bar by class are named, or WebKit draws its own bar, track and all, beside the chat. */
-:where(.desktop-macos) *,
-.desktop-macos :is(.plugins-rail, .installed-plugin-inventory, .installed-plugin-document, .discover-dialog-body, .plugin-logs-list, .agent-body, .conversation-list, .tool-group-items, .composer-context-menu-list) {
+/* Both macOS WebKit and Windows WebView2 (Chromium 121+) ignore ::-webkit-scrollbar
+   whenever standard `scrollbar-width` or `scrollbar-color` is non-auto, falling back
+   to wide/system scrollbars (and on Windows, a wider 11px classic gutter). Resetting
+   both to `auto` lets the thin 8px pill ::-webkit-scrollbar rules render uniformly
+   across desktop shells, while :where() keeps `scrollbar-width: none` overrides intact. */
+:where(.desktop-macos, .desktop-windows),
+:where(.desktop-macos, .desktop-windows) *,
+:is(.desktop-macos, .desktop-windows) :is(.scroll-on-hover, .scroll-on-hover:hover, .agent-pane:hover > .agent-body.scroll-on-hover, .plugins-rail, .installed-plugin-inventory, .installed-plugin-document, .discover-dialog-body, .plugin-logs-list, .agent-body, .conversation-list, .tool-group-items, .composer-context-menu-list) {
   scrollbar-width: auto;
+  scrollbar-color: auto;
 }
-.desktop-macos .scroll-on-hover::-webkit-scrollbar-thumb {
+:is(.desktop-macos, .desktop-windows) .scroll-on-hover::-webkit-scrollbar-thumb {
   background-color: transparent;
 }
-.desktop-macos .scroll-on-hover:hover::-webkit-scrollbar-thumb,
-.desktop-macos .agent-pane:hover > .agent-body.scroll-on-hover::-webkit-scrollbar-thumb {
+:is(.desktop-macos, .desktop-windows) .scroll-on-hover:hover::-webkit-scrollbar-thumb,
+:is(.desktop-macos, .desktop-windows) .agent-pane:hover > .agent-body.scroll-on-hover::-webkit-scrollbar-thumb {
   background-color: var(--scrollbar-thumb);
 }
-.desktop-macos .scroll-on-hover::-webkit-scrollbar-thumb:hover {
+:is(.desktop-macos, .desktop-windows) .scroll-on-hover::-webkit-scrollbar-thumb:hover {
   background-color: var(--scrollbar-thumb-hover);
 }
 @media (max-width: 1000px) {
-  .desktop-macos .plugins-rail {
+  :is(.desktop-macos, .desktop-windows) .plugins-rail {
     scrollbar-width: none;
   }
 }
@@ -5356,8 +5364,12 @@ a:not(:where(.markdown-content, .assistant-message, .user-message, .skill-markdo
   z-index: 3;
 }
 
+/* On Windows the window's own Close button occupies the top-right corner; place the
+   replay close control at the top-left of the title bar strip to avoid stacked × buttons. */
 .desktop-windows .onboarding-close {
-  top: calc(32px + var(--space-3));
+  top: calc((var(--window-titlebar-height) - 26px) / 2);
+  right: auto;
+  left: var(--space-3);
 }
 
 .onboarding-content {

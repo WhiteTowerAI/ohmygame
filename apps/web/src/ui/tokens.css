@@ -381,3 +381,36 @@
     "OMG PingFang SC", -apple-system, BlinkMacSystemFont, "SF Pro Text",
     "PingFang SC", "Segoe UI", "Microsoft YaHei", sans-serif;
 }
+
+/* Windows desktop shell: native Fluent/YaHei/Cascadia fonts and crisp 1px edges
+   on 100%–150% displays where 0.5px box-shadow hairlines blur or drop sides. */
+:root.desktop-windows,
+:root.desktop-windows [data-appearance] {
+  --font-sans:
+    "Segoe UI Variable Text", "Segoe UI", "Microsoft YaHei UI",
+    "Microsoft YaHei", sans-serif;
+  --font-serif:
+    "Source Han Serif SC", "Noto Serif SC", Georgia, "STZhongsong", serif;
+  --font-mono:
+    "Cascadia Mono", "JetBrains Mono", Consolas, ui-monospace, monospace;
+}
+
+@media (max-resolution: 1.5dppx) {
+  :root.desktop-windows,
+  :root.desktop-windows [data-appearance] {
+    --shadow-edge: inset 0 0 0 1px var(--color-border);
+    --shadow-ring: rgb(255 255 255 / 9%);
+    --shadow-surface: 0 0 0 1px rgb(255 255 255 / 7%), 0 1px 2px rgb(0 0 0 / 28%), 0 8px 24px -6px rgb(0 0 0 / 36%);
+    --shadow-raised: 0 -1px 0 var(--shadow-lit), 0 0 0 1px var(--shadow-ring), 0 1px 2px -1px var(--shadow-drop), 0 2px 4px var(--shadow-drop);
+    --shadow-float: 0 -1px 0 rgb(255 255 255 / 6%), 0 0 0 1px rgb(255 255 255 / 9%), 0 2px 4px -2px rgb(0 0 0 / 30%), 0 8px 24px rgb(0 0 0 / 30%);
+    --shadow-overlay: 0 -1px 0 var(--shadow-lit), 0 0 0 1px var(--shadow-ring), 0 4px 8px -4px var(--shadow-drop), 0 16px 48px var(--shadow-drop);
+  }
+
+  :root.desktop-windows[data-appearance="light"],
+  :root.desktop-windows [data-appearance="light"] {
+    --shadow-ring: rgb(0 0 0 / 9%);
+    --shadow-segment: 0 1px 2px rgb(0 0 0 / 8%), 0 0 0 1px rgb(0 0 0 / 6%);
+    --shadow-surface: 0 0 0 1px rgb(0 0 0 / 5%), 0 1px 2px rgb(0 0 0 / 4%), 0 6px 20px -4px rgb(0 0 0 / 6%);
+    --shadow-float: 0 0 0 1px rgb(0 0 0 / 9%), 0 2px 4px -2px rgb(0 0 0 / 6%), 0 8px 24px rgb(0 0 0 / 6%);
+  }
+}
