@@ -63,7 +63,8 @@ export function signMac(artifact: string, options: { env?: NodeJS.ProcessEnv; ru
   try {
     if (app) {
       const macos = path.join(artifact, "Contents/MacOS");
-      const node = path.join(macos, "node");
+      const resources = path.join(artifact, "Contents/Resources/omg");
+      const node = path.join(resources, "node");
       const signer = /^Authority=(Developer ID Application: .+)$/m.exec(run("codesign", ["-dvv", node]).stderr)?.[1];
       if (signer) did.push(`Node keeps its signature (${signer})`);
       else {
@@ -71,7 +72,6 @@ export function signMac(artifact: string, options: { env?: NodeJS.ProcessEnv; ru
         writeFileSync(entitlements, NODE_ENTITLEMENTS);
         must("codesign", [...sign, "--entitlements", entitlements, node]);
       }
-      const resources = path.join(artifact, "Contents/Resources/omg");
       const modules =
         options.nativeModules ??
         readdirSync(resources, { recursive: true, withFileTypes: true })

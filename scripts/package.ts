@@ -206,7 +206,8 @@ function desktop() {
   mkdirSync(path.join(app, "Contents/Resources"));
   copyFileSync(binary, path.join(app, "Contents/MacOS/ohmygame-desktop"));
   renameSync(path.join(root, "bin/omg"), path.join(macos, "omg"));
-  renameSync(path.join(root, "lib/omg/node"), path.join(macos, "node"));
+  // Node stays in Resources/omg: an executable in Contents/MacOS counts as the app, so a Node that sets its process
+  // title (npm, Pi) shows in the Dock, and agents, whose PATH starts with omg's folder, would run it as their `node`.
   renameSync(path.join(root, "lib/omg"), path.join(app, "Contents/Resources/omg"));
   if (macPubkey) {
     writeFileSync(path.join(app, "Contents/Resources/omg/update-pubkey"), `${macPubkey}\n`);
@@ -271,7 +272,7 @@ async function smoke() {
   // As install.sh makes it, through a symlink; install.ps1 puts bin itself on the PATH.
   const omgPath = windows ? path.join(root, "bin/omg.exe") : path.join(temp, "bin/omg");
   if (!windows) symlinkSync(mac ? path.join(macos, "omg") : path.join(root, "bin/omg"), omgPath);
-  const packagedNode = mac ? path.join(macos, "node") : path.join(root, `lib/omg/node${exe}`);
+  const packagedNode = mac ? path.join(app, "Contents/Resources/omg/node") : path.join(root, `lib/omg/node${exe}`);
   const packagedEngine = mac ? path.join(app, "Contents/Resources/omg/engine") : engine;
   const system = process.env.SystemRoot ?? "C:\\Windows";
   const env: NodeJS.ProcessEnv = {

@@ -401,7 +401,7 @@ describe.skipIf(process.platform === "win32")("scripts/release.ts collect, what 
 describe.skipIf(process.platform === "win32")("scripts/sign.ts, the release's macOS signing", () => {
   const root = "/build/omg-darwin-arm64";
   const app = `${root}/OhMyGame.app`;
-  /** Answers as codesign, ditto and notarytool do; `node` is what codesign says about Contents/MacOS/node. */
+  /** Answers as codesign, ditto and notarytool do; `node` is what codesign says about Contents/Resources/omg/node. */
   function tools(answers: { node: string; notarized: string }) {
     const calls: string[] = [];
     const run = (command: string, args: string[]): Ran => {
@@ -431,7 +431,7 @@ describe.skipIf(process.platform === "win32")("scripts/sign.ts, the release's ma
     signMac(app, { env, run, nativeModules: [module] });
     signMac(dmg, { env, run });
     expect(calls).toEqual([
-      `codesign -dvv ${app}/Contents/MacOS/node`,
+      `codesign -dvv ${app}/Contents/Resources/omg/node`,
       `codesign ${sign} ${module}`,
       `codesign ${sign} ${app}/Contents/MacOS/omg`,
       `codesign ${sign} ${app}`,
@@ -451,7 +451,7 @@ describe.skipIf(process.platform === "win32")("scripts/sign.ts, the release's ma
   test("signs a Node without Developer ID with V8's entitlements and reports Apple rejection", () => {
     const { calls, run } = tools({ node: "code object is not signed at all", notarized: "Invalid" });
     expect(() => signMac(app, { env, run, nativeModules: [] })).toThrow('Apple didn\'t notarize OhMyGame.app (Invalid):\n{"issues":[{"message":"The binary is not signed."}]}');
-    expect(calls[1]).toBe(`codesign ${sign} --entitlements node.entitlements ${app}/Contents/MacOS/node`);
+    expect(calls[1]).toBe(`codesign ${sign} --entitlements node.entitlements ${app}/Contents/Resources/omg/node`);
     expect(calls.at(-1)).toBe("xcrun notarytool log abc-123 --keychain-profile omg-notary");
   });
 

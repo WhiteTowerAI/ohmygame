@@ -113,12 +113,13 @@ pub fn check_engine() -> Result<(), super::StartupError> {
         return Ok(());
     };
     let status = super::run_omg(&["status"]).map_err(super::StartupError::other)?;
-    let node = cli.with_file_name("node");
-    let version_path = cli
+    let resources = cli
         .parent()
         .and_then(|macos| macos.parent())
-        .map(|contents| contents.join("Resources/omg/VERSION"))
+        .map(|contents| contents.join("Resources/omg"))
         .ok_or_else(|| super::StartupError::other("Could not locate OhMyGame's bundled version."))?;
+    let node = resources.join("node");
+    let version_path = resources.join("VERSION");
     let version = fs::read_to_string(version_path).map_err(|err| super::StartupError::other(err.to_string()))?;
     let bundled_version = version.trim();
     if status["desktopRuntime"]
@@ -299,9 +300,9 @@ mod tests {
     #[test]
     fn can_auto_stop_engine_allows_idle_mismatched_bundle_and_refuses_busy_or_non_bundle() {
         let root = temp_dir("auto-stop");
-        let bundled_node = root.join("OhMyGame.app/Contents/MacOS/node");
-        let other_node = root.join("Other.app/Contents/MacOS/node");
-        let deleted_node = root.join("Deleted.app/Contents/MacOS/node");
+        let bundled_node = root.join("OhMyGame.app/Contents/Resources/omg/node");
+        let other_node = root.join("Other.app/Contents/Resources/omg/node");
+        let deleted_node = root.join("Deleted.app/Contents/Resources/omg/node");
         fs::create_dir_all(bundled_node.parent().unwrap()).unwrap();
         fs::create_dir_all(other_node.parent().unwrap()).unwrap();
         fs::write(&bundled_node, "").unwrap();
