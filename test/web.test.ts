@@ -15,6 +15,7 @@ import { titleIcon as icon } from "../apps/web/src/pages/step-icons.ts";
 import { Bolt, FileText, Pencil, Search, Terminal, WandSparkles } from "../apps/web/src/icons.ts";
 import type { ChatItem } from "../packages/protocol/src/index.ts";
 import { defaultLayout, resolveLayout } from "../apps/web/src/pages/panel-layout.ts";
+import { splitOrderedProjects, visibleUnpinnedProjects } from "../apps/web/src/project-order.ts";
 import { zipFiles } from "../apps/web/src/zip.ts";
 import { EngineClient } from "../packages/client/src/index.ts";
 import { saveCheckpoint, snapshot } from "../packages/engine/src/chat/checkpoints.ts";
@@ -495,6 +496,41 @@ describe("web UI", () => {
     expect(inherited.center).toMatchObject({ panels: ["files", "game"], active: "game" });
     expect(inherited.right.panels).toEqual(["browser"]);
     expect(resolveLayout(undefined, defaultLayout("canvas"), defaultLayout("game"), false)).toEqual(defaultLayout("game"));
+
+    // Sidebar project navigation keeps stable spatial order (pinned, then addedAt descending + manual order),
+    // never reshuffling when an older project's lastUsedAt moves ahead.
+    const alpha = { root: "/g/alpha", addedAt: "2026-12-01T00:00:00.000Z" };
+    const beta = { root: "/g/beta", addedAt: "2026-12-02T00:00:00.000Z" };
+    const gamma = { root: "/g/gamma", addedAt: "2026-12-03T00:00:00.000Z" };
+    const delta = { root: "/g/delta", addedAt: "2026-12-04T00:00:00.000Z" };
+    // Even if the engine returns alpha first because it was just edited (lastUsedAt), default sidebar order follows addedAt.
+    expect(splitOrderedProjects([alpha, gamma, beta, delta], [], []).recent.map((p) => p.root)).toEqual([
+      "/g/delta",
+      "/g/gamma",
+      "/g/beta",
+      "/g/alpha",
+    ]);
+    // Pinned items stay first in user order; newly added items sit ahead of manually ordered unpinned items.
+    const mixed = splitOrderedProjects([alpha, beta, gamma, delta], ["/g/beta"], ["/g/alpha", "/g/gamma"]);
+    expect(mixed.pinned.map((p) => p.root)).toEqual(["/g/beta"]);
+    expect(mixed.recent.map((p) => p.root)).toEqual(["/g/delta", "/g/alpha", "/g/gamma"]);
+    // Identical timestamps break ties deterministically by root path.
+    const tieA = { root: "/g/a", addedAt: "2026-12-05T00:00:00.000Z" };
+    const tieB = { root: "/g/b", addedAt: "2026-12-05T00:00:00.000Z" };
+    expect(splitOrderedProjects([tieB, tieA], [], []).recent.map((p) => p.root)).toEqual(["/g/a", "/g/b"]);
+    // Quick access limit preserves slots 0..slots-1 and keeps out-of-limit active/attention projects visible at the end.
+    expect(visibleUnpinnedProjects([delta, gamma, beta, alpha], 1, 3, new Set(["/g/alpha"])).map((p) => p.root)).toEqual([
+      "/g/delta",
+      "/g/gamma",
+      "/g/alpha",
+    ]);
+    expect(visibleUnpinnedProjects([delta, gamma, beta, alpha], 1, 3).map((p) => p.root)).toEqual(["/g/delta", "/g/gamma"]);
+    expect(visibleUnpinnedProjects([delta, gamma, beta, alpha], 1, 0).map((p) => p.root)).toEqual([
+      "/g/delta",
+      "/g/gamma",
+      "/g/beta",
+      "/g/alpha",
+    ]);
   });
 
   test("desktop WebKit movement shim restores coalesced movementX/Y without double-counting coalesced children", async () => {

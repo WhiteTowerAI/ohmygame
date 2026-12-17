@@ -404,6 +404,10 @@ First local launch opens `/welcome`: Step 1 picks language, theme (preview tiles
 
 The dialog container focuses its first interactive field programmatically so closing restores focus to the trigger element reliably.
 
+### Sidebar project navigation keeps stable spatial order instead of MRU reshuffling (2026-12-17)
+
+The left project rail and Quick access sidebar (`project-order.ts`, `project-list.tsx`) order projects by pinned slots first, then unpinned projects sorted by creation/registration time (`addedAt` descending) and user drag order—never reshuffling on `lastUsedAt` when switching, inspecting, or editing projects—so icon-only rail muscle memory stays intact and dragging never silently flips between dynamic and static modes. Recency (`lastUsedAt`) remains on retrieval surfaces: Home's Recent projects, `/projects`, and the `⌘K` command menu. Navigating to a project further down a scrollable rail scrolls it into view once (`block: "nearest"`), and Quick access keeps out-of-limit projects with active `working`, `waiting`, or `unread` badges visible at the bottom without shifting earlier slots.
+
 ## Desktop and mobile
 
 ### Custom-drawn UI controls on macOS WebKit; game DOM stays untouched (2026-12-09, updated 12-10)
