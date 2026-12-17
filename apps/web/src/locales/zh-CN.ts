@@ -2329,6 +2329,7 @@ const zhCN: typeof en = {
     issues: "GitHub Issues",
     qq: "QQ 群 460706923",
     discord: "Discord",
+    x: "X",
     ahead: "Beta 6 是新的开始，也会是最后一个测试版系列。下一个系列将去掉 Beta 的标签，让我们一起期待它。",
     sign: "OhMyGame 团队",
     start: "开始使用",

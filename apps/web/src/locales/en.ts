@@ -2328,6 +2328,7 @@ export default {
     issues: "GitHub Issues",
     qq: "QQ group 460706923",
     discord: "Discord",
+    x: "X",
     ahead: "Beta 6 is a new start, and the last beta series. The next series drops the beta label. We can't wait.",
     sign: "The OhMyGame team",
     start: "Get started",
