@@ -169,14 +169,14 @@ function withCategories(text: string, categories: readonly string[]): string {
   const eol = match[1]!.includes("\r\n") ? "\r\n" : "\n";
   const lines = match[2]!.split(/\r?\n/);
   const joined = categories.join(" ");
-  const metaAt = lines.findIndex((line) => /^metadata:\s*(?:\{\}\s*)?$/.test(line));
+  const metaAt = lines.findIndex((line) => /^metadata:\s*(?:\{\}\s*)?(?:#.*)?$/.test(line));
   if (metaAt >= 0) {
     lines[metaAt] = "metadata:";
     let end = metaAt + 1;
     let existing = -1;
     let existingEnd = -1;
     let entryIndent: string | undefined;
-    while (end < lines.length && (lines[end]!.trim() === "" || /^[ \t]+/.test(lines[end]!))) {
+    while (end < lines.length && (lines[end]!.trim() === "" || lines[end]!.trim().startsWith("#") || /^[ \t]+/.test(lines[end]!))) {
       const keyMatch = /^([ \t]+)([A-Za-z0-9_.-]+):/.exec(lines[end]!);
       if (keyMatch && (!entryIndent || keyMatch[1]!.length <= entryIndent.length)) {
         entryIndent ??= keyMatch[1]!;

@@ -541,57 +541,62 @@ export function pluginsModule(): EngineModule {
           if (!only && githubRepo && !newer(githubCache[githubRepo.key]?.version ?? "0", installed.version)) {
             continue;
           }
-          let preflightUrl: string | undefined;
-          if (githubRepo) {
-            const existing = githubCache[githubRepo.key];
-            const token = GitHubAccount.for(home).token();
-            const meta = await fetchReleaseMeta(githubRepo.owner, githubRepo.repo, { ...(existing?.etag ? { etag: existing.etag } : {}), ...(token ? { token } : {}) });
-            if (meta.status === 304 && existing) {
-              githubCache[githubRepo.key] = { ...existing, at: Date.now() };
-              githubCacheDirty = true;
-              if (existing.version && !newer(existing.version, installed.version)) {
-                plans.push({ ...unchanged, note: `${name} ${installed.version} is the newest release of ${source}.` });
-                continue;
+          try {
+            let preflightUrl: string | undefined;
+            if (githubRepo) {
+              const existing = githubCache[githubRepo.key];
+              const token = GitHubAccount.for(home).token();
+              const meta = await fetchReleaseMeta(githubRepo.owner, githubRepo.repo, { ...(existing?.etag ? { etag: existing.etag } : {}), ...(token ? { token } : {}) });
+              if (meta.status === 304 && existing) {
+                githubCache[githubRepo.key] = { ...existing, at: Date.now() };
+                githubCacheDirty = true;
+                if (existing.version && !newer(existing.version, installed.version)) {
+                  plans.push({ ...unchanged, note: `${name} ${installed.version} is the newest release of ${source}.` });
+                  continue;
+                }
+              } else if (meta.status === 200) {
+                githubCache[githubRepo.key] = { at: Date.now(), ...(meta.etag ? { etag: meta.etag } : {}), ...(meta.tag ? { tag: meta.tag } : {}), ...(meta.version ? { version: meta.version } : {}) };
+                githubCacheDirty = true;
+                if (meta.version && !newer(meta.version, installed.version)) {
+                  plans.push({ ...unchanged, note: `${name} ${installed.version} is the newest release of ${source}.` });
+                  continue;
+                }
+                preflightUrl = meta.url;
               }
-            } else if (meta.status === 200) {
-              githubCache[githubRepo.key] = { at: Date.now(), ...(meta.etag ? { etag: meta.etag } : {}), ...(meta.tag ? { tag: meta.tag } : {}), ...(meta.version ? { version: meta.version } : {}) };
-              githubCacheDirty = true;
-              if (meta.version && !newer(meta.version, installed.version)) {
-                plans.push({ ...unchanged, note: `${name} ${installed.version} is the newest release of ${source}.` });
-                continue;
-              }
-              preflightUrl = meta.url;
             }
+            // A GitHub one stays a GitHub one, even when the index has it too.
+            const staged = await stage(source, cwd, source === name || source.startsWith("market:"), preflightUrl);
+            const next = staged.manifest;
+            if (next.name !== name || !newer(next.version, installed.version)) {
+              await staged.cleanup();
+              plans.push({ ...unchanged, note: next.name !== name ? `${source}'s latest release is the plugin ${next.name}, not ${name}; left as it is.` : `${name} ${installed.version} is the newest${source === name ? " that comes with this OhMyGame" : source.startsWith("market:") ? " in the plugin index" : ` release of ${source}`}.` });
+              continue;
+            }
+            const earlier = loaded.get(name)?.manifest ?? (await readManifest(path.join(folder, name)).catch(() => undefined));
+            const had = (list: string[] | undefined) => new Set(list ?? []);
+            plans.push({
+              name,
+              from: installed.version,
+              to: next.version,
+              source: staged.source,
+              staged,
+              changes: {
+                secrets: Object.keys(next.secrets).filter((key) => !earlier?.secrets[key]),
+                keyHosts: Object.fromEntries(
+                  Object.entries(next.secrets)
+                    .filter(([key]) => earlier?.secrets[key])
+                    .map(([key, { hosts }]) => [key, hosts.filter((host) => !earlier!.secrets[key]!.hosts.includes(host))] as const)
+                    .filter(([, added]) => added.length),
+                ),
+                programs: Object.keys(next.programs).filter((program) => !had(Object.keys(earlier?.programs ?? {})).has(program)),
+                uses: (next.uses ?? []).filter((wanted) => !had(earlier?.uses).has(wanted)),
+              },
+              note: "",
+            });
+          } catch (cause) {
+            if (only) throw cause;
+            plans.push({ ...unchanged, note: `${name}: ${cause instanceof Error ? cause.message : String(cause)}` });
           }
-          // A GitHub one stays a GitHub one, even when the index has it too.
-          const staged = await stage(source, cwd, source === name || source.startsWith("market:"), preflightUrl);
-          const next = staged.manifest;
-          if (next.name !== name || !newer(next.version, installed.version)) {
-            await staged.cleanup();
-            plans.push({ ...unchanged, note: next.name !== name ? `${source}'s latest release is the plugin ${next.name}, not ${name}; left as it is.` : `${name} ${installed.version} is the newest${source === name ? " that comes with this OhMyGame" : source.startsWith("market:") ? " in the plugin index" : ` release of ${source}`}.` });
-            continue;
-          }
-          const earlier = loaded.get(name)?.manifest ?? (await readManifest(path.join(folder, name)).catch(() => undefined));
-          const had = (list: string[] | undefined) => new Set(list ?? []);
-          plans.push({
-            name,
-            from: installed.version,
-            to: next.version,
-            source: staged.source,
-            staged,
-            changes: {
-              secrets: Object.keys(next.secrets).filter((key) => !earlier?.secrets[key]),
-              keyHosts: Object.fromEntries(
-                Object.entries(next.secrets)
-                  .filter(([key]) => earlier?.secrets[key])
-                  .map(([key, { hosts }]) => [key, hosts.filter((host) => !earlier!.secrets[key]!.hosts.includes(host))] as const)
-                  .filter(([, added]) => added.length),
-              ),
-              programs: Object.keys(next.programs).filter((program) => !had(Object.keys(earlier?.programs ?? {})).has(program)),
-              uses: (next.uses ?? []).filter((wanted) => !had(earlier?.uses).has(wanted)),
-            },
-            note: "",
-          });
         }
         if (githubCacheDirty) await writeGitHubCache(githubCache);
       } catch (cause) {
@@ -1586,7 +1591,7 @@ export function pluginsModule(): EngineModule {
               `${plugin.name} ${plugin.version}${plugin.disabled ? "  (disabled)" : ""}${plugin.starred ? "  ★" : ""}  ${plugin.entries.length} entr${plugin.entries.length === 1 ? "y" : "ies"}${plugin.templates.length ? `, ${plugin.templates.length} template${plugin.templates.length === 1 ? "" : "s"}` : ""}${plugin.skills.length ? `, ${plugin.skills.length} Skill${plugin.skills.length === 1 ? "" : "s"}` : ""}${plugin.pages?.length ? `, ${plugin.pages.length} page${plugin.pages.length === 1 ? "" : "s"}` : ""}${unset.length ? `  needs ${unset.join(", ")}` : ""}`,
               ...(plugin.description ? [`  ${wordsIn(plugin.description)}`] : []),
               ...(plugin.dev ? [`  linked from ${plugin.source} (omg plugin dev)`] : []),
-              ...(plugin.update ? [`  ${plugin.update} ${plugin.source.startsWith("market:") || !shipped.has(plugin.name) ? "is in the plugin index" : "comes with this OhMyGame"}: omg plugin update ${plugin.name}`] : []),
+              ...(plugin.update ? [`  ${plugin.update} ${plugin.source === plugin.name && shipped.has(plugin.name) ? "comes with this OhMyGame" : plugin.source.startsWith("market:") || plugin.source === plugin.name ? "is in the plugin index" : `is on GitHub (${plugin.source})`}: omg plugin update ${plugin.name}`] : []),
               ...plugin.problems.map((problem) => `  problem: ${problem}`),
             ].join("\n");
           });
@@ -1599,7 +1604,7 @@ export function pluginsModule(): EngineModule {
         command: ["plugin", "market"],
         summary: "List the plugins in the plugin index (plugins.url): checked, signed releases from GitHub, newest version of each",
         description:
-          "Off until OhMyGame's plugin index runs (plugins.url). The last index read serves for half an hour, and when it can't be reached, saying so; --refresh reads it again. Install one with omg plugin add <owner/name>; it downloads from the index's mirror or GitHub (plugins.download) and installs only if it is the archive the index signed.",
+          "Off until OhMyGame's plugin index runs (plugins.url). The last index read is cached for plugins.refresh minutes (default 5), and when it can't be reached, saying so; --refresh reads it again. Install one with omg plugin add <owner/name>; it downloads from the index's mirror or GitHub (plugins.download) and installs only if it is the archive the index signed.",
         risk: "read",
         scope: "global",
         input: Type.Object({ refresh: Type.Optional(Type.Boolean({ description: "Read the index again now" })) }),

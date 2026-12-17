@@ -1319,11 +1319,15 @@ describe("with the engine", () => {
       expect(JSON.parse(there(game, "project", "files", "--json").stdout).result.data.folders).toEqual(expect.arrayContaining(["levels", "src"]));
       expect(there(game, "file", "new", "game.js")).toMatchObject({ code: 1, stderr: expect.stringContaining("game.js is already there") });
       // Names Windows can't hold, anywhere on the way, are refused on every computer: projects go to Windows too.
+      expect(there(filesHome, "new", "NUL")).toMatchObject({ code: 2, stderr: expect.stringContaining("Windows keeps NUL for a device") });
+      expect(there(filesHome, "new", "aux/my-game")).toMatchObject({ code: 2, stderr: expect.stringContaining("Windows keeps aux for a device") });
       expect(there(game, "file", "new", "src/aux.js")).toMatchObject({ code: 2, stderr: expect.stringContaining("Windows keeps aux for a device") });
+      expect(there(game, "file", "new", "NUL/x.js")).toMatchObject({ code: 2, stderr: expect.stringContaining("Windows keeps NUL for a device") });
       expect(there(game, "file", "new", "trail./x.js")).toMatchObject({ code: 2, stderr: expect.stringContaining("doesn't end in a dot or a space") });
       expect(there(game, "file", "new", "sub /x.js")).toMatchObject({ code: 2, stderr: expect.stringContaining("doesn't end in a dot or a space") });
       expect(there(game, "file", "new", "q?.txt")).toMatchObject({ code: 2, stderr: expect.stringContaining("without < > :") });
       expect(there(game, "file", "write", "aux.ts", "--content", "x")).toMatchObject({ code: 2, stderr: expect.stringContaining("Windows keeps aux for a device") });
+      expect(there(game, "file", "write", "CON/x.ts", "--content", "x")).toMatchObject({ code: 2, stderr: expect.stringContaining("Windows keeps CON for a device") });
       expect(there(game, "file", "write", "notes.txt ", "--content", "x")).toMatchObject({ code: 2, stderr: expect.stringContaining("doesn't end in a dot or a space") });
       expect(there(game, "file", "write", "col:on.md", "--content", "x")).toMatchObject({ code: 2, stderr: expect.stringContaining("without < > :") });
       expect(existsSync(path.join(game, "notes.txt"))).toBe(false);

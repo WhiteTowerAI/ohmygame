@@ -302,8 +302,18 @@ export function projectModule(options: ProjectModuleOptions = {}): EngineModule 
           if (!rawFolder) throw new EngineError("invalid_input", "Name the folder to make: omg new <folder>");
           const folder = expandTilde(rawFolder);
           const asked = path.resolve(context.cwd ?? process.cwd(), folder);
-          const problem = existsSync(asked) ? undefined : nameProblem(path.basename(asked));
-          if (problem) throw new EngineError("invalid_input", `${path.basename(asked)} can't be a folder's name; ${problem}.`);
+          let badPart: string | undefined;
+          let badProblem: string | undefined;
+          for (let cursor = asked; cursor && cursor !== path.dirname(cursor); cursor = path.dirname(cursor)) {
+            if ((await stat(cursor).catch(() => undefined))?.isDirectory()) break;
+            const part = path.basename(cursor);
+            const issue = nameProblem(part);
+            if (issue) {
+              badPart = part;
+              badProblem = issue;
+            }
+          }
+          if (badProblem) throw new EngineError("invalid_input", `${badPart} can't be a folder's name; ${badProblem}.`);
           const taken = (root: string) =>
             readdir(root).then(
               (present) => present.some((name) => name !== ".DS_Store"),

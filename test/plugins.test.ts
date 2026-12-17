@@ -513,6 +513,7 @@ describe("updating", () => {
     let etag = '"rel-1"';
     let tarballDownloads = 0;
     let notModifiedCount = 0;
+    let failTarball = false;
     const pack = (ver: string) => {
       writePlugin(source, { ...manifest, version: ver });
       execFileSync(TAR, ["-czf", path.join(home, "demo.tar.gz"), "-C", home, "source"]);
@@ -529,6 +530,7 @@ describe("updating", () => {
           .end(JSON.stringify({ tag_name: tag, tarball_url: `${ghOrigin}/tarball` }));
       }
       if (req.url === "/tarball") {
+        if (failTarball) return void res.writeHead(500).end("boom");
         tarballDownloads++;
         return void res.writeHead(200).end(readFileSync(path.join(home, "demo.tar.gz")));
       }
@@ -551,12 +553,20 @@ describe("updating", () => {
       etag = '"rel-2"';
       pack("0.2.0");
       await client().run("plugin_market", { refresh: true });
-      expect((await client().run("plugin_list", {})).data).toMatchObject({ plugins: [{ name: "demo", version: "0.1.0", update: "0.2.0" }] });
+      const listed = await client().run("plugin_list", {});
+      expect(listed.data).toMatchObject({ plugins: [{ name: "demo", version: "0.1.0", update: "0.2.0" }] });
+      expect(listed.text).toContain("  0.2.0 is on GitHub (acme/demo): omg plugin update demo");
 
       // A second refresh gets 304 Not Modified without losing the cached update.
       await client().run("plugin_market", { refresh: true });
       expect(notModifiedCount).toBe(1);
       expect((await client().run("plugin_list", {})).data).toMatchObject({ plugins: [{ name: "demo", version: "0.1.0", update: "0.2.0" }] });
+
+      // A failing GitHub download during batch update-all is reported in notes rather than aborting other plugins.
+      failTarball = true;
+      expect((await client().run("plugin_update", {}, { yes: true })).text).toContain("demo:");
+      await expect(client().run("plugin_update", { name: "demo" }, { yes: true })).rejects.toThrow();
+      failTarball = false;
 
       // Update-all updates GitHub plugins that have a cached newer release.
       expect((await client().run("plugin_update", {}, { yes: true })).text).toContain("Updated demo 0.1.0 → 0.2.0");
