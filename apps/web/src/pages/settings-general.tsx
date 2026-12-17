@@ -38,8 +38,6 @@ import { EditableRow, useConfig, Group, Row, failure } from "./settings.tsx";
 import { checkUpdate, downloadUpdate, installUpdate, retryUpdate, useUpdate } from "../update.tsx";
 import { GitHubIcon } from "./account.tsx";
 import { Diagnostics } from "./settings-agents.tsx";
-import { useProjects } from "../shell.tsx";
-import { defaultProjectsFolder } from "./projects.tsx";
 
 export function General() {
   const language = useChoiceValue(languageChoice);
@@ -74,8 +72,7 @@ export function General() {
     { value: "zh-CN", label: LANGUAGE_NAMES["zh-CN"] },
   ];
   const folder = config.value("projects.folder");
-  const projects = useProjects();
-  const currentFolder = folder ?? defaultProjectsFolder(projects);
+  const currentFolder = folder ?? config.defaultValue("projects.folder");
   const local = isLocal();
   const [pickingFolder, setPickingFolder] = useState(false);
   const [pickerUnavailable, setPickerUnavailable] = useState(false);
@@ -151,7 +148,7 @@ export function General() {
             value={folder}
             defaultValue={currentFolder}
             editable={local}
-            placeholder="~/Games"
+            placeholder={currentFolder ?? ""}
             onSave={(next) => config.change("projects.folder", next)}
           />
         )}

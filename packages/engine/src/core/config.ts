@@ -1,5 +1,6 @@
 // The engine's settings: a few known keys in `<home>/config.json`, over the defaults a package was built with.
 import { readFileSync, statSync } from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { Type } from "typebox";
 import { defineEntry, requireLocal, type Entry } from "./entry.ts";
@@ -16,6 +17,8 @@ interface KeySpec {
   path?: boolean;
   /** A package may ship a default for it (`defaults.json`). */
   builtIn?: boolean;
+  /** The value when nothing else gives one, worked out on this computer. */
+  fallback?: () => string;
   /** Why a value can't be used, or undefined. */
   check?: (value: string) => string | undefined;
   /** The value as output shows it (a proxy's password hidden). */
@@ -128,8 +131,9 @@ export const CONFIG_KEYS = {
     localOnly: true,
   },
   "projects.folder": {
-    description: "Where new projects go when no folder is given: Home and Projects in the web UI; when unset, beside the newest project, else ~/Games",
+    description: "Where new projects go when no folder is given: Home and Projects in the web UI; when unset, Games in the home folder",
     path: true,
+    fallback: () => path.join(os.homedir(), "Games"),
     localOnly: true,
   },
   "mcp.server": {
@@ -234,7 +238,7 @@ export class Config {
     if (env && process.env[env]) return { value: process.env[env], from: "env" };
     const value = this.#read().value[key];
     if (value !== undefined) return { value, from: "file" };
-    const fallback = this.#defaults[key];
+    const fallback = this.#defaults[key] ?? (CONFIG_KEYS[key] as KeySpec).fallback?.();
     return fallback === undefined ? { value: undefined, from: "unset" } : { value: fallback, from: "default" };
   }
 

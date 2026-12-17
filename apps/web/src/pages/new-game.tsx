@@ -237,7 +237,7 @@ async function makeProject(choice: StartChoice, projects: Project[]): Promise<{ 
   const input = {
     ...choice,
     autoName: true,
-    ...("kind" in choice && choice.kind === "plugin" ? {} : { folder: suggestFolder(projects, await readProjectsFolder()) }),
+    ...("kind" in choice && choice.kind === "plugin" ? {} : { folder: suggestFolder(projects, (await readProjectsFolder()).value) }),
   };
   const made = (await engine.run("project_new", input)).data as { root: string };
   await refreshProjects();
@@ -335,7 +335,7 @@ function NewGameHostActive({
           onImport={onImport}
         />
       ) : null}
-      {importing && projects ? <NewProject projects={projects} suggested={suggestFolder(projects, projectsFolder)} onClose={onCloseImport} /> : null}
+      {importing && projects && projectsFolder ? <NewProject projects={projects} suggested={suggestFolder(projects, projectsFolder)} onClose={onCloseImport} /> : null}
     </>
   );
 }
