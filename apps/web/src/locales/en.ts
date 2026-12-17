@@ -952,6 +952,8 @@ export default {
     collectionTitle: "Title",
     collectionTitlePlaceholder: "Shown on Discover",
     description: "Description",
+    categories: "Categories",
+    categoriesHint: "Optional, up to 3",
     cover: "Cover",
     chooseCover: "Choose image…",
     noCover: "Optional",

@@ -953,6 +953,8 @@ const zhCN: typeof en = {
     collectionTitle: "标题",
     collectionTitlePlaceholder: "显示在发现页",
     description: "简介",
+    categories: "分类",
+    categoriesHint: "可选，最多 3 个",
     cover: "封面",
     chooseCover: "选择图片…",
     noCover: "可选",

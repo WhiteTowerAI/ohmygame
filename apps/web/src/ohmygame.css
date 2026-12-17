@@ -2538,9 +2538,13 @@
     background var(--duration-fast),
     color var(--duration-fast);
 }
-.skills-chip:hover {
+.skills-chip:hover:not(:disabled) {
   background: color-mix(in srgb, var(--color-hover) 60%, transparent);
   color: var(--color-text);
+}
+.skills-chip:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
 }
 .skills-chip[aria-pressed="true"] {
   background: var(--color-hover);

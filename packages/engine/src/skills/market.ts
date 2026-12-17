@@ -9,7 +9,7 @@ import path from "node:path";
 import { EngineError } from "../core/errors.ts";
 import { netFetch } from "../core/network.ts";
 import { writeStoredAsync } from "../core/stored.ts";
-import { SKILL_NAME, SKILL_NAME_MAX } from "./library.ts";
+import { LOCALE_TAG, MAX_DISPLAY_NAME, MAX_SUMMARY, SKILL_NAME, SKILL_NAME_MAX } from "./library.ts";
 
 export const SKILLS_INDEX = "https://skills.ohmygame.ai/skills/v2/index.json";
 export const MAX_SKILL_BYTES = 50 * 1024 * 1024;
@@ -37,9 +37,13 @@ export interface MarketSkill {
   /** `publisher/name`. */
   id: string;
   name: string;
+  /** Optional localized title for UI (`name` stays the slug for installs and commands). */
+  displayName?: Record<string, string>;
   publisher: string;
   repository?: string;
   description: string;
+  /** Optional localized short summary for UI (`description` stays the canonical Skill description). */
+  summary?: Record<string, string>;
   categories: string[];
   /** The collection it comes in, by id. */
   collection?: string;
@@ -56,7 +60,17 @@ export interface MarketSkill {
 export interface MarketIndex {
   categories: { id: string; name: Record<string, string> }[];
   publishers: Record<string, { avatar?: string }>;
-  collections: { id: string; publisher: string; repository?: string; title: string; description: string; cover?: string; skills: string[] }[];
+  collections: {
+    id: string;
+    publisher: string;
+    repository?: string;
+    title: string;
+    displayName?: Record<string, string>;
+    description: string;
+    summary?: Record<string, string>;
+    cover?: string;
+    skills: string[];
+  }[];
   skills: MarketSkill[];
 }
 
@@ -87,6 +101,27 @@ export function signed(release: MarketRelease): boolean {
   }
 }
 
+/** Keeps only bounded locale → text entries from an untrusted market index object. */
+function localeMap(raw: unknown, maxLength: number): Record<string, string> | undefined {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return undefined;
+  const out: Record<string, string> = {};
+  for (const [locale, value] of Object.entries(raw as Record<string, unknown>)) {
+    if (!LOCALE_TAG.test(locale) || typeof value !== "string") continue;
+    const trimmed = value.trim();
+    if (!trimmed) continue;
+    out[locale] = trimmed.slice(0, maxLength);
+    if (Object.keys(out).length >= 20) break;
+  }
+  return Object.keys(out).length ? out : undefined;
+}
+
+function withLocalized<T extends { displayName?: Record<string, string>; summary?: Record<string, string> }>(item: T): T {
+  const displayName = localeMap(item.displayName, MAX_DISPLAY_NAME);
+  const summary = localeMap(item.summary, MAX_SUMMARY);
+  const { displayName: _dn, summary: _sum, ...base } = item;
+  return { ...base, ...(displayName ? { displayName } : {}), ...(summary ? { summary } : {}) } as T;
+}
+
 /** The index without what can't be trusted: Skills whose signature, id or archive address doesn't check. */
 function trusted(raw: unknown, url: string): MarketIndex {
   const index = raw as Partial<MarketIndex> & { schemaVersion?: number };
@@ -108,8 +143,14 @@ function trusted(raw: unknown, url: string): MarketIndex {
   return {
     categories: Array.isArray(index.categories) ? index.categories : [],
     publishers: index.publishers && typeof index.publishers === "object" ? index.publishers : {},
-    collections: (Array.isArray(index.collections) ? index.collections : []).map((collection) => ({ ...collection, skills: (collection.skills ?? []).filter((id) => ids.has(id)) })).filter((collection) => collection.skills.length),
-    skills: skills.map((skill) => ({ ...skill, categories: Array.isArray(skill.categories) ? skill.categories : [], links: (skill.links ?? []).filter((id) => ids.has(id)) })),
+    collections: (Array.isArray(index.collections) ? index.collections : [])
+      .map((collection) => ({ ...withLocalized(collection), skills: (collection.skills ?? []).filter((id) => ids.has(id)) }))
+      .filter((collection) => collection.skills.length),
+    skills: skills.map((skill) => ({
+      ...withLocalized(skill),
+      categories: Array.isArray(skill.categories) ? skill.categories : [],
+      links: (skill.links ?? []).filter((id) => ids.has(id)),
+    })),
   };
 }
 

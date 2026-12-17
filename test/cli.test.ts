@@ -2187,10 +2187,20 @@ describe("with the engine", () => {
       expect(there("new", gameDir).code).toBe(0);
       const skillSrc = path.join(pluginHome, "retro-fx");
       mkdirSync(skillSrc, { recursive: true });
-      writeFileSync(path.join(skillSrc, "SKILL.md"), "---\nname: retro-fx\ndescription: Retro shader tips\n---\nKeep it crisp.\n");
+      writeFileSync(
+        path.join(skillSrc, "SKILL.md"),
+        "---\nname: retro-fx\ndescription: Retro shader tips\nmetadata:\n  ohmygame-title-zh-CN: 复古特效\n  ohmygame-description-zh-CN: 复古像素与着色器技巧\n  ohmygame-categories: art-style feel\n---\nKeep it crisp.\n",
+      );
       writeFileSync(path.join(skillSrc, "shot.png"), Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), Buffer.alloc(12)]));
       expect(there("skill", "add", skillSrc, "--yes").code).toBe(0);
       const inGame = (...args: string[]) => run({ home: pluginHome, cwd: gameDir }, args);
+      expect(JSON.parse(inGame("skill", "list", "--json").stdout).result.data.skills.find((each: { name: string }) => each.name === "retro-fx")).toMatchObject({
+        name: "retro-fx",
+        description: "Retro shader tips",
+        displayName: { "zh-CN": "复古特效" },
+        summary: { "zh-CN": "复古像素与着色器技巧" },
+        categories: ["art-style", "feel"],
+      });
       expect(inGame("skill", "enable", "retro-fx", "--no-enabled", "--yes").code).toBe(0);
       expect(JSON.parse(inGame("skill", "list", "--json").stdout).result.data.skills.find((each: { name: string }) => each.name === "retro-fx")).toMatchObject({ on: false, off: "turned-off" });
       expect(inGame("skill", "enable", "retro-fx", "--enabled", "--yes").code).toBe(0);

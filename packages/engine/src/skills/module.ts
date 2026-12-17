@@ -14,7 +14,7 @@ import { GitHubAccount } from "../github/account.ts";
 import { choose, folderStats, install, installedIds, isSkillModified, move, type Place, placeFolder, recordOf, recordsAt, remove, setGlobalEnabled, stageMarketSkill, stageSource } from "./install.ts";
 import { activeProjectPlugins, listSkills, readSkill as readSkillFile, type Skill } from "./library.ts";
 import { cachedMarket, type MarketIndex, marketUrl, readMarket } from "./market.ts";
-import { type Collection, COVER_MAX_BYTES, prepare, publish, REPOSITORY_NAME, slug } from "./publish.ts";
+import { type Collection, COVER_MAX_BYTES, prepare, publish, type PublishCover, type PublishOptions, REPOSITORY_NAME, slug } from "./publish.ts";
 
 /** The largest text file `skill_show` returns inline. */
 const MAX_SHOWN = 512 * 1024;
@@ -108,11 +108,11 @@ export function skillsModule(): EngineModule {
       const url = marketUrl(config.get("skills.url").value);
       return url ? (await readMarket(home, url).catch(() => undefined))?.index : undefined;
     };
-    /** The Skills `skill_publish` names, checked to be the person's own, and the collection they go in. */
+    /** The Skills `skill_publish` names, checked to be the person's own, and the collection and publish options they go with. */
     const publishing = async (
-      input: { names: string[]; project?: boolean; repository?: string; title?: string; description?: string; cover?: string },
+      input: { names: string[]; project?: boolean; repository?: string; title?: string; description?: string; cover?: string; categories?: string[] },
       cwd: string | undefined,
-    ): Promise<{ skills: { name: string; folder: string }[]; collection: Collection | undefined; others: string[] }> => {
+    ): Promise<{ skills: { name: string; folder: string }[]; collection: Collection | undefined; options: PublishOptions; others: string[] }> => {
       const place = await placeOf(input.project, cwd);
       const folder = placeFolder(home, place);
       const skills = input.names.map((name) => {
@@ -123,9 +123,7 @@ export function skillsModule(): EngineModule {
           throw new EngineError("invalid_input", `${name} came from ${source.startsWith("market:") ? "the Skills market" : "someone's GitHub repository"}; only your own Skills can be published`);
         return { name, folder: path.join(folder, name) };
       });
-      if (skills.length === 1) return { skills, collection: undefined, others: readdirSafe(folder) };
-      if (!input.repository || !REPOSITORY_NAME.test(input.repository)) throw new EngineError("invalid_input", "Name the repository the collection goes in (--repository; letters, digits, '.', '-' and '_')");
-      let cover: Collection["cover"];
+      let cover: PublishCover | undefined;
       if (input.cover) {
         const data = /^data:image\/(?:png|jpeg|webp);base64,/.exec(input.cover);
         let bytes: Buffer;
@@ -138,9 +136,16 @@ export function skillsModule(): EngineModule {
         if (!type || bytes.length > COVER_MAX_BYTES) throw new EngineError("invalid_input", "A cover is a PNG, JPEG or WebP picture of up to 5 MB");
         cover = { bytes, extension: type };
       }
+      const options: PublishOptions = {
+        ...(cover ? { cover } : {}),
+        ...(input.categories?.length ? { categories: input.categories } : {}),
+      };
+      if (skills.length === 1) return { skills, collection: undefined, options, others: readdirSafe(folder) };
+      if (!input.repository || !REPOSITORY_NAME.test(input.repository)) throw new EngineError("invalid_input", "Name the repository the collection goes in (--repository; letters, digits, '.', '-' and '_')");
       return {
         skills,
-        collection: { repository: input.repository, title: input.title ?? "", description: input.description ?? "", ...(cover ? { cover } : {}) },
+        collection: { repository: input.repository, title: input.title ?? "", description: input.description ?? "" },
+        options,
         others: readdirSafe(folder),
       };
     };
@@ -256,13 +261,14 @@ export function skillsModule(): EngineModule {
           repository: Type.Optional(Type.String({ minLength: 1, maxLength: 100, description: "For several: the repository the collection goes in" })),
           title: Type.Optional(Type.String({ maxLength: 200, description: "For several: the collection's title, shown on the market" })),
           description: Type.Optional(Type.String({ maxLength: 1000, description: "For several: a paragraph about the collection" })),
-          cover: Type.Optional(Type.String({ minLength: 1, description: "For several: a PNG, JPEG or WebP picture (a file, or a data: URL), up to 5 MB" })),
+          cover: Type.Optional(Type.String({ minLength: 1, description: "Optional PNG, JPEG or WebP cover picture (a file, or a data: URL), up to 5 MB" })),
+          categories: Type.Optional(Type.Array(Type.String({ minLength: 1, maxLength: 64 }), { maxItems: 5, uniqueItems: true, description: "Market category ids written into SKILL.md metadata.ohmygame-categories" })),
         }),
         preview: async (input, context) => {
           const login = GitHubAccount.for(home).view().login;
           if (!login) throw new EngineError("auth_required", "Sign in to GitHub first", { next: "omg github login" });
-          const { skills, collection, others } = await publishing(input, context.cwd);
-          const { files } = prepare(skills, collection, others);
+          const { skills, collection, options, others } = await publishing(input, context.cwd);
+          const { files } = prepare(skills, collection, others, options);
           const repository = `github.com/${login}/${collection?.repository ?? skills[0]!.name}`;
           const id = `${login.toLowerCase()}/${collection ? slug(collection.repository) : skills[0]!.name}`;
           const what = collection ? `the collection "${collection.title.trim()}" (${skills.map((skill) => skill.name).join(", ")})` : skills[0]!.name;
@@ -272,8 +278,8 @@ export function skillsModule(): EngineModule {
           };
         },
         run: async (input, context) => {
-          const { skills, collection, others } = await publishing(input, context.cwd);
-          const published = await GitHubAccount.for(home).session((github) => publish(github, skills, collection, others));
+          const { skills, collection, options, others } = await publishing(input, context.cwd);
+          const published = await GitHubAccount.for(home).session((github) => publish(github, skills, collection, others, options));
           return {
             text: published.unchanged ? `${published.id} hasn't changed since its last release (${published.repository}).` : `Published ${published.id}: ${published.release}. The Skills market lists it in about half an hour.`,
             data: published,
