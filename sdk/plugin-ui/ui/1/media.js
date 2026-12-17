@@ -398,7 +398,7 @@ class OmgImagePreview extends OmgElement {
     button:disabled { cursor: default; }
     button:hover:not(:disabled) { opacity: .9; }
     omg-dialog::part(panel) { max-width: 960px; }
-    omg-image[part="image"]::part(image) { width: 100%; height: auto; max-height: calc(100vh - 144px); object-fit: contain; }
+    omg-image[part="image"]::part(image) { width: 100%; height: auto; max-height: calc(100dvh - 144px); object-fit: contain; }
   `)];
   static template = `<button part="trigger" type="button" aria-haspopup="dialog"><omg-image part="thumbnail"></omg-image></button><omg-dialog part="dialog"><omg-image part="image"></omg-image></omg-dialog>`;
   #reload = true;

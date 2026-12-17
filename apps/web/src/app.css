@@ -45,6 +45,7 @@
   overflow-y: auto;
   padding: var(--space-4);
   font-size: var(--text-sm);
+  scrollbar-gutter: stable;
 }
 
 .playtest-head {
@@ -70,6 +71,10 @@
 .playtest-status,
 .playtest-time {
   color: var(--color-text-secondary);
+}
+
+.playtest-time {
+  font-variant-numeric: tabular-nums;
 }
 
 .playtest-actions {
@@ -186,7 +191,7 @@
   align-items: center;
   justify-content: center;
   gap: var(--space-5);
-  min-height: min(36vh, 280px);
+  min-height: min(36dvh, 280px);
   padding: var(--space-6) var(--space-5);
   border: 1px solid var(--color-border);
   border-radius: var(--radius-md);
@@ -233,6 +238,7 @@
 .file-tree {
   overflow-y: auto;
   padding-bottom: var(--space-2);
+  scrollbar-gutter: stable;
 }
 
 .file-tree-row {
@@ -803,6 +809,7 @@ textarea.prompt-editor {
 .plugin-builder {
   height: 100%;
   overflow: auto;
+  scrollbar-gutter: stable;
   padding: var(--space-6);
   background: var(--color-surface);
   container-type: inline-size;
@@ -1208,6 +1215,7 @@ textarea.prompt-editor {
   display: inline-flex;
   align-items: center;
   gap: var(--space-1);
+  font-variant-numeric: tabular-nums;
 }
 
 .plugin-template-row {
@@ -1344,6 +1352,7 @@ textarea.prompt-editor {
   display: flex;
   align-items: center;
   justify-content: center;
+  min-height: 200px;
   padding: var(--space-4);
   background: var(--color-fill);
   border-radius: var(--radius-sm);
@@ -1481,6 +1490,7 @@ button.project-skill-row.project-skill-open {
 .project-skills-count {
   font-size: var(--text-xs);
   color: var(--color-text-secondary);
+  font-variant-numeric: tabular-nums;
 }
 
 .project-skills-actions {
@@ -2234,6 +2244,7 @@ button.project-name > svg {
   display: block;
   width: 100%;
   max-width: 640px;
+  aspect-ratio: 16 / 9;
   margin-bottom: var(--space-3);
   border-radius: var(--radius-md);
   background: #000;
@@ -2382,6 +2393,9 @@ button.project-name > svg {
   overflow-x: auto;
   scrollbar-width: none;
   border-top: 1px solid var(--color-border);
+}
+.canvas-table-footer::-webkit-scrollbar {
+  display: none;
 }
 
 .canvas-table-footer button {
@@ -2757,6 +2771,7 @@ a.project-row-open {
 .recently-deleted-time {
   flex: none;
   font-size: var(--text-xs);
+  font-variant-numeric: tabular-nums;
 }
 
 /* Files changed since the last commit, marked in the code panel's tree by colour, as editors mark them. */
@@ -2905,13 +2920,14 @@ a.project-row-open {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(140px, 1fr));
   gap: var(--space-3);
-  max-height: 56vh;
+  max-height: 56dvh;
   margin: -2px;
   padding: 2px;
   overflow: auto;
   overscroll-behavior: contain;
+  scrollbar-gutter: stable;
 }
-.media-picker-count { color: var(--color-text-secondary); font-size: var(--text-sm); }
+.media-picker-count { color: var(--color-text-secondary); font-size: var(--text-sm); font-variant-numeric: tabular-nums; }
 
 /* Settings › Usage additions on top of ohmygame.css's .usage-* rules. */
 .usage-heatmap-head > span:first-child {
@@ -2922,6 +2938,9 @@ a.project-row-open {
 .usage-heatmap {
   overflow-x: auto;
   scrollbar-width: none;
+}
+.usage-heatmap::-webkit-scrollbar {
+  display: none;
 }
 
 .usage-heatmap-week {
@@ -3129,9 +3148,10 @@ a.project-row-open {
   min-width: 0;
 }
 .image-viewer-stage {
-  --image-viewer-height: min(56vh, 560px);
+  --image-viewer-height: min(56dvh, 560px);
   display: grid;
   place-items: center;
+  min-height: min(36dvh, 280px);
   padding: var(--space-2);
   border: 1px solid var(--color-border);
   border-radius: var(--radius-md);
@@ -3348,7 +3368,7 @@ a.project-row-open {
 .design-doc-outline-item:hover,
 .design-doc-outline-item.is-current { background: var(--color-hover); color: var(--color-text); }
 .design-doc-outline-item:focus-visible { outline: var(--focus-ring); outline-offset: -2px; }
-.design-doc-page { position: relative; flex: 1; min-width: 0; padding: var(--space-6) var(--space-6) 32px; overflow: auto; }
+.design-doc-page { position: relative; flex: 1; min-width: 0; padding: var(--space-6) var(--space-6) 32px; overflow: auto; scrollbar-gutter: stable; }
 .design-doc-page[hidden] { display: none; }
 .design-doc-source {
   flex: 1;
@@ -3538,33 +3558,6 @@ a:not(:where(.markdown-content, .assistant-message, .user-message, .skill-markdo
 :is(input, textarea, [contenteditable]:not([contenteditable="false"])) {
   -webkit-user-select: text;
   user-select: text;
-}
-
-/* Both macOS WebKit and Windows WebView2 (Chromium 121+) ignore ::-webkit-scrollbar
-   whenever standard `scrollbar-width` or `scrollbar-color` is non-auto, falling back
-   to wide/system scrollbars (and on Windows, a wider 11px classic gutter). Resetting
-   both to `auto` lets the thin 8px pill ::-webkit-scrollbar rules render uniformly
-   across desktop shells, while :where() keeps `scrollbar-width: none` overrides intact. */
-:where(.desktop-macos, .desktop-windows),
-:where(.desktop-macos, .desktop-windows) *,
-:is(.desktop-macos, .desktop-windows) :is(.scroll-on-hover, .scroll-on-hover:hover, .agent-pane:hover > .agent-body.scroll-on-hover, .plugins-rail, .installed-plugin-inventory, .installed-plugin-document, .discover-dialog-body, .plugin-logs-list, .agent-body, .conversation-list, .tool-group-items, .composer-context-menu-list) {
-  scrollbar-width: auto;
-  scrollbar-color: auto;
-}
-:is(.desktop-macos, .desktop-windows) .scroll-on-hover::-webkit-scrollbar-thumb {
-  background-color: transparent;
-}
-:is(.desktop-macos, .desktop-windows) .scroll-on-hover:hover::-webkit-scrollbar-thumb,
-:is(.desktop-macos, .desktop-windows) .agent-pane:hover > .agent-body.scroll-on-hover::-webkit-scrollbar-thumb {
-  background-color: var(--scrollbar-thumb);
-}
-:is(.desktop-macos, .desktop-windows) .scroll-on-hover::-webkit-scrollbar-thumb:hover {
-  background-color: var(--scrollbar-thumb-hover);
-}
-@media (max-width: 1000px) {
-  :is(.desktop-macos, .desktop-windows) .plugins-rail {
-    scrollbar-width: none;
-  }
 }
 
 /* The model picker's card ends with the agent's subscription windows, as the composer's menu showed them. */
@@ -3801,6 +3794,7 @@ a:not(:where(.markdown-content, .assistant-message, .user-message, .skill-markdo
   display: flex;
   flex-direction: column;
   gap: 2px;
+  padding: 0 2px;
 }
 
 /* Match closed .ui-collapsible-trigger height so Diagnostics doesn't shift Acknowledgements when checks resolve. */
@@ -3810,12 +3804,23 @@ a:not(:where(.markdown-content, .assistant-message, .user-message, .skill-markdo
 }
 
 /* Skills › Discover and Plugins, while the first read runs: the cards' shapes. */
+.skills-chips-skeleton {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
 .skills-card-skeleton {
   flex-direction: column;
   gap: var(--space-2);
 }
 .skills-card-skeleton > .ui-skeleton:first-child {
   aspect-ratio: 3 / 2;
+}
+.skills-card-skeleton-copy {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  padding: 0 2px;
 }
 .plugin-card-skeleton {
   gap: var(--space-3);
@@ -3825,7 +3830,31 @@ a:not(:where(.markdown-content, .assistant-message, .user-message, .skill-markdo
   display: flex;
   flex: 1;
   flex-direction: column;
+  gap: var(--space-1);
+}
+.plugins-installed-skeleton-row {
+  display: flex;
+  align-items: center;
   gap: var(--space-2);
+  min-height: 48px;
+  padding: var(--space-1) var(--space-2);
+}
+.plugins-installed-skeleton-copy {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 5px;
+  min-width: 0;
+}
+.plugins-installed-skeleton-detail {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+}
+.plugins-installed-skeleton-head {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
 }
 
 /* Settings › Agent: the sign-in command under its row, and each usage window on a row. */
@@ -3834,6 +3863,7 @@ a:not(:where(.markdown-content, .assistant-message, .user-message, .skill-markdo
 }
 .agent-usage-row .settings-row-control {
   gap: var(--space-3);
+  font-variant-numeric: tabular-nums;
 }
 .agent-usage-row .agent-usage-meter {
   width: 120px;
@@ -4899,6 +4929,7 @@ a:not(:where(.markdown-content, .assistant-message, .user-message, .skill-markdo
   margin-right: var(--space-1);
   font-size: var(--text-md);
   font-weight: var(--weight-medium);
+  font-variant-numeric: tabular-nums;
   white-space: nowrap;
 }
 
@@ -5352,6 +5383,7 @@ a:not(:where(.markdown-content, .assistant-message, .user-message, .skill-markdo
   align-items: center;
   height: 100dvh;
   overflow-y: auto;
+  scrollbar-gutter: stable both-edges;
   padding: 48px 20px 0;
   background: var(--color-app);
   color: var(--color-text);
@@ -5948,6 +5980,7 @@ a:not(:where(.markdown-content, .assistant-message, .user-message, .skill-markdo
 .turn-change-video {
   display: block;
   max-width: 100%;
+  min-height: 80px;
   max-height: 220px;
   border-radius: var(--radius-sm);
   object-fit: contain;
@@ -6260,6 +6293,7 @@ a:not(:where(.markdown-content, .assistant-message, .user-message, .skill-markdo
   background: var(--color-fill);
   color: var(--color-text-secondary);
   font-size: var(--text-xs);
+  font-variant-numeric: tabular-nums;
   line-height: 1.4;
 }
 

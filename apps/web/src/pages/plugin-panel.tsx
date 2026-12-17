@@ -70,7 +70,7 @@ const TOKENS = [
   "--scrollbar-thumb-hover",
 ];
 
-const FRAME_SCROLLBAR = `*::-webkit-scrollbar{width:8px;height:8px}*::-webkit-scrollbar-track{background:transparent}*::-webkit-scrollbar-thumb{border:2px solid transparent;border-radius:999px;background:var(--scrollbar-thumb);background-clip:padding-box}*::-webkit-scrollbar-thumb:hover{background-color:var(--scrollbar-thumb-hover)}`;
+const FRAME_SCROLLBAR = `@media (hover:hover){*::-webkit-scrollbar{width:8px;height:8px}*::-webkit-scrollbar-track{background:transparent}*::-webkit-scrollbar-thumb{border:2px solid transparent;border-radius:999px;background-color:var(--scrollbar-thumb);background-clip:padding-box}*::-webkit-scrollbar-thumb:hover{background-color:var(--scrollbar-thumb-hover)}}@supports not selector(::-webkit-scrollbar){*{scrollbar-width:thin;scrollbar-color:var(--scrollbar-thumb) transparent}}`;
 
 /** The page's tokens as a stylesheet for the frame, as they are now (light or dark), its appearance for the kit's own, and the language (`<html lang>`) for its words. */
 function tokens(): string {

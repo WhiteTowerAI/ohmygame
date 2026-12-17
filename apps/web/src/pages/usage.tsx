@@ -273,11 +273,9 @@ export function TokenUsage() {
         actions={
           <div className="usage-actions">
             <SegmentedControl<Range> size="sm" label={t("usage.range")} value={range} onChange={setRange} options={RANGES.map((value) => ({ value, label: t(`usage.${value}`) }))} />
-            {filteredStats && used ? (
-              <IconButton size="sm" label={t("usage.share.open")} onClick={() => setShareOpen(true)}>
-                <Share2 size="sm" />
-              </IconButton>
-            ) : null}
+            <IconButton size="sm" label={t("usage.share.open")} disabled={!filteredStats || !used} onClick={() => setShareOpen(true)}>
+              <Share2 size="sm" />
+            </IconButton>
           </div>
         }
       >

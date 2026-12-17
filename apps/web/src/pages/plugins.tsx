@@ -338,6 +338,20 @@ async function runPluginUpdate(target: Installed | Installed[], confirm: ReturnT
   return "updated";
 }
 
+function PluginCardSkeleton({ meta = false }: { meta?: boolean }) {
+  return (
+    <div className="plugin-card plugin-card-skeleton">
+      <Skeleton width={44} height={44} radius={12} />
+      <span className="plugin-card-text">
+        <Skeleton width="45%" height={16} />
+        <Skeleton width={meta ? "90%" : "85%"} height={14} />
+        <Skeleton width={meta ? "68%" : "60%"} height={14} />
+        {meta ? <Skeleton width="36%" height={12} /> : null}
+      </span>
+    </div>
+  );
+}
+
 export function Plugins({ selected }: { selected?: string }) {
   // What was read last shows at once (kept.ts) while it is read again.
   const [plugins, setPlugins] = useState(() => kept<Installed[]>("plugins"));
@@ -891,7 +905,7 @@ export function Plugins({ selected }: { selected?: string }) {
             failed ? (
               <Empty fill tone="error" title={t("plugins.loadFailed")} description={failed} action={<Button onClick={() => void load()}>{t("common.retry")}</Button>} />
             ) : tab === "discover" ? (
-              // Match Discover's rail + grid layout on first load so content doesn't jump horizontally.
+              // Match Discover's rail + section heading + grid layout on first load so content doesn't jump.
               <div className="plugins-browse" aria-busy="true" aria-label={t("common.loading")}>
                 <div className="plugins-rail plugins-rail-skeleton" aria-hidden="true">
                   {Array.from({ length: 6 }, (_, index) => (
@@ -899,30 +913,50 @@ export function Plugins({ selected }: { selected?: string }) {
                   ))}
                 </div>
                 <div className="plugins-browse-main">
+                  <div className="plugins-section-head" aria-hidden="true">
+                    <Skeleton width={120} height={18} />
+                  </div>
                   <div className="plugins-grid">
                     {Array.from({ length: 6 }, (_, index) => (
-                      <div key={index} className="plugin-card plugin-card-skeleton">
-                        <Skeleton width={44} height={44} radius={10} />
-                        <span className="plugin-card-text">
-                          <Skeleton width="45%" height={14} />
-                          <Skeleton width="80%" />
-                        </span>
-                      </div>
+                      <PluginCardSkeleton key={index} meta />
                     ))}
                   </div>
                 </div>
               </div>
+            ) : tab === "installed" ? (
+              // Match Installed's split master-detail workspace on first load.
+              <div className="installed-plugin-workspace" aria-busy="true" aria-label={t("common.loading")}>
+                <div className="installed-plugins">
+                  <div className="installed-plugin-inventory" aria-hidden="true">
+                    {Array.from({ length: 5 }, (_, index) => (
+                      <div key={index} className="plugins-installed-skeleton-row">
+                        <Skeleton width={32} height={32} radius={8} />
+                        <span className="plugins-installed-skeleton-copy">
+                          <Skeleton width="55%" height={14} />
+                          <Skeleton width="35%" height={11} />
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                  <div className="installed-plugin-editor">
+                    <div className="installed-plugin-document plugins-installed-skeleton-detail" aria-hidden="true">
+                      <div className="plugins-installed-skeleton-head">
+                        <Skeleton width={48} height={48} radius={12} />
+                        <span className="plugins-installed-skeleton-copy">
+                          <Skeleton width={180} height={20} />
+                          <Skeleton width={280} height={14} />
+                        </span>
+                      </div>
+                      <Skeleton width="100%" height={120} radius={12} />
+                    </div>
+                  </div>
+                </div>
+              </div>
             ) : (
-              // The cards' shapes, the first time.
+              // The cards' shapes, the first time (Mine tab).
               <div className="plugins-grid" aria-busy="true" aria-label={t("common.loading")}>
                 {Array.from({ length: 6 }, (_, index) => (
-                  <div key={index} className="plugin-card plugin-card-skeleton">
-                    <Skeleton width={44} height={44} radius={10} />
-                    <span className="plugin-card-text">
-                      <Skeleton width="45%" height={14} />
-                      <Skeleton width="80%" />
-                    </span>
-                  </div>
+                  <PluginCardSkeleton key={index} />
                 ))}
               </div>
             )

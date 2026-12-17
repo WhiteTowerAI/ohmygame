@@ -5,6 +5,7 @@ import { type ReactNode, useEffect, useState } from "react";
 import { engine } from "./engine.ts";
 import { t } from "./i18n.ts";
 import { FolderWithFiles, FolderWithFilesBold, House, HouseBold, Plug, PlugBold, Skill, SkillBold, UsersGroupRounded, UsersGroupRoundedBold } from "./icons.ts";
+import { keepLocal, keptLocal } from "./kept.ts";
 import { PluginPageIcon, pluginPagePath, usePluginPages } from "./plugin-pages.tsx";
 
 export interface SidebarEntry {
@@ -66,6 +67,7 @@ function read(): Promise<void> {
 
 function tell(value: string): void {
   kept = value;
+  keepLocal("sidebar-entries", value);
   for (const listener of listeners) listener(value);
 }
 
@@ -91,7 +93,7 @@ export function useSidebarEntries(): {
   customized: boolean;
   save: (entries: Pick<SidebarEntry, "id" | "hidden">[] | undefined) => Promise<void>;
 } {
-  const [value, setValue] = useState(kept ?? "");
+  const [value, setValue] = useState(() => kept ?? keptLocal("sidebar-entries", (raw) => (typeof raw === "string" ? raw : undefined)) ?? "");
   useEffect(() => {
     listeners.add(setValue);
     if (kept === undefined) void read();

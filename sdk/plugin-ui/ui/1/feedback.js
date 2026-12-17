@@ -275,7 +275,7 @@ class OmgBadge extends OmgElement {
       :host {
         --tone: var(--color-text-secondary); display: inline-flex; align-items: center; height: 20px; padding: 0 7px; width: fit-content;
         border-radius: var(--radius-pill); background: color-mix(in srgb, var(--tone-fill) 16%, transparent); color: var(--tone);
-        font-size: var(--text-xs); font-weight: var(--weight-medium); white-space: nowrap;
+        font-size: var(--text-xs); font-weight: var(--weight-medium); font-variant-numeric: tabular-nums; white-space: nowrap;
       }
     `),
   ];

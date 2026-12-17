@@ -119,7 +119,8 @@ const RAIL_HIDDEN_KEY = "ohmygame:project-rail-hidden";
 export function Project({ name, paid }: { name: string; paid: Set<string> }) {
   const { projects, error, retry } = useProjectsState();
   if (!projects) {
-    if (!error) return null;
+    // Keep `.project-frame` mounted while loading so frameless Windows caption controls hold their project-bar height.
+    if (!error) return <div className="project-frame is-sidebar-collapsed" aria-busy="true" />;
     return (
       <PageFrame active="projects">
         <Empty
@@ -1016,7 +1017,7 @@ function Workspace({ project, projects, paid }: { project: ProjectInfo; projects
         // Keep Chat (unsent attachments), Canvas (board/undo state), and an actively recording Game alive across close/reopen.
         keepMounted: id === "chat" || id === "canvas" || (id === "game" && recording.status !== "idle"),
         // Beside the other panels on a phone, the chat is named by what it is, not by its first message.
-        ...(id === "chat" && !narrow ? { heading: chatTitle(chat) } : {}),
+        ...(id === "chat" && !narrow ? { heading: chatTitle(chat), headingLoading: chat.chats === undefined } : {}),
         ...(id === "assets" && jobs.length ? { badge: jobs.length } : {}),
       }),
     ),
@@ -1107,16 +1108,20 @@ function Workspace({ project, projects, paid }: { project: ProjectInfo; projects
                 {chatAttention ? t("chat.waitingOnYou") : t("chat.workingNotice")}
               </Button>
             ) : null}
-            {!pluginProject && preview && !noPage && (
+            {!pluginProject && !noPage && (
               <span className="project-top-play">
                 {inShell() ? (
-                  <IconButton size="sm" active={playWindowOpen} label={playWindowOpen ? t("game.returnToWindow") : t("game.playInWindow")} onClick={() => openPlayWindow(false)}>
+                  <IconButton size="sm" active={playWindowOpen} disabled={!preview} label={playWindowOpen ? t("game.returnToWindow") : t("game.playInWindow")} onClick={() => openPlayWindow(false)}>
                     <Play size="sm" />
                   </IconButton>
-                ) : (
+                ) : preview ? (
                   <a className="ui-icon-button ui-icon-button-sm" href={preview} target="_blank" rel="noreferrer" aria-label={t("game.openInBrowser")} title={t("game.openInBrowser")}>
                     <Play size="sm" />
                   </a>
+                ) : (
+                  <IconButton size="sm" disabled label={t("game.openInBrowser")}>
+                    <Play size="sm" />
+                  </IconButton>
                 )}
               </span>
             )}

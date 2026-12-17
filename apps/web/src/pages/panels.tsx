@@ -7,7 +7,7 @@ import { createPortal } from "react-dom";
 import { ChatSquare, ChevronDown, ChevronRight, Code2, FileText, GalleryWide, Gamepad2, Globe2, Image, Maximize, Minimize, Plug, Plus, Running, Search, Star, StarBold, X, type IconComponent } from "../icons.ts";
 import { t } from "../i18n.ts";
 import { PluginTile } from "../plugin-tile.tsx";
-import { Button, ContextMenu, Empty, IconButton, Popover, type MenuEntry } from "../ui/index.ts";
+import { Button, ContextMenu, Empty, IconButton, Popover, Skeleton, type MenuEntry } from "../ui/index.ts";
 import { keepChoice, readChoice } from "../choices.ts";
 import { AREAS, areaOf, type AreaId, type BuiltIn, closePanel, type Layout, LAYOUT_VERSION, movePanel, type PanelId, parseLayout, resolveLayout, showPanel, type Side, SIDES, SIZES } from "./panel-layout.ts";
 
@@ -16,6 +16,8 @@ export interface PanelDef {
   title: string;
   /** What its tab reads where that isn't its name, as the chat's conversation. */
   heading?: string;
+  /** True while `heading` is still loading, so the tab reserves its slot without flashing a placeholder title. */
+  headingLoading?: boolean;
   icon: ReactNode;
   /** A count on its tab. */
   badge?: number;
@@ -45,7 +47,7 @@ const BUILT_IN: Record<BuiltIn, { icon: IconComponent; title: () => string }> = 
 export const BUILT_INS = Object.keys(BUILT_IN) as BuiltIn[];
 
 /** A built-in panel, with what it shows and its controls. */
-export function builtInPanel(id: BuiltIn, content: () => ReactNode, extra: Pick<PanelDef, "heading" | "badge" | "toolbar" | "keepMounted"> = {}): PanelDef {
+export function builtInPanel(id: BuiltIn, content: () => ReactNode, extra: Pick<PanelDef, "heading" | "headingLoading" | "badge" | "toolbar" | "keepMounted"> = {}): PanelDef {
   const { icon: Icon, title } = BUILT_IN[id];
   return { id, title: title(), icon: <Icon size="sm" />, content, ...extra };
 }
@@ -623,7 +625,7 @@ export function Dock({
                       <span className="dock-tab-icon" aria-hidden="true">
                         {panel.icon}
                       </span>
-                      <span className="dock-tab-label">{label}</span>
+                      <span className="dock-tab-label">{panel.headingLoading ? <Skeleton width="10em" height={14} /> : label}</span>
                       {panel.badge ? <span className="dock-tab-badge">{panel.badge}</span> : null}
                     </button>
                     <button type="button" className="dock-tab-close" aria-label={t("panels.close", { name: label })} onClick={() => close(id)}>

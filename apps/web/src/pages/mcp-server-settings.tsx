@@ -5,7 +5,8 @@ import { useCallback, useEffect, useState } from "react";
 import { inShell, macWindow, shellInvoke } from "../appearance.ts";
 import { ago, engine, isLocal } from "../engine.ts";
 import { t } from "../i18n.ts";
-import { Alert, Badge, Button, CodeBlock, Collapsible, Switch, Tooltip } from "../ui/index.ts";
+import { Alert, Badge, Button, CodeBlock, Collapsible, Skeleton, Switch, Tooltip } from "../ui/index.ts";
+import { keep, kept } from "../kept.ts";
 import { failure, Group, Row, useConfig } from "./settings.tsx";
 
 interface CliStatus {
@@ -49,14 +50,14 @@ function parentDir(file: string): string {
 
 export function McpServer() {
   const config = useConfig();
-  const [data, setData] = useState<Clients>();
+  const [data, setData] = useState<Clients | undefined>(() => kept<Clients>("mcp-clients"));
   const [error, setError] = useState<string>();
   const [installing, setInstalling] = useState(false);
   const [installFeedback, setInstallFeedback] = useState<InstallFeedback>();
   const load = useCallback(() => {
     engine.run("mcp_clients", {}).then(
       (result) => {
-        setData(result.data as Clients);
+        setData(keep("mcp-clients", result.data as Clients));
         setError(undefined);
       },
       (cause: unknown) => setError(failure(cause)),
@@ -119,9 +120,11 @@ export function McpServer() {
           </Group>
           {installFeedback ? <Alert tone={installFeedback.tone} title={installFeedback.title} /> : null}
           <Group>
-            {cli ? (
+            {!data || cli ? (
               <Row title={t("mcpServer.cliRowTitle")} compact>
-                {cli.onPath ? (
+                {!cli ? (
+                  <Skeleton width={120} height={14} />
+                ) : cli.onPath ? (
                   <Tooltip content={cli.found ?? cli.command}>
                     <Badge tone="success">{t("mcpServer.cliReady")}</Badge>
                   </Tooltip>
@@ -157,13 +160,19 @@ export function McpServer() {
         <Row title={t("mcpServer.title")} compact>
           <Switch label={t("mcpServer.title")} checked={enabled} disabled={!local} onChange={(on) => void config.change("mcp.server", on ? "" : "off").then(load)} />
         </Row>
-        {enabled && local && data ? (
+        {enabled && local ? (
           <Collapsible title={t("mcpServer.manual")}>
             <div className="settings-pad settings-form">
-              <CodeBlock title={t("mcpServer.command")} code={data.connect.command} />
-              <CodeBlock title={t("mcpServer.arguments")} code={data.connect.args.join("\n")} />
-              {env.length ? <CodeBlock title={t("mcpServer.environment")} code={env.join("\n")} /> : null}
-              {data.connect.skill ? <CodeBlock title={t("mcpServer.skill")} code={data.connect.skill} /> : null}
+              {data ? (
+                <>
+                  <CodeBlock title={t("mcpServer.command")} code={data.connect.command} />
+                  <CodeBlock title={t("mcpServer.arguments")} code={data.connect.args.join("\n")} />
+                  {env.length ? <CodeBlock title={t("mcpServer.environment")} code={env.join("\n")} /> : null}
+                  {data.connect.skill ? <CodeBlock title={t("mcpServer.skill")} code={data.connect.skill} /> : null}
+                </>
+              ) : (
+                <p className="settings-note">{t("common.loading")}</p>
+              )}
             </div>
           </Collapsible>
         ) : null}

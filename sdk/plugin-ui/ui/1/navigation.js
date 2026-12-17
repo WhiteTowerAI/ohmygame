@@ -23,12 +23,12 @@ class OmgTabs extends OmgElement {
       .list { display: flex; flex-wrap: wrap; gap: 4px; }
       button {
         height: 30px; padding: 0 var(--space-3); border: 0; border-radius: var(--radius-pill);
-        background: transparent; color: var(--color-text-secondary); font: inherit; font-size: var(--text-sm); white-space: nowrap; cursor: pointer;
+        background: transparent; color: var(--color-text-secondary); font: inherit; font-size: var(--text-sm); font-weight: var(--weight-medium); white-space: nowrap; cursor: pointer;
         transition: background var(--duration-fast), color var(--duration-fast);
       }
       button:not(:disabled):hover { background: color-mix(in srgb, var(--color-hover) 60%, transparent); color: var(--color-text); }
       button:disabled { opacity: 0.4; cursor: default; }
-      button[aria-selected="true"], button[aria-selected="true"]:not(:disabled):hover { background: var(--color-hover); color: var(--color-text); font-weight: var(--weight-medium); }
+      button[aria-selected="true"], button[aria-selected="true"]:not(:disabled):hover { background: var(--color-hover); color: var(--color-text); }
       .panels { padding-top: var(--space-3); }
     `),
   ];
