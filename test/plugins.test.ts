@@ -2361,13 +2361,13 @@ describe("the media plugins: fal, OpenAI, Gemini, Meshy, Tripo, Hyper3D, MiniMax
       expect((await client().run("plugin_add", { source: path.resolve(`plugins/${name}`) }, { yes: true })).text).toContain(`Installed ${name} ${version}: 1 entry`);
       await expect(client().run(`${name}_model`, { prompt: "a crate" })).rejects.toMatchObject({ body: { code: "auth_required", next: `omg plugin config ${name} apiKey <value>` } });
     }
-    expect((await client().run("plugin_add", { source: path.resolve("plugins/minimax") }, { yes: true })).text).toContain("Installed minimax 0.1.1: 1 entry");
+    expect((await client().run("plugin_add", { source: path.resolve("plugins/minimax") }, { yes: true })).text).toContain("Installed minimax 0.1.2: 1 entry");
     // The China models ask for the China key.
     await expect(client().run("minimax_video", { prompt: "waves", model: "MiniMax-H3-cn" })).rejects.toMatchObject({ body: { code: "auth_required", next: "omg plugin config minimax chinaKey <value>" } });
-    expect((await client().run("plugin_add", { source: path.resolve("plugins/volcengine") }, { yes: true })).text).toContain("Installed volcengine 0.2.1: 5 entries");
+    expect((await client().run("plugin_add", { source: path.resolve("plugins/volcengine") }, { yes: true })).text).toContain("Installed volcengine 0.2.2: 5 entries");
     await expect(client().run("volcengine_speak", { text: "Hi" })).rejects.toMatchObject({ body: { code: "auth_required", next: "omg plugin config volcengine speechKey <value>" } });
     await expect(client().run("volcengine_video", { prompt: "waves", model: "dreamina-seedance-2-0-260128" })).rejects.toMatchObject({ body: { code: "auth_required", next: "omg plugin config volcengine byteplusKey <value>" } });
-    expect((await client().run("plugin_add", { source: path.resolve("plugins/openrouter") }, { yes: true })).text).toContain("Installed openrouter 0.1.1: 3 entries");
+    expect((await client().run("plugin_add", { source: path.resolve("plugins/openrouter") }, { yes: true })).text).toContain("Installed openrouter 0.1.2: 3 entries");
     await expect(client().run("openrouter_models", {})).rejects.toMatchObject({ body: { code: "auth_required", next: "omg plugin config openrouter apiKey <value>" } });
     expect((await client().run("plugin_add", { source: path.resolve("plugins/fish-audio") }, { yes: true })).text).toContain("Installed fish-audio 0.1.0: 2 entries");
     await expect(client().run("fish_audio_voices", {})).rejects.toMatchObject({ body: { code: "auth_required", next: "omg plugin config fish-audio apiKey <value>" } });
@@ -2479,6 +2479,7 @@ describe("the media plugins: fal, OpenAI, Gemini, Meshy, Tripo, Hyper3D, MiniMax
     expect(made.requests.filter((request) => request.method === "POST")).toHaveLength(1);
     expect(made.requests.at(-1)!.url).toBe("https://assets.meshy.ai/1/model.glb");
     expect(made.saved[0]).toMatch(/^meshy-6-\d+\.glb$/);
+    expect((made.result as { text: string }).text).toBe("Made it with Meshy 6:");
 
     // Pictures: one goes to Image to 3D, two to four to Multi-Image to 3D; T2.5, which is low poly, takes one.
     const pictures = await sent("meshy", "model", { images: ["front.png", "back.png"], texture: false }, (url, init) =>
@@ -2737,6 +2738,17 @@ describe("the media plugins: fal, OpenAI, Gemini, Meshy, Tripo, Hyper3D, MiniMax
       body: { model: "openai/gpt-image-2.5-flare", prompt: "a castle", aspect_ratio: "16:9", input_references: [{ type: "image_url", image_url: { url: expect.stringMatching(/^data:image\/png;base64,/) } }] },
     });
     expect(picture.saved[0]).toMatch(/^gpt-image-2\.5-flare-\d+\.png$/);
+    // An image returned as an external CDN URL is downloaded without sending OpenRouter's API key header.
+    let downloadAuth: string | null = "unset";
+    const externalUrl = await sent("openrouter", "image", { prompt: "a castle" }, (url, init) => {
+      if (url.startsWith("https://cdn.example/")) {
+        downloadAuth = new Headers(init.headers).get("authorization");
+        return new Response(new Uint8Array([0x89, 0x50, 0x4e, 0x47]));
+      }
+      return json({ data: [{ url: "https://cdn.example/castle.png", media_type: "image/png" }] });
+    });
+    expect(externalUrl.failed).toBeUndefined();
+    expect(downloadAuth).toBeNull();
     const named = await sent("openrouter", "image", { prompt: "a castle", other: "black-forest-labs/flux.2-pro" }, () => new Response(JSON.stringify({ error: { message: "Model is down" } }), { status: 503 }));
     expect((named.requests[0]!.body as { model: string }).model).toBe("black-forest-labs/flux.2-pro");
     expect(named.failed).toBe("OpenRouter: Model is down");

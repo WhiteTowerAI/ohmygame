@@ -534,28 +534,32 @@ async function gitStatus(host) {
 /** Pulls remote Maker commits (such as follow-up commits after a build) via Maker's own `git sync`. */
 async function gitSync(host) {
   const raw = await maker(host, ["git", "sync", "--target-dir", host.project], { report: true, timeoutMs: 5 * MINUTE });
-  const outcome = typeof raw?.outcome === "string" ? raw.outcome : "up_to_date";
+  const outcome = typeof raw?.outcome === "string" ? raw.outcome : undefined;
   const conflictFiles = Array.isArray(raw?.conflictFiles) ? raw.conflictFiles.map(String) : [];
   const pulled = Number(raw?.pulled ?? raw?.pulledCount ?? raw?.behindCount ?? 0) || 0;
+  if (!outcome && pulled === 0) {
+    throw new MakerFailed("Maker's `git sync` returned an unexpected response. Inspect local Git status and try again.", Array.isArray(raw?.lines) ? raw.lines : []);
+  }
+  const resolved = outcome ?? "updated";
   const data = {
-    outcome,
+    outcome: resolved,
     ...(pulled > 0 ? { pulled } : {}),
     ...(conflictFiles.length ? { conflictFiles } : {}),
   };
-  if (outcome === "conflict") {
+  if (resolved === "conflict") {
     const files = conflictFiles.length ? `: ${conflictFiles.join(", ")}` : "";
     return { text: `Sync stopped due to merge conflicts (merge aborted; local files unchanged)${files}. Resolve the conflicts, commit, then run omg taptap-maker sync again.`, data };
   }
-  if (outcome === "blocked") {
+  if (resolved === "blocked") {
     return { text: "Sync is blocked and could not finish cleanly. Inspect local Git status before retrying.", data };
   }
-  if (outcome === "updated" || pulled > 0) {
+  if (resolved === "updated" || pulled > 0) {
     return { text: pulled > 0 ? `Synced with TapTap Maker (pulled ${pulled} remote ${pulled === 1 ? "commit" : "commits"}).` : "Synced with TapTap Maker.", data };
   }
-  if (outcome === "up_to_date" || outcome === "already_up_to_date" || outcome === "noop") {
+  if (resolved === "up_to_date" || resolved === "already_up_to_date" || resolved === "noop") {
     return { text: "Already up to date with TapTap Maker.", data };
   }
-  return { text: `Sync ended with outcome "${outcome}". Inspect local Git status before retrying.`, data };
+  return { text: `Sync ended with outcome "${resolved}". Inspect local Git status before retrying.`, data };
 }
 
 /** Calls one of Maker's tools in this project, with the project as its `target_dir` where it takes one. */

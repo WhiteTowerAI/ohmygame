@@ -294,12 +294,15 @@ describe("web UI", () => {
     const game = path.join(home, "game");
     mkdirSync(path.join(game, "assets"), { recursive: true });
     writeFileSync(path.join(game, "assets", "ship 1.png"), "png");
+    writeFileSync(path.join(game, "assets", "intro.mov"), "MOV");
     writeFileSync(path.join(home, "secret.txt"), "secret");
     const files = (root: string, file: string) => fetch(`${engine.url}/v1/files?${new URLSearchParams({ root, path: file })}`, { headers: { authorization: `Bearer ${engine.token}` } });
     expect((await files(game, "assets/ship 1.png")).status).toBe(404);
     await tokenClient(game).run("project_init", {});
     const image = await files(game, "assets/ship 1.png");
     expect([image.status, image.headers.get("content-type"), await image.text()]).toEqual([200, "image/png", "png"]);
+    const clip = await files(game, "assets/intro.mov");
+    expect([clip.status, clip.headers.get("content-type"), await clip.text()]).toEqual([200, "video/quicktime", "MOV"]);
     expect((await files(game, "../secret.txt")).status).toBe(404);
     expect((await files(home, "secret.txt")).status).toBe(404);
   });
@@ -313,12 +316,14 @@ describe("web UI", () => {
     const before = (await snapshot(game)).files;
     writeFileSync(path.join(game, "assets", "hero.png"), "PNG-NEW-DATA");
     writeFileSync(path.join(game, "assets", "bgm.mp3"), "ID3-AUDIO-BYTES");
+    writeFileSync(path.join(game, "assets", "clip.mov"), "MOV-VIDEO-BYTES");
     writeFileSync(path.join(game, "index.html"), "<script>alert(1)</script>");
     const after = (await snapshot(game)).files;
     const checkpoint = await saveCheckpoint(game, before, after);
 
     // Working-tree deletion or mutation must not break historical checkpoint previews.
     rmSync(path.join(game, "assets", "bgm.mp3"));
+    rmSync(path.join(game, "assets", "clip.mov"));
     writeFileSync(path.join(game, "assets", "hero.png"), "PNG-LATER");
 
     const fetchCp = (params: Record<string, string>, headers: Record<string, string> = {}) =>
@@ -344,6 +349,8 @@ describe("web UI", () => {
     const imgAfter = await fetchCp({ path: "assets/hero.png", side: "after" });
     expect([imgBefore.status, imgBefore.headers.get("content-type"), await imgBefore.text()]).toEqual([200, "image/png", "PNG-OLD"]);
     expect([imgAfter.status, imgAfter.headers.get("content-type"), await imgAfter.text()]).toEqual([200, "image/png", "PNG-NEW-DATA"]);
+    const movAfter = await fetchCp({ path: "assets/clip.mov", side: "after" });
+    expect([movAfter.status, movAfter.headers.get("content-type"), await movAfter.text()]).toEqual([200, "video/quicktime", "MOV-VIDEO-BYTES"]);
 
     // Unsafe extensions, plugin context, missing sides, and invalid ids/sides are rejected.
     expect((await fetchCp({ path: "index.html", side: "after" })).status).toBe(404);
