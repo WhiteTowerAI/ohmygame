@@ -11,6 +11,8 @@ import { blocks } from "../apps/web/src/markdown-blocks.ts";
 import { modelIconProvider } from "../apps/web/src/providers/vendor.ts";
 import { mcpStep, shellStep } from "../packages/engine/src/chat/driver.ts";
 import { foldGenerationWaits } from "../apps/web/src/pages/generation-steps.ts";
+import { titleIcon as icon } from "../apps/web/src/pages/step-icons.ts";
+import { Bolt, FileText, Pencil, Search, Terminal, WandSparkles } from "../apps/web/src/icons.ts";
 import type { ChatItem } from "../packages/protocol/src/index.ts";
 import { defaultLayout, resolveLayout } from "../apps/web/src/pages/panel-layout.ts";
 import { zipFiles } from "../apps/web/src/zip.ts";
@@ -325,7 +327,13 @@ describe("web UI", () => {
     expect((await fetch(`${engine.url}/v1/catalog`, { headers: { authorization } })).status).toBe(200);
   });
 
-  test("chat step path formatting keeps filenames sharp and shortens deep or external folders", () => {
+  test("chat steps: paths keep filenames sharp and shorten deep or external folders; chats from beta.5 get their tools' icons", () => {
+    expect(["bash", "Bash", "bash: echo hello", "powershell: dir", "shell", "Ran npm test"].map(icon)).toEqual(Array(6).fill(Terminal));
+    expect(["read", "Read", "read: game.js", "opencode_native_tools__read", "ls"].map(icon)).toEqual(Array(5).fill(FileText));
+    expect(["edit", "Write", "edit: game.js", "apply_patch", "MultiEdit"].map(icon)).toEqual(Array(5).fill(Pencil));
+    expect(["grep", "Glob", "WebSearch"].map(icon)).toEqual(Array(3).fill(Search));
+    expect(["ohmygame/gen_image", "Generated an image"].map(icon)).toEqual(Array(2).fill(WandSparkles));
+    expect(["someone/odd_tool", "todo"].map(icon)).toEqual([Bolt, Bolt]);
     expect(formatTargetPath("src/data.js")).toEqual({ name: "data.js", dir: "src" });
     expect(formatTargetPath("../../.gemini/antigravity-cli/brain/SKILL.md")).toEqual({ name: "SKILL.md", dir: "…/brain" });
     expect(formatTargetPath("packages/engine/src/chat/acp.ts")).toEqual({ name: "acp.ts", dir: "…/src/chat" });
