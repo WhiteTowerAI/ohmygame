@@ -1248,27 +1248,6 @@ textarea.prompt-editor {
   min-width: 0;
 }
 
-.plugin-add-dev {
-  display: flex;
-  align-items: flex-start;
-  gap: var(--space-3);
-  padding: var(--space-3);
-  border: 1px solid var(--color-border);
-  border-radius: var(--radius-md);
-}
-
-.plugin-add-dev-text {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  font-size: var(--text-sm);
-}
-
-.plugin-add-dev-text small {
-  color: var(--color-text-secondary);
-  font-size: var(--text-xs);
-}
-
 .plugin-logs-footer {
   display: flex;
   flex: 1;

@@ -493,8 +493,9 @@ describe("updating", () => {
     process.env.OMG_GITHUB_API = origin;
     process.env.OMG_PLUGINS_DIR = path.join(home, "none");
     await start();
-    await client().run("plugin_add", { source: "maker/demo@v1" }, { yes: true });
-    // Without a name only what comes with Next is looked at, so GitHub isn't asked.
+    await client().run("plugin_add", { source: "https://github.com/maker/demo/releases/tag/v1" }, { yes: true });
+    expect(JSON.parse(readFileSync(path.join(home, "plugins.json"), "utf8")).plugins.demo).toMatchObject({ source: "maker/demo@v1", version: "0.1.0" });
+    // Without a name and before a release check has seen a newer version, GitHub isn't asked.
     expect((await client().run("plugin_update", {})).text).toBe("None of the installed plugins comes with OhMyGame; name one to update it from GitHub (omg plugin update <name>).");
     expect((await client().run("plugin_update", { name: "demo" })).text).toBe("demo 0.1.0 is the newest release of maker/demo.");
     writePlugin(source, { ...manifest, version: "0.3.0" });
@@ -505,6 +506,70 @@ describe("updating", () => {
     await client().run("plugin_add", { source }, { yes: true });
     expect((await client().run("plugin_update", { name: "demo" })).text).toBe(`demo came from ${source}: add that folder again to update it (omg plugin add ${JSON.stringify(source)}).`);
     await expect(client().run("plugin_update", { name: "nope" })).rejects.toMatchObject({ body: { code: "not_found" } });
+  });
+
+  test("GitHub plugins surface updates after refresh with ETag 304 caching and join update-all", async () => {
+    let tag = "v0.1.0";
+    let etag = '"rel-1"';
+    let tarballDownloads = 0;
+    let notModifiedCount = 0;
+    const pack = (ver: string) => {
+      writePlugin(source, { ...manifest, version: ver });
+      execFileSync(TAR, ["-czf", path.join(home, "demo.tar.gz"), "-C", home, "source"]);
+    };
+    pack("0.1.0");
+    const gh = createServer((req, res) => {
+      if (req.url === "/repos/acme/demo/releases/latest") {
+        if (req.headers["if-none-match"] === etag) {
+          notModifiedCount++;
+          return void res.writeHead(304).end();
+        }
+        return void res
+          .writeHead(200, { "content-type": "application/json", etag })
+          .end(JSON.stringify({ tag_name: tag, tarball_url: `${ghOrigin}/tarball` }));
+      }
+      if (req.url === "/tarball") {
+        tarballDownloads++;
+        return void res.writeHead(200).end(readFileSync(path.join(home, "demo.tar.gz")));
+      }
+      res.writeHead(404).end();
+    });
+    await new Promise<void>((resolve) => gh.listen(0, "127.0.0.1", resolve));
+    const ghOrigin = `http://127.0.0.1:${(gh.address() as AddressInfo).port}`;
+    try {
+      process.env.OMG_GITHUB_API = ghOrigin;
+      process.env.OMG_PLUGINS_DIR = path.join(home, "none");
+      process.env.OMG_PLUGINS_URL = "off";
+      await start();
+
+      await client().run("plugin_add", { source: "https://github.com/acme/demo.git" }, { yes: true });
+      expect(tarballDownloads).toBe(1);
+      expect(JSON.parse(readFileSync(path.join(home, "plugins.json"), "utf8")).plugins.demo).toMatchObject({ source: "acme/demo", version: "0.1.0" });
+
+      // Publish v0.2.0 and refresh (even with plugins.url=off): plugin_list surfaces the update and caches ETag.
+      tag = "v0.2.0";
+      etag = '"rel-2"';
+      pack("0.2.0");
+      await client().run("plugin_market", { refresh: true });
+      expect((await client().run("plugin_list", {})).data).toMatchObject({ plugins: [{ name: "demo", version: "0.1.0", update: "0.2.0" }] });
+
+      // A second refresh gets 304 Not Modified without losing the cached update.
+      await client().run("plugin_market", { refresh: true });
+      expect(notModifiedCount).toBe(1);
+      expect((await client().run("plugin_list", {})).data).toMatchObject({ plugins: [{ name: "demo", version: "0.1.0", update: "0.2.0" }] });
+
+      // Update-all updates GitHub plugins that have a cached newer release.
+      expect((await client().run("plugin_update", {}, { yes: true })).text).toContain("Updated demo 0.1.0 → 0.2.0");
+      expect(tarballDownloads).toBe(2);
+      expect((await client().run("plugin_list", {})).data).not.toMatchObject({ plugins: [{ update: expect.anything() }] });
+
+      // Checking for updates again gets 304 and skips downloading the tarball completely.
+      const before = tarballDownloads;
+      expect((await client().run("plugin_update", { name: "demo" })).text).toBe("demo 0.2.0 is the newest release of acme/demo.");
+      expect(tarballDownloads).toBe(before);
+    } finally {
+      gh.close();
+    }
   });
 });
 
@@ -1220,9 +1285,19 @@ describe("the plugin index", () => {
     index.fail.github = true;
     index.requests.length = 0;
     expect((await client().run("plugin_add", { source: "ada/tint" }, { yes: true })).text).toContain("Installed tint 0.1.0: 1 entry");
-    expect(index.requests).toEqual(["/plugins/v3/index.json", expect.stringMatching(/^\/plugins\/v3\/index\./), "/github/ada/tint/0.1.0.tar.gz", "/plugins/mirror/ada/tint/0.1.0.tar.gz"]);
+    // The preview already cached the index with matching digest, so install checks the pointer without re-downloading the index body.
+    expect(index.requests).toEqual(["/plugins/v3/index.json", "/github/ada/tint/0.1.0.tar.gz", "/plugins/mirror/ada/tint/0.1.0.tar.gz"]);
     expect((await client().run("tint_hello", {})).text).toBe("Hello from ada/tint 0.1.0");
     expect((await client().run("plugin_market", {})).data).toMatchObject({ plugins: [{ id: "ada/tint", installed: "0.1.0" }, { id: "bob/openai" }, { id: "ohmygame/sprites" }] });
+
+    // `plugins.refresh=0` keeps serving the cached index until `--refresh` is explicitly requested.
+    await client().run("config_set", { key: "plugins.refresh", value: "0" });
+    const cachedFile = path.join(home, "plugins-index.json");
+    writeFileSync(cachedFile, JSON.stringify({ ...JSON.parse(readFileSync(cachedFile, "utf8")), at: 0 }));
+    index.requests.length = 0;
+    await client().run("plugin_market", {});
+    expect(index.requests).toEqual([]);
+    await client().run("config_unset", { key: "plugins.refresh" });
 
     // A new release: the list says so from the index as last read, and the update downloads it as signed.
     index.release("0.2.0");

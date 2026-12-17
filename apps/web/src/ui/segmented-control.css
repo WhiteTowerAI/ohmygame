@@ -7,6 +7,10 @@
   background: var(--color-hover);
 }
 
+.ui-field-control > .ui-segmented {
+  align-self: flex-start;
+}
+
 .ui-segmented button {
   display: inline-flex;
   align-items: center;

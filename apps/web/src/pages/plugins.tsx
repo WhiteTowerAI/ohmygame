@@ -16,7 +16,7 @@ import { inShell, shellInvoke } from "../appearance.ts";
 import { engine, isLocal, onNewEvents, pluginSecretTitle, pluginTitle, projectDisplayName } from "../engine.ts";
 import { t, type Words, wordsIn } from "../i18n.ts";
 import { within } from "../paths.ts";
-import { Check, ChevronLeft, ChevronRight, CirclePlus, Code, FolderOpen, FolderPlus, Globe2, MoreHorizontal, Package, Play, RefreshCw, Search, SlidersHorizontal, Sparkles, Spinner, Star, Terminal, Trash2, TriangleAlert, X } from "../icons.ts";
+import { Check, ChevronLeft, ChevronRight, CirclePlus, Code, FolderOpen, FolderPlus, Globe2, MoreHorizontal, Play, RefreshCw, Search, SlidersHorizontal, Sparkles, Spinner, Star, Terminal, Trash2, TriangleAlert, X } from "../icons.ts";
 import { GameIcon } from "../game-icon.tsx";
 import { PluginTile } from "../plugin-tile.tsx";
 import { PageFrame, PageHeader, ProjectCover, projectPath, useProjects, useSidebarLayout } from "../shell.tsx";
@@ -26,7 +26,7 @@ import { PluginLogsDialog, PluginSkillDialog, PluginSourcesDialog, UninstallPlug
 import { ProviderCard } from "./providers.tsx";
 import { EditableRow, Group, Row } from "./settings.tsx";
 import { createPortal } from "react-dom";
-import { Alert, Button, Dialog, DropdownMenu, Empty, Field, IconButton, Input, Loading, SearchInput, Skeleton, Switch, Tabs, Tooltip, useConfirm, useModal } from "../ui/index.ts";
+import { Alert, Button, Dialog, DropdownMenu, Empty, Field, IconButton, Input, Loading, SearchInput, SegmentedControl, Skeleton, Switch, Tabs, Tooltip, useConfirm, useModal } from "../ui/index.ts";
 
 interface Entry {
   name: string;
@@ -289,8 +289,18 @@ function updatePermissionLines(changes: Update): string[] {
   ];
 }
 
+const GITHUB_PLUGIN_SOURCE = /^[A-Za-z0-9-]+\/[A-Za-z0-9._-]+(?:@.+)?$/;
+const isCustomPluginSource = (plugin: Pick<Installed, "name" | "source" | "builtIn" | "dev">) =>
+  !plugin.builtIn && !plugin.dev && plugin.source !== plugin.name && !plugin.source.startsWith("market:");
+const isGitHubPluginSource = (plugin: Pick<Installed, "name" | "source" | "builtIn" | "dev">) =>
+  isCustomPluginSource(plugin) && GITHUB_PLUGIN_SOURCE.test(plugin.source);
+const isLocalFolderPluginSource = (plugin: Pick<Installed, "name" | "source" | "builtIn" | "dev">) =>
+  isCustomPluginSource(plugin) && !GITHUB_PLUGIN_SOURCE.test(plugin.source);
+
+type UpdateOutcome = "updated" | "up-to-date" | "cancelled";
+
 /** Runs `plugin_update` for one plugin or all updatable plugins, previewing version and permission diffs before confirming. */
-async function runPluginUpdate(target: Installed | Installed[], confirm: ReturnType<typeof useConfirm>[0]): Promise<boolean> {
+async function runPluginUpdate(target: Installed | Installed[], confirm: ReturnType<typeof useConfirm>[0]): Promise<UpdateOutcome> {
   const all = Array.isArray(target);
   const input = all ? {} : { name: target.name };
   let pending: Update[] | undefined;
@@ -300,33 +310,32 @@ async function runPluginUpdate(target: Installed | Installed[], confirm: ReturnT
     if (!(cause instanceof ConfirmRequired)) throw cause;
     pending = (cause.confirm.data as { updates?: Update[] }).updates;
   }
-  if (pending?.length) {
-    const labelOf = (name: string) => {
-      const found = all ? target.find((each) => each.name === name) : target;
-      return found ? titleOf(found) : name;
-    };
-    const single = pending.length === 1 ? pending[0]! : undefined;
-    const lines = single
-      ? [...updatePermissionLines(single), t("plugins.updateKeeps")]
-      : [
-          ...pending.flatMap((changes) => [
-            `${labelOf(changes.name)} ${changes.from} → ${changes.to}`,
-            ...updatePermissionLines(changes),
-          ]),
-          t("plugins.updateAllKeeps"),
-        ];
-    const title = single
-      ? t("plugins.updateTitle", { name: labelOf(single.name), from: single.from, to: single.to })
-      : t("plugins.updateAllTitle", { count: pending.length });
-    const description = lines.map((line, index) => (
-      <span key={`${index}:${line}`} className="plugin-update-line">
-        {line}
-      </span>
-    ));
-    if (!(await confirm({ title, description, confirmLabel: single ? t("plugins.update") : t("plugins.updateAll") }))) return false;
-    await engine.run("plugin_update", input, { yes: true });
-  }
-  return true;
+  if (!pending?.length) return "up-to-date";
+  const labelOf = (name: string) => {
+    const found = all ? target.find((each) => each.name === name) : target;
+    return found ? titleOf(found) : name;
+  };
+  const single = pending.length === 1 ? pending[0]! : undefined;
+  const lines = single
+    ? [...updatePermissionLines(single), t("plugins.updateKeeps")]
+    : [
+        ...pending.flatMap((changes) => [
+          `${labelOf(changes.name)} ${changes.from} → ${changes.to}`,
+          ...updatePermissionLines(changes),
+        ]),
+        t("plugins.updateAllKeeps"),
+      ];
+  const title = single
+    ? t("plugins.updateTitle", { name: labelOf(single.name), from: single.from, to: single.to })
+    : t("plugins.updateAllTitle", { count: pending.length });
+  const description = lines.map((line, index) => (
+    <span key={`${index}:${line}`} className="plugin-update-line">
+      {line}
+    </span>
+  ));
+  if (!(await confirm({ title, description, confirmLabel: single ? t("plugins.update") : t("plugins.updateAll") }))) return "cancelled";
+  await engine.run("plugin_update", input, { yes: true });
+  return "updated";
 }
 
 export function Plugins({ selected }: { selected?: string }) {
@@ -336,7 +345,7 @@ export function Plugins({ selected }: { selected?: string }) {
   const [entries, setEntries] = useState(() => kept<Map<string, Entry>>("plugins:entries") ?? new Map<string, Entry>());
   const [market, setMarket] = useState(() => kept<MarketMeta>("plugins:market") ?? EMPTY_MARKET);
   const [failed, setFailed] = useState<string>();
-  const [adding, setAdding] = useState(false);
+  const [adding, setAdding] = useState<"github" | "folder">();
   const [sourcesOpen, setSourcesOpen] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
   const [tab, setTab] = useState<Tab>(() => (selected ? "installed" : (tabFromQuery() ?? "discover")));
@@ -439,7 +448,7 @@ export function Plugins({ selected }: { selected?: string }) {
     setUpdatingAll(true);
     setFailed(undefined);
     try {
-      if (await runPluginUpdate(plugins ?? [], confirm)) await load();
+      if ((await runPluginUpdate(plugins ?? [], confirm)) === "updated") await load();
     } catch (cause) {
       setFailed(failure(cause));
     } finally {
@@ -450,7 +459,7 @@ export function Plugins({ selected }: { selected?: string }) {
     setUpdatingPlugin(plugin.name);
     setFailed(undefined);
     try {
-      if (await runPluginUpdate(plugin, confirm)) await load();
+      if ((await runPluginUpdate(plugin, confirm)) === "updated") await load();
     } catch (cause) {
       setFailed(failure(cause));
     } finally {
@@ -861,7 +870,9 @@ export function Plugins({ selected }: { selected?: string }) {
                   placement="bottom-end"
                   items={[
                     { label: t("plugins.createWithAi"), icon: <Sparkles size="sm" />, disabled: creating, onSelect: () => void create() },
-                    { label: t("plugins.addFromSource"), icon: <Package size="sm" />, onSelect: () => setAdding(true) },
+                    "separator",
+                    { label: t("plugins.addFromGitHub"), icon: <Globe2 size="sm" />, onSelect: () => setAdding("github") },
+                    { label: t("plugins.addFromFolder"), icon: <FolderOpen size="sm" />, onSelect: () => setAdding("folder") },
                   ]}
                   trigger={(props) => (
                     <Button {...props} variant="primary" icon={<CirclePlus size="sm" />}>
@@ -966,9 +977,10 @@ export function Plugins({ selected }: { selected?: string }) {
       })() : null}
       {adding ? (
         <AddPlugin
-          onClose={() => setAdding(false)}
+          from={adding}
+          onClose={() => setAdding(undefined)}
           onAdded={async (name) => {
-            setAdding(false);
+            setAdding(undefined);
             await load();
             navigate(`/plugins/${encodeURIComponent(name)}`);
           }}
@@ -1420,18 +1432,67 @@ function PluginPage({ plugin, entries, projects, stars, local, inDiscover = fals
     </section>
   ) : null;
   const [updating, setUpdating] = useState(false);
+  const [notice, setNotice] = useState<string>();
+  useEffect(() => {
+    setNotice(undefined);
+  }, [plugin.name, plugin.version]);
   // What changes shows before it does, as `omg plugin update` without --yes.
   const update = async () => {
     setUpdating(true);
     setFailed(undefined);
+    setNotice(undefined);
     try {
-      if (await runPluginUpdate(plugin, confirm)) await onChanged();
+      const outcome = await runPluginUpdate(plugin, confirm);
+      if (outcome === "updated") await onChanged();
+      else if (outcome === "up-to-date") {
+        await onChanged();
+        setNotice(t("plugins.upToDate", { version: plugin.version }));
+      }
     } catch (cause) {
       setFailed(failure(cause));
     } finally {
       setUpdating(false);
     }
   };
+  const updateFromFolder = async () => {
+    setUpdating(true);
+    setFailed(undefined);
+    setNotice(undefined);
+    try {
+      let next: Preview | undefined;
+      try {
+        await engine.run("plugin_add", { source: plugin.source });
+      } catch (cause) {
+        if (!(cause instanceof ConfirmRequired)) throw cause;
+        next = cause.confirm.data as Preview;
+      }
+      if (!next) return;
+      const lines = [
+        next.version !== plugin.version
+          ? t("plugins.updateFromFolderVersion", { from: plugin.version, to: next.version })
+          : t("plugins.updateFromFolderSame", { version: next.version, folder: plugin.source }),
+        t("plugins.updateKeeps"),
+      ];
+      const ok = await confirm({
+        title: t("plugins.updateFromFolderTitle", { name: titleOf(plugin) }),
+        description: lines.map((line, index) => (
+          <span key={`${index}:${line}`} className="plugin-update-line">
+            {line}
+          </span>
+        )),
+        confirmLabel: t("plugins.update"),
+      });
+      if (!ok) return;
+      await engine.run("plugin_add", { source: plugin.source }, { yes: true });
+      await onChanged();
+    } catch (cause) {
+      setFailed(failure(cause));
+    } finally {
+      setUpdating(false);
+    }
+  };
+  const githubUpdatable = !plugin.update && isGitHubPluginSource(plugin);
+  const folderUpdatable = isLocalFolderPluginSource(plugin);
   return (
     <div className="plugin-page">
       <header className="plugin-head">
@@ -1477,6 +1538,9 @@ function PluginPage({ plugin, entries, projects, stars, local, inDiscover = fals
               <DropdownMenu
                 placement="bottom-end"
                 items={[
+                  ...(githubUpdatable ? [{ label: t("plugins.checkForUpdates"), icon: <RefreshCw size="sm" />, disabled: updating, onSelect: () => void update() }] : []),
+                  ...(folderUpdatable ? [{ label: t("plugins.updateFromFolder"), icon: <RefreshCw size="sm" />, disabled: updating, onSelect: () => void updateFromFolder() }] : []),
+                  ...(githubUpdatable || folderUpdatable ? (["separator"] as const) : []),
                   { label: errorCount > 0 ? t("plugins.logsCount", { count: errorCount }) : t("plugins.viewLogs"), icon: <Terminal size="sm" />, onSelect: () => setLogsOpen(true) },
                   { label: t("plugins.openFolder"), icon: <FolderOpen size="sm" />, onSelect: () => void openFolder() },
                   "separator",
@@ -1493,6 +1557,7 @@ function PluginPage({ plugin, entries, projects, stars, local, inDiscover = fals
         ) : null}
       </header>
       {failed ? <Alert tone="danger" title={failed} /> : null}
+      {notice ? <Alert tone="info" title={notice} /> : null}
       {plugin.disabled ? <Alert tone="info" title={t("plugins.disabledNotice")} /> : null}
       {plugin.problems.length ? (
         <Alert
@@ -1954,16 +2019,17 @@ export function KeyField({ plugin, name, title, note, set, local, onChanged }: {
   );
 }
 
-/** Add a plugin from a folder or a GitHub repository: what it would reach and keep, then install (or link in dev mode). Discover has the ones that come with OhMyGame. */
-function AddPlugin({ onClose, onAdded }: { onClose: () => void; onAdded: (name: string) => Promise<void> }) {
+/** Add a plugin from GitHub or a local folder: what it would reach and keep, then install (or link in dev mode). */
+function AddPlugin({ from, onClose, onAdded }: { from: "github" | "folder"; onClose: () => void; onAdded: (name: string) => Promise<void> }) {
   const [source, setSource] = useState("");
-  const [devMode, setDevMode] = useState(false);
+  const [mode, setMode] = useState<"copy" | "dev">("copy");
   // Snapshot of the exact source and mode that was previewed, so confirmation always matches the preview.
   const [chosen, setChosen] = useState<{ source: string; dev: boolean }>({ source: "", dev: false });
   const [preview, setPreview] = useState<Preview>();
   const [busy, setBusy] = useState<string>();
   const [failed, setFailed] = useState<string>();
   const desktop = inShell();
+  const isFolder = from === "folder";
 
   const pickFolder = async () => {
     try {
@@ -1973,14 +2039,14 @@ function AddPlugin({ onClose, onAdded }: { onClose: () => void; onAdded: (name: 
       setFailed(failure(cause));
     }
   };
-  const review = async (from: string, dev: boolean) => {
-    setBusy(from);
+  const review = async (target: string, dev: boolean) => {
+    setBusy(target);
     setFailed(undefined);
     try {
-      await (dev ? engine.run("plugin_dev", { folder: from }) : engine.run("plugin_add", { source: from }));
+      await (dev ? engine.run("plugin_dev", { folder: target }) : engine.run("plugin_add", { source: target }));
     } catch (cause) {
       if (cause instanceof ConfirmRequired) {
-        setChosen({ source: from, dev });
+        setChosen({ source: target, dev });
         setPreview(cause.confirm.data as Preview);
       } else setFailed(failure(cause));
     }
@@ -2004,8 +2070,8 @@ function AddPlugin({ onClose, onAdded }: { onClose: () => void; onAdded: (name: 
     <Dialog
       open
       onClose={() => busy === undefined && onClose()}
-      size={preview ? "sm" : "md"}
-      title={preview ? `${titleOf(preview)} ${preview.version}` : t("plugins.addTitle")}
+      size="sm"
+      title={preview ? `${titleOf(preview)} ${preview.version}` : t(isFolder ? "plugins.addFolderTitle" : "plugins.addGitHubTitle")}
       description={preview ? wordsIn(preview.description) : undefined}
       footer={
         <>
@@ -2059,14 +2125,25 @@ function AddPlugin({ onClose, onAdded }: { onClose: () => void; onAdded: (name: 
           className="plugin-add-form"
           onSubmit={(event) => {
             event.preventDefault();
-            if (typed) void review(typed, devMode);
+            if (typed) void review(typed, isFolder && mode === "dev");
           }}
         >
-          <Field label={t("plugins.sourceLabel")} error={failed}>
+          <Field
+            label={t(isFolder ? "plugins.folderPath" : "plugins.githubRepo")}
+            hint={isFolder ? undefined : t("plugins.githubRepoHint")}
+            error={failed}
+          >
             {(field) => (
               <div className="plugin-add-source-row">
-                <Input {...field} value={source} onChange={(event) => setSource(event.target.value)} placeholder={t("plugins.sourcePlaceholder")} spellCheck={false} disabled={busy !== undefined} />
-                {desktop ? (
+                <Input
+                  {...field}
+                  value={source}
+                  onChange={(event) => setSource(event.target.value)}
+                  placeholder={isFolder ? t("plugins.folderPathPlaceholder") : "https://github.com/owner/repo"}
+                  spellCheck={false}
+                  disabled={busy !== undefined}
+                />
+                {isFolder && desktop ? (
                   <Button variant="secondary" icon={<FolderOpen size="sm" />} disabled={busy !== undefined} onClick={() => void pickFolder()}>
                     {t("plugins.chooseFolder")}
                   </Button>
@@ -2074,13 +2151,21 @@ function AddPlugin({ onClose, onAdded }: { onClose: () => void; onAdded: (name: 
               </div>
             )}
           </Field>
-          <div className="plugin-add-dev">
-            <Switch checked={devMode} disabled={busy !== undefined} label={t("plugins.devMode")} onChange={setDevMode} />
-            <div className="plugin-add-dev-text">
-              <span>{t("plugins.devMode")}</span>
-              <small>{t("plugins.devModeHint")}</small>
-            </div>
-          </div>
+          {isFolder ? (
+            <Field label={t("plugins.installMode")} hint={t(mode === "dev" ? "plugins.installModeDevHint" : "plugins.installModeCopyHint")}>
+              {() => (
+                <SegmentedControl<"copy" | "dev">
+                  label={t("plugins.installMode")}
+                  value={mode}
+                  onChange={setMode}
+                  options={[
+                    { value: "copy", label: t("plugins.installModeCopy") },
+                    { value: "dev", label: t("plugins.installModeDev") },
+                  ]}
+                />
+              )}
+            </Field>
+          ) : null}
         </form>
       )}
     </Dialog>
