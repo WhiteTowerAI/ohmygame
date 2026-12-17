@@ -80,12 +80,6 @@ function formatInterval(unit?: string, value?: number): string {
   return value && value > 1 ? `${value} ${label}` : label;
 }
 
-/** With three or more plans on sale, single out the middle one by price; otherwise none. */
-function recommendedPlanOf(plans: AccountPlan[]): AccountPlan | undefined {
-  const onSale = plans.filter((plan) => plan.available).sort((left, right) => left.price - right.price);
-  return onSale.length >= 3 ? onSale[Math.floor((onSale.length - 1) / 2)] : undefined;
-}
-
 /** Who a paid tier is for, by where it sits on price: cheapest for everyday, dearest for all-day. */
 function tierTagline(tier: number, count: number): string {
   if (tier === 0) return t("settings.account.planTierEveryday");
@@ -300,13 +294,11 @@ function PlansDialog({
   const activating = Boolean(subscription?.activation && !subscription.current);
   const freeCurrent = !checking && !subscriptionError && Boolean(subscription) && !subscribed;
   const tiers = plans ? [...plans].sort((left, right) => left.price - right.price) : [];
-  const recommendedPlan = !subscribed && plans ? recommendedPlanOf(plans) : undefined;
   return (
     <Dialog
       open={open}
       onClose={onClose}
       title={t("settings.account.plansTitle")}
-      description={t("settings.account.plansSubtitle")}
       size="lg"
       footer={
         <a className="ui-button ui-button-ghost ui-button-sm" href={plansUrl} target="_blank" rel="noreferrer">
@@ -387,7 +379,6 @@ function PlansDialog({
             </article>
             {plans.map((plan) => {
               const isCurrent = plan.key === currentPlanKey;
-              const isRecommended = !isCurrent && plan.key === recommendedPlan?.key;
               const busy = checkingOut === plan.key;
               const tier = tiers.indexOf(plan);
               const includedQuota = plan.quota ?? plan.monthly_credits;
@@ -396,11 +387,7 @@ function PlansDialog({
                 <article key={plan.key} className={`settings-plan-card${isCurrent ? " is-current" : ""}`} aria-current={isCurrent || undefined}>
                   <header className="settings-plan-head">
                     <strong className="settings-plan-name">{plan.name}</strong>
-                    {isCurrent ? (
-                      <Badge tone="neutral">{t("settings.account.planCurrent")}</Badge>
-                    ) : isRecommended ? (
-                      <span className="ui-badge settings-plan-badge-accent">{t("settings.account.planRecommended")}</span>
-                    ) : null}
+                    {isCurrent ? <Badge tone="neutral">{t("settings.account.planCurrent")}</Badge> : null}
                     <p className="settings-plan-tagline">{tierTagline(tier, tiers.length)}</p>
                   </header>
                   <p className="settings-plan-price">
@@ -409,29 +396,9 @@ function PlansDialog({
                   </p>
                   <ul className="settings-plan-features">
                     {includedQuota ? <li>{t("settings.account.planQuota", { amount: wholeMoney(includedQuota) })}</li> : null}
-                    {plan.models?.length ? (
-                      <li>
-                        <details className="settings-plan-models">
-                          <summary>{t("settings.account.planModels", { count: plan.models.length })}</summary>
-                          <ul className="settings-plan-model-list">
-                            {plan.models.map((model) => (
-                              <li key={model.id}>
-                                <code>{model.id}</code>
-                                <span>{model.multiplier}×</span>
-                              </li>
-                            ))}
-                          </ul>
-                        </details>
-                      </li>
-                    ) : null}
-                    {plan.quota ? (
-                      <>
-                        <li>{t("settings.account.planMultiplierRule")}</li>
-                        <li>{t("settings.account.planResetRule")}</li>
-                      </>
-                    ) : plan.description ? (
-                      <li>{plan.description}</li>
-                    ) : null}
+                    {plan.models?.length ? <li>{t(plan.models.length === 1 ? "settings.account.planModelsOne" : "settings.account.planModels", { count: plan.models.length })}</li> : null}
+                    <li>{t("settings.account.planDesktopReady")}</li>
+                    <li>{t("settings.account.planApiKeys")}</li>
                   </ul>
                   <div className="settings-plan-action">
                     {isCurrent && granted ? (
@@ -450,7 +417,7 @@ function PlansDialog({
                     ) : (
                       <Button
                         size="sm"
-                        variant={!recommendedPlan || isRecommended ? "primary" : "secondary"}
+                        variant="primary"
                         disabled={checking || Boolean(subscriptionError) || !plan.available || Boolean(checkingOut)}
                         icon={busy ? <Spinner size="xs" /> : undefined}
                         onClick={() => void startCheckout(plan.key)}
