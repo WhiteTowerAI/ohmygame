@@ -63,13 +63,14 @@ function isEditableTarget(target) {
   return Boolean(/** @type {HTMLElement} */ (target).isContentEditable);
 }
 
-/** Suppresses WebKit/Chromium pointer-click `:focus-visible` rings globally while preserving keyboard navigation rings. */
+/** Suppresses WebKit/Chromium pointer-click and initial-load `:focus-visible` rings globally while preserving keyboard navigation rings. */
 function watchModality(doc) {
   if (!doc?.documentElement || watchedDocs.has(doc)) return;
   watchedDocs.add(doc);
   const root = doc.documentElement;
+  root.style.setProperty("--_omg-focus-ring", "none");
   const onTab = (event) => {
-    if (event.key === "Tab" && !event.metaKey && !event.ctrlKey) root.style.removeProperty("--_omg-focus-ring");
+    if (event.key === "Tab" && !event.metaKey && !event.ctrlKey && !event.isComposing) root.style.removeProperty("--_omg-focus-ring");
   };
   doc.addEventListener("pointerdown", () => root.style.setProperty("--_omg-focus-ring", "none"), true);
   doc.addEventListener("keyup", onTab, true);
@@ -77,7 +78,7 @@ function watchModality(doc) {
     "keydown",
     (event) => {
       onTab(event);
-      if (event.metaKey || event.ctrlKey || event.altKey || !ARROW_NAV_KEYS.has(event.key)) return;
+      if (event.metaKey || event.ctrlKey || event.altKey || event.isComposing || !ARROW_NAV_KEYS.has(event.key)) return;
       const target = /** @type {Element | undefined} */ (event.composedPath?.()[0] ?? event.target);
       if (!isEditableTarget(target) && target?.getAttribute?.("role") !== "combobox") root.style.removeProperty("--_omg-focus-ring");
     },

@@ -66,9 +66,12 @@
   cursor: pointer;
 }
 
-.ui-menu-item:hover,
 .ui-menu-item:focus-visible {
   outline: none;
+}
+
+.ui-menu-item:hover,
+:where(:root[data-focus-modality="keyboard"]) .ui-menu-item:focus-visible {
   background: var(--color-hover);
 }
 
@@ -458,7 +461,7 @@
 }
 
 .ui-toast-action:focus-visible {
-  outline: 2px solid var(--color-focus);
+  outline: var(--focus-ring);
   outline-offset: 2px;
 }
 

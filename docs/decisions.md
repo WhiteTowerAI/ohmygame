@@ -400,9 +400,9 @@ The tooltip layer renders `title` tooltips strictly for interactive controls (bu
 
 First local launch opens `/welcome`: Step 1 picks language, theme (preview tiles) and palette (one segmented row); Step 2 connects AI (detected local agent CLI, or provider API key for bundled Pi), and says any one is enough. The OhMyGame account sign-in stays off this step until its plans are on sale (2026-12-16), though an account already signed in with a plan counts as ready. API keys stay folded when an agent or account is already ready, list the providers most used in the page's language first, and link to where each key is made. One button ends the step (Start creating once something is ready, Set up later otherwise), persisted as `omg.onboarding: "done"` in `/v1/ui` (`ui.json`) without fragile returning-user heuristics; the step's data loads on the first paint so nothing shifts in. Replayable from Settings › About (`/welcome?replay=1`), preserving the interactive pixel shiba atop both the Welcome and About cards.
 
-### Dialog inputs avoid `autoFocus` so focus restores cleanly on close (2026-12-06)
+### Dialog initial focus targets inputs or the panel container, and focus rings follow keyboard modality (2026-12-06, updated 12-17)
 
-The dialog container focuses its first interactive field programmatically so closing restores focus to the trigger element reliably.
+`useModal` focuses an explicit `[data-modal-initial-focus]` / `[autofocus]` target or the first enabled text/select field, falling back to the modal container (`tabIndex={-1}`) rather than an arbitrary button, and restores focus to the trigger on close. Because WebKit and Chromium heuristics still mark `:focus-visible` on cold page/window load, window reactivation, and programmatic `.focus()` after a text input, `apps/web/src/ui/focus-modality.ts` (matching `sdk/plugin-ui/ui/1/base.js`) tracks `data-focus-modality="keyboard"` on `:root`—off until Tab or non-editing arrow/paging navigation, cleared on `pointerdown`—gating `--focus-ring`, menu focus highlights, and keyboard tooltips in `TooltipLayer`.
 
 ### Sidebar project navigation keeps stable spatial order instead of MRU reshuffling (2026-12-17)
 
