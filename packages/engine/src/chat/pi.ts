@@ -13,7 +13,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, wri
 import { replaceWith } from "../core/stored.ts";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import type { ChatCommand, ChatModel, ChatPermissionMode, ChatStep, ChatUsage } from "@omg/protocol";
+import { DEFAULT_CHAT_PERMISSION, type ChatCommand, type ChatModel, type ChatPermissionMode, type ChatStep, type ChatUsage } from "@omg/protocol";
 import { OHMYGAME_PROVIDER, readDisabledProviders } from "../providers/custom.ts";
 import { providerKeys } from "../providers/module.ts";
 import { GATEWAY_KEY_VARIABLE, gatewayAccess } from "../gateway/module.ts";
@@ -571,7 +571,7 @@ class PiSession {
   constructor(child: ChildProcess, program: string, start: StartOptions, sink: DriverSink, resumeLost = false, hasSource = false) {
     this.#start = start;
     this.#resumeLost = resumeLost;
-    this.#permission = start.permission ?? "accept-edits";
+    this.#permission = start.permission ?? DEFAULT_CHAT_PERMISSION;
     this.#sink = sink;
     this.#cwd = start.cwd;
     this.#want = start.model;

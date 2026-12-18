@@ -8,7 +8,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { readdirSync, readFileSync, realpathSync, rmSync, statSync } from "node:fs";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
-import type { ChatAnswer, ChatChangedEvent, ChatQuestion, ChatQuestionAnswers, ChatCommand, ChatItem, ChatItemEvent, ChatModel, ChatPermissionMode, ChatQueued, ChatQueueEvent, ChatStatus, ChatStatusEvent, ChatStep, ChatSummary, ChatDeltaEvent, ChatFinishedEvent, JobState, ProjectChangedEvent } from "@omg/protocol";
+import { DEFAULT_CHAT_PERMISSION, type ChatAnswer, type ChatChangedEvent, type ChatQuestion, type ChatQuestionAnswers, type ChatCommand, type ChatItem, type ChatItemEvent, type ChatModel, type ChatPermissionMode, type ChatQueued, type ChatQueueEvent, type ChatStatus, type ChatStatusEvent, type ChatStep, type ChatSummary, type ChatDeltaEvent, type ChatFinishedEvent, type JobState, type ProjectChangedEvent } from "@omg/protocol";
 import { EngineError, fileProblem } from "../core/errors.ts";
 import { inheritedPath, refreshUserPath } from "../core/process.ts";
 import type { ModuleContext } from "../core/module.ts";
@@ -730,11 +730,11 @@ export class Chats {
     return this.#drivers[agent];
   }
 
-  /** Default permission mode for new chats: `chat.permission`, else `auto` when `chat.auto=on`, else `accept-edits`. */
+  /** Default permission mode for new chats: `chat.permission`, else `accept-edits` when `chat.auto=off`, else `DEFAULT_CHAT_PERMISSION`. */
   defaultPermission(): ChatPermissionMode {
     const configured = this.#context.config.get("chat.permission").value;
     if (configured === "ask" || configured === "accept-edits" || configured === "auto" || configured === "bypass") return configured;
-    return this.#context.config.get("chat.auto").value === "on" ? "auto" : "accept-edits";
+    return this.#context.config.get("chat.auto").value === "off" ? "accept-edits" : DEFAULT_CHAT_PERMISSION;
   }
 
   /** Makes a chat and starts its agent, so the first message doesn't wait for the agent to start. */

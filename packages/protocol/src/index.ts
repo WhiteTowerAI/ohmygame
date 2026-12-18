@@ -339,6 +339,8 @@ export type ChatAnswer = "yes" | "always" | "no";
 /** Unified permission modes mapped onto each agent's native permission / sandbox system. */
 export const CHAT_PERMISSION_MODES = ["ask", "accept-edits", "auto", "bypass"] as const;
 export type ChatPermissionMode = (typeof CHAT_PERMISSION_MODES)[number];
+/** Default permission mode for new chats when neither `chat.permission` nor `chat.auto=off` overrides it. */
+export const DEFAULT_CHAT_PERMISSION: ChatPermissionMode = "auto";
 
 /**
  * A question an agent asks the person (Claude Code's `AskUserQuestion`, Codex's `requestUserInput`). `header`: a short

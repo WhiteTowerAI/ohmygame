@@ -37,11 +37,11 @@ export const CONFIG_KEYS = {
     check: (value: string) => (["on", "off"].includes(value) ? undefined : "gen.codex-image is on or off"),
   },
   "chat.permission": {
-    description: "Default permission mode for new chats: ask, accept-edits (default), auto (approves commands & spending, still asks on publishing), or bypass (skips all confirmations including publishing)",
+    description: "Default permission mode for new chats: ask, accept-edits, auto (default; approves commands & spending, still asks on publishing), or bypass (skips all confirmations including publishing)",
     check: (value: string) => (["ask", "accept-edits", "auto", "bypass"].includes(value) ? undefined : "chat.permission is ask, accept-edits, auto or bypass"),
   },
   "chat.auto": {
-    description: "on: new chats start in auto, answering their agents' questions and OhMyGame's spending yes by themselves (publishing still asks); off (the default): they ask",
+    description: "on (the default): new chats start in auto, answering their agents' questions and OhMyGame's spending yes by themselves (publishing still asks); off: they start in accept-edits and ask",
     check: (value: string) => (["on", "off"].includes(value) ? undefined : "chat.auto is on or off"),
   },
   "chat.claude.identifyAsOhMyGame": {

@@ -1,8 +1,9 @@
 // Drives Codex for a chat (H9): one `codex app-server` per chat, JSON-RPC a line at a time on stdin and stdout.
-// The chat is a Codex thread in the project with the `workspace-write` sandbox and `on-request` approvals: its
-// command and file approvals become questions in the chat. Codex's sandbox can't reach the engine on 127.0.0.1,
-// so it uses OhMyGame through `omg mcp`, registered for this process with the chat's OMG_HOME and OMG_CHAT, so
-// spending and publishing ask in the chat as they do for Claude Code. The person's own Codex settings apply.
+// The chat is a Codex thread in the project with the `workspace-write` sandbox (defaulting to `never` approvals
+// in `auto` mode); when approvals are enabled, command and file approvals become questions in the chat. Codex's
+// sandbox can't reach the engine on 127.0.0.1, so it uses OhMyGame through `omg mcp`, registered for this process
+// with the chat's OMG_HOME and OMG_CHAT, so spending and publishing route through the chat as they do for Claude
+// Code. The person's own Codex settings apply.
 import { codexStoreDirs, envValue, spawnProgram, type Message } from "../core/process.ts";
 import type { McpForAgent } from "../mcp/module.ts";
 import { GATEWAY_KEY_VARIABLE, gatewayAccess, isOwnModel, ownModels, relayModel } from "../gateway/module.ts";
@@ -12,22 +13,22 @@ import { readFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { PROJECT_SKILLS, stageSkills } from "../skills/library.ts";
-import type { ChatCommand, ChatModel, ChatModelSpeed, ChatPermissionMode, ChatStep, ChatUsage } from "@omg/protocol";
+import { DEFAULT_CHAT_PERMISSION, type ChatCommand, type ChatModel, type ChatModelSpeed, type ChatPermissionMode, type ChatStep, type ChatUsage } from "@omg/protocol";
 import { type AgentDriver, type AgentLimit, AgentProcess, agentQuestions, mcpStep, shellStep, type DriverSink, findProgram, homeDir, type StartOptions, type UserMessage, attachedNote, effortsOf, type AgentInstall, couldNotRun, isFound, programOutput, programVersion, runOnce, todoList, withInstructions } from "./driver.ts";
 import { commandPermissionKey, pathPermissionKey } from "./permissions.ts";
 import { relativePath } from "../core/relative.ts";
 
 /** Maps OhMyGame's unified permission mode to Codex's native approvalPolicy + sandbox mode / per-turn sandboxPolicy. */
-function codexPermission(mode: ChatPermissionMode | undefined): { approvalPolicy: "untrusted" | "on-request" | "never"; sandbox: "workspace-write" | "danger-full-access"; sandboxPolicy: { type: "workspaceWrite" } | { type: "dangerFullAccess" } } {
+function codexPermission(mode: ChatPermissionMode): { approvalPolicy: "untrusted" | "on-request" | "never"; sandbox: "workspace-write" | "danger-full-access"; sandboxPolicy: { type: "workspaceWrite" } | { type: "dangerFullAccess" } } {
   switch (mode) {
     case "ask":
       return { approvalPolicy: "untrusted", sandbox: "workspace-write", sandboxPolicy: { type: "workspaceWrite" } };
+    case "accept-edits":
+      return { approvalPolicy: "on-request", sandbox: "workspace-write", sandboxPolicy: { type: "workspaceWrite" } };
     case "auto":
       return { approvalPolicy: "never", sandbox: "workspace-write", sandboxPolicy: { type: "workspaceWrite" } };
     case "bypass":
       return { approvalPolicy: "never", sandbox: "danger-full-access", sandboxPolicy: { type: "dangerFullAccess" } };
-    default:
-      return { approvalPolicy: "on-request", sandbox: "workspace-write", sandboxPolicy: { type: "workspaceWrite" } };
   }
 }
 
@@ -525,7 +526,7 @@ class CodexSession {
 
   constructor(child: ChildProcess, program: string, start: StartOptions, sink: DriverSink, thread = true) {
     this.#start = start;
-    this.#permission = start.permission ?? "accept-edits";
+    this.#permission = start.permission ?? DEFAULT_CHAT_PERMISSION;
     this.#appliedPermission = this.#permission;
     this.#sink = sink;
     this.#cwd = start.cwd;
