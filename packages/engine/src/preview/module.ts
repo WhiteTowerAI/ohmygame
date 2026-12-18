@@ -1,7 +1,7 @@
 // Previews: the engine serves a project's folder on localhost (isolated from the engine's 127.0.0.1 session cookie) so a browser,
 // `omg play` or a phone (later) can open the game. One server per project. A game a plugin builds for the web
 // (project/web.ts) is served from its build, made first when the project changed.
-import { existsSync, type FSWatcher, watch } from "node:fs";
+import { existsSync } from "node:fs";
 import { realpath } from "node:fs/promises";
 import { createServer, type IncomingMessage, type Server } from "node:http";
 import path from "node:path";
@@ -19,6 +19,7 @@ import { hasSdk, LocalGameService, localGameId, previewManifest } from "./game-s
 import { DEFAULT_EXAMPLES_URL, exampleCatalog, exampleFolder } from "../project/examples.ts";
 import { projectRoot } from "../project/module.ts";
 import { chosenSkill } from "../project/paths.ts";
+import { DEFAULT_WATCH_IDLE_MS, type RootWatchHandle, type RootWatchRegistry, sharedWatch } from "../project/watch.ts";
 import { ensurePlayable } from "../project/web.ts";
 import { listPlaytests, MAX_PLAYERS, parseSteps, play, PLAYERS_HELP, type PlayReport, STEP_HELP } from "./play.ts";
 import { BRIDGE, BRIDGE_PATH, BRIDGE_TAG } from "./bridge.ts";
@@ -65,8 +66,10 @@ export class Previews {
   readonly #static = new Set<string>();
   readonly #onRequest: () => void;
   readonly #lan: LanAccess | undefined;
-  /** Each previewed project's folder, watched so a page showing the game can reload it. */
-  readonly #watchers = new Map<string, { watcher: FSWatcher; timer?: NodeJS.Timeout; files: Set<string> }>();
+  readonly #registry: RootWatchRegistry;
+  readonly #watchIdleMs: number;
+  /** Each previewed project's folder, sharing a recursive OS watcher via `RootWatchRegistry` so a page showing the game can reload it. */
+  readonly #watchers = new Map<string, { handle: RootWatchHandle; timer?: NodeJS.Timeout; idleTimer?: NodeJS.Timeout; files: Set<string>; used: number }>();
   readonly #onChange: (root: string, files: string[]) => void;
   /** A game's manifest.json as its preview serves it (game-service.ts), or undefined for as it is. */
   readonly #manifest: ((root: string, text: string) => Promise<string | undefined>) | undefined;
@@ -76,11 +79,14 @@ export class Previews {
     lan?: LanAccess,
     onChange: (root: string, files: string[]) => void = () => {},
     manifest?: (root: string, text: string) => Promise<string | undefined>,
+    options: { registry?: RootWatchRegistry; watchIdleMs?: number } = {},
   ) {
     this.#onRequest = onRequest;
     this.#lan = lan;
     this.#onChange = onChange;
     this.#manifest = manifest;
+    this.#registry = options.registry ?? sharedWatch;
+    this.#watchIdleMs = options.watchIdleMs ?? DEFAULT_WATCH_IDLE_MS;
     // Previews follow the engine onto the network and off it.
     lan?.onChange(() => void this.#followLan());
   }
@@ -163,10 +169,7 @@ export class Previews {
     this.#served.delete(root);
     this.#noBridge.delete(root);
     this.#static.delete(root);
-    const watching = this.#watchers.get(root);
-    clearTimeout(watching?.timer);
-    watching?.watcher.close();
-    this.#watchers.delete(root);
+    this.#unwatch(root);
     await Promise.all([stop(known), this.#closeOnLan(root)]);
     return true;
   }
@@ -175,28 +178,63 @@ export class Previews {
     await Promise.all([...this.#servers.keys(), ...this.#opening.keys()].map((root) => this.close(root)));
   }
 
+  #unwatch(root: string): void {
+    const watching = this.#watchers.get(root);
+    if (!watching) return;
+    this.#watchers.delete(root);
+    clearTimeout(watching.timer);
+    clearTimeout(watching.idleTimer);
+    watching.handle.release();
+  }
+
+  #armWatchIdle(root: string, state: { handle: RootWatchHandle; timer?: NodeJS.Timeout; idleTimer?: NodeJS.Timeout; files: Set<string>; used: number }): void {
+    if (this.#watchIdleMs <= 0) return;
+    const remaining = this.#watchIdleMs - (Date.now() - state.used);
+    if (remaining <= 0) {
+      this.#unwatch(root);
+      return;
+    }
+    clearTimeout(state.idleTimer);
+    state.idleTimer = setTimeout(() => {
+      if (this.#watchers.get(root) !== state) return;
+      state.idleTimer = undefined;
+      this.#armWatchIdle(root, state);
+    }, remaining);
+    state.idleTimer.unref();
+  }
+
   /** Reports the game's files changing, a moment after the last change (an agent writes several at once). */
   #watch(root: string): void {
-    if (this.#watchers.has(root)) return;
+    const existing = this.#watchers.get(root);
+    if (existing) {
+      existing.used = Date.now();
+      return;
+    }
     try {
-      const state: { watcher: FSWatcher; timer?: NodeJS.Timeout; files: Set<string> } = { watcher: undefined as unknown as FSWatcher, files: new Set() };
       const edited = editedSince(root, { filesOnly: true });
-      state.watcher = watch(root, { recursive: true }, (event, name) => {
-        if (!name || NOT_THE_GAME.test(name) || !edited(event, name)) return;
-        state.files.add(name.split("\\").join("/"));
-        clearTimeout(state.timer);
-        state.timer = setTimeout(() => {
-          const files = [...state.files].sort().slice(0, 20);
-          state.files.clear();
-          this.#onChange(root, files);
-        }, SETTLE_MS);
-      });
-      state.watcher.on("error", () => {
-        clearTimeout(state.timer);
-        state.watcher.close();
-        if (this.#watchers.get(root) === state) this.#watchers.delete(root);
+      const state: { handle: RootWatchHandle; timer?: NodeJS.Timeout; idleTimer?: NodeJS.Timeout; files: Set<string>; used: number } = {
+        handle: { release: () => {} },
+        files: new Set(),
+        used: Date.now(),
+      };
+      state.handle = this.#registry.acquire(root, {
+        onEvent: (event, name) => {
+          if (!name || NOT_THE_GAME.test(name) || !edited(event, name)) return;
+          state.used = Date.now();
+          state.files.add(name.split("\\").join("/"));
+          clearTimeout(state.timer);
+          state.timer = setTimeout(() => {
+            const files = [...state.files].sort().slice(0, 20);
+            state.files.clear();
+            this.#onChange(root, files);
+          }, SETTLE_MS);
+        },
+        onError: () => {
+          if (this.#watchers.get(root) === state) this.#unwatch(root);
+        },
       });
       this.#watchers.set(root, state);
+      this.#armWatchIdle(root, state);
     } catch {
       // Not watchable (a network drive): the page's reload button still works.
     }
@@ -213,6 +251,7 @@ export class Previews {
       this.#onRequest();
       // Web games (static or built via package.json) talk to the page showing them (bridge.ts); plugin builds and examples don't.
       const isStatic = this.#static.has(root);
+      if (!isStatic && this.#servers.has(root)) this.#watch(root);
       const bridge = !this.#noBridge.has(root);
       const pathname = (request.url ?? "/").split("?")[0];
       if (bridge && pathname === BRIDGE_PATH) {

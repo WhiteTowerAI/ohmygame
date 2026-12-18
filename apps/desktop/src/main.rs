@@ -33,6 +33,7 @@ use tauri::webview::{NewWindowResponse, PageLoadEvent, PermissionKind, Permissio
 use tauri::{AppHandle, Manager, Theme, Url, UserAttentionType, WebviewEvent, WebviewUrl, WebviewWindowBuilder, WindowEvent};
 
 const MAIN: &str = "main";
+static APP_HANDLE: OnceLock<AppHandle> = OnceLock::new();
 static WINDOWS: AtomicUsize = AtomicUsize::new(0);
 static ENGINE_ORIGIN: Mutex<Option<Url>> = Mutex::new(None);
 static PENDING_NAVIGATE: Mutex<Option<String>> = Mutex::new(None);
@@ -451,19 +452,158 @@ fn is_allowed_external_url(url: &Url) -> bool {
     matches!(url.scheme(), "http" | "https" | "mailto")
 }
 
-pub(crate) fn open_in_browser(url: &Url) {
+#[cfg(any(windows, test))]
+fn windows_shell_execute_result(code: isize) -> Result<(), String> {
+    if code > 32 {
+        return Ok(());
+    }
+    let reason = match code {
+        2 | 3 => "No browser application was found.",
+        5 => "Access was denied when opening the link.",
+        27 | 31 => "No application is associated with this link.",
+        _ => "Windows could not open the link.",
+    };
+    Err(format!("{reason} (code {code})"))
+}
+
+#[cfg(not(windows))]
+fn format_opener_exit_error(opener: &str, code: Option<i32>, stderr: &str) -> String {
+    let detail = stderr.trim();
+    if !detail.is_empty() {
+        return format!("{opener} failed: {detail}");
+    }
+    match code {
+        Some(status) => format!("{opener} exited with status {status}."),
+        None => format!("{opener} terminated unexpectedly."),
+    }
+}
+
+/// Opens an external `http`/`https`/`mailto` URL in the OS default handler, returning an informative error on failure.
+fn launch_browser(url: &Url) -> Result<(), String> {
     if !is_allowed_external_url(url) {
+        return Err(format!("Unsupported external URL scheme: {}", url.scheme()));
+    }
+    #[cfg(windows)]
+    {
+        use std::ffi::c_void;
+        use std::os::windows::ffi::OsStrExt;
+        #[link(name = "ole32")]
+        extern "system" {
+            fn CoInitializeEx(reserved: *mut c_void, coinit: u32) -> i32;
+            fn CoUninitialize();
+        }
+        #[link(name = "shell32")]
+        extern "system" {
+            fn ShellExecuteW(
+                hwnd: isize,
+                operation: *const u16,
+                file: *const u16,
+                parameters: *const u16,
+                directory: *const u16,
+                show_cmd: i32,
+            ) -> isize;
+        }
+        const COINIT_APARTMENTTHREADED: u32 = 0x2;
+        const COINIT_DISABLE_OLE1DDE: u32 = 0x4;
+        const SW_SHOWNORMAL: i32 = 1;
+        let wide = |text: &str| std::ffi::OsStr::new(text).encode_wide().chain(std::iter::once(0)).collect::<Vec<u16>>();
+        let op = wide("open");
+        let target = wide(url.as_str());
+        // SAFETY: `op` and `target` are NUL-terminated UTF-16 buffers valid for the call;
+        // COM is uninitialized iff `CoInitializeEx` returned S_OK (0) or S_FALSE (1).
+        // `ShellExecuteW` preserves `&` query parameters (unlike `explorer`) and reports SE_ERR_NOASSOC cleanly.
+        let code = unsafe {
+            let hr = CoInitializeEx(std::ptr::null_mut(), COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
+            let result = ShellExecuteW(0, op.as_ptr(), target.as_ptr(), std::ptr::null(), std::ptr::null(), SW_SHOWNORMAL);
+            if hr == 0 || hr == 1 {
+                CoUninitialize();
+            }
+            result
+        };
+        windows_shell_execute_result(code)
+    }
+    #[cfg(not(windows))]
+    {
+        use std::io::Read;
+        use std::process::Stdio;
+        let opener = if cfg!(target_os = "macos") { "open" } else { "xdg-open" };
+        let mut child = Command::new(opener)
+            .arg(url.as_str())
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .spawn()
+            .map_err(|cause| format!("Could not launch {opener}: {cause}"))?;
+        // Wait briefly for immediate launcher failures without blocking if a Linux desktop opener stays open with the browser.
+        let deadline = Instant::now() + Duration::from_secs(2);
+        loop {
+            match child.try_wait() {
+                Ok(Some(status)) => {
+                    if status.success() {
+                        return Ok(());
+                    }
+                    let mut stderr = String::new();
+                    if let Some(mut pipe) = child.stderr.take() {
+                        let _ = pipe.read_to_string(&mut stderr);
+                    }
+                    return Err(format_opener_exit_error(opener, status.code(), &stderr));
+                }
+                Ok(None) => {
+                    if Instant::now() >= deadline {
+                        std::thread::spawn(move || {
+                            let _ = child.wait_with_output();
+                        });
+                        return Ok(());
+                    }
+                    std::thread::sleep(Duration::from_millis(40));
+                }
+                Err(cause) => {
+                    return Err(format!("Could not check {opener} status: {cause}"));
+                }
+            }
+        }
+    }
+}
+
+fn notify_open_external_failed(app: &AppHandle, target: Option<&str>, url: &Url, error: &str) {
+    let detail = serde_json::json!({ "url": url.as_str(), "error": error });
+    let script = format!("dispatchEvent(new CustomEvent('omg-open-external-failed', {{ detail: {detail} }}))");
+    let handle = app.clone();
+    let target = target.map(str::to_owned);
+    let _ = app.run_on_main_thread(move || {
+        let page = target
+            .as_deref()
+            .and_then(|label| handle.get_webview(label))
+            .or_else(|| {
+                handle
+                    .windows()
+                    .values()
+                    .find(|window| is_page_label(window.label()) && window.is_focused().unwrap_or(false))
+                    .and_then(|window| handle.get_webview(window.label()))
+            })
+            .or_else(|| handle.get_webview(MAIN));
+        if let Some(page) = page {
+            let _ = page.eval(script);
+        }
+    });
+}
+
+fn open_in_browser_for(app: Option<AppHandle>, target: Option<String>, url: Url) {
+    if !is_allowed_external_url(&url) {
         return;
     }
-    // Not `explorer <url>`: it drops a query's `&…` part and opens Documents for some addresses.
-    let (opener, first) = if cfg!(target_os = "macos") {
-        ("open", None)
-    } else if cfg!(windows) {
-        ("rundll32", Some("url.dll,FileProtocolHandler"))
-    } else {
-        ("xdg-open", None)
-    };
-    let _ = Command::new(opener).args(first).arg(url.as_str()).spawn();
+    std::thread::spawn(move || {
+        if let Err(error) = launch_browser(&url) {
+            eprintln!("Could not open {} in the browser: {error}", url.as_str());
+            if let Some(app) = app {
+                notify_open_external_failed(&app, target.as_deref(), &url, &error);
+            }
+        }
+    });
+}
+
+pub(crate) fn open_in_browser(url: &Url) {
+    open_in_browser_for(APP_HANDLE.get().cloned(), None, url.clone());
 }
 
 /// Checks whether a raw HTTP response is a 200 OK OhMyGame engine `/v1/health` JSON payload.
@@ -1835,7 +1975,9 @@ fn forward_file_drop(webview: &tauri::Webview, event: &tauri::DragDropEvent) {
 /// (a game's preview, a shared link) goes to the browser.
 fn page_window<'a>(app: &'a AppHandle, label: &str, url: WebviewUrl, has_engine: bool) -> WebviewWindowBuilder<'a, tauri::Wry, AppHandle> {
     let retry = app.clone();
+    let nav_label = label.to_owned();
     let opener = app.clone();
+    let new_window_label = label.to_owned();
     // Native OS file drags come through Tauri's `WebviewEvent::DragDrop` (with real disk paths on macOS and Windows);
     // in-page drags (panel tabs, sidebar order, asset tiles) use Pointer Events so they never conflict.
     let builder = new_window(app, label, url)
@@ -1856,7 +1998,7 @@ fn page_window<'a>(app: &'a AppHandle, label: &str, url: WebviewUrl, has_engine:
             // Reads the live engine origin so restarting the engine on a new port stays inside the window.
             match current_engine_origin() {
                 Some(engine) if !page_navigation_stays(url, &engine, webkit::main_frame()) => {
-                    open_in_browser(url);
+                    open_in_browser_for(Some(retry.clone()), Some(nav_label.clone()), url.clone());
                     false
                 }
                 _ => true,
@@ -1920,7 +2062,7 @@ fn page_window<'a>(app: &'a AppHandle, label: &str, url: WebviewUrl, has_engine:
                 }
             }
             _ => {
-                open_in_browser(&url);
+                open_in_browser_for(Some(opener.clone()), Some(new_window_label.clone()), url);
                 NewWindowResponse::Deny
             }
         })
@@ -2031,13 +2173,73 @@ fn frameless(window: &tauri::WebviewWindow) {
 static ZOOM: AtomicU32 = AtomicU32::new(100);
 const ZOOMS: [u32; 13] = [50, 67, 75, 80, 90, 100, 110, 125, 150, 175, 200, 250, 300];
 
-#[cfg(not(windows))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum MenuLanguage {
+    System,
+    English,
+    Chinese,
+}
+
+const MENU_LANG_UNSET: u8 = 0;
+const MENU_LANG_SYSTEM: u8 = 1;
+const MENU_LANG_EN: u8 = 2;
+const MENU_LANG_ZH: u8 = 3;
+static MENU_LANGUAGE: AtomicU8 = AtomicU8::new(MENU_LANG_UNSET);
+static MENU_BUILT_CHINESE: AtomicU8 = AtomicU8::new(0);
+
+fn normalize_menu_language(raw: &str) -> Result<MenuLanguage, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("system") {
+        return Ok(MenuLanguage::System);
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    if lower == "en" || lower.starts_with("en-") || lower.starts_with("en_") {
+        return Ok(MenuLanguage::English);
+    }
+    if lower == "zh" || lower.starts_with("zh-") || lower.starts_with("zh_") {
+        return Ok(MenuLanguage::Chinese);
+    }
+    Err(format!("Unknown menu language: {trimmed}"))
+}
+
+fn resolve_menu_chinese(override_lang: Option<MenuLanguage>, saved_zh: Option<bool>, system_zh: bool) -> bool {
+    match override_lang {
+        Some(MenuLanguage::Chinese) => true,
+        Some(MenuLanguage::English) => false,
+        Some(MenuLanguage::System) => system_zh,
+        None => saved_zh.unwrap_or(system_zh),
+    }
+}
+
+fn stored_menu_language() -> Option<MenuLanguage> {
+    match MENU_LANGUAGE.load(Ordering::Acquire) {
+        MENU_LANG_SYSTEM => Some(MenuLanguage::System),
+        MENU_LANG_EN => Some(MenuLanguage::English),
+        MENU_LANG_ZH => Some(MenuLanguage::Chinese),
+        _ => None,
+    }
+}
+
+#[cfg(any(target_os = "macos", all(not(windows), test)))]
 fn parse_apple_languages_first(stdout: &str) -> Option<&str> {
     let body = stdout.split_once('(').map_or(stdout, |(_, rest)| rest);
     body.split([',', ')']).map(|entry| entry.trim().trim_matches('"')).find(|entry| !entry.is_empty())
 }
 
-/// Chinese when the system's first language is: the menu is the system's, so it follows the system, as OhMyGame's did.
+#[cfg(any(not(any(target_os = "macos", windows)), test))]
+fn parse_posix_locale_chinese(value: &str) -> Option<bool> {
+    let trimmed = value.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    if lower == "c" || lower == "posix" || lower.starts_with("c.") {
+        return Some(false);
+    }
+    Some(lower == "zh" || lower.starts_with("zh_") || lower.starts_with("zh-"))
+}
+
+/// Chinese when the system's first language is: used as the default when no explicit `omg.language` is chosen.
 fn detect_chinese() -> bool {
     #[cfg(windows)]
     {
@@ -2049,12 +2251,19 @@ fn detect_chinese() -> bool {
         // SAFETY: takes nothing and only reads the user's setting.
         (unsafe { GetUserDefaultUILanguage() } & 0x3ff) == LANG_CHINESE
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "macos")]
     {
         Command::new("defaults")
             .args(["read", "-g", "AppleLanguages"])
             .output()
             .is_ok_and(|output| parse_apple_languages_first(&String::from_utf8_lossy(&output.stdout)).is_some_and(|first| first.starts_with("zh")))
+    }
+    #[cfg(not(any(target_os = "macos", windows)))]
+    {
+        ["LC_ALL", "LC_MESSAGES", "LANG"]
+            .into_iter()
+            .find_map(|key| std::env::var(key).ok().and_then(|value| parse_posix_locale_chinese(&value)))
+            .unwrap_or(false)
     }
 }
 
@@ -2063,15 +2272,18 @@ fn chinese() -> bool {
     *CHINESE.get_or_init(detect_chinese)
 }
 
-/// Preferred UI language for the desktop shell's startup error page: saved `omg.language` first, then system language.
+/// Preferred UI language for menus, crash recovery prompts, and startup error pages:
+/// runtime `set_menu_language` override first, then saved `omg.language` from `ui.json`, then OS language.
 fn preferred_chinese() -> bool {
-    window_state::saved_chinese().unwrap_or_else(chinese)
+    if let Some(override_lang) = stored_menu_language() {
+        return resolve_menu_chinese(Some(override_lang), None, chinese());
+    }
+    resolve_menu_chinese(None, window_state::saved_chinese(), chinese())
 }
 
 /// OhMyGame's application menu: the usual App, File, Edit and Window, and View with Reload (⌘R), the developer
 /// tools, zoom and full screen. On Windows, in the window: File with Settings, Close Window and Quit, and View; the page edits text as it is.
-fn app_menu(app: &AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
-    let zh = chinese();
+fn build_menu(app: &AppHandle, zh: bool) -> tauri::Result<Menu<tauri::Wry>> {
     let say = |en: &'static str, cn: &'static str| if zh { cn } else { en };
     let item = |id: &str, en: &'static str, cn: &'static str, keys: &str| MenuItem::with_id(app, id, say(en, cn), true, Some(keys));
     let separator = || PredefinedMenuItem::separator(app);
@@ -2170,6 +2382,52 @@ fn app_menu(app: &AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
         ],
     )?;
     Menu::with_items(app, &[&application, &file, &edit, &view, &window])
+}
+
+fn app_menu(app: &AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
+    let zh = preferred_chinese();
+    let menu = build_menu(app, zh)?;
+    MENU_BUILT_CHINESE.store(if zh { 2 } else { 1 }, Ordering::Relaxed);
+    Ok(menu)
+}
+
+/// Updates the desktop shell's menu language preference (`"en"`, `"zh-CN"`, or `"system"`) and rebuilds the native menu when needed.
+#[tauri::command]
+async fn set_menu_language(app: AppHandle, webview: tauri::Webview, language: String) -> Result<(), String> {
+    require_page(&webview)?;
+    let normalized = normalize_menu_language(&language)?;
+    let stored = match normalized {
+        MenuLanguage::System => MENU_LANG_SYSTEM,
+        MenuLanguage::English => MENU_LANG_EN,
+        MenuLanguage::Chinese => MENU_LANG_ZH,
+    };
+    MENU_LANGUAGE.store(stored, Ordering::Release);
+    let handle = app.clone();
+    let (tx, rx) = std::sync::mpsc::channel();
+    app.run_on_main_thread(move || {
+        let result = (|| -> Result<(), String> {
+            let zh = preferred_chinese();
+            let target = if zh { 2 } else { 1 };
+            if MENU_BUILT_CHINESE.load(Ordering::Relaxed) == target {
+                return Ok(());
+            }
+            let menu = build_menu(&handle, zh).map_err(|cause| cause.to_string())?;
+            handle.set_menu(menu).map_err(|cause| cause.to_string())?;
+            // Keep the Windows frameless main window's menu bar hidden after replacing the app menu.
+            if cfg!(windows) {
+                if let Some(window) = handle.get_window(MAIN) {
+                    let _ = window.hide_menu();
+                }
+            }
+            MENU_BUILT_CHINESE.store(target, Ordering::Relaxed);
+            Ok(())
+        })();
+        let _ = tx.send(result);
+    })
+    .map_err(|cause| cause.to_string())?;
+    tauri::async_runtime::spawn_blocking(move || rx.recv().map_err(|cause| cause.to_string())?)
+        .await
+        .map_err(|cause| cause.to_string())?
 }
 
 /// Reloads the webview bypassing HTTP caches where the platform supports it (`reloadFromOrigin` on macOS WKWebView).
@@ -2425,6 +2683,7 @@ fn main() {
             pick_folders,
             set_appearance,
             set_app_icon,
+            set_menu_language,
             set_zoom,
             focus_window,
             notify_run,
@@ -2438,6 +2697,7 @@ fn main() {
             ensure_engine,
         ])
         .setup(|app| {
+            let _ = APP_HANDLE.set(app.handle().clone());
             #[cfg(windows)]
             {
                 app.handle().plugin(
@@ -2742,5 +3002,64 @@ mod tests {
         assert!(msg_zh.contains("web-content-process-terminated"));
         assert_eq!(reload_zh, "重新加载");
         assert_eq!(close_zh, "关闭");
+    }
+
+    #[test]
+    fn menu_language_normalization_and_fallback_work_across_variants() {
+        assert_eq!(normalize_menu_language("zh-CN").unwrap(), MenuLanguage::Chinese);
+        assert_eq!(normalize_menu_language("zh").unwrap(), MenuLanguage::Chinese);
+        assert_eq!(normalize_menu_language("ZH_hans").unwrap(), MenuLanguage::Chinese);
+        assert_eq!(normalize_menu_language("en").unwrap(), MenuLanguage::English);
+        assert_eq!(normalize_menu_language("en-US").unwrap(), MenuLanguage::English);
+        assert_eq!(normalize_menu_language("EN_GB").unwrap(), MenuLanguage::English);
+        assert_eq!(normalize_menu_language("system").unwrap(), MenuLanguage::System);
+        assert_eq!(normalize_menu_language("SYSTEM").unwrap(), MenuLanguage::System);
+        assert_eq!(normalize_menu_language("  ").unwrap(), MenuLanguage::System);
+        assert!(normalize_menu_language("fr-FR").is_err());
+
+        // Runtime override wins over saved and OS defaults.
+        assert!(resolve_menu_chinese(Some(MenuLanguage::Chinese), Some(false), false));
+        assert!(!resolve_menu_chinese(Some(MenuLanguage::English), Some(true), true));
+        // Explicit "system" follows OS even if ui.json still holds an older saved choice.
+        assert!(resolve_menu_chinese(Some(MenuLanguage::System), Some(false), true));
+        assert!(!resolve_menu_chinese(Some(MenuLanguage::System), Some(true), false));
+        // Unset runtime choice reads saved ui.json first, then OS fallback.
+        assert!(resolve_menu_chinese(None, Some(true), false));
+        assert!(!resolve_menu_chinese(None, Some(false), true));
+        assert!(resolve_menu_chinese(None, None, true));
+        assert!(!resolve_menu_chinese(None, None, false));
+    }
+
+    #[test]
+    fn posix_locale_parser_detects_chinese_english_and_c_locale() {
+        assert_eq!(parse_posix_locale_chinese("zh_CN.UTF-8"), Some(true));
+        assert_eq!(parse_posix_locale_chinese("zh-Hans"), Some(true));
+        assert_eq!(parse_posix_locale_chinese("en_US.UTF-8"), Some(false));
+        assert_eq!(parse_posix_locale_chinese("C.UTF-8"), Some(false));
+        assert_eq!(parse_posix_locale_chinese("POSIX"), Some(false));
+        assert_eq!(parse_posix_locale_chinese(""), None);
+    }
+
+    #[test]
+    fn external_browser_launch_reports_scheme_and_os_errors() {
+        let bad = Url::parse("file:///etc/passwd").unwrap();
+        let err = launch_browser(&bad).unwrap_err();
+        assert!(err.contains("file"), "expected scheme error, got: {err}");
+
+        assert!(windows_shell_execute_result(33).is_ok());
+        let no_assoc = windows_shell_execute_result(31).unwrap_err();
+        assert!(no_assoc.contains("associated"), "expected association error, got: {no_assoc}");
+        let missing = windows_shell_execute_result(2).unwrap_err();
+        assert!(missing.contains("code 2"), "expected error code, got: {missing}");
+
+        #[cfg(not(windows))]
+        {
+            assert_eq!(format_opener_exit_error("xdg-open", Some(4), ""), "xdg-open exited with status 4.");
+            assert_eq!(
+                format_opener_exit_error("open", Some(1), "No application knows how to open URL\n"),
+                "open failed: No application knows how to open URL"
+            );
+            assert_eq!(format_opener_exit_error("open", None, ""), "open terminated unexpectedly.");
+        }
     }
 }

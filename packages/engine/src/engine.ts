@@ -1,6 +1,8 @@
 import { randomBytes } from "node:crypto";
-import { linkSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { linkSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
+import { request as httpRequest } from "node:http";
 import path from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 import { CATALOG_FILE, ENDPOINT_FILE, LOCK_FILE, PROTOCOL_VERSION, type Endpoint, type EntryDescriptor, type JobFinishedEvent } from "@omg/protocol";
 import { McpClients, mcpClientEntries } from "./mcp/clients.ts";
 import { Account, accountEntries } from "./account/module.ts";
@@ -83,7 +85,8 @@ export async function startEngine(options: EngineOptions): Promise<RunningEngine
   const { home } = options;
   void refreshUserPath();
   mkdirSync(path.join(home, "run"), { recursive: true, mode: 0o700 });
-  const releaseLock = acquireLock(path.join(home, LOCK_FILE));
+  const lockFile = path.join(home, LOCK_FILE);
+  const releaseLock = await acquireLock(home);
   // Snapshot any leftover temp archives from a crashed previous run before listening so live exports can never be touched.
   let staleArchives: string[] = [];
   try {
@@ -361,7 +364,25 @@ export async function startEngine(options: EngineOptions): Promise<RunningEngine
   async function shutdown(): Promise<void> {
     clearTimeout(idleTimer);
     jobs.refuse("OhMyGame is stopping.");
-    rmSync(path.join(home, ENDPOINT_FILE), { force: true });
+    // Keep engine.lock mtime fresh during shutdown so a peer starter doesn't mistake an active shutdown for a stale recycled PID.
+    const touchLock = () => {
+      try {
+        if (readFileSync(lockFile, "utf8").trim() === String(process.pid)) {
+          const now = new Date();
+          utimesSync(lockFile, now, now);
+        }
+      } catch {
+        // Lock already gone or unreadable.
+      }
+    };
+    touchLock();
+    const shutdownHeartbeat = setInterval(touchLock, 500);
+    shutdownHeartbeat.unref();
+    try {
+      removeFileWithRetry(path.join(home, ENDPOINT_FILE));
+    } catch {
+      // Best-effort cleanup on shutdown.
+    }
     updates?.stop();
     try {
       for (const module of modules) {
@@ -403,6 +424,7 @@ export async function startEngine(options: EngineOptions): Promise<RunningEngine
         if (server.listening) await new Promise<void>((resolve) => server!.close(() => resolve()));
       }
       await archiveSweep;
+      clearInterval(shutdownHeartbeat);
       releaseLock();
       resolveClosed();
     }
@@ -427,7 +449,35 @@ function writePrivate(file: string, text: string): void {
   replaceWith(temporary, file);
 }
 
-function acquireLock(file: string): () => void {
+const LOCK_STARTUP_GRACE_MS = 2_000;
+const LOCK_POLL_MS = 50;
+const LOCK_RECLAIM_STALE_MS = 10_000;
+const HEALTH_PROBE_TIMEOUT_MS = 750;
+const TRANSIENT_FS_CODES = new Set(["EPERM", "EBUSY", "EACCES"]);
+
+/** Removes a lock or endpoint file, retrying briefly on transient Windows `EPERM`/`EBUSY`/`EACCES` locks. */
+export function removeFileWithRetry(
+  file: string,
+  options: { remove?: (target: string) => void; retries?: number; delayMs?: number } = {},
+): void {
+  const remove = options.remove ?? ((target: string) => rmSync(target, { force: true }));
+  const retries = options.retries ?? 10;
+  const delayMs = options.delayMs ?? 25;
+  for (let attempt = 0; ; attempt++) {
+    try {
+      remove(file);
+      return;
+    } catch (cause) {
+      const code = (cause as NodeJS.ErrnoException).code ?? "";
+      if (code === "ENOENT") return;
+      if (attempt >= retries || !TRANSIENT_FS_CODES.has(code)) throw cause;
+      sleepMs(delayMs);
+    }
+  }
+}
+
+async function acquireLock(home: string): Promise<() => void> {
+  const file = path.join(home, LOCK_FILE);
   const claim = `${process.pid}\n`;
   // Write the PID to a temp file and hard-link it into place so a racing process never sees a 0-byte lock.
   const temporary = `${file}.${process.pid}.${randomBytes(4).toString("hex")}.tmp`;
@@ -436,46 +486,81 @@ function acquireLock(file: string): () => void {
   const release = () => {
     // Only remove the lock if it is still ours.
     try {
-      if (readFileSync(file, "utf8").trim() === String(process.pid)) rmSync(file, { force: true });
+      if (readLockOwner(file) === process.pid) removeFileWithRetry(file);
     } catch {
       // Already gone.
     }
   };
   try {
-    for (let attempt = 0; attempt < 10; attempt++) {
+    for (let attempt = 0; attempt < 20; attempt++) {
       try {
         linkSync(temporary, file);
         return release;
       } catch (cause) {
-        if ((cause as NodeJS.ErrnoException).code !== "EEXIST") throw cause;
+        const code = (cause as NodeJS.ErrnoException).code ?? "";
+        if (process.platform === "win32" && TRANSIENT_FS_CODES.has(code)) {
+          await delay(25);
+          continue;
+        }
+        if (code !== "EEXIST") throw cause;
         const owner = readLockOwner(file);
         if (owner === "missing") continue;
-        if (owner !== undefined && alive(owner)) throw new EngineRunningError(`An engine is already running for this home (pid ${owner}).`);
+        if (owner !== undefined && alive(owner)) {
+          const state = await isOwnerActiveEngine(home, file, owner);
+          if (state === "active") throw new EngineRunningError(`An engine is already running for this home (pid ${owner}).`);
+          if (state === "changed") continue;
+        }
         // Serialize stale-lock reclamation so two concurrent starters never unlink each other's fresh lock.
         try {
           linkSync(temporary, reclaim);
         } catch (reclaimCause) {
-          if ((reclaimCause as NodeJS.ErrnoException).code !== "EEXIST") throw reclaimCause;
+          const reclaimCode = (reclaimCause as NodeJS.ErrnoException).code ?? "";
+          if (process.platform === "win32" && TRANSIENT_FS_CODES.has(reclaimCode)) {
+            await delay(25);
+            continue;
+          }
+          if (reclaimCode !== "EEXIST") throw reclaimCause;
           const reclaimer = readLockOwner(reclaim);
-          if (reclaimer !== "missing" && (reclaimer === undefined || !alive(reclaimer))) rmSync(reclaim, { force: true });
-          else sleepMs(25);
+          const reclaimMtime = lockMtimeMs(reclaim);
+          const reclaimExpired = reclaimMtime !== undefined && Date.now() - reclaimMtime > LOCK_RECLAIM_STALE_MS;
+          if (reclaimer !== "missing" && (reclaimer === undefined || !alive(reclaimer) || reclaimExpired)) {
+            try {
+              removeFileWithRetry(reclaim);
+            } catch {
+              // Another starter won cleanup.
+            }
+          } else {
+            await delay(25);
+          }
           continue;
         }
         try {
           const current = readLockOwner(file);
           if (current !== "missing") {
-            if (current !== undefined && alive(current)) throw new EngineRunningError(`An engine is already running for this home (pid ${current}).`);
-            rmSync(file, { force: true });
+            if (current !== undefined && alive(current)) {
+              if (current !== owner) {
+                const state = await isOwnerActiveEngine(home, file, current);
+                if (state === "active") throw new EngineRunningError(`An engine is already running for this home (pid ${current}).`);
+                if (state === "changed") continue;
+              } else {
+                const ep = readEndpointForOwner(home, current);
+                if (ep && (await probeEngineHealth(ep.url, current))) {
+                  throw new EngineRunningError(`An engine is already running for this home (pid ${current}).`);
+                }
+              }
+            }
+            removeFileWithRetry(file);
           }
           try {
             linkSync(temporary, file);
             return release;
           } catch (takeCause) {
-            if ((takeCause as NodeJS.ErrnoException).code !== "EEXIST") throw takeCause;
+            const takeCode = (takeCause as NodeJS.ErrnoException).code ?? "";
+            if (takeCode !== "EEXIST" && !(process.platform === "win32" && TRANSIENT_FS_CODES.has(takeCode))) throw takeCause;
           }
         } finally {
           try {
-            if (readFileSync(reclaim, "utf8").trim() === String(process.pid)) rmSync(reclaim, { force: true });
+            if (readLockOwner(reclaim) === process.pid) removeFileWithRetry(reclaim);
           } catch {
             // Already gone.
           }
@@ -483,18 +568,160 @@ function acquireLock(file: string): () => void {
       }
     }
   } finally {
-    rmSync(temporary, { force: true });
+    try {
+      removeFileWithRetry(temporary);
+    } catch {
+      // Best-effort cleanup.
+    }
   }
   throw new EngineRunningError("Could not take the engine lock.");
 }
 
+function lockMtimeMs(file: string): number | undefined {
+  try {
+    return statSync(file).mtimeMs;
+  } catch {
+    return undefined;
+  }
+}
+
+function readEndpointForOwner(home: string, owner: number): { url: string; pid: number } | undefined {
+  try {
+    const parsed = JSON.parse(readFileSync(path.join(home, ENDPOINT_FILE), "utf8")) as { url?: unknown; pid?: unknown };
+    if (typeof parsed.url === "string" && parsed.pid === owner) return { url: parsed.url, pid: parsed.pid };
+    return undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+async function probeEngineHealth(endpointUrl: string, expectedPid: number): Promise<boolean> {
+  let target: URL;
+  try {
+    const parsed = new URL(endpointUrl);
+    if (parsed.protocol !== "http:" || !["127.0.0.1", "localhost", "[::1]", "::1"].includes(parsed.hostname.toLowerCase())) return false;
+    target = new URL("/v1/health", parsed);
+  } catch {
+    return false;
+  }
+  const hostname = target.hostname.replace(/^\[|\]$/g, "");
+  const port = target.port ? Number(target.port) : 80;
+  // Direct node:http request bypasses shell HTTP_PROXY before useProxy() configures NO_PROXY.
+  const probeOnce = (): Promise<"ok" | "unhealthy" | "timeout"> =>
+    new Promise((resolve) => {
+      let settled = false;
+      const finish = (outcome: "ok" | "unhealthy" | "timeout") => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        resolve(outcome);
+      };
+      const req = httpRequest(
+        {
+          hostname,
+          port,
+          path: "/v1/health",
+          method: "GET",
+          agent: false,
+          headers: { host: target.host, connection: "close" },
+        },
+        (res) => {
+          if (res.statusCode !== 200) {
+            res.resume();
+            finish("unhealthy");
+            req.destroy();
+            return;
+          }
+          const chunks: Buffer[] = [];
+          let bytes = 0;
+          res.on("data", (chunk: Buffer) => {
+            bytes += chunk.length;
+            if (bytes > 65_536) {
+              finish("unhealthy");
+              res.destroy();
+              req.destroy();
+              return;
+            }
+            chunks.push(chunk);
+          });
+          res.on("end", () => {
+            try {
+              const body = JSON.parse(Buffer.concat(chunks).toString("utf8")) as { ok?: unknown; pid?: unknown } | undefined;
+              finish(body?.ok === true && (body.pid === undefined || body.pid === expectedPid) ? "ok" : "unhealthy");
+            } catch {
+              finish("unhealthy");
+            }
+          });
+          res.on("error", () => {
+            finish("unhealthy");
+            req.destroy();
+          });
+          res.on("close", () => finish("unhealthy"));
+        },
+      );
+      const timer = setTimeout(() => {
+        finish("timeout");
+        req.destroy();
+      }, HEALTH_PROBE_TIMEOUT_MS);
+      timer.unref();
+      req.on("error", () => {
+        finish("unhealthy");
+        req.destroy();
+      });
+      req.end();
+    });
+
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const outcome = await probeOnce();
+    if (outcome === "ok") return true;
+    if (outcome === "timeout" && attempt === 0) continue;
+    return false;
+  }
+  return false;
+}
+
+/**
+ * Verifies whether a live lock-holder PID is actually an OhMyGame engine serving this home (or starting up / shutting
+ * down), so a recycled OS PID from a crashed previous engine never permanently blocks startup.
+ */
+async function isOwnerActiveEngine(home: string, lockFile: string, owner: number): Promise<"active" | "stale" | "changed"> {
+  const endpoint = readEndpointForOwner(home, owner);
+  if (endpoint) return (await probeEngineHealth(endpoint.url, owner)) ? "active" : "stale";
+
+  const initialMtime = lockMtimeMs(lockFile);
+  if (initialMtime === undefined) return "changed";
+  const deadline = Math.min(initialMtime + LOCK_STARTUP_GRACE_MS, Date.now() + LOCK_STARTUP_GRACE_MS);
+  while (Date.now() < deadline) {
+    await delay(LOCK_POLL_MS);
+    const current = readLockOwner(lockFile);
+    if (current === "missing" || current !== owner) return "changed";
+    if (!alive(owner)) return "stale";
+    const nextMtime = lockMtimeMs(lockFile);
+    if (nextMtime === undefined) return "changed";
+    if (nextMtime > initialMtime + 5) return "active";
+    const nextEndpoint = readEndpointForOwner(home, owner);
+    if (nextEndpoint) return (await probeEngineHealth(nextEndpoint.url, owner)) ? "active" : "stale";
+  }
+  const finalEndpoint = readEndpointForOwner(home, owner);
+  if (finalEndpoint) return (await probeEngineHealth(finalEndpoint.url, owner)) ? "active" : "stale";
+  return "stale";
+}
+
 function readLockOwner(file: string): number | "missing" | undefined {
   let text: string;
-  try {
-    text = readFileSync(file, "utf8").trim();
-  } catch (cause) {
-    if ((cause as NodeJS.ErrnoException).code === "ENOENT") return "missing";
-    throw cause;
+  for (let attempt = 0; ; attempt++) {
+    try {
+      text = readFileSync(file, "utf8").trim();
+      break;
+    } catch (cause) {
+      const code = (cause as NodeJS.ErrnoException).code ?? "";
+      if (code === "ENOENT") return "missing";
+      if (process.platform === "win32" && TRANSIENT_FS_CODES.has(code) && attempt < 5) {
+        sleepMs(20);
+        continue;
+      }
+      throw cause;
+    }
   }
   const owner = Number(text);
   return Number.isInteger(owner) && owner > 0 ? owner : undefined;

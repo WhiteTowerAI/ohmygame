@@ -224,6 +224,153 @@ export const netFetch: typeof fetch = async (input, init) => {
   throw new TypeError("Too many redirects");
 };
 
+const formatByteCap = (maxBytes: number) =>
+  maxBytes >= 1024 * 1024 ? `${Math.round(maxBytes / (1024 * 1024))} MB` : `${maxBytes} bytes`;
+
+/** Thrown by `readResponseBytes` / `readResponseText` when a response exceeds its configured byte cap. */
+export class ResponseTooLargeError extends Error {
+  readonly maxBytes: number;
+  constructor(maxBytes: number, label = "The response") {
+    super(`${label} is larger than ${formatByteCap(maxBytes)}`);
+    this.name = "ResponseTooLargeError";
+    this.maxBytes = maxBytes;
+  }
+}
+
+/**
+ * Reads a fetch response body via streaming while enforcing a hard `maxBytes` cap, including on chunked transfers
+ * without `Content-Length`. Cancels the stream immediately when exceeded and falls back safely when `body` is null.
+ */
+export async function readResponseBytes(response: Response, maxBytes: number, label?: string): Promise<Uint8Array> {
+  const declared = Number(response.headers.get("content-length") ?? 0);
+  if (Number.isFinite(declared) && declared > maxBytes) {
+    await response.body?.cancel().catch(() => {});
+    throw new ResponseTooLargeError(maxBytes, label);
+  }
+  if (!response.body) {
+    const raw = typeof response.arrayBuffer === "function" ? new Uint8Array(await response.arrayBuffer()) : new Uint8Array();
+    if (raw.byteLength > maxBytes) throw new ResponseTooLargeError(maxBytes, label);
+    return raw;
+  }
+  const reader = response.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (!value?.byteLength) continue;
+      total += value.byteLength;
+      if (total > maxBytes) {
+        await reader.cancel().catch(() => {});
+        throw new ResponseTooLargeError(maxBytes, label);
+      }
+      chunks.push(value);
+    }
+  } catch (cause) {
+    if (!(cause instanceof ResponseTooLargeError)) await reader.cancel().catch(() => {});
+    throw cause;
+  } finally {
+    reader.releaseLock();
+  }
+  if (chunks.length === 0) return new Uint8Array();
+  if (chunks.length === 1) return chunks[0]!;
+  const out = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) {
+    out.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return out;
+}
+
+/** Reads a UTF-8 response body via streaming while enforcing a hard `maxBytes` cap. */
+export async function readResponseText(response: Response, maxBytes: number, label?: string): Promise<string> {
+  return new TextDecoder().decode(await readResponseBytes(response, maxBytes, label));
+}
+
+export const RETRYABLE_HTTP_STATUS: ReadonlySet<number> = new Set([408, 429, 500, 502, 503, 504]);
+
+export function retryBackoffMs(attempt: number, retryAfter: string | null, baseDelayMs: number, maxDelayMs: number): number {
+  const backoff = Math.min(baseDelayMs * 2 ** attempt, maxDelayMs);
+  if (!retryAfter) return backoff;
+  const trimmed = retryAfter.trim();
+  if (/^\d+$/.test(trimmed)) return Math.min(Math.max(Number(trimmed) * 1_000, 0), maxDelayMs);
+  const at = Date.parse(trimmed);
+  if (Number.isFinite(at)) return Math.min(Math.max(at - Date.now(), 0), maxDelayMs);
+  return backoff;
+}
+
+export function waitAbortable(ms: number, signal?: AbortSignal): Promise<void> {
+  if (signal?.aborted) return Promise.reject(signal.reason ?? new Error("Cancelled"));
+  if (ms <= 0) return Promise.resolve();
+  return new Promise((resolve, reject) => {
+    const onAbort = () => {
+      clearTimeout(timer);
+      reject(signal!.reason ?? new Error("Cancelled"));
+    };
+    const timer = setTimeout(() => {
+      signal?.removeEventListener("abort", onAbort);
+      resolve();
+    }, ms);
+    timer.unref();
+    signal?.addEventListener("abort", onAbort, { once: true });
+  });
+}
+
+export interface NetFetchRetryOptions {
+  /** Number of retries after the first attempt (default 2). */
+  retries?: number;
+  /** Per-attempt timeout in ms. */
+  timeoutMs?: number;
+  /** Initial backoff delay in ms (default 200). */
+  baseDelayMs?: number;
+  /** Maximum backoff or Retry-After delay in ms (default 2_000). */
+  maxDelayMs?: number;
+}
+
+/**
+ * `netFetch` with short-backoff retries for transient failures (network errors, per-attempt timeouts, HTTP
+ * 408/429/5xx). Fails fast on permanent 4xx responses (400/401/403/404) and caller aborts.
+ */
+export async function fetchWithRetry(
+  input: Parameters<typeof fetch>[0],
+  init?: RequestInit,
+  options: NetFetchRetryOptions = {},
+): Promise<Response> {
+  const maxRetries = Math.max(0, options.retries ?? 2);
+  const baseDelayMs = options.baseDelayMs ?? 200;
+  const maxDelayMs = options.maxDelayMs ?? 2_000;
+  const callerSignal = init?.signal ?? undefined;
+  for (let attempt = 0; ; attempt++) {
+    if (callerSignal?.aborted) throw callerSignal.reason ?? new Error("Cancelled");
+    const canRetry = attempt < maxRetries;
+    const attemptSignal =
+      options.timeoutMs !== undefined
+        ? callerSignal
+          ? AbortSignal.any([callerSignal, AbortSignal.timeout(options.timeoutMs)])
+          : AbortSignal.timeout(options.timeoutMs)
+        : callerSignal;
+    let response: Response;
+    try {
+      response = await netFetch(input, { ...init, ...(attemptSignal ? { signal: attemptSignal } : {}) });
+    } catch (cause) {
+      if (callerSignal?.aborted) throw callerSignal.reason ?? cause;
+      if (!canRetry) throw cause;
+      if (init?.redirect === "error" && /redirect/i.test(fetchErrorReason(cause))) throw cause;
+      await waitAbortable(retryBackoffMs(attempt, null, baseDelayMs, maxDelayMs), callerSignal);
+      continue;
+    }
+    if (canRetry && RETRYABLE_HTTP_STATUS.has(response.status)) {
+      const retryAfter = response.headers.get("retry-after");
+      await response.body?.cancel().catch(() => {});
+      await waitAbortable(retryBackoffMs(attempt, retryAfter, baseDelayMs, maxDelayMs), callerSignal);
+      continue;
+    }
+    return response;
+  }
+}
+
 /** Where `omg network check` knocks: a model provider's API, which answers anyone (401 without a key). */
 const CHECK_URL = "https://api.openai.com/v1/models";
 

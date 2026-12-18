@@ -1,6 +1,7 @@
 // `t` as OhMyGame's components call it, so src/ui/ stays a copy of OhMyGame's src/renderer/ui/. The language follows
 // the browser's unless the account menu sets one; the choice is kept for this computer's pages (choices.ts). Text from
 // the engine and for agents stays English. Locale modules load on demand so only the active language is fetched at startup.
+import { tellShellLanguage } from "./appearance.ts";
 import { keepChoice, readChoice } from "./choices.ts";
 
 type Tree = { [key: string]: string | Tree };
@@ -79,6 +80,7 @@ async function apply(): Promise<void> {
         if (seq !== applySeq) return;
         current = "en";
         if (typeof document !== "undefined") document.documentElement.lang = "en";
+        tellShellLanguage(current);
         notify();
         return;
       } catch {
@@ -91,6 +93,7 @@ async function apply(): Promise<void> {
   if (seq !== applySeq) return;
   const changed = next !== current || !wasLoaded;
   current = next;
+  tellShellLanguage(current);
   if (changed) notify();
 }
 
@@ -100,6 +103,7 @@ export async function initLanguage(): Promise<void> {
     listening = true;
     addEventListener("languagechange", () => void apply());
     addEventListener("popstate", () => void apply());
+    addEventListener("omg-shell", () => tellShellLanguage(current));
     // Changed in another tab or synced from the engine (/v1/ui).
     addEventListener("storage", (event) => {
       if (event.key === KEY || event.key === null) void apply();

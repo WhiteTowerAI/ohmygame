@@ -393,9 +393,21 @@ export function sessionSkills(home: string, project: string): string[] {
     .map((skill) => skill.folder);
 }
 
+/** True for top-level showcase media (`cover.*` files and `preview/` directory) that agents don't need copied into every session. */
+function isShowcaseMedia(root: string, source: string, info: NonNullable<ReturnType<typeof lstatSync>>): boolean {
+  const rel = path.relative(root, source);
+  if (!rel) return false;
+  const parts = rel.split(path.sep);
+  const top = parts[0]!.toLowerCase();
+  if (top === "preview" && (parts.length > 1 || info.isDirectory())) return true;
+  if (parts.length === 1 && info.isFile() && top.startsWith("cover.")) return true;
+  return false;
+}
+
 /**
  * Copies Skill folders into `target`, one per name (the first wins), for an agent told to look there: without
- * symbolic links, so staging can't copy files from outside a Skill. Returns the names staged.
+ * symbolic links (so staging can't copy files from outside a Skill) and without top-level showcase media (`cover.*`
+ * files and `preview/` directory). Returns the names staged.
  */
 export function stageSkills(folders: readonly string[], target: string): string[] {
   rmSync(target, { recursive: true, force: true });
@@ -405,7 +417,15 @@ export function stageSkills(folders: readonly string[], target: string): string[
     const name = path.basename(folder);
     if (staged.includes(name) || !existsSync(path.join(folder, "SKILL.md"))) continue;
     // The folder itself may be a link (a Skill linked in by hand); what's inside may not.
-    cpSync(realpathSync(folder), path.join(target, name), { recursive: true, filter: (source) => lstatSync(source, { throwIfNoEntry: false })?.isSymbolicLink() === false });
+    const root = realpathSync(folder);
+    cpSync(root, path.join(target, name), {
+      recursive: true,
+      filter: (source) => {
+        const info = lstatSync(source, { throwIfNoEntry: false });
+        if (!info || info.isSymbolicLink()) return false;
+        return !isShowcaseMedia(root, source, info);
+      },
+    });
     staged.push(name);
   }
   return staged;

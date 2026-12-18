@@ -17,15 +17,15 @@ const APP_ICON_KEY = "omg.appIcon";
 const CHAT_FONT_KEY = "omg.chatFont";
 const ZOOM_KEY = "omg.zoom";
 export const ZOOMS = [50, 67, 75, 80, 90, 100, 110, 125, 150, 175, 200, 250, 300] as const;
-const scheme = matchMedia("(prefers-color-scheme: dark)");
+const scheme = typeof matchMedia === "function" ? matchMedia("(prefers-color-scheme: dark)") : undefined;
 
 export function systemAppearance(): "light" | "dark" {
-  return scheme.matches ? "dark" : "light";
+  return scheme?.matches ? "dark" : "light";
 }
 
 export function onSystemAppearance(listener: () => void): () => void {
-  scheme.addEventListener("change", listener);
-  return () => scheme.removeEventListener("change", listener);
+  scheme?.addEventListener("change", listener);
+  return () => scheme?.removeEventListener("change", listener);
 }
 
 export function appearanceChoice(): AppearanceChoice {
@@ -66,7 +66,7 @@ function applyPalette(): void {
 /** The page drawn in `dark` or not, at once: no colour fades through the switch. */
 function apply(): void {
   const choice = appearanceChoice();
-  const appearance = choice === "dark" || (choice === "system" && scheme.matches) ? "dark" : "light";
+  const appearance = choice === "dark" || (choice === "system" && Boolean(scheme?.matches)) ? "dark" : "light";
   const root = document.documentElement;
   if (root.dataset.appearance !== appearance) {
     const still = document.createElement("style");
@@ -93,7 +93,7 @@ interface ShellInternals {
   invoke(command: string, args?: Record<string, unknown>): Promise<unknown>;
   metadata?: { currentWindow?: { label?: string } };
 }
-const shellInternals = (): ShellInternals | undefined => (window as { __TAURI_INTERNALS__?: ShellInternals }).__TAURI_INTERNALS__;
+const shellInternals = (): ShellInternals | undefined => (typeof window !== "undefined" ? (window as { __TAURI_INTERNALS__?: ShellInternals }).__TAURI_INTERNALS__ : undefined);
 
 /** In the desktop shell, which the page can ask for what it allows (apps/desktop/capabilities/main.json). */
 export const inShell = (): boolean => Boolean(shellInternals());
@@ -103,6 +103,12 @@ export function shellInvoke(command: string, args: Record<string, unknown> = {},
   const internals = shellInternals();
   if (!internals) return Promise.reject(new Error("No desktop shell."));
   return internals.invoke(command, window ? { label: internals.metadata?.currentWindow?.label, ...args } : args);
+}
+
+/** Keeps the desktop shell's native application menu in the page's active language. */
+export function tellShellLanguage(language: string): void {
+  if (!inShell()) return;
+  void shellInvoke("set_menu_language", { language }).catch(() => {});
 }
 
 /** The desktop shell matches the chosen mode, including following the OS in system mode. */
@@ -149,7 +155,7 @@ export function setZoom(percent: number): void {
 
 /** Follows the system while that's the choice, and the shell once it says it's there. */
 export function followAppearance(): void {
-  scheme.addEventListener("change", apply);
+  scheme?.addEventListener("change", apply);
   addEventListener("omg-shell", () => {
     tellShell(appearanceChoice());
     applyZoomToShell(zoomChoice());

@@ -11,7 +11,7 @@ import type { Config } from "../core/config.ts";
 import { defineEntry, type Entry } from "../core/entry.ts";
 import { EngineError } from "../core/errors.ts";
 import { Secret } from "../core/secrets.ts";
-import { netFetch } from "../core/network.ts";
+import { fetchErrorReason, netFetch } from "../core/network.ts";
 
 export const CALLBACK_PATH = "/auth/callback/";
 /** Refreshed when less than this is left, so a call never starts with a token about to lapse. */
@@ -358,8 +358,8 @@ export class Account implements AccountAccess {
       text = await response.text();
     } catch (cause) {
       if (signal?.aborted) throw new EngineError("cancelled", "Cancelled.");
-      if (timeout.aborted) throw new EngineError("unavailable", "The sign-in service timed out.", { retryable: true });
-      throw new EngineError("unavailable", `Couldn't reach the sign-in service (${cause instanceof Error ? cause.message : String(cause)}).`, { retryable: true });
+      const secrets = [token, ...extractSecretStrings(body)];
+      throw new EngineError("unavailable", unreachableMessage("the sign-in service", cause, { timedOut: timeout.aborted, secrets }), { retryable: true });
     }
     let parsed: Record<string, unknown> = {};
     try {
@@ -483,20 +483,23 @@ export class Account implements AccountAccess {
     const cloudUrl = this.#config.get("cloud.url").value?.replace(/\/+$/, "");
     if (!cloudUrl) throw new EngineError("unavailable", "OhMyGame's cloud isn't set up on this engine.", { next: "omg config set cloud.url <url>", retryable: false });
     const initiatingId = this.user()?.id;
-    const send = (token: string) =>
-      this.#fetch(`${cloudUrl}/api/profile`, {
+    let usedToken: string | undefined;
+    const send = (token: string) => {
+      usedToken = token;
+      return this.#fetch(`${cloudUrl}/api/profile`, {
         method: "PATCH",
         headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
         body: JSON.stringify({ displayName }),
         signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(20_000)]) : AbortSignal.timeout(20_000),
       });
+    };
     let response: Response;
     try {
       response = await fetchWithTokenRetry(this, send, { signal });
     } catch (cause) {
       if (cause instanceof EngineError) throw cause;
       if (signal?.aborted) throw new EngineError("cancelled", "Cancelled.");
-      throw new EngineError("unavailable", `Couldn't reach OhMyGame's cloud (${cause instanceof Error ? cause.message : String(cause)}).`, { retryable: true });
+      throw new EngineError("unavailable", unreachableMessage("OhMyGame's cloud", cause, { secrets: [usedToken] }), { retryable: true });
     }
     const ownerId = initiatingId ?? this.user()?.id;
     const body = (await response.json().catch(() => undefined)) as
@@ -537,6 +540,29 @@ export class Account implements AccountAccess {
     }
     return { wasSignedIn: true, serviceReached };
   }
+}
+
+const SECRET_BODY_FIELDS = ["refresh_token", "auth_code", "code_verifier", "token", "password"] as const;
+
+function extractSecretStrings(body: unknown): string[] {
+  if (!body || typeof body !== "object" || Array.isArray(body)) return [];
+  const record = body as Record<string, unknown>;
+  const values: string[] = [];
+  for (const field of SECRET_BODY_FIELDS) {
+    const value = record[field];
+    if (typeof value === "string" && value.length > 0) values.push(value);
+  }
+  return values;
+}
+
+function unreachableMessage(service: string, cause: unknown, options: { timedOut?: boolean; secrets?: (string | undefined)[] } = {}): string {
+  let reason = options.timedOut ? "timed out" : fetchErrorReason(cause);
+  // Redact any inline URL userinfo password or request secret that a transport error could echo.
+  reason = reason.replace(/(https?:\/\/[^:/@\s]*:)[^@\s/]+@/gi, "$1***@");
+  for (const secret of options.secrets ?? []) {
+    if (secret) reason = reason.replaceAll(secret, "***");
+  }
+  return `Couldn't reach ${service} (${reason}). Check your network connection or network.proxy setting.`;
 }
 
 class AuthServiceError extends Error {

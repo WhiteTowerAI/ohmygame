@@ -2341,6 +2341,8 @@ button.project-name > svg {
 }
 
 .message-queue-actions.is-shown {
+  width: auto;
+  overflow: visible;
   opacity: 1;
   pointer-events: auto;
 }
@@ -2351,6 +2353,7 @@ button.project-name > svg {
     width: auto;
     overflow: visible;
     opacity: 1;
+    pointer-events: auto;
   }
 }
 
@@ -7502,4 +7505,43 @@ textarea.skill-builder-textarea {
 
 .skill-lab-chat .agent-pane {
   height: 100%;
+}
+
+/* Compact history back/forward buttons inside Windows frameless .window-controls. */
+.desktop-windows:has(.titlebar-nav-btn) {
+  --window-controls-width: calc(3 * var(--window-button-width) + 68px);
+}
+
+.window-controls .titlebar-nav-btn {
+  width: 32px;
+  height: var(--window-titlebar-height);
+  border-radius: 0;
+  app-region: no-drag;
+  -webkit-app-region: no-drag;
+}
+
+.desktop-windows:has(.project-frame) .window-controls .titlebar-nav-btn {
+  height: var(--titlebar-height, 42px);
+}
+
+.window-controls .titlebar-nav-btn:nth-of-type(2) {
+  margin-inline-end: 4px;
+}
+
+.window-controls .titlebar-nav-btn:disabled {
+  opacity: 0.35;
+  pointer-events: none;
+}
+
+/* Compact collapsible failure diagnostics in chat error cards. */
+.chat-diagnostics {
+  margin-top: var(--space-2);
+  font-size: var(--text-xs);
+}
+
+.ui-disclosure.is-inline.chat-diagnostics > .chat-diagnostics-pre {
+  margin: var(--space-1) 0 var(--space-2);
+  max-height: 200px;
+  border: 1px solid var(--color-border);
+  background: var(--color-surface);
 }

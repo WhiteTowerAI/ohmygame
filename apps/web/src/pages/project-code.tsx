@@ -28,7 +28,7 @@ import { DropdownMenu, Empty, IconButton, Loading, MenuAtPoint, useToast } from 
 import { ModelView, viewable } from "./model-view.tsx";
 import { saveTrimmed, videoFile, VideoTrimmer } from "../video-trimmer.tsx";
 import { CodeMarkdownView, type DesignReference, isMarkdownFile } from "./design.tsx";
-import { type ProjectFile } from "./project.tsx";
+import type { ProjectFile } from "./project.tsx";
 
 interface FolderNode {
   path: string;
@@ -44,6 +44,21 @@ export const MEDIA: Record<string, "image" | "audio" | "video"> = { png: "image"
 
 /** What the viewer reads at most; more shows "(truncated)". */
 const TEXT_LIMIT = 512 * 1024;
+
+/** Decodes a text file preview cleanly, holding back an incomplete trailing UTF-8 sequence when truncated. */
+export function decodeTextPreview(
+  bytes: Uint8Array,
+  truncated: boolean,
+  limit = TEXT_LIMIT,
+): { content: string; truncated: boolean; binary: boolean } {
+  const isTruncated = truncated || bytes.length > limit;
+  const slice = bytes.length > limit ? bytes.subarray(0, limit) : bytes;
+  const binary = slice.subarray(0, 8000).includes(0);
+  if (binary) return { content: "", truncated: isTruncated, binary: true };
+  // `{ stream: isTruncated }` buffers any partial multi-byte character cut at the byte limit instead of emitting U+FFFD.
+  const content = new TextDecoder("utf-8").decode(slice, { stream: isTruncated });
+  return { content, truncated: isTruncated, binary: false };
+}
 /** Fixed height of a row in `.file-tree` (matches `.file-tree-row` in `app.css`). */
 const TREE_ROW_HEIGHT = 24;
 
@@ -519,21 +534,42 @@ function FileView({
   const isMarkdown = isMarkdownFile(file.path);
   const client = useMemo(() => projectClient(root), [root]);
   const toast = useToast();
+  const toastRef = useRef(toast);
+  toastRef.current = toast;
+  const loadedPath = useRef<string | undefined>(undefined);
   const [text, setText] = useState<{ content: string; truncated: boolean; binary: boolean } | "failed">();
   useEffect(() => {
     if (media || viewable(file.path) || isMarkdown) return;
     let current = true;
-    void fetch(url, { cache: "no-store", headers: { Range: `bytes=0-${TEXT_LIMIT - 1}` } })
+    const controller = new AbortController();
+    if (loadedPath.current !== file.path) {
+      loadedPath.current = undefined;
+      setText(undefined);
+    }
+    void fetch(url, { cache: "no-store", headers: { Range: `bytes=0-${TEXT_LIMIT - 1}` }, signal: controller.signal })
       .then(async (response) => {
         if (!response.ok) throw new Error(String(response.status));
         const bytes = new Uint8Array(await response.arrayBuffer());
-        const binary = bytes.subarray(0, 8000).includes(0);
-        const content = new TextDecoder().decode(bytes.subarray(0, TEXT_LIMIT));
-        if (current) setText({ content, truncated: file.size > TEXT_LIMIT, binary });
+        const rangeTotal = Number(response.headers.get("content-range")?.split("/")[1]);
+        const truncated = file.size > TEXT_LIMIT || (Number.isFinite(rangeTotal) && rangeTotal > TEXT_LIMIT) || bytes.length > TEXT_LIMIT;
+        const decoded = decodeTextPreview(bytes, truncated);
+        if (current) {
+          loadedPath.current = file.path;
+          setText(decoded);
+        }
       })
-      .catch(() => current && setText("failed"));
+      .catch((cause: unknown) => {
+        if (!current || (cause instanceof DOMException && cause.name === "AbortError")) return;
+        // Preserve already-displayed content on a transient refresh failure rather than wiping the view blank.
+        if (loadedPath.current === file.path) {
+          toastRef.current({ title: t("files.failed"), tone: "danger" });
+        } else {
+          setText("failed");
+        }
+      });
     return () => {
       current = false;
+      controller.abort();
     };
   }, [url, media, isMarkdown, file.path, file.size, file.modifiedAt]);
   if (media)

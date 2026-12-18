@@ -1,7 +1,7 @@
 // `omg update`: comparing versions, checking and swapping in a downloaded package, and the entry on an installed engine.
 import { execFileSync, spawn } from "node:child_process";
 import { createHash, generateKeyPairSync, randomBytes, sign as edSign } from "node:crypto";
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import os from "node:os";
@@ -10,7 +10,8 @@ import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import { EngineClient } from "../packages/client/src/index.ts";
 import { startEngine } from "../packages/engine/src/index.ts";
 import { verifyMinisignFile } from "../packages/engine/src/update/minisign.ts";
-import { applyUpdate, bySetup, findStaged, installStaged, isMacApp, macAppUpdateProblem, macPlatformKey, newer, newest, packageName, setupName, setupUpdateArgs, stageUpdate } from "../packages/engine/src/update/module.ts";
+import { Config } from "../packages/engine/src/core/config.ts";
+import { applyUpdate, bySetup, describeUpdateFsError, findStaged, installStaged, isMacApp, macAppUpdateProblem, macPlatformKey, newer, newest, packageName, setupName, setupUpdateArgs, stageUpdate, updateEntries } from "../packages/engine/src/update/module.ts";
 import { TAR } from "../packages/engine/src/core/process.ts";
 
 let temp: string;
@@ -194,21 +195,37 @@ describe("applying an update", () => {
     ]);
   });
 
-  test("Windows NSIS hooks stay under NSIS's 1024-char string limit so nsExec never truncates them", () => {
+  test("Windows NSIS hooks stay under NSIS's 1024-char string limit, retry RMDir /r, and verify ExecToStack exit codes", () => {
     const hooks = readFileSync(path.resolve(import.meta.dirname, "../apps/desktop/nsis/hooks.nsh"), "utf8");
+    const lines = hooks.split(/\r?\n/);
     const commands: string[] = [];
-    for (const line of hooks.split(/\r?\n/)) {
-      const match = /^\s*nsExec::\w+\s+(['"`])([\s\S]*)\1\s*$/.exec(line);
+    for (let i = 0; i < lines.length; i++) {
+      const line = lines[i]!;
+      const match = /^\s*nsExec::(\w+)\s+(['"`])([\s\S]*)\2\s*$/.exec(line);
       if (!match) continue;
       // Expand NSIS $$ escapes and typical runtime paths to check against default NSIS_MAX_STRLEN (1024 incl. NUL).
-      const expanded = match[2]!
+      const expanded = match[3]!
         .replace(/\$\$/g, "$")
         .replace(/\$OmgPowerShell/g, "C:\\Windows\\Sysnative\\WindowsPowerShell\\v1.0\\powershell.exe")
         .replace(/\$INSTDIR|\$\{DIR\}/g, "C:\\Users\\example-user\\AppData\\Local\\OhMyGame");
       expect(expanded.length, line.trim()).toBeLessThan(1024);
       commands.push(expanded);
+      // Every PowerShell nsExec call uses ExecToStack and pops both exit code ($0) and output ($1).
+      if (/powershell/i.test(expanded)) {
+        expect(match[1], line.trim()).toBe("ExecToStack");
+        expect(lines[i + 1]?.trim()).toBe("Pop $0");
+        expect(lines[i + 2]?.trim()).toBe("Pop $1");
+      }
     }
     expect(commands.length).toBeGreaterThanOrEqual(3);
+    // RMDir /r only appears inside the OMG_RMDIR_RETRY macro, which retries with Sleep 250 and covers all 3 folders.
+    const rmdirLines = lines.filter((line) => /^\s*RMDir\s+\/r\b/i.test(line));
+    expect(rmdirLines).toHaveLength(1);
+    expect(hooks).toContain("!macro OMG_RMDIR_RETRY DIR");
+    expect(hooks).toContain("Sleep 250");
+    expect(hooks).toContain('!insertmacro OMG_RMDIR_RETRY "$INSTDIR\\lib\\omg"');
+    expect(hooks).toContain('!insertmacro OMG_RMDIR_RETRY "$LOCALAPPDATA\\omg"');
+    expect(hooks).toContain('!insertmacro OMG_RMDIR_RETRY "$LOCALAPPDATA\\ohmygame-updater"');
     if (process.platform === "win32") {
       for (const command of commands) {
         const ps = /-Command\s+"([\s\S]*)"$/.exec(command);
@@ -221,6 +238,154 @@ describe("applying an update", () => {
           { encoding: "utf8", env: { ...process.env, OMG_PS_CHECK: script } },
         );
         expect(errors.trim()).toBe("");
+      }
+    }
+  });
+
+  test("startup update check retries transient offline errors with short backoff, cancels on stop(), and skips retries on permanent errors", async () => {
+    publish("0.2.0");
+    let hits = 0;
+    const server: Server = createServer((request, response) => {
+      hits++;
+      if (hits <= 2) return void response.writeHead(503).end("offline");
+      const file = path.join(release, path.basename(request.url ?? ""));
+      if (!existsSync(file)) return void response.writeHead(404).end();
+      const bytes = readFileSync(file);
+      response.writeHead(200, { "content-length": bytes.length }).end(bytes);
+    });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const retryHome = path.join(temp, "retry-home");
+    const cancelHome = path.join(temp, "cancel-home");
+    const permHome = path.join(temp, "perm-home");
+    const prevNoCheck = process.env.OMG_NO_UPDATE_CHECK;
+    delete process.env.OMG_NO_UPDATE_CHECK;
+    try {
+      const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+      const config = new Config(retryHome);
+      config.set("update.url", url);
+      const events: unknown[] = [];
+      const updater = updateEntries({
+        config,
+        root,
+        home: retryHome,
+        stop: () => {},
+        log: () => {},
+        others: () => 0,
+        relaunch: () => {},
+        hold: () => {},
+        changed: (event) => events.push(event),
+        startupRetryDelaysMs: [40, 60],
+      });
+      try {
+        for (let i = 0; i < 60 && updater.available() !== "0.2.0"; i++) {
+          await new Promise((resolve) => setTimeout(resolve, 25));
+        }
+        expect(hits).toBe(3);
+        expect(updater.available()).toBe("0.2.0");
+        expect(events).toContainEqual({ available: "0.2.0" });
+      } finally {
+        updater.stop();
+      }
+
+      // Stopping while a retry timer is pending cancels scheduled retries.
+      let cancelHits = 0;
+      const alwaysDown: Server = createServer((_req, res) => {
+        cancelHits++;
+        res.writeHead(503).end("down");
+      });
+      await new Promise<void>((resolve) => alwaysDown.listen(0, "127.0.0.1", resolve));
+      try {
+        const downUrl = `http://127.0.0.1:${(alwaysDown.address() as AddressInfo).port}`;
+        const cancelConfig = new Config(cancelHome);
+        cancelConfig.set("update.url", downUrl);
+        const cancelling = updateEntries({
+          config: cancelConfig,
+          root,
+          home: cancelHome,
+          stop: () => {},
+          log: () => {},
+          others: () => 0,
+          relaunch: () => {},
+          hold: () => {},
+          changed: () => {},
+          startupRetryDelaysMs: [120, 200],
+        });
+        for (let i = 0; i < 40 && cancelHits === 0; i++) await new Promise((resolve) => setTimeout(resolve, 15));
+        cancelling.stop();
+        await new Promise((resolve) => setTimeout(resolve, 200));
+        expect(cancelHits).toBe(1);
+      } finally {
+        alwaysDown.closeAllConnections();
+        alwaysDown.close();
+      }
+
+      // Permanent invalid_input errors (e.g. non-HTTPS URL) do not schedule retries.
+      const permLogs: string[] = [];
+      const permConfig = new Config(permHome);
+      permConfig.set("update.url", "http://downloads.example.test");
+      const permanent = updateEntries({
+        config: permConfig,
+        root,
+        home: permHome,
+        stop: () => {},
+        log: (msg) => permLogs.push(msg),
+        others: () => 0,
+        relaunch: () => {},
+        hold: () => {},
+        changed: () => {},
+        startupRetryDelaysMs: [25, 25],
+      });
+      try {
+        await new Promise((resolve) => setTimeout(resolve, 140));
+        expect(permLogs).toHaveLength(1);
+      } finally {
+        permanent.stop();
+      }
+    } finally {
+      if (prevNoCheck !== undefined) process.env.OMG_NO_UPDATE_CHECK = prevNoCheck;
+      server.closeAllConnections();
+      server.close();
+    }
+  });
+
+  test("surfaces clear disk-full (ENOSPC) and permission (EACCES/EPERM) errors during update download and install", async () => {
+    const enospc = describeUpdateFsError(Object.assign(new Error("ENOSPC: no space left on device"), { code: "ENOSPC" }), "/opt/omg", "download");
+    expect(enospc).toMatchObject({ code: "failed", reason: "disk_full", retryable: false, message: expect.stringMatching(/Not enough disk space[\s\S]*\/opt\/omg/) });
+
+    const tarNoSpace = describeUpdateFsError(new Error("The download couldn't be unpacked: tar: write error: No space left on device"), "/opt/omg", "download");
+    expect(tarNoSpace).toMatchObject({ code: "failed", reason: "disk_full", retryable: false });
+
+    const eacces = describeUpdateFsError(Object.assign(new Error("EACCES: permission denied"), { code: "EACCES" }), "/opt/omg", "install");
+    expect(eacces).toMatchObject({ code: "failed", reason: "permission_denied", retryable: false, message: expect.stringMatching(/Permission denied[\s\S]*\/opt\/omg/) });
+
+    const eperm = describeUpdateFsError(Object.assign(new Error("EPERM: operation not permitted"), { code: "EPERM" }), "/opt/omg", "install");
+    expect(eperm).toMatchObject({ code: "failed", reason: "permission_denied", retryable: false });
+
+    // Real read-only parent directory fails fast on stageUpdate without falling over to a second source.
+    if (process.platform !== "win32" && typeof process.getuid === "function" && process.getuid() !== 0) {
+      publish("0.2.0");
+      const roParent = path.join(temp, "ro-parent");
+      const roRoot = path.join(roParent, "omg");
+      layout(roRoot, "0.1.0");
+      let fallbackHits = 0;
+      const fallback: Server = createServer((_req, res) => {
+        fallbackHits++;
+        res.writeHead(500).end();
+      });
+      await new Promise<void>((resolve) => fallback.listen(0, "127.0.0.1", resolve));
+      chmodSync(roParent, 0o555);
+      try {
+        const fallbackUrl = `http://127.0.0.1:${(fallback.address() as AddressInfo).port}`;
+        await expect(stageUpdate(roRoot, [release, fallbackUrl])).rejects.toMatchObject({
+          code: "failed",
+          reason: "permission_denied",
+          retryable: false,
+          message: expect.stringContaining("Permission denied"),
+        });
+        expect(fallbackHits).toBe(0);
+      } finally {
+        chmodSync(roParent, 0o755);
+        fallback.close();
       }
     }
   });
