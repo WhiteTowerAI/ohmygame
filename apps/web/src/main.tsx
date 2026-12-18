@@ -1,6 +1,7 @@
 import { StrictMode, useSyncExternalStore } from "react";
 import { createRoot } from "react-dom/client";
 import { App } from "./app.tsx";
+import { ErrorBoundary } from "./error-boundary.tsx";
 import { onResync } from "./engine.ts";
 import { followAppearance } from "./appearance.ts";
 import { language, onLanguage } from "./i18n.ts";
@@ -39,7 +40,9 @@ function Localized() {
 createRoot(document.getElementById("root")!).render(
   <StrictMode>
     <ToastProvider>
-      <Localized />
+      <ErrorBoundary>
+        <Localized />
+      </ErrorBoundary>
       <TooltipLayer />
     </ToastProvider>
   </StrictMode>,

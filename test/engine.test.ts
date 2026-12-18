@@ -204,6 +204,19 @@ describe("events", () => {
     expect(events.map((event) => event.id)).toEqual(events.map((event) => event.id).toSorted((a, b) => a - b));
   });
 
+  test("config.changed emits only the changed key name, never its value", async () => {
+    const controller = new AbortController();
+    const response = await fetch(`${engine.url}/v1/events?since=0`, { headers: { authorization: `Bearer ${engine.token}` }, signal: controller.signal });
+    const reader = response.body!.getReader();
+    await call("config_set", { key: "telemetry.enabled", value: "off" });
+    let text = "";
+    while (!text.includes("event: config.changed")) text += new TextDecoder().decode((await reader.read()).value);
+    controller.abort();
+    const event = text.split("\n\n").find((chunk) => chunk.includes("event: config.changed")) ?? "";
+    expect(event).toContain('"data":{"key":"telemetry.enabled"}');
+    expect(event).not.toContain('"off"');
+  });
+
   test("a stream says which run of the engine it is and the oldest event kept; a stalled one ends", async () => {
     const client = new EngineClient({ url: engine.url, token: engine.token });
     const opened: { boot: string; oldest: number; latest: number }[] = [];

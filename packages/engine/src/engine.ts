@@ -1,7 +1,7 @@
 import { randomBytes } from "node:crypto";
 import { linkSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
-import { CATALOG_FILE, ENDPOINT_FILE, LOCK_FILE, PROTOCOL_VERSION, type Endpoint, type EntryDescriptor } from "@omg/protocol";
+import { CATALOG_FILE, ENDPOINT_FILE, LOCK_FILE, PROTOCOL_VERSION, type Endpoint, type EntryDescriptor, type JobFinishedEvent } from "@omg/protocol";
 import { McpClients, mcpClientEntries } from "./mcp/clients.ts";
 import { Account, accountEntries } from "./account/module.ts";
 import { EntryCatalog } from "./core/catalog.ts";
@@ -30,6 +30,7 @@ import { syncOhMyGameMedia } from "./generate/ohmygame.ts";
 import { OHMYGAME_PROVIDER } from "./providers/custom.ts";
 import { providerKeys } from "./providers/module.ts";
 import { replaceWith } from "./core/stored.ts";
+import { type EntryTelemetryMeta, entryTelemetryMeta, Telemetry } from "./core/telemetry.ts";
 
 export { ENGINE_VERSION } from "./core/version.ts";
 
@@ -53,6 +54,10 @@ export interface EngineOptions {
   fetch?: typeof fetch;
   /** Settings' defaults; by default what the package was built with. */
   defaults?: ConfigDefaults;
+  /** Pre-created config instance (used by `main.ts` so startup telemetry shares it). */
+  config?: Config;
+  /** Pre-created telemetry instance (used by `main.ts` so fatal handlers share it). */
+  telemetry?: Telemetry;
   /** The installed package `omg update` replaces; by default found from where the engine runs. */
   installRoot?: string;
   /** Test hook: skip `codesign --verify` when testing fake non-Mach-O `.app` bundles. */
@@ -95,14 +100,18 @@ export async function startEngine(options: EngineOptions): Promise<RunningEngine
   let updates: ReturnType<typeof updateEntries> | undefined;
   let server: ReturnType<typeof createEngineServer> | undefined;
   let lan: Lan | undefined;
+  let telemetry: Telemetry | undefined;
   const modules: ReturnType<EngineModule>[] = [];
   const log = (message: string) => console.error(`[${new Date().toISOString()}] ${message}`);
   try {
-    const config = new Config(home, options.defaults ?? builtInDefaults());
+    const config = options.config ?? new Config(home, options.defaults ?? builtInDefaults());
     // The proxy is the process's: requests out and the programs it starts.
     const syncProxy = () => useProxy(config.get("network.proxy").value, config.get("network.bypass").value);
     syncProxy();
-    config.onChange((key) => (key === "network.proxy" || key === "network.bypass") && syncProxy());
+    config.onChange((key) => {
+      events.publish("config.changed", { key });
+      if (key === "network.proxy" || key === "network.bypass") syncProxy();
+    });
     const pending = new Set<Promise<unknown>>();
     const loading = (work: Promise<unknown>) => {
       const settledWork = work.catch(() => {}).finally(() => pending.delete(settledWork));
@@ -114,6 +123,9 @@ export async function startEngine(options: EngineOptions): Promise<RunningEngine
       clearTimeout(timer);
     };
     const root = "installRoot" in options ? options.installRoot : installRoot();
+    const version = installedVersion(root);
+    const activeTelemetry = options.telemetry ?? new Telemetry({ home, config, version, ...(options.fetch ? { fetch: options.fetch } : {}) });
+    telemetry = activeTelemetry;
     const desktopRuntime = isMacApp(root)
       ? (() => {
           try {
@@ -136,7 +148,7 @@ export async function startEngine(options: EngineOptions): Promise<RunningEngine
       ...(options.verifyCodesign === false ? { verifyCodesign: false } : {}),
     });
     const activeProcesses = () => modules.reduce((sum, mod) => sum + (mod.activeProcesses?.() ?? 0), 0);
-    catalog.register(...coreEntries({ version: installedVersion(root), startedAt, jobs, ...(desktopRuntime ? { desktopRuntime } : {}), stop: () => void close(), update: updates.available, downloaded: updates.downloaded, activeProcesses }));
+    catalog.register(...coreEntries({ version, startedAt, jobs, ...(desktopRuntime ? { desktopRuntime } : {}), stop: () => void close(), update: updates.available, downloaded: updates.downloaded, activeProcesses, telemetry: () => activeTelemetry.status() }));
     catalog.register(...updates.entries);
     catalog.register(...configEntries(config));
     catalog.register(...networkEntries());
@@ -180,7 +192,24 @@ export async function startEngine(options: EngineOptions): Promise<RunningEngine
     const onChatFiles = (chat: string, cwd: string | undefined, files: string[]) => chatFilesListener?.(chat, cwd, files);
     let pageRules: PageCalls | undefined;
     const pageCalls: PageCalls = (page, entry, input) => (pageRules ? pageRules(page, entry, input) : Promise.reject(new EngineError("invalid_input", "This engine has no plugin pages")));
-    const shared = { catalog, jobs, events, home, onActivity: touch, settled, onCall, onMcpClient: (client: string) => mcpClients.called(client), webDirectory: webDirectory(), routes, files, askInChat, onChatFiles, pageCalls };
+    const jobTelemetry = new Map<string, EntryTelemetryMeta>();
+    const onJobStarted = (jobId: string, entry: EntryDescriptor, surface: "cli" | "mcp" | "web" | "chat", input: unknown) => {
+      if (surface !== "chat") activeTelemetry.recordActive(surface);
+      const meta = entryTelemetryMeta(entry.name, input);
+      if (meta) {
+        if (jobTelemetry.size >= 500) jobTelemetry.clear();
+        jobTelemetry.set(jobId, meta);
+      }
+    };
+    const onUnexpectedError = (cause: unknown) => activeTelemetry.captureException(cause, { level: "error", mechanism: "server" });
+    events.subscribe((event) => {
+      if (event.type !== "job.finished") return;
+      const finished = event.data as JobFinishedEvent;
+      const meta = jobTelemetry.get(finished.id);
+      jobTelemetry.delete(finished.id);
+      activeTelemetry.recordEntryFinished(finished.entry, finished.status, meta);
+    });
+    const shared = { catalog, jobs, events, home, onActivity: touch, settled, onCall, onJobStarted, onUnexpectedError, onMcpClient: (client: string) => mcpClients.called(client), webDirectory: webDirectory(), routes, files, askInChat, onChatFiles, pageCalls };
     const gateway = new Gateway({ home, config, account, token, ...(options.fetch ? { fetch: options.fetch } : {}) });
     // Pi's OhMyGame provider follows the account; its address follows this engine's.
     // Chats with Pi that wait start again with them, and the pages that list models read them again.
@@ -198,7 +227,9 @@ export async function startEngine(options: EngineOptions): Promise<RunningEngine
     const refreshModels = async () => {
       await Promise.all([syncPi(), syncMedia()]);
     };
+    activeTelemetry.setAccount(account.user()?.id ?? null);
     account.onChange.push(({ user, previous, switched }) => {
+      activeTelemetry.setAccount(user?.id ?? null);
       events.publish("account.changed", { signedIn: Boolean(user), ...(user ? { user } : {}) });
       if (!switched) return;
       // Signed out or switched away from another account: forget the previous account's relay key and models.
@@ -214,7 +245,6 @@ export async function startEngine(options: EngineOptions): Promise<RunningEngine
     });
     lan = localLan;
     catalog.register(...lanEntries(localLan));
-    const version = installedVersion(root);
     const checks: CheckSource[] = [
       () => [{ name: "Engine", status: "ok", detail: `${version} on ${process.platform}-${process.arch} (Node ${process.versions.node}); its data is in ${home}`, code: "engine", values: { version, platform: `${process.platform}-${process.arch}`, node: process.versions.node, home } }],
     ];
@@ -310,6 +340,7 @@ export async function startEngine(options: EngineOptions): Promise<RunningEngine
     const endpoint: Endpoint = { protocolVersion: PROTOCOL_VERSION, url, token, pid: process.pid, startedAt: new Date(startedAt).toISOString() };
     writePrivate(path.join(home, ENDPOINT_FILE), JSON.stringify(endpoint));
     events.publish("engine.ready", { url, pid: process.pid });
+    activeTelemetry.recordActive("engine");
     // Paired devices find the engine where they left it.
     if (localLan.devices.list().length) await localLan.start().catch((cause: unknown) => log(`local network: ${cause instanceof Error ? cause.message : String(cause)}`));
     touch();
@@ -355,6 +386,7 @@ export async function startEngine(options: EngineOptions): Promise<RunningEngine
       await lan?.stop().catch((cause: unknown) => log(`stopping LAN listener failed: ${cause instanceof Error ? cause.message : String(cause)}`));
       if (!relaunch) await updates?.installOnExit().catch((cause: unknown) => log(`install-on-exit failed: ${cause instanceof Error ? cause.message : String(cause)}`));
     } finally {
+      await telemetry?.flush(1_500);
       stopUserPathProbes();
       useProxy(undefined);
       if (server) {

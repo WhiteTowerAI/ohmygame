@@ -168,8 +168,27 @@ export const EVENT_TYPES = [
   "account.changed",
   "update.changed",
   "ui.changed",
+  "config.changed",
 ] as const;
 export type EventType = (typeof EVENT_TYPES)[number];
+
+/** A setting in `<home>/config.json` changed (`omg config set|unset`): names only the key, never its value. */
+export interface ConfigChangedEvent {
+  key: string;
+}
+
+/** Effective telemetry state shared by the engine with local and paired frontends. */
+export interface TelemetryStatus {
+  enabled: boolean;
+  /** True when disabled by `OMG_NO_TELEMETRY` or `DO_NOT_TRACK`. */
+  envDisabled?: boolean;
+  configured: { analytics: boolean; crashes: boolean };
+  /** Anonymous per-home device identifier; present only while telemetry is enabled and configured. */
+  deviceId?: string;
+  posthogKey?: string;
+  posthogHost?: string;
+  sentryDsn?: string;
+}
 
 /** A project's folder took a new name: `omg project rename`, or its first chat message named it. Absolute paths. */
 /** The engine found a newer omg, downloaded one, or has none to offer any more. */

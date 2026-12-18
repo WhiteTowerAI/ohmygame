@@ -129,10 +129,19 @@ for (const library of ["@silvia-odwyer/photon-node", "jiti"]) cpSync(realpathSyn
 cpSync(path.join(repo, "skills/ohmygame"), path.join(engine, "skills/ohmygame"), { recursive: true });
 
 // Public values (the old app's builds take them from CI variables too), kept out of the repository.
+const defaultVars: Record<string, string[]> = {
+  "auth.url": ["OMG_DEFAULT_AUTH_URL"],
+  "auth.key": ["OMG_DEFAULT_AUTH_KEY"],
+  "cloud.url": ["OMG_DEFAULT_CLOUD_URL"],
+  "games.url": ["OMG_DEFAULT_GAMES_URL"],
+  "telemetry.posthogKey": ["OMG_DEFAULT_POSTHOG_KEY", "VITE_POSTHOG_KEY"],
+  "telemetry.posthogHost": ["OMG_DEFAULT_POSTHOG_HOST", "VITE_POSTHOG_HOST"],
+  "telemetry.sentryDsn": ["OMG_DEFAULT_SENTRY_DSN", "SENTRY_DSN"],
+};
 const defaults = Object.fromEntries(
-  Object.entries({ "auth.url": "OMG_DEFAULT_AUTH_URL", "auth.key": "OMG_DEFAULT_AUTH_KEY", "cloud.url": "OMG_DEFAULT_CLOUD_URL", "games.url": "OMG_DEFAULT_GAMES_URL" })
-    .filter(([, variable]) => process.env[variable])
-    .map(([key, variable]) => [key, process.env[variable]!]),
+  Object.entries(defaultVars)
+    .map(([key, names]) => [key, names.map((variable) => process.env[variable]?.trim()).find(Boolean)] as const)
+    .filter((entry): entry is readonly [string, string] => Boolean(entry[1])),
 );
 writeFileSync(path.join(root, "lib/omg/VERSION"), `${version}\n`);
 writeFileSync(path.join(engine, "defaults.json"), `${JSON.stringify(defaults, null, 2)}\n`);
@@ -296,6 +305,7 @@ async function smoke() {
     OMG_NO_BROWSER: "1",
     ...(process.env.PLAYWRIGHT_BROWSERS_PATH ? { PLAYWRIGHT_BROWSERS_PATH: process.env.PLAYWRIGHT_BROWSERS_PATH } : {}),
     OMG_NO_UPDATE_CHECK: "1",
+    OMG_NO_TELEMETRY: "1",
     FAKE_MODEL_KEY: "smoke-key",
   };
   const omg = (args: string[], cwd = path.join(temp, "games")) => run(omgPath, args, { cwd, env });

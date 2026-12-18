@@ -16,6 +16,7 @@ import { ProviderKeys } from "../packages/engine/src/providers/module.ts";
 import { WebSearch } from "../packages/engine/src/search/module.ts";
 import { install as installSkill, installedIds, recordsAt } from "../packages/engine/src/skills/install.ts";
 import { WebAccess } from "../packages/engine/src/core/web.ts";
+import { Telemetry } from "../packages/engine/src/core/telemetry.ts";
 import { writeStoredAsync } from "../packages/engine/src/core/stored.ts";
 
 let home: string;
@@ -50,6 +51,7 @@ const stores: [string, string, () => unknown][] = [
 const quiet: [string, string, () => unknown][] = [
   ["MCP clients", "mcp-clients.json", () => new McpClients(home, new Config(home)).called("someone")],
   ["web sessions", "web.json", () => new WebAccess(home).listening(4321)],
+  ["telemetry id", "telemetry.json", () => new Telemetry({ home, config: new Config(home), version: "0.0.0-test" }).deviceId()],
 ];
 
 describe.each([

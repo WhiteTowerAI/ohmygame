@@ -107,6 +107,10 @@ jobs:
           OMG_DEFAULT_AUTH_KEY: ${{ vars.OMG_DEFAULT_AUTH_KEY || vars.VITE_SUPABASE_PUBLISHABLE_KEY }}
           OMG_DEFAULT_CLOUD_URL: ${{ vars.OMG_DEFAULT_CLOUD_URL || 'https://cloud.ohmygame.ai' }}
           OMG_DEFAULT_GAMES_URL: ${{ vars.OMG_DEFAULT_GAMES_URL }}
+          OMG_DEFAULT_POSTHOG_KEY: ${{ vars.OMG_DEFAULT_POSTHOG_KEY || vars.VITE_POSTHOG_KEY }}
+          OMG_DEFAULT_POSTHOG_HOST: ${{ vars.OMG_DEFAULT_POSTHOG_HOST || vars.VITE_POSTHOG_HOST }}
+          OMG_DEFAULT_SENTRY_DSN: ${{ vars.OMG_DEFAULT_SENTRY_DSN || vars.SENTRY_DSN }}
+          SENTRY_AUTH_TOKEN: ${{ secrets.SENTRY_AUTH_TOKEN }}
           OMG_MAC_UPDATE_PUBKEY: ${{ runner.os == 'macOS' && vars.OMG_MAC_UPDATE_PUBKEY || '' }}
           TAURI_SIGNING_PRIVATE_KEY: ${{ runner.os == 'macOS' && secrets.TAURI_SIGNING_PRIVATE_KEY || '' }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ runner.os == 'macOS' && secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD || '' }}
