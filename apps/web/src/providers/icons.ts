@@ -14,10 +14,12 @@ import fishAudio from "./fishaudio.svg";
 import google from "./google-color.svg";
 import groq from "./groq.svg";
 import hyper3d from "./hyper3d.png";
+import lmstudio from "./lmstudio.svg";
 import meshy from "./meshy-color.svg";
 import minimax from "./minimax-color.svg";
 import mistral from "./mistral-color.svg";
 import moonshot from "./moonshot.svg";
+import ollama from "./ollama.svg";
 import openai from "./openai.svg";
 import opencode from "./opencode.svg";
 import openrouter from "./openrouter.svg";
@@ -55,6 +57,8 @@ export const PROVIDER_ICONS: Readonly<Partial<Record<string, ProviderIcon>>> = {
   moonshot: monochrome(moonshot),
   zhipu: color(zhipu),
   zai: monochrome(zai),
+  ollama: monochrome(ollama),
+  lmstudio: monochrome(lmstudio),
   // The agents, keyed by their names in `omg chat list`.
   claude: color(claudeCode),
   codex: color(codex),
