@@ -9,7 +9,7 @@
 const WEB_FOLDER = ".ohmygame/build/web";
 const TESTS_FILE = ".ohmygame/build/unity-tests.xml";
 const VERSION_FILE = "ProjectSettings/ProjectVersion.txt";
-const VERSION = /\b(\d{4}\.\d+\.\d+[abfpx]\d+)\b/;
+const VERSION = /\b(\d{4}\.\d+\.\d+[abfpx]\d+(?:c\d+)?)\b/;
 const PACKAGE = "Packages/ai.ohmygame.webbuild";
 
 const BUILDER = `// Written by OhMyGame's Unity plugin for \`omg unity export\`: builds WebGL into the folder the preview plays.

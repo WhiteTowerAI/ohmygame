@@ -1801,10 +1801,16 @@ describe("the Unity plugin", () => {
     for (let tries = 0; tries < 50 && !existsSync(path.join(project, "editor-opened")); tries++) await new Promise((resolve) => setTimeout(resolve, 50));
     expect(existsSync(path.join(project, "editor-opened"))).toBe(true);
 
+    // Unity China version suffixes (e.g. `2022.3.62f3c1`) match their standalone or Hub folder cleanly.
+    mkdirSync(path.join(home, "Hub", "Editor", "2022.3.62f3c1"), { recursive: true });
+    writeProgram(path.join(home, "Hub", "Editor", "2022.3.62f3c1", "Unity"), path.resolve("test/fixtures/fake-unity.ts"));
+    writeFileSync(path.join(project, "ProjectSettings/ProjectVersion.txt"), "m_EditorVersion: 2022.3.62f3c1\nm_EditorVersionWithRevision: 2022.3.62f3c1 (abc123)\n");
+    expect((await client(project).run("unity_check", {})).text).toBe("Compiled with Unity 2022.3.62f3c1: no errors.");
+
     // A version this computer hasn't got: never another one (it would upgrade the project), but the Hub link.
     writeFileSync(path.join(project, "ProjectSettings/ProjectVersion.txt"), "m_EditorVersion: 2022.3.62f1\nm_EditorVersionWithRevision: 2022.3.62f1 (4af31df58517)\n");
     await expect(client(project).run("unity_check", {})).rejects.toMatchObject({
-      body: { message: "This project needs Unity 2022.3.62f1; this computer has 6000.0.23f1, 2022.3.10f1. Install it with Unity Hub: unityhub://2022.3.62f1/4af31df58517\nOpening the project in another version upgrades it; do that in Unity Hub if you mean to." },
+      body: { message: "This project needs Unity 2022.3.62f1; this computer has 6000.0.23f1, 2022.3.62f3c1, 2022.3.10f1. Install it with Unity Hub: unityhub://2022.3.62f1/4af31df58517\nOpening the project in another version upgrades it; do that in Unity Hub if you mean to." },
     });
     await expect(client(game).run("unity_check", {})).rejects.toMatchObject({ body: { message: expect.stringContaining("This isn't a Unity project: it has no ProjectSettings/ProjectVersion.txt") } });
   });

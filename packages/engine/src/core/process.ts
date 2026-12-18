@@ -30,6 +30,8 @@ const SYSTEM_POSIX_PATHS = new Set(["/usr/bin", "/bin", "/usr/sbin", "/sbin", "/
 const execFileAsync = promisify(execFile);
 let cachedUserPath: string[] = [];
 let cachedCodexStoreDirs: string[] = [];
+let cachedWindowsDrives: string[] = [];
+let cachedWindowsAppPaths = new Map<string, string>();
 let userPathReadAt = -Infinity;
 let userPathRefresh: Promise<void> | undefined;
 let pathProbeGeneration = 0;
@@ -264,8 +266,80 @@ async function readWindowsMsixDirs(prefix: string, relativeDir: string): Promise
   return dirs.length || !failed ? dirs : undefined;
 }
 
+const WINDOWS_DISCOVERY_SCRIPT = [
+  "[Console]::OutputEncoding=[Text.Encoding]::UTF8",
+  "@{",
+  "  path=@([Environment]::GetEnvironmentVariable('Path','User'),[Environment]::GetEnvironmentVariable('Path','Machine'))",
+  "  drives=@([IO.DriveInfo]::GetDrives()|Where-Object{$_.DriveType -eq 'Fixed'}|ForEach-Object{$_.Name.Substring(0,2)})",
+  "  appPaths=@(foreach($r in 'HKCU:\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\App Paths','HKLM:\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\App Paths'){if(Test-Path $r){Get-ChildItem $r -EA 0|ForEach-Object{$v=(Get-ItemProperty $_.PSPath -Name '(default)' -EA 0).'(default)';if($v){@{k=$_.PSChildName;v=[string]$v}}}}})",
+  "}|ConvertTo-Json -Compress -Depth 3",
+].join("\n");
+
+/** Extracts unique uppercase Windows drive letters (`C:`, `E:`) from raw strings. */
+export function normalizeWindowsDrives(drives: readonly unknown[]): string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const raw of drives) {
+    if (typeof raw !== "string") continue;
+    const match = /^([A-Za-z]):/.exec(raw.trim());
+    if (!match) continue;
+    const drive = `${match[1]!.toUpperCase()}:`;
+    if (seen.has(drive)) continue;
+    seen.add(drive);
+    out.push(drive);
+  }
+  return out;
+}
+
+/** Parses the JSON payload from the Windows PowerShell discovery probe (user/machine PATH, fixed drives, App Paths). */
+export function parseWindowsDiscovery(
+  output: string,
+  systemDrive = "C:",
+): { path: string[]; drives: string[]; appPaths: Map<string, string> } | undefined {
+  const trimmed = output.trim();
+  if (!trimmed) return undefined;
+  let parsed: { path?: unknown; drives?: unknown; appPaths?: unknown };
+  try {
+    parsed = JSON.parse(trimmed) as { path?: unknown; drives?: unknown; appPaths?: unknown };
+  } catch {
+    return undefined;
+  }
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return undefined;
+  const rawPaths = Array.isArray(parsed.path) ? parsed.path : typeof parsed.path === "string" ? [parsed.path] : [];
+  const pathList = parseWindowsPath(rawPaths.filter((item): item is string => typeof item === "string").join("\n"));
+
+  const rawDrives = Array.isArray(parsed.drives) ? parsed.drives : typeof parsed.drives === "string" ? [parsed.drives] : [];
+  const preferredDrive = /^[A-Za-z]:/.test(systemDrive) ? `${systemDrive[0]!.toUpperCase()}:` : "C:";
+  const drives = normalizeWindowsDrives(rawDrives).sort((a, b) =>
+    a === preferredDrive ? -1 : b === preferredDrive ? 1 : a.localeCompare(b),
+  );
+
+  const rawAppPaths = Array.isArray(parsed.appPaths) ? parsed.appPaths : parsed.appPaths && typeof parsed.appPaths === "object" ? [parsed.appPaths] : [];
+  const appPaths = new Map<string, string>();
+  for (const entry of rawAppPaths) {
+    if (!entry || typeof entry !== "object") continue;
+    const { k, v } = entry as { k?: unknown; v?: unknown };
+    if (typeof k !== "string" || typeof v !== "string") continue;
+    const key = k.trim().toLowerCase();
+    const file = v.trim().replace(/^"(.*)"$/, "$1").trim();
+    if (!key || !file || !/^(?:[A-Za-z]:[\\/]|\\\\)/.test(file) || appPaths.has(key)) continue;
+    appPaths.set(key, file);
+  }
+  return { path: pathList, drives, appPaths };
+}
+
 /** Cached `<PackageRootFolder>\app\resources` directories for Microsoft Store `OpenAI.Codex_*` packages on Windows. */
 export const codexStoreDirs = (): readonly string[] => cachedCodexStoreDirs;
+
+/** Cached local fixed drive letters on Windows (e.g. `["C:", "E:"]`, system drive first). */
+export const windowsFixedDrives = (): readonly string[] => cachedWindowsDrives;
+
+/** Looks up a bare command name in Windows Registry `App Paths` (`blender` → `blender.exe`). */
+export function windowsAppPath(command: string, appPaths: ReadonlyMap<string, string> = cachedWindowsAppPaths): string | undefined {
+  const key = command.trim().toLowerCase();
+  if (!key) return undefined;
+  return appPaths.get(key) ?? (key.endsWith(".exe") ? undefined : appPaths.get(`${key}.exe`));
+}
 
 /**
  * Refreshes the cached user PATH from the OS (Windows registry, or POSIX login shell when the process only inherited
@@ -284,17 +358,23 @@ export function refreshUserPath(options?: { force?: boolean }): Promise<void> | 
   userPathRefresh = Promise.resolve()
     .then(async () => {
       if (process.platform === "win32") {
-        const [pathResult, storeDirs] = await Promise.all([
-          execFileAsync(
-            POWERSHELL,
-            ["-NoProfile", "-NonInteractive", "-Command", "[Console]::OutputEncoding=[Text.Encoding]::UTF8; [Environment]::GetEnvironmentVariable('Path','User'); [Environment]::GetEnvironmentVariable('Path','Machine')"],
-            { encoding: "utf8", timeout: SHELL_FALLBACK_TIMEOUT_MS, windowsHide: true },
-          ).catch(() => undefined),
+        const [probeResult, storeDirs] = await Promise.all([
+          execFileAsync(POWERSHELL, ["-NoProfile", "-NonInteractive", "-Command", WINDOWS_DISCOVERY_SCRIPT], {
+            encoding: "utf8",
+            timeout: SHELL_FALLBACK_TIMEOUT_MS,
+            windowsHide: true,
+          }).catch(() => undefined),
           readWindowsMsixDirs("OpenAI.Codex_", "app\\resources"),
         ]);
         if (generation === pathProbeGeneration) {
-          const parsed = pathResult ? parseWindowsPath(pathResult.stdout) : [];
-          if (parsed.length) cachedUserPath = parsed;
+          if (probeResult) {
+            const discovered = parseWindowsDiscovery(probeResult.stdout, envValue(process.env, "SystemDrive", "win32") ?? "C:");
+            if (discovered) {
+              if (discovered.path.length) cachedUserPath = discovered.path;
+              if (discovered.drives.length) cachedWindowsDrives = discovered.drives;
+              cachedWindowsAppPaths = discovered.appPaths;
+            }
+          }
           if (storeDirs !== undefined) cachedCodexStoreDirs = storeDirs;
         }
       } else {

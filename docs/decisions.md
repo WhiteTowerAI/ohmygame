@@ -276,7 +276,7 @@ Plugins run in isolated Node child processes under `--permission` scoped to the 
 
 ### Local binaries used by plugins must be declared in `programs` and spawned by the engine (2026-12-05, updated 12-12)
 
-`programs` declares binary names and lookup paths (`@node` for OhMyGame's bundled Node, `@data/<path>` for binaries downloaded into `host.data`), and the engine exposes three orthogonal process channels over it without adding new manifest permission fields or injecting secrets into child processes:
+`programs` declares binary names and lookup paths (`@node` for OhMyGame's bundled Node, `@data/<path>` for binaries downloaded into `host.data`; on Windows, bare names also check Registry `App Paths` and `C:/` paths expand across mounted local fixed drives via the existing `refreshUserPath` probe so plugins never hardcode drive letters or vendor registries), and the engine exposes three orthogonal process channels over it without adding new manifest permission fields or injecting secrets into child processes:
 
 - `host.run`: bounded one-shot CLI calls (array args, no shell, `OMG_*` stripped, timeouts, cancellation) or detached user-owned GUI launches (`background: true`).
 - `host.mcp`: idle-managed stdio MCP servers (reused per project and command line, stopped after 10 idle minutes).

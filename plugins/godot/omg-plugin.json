@@ -1,7 +1,7 @@
 {
   "name": "godot",
   "displayName": "Godot",
-  "version": "0.1.3",
+  "version": "0.1.4",
   "description": {"en": "Make Godot 4 games: a 2D template, headless runs that report errors, and the web export the preview plays", "zh-CN": "做 Godot 4 游戏：2D 模板、无窗口运行并报告错误，预览播放网页导出"},
   "about": {
     "en": "Adds full Godot 4 workflow support: start from a ready-to-run 2D starter template, run projects headlessly so agents can inspect script and scene errors directly, open the Godot Editor when needed, and export Web builds that play inside OhMyGame's built-in preview and Share flow. Requires Godot 4.3 or later.",
@@ -14,7 +14,20 @@
   "programs": {
     "godot": {
       "about": {"en": "Godot 4.3 or later, from godotengine.org", "zh-CN": "Godot 4.3 或更新版本，从 godotengine.org 下载"},
-      "find": ["godot", "godot4", "/Applications/Godot.app/Contents/MacOS/Godot", "~/Applications/Godot.app/Contents/MacOS/Godot", "/usr/bin/godot", "/usr/local/bin/godot", "/snap/bin/godot", "/var/lib/flatpak/exports/bin/org.godotengine.Godot"]
+      "find": [
+        "godot",
+        "godot4",
+        "/Applications/Godot.app/Contents/MacOS/Godot",
+        "~/Applications/Godot.app/Contents/MacOS/Godot",
+        "/usr/bin/godot",
+        "/usr/local/bin/godot",
+        "/snap/bin/godot",
+        "/var/lib/flatpak/exports/bin/org.godotengine.Godot",
+        "C:/Program Files/Godot*/Godot*_console.exe",
+        "C:/Program Files/Godot*/Godot*.exe",
+        "C:/Program Files (x86)/Steam/steamapps/common/Godot Engine/godot*.exe",
+        "C:/SteamLibrary/steamapps/common/Godot Engine/godot*.exe"
+      ]
     }
   },
   "web": { "when": "project.godot", "build": "export", "folder": ".ohmygame/build/web" },

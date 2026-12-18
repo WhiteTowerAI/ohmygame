@@ -14,7 +14,8 @@ import { EventLog } from "../packages/engine/src/core/events.ts";
 import { redact } from "../packages/engine/src/core/doctor.ts";
 import { Jobs, KEEP_FINISHED } from "../packages/engine/src/core/jobs.ts";
 import { netFetch } from "../packages/engine/src/core/network.ts";
-import { execProgram, mergePath, onPath, parseRegSubkeys, parseRegValue, parseShellPath, parseWindowsPath, refreshUserPath } from "../packages/engine/src/core/process.ts";
+import { execProgram, mergePath, onPath, parseRegSubkeys, parseRegValue, parseShellPath, parseWindowsDiscovery, parseWindowsPath, refreshUserPath, windowsAppPath } from "../packages/engine/src/core/process.ts";
+import { expandWindowsDrives, findPrograms as findPluginPrograms } from "../packages/engine/src/plugins/programs.ts";
 import { isInsidePath, isWithinPath, samePath } from "../packages/engine/src/core/relative.ts";
 import { Secret } from "../packages/engine/src/core/secrets.ts";
 import { ENGINE_VERSION } from "../packages/engine/src/core/version.ts";
@@ -483,6 +484,49 @@ describe("program lookup", () => {
       "C:\\Tools",
     ]);
     expect(parseWindowsPath("")).toEqual([]);
+
+    // Windows discovery probe parses PATH, local fixed drives (system drive first), and App Paths (HKCU over HKLM).
+    const discovered = parseWindowsDiscovery(
+      JSON.stringify({
+        path: ['"C:\\Tools";E:\\Bin', "C:\\Windows\\System32"],
+        drives: ["e:", "C:", "d:", "E:"],
+        appPaths: [
+          { k: "Blender.exe", v: ' "E:\\Program Files\\Blender Foundation\\Blender 5.2\\blender.exe" ' },
+          { k: "blender.exe", v: "C:\\Ignored\\blender.exe" },
+          { k: "tiled.exe", v: "D:\\Apps\\Tiled\\tiled.exe" },
+          { k: "bad.exe", v: "relative\\bad.exe" },
+        ],
+      }),
+      "C:",
+    );
+    expect(discovered).toBeDefined();
+    expect(discovered!.path).toEqual(["C:\\Tools", "E:\\Bin", "C:\\Windows\\System32"]);
+    expect(discovered!.drives).toEqual(["C:", "D:", "E:"]);
+    expect(windowsAppPath("blender", discovered!.appPaths)).toBe("E:\\Program Files\\Blender Foundation\\Blender 5.2\\blender.exe");
+    expect(windowsAppPath("TILED.EXE", discovered!.appPaths)).toBe("D:\\Apps\\Tiled\\tiled.exe");
+    expect(windowsAppPath("bad", discovered!.appPaths)).toBeUndefined();
+    expect(parseWindowsDiscovery("not-json")).toBeUndefined();
+
+    // Manifest paths anchored at C:/ expand across fixed drives; non-C: and POSIX paths stay literal.
+    expect(expandWindowsDrives("C:/Program Files/Blender Foundation/Blender */blender.exe", ["C:", "E:", "c:"])).toEqual([
+      "C:/Program Files/Blender Foundation/Blender */blender.exe",
+      "E:/Program Files/Blender Foundation/Blender */blender.exe",
+    ]);
+    expect(expandWindowsDrives("E:/Custom/blender.exe", ["C:", "E:"])).toEqual(["E:/Custom/blender.exe"]);
+    expect(expandWindowsDrives("/usr/bin/blender", ["C:", "E:"])).toEqual(["/usr/bin/blender"]);
+
+    // Plugin program lookup falls back to Windows App Paths when not on PATH, skips POSIX /... paths on win32, and lets pointed overrides win.
+    const appPathDir = path.join(home, "reg-app");
+    mkdirSync(appPathDir, { recursive: true });
+    const regExe = path.join(appPathDir, "blender.exe");
+    writeFileSync(regExe, "");
+    const regMap = new Map([["blender.exe", regExe]]);
+    const posixLike = regExe.replace(/^[A-Za-z]:/, "").replaceAll("\\", "/");
+    expect(findPluginPrograms({ about: "Blender", find: [posixLike, "blender"] }, undefined, { Path: "" }, { platform: "win32", drives: ["C:"], appPaths: regMap })).toEqual([regExe]);
+    const pointedExe = path.join(quotedBin, "tool.exe");
+    expect(
+      findPluginPrograms({ about: "Blender", find: ["blender"], pointed: pointedExe }, undefined, { Path: "" }, { platform: "win32", drives: ["C:"], appPaths: regMap }),
+    ).toEqual([pointedExe, regExe]);
 
     const userProfile = path.join(home, "win-home");
     const pnpmBin = path.join(localAppData, "pnpm");
