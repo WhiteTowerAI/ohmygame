@@ -1173,6 +1173,7 @@ describe("chats", () => {
     const oldAsset = put("assets/existing.png", "png", 60_000);
     const freshMedia = put(".ohmygame/media/gen/hero.png", "png");
     const freshAsset = put("assets/boss.png", "png");
+    const freshClip = put("assets/trailer.mov", "mov");
     const emptyAsset = put("assets/empty.png", "");
     const playShot = put(".ohmygame/playtest/run-1/1.png", "png");
     const browserShot = put(".ohmygame/browser/screenshot.png", "png");
@@ -1186,11 +1187,12 @@ describe("chats", () => {
     expect(producedMediaFiles(project, { action: "search", target: "png" }, freshAsset, now, now)).toEqual([]);
 
     // Commands/MCP tools skip pre-existing untouched files, empty files, playtest/browser/chats/.tmp screenshots,
-    // and keep newly created assets and .ohmygame/media/ outputs.
-    const detail = [oldAsset, freshMedia, freshAsset, emptyAsset, playShot, browserShot, chatUpload, tmpScratch].join("\n");
+    // and keep newly created assets (including .mov videos) and .ohmygame/media/ outputs.
+    const detail = [oldAsset, freshMedia, freshAsset, freshClip, emptyAsset, playShot, browserShot, chatUpload, tmpScratch].join("\n");
     expect(producedMediaFiles(project, { action: "command", target: "omg gen image hero" }, detail, now - 5_000, now)).toEqual([
       ".ohmygame/media/gen/hero.png",
       "assets/boss.png",
+      "assets/trailer.mov",
     ]);
 
     // Async `omg job wait` (or a move step after a tracked file vanished) picks up media created earlier in the same turn.

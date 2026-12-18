@@ -11,7 +11,7 @@ import { projectPath, refreshProjects } from "../shell.tsx";
 import { copyImageUrl, useCopied } from "../clipboard.ts";
 import { download } from "../download.ts";
 import { ChangeCounts, DiffHunks, type FileDiff } from "../diff-view.tsx";
-import { formatBytes } from "../format.ts";
+import { formatBytes, formatDuration } from "../format.ts";
 import { language, t } from "../i18n.ts";
 import { ArrowLeft, ArrowLeftRight, ArrowRight, Box, ChatSquare, Check, ChevronRight, ClipboardList, Copy, DangerCircle, Download, ExternalLink, FilePlus, FileText, Film, Folder, GitBranch, type IconComponent, InfoCircle, Layers3, Pause, Skill as SkillMark, MousePointer2, Pencil, Play, RefreshCw, Spinner, Terminal, Trash2, X } from "../icons.ts";
 import { foldGenerationWaits } from "./generation-steps.ts";
@@ -991,10 +991,17 @@ type ChangeEntry = Changes["files"][number];
 const AUDIO = /\.(?:mp3|wav|ogg|m4a)$/i;
 const CHECKPOINT_PICTURE = /\.(?:png|jpe?g|webp|gif)$/i;
 const PICTURE = /\.(?:png|jpe?g|webp|gif|svg)$/i;
-const VIDEO = /\.(?:mp4|webm)$/i;
+const VIDEO = /\.(?:mp4|webm|mov)$/i;
 const MODEL = /\.(?:glb|gltf)$/i;
 type PreviewMediaKind = "audio" | "image" | "video";
 const previewMediaKind = (file: string): PreviewMediaKind | undefined => (AUDIO.test(file) ? "audio" : CHECKPOINT_PICTURE.test(file) ? "image" : VIDEO.test(file) ? "video" : undefined);
+
+/** Inline diff video player with a bounded poster so macOS WebKit shows a frame before play. */
+function DiffVideoPreview({ src }: { src: string }) {
+  const videoRef = useRef<HTMLVideoElement>(null);
+  const thumb = useMediaThumbnail(videoRef, src, "video", { rootMargin: "160px" });
+  return <video ref={videoRef} className="turn-change-video" src={src} poster={thumb.src} controls playsInline preload="metadata" />;
+}
 
 /** Inline preview for added, removed, modified, or moved audio/image/video files from their kept checkpoint objects. */
 function MediaDiffPreview({ root, checkpoint, path, diff, kind }: { root: string; checkpoint: string; path: string; diff: FileDiff; kind: PreviewMediaKind }) {
@@ -1002,7 +1009,7 @@ function MediaDiffPreview({ root, checkpoint, path, diff, kind }: { root: string
   const render = (side: "before" | "after") => {
     const src = fileUrl(root, path, { id: checkpoint, side });
     if (kind === "audio") return <audio className="turn-change-audio" src={src} controls preload="metadata" />;
-    if (kind === "video") return <video className="turn-change-video" src={src} controls preload="metadata" />;
+    if (kind === "video") return <DiffVideoPreview src={src} />;
     return <img className="turn-change-image" src={src} alt={name} loading="lazy" />;
   };
   const hasBefore = (diff.bytes.before ?? 0) > 0;
@@ -1436,6 +1443,7 @@ function StepFileTile({
   const imageMenu = useChatImageMenu(url, name, isPicture);
 
   if (isPicture && (failedUrl === url || thumb.failed)) return null;
+  if (isVideo && thumb.missing) return null;
   if (isAudio) {
     return (
       <div ref={tileRef} className="tool-artifact-tile">
@@ -1443,7 +1451,8 @@ function StepFileTile({
       </div>
     );
   }
-  const Kind = isModel ? Box : isVideo ? Film : FileText;
+  const Kind = isModel ? Box : FileText;
+  const videoFailed = isVideo && (failedUrl === url || thumb.failed);
   const tile = isPicture ? (
     thumb.src ? (
       <img
@@ -1463,16 +1472,26 @@ function StepFileTile({
     )
   ) : isVideo ? (
     <>
-      {thumb.src ? (
-        <img src={thumb.src} alt={name} className="is-cover" loading="lazy" decoding="async" />
+      {thumb.src && failedUrl !== url ? (
+        <img src={thumb.src} alt={name} className="is-cover" loading="lazy" decoding="async" onError={() => setFailedUrl(url)} />
+      ) : videoFailed ? (
+        <span className="tool-artifact-kind tool-artifact-kind-video">
+          <Film size="lg" aria-hidden="true" />
+          <span className="tool-artifact-name">{name}</span>
+        </span>
       ) : (
-        <span className="tool-artifact-kind">
+        <span className="tool-artifact-kind tool-artifact-loading">
           <Film size="lg" aria-hidden="true" />
         </span>
       )}
       <span className="tool-artifact-badge" aria-hidden="true">
         <Play size="xs" />
       </span>
+      {thumb.duration !== undefined && thumb.duration > 0 ? (
+        <span className="tool-artifact-duration" aria-hidden="true">
+          {formatDuration(thumb.duration)}
+        </span>
+      ) : null}
     </>
   ) : isModel && viewable(file) ? (
     <ModelStill url={url} version={version ?? stepAt ?? file} />

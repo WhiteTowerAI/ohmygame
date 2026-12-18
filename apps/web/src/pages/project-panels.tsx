@@ -357,7 +357,17 @@ export function PlaytestPanel({ root, playtests, error, playing, onPlaytest, onA
       {error && <p className="playtest-problems is-danger">{error}</p>}
       {playtest.video && (
         // A playtest has no sound, so nothing to caption.
-        <video key={playtest.video} className="playtest-video" src={fileUrl(root, playtest.video)} controls muted playsInline aria-label={t("playtest.recording")} />
+        <video
+          key={playtest.video}
+          className="playtest-video"
+          src={fileUrl(root, playtest.video)}
+          poster={playtest.screenshots.length ? fileUrl(root, playtest.screenshots.at(-1)!) : undefined}
+          controls
+          muted
+          playsInline
+          preload="metadata"
+          aria-label={t("playtest.recording")}
+        />
       )}
       <div className="playtest-shots">
         {playtest.screenshots.map((shot) => (
@@ -407,7 +417,7 @@ function Job({ subject, startedAt }: { subject: string; startedAt: string }) {
 /** `cover` is the card's picture: a chosen one is an asset here, marked and with a menu to go back to the playtest's. */
 const KINDS = ["image", "audio", "video", "model"] as const satisfies readonly Asset["kind"][];
 /** Extensions `project_assets` recognizes, so every imported file appears in the list. */
-const ASSET_EXTENSIONS = new Set(["png", "jpg", "jpeg", "webp", "gif", "svg", "mp3", "wav", "ogg", "m4a", "mp4", "webm", "glb", "gltf", "fbx", "obj"]);
+const ASSET_EXTENSIONS = new Set(["png", "jpg", "jpeg", "webp", "gif", "svg", "mp3", "wav", "ogg", "m4a", "mp4", "webm", "mov", "glb", "gltf", "fbx", "obj"]);
 const ASSET_ACCEPT = [...ASSET_EXTENSIONS].map((ext) => `.${ext}`).join(",");
 const MAX_IMPORT_BATCH = 50;
 const isSupportedAsset = (name: string) => {

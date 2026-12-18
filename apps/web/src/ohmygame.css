@@ -7667,6 +7667,23 @@ summary.work-summary:hover {
   color: #ffffff;
   pointer-events: none;
 }
+.tool-artifact-duration {
+  position: absolute;
+  right: 6px;
+  bottom: 6px;
+  display: inline-flex;
+  align-items: center;
+  height: 18px;
+  padding: 0 5px;
+  border-radius: var(--radius-pill);
+  background: rgb(0 0 0 / 62%);
+  color: #ffffff;
+  font-size: 10px;
+  font-weight: var(--weight-medium);
+  font-variant-numeric: tabular-nums;
+  line-height: 1;
+  pointer-events: none;
+}
 .tool-artifact-tile img,
 .tool-artifact-tile video {
   display: block;
@@ -7715,6 +7732,12 @@ summary.work-summary:hover {
   display: grid;
   gap: 6px;
   place-items: center;
+}
+.tool-artifact-kind-video {
+  padding-bottom: 18px;
+}
+.tool-artifact-loading {
+  opacity: 0.65;
 }
 .stopped-work-note {
   min-height: 28px;

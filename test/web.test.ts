@@ -1884,6 +1884,64 @@ test("code viewer UTF-8 truncation, Prism NBSP preservation, markdown labels, pr
       "plugin:cli-tool",
       "skill:pixel",
     ]);
+
+    // Video poster helpers: reject all-transparent frames, flag uniform fade-ins, preserve small alpha sprites,
+    // choose multi-point poster timestamps, and format durations cleanly.
+    const { classifyFramePixels, videoPosterTimestamps } = await loadTsx<{
+      classifyFramePixels: (data: Uint8ClampedArray, width: number, height: number) => { kind: "transparent" | "uniform" | "content"; hasAlpha: boolean };
+      videoPosterTimestamps: (duration: number) => number[];
+    }>("../apps/web/src/media-thumbnails.ts");
+    const { formatDuration } = await import("../apps/web/src/format.ts");
+
+    const w = 32;
+    const h = 32;
+    const transparent = new Uint8ClampedArray(w * h * 4);
+    expect(classifyFramePixels(transparent, w, h)).toEqual({ kind: "transparent", hasAlpha: false });
+
+    const flatBlack = new Uint8ClampedArray(w * h * 4);
+    for (let i = 3; i < flatBlack.length; i += 4) flatBlack[i] = 255;
+    expect(classifyFramePixels(flatBlack, w, h)).toEqual({ kind: "uniform", hasAlpha: false });
+
+    const flatGray = new Uint8ClampedArray(w * h * 4);
+    for (let i = 0; i < flatGray.length; i += 4) {
+      flatGray[i] = 240;
+      flatGray[i + 1] = 240;
+      flatGray[i + 2] = 240;
+      flatGray[i + 3] = 255;
+    }
+    expect(classifyFramePixels(flatGray, w, h)).toEqual({ kind: "uniform", hasAlpha: false });
+
+    const tinySprite = new Uint8ClampedArray(w * h * 4);
+    tinySprite[0] = 220;
+    tinySprite[1] = 40;
+    tinySprite[2] = 60;
+    tinySprite[3] = 255;
+    expect(classifyFramePixels(tinySprite, w, h)).toEqual({ kind: "content", hasAlpha: true });
+
+    const gradient = new Uint8ClampedArray(w * h * 4);
+    for (let y = 0; y < h; y++) {
+      for (let x = 0; x < w; x++) {
+        const at = (y * w + x) * 4;
+        gradient[at] = x * 8;
+        gradient[at + 1] = y * 8;
+        gradient[at + 2] = 128;
+        gradient[at + 3] = 255;
+      }
+    }
+    expect(classifyFramePixels(gradient, w, h)).toEqual({ kind: "content", hasAlpha: false });
+
+    expect(videoPosterTimestamps(Number.NaN)).toEqual([0]);
+    expect(videoPosterTimestamps(Number.POSITIVE_INFINITY)).toEqual([0]);
+    expect(videoPosterTimestamps(0)).toEqual([0]);
+    expect(videoPosterTimestamps(0.2)).toEqual([0.05]);
+    expect(videoPosterTimestamps(2)).toEqual([0.3, 0.7]);
+    expect(videoPosterTimestamps(12)).toEqual([0.5, 1.5]);
+
+    expect(formatDuration(0)).toBe("0:00");
+    expect(formatDuration(8.4)).toBe("0:08");
+    expect(formatDuration(65)).toBe("1:05");
+    expect(formatDuration(3661)).toBe("1:01:01");
+    expect(formatDuration(Number.NaN)).toBe("0:00");
   } finally {
     vi.doUnmock("virtual:changelog");
     vi.unstubAllGlobals();
