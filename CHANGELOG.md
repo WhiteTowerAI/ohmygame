@@ -4,6 +4,43 @@ User-visible changes are collected here when maintainers prepare a release.
 Older versions are documented in
 [GitHub Releases](https://github.com/WhiteTowerAI/ohmygame/releases).
 
+## [0.0.0-beta.6.2] - 2026-12-19
+
+### Added
+
+- **Skill Studio & Sandbox Lab**: Create and iterate on Skills in standalone Studio workspaces (`omg new --kind skill`, **Skills › Mine › Create with AI**) with inline `SKILL.md` editing, live token budgets, `omg skill check`, zero-token `on-demand` global mode, `.claude/skills` adoption, and an isolated clean-room Sandbox Lab for A/B testing; Plugin Studios now start in Studio-only dev scope (`omg plugin dev --studio`) with an upgraded authoring Skill.
+  ([#1906](https://github.com/WhiteTowerAI/ohmygame/pull/1906) by @dogxii, [#1903](https://github.com/WhiteTowerAI/ohmygame/pull/1903) by @dogxii)
+- **Antigravity Image**: Zero-marginal-cost image generation via Antigravity CLI (`antigravity/antigravity-image`), alongside lower-latency `low` reasoning effort and hardening for Codex Image and Antigravity Image runs.
+  ([#1907](https://github.com/WhiteTowerAI/ohmygame/pull/1907) by @dogxii, [#1915](https://github.com/WhiteTowerAI/ohmygame/pull/1915) by @dogxii)
+- **Full Pi language catalog & multi-usage custom providers**: Access the full Pi language provider catalog (including OAuth and cloud sign-in providers) and configure multi-usage custom relays for chat, image, and video through a guided wizard with live model refresh.
+  ([#1901](https://github.com/WhiteTowerAI/ohmygame/pull/1901) by @dogxii, [#1899](https://github.com/WhiteTowerAI/ohmygame/pull/1899) by @dogxii)
+- **3D post-processing & Canvas upgrades**: Retexture, remesh, rig, animate, and inspect/normalize GLB models in Meshy, Tripo, and Hyper3D; Canvas gains alignment guides, port-drop menus, SVG support, agent attribution badges, Option/Alt-drag node and group duplication, an expanded Text node modal editor, per-media-kind parameter memory, debounced auto-save, and confirmation for large multi-file/folder drops.
+  ([#1905](https://github.com/WhiteTowerAI/ohmygame/pull/1905) by @dogxii, [#1914](https://github.com/WhiteTowerAI/ohmygame/pull/1914) by @dogxii)
+- **Assets filtering**: Filter project Assets by source (Generated, Imported, Recorded, Project) and time range with persisted deterministic sorting.
+  ([#1914](https://github.com/WhiteTowerAI/ohmygame/pull/1914) by @dogxii)
+- **Opt-out telemetry**: Optional anonymous usage telemetry and redacted crash reporting configurable in Settings (`telemetry.enabled`).
+  ([#1900](https://github.com/WhiteTowerAI/ohmygame/pull/1900) by @dogxii)
+
+### Changed
+
+- New chats default to `auto` permission mode so file edits, project commands, and paid generations run smoothly while public actions still prompt.
+  ([#1895](https://github.com/WhiteTowerAI/ohmygame/pull/1895) by @dogxii)
+- Community cards now show compact view counts alongside interactive likes, keeping non-active zero counts quiet and emphasizing the active sort metric (**Most viewed** / **Most liked**).
+  ([#1920](https://github.com/WhiteTowerAI/ohmygame/pull/1920) by @dogxii)
+- Faster startup, lower memory, and smoother large projects: streaming ZIP packing/extraction, lazy-loaded web bundles, virtualized file trees and canvas tables, incremental JSONL chat caching, lighter Canvas pan/zoom rendering, and atomic paid-task receipts across async media plugins to prevent double billing on restart.
+  ([#1905](https://github.com/WhiteTowerAI/ohmygame/pull/1905) by @dogxii, [#1917](https://github.com/WhiteTowerAI/ohmygame/pull/1917) by @dogxii)
+
+### Fixed
+
+- Desktop and web clients automatically recover when the local engine stops after idle sleep or a macOS/Windows WebView crashes, and surface an actionable banner when a connection cannot be restored.
+  ([#1898](https://github.com/WhiteTowerAI/ohmygame/pull/1898) by @dogxii, [#1905](https://github.com/WhiteTowerAI/ohmygame/pull/1905) by @dogxii)
+- Pasting files and folders copied from Finder or Explorer attaches their real local disk paths in Chat, Canvas, and New Game dialogs, and copying PNG images uses one consistent clipboard path.
+  ([#1911](https://github.com/WhiteTowerAI/ohmygame/pull/1911) by @ShiYioo, [#1919](https://github.com/WhiteTowerAI/ohmygame/pull/1919) by @dogxii)
+- Chat stability and speed: sending messages validates options against cached models without blocking, project Working indicators track live `chat.status` and `activeChats`, the jump-to-latest button avoids jitter during scroll, preview calls inside chats stay read-only, command discovery runs asynchronously, and legacy ACP models and per-turn USD costs report cleanly.
+  ([#1909](https://github.com/WhiteTowerAI/ohmygame/pull/1909) by @ShiYioo, [#1910](https://github.com/WhiteTowerAI/ohmygame/pull/1910) by @ShiYioo, [#1902](https://github.com/WhiteTowerAI/ohmygame/pull/1902) by @dogxii, [#1916](https://github.com/WhiteTowerAI/ohmygame/pull/1916) by @dogxii, [#1918](https://github.com/WhiteTowerAI/ohmygame/pull/1918) by @dogxii, [#1892](https://github.com/WhiteTowerAI/ohmygame/pull/1892) by @dogxii)
+- Plugin and CLI reliability: discover Windows programs across fixed drives and App Paths, make catalog JSON schemas RE2-compatible, parse and complete non-string scalar CLI enums, report `tar` output capture overflows, filter navigation-cancelled network errors in `omg play`, and harden engine downloads, locks, file watches, and plugin lifecycles.
+  ([#1897](https://github.com/WhiteTowerAI/ohmygame/pull/1897) by @ShiYioo, [#1890](https://github.com/WhiteTowerAI/ohmygame/pull/1890) by @senq1337, [#1891](https://github.com/WhiteTowerAI/ohmygame/pull/1891) by @dogxii, [#1893](https://github.com/WhiteTowerAI/ohmygame/pull/1893) by @dogxii, [#1894](https://github.com/WhiteTowerAI/ohmygame/pull/1894) by @dogxii, [#1896](https://github.com/WhiteTowerAI/ohmygame/pull/1896) by @dogxii, [#1908](https://github.com/WhiteTowerAI/ohmygame/pull/1908) by @dogxii, [#1913](https://github.com/WhiteTowerAI/ohmygame/pull/1913) by @dogxii, [#1914](https://github.com/WhiteTowerAI/ohmygame/pull/1914) by @dogxii, [#1919](https://github.com/WhiteTowerAI/ohmygame/pull/1919) by @dogxii, [#1921](https://github.com/WhiteTowerAI/ohmygame/pull/1921) by @dogxii)
+
 ## [0.0.0-beta.6.1] - 2026-12-17
 
 ### Added
