@@ -5,6 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import { crc32, inflateRawSync } from "node:zlib";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
+import { CHAT_HEADER, CWD_HEADER } from "../packages/protocol/src/index.ts";
 import { ConfirmRequired, EngineClient } from "../packages/client/src/index.ts";
 import { fakeAuth, fakeCloud, FAKE_USER, type FakeCloud, linkIfAllowed } from "./fakes.ts";
 import { buildGame, gameContents, previewModule, projectModule, shareModule, startEngine, writePicture, writeZip, type RunningEngine } from "../packages/engine/src/index.ts";
@@ -872,6 +873,17 @@ describe("omg share publish", () => {
     expect(preview).toBeInstanceOf(ConfirmRequired);
     expect((preview as ConfirmRequired).confirm.text).toMatch(/^Shares "game" as Pat Example in OhMyGame's community: anyone can find it and play it\.\nNo cover: choose a picture in the project's assets, or playtest once \(omg play\)\.\n3 files, [\d.]+ KB, from the game's folder:\n {2}assets\/ship\.png {2}1 B\n {2}game\.js {10}[\d.]+ KB\n {2}index\.html {7}[\d.]+ (KB|B)$/);
     expect(cloud.seen).toEqual([]);
+
+    // Same preview request from inside a chat (X-Omg-Chat, without ?yes=1) stays read-only: no upload, no listing, no share.json.
+    const inChatPreview = await fetch(`${engine!.url}/v1/call/share`, {
+      method: "POST",
+      headers: { authorization: `Bearer ${engine!.token}`, "content-type": "application/json", [CWD_HEADER]: encodeURIComponent(game), [CHAT_HEADER]: "chat1" },
+      body: JSON.stringify({}),
+    });
+    expect(inChatPreview.status).toBe(428);
+    expect(await inChatPreview.json()).toMatchObject({ ok: false, confirm: { data: { files: expect.arrayContaining([expect.objectContaining({ path: "index.html" })]) } } });
+    expect(cloud.seen).toEqual([]);
+    expect(existsSync(path.join(game, ".ohmygame", "share.json"))).toBe(false);
 
     const shared = await client().run("share", {}, { yes: true });
     expect(shared.text).toBe(`Shared "game" in OhMyGame's community: https://ohmygame.example/g/game-1`);

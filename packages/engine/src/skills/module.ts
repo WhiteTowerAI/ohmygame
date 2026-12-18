@@ -300,6 +300,10 @@ export function skillsModule(): EngineModule {
         ...(studioSkills ? { studioRoot } : {}),
       };
     };
+    const noSkillUpdates = (name: string | undefined, place: Place) => ({
+      text: name ? `${name} is already up to date.` : `All market Skills ${where(place)} are up to date.`,
+      data: { updated: [] as { name: string; id: string; from: string; to: string }[] },
+    });
     /** Finds market-installed Skills in `place` that have a newer version in the market index. */
     const outdated = async (input: { name?: string; project?: boolean }, cwd: string | undefined) => {
       const place = await placeOf(input.project, cwd);
@@ -603,7 +607,7 @@ export function skillsModule(): EngineModule {
         }),
         preview: async (input, context) => {
           const { place, items } = await outdated(input, context.cwd);
-          if (!items.length) return undefined;
+          if (!items.length) return { unchanged: noSkillUpdates(input.name, place) };
           const updates = items.map(({ name, folder, record, listed }) => ({
             name,
             id: record.id!,
@@ -629,7 +633,7 @@ export function skillsModule(): EngineModule {
               staged.done();
             }
           }
-          if (!updated.length) return { text: input.name ? `${input.name} is already up to date.` : `All market Skills ${where(place)} are up to date.`, data: { updated } };
+          if (!updated.length) return noSkillUpdates(input.name, place);
           notifyChanged(place.scope === "project" ? place.root : undefined);
           return { text: updated.map((each) => `Updated ${each.name} (${each.from} → ${each.to})`).join("\n"), data: { updated } };
         },

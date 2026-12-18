@@ -1238,6 +1238,13 @@ export function pluginsModule(): EngineModule {
       return { input: given, confirm: { text, data: { plugin: name, why, command } }, ...(why === "ai" ? { confirmed: () => exclusive(() => letUseAi(name, true)) } : {}) };
     });
 
+    const noPluginUpdates = async (lines: string[]) => {
+      const none = Object.keys((await readState()).plugins).length
+        ? "None of the installed plugins comes with OhMyGame; name one to update it from GitHub (omg plugin update <name>)."
+        : "No plugins installed.";
+      return { text: lines.join("\n") || none, data: { updated: [] as { name: string; from: string; to: string }[] } };
+    };
+
     catalog.register(
       defineEntry({
         name: "plugin_add",
@@ -1309,7 +1316,7 @@ export function pluginsModule(): EngineModule {
         preview: async (input, context) => {
           const plans = await updates(input.name, context.cwd);
           try {
-            if (!plans.some((plan) => plan.staged)) return undefined;
+            if (!plans.some((plan) => plan.staged)) return { unchanged: await noPluginUpdates(plans.map((plan) => plan.note)) };
             return {
               text: plans.map(describeUpdate).join("\n\n"),
               data: { updates: plans.filter((plan) => plan.staged).map(({ name, from, to, source, changes }) => ({ name, from, to, source, ...changes })) },
@@ -1332,8 +1339,7 @@ export function pluginsModule(): EngineModule {
               updated.push({ name: plan.name, from: plan.from, to: plan.to });
               lines.push(result.text.replace(`Installed ${plan.name} `, `Updated ${plan.name} ${plan.from} → `));
             }
-            const none = Object.keys((await readState()).plugins).length ? "None of the installed plugins comes with OhMyGame; name one to update it from GitHub (omg plugin update <name>)." : "No plugins installed.";
-            return { text: lines.join("\n") || none, data: { updated } };
+            return updated.length ? { text: lines.join("\n"), data: { updated } } : await noPluginUpdates(lines);
           } finally {
             await Promise.all(plans.map((plan) => plan.staged?.cleanup()));
           }

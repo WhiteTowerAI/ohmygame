@@ -552,11 +552,13 @@ export class Chats {
     chat.meta.auto = auto;
     appendMeta(chat.project, chat.meta.id, { permission: mode, auto });
     chat.agent?.session.setPermission?.(mode);
-    // Open questions allowed under the new mode are answered at once.
-    if (mode === "bypass") {
-      for (const [id, resolve] of chat.confirms) this.#answer(chat, id, "yes", resolve);
-    } else if (mode === "auto") {
-      for (const [id, resolve] of chat.confirms) if (!chat.publishing.has(id)) this.#answer(chat, id, "yes", resolve);
+    // Open questions allowed under the new mode are answered at once, except during read-only plan turns.
+    if (!chat.turn?.plan) {
+      if (mode === "bypass") {
+        for (const [id, resolve] of chat.confirms) this.#answer(chat, id, "yes", resolve);
+      } else if (mode === "auto") {
+        for (const [id, resolve] of chat.confirms) if (!chat.publishing.has(id)) this.#answer(chat, id, "yes", resolve);
+      }
     }
     this.#changed(chat);
   }

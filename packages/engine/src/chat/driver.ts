@@ -584,6 +584,14 @@ export class AgentProcess {
   }
 }
 
+/** Shared preview and approval instructions told to every in-chat agent driver (`mcp` vs CLI `omg`). */
+export function chatApprovalInstructions(surface: "mcp" | "cli"): string {
+  const yes = surface === "mcp" ? "`yes: true`" : "`--yes`";
+  const preview = surface === "mcp" ? "without `yes: true` (or with `yes: false`)" : "without `--yes`";
+  const kind = surface === "mcp" ? "tools" : "commands";
+  return `OhMyGame ${kind} that preview (such as publishing, or installing, updating or removing plugins or Skills) only return a preview ${preview} without running or prompting. When the person asks you to run one—or for paid ${kind} that spend credits—call it directly (with ${yes} for previewed ${kind}) without asking in prose first: OhMyGame applies this chat's approval rules (including yes/no cards when required). When they say no, don't try again unless they ask.`;
+}
+
 /** An agent's to-do list as OhMyGame keeps it: each entry's text under `key`, its status as Claude Code, Codex and ACP say it. */
 export function todoList(entries: unknown, key: string): ChatTodo[] {
   if (!Array.isArray(entries)) return [];

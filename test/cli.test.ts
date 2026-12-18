@@ -2854,6 +2854,7 @@ describe("omg mcp", () => {
     const preview = await callTool("test_publish", { title: "Moon" });
     expect(preview.isError).toBeUndefined();
     expect(preview.content[0].text).toMatch(/^Preview only, nothing was done: Would publish “Moon” publicly\./);
+    expect(preview.structuredContent).toEqual({ title: "Moon" });
     expect((await callTool("test_publish", { title: "Moon", yes: true })).content[0].text).toContain("Published");
 
     const invalid = await callTool("test_echo", { message: "x", times: 9 });
@@ -2946,10 +2947,41 @@ describe("omg mcp", () => {
     const refused = await callTool("test_echo", { message: "c" });
     expect(refused).toMatchObject({ isError: true, content: [{ text: expect.stringContaining("OhMyGame's MCP server is turned off on this computer") }] });
     expect(JSON.parse(run({ home }, ["mcp-clients", "--json"]).stdout).result.data.clients[0].calls).toBe(2);
-    // A chat's own agent (OMG_CHAT) still gets through.
+    // A chat's own agent (OMG_CHAT) still gets through, and preview intent stays read-only across CLI and MCP.
     const inChat = await session({ OMG_CHAT: "abc123" });
-    await inChat.request("initialize", { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "codex", version: "1" } });
+    const inChatInit = await inChat.request("initialize", { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "codex", version: "1" } });
+    expect(inChatInit.result.instructions).toContain("chat's approval rules still apply");
     expect((await inChat.callTool("test_echo", { message: "d" })).isError).toBeUndefined();
+
+    // CLI without --yes inside OMG_CHAT exits 7 with preview text and chat-aware next hint.
+    const cliPreview = run({ home, env: { OMG_CHAT: "abc123" } }, ["test", "publish", "Moon"]);
+    expect(cliPreview.code).toBe(7);
+    expect(cliPreview.stdout).toContain("Would publish “Moon” publicly.");
+    expect(cliPreview.stderr).toContain("approval rules still apply");
+
+    // MCP without yes or with yes: false returns structured preview without running or prompting.
+    const inChatTools = (await inChat.request("tools/list")).result.tools as { name: string; inputSchema: { properties: Record<string, { description: string }> } }[];
+    expect(inChatTools.find((tool) => tool.name === "test_publish")?.inputSchema.properties.yes?.description).toContain("omit or pass false to preview only");
+    for (const args of [{ title: "Moon" }, { title: "Moon", yes: false }]) {
+      const mcpPreview = await inChat.callTool("test_publish", args);
+      expect(mcpPreview.isError).toBeUndefined();
+      expect(mcpPreview.content[0].text).toMatch(/^Preview only, nothing was done: Would publish “Moon” publicly\./);
+      expect(mcpPreview.content[0].text).toContain("chat's approval rules still apply");
+      expect(mcpPreview.structuredContent).toEqual({ title: "Moon" });
+    }
+    const spriteFolder = path.join(root, "plugins/pixel-sprites");
+    const addPreview = await inChat.callTool("plugin_add", { source: spriteFolder, yes: false });
+    expect(addPreview.isError).toBeUndefined();
+    expect(addPreview.content[0].text).toMatch(/^Preview only, nothing was done:/);
+    expect(addPreview.structuredContent).toMatchObject({ name: "pixel-sprites" });
+    expect(omg("plugin", "list").stdout).not.toContain("pixel-sprites");
+
+    // Passing yes: true inside OMG_CHAT still routes through chat approval (refused when no active chat approves).
+    const refusedPublish = await inChat.callTool("test_publish", { title: "Moon", yes: true });
+    expect(refusedPublish.isError).toBe(true);
+    expect(refusedPublish.content[0].text).toContain("No chat abc123");
+    expect(refusedPublish.content[0].text).not.toContain("Published");
+
     expect(run({ home }, ["config", "set", "mcp.server", "on"]).code).toBe(0);
     expect(JSON.parse(run({ home }, ["mcp-clients", "--json"]).stdout).result.data.clients.map((client: { name: string }) => client.name)).toEqual(["Zed Agent", "test"]);
     for (const each of [child, inChat.child]) {

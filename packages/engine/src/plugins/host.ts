@@ -10,7 +10,7 @@ import { Default } from "typebox/value";
 import { registerAsset, withCanvasLock } from "../canvas/store.ts";
 import { askFirst } from "../core/consent.ts";
 import type { EntryCatalog } from "../core/catalog.ts";
-import { type CallContext, defineEntry, type Entry } from "../core/entry.ts";
+import { type CallContext, defineEntry, type Entry, isUnchangedPreview } from "../core/entry.ts";
 import { EngineError } from "../core/errors.ts";
 import { refreshUserPath } from "../core/process.ts";
 import type { ModuleContext } from "../core/module.ts";
@@ -268,9 +268,15 @@ export function pluginHost({ home, catalog, ask, readKeys, allowsAi, ownEntries,
     callDepth.set(inner, depth + 1);
     if (why === "ai" && !context.chat)
       throw new EngineError("invalid_input", `${name} wanted to run omg ${command.join(" ")}, which has your agent answer or work; let ${name} use your AI first (omg plugin ai ${name} --allow, or on its page in Plugins).`, { next: `omg plugin ai ${name} --allow` });
-    if (context.chat) await askFirst(entry, input, { ...inner, chat: context.chat }, { ask, always: why !== undefined, asker: manifest.displayName ? wordsIn(manifest.displayName) : name, progress: context.progress });
-    else if (why || (entry.preview && (await entry.preview(input, inner))))
-      throw new EngineError("invalid_input", `${name} wanted to run omg ${command.join(" ")}, which needs someone to say yes first; plugins ask only in a chat. Run it yourself, or ask for it in a chat.`);
+    if (context.chat) {
+      const unchanged = await askFirst(entry, input, { ...inner, chat: context.chat }, { ask, always: why !== undefined, asker: manifest.displayName ? wordsIn(manifest.displayName) : name, progress: context.progress });
+      if (unchanged) return unchanged;
+    } else {
+      const outcome = !why && entry.preview ? await entry.preview(input, inner) : undefined;
+      if (isUnchangedPreview(outcome)) return outcome.unchanged;
+      if (why || outcome)
+        throw new EngineError("invalid_input", `${name} wanted to run omg ${command.join(" ")}, which needs someone to say yes first; plugins ask only in a chat. Run it yourself, or ask for it in a chat.`);
+    }
     return entry.run(input, inner);
   };
 

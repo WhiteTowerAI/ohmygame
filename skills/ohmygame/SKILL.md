@@ -134,6 +134,10 @@ customize it.
 
 ## Rules
 
-- Anything public (publishing, sharing) only previews without `--yes`. Show
-  the person the preview and get their go-ahead before adding `--yes`.
+- Public or previewed actions (publishing, sharing, installing/updating/removing
+  plugins or Skills) only preview without `--yes` (or with `yes: false` in MCP)
+  and never run. Outside an OhMyGame chat, show the person the preview and get
+  their go-ahead before passing `--yes`; inside a chat, pass `--yes`
+  (`yes: true`) only when you actually want to run the action—OhMyGame's chat
+  approval rules still apply.
 - Never print or ask for API keys; the person sets providers up in OhMyGame.

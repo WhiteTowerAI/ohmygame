@@ -923,10 +923,20 @@ describe.each(AGENTS)("$title", (agent) => {
     expect(quiet.items.filter((item) => item.kind === "confirm")).toEqual([]);
     expect(texts(quiet.items).at(-1)).toMatch(/said: Done after 10 ms$/);
 
-    // Publishing still asks.
+    // Preview without ?yes=1 stays read-only inside a chat (even in auto or bypass): no confirm card, no publish.
     const turn = await client.call("chat_send", { text: "slow" }, { wait: 0 });
     const id = await waitWorkingChat();
-    const published = fetch(`${engine.url}/v1/call/test_publish`, {
+    const previewOnly = await fetch(`${engine.url}/v1/call/test_publish`, {
+      method: "POST",
+      headers: { authorization: `Bearer ${engine.token}`, "content-type": "application/json", "x-omg-cwd": encodeURIComponent(project), "x-omg-chat": id },
+      body: JSON.stringify({ title: "Moon" }),
+    });
+    expect(previewOnly.status).toBe(428);
+    expect(await previewOnly.json()).toMatchObject({ ok: false, confirm: { text: "Would publish “Moon” publicly.", data: { title: "Moon" } } });
+    expect(((await client.run("chat_show")).data as { items: ChatItem[] }).items.filter((item) => item.kind === "confirm" && !item.answer)).toEqual([]);
+
+    // Requesting execution (?yes=1) in auto still asks before publishing.
+    const published = fetch(`${engine.url}/v1/call/test_publish?yes=1`, {
       method: "POST",
       headers: { authorization: `Bearer ${engine.token}`, "content-type": "application/json", "x-omg-cwd": encodeURIComponent(project), "x-omg-chat": id },
       body: JSON.stringify({ title: "Moon" }),
@@ -940,14 +950,20 @@ describe.each(AGENTS)("$title", (agent) => {
     await client.run("chat_answer", { question: asked!.id, answer: "no" });
     expect(await published).toMatchObject({ ok: false });
 
-    // Bypass skips all confirmations, including publishing.
+    // Bypass skips all confirmations on execution (?yes=1), including publishing, while preview without ?yes=1 still never runs.
     expect(((await client.run("chat_mode", { mode: "bypass" })).data as { chat: ChatSummary }).chat).toMatchObject({ permission: "bypass", auto: true });
-    const bypassed = await fetch(`${engine.url}/v1/call/test_publish`, {
+    const bypassPreview = await fetch(`${engine.url}/v1/call/test_publish`, {
+      method: "POST",
+      headers: { authorization: `Bearer ${engine.token}`, "content-type": "application/json", "x-omg-cwd": encodeURIComponent(project), "x-omg-chat": id },
+      body: JSON.stringify({ title: "Mars" }),
+    });
+    expect(bypassPreview.status).toBe(428);
+    const bypassed = await fetch(`${engine.url}/v1/call/test_publish?yes=1`, {
       method: "POST",
       headers: { authorization: `Bearer ${engine.token}`, "content-type": "application/json", "x-omg-cwd": encodeURIComponent(project), "x-omg-chat": id },
       body: JSON.stringify({ title: "Mars" }),
     }).then((response) => response.json());
-    expect(bypassed).toMatchObject({ ok: true });
+    expect(bypassed).toMatchObject({ ok: true, result: { text: "Published “Mars”." } });
     await client.run("chat_stop");
     if ("job" in turn) await client.job(turn.job.id, 10_000);
 

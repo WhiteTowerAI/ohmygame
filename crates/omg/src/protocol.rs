@@ -10,7 +10,7 @@ pub const ENDPOINT_FILE: &str = "run/endpoint.json";
 pub const LOCK_FILE: &str = "run/engine.lock";
 pub const CATALOG_FILE: &str = "catalog.json";
 pub const CWD_HEADER: &str = "x-omg-cwd";
-/// Names the engine chat an agent runs in (from `OMG_CHAT`): its paid and public calls wait for the person there.
+/// Names the engine chat an agent runs in (from `OMG_CHAT`): execution of paid, public and previewed calls follows the chat's approval rules.
 pub const CHAT_HEADER: &str = "x-omg-chat";
 /// Names the outside MCP client `omg mcp` serves, percent-encoded: Settings › MCP Server lists them.
 pub const MCP_CLIENT_HEADER: &str = "x-omg-mcp-client";

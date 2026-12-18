@@ -679,7 +679,7 @@ export const HTTP_STATUS = {
 
 /** Header carrying the caller's working folder, percent-encoded UTF-8. */
 export const CWD_HEADER = "x-omg-cwd";
-/** Names the chat a coding agent runs in (its `OMG_CHAT`): paid and public calls wait for the person to answer there. */
+/** Names the chat a coding agent runs in (its `OMG_CHAT`): execution of paid, public and previewed calls follows the chat's approval rules. */
 export const CHAT_HEADER = "x-omg-chat";
 /**
  * Names the plugin page a call comes from (`<plugin>/<page>`): the engine holds it to what that plugin may call and
