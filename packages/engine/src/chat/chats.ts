@@ -262,7 +262,7 @@ export class Chats {
   readonly #stopForceMs: number;
   readonly #context: ChatContext;
   readonly #chats = new Map<string, Chat>();
-  readonly #models = new Map<string, { at: number; models: Promise<ChatModel[]> }>();
+  readonly #models = new Map<string, { at: number; models: Promise<ChatModel[]>; resolved?: ChatModel[] }>();
   readonly #commands = new Map<string, { at: number; commands: Promise<ChatCommand[]> }>();
   /** Each agent's usage limits as it last reported them: they are the account's, shared by its chats. */
   readonly #limits = new Map<string, AgentLimit[]>();
@@ -718,16 +718,41 @@ export class Chats {
   /** The agent's models, asked once in a while: listing starts the agent's program. Hidden models and disabled providers are omitted unless `all` is true; `refresh` bypasses the cache. */
   async models(agent: string, all = false, refresh = false): Promise<ChatModel[]> {
     const driver = this.#driver(agent);
-    if (refresh) this.#models.delete(agent);
-    let known = this.#models.get(agent);
-    if (!known || Date.now() - known.at >= MODELS_TTL_MS) {
+    const previous = this.#models.get(agent);
+    let known = previous;
+    if (refresh || !known || Date.now() - known.at >= MODELS_TTL_MS) {
       const models = driver.models({ cwd: this.#context.home, env: { OMG_HOME: this.#context.home, ...agentPath() } });
-      known = { at: Date.now(), models };
-      this.#models.set(agent, known);
-      // A failure is asked again next time.
-      models.catch(() => this.#models.delete(agent));
+      const entry: { at: number; models: Promise<ChatModel[]>; resolved?: ChatModel[] } = {
+        at: Date.now(),
+        models,
+        ...(previous?.resolved ? { resolved: previous.resolved } : {}),
+      };
+      known = entry;
+      this.#models.set(agent, entry);
+      // A failure is asked again next time; keep the last resolved list so cachedModels stays warm.
+      models.then(
+        (list) => {
+          entry.resolved = list;
+        },
+        () => {
+          if (this.#models.get(agent) === entry) {
+            if (previous?.resolved) this.#models.set(agent, { at: 0, models: Promise.resolve(previous.resolved), resolved: previous.resolved });
+            else this.#models.delete(agent);
+          }
+        },
+      );
     }
-    const raw = await known.models;
+    return this.#visibleModels(driver, await known.models, all);
+  }
+
+  /** Models last listed for `agent`, without spawning its program (stale entries still apply). */
+  cachedModels(agent: string, all = false): ChatModel[] {
+    const driver = this.#drivers[agent];
+    const resolved = this.#models.get(agent)?.resolved;
+    return driver && resolved ? this.#visibleModels(driver, resolved, all) : [];
+  }
+
+  #visibleModels(driver: AgentDriver, raw: ChatModel[], all: boolean): ChatModel[] {
     const hidden = all ? undefined : readHiddenModels(this.#context.home);
     if (!driver.providerKeys) {
       return hidden?.size ? raw.filter((model) => !(isOwnModel(model.id) && hidden.has(model.id))) : raw;
