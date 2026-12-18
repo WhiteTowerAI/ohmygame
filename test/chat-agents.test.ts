@@ -1649,6 +1649,22 @@ describe("ACP agent", () => {
     } finally {
       delete process.env.FAKE_ACP_NO_MODES;
     }
+
+    await engine.close();
+    process.env.FAKE_ACP_LEGACY_MODELS = "1";
+    try {
+      await start();
+      const { models } = (await client.run("chat_models", { agent: "fake" })).data as { models: ChatModel[] };
+      expect(models).toEqual([
+        { id: "fake-fast", title: "Fake Fast", description: "Quick", default: true },
+        { id: "fake-smart", title: "Fake Smart" },
+      ]);
+      await client.run("chat_start", { agent: "fake", model: "fake-smart" });
+      expect(texts((await send("which model")).items).at(-1)).toBe("agent:Model: fake-smart");
+      expect(requests("session/set_model")).toEqual([{ method: "session/set_model", params: { sessionId: expect.any(String), modelId: "fake-smart" } }]);
+    } finally {
+      delete process.env.FAKE_ACP_LEGACY_MODELS;
+    }
   });
 
   test("a turn reports the tokens, context fullness, and cost; elicitation/create becomes a questions card", async () => {
