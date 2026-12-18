@@ -4,6 +4,7 @@
 import { framelessWindow, macWindow, shellInvoke, windowsWindow } from "./appearance.ts";
 import { type CSSProperties, type ReactNode, type RefObject, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { navigate } from "./app.tsx";
+import { copyText } from "./clipboard.ts";
 import { openCommandMenu, shortcut } from "./command-menu.tsx";
 import { useSidebarEntries } from "./sidebar-entries.tsx";
 import { BrandLogo } from "./brand/brand-logo.tsx";
@@ -14,6 +15,8 @@ import { Skill as SkillMark } from "./icons.ts";
 import { t } from "./i18n.ts";
 import { pathName } from "./paths.ts";
 import {
+  ArrowLeft,
+  ArrowRight,
   Balloon,
   Book,
   Box,
@@ -279,6 +282,7 @@ export function projectPath(project: { name: string }): string {
 export function follow(event: React.MouseEvent, to: string): void {
   if (event.metaKey || event.ctrlKey || event.shiftKey || event.button !== 0) return;
   event.preventDefault();
+  if (location.pathname + location.search + location.hash === to) return;
   navigate(to);
 }
 
@@ -318,7 +322,7 @@ export function PageFrame({ active, bare = false, children }: { active: "home" |
         ) : null}
         {/* On Windows the brand row is the sidebar's part of the title bar. */}
         <div className="sidebar-head" {...(windowsWindow() ? { "data-tauri-drag-region": "deep" } : {})}>
-          <a href="/" className="sidebar-brand" aria-label={t("sidebar.brandHome")} onClick={(event) => follow(event, "/")}>
+          <a href="/" className="sidebar-brand" aria-label={t("sidebar.brandHome")} title={collapsed ? t("sidebar.brandHome") : undefined} onClick={(event) => follow(event, "/")}>
             {/* Collapsed, the logo stands alone above the project icons, at their size. */}
             <BrandLogo size={collapsed ? 32 : 22} />
             <span>OhMyGame</span>
@@ -560,11 +564,78 @@ export function ProjectCover({ project, className, iconSize, mark = false, lazy 
   );
 }
 
+interface NavigationLike extends EventTarget {
+  canGoBack?: boolean;
+  canGoForward?: boolean;
+}
+
+/** Tracks whether browser/WebView history can navigate back or forward for Windows frameless titlebar buttons. */
+function useHistoryState(): { back: boolean; forward: boolean } {
+  const read = () => {
+    const nav = (window as { navigation?: NavigationLike }).navigation;
+    return {
+      back: typeof nav?.canGoBack === "boolean" ? nav.canGoBack : true,
+      forward: typeof nav?.canGoForward === "boolean" ? nav.canGoForward : true,
+    };
+  };
+  const [state, setState] = useState(read);
+  useEffect(() => {
+    if (!windowsWindow()) return;
+    const nav = (window as { navigation?: NavigationLike }).navigation;
+    const sync = () => {
+      const next = read();
+      setState((current) => (current.back === next.back && current.forward === next.forward ? current : next));
+    };
+    sync();
+    nav?.addEventListener("currententrychange", sync);
+    addEventListener("popstate", sync);
+    return () => {
+      nav?.removeEventListener("currententrychange", sync);
+      removeEventListener("popstate", sync);
+    };
+  }, []);
+  return state;
+}
+
+/** Surfaces a danger toast with a Copy link action whenever the desktop shell or browser fails to open an external URL. */
+function useOpenExternalFailureToast(): void {
+  const toast = useToast();
+  useEffect(() => {
+    const onFailed = (event: Event) => {
+      const detail = (event as CustomEvent<{ url?: unknown; error?: unknown }>).detail;
+      const url = typeof detail?.url === "string" ? detail.url.trim() : "";
+      if (!url) return;
+      const error = typeof detail?.error === "string" && detail.error.trim() ? detail.error.trim() : undefined;
+      toast({
+        title: t("shell.openExternalFailed"),
+        description: error ? `${url} — ${error}` : url,
+        tone: "danger",
+        action: {
+          label: t("common.copyLink"),
+          onClick: () => {
+            void copyText(url).then((copied) => {
+              toast({
+                title: t(copied ? "common.copied" : "common.copyFailed"),
+                ...(copied ? {} : { tone: "danger" as const }),
+              });
+            });
+          },
+        },
+      });
+    };
+    addEventListener("omg-open-external-failed", onFailed);
+    return () => removeEventListener("omg-open-external-failed", onFailed);
+  }, [toast]);
+}
+
 /**
  * The window's controls on Windows, as OhMyGame's: over the page's top right corner, taking no space, so each page's
  * top row reaches the window's edge (the shell's window has no title bar there). Closing the main window hides it.
+ * Also hosts the global `omg-open-external-failed` toast listener on every platform.
  */
 export function WindowControls() {
+  useOpenExternalFailureToast();
+  const historyState = useHistoryState();
   const [maximized, setMaximized] = useState(false);
   useEffect(() => {
     if (!windowsWindow()) return;
@@ -579,6 +650,26 @@ export function WindowControls() {
   const resize = maximized ? t("windowControls.restore") : t("windowControls.maximize");
   return (
     <div className="window-controls">
+      <button
+        type="button"
+        className="titlebar-nav-btn"
+        aria-label={t("common.back")}
+        title={t("common.back")}
+        disabled={!historyState.back}
+        onClick={() => window.history.back()}
+      >
+        <ArrowLeft size="sm" aria-hidden="true" />
+      </button>
+      <button
+        type="button"
+        className="titlebar-nav-btn"
+        aria-label={t("common.forward")}
+        title={t("common.forward")}
+        disabled={!historyState.forward}
+        onClick={() => window.history.forward()}
+      >
+        <ArrowRight size="sm" aria-hidden="true" />
+      </button>
       <button type="button" aria-label={t("windowControls.minimize")} title={t("windowControls.minimize")} onClick={run("minimize")}>
         <svg className="window-glyph" viewBox="0 0 10 10" aria-hidden="true">
           <path d="M.5 5.5h9" />

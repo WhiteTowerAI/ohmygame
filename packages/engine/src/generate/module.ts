@@ -14,6 +14,7 @@ import { EngineError } from "../core/errors.ts";
 import { hashFile, mapConcurrent } from "../core/files.ts";
 import { readPicture } from "../image/picture.ts";
 import type { EngineModule } from "../core/module.ts";
+import { antigravityFound, antigravityImageEntry, type AntigravityImageOptions } from "./antigravity-image.ts";
 import { codexFound, codexImageEntry, type CodexImageOptions } from "./codex-image.ts";
 import { CODEX_INSTALL } from "../chat/codex.ts";
 import { changeSettings, findProject, PROJECT_FILE, projectRoot, projectSetting } from "../project/module.ts";
@@ -126,11 +127,12 @@ export function nodeModel(name: string): { provider: string; id: string } {
 }
 
 const CODEX_IMAGE = "codex/codex-image";
+const ANTIGRAVITY_IMAGE = "antigravity/antigravity-image";
 /**
  * The order models are listed in, whose first is the default when none is set: what costs nothing extra (Codex
- * Image), then OhMyGame's account, then the person's own keys in the order their plugins came.
+ * Image, then Antigravity Image), then OhMyGame's account, then the person's own keys in the order their plugins came.
  */
-const rank = (model: Model) => (model.name === CODEX_IMAGE ? 0 : model.name.startsWith("ohmygame/") ? 1 : 2);
+const rank = (model: Model) => (model.name === CODEX_IMAGE ? 0 : model.name === ANTIGRAVITY_IMAGE ? 1 : model.name.startsWith("ohmygame/") ? 2 : 3);
 
 /** A default set for `media`: the project's (`"gen"` in ohmygame.json) over this computer's (gen.<media>). */
 interface Chosen {
@@ -595,14 +597,18 @@ const MEDIA_WORD: Record<GenMedia, string> = { image: "an image", video: "a vide
 export interface GenerateOptions {
   /** How Codex Image runs Codex (tests use a fake one). */
   codex?: CodexImageOptions;
+  /** How Antigravity Image runs Antigravity CLI (tests use a fake one). */
+  antigravity?: AntigravityImageOptions;
 }
 
 export function generateModule(options: GenerateOptions = {}): EngineModule {
   return ({ home, catalog, config, publish }) => {
-    // Looked for each time: Codex installed while the engine runs counts at once.
+    // Looked for each time: CLIs installed while the engine runs count at once.
     const codex = () => codexFound(options.codex ?? {});
     const codexOn = () => codex() && config.get("gen.codex-image").value !== "off";
-    // A default or the Codex Image switch changed on this computer: pages listing models mark them anew.
+    const antigravity = () => antigravityFound(options.antigravity ?? {});
+    const antigravityOn = () => antigravity() && config.get("gen.antigravity-image").value !== "off";
+    // A default or a CLI image switch changed on this computer: pages listing models mark them anew.
     config.onChange((key) => key.startsWith("gen.") && publish("providers.changed", { setting: key }));
     /** The models there are for `media`, in the order the default is taken from. */
     const listed = (media: GenMedia, includeHidden = false) => {
@@ -611,6 +617,7 @@ export function generateModule(options: GenerateOptions = {}): EngineModule {
       return entryModels(catalog, media)
         .filter((model) => {
           if (model.name === CODEX_IMAGE && !codexOn()) return false;
+          if (model.name === ANTIGRAVITY_IMAGE && !antigravityOn()) return false;
           const owner = model.name.slice(0, model.name.indexOf("/"));
           if (owner && disabledOwners.has(owner)) return false;
           if (hidden?.has(model.name)) return false;
@@ -649,6 +656,7 @@ export function generateModule(options: GenerateOptions = {}): EngineModule {
     };
     catalog.register(
       codexImageEntry(options.codex),
+      antigravityImageEntry(options.antigravity),
       ...GEN_MEDIA.map((media) =>
         defineEntry({
           name: `gen_${media}`,
@@ -859,7 +867,7 @@ export function generateModule(options: GenerateOptions = {}): EngineModule {
         command: ["models"],
         summary: "List the models `omg gen` can use, and which one it uses by default",
         description:
-          "Models come from plugins that provide them, your OhMyGame account when you are signed in (pictures included in your subscription) and Codex Image while Codex is installed (gen.codex-image off hides it). Use a name with `omg gen <media> --model <name>`, or make it the default: `omg project models <media> <name>` for this project, `omg config set gen.<media> <name>` for this computer. With neither, the first listed is the default.",
+          "Models come from plugins that provide them, your OhMyGame account when you are signed in (pictures included in your subscription), Codex Image while Codex is installed (gen.codex-image off hides it), and Antigravity Image while Antigravity CLI is installed (gen.antigravity-image off hides it). Use a name with `omg gen <media> --model <name>`, or make it the default: `omg project models <media> <name>` for this project, `omg config set gen.<media> <name>` for this computer. With neither, the first listed is the default.",
         risk: "read",
         scope: "global",
         positional: ["media"],
@@ -891,7 +899,7 @@ export function generateModule(options: GenerateOptions = {}): EngineModule {
               [`${media}:${off ? ` (${project ? "off for this project" : "off"})` : ""}`, ...(models.length ? models.map((model) => `  ${model.name}${model.label ? `  ${model.label}` : ""}${model.default ? (project ? "  (this project's default)" : "  (default)") : ""}`) : ["  none"])].join("\n"),
             )
             .join("\n");
-          return { text, data: { media: lists, ...(codex() ? { codexImage: codexOn() } : {}) } };
+          return { text, data: { media: lists, ...(codex() ? { codexImage: codexOn() } : {}), ...(antigravity() ? { antigravityImage: antigravityOn() } : {}) } };
         },
       }),
       defineEntry({

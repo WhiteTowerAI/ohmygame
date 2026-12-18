@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { navigate } from "../app.tsx";
 import { isLocal, onNewEvents, type Project, projectClient } from "../engine.ts";
-import { t } from "../i18n.ts";
+import { t, wordsIn } from "../i18n.ts";
 import { Skill as SkillMark, Sparkles, Spinner } from "../icons.ts";
 import { projectPath, refreshProjects } from "../shell.tsx";
 import { Alert, Button, Empty, Loading, Switch } from "../ui/index.ts";
@@ -11,6 +11,8 @@ import { Alert, Button, Empty, Loading, Switch } from "../ui/index.ts";
 interface ProjectSkill {
   name: string;
   description: string;
+  displayName?: Record<string, string>;
+  summary?: Record<string, string>;
   scope: "builtin" | "plugin" | "global" | "project";
   plugin?: string;
   on: boolean;
@@ -18,6 +20,61 @@ interface ProjectSkill {
   mode?: "always" | "on-demand";
   agents?: string[];
 }
+
+/** Words a Skill's slug cannot spell with normal title casing. */
+const SKILL_DISPLAY_TERMS: Record<string, string> = {
+  "2d": "2D",
+  "3d": "3D",
+  ai: "AI",
+  api: "API",
+  cli: "CLI",
+  css: "CSS",
+  fps: "FPS",
+  gdscript: "GDScript",
+  glb: "GLB",
+  gltf: "glTF",
+  godot: "Godot",
+  gpu: "GPU",
+  html: "HTML",
+  hud: "HUD",
+  ios: "iOS",
+  json: "JSON",
+  mcp: "MCP",
+  npc: "NPC",
+  ohmygame: "OhMyGame",
+  pdf: "PDF",
+  phaser: "Phaser",
+  qa: "QA",
+  rpg: "RPG",
+  sdk: "SDK",
+  sfx: "SFX",
+  svg: "SVG",
+  threejs: "Three.js",
+  typescript: "TypeScript",
+  ui: "UI",
+  unity: "Unity",
+  url: "URL",
+  ux: "UX",
+  vfx: "VFX",
+  webgl: "WebGL",
+  webgpu: "WebGPU",
+};
+
+/** Picks localized Skill title metadata when present, otherwise title-cases the slug using `SKILL_DISPLAY_TERMS`. */
+export function skillDisplayName(slug: string, displayName?: Record<string, string>): string {
+  const localized = displayName ? wordsIn(displayName) : "";
+  if (localized) return localized;
+  return slug
+    .split(/[-_]+/)
+    .filter(Boolean)
+    .map((part) => {
+      const key = part.toLowerCase();
+      return SKILL_DISPLAY_TERMS[key] ?? `${part.slice(0, 1).toUpperCase()}${part.slice(1)}`;
+    })
+    .join(" ");
+}
+
+const skillSummary = (skill: Pick<ProjectSkill, "description" | "summary">) => (skill.summary ? wordsIn(skill.summary) : "") || skill.description;
 
 const failure = (cause: unknown) => (cause as { body?: { message?: string } }).body?.message ?? (cause instanceof Error ? cause.message : String(cause));
 
@@ -104,16 +161,18 @@ export function useProjectSkillsPanel(project: Project, onClose: () => void, act
     const shadowed = skill.off === "shadowed";
     const disabledGlobally = skill.off === "disabled";
     const locked = shadowed || disabledGlobally;
+    const title = skillDisplayName(skill.name, skill.displayName);
+    const summary = skillSummary(skill);
     const onDemandTag = skill.scope === "global" && skill.mode === "on-demand" ? t("projectSkills.onDemand") : undefined;
     const meta = disabledGlobally
       ? t("projectSkills.disabled")
       : shadowed
         ? t("projectSkills.shadowed")
         : skill.scope === "plugin"
-          ? `${skill.plugin}${skill.off === "unstarred" ? ` · ${t("projectSkills.unstarredPlugin")}` : ""}${skill.description ? ` · ${skill.description}` : ""}`
+          ? `${skill.plugin}${skill.off === "unstarred" ? ` · ${t("projectSkills.unstarredPlugin")}` : ""}${summary ? ` · ${summary}` : ""}`
           : skill.scope === "builtin"
-            ? `OhMyGame${skill.description ? ` · ${skill.description}` : ""}`
-            : [onDemandTag, skill.description || t("skills.noDescription")].filter(Boolean).join(" · ");
+            ? `OhMyGame${summary ? ` · ${summary}` : ""}`
+            : [onDemandTag, summary || t("skills.noDescription")].filter(Boolean).join(" · ");
     return (
       <div key={`${skill.scope}:${skill.plugin ?? ""}:${skill.name}`} className="project-skill-row">
         <button type="button" className="project-skill-open" onClick={() => openSkill(skill)}>
@@ -121,7 +180,7 @@ export function useProjectSkillsPanel(project: Project, onClose: () => void, act
             <SkillMark size="sm" />
           </span>
           <span className="project-skill-text">
-            <strong>{skill.name}</strong>
+            <strong>{title}</strong>
             <small>{meta}</small>
           </span>
         </button>
@@ -129,7 +188,7 @@ export function useProjectSkillsPanel(project: Project, onClose: () => void, act
           size="sm"
           checked={!locked && skill.on}
           disabled={locked || pending !== undefined}
-          label={skill.name}
+          label={title}
           onChange={(on) => void toggle(skill.name, on)}
         />
       </div>
@@ -170,8 +229,8 @@ export function useProjectSkillsPanel(project: Project, onClose: () => void, act
                     <SkillMark size="sm" />
                   </span>
                   <span className="project-skill-text">
-                    <strong>{skill.name}</strong>
-                    <small>{skill.description || t("skills.noDescription")}</small>
+                    <strong>{skillDisplayName(skill.name, skill.displayName)}</strong>
+                    <small>{skillSummary(skill) || t("skills.noDescription")}</small>
                   </span>
                 </button>
                 {isLocal() ? (

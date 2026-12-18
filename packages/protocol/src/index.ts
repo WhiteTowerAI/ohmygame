@@ -469,7 +469,7 @@ export type ChatItem = { id: string; at: string } & (
    * is its words, changed in place for each try, never persisted to the chat file, and cleared with `text: ""` once the
    * turn recovers or ends). Absent in chats from before it was said.
    */
-  | { kind: "note"; text: string; about?: "stopped" | "error" | "limit" | "signedOut" | "retrying"; resets?: string }
+  | { kind: "note"; text: string; about?: "stopped" | "error" | "limit" | "signedOut" | "retrying"; resets?: string; diagnostics?: ChatErrorDiagnostics }
   /**
    * The project files a turn changed, after it (at most 200 listed; `count` is all). `chat_undo` with this item's id
    * puts them back and sets `undone`; `chat_redo` puts the turn's versions again. `kept`: files edited since that the
@@ -514,6 +514,18 @@ export type ChatItem = { id: string; at: string } & (
    */
   | { kind: "switched"; agent: string; from: string }
 );
+
+/** Bounded, secret-free diagnostic metadata attached to failed turn notes. */
+export interface ChatErrorDiagnostics {
+  status?: number;
+  provider?: string;
+  model?: string;
+  requestId?: string;
+  proxy?: string;
+  retries?: number;
+  code?: string;
+  detail?: string;
+}
 
 /**
  * Tokens a turn used, as the agent counts them: `input` read fresh, `cacheRead` read from its prompt cache,

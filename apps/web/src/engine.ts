@@ -130,6 +130,46 @@ export async function upload(body: Blob, name?: string): Promise<string> {
   return answer.path;
 }
 
+export interface UploadStream {
+  readonly id: string;
+  append(chunk: Blob): Promise<number>;
+  finish(): Promise<string>;
+  abort(): Promise<void>;
+}
+
+/** Opens a chunked upload on `/v1/uploads` so large streams (such as game recordings) append directly to disk. */
+export async function openUploadStream(name?: string): Promise<UploadStream> {
+  const response = await fetch(`/v1/uploads${name ? `?${new URLSearchParams({ name })}` : ""}`, { method: "POST", headers: { [WEB_HEADER]: "1" } });
+  const answer = (await response.json().catch(() => ({}))) as { ok?: boolean; id?: string; error?: { message?: string } };
+  if (!response.ok || !answer.id) throw new Error(answer.error?.message ?? `${response.status}`);
+  const id = answer.id;
+  const encoded = encodeURIComponent(id);
+  let closed = false;
+  return {
+    id,
+    async append(chunk: Blob): Promise<number> {
+      if (closed) throw new Error("Upload stream is closed.");
+      const res = await fetch(`/v1/uploads/${encoded}`, { method: "PATCH", headers: { [WEB_HEADER]: "1" }, body: chunk });
+      const data = (await res.json().catch(() => ({}))) as { ok?: boolean; bytes?: number; error?: { message?: string } };
+      if (!res.ok || typeof data.bytes !== "number") throw new Error(data.error?.message ?? `${res.status}`);
+      return data.bytes;
+    },
+    async finish(): Promise<string> {
+      if (closed) throw new Error("Upload stream is closed.");
+      closed = true;
+      const res = await fetch(`/v1/uploads/${encoded}/finish`, { method: "POST", headers: { [WEB_HEADER]: "1" } });
+      const data = (await res.json().catch(() => ({}))) as { ok?: boolean; path?: string; error?: { message?: string } };
+      if (!res.ok || !data.path) throw new Error(data.error?.message ?? `${res.status}`);
+      return data.path;
+    },
+    async abort(): Promise<void> {
+      if (closed) return;
+      closed = true;
+      await fetch(`/v1/uploads/${encoded}`, { method: "DELETE", headers: { [WEB_HEADER]: "1" }, keepalive: true }).catch(() => {});
+    },
+  };
+}
+
 export interface PreparedExport {
   ticket: string;
   name: string;

@@ -159,7 +159,9 @@ export async function serveFile(
   // Only files inside the project, even through symlinks.
   if (!isWithinPath(realRoot, file)) return fail(404, "Not found");
   let info = await stat(file).catch(() => undefined);
+  let redirectDirectory = false;
   if (info?.isDirectory()) {
+    redirectDirectory = parsed.pathname !== "/" && !parsed.pathname.endsWith("/");
     file = path.join(file, "index.html");
     info = await stat(file).catch(() => undefined);
   }
@@ -172,6 +174,19 @@ export async function serveFile(
   const parts = path.relative(realRoot, real).toLowerCase().split(path.sep);
   const picture = options.chatPictures && parts.length === 5 && parts[3] === "files" && /\.(png|jpe?g|webp|gif)$/.test(real.toLowerCase());
   if (parts.slice(0, 2).join("/") === ".ohmygame/chats" && !picture) return fail(404, "Not found");
+  // Subfolder pages without a trailing slash break relative asset URLs (e.g. `src="main.js"` resolves in the parent).
+  // Redirect after confirming the directory's index.html exists and stays inside root, and only when serving that URL directly.
+  if (redirectDirectory && (!options.request?.url || options.request.url === url)) {
+    const location = `/${parsed.pathname.replace(/^\/+/, "")}/${parsed.search}`;
+    response.writeHead(301, {
+      ...options.headers,
+      location,
+      "content-length": 0,
+      "cache-control": "no-store",
+    });
+    response.end();
+    return;
+  }
   if (options.inject && /\.html?$/i.test(file)) {
     const page = await readFile(file, "utf8").catch(() => undefined);
     if (page === undefined) return fail(404, "Not found");

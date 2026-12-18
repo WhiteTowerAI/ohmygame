@@ -62,22 +62,63 @@ export interface Mention {
   description?: string;
   icon?: string;
   starred?: boolean;
+  /** Plugin has at least one agent-usable non-media command in the catalog. */
+  hasCommands?: boolean;
+  /** Plugin only provides media generation (`provides`) with no non-media agent commands. */
+  mediaOnly?: boolean;
 }
 
 /** Reads installed plugins with commands and enabled (or unstarred plugin) Skills, for the `@` menu in projects and New Game. */
 export async function fetchMentions(client: EngineClient): Promise<Mention[]> {
-  const [plugins, skills] = await Promise.all([client.run("plugin_list", {}), client.run("skill_list", {})]);
+  const [plugins, skills, catalog] = await Promise.all([
+    client.run("plugin_list", {}),
+    client.run("skill_list", {}),
+    client.catalog().catch(() => undefined),
+  ]);
+  const agentCommandPlugins = new Set<string>();
+  for (const entry of catalog?.entries ?? []) {
+    if (!entry.provides && entry.agents !== false && entry.risk !== "secret" && entry.command[0]) {
+      agentCommandPlugins.add(entry.command[0]);
+    }
+  }
+  const pluginRows = (
+    plugins.data as {
+      plugins: {
+        name: string;
+        displayName?: Words;
+        description?: Words;
+        icon?: string;
+        disabled?: boolean;
+        starred?: boolean;
+        projectTool?: boolean;
+        provides?: string[];
+        entries: string[];
+        skills?: string[];
+      }[];
+    }
+  ).plugins;
   return [
-    ...(plugins.data as { plugins: { name: string; displayName?: Words; description?: Words; icon?: string; disabled?: boolean; starred?: boolean; entries: string[]; skills?: string[] }[] }).plugins
-      .filter((plugin) => !plugin.disabled && (plugin.entries.length > 0 || (plugin.skills?.length ?? 0) > 0))
-      .map((plugin): Mention => ({
-        kind: "plugin",
-        name: plugin.name,
-        ...(plugin.displayName ? { title: wordsIn(plugin.displayName) } : {}),
-        ...(plugin.description ? { description: wordsIn(plugin.description) } : {}),
-        ...(plugin.icon ? { icon: plugin.icon } : {}),
-        ...(plugin.starred ? { starred: true } : {}),
-      })),
+    ...pluginRows.flatMap((plugin): Mention[] => {
+      if (plugin.disabled) return [];
+      const hasCommands = catalog
+        ? agentCommandPlugins.has(plugin.name)
+        : plugin.entries.length > 0 && !(plugin.provides?.length && !plugin.projectTool);
+      const mediaOnly = Boolean(plugin.provides?.length) && !hasCommands;
+      if (mediaOnly) return [];
+      if (!plugin.starred && !hasCommands) return [];
+      if (!hasCommands && !(plugin.skills?.length ?? 0)) return [];
+      return [
+        {
+          kind: "plugin",
+          name: plugin.name,
+          ...(plugin.displayName ? { title: wordsIn(plugin.displayName) } : {}),
+          ...(plugin.description ? { description: wordsIn(plugin.description) } : {}),
+          ...(plugin.icon ? { icon: plugin.icon } : {}),
+          ...(plugin.starred ? { starred: true } : {}),
+          ...(hasCommands ? { hasCommands: true } : {}),
+        },
+      ];
+    }),
     ...(skills.data as { skills: { name: string; description: string; on: boolean; off?: string }[] }).skills
       .filter((skill) => skill.on || skill.off === "unstarred" || skill.off === "on-demand")
       .map((skill): Mention => ({ kind: "skill", name: skill.name, description: skill.description, ...(skill.on ? { starred: true } : {}) })),

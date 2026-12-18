@@ -14,7 +14,7 @@ import { type CallContext, defineEntry, type Entry } from "../core/entry.ts";
 import { EngineError } from "../core/errors.ts";
 import { refreshUserPath } from "../core/process.ts";
 import type { ModuleContext } from "../core/module.ts";
-import { describeFetchError, netFetch } from "../core/network.ts";
+import { describeFetchError, netFetch, readResponseBytes as readCappedBytes, ResponseTooLargeError, RETRYABLE_HTTP_STATUS, retryBackoffMs, waitAbortable } from "../core/network.ts";
 import { isWithinPath, relativePath } from "../core/relative.ts";
 import { findProject, projectRoot, writeInside } from "../project/paths.ts";
 import { allowedHost, checkEntry, entryPrefix, type EntrySpec, type Manifest, type Program, wordsIn } from "./manifest.ts";
@@ -27,7 +27,6 @@ const MIN_FETCH_TIMEOUT_MS = 1_000;
 const MAX_FETCH_TIMEOUT_MS = 600_000;
 const MAX_FETCH_RETRIES = 5;
 const MAX_RETRY_AFTER_MS = 30_000;
-const RETRYABLE_FETCH_STATUS = new Set([408, 429, 500, 502, 503, 504]);
 const PLACEHOLDER = /\{\{secret:([a-zA-Z][a-zA-Z0-9]*)\}\}/g;
 const HAS_PLACEHOLDER = /\{\{secret:([a-zA-Z][a-zA-Z0-9]*)\}\}/;
 const URL_PLACEHOLDER = /(?:(?:\{|%7[Bb]){2})secret(?::|%3[Aa])([a-zA-Z][a-zA-Z0-9]*)(?:(?:\}|%7[Dd]){2})/g;
@@ -38,74 +37,9 @@ const NO_CREDIT = /\bCC0\b|public domain|unlicense/i;
 
 class NonRetryableFetchError extends Error {}
 
-const formatByteCap = (maxBytes: number) =>
-  maxBytes >= 1024 * 1024 ? `${Math.round(maxBytes / (1024 * 1024))} MB` : `${maxBytes} bytes`;
-
-class ResponseTooLargeError extends NonRetryableFetchError {
-  constructor(maxBytes: number) {
-    super(`host.fetch: the response is larger than ${formatByteCap(maxBytes)}`);
-  }
-}
-
 /** Reads a fetch response body via streaming while enforcing a hard byte cap to prevent unbounded buffering. */
-export async function readResponseBytes(response: Response, maxBytes = MAX_RESPONSE): Promise<Uint8Array> {
-  if (!response.body) return new Uint8Array();
-  const reader = response.body.getReader();
-  const chunks: Uint8Array[] = [];
-  let total = 0;
-  try {
-    for (;;) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      if (!value?.byteLength) continue;
-      total += value.byteLength;
-      if (total > maxBytes) {
-        await reader.cancel().catch(() => {});
-        throw new ResponseTooLargeError(maxBytes);
-      }
-      chunks.push(value);
-    }
-  } catch (cause) {
-    if (!(cause instanceof ResponseTooLargeError)) await reader.cancel().catch(() => {});
-    throw cause;
-  } finally {
-    reader.releaseLock();
-  }
-  if (chunks.length === 0) return new Uint8Array();
-  if (chunks.length === 1) return chunks[0]!;
-  const out = new Uint8Array(total);
-  let offset = 0;
-  for (const chunk of chunks) {
-    out.set(chunk, offset);
-    offset += chunk.byteLength;
-  }
-  return out;
-}
-
-function retryDelayMs(attempt: number, retryAfterHeader: string | null): number {
-  const backoff = Math.min(1_000 * 2 ** attempt, MAX_RETRY_AFTER_MS);
-  if (!retryAfterHeader) return backoff;
-  const trimmed = retryAfterHeader.trim();
-  if (/^\d+$/.test(trimmed)) return Math.min(Math.max(Number(trimmed) * 1_000, 0), MAX_RETRY_AFTER_MS);
-  const at = Date.parse(trimmed);
-  if (Number.isFinite(at)) return Math.min(Math.max(at - Date.now(), 0), MAX_RETRY_AFTER_MS);
-  return backoff;
-}
-
-function waitWithSignal(ms: number, signal: AbortSignal): Promise<void> {
-  if (signal.aborted) return Promise.reject(signal.reason ?? new Error("Cancelled"));
-  if (ms <= 0) return Promise.resolve();
-  return new Promise((resolve, reject) => {
-    const onAbort = () => {
-      clearTimeout(timer);
-      reject(signal.reason ?? new Error("Cancelled"));
-    };
-    const timer = setTimeout(() => {
-      signal.removeEventListener("abort", onAbort);
-      resolve();
-    }, ms);
-    signal.addEventListener("abort", onAbort, { once: true });
-  });
+export function readResponseBytes(response: Response, maxBytes = MAX_RESPONSE): Promise<Uint8Array> {
+  return readCappedBytes(response, maxBytes, "host.fetch: the response");
 }
 
 export interface RetryFetchOptions {
@@ -133,7 +67,7 @@ export async function retryFetch<T extends { status: number; retryAfter?: string
     typeof options.retries === "number" && Number.isFinite(options.retries) && options.retries > 0
       ? Math.min(Math.floor(options.retries), MAX_FETCH_RETRIES)
       : 0;
-  const delayOf = options.retryDelay ?? retryDelayMs;
+  const delayOf = options.retryDelay ?? ((attempt: number, retryAfter: string | null) => retryBackoffMs(attempt, retryAfter, 1_000, MAX_RETRY_AFTER_MS));
   for (let attempt = 0; ; attempt++) {
     if (options.signal.aborted) throw options.signal.reason ?? new Error("Cancelled");
     const canRetry = attempt < maxRetries;
@@ -143,13 +77,13 @@ export async function retryFetch<T extends { status: number; retryAfter?: string
       result = await runAttempt(attemptSignal, canRetry);
     } catch (cause) {
       if (options.signal.aborted) throw options.signal.reason ?? cause;
-      if (cause instanceof NonRetryableFetchError || !canRetry) throw cause;
-      await waitWithSignal(delayOf(attempt, null), options.signal);
+      if (cause instanceof NonRetryableFetchError || cause instanceof ResponseTooLargeError || !canRetry) throw cause;
+      await waitAbortable(delayOf(attempt, null), options.signal);
       continue;
     }
-    if (canRetry && RETRYABLE_FETCH_STATUS.has(result.status)) {
+    if (canRetry && RETRYABLE_HTTP_STATUS.has(result.status)) {
       await result.discard?.().catch(() => {});
-      await waitWithSignal(delayOf(attempt, result.retryAfter ?? null), options.signal);
+      await waitAbortable(delayOf(attempt, result.retryAfter ?? null), options.signal);
       continue;
     }
     return result;
@@ -244,7 +178,7 @@ export function pluginHost({ home, catalog, ask, readKeys, allowsAi, ownEntries,
             target = next;
             continue;
           }
-          if (canRetry && RETRYABLE_FETCH_STATUS.has(response.status)) {
+          if (canRetry && RETRYABLE_HTTP_STATUS.has(response.status)) {
             return {
               status: response.status,
               retryAfter: response.headers.get("retry-after"),
@@ -259,12 +193,7 @@ export function pluginHost({ home, catalog, ask, readKeys, allowsAi, ownEntries,
             await response.body?.cancel().catch(() => {});
             bytes = new Uint8Array();
           } else {
-            const length = Number(response.headers.get("content-length") ?? 0);
             // A HEAD answer carries the size of what a GET would send, and no body.
-            if (Number.isFinite(length) && length > MAX_RESPONSE) {
-              await response.body?.cancel().catch(() => {});
-              throw new ResponseTooLargeError(MAX_RESPONSE);
-            }
             bytes = await readResponseBytes(response, MAX_RESPONSE);
           }
           // The public part of the address only: secrets in the query, path, or fragment never come back to the plugin.
@@ -287,7 +216,7 @@ export function pluginHost({ home, catalog, ask, readKeys, allowsAi, ownEntries,
       },
     ).catch((cause) => {
       if (signal.aborted) throw signal.reason ?? cause;
-      if (cause instanceof NonRetryableFetchError) throw new Error(cause.message);
+      if (cause instanceof NonRetryableFetchError || cause instanceof ResponseTooLargeError) throw new Error(cause.message);
       throw new Error(describeFetchError(lastTarget, cause));
     });
     return fetched.answer!;

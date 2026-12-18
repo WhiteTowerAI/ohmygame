@@ -2,13 +2,16 @@
 // with a project command. Kept in <home>/projects.json; a project's own files
 // stay in its folder, so a folder moved away is only marked missing.
 import { existsSync } from "node:fs";
-import { mkdir, readdir, readFile, stat, writeFile } from "node:fs/promises";
+import { mkdir, readdir, readFile, realpath, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
+import { IO_CONCURRENCY, readAssets, readBoard, readIndex } from "../canvas/store.ts";
+import { mapConcurrent } from "../core/files.ts";
+import { isInsidePath } from "../core/relative.ts";
 import { parseJson, parseStored, replaceFile } from "../core/stored.ts";
 import { iconOf, MANIFEST, words, type Words } from "../plugins/manifest.ts";
 import { readSkill } from "../skills/library.ts";
 import { discoverSkillDirs } from "../skills/scaffold.ts";
-import { chosenCover, chosenIcon, chosenPlugin, chosenSkill, chosenSymbol, chosenTitle, isSandboxProject, PROJECT_FILE, readProjectSettings } from "./paths.ts";
+import { chosenCover, chosenIcon, chosenPlugin, chosenSkill, chosenSymbol, chosenTitle, COVER_IMAGE, isSandboxProject, PROJECT_FILE, readProjectSettings } from "./paths.ts";
 
 export type ProjectKind = "game" | "plugin" | "skill";
 
@@ -44,7 +47,7 @@ export interface ProjectListing extends ProjectRecord {
   title?: string;
   /** The folder or its ohmygame.json is gone. */
   missing: boolean;
-  /** The picture ohmygame.json names (`omg project cover`), else the last screenshot of the latest playtest. */
+  /** The picture ohmygame.json names (`omg project cover`), else the last screenshot of the latest playtest, else the most recent image on its canvas. */
   cover?: string;
   /** The picture ohmygame.json names as its icon (`omg project icon`); the sidebar shows it before the cover. */
   icon?: string;
@@ -250,7 +253,9 @@ export class ProjectRegistry {
         const skillFolder = missing || plugin ? undefined : await chosenSkill(record.root, settings);
         const skill = !plugin && (missing ? Boolean(record.skill) : Boolean(skillFolder));
         const kind: ProjectKind = plugin ? "plugin" : skill ? "skill" : "game";
-        const cover = missing ? undefined : ((await chosenCover(record.root, settings)) ?? (kind !== "game" ? undefined : await latestShot(record.root)));
+        const cover = missing
+          ? undefined
+          : ((await chosenCover(record.root, settings)) ?? (kind !== "game" ? undefined : ((await latestShot(record.root)) ?? (await latestCanvasCover(record.root)))));
         const icon = missing ? undefined : await chosenIcon(record.root, settings);
         const symbol = missing ? undefined : await chosenSymbol(record.root, settings);
         const pluginInfo = pluginFolder ? await readPluginInfo(pluginFolder) : undefined;
@@ -331,4 +336,47 @@ export async function latestShot(root: string): Promise<string | undefined> {
     if (shots.length) return path.join(runs, name, shots.at(-1)!);
   }
   return undefined;
+}
+
+/**
+ * Falls back to the most recent existing image asset referenced on a project's canvas boards when no explicit cover
+ * or playtest screenshot exists (so Asset Canvas cards show real visuals on Home & Projects).
+ */
+export async function latestCanvasCover(root: string): Promise<string | undefined> {
+  const index = await readIndex(root).catch(() => undefined);
+  if (!index?.boards.length) return undefined;
+  const assets = await readAssets(root).catch(() => undefined);
+  if (!assets) return undefined;
+  const boards = await mapConcurrent(index.boards, IO_CONCURRENCY, (entry) => readBoard(root, entry.id).catch(() => undefined));
+  const orderedIds = new Map<string, number>();
+  let order = 0;
+  for (const board of boards) {
+    if (!board) continue;
+    for (const node of board.nodes) {
+      if (node.type !== "image" && node.type !== "asset") continue;
+      const assetId = typeof node.data?.assetId === "string" ? node.data.assetId : undefined;
+      if (!assetId) continue;
+      orderedIds.set(assetId, ++order);
+    }
+  }
+  if (!orderedIds.size) return undefined;
+  const realRoot = await realpath(root).catch(() => path.resolve(root));
+  const candidates = await mapConcurrent([...orderedIds.entries()], IO_CONCURRENCY, async ([assetId, rank]) => {
+    const assetPath = assets[assetId]?.path;
+    if (typeof assetPath !== "string" || !COVER_IMAGE.test(assetPath)) return undefined;
+    const full = path.resolve(root, assetPath);
+    if (!isInsidePath(root, full)) return undefined;
+    const real = await realpath(full).catch(() => undefined);
+    if (!real || !isInsidePath(realRoot, real)) return undefined;
+    const info = await stat(real).catch(() => undefined);
+    return info?.isFile() ? { full, mtimeMs: info.mtimeMs, rank } : undefined;
+  });
+  let best: { full: string; mtimeMs: number; rank: number } | undefined;
+  for (const candidate of candidates) {
+    if (!candidate) continue;
+    if (!best || candidate.mtimeMs > best.mtimeMs || (candidate.mtimeMs === best.mtimeMs && candidate.rank > best.rank)) {
+      best = candidate;
+    }
+  }
+  return best?.full;
 }

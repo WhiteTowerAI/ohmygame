@@ -39,6 +39,10 @@ export const CONFIG_KEYS = {
     description: "on (the default): Codex Image is one of the image models while Codex is installed; off: it isn't",
     check: (value: string) => (["on", "off"].includes(value) ? undefined : "gen.codex-image is on or off"),
   },
+  "gen.antigravity-image": {
+    description: "on (the default): Antigravity Image (Nano Banana) is one of the image models while Antigravity CLI is installed; off: it isn't",
+    check: (value: string) => (["on", "off"].includes(value) ? undefined : "gen.antigravity-image is on or off"),
+  },
   "chat.permission": {
     description: "Default permission mode for new chats: ask, accept-edits, auto (default; approves commands & spending, still asks on publishing), or bypass (skips all confirmations including publishing)",
     check: (value: string) => (["ask", "accept-edits", "auto", "bypass"].includes(value) ? undefined : "chat.permission is ask, accept-edits, auto or bypass"),

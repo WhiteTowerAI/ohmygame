@@ -5,13 +5,14 @@ import { request as httpRequest } from "node:http";
 import { createServer } from "node:net";
 import os from "node:os";
 import path from "node:path";
-import { afterEach, beforeEach, describe, expect, test } from "vitest";
+import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { formatTargetPath, joinPath, pathName, pathParent, previewErrorFile, projectFile, samePath, slugOf, within } from "../apps/web/src/paths.ts";
 import { formatBytes } from "../apps/web/src/format.ts";
 import { resolveUpdateState } from "../apps/web/src/update-state.ts";
 import { isComposing } from "../apps/web/src/keys.ts";
 import { virtualRange } from "../apps/web/src/virtual-range.ts";
 import { blocks } from "../apps/web/src/markdown-blocks.ts";
+import { highlightCode } from "../apps/web/src/code-highlight.worker.ts";
 import { displayModelName, mediaModelName, modelIconProvider, providerLabel } from "../apps/web/src/providers/vendor.ts";
 import { mcpStep, shellStep } from "../packages/engine/src/chat/driver.ts";
 import { foldGenerationWaits } from "../apps/web/src/pages/generation-steps.ts";
@@ -590,6 +591,8 @@ describe("web UI", () => {
     expect(mediaModelName({ name: "ohmygame/openai/gpt-image-1", label: "openai/gpt-image-1" })).toBe("gpt-image-1");
     expect(mediaModelName({ name: "openrouter/openai/gpt-image-2.5-flare", label: "GPT Image 2.5 Flare" })).toBe("GPT Image 2.5 Flare");
     expect(mediaModelName({ name: "codex/codex-image", label: "Codex Image" })).toBe("Codex Image");
+    expect(mediaModelName({ name: "antigravity/antigravity-image", label: "Antigravity Image" })).toBe("Antigravity Image");
+    expect(providerLabel("antigravity")).toBe("Antigravity");
     expect(providerLabel("fal")).toBe("fal.ai");
     expect(providerLabel("ohmygame")).toBe("OhMyGame");
     expect(providerLabel("minimax-cn")).toBe("MiniMax (China)");
@@ -1351,4 +1354,91 @@ test("chat scroll decouples auto-follow from Back to latest with hysteresis, jum
   expect(onChatResize(unpinned, { scrollTop: 0, scrollHeight: 0, clientHeight: 0, inputHeight: 0 })).toEqual(unpinned);
   unpinned = onChatResize(unpinned, at(0, 600)); // collapsed to fit viewport (gap = 0)
   expect(unpinned).toMatchObject({ following: true, behind: false });
+});
+
+test("code viewer UTF-8 truncation, Prism NBSP preservation, markdown labels, provider deep-links, skills, and plugin search", async () => {
+  // Root tsconfig compiles tests without --jsx; dynamic imports let Vitest's Vite pipeline load the real TSX modules.
+  vi.stubGlobal("document", { readyState: "complete" });
+  vi.stubGlobal("addEventListener", () => {});
+  vi.stubGlobal("removeEventListener", () => {});
+  vi.doMock("virtual:changelog", () => ({ version: "0.0.0-test", entries: [] }));
+  try {
+    const loadTsx = <T,>(rel: string): Promise<T> => import(path.join(import.meta.dirname, rel)) as Promise<T>;
+    const { decodeTextPreview } = await loadTsx<{ decodeTextPreview: (bytes: Uint8Array, truncated: boolean, limit?: number) => { content: string; truncated: boolean; binary: boolean } }>("../apps/web/src/pages/project-code.tsx");
+    const { codeLanguageLabel } = await loadTsx<{ codeLanguageLabel: (lang: string) => string }>("../apps/web/src/markdown.tsx");
+    const { parseProviderKind } = await loadTsx<{ parseProviderKind: (search: string) => string | undefined }>("../apps/web/src/pages/providers.tsx");
+    const { skillDisplayName } = await loadTsx<{ skillDisplayName: (slug: string, displayName?: Record<string, string>) => string }>("../apps/web/src/pages/project-skills-dialog.tsx");
+    const { publisherHandle, skillRepoLink } = await loadTsx<{
+      publisherHandle: (publisher: string) => string;
+      skillRepoLink: (repository: string | undefined) => { href: string; label: string } | undefined;
+    }>("../apps/web/src/pages/skill-discover.tsx");
+    const { matchesPluginQuery } = await loadTsx<{
+      matchesPluginQuery: (plugin: Record<string, unknown>, query: string) => boolean;
+    }>("../apps/web/src/pages/plugins.tsx");
+
+    // Multi-byte UTF-8 (3-byte CJK + 4-byte emoji) cut mid-character at the byte limit drops the partial tail instead of emitting U+FFFD.
+    const full = new TextEncoder().encode("你好世界🎮");
+    const cutInsideCjk = full.subarray(0, 4); // "你" (3 bytes) + first byte of "好"
+    expect(decodeTextPreview(cutInsideCjk, true)).toEqual({ content: "你", truncated: true, binary: false });
+    const cutInsideEmoji = full.subarray(0, 14); // "你好世界" (12 bytes) + 2 bytes of "🎮"
+    expect(decodeTextPreview(cutInsideEmoji, true)).toEqual({ content: "你好世界", truncated: true, binary: false });
+    expect(decodeTextPreview(full, false, 7)).toEqual({ content: "你好", truncated: true, binary: false });
+    expect(decodeTextPreview(new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x00, 0x01]), false)).toEqual({ content: "", truncated: false, binary: true });
+
+    // Prism syntax highlighter preserves literal NBSP (\u00a0) while still escaping HTML metacharacters.
+    const highlighted = highlightCode("typescript", 'const label = "a\u00a0b & <c>";');
+    expect(highlighted).toContain("a\u00a0b &amp; &lt;c>");
+    expect(highlighted).not.toContain("<c>");
+
+    // Readable markdown code block headers.
+    expect(codeLanguageLabel("ts")).toBe("TypeScript");
+    expect(codeLanguageLabel("TSX")).toBe("TSX");
+    expect(codeLanguageLabel("gdscript")).toBe("GDScript");
+    expect(codeLanguageLabel("csharp")).toBe("C#");
+    expect(codeLanguageLabel("zsh")).toBe("Shell");
+    expect(codeLanguageLabel("wgsl")).toBe("WGSL");
+    expect(codeLanguageLabel("customlang")).toBe("customlang");
+
+    // Provider query parameter parsing.
+    expect(parseProviderKind("?kind=video")).toBe("video");
+    expect(parseProviderKind("?kind=3D")).toBe("3d");
+    expect(parseProviderKind("?kind=language")).toBe("language");
+    expect(parseProviderKind("?kind=invalid")).toBeUndefined();
+    expect(parseProviderKind("")).toBeUndefined();
+
+    // Skill display titles use localized metadata first, then clean SKILL_DISPLAY_TERMS casing.
+    expect(skillDisplayName("godot-2d-ui", { en: "Godot UI Helper" })).toBe("Godot UI Helper");
+    expect(skillDisplayName("threejs-webgl-3d-ui")).toBe("Three.js WebGL 3D UI");
+    expect(skillDisplayName("godot-gdscript-mcp-sdk")).toBe("Godot GDScript MCP SDK");
+    expect(skillDisplayName("phaser-typescript-svg")).toBe("Phaser TypeScript SVG");
+
+    // Skill Discover publisher handles and validated GitHub repo links.
+    expect(publisherHandle("ohmygame")).toBe("@ohmygame");
+    expect(publisherHandle("@alice")).toBe("@alice");
+    expect(skillRepoLink("WhiteTowerAI/ohmygame-skills")).toEqual({ href: "https://github.com/WhiteTowerAI/ohmygame-skills", label: "WhiteTowerAI/ohmygame-skills" });
+    expect(skillRepoLink("https://github.com/octo/hit-feel/")).toEqual({ href: "https://github.com/octo/hit-feel", label: "octo/hit-feel" });
+    expect(skillRepoLink("javascript:alert(1)")).toBeUndefined();
+    expect(skillRepoLink("https://evil.example/octo/hit-feel")).toBeUndefined();
+
+    // Plugin search matches id, name, title/displayName, description, repository, source, and categories.
+    const plugin = {
+      id: "alice/pixel-forge",
+      name: "pixel-forge",
+      displayName: { en: "Pixel Forge", "zh-CN": "像素工坊" },
+      description: { en: "Retro sprite tooling" },
+      source: "market:alice/pixel-forge",
+      repository: "alice-dev/pixel-forge",
+      categories: ["art", "3d"],
+    };
+    expect(matchesPluginQuery(plugin, "alice/pixel-forge")).toBe(true);
+    expect(matchesPluginQuery(plugin, "alice-dev")).toBe(true);
+    expect(matchesPluginQuery(plugin, "retro sprite")).toBe(true);
+    expect(matchesPluginQuery(plugin, "3d")).toBe(true);
+    expect(matchesPluginQuery(plugin, "像素")).toBe(true);
+    expect(matchesPluginQuery({ name: "shader-lab", source: "bob/shader-lab@v1.0" }, "bob/shader-lab")).toBe(true);
+    expect(matchesPluginQuery(plugin, "nonexistent-term")).toBe(false);
+  } finally {
+    vi.doUnmock("virtual:changelog");
+    vi.unstubAllGlobals();
+  }
 });
