@@ -211,6 +211,18 @@ async function handle(record: Message): Promise<Message> {
       sessions.set(session.id, session);
       save(session);
       commands(session.id);
+      if (process.env.FAKE_ACP_LEGACY_MODELS) {
+        return {
+          sessionId: session.id,
+          models: {
+            currentModelId: session.model,
+            availableModels: [
+              { modelId: "fake-fast", name: "Fake Fast", description: "Quick" },
+              { modelId: "fake-smart", name: "Fake Smart" },
+            ],
+          },
+        };
+      }
       return { sessionId: session.id, configOptions: configOptions(session) };
     }
     case "session/resume": {
@@ -229,6 +241,13 @@ async function handle(record: Message): Promise<Message> {
       else session.effort = params.value;
       save(session);
       return { configOptions: configOptions(session) };
+    }
+    case "session/set_model": {
+      const session = sessions.get(params.sessionId)!;
+      session.model = params.modelId;
+      confirmedModels.add(session.id);
+      save(session);
+      return {};
     }
     case "session/prompt":
       return prompt(sessions.get(params.sessionId)!, params.prompt ?? []);

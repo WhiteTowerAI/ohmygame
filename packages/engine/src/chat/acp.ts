@@ -118,6 +118,8 @@ class AcpSession {
   #effort: string | undefined;
   /** Legacy ACP `modes` state (`session/set_mode`) for servers that report `modes` instead of `configOptions[mode]`. */
   #modes: { currentModeId?: string; availableModes: { id: string; name?: string }[] } | undefined;
+  /** Legacy ACP `models` state (`session/set_model`) for servers that report `models` instead of `configOptions[model]`. */
+  #models: { currentModelId?: string; availableModels: { id: string; name: string; description?: string }[] } | undefined;
   #commands: ChatCommand[] | undefined;
   #resolveCommands: (() => void) | undefined;
   readonly #commandsReady: Promise<void>;
@@ -199,6 +201,7 @@ class AcpSession {
     this.#setConfig(opened.configOptions);
     this.#ownThought = this.#option("thought_level")?.currentValue;
     this.#setModes(opened.modes);
+    this.#setModels(opened.models);
     if (!listing) this.#sink.session(this.#session!);
   }
 
@@ -266,19 +269,42 @@ class AcpSession {
     return this.#commands;
   }
 
-  /** The models in the session's model option; each takes the levels of its thought-level option. */
+  /** The models in the session's model option (or legacy `models` field); each takes the levels of its thought-level option. */
   models(): ChatModel[] {
     const model = this.#option("model");
     const thought = this.#option("thought_level");
     const { efforts } = effortsOf(thought?.options.map((option) => option.value));
     const own = efforts && thought?.currentValue && efforts.includes(thought.currentValue) ? thought.currentValue : undefined;
-    return (model?.options ?? []).map((option) => ({
-      id: option.value,
-      title: option.name,
-      ...(option.description ? { description: option.description } : {}),
-      ...(option.value === model?.currentValue ? { default: true } : {}),
+    const list = model?.options.length
+      ? model.options.map((option) => ({ id: option.value, title: option.name, ...(option.description ? { description: option.description } : {}), default: option.value === model.currentValue }))
+      : (this.#models?.availableModels ?? []).map((entry) => ({
+          id: entry.id,
+          title: entry.name,
+          ...(entry.description ? { description: entry.description } : {}),
+          default: entry.id === this.#models?.currentModelId,
+        }));
+    return list.map(({ id, title, description, default: isDefault }) => ({
+      id,
+      title,
+      ...(description ? { description } : {}),
+      ...(isDefault ? { default: true } : {}),
       ...(efforts ? { efforts, ...(own ? { defaultEffort: own } : {}) } : {}),
     }));
+  }
+
+  #setModels(raw: unknown): void {
+    if (!raw || typeof raw !== "object") return;
+    const models = raw as Message;
+    const list = Array.isArray(models.availableModels)
+      ? models.availableModels.flatMap((entry: Message) => {
+          const id = typeof entry?.modelId === "string" && entry.modelId ? entry.modelId : typeof entry?.id === "string" && entry.id ? entry.id : undefined;
+          if (!id) return [];
+          const name = typeof entry?.name === "string" && entry.name ? entry.name : id;
+          return [{ id, name, ...(typeof entry?.description === "string" && entry.description ? { description: entry.description } : {}) }];
+        })
+      : [];
+    if (!list.length) return;
+    this.#models = { ...(typeof models.currentModelId === "string" ? { currentModelId: models.currentModelId } : {}), availableModels: list };
   }
 
   #setModes(raw: unknown): void {
@@ -346,7 +372,15 @@ class AcpSession {
   /** Sets a session option to `value` unless it already is (`force` confirms an unchanged default). Returns whether it sent a request. */
   async #choose(category: string, value: string | undefined, force = false): Promise<boolean> {
     const option = this.#option(category);
-    if (!option) return false;
+    if (!option) {
+      if (category !== "model" || !this.#models || !this.#session) return false;
+      const valid = (candidate: string | undefined) => Boolean(candidate && this.#models!.availableModels.some((each) => each.id === candidate));
+      const chosen = valid(value) ? value : force && valid(this.#models.currentModelId) ? this.#models.currentModelId : undefined;
+      if (!chosen || (!force && this.#models.currentModelId === chosen)) return false;
+      await this.#request("session/set_model", { sessionId: this.#session, modelId: chosen });
+      this.#models.currentModelId = chosen;
+      return true;
+    }
     const valid = (candidate: string | undefined) => Boolean(candidate && option.options.some((each) => each.value === candidate));
     const chosen = valid(value) ? value : force && valid(option.currentValue) ? option.currentValue : undefined;
     if (!chosen || (!force && option.currentValue === chosen)) return false;
@@ -437,7 +471,7 @@ class AcpSession {
   #usage(raw: unknown): ChatUsage | undefined {
     const usage = (raw ?? {}) as Message;
     const count = (value: unknown) => (typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : 0);
-    const cost = this.#cost?.currency === "USD" ? this.#cost.amount - this.#costBefore : undefined;
+    const cost = this.#cost?.currency === "USD" ? Math.round((this.#cost.amount - this.#costBefore) * 1e6) / 1e6 : undefined;
     if (typeof usage.inputTokens !== "number" && cost === undefined && !this.#context) return undefined;
     const cacheRead = count(usage.cachedReadTokens);
     return {
