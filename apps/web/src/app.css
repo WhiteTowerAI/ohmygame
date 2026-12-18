@@ -4263,13 +4263,21 @@ a:not(:where(.markdown-content, .assistant-message, .user-message, .skill-markdo
   }
 }
 
-/* A community card's end: its likes, and on one's own page the game's menu, above the card's link. */
+/* A community card's end: views, likes, and on one's own page the game's menu. Views pass clicks through to the card's link; controls sit above it. */
 .community-card-end {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 10px;
+}
+
+.community-card-end > :not(.community-views) {
   position: relative;
   z-index: 1;
-  display: inline-flex;
-  align-items: center;
-  gap: var(--space-2);
+}
+
+.community-card-end > .community-views {
+  pointer-events: none;
 }
 
 /* The Browser panel (browser-panel.tsx): an address row, then the engine's browser tab, shown at the panel's size. */

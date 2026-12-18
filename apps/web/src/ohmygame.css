@@ -4107,12 +4107,18 @@ button.skills-open-row:hover::before,
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: var(--space-3);
+  gap: var(--space-2);
   min-width: 0;
   margin-top: calc(var(--space-1) * -1);
   padding: 0 2px;
   color: var(--color-text-tertiary);
   font-size: var(--text-sm);
+}
+.community-card-date {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .community-creator {
   position: relative;
@@ -4157,7 +4163,7 @@ button.skills-open-row:hover::before,
   position: relative;
   display: inline-flex;
   align-items: center;
-  gap: 5px;
+  gap: 4px;
   padding: 0;
   border: 0;
   background: none;
@@ -4166,6 +4172,9 @@ button.skills-open-row:hover::before,
   white-space: nowrap;
   font-variant-numeric: tabular-nums;
 }
+.community-count.is-emphasized {
+  color: var(--color-text-secondary);
+}
 /* The heart sits above the card's link. */
 .community-like {
   z-index: 1;
@@ -4173,6 +4182,15 @@ button.skills-open-row:hover::before,
   padding: 4px 6px;
   border-radius: var(--radius-sm);
   cursor: pointer;
+}
+.community-like.is-zero {
+  opacity: 0.65;
+  transition: color var(--duration-fast), opacity var(--duration-fast);
+}
+.community-card:hover .community-like.is-zero,
+.community-like.is-zero:hover,
+.community-like.is-zero:focus-visible {
+  opacity: 1;
 }
 .community-like:not(:disabled, .is-liked):hover {
   color: var(--color-text);
@@ -4496,6 +4514,7 @@ button.skills-open-row:hover::before,
   gap: var(--space-1);
   color: var(--color-text-secondary);
 }
+.community-game-actions > .community-views,
 .community-game-actions > .community-stats {
   margin-right: var(--space-2);
 }
