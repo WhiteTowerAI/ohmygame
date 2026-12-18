@@ -1,6 +1,6 @@
 // Community (/community): the games people published to OhMyGame, as OhMyGame's Community pages list them
 // (games.tsx, community-filters.tsx, community-game-card.tsx, community-profile.tsx, community-comments.tsx): the sort
-// chips, the time and the search over cover cards with the maker and likes, over `omg community` (every listed game,
+// chips, the time and the search over cover cards with the maker, views and likes, over `omg community` (every listed game,
 // filtered and sorted here as OhMyGame's are, revealed incrementally). A card opens the game's page (/community/<id>,
 // `omg community <id>`), where it plays, with its views, likes (`omg like`), comments (`omg comment`), F fullscreen,
 // Share dialog (link + QR), and More games; a maker's name opens their page (/community/creators/<id>, `omg creator <id>`),
@@ -358,7 +358,7 @@ export function Community() {
             <>
               <div className="community-grid">
                 {shown.slice(0, page.limit).map((game) => (
-                  <GameCard key={game.id} game={game} onChange={changed} />
+                  <GameCard key={game.id} game={game} onChange={changed} emphasis={filters.sort === "latest" ? undefined : filters.sort} />
                 ))}
               </div>
               {page.more}
@@ -370,7 +370,7 @@ export function Community() {
   );
 }
 
-/** Newest, most viewed or most liked first. The cards show likes only; views are on a game's page. */
+/** Newest, most viewed or most liked first. */
 function SortChips({ filters, onChange }: { filters: Filters; onChange: (filters: Filters) => void }) {
   return (
     <FilterChips<Filters["sort"]>
@@ -425,10 +425,24 @@ function Back({ actions }: { actions?: ReactNode }) {
 /**
  * The cover is the card and the text sits under it; the title's link covers the whole card, the maker's link and the
  * heart sit above it. On a maker's page the maker is the page's, so a card shows when it was listed instead.
+ * Views and likes sit together at the end; zero counts stay quiet unless that metric is the active sort order.
  */
-function GameCard({ game, onChange, maker = true, menu }: { game: Game; onChange: (game: Game) => void; maker?: boolean; menu?: ReactNode }) {
+function GameCard({
+  game,
+  onChange,
+  maker = true,
+  emphasis,
+  menu,
+}: {
+  game: Game;
+  onChange: (game: Game) => void;
+  maker?: boolean;
+  emphasis?: "views" | "likes";
+  menu?: ReactNode;
+}) {
   const [broken, setBroken] = useState(false);
   const href = `/community/${encodeURIComponent(game.id)}`;
+  const showViews = game.listed !== false && game.views !== undefined && (game.views > 0 || emphasis === "views");
   return (
     <article className="community-card">
       {game.coverUrl && !broken ? (
@@ -444,9 +458,21 @@ function GameCard({ game, onChange, maker = true, menu }: { game: Game; onChange
         </a>
       </h2>
       <div className="community-card-meta">
-        {maker ? <CreatorLink game={game} /> : game.listed === false ? <Badge tone="outline">{t("community.unlisted")}</Badge> : <span>{day(game.firstListedAt ?? game.publishedAt)}</span>}
+        {maker ? (
+          <CreatorLink game={game} />
+        ) : game.listed === false ? (
+          <Badge tone="outline">{t("community.unlisted")}</Badge>
+        ) : (
+          <span className="community-card-date">{day(game.firstListedAt ?? game.publishedAt)}</span>
+        )}
         <span className="community-card-end">
-          {game.listed === false ? null : <Like game={game} onChange={onChange} />}
+          {showViews ? (
+            <span className={`community-count community-views${emphasis === "views" ? " is-emphasized" : ""}`} aria-label={t("community.views", { count: game.views! })}>
+              <Eye size="sm" />
+              {count(game.views!)}
+            </span>
+          ) : null}
+          {game.listed === false ? null : <Like game={game} onChange={onChange} hideZero={emphasis !== "likes"} emphasized={emphasis === "likes"} />}
           {menu}
         </span>
       </div>
@@ -484,11 +510,12 @@ function CreatorLink({ game }: { game: Game }) {
 }
 
 /** The heart and the count: liked at once, put back if the cloud says no. Signed out, it asks to sign in. */
-function Like({ game, onChange }: { game: Game; onChange: (game: Game) => void }) {
+function Like({ game, onChange, hideZero = false, emphasized = false }: { game: Game; onChange: (game: Game) => void; hideZero?: boolean; emphasized?: boolean }) {
   const user = useUser();
   const [busy, setBusy] = useState(false);
   const [failed, setFailed] = useState<string>();
   if (game.likes === undefined) return null;
+  const quiet = hideZero && game.likes === 0 && !game.liked;
   async function toggle() {
     if (!user) return openSignIn();
     const liked = !game.liked;
@@ -509,14 +536,14 @@ function Like({ game, onChange }: { game: Game; onChange: (game: Game) => void }
     <span className="community-stats">
       <button
         type="button"
-        className={`community-count community-like${game.liked ? " is-liked" : ""}`}
+        className={`community-count community-like${game.liked ? " is-liked" : ""}${emphasized ? " is-emphasized" : ""}${quiet ? " is-zero" : ""}`}
         aria-pressed={Boolean(game.liked)}
         aria-label={t("community.likes", { count: game.likes })}
         disabled={busy || user === undefined}
         onClick={() => void toggle()}
       >
         <Heart size="sm" />
-        {count(game.likes)}
+        {quiet ? null : count(game.likes)}
       </button>
       {failed ? (
         <span className="community-like-error" role="alert">
@@ -624,7 +651,14 @@ export function CommunityCreator({ id }: { id: string }) {
                 <>
                   <div className="community-grid">
                     {shown.slice(0, page.limit).map((game) => (
-                      <GameCard key={game.id} game={game} onChange={changed} maker={false} menu={creator.mine ? <OwnerMenu game={game} project={game.project} onChange={changed} onGone={() => gone(game)} /> : undefined} />
+                      <GameCard
+                        key={game.id}
+                        game={game}
+                        onChange={changed}
+                        maker={false}
+                        emphasis={filters.sort === "latest" ? undefined : filters.sort}
+                        menu={creator.mine ? <OwnerMenu game={game} project={game.project} onChange={changed} onGone={() => gone(game)} /> : undefined}
+                      />
                     ))}
                   </div>
                   {page.more}
