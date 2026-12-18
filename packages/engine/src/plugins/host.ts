@@ -14,7 +14,7 @@ import { type CallContext, defineEntry, type Entry, isUnchangedPreview } from ".
 import { EngineError } from "../core/errors.ts";
 import { refreshUserPath } from "../core/process.ts";
 import type { ModuleContext } from "../core/module.ts";
-import { describeFetchError, netFetch, readResponseBytes as readCappedBytes, ResponseTooLargeError, RETRYABLE_HTTP_STATUS, retryBackoffMs, waitAbortable } from "../core/network.ts";
+import { describeFetchError, netFetch, readResponseBytes, ResponseTooLargeError, RETRYABLE_HTTP_STATUS, retryBackoffMs, waitAbortable } from "../core/network.ts";
 import { isWithinPath, relativePath } from "../core/relative.ts";
 import { findProject, projectRoot, writeInside } from "../project/paths.ts";
 import { allowedHost, checkEntry, entryPrefix, type EntrySpec, type Manifest, type Program, wordsIn } from "./manifest.ts";
@@ -36,11 +36,6 @@ export const CREDITS_FILE = "CREDITS.md";
 const NO_CREDIT = /\bCC0\b|public domain|unlicense/i;
 
 class NonRetryableFetchError extends Error {}
-
-/** Reads a fetch response body via streaming while enforcing a hard byte cap to prevent unbounded buffering. */
-export function readResponseBytes(response: Response, maxBytes = MAX_RESPONSE): Promise<Uint8Array> {
-  return readCappedBytes(response, maxBytes, "host.fetch: the response");
-}
 
 export interface RetryFetchOptions {
   signal: AbortSignal;
@@ -194,7 +189,7 @@ export function pluginHost({ home, catalog, ask, readKeys, allowsAi, ownEntries,
             bytes = new Uint8Array();
           } else {
             // A HEAD answer carries the size of what a GET would send, and no body.
-            bytes = await readResponseBytes(response, MAX_RESPONSE);
+            bytes = await readResponseBytes(response, MAX_RESPONSE, "host.fetch: the response");
           }
           // The public part of the address only: secrets in the query, path, or fragment never come back to the plugin.
           const shown = new URL(target);

@@ -7,7 +7,7 @@ import { ErrorBoundary } from "./error-boundary.tsx";
 import { initLanguage, language, onLanguage } from "./i18n.ts";
 import { preflightLogin } from "./pages/login.tsx";
 import { startPath } from "./preferences.ts";
-import { WindowControls } from "./shell.tsx";
+import { OpenExternalFailureListener, WindowControls } from "./shell.tsx";
 import { ToastProvider, TooltipLayer, watchFocusModality } from "./ui/index.ts";
 import "./ohmygame.css";
 import "./app.css";
@@ -46,6 +46,7 @@ void initLanguage().finally(() => {
     <StrictMode>
       <ToastProvider>
         <Localized />
+        <OpenExternalFailureListener />
         <TooltipLayer />
       </ToastProvider>
     </StrictMode>,

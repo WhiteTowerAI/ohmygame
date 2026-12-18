@@ -7,7 +7,7 @@ import type { CanvasBoardData, CanvasChangedEvent, CanvasNode, JobFinishedEvent,
 import { Background, BackgroundVariant, BaseEdge, type Connection, type Edge, EdgeLabelRenderer, type EdgeProps, getBezierPath, NodeToolbar, type OnNodesChange, Panel, Position, ReactFlow, ReactFlowProvider, useEdgesState, useNodesState, useNodesInitialized, useReactFlow, useNodesStore, useViewportStore, type Viewport, ViewportPortal } from "@xyflow/react";
 import { createContext, memo, useCallback, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { keepChoice, readChoice } from "../choices.ts";
-import { copyText, handlePasteFiles } from "../clipboard.ts";
+import { canCopyImage, copyText, fetchImageAsPng, handlePasteFiles } from "../clipboard.ts";
 import { useFileDrop } from "../file-drop.ts";
 import { fileOfUrl, fileUrl, fileVersion, onNewEvents, upload } from "../engine.ts";
 import { formatBytes } from "../format.ts";
@@ -49,53 +49,6 @@ function saveBoardViewport(root: string, boardId: string, viewport: Viewport): v
 
 let clipboardWriteSeq = 0;
 
-/** Fetches an image URL and returns a PNG Blob (converting JPEG/WebP/GIF/SVG via `<canvas>` when needed). */
-async function imageUrlToPngBlob(url: string): Promise<Blob> {
-  const response = await fetch(url);
-  if (!response.ok) throw new Error(`HTTP ${response.status}`);
-  const blob = await response.blob();
-  if (blob.type === "image/png") return blob;
-  const bitmap = await createImageBitmap(blob).catch(() => undefined);
-  if (bitmap) {
-    try {
-      const canvas = document.createElement("canvas");
-      canvas.width = bitmap.width;
-      canvas.height = bitmap.height;
-      const ctx = canvas.getContext("2d");
-      if (!ctx) throw new Error("no 2d context");
-      ctx.drawImage(bitmap, 0, 0);
-      return await canvasToPng(canvas);
-    } finally {
-      bitmap.close();
-    }
-  }
-  // Fallback for formats `createImageBitmap` cannot decode (such as SVG).
-  const objectUrl = URL.createObjectURL(blob);
-  try {
-    const img = await new Promise<HTMLImageElement>((resolve, reject) => {
-      const el = new window.Image();
-      el.onload = () => resolve(el);
-      el.onerror = () => reject(new Error("image load failed"));
-      el.src = objectUrl;
-    });
-    const canvas = document.createElement("canvas");
-    canvas.width = img.naturalWidth || 512;
-    canvas.height = img.naturalHeight || 512;
-    const ctx = canvas.getContext("2d");
-    if (!ctx) throw new Error("no 2d context");
-    ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
-    return await canvasToPng(canvas);
-  } finally {
-    URL.revokeObjectURL(objectUrl);
-  }
-}
-
-function canvasToPng(canvas: HTMLCanvasElement): Promise<Blob> {
-  return new Promise<Blob>((resolve, reject) => {
-    canvas.toBlob((out) => (out ? resolve(out) : reject(new Error("PNG encode failed"))), "image/png");
-  });
-}
-
 /**
  * Mirrors single-image or text-node copies into the OS clipboard so users can paste straight into Figma/Slack/etc.,
  * while keeping internal canvas paste intact. Must be invoked synchronously inside the copy gesture for WebKit.
@@ -106,9 +59,9 @@ function copyNodesToSystemClipboard(chosen: readonly Shown[]): void {
     const only = chosen[0]!;
     const onlyPath = only.data.file ? fileOfUrl(only.data.file) : undefined;
     if (only.data.file && mediaKind(only.data.node, onlyPath) === "image") {
-      if (typeof window !== "undefined" && window.isSecureContext && navigator.clipboard && typeof ClipboardItem !== "undefined") {
+      if (canCopyImage()) {
         const seq = ++clipboardWriteSeq;
-        const png = imageUrlToPngBlob(only.data.file).then((blob) => {
+        const png = fetchImageAsPng(only.data.file).then((blob) => {
           if (seq !== clipboardWriteSeq) throw new Error("superseded");
           return blob;
         });

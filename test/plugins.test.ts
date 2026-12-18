@@ -17,7 +17,8 @@ import { startFakeGitHub } from "./fixtures/fake-github.ts";
 import { TAR, tarFailure } from "../packages/engine/src/core/process.ts";
 import { unpack } from "../packages/engine/src/plugins/archive.ts";
 import { folderProblems, indexedPlugin } from "../packages/engine/src/plugins/check.ts";
-import { pluginHost, readResponseBytes, retryFetch } from "../packages/engine/src/plugins/host.ts";
+import { readResponseBytes } from "../packages/engine/src/core/network.ts";
+import { pluginHost, retryFetch } from "../packages/engine/src/plugins/host.ts";
 import { ManagedProcesses } from "../packages/engine/src/plugins/processes.ts";
 import { checkEntry, readManifest } from "../packages/engine/src/plugins/manifest.ts";
 import { environment, findPrograms } from "../packages/engine/src/plugins/programs.ts";
@@ -418,7 +419,9 @@ describe("installing", () => {
     expect(preview.confirm.text).toContain("Skills for projects using it: level-design, pixel");
     expect(preview.confirm.data).toMatchObject({ skills: ["level-design", "pixel"] });
     await client().run("plugin_add", { source: folder }, { yes: true });
-    expect((await client().run("plugin_list", {})).data).toMatchObject({ plugins: [{ name: "kit", skills: ["level-design", "pixel"], projectTool: true }] });
+    const listedKit = ((await client().run("plugin_list", {})).data as { plugins: { name: string; skills?: string[]; projectTool?: boolean; hasCommands?: boolean }[] }).plugins;
+    expect(listedKit).toMatchObject([{ name: "kit", skills: ["level-design", "pixel"], projectTool: true }]);
+    expect(listedKit[0]!.hasCommands).toBeUndefined();
     const skills = async () => ((await client().run("skill_list", {})).data as { skills: { name: string; scope: string; plugin?: string; on: boolean; off?: string }[] }).skills.filter((each) => each.scope !== "builtin");
     // Unstarred in this project and panel closed: listed with off: "unstarred", while global skill_list (outside a project) sees it on.
     expect(await skills()).toEqual([
@@ -5765,7 +5768,7 @@ rl.on("line", (line) => {
     try {
       // Streaming response cap aborts chunked transfers immediately instead of buffering the whole body.
       const streamRes = await fetch(`${base}/chunked-huge`);
-      await expect(readResponseBytes(streamRes, 4096)).rejects.toThrow("host.fetch: the response is larger than 4096 bytes");
+      await expect(readResponseBytes(streamRes, 4096, "host.fetch: the response")).rejects.toThrow("host.fetch: the response is larger than 4096 bytes");
       expect(streamedChunks).toBeLessThan(20);
 
       // End-to-end through the real plugin runner and host.fetch IPC bridge.

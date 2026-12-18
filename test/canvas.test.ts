@@ -1053,6 +1053,28 @@ test("Asset Canvas projects fall back to the most recent existing canvas image a
   rmSync(freshPath);
   expect(await listedCover()).toBe(oldPath);
 
+  // Adding a newer image to the board invalidates the cached board/asset candidate list cleanly.
+  const addedPath = path.join(project, ".ohmygame/media/generated/added.png");
+  writeFileSync(addedPath, makePng(64, 64));
+  utimesSync(addedPath, new Date("2026-01-04T00:00:00Z"), new Date("2026-01-04T00:00:00Z"));
+  write(".ohmygame/assets.json", {
+    version: 2,
+    assets: {
+      "asset-old": { name: "old.png", path: ".ohmygame/media/generated/old.png" },
+      "asset-added": { name: "added.png", path: ".ohmygame/media/generated/added.png" },
+    },
+  });
+  write(`.ohmygame/canvas/boards/${BOARD}.json`, {
+    version: 2,
+    viewport: { width: 1280, height: 720 },
+    nodes: [
+      image("old", "Old Hero", "asset-old"),
+      image("added", "Added", "asset-added"),
+    ],
+    edges: [],
+  });
+  expect(await listedCover()).toBe(addedPath);
+
   // A playtest screenshot takes precedence over the canvas fallback, and an explicit cover takes precedence over both.
   const shotPath = path.join(project, ".ohmygame/playtest/2026-01-03/1.jpg");
   mkdirSync(path.dirname(shotPath), { recursive: true });

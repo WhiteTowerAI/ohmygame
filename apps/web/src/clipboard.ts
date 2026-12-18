@@ -76,6 +76,87 @@ export function handlePasteFiles(event: PasteEventLike, { onFiles, onNative, onE
   );
 }
 
+/** Whether the browser exposes the async image ClipboardItem API in this context. */
+export function canCopyImage(): boolean {
+  return typeof window !== "undefined" && window.isSecureContext && typeof ClipboardItem !== "undefined" && typeof navigator.clipboard?.write === "function";
+}
+
+function canvasToPng(canvas: HTMLCanvasElement): Promise<Blob> {
+  return new Promise<Blob>((resolve, reject) => {
+    canvas.toBlob((out) => (out ? resolve(out) : reject(new Error("Couldn't encode PNG"))), "image/png");
+  });
+}
+
+/** Converts an image Blob (JPEG, WebP, GIF, SVG, etc.) to PNG for cross-browser `ClipboardItem` compatibility. */
+export async function imageBlobToPng(blob: Blob): Promise<Blob> {
+  if (blob.type === "image/png") return blob;
+  const canvas = document.createElement("canvas");
+  if (blob.type !== "image/svg+xml" && typeof createImageBitmap === "function") {
+    try {
+      const bitmap = await createImageBitmap(blob);
+      try {
+        canvas.width = bitmap.width;
+        canvas.height = bitmap.height;
+        const ctx = canvas.getContext("2d");
+        if (!ctx) throw new Error("no 2d context");
+        ctx.drawImage(bitmap, 0, 0);
+      } finally {
+        bitmap.close();
+      }
+      return await canvasToPng(canvas);
+    } catch {
+      // Fall through to HTMLImageElement decoding.
+    }
+  }
+  const objectUrl = URL.createObjectURL(blob);
+  try {
+    const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+      const el = new Image();
+      el.onload = () => resolve(el);
+      el.onerror = () => reject(new Error("image load failed"));
+      el.src = objectUrl;
+    });
+    canvas.width = img.naturalWidth || img.width || 512;
+    canvas.height = img.naturalHeight || img.height || 512;
+    const ctx = canvas.getContext("2d");
+    if (!ctx) throw new Error("no 2d context");
+    ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+    return await canvasToPng(canvas);
+  } finally {
+    URL.revokeObjectURL(objectUrl);
+  }
+}
+
+/** Fetches an image URL and returns a PNG Blob suitable for `ClipboardItem({ "image/png": ... })`. */
+export async function fetchImageAsPng(url: string): Promise<Blob> {
+  const response = await fetch(url);
+  if (!response.ok) throw new Error(`HTTP ${response.status}`);
+  return imageBlobToPng(await response.blob());
+}
+
+/**
+ * Copies an image URL to the system clipboard as PNG (passing the Promise synchronously into `ClipboardItem` so
+ * Safari/WebKit keeps the user gesture, with resolved-blob and URL-text fallbacks).
+ */
+export async function copyImageUrl(url: string): Promise<"image" | "url" | false> {
+  if (canCopyImage()) {
+    const pngPromise = fetchImageAsPng(url);
+    try {
+      await navigator.clipboard.write([new ClipboardItem({ "image/png": pngPromise })]);
+      return "image";
+    } catch {
+      try {
+        const blob = await pngPromise;
+        await navigator.clipboard.write([new ClipboardItem({ "image/png": blob })]);
+        return "image";
+      } catch {
+        // Fall through to URL fallback.
+      }
+    }
+  }
+  return (await copyText(new URL(url, location.href).href)) ? "url" : false;
+}
+
 /** Whether the text was copied. */
 export async function copyText(text: string): Promise<boolean> {
   if (window.isSecureContext && navigator.clipboard) {

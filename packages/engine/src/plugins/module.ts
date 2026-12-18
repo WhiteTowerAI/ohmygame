@@ -1909,6 +1909,10 @@ export function pluginsModule(): EngineModule {
             const current = loaded.get(name);
             const manifest = manifests.get(name);
             const provides = madeBy(current?.entries ?? []);
+            const hasCommands = (current?.entries ?? []).some((entryName) => {
+              const descriptor = catalog.get(entryName)?.descriptor;
+              return Boolean(descriptor && !descriptor.provides && descriptor.agents !== false && descriptor.risk !== "secret");
+            });
             const icon = icons.get(name);
             // A newer version that comes with this version of OhMyGame, in the plugin index as last read, or in cached GitHub release checks.
             const offered =
@@ -1931,6 +1935,7 @@ export function pluginsModule(): EngineModule {
               ...(installed.disabled ? { disabled: true } : {}),
               ...(starredSet.has(name) ? { starred: true } : {}),
               ...(isProjectTool(effectiveManifest, provides) ? { projectTool: true } : {}),
+              ...(hasCommands ? { hasCommands: true } : {}),
               ...(update ? { update } : {}),
               ...(manifest ? { description: manifest.description, programs: Object.keys(manifest.programs), ...(!installed.disabled && manifest.pages ? { pages: pagesOf(manifest) } : {}) } : {}),
               ...((own, shipped) => ({

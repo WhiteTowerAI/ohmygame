@@ -8,7 +8,7 @@ import { memo, type MouseEvent, type ReactNode, useEffect, useLayoutEffect, useM
 import { navigate } from "../app.tsx";
 import { fileUrl, isLocal, projectClient, useNow } from "../engine.ts";
 import { projectPath, refreshProjects } from "../shell.tsx";
-import { copyText, useCopied } from "../clipboard.ts";
+import { copyImageUrl, useCopied } from "../clipboard.ts";
 import { download } from "../download.ts";
 import { ChangeCounts, DiffHunks, type FileDiff } from "../diff-view.tsx";
 import { formatBytes } from "../format.ts";
@@ -1362,47 +1362,6 @@ function collectStepFiles(steps: Tool[]): { files: string[]; times: Map<string, 
   return { files, times };
 }
 
-async function imageBlobToPng(blob: Blob): Promise<Blob> {
-  if (blob.type === "image/png") return blob;
-  const canvas = document.createElement("canvas");
-  if (blob.type !== "image/svg+xml" && typeof createImageBitmap === "function") {
-    try {
-      const bitmap = await createImageBitmap(blob);
-      try {
-        canvas.width = bitmap.width;
-        canvas.height = bitmap.height;
-        canvas.getContext("2d")!.drawImage(bitmap, 0, 0);
-      } finally {
-        bitmap.close();
-      }
-      return await new Promise<Blob>((resolve, reject) => canvas.toBlob((png) => (png ? resolve(png) : reject(new Error("no PNG"))), "image/png"));
-    } catch {
-      // Fall through to HTMLImageElement decoding.
-    }
-  }
-  const objectUrl = URL.createObjectURL(blob);
-  try {
-    const img = await new Promise<HTMLImageElement>((resolve, reject) => {
-      const el = new Image();
-      el.onload = () => resolve(el);
-      el.onerror = () => reject(new Error("image load failed"));
-      el.src = objectUrl;
-    });
-    canvas.width = img.naturalWidth || img.width || 512;
-    canvas.height = img.naturalHeight || img.height || 512;
-    canvas.getContext("2d")!.drawImage(img, 0, 0, canvas.width, canvas.height);
-    return await new Promise<Blob>((resolve, reject) => canvas.toBlob((png) => (png ? resolve(png) : reject(new Error("no PNG"))), "image/png"));
-  } finally {
-    URL.revokeObjectURL(objectUrl);
-  }
-}
-
-async function fetchImageAsPng(url: string): Promise<Blob> {
-  const response = await fetch(url);
-  if (!response.ok) throw new Error(`HTTP ${response.status}`);
-  return imageBlobToPng(await response.blob());
-}
-
 /** Right-click Copy image / Save image context menu for chat image thumbnails. */
 function useChatImageMenu(url: string, name: string, enabled = true) {
   const toast = useToast();
@@ -1412,29 +1371,11 @@ function useChatImageMenu(url: string, name: string, enabled = true) {
         label: t("chat.copyImage"),
         icon: <Copy size="sm" />,
         onSelect: () => {
-          const copyImage = async () => {
-            if (window.isSecureContext && typeof ClipboardItem !== "undefined" && typeof navigator.clipboard?.write === "function") {
-              const pngPromise = fetchImageAsPng(url);
-              try {
-                // Pass the PNG promise synchronously into ClipboardItem so Safari/WebKit keeps the user gesture.
-                await navigator.clipboard.write([new ClipboardItem({ "image/png": pngPromise })]);
-                toast({ title: t("imageViewer.copied"), tone: "success" });
-                return;
-              } catch {
-                try {
-                  const blob = await pngPromise;
-                  await navigator.clipboard.write([new ClipboardItem({ "image/png": blob })]);
-                  toast({ title: t("imageViewer.copied"), tone: "success" });
-                  return;
-                } catch {
-                  // Fall through to URL fallback.
-                }
-              }
-            }
-            if (await copyText(new URL(url, location.href).href)) toast({ title: t("common.copied") });
+          void copyImageUrl(url).then((copied) => {
+            if (copied === "image") toast({ title: t("imageViewer.copied"), tone: "success" });
+            else if (copied === "url") toast({ title: t("common.copied") });
             else toast({ title: t("imageViewer.copyFailed"), tone: "danger" });
-          };
-          void copyImage();
+          });
         },
       },
       {
