@@ -2,6 +2,7 @@
 // Refresh Models picker modal (pick new models instead of blindly adding all), manual model adder,
 // multi-usage model configuration dialog, and local Ollama / LM Studio presets.
 import { type FormEvent, useId, useMemo, useState } from "react";
+import type { ProviderAuthMethod, ProviderAuthMethodType } from "@omg/protocol";
 import { engine } from "../engine.ts";
 import { t, type Words } from "../i18n.ts";
 import { isComposing } from "../keys.ts";
@@ -142,7 +143,15 @@ export interface CustomProviderSummary {
   displayName?: Words;
   kinds: ("language" | "image" | "video" | "3d" | "audio")[];
   keyUrl?: string;
+  gateway?: true;
   set: boolean;
+  keySet?: boolean;
+  authType?: ProviderAuthMethodType;
+  authMethods?: ProviderAuthMethod[];
+  signedInLabel?: string;
+  multiStepApiKey?: true;
+  oauthOnly?: true;
+  requiresBaseUrl?: true;
   enabled: boolean;
   baseUrl?: string;
   defaultBaseUrl?: string;

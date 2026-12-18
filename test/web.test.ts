@@ -498,6 +498,16 @@ describe("web UI", () => {
     expect(modelIconProvider("openrouter", "openrouter/z-ai/glm-4.6")).toBe("zai");
     expect(modelIconProvider("openrouter", "openrouter/bytedance-seed/seedream-5-0-lite")).toBe("volcengine");
     expect(modelIconProvider("openrouter", "openrouter/unknown/foo")).toBe("openrouter");
+    // New Pi gateways, token plans, and cloud providers resolve upstream makers and fall back to their vendor icon.
+    expect(modelIconProvider("vercel-ai-gateway", "vercel-ai-gateway/anthropic/claude-sonnet-4-6")).toBe("anthropic");
+    expect(modelIconProvider("opencode", "opencode/claude-opus-4-5")).toBe("anthropic");
+    expect(modelIconProvider("opencode-go", "opencode-go/unknown-model")).toBe("opencode");
+    expect(modelIconProvider("qwen-token-plan-cn", "qwen-token-plan-cn/deepseek-v4-pro")).toBe("deepseek");
+    expect(modelIconProvider("qwen-token-plan-cn", "qwen-token-plan-cn/unknown")).toBe("qwen");
+    expect(modelIconProvider("cloudflare-ai-gateway", "cloudflare-ai-gateway/unknown")).toBe("cloudflare");
+    expect(modelIconProvider("openai-codex")).toBe("codex");
+    expect(modelIconProvider("google-ai-ultra")).toBe("google");
+    expect(modelIconProvider("kimi-coding")).toBe("kimi-coding");
     // Direct providers and agents keep their own mark.
     expect(modelIconProvider("claude", "ohmygame/claude-sonnet-4-5")).toBe("claude");
     expect(modelIconProvider("anthropic", "claude-sonnet-4-5")).toBe("anthropic");
@@ -513,8 +523,9 @@ describe("web UI", () => {
     expect(displayModelName("Anthropic: Claude Sonnet 4.6", { provider: "openrouter", modelId: "openrouter/anthropic/claude-sonnet-4.6" })).toBe("Claude Sonnet 4.6");
     expect(displayModelName("Z.AI: GLM 4.6", { provider: "openrouter", modelId: "openrouter/z-ai/glm-4.6" })).toBe("GLM 4.6");
     expect(displayModelName("Mistral AI: Mistral Large", { provider: "openrouter", modelId: "openrouter/mistralai/mistral-large" })).toBe("Mistral Large");
+    expect(displayModelName("Meta: Llama 4 Maverick", { provider: "openrouter", modelId: "openrouter/meta-llama/llama-4-maverick" })).toBe("Llama 4 Maverick");
     // Unknown-icon vendors keep their colon prefix so the maker stays visible.
-    expect(displayModelName("Meta: Llama 4 Maverick", { provider: "openrouter", modelId: "openrouter/meta-llama/llama-4-maverick" })).toBe("Meta: Llama 4 Maverick");
+    expect(displayModelName("Cohere: Command A", { provider: "openrouter", modelId: "openrouter/cohere/command-a" })).toBe("Cohere: Command A");
     expect(displayModelName("GPT-4o / Mini")).toBe("GPT-4o / Mini");
     // Media models drop leading provider and aggregator vendor prefixes when unlabeled or raw-slugged.
     expect(mediaModelName({ name: "fal/flux-schnell" })).toBe("flux-schnell");
@@ -527,6 +538,10 @@ describe("web UI", () => {
     expect(providerLabel("ohmygame")).toBe("OhMyGame");
     expect(providerLabel("minimax-cn")).toBe("MiniMax (China)");
     expect(providerLabel("zai-coding-cn")).toBe("Zhipu");
+    expect(providerLabel("opencode")).toBe("OpenCode Zen");
+    expect(providerLabel("opencode-go")).toBe("OpenCode Go");
+    expect(providerLabel("vercel-ai-gateway")).toBe("Vercel AI Gateway");
+    expect(providerLabel("kimi-coding")).toBe("Kimi For Coding");
 
     // Default panels per project front, and clean starts for newly created projects.
     expect(defaultLayout("game").center).toMatchObject({ panels: ["game", "canvas"], active: "game" });

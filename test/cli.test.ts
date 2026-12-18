@@ -979,6 +979,22 @@ describe("with the engine", () => {
     expect(omg("provider", "list").stdout).toMatch(/minimax-cn +set +MiniMax \(China\): language\n/);
     expect(omg("provider", "list").stdout).toMatch(/minimax +not set +MiniMax: language, video\n/);
     expect(omg("provider", "key", "minimax-cn", "").code).toBe(0);
+    // Full Pi catalog parity: gateways, China plans, OAuth-only subscriptions, and isolated shared-env pairs.
+    const allListed = providers() as { id: string; set?: boolean; oauthOnly?: boolean; multiStepApiKey?: boolean; authMethods?: { type: string }[] }[];
+    for (const expectedId of ["opencode", "opencode-go", "vercel-ai-gateway", "moonshotai-cn", "kimi-coding", "qwen-token-plan-cn", "fireworks", "together", "github-copilot", "openai-codex", "google-ai-ultra", "azure", "amazon-bedrock", "google-vertex", "cloudflare-ai-gateway"]) {
+      expect(allListed.some((provider) => provider.id === expectedId), expectedId).toBe(true);
+    }
+    expect(allListed.find((provider) => provider.id === "openai")?.authMethods?.some((method) => method.type === "oauth")).toBe(true);
+    expect(allListed.find((provider) => provider.id === "openai-codex")).toMatchObject({ oauthOnly: true });
+    expect(allListed.find((provider) => provider.id === "amazon-bedrock")).toMatchObject({ multiStepApiKey: true });
+    // Shared-env pair isolation: setting opencode-go writes its own $OMG_PROVIDER_KEY ref without setting opencode.
+    expect(omg("provider", "key", "opencode-go", "go-secret").code).toBe(0);
+    expect(providers().find((provider) => provider.id === "opencode-go")).toMatchObject({ set: true });
+    expect(providers().find((provider) => provider.id === "opencode")).toMatchObject({ set: false });
+    expect(omg("provider", "key", "opencode-go", "").code).toBe(0);
+    // OAuth-only provider rejects provider key and points at provider login; logout works end-to-end.
+    expect(omg("provider", "key", "openai-codex", "sk-nope")).toMatchObject({ code: expect.any(Number), stderr: expect.stringContaining("omg provider login openai-codex") });
+    expect(omg("provider", "logout", "openai")).toMatchObject({ code: 0, stdout: expect.stringContaining("Signed out of OpenAI") });
     expect(omg("provider", "url", "openai", "https://relay.example.test/v1")).toMatchObject({ code: 0, stdout: expect.stringContaining("https://relay.example.test/v1") });
     expect(omg("provider", "url", "openai", "")).toMatchObject({ code: 0, stdout: expect.stringContaining("default") });
     // Multi-usage custom relay through the CLI: duplicate guard, automatic image/video classification, per-model protocol override, and removal.

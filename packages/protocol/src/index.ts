@@ -164,6 +164,7 @@ export const EVENT_TYPES = [
   "plugin.changed",
   "plugin.event",
   "providers.changed",
+  "provider.auth",
   "account.changed",
   "update.changed",
   "ui.changed",
@@ -176,6 +177,31 @@ export interface UpdateChangedEvent {
   available?: string;
   downloaded?: string;
 }
+
+export type ProviderAuthMethodType = "oauth" | "api_key";
+
+export interface ProviderAuthMethod {
+  type: ProviderAuthMethodType;
+  label: string;
+  signedInLabel?: string;
+}
+
+export type ProviderAuthPrompt =
+  | { type: "select"; message: string; options: { id: string; label: string }[] }
+  | { type: "text" | "secret" | "manual_code"; message: string; placeholder?: string; optional?: boolean };
+
+export type ProviderAuthNotification =
+  | { type: "auth_url"; url: string; instructions?: string }
+  | { type: "device_code"; userCode: string; verificationUri: string; verificationUriComplete?: string; instructions?: string }
+  | { type: "progress"; message: string }
+  | { type: "info"; message: string; links?: { label: string; url: string }[] };
+
+export type ProviderAuthEvent =
+  | { operationId: string; provider: string; seq: number; type: "notification"; notification: ProviderAuthNotification }
+  | { operationId: string; provider: string; seq: number; type: "prompt"; promptId: string; prompt: ProviderAuthPrompt }
+  | { operationId: string; provider: string; seq: number; type: "completed" }
+  | { operationId: string; provider: string; seq: number; type: "cancelled" }
+  | { operationId: string; provider: string; seq: number; type: "error"; error: string };
 
 /** Choices made in the pages on this computer changed (`omg ui set`): the new values, null for removed ones. */
 export interface UiChangedEvent {

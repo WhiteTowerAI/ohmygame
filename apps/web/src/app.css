@@ -4654,7 +4654,56 @@ a:not(:where(.markdown-content, .assistant-message, .user-message, .skill-markdo
   text-transform: uppercase;
 }
 
-/* Settings › MCP connections: inline probe status and remote OAuth box. */
+.provider-auth-status {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  color: var(--color-text);
+  font-size: var(--text-sm);
+}
+
+.provider-auth-status-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.provider-auth-status-copy small {
+  color: var(--color-text-secondary);
+  font-size: var(--text-xs);
+}
+
+.provider-auth-fallback {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  padding-top: var(--space-2);
+  border-top: 1px solid var(--color-hairline);
+}
+
+.provider-auth-links {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
+
+.provider-more-disclosure {
+  margin-top: var(--space-1);
+}
+
+.provider-more-disclosure > .ui-disclosure-summary {
+  padding-inline: 0;
+  color: var(--color-text-secondary);
+  font-size: var(--text-xs);
+  font-weight: 600;
+}
+
+.provider-more-disclosure > .ui-disclosure-body {
+  padding-top: var(--space-2);
+}
+
+/* Settings › Providers & MCP connections: inline probe status and interactive OAuth/auth boxes. */
 .mcp-status-row {
   display: flex;
   flex-wrap: wrap;
@@ -4663,6 +4712,7 @@ a:not(:where(.markdown-content, .assistant-message, .user-message, .skill-markdo
   padding: var(--space-2) var(--space-4) var(--space-3);
 }
 
+.provider-auth-box,
 .mcp-auth-box {
   display: flex;
   flex-direction: column;
@@ -4672,6 +4722,11 @@ a:not(:where(.markdown-content, .assistant-message, .user-message, .skill-markdo
   background: var(--color-surface);
 }
 
+.provider-auth-box {
+  gap: var(--space-3);
+}
+
+.provider-auth-actions,
 .mcp-auth-links {
   display: flex;
   flex-wrap: wrap;
@@ -4679,12 +4734,14 @@ a:not(:where(.markdown-content, .assistant-message, .user-message, .skill-markdo
   gap: var(--space-2);
 }
 
+.provider-auth-inline,
 .mcp-auth-complete {
   display: flex;
   align-items: center;
   gap: var(--space-2);
 }
 
+.provider-auth-inline > .ui-input,
 .mcp-auth-complete > .ui-input {
   flex: 1;
   min-width: 0;
