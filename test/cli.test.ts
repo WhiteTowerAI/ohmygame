@@ -2848,7 +2848,20 @@ describe("omg mcp", () => {
     const added = await callTool("plugin_add", { source: spriteFolder, yes: true });
     expect(added.isError).toBeUndefined();
     expect(notifications).toContain("notifications/tools/list_changed");
-    expect((await request("tools/list")).result.tools.map((tool: { name: string }) => tool.name)).toEqual(expect.arrayContaining(["pixel_sprites_search", "pixel_sprites_add"]));
+    const mcpNames = (await request("tools/list")).result.tools.map((tool: { name: string }) => tool.name) as string[];
+    expect(mcpNames).toEqual(expect.arrayContaining(["pixel_sprites_search", "pixel_sprites_add"]));
+    // Codex plugin instructions advertise the exact MCP tool names exposed by Rust `omg mcp` (including hyphen-to-underscore names).
+    const mcpGame = path.join(home, "mcp-plugin-game");
+    mkdirSync(path.join(mcpGame, ".ohmygame", "chats"), { recursive: true });
+    writeFileSync(path.join(mcpGame, "ohmygame.json"), JSON.stringify({ plugins: ["pixel-sprites"] }));
+    writeFileSync(path.join(mcpGame, ".ohmygame", "chats", "codex001.jsonl"), `${JSON.stringify({ meta: { id: "codex001", agent: "codex", title: "", createdAt: "2026-12-19T00:00:00Z" } })}\n`);
+    const codexInstr = run({ home, cwd: mcpGame }, ["chat", "instructions", "--chat", "codex001"]);
+    expect(codexInstr.code).toBe(0);
+    const advertised = /Project plugins: pixel-sprites \(([^—)]+)/.exec(codexInstr.stdout)?.[1]?.split(",").map((name) => name.trim()).filter(Boolean) ?? [];
+    expect(advertised).toEqual(expect.arrayContaining(["pixel_sprites_search", "pixel_sprites_add"]));
+    for (const tool of advertised) expect(mcpNames).toContain(tool);
+    expect(codexInstr.stdout).toContain("ohmygame MCP tools (`plugin_list` for all plugins, `panels` for open plugin panels)");
+    expect(mcpNames).toEqual(expect.arrayContaining(["plugin_list", "panels", "skill_show"]));
     // Numeric JSON Schema enum flags (scale: [1, 4, 8]) render their choices in --help and reject out-of-range values.
     expect(omg("pixel-sprites", "add", "--help")).toMatchObject({ code: 0, stdout: expect.stringContaining("--scale <1|4|8>") });
     expect(omg("pixel-sprites", "add", "1", "--scale", "2")).toMatchObject({ code: 2, stderr: expect.stringContaining("1, 4, 8") });

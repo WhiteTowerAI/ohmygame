@@ -199,6 +199,8 @@ export interface AgentDriver {
   forks?: "through" | "before";
   /** Reads the provider keys given in Settings when it starts (Pi): a changed key means starting it again. */
   providerKeys?: boolean;
+  /** Reaches OhMyGame through the `omg mcp` stdio bridge rather than running `omg` in its shell (Codex, ACP). */
+  usesMcp?: boolean;
   start(options: StartOptions, sink: DriverSink): DriverSession;
   /** The models the agent offers this person, asked without a model request (so without cost). */
   models(options: Omit<StartOptions, "resume" | "fork" | "model">): Promise<ChatModel[]>;

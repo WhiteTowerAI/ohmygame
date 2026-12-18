@@ -5638,6 +5638,55 @@ rl.on("line", (line) => {
     expect(alive(grandchildPid)).toBe(false);
   });
 
+  test("host.mcp recycle() restarts idle servers immediately and drains busy servers without dropping in-flight calls", async () => {
+    const serverScript = path.join(home, "mcp-recycle.mjs");
+    writeFileSync(
+      serverScript,
+      `import readline from "node:readline";
+const rl = readline.createInterface({ input: process.stdin });
+rl.on("line", (line) => {
+  const msg = JSON.parse(line);
+  if (msg.method === "initialize") process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: { protocolVersion: "2025-06-18", capabilities: {}, serverInfo: { name: "fake", version: "1" } } }) + "\\n");
+  else if (msg.method === "tools/call") {
+    const delay = Number(msg.params?.arguments?.delayMs ?? 0);
+    setTimeout(() => {
+      process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: { pid: process.pid, proxy: process.env.HTTPS_PROXY ?? "" } }) + "\\n");
+    }, delay);
+  }
+});
+`,
+    );
+    const servers = new McpServers();
+    try {
+      const ask = (env: NodeJS.ProcessEnv, delayMs = 0) =>
+        servers.ask("test", process.execPath, { program: "node", args: [serverScript], method: "tools/call", params: { name: "info", arguments: { delayMs } } }, home, env, new AbortController().signal) as Promise<{ pid: number; proxy: string }>;
+
+      // Idle recycle closes immediately so the next call spawns a fresh process with updated proxy env.
+      const first = await ask({ ...process.env, HTTPS_PROXY: "http://127.0.0.1:7890" });
+      const reused = await ask({ ...process.env, HTTPS_PROXY: "http://127.0.0.1:9999" });
+      expect(reused.pid).toBe(first.pid);
+      servers.recycle();
+      const afterIdleRecycle = await ask({ ...process.env, HTTPS_PROXY: "http://127.0.0.1:9999" });
+      expect(afterIdleRecycle.pid).not.toBe(first.pid);
+      expect(afterIdleRecycle.proxy).toBe("http://127.0.0.1:9999");
+
+      // Busy recycle lets an in-flight call finish cleanly while giving new callers a fresh process, then closes the stale one.
+      const inFlight = ask({ ...process.env, HTTPS_PROXY: "http://127.0.0.1:9999" }, 150);
+      await new Promise((resolve) => setTimeout(resolve, 30));
+      servers.recycle();
+      const fresh = await ask({ ...process.env, HTTPS_PROXY: "http://127.0.0.1:18888" }, 0);
+      const finished = await inFlight;
+      expect(finished.pid).toBe(afterIdleRecycle.pid);
+      expect(fresh.pid).not.toBe(afterIdleRecycle.pid);
+      expect(fresh.proxy).toBe("http://127.0.0.1:18888");
+      const deadline = Date.now() + 3_000;
+      while (alive(finished.pid) && Date.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 25));
+      expect(alive(finished.pid)).toBe(false);
+    } finally {
+      servers.stop();
+    }
+  });
+
   test("stopping a plugin process rejects in-flight entry calls immediately instead of hanging", async () => {
     const dir = path.join(home, "slow-reload");
     writePlugin(

@@ -1,6 +1,7 @@
 // Drives Codex for a chat (H9): one `codex app-server` per chat, JSON-RPC a line at a time on stdin and stdout.
-// The chat is a Codex thread in the project with the `workspace-write` sandbox (defaulting to `never` approvals
-// in `auto` mode); when approvals are enabled, command and file approvals become questions in the chat. Codex's
+// The chat is a Codex thread in the project with the `workspace-write` sandbox (`on-request` approvals in
+// `accept-edits` and `auto` mode so sandboxed commands needing network, local proxy, or outside-workspace access can
+// escalate; `Chats.ask` auto-approves escalations in `auto` mode and prompts the person in `ask`/`accept-edits`). Codex's
 // sandbox can't reach the engine on 127.0.0.1, so it uses OhMyGame through `omg mcp`, registered for this process
 // with the chat's OMG_HOME and OMG_CHAT, so spending and publishing route through the chat as they do for Claude
 // Code. The person's own Codex settings apply.
@@ -19,17 +20,20 @@ import { commandPermissionKey, pathPermissionKey } from "./permissions.ts";
 import { relativePath } from "../core/relative.ts";
 import { readCodexPicture, saveCodexPicture } from "../generate/codex-image.ts";
 
-/** Maps OhMyGame's unified permission mode to Codex's native approvalPolicy + sandbox mode / per-turn sandboxPolicy. */
-function codexPermission(mode: ChatPermissionMode): { approvalPolicy: "untrusted" | "on-request" | "never"; sandbox: "workspace-write" | "danger-full-access"; sandboxPolicy: { type: "workspaceWrite" } | { type: "dangerFullAccess" } } {
+/**
+ * Maps OhMyGame's unified permission mode to Codex's native approvalPolicy + sandbox mode.
+ * `auto` keeps `on-request` inside `workspace-write` (not `never`) so commands needing network/proxy or
+ * outside-workspace access can escalate out of the sandbox and be auto-approved centrally by `Chats.ask`.
+ */
+function codexPermission(mode: ChatPermissionMode): { approvalPolicy: "untrusted" | "on-request" | "never"; sandbox: "workspace-write" | "danger-full-access" } {
   switch (mode) {
     case "ask":
-      return { approvalPolicy: "untrusted", sandbox: "workspace-write", sandboxPolicy: { type: "workspaceWrite" } };
+      return { approvalPolicy: "untrusted", sandbox: "workspace-write" };
     case "accept-edits":
-      return { approvalPolicy: "on-request", sandbox: "workspace-write", sandboxPolicy: { type: "workspaceWrite" } };
     case "auto":
-      return { approvalPolicy: "never", sandbox: "workspace-write", sandboxPolicy: { type: "workspaceWrite" } };
+      return { approvalPolicy: "on-request", sandbox: "workspace-write" };
     case "bypass":
-      return { approvalPolicy: "never", sandbox: "danger-full-access", sandboxPolicy: { type: "dangerFullAccess" } };
+      return { approvalPolicy: "never", sandbox: "danger-full-access" };
   }
 }
 
@@ -479,6 +483,7 @@ export function codexDriver(options: CodexOptions = {}): AgentDriver {
     forks: "through",
     plans: true,
     steers: true,
+    usesMcp: true,
     install: CODEX_INSTALL,
     installed: () => Boolean(options.command) || isFound(codexPath()),
     program: () => options.command?.[0] ?? codexPath(),
@@ -589,6 +594,8 @@ class CodexSession {
   #retries = 0;
   #permission: ChatPermissionMode;
   #appliedPermission: ChatPermissionMode;
+  /** Resolved `workspaceWrite` SandboxPolicy returned by Codex on thread open/resume, restored when leaving `bypass`. */
+  #workspaceSandbox: Message | undefined;
   readonly #start: StartOptions;
 
   /** `thread`: false for a process that only answers requests, like listing models. */
@@ -621,7 +628,8 @@ class CodexSession {
 
   async #open(start: StartOptions): Promise<string> {
     await this.#handshake();
-    const { approvalPolicy, sandbox } = codexPermission(this.#permission);
+    const openedPermission = this.#permission;
+    const { approvalPolicy, sandbox } = codexPermission(openedPermission);
     const settings = { cwd: start.cwd, approvalPolicy, sandbox, developerInstructions: withInstructions(INSTRUCTIONS, start), ...(start.model ? { model: relayModel(start.model) } : {}) };
     let thread: Message | undefined;
     // Going back: a new thread with the old one's turns through the one named; if the source thread is gone, start fresh with handoff.
@@ -637,6 +645,10 @@ class CodexSession {
     const id = String(thread.thread?.id ?? "");
     if (!id) throw new Error("Codex started no thread.");
     this.#threadId = id;
+    this.#appliedPermission = openedPermission;
+    if (thread.sandbox && typeof thread.sandbox === "object" && (thread.sandbox as Message).type === "workspaceWrite") {
+      this.#workspaceSandbox = thread.sandbox as Message;
+    }
     if (typeof thread.model === "string") this.#model = thread.model;
     if (thread.collaborationMode?.mode === "plan") this.#mode = "plan";
     if (typeof thread.reasoningEffort === "string") this.#ownEffort = thread.reasoningEffort;
@@ -697,13 +709,23 @@ class CodexSession {
         // An effort given for a turn also stays the thread's: said when it changes, back to the thread's own when cleared.
         const effort = message.effort !== this.#effort ? (message.effort ?? this.#ownEffort) : undefined;
         const turnPermission = this.#permission;
-        const permUpdate = turnPermission !== this.#appliedPermission ? codexPermission(turnPermission) : undefined;
         // Per-turn speed tier: "standard" explicitly overrides a configured fast tier back to standard ("default" in Codex);
         // omitted inherits the thread's own tier without modifying the person's config.
         const serviceTierForTurn = !isOwnModel(message.model ?? this.#requestedModel ?? this.#start.model) && message.speed ? (message.speed === "standard" ? "default" : message.speed) : undefined;
         let started!: Message;
         let recoveredThread = false;
         for (let attempt = 0; ; attempt++) {
+          const prevPerm = codexPermission(this.#appliedPermission);
+          const nextPerm = turnPermission !== this.#appliedPermission ? codexPermission(turnPermission) : undefined;
+          const approvalUpdate = nextPerm && nextPerm.approvalPolicy !== prevPerm.approvalPolicy ? nextPerm.approvalPolicy : undefined;
+          // Only transmit sandboxPolicy when crossing workspace-write <-> danger-full-access so user config.toml
+          // [sandbox_workspace_write] settings (such as network_access or writable_roots) stay intact across mode switches.
+          // Returning from bypass restores the thread's resolved workspaceWrite policy captured on thread open.
+          const sandboxUpdate = nextPerm && nextPerm.sandbox !== prevPerm.sandbox
+            ? nextPerm.sandbox === "danger-full-access"
+              ? { type: "dangerFullAccess" }
+              : (this.#workspaceSandbox ?? { type: "workspaceWrite" })
+            : undefined;
           try {
             started = await this.#request("turn/start", {
               threadId,
@@ -711,7 +733,8 @@ class CodexSession {
               ...(message.model ? { model: relayModel(message.model) } : {}),
               ...(effort ? { effort } : {}),
               ...(serviceTierForTurn ? { serviceTierForTurn } : {}),
-              ...(permUpdate ? { approvalPolicy: permUpdate.approvalPolicy, sandboxPolicy: permUpdate.sandboxPolicy } : {}),
+              ...(approvalUpdate ? { approvalPolicy: approvalUpdate } : {}),
+              ...(sandboxUpdate ? { sandboxPolicy: sandboxUpdate } : {}),
               ...collaboration,
             });
             break;
@@ -721,7 +744,7 @@ class CodexSession {
             const why = cause instanceof Error ? cause.message : String(cause);
             if (!recoveredThread && MISSING_THREAD_REJECTION.test(why)) {
               recoveredThread = true;
-              const { approvalPolicy, sandbox } = codexPermission(this.#permission);
+              const { approvalPolicy, sandbox } = codexPermission(turnPermission);
               const recoveryModel = this.#model ?? (this.#start.model ? relayModel(this.#start.model) : undefined);
               const fresh = await this.#request("thread/start", {
                 cwd: this.#cwd,
@@ -734,6 +757,10 @@ class CodexSession {
               if (!freshId) throw cause;
               threadId = freshId;
               this.#threadId = freshId;
+              this.#appliedPermission = turnPermission;
+              if (fresh.sandbox && typeof fresh.sandbox === "object" && (fresh.sandbox as Message).type === "workspaceWrite") {
+                this.#workspaceSandbox = fresh.sandbox as Message;
+              }
               if (typeof fresh.model === "string") this.#model = fresh.model;
               this.#total = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 };
               this.#base = this.#total;
@@ -1141,12 +1168,33 @@ class CodexSession {
       return "accept";
     };
     switch (message.method) {
-      case "item/commandExecution/requestApproval":
+      case "item/commandExecution/requestApproval": {
+        const hasCommand = typeof params.command === "string" && params.command.trim().length > 0;
+        const netHost = typeof params.networkApprovalContext?.host === "string" ? params.networkApprovalContext.host.trim() : "";
+        const title = hasCommand ? `Run ${command(params.command)}` : netHost ? `Allow network access to ${netHost}` : "Allow network access";
         // The command where it runs; a request without one (network access) is yes or no only.
-        return reply({ decision: await ask(`Run ${command(params.command)}`, typeof params.command === "string" ? commandPermissionKey("codex", params.command, params.cwd ?? null) : undefined, commandStep(params.command)) });
+        const key = hasCommand ? commandPermissionKey("codex", params.command, params.cwd ?? null) : undefined;
+        const step: ChatStep = hasCommand ? commandStep(params.command) : { action: "other", name: "network", target: netHost || "network access" };
+        return reply({ decision: await ask(title, key, step) });
+      }
       case "item/fileChange/requestApproval":
         // Without a folder it doesn't say which files: yes or no only.
         return reply({ decision: await ask(params.grantRoot ? `Change files in ${params.grantRoot}` : "Change files", params.grantRoot ? pathPermissionKey("codex", "files", String(params.grantRoot)) : undefined, params.grantRoot ? { action: "edit", target: String(params.grantRoot) } : { action: "edit" }) });
+      case "item/permissions/requestApproval": {
+        const described = describeCodexPermissions(params.permissions, this.#cwd);
+        if (!described) return reply({ permissions: {}, scope: "turn" });
+        const answer = await this.#sink.confirm({
+          title: described.title,
+          ...(params.reason ? { detail: String(params.reason) } : {}),
+          always: true,
+          key: described.key,
+          step: described.step,
+        });
+        if (answer === "no") return reply({ permissions: {}, scope: "turn" });
+        // Always reply with turn scope so Codex never retains a silent native session grant after `chat_permissions --clear`
+        // or a mode switch; answering "always" persists `described.key` in `<home>/permissions.json` so matching turns auto-approve.
+        return reply({ permissions: described.granted, scope: "turn" });
+      }
       case "item/tool/requestUserInput": {
         // Questions with choices: answered by each question's id; none when the person skips them.
         const questions = agentQuestions(params.questions, "codex");
@@ -1154,10 +1202,137 @@ class CodexSession {
         return reply({ answers: Object.fromEntries(Object.entries(answers ?? {}).map(([id, given]) => [id, { answers: given }])) });
       }
       default:
-        // Sign-in forms and broader permissions need their own cards; until then Codex hears no.
+        // Sign-in forms and other requests need their own cards; until then Codex hears no.
         this.#process.write({ id: message.id, error: { code: -32601, message: `OhMyGame doesn't handle ${message.method} yet.` } });
     }
   }
+}
+
+/** Formats a Codex `FileSystemPath` entry for user disclosure; returns undefined if it cannot be described accurately. */
+function formatCodexFileSystemPath(raw: unknown, cwd: string): string | undefined {
+  const formatPath = (file: string) => (path.isAbsolute(file) ? relativePath(cwd, file) || "." : file);
+  if (!raw || typeof raw !== "object") return undefined;
+  const spec = raw as Message;
+  switch (spec.type) {
+    case "path":
+      return typeof spec.path === "string" && spec.path.trim() ? formatPath(spec.path.trim()) : undefined;
+    case "glob_pattern":
+      return typeof spec.pattern === "string" && spec.pattern.trim() ? spec.pattern.trim() : undefined;
+    case "special": {
+      const value = spec.value && typeof spec.value === "object" ? (spec.value as Message) : undefined;
+      if (!value) return undefined;
+      switch (value.kind) {
+        case "root":
+          return "/";
+        case "minimal":
+          return "minimal paths";
+        case "tmpdir":
+          return "$TMPDIR";
+        case "slash_tmp":
+          return "/tmp";
+        case "project_roots":
+          if (value.subpath !== null && value.subpath !== undefined && typeof value.subpath !== "string") return undefined;
+          return typeof value.subpath === "string" && value.subpath.trim() ? `project roots/${value.subpath.trim()}` : "project roots";
+        case "unknown":
+          if (typeof value.path !== "string" || !value.path.trim()) return undefined;
+          if (value.subpath !== null && value.subpath !== undefined && typeof value.subpath !== "string") return undefined;
+          return typeof value.subpath === "string" && value.subpath.trim() ? `${value.path.trim()}/${value.subpath.trim()}` : value.path.trim();
+        default:
+          return undefined;
+      }
+    }
+    default:
+      return undefined;
+  }
+}
+
+/**
+ * Validates Codex's requested additional permissions and discloses every requested grant with its access level.
+ * Fails closed (`undefined`) if the request includes unknown fields or entries that cannot be accurately described.
+ */
+function describeCodexPermissions(raw: unknown, cwd: string): { granted: Message; title: string; key: string; step: ChatStep } | undefined {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return undefined;
+  const req = raw as Message;
+  for (const [field, value] of Object.entries(req)) {
+    if (value !== null && value !== undefined && field !== "network" && field !== "fileSystem") return undefined;
+  }
+  const granted: Message = {};
+  const parts: string[] = [];
+  if (req.network !== null && req.network !== undefined) {
+    if (typeof req.network !== "object" || Array.isArray(req.network)) return undefined;
+    const net = req.network as Message;
+    for (const [field, value] of Object.entries(net)) {
+      if (value !== null && value !== undefined && field !== "enabled") return undefined;
+    }
+    if (net.enabled !== null && net.enabled !== undefined && typeof net.enabled !== "boolean") return undefined;
+    if (net.enabled === true) {
+      granted.network = { enabled: true };
+      parts.push("network access");
+    }
+  }
+  if (req.fileSystem !== null && req.fileSystem !== undefined) {
+    if (typeof req.fileSystem !== "object" || Array.isArray(req.fileSystem)) return undefined;
+    const fsReq = req.fileSystem as Message;
+    for (const [field, value] of Object.entries(fsReq)) {
+      if (value !== null && value !== undefined && field !== "read" && field !== "write" && field !== "entries" && field !== "globScanMaxDepth") return undefined;
+    }
+    const formatPath = (file: string) => (path.isAbsolute(file) ? relativePath(cwd, file) || "." : file);
+    const parsePaths = (value: unknown): string[] | undefined => {
+      if (value === null || value === undefined) return [];
+      if (!Array.isArray(value)) return undefined;
+      const out: string[] = [];
+      for (const each of value) {
+        if (typeof each !== "string" || !each.trim()) return undefined;
+        out.push(each);
+      }
+      return out;
+    };
+    const readPaths = parsePaths(fsReq.read);
+    const writePaths = parsePaths(fsReq.write);
+    if (!readPaths || !writePaths) return undefined;
+    if (fsReq.globScanMaxDepth !== undefined && fsReq.globScanMaxDepth !== null && (typeof fsReq.globScanMaxDepth !== "number" || !Number.isFinite(fsReq.globScanMaxDepth))) return undefined;
+    const rawEntries = fsReq.entries;
+    if (rawEntries !== undefined && rawEntries !== null && !Array.isArray(rawEntries)) return undefined;
+    const entries: Message[] = [];
+    const reads = readPaths.map(formatPath);
+    const writes = writePaths.map(formatPath);
+    const denies: string[] = [];
+    for (const rawEntry of (rawEntries ?? []) as unknown[]) {
+      if (!rawEntry || typeof rawEntry !== "object" || Array.isArray(rawEntry)) return undefined;
+      const entry = rawEntry as Message;
+      for (const [field, value] of Object.entries(entry)) {
+        if (value !== null && value !== undefined && field !== "path" && field !== "access") return undefined;
+      }
+      const label = formatCodexFileSystemPath(entry.path, cwd);
+      if (!label) return undefined;
+      if (entry.access === "read") reads.push(label);
+      else if (entry.access === "write") writes.push(label);
+      else if (entry.access === "deny") denies.push(label);
+      else return undefined;
+      entries.push(entry);
+    }
+    if (readPaths.length || writePaths.length || entries.length) {
+      granted.fileSystem = {
+        read: readPaths.length ? readPaths : null,
+        write: writePaths.length ? writePaths : null,
+        ...(entries.length ? { entries } : {}),
+        ...(typeof fsReq.globScanMaxDepth === "number" ? { globScanMaxDepth: fsReq.globScanMaxDepth } : {}),
+      };
+      const uniqueReads = [...new Set(reads)];
+      const uniqueWrites = [...new Set(writes)];
+      const uniqueDenies = [...new Set(denies)];
+      if (uniqueReads.length) parts.push(`read ${uniqueReads.join(", ")}`);
+      if (uniqueWrites.length) parts.push(`write ${uniqueWrites.join(", ")}`);
+      if (uniqueDenies.length) parts.push(`deny ${uniqueDenies.join(", ")}`);
+    }
+  }
+  if (!Object.keys(granted).length || !parts.length) return undefined;
+  const summary = parts.join("; ");
+  const title = `Allow ${summary}`;
+  const key = `codex\0permissions\0${JSON.stringify(granted)}`;
+  // Always populate `step.target` with the full permission breakdown so web approval cards disclose every grant.
+  const step: ChatStep = { action: "other", name: "permissions", target: summary };
+  return { granted, title, key, step };
 }
 
 /** The account's usage windows from `account/rateLimits/updated` (as OhMyGame reads them): each bucket's primary and secondary. */

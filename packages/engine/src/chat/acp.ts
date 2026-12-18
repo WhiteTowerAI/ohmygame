@@ -45,6 +45,7 @@ export function acpDriver(
     title,
     instructions: INSTRUCTIONS,
     plans: true,
+    usesMcp: true,
     ...(options.plugin ? { plugin: options.plugin } : {}),
     ...(options.icon ? { icon: options.icon } : {}),
     ...(spec.install ? { install: spec.install } : {}),

@@ -24,7 +24,7 @@ import { applyCheckpoint, checkpointDiff, clearHistory, diff, forgetProjectHashe
 import { type AgentDriver, type AgentLimit, type DriverSession, type DriverSink, isSlashControlCommand } from "./driver.ts";
 import { LIMIT_MARGIN_MS } from "./later.ts";
 import { appendItem, appendMeta, appendTurn, chatExists, createChat, deleteChat, extractDiagnosticsFromText, forgetProjectChats, handoffOf, listChats, MAX_LOADED_CHATS, readChat, redactDiagnosticText, sanitizeDiagnostics, type AgentStay, type ChatMeta, type TurnPoint } from "./store.ts";
-import { addProjectPermission, clearProjectPermissions, permissionOf, readProjectPermissions } from "./permissions.ts";
+import { addProjectPermission, clearProjectPermissions, mcpToolName, permissionOf, readProjectPermissions } from "./permissions.ts";
 import { TITLE_LENGTH, foldedItems, oneLine, speakers } from "./describe.ts";
 import { stripThinking, ThinkingStripper } from "./thinking.ts";
 import { parseJson } from "../core/stored.ts";
@@ -122,7 +122,7 @@ export interface Outgoing {
   effort?: string;
   /** A speed tier for this turn and later ones (one of the model's `speeds`, or `"standard"`); "default" for the agent's own. */
   speed?: string;
-  context?: string;
+  context?: string | ((usesMcp: boolean) => string);
   canvas?: { name: string; selected: number };
   /** Pending `chat.canvasTold` stamp to commit only once the message is delivered to the agent session. */
   canvasStamp?: CanvasStamp;
@@ -314,9 +314,9 @@ export class Chats {
       this.#clearCommands();
       this.#restartAgents();
     });
-    // The person's own instructions reach agents as they start: each starts over, now or after its turn.
+    // Launch-time settings reach agents as they start: each starts over, now or after its turn.
     context.config.onChange((changed) => {
-      if (changed === "chat.instructions") this.#restartAgents();
+      if (changed === "chat.instructions" || changed === "network.proxy" || changed === "network.bypass") this.#restartAgents();
       if (changed === "chat.claude.identifyAsOhMyGame") this.#restartAgents((agent) => agent === "claude");
     });
     this.#unwatch = () => {
@@ -573,15 +573,18 @@ export class Chats {
     return readProjectPermissions(this.#context.home, project);
   }
 
-  /** Clears all project-scoped fallback "always allow" rules (and each open chat's in-memory set in that project). */
+  /** Clears all project-scoped fallback "always allow" rules, in-memory chat sets, and native session grants for `project`. */
   clearProjectPermissions(project: string): void {
+    let cleared = readProjectPermissions(this.#context.home, project).length > 0;
     clearProjectPermissions(this.#context.home, project);
     for (const chat of this.#chats.values()) {
       if (chat.project === project && chat.allowed.size) {
+        cleared = true;
         chat.allowed.clear();
         appendMeta(chat.project, chat.meta.id, { allowed: [] });
       }
     }
+    if (cleared) this.#restartAgents((_agent, chatProject) => chatProject === project);
   }
 
   rename(chat: Chat, title: string): void {
@@ -611,11 +614,16 @@ export class Chats {
     this.#changed(chat, true);
   }
 
+  /** Resolves per-message hidden context for the agent actually receiving `message`. */
+  #resolveContext(chat: Chat, message: Outgoing): string {
+    return typeof message.context === "function" ? message.context(Boolean(this.#drivers[chat.meta.agent]?.usesMcp)) : (message.context ?? "");
+  }
+
   /** What OhMyGame tells the chat's agent, with the person's own instructions, and what else it gets (Skills, MCP servers). */
   instructions(chat: Chat): { agent: string; instructions?: string; own?: string; skills: string[]; mcp: string[] } {
     const own = this.#ownInstructions();
-    const plugins = this.#pluginInstructions(chat.project);
     const driver = this.#drivers[chat.meta.agent];
+    const plugins = this.#pluginInstructions(chat.project, driver?.usesMcp);
     const base = [driver?.instructions, plugins].filter(Boolean).join("\n\n") || undefined;
     return {
       agent: driver?.title ?? chat.meta.agent,
@@ -637,7 +645,7 @@ export class Chats {
    * (starred in ohmygame.json or open as a panel), listing the rest by bare name so unstarred plugins stay discoverable
    * without bloating every turn.
    */
-  #pluginInstructions(project?: string): string | undefined {
+  #pluginInstructions(project?: string, usesMcp = false): string | undefined {
     const installed = installedPlugins(this.#context.home);
     if (!installed.length) return undefined;
     const byPlugin = new Map<string, string[]>();
@@ -645,7 +653,7 @@ export class Chats {
       if (entry.provides || entry.agents === false || entry.risk === "secret") continue;
       const [group, ...rest] = entry.command;
       if (!group || !rest.length) continue;
-      (byPlugin.get(group) ?? byPlugin.set(group, []).get(group)!).push(rest.join(" "));
+      (byPlugin.get(group) ?? byPlugin.set(group, []).get(group)!).push(usesMcp ? mcpToolName(entry.command) : rest.join(" "));
     }
     const active = project ? activeProjectPlugins(this.#context.home, project) : undefined;
     const detailed: string[] = [];
@@ -668,11 +676,14 @@ export class Chats {
       detailed.push(`${name} (${commands.join(", ")}${about ? ` — ${about}` : ""})`);
     }
     if (!detailed.length && !library.length) return undefined;
-    if (!active) return `Installed plugins: ${detailed.join("; ")}. Run \`omg <plugin>\` for details, \`omg plugin list\` for all plugins, or \`omg panels\` for open plugin panels.`;
+    const tail = usesMcp
+      ? "Call these via the ohmygame MCP tools (`plugin_list` for all plugins, `panels` for open plugin panels)."
+      : "Run `omg <plugin>` for details, `omg plugin list` for all plugins, or `omg panels` for open plugin panels.";
+    if (!active) return `Installed plugins: ${detailed.join("; ")}. ${tail}`;
     const parts: string[] = [];
     if (detailed.length) parts.push(`Project plugins: ${detailed.join("; ")}.`);
     if (library.length) parts.push(`${detailed.length ? "Other installed plugins" : "Installed plugins"}: ${library.join(", ")}.`);
-    parts.push("Run `omg <plugin>` for details, `omg plugin list` for all plugins, or `omg panels` for open plugin panels.");
+    parts.push(tail);
     return parts.join(" ");
   }
 
@@ -990,7 +1001,7 @@ export class Chats {
         const interrupted = !control && Boolean(chat.meta.interrupted);
         if (interrupted) this.#clearInterrupted(chat);
         const interruptedNote = interrupted ? (text ? `\n\n${INTERRUPTED_NOTICE}` : INTERRUPTED_NOTICE) : "";
-        agent.session.send({ text: text + interruptedNote + (message.context ?? "") + handoff, images, ...(files.length ? { files } : {}), ...(folders.length ? { folders } : {}), ...(chat.meta.model ? { model: chat.meta.model } : {}), ...(chat.meta.effort ? { effort: chat.meta.effort } : {}), ...(chat.meta.speed ? { speed: chat.meta.speed } : {}), permission: permissionOf(chat.meta), ...(message.plan ? { plan: true } : {}) });
+        agent.session.send({ text: text + interruptedNote + this.#resolveContext(chat, message) + handoff, images, ...(files.length ? { files } : {}), ...(folders.length ? { folders } : {}), ...(chat.meta.model ? { model: chat.meta.model } : {}), ...(chat.meta.effort ? { effort: chat.meta.effort } : {}), ...(chat.meta.speed ? { speed: chat.meta.speed } : {}), permission: permissionOf(chat.meta), ...(message.plan ? { plan: true } : {}) });
         if (message.canvasStamp) chat.canvasTold = message.canvasStamp;
         // Stopped while the files were noted: the agent had nothing to stop then, so it is stopped now it has the message.
         if (signal.aborted || chat.turn?.stopWanted) this.stop(chat);
@@ -1118,7 +1129,7 @@ export class Chats {
         this.#add(chat, { kind: "user", text: message.text, ...(waiting!.images ? { images: waiting!.images } : {}), ...(waiting!.files ? { files: waiting!.files } : {}), ...(waiting!.folders ? { folders: waiting!.folders } : {}), ...(message.canvas ? { canvas: message.canvas } : {}), ...(message.elements ? { elements: message.elements } : {}), ...(message.document ? { document: message.document } : {}), steered: true });
       };
       // The reply and the turn's later events can arrive in one read: record at the reply, before those events run.
-      const steered = await session.steer({ text: message.text + (message.context ?? ""), images, ...(message.files?.length ? { files: message.files } : {}), ...(message.folders?.length ? { folders: message.folders } : {}) }, record).catch(() => false);
+      const steered = await session.steer({ text: message.text + this.#resolveContext(chat, message), images, ...(message.files?.length ? { files: message.files } : {}), ...(message.folders?.length ? { folders: message.folders } : {}) }, record).catch(() => false);
       if (recorded || (steered && chat.turn === turn)) {
         if (message.canvasStamp) chat.canvasTold = message.canvasStamp;
         record();
@@ -1790,7 +1801,7 @@ export class Chats {
     const tools = new Set<string>();
     for (const entry of this.#context.catalog.document().entries) {
       if (entry.agents === false) continue;
-      tools.add(entry.command.join("_").replace(/-/g, "_"));
+      tools.add(mcpToolName(entry.command));
     }
     return tools;
   }
@@ -1999,6 +2010,7 @@ export class Chats {
       },
     };
     try {
+      const plugins = this.#pluginInstructions(chat.project, driver.usesMcp);
       session = driver.start(
         {
           cwd: runCwd,
@@ -2011,7 +2023,7 @@ export class Chats {
           skills: { folders: chatSkills(this.#context.home, chat.project, chat.meta.panel), staging: stagingFolder(this.#context.home, chat.meta.id) },
           mcp: mcpServers(this.#context.home).forAgents(),
           ...(this.#ownInstructions() ? { instructions: this.#ownInstructions() } : {}),
-          ...(this.#pluginInstructions(chat.project) ? { plugins: this.#pluginInstructions(chat.project) } : {}),
+          ...(plugins ? { plugins } : {}),
         },
         sink,
       );

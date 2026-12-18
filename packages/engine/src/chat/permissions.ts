@@ -64,6 +64,11 @@ export function pathPermissionKey(agent: string, action: string, target: string)
   return `${agent}\0${action}\0${normalized}`;
 }
 
+/** Catalog command words as an `ohmygame` MCP tool name (matching `crates/omg/src/mcp.rs`). */
+export function mcpToolName(command: readonly string[]): string {
+  return command.join("_").replace(/-/g, "_");
+}
+
 /** Scoped key for an MCP tool call: keyed by server + tool name so different arguments (e.g. sprite IDs) share one rule. */
 export function mcpPermissionKey(server: string | undefined, tool: string): string {
   return `mcp\0${(server ?? "").toLowerCase()}\0${tool}`;

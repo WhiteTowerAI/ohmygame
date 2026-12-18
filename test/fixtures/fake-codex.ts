@@ -103,6 +103,9 @@ const modes = new Map<string, { mode: string; model: string }>();
 const efforts = new Map<string, string>();
 /** The per-turn service tier sent on the last `turn/start` for each thread. */
 const turnTiers = new Map<string, string | undefined>();
+/** Thread-level and last-turn permission/sandbox settings sent to Codex. */
+const threadPolicies = new Map<string, { approvalPolicy?: unknown; sandbox?: unknown }>();
+const turnPolicies = new Map<string, { approvalPolicy?: unknown; sandboxPolicy?: unknown }>();
 const MODELS = [
   { id: "gpt-6.2-sol", model: "gpt-6.2-sol", displayName: "GPT-6.2-Sol", description: "Fast, go-to model for coding and everyday work.", hidden: false, isDefault: true, defaultReasoningEffort: "medium", supportedReasoningEfforts: [{ reasoningEffort: "low", description: "Fast" }, { reasoningEffort: "medium", description: "Balanced" }, { reasoningEffort: "high", description: "Deep" }, { reasoningEffort: "xhigh", description: "Deeper" }], serviceTiers: [{ id: "priority", name: "Fast", description: "2x speed, increased usage" }, { id: "ultrafast", name: "Ultra Fast", description: "4x speed, higher usage" }], defaultServiceTier: null },
   { id: "gpt-6.2-astra", model: "gpt-6.2-astra", displayName: "GPT-6.2-Astra", description: "Our most capable model for complex coding and professional work.", hidden: false, isDefault: false, defaultReasoningEffort: "low", supportedReasoningEfforts: [{ reasoningEffort: "low", description: "Fast" }, { reasoningEffort: "medium", description: "Balanced" }, { reasoningEffort: "high", description: "Deep" }, { reasoningEffort: "xhigh", description: "Deeper" }], serviceTiers: [{ id: "priority", name: "Fast", description: "2x speed, increased usage" }], defaultServiceTier: null },
@@ -175,6 +178,88 @@ async function turn(threadId: string, turnId: string, text: string, pictures: st
   }
   if (text.includes("what speed")) {
     say(threadId, turnId, `Speed: ${turnTiers.get(threadId) ?? "its own"}`);
+    return done();
+  }
+  if (text.includes("what policy")) {
+    say(threadId, turnId, `Policy: ${JSON.stringify({ thread: threadPolicies.get(threadId), turn: turnPolicies.get(threadId) })}`);
+    return done();
+  }
+  if (text.includes("what proxy")) {
+    say(threadId, turnId, `Proxy: ${process.env.HTTPS_PROXY ?? "none"}|${process.env.NO_PROXY ?? "none"}`);
+    return done();
+  }
+  if (text.includes("need structured perms")) {
+    const answer = await ask("item/permissions/requestApproval", {
+      threadId,
+      turnId,
+      itemId: `perm_${++items}`,
+      environmentId: null,
+      startedAtMs: Date.now(),
+      cwd,
+      reason: "Read configs and write outputs",
+      permissions: {
+        network: { enabled: true },
+        fileSystem: {
+          read: [path.join(cwd, "../r1"), path.join(cwd, "../r2"), path.join(cwd, "../r3")],
+          write: [path.join(cwd, "../w1")],
+          entries: [{ path: { type: "path", path: path.join(cwd, "../w2") }, access: "write" }],
+        },
+      },
+    });
+    if (interrupted) return done("interrupted");
+    say(threadId, turnId, `Permissions: ${JSON.stringify(answer)}`);
+    return done();
+  }
+  if (text.includes("need unknown perms")) {
+    const answer = await ask("item/permissions/requestApproval", {
+      threadId,
+      turnId,
+      itemId: `perm_${++items}`,
+      environmentId: null,
+      startedAtMs: Date.now(),
+      cwd,
+      reason: "Mystery scope",
+      permissions: {
+        fileSystem: {
+          read: null,
+          write: null,
+          entries: [{ path: { type: "future_variant", raw: "secret" }, access: "write" }],
+        },
+      },
+    });
+    if (interrupted) return done("interrupted");
+    say(threadId, turnId, `Permissions: ${JSON.stringify(answer)}`);
+    return done();
+  }
+  if (text.includes("need perms")) {
+    const answer = await ask("item/permissions/requestApproval", {
+      threadId,
+      turnId,
+      itemId: `perm_${++items}`,
+      environmentId: null,
+      startedAtMs: Date.now(),
+      cwd,
+      reason: "Access Toy CLI config and proxy",
+      permissions: { network: { enabled: true }, fileSystem: { read: [path.join(cwd, "../.toy")], write: null } },
+    });
+    if (interrupted) return done("interrupted");
+    say(threadId, turnId, `Permissions: ${JSON.stringify(answer)}`);
+    return done();
+  }
+  if (text.includes("need network")) {
+    const answer = await ask("item/commandExecution/requestApproval", {
+      kind: "command",
+      threadId,
+      turnId,
+      itemId: `net_${++items}`,
+      reason: "Connect to Toy API",
+      command: null,
+      cwd,
+      networkApprovalContext: { host: "api.toy.example", protocol: "https" },
+      availableDecisions: ["accept", "decline"],
+    });
+    if (interrupted) return done("interrupted");
+    say(threadId, turnId, `Network: ${answer.decision}`);
     return done();
   }
   if (text.includes("busy")) {
@@ -338,9 +423,14 @@ createInterface({ input: process.stdin }).on("line", (line) => {
       const id = randomUUID();
       threads.add(id);
       totals.set(id, { input: 0, cached: 0, output: 0 });
+      threadPolicies.set(id, { approvalPolicy: params.approvalPolicy, sandbox: params.sandbox });
       if (String(params.developerInstructions).startsWith("Generate exactly one image")) drawing.add(id);
       if (process.env.FAKE_CODEX_THREAD) writeFileSync(process.env.FAKE_CODEX_THREAD, JSON.stringify(params));
-      return reply({ thread: { id }, model, reasoningEffort: "high", sandbox: params.sandbox, approvalPolicy: params.approvalPolicy, instructions: params.developerInstructions, ...(params.permissions && !process.env.FAKE_CODEX_OLD ? { activePermissionProfile: { id: params.permissions } } : {}) });
+      const resolvedSandbox =
+        params.sandbox === "danger-full-access"
+          ? { type: "dangerFullAccess" }
+          : { type: "workspaceWrite", writableRoots: [cwd, "/extra/root"], networkAccess: true, excludeTmpdirEnvVar: false, excludeSlashTmp: false };
+      return reply({ thread: { id }, model, reasoningEffort: "high", sandbox: resolvedSandbox, approvalPolicy: params.approvalPolicy, instructions: params.developerInstructions, ...(params.permissions && !process.env.FAKE_CODEX_OLD ? { activePermissionProfile: { id: params.permissions } } : {}) });
     }
     case "account/rateLimits/read": {
       // As codex-cli 0.172.0 answers for a ChatGPT plan: the 5-hour and weekly windows, also by bucket.
@@ -356,7 +446,16 @@ createInterface({ input: process.stdin }).on("line", (line) => {
       threads.add(params.threadId);
       totals.set(params.threadId, { input: 9000, cached: 7000, output: 400 });
       if (process.env.FAKE_CODEX_THREAD) writeFileSync(process.env.FAKE_CODEX_THREAD, JSON.stringify(params));
-      return reply({ thread: { id: params.threadId }, model, reasoningEffort: efforts.get(params.threadId) ?? "high", collaborationMode: modes.has(params.threadId) ? { mode: modes.get(params.threadId)!.mode, settings: { model, reasoning_effort: null, developer_instructions: null } } : null });
+      return reply({
+        thread: { id: params.threadId },
+        model,
+        reasoningEffort: efforts.get(params.threadId) ?? "high",
+        sandbox:
+          params.sandbox === "danger-full-access"
+            ? { type: "dangerFullAccess" }
+            : { type: "workspaceWrite", writableRoots: [cwd, "/extra/root"], networkAccess: true, excludeTmpdirEnvVar: false, excludeSlashTmp: false },
+        collaborationMode: modes.has(params.threadId) ? { mode: modes.get(params.threadId)!.mode, settings: { model, reasoning_effort: null, developer_instructions: null } } : null,
+      });
     case "thread/fork": {
       const id = randomUUID();
       const all = histories();
@@ -374,6 +473,10 @@ createInterface({ input: process.stdin }).on("line", (line) => {
       if (params.effort !== undefined && !["low", "medium", "high", "xhigh"].includes(params.effort)) return out({ id: message.id, error: { code: -32600, message: `unknown variant \`${params.effort}\`` } });
       if (params.effort) efforts.set(params.threadId, params.effort);
       turnTiers.set(params.threadId, typeof params.serviceTierForTurn === "string" ? params.serviceTierForTurn : undefined);
+      turnPolicies.set(params.threadId, {
+        ...(params.approvalPolicy !== undefined ? { approvalPolicy: params.approvalPolicy } : {}),
+        ...(params.sandboxPolicy !== undefined ? { sandboxPolicy: params.sandboxPolicy } : {}),
+      });
       if (params.collaborationMode) modes.set(params.threadId, { mode: params.collaborationMode.mode, model: params.collaborationMode.settings.model });
       const turnId = randomUUID();
       reply({ turn: { id: turnId, status: "inProgress", items: [] } });

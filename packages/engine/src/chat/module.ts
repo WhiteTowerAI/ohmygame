@@ -31,7 +31,7 @@ import { CHATS_FOLDER } from "./store.ts";
 import { pluginFolders } from "./agents.ts";
 import { listSkills, studioSkillFolders } from "../skills/library.ts";
 import { TITLE_LENGTH, foldedItems, oneLine, localTime, describeLater, speakers, describeItem, describeUsage, chatUsage, describeLimit, describeClear } from "./describe.ts";
-import { permissionOf } from "./permissions.ts";
+import { mcpToolName, permissionOf } from "./permissions.ts";
 import { DAY_MS, isSkillLabPanel, SKILL_LAB_PANEL, type ChatOptions, type Outgoing, Chat, Chats } from "./chats.ts";
 
 /** What agents take per picture (Claude's limit), and how many a message may carry. */
@@ -188,10 +188,10 @@ export function elementContext(elements: Static<typeof PickedElement>[]): Pick<O
 }
 
 /** A plugin's commands as an agent is told them, without media providers, secrets, or page-only entries. */
-const commandsOf = (plugin: string, entries: EntryDescriptor[]) =>
+const commandsOf = (plugin: string, entries: EntryDescriptor[], usesMcp = false) =>
   entries
     .filter((entry) => entry.command[0] === plugin && !entry.provides && entry.agents !== false && entry.risk !== "secret")
-    .map((entry) => `\`omg ${entry.command.join(" ")}\` (${entry.summary})`)
+    .map((entry) => (usesMcp ? `\`${mcpToolName(entry.command)}\` (${entry.summary})` : `\`omg ${entry.command.join(" ")}\` (${entry.summary})`))
     .join("; ");
 
 /**
@@ -199,7 +199,7 @@ const commandsOf = (plugin: string, entries: EntryDescriptor[]) =>
  * Skill to use), and, in a plugin page's own chat (`panel`), the page the person talks beside, where to read what it
  * shows, and its plugin's commands. A word that names neither is left as written, and so is one in a quote or in code.
  */
-function mentionContext(text: string, home: string, project: string, entries: EntryDescriptor[], panel?: string): string {
+function mentionContext(text: string, home: string, project: string, entries: EntryDescriptor[], panel?: string, usesMcp = false): string {
   const isLab = isSkillLabPanel(panel);
   const beside = panel && !isLab && panel.includes("/") ? panel.split("/")[0] : undefined;
   const own = text.replace(/```[\s\S]*?(?:```|$)/g, "").replace(/`[^`\n]*`/g, "").replace(/^\s*>.*$/gm, "");
@@ -210,33 +210,39 @@ function mentionContext(text: string, home: string, project: string, entries: En
   const activeSkills = new Set([...allSkills.filter((skill) => skill.on).map((skill) => skill.name), ...labSkillNames]);
   const dormantPluginSkills = new Map(allSkills.filter((skill) => skill.off === "unstarred" && skill.plugin).map((skill) => [skill.name, skill.plugin!]));
   const dormantGlobalSkills = new Set(allSkills.filter((skill) => skill.off === "on-demand" && skill.scope === "global").map((skill) => skill.name));
+  const showSkill = (name: string, target: { plugin: string } | { scope: "global" }) =>
+    usesMcp
+      ? `\`skill_show\` (${JSON.stringify({ name, ...target })})`
+      : "plugin" in target
+        ? `\`omg skill show ${name} --plugin ${target.plugin}\``
+        : `\`omg skill show ${name} --scope global\``;
   const lines = [...named].flatMap((name) => {
     // The page's plugin is told below.
-    const commands = plugins.has(name) && name !== beside ? commandsOf(name, entries) : "";
+    const commands = plugins.has(name) && name !== beside ? commandsOf(name, entries, usesMcp) : "";
     const dormantBundled = plugins.has(name) && name !== beside ? allSkills.filter((skill) => skill.plugin === name && skill.off === "unstarred") : [];
     const activeBundled = !commands && plugins.has(name) && name !== beside ? allSkills.filter((skill) => skill.plugin === name && skill.on) : [];
     const skillNote = dormantBundled.length
-      ? ` (bundled Skill${dormantBundled.length > 1 ? "s" : ""}: ${dormantBundled.map((skill) => `\`omg skill show ${skill.name} --plugin ${name}\``).join(", ")})`
+      ? ` (bundled Skill${dormantBundled.length > 1 ? "s" : ""}: ${dormantBundled.map((skill) => showSkill(skill.name, { plugin: name })).join(", ")})`
       : activeBundled.length
         ? ` (use Skill${activeBundled.length > 1 ? "s" : ""}: ${activeBundled.map((skill) => skill.name).join(", ")})`
         : "";
     const dormantPlugin = dormantPluginSkills.get(name);
     const dormantGlobal = dormantGlobalSkills.has(name);
     return [
-      ...(commands || dormantBundled.length || activeBundled.length ? [`- @${name} is the plugin ${name}${commands ? `; its commands: ${commands}` : ""}${skillNote}`] : []),
+      ...(commands || dormantBundled.length || activeBundled.length ? [`- @${name} is the plugin ${name}${commands ? `; its ${usesMcp ? "MCP tools" : "commands"}: ${commands}` : ""}${skillNote}`] : []),
       ...(activeSkills.has(name)
         ? [`- @${name} is the Skill ${name}: use it`]
         : dormantGlobal
-          ? [`- @${name} is the Skill ${name} (read it with \`omg skill show ${name} --scope global\`): use it`]
+          ? [`- @${name} is the Skill ${name} (read it with ${showSkill(name, { scope: "global" })}): use it`]
           : dormantPlugin
-            ? [`- @${name} is the Skill ${name} (from plugin ${dormantPlugin}; read it with \`omg skill show ${name} --plugin ${dormantPlugin}\`): use it`]
+            ? [`- @${name} is the Skill ${name} (from plugin ${dormantPlugin}; read it with ${showSkill(name, { plugin: dormantPlugin })}): use it`]
             : []),
     ];
   });
-  const listed = beside ? commandsOf(beside, entries) : "";
+  const listed = beside ? commandsOf(beside, entries, usesMcp) : "";
   return (
     (lines.length ? `\n\n(The person names these with @:\n${lines.join("\n")})` : "") +
-    (beside ? `\n\n(This chat is beside the plugin ${beside}'s page ${panel}, which the person sees; \`omg panels\` says what it shows now.${listed ? ` Its commands: ${listed}.` : ""})` : "")
+    (beside ? `\n\n(This chat is beside the plugin ${beside}'s page ${panel}, which the person sees; ${usesMcp ? "the `panels` MCP tool" : "`omg panels`"} says what it shows now.${listed ? ` Its ${usesMcp ? "MCP tools" : "commands"}: ${listed}.` : ""})` : "")
   );
 }
 
@@ -800,9 +806,12 @@ export function chatModule(options: ChatOptions): EngineModule {
               const sent = input.document ? await documentContext(root, input.document) : undefined;
               const canvas = !control && input.board ? await canvasContext(chat, input.board, input.nodes ?? [], Boolean(switching)) : undefined;
               const picked = input.elements?.length ? elementContext(input.elements) : undefined;
-              const mentioned = control ? "" : mentionContext(input.text, call.home, root, catalog.document().entries, chat.meta.panel);
               const design = control ? "" : await designContext(chat);
-              const context = design + mentioned + (sent?.context ?? "") + (canvas?.context ?? "") + (picked?.context ?? "") + (input.skill ? SAVE_SKILL + (input.style ? SAVE_STYLE : "") : "");
+              const trailing = (sent?.context ?? "") + (canvas?.context ?? "") + (picked?.context ?? "") + (input.skill ? SAVE_SKILL + (input.style ? SAVE_STYLE : "") : "");
+              // Format `@` mentions and panel hints when dispatching to the receiving agent (after any queued agent switches).
+              const context = control
+                ? design + trailing
+                : (usesMcp: boolean) => design + mentionContext(input.text, call.home, root, catalog.document().entries, chat.meta.panel, usesMcp) + trailing;
               const outgoing: Outgoing = { text: input.text, ...(switching ? { agent: switching } : {}), images, ...(files.length ? { files } : {}), ...(folders.length ? { folders } : {}), ...(input.model ? { model: input.model } : {}), ...(input.effort ? { effort: input.effort } : {}), ...(input.speed ? { speed: input.speed } : {}), ...(context ? { context } : {}), ...(canvas ? { canvas: canvas.canvas, ...(canvas.canvasStamp ? { canvasStamp: canvas.canvasStamp } : {}) } : {}), ...(picked ? { elements: picked.elements } : {}), ...(input.skill ? { skill: true } : {}), ...(input.style ? { style: true } : {}), ...(sent ? { document: sent.title } : {}), ...(input.plan ? { plan: true } : {}) };
               return outgoing;
             };
