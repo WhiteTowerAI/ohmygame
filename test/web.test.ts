@@ -11,6 +11,7 @@ import { blocks } from "../apps/web/src/markdown-blocks.ts";
 import { displayModelName, mediaModelName, modelIconProvider, providerLabel } from "../apps/web/src/providers/vendor.ts";
 import { mcpStep, shellStep } from "../packages/engine/src/chat/driver.ts";
 import { foldGenerationWaits } from "../apps/web/src/pages/generation-steps.ts";
+import { initialChatScrollState, interruptChatJump, onChatResize, onChatScroll, showLatestThreshold } from "../apps/web/src/pages/chat-scroll.ts";
 import { titleIcon as icon } from "../apps/web/src/pages/step-icons.ts";
 import { Bolt, FileText, Pencil, Search, Terminal, WandSparkles } from "../apps/web/src/icons.ts";
 import type { ChatItem } from "../packages/protocol/src/index.ts";
@@ -803,4 +804,72 @@ test("canvas drag planning reparents nodes, expands overflowing groups bottom-up
   expect(clamped.big).toEqual({ op: "update", id: "big", position: { x: 152, y: 0 }, width: MAX_GROUP_SIZE, height: 400 });
   expect(clamped.leftEdge).toEqual({ op: "update", id: "leftEdge", position: { x: -12, y: 100 } });
   expect(clamped.rightEdge).toEqual({ op: "update", id: "rightEdge", position: { x: 3908, y: 100 } });
+});
+
+test("chat scroll decouples auto-follow from Back to latest with hysteresis, jump protection, and resize sync", () => {
+  // Adaptive show threshold: 30% of readable area above the composer, clamped to [160, 240].
+  expect(showLatestThreshold(420, 140)).toBe(160);
+  expect(showLatestThreshold(740, 140)).toBe(180);
+  expect(showLatestThreshold(1400, 140)).toBe(240);
+
+  const at = (scrollTop: number, scrollHeight = 2000, clientHeight = 740, inputHeight = 140) => ({
+    scrollTop,
+    scrollHeight,
+    clientHeight,
+    inputHeight,
+  });
+  // Max scrollTop is 2000 - 740 = 1260; show threshold for (740, 140) is 180.
+  let state = initialChatScrollState(1260);
+
+  // Tiny upward brush (6 px) stays within bottom jitter tolerance.
+  state = onChatScroll(state, at(1254));
+  expect(state).toMatchObject({ following: true, jumping: false, behind: false });
+
+  // Deliberate upward scroll past 8 px disengages auto-follow without flashing the button.
+  state = onChatScroll(state, at(1250)); // gap = 10
+  expect(state).toMatchObject({ following: false, jumping: false, behind: false });
+
+  // Sub-pixel upward ticks accumulate past 0.5 px and disengage auto-follow once gap > 8 px.
+  let fractional = initialChatScrollState(1251.4);
+  fractional = onChatScroll(fractional, at(1251.0)); // -0.4 px: keeps high-water mark
+  expect(fractional.following).toBe(true);
+  fractional = onChatScroll(fractional, at(1250.6)); // -0.8 px cumulative, gap = 9.4 -> unpins
+  expect(fractional).toMatchObject({ following: false, behind: false });
+
+  // Modest upward scroll (120 px) still keeps "Back to latest" hidden; crossing 180 px shows it.
+  state = onChatScroll(state, at(1140));
+  expect(state).toMatchObject({ following: false, behind: false });
+  state = onChatScroll(state, at(1060)); // gap = 200 >= 180
+  expect(state).toMatchObject({ following: false, behind: true });
+
+  // Hysteresis: scrolling down into the middle band (gap = 100) keeps the button visible without flickering.
+  state = onChatScroll(state, at(1160));
+  expect(state).toMatchObject({ following: false, behind: true });
+
+  // Entering the hide zone (gap = 50 <= 64) hides the button; reaching gap <= 28 re-engages auto-follow.
+  state = onChatScroll(state, at(1210));
+  expect(state).toMatchObject({ following: false, behind: false });
+  state = onChatScroll(state, at(1236)); // gap = 24 <= 28
+  expect(state).toMatchObject({ following: true, behind: false });
+
+  // Non-upward scroll while pinned (e.g. an image grew scrollHeight before ResizeObserver re-pinned) never unpins.
+  state = onChatScroll(state, at(1236, 2150));
+  expect(state).toMatchObject({ following: true, behind: false });
+
+  // In-flight smooth jump ignores downward frames until reaching the bottom, and yields immediately on interruption.
+  let jumping = { following: true, jumping: true, behind: false, prevScrollTop: 400 };
+  jumping = onChatScroll(jumping, at(700)); // gap = 560, still descending
+  expect(jumping).toMatchObject({ following: true, jumping: true, behind: false });
+  expect(interruptChatJump(jumping, at(700))).toMatchObject({ following: false, jumping: false, behind: true });
+  expect(onChatScroll(jumping, at(680))).toMatchObject({ following: false, jumping: false, behind: true });
+  jumping = onChatScroll(jumping, at(1240)); // gap = 20 <= 28 -> landed
+  expect(jumping).toMatchObject({ following: true, jumping: false, behind: false });
+
+  // Resize sync: streaming growth reveals the button when unpinned; collapsing content hides it and re-pins; hidden tabs do nothing.
+  let unpinned = { following: false, jumping: false, behind: false, prevScrollTop: 1200 };
+  unpinned = onChatResize(unpinned, at(1200, 2200)); // gap grew from 60 to 260 >= 180
+  expect(unpinned).toMatchObject({ following: false, behind: true });
+  expect(onChatResize(unpinned, { scrollTop: 0, scrollHeight: 0, clientHeight: 0, inputHeight: 0 })).toEqual(unpinned);
+  unpinned = onChatResize(unpinned, at(0, 600)); // collapsed to fit viewport (gap = 0)
+  expect(unpinned).toMatchObject({ following: true, behind: false });
 });
