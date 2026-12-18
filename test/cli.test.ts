@@ -2640,6 +2640,9 @@ describe("omg mcp", () => {
     expect(added.isError).toBeUndefined();
     expect(notifications).toContain("notifications/tools/list_changed");
     expect((await request("tools/list")).result.tools.map((tool: { name: string }) => tool.name)).toEqual(expect.arrayContaining(["pixel_sprites_search", "pixel_sprites_add"]));
+    // Numeric JSON Schema enum flags (scale: [1, 4, 8]) render their choices in --help and reject out-of-range values.
+    expect(omg("pixel-sprites", "add", "--help")).toMatchObject({ code: 0, stdout: expect.stringContaining("--scale <1|4|8>") });
+    expect(omg("pixel-sprites", "add", "1", "--scale", "2")).toMatchObject({ code: 2, stderr: expect.stringContaining("1, 4, 8") });
     notifications.length = 0;
     expect((await callTool("plugin_remove", { name: "pixel-sprites" })).isError).toBeUndefined();
     expect(notifications).toContain("notifications/tools/list_changed");
