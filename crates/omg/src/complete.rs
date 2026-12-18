@@ -1,7 +1,7 @@
 //! Shell completion. Scripts call `omg __complete <words>`, which answers from
 //! the cached catalog, so plugin commands complete like built-in ones.
 
-use crate::args::{flag_name, Kind};
+use crate::args::{flag_name, scalar_text, Kind};
 use crate::protocol::Catalog;
 
 const BUILTINS: [&str; 10] = ["call", "schema", "job", "serve", "mcp", "setup", "claude", "codex", "completion", "help"];
@@ -22,7 +22,7 @@ pub fn candidates(catalog: Option<&Catalog>, words: &[String]) -> Vec<String> {
         if let Some(previous) = before.last().and_then(|word| word.strip_prefix("--")) {
             if let Some((_, schema)) = properties.iter().find(|(name, _)| flag_name(name) == previous) {
                 if let Kind::Enum(values) = Kind::of(schema) {
-                    return values.into_iter().filter(|value| value.starts_with(current)).collect();
+                    return values.iter().filter_map(scalar_text).filter(|value| value.starts_with(current)).collect();
                 }
             }
         }
@@ -72,6 +72,7 @@ mod tests {
                 { "name": "test_echo", "command": ["test", "echo"], "summary": "", "risk": "read", "scope": "global",
                   "input": { "type": "object", "properties": {
                     "tone": { "anyOf": [{ "const": "calm" }, { "const": "happy" }] },
+                    "scale": { "enum": [1, 4, 8] },
                     "times": { "type": "integer" } } } },
                 { "name": "test_slow", "command": ["test", "slow"], "summary": "", "risk": "paid", "scope": "global", "input": { "type": "object" } },
                 { "name": "status", "command": ["status"], "summary": "", "risk": "read", "scope": "global", "input": { "type": "object" } }
@@ -91,5 +92,7 @@ mod tests {
         assert_eq!(candidates(Some(&catalog), &words("test ")), vec!["echo", "slow"]);
         assert!(candidates(Some(&catalog), &words("test echo --t")).contains(&"--tone".to_owned()));
         assert_eq!(candidates(Some(&catalog), &words("test echo --tone h")), vec!["happy"]);
+        assert_eq!(candidates(Some(&catalog), &words("test echo --scale ")), vec!["1", "4", "8"]);
+        assert_eq!(candidates(Some(&catalog), &words("test echo --scale 4")), vec!["4"]);
     }
 }
