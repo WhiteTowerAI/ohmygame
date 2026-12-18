@@ -16,6 +16,92 @@ export function flagName(property: string): string {
   return property.replace(/[A-Z]/g, (letter, index: number) => (index ? "-" : "") + letter.toLowerCase()).replaceAll("_", "-");
 }
 
+/**
+ * Returns why `pattern` is not a valid RE2-compatible JSON Schema regex, or `undefined` when it is safe for both
+ * JavaScript and RE2-backed MCP clients (such as Go's `regexp`).
+ */
+export function re2PatternProblem(pattern: string): string | undefined {
+  try {
+    new RegExp(pattern);
+  } catch (cause) {
+    return cause instanceof Error ? cause.message : String(cause);
+  }
+  let inClass = false;
+  for (let i = 0; i < pattern.length; i++) {
+    const ch = pattern[i]!;
+    if (ch === "\\") {
+      const next = pattern[i + 1];
+      if (!inClass && next !== undefined) {
+        if (next >= "1" && next <= "9") return `backreference "\\${next}" is not supported by RE2`;
+        if (next === "k") return 'named backreference "\\k" is not supported by RE2';
+      }
+      i++;
+      continue;
+    }
+    if (inClass) {
+      if (ch === "]") inClass = false;
+      continue;
+    }
+    if (ch === "[") {
+      inClass = true;
+      if (pattern[i + 1] === "^") i++;
+      if (pattern[i + 1] === "]") i++;
+      continue;
+    }
+    if (ch === "(" && pattern[i + 1] === "?") {
+      const next = pattern[i + 2];
+      if (next === "=" || next === "!") return `lookahead "(?${next}" is not supported by RE2`;
+      if (next === "<") {
+        const after = pattern[i + 3];
+        if (after === "=" || after === "!") return `lookbehind "(?<${after}" is not supported by RE2`;
+        return 'named capture "(?<...>" is not supported by RE2';
+      }
+      if (next === ">") return 'atomic group "(?>" is not supported by RE2';
+    }
+  }
+  return undefined;
+}
+
+const SCHEMA_MAPS = ["properties", "patternProperties", "$defs", "definitions"] as const;
+const SCHEMA_SINGLES = ["items", "additionalProperties", "not", "if", "then", "else", "contains", "propertyNames"] as const;
+const SCHEMA_LISTS = ["allOf", "anyOf", "oneOf", "prefixItems"] as const;
+
+/** Walks a JSON Schema object and returns the first RE2-incompatible `pattern` (or `patternProperties` key) problem. */
+export function schemaPatternProblem(schema: unknown, at = "/"): string | undefined {
+  if (!schema || typeof schema !== "object" || Array.isArray(schema)) return undefined;
+  const node = schema as Record<string, unknown>;
+  if (typeof node.pattern === "string") {
+    const issue = re2PatternProblem(node.pattern);
+    if (issue) return `${at} pattern ${JSON.stringify(node.pattern)}: ${issue}`;
+  }
+  const child = (segment: string) => (at === "/" ? `/${segment}` : `${at}/${segment}`);
+  for (const key of SCHEMA_MAPS) {
+    const map = node[key];
+    if (!map || typeof map !== "object" || Array.isArray(map)) continue;
+    for (const [name, sub] of Object.entries(map as Record<string, unknown>)) {
+      if (key === "patternProperties") {
+        const issue = re2PatternProblem(name);
+        if (issue) return `${child(key)} key ${JSON.stringify(name)}: ${issue}`;
+      }
+      const found = schemaPatternProblem(sub, child(`${key}/${name}`));
+      if (found) return found;
+    }
+  }
+  for (const key of SCHEMA_SINGLES) {
+    const found = schemaPatternProblem(node[key], child(key));
+    if (found) return found;
+  }
+  for (const key of SCHEMA_LISTS) {
+    const list = node[key];
+    if (!Array.isArray(list)) continue;
+    for (let index = 0; index < list.length; index++) {
+      const found = schemaPatternProblem(list[index], child(`${key}/${index}`));
+      if (found) return found;
+    }
+  }
+  return undefined;
+}
+
 type Issue = { instancePath: string; message: string };
 const at = (from: unknown, pointer: string) => pointer.split("/").slice(1).reduce<unknown>((value, key) => (value as Record<string, unknown> | undefined)?.[key.replaceAll("~1", "/").replaceAll("~0", "~")], from);
 /** `input`'s problems; a failed `if` (one model's own limits) says what in its `then` failed, not only that it did. */
@@ -65,6 +151,8 @@ export class EntryCatalog {
       }
       for (const property of positional ?? [])
         if (!(property in properties)) throw new Error(`Entry ${name} lists unknown positional ${property}`);
+      const patternIssue = schemaPatternProblem(input);
+      if (patternIssue) throw new Error(`Entry ${name} schema ${patternIssue}`);
       if (entry.descriptor.risk === "public" && !entry.preview) throw new Error(`Public entry ${name} needs a preview`);
       this.#entries.set(name, entry);
       this.#commands.set(path, name);

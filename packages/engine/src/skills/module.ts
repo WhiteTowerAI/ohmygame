@@ -16,10 +16,11 @@ import { DEFAULT_GITIGNORE } from "../project/templates.ts";
 import { EngineError } from "../core/errors.ts";
 import { pictureType } from "../image/picture.ts";
 import { GitHubAccount } from "../github/account.ts";
+import { isValidRepositoryName } from "../github/commit.ts";
 import { choose, copySkillClean, devLinkSkill, folderStats, install, installedIds, isSkillModified, move, type Place, placeFolder, recordOf, recordsAt, relocateDevSkills, remove, setGlobalEnabled, setGlobalMode, stageMarketSkill, stageSource } from "./install.ts";
 import { activeProjectPlugins, globalSkills, listSkills, PROJECT_SKILLS, readSkill as readSkillFile, type Skill, SKILL_NAME, SKILL_NAME_MAX } from "./library.ts";
 import { cachedMarket, type MarketIndex, marketUrl, readMarket } from "./market.ts";
-import { type Collection, COVER_MAX_BYTES, prepare, publish, type PublishCover, type PublishOptions, REPOSITORY_NAME, slug } from "./publish.ts";
+import { type Collection, COVER_MAX_BYTES, prepare, publish, type PublishCover, type PublishOptions, slug } from "./publish.ts";
 import { checkSkillFolder, discoverSkillDirs, scaffoldSkillFiles, skillAuthoringSkill } from "./scaffold.ts";
 
 /** The largest text file `skill_show` returns inline. */
@@ -290,7 +291,7 @@ export function skillsModule(): EngineModule {
       };
       const others = [...new Set([...discovered.keys(), ...readdirSafe(folder)])];
       if (skills.length === 1) return { skills, collection: undefined, options, others, ...(studioSkills ? { studioRoot } : {}) };
-      if (!input.repository || !REPOSITORY_NAME.test(input.repository)) throw new EngineError("invalid_input", "Name the repository the collection goes in (--repository; letters, digits, '.', '-' and '_')");
+      if (!input.repository || !isValidRepositoryName(input.repository)) throw new EngineError("invalid_input", "Name the repository the collection goes in (--repository; letters, digits, '.', '-' and '_')");
       return {
         skills,
         collection: { repository: input.repository, title: input.title ?? "", description: input.description ?? "" },
