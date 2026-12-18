@@ -4,7 +4,7 @@
 // the repository as it is, or the folder an address names. A Skill goes to the engine's `skills/` (every project) or
 // a project's `.agents/skills/`, as the folder its name says. `skills.json` keeps where each came from.
 import { createHash, randomBytes } from "node:crypto";
-import { cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { cp } from "node:fs/promises";
 import path from "node:path";
 import { EngineError } from "../core/errors.ts";
@@ -268,6 +268,10 @@ export interface Record_ {
   version?: string;
   sha256?: string;
   at: string;
+  /** Linked live from a local folder (`omg skill dev`) rather than copied. */
+  dev?: true;
+  /** Global activation mode: "always" (default) or "on-demand" (enabled per project in ohmygame.json or via @mention). */
+  mode?: "always" | "on-demand";
 }
 
 interface Records {
@@ -310,6 +314,116 @@ export function setGlobalEnabled(home: string, name: string, enabled: boolean): 
   if (set.size) records.disabled = [...set].sort();
   else delete records.disabled;
   writeStored(recordsFile(home), records);
+}
+
+/** Sets a global Skill's activation mode ("always" or "on-demand") in `<home>/skills.json`. */
+export function setGlobalMode(home: string, name: string, mode: "always" | "on-demand"): void {
+  const stored = loadRecords(home);
+  refuseUnreadable(stored, recordsFile(home));
+  const records = stored.value;
+  const existing = records.places.global?.[name];
+  const next: Record_ = existing
+    ? { ...existing }
+    : { source: path.join(globalSkills(home), name), at: new Date().toISOString() };
+  if (mode === "on-demand") next.mode = "on-demand";
+  else delete next.mode;
+  (records.places.global ??= {})[name] = next;
+  writeStored(recordsFile(home), records);
+}
+
+/** Links a local Skill folder directly into `<home>/skills/<name>` (`omg skill dev`) without copying it. */
+export function devLinkSkill(home: string, sourceFolder: string, name: string, replace: boolean, mode?: "always" | "on-demand"): string {
+  if (!SKILL_NAME.test(name) || name.length > SKILL_NAME_MAX || name === "ohmygame") {
+    throw new EngineError("invalid_input", `"${name}" can't be a Skill's name.`);
+  }
+  const realSource = realpathSync(sourceFolder);
+  checkFolder(realSource, name);
+  const root = globalSkills(home);
+  const target = path.join(root, name);
+  const stored = loadRecords(home);
+  refuseUnreadable(stored, recordsFile(home));
+  const existingRecord = stored.value.places.global?.[name];
+  const sameLink = Boolean(existingRecord?.dev && existingRecord.source === realSource && lstatSync(target, { throwIfNoEntry: false })?.isSymbolicLink());
+  if (!sameLink && lstatSync(target, { throwIfNoEntry: false }) && !replace) {
+    throw new EngineError("conflict", `${name} is already installed for every project`, { next: "add --replace to replace" });
+  }
+  mkdirSync(root, { recursive: true });
+  const existingStat = lstatSync(target, { throwIfNoEntry: false });
+  if (existingStat?.isSymbolicLink()) unlinkSync(target);
+  else if (existingStat) rmSync(target, { recursive: true, force: true });
+  symlinkSync(realSource, target, process.platform === "win32" ? "junction" : "dir");
+  const records = stored.value;
+  const effectiveMode = mode ?? existingRecord?.mode;
+  (records.places.global ??= {})[name] = {
+    source: realSource,
+    dev: true,
+    ...(effectiveMode === "on-demand" ? { mode: "on-demand" } : {}),
+    at: new Date().toISOString(),
+  };
+  pruneDisabled(records, name);
+  writeStored(recordsFile(home), records);
+  return target;
+}
+
+/** Relocates dev-linked Skill symlinks and records when their parent project folder moves from `from` to `to`. */
+export function relocateDevSkills(home: string, from: string, to: string): string[] {
+  const stored = loadRecords(home);
+  if (stored.unreadable) return [];
+  const globals = stored.value.places.global;
+  if (!globals) return [];
+  const moved: string[] = [];
+  for (const [name, record] of Object.entries(globals)) {
+    if (!record.dev || !isWithinPath(from, record.source)) continue;
+    const rel = path.relative(from, record.source);
+    const nextSource = rel ? path.join(to, rel) : to;
+    record.source = nextSource;
+    const link = path.join(globalSkills(home), name);
+    if (lstatSync(link, { throwIfNoEntry: false })?.isSymbolicLink()) {
+      unlinkSync(link);
+      symlinkSync(nextSource, link, process.platform === "win32" ? "junction" : "dir");
+    }
+    moved.push(name);
+  }
+  if (moved.length) writeStored(recordsFile(home), stored.value);
+  return moved;
+}
+
+/** Copies a Skill folder cleanly into `targetFolder` (stripping symlinks & dotfiles), rewriting frontmatter `name` if renamed. */
+export async function copySkillClean(sourceFolder: string, targetFolder: string, targetName: string): Promise<void> {
+  const realSource = realpathSync(sourceFolder);
+  if (!existsSync(path.join(realSource, "SKILL.md"))) {
+    throw new EngineError("not_found", `${sourceFolder} has no SKILL.md.`);
+  }
+  mkdirSync(path.dirname(targetFolder), { recursive: true });
+  const temp = path.join(path.dirname(targetFolder), `.ohmygame-fork-${randomBytes(4).toString("hex")}`);
+  try {
+    await cp(realSource, temp, {
+      recursive: true,
+      filter: (src) => {
+        if (src === realSource) return true;
+        const base = path.basename(src);
+        if (base.startsWith(".") || base === "node_modules") return false;
+        return lstatSync(src, { throwIfNoEntry: false })?.isSymbolicLink() === false;
+      },
+    });
+    const skillMd = path.join(temp, "SKILL.md");
+    const raw = readFileSync(skillMd, "utf8").replace(/^\uFEFF/, "");
+    const front = /^---(\r?\n)([\s\S]*?\r?\n)?---(?=$|\r?\n)/.exec(raw);
+    if (front) {
+      const bodyFront = front[2] ?? "";
+      const nextFront = /^name:[ \t]*.*$/m.test(bodyFront)
+        ? bodyFront.replace(/^name:[ \t]*.*$/m, `name: ${targetName}`)
+        : `name: ${targetName}${front[1]}${bodyFront}`;
+      writeFileSync(skillMd, `---${front[1]}${nextFront}---${raw.slice(front[0].length)}`, "utf8");
+    } else {
+      writeFileSync(skillMd, `---\nname: ${targetName}\n---\n\n${raw}`, "utf8");
+    }
+    rmSync(targetFolder, { recursive: true, force: true });
+    replaceWith(temp, targetFolder);
+  } catch (cause) {
+    rmSync(temp, { recursive: true, force: true });
+    throw cause;
+  }
 }
 
 /** Where an installed Skill came from, if OhMyGame installed it. */
@@ -377,11 +491,15 @@ export async function install(home: string, place: Place, staged: Staged, skills
   return skills.map((skill) => path.join(folder, skill.name));
 }
 
-/** Removes an installed Skill and its record. */
+/** Removes an installed Skill (or unlinks a dev-linked Skill without deleting its source) and its record. */
 export function remove(home: string, place: Place, name: string): string {
   const folder = path.join(placeFolder(home, place), name);
-  if (!SKILL_NAME.test(name) || !existsSync(path.join(folder, "SKILL.md"))) throw new EngineError("not_found", `No Skill ${name} ${place.scope === "global" ? "for every project" : "in this project"}`, { next: "omg skill list" });
-  rmSync(folder, { recursive: true, force: true });
+  const info = lstatSync(folder, { throwIfNoEntry: false });
+  if (!SKILL_NAME.test(name) || (!info?.isSymbolicLink() && !existsSync(path.join(folder, "SKILL.md")))) {
+    throw new EngineError("not_found", `No Skill ${name} ${place.scope === "global" ? "for every project" : "in this project"}`, { next: "omg skill list" });
+  }
+  if (info?.isSymbolicLink()) unlinkSync(folder);
+  else rmSync(folder, { recursive: true, force: true });
   const stored = loadRecords(home);
   if (!stored.unreadable) {
     let changed = false;

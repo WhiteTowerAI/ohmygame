@@ -5,7 +5,7 @@
 import { useRef, useState } from "react";
 import { ConfirmRequired, type EngineClient } from "@omg/client";
 import { inShell, shellInvoke } from "../appearance.ts";
-import { engine, type Project, projectClient, projectDisplayName, upload } from "../engine.ts";
+import { engine, isGameProject, type Project, projectClient, projectDisplayName, upload } from "../engine.ts";
 import { t, wordsIn } from "../i18n.ts";
 import { Check, ChevronDown, ChevronLeft, ChevronRight, FolderOpen, Search, Skill as SkillMark, Spinner } from "../icons.ts";
 import { Alert, Button, Checkbox, Dialog, DropdownMenu, Empty, Field, Input, type MenuEntry, Select, Skeleton } from "../ui/index.ts";
@@ -484,7 +484,7 @@ export function AddSkill({ from, projects, onClose, onInstalled }: { from: "gith
   const [busy, setBusy] = useState(false);
   const [failed, setFailed] = useState<string>();
   const desktop = inShell();
-  const choices = projects.filter((project) => !project.plugin);
+  const choices = projects.filter((project) => isGameProject(project));
   const target: Target = place === "global" ? { scope: "global" } : { scope: "project", root: place };
   const typed = source.trim();
   const canContinue = Boolean(typed || (from === "computer" && zipFile));

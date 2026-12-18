@@ -165,6 +165,46 @@ export async function chosenPlugin(root: string, settings?: Record<string, unkno
   return isInsidePath(root, full) && existsSync(full) ? full : undefined;
 }
 
+/**
+ * A Skill Studio project's Skills folder (`"skill": "skills"` in ohmygame.json, as `omg new --kind skill` writes it):
+ * its folder inside the project, as a full path, when it is there.
+ */
+export async function chosenSkill(root: string, settings?: Record<string, unknown>): Promise<string | undefined> {
+  const folder = settings ? settings.skill : await projectSetting(root, "skill");
+  if (typeof folder !== "string" || !folder.trim()) return undefined;
+  const full = path.resolve(root, folder);
+  return isInsidePath(root, full) && existsSync(full) ? full : undefined;
+}
+
+/** Synchronous variant of `chosenSkill`, for hot-path skill listing and session staging. */
+export function chosenSkillSync(root: string, settings?: Record<string, unknown>): string | undefined {
+  const folder = settings ? settings.skill : readProjectSettingsSync(root).skill;
+  if (typeof folder !== "string" || !folder.trim()) return undefined;
+  const full = path.resolve(root, folder);
+  return isInsidePath(root, full) && existsSync(full) ? full : undefined;
+}
+
+/** True when `ohmygame.json` marks an isolated Skill Studio sandbox folder (`"sandbox": true`), which is excluded from the project list. */
+export function isSandboxProject(settings: Record<string, unknown>): boolean {
+  return settings.sandbox === true;
+}
+
+/** Atomically claims a unique directory inside `container` (`<base>`, `<base>-2`, …) for a new Plugin or Skill Studio. */
+export async function claimStudioFolder(container: string, baseName: string): Promise<string> {
+  await mkdir(container, { recursive: true });
+  const stem = baseName.replace(/-\d+$/, "");
+  for (let number = 1; ; number++) {
+    const candidate = path.join(container, number === 1 ? baseName : `${stem}-${number}`);
+    try {
+      await mkdir(candidate);
+      return await realpath(candidate);
+    } catch (cause) {
+      if ((cause as NodeJS.ErrnoException).code === "EEXIST") continue;
+      throw cause;
+    }
+  }
+}
+
 async function chosenPicture(root: string, key: "cover" | "icon", settings?: Record<string, unknown>): Promise<string | undefined> {
   const picture = settings ? settings[key] : await projectSetting(root, key);
   if (typeof picture !== "string" || !COVER_IMAGE.test(picture)) return undefined;

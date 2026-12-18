@@ -18,9 +18,18 @@ import { BROWSER_HELP, findBrowser } from "./browser.ts";
 import { hasSdk, LocalGameService, localGameId, previewManifest } from "./game-service.ts";
 import { DEFAULT_EXAMPLES_URL, exampleCatalog, exampleFolder } from "../project/examples.ts";
 import { projectRoot } from "../project/module.ts";
+import { chosenSkill } from "../project/paths.ts";
 import { ensurePlayable } from "../project/web.ts";
 import { listPlaytests, MAX_PLAYERS, parseSteps, play, PLAYERS_HELP, type PlayReport, STEP_HELP } from "./play.ts";
 import { BRIDGE, BRIDGE_PATH, BRIDGE_TAG } from "./bridge.ts";
+
+/** Resolves the folder served for `preview` and `playtest`: plugin build, else a Skill Studio's `sandbox/` when playable, else the project root. */
+async function servedFolderOf(root: string, build: { folder: string } | undefined): Promise<string | undefined> {
+  if (build) return build.folder;
+  if (!(await chosenSkill(root))) return undefined;
+  const sandbox = path.join(root, "sandbox");
+  return existsSync(path.join(sandbox, "index.html")) ? sandbox : undefined;
+}
 
 export interface Preview {
   url: string;
@@ -349,9 +358,10 @@ export function previewModule(): EngineModule {
             return { text: stopped ? `Stopped the preview of ${root}.` : "No preview was running for this project.", data: { stopped, root } };
           }
           const build = await ensurePlayable(home, catalog, root, context);
-          const preview = await previews.open(root, build?.folder, { bridge: !build?.plugin });
+          const servedFolder = await servedFolderOf(root, build);
+          const preview = await previews.open(root, servedFolder, { bridge: !build?.plugin });
           // No page to open yet (an assets project, a game not made yet): a page says so instead of showing Not found.
-          const page = existsSync(path.join(build?.folder ?? root, "index.html"));
+          const page = existsSync(path.join(servedFolder ?? root, "index.html"));
           if (page) return { text: preview.url, data: { ...preview, page } };
           // A TapTap Maker project (UrhoX and Lua) never gets one: it runs in Maker Runtime's window, from its plugin.
           if (existsSync(path.join(root, ".maker-mcp", "config.json")))
@@ -385,7 +395,8 @@ export function previewModule(): EngineModule {
           const steps = parseSteps(input.step ?? [], input.players);
           const root = await projectRoot(context.cwd ?? process.cwd());
           const build = await ensurePlayable(home, catalog, root, context);
-          const preview = await previews.open(root, build?.folder, { bridge: !build?.plugin });
+          const servedFolder = await servedFolderOf(root, build);
+          const preview = await previews.open(root, servedFolder, { bridge: !build?.plugin });
           const report = await play({
             url: new URL(input.path.replace(/^\/*/, ""), preview.url).href,
             root,

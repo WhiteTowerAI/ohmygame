@@ -7,11 +7,11 @@ import { Fragment, useCallback, useEffect, useRef, useState } from "react";
 import { copyText } from "../clipboard.ts";
 import { isLocal, onNewEvents, pluginTitle, type projectClient } from "../engine.ts";
 import { t, type Words, wordsIn } from "../i18n.ts";
-import { CircleCheck, ExternalLink, Play, Plug, Spinner, Terminal, Upload, X } from "../icons.ts";
+import { CircleCheck, ExternalLink, MoreHorizontal, Play, Spinner, Terminal, Upload, X } from "../icons.ts";
 import type { PagePlace } from "../plugin-pages.tsx";
 import { PluginTile } from "../plugin-tile.tsx";
 import { refreshProjects } from "../shell.tsx";
-import { Alert, Avatar, Button, Checkbox, Dialog, Empty, Field, IconButton, Input, Loading, Select, Textarea, useConfirm } from "../ui/index.ts";
+import { Alert, Avatar, Button, Checkbox, Dialog, DropdownMenu, Empty, Field, IconButton, Input, Loading, SegmentedControl, Select, Textarea, useConfirm, type MenuEntry } from "../ui/index.ts";
 import { PluginLogsDialog } from "./plugin-dialogs.tsx";
 import { AsksList, KeyField, keyNote, PluginOptions, PluginProcessesSection, TryProject, type Used, usedCommands, usesAi } from "./plugins.tsx";
 
@@ -34,6 +34,7 @@ export interface ValidProjectPlugin {
   programs: string[];
   pages: { id: string; place: PagePlace; title?: Words }[];
   linked: boolean;
+  scope?: "studio" | "global";
   ai?: true;
   installedFrom?: string;
   entries: string[];
@@ -51,7 +52,7 @@ export interface ProjectPluginState {
   linking: boolean;
   failed?: string;
   reload: () => Promise<ProjectPlugin | null | undefined>;
-  link: () => Promise<void>;
+  link: (scope?: "studio" | "global") => Promise<void>;
 }
 
 const STARTERS = ["panel", "globalPanel", "command", "skill", "template"] as const;
@@ -117,21 +118,24 @@ export function useProjectPlugin(client: Client, root: string, initialName?: str
     });
   }, [plugin, reload, root]);
 
-  const link = useCallback(async () => {
-    if (!plugin || plugin.problem !== undefined || linking) return;
-    setLinking(true);
-    setFailed(undefined);
-    try {
-      await client.run("plugin_dev", { folder: plugin.folder }, { yes: true });
-      await reload();
-    } catch (cause) {
-      const message = failure(cause);
-      setFailed(message);
-      throw new Error(message);
-    } finally {
-      setLinking(false);
-    }
-  }, [client, linking, plugin, reload]);
+  const link = useCallback(
+    async (scope: "studio" | "global" = "studio") => {
+      if (!plugin || plugin.problem !== undefined || linking) return;
+      setLinking(true);
+      setFailed(undefined);
+      try {
+        await client.run("plugin_dev", { folder: plugin.folder, ...(scope === "studio" ? { studio: true } : {}) }, { yes: true });
+        await reload();
+      } catch (cause) {
+        const message = failure(cause);
+        setFailed(message);
+        throw new Error(message);
+      } finally {
+        setLinking(false);
+      }
+    },
+    [client, linking, plugin, reload],
+  );
 
   return { plugin, commands, lastKnownName, linking, failed, reload, link };
 }
@@ -194,10 +198,12 @@ export function PluginBuilder({
     }
     setBusy(undefined);
   };
-  const use = async () => {
+  const useScope = async (scope: "studio" | "global") => {
     setFailed(undefined);
-    await link().catch(() => {});
+    await link(scope).catch(() => {});
   };
+  const studioOnly = plugin.linked && plugin.scope === "studio";
+  const globallyEnabled = plugin.linked && plugin.scope !== "studio";
   const stopUsing = async () => {
     setBusy("stop");
     setFailed(undefined);
@@ -218,6 +224,12 @@ export function PluginBuilder({
     await load();
   };
 
+  const pluginScope: "studio" | "global" | "off" = globallyEnabled ? "global" : studioOnly ? "studio" : "off";
+  const moreItems: MenuEntry[] = [
+    ...(plugin.linked ? [{ label: t("plugins.viewLogs"), icon: <Terminal size="sm" />, onSelect: () => setLogsOpen(true) }] : []),
+    ...(globallyEnabled ? [{ label: t("pluginBuilder.tryInProject"), icon: <Play size="sm" />, onSelect: () => setTrying(true) }] : []),
+  ];
+
   return (
     <div className="plugin-builder scroll-on-hover">
       <div className="plugin-page">
@@ -234,37 +246,39 @@ export function PluginBuilder({
             <Button icon={busy === "check" ? <Spinner size="sm" /> : <CircleCheck size="sm" />} disabled={working} onClick={() => void check()}>
               {t("pluginBuilder.check")}
             </Button>
-            {plugin.linked ? (
-              <>
-                <Button icon={<Play size="sm" />} disabled={working} onClick={() => setTrying(true)}>
-                  {t("pluginBuilder.tryInProject")}
-                </Button>
-                {errorCount > 0 ? (
-                  <Button size="sm" variant="ghost" className="plugin-error-button" icon={<Terminal size="sm" />} disabled={working} onClick={() => setLogsOpen(true)}>
-                    {t("plugins.logsCount", { count: errorCount })}
-                  </Button>
-                ) : (
-                  <IconButton label={t("plugins.viewLogs")} disabled={working} onClick={() => setLogsOpen(true)}>
-                    <Terminal size="sm" />
-                  </IconButton>
-                )}
-                <IconButton label={t("pluginBuilder.stopUsing")} disabled={working} onClick={() => void stopUsing()}>
-                  {busy === "stop" ? <Spinner size="sm" /> : <X size="sm" />}
-                </IconButton>
-              </>
-            ) : (
-              <Button icon={linking ? <Spinner size="sm" /> : <Plug size="sm" />} disabled={working} onClick={() => void use()}>
-                {t("pluginBuilder.use")}
-              </Button>
-            )}
             <Button variant="primary" icon={<Upload size="sm" />} disabled={working} onClick={() => setPublishing(true)}>
               {t("pluginBuilder.publish")}
             </Button>
+            {plugin.linked && errorCount > 0 ? (
+              <Button size="sm" variant="ghost" className="plugin-error-button" icon={<Terminal size="sm" />} disabled={working} onClick={() => setLogsOpen(true)}>
+                {t("plugins.logsCount", { count: errorCount })}
+              </Button>
+            ) : null}
+            {moreItems.length ? (
+              <DropdownMenu
+                placement="bottom-end"
+                items={moreItems}
+                trigger={(props) => (
+                  <IconButton {...props} label={t("pluginBuilder.more")} disabled={working}>
+                    <MoreHorizontal size="md" />
+                  </IconButton>
+                )}
+              />
+            ) : null}
           </div>
         </header>
+
         {failed ? <Alert tone="danger" title={failed} /> : null}
         {checked ? (
-          <Alert tone={checked.ok ? "success" : "danger"} title={checked.ok ? t("pluginBuilder.checkPassed") : t("pluginBuilder.checkFailed")}>
+          <Alert
+            tone={checked.ok ? "success" : "danger"}
+            title={checked.ok ? t("pluginBuilder.checkPassed") : t("pluginBuilder.checkFailed")}
+            action={
+              <IconButton size="sm" label={t("common.close")} onClick={() => setChecked(undefined)}>
+                <X size="xs" />
+              </IconButton>
+            }
+          >
             <pre className="plugin-builder-output">{checked.text}</pre>
           </Alert>
         ) : null}
@@ -273,41 +287,29 @@ export function PluginBuilder({
             {plugin.problems.join("\n")}
           </Alert>
         ) : null}
-        {!plugin.linked ? (
-          <Alert tone="info" title={t("pluginBuilder.notInUse")}>
-            {plugin.installedFrom ? t("pluginBuilder.replaces", { name: plugin.name, source: plugin.installedFrom }) : null}
-          </Alert>
+        {!plugin.linked && plugin.installedFrom ? (
+          <Alert tone="info" title={t("pluginBuilder.replaces", { name: plugin.name, source: plugin.installedFrom })} />
         ) : null}
+
         <div className="plugin-layout">
           <div className="plugin-main">
             {plugin.linked ? <PluginProcessesSection plugin={plugin.name} local={local} /> : null}
-            {plugin.linked ? (
-              commands.length || !pages.length ? (
-                <section className="plugins-section" aria-label={t("pluginBuilder.commands")}>
-                  <h2>{t("pluginBuilder.commands")}</h2>
-                  {commands.length ? (
-                    <ul className="plugin-builder-commands">
-                      {commands.map((entry) => (
-                        <TryCommand key={entry.name} client={client} entry={entry} />
-                      ))}
-                    </ul>
-                  ) : (
-                    <p className="plugins-note">{t("pluginBuilder.noCommands")}</p>
-                  )}
-                </section>
-              ) : null
-            ) : onPrompt ? (
-              <section className="plugins-section" aria-label={t("pluginBuilder.startersTitle")}>
-                <h2>{t("pluginBuilder.startersTitle")}</h2>
-                <div className="plugin-builder-starters is-inline">
-                  {STARTERS.map((kind) => (
-                    <Button key={kind} size="sm" variant="secondary" onClick={() => onPrompt(t(`pluginBuilder.starters.${kind}.prompt`))}>
-                      {t(`pluginBuilder.starters.${kind}.label`)}
-                    </Button>
-                  ))}
-                </div>
+
+            {plugin.linked && (commands.length || !pages.length) ? (
+              <section className="plugins-section" aria-label={t("pluginBuilder.commands")}>
+                <h2>{t("pluginBuilder.commands")}</h2>
+                {commands.length ? (
+                  <ul className="plugin-builder-commands">
+                    {commands.map((entry) => (
+                      <TryCommand key={entry.name} client={client} entry={entry} />
+                    ))}
+                  </ul>
+                ) : (
+                  <p className="plugins-note">{t("pluginBuilder.noCommands")}</p>
+                )}
               </section>
             ) : null}
+
             {pages.length ? (
               <section className="plugins-section" aria-label={t("pluginBuilder.pages")}>
                 <h2>{t("pluginBuilder.pages")}</h2>
@@ -336,6 +338,7 @@ export function PluginBuilder({
                 </ul>
               </section>
             ) : null}
+
             {plugin.linked && (keys.length > 0 || hasOptions) ? (
               <div className="plugin-settings">
                 {keys.length ? (
@@ -351,7 +354,29 @@ export function PluginBuilder({
               </div>
             ) : null}
           </div>
+
           <aside className="plugin-side" aria-label={t("plugins.information")}>
+            <div className="skill-mode-field">
+              <span className="skill-mode-label">{t("pluginBuilder.scopeLabel")}</span>
+              <SegmentedControl<"studio" | "global" | "off">
+                size="sm"
+                label={t("pluginBuilder.scopeLabel")}
+                value={pluginScope}
+                onChange={(next) => {
+                  if (working || next === pluginScope) return;
+                  if (next === "off") void stopUsing();
+                  else void useScope(next);
+                }}
+                options={[
+                  { value: "studio", label: t("pluginBuilder.scopeStudio"), disabled: working },
+                  { value: "global", label: t("pluginBuilder.scopeGlobal"), disabled: working },
+                  { value: "off", label: t("pluginBuilder.scopeOff"), disabled: working },
+                ]}
+              />
+              <span className="skill-mode-hint">
+                {t(pluginScope === "global" ? "pluginBuilder.scopeGlobalHint" : pluginScope === "studio" ? "pluginBuilder.scopeStudioHint" : "pluginBuilder.scopeOffHint")}
+              </span>
+            </div>
             <AsksList code={plugin.entries.length > 0} programs={plugin.programs} uses={usedCommands(plugin.uses)} ai={usesAi(plugin.uses)} />
             {!plugin.linked && Object.keys(plugin.keyNotes).length ? (
               <section className="plugins-section" aria-label={t("plugins.keys")}>
@@ -369,10 +394,7 @@ export function PluginBuilder({
             <dl className="plugin-props">
               <dt>{t("plugins.source")}</dt>
               <dd className="plugins-mono">{plugin.relative}/</dd>
-              <dt>{t("plugins.version")}</dt>
-              <dd className="plugins-mono">v{plugin.version}</dd>
             </dl>
-            {plugin.linked ? <p className="plugins-note">{t("pluginBuilder.inUse")}</p> : null}
           </aside>
         </div>
       </div>

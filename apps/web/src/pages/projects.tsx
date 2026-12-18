@@ -5,7 +5,7 @@ import { type DragEvent, type FormEvent, type MouseEvent, type ReactNode, useEff
 import { navigate } from "../app.tsx";
 import { inShell, shellInvoke } from "../appearance.ts";
 import { type DroppedEntry, useFileDrop } from "../file-drop.ts";
-import { ago, engine, isProjectWorking, onNewEvents, type Project, projectClient, projectDisplayName, upload, useWorkingProjects } from "../engine.ts";
+import { ago, engine, isGameProject, isProjectWorking, onNewEvents, type Project, projectClient, projectDisplayName, upload, useWorkingProjects } from "../engine.ts";
 import { language, t } from "../i18n.ts";
 import { Archive, Check, Download, FilePlus, FolderOpen, Import, LayoutGrid, List, MoreHorizontal, Plus, Search, Spinner, Trash2, X } from "../icons.ts";
 import { cachedProjectCount, follow, PageFrame, PageHeader, ProjectCover, projectPath, refreshProjects, useProjectsState } from "../shell.tsx";
@@ -74,10 +74,10 @@ export function Projects({ paid }: { paid: Set<string> }) {
 
   const sort: Sort = useChoice(SORT_KEY) === "name" ? "name" : "updated";
   const layout: Layout = useChoice(LAYOUT_KEY) === "list" ? "list" : "grid";
-  // Plugin projects are listed in Plugins › Mine.
+  // Plugin and Skill Studios live in Plugins › Mine and Skills › Mine.
   const needle = query.trim().toLowerCase();
   const shown = projects
-    ?.filter((project) => !project.plugin && (!needle || projectDisplayName(project).toLowerCase().includes(needle) || project.name.toLowerCase().includes(needle)))
+    ?.filter((project) => isGameProject(project) && (!needle || projectDisplayName(project).toLowerCase().includes(needle) || project.name.toLowerCase().includes(needle)))
     .sort((left, right) => (sort === "name" ? projectDisplayName(left).localeCompare(projectDisplayName(right), language()) : right.lastUsedAt.localeCompare(left.lastUsedAt)));
   const selection = useProjectsSelection(shown ?? []);
   return (
@@ -180,7 +180,7 @@ export function Projects({ paid }: { paid: Set<string> }) {
           ) : (
             <Loading />
           )
-        ) : projects.filter((project) => !project.plugin).length === 0 ? (
+        ) : projects.filter((project) => isGameProject(project)).length === 0 ? (
           <Empty fill art={<GameIcon name="controller" tone="neutral" size={40} />} title={t("projects.empty")} />
         ) : shown!.length === 0 ? (
           <Empty fill icon={<Search size="md" />} title={t("projects.noMatch", { query: query.trim() })} />

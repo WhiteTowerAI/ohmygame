@@ -4,7 +4,7 @@
 // without moving the folder; removing asks first, keeping the folder by default with an opt-in option to move it to the OS Trash.
 import { type ReactNode, useCallback, useEffect, useRef, useState } from "react";
 import { navigate } from "../app.tsx";
-import { engine, isLocal, onNewEvents, type Project, projectClient, projectDisplayName } from "../engine.ts";
+import { engine, isGameProject, isLocal, onNewEvents, type Project, projectClient, projectDisplayName, projectKind } from "../engine.ts";
 import { copyText } from "../clipboard.ts";
 import { t } from "../i18n.ts";
 import { isComposing } from "../keys.ts";
@@ -46,7 +46,8 @@ export function ForgetProjectDialog({ project, onClose }: { project: Project; on
     try {
       await engine.run("project_forget", { folder: project.root, ...(canTrash && trash ? { trash: true } : {}) }, { yes: true });
       forgetProject(project.name);
-      if (hereAt(project)) navigate(project.plugin ? "/plugins?tab=mine" : "/");
+      const kind = projectKind(project);
+      if (hereAt(project)) navigate(kind === "plugin" ? "/plugins?tab=mine" : kind === "skill" ? "/skills?tab=mine" : "/");
       await refreshProjects();
       onClose();
     } catch (cause) {
@@ -151,7 +152,7 @@ export function useProjectMenu(project: Project, open?: () => void): { menu: Men
       ? { label: t("projectMenu.openFolder"), icon: <FolderOpen size="sm" />, onSelect: () => void openFolder() }
       : { label: t("projectMenu.copyPath"), icon: <Copy size="sm" />, onSelect: () => void copyPath() },
     { label: t("projectMenu.duplicate"), icon: <Duplicate size="sm" />, onSelect: () => void duplicate() },
-    ...(project.plugin ? [] : [{ label: t("projectMenu.export"), icon: <Download size="sm" />, onSelect: () => setExporting(true) }]),
+    ...(!isGameProject(project) ? [] : [{ label: t("projectMenu.export"), icon: <Download size="sm" />, onSelect: () => setExporting(true) }]),
     "separator",
     forgetItem,
   ];
@@ -227,7 +228,9 @@ function ProjectSettingsDialog({ project, initialTab, onClose }: { project: Proj
   const [symbolsExpanded, setSymbolsExpanded] = useState(() => !ownPicture && PROJECT_SYMBOLS.indexOf(shown.icon) >= COMPACT_SYMBOLS);
   const typed = name.trim();
   const currentTitle = editableTitle(project);
-  const dirtyName = !project.plugin && Boolean(typed) && typed !== currentTitle;
+  const kind = projectKind(project);
+  const studio = kind !== "game";
+  const dirtyName = !studio && Boolean(typed) && typed !== currentTitle;
 
   useEffect(() => {
     let live = true;
@@ -256,7 +259,7 @@ function ProjectSettingsDialog({ project, initialTab, onClose }: { project: Proj
   };
 
   useEffect(() => {
-    if (project.plugin) return;
+    if (studio) return;
     let live = true;
     void projectClient(project.root)
       .run("project_cover", {})
@@ -267,7 +270,7 @@ function ProjectSettingsDialog({ project, initialTab, onClose }: { project: Proj
     return () => {
       live = false;
     };
-  }, [project.plugin, project.root]);
+  }, [studio, project.root]);
 
   const saveName = async () => {
     if (!dirtyName) return;
@@ -347,12 +350,12 @@ function ProjectSettingsDialog({ project, initialTab, onClose }: { project: Proj
       </div>
       {tab === "general" ? (
         <div className="project-settings-body">
-          {project.plugin ? (
+          {studio ? (
             <div className="project-settings-media-row">
               <div className="project-settings-media-copy">
                 <span className="ui-field-label">{t("projectMenu.name")}</span>
                 <span className="project-settings-media-hint">
-                  {projectDisplayName(project)} · {t("projectMenu.pluginNameHint")}
+                  {projectDisplayName(project)} · {t(kind === "skill" ? "projectMenu.skillNameHint" : "projectMenu.pluginNameHint")}
                 </span>
               </div>
             </div>
@@ -393,7 +396,7 @@ function ProjectSettingsDialog({ project, initialTab, onClose }: { project: Proj
               ) : null}
             </form>
           )}
-          {!project.plugin ? (
+          {!studio ? (
             <>
               <div className="project-settings-icon">
                 <div className="project-settings-media-row">

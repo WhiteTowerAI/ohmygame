@@ -14,7 +14,7 @@ import { defineEntry, type Entry } from "../core/entry.ts";
 import { EngineError } from "../core/errors.ts";
 import { isWithinPath, nameProblem, samePath } from "../core/relative.ts";
 import { keyedLock, replaceFile } from "../core/stored.ts";
-import { assertProjectPathNames, changeSettings, PROJECT_FILE, projectRoot } from "./paths.ts";
+import { assertProjectPathNames, changeSettings, chosenSkillSync, PROJECT_FILE, projectRoot } from "./paths.ts";
 import { moveAssets, registerAsset, withCanvasLock } from "../canvas/store.ts";
 import { UPLOADS } from "../core/server.ts";
 import { assetKind, IMPORTED_MEDIA } from "./contents.ts";
@@ -253,6 +253,10 @@ export function fileEntries(publish?: (type: EventType, data: unknown) => void):
           }
         });
         const bytes = Buffer.byteLength(input.content, "utf8");
+        const studioDir = chosenSkillSync(root);
+        if (studioDir && isWithinPath(studioDir, full)) {
+          publish?.("skills.changed", { project: root });
+        }
         return { text: `Saved ${relative}.`, data: { root, path: relative, bytes } };
       },
     }),
