@@ -3944,55 +3944,72 @@ a:not(:where(.markdown-content, .assistant-message, .user-message, .skill-markdo
   place-items: center;
 }
 
-/* Back to latest, floating pill above the composer (matching legacy .chat-jump). */
+/* Back to latest, compact floating circle above the composer. */
 .agent-pane {
   position: relative;
 }
 .agent-pane > .chat-latest {
   position: absolute;
   bottom: calc(var(--chat-input-height, 0px) + var(--space-2));
-  left: 50%;
+  left: calc((100% - var(--chat-scrollbar-gutter, 8px)) / 2);
   z-index: 6;
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  height: 28px;
-  padding: 0 var(--space-3);
+  display: inline-grid;
+  place-items: center;
+  width: 30px;
+  height: 30px;
+  padding: 0;
   border: 0;
-  border-radius: var(--radius-pill);
-  background: var(--color-surface);
+  border-radius: 50%;
+  background: var(--color-surface-raised);
   box-shadow: var(--shadow-float);
   color: var(--color-text-secondary);
-  font: inherit;
-  font-size: var(--text-sm);
-  white-space: nowrap;
   cursor: pointer;
-  translate: -50% 0;
+  opacity: 0;
+  transform: translate(-50%, 6px);
+  pointer-events: none;
+  visibility: hidden;
   transition:
-    color var(--duration-fast),
-    scale var(--duration-fast) var(--ease-pk);
-  animation: chat-latest-in var(--duration-fast) var(--ease-out);
+    opacity var(--duration-fast) var(--ease-out),
+    transform var(--duration-fast) var(--ease-out),
+    visibility 0s linear var(--duration-fast),
+    background-color var(--duration-fast),
+    color var(--duration-fast);
+}
+[data-appearance="light"] .agent-pane > .chat-latest {
+  background: var(--color-surface);
+}
+.agent-pane > .chat-latest.is-shown {
+  opacity: 1;
+  transform: translate(-50%, 0);
+  pointer-events: auto;
+  visibility: visible;
+  transition-delay: 0s;
+}
+.agent-pane > .chat-latest > .conversation-status-dot {
+  position: absolute;
+  top: 0;
+  right: 0;
+  width: 7px;
+  height: 7px;
+  box-shadow: 0 0 0 2px var(--color-surface);
+}
+.agent-pane > .chat-latest:not(.is-shown) .conversation-status-dot {
+  animation: none;
 }
 .agent-pane > .chat-latest:hover {
+  background: color-mix(in srgb, var(--color-surface-raised) 92%, var(--color-text));
   color: var(--color-text);
 }
-.agent-pane > .chat-latest:active {
-  scale: 0.97;
+[data-appearance="light"] .agent-pane > .chat-latest:hover {
+  background: var(--color-surface-raised);
+}
+.agent-pane > .chat-latest.is-shown:active {
+  transform: translate(-50%, 0) scale(0.95);
   transition-duration: 60ms;
 }
 .agent-pane > .chat-latest:focus-visible {
   outline: var(--focus-ring);
   outline-offset: 2px;
-}
-@keyframes chat-latest-in {
-  from {
-    opacity: 0;
-    transform: translateY(6px);
-  }
-  to {
-    opacity: 1;
-    transform: translateY(0);
-  }
 }
 .is-copied,
 .is-copied:hover {
@@ -4058,7 +4075,7 @@ a:not(:where(.markdown-content, .assistant-message, .user-message, .skill-markdo
     animation: none;
   }
   .agent-pane > .chat-latest {
-    animation: none;
+    transition: none;
   }
 }
 

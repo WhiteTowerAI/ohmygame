@@ -17,6 +17,7 @@ import { Alert, Button, Empty, IconButton, Loading } from "../ui/index.ts";
 import { scrollMotion } from "../ui/motion.ts";
 import type { CanvasFocus } from "./canvas.tsx";
 import { ChatHistory } from "./chat-history.tsx";
+import { CHAT_SCROLL_REPIN_GAP, gapFromBottom, initialChatScrollState, interruptChatJump, onChatResize, onChatScroll, type ChatScrollMetrics } from "./chat-scroll.ts";
 import { lastModel, pickerFallback, pickerModels, useAgentModels, validSpeed, type PickerModel } from "./model-picker.tsx";
 import { Event, Thread, Question, Questions } from "./chat-thread.tsx";
 import { useTextPick } from "./text-pick.tsx";
@@ -732,62 +733,124 @@ export function ChatActions({ state }: { state: ChatState }) {
   );
 }
 
+const JUMP_SETTLE_MS = 160;
+const JUMP_START_SETTLE_MS = 400;
+
 /** The chat panel, as OhMyGame's agent pane: the timeline, then a question waiting for an answer, then the composer. */
 export function ChatPane({ state, input, onOpenFile }: { state: ChatState; input: ReactNode; onOpenFile?: OpenFile }) {
   const { chats, agents, items, failed } = state;
   const paneRef = useRef<HTMLElement>(null);
   const body = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLDivElement>(null);
-  const following = useRef(true);
-  const prevScrollTop = useRef(0);
-  // Scrolled up from the end: Back to latest shows above the question and composer at the bottom.
+  const scrollState = useRef(initialChatScrollState());
+  const jumpTimer = useRef<ReturnType<typeof setTimeout>>(undefined);
+  // Scrolled well above the end: Back to latest shows above the question and composer at the bottom.
   const [behind, setBehind] = useState(false);
   const readyPane = Boolean(chats && (state.ready.length || chats.length));
   const timeline = useRef<HTMLDivElement>(null);
   const pick = useTextPick(timeline, t("chat.quote"), state.quoteText);
+  const readMetrics = (element: HTMLDivElement): ChatScrollMetrics => ({
+    scrollTop: element.scrollTop,
+    scrollHeight: element.scrollHeight,
+    clientHeight: element.clientHeight,
+    inputHeight: inputRef.current?.offsetHeight ?? 0,
+  });
+  const clearJumpTimer = useCallback(() => {
+    if (jumpTimer.current !== undefined) {
+      clearTimeout(jumpTimer.current);
+      jumpTimer.current = undefined;
+    }
+  }, []);
+  const pinBottom = useCallback((element: HTMLDivElement) => {
+    element.scrollTop = element.scrollHeight;
+    scrollState.current = initialChatScrollState(element.scrollTop);
+    setBehind(false);
+  }, []);
+  const syncScroll = useCallback(
+    (element: HTMLDivElement) => {
+      if (scrollState.current.following) {
+        if (!scrollState.current.jumping) pinBottom(element);
+        return;
+      }
+      const next = onChatResize(scrollState.current, readMetrics(element));
+      scrollState.current = next;
+      setBehind(next.behind);
+    },
+    [pinBottom],
+  );
+  const finishJump = useCallback(() => {
+    clearJumpTimer();
+    const element = body.current;
+    if (element && scrollState.current.jumping) pinBottom(element);
+  }, [clearJumpTimer, pinBottom]);
+  const scheduleJumpSettle = (delay = JUMP_SETTLE_MS) => {
+    clearJumpTimer();
+    jumpTimer.current = setTimeout(finishJump, delay);
+  };
+  const interruptJump = () => {
+    if (!scrollState.current.jumping) return;
+    clearJumpTimer();
+    const element = body.current;
+    if (!element) return;
+    const next = interruptChatJump(scrollState.current, readMetrics(element));
+    scrollState.current = next;
+    setBehind(next.behind);
+  };
+  const jumpToLatest = () => {
+    const element = body.current;
+    if (!element) return;
+    const behavior = scrollMotion();
+    if (behavior === "auto" || gapFromBottom(readMetrics(element)) <= CHAT_SCROLL_REPIN_GAP) {
+      clearJumpTimer();
+      pinBottom(element);
+      return;
+    }
+    scrollState.current = { following: true, jumping: true, behind: false, prevScrollTop: element.scrollTop };
+    setBehind(false);
+    scheduleJumpSettle(JUMP_START_SETTLE_MS);
+    element.scrollTo({ top: element.scrollHeight, behavior });
+  };
+
+  useEffect(() => clearJumpTimer, [clearJumpTimer]);
+
   // Switching chats or sending a message from this composer follows the bottom again.
   useLayoutEffect(() => {
-    following.current = true;
-    setBehind(false);
-    if (body.current) {
-      body.current.scrollTop = body.current.scrollHeight;
-      prevScrollTop.current = body.current.scrollTop;
+    clearJumpTimer();
+    if (body.current) pinBottom(body.current);
+    else {
+      scrollState.current = initialChatScrollState();
+      setBehind(false);
     }
-  }, [state.current, state.sentCount]);
+  }, [state.current, state.sentCount, clearJumpTimer, pinBottom]);
   // Follow the bottom only when thread content changes, never on unrelated composer keystrokes or timer ticks.
   useLayoutEffect(() => {
-    if (following.current && body.current) {
-      body.current.scrollTop = body.current.scrollHeight;
-      prevScrollTop.current = body.current.scrollTop;
-    }
-  }, [items, failed]);
+    if (body.current) syncScroll(body.current);
+  }, [items, failed, syncScroll]);
   // Keep the full-height scroll area padded clear of the anchored bottom composer and its right scrollbar gutter,
-  // and stay pinned to the bottom when the composer or timeline resizes while following.
+  // stay pinned to the bottom when resizing while following, and sync "Back to latest" when content grows or collapses.
   useLayoutEffect(() => {
     const pane = paneRef.current;
     const element = body.current;
     const slot = inputRef.current;
     const list = timeline.current;
     if (!pane || !element || !slot) return;
-    const updateMetrics = () => {
+    const sync = () => {
       const nextGutter = Math.max(8, element.offsetWidth - element.clientWidth);
       pane.style.setProperty("--chat-input-height", `${slot.offsetHeight}px`);
       pane.style.setProperty("--chat-scrollbar-gutter", `${nextGutter}px`);
-    };
-    const sync = () => {
-      updateMetrics();
-      if (following.current) {
-        element.scrollTop = element.scrollHeight;
-        prevScrollTop.current = element.scrollTop;
-      }
+      syncScroll(element);
     };
     sync();
     const sizes = new ResizeObserver(sync);
     sizes.observe(slot);
     sizes.observe(element);
     if (list) sizes.observe(list);
-    return () => sizes.disconnect();
-  }, [readyPane]);
+    element.addEventListener("scrollend", finishJump);
+    return () => {
+      sizes.disconnect();
+      element.removeEventListener("scrollend", finishJump);
+    };
+  }, [readyPane, finishJump, syncScroll]);
 
   if (chats === undefined)
     return failed ? (
@@ -801,25 +864,22 @@ export function ChatPane({ state, input, onOpenFile }: { state: ChatState; input
     );
   if (!state.ready.length && !chats.length) return <NoAgent agents={agents} onCheck={state.checkAgain} />;
   const showLatest = behind && items.length > 0;
+  const streaming = state.status === "working";
   return (
     <section ref={paneRef} className="agent-pane" aria-label={t("panels.chat")}>
       <div
         ref={body}
         className="agent-body scroll-on-hover"
+        onWheel={(event) => {
+          if (event.deltaY < 0) interruptJump();
+        }}
+        onPointerDown={interruptJump}
         onScroll={(event) => {
-          const element = event.currentTarget;
-          const gap = element.scrollHeight - element.scrollTop - element.clientHeight;
-          const scrollingUp = element.scrollTop < prevScrollTop.current - 2;
-          prevScrollTop.current = element.scrollTop;
-          // Any deliberate upward scroll immediately disengages auto-follow so streaming tokens never snap the reader back.
-          if (scrollingUp && gap > 8) {
-            following.current = false;
-            setBehind(true);
-            return;
-          }
-          const atBottom = gap < 36;
-          following.current = atBottom;
-          setBehind(!atBottom);
+          const next = onChatScroll(scrollState.current, readMetrics(event.currentTarget));
+          scrollState.current = next;
+          setBehind(next.behind);
+          if (next.jumping) scheduleJumpSettle();
+          else clearJumpTimer();
         }}
       >
         <div ref={timeline} className="timeline" aria-live="polite" onMouseUp={pick.onMouseUp}>
@@ -837,20 +897,21 @@ export function ChatPane({ state, input, onOpenFile }: { state: ChatState; input
       <div ref={inputRef} className="chat-input">
         {input}
       </div>
-      {showLatest ? (
-        <button
-          type="button"
-          className="chat-latest"
-          onClick={() => {
-            following.current = true;
-            setBehind(false);
-            body.current?.scrollTo({ top: body.current.scrollHeight, behavior: scrollMotion() });
-          }}
-        >
-          <ArrowDown size="sm" aria-hidden="true" />
-          {t("chat.latest")}
-        </button>
-      ) : null}
+      <button
+        type="button"
+        className={`chat-latest${showLatest ? " is-shown" : ""}`}
+        aria-label={t("chat.latest")}
+        title={showLatest ? t("chat.latest") : undefined}
+        aria-hidden={!showLatest}
+        tabIndex={showLatest ? 0 : -1}
+        onClick={(event) => {
+          event.currentTarget.blur();
+          jumpToLatest();
+        }}
+      >
+        <ArrowDown size="sm" aria-hidden="true" />
+        {streaming ? <span className="conversation-status-dot" aria-hidden="true" /> : null}
+      </button>
     </section>
   );
 }
