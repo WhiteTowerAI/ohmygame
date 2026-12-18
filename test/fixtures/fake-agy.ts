@@ -68,7 +68,8 @@ if (prompt.includes("escape")) {
   process.exit(0);
 }
 
-const file = path.join(folder, "generated.png");
+const file = prompt.includes("nested") ? path.join(folder, "artifacts", "generated.png") : path.join(folder, "generated.png");
+mkdirSync(path.dirname(file), { recursive: true });
 writeFileSync(file, png);
 const response = prompt.includes("no-path-in-reply") ? "Generated the image." : `${file}\n`;
 emit({ event: "result", result: { conversation_id: conversationId, status: "SUCCESS", response } });

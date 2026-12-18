@@ -1287,7 +1287,7 @@ describe("Codex Image", () => {
     await start();
     process.env.FAKE_CODEX_THREAD = path.join(home, "thread.json");
     mkdirSync(path.join(game, "art"));
-    writeFileSync(path.join(game, "art/hero.png"), "not really");
+    await writePicture(path.join(game, "art/hero.png"), sprite());
     const made = await client().run("gen_image", { prompt: "a red ship", images: ["art/hero.png"] });
     expect(made.text).toMatch(/^Drew it with Codex Image:\n\.ohmygame\/media\/codex\/codex-[\d-]+-[0-9a-f]+\.png: 1 × 1 PNG, transparent background\.$/);
     expect(path.relative(game, made.files![0]!).split(path.sep).join("/")).toMatch(/^\.ohmygame\/media\/codex\/codex-\d{4}-\d\d-\d\d-[0-9a-f]{10}\.png$/);
@@ -1416,16 +1416,43 @@ describe("Antigravity Image", () => {
     const fallback = await client().run("gen_image", { prompt: "no-path-in-reply" });
     expect(fallback.files?.[0]).toMatch(/antigravity-\d{4}-\d\d-\d\d-[0-9a-f]{10}\.png$/);
 
-    // Rejects unsupported ratios, non-image files, directories, and symlinks escaping the project.
+    // Rejects unsupported ratios, non-image files, directories, and symlinks escaping the project (for both Antigravity Image and Codex Image).
     await expect(client().run("gen_image", { prompt: "a sky", aspectRatio: "7:3" })).rejects.toMatchObject({ body: { message: expect.stringContaining("antigravity/antigravity-image takes aspect ratio") } });
     writeFileSync(path.join(game, "art/notes.txt"), "not an image");
     await expect(client().run("gen_image", { prompt: "a ship", images: ["art/notes.txt"] })).rejects.toMatchObject({ body: { code: "invalid_input" } });
     await expect(client().run("gen_image", { prompt: "a ship", images: ["art"] })).rejects.toMatchObject({ body: { code: "invalid_input" } });
+    await client().run("config_unset", { key: "gen.codex-image" });
+    await expect(client().run("gen_image", { prompt: "a ship", model: "codex/codex-image", images: ["art/notes.txt"] })).rejects.toMatchObject({ body: { code: "invalid_input" } });
+    await expect(client().run("gen_image", { prompt: "a ship", model: "codex/codex-image", images: ["art"] })).rejects.toMatchObject({ body: { code: "invalid_input" } });
+    await client().run("config_set", { key: "gen.codex-image", value: "off" });
     const outsideImg = path.join(home, "outside.png");
     await writePicture(outsideImg, sprite());
     if (linkIfAllowed(outsideImg, path.join(game, "art/escape.png"))) {
       await expect(client().run("gen_image", { prompt: "a ship", images: ["art/escape.png"] })).rejects.toMatchObject({ body: { code: "invalid_input" } });
     }
+  });
+
+  test("handles brain paths with spaces, nested subdirectories, and prompt job cancellation", async () => {
+    const spacedBrain = path.join(home, "brain with spaces");
+    mkdirSync(spacedBrain, { recursive: true });
+    process.env.FAKE_AGY_BRAIN = spacedBrain;
+    engine = await startEngine({
+      home,
+      modules: [projectModule(), generateModule({ codex: { command: [path.join(home, "no-codex")] }, antigravity: { command: agyCommand, brainDir: spacedBrain } })],
+    });
+    const spaced = await client().run("gen_image", { prompt: "a castle", model: "antigravity/antigravity-image" });
+    expect(spaced.files?.[0]).toMatch(/antigravity-\d{4}-\d\d-\d\d-[0-9a-f]{10}\.png$/);
+    const nested = await client().run("gen_image", { prompt: "nested no-path-in-reply", model: "antigravity/antigravity-image" });
+    expect(nested.files?.[0]).toMatch(/antigravity-\d{4}-\d\d-\d\d-[0-9a-f]{10}\.png$/);
+
+    // Cancelling a running Antigravity job kills its process tree promptly without hanging.
+    const started = await client().call("gen_image", { prompt: "slow", model: "antigravity/antigravity-image" }, { wait: 0 });
+    expect(started).toMatchObject({ ok: true, job: { status: "running" } });
+    const jobId = (started as { ok: true; job: { id: string } }).job.id;
+    await new Promise((resolve) => setTimeout(resolve, 150));
+    await client().cancel(jobId);
+    const ended = await client().job(jobId, 5_000);
+    expect(ended).toMatchObject({ ok: false, error: { code: "cancelled" } });
   });
 
   test("rejects escaped brain paths, refusals, signed-out runs, and missing binary cleanly", async () => {

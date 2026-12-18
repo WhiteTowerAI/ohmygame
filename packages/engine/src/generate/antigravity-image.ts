@@ -8,7 +8,7 @@ import { Type } from "typebox";
 import { type AgentInstall, couldNotRun, findProgram, homeDir, isFound } from "../chat/driver.ts";
 import { defineEntry, type Entry } from "../core/entry.ts";
 import { EngineError } from "../core/errors.ts";
-import { envValue, execProgram, killProgram, type Message, readRecords, spawnProgram } from "../core/process.ts";
+import { envValue, execProgram, killProcessTree, type Message, readRecords, spawnProgram } from "../core/process.ts";
 import { isInsidePath } from "../core/relative.ts";
 import { pictureType, type PictureType } from "../image/picture.ts";
 import { projectRoot } from "../project/module.ts";
@@ -16,6 +16,9 @@ import { MAX_PICTURE_BYTES, readReferencePictures, saveGeneratedPicture } from "
 
 const TIMEOUT_MS = 5 * 60_000;
 const CLEANUP_TIMEOUT_MS = 10_000;
+const MAX_BRAIN_DEPTH = 4;
+const MAX_BRAIN_FILES = 200;
+const PICTURE_EXT = /\.(?:png|jpe?g|webp)$/i;
 const CONVERSATION_ID = /^[A-Za-z0-9_-]+$/;
 const AUTH_ERROR = /\b(?:unauthenticated|not logged in|not signed in|sign in|login required|auth(?:entication)? (?:failed|required))\b/i;
 const NO_PICTURE = "Antigravity made no picture. Make sure you are signed in (`agy acp --login`) and have quota available.";
@@ -91,23 +94,38 @@ async function readGeneratedPicture(root: string, conversationId: string | undef
     return type ? { bytes, type } : undefined;
   };
 
-  // Prefer an image path named in the final reply when it resolves inside this conversation's brain folder.
-  const mentioned = response.match(/[^\s"'`<>()[\]]+\.(?:png|jpe?g|webp)/gi) ?? [];
-  for (const raw of mentioned) {
-    const cleaned = raw.replace(/[.,;:!?]+$/, "");
+  // Prefer an image path named in the final reply (preserving paths with spaces on their own line as well as inline tokens).
+  const mentioned: string[] = [];
+  for (const line of response.split(/\r?\n/)) {
+    const trimmed = line.trim().replace(/^[-*]\s+/, "").replace(/^["'`(<]+|["'`>),.;:!?]+$/g, "").trim();
+    if (PICTURE_EXT.test(trimmed)) mentioned.push(trimmed);
+  }
+  for (const raw of response.match(/[^\s"'`<>()[\]]+\.(?:png|jpe?g|webp)/gi) ?? []) {
+    mentioned.push(raw.replace(/[.,;:!?]+$/, ""));
+  }
+  for (const cleaned of new Set(mentioned)) {
     const found = await tryFile(path.isAbsolute(cleaned) ? cleaned : path.join(folder, cleaned));
     if (found) return found;
   }
 
-  // Fall back to non-hidden pictures saved directly in this conversation's brain folder (preferring a name echoed in the reply, then newest).
-  const entries = await readdir(folder, { withFileTypes: true }).catch(() => []);
+  // Fall back to non-hidden pictures saved inside this conversation's brain folder (including subdirectories, bounded).
   const files: { path: string; name: string; mtimeMs: number }[] = [];
-  for (const entry of entries) {
-    if (entry.name.startsWith(".") || !entry.isFile()) continue;
-    const full = path.join(folder, entry.name);
-    const info = await stat(full).catch(() => undefined);
-    if (info?.isFile()) files.push({ path: full, name: entry.name, mtimeMs: info.mtimeMs });
-  }
+  const walk = async (dir: string, depth: number): Promise<void> => {
+    if (depth > MAX_BRAIN_DEPTH || files.length >= MAX_BRAIN_FILES) return;
+    const entries = await readdir(dir, { withFileTypes: true }).catch(() => []);
+    for (const entry of entries) {
+      if (files.length >= MAX_BRAIN_FILES) break;
+      if (entry.name.startsWith(".") || entry.isSymbolicLink()) continue;
+      const full = path.join(dir, entry.name);
+      if (entry.isDirectory()) {
+        await walk(full, depth + 1);
+      } else if (entry.isFile() && PICTURE_EXT.test(entry.name)) {
+        const info = await stat(full).catch(() => undefined);
+        if (info?.isFile()) files.push({ path: full, name: entry.name, mtimeMs: info.mtimeMs });
+      }
+    }
+  };
+  await walk(folder, 0);
   files.sort((a, b) => Number(response.includes(b.name)) - Number(response.includes(a.name)) || b.mtimeMs - a.mtimeMs);
   for (const candidate of files) {
     const found = await tryFile(candidate.path);
@@ -184,7 +202,7 @@ async function generate(
         resolve({ code });
       });
     }).catch(async (cause) => {
-      if (!exited) await killProgram(child);
+      if (!exited) await killProcessTree(child, { graceMs: 1_500 });
       throw cause;
     });
 
@@ -201,7 +219,8 @@ async function generate(
   } finally {
     await rm(folder, { recursive: true, force: true, maxRetries: 10 });
     if (conversationId && CONVERSATION_ID.test(conversationId)) {
-      await execProgram(program!, [...first, "conversations", "clean", "--yes", conversationId], { cwd: os.tmpdir(), timeout: CLEANUP_TIMEOUT_MS }).catch(() => {});
+      const clean = execProgram(program!, [...first, "conversations", "clean", "--yes", conversationId], { cwd: os.tmpdir(), timeout: CLEANUP_TIMEOUT_MS }).catch(() => {});
+      if (!signal.aborted) await clean;
     }
   }
 }
