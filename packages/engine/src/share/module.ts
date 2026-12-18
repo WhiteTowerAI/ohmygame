@@ -121,7 +121,7 @@ export function shareModule(options: { fetch?: typeof fetch } = {}): EngineModul
     const cloud = new Cloud(config, account, options.fetch);
     const cloudFailure = (cause: unknown) => (cause instanceof CloudError ? cause.toEngineError() : cause);
     const save = (root: string, state: Shared) => writeStoredAsync(stateFile(root), state);
-    // compat: since 0.0.0-beta.6.1, remove from 0.0.0-beta.8 and 2027-01-18. Backfills page name on share.json records saved before games had page names.
+    // compat: since 0.0.0-beta.6.2, remove from 0.0.0-beta.8 and 2027-01-19. Backfills page name on share.json records saved before games had page names.
     /**
      * Backfills `name` (and `pageUrl`) on a legacy `share.json` saved before games had page names.
      * Re-reads before persisting so a concurrent `share_name` rename is never overwritten, and never fails on read-only or missing paths.
