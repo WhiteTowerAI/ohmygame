@@ -88,6 +88,14 @@ const zhCN: typeof en = {
     ready: "omg {{version}} 已下载，重启后生效。",
     noRestart: "更新后引擎没有重新启动，请在终端运行 omg status。",
   },
+  engine: {
+    reconnecting: "正在重新连接 OhMyGame…",
+    disconnected: "OhMyGame 引擎已停止",
+    disconnectedBrowserHint: "运行 {{command}} 重新启动，启动后将自动恢复。",
+    disconnectedPhone: "连不上电脑，请确认 OhMyGame 仍在运行。",
+    restart: "重启引擎",
+    stopAndRestart: "停止旧引擎并重启",
+  },
   account: {
     you: "你",
     signOut: "退出登录",

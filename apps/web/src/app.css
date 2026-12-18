@@ -6539,3 +6539,81 @@ a:not(:where(.markdown-content, .assistant-message, .user-message, .skill-markdo
   top: 10px;
   right: 10px;
 }
+
+/* Floating lost-connection notice: sits below the title bar, above everything including native game previews. */
+.engine-banner {
+  position: fixed;
+  z-index: var(--z-runtime-notice);
+  top: var(--space-3);
+  left: 50%;
+  transform: translateX(-50%);
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  max-width: min(560px, calc(100vw - var(--space-6)));
+  padding: 8px 12px;
+  border-radius: var(--radius-lg);
+  background: var(--color-surface-raised);
+  box-shadow: var(--shadow-float);
+  color: var(--color-text);
+  font-size: var(--text-md);
+  line-height: 1.4;
+  app-region: no-drag;
+}
+
+[data-appearance="light"] .engine-banner {
+  background: var(--color-surface);
+}
+
+:root.desktop-macos .engine-banner,
+:root.desktop-windows .engine-banner {
+  top: 46px;
+}
+
+.engine-banner.is-disconnected {
+  border: 1px solid color-mix(in srgb, var(--color-danger) 28%, transparent);
+}
+
+.engine-banner-icon {
+  display: grid;
+  flex: none;
+  place-items: center;
+  color: var(--color-text-secondary);
+}
+
+.engine-banner.is-disconnected .engine-banner-icon {
+  color: var(--color-danger);
+}
+
+.engine-banner-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.engine-banner-title {
+  font-weight: var(--weight-medium);
+}
+
+.engine-banner-detail {
+  color: var(--color-text-secondary);
+  font-size: var(--text-sm);
+  overflow-wrap: anywhere;
+}
+
+.engine-banner-detail code {
+  padding: 1px 5px;
+  border-radius: var(--radius-sm);
+  background: var(--color-hover);
+  color: var(--color-text);
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+}
+
+.engine-banner-actions {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: var(--space-1);
+}

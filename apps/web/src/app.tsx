@@ -6,6 +6,7 @@ import { CommandMenuHost } from "./command-menu.tsx";
 import { NewGameHost } from "./pages/new-game.tsx";
 import { engine, isLocal, onNewEvents, onResync, onUnauthorized, projectClient } from "./engine.ts";
 import { SignInHost } from "./pages/account.tsx";
+import { EngineConnectionBanner } from "./pages/parts.tsx";
 import { Login } from "./pages/login.tsx";
 import { Home } from "./pages/home.tsx";
 import { Pair } from "./pages/pair.tsx";
@@ -191,11 +192,12 @@ export function App() {
   rememberOutsideSettings(path);
   const replayingWelcome = path === "/welcome" && new URLSearchParams(location.search).get("replay") === "1";
   // Wait for auth and engine UI choices before painting Home on a first local visit so Home doesn't flash before Onboarding.
-  if (isLocal() && path === "/" && !onboardingDone && (signedIn !== true || !choicesReady)) return null;
+  if (isLocal() && path === "/" && !onboardingDone && (signedIn !== true || !choicesReady)) return <EngineConnectionBanner />;
   const showOnboarding = isLocal() && (path === "/welcome" || (signedIn === true && choicesReady && path === "/" && !onboardingDone));
   if (showOnboarding) {
     return (
       <>
+        <EngineConnectionBanner />
         <Onboarding
           replaying={replayingWelcome}
           onFinish={() => {
@@ -210,6 +212,7 @@ export function App() {
   }
   return (
     <>
+      <EngineConnectionBanner />
       {project ? (
         <Project key={project[1]} name={decodeURIComponent(project[1]!)} paid={paid} />
       ) : path === "/projects" ? (

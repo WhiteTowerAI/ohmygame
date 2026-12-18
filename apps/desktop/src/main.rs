@@ -24,7 +24,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicUsize, Ordering};
 use std::sync::{Mutex, OnceLock};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 #[cfg(not(target_os = "macos"))]
 use tauri::image::Image;
@@ -38,6 +38,11 @@ static ENGINE_ORIGIN: Mutex<Option<Url>> = Mutex::new(None);
 static PENDING_NAVIGATE: Mutex<Option<String>> = Mutex::new(None);
 static MAIN_LOADED: AtomicBool = AtomicBool::new(false);
 static SHOWING_MAIN: AtomicBool = AtomicBool::new(false);
+static ENGINE_WAKE_LOCK: Mutex<()> = Mutex::new(());
+static LAST_HEALTH_OK: Mutex<Option<Instant>> = Mutex::new(None);
+#[cfg(target_os = "macos")]
+static APP_HANDLE: OnceLock<AppHandle> = OnceLock::new();
+const FOCUS_HEALTH_COOLDOWN: Duration = Duration::from_secs(5);
 
 struct ClearFlag(&'static AtomicBool);
 impl Drop for ClearFlag {
@@ -46,14 +51,36 @@ impl Drop for ClearFlag {
     }
 }
 
+fn is_page_label(label: &str) -> bool {
+    label == MAIN || label.starts_with("page-")
+}
+
+fn current_engine_origin() -> Option<Url> {
+    ENGINE_ORIGIN.lock().ok().and_then(|guard| guard.clone())
+}
+
+fn set_engine_origin(url: Option<Url>) {
+    if let Ok(mut guard) = ENGINE_ORIGIN.lock() {
+        *guard = url;
+    }
+}
+
+fn mark_engine_healthy() {
+    if let Ok(mut guard) = LAST_HEALTH_OK.lock() {
+        *guard = Some(Instant::now());
+    }
+}
+
+fn recently_healthy() -> bool {
+    LAST_HEALTH_OK.lock().ok().and_then(|guard| *guard).is_some_and(|at| at.elapsed() < FOCUS_HEALTH_COOLDOWN)
+}
+
 pub(crate) fn require_page(webview: &tauri::Webview) -> Result<(), String> {
-    let label = webview.label();
-    if label != MAIN && !label.starts_with("page-") {
+    if !is_page_label(webview.label()) {
         return Err("Only OhMyGame's page may use this.".to_owned());
     }
     let current = webview.url().map_err(|cause| cause.to_string())?;
-    let expected = ENGINE_ORIGIN.lock().ok().and_then(|guard| guard.clone());
-    if let Some(engine) = expected {
+    if let Some(engine) = current_engine_origin() {
         if !same_origin(&current, &engine) {
             return Err("Only OhMyGame's page may use this.".to_owned());
         }
@@ -166,6 +193,259 @@ pub(crate) fn open_in_browser(url: &Url) {
         ("xdg-open", None)
     };
     let _ = Command::new(opener).args(first).arg(url.as_str()).spawn();
+}
+
+/// Checks whether a raw HTTP response is a 200 OK OhMyGame engine `/v1/health` JSON payload.
+/// Accepts plain and chunked bodies (direct engine and Vite dev proxy) while rejecting unrelated local servers.
+fn is_healthy_http_response(response: &str) -> bool {
+    let Some(first_line) = response.lines().next() else {
+        return false;
+    };
+    if !(first_line.starts_with("HTTP/1.1 200") || first_line.starts_with("HTTP/1.0 200")) {
+        return false;
+    }
+    let body = response
+        .split_once("\r\n\r\n")
+        .or_else(|| response.split_once("\n\n"))
+        .map_or("", |(_, body)| body);
+    let (Some(start), Some(end)) = (body.find('{'), body.rfind('}')) else {
+        return false;
+    };
+    if end < start {
+        return false;
+    }
+    serde_json::from_str::<serde_json::Value>(&body[start..=end])
+        .ok()
+        .is_some_and(|value| value["ok"].as_bool() == Some(true) && value["protocolVersion"].is_u64())
+}
+
+/// Probes `GET /v1/health` on the engine's loopback origin without external HTTP crates.
+fn endpoint_healthy(origin: &Url) -> bool {
+    if origin.scheme() != "http" {
+        return false;
+    }
+    let Some(host) = origin.host_str() else {
+        return false;
+    };
+    let Some(port) = origin.port_or_known_default() else {
+        return false;
+    };
+    let addr = match host {
+        "127.0.0.1" | "localhost" => std::net::SocketAddr::from(([127, 0, 0, 1], port)),
+        "[::1]" | "::1" => std::net::SocketAddr::from(([0, 0, 0, 0, 0, 0, 0, 1], port)),
+        _ => return false,
+    };
+    let timeout = Duration::from_millis(800);
+    let Ok(mut stream) = std::net::TcpStream::connect_timeout(&addr, timeout) else {
+        return false;
+    };
+    let _ = stream.set_read_timeout(Some(timeout));
+    let _ = stream.set_write_timeout(Some(timeout));
+    let host_header = match origin.port() {
+        Some(p) => format!("{host}:{p}"),
+        None => host.to_owned(),
+    };
+    let request = format!("GET /v1/health HTTP/1.1\r\nHost: {host_header}\r\nConnection: close\r\n\r\n");
+    if std::io::Write::write_all(&mut stream, request.as_bytes()).is_err() {
+        return false;
+    }
+    let mut buf = [0u8; 2048];
+    let mut total = 0;
+    while total < buf.len() {
+        match std::io::Read::read(&mut stream, &mut buf[total..]) {
+            Ok(0) => break,
+            Ok(n) => total += n,
+            Err(_) => break,
+        }
+    }
+    is_healthy_http_response(&String::from_utf8_lossy(&buf[..total]))
+}
+
+/// Preserves the page's current in-app route as `?then=<route>` when navigating to a fresh `/login#<code>` URL.
+fn sign_in_with_route(mut url: Url, current: Option<&Url>, previous_origin: Option<&Url>) -> Url {
+    if url.path() != "/login" || url.query_pairs().any(|(key, _)| key == "then") {
+        return url;
+    }
+    if let (Some(current), Some(prev)) = (current, previous_origin) {
+        if same_origin(current, prev) && current.path() != "/login" && current.path() != "/pair" {
+            let route = match current.query() {
+                Some(query) if !query.is_empty() => format!("{}?{query}", current.path()),
+                _ => current.path().to_owned(),
+            };
+            if valid_app_route(&route) && route != "/" {
+                url.query_pairs_mut().append_pair("then", &route);
+            }
+        }
+    }
+    url
+}
+
+fn reload_page_webview(webview: &tauri::Webview, force: bool) {
+    if force {
+        force_reload(webview);
+    } else {
+        let _ = webview.reload();
+    }
+}
+
+/// Verifies the local engine is still alive and restarts it via `omg open --no-browser` when idle shutdown
+/// or an external stop took it down. Keeps the open page in place when the engine returns on the same origin
+/// (waking its SSE stream via `omg-engine-ready`), and migrates windows if the port changed.
+fn ensure_engine_locked(app: &AppHandle, stop_first: bool, reload: Option<(String, bool)>) -> serde_json::Value {
+    if SHOWING_MAIN.load(Ordering::Acquire) {
+        return serde_json::json!({ "status": "busy" });
+    }
+    let Some(previous) = current_engine_origin() else {
+        return serde_json::json!({ "status": "unavailable" });
+    };
+    if !stop_first && endpoint_healthy(&previous) {
+        mark_engine_healthy();
+        if let Some((label, force)) = reload {
+            let handle = app.clone();
+            let _ = app.run_on_main_thread(move || {
+                if let Some(page) = handle.get_webview(&label) {
+                    reload_page_webview(&page, force);
+                }
+            });
+        }
+        return serde_json::json!({ "status": "healthy" });
+    }
+    if stop_first {
+        let _ = run_omg(&["stop", "--no-start"]);
+    }
+    match sign_in_address() {
+        Ok(new_url) => {
+            mark_engine_healthy();
+            if same_origin(&new_url, &previous) {
+                let handle = app.clone();
+                let _ = app.run_on_main_thread(move || {
+                    for (label, page) in handle.webviews() {
+                        if !is_page_label(&label) {
+                            continue;
+                        }
+                        if label == MAIN && !MAIN_LOADED.load(Ordering::Acquire) {
+                            let dest = sign_in_with_route(new_url.clone(), page.url().ok().as_ref(), Some(&previous));
+                            let _ = page.navigate(dest);
+                        } else if let Some((_, force)) = reload.as_ref().filter(|(target, _)| target == &label) {
+                            reload_page_webview(&page, *force);
+                        } else {
+                            let _ = page.eval("dispatchEvent(new Event('omg-engine-ready'))");
+                        }
+                    }
+                });
+                serde_json::json!({ "status": "restarted" })
+            } else {
+                set_engine_origin(Some(new_url.clone()));
+                let mut labels: Vec<String> = app.webviews().keys().filter(|label| is_page_label(label)).cloned().collect();
+                labels.sort_by(|a, b| (a != MAIN).cmp(&(b != MAIN)).then_with(|| a.cmp(b)));
+                let mut targets: Vec<(String, Url)> = Vec::with_capacity(labels.len());
+                for (index, label) in labels.into_iter().enumerate() {
+                    let target = if index == 0 {
+                        new_url.clone()
+                    } else if let Ok(extra) = sign_in_address() {
+                        extra
+                    } else {
+                        new_url.clone()
+                    };
+                    targets.push((label, target));
+                }
+                let handle = app.clone();
+                let _ = app.run_on_main_thread(move || {
+                    for (label, target) in targets {
+                        if let Some(page) = handle.get_webview(&label) {
+                            let dest = sign_in_with_route(target, page.url().ok().as_ref(), Some(&previous));
+                            let _ = page.navigate(dest);
+                        }
+                    }
+                });
+                serde_json::json!({ "status": "navigating" })
+            }
+        }
+        Err(error) => {
+            let message = error.message.clone();
+            let can_stop_other = error.can_stop_other;
+            if !MAIN_LOADED.load(Ordering::Acquire)
+                && app.get_window(MAIN).is_some()
+                && SHOWING_MAIN.compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire).is_ok()
+            {
+                let guard = ClearFlag(&SHOWING_MAIN);
+                let handle = app.clone();
+                let _ = app.run_on_main_thread(move || {
+                    let _guard = guard;
+                    if let Some(window) = handle.get_window(MAIN) {
+                        let _ = window.destroy();
+                    }
+                    if let Err(cause) = make_main(&handle, Err(error)) {
+                        eprintln!("Could not open the window: {cause}");
+                    }
+                });
+            }
+            serde_json::json!({ "status": "failed", "message": message, "canStopOther": can_stop_other })
+        }
+    }
+}
+
+fn ensure_engine_background(app: AppHandle) {
+    if smoke() || SHOWING_MAIN.load(Ordering::Acquire) || current_engine_origin().is_none() {
+        return;
+    }
+    std::thread::spawn(move || {
+        let Ok(_guard) = ENGINE_WAKE_LOCK.try_lock() else {
+            return;
+        };
+        let _ = ensure_engine_locked(&app, false, None);
+    });
+}
+
+fn ensure_engine_on_focus(app: &AppHandle) {
+    if recently_healthy() {
+        return;
+    }
+    ensure_engine_background(app.clone());
+}
+
+fn ensure_engine_then_reload(app: AppHandle, label: String, force: bool) {
+    if SHOWING_MAIN.load(Ordering::Acquire) || current_engine_origin().is_none() {
+        let handle = app.clone();
+        let _ = app.run_on_main_thread(move || {
+            if let Some(page) = handle.get_webview(&label) {
+                reload_page_webview(&page, force);
+            }
+        });
+        return;
+    }
+    std::thread::spawn(move || {
+        let _guard = ENGINE_WAKE_LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let _ = ensure_engine_locked(&app, false, Some((label, force)));
+    });
+}
+
+#[cfg(target_os = "macos")]
+pub(crate) fn recover_mac_web_content(label: &str) -> bool {
+    if !is_page_label(label) {
+        return false;
+    }
+    let Some(app) = APP_HANDLE.get() else {
+        return false;
+    };
+    if label == MAIN {
+        MAIN_LOADED.store(false, Ordering::Relaxed);
+    }
+    ensure_engine_then_reload(app.clone(), label.to_owned(), false);
+    true
+}
+
+/// Checks whether the engine is reachable and restarts it on demand when the web UI reports a lost connection.
+#[tauri::command]
+async fn ensure_engine(app: AppHandle, webview: tauri::Webview, stop_first: Option<bool>) -> Result<serde_json::Value, String> {
+    require_page(&webview)?;
+    let stop = stop_first == Some(true);
+    tauri::async_runtime::spawn_blocking(move || {
+        let _guard = ENGINE_WAKE_LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        ensure_engine_locked(&app, stop, None)
+    })
+    .await
+    .map_err(|cause| cause.to_string())
 }
 
 /// Relaunches this macOS `.app` bundle after the engine has replaced it in place.
@@ -511,7 +791,7 @@ fn apply_zoom(app: &AppHandle, percent: u32) -> u32 {
     let step = ZOOMS.into_iter().min_by_key(|each| each.abs_diff(percent)).unwrap_or(100);
     ZOOM.store(step, Ordering::Relaxed);
     for (label, each) in app.webviews() {
-        if label != MAIN && !label.starts_with("page-") {
+        if !is_page_label(&label) {
             continue;
         }
         let _ = each.set_zoom(f64::from(step) / 100.0);
@@ -957,7 +1237,7 @@ fn game_window_label(url: &Url) -> String {
 async fn game_window(webview: tauri::Webview, url: String, title: String, close: bool, reload: Option<bool>, width: Option<f64>, height: Option<f64>) -> Result<(), String> {
     require_page(&webview)?;
     let address = Url::parse(&url).map_err(|cause| cause.to_string())?;
-    let engine_origin = ENGINE_ORIGIN.lock().ok().and_then(|guard| guard.clone());
+    let engine_origin = current_engine_origin();
     let page_origin = webview.url().ok();
     if !playable_game(&address, engine_origin.as_ref(), page_origin.as_ref()) {
         return Err("Only a game preview or community game opens in a window of its own.".to_owned());
@@ -1007,8 +1287,10 @@ async fn game_window(webview: tauri::Webview, url: String, title: String, close:
     }
     game_view::configure_window(&window);
     let page = webview.label().to_owned();
+    let closed_label = label.clone();
     window.on_window_event(move |event| {
         if matches!(event, WindowEvent::Destroyed) {
+            webkit::forget_label(&closed_label);
             if let Some(page) = app.get_webview(&page) {
                 let _ = page.eval(format!("dispatchEvent(new CustomEvent('omg-game-window', {{ detail: {} }}))", serde_json::json!({ "url": url, "open": false })));
             }
@@ -1051,7 +1333,7 @@ fn navigate_or_queue(app: &AppHandle, route: &str) {
     let focused = windows
         .values()
         .find(|window| window.is_focused().unwrap_or(false))
-        .filter(|window| window.label() == MAIN || window.label().starts_with("page-"));
+        .filter(|window| is_page_label(window.label()));
     if let Some(window) = focused {
         if window.label() != MAIN || MAIN_LOADED.load(Ordering::Relaxed) {
             if let Some(page) = app.get_webview(window.label()) {
@@ -1073,10 +1355,12 @@ fn navigate_or_queue(app: &AppHandle, route: &str) {
 }
 
 /// Shows the main window, making it (and starting the engine) when there is none.
+/// When the window already exists (e.g. hidden to the Dock overnight), also checks the engine in the background.
 fn show(app: &AppHandle) {
     // A window with a game child is no longer a WebviewWindow in Tauri's lookup.
     if let Some(window) = app.get_window(MAIN) {
         reveal_window(&window);
+        ensure_engine_background(app.clone());
         return;
     }
     if SHOWING_MAIN.compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire).is_err() {
@@ -1141,14 +1425,13 @@ fn make_main(app: &AppHandle, address: Result<Url, StartupError>) -> tauri::Resu
             (WebviewUrl::App(format!("index.html?{}", page.query().unwrap_or_default()).into()), None)
         }
     };
-    if let Some(ref origin) = engine {
-        if let Ok(mut guard) = ENGINE_ORIGIN.lock() {
-            *guard = Some(origin.clone());
-        }
+    set_engine_origin(engine.clone());
+    if engine.is_some() {
+        mark_engine_healthy();
     }
     let bounds = window_state::resolve_initial_bounds(app, smoke());
     let (theme, bg) = window_state::initial_appearance();
-    let mut builder = page_window(app, MAIN, url, engine.clone())
+    let mut builder = page_window(app, MAIN, url, engine.is_some())
         .title("OhMyGame")
         .visible(false)
         .min_inner_size(720.0, 480.0)
@@ -1187,8 +1470,12 @@ fn make_main(app: &AppHandle, address: Result<Url, StartupError>) -> tauri::Resu
                 window_state::record_window_bounds(&tracked, &mut guard, smoke(), false);
             }
         }
+        WindowEvent::Focused(true) => {
+            ensure_engine_on_focus(tracked.app_handle());
+        }
         WindowEvent::Destroyed => {
             MAIN_LOADED.store(false, Ordering::Relaxed);
+            webkit::forget_label(tracked.label());
             set_drag_active(tracked.label(), false);
             update_webview_badge(tracked.app_handle(), tracked.label(), None);
         }
@@ -1288,15 +1575,14 @@ fn forward_file_drop(webview: &tauri::Webview, event: &tauri::DragDropEvent) {
 
 /// A window on the engine. Its own pages and files open in more windows like it, signed in; anything else
 /// (a game's preview, a shared link) goes to the browser.
-fn page_window<'a>(app: &'a AppHandle, label: &str, url: WebviewUrl, engine: Option<Url>) -> WebviewWindowBuilder<'a, tauri::Wry, AppHandle> {
-    let navigation_engine = engine.clone();
+fn page_window<'a>(app: &'a AppHandle, label: &str, url: WebviewUrl, has_engine: bool) -> WebviewWindowBuilder<'a, tauri::Wry, AppHandle> {
     let retry = app.clone();
     let opener = app.clone();
     // Native OS file drags come through Tauri's `WebviewEvent::DragDrop` (with real disk paths on macOS and Windows);
     // in-page drags (panel tabs, sidebar order, asset tiles) use Pointer Events so they never conflict.
     let builder = new_window(app, label, url)
         .on_navigation(move |url| {
-            if navigation_engine.is_none() {
+            if !has_engine {
                 if url.scheme() == "retry" {
                     retry_main(&retry, false);
                     return false;
@@ -1305,11 +1591,13 @@ fn page_window<'a>(app: &'a AppHandle, label: &str, url: WebviewUrl, engine: Opt
                     retry_main(&retry, true);
                     return false;
                 }
+                return true;
             }
             // Every frame's navigations come here, not only the window's: the main frame stays locked to the engine's
             // own origin, while subframes may load loopback previews, srcdoc plugin panels, and community games.
-            match &navigation_engine {
-                Some(engine) if !page_navigation_stays(url, engine, webkit::main_frame()) => {
+            // Reads the live engine origin so restarting the engine on a new port stays inside the window.
+            match current_engine_origin() {
+                Some(engine) if !page_navigation_stays(url, &engine, webkit::main_frame()) => {
                     open_in_browser(url);
                     false
                 }
@@ -1345,23 +1633,28 @@ fn page_window<'a>(app: &'a AppHandle, label: &str, url: WebviewUrl, engine: Opt
                 _ => true,
             }
         })
-        .on_new_window(move |url, features| match &engine {
-            Some(engine) if same_origin(&url, engine) => {
+        .on_new_window(move |url, features| match current_engine_origin() {
+            Some(engine) if has_engine && same_origin(&url, &engine) => {
                 let label = format!("page-{}", WINDOWS.fetch_add(1, Ordering::Relaxed));
                 // Made blank: WebKit and WebView2 load the address into it themselves (WebView2 refuses one already loading).
                 let blank = Url::parse("about:blank").expect("about:blank is an address");
-                match page_window(&opener, &label, WebviewUrl::External(blank), Some(engine.clone()))
+                match page_window(&opener, &label, WebviewUrl::External(blank), true)
                     .window_features(features)
                     .title("OhMyGame")
                     .build()
                 {
                     Ok(window) => {
                         let tracked = window.clone();
-                        window.on_window_event(move |event| {
-                            if matches!(event, WindowEvent::Destroyed) {
+                        window.on_window_event(move |event| match event {
+                            WindowEvent::Focused(true) => {
+                                ensure_engine_on_focus(tracked.app_handle());
+                            }
+                            WindowEvent::Destroyed => {
+                                webkit::forget_label(tracked.label());
                                 set_drag_active(tracked.label(), false);
                                 update_webview_badge(tracked.app_handle(), tracked.label(), None);
                             }
+                            _ => {}
                         });
                         NewWindowResponse::Create { window }
                     }
@@ -1661,14 +1954,12 @@ fn menu_action(app: &AppHandle, command: &str, source: Option<&str>) {
         "close-window" => {
             let _ = window.close();
         }
-        "reload" => {
-            if let Some(page) = page {
-                let _ = page.reload();
-            }
-        }
-        "force-reload" => {
-            if let Some(page) = page {
-                force_reload(&page);
+        "reload" | "force-reload" => {
+            let force = command == "force-reload";
+            if is_page_label(window.label()) {
+                ensure_engine_then_reload(app.clone(), window.label().to_owned(), force);
+            } else if let Some(page) = page {
+                reload_page_webview(&page, force);
             }
         }
         "devtools" => {
@@ -1875,8 +2166,11 @@ fn main() {
             clipboard::read_clipboard_files,
             relaunch_desktop,
             install_cli,
+            ensure_engine,
         ])
         .setup(|app| {
+            #[cfg(target_os = "macos")]
+            let _ = APP_HANDLE.set(app.handle().clone());
             #[cfg(windows)]
             {
                 app.handle().plugin(tauri::plugin::Builder::<_>::new("shortcuts").on_webview_ready(shortcuts::install).build())?;
@@ -2085,5 +2379,55 @@ mod tests {
         assert_eq!(parse_apple_languages_first("(\n    en,\n    \"zh-Hans-CN\"\n)\n"), Some("en"));
         assert_eq!(parse_apple_languages_first("(\n    zh\n)\n"), Some("zh"));
         assert_eq!(parse_apple_languages_first("(\n)\n"), None);
+    }
+
+    #[test]
+    fn healthy_http_response_accepts_engine_health_and_rejects_foreign_servers() {
+        let direct = "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\n\r\n{\"ok\":true,\"protocolVersion\":1,\"engineVersion\":\"0.1.0\"}";
+        let chunked = "HTTP/1.1 200 OK\r\ntransfer-encoding: chunked\r\n\r\n2a\r\n{\"ok\":true,\"protocolVersion\":1}\r\n0\r\n\r\n";
+        let foreign = "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\n\r\n{\"ok\":true,\"service\":\"other\"}";
+        let not_found = "HTTP/1.1 404 Not Found\r\n\r\n{\"ok\":true,\"protocolVersion\":1}";
+        assert!(is_healthy_http_response(direct));
+        assert!(is_healthy_http_response(chunked));
+        assert!(!is_healthy_http_response(foreign));
+        assert!(!is_healthy_http_response(not_found));
+        assert!(!is_healthy_http_response(""));
+    }
+
+    #[test]
+    fn endpoint_healthy_probes_real_loopback_listener() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind loopback");
+        let port = listener.local_addr().unwrap().port();
+        let server = std::thread::spawn(move || {
+            if let Ok((mut stream, _)) = listener.accept() {
+                let mut req = [0u8; 512];
+                let _ = std::io::Read::read(&mut stream, &mut req);
+                let response = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\n\r\n{\"ok\":true,\"protocolVersion\":1}";
+                let _ = std::io::Write::write_all(&mut stream, response.as_bytes());
+            }
+        });
+        let origin = Url::parse(&format!("http://127.0.0.1:{port}/")).unwrap();
+        assert!(endpoint_healthy(&origin));
+        server.join().unwrap();
+        // Once the listener closes, the probe immediately reports unhealthy.
+        assert!(!endpoint_healthy(&origin));
+    }
+
+    #[test]
+    fn sign_in_with_route_preserves_same_origin_app_path_and_query() {
+        let previous = Url::parse("http://127.0.0.1:4399/").unwrap();
+        let fresh = Url::parse("http://127.0.0.1:4400/login#abc").unwrap();
+        let current = Url::parse("http://127.0.0.1:4399/p/demo?tab=chat").unwrap();
+        let preserved = sign_in_with_route(fresh.clone(), Some(&current), Some(&previous));
+        assert_eq!(preserved.as_str(), "http://127.0.0.1:4400/login?then=%2Fp%2Fdemo%3Ftab%3Dchat#abc");
+
+        let root = Url::parse("http://127.0.0.1:4399/").unwrap();
+        assert_eq!(sign_in_with_route(fresh.clone(), Some(&root), Some(&previous)).as_str(), "http://127.0.0.1:4400/login#abc");
+
+        let login = Url::parse("http://127.0.0.1:4399/login#old").unwrap();
+        assert_eq!(sign_in_with_route(fresh.clone(), Some(&login), Some(&previous)).as_str(), "http://127.0.0.1:4400/login#abc");
+
+        let foreign = Url::parse("http://127.0.0.1:9999/p/demo").unwrap();
+        assert_eq!(sign_in_with_route(fresh, Some(&foreign), Some(&previous)).as_str(), "http://127.0.0.1:4400/login#abc");
     }
 }

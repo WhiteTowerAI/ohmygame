@@ -518,7 +518,7 @@ mod mac {
             .as_mut()
             .and_then(|views| views.remove(label));
         if let Some(ptr) = removed {
-            crate::webkit::clear_pointer_lock(ptr);
+            crate::webkit::forget_view(ptr);
         }
     }
 
