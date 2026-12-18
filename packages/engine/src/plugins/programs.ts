@@ -2,7 +2,7 @@
 // own process can't start any. They run in the project's folder with this person's environment, minus the engine's
 // own variables (OMG_*), and their output comes back as text, the end of it when long.
 import { isInsidePath } from "../core/relative.ts";
-import { envValue, killProgram, normalizeWindowsDrives, onPath, programAt, runnable, spawnProgram, windowsAppPath, windowsFixedDrives } from "../core/process.ts";
+import { envValue, inheritedPath, killProcessTree, normalizeWindowsDrives, onPath, programAt, refreshUserPath, runnable, spawnProgram, windowsAppPath, windowsFixedDrives } from "../core/process.ts";
 import { readdirSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -15,7 +15,6 @@ import type { ExecAnswer, ExecRequest } from "./runner.ts";
 export type ResolvedProgram = Program & { pointed?: string };
 
 export interface FindProgramOptions {
-  platform?: NodeJS.Platform;
   drives?: readonly string[];
   appPaths?: ReadonlyMap<string, string>;
 }
@@ -26,9 +25,35 @@ export const NODE = "@node";
 export const DATA = "@data/";
 const DEFAULT_TIMEOUT_MS = 120_000;
 const MAX_TIMEOUT_MS = 30 * 60_000;
+const WINDOWS_EXT = /\.(?:exe|cmd|bat|com)$/i;
+const WINDOWS_ENV = /%([A-Za-z0-9_()]+)%/;
+const WINDOWS_ENV_ALL = /%([A-Za-z0-9_()]+)%/g;
 
 /** Newest first: editors installed side by side are named by version (`2022.3.10f1`, `UE_5.4`). */
-const newestFirst = (a: string, b: string) => b.localeCompare(a, "en", { numeric: true });
+const newestFirst = (a: string, b: string) => b.localeCompare(a, "en", { numeric: true, sensitivity: "base" });
+
+/** Regex matching a single wildcard segment (`*`); case-insensitive on Windows. */
+function wildcardRegex(part: string, platform: NodeJS.Platform): RegExp {
+  return new RegExp(
+    `^${part.split("*").map((piece) => piece.replace(/[.+?^${}()|[\]\\]/g, "\\$&")).join(".*")}$`,
+    platform === "win32" ? "i" : "",
+  );
+}
+
+/** Expands `%VAR%` placeholders on Windows using `env` (case-insensitively); returns undefined if any referenced variable is unset. */
+function expandEnv(place: string, env: NodeJS.ProcessEnv, platform: NodeJS.Platform): string | undefined {
+  if (platform !== "win32" || !WINDOWS_ENV.test(place)) return place;
+  let missing = false;
+  const expanded = place.replace(WINDOWS_ENV_ALL, (_match, name: string) => {
+    const value = envValue(env, name, platform);
+    if (!value) {
+      missing = true;
+      return "";
+    }
+    return value;
+  });
+  return missing ? undefined : expanded;
+}
 
 /**
  * Expands a Windows manifest path anchored at `C:/` across all mounted local fixed drives (e.g. `["C:", "E:"]`) so
@@ -42,20 +67,29 @@ export function expandWindowsDrives(pattern: string, drives: readonly string[]):
 }
 
 /** The folders and files a path with `*` in some of its parts names, newest first in each such part. */
-function expand(pattern: string, platform: NodeJS.Platform = process.platform): string[] {
-  const pathApi = platform === "win32" ? path.win32 : path;
-  const [first, ...parts] = pattern.split(platform === "win32" ? /[\\/]/ : "/");
-  // `C:` alone names that drive's current folder; a pattern means its root.
-  let found = [first === "" ? "/" : platform === "win32" && /^[a-z]:$/i.test(first!) ? `${first}\\` : first!];
+function expand(pattern: string, platform: NodeJS.Platform): string[] {
+  const unc = platform === "win32" ? /^([\\/]{2}[^\\/]+[\\/][^\\/]+)(.*)$/.exec(pattern) : null;
+  let found: string[];
+  let parts: string[];
+  if (unc) {
+    found = [unc[1]!];
+    parts = unc[2]!.split(/[\\/]/);
+  } else {
+    const [first, ...rest] = pattern.split(platform === "win32" ? /[\\/]/ : "/");
+    // `C:` alone names that drive's current folder; a pattern means its root.
+    found = [first === "" ? "/" : platform === "win32" && /^[a-z]:$/i.test(first!) ? `${first}\\` : first!];
+    parts = rest;
+  }
   for (const part of parts) {
+    if (!part) continue;
     if (!part.includes("*")) {
-      found = found.map((place) => pathApi.join(place, part));
+      found = found.map((place) => path.join(place, part));
       continue;
     }
-    const match = new RegExp(`^${part.split("*").map((piece) => piece.replace(/[.+?^${}()|[\]\\]/g, "\\$&")).join(".*")}$`, platform === "win32" ? "i" : "");
+    const match = wildcardRegex(part, platform);
     found = found.flatMap((place) => {
       try {
-        return readdirSync(place).filter((name) => match.test(name) && !name.startsWith(".")).sort(newestFirst).map((name) => pathApi.join(place, name));
+        return readdirSync(place).filter((name) => match.test(name) && !name.startsWith(".")).sort(newestFirst).map((name) => path.join(place, name));
       } catch {
         return [];
       }
@@ -66,20 +100,21 @@ function expand(pattern: string, platform: NodeJS.Platform = process.platform): 
 
 /**
  * Every one of the program's places that is there, in the order `find` lists them: explicit user override, names on
- * the PATH (plus Windows Registry `App Paths`), then paths (with `C:/` expanded across local fixed drives on Windows).
- * A `*` in a path's part matches any name there (`/Applications/Unity/Hub/Editor/*\/Unity.app/…`), newest first, so
- * a plugin can pick the version a project needs. `@node` is the Node that runs OhMyGame (for a tool written in
- * JavaScript, which needs no Node of the person's), and `@data/<path>` a program the plugin downloaded into its own
- * folder `data`.
+ * the PATH (including `*` wildcards and Windows Registry `App Paths`), then paths (with `%VAR%` expanded and `C:/`
+ * templates expanded across local fixed drives on Windows). A `*` in a name or path part matches any file/folder there
+ * (`/Applications/Unity/Hub/Editor/*\/Unity.app/…`, `Godot_v*_win64.exe`), newest first, so a plugin can pick the
+ * version a project needs. `@node` is the Node that runs OhMyGame (for a tool written in JavaScript, which needs no
+ * Node of the person's), and `@data/<path>` a program the plugin downloaded into its own folder `data`.
  */
 export function findPrograms(
   program: ResolvedProgram,
   data?: string,
   env: NodeJS.ProcessEnv = process.env,
+  platform: NodeJS.Platform = process.platform,
   options: FindProgramOptions = {},
 ): string[] {
-  const platform = options.platform ?? process.platform;
   const useLive = env === process.env && platform === process.platform;
+  if (useLive && platform === "win32") void refreshUserPath();
   const drives =
     options.drives ??
     (platform === "win32"
@@ -87,6 +122,7 @@ export function findPrograms(
         ? windowsFixedDrives()
         : [(envValue(env, "SystemDrive", "win32") ?? "C:").slice(0, 2)]
       : []);
+  const homeDir = (platform === "win32" ? envValue(env, "USERPROFILE", platform) : env.HOME) || os.homedir();
   const seen = new Set<string>();
   const found: string[] = [];
   const add = (file: string | undefined) => {
@@ -107,7 +143,30 @@ export function findPrograms(
       if (file && isInsidePath(data, file)) add(file);
       continue;
     }
+    if (platform !== "win32" && WINDOWS_EXT.test(place)) continue;
     if (!place.includes("/") && !place.includes("\\")) {
+      if (place.includes("*")) {
+        if (useLive) void refreshUserPath();
+        const rawPath = useLive ? inheritedPath() : envValue(env, "PATH", platform);
+        const dirs = (rawPath ?? "")
+          .split(platform === "win32" ? ";" : ":")
+          .map((entry) => (platform === "win32" ? entry.trim().replace(/^"(.*)"$/, "$1") : entry))
+          .filter(Boolean);
+        const match = wildcardRegex(place, platform);
+        for (const dir of dirs) {
+          let entries: string[];
+          try {
+            entries = readdirSync(dir);
+          } catch {
+            continue;
+          }
+          for (const name of entries.filter((entry) => match.test(entry) && !entry.startsWith(".")).sort(newestFirst)) {
+            const candidate = path.join(dir, name);
+            if (runnable(candidate, env, platform)) add(candidate);
+          }
+        }
+        continue;
+      }
       add(onPath(place, env, { accept: (file) => runnable(file, env, platform), platform }));
       if (platform === "win32" && (options.appPaths || useLive)) {
         const registered = windowsAppPath(place, options.appPaths);
@@ -115,10 +174,16 @@ export function findPrograms(
       }
       continue;
     }
-    const file = place.startsWith("~/") ? path.join(os.homedir(), place.slice(2)) : place;
-    const isAbs = platform === "win32" ? /^[A-Za-z]:[\\/]/.test(file) : path.posix.isAbsolute(file);
+    const expanded = expandEnv(place, env, platform);
+    if (!expanded) continue;
+    const file = expanded.startsWith("~/") ? path.join(homeDir, expanded.slice(2)) : expanded;
+    // On Windows, Node treats POSIX `/usr/bin/...` as drive-relative absolute; require a drive letter or UNC share.
+    const isAbs =
+      platform === "win32" && process.platform === "win32"
+        ? /^(?:[A-Za-z]:[\\/]|[\\/]{2}[^\\/]+[\\/][^\\/]+)/.test(file)
+        : path.isAbsolute(file);
     if (isAbs) {
-      const patterns = platform === "win32" ? expandWindowsDrives(file, drives) : [file];
+      const patterns = platform === "win32" && /^c:[\\/]/i.test(place) ? expandWindowsDrives(file, drives) : [file];
       for (const pattern of patterns) {
         for (const candidate of pattern.includes("*") ? expand(pattern, platform) : [pattern]) {
           add(programAt(candidate, env, platform));
@@ -140,9 +205,10 @@ export function findProgram(
   program: ResolvedProgram,
   data?: string,
   env: NodeJS.ProcessEnv = process.env,
+  platform: NodeJS.Platform = process.platform,
   options: FindProgramOptions = {},
 ): string | undefined {
-  return findPrograms(program, data, env, options)[0];
+  return findPrograms(program, data, env, platform, options)[0];
 }
 
 /** This person's environment without the engine's own variables, plus the run's. */
@@ -169,10 +235,11 @@ export function runProgram(executable: string, request: ExecRequest, cwd: string
   const timeout = Math.min(Math.max(Number(request.options.timeoutMs) || DEFAULT_TIMEOUT_MS, 1000), MAX_TIMEOUT_MS);
   return new Promise((resolve, reject) => {
     signal.throwIfAborted();
-    const child = spawnProgram(executable, request.args, { cwd, env, stdio: ["ignore", "pipe", "pipe"] });
+    const child = spawnProgram(executable, request.args, { cwd, env, stdio: ["ignore", "pipe", "pipe"], detached: process.platform !== "win32" });
     let output = "";
     const streams = { stdout: "", stderr: "" };
     let timedOut = false;
+    let stopping: Promise<void> | undefined;
     const take = (stream: "stdout" | "stderr") => (chunk: Buffer) => {
       const text = chunk.toString("utf8");
       output = (output + text).slice(-OUTPUT_MAX);
@@ -182,7 +249,9 @@ export function runProgram(executable: string, request: ExecRequest, cwd: string
     };
     child.stdout!.on("data", take("stdout"));
     child.stderr!.on("data", take("stderr"));
-    const stop = () => void killProgram(child);
+    const stop = () => {
+      stopping ??= killProcessTree(child);
+    };
     const timer = setTimeout(() => {
       timedOut = true;
       stop();
@@ -198,8 +267,12 @@ export function runProgram(executable: string, request: ExecRequest, cwd: string
     });
     child.once("close", (exitCode) => {
       done();
-      if (signal.aborted) reject(new EngineError("cancelled", "Cancelled."));
-      else resolve({ exitCode, output: timedOut ? `${output}\n(stopped after ${Math.round(timeout / 1000)} s)` : output, ...streams });
+      const finish = () => {
+        if (signal.aborted) reject(new EngineError("cancelled", "Cancelled."));
+        else resolve({ exitCode, output: timedOut ? `${output}\n(stopped after ${Math.round(timeout / 1000)} s)` : output, ...streams });
+      };
+      if (stopping) void stopping.finally(finish);
+      else finish();
     });
   });
 }

@@ -1,12 +1,12 @@
 // Pieces the pages share.
 import { type ReactNode } from "react";
-import { framelessWindow } from "../appearance.ts";
+import { framelessWindow, inShell } from "../appearance.ts";
 import { BrandLogo } from "../brand/brand-logo.tsx";
-import { useGenerating } from "../engine.ts";
+import { isLocal, reconnectEngine, useEngineConnection, useGenerating } from "../engine.ts";
 import { useCopied } from "../clipboard.ts";
 import { t } from "../i18n.ts";
-import { Check, Copy } from "../icons.ts";
-import { Empty, IconButton, Spinner } from "../ui/index.ts";
+import { Check, Copy, TriangleAlert } from "../icons.ts";
+import { Button, Empty, IconButton, Spinner } from "../ui/index.ts";
 
 /** "2 generating", while paid jobs run anywhere. */
 export function Generating({ paid }: { paid: Set<string> }) {
@@ -51,6 +51,52 @@ export function CopyCommand({ command }: { command: string }) {
       <IconButton size="sm" className={copied ? "is-copied" : undefined} label={copied ? t("common.copied") : t("common.copy")} onClick={() => void copy(command)}>
         {copied ? <Check size="md" /> : <Copy size="md" />}
       </IconButton>
+    </div>
+  );
+}
+
+/** Floating status banner shown only when the engine connection drops after consecutive reconnect failures. */
+export function EngineConnectionBanner() {
+  const connection = useEngineConnection();
+  if (connection.status === "connected") return null;
+  if (connection.status === "reconnecting") {
+    return (
+      <div className="engine-banner is-reconnecting" role="status" aria-live="polite" data-native-preview-overlay="">
+        <span className="engine-banner-icon" aria-hidden="true">
+          <Spinner size={14} />
+        </span>
+        <span className="engine-banner-title">{t("engine.reconnecting")}</span>
+      </div>
+    );
+  }
+  const desktop = inShell();
+  const local = isLocal();
+  const detail = desktop ? connection.error : local ? <WithCommand text="engine.disconnectedBrowserHint" command="omg open" /> : t("engine.disconnectedPhone");
+  return (
+    <div className="engine-banner is-disconnected" role="alert" data-native-preview-overlay="">
+      <span className="engine-banner-icon" aria-hidden="true">
+        <TriangleAlert size="sm" />
+      </span>
+      <span className="engine-banner-copy">
+        <span className="engine-banner-title">{t("engine.disconnected")}</span>
+        {detail ? <span className="engine-banner-detail">{detail}</span> : null}
+      </span>
+      <span className="engine-banner-actions">
+        {desktop && connection.canStopOther ? (
+          <>
+            <Button size="sm" variant="primary" onClick={() => void reconnectEngine({ stopFirst: true })}>
+              {t("engine.stopAndRestart")}
+            </Button>
+            <Button size="sm" onClick={() => void reconnectEngine()}>
+              {t("common.retry")}
+            </Button>
+          </>
+        ) : (
+          <Button size="sm" variant="primary" onClick={() => void reconnectEngine()}>
+            {t(desktop ? "engine.restart" : "common.retry")}
+          </Button>
+        )}
+      </span>
     </div>
   );
 }

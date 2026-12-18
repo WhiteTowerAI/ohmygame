@@ -4,7 +4,7 @@
 import { expandTilde } from "../core/relative.ts";
 import { existsSync, readFileSync, readdirSync, statSync } from "node:fs";
 import path from "node:path";
-import { type AgentSpec, installedPlugins, installedState, MANIFEST, readAgents } from "../plugins/manifest.ts";
+import { type AgentSpec, iconOf, installedPlugins, installedState, MANIFEST, readAgents } from "../plugins/manifest.ts";
 import { bundledFolder, marketPlugins } from "../plugins/bundled.ts";
 import { EngineError } from "../core/errors.ts";
 import { programAt } from "../core/process.ts";
@@ -15,11 +15,20 @@ import type { AgentDriver } from "./driver.ts";
 /** After Pi, Claude Code and Codex (the engine's own). */
 const RECOMMENDED = ["antigravity", "opencode"];
 
+interface DeclaredAgent {
+  spec: AgentSpec;
+  plugin: string;
+  folder: string;
+  iconFile?: string;
+}
+
 /** The agents of the plugin in `folder`, as its manifest lists them; none when it can't be read. */
-function agentsIn(folder: string): AgentSpec[] {
+function agentsIn(plugin: string, folder: string): DeclaredAgent[] {
   try {
     // Checked as the manifest is: a plugin with a bad list adds none.
-    return readAgents((parseJson(readFileSync(path.join(folder, MANIFEST), "utf8")) as { agents?: unknown }).agents);
+    const parsed = parseJson(readFileSync(path.join(folder, MANIFEST), "utf8")) as { agents?: unknown; icon?: unknown };
+    const iconFile = typeof parsed.icon === "string" && parsed.icon.trim() ? parsed.icon.trim() : undefined;
+    return readAgents(parsed.agents).map((spec) => ({ spec, plugin, folder, ...(iconFile ? { iconFile } : {}) }));
   } catch {
     return [];
   }
@@ -60,10 +69,19 @@ export function pluginAgents(home: string): Record<string, AgentDriver> {
   const known = cache.get(home);
   if (known?.stamp === stamp) return known.drivers;
   const drivers: Record<string, AgentDriver> = {};
-  const found = [...pluginFolders(home).values()].flatMap(agentsIn).filter((spec) => spec.driver === "acp");
+  const found = [...pluginFolders(home).entries()]
+    .flatMap(([plugin, folder]) => agentsIn(plugin, folder))
+    .filter(({ spec }) => spec.driver === "acp");
   // The ones OhMyGame suggests first, in that order (docs/decisions.md), then the rest as their plugins come.
   const rank = (id: string) => (RECOMMENDED.includes(id) ? RECOMMENDED.indexOf(id) : RECOMMENDED.length);
-  for (const spec of found.sort((a, b) => rank(a.id) - rank(b.id))) if (!drivers[spec.id]) drivers[spec.id] = acpDriver(spec);
+  for (const { spec, plugin, folder, iconFile } of found.sort((a, b) => rank(a.spec.id) - rank(b.spec.id))) {
+    if (!drivers[spec.id]) {
+      drivers[spec.id] = acpDriver(spec, {
+        plugin,
+        ...(iconFile ? { icon: () => iconOf(folder, { icon: iconFile }) } : {}),
+      });
+    }
+  }
   cache.set(home, { stamp, drivers });
   return drivers;
 }

@@ -8,7 +8,7 @@
 // copy until the next update clears it. Running from the source repository there is nothing to replace. Signing the package is the maintainer's (it needs their certificate).
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
-import { createReadStream, createWriteStream, existsSync, readdirSync, readFileSync, realpathSync } from "node:fs";
+import { accessSync, constants as fsConstants, createReadStream, createWriteStream, existsSync, lstatSync, readdirSync, readFileSync, realpathSync } from "node:fs";
 import { copyFile, mkdir, mkdtemp, readdir, rename, rm, rmdir, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { Readable, Transform } from "node:stream";
@@ -22,7 +22,7 @@ import { netFetch, fetchErrorReason } from "../core/network.ts";
 import { TAR, tarFailure, tarPath } from "../core/process.ts";
 import { readStored, writeStored } from "../core/stored.ts";
 import { verifyMinisignFile } from "./minisign.ts";
-import type { UpdateChangedEvent } from "@omg/protocol";
+import { compareVersion, type UpdateChangedEvent } from "@omg/protocol";
 
 /** Where packages come from without update.url: OhMyGame's mirror, then the latest GitHub release if it can't be reached. */
 export const DEFAULT_DOWNLOADS = ["https://updates.ohmygame.ai/desktop/omg/latest", "https://github.com/WhiteTowerAI/ohmygame/releases/latest/download"];
@@ -32,6 +32,8 @@ const UPDATE_PREFIX = ".omg-update-";
 const CHECK_EVERY_MS = 2 * 60 * 60_000;
 /** Minimum gap before a fresh engine startup re-queries the update server. */
 const STARTUP_CHECK_COOLDOWN_MS = 30 * 60_000;
+/** Short backoff retries when the initial startup background check fails while offline. */
+const STARTUP_RETRY_DELAYS_MS = [2 * 60_000, 10 * 60_000] as const;
 const METADATA_TIMEOUT_MS = 15_000;
 const DOWNLOAD_STALL_TIMEOUT_MS = 30_000;
 const VERSION_PATTERN = /^v?\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/;
@@ -116,33 +118,54 @@ export interface MacUpdateManifest {
   platforms?: Record<string, MacUpdatePlatform>;
 }
 
+/**
+ * Pre-flight check for a macOS `.app` bundle before downloading an update: rejects Gatekeeper AppTranslocation
+ * mounts, mounted DMG disk images (with an `Applications` drop symlink, matching `apps/desktop/src/mac_install.rs`),
+ * and read-only/unwritable parent directories so users fail fast instead of downloading tens of MB first.
+ */
+export function macAppUpdateProblem(
+  root: string,
+  options: { volumesRoot?: string; checkWritable?: (dir: string) => void } = {},
+): { reason: "update_translocated" | "update_read_only"; message: string } | undefined {
+  const resolved = path.resolve(root);
+  if (resolved.split(path.sep).includes("AppTranslocation")) {
+    return {
+      reason: "update_translocated",
+      message: "macOS is running OhMyGame from a temporary AppTranslocation path, so it can't update itself here. Quit OhMyGame, move OhMyGame.app into /Applications, open it from there, and update again.",
+    };
+  }
+  const parent = path.dirname(resolved);
+  const volumesRoot = path.resolve(options.volumesRoot ?? "/Volumes");
+  if (parent === volumesRoot || parent.startsWith(`${volumesRoot}${path.sep}`)) {
+    try {
+      if (lstatSync(path.join(parent, "Applications")).isSymbolicLink()) {
+        return {
+          reason: "update_read_only",
+          message: "OhMyGame is running from a mounted disk image (DMG), so it can't update itself here. Quit OhMyGame, drag OhMyGame.app into /Applications, open it from there, and update again.",
+        };
+      }
+    } catch {
+      // Writable external APFS volumes (e.g. /Volumes/MySSD/OhMyGame.app) have no DMG symlink; check writability below.
+    }
+  }
+  const check = options.checkWritable ?? ((dir: string) => accessSync(dir, fsConstants.W_OK));
+  try {
+    check(parent);
+  } catch (cause) {
+    const code = (cause as NodeJS.ErrnoException).code;
+    if (code === "EROFS" || code === "EACCES" || code === "EPERM") {
+      return {
+        reason: "update_read_only",
+        message: `macOS is running OhMyGame from a read-only or unwritable location (${parent}), so the update can't replace it. Quit OhMyGame, move OhMyGame.app into /Applications, open it from there, and update again.`,
+      };
+    }
+  }
+  return undefined;
+}
+
 /** True when `candidate` is a later version than `current`: numbers compared in order; a pre-release (`-…`) comes before its release. */
 export function newer(candidate: string, current: string): boolean {
-  const parse = (version: string) => {
-    const [main = "", pre] = version.trim().replace(/^v/, "").split("-", 2);
-    return { parts: main.split(".").map((part) => Number.parseInt(part, 10) || 0), pre };
-  };
-  const one = parse(candidate);
-  const other = parse(current);
-  for (let index = 0; index < Math.max(one.parts.length, other.parts.length); index++) {
-    const difference = (one.parts[index] ?? 0) - (other.parts[index] ?? 0);
-    if (difference) return difference > 0;
-  }
-  if (one.pre === other.pre) return false;
-  if (one.pre === undefined) return true;
-  if (other.pre === undefined) return false;
-  // As semver orders pre-releases: part by part, numbers as numbers (beta.10 after beta.6), more parts later.
-  const mine = one.pre.split(".");
-  const theirs = other.pre.split(".");
-  for (let index = 0; index < Math.min(mine.length, theirs.length); index++) {
-    const [a = "", b = ""] = [mine[index], theirs[index]];
-    if (a === b) continue;
-    const [x, y] = [/^\d+$/.test(a) ? Number(a) : undefined, /^\d+$/.test(b) ? Number(b) : undefined];
-    if (x !== undefined && y !== undefined) return x > y;
-    if (x !== undefined || y !== undefined) return y !== undefined;
-    return a > b;
-  }
-  return mine.length > theirs.length;
+  return compareVersion(candidate, current) > 0;
 }
 
 /** This computer or the local network (where a maintainer serves a test build), the only places plain http is used. */
@@ -338,7 +361,7 @@ export async function newest(sources: string[], signal?: AbortSignal, options: {
       return { version, source };
     } catch (cause) {
       signal?.throwIfAborted();
-      if (cause instanceof EngineError && cause.code === "invalid_input") throw cause;
+      if (cause instanceof EngineError && (cause.code === "invalid_input" || cause.reason === "disk_full" || cause.reason === "permission_denied")) throw cause;
       failure = cause;
     }
   }
@@ -354,6 +377,48 @@ export interface Staged {
   source?: string;
 }
 
+const SOCKET_SYSCALLS = new Set(["connect", "bind", "listen", "accept", "socket"]);
+
+/** Translates disk-full (`ENOSPC`) and permission (`EACCES`/`EPERM`/`EROFS`) errors during update download or install into clear, actionable `EngineError`s. */
+export function describeUpdateFsError(cause: unknown, targetDir: string, phase: "download" | "install"): EngineError | undefined {
+  if (cause instanceof EngineError) {
+    if (cause.code !== "failed" || cause.reason) return undefined;
+    if (/\b(?:ENOSPC|No space left on device|not enough space)\b/i.test(cause.message)) {
+      return new EngineError("failed", `Not enough disk space in ${targetDir} to ${phase} the update. Free some disk space and try again.`, {
+        reason: "disk_full",
+        retryable: false,
+      });
+    }
+    if (/\b(?:EACCES|EPERM|EROFS|Permission denied|Operation not permitted)\b/i.test(cause.message)) {
+      return new EngineError(
+        "failed",
+        `Permission denied while trying to ${phase} the update in ${targetDir}. Check folder permissions or move OhMyGame to a writable location and try again.`,
+        { reason: "permission_denied", retryable: false },
+      );
+    }
+    return undefined;
+  }
+  const err = cause as (NodeJS.ErrnoException & { cause?: NodeJS.ErrnoException }) | undefined;
+  const syscall = err?.syscall ?? err?.cause?.syscall;
+  if (syscall && SOCKET_SYSCALLS.has(syscall)) return undefined;
+  const code = err?.code ?? err?.cause?.code;
+  const message = cause instanceof Error ? cause.message : String(cause);
+  if (code === "ENOSPC" || /\b(?:ENOSPC|No space left on device|not enough space)\b/i.test(message)) {
+    return new EngineError("failed", `Not enough disk space in ${targetDir} to ${phase} the update. Free some disk space and try again.`, {
+      reason: "disk_full",
+      retryable: false,
+    });
+  }
+  if (code === "EACCES" || code === "EPERM" || code === "EROFS" || /\b(?:EACCES|EPERM|EROFS|Permission denied|Operation not permitted)\b/i.test(message)) {
+    return new EngineError(
+      "failed",
+      `Permission denied while trying to ${phase} the update in ${targetDir}. Check folder permissions or move OhMyGame to a writable location and try again.`,
+      { reason: "permission_denied", retryable: false },
+    );
+  }
+  return undefined;
+}
+
 async function stageFromSource(
   root: string,
   parent: string,
@@ -367,7 +432,12 @@ async function stageFromSource(
   const fromSetup = bySetup(root);
   const metadataTimeoutMs = options.timeoutMs ?? METADATA_TIMEOUT_MS;
   const downloadTimeoutMs = options.timeoutMs ?? DOWNLOAD_STALL_TIMEOUT_MS;
-  const folder = await mkdtemp(path.join(parent, UPDATE_PREFIX));
+  let folder: string;
+  try {
+    folder = await mkdtemp(path.join(parent, UPDATE_PREFIX));
+  } catch (cause) {
+    throw describeUpdateFsError(cause, parent, "download") ?? cause;
+  }
   try {
     let version: string;
     const unpacked = path.join(folder, "unpacked");
@@ -444,7 +514,7 @@ async function stageFromSource(
     return { version, folder, source };
   } catch (cause) {
     await rm(folder, { recursive: true, force: true }).catch(() => {});
-    throw cause;
+    throw describeUpdateFsError(cause, parent, "download") ?? cause;
   }
 }
 
@@ -458,6 +528,10 @@ export async function stageUpdate(
 ): Promise<Staged> {
   const candidates = typeof source === "string" ? [source] : [...source];
   if (!candidates.length) throw new EngineError("invalid_input", "No update source configured.");
+  if (isMacApp(root)) {
+    const problem = macAppUpdateProblem(root);
+    if (problem) throw new EngineError("invalid_input", problem.message, { reason: problem.reason });
+  }
   // Beside `root` (outside `$INSTDIR` for NSIS too), so swaps stay on the same disk (including APFS external volumes on macOS) and each install/test stays isolated.
   const parent = path.dirname(root);
   let failure: unknown;
@@ -472,7 +546,7 @@ export async function stageUpdate(
       return ready;
     } catch (cause) {
       signal?.throwIfAborted();
-      if (cause instanceof EngineError && cause.code === "invalid_input") throw cause;
+      if (cause instanceof EngineError && (cause.code === "invalid_input" || cause.reason === "disk_full" || cause.reason === "permission_denied")) throw cause;
       failure = cause;
     }
   }
@@ -516,15 +590,19 @@ export async function installStaged(root: string, staged: Staged, options: { aft
     const setup = path.join(staged.folder, "setup.exe");
     if (!existsSync(setup)) throw new EngineError("failed", "The downloaded update is gone; download it again.");
     const env = options.home ? { ...process.env, OMG_HOME: options.home } : process.env;
-    await new Promise<void>((resolve, reject) => {
-      // `windowsVerbatimArguments` keeps NSIS's trailing `/D=<root>` unquoted even when `root` contains spaces.
-      const child = spawn(setup, setupUpdateArgs(root, options), { detached: true, stdio: "ignore", windowsHide: true, windowsVerbatimArguments: true, env });
-      child.once("error", reject);
-      child.once("spawn", () => {
-        child.unref();
-        resolve();
+    try {
+      await new Promise<void>((resolve, reject) => {
+        // `windowsVerbatimArguments` keeps NSIS's trailing `/D=<root>` unquoted even when `root` contains spaces.
+        const child = spawn(setup, setupUpdateArgs(root, options), { detached: true, stdio: "ignore", windowsHide: true, windowsVerbatimArguments: true, env });
+        child.once("error", reject);
+        child.once("spawn", () => {
+          child.unref();
+          resolve();
+        });
       });
-    });
+    } catch (cause) {
+      throw describeUpdateFsError(cause, root, "install") ?? cause;
+    }
     return staged.version;
   }
   const fresh = stagedRoot(root, staged.folder);
@@ -536,7 +614,7 @@ export async function installStaged(root: string, staged: Staged, options: { aft
       await move(root, old);
     } catch (cause) {
       keepBackup = true;
-      throw cause;
+      throw describeUpdateFsError(cause, root, "install") ?? cause;
     }
     try {
       await move(fresh, root);
@@ -547,7 +625,7 @@ export async function installStaged(root: string, staged: Staged, options: { aft
       } catch {
         keepBackup = true;
       }
-      throw cause;
+      throw describeUpdateFsError(cause, root, "install") ?? cause;
     }
     return staged.version;
   } finally {
@@ -593,6 +671,8 @@ export function updateEntries(options: {
   changed: (event: UpdateChangedEvent) => void;
   /** Test hook: skip `codesign --verify` when testing fake non-Mach-O `.app` bundles. */
   verifyCodesign?: boolean;
+  /** Test hook: override backoff delays (ms) for transient startup offline update-check retries. */
+  startupRetryDelaysMs?: readonly number[];
 }): { entries: Entry[]; available: () => string | undefined; downloaded: () => string | undefined; installOnExit(): Promise<void>; stop(): void } {
   const { config, root } = options;
   const macApp = isMacApp(root);
@@ -649,11 +729,16 @@ export function updateEntries(options: {
     controller?.abort();
     if (running) await running.catch(() => {});
   };
+  /** A staged download is only offered as ready while no newer release has superseded it. */
+  const effectiveDownloaded = (nextAvailable: string | undefined, nextStaged: Staged | undefined): string | undefined =>
+    nextStaged && (!nextAvailable || !newer(nextAvailable, nextStaged.version)) ? nextStaged.version : undefined;
   const offer = (next: { available: string | undefined; staged: Staged | undefined }) => {
-    const changed = next.available !== available || next.staged?.version !== staged?.version;
+    const beforeDownloaded = effectiveDownloaded(available, staged);
+    const afterDownloaded = effectiveDownloaded(next.available, next.staged);
+    const changed = next.available !== available || afterDownloaded !== beforeDownloaded;
     available = next.available;
     staged = next.staged;
-    if (changed) options.changed({ ...(available ? { available } : {}), ...(staged ? { downloaded: staged.version } : {}) });
+    if (changed) options.changed({ ...(available ? { available } : {}), ...(afterDownloaded ? { downloaded: afterDownloaded } : {}) });
   };
   const stageInBackground = () => {
     if (!root || config.get("update.auto").value !== "on" || !available || !foundSource || installing || autoDownload) return;
@@ -681,16 +766,40 @@ export function updateEntries(options: {
       });
     autoPromise = work;
   };
-  const look = async () => {
+  const retryDelays = options.startupRetryDelaysMs ?? STARTUP_RETRY_DELAYS_MS;
+  let stopped = false;
+  const checkAbort = new AbortController();
+  let delayTimer: NodeJS.Timeout | undefined;
+  let retryTimer: NodeJS.Timeout | undefined;
+  let timer: NodeJS.Timeout | undefined;
+  const clearRetry = () => {
+    clearTimeout(retryTimer);
+    retryTimer = undefined;
+  };
+  const isTransientCheckError = (cause: unknown): boolean => (cause instanceof EngineError ? cause.code === "unavailable" && cause.retryable : true);
+  const look = async (startupRetryIndex?: number) => {
+    if (stopped) return;
     try {
-      const found = await newest(sources(), undefined, { macApp });
+      const found = await newest(sources(), checkAbort.signal, { macApp });
+      if (stopped) return;
+      clearRetry();
       foundSource = found.source;
       const later = newer(found.version, current);
       saveCheckState({ checkedAt: Date.now(), source: found.source, ...(later ? { available: found.version } : {}) });
       offer({ available: later ? found.version : undefined, staged });
       stageInBackground();
     } catch (cause) {
+      if (stopped || checkAbort.signal.aborted) return;
       options.log(`update check: ${cause instanceof Error ? cause.message : String(cause)}`);
+      if (startupRetryIndex !== undefined && startupRetryIndex < retryDelays.length && isTransientCheckError(cause)) {
+        clearRetry();
+        const waitMs = retryDelays[startupRetryIndex]!;
+        retryTimer = setTimeout(() => {
+          retryTimer = undefined;
+          if (!stopped) void look(startupRetryIndex + 1);
+        }, waitMs);
+        retryTimer.unref();
+      }
     }
   };
   config.onChange((key) => {
@@ -698,6 +807,7 @@ export function updateEntries(options: {
       if (config.get("update.auto").value === "on") stageInBackground();
       else autoDownload?.abort();
     } else if (key === "update.url") {
+      clearRetry();
       foundSource = undefined;
       autoDownload?.abort();
       if (staged && (!staged.source || !sources().includes(staged.source))) {
@@ -708,8 +818,6 @@ export function updateEntries(options: {
     }
   });
   // Only installed engines look by themselves: a source checkout updates with git.
-  let delayTimer: NodeJS.Timeout | undefined;
-  let timer: NodeJS.Timeout | undefined;
   const scheduleInterval = () => {
     timer = setInterval(() => void look(), CHECK_EVERY_MS);
     timer.unref();
@@ -731,7 +839,7 @@ export function updateEntries(options: {
       }, CHECK_EVERY_MS - elapsed);
       delayTimer.unref();
     } else {
-      void look();
+      void look(0);
       scheduleInterval();
     }
   }
@@ -760,16 +868,22 @@ export function updateEntries(options: {
       const latest = found?.version ?? staged!.version;
       const later = newer(latest, current);
       if (found) {
+        clearRetry();
         foundSource = found.source;
         saveCheckState({ checkedAt: Date.now(), source: found.source, ...(later ? { available: found.version } : {}) });
       }
       offer({ available: later ? latest : undefined, staged });
       if (input.check || !later) {
         if (input.check && later) stageInBackground();
+        const readyVersion = effectiveDownloaded(available, staged);
         const text = later ? `omg ${latest} is available (this is ${current}). \`omg update\` installs it.` : `omg ${current} is the newest version.`;
-        return { text, data: { current, latest, available: later, installed: Boolean(root), ...(staged ? { downloaded: staged.version } : {}) } };
+        return { text, data: { current, latest, available: later, installed: Boolean(root), ...(readyVersion ? { downloaded: readyVersion } : {}) } };
       }
       if (!root) throw new EngineError("invalid_input", `omg ${latest} is available, but this engine runs from the source repository; update that with git, or install the package with install.sh.`);
+      if (macApp) {
+        const problem = macAppUpdateProblem(root);
+        if (problem) throw new EngineError("invalid_input", problem.message, { reason: problem.reason });
+      }
       if (installing) throw new EngineError("conflict", "OhMyGame is already being updated.");
       installing = true;
       try {
@@ -829,7 +943,7 @@ export function updateEntries(options: {
   return {
     entries: [entry],
     available: () => available,
-    downloaded: () => staged?.version,
+    downloaded: () => effectiveDownloaded(available, staged),
     async installOnExit() {
       await stopAutoDownload();
       if (!root || installing || config.get("update.auto").value !== "on" || !staged || !existsSync(staged.folder)) return;
@@ -848,6 +962,9 @@ export function updateEntries(options: {
       }
     },
     stop() {
+      stopped = true;
+      checkAbort.abort();
+      clearRetry();
       clearTimeout(delayTimer);
       clearInterval(timer);
       autoDownload?.abort();

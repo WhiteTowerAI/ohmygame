@@ -19,7 +19,7 @@
 import { ConfirmRequired, type EngineClient } from "@omg/client";
 import { type JobState, PLUGIN_EVENTS, type PluginEvent, type PluginEventData } from "@omg/protocol";
 import { useEffect, useRef, useState } from "react";
-import { fileUrl, onNewEvents, onResync } from "../engine.ts";
+import { fileUrl, isLocal, onNewEvents, onResync } from "../engine.ts";
 import { language, t } from "../i18n.ts";
 import { Button, Empty, Loading, useConfirm } from "../ui/index.ts";
 import { type ChatDropItem, copyFromPlugin, endPointerDrag, movePointerDrag, parsePluginDropItem, startPointerDrag } from "./chat-drop.ts";
@@ -78,7 +78,7 @@ function tokens(): string {
   const values = TOKENS.map((name) => `${name}:${style.getPropertyValue(name).trim()};`).join("");
   const appearance = document.documentElement.dataset.appearance === "dark" ? "dark" : "light";
   const palette = document.documentElement.dataset.palette ?? "neutral";
-  return `<script>(function(){var r=document.documentElement;r.dataset.appearance="${appearance}";r.dataset.palette=${JSON.stringify(palette)};r.lang="${language()}";addEventListener("pointerdown",function(){r.style.setProperty("--_omg-focus-ring","none")},true);function k(e){if(e.key==="Tab"&&!e.metaKey&&!e.ctrlKey)r.style.removeProperty("--_omg-focus-ring")}addEventListener("keydown",k,true);addEventListener("keyup",k,true);addEventListener("message",function(e){var d=e.data;if(e.source===parent&&d&&d.omg==="edit"&&(d.command==="undo"||d.command==="redo"))document.execCommand(d.command)})})()</script><style>:root{${values}color-scheme:${appearance}}${FRAME_SCROLLBAR}</style>`;
+  return `<script>(function(){var r=document.documentElement;r.dataset.appearance="${appearance}";r.dataset.palette=${JSON.stringify(palette)};r.lang="${language()}";addEventListener("pointerdown",function(){r.style.setProperty("--_omg-focus-ring","none")},true);function k(e){if(e.key==="Tab"&&!e.metaKey&&!e.ctrlKey)r.style.removeProperty("--_omg-focus-ring")}addEventListener("keydown",k,true);addEventListener("keyup",k,true);addEventListener("message",function(e){var d=e.data;if(e.source===parent&&d&&d.omg==="edit"&&(d.command==="undo"||d.command==="redo"))document.execCommand(d.command)});var pe=0;function rep(m,s){if(++pe>20)return;parent.postMessage({type:"omg:page-error",message:String(m||"Unknown error").slice(0,1000),stack:s?String(s).slice(0,2000):""},"*")}addEventListener("error",function(e){var er=e.error;rep((er&&er.message)||e.message||er,(er&&er.stack)||(e.filename?e.filename+(e.lineno?":"+e.lineno+(e.colno?":"+e.colno:""):""):""))});addEventListener("unhandledrejection",function(e){var u=e.reason;rep((u&&u.message)||u,u&&u.stack)})})()</script><style>:root{${values}color-scheme:${appearance}}${FRAME_SCROLLBAR}</style>`;
 }
 
 /**
@@ -136,7 +136,7 @@ export function PluginPanel({ client, root, plugin, page: pageId, reloadKey = 0,
   const heard = useRef(new Set<PluginEvent>());
   const [confirm, confirmDialog] = useConfirm();
   const [failed, setFailed] = useState<string>();
-  const [themeKey, setThemeKey] = useState(() => `${document.documentElement.dataset.appearance ?? ""}:${document.documentElement.dataset.palette ?? ""}`);
+  const [themeKey, setThemeKey] = useState(() => `${document.documentElement.dataset.appearance ?? ""}:${document.documentElement.dataset.palette ?? ""}:${document.documentElement.lang}`);
   // Calls the page is waiting on, marked on the frame: `omg plugin shot` waits for none before it takes the picture.
   const [calls, setCalls] = useState(0);
   // A plugin linked with `omg plugin dev` or updated loaded again: its page is read anew.
@@ -166,10 +166,10 @@ export function PluginPanel({ client, root, plugin, page: pageId, reloadKey = 0,
       }, (cause: unknown) => setFailed(cause instanceof Error ? cause.message : String(cause)));
   }, [client, plugin, pageId, reloads, reloadKey]);
 
-  // Light, dark, or palette changed: the frame starts again with the new colours.
+  // Light, dark, palette, or language changed: the frame starts again with the new tokens and <html lang>.
   useEffect(() => {
-    const observer = new MutationObserver(() => setThemeKey(`${document.documentElement.dataset.appearance ?? ""}:${document.documentElement.dataset.palette ?? ""}`));
-    observer.observe(document.documentElement, { attributes: true, attributeFilter: ["data-appearance", "data-palette"] });
+    const observer = new MutationObserver(() => setThemeKey(`${document.documentElement.dataset.appearance ?? ""}:${document.documentElement.dataset.palette ?? ""}:${document.documentElement.lang}`));
+    observer.observe(document.documentElement, { attributes: true, attributeFilter: ["data-appearance", "data-palette", "lang"] });
     return () => observer.disconnect();
   }, []);
 
@@ -177,8 +177,22 @@ export function PluginPanel({ client, root, plugin, page: pageId, reloadKey = 0,
     if (!page) return;
     const listen = async (event: MessageEvent) => {
       const window = frame.current?.contentWindow;
-      const message = event.data as { omg?: string; id?: unknown; entry?: unknown; input?: unknown; path?: unknown; progress?: unknown; key?: unknown; value?: unknown; remove?: unknown; summary?: unknown; state?: unknown; events?: unknown; item?: unknown; text?: unknown; imageUrl?: unknown; x?: unknown; y?: unknown; cancelled?: unknown };
-      if (!window || event.source !== window || typeof message?.omg !== "string") return;
+      if (!window || event.source !== window) return;
+      const raw = event.data as { type?: unknown; message?: unknown; stack?: unknown; omg?: string; id?: unknown; entry?: unknown; input?: unknown; path?: unknown; progress?: unknown; key?: unknown; value?: unknown; remove?: unknown; summary?: unknown; state?: unknown; events?: unknown; item?: unknown; text?: unknown; imageUrl?: unknown; x?: unknown; y?: unknown; cancelled?: unknown } | null;
+      if (raw?.type === "omg:page-error") {
+        if (!trackPresence || !isLocal()) return;
+        const msg = typeof raw.message === "string" ? raw.message.trim() : "";
+        const stack = typeof raw.stack === "string" ? raw.stack.trim() : "";
+        const detail = stack && msg && stack.includes(msg) ? stack : [msg, stack].filter(Boolean).join("\n");
+        if (!detail) return;
+        void client
+          .run("plugin_logs", { name: plugin, page: page.page, level: "error", message: detail })
+          .then(() => dispatchEvent(new CustomEvent("omg-plugin-logs", { detail: { plugin } })))
+          .catch(() => {});
+        return;
+      }
+      const message = raw;
+      if (typeof message?.omg !== "string") return;
       // Said, not asked: nothing to answer.
       if (message.omg === "state") {
         if (!trackPresence) return;

@@ -5,24 +5,25 @@ import { readFile, realpath, stat } from "node:fs/promises";
 import path from "node:path";
 import { parseJson } from "../core/stored.ts";
 import { TOOL_MEDIA, type Tool } from "@omg/protocol";
+import { schemaPatternProblem } from "../core/catalog.ts";
 import { EngineError } from "../core/errors.ts";
 import { newer } from "../update/module.ts";
 
 export const MANIFEST = "omg-plugin.json";
 
 /** The installed plugins' records in `home` (plugins.json), by name; none when it can't be read. */
-export function installedState(home: string): Record<string, { disabled?: boolean }> {
+export function installedState(home: string): Record<string, { disabled?: boolean; studio?: string }> {
   try {
-    return (parseJson(readFileSync(path.join(home, "plugins.json"), "utf8")) as { plugins?: Record<string, { disabled?: boolean }> }).plugins ?? {};
+    return (parseJson(readFileSync(path.join(home, "plugins.json"), "utf8")) as { plugins?: Record<string, { disabled?: boolean; studio?: string }> }).plugins ?? {};
   } catch {
     return {};
   }
 }
 
-/** The installed plugins that are on, sorted. */
+/** The globally installed plugins that are on, sorted (excludes disabled and Studio-only dev plugins). */
 export function installedPlugins(home: string): string[] {
   return Object.entries(installedState(home))
-    .filter(([, value]) => !value?.disabled)
+    .filter(([, value]) => !value?.disabled && !value?.studio)
     .map(([name]) => name)
     .sort();
 }
@@ -376,7 +377,9 @@ export function checkEntry(value: unknown): EntrySpec | string {
   if (typeof spec.summary !== "string" || !spec.summary.trim()) return `Entry ${spec.name} needs a one-sentence summary`;
   if (!RISKS.includes(spec.risk as never)) return `Entry ${spec.name} risk must be one of ${RISKS.join(", ")}`;
   const input = spec.input ?? { type: "object", properties: {} };
-  if (typeof input !== "object" || (input as { type?: unknown }).type !== "object") return `Entry ${spec.name} input must be a JSON Schema object`;
+  if (!input || typeof input !== "object" || Array.isArray(input) || (input as { type?: unknown }).type !== "object") return `Entry ${spec.name} input must be a JSON Schema object`;
+  const patternIssue = schemaPatternProblem(input);
+  if (patternIssue) return `Entry ${spec.name} schema ${patternIssue}`;
   if (spec.provides !== undefined && !MEDIA.includes(spec.provides)) return `Entry ${spec.name} provides must be one of ${MEDIA.join(", ")}`;
   let tool: Tool | undefined;
   if (spec.tool !== undefined) {

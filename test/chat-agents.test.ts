@@ -7,21 +7,23 @@ import http from "node:http";
 import os from "node:os";
 import path from "node:path";
 import { PassThrough } from "node:stream";
+import { pathToFileURL } from "node:url";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test, vi } from "vitest";
 
-import { type AgentDriver, chatModule, claudeDriver, codexDriver, piCommand, piDriver, piFolder, projectModule, PROVIDERS, providersModule, skillsModule, startEngine, type RunningEngine } from "../packages/engine/src/index.ts";
+import { type AgentDriver, chatModule, claudeDriver, codexDriver, piCommand, piDriver, piFolder, type PiRuntimeLike, projectModule, PROVIDERS, providersModule, skillsModule, startEngine, type RunningEngine } from "../packages/engine/src/index.ts";
 import { EngineCallError, EngineClient } from "../packages/client/src/index.ts";
 import { mcpServers } from "../packages/engine/src/mcp/module.ts";
 import { piHasKey, providerKeys } from "../packages/engine/src/providers/module.ts";
-import { lookupModelsDev } from "../packages/engine/src/providers/custom.ts";
-import { maybeRefreshPiCatalog } from "../packages/engine/src/chat/pi.ts";
+import { lookupModelsDev, readPiModels } from "../packages/engine/src/providers/custom.ts";
+import { imageBudgetExtension, maybeRefreshPiCatalog } from "../packages/engine/src/chat/pi.ts";
 import { CLAUDE_SIGNED_OUT, claudeCustomAuth, claudeLimits, describeTool, toolStep } from "../packages/engine/src/chat/claude.ts";
 import { codexCustomAuth, codexLimits } from "../packages/engine/src/chat/codex.ts";
 import { acpDriver } from "../packages/engine/src/chat/acp.ts";
 import { pluginAgents } from "../packages/engine/src/chat/agents.ts";
-import { AgentProcess, agentUpdateCommand } from "../packages/engine/src/chat/driver.ts";
+import { AgentProcess, agentUpdateCommand, type DriverSink } from "../packages/engine/src/chat/driver.ts";
+import { takeSinkDiagnostics } from "../packages/engine/src/chat/store.ts";
 import * as processes from "../packages/engine/src/core/process.ts";
-import type { AgentLimit, ChatItem, ChatModel, ChatSummary, JobState } from "../packages/protocol/src/index.ts";
+import type { AgentLimit, ChatItem, ChatModel, ChatSummary, JobState, ProviderAuthEvent } from "../packages/protocol/src/index.ts";
 import { FAKE_USER, fakeCloud, type FakeModel, fakeModel, linkIfAllowed } from "./fakes.ts";
 
 const root = path.resolve(import.meta.dirname, "..");
@@ -607,11 +609,89 @@ describe.each(AGENTS)("$title", (agent) => {
     }
   });
 
-  test("a request it tries again by itself shows as one note, changed for each try", async () => {
+  test("a request it tries again by itself streams as one transient note on SSE, clears on recovery, and stays out of .jsonl", async () => {
+    const retryEvents: ChatItem[] = [];
+    const controller = new AbortController();
+    const reading = (async () => {
+      for await (const event of client.events({ signal: controller.signal })) {
+        if (event.type === "chat.item") {
+          const item = (event.data as { item: ChatItem }).item;
+          if (item.kind === "note" && item.about === "retrying") retryEvents.push(item);
+        }
+      }
+    })();
     const turn = await send("busy");
-    const notes = turn.items.filter((item) => item.kind === "note");
-    expect(notes).toEqual([expect.objectContaining({ about: "retrying", text: agent.retryDetail })]);
+    await vi.waitFor(() => expect(retryEvents.some((item) => item.kind === "note" && item.text === "")).toBe(true));
+    controller.abort();
+    await reading.catch(() => {});
+    expect(new Set(retryEvents.map((item) => item.id)).size).toBe(1);
+    expect(retryEvents.map((item) => (item.kind === "note" ? item.text : ""))).toContain(agent.retryDetail);
+    expect(retryEvents.at(-1)).toMatchObject({ about: "retrying", text: "" });
+    expect(turn.items.filter((item) => item.kind === "note")).toEqual([]);
     expect(texts(turn.items).at(-1)).toBe("agent:You said: busy");
+    const jsonl = readFileSync(path.join(project, ".ohmygame/chats", `${turn.chat.id}.jsonl`), "utf8");
+    expect(jsonl).not.toContain('"retrying"');
+  });
+
+  test.runIf(agent.name === "codex")("Codex parity: preserves fileChange diff & partial failure (#1364), imports inline imageGeneration (#318), and steers/falls back async questions (#1076)", async () => {
+    // 1. fileChange preserves change.diff on success and surfaces partial failure on failed batch.
+    const edited = await send("edit");
+    const editTool = edited.items.find((item): item is Extract<ChatItem, { kind: "tool" }> => item.kind === "tool");
+    expect(editTool).toMatchObject({ status: "done", title: "Edited notes.txt" });
+    expect(editTool?.detail).toContain("Added notes.txt");
+    expect(editTool?.detail).toContain("+notes");
+
+    const partial = await send("edit partial");
+    const partialTool = partial.items.find((item): item is Extract<ChatItem, { kind: "tool" }> => item.kind === "tool");
+    expect(partialTool).toMatchObject({ status: "failed", title: "Edited ok.txt, bad.txt" });
+    expect(partialTool?.detail).toContain("partially failed");
+    expect(partialTool?.detail).toContain("bad.txt (failed: permission denied)");
+
+    // 2. Built-in imageGeneration in a Codex chat turn saves the PNG under .ohmygame/media/codex/ and attaches it to the step.
+    const drawn = await send("draw inline");
+    const imgTool = drawn.items.find((item): item is Extract<ChatItem, { kind: "tool" }> => item.kind === "tool");
+    expect(imgTool).toMatchObject({ status: "done", title: "Generated an image", step: { action: "other", name: "codex_image" } });
+    expect(imgTool?.files).toHaveLength(1);
+    expect(imgTool?.files?.[0]).toMatch(/^\.ohmygame\/media\/codex\/codex-\d{4}-\d\d-\d\d-[0-9a-f]{10}\.png$/);
+    expect(existsSync(path.join(project, imgTool!.files![0]!))).toBe(true);
+
+    // 3a. Async requestUserInput (`delivery === "async"`): answering steers the active turn via turn/steer (no auto-answer timer).
+    const seenQuestions: ChatItem[] = [];
+    const controller = new AbortController();
+    const watching = (async () => {
+      for await (const event of client.events({ signal: controller.signal })) {
+        if (event.type === "chat.item") {
+          const item = (event.data as { item: ChatItem }).item;
+          if (item.kind === "questions") seenQuestions.push(item);
+        }
+      }
+    })();
+    const pendingSteer = client.run("chat_send", { text: "async ask" });
+    await vi.waitFor(() => expect(seenQuestions.length).toBeGreaterThan(0));
+    const asyncCard = seenQuestions[0] as Extract<ChatItem, { kind: "questions" }>;
+    expect(asyncCard.answerAt).toBeUndefined();
+    await client.run("chat_answer", { question: asyncCard.id, answers: { genre: ["Puzzle"] } });
+    const steeredTurn = (await pendingSteer).data as Turn;
+    expect(texts(steeredTurn.items).at(-1)).toContain('Async steered: [{"question":"Which genre?","answer":"Puzzle"}]');
+    // Answered async question does not duplicate the raw fallback message text.
+    expect(steeredTurn.items.filter((item) => item.kind === "agent" && item.text.includes("Which genre should we make?"))).toEqual([]);
+
+    // 3b. Async question unanswered when the turn ends leaves the message Codex sent readable in the chat.
+    const unanswered = await send("async ask quick");
+    expect(unanswered.items.some((item) => item.kind === "agent" && item.text.includes("Which genre should we make?"))).toBe(true);
+
+    controller.abort();
+    await watching.catch(() => {});
+  });
+
+  test.runIf(agent.name === "claude")("Claude Code falls back to list_models when initialize returns empty models (#1087)", async () => {
+    process.env.FAKE_CLAUDE_LIST_MODELS = "1";
+    try {
+      const { models } = (await client.run("chat_models", { agent: "claude", refresh: true })).data as { models: ChatModel[] };
+      expect(models.map((each) => each.id)).toEqual(["default", "sonnet"]);
+    } finally {
+      delete process.env.FAKE_CLAUDE_LIST_MODELS;
+    }
   });
 
   test("an effort level is kept for later messages; another model starts at its own, and default goes back to it", async () => {
@@ -902,7 +982,7 @@ test("closing a stuck agent waits for the forced process-tree stop after the wra
   const agent = new AgentProcess(child, { title: "Agent", notRun: (error) => error.message, record: () => {}, exited: () => {} });
   let finish!: () => void;
   const stopping = new Promise<void>((resolve) => (finish = resolve));
-  const kill = vi.spyOn(processes, "killProgram").mockImplementation(() => {
+  const kill = vi.spyOn(processes, "killProcessTree").mockImplementation(() => {
     child.emit("exit", null, "SIGKILL");
     return stopping;
   });
@@ -912,7 +992,7 @@ test("closing a stuck agent waits for the forced process-tree stop after the wra
     let closed = false;
     const closing = agent.close(false).then(() => (closed = true));
     await vi.runOnlyPendingTimersAsync();
-    expect(kill).toHaveBeenCalledWith(child, "SIGKILL");
+    expect(kill).toHaveBeenCalledWith(child, { force: true });
     expect(closed).toBe(false);
     finish();
     await closing;
@@ -937,7 +1017,7 @@ describe("Pi", () => {
     model = await fakeModel();
     process.env.FAKE_MODEL_KEY = "test-key";
     for (const provider of PROVIDERS) {
-      if (!provider.pi) continue;
+      if (!provider.pi?.env) continue;
       outside[provider.pi.env] = process.env[provider.pi.env];
       delete process.env[provider.pi.env];
     }
@@ -990,9 +1070,24 @@ describe("Pi", () => {
     await client.run("chat_send", { text: "as before", effort: "default" });
     expect(efforts()).toEqual([["fake-2", "high"], ["fake-2", "high"], ["fake-2", "medium"]]);
 
+    const piRetryEvents: ChatItem[] = [];
+    const retryWatch = new AbortController();
+    const watchingRetries = (async () => {
+      for await (const event of client.events({ signal: retryWatch.signal })) {
+        if (event.type === "chat.item") {
+          const item = (event.data as { item: ChatItem }).item;
+          if (item.kind === "note" && item.about === "retrying") piRetryEvents.push(item);
+        }
+      }
+    })();
     const retried = await send("retry once");
-    expect(retried.items.filter((item) => item.kind === "note")).toEqual([expect.objectContaining({ about: "retrying", text: expect.stringContaining("Retrying 1/2") })]);
+    await vi.waitFor(() => expect(piRetryEvents.some((item) => item.kind === "note" && item.text === "")).toBe(true));
+    retryWatch.abort();
+    await watchingRetries.catch(() => {});
+    expect(piRetryEvents.some((item) => item.kind === "note" && item.text.includes("Retrying 1/2"))).toBe(true);
+    expect(retried.items.filter((item) => item.kind === "note")).toEqual([]);
     expect(texts(retried.items).at(-1)).toBe("agent:You said: retry once");
+    expect(readFileSync(path.join(project, ".ohmygame/chats", `${retried.chat.id}.jsonl`), "utf8")).not.toContain('"retrying"');
 
     const file = path.join(temp, "shot.png");
     writeFileSync(file, Buffer.from(PNG_1PX, "base64"));
@@ -1228,7 +1323,18 @@ describe("Pi", () => {
     expect(model.requests.at(-1)?.key).toBe("Bearer fakeco-key");
     // Pi's models file names the key's variable; the tests' own provider in it stays.
     const file = readFileSync(path.join(temp, "home/pi/models.json"), "utf8");
-    expect(JSON.parse(file).providers).toMatchObject({ fake: { baseUrl: model.url }, "fake-co": { baseUrl: model.url, api: "openai-completions", apiKey: "$OMG_PROVIDER_KEY_FAKE_CO", models: [{ id: "listed-1" }, { id: "listed-2" }] } });
+    expect(JSON.parse(file).providers).toMatchObject({
+      fake: { baseUrl: model.url },
+      "fake-co": {
+        baseUrl: model.url,
+        api: "openai-completions",
+        apiKey: "$OMG_PROVIDER_KEY_FAKE_CO",
+        models: [
+          { id: "listed-1", compat: { supportsDeveloperRole: false } },
+          { id: "listed-2", compat: { supportsDeveloperRole: false } },
+        ],
+      },
+    });
     expect(file).not.toContain("fakeco-key");
 
     // Per-model capability overrides sync into Pi's models.json and surface in chat_models (efforts + display title).
@@ -1245,7 +1351,7 @@ describe("Pi", () => {
     });
     const piAfterConfig = JSON.parse(readFileSync(path.join(temp, "home/pi/models.json"), "utf8")).providers["fake-co"].models;
     expect(piAfterConfig).toEqual([
-      { id: "listed-1" },
+      { id: "listed-1", compat: { supportsDeveloperRole: false } },
       {
         id: "listed-2",
         name: "Listed Pro",
@@ -1254,7 +1360,7 @@ describe("Pi", () => {
         input: ["text", "image"],
         contextWindow: 200_000,
         maxTokens: 32_768,
-        compat: { thinkingFormat: "deepseek" },
+        compat: { supportsDeveloperRole: false, thinkingFormat: "deepseek" },
       },
     ]);
     const listedAfter = ((await client.run("chat_models", { agent: "pi" })).data as { models: ChatModel[] }).models;
@@ -1273,11 +1379,12 @@ describe("Pi", () => {
       input: ["text", "image"],
       contextWindow: 200_000,
       maxTokens: 32_768,
+      compat: { supportsDeveloperRole: false },
     });
     await client.run("provider_model", { provider: "fake-co", model: "claude-opus-4-6", reset: true });
     await client.run("provider_update", { provider: "fake-co", name: "Fake Co Renamed" });
     const piAfterReset = JSON.parse(readFileSync(path.join(temp, "home/pi/models.json"), "utf8")).providers["fake-co"].models;
-    expect(piAfterReset.find((each: { id: string }) => each.id === "claude-opus-4-6")).toEqual({ id: "claude-opus-4-6" });
+    expect(piAfterReset.find((each: { id: string }) => each.id === "claude-opus-4-6")).toEqual({ id: "claude-opus-4-6", compat: { supportsDeveloperRole: false } });
 
     // Rich `/models` metadata (including explicit false / text-only overrides on known names) is discovered automatically.
     const metaServer = http.createServer((_req, res) => {
@@ -1315,13 +1422,15 @@ describe("Pi", () => {
       });
       await client.run("provider_add", { name: "Meta Relay", url: metaUrl });
       expect(JSON.parse(readFileSync(path.join(temp, "home/pi/models.json"), "utf8")).providers["meta-relay"].models).toEqual([
-        { id: "relay-reasoner", reasoning: true, input: ["text", "image"], contextWindow: 262_144, maxTokens: 32_768 },
-        { id: "gpt-5-text-only", reasoning: false, input: ["text"], contextWindow: 400_000, maxTokens: 65_536 },
+        { id: "relay-reasoner", reasoning: true, input: ["text", "image"], contextWindow: 262_144, maxTokens: 32_768, compat: { supportsDeveloperRole: false } },
+        { id: "gpt-5-text-only", reasoning: false, input: ["text"], contextWindow: 400_000, maxTokens: 65_536, compat: { supportsDeveloperRole: false } },
       ]);
-      // Google wire API maps `max` to "xhigh" because Google's SDK enum stops at XHIGH.
+      // Google wire API maps `max` to "xhigh" because Google's SDK enum stops at XHIGH, and omits openai-completions compat.
       await client.run("provider_update", { provider: "meta-relay", api: "google-generative-ai" });
       await client.run("provider_model", { provider: "meta-relay", model: "relay-reasoner", thinkingLevels: ["low", "high", "max"] });
-      expect(JSON.parse(readFileSync(path.join(temp, "home/pi/models.json"), "utf8")).providers["meta-relay"].models[0].thinkingLevelMap).toEqual({
+      const googleModel = JSON.parse(readFileSync(path.join(temp, "home/pi/models.json"), "utf8")).providers["meta-relay"].models[0];
+      expect(googleModel.compat).toBeUndefined();
+      expect(googleModel.thinkingLevelMap).toEqual({
         off: null,
         minimal: null,
         medium: null,
@@ -1348,6 +1457,10 @@ describe("Pi", () => {
                 reasoning: true,
                 modalities: { input: ["text", "image"] },
                 limit: { context: 1_050_000, output: 128_000 },
+              },
+              "nova-canvas-9": {
+                name: "Nova Canvas 9",
+                modalities: { input: ["text"], output: ["image"] },
               },
             },
           },
@@ -1390,8 +1503,8 @@ describe("Pi", () => {
         maxTokens: 64_000,
       });
 
-      // Custom providers also enrich newly added models from models.dev.
-      await client.run("provider_add", { name: "Astra Proxy", url: model.url, models: ["gpt-6.3-astra"] });
+      // Custom providers also enrich newly added models from models.dev (including output_modalities -> image usage) and support per-model protocol / Base URL overrides in Pi.
+      await client.run("provider_add", { name: "Astra Proxy", url: model.url, models: ["gpt-6.3-astra", "nova-canvas-9"] });
       expect(JSON.parse(readFileSync(path.join(temp, "home/pi/models.json"), "utf8")).providers["astra-proxy"].models).toEqual([
         {
           id: "gpt-6.3-astra",
@@ -1400,8 +1513,22 @@ describe("Pi", () => {
           input: ["text", "image"],
           contextWindow: 1_050_000,
           maxTokens: 128_000,
+          compat: { supportsDeveloperRole: false },
         },
       ]);
+      // Overriding a model to `anthropic-messages` on an OpenAI `/v1` relay strips `/v1` for Pi's Anthropic SDK; an explicit `baseUrl` wins.
+      await client.run("provider_model", { provider: "astra-proxy", model: "gpt-6.3-astra", api: "anthropic-messages" });
+      expect(JSON.parse(readFileSync(path.join(temp, "home/pi/models.json"), "utf8")).providers["astra-proxy"].models[0]).toMatchObject({
+        id: "gpt-6.3-astra",
+        api: "anthropic-messages",
+        baseUrl: model.url.replace(/\/v1$/, ""),
+      });
+      await client.run("provider_model", { provider: "astra-proxy", model: "gpt-6.3-astra", baseUrl: "https://alt.relay.invalid/anthropic" });
+      expect(JSON.parse(readFileSync(path.join(temp, "home/pi/models.json"), "utf8")).providers["astra-proxy"].models[0]).toMatchObject({
+        id: "gpt-6.3-astra",
+        api: "anthropic-messages",
+        baseUrl: "https://alt.relay.invalid/anthropic",
+      });
       await client.run("provider_remove", { provider: "astra-proxy" });
 
       // Clearing extra models removes the built-in entry from Pi's models.json.
@@ -1795,22 +1922,54 @@ describe("ACP agent", () => {
     expect(requests("session/new").length).toBe(4);
   });
 
+  test("filters thought_level per model via availableModels variants and clears incompatible persisted effort on model switch (#1249)", async () => {
+    process.env.FAKE_ACP_MODEL_LEVELS = "1";
+    try {
+      const { models } = (await client.run("chat_models", { agent: "fake", refresh: true })).data as { models: ChatModel[] };
+      expect(models).toEqual([
+        { id: "fake-fast", title: "Fake Fast", description: "Quick" },
+        { id: "fake-smart", title: "Fake Smart", default: true, efforts: ["low", "high"], defaultEffort: "low" },
+      ]);
+      const started = (await client.run("chat_start", { agent: "fake", model: "fake-smart" })).data as ChatSummary;
+      const high = (await client.run("chat_send", { chat: started.id, text: "what effort", effort: "high" })).data as Turn;
+      expect(texts(high.items).at(-1)).toBe("agent:Effort: high");
+      // Switching to fake-fast (which has no thought_level option) clears effort and never sends an invalid thought_level config option.
+      const switched = (await client.run("chat_send", { chat: started.id, text: "which model", model: "fake-fast" })).data as Turn;
+      expect(texts(switched.items).at(-1)).toBe("agent:Model: fake-fast");
+      expect(switched.chat.effort).toBeUndefined();
+      // Even if an older chat persisted an incompatible effort for fake-fast, the ACP session skips sending it instead of failing.
+      await engine.close();
+      appendFileSync(path.join(project, ".ohmygame/chats", `${started.id}.jsonl`), `${JSON.stringify({ meta: { effort: "high" } })}\n`);
+      await start();
+      const resumed = (await client.run("chat_send", { chat: started.id, text: "which model" })).data as Turn;
+      expect(texts(resumed.items).at(-1)).toBe("agent:Model: fake-fast");
+    } finally {
+      delete process.env.FAKE_ACP_MODEL_LEVELS;
+    }
+  });
+
   test("plugins add agents: the bundled ones always, an installed one's too; a bad list adds none", async () => {
     await engine.close();
     const home = path.join(temp, "home");
-    const plugin = (name: string, agents: unknown) => {
-      mkdirSync(path.join(home, "plugins", name), { recursive: true });
-      writeFileSync(path.join(home, "plugins", name, "omg-plugin.json"), JSON.stringify({ name, version: "1.0.0", description: "Agents", agents }));
+    const plugin = (name: string, agents: unknown, icon?: string) => {
+      mkdirSync(path.join(home, "plugins", name, "assets"), { recursive: true });
+      if (icon) writeFileSync(path.join(home, "plugins", name, icon), '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/></svg>');
+      writeFileSync(path.join(home, "plugins", name, "omg-plugin.json"), JSON.stringify({ name, version: "1.0.0", description: "Agents", ...(icon ? { icon } : {}), agents }));
     };
-    plugin("mine", [{ id: "mine", title: "Mine", driver: "acp", command: "node", args: ["mine.js"] }]);
+    plugin("mine", [{ id: "mine", title: "Mine", driver: "acp", command: "node", args: ["mine.js"] }], "assets/icon.svg");
     plugin("bad", [{ id: "Bad Id", title: "Bad", driver: "acp", command: "bad" }]);
     writeFileSync(path.join(home, "plugins.json"), JSON.stringify({ plugins: { mine: {}, bad: {} } }));
     engine = await startEngine({ home, modules: [projectModule(), chatModule({ drivers: { fake: acpDriver(SPEC, { program: process.execPath }) }, more: pluginAgents })] });
     client = new EngineClient({ url: engine.url, token: engine.token, cwd: project });
-    const agents = ((await client.run("agents", {})).data as { agents: { name: string; title: string; installed: boolean }[] }).agents;
+    const agents = ((await client.run("agents", {})).data as { agents: { name: string; title: string; installed: boolean; plugin?: string; icon?: string }[] }).agents;
     // The suggested ones first, in their order; then the rest as their plugins come.
     expect(agents.map((agent) => agent.name)).toEqual(["fake", "antigravity", "opencode", "mine"]);
-    expect(agents.find((agent) => agent.name === "mine")).toMatchObject({ title: "Mine", installed: true });
+    expect(agents.find((agent) => agent.name === "mine")).toMatchObject({
+      title: "Mine",
+      installed: true,
+      plugin: "mine",
+      icon: expect.stringMatching(/^data:image\/svg\+xml;base64,/),
+    });
   });
 });
 
@@ -2460,4 +2619,743 @@ createInterface({ input: process.stdin }).on("line", (line) => {
     }
     rmSync(temp, { recursive: true, force: true, maxRetries: 20 });
   }
+});
+
+test("providers: isolates shared-env Pi pairs and drives OAuth and multi-step cloud sign-in through the catalog", async () => {
+  const temp = realpathSync(mkdtempSync(path.join(os.tmpdir(), "omg-provider-auth-")));
+  const home = path.join(temp, "home");
+  const authPath = path.join(home, "pi", "auth.json");
+  const readStoredAuth = (): Record<string, unknown> => (existsSync(authPath) ? (JSON.parse(readFileSync(authPath, "utf8")) as Record<string, unknown>) : {});
+  const writeStoredAuth = (next: Record<string, unknown>) => {
+    mkdirSync(path.dirname(authPath), { recursive: true });
+    writeFileSync(authPath, JSON.stringify(next, null, 2));
+  };
+
+  let receivedDeviceId: string | undefined;
+  let cancelObserved = false;
+  const fakeRuntime: PiRuntimeLike = {
+    getProviders: () => [
+      { id: "github-copilot", name: "GitHub Copilot", auth: { oauth: { name: "GitHub Copilot" }, apiKey: { name: "GitHub Copilot token", login: true } } },
+      { id: "amazon-bedrock", name: "Amazon Bedrock", auth: { apiKey: { name: "AWS credentials or bearer token", login: true } } },
+      { id: "openai", name: "OpenAI", auth: { oauth: { name: "OpenAI (ChatGPT subscription)", loginLabel: "Sign in with ChatGPT" }, apiKey: { name: "OpenAI API key", login: true } } },
+    ],
+    getProvider(id) {
+      return this.getProviders().find((provider) => provider.id === id);
+    },
+    getModels: () => [],
+    async login(providerId, method, interaction, opts) {
+      receivedDeviceId = opts?.getDeviceId?.();
+      if (providerId === "github-copilot" && method === "oauth") {
+        const domain = await interaction.prompt({
+          type: "text",
+          message: "GitHub Enterprise URL/domain (blank for github.com)",
+          placeholder: "company.ghe.com",
+        });
+        interaction.notify({ type: "device_code", userCode: "ABCD-1234", verificationUri: "https://github.com/login/device" });
+        writeStoredAuth({ ...readStoredAuth(), [providerId]: { type: "oauth", access: `gh-tok-${domain || "public"}`, refresh: "gh-ref" } });
+        return;
+      }
+      if (providerId === "amazon-bedrock" && method === "api_key") {
+        const mode = await interaction.prompt({
+          type: "select",
+          message: "Select Amazon Bedrock authentication method:",
+          options: [
+            { id: "bearer-token", label: "Bearer token" },
+            { id: "credential-chain", label: "Existing AWS credential chain" },
+          ],
+        });
+        if (mode === "credential-chain") {
+          await interaction.prompt({ type: "text", message: "Configure AWS credentials, then press Enter to continue" });
+          writeStoredAuth({ ...readStoredAuth(), [providerId]: { type: "api_key" } });
+          return;
+        }
+        const token = await interaction.prompt({ type: "secret", message: `Enter ${mode}` });
+        writeStoredAuth({ ...readStoredAuth(), [providerId]: { type: "api_key", key: token } });
+        return;
+      }
+      if (providerId === "openai" && method === "oauth") {
+        interaction.notify({ type: "auth_url", url: "https://auth.openai.example/start" });
+        const pending = new Promise<void>((resolve, reject) => {
+          const onAbort = () => {
+            cancelObserved = true;
+            reject(new Error("aborted"));
+          };
+          interaction.signal.addEventListener("abort", onAbort, { once: true });
+          void interaction.prompt({ type: "manual_code", message: "Paste redirect URL" }).then(
+            (code) => {
+              interaction.signal.removeEventListener("abort", onAbort);
+              writeStoredAuth({ ...readStoredAuth(), openai: { type: "oauth", access: `oa-${code}`, refresh: "oa-ref" } });
+              resolve();
+            },
+            (cause) => {
+              interaction.signal.removeEventListener("abort", onAbort);
+              reject(cause);
+            },
+          );
+        });
+        await pending;
+        return;
+      }
+      throw new Error(`Unexpected login: ${providerId} ${method}`);
+    },
+    async logout(providerId) {
+      const current = readStoredAuth();
+      delete current[providerId];
+      writeStoredAuth(current);
+    },
+  };
+
+  let engine: RunningEngine | undefined;
+  try {
+    engine = await startEngine({
+      home,
+      modules: [providersModule({ createPiRuntime: async () => fakeRuntime })],
+    });
+    const client = new EngineClient({ url: engine.url, token: engine.token });
+    const authEvents: ProviderAuthEvent[] = [];
+    const sse = await fetch(`${engine.url}/v1/events`, { headers: { authorization: `Bearer ${engine.token}` } });
+    const reader = sse.body!.getReader();
+    const decoder = new TextDecoder();
+    let sseBuffer = "";
+    const pumpSse = (async () => {
+      try {
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          sseBuffer += decoder.decode(value, { stream: true });
+          const frames = sseBuffer.split("\n\n");
+          sseBuffer = frames.pop() ?? "";
+          for (const frame of frames) {
+            const dataLine = frame.split("\n").find((line) => line.startsWith("data:"));
+            if (!dataLine) continue;
+            const envelope = JSON.parse(dataLine.slice(5).trim()) as { type: string; data: unknown };
+            if (envelope.type === "provider.auth") authEvents.push(envelope.data as ProviderAuthEvent);
+          }
+        }
+      } catch {
+        // Closed on teardown.
+      }
+    })();
+
+    // 1. Shared-env isolation: moonshotai-cn and opencode-go get isolated $OMG_PROVIDER_KEY_* refs in models.json.
+    await client.run("provider_key", { provider: "moonshotai-cn", value: "cn-moonshot-secret" });
+    await client.run("provider_key", { provider: "opencode-go", value: "go-opencode-secret" });
+    expect(providerKeys(home).env()).toMatchObject({
+      OMG_PROVIDER_KEY_MOONSHOTAI_CN: "cn-moonshot-secret",
+      OMG_PROVIDER_KEY_OPENCODE_GO: "go-opencode-secret",
+    });
+    expect(providerKeys(home).env()).not.toHaveProperty("MOONSHOT_API_KEY");
+    expect(providerKeys(home).env()).not.toHaveProperty("OPENCODE_API_KEY");
+    expect(readPiModels(home).providers).toMatchObject({
+      "moonshotai-cn": { apiKey: "$OMG_PROVIDER_KEY_MOONSHOTAI_CN" },
+      "opencode-go": { apiKey: "$OMG_PROVIDER_KEY_OPENCODE_GO" },
+    });
+    expect(readPiModels(home).providers).not.toHaveProperty("moonshotai");
+    expect(readPiModels(home).providers).not.toHaveProperty("opencode");
+    // Disabling opencode-go drops its models.json apiKey ref without touching moonshotai-cn.
+    await client.run("provider_enable", { provider: "opencode-go", enabled: false });
+    expect(readPiModels(home).providers).not.toHaveProperty("opencode-go");
+    expect(readPiModels(home).providers).toMatchObject({ "moonshotai-cn": { apiKey: "$OMG_PROVIDER_KEY_MOONSHOTAI_CN" } });
+    // Clear both so piHasKey starts false for the OAuth test below.
+    await client.run("provider_key", { provider: "moonshotai-cn", value: "" });
+    await client.run("provider_key", { provider: "opencode-go", value: "" });
+    expect(piHasKey(home)).toBe(false);
+
+    // 2. OAuth device-code + optional prompt flow (GitHub Copilot) updates piHasKey, provider list, enable, and logout.
+    const started = (await client.run("provider_login", { provider: "github-copilot", method: "oauth", background: true })).data as {
+      operationId: string;
+      events: ProviderAuthEvent[];
+    };
+    const domainPrompt = started.events.find((event): event is Extract<ProviderAuthEvent, { type: "prompt" }> => event.type === "prompt");
+    expect(domainPrompt?.prompt).toMatchObject({ type: "text", optional: true });
+    expect(receivedDeviceId).toMatch(/^[0-9a-f-]{36}$/i);
+    const finished = (await client.run("provider_auth_respond", { operation: started.operationId, prompt: domainPrompt!.promptId, value: "" })).data as {
+      events: ProviderAuthEvent[];
+      finished: boolean;
+    };
+    expect(finished.finished).toBe(true);
+    expect(finished.events.some((event) => event.type === "notification" && event.notification.type === "device_code" && event.notification.userCode === "ABCD-1234")).toBe(true);
+    expect(finished.events.at(-1)).toMatchObject({ type: "completed" });
+    expect(piHasKey(home)).toBe(true);
+    const listAfterOAuth = ((await client.run("providers", {})).data as { providers: { id: string; set: boolean; authType?: string }[] }).providers;
+    expect(listAfterOAuth.find((p) => p.id === "github-copilot")).toMatchObject({ set: true, authType: "oauth" });
+    await client.run("provider_enable", { provider: "github-copilot", enabled: false });
+    expect(piHasKey(home)).toBe(false);
+    await client.run("provider_enable", { provider: "github-copilot", enabled: true });
+    expect(piHasKey(home)).toBe(true);
+    await client.run("provider_logout", { provider: "github-copilot" });
+    expect(piHasKey(home)).toBe(false);
+
+    // 3. Multi-step cloud auth (Amazon Bedrock): select + secret validation + stored credential.
+    const bedrockStart = (await client.run("provider_login", { provider: "amazon-bedrock", method: "api_key", background: true })).data as {
+      operationId: string;
+      events: ProviderAuthEvent[];
+    };
+    const selectPrompt = bedrockStart.events.find((event): event is Extract<ProviderAuthEvent, { type: "prompt" }> => event.type === "prompt");
+    expect(selectPrompt?.prompt.type).toBe("select");
+    const step2 = (await client.run("provider_auth_respond", { operation: bedrockStart.operationId, prompt: selectPrompt!.promptId, value: "bearer-token" })).data as {
+      events: ProviderAuthEvent[];
+    };
+    const secretPrompt = [...step2.events].reverse().find((event): event is Extract<ProviderAuthEvent, { type: "prompt" }> => event.type === "prompt");
+    expect(secretPrompt?.prompt.type).toBe("secret");
+    await expect(
+      client.run("provider_auth_respond", { operation: bedrockStart.operationId, prompt: secretPrompt!.promptId, value: "bad token with spaces" }),
+    ).rejects.toThrow(/printable ASCII/);
+    const bedrockDone = (await client.run("provider_auth_respond", { operation: bedrockStart.operationId, prompt: secretPrompt!.promptId, value: "br-token-123" })).data as {
+      finished: boolean;
+    };
+    expect(bedrockDone.finished).toBe(true);
+    expect(piHasKey(home)).toBe(true);
+    await client.run("provider_logout", { provider: "amazon-bedrock" });
+    expect(piHasKey(home)).toBe(false);
+
+    // 3b. Amazon Bedrock existing credential-chain: optional Enter prompt + bare `{ type: "api_key" }` is active.
+    const chainStart = (await client.run("provider_login", { provider: "amazon-bedrock", method: "api_key", background: true })).data as {
+      operationId: string;
+      events: ProviderAuthEvent[];
+    };
+    const chainSelect = chainStart.events.find((event): event is Extract<ProviderAuthEvent, { type: "prompt" }> => event.type === "prompt");
+    const chainStep2 = (await client.run("provider_auth_respond", { operation: chainStart.operationId, prompt: chainSelect!.promptId, value: "credential-chain" })).data as {
+      events: ProviderAuthEvent[];
+    };
+    const enterPrompt = [...chainStep2.events].reverse().find((event): event is Extract<ProviderAuthEvent, { type: "prompt" }> => event.type === "prompt");
+    expect(enterPrompt?.prompt).toMatchObject({ type: "text", optional: true });
+    const chainDone = (await client.run("provider_auth_respond", { operation: chainStart.operationId, prompt: enterPrompt!.promptId, value: "" })).data as {
+      finished: boolean;
+    };
+    expect(chainDone.finished).toBe(true);
+    expect(piHasKey(home)).toBe(true);
+    await client.run("provider_logout", { provider: "amazon-bedrock" });
+    expect(piHasKey(home)).toBe(false);
+
+    // 4. OpenAI OAuth cancel + manual redirect completion drops proxy baseUrl while OAuth is active,
+    // and switching to API key clears the shadowed OAuth credential and restores the saved Base URL.
+    await client.run("provider_url", { provider: "openai", url: "https://relay.example.test/v1" });
+    expect(readPiModels(home).providers).toMatchObject({ openai: { baseUrl: "https://relay.example.test/v1" } });
+    const cancelOp = (await client.run("provider_login", { provider: "openai", method: "oauth", background: true })).data as { operationId: string };
+    const cancelled = (await client.run("provider_auth_cancel", { operation: cancelOp.operationId })).data as { events: ProviderAuthEvent[]; finished: boolean };
+    expect(cancelled.finished).toBe(true);
+    expect(cancelled.events.at(-1)).toMatchObject({ type: "cancelled" });
+    expect(cancelObserved).toBe(true);
+
+    const oaStart = (await client.run("provider_login", { provider: "openai", method: "oauth", background: true })).data as {
+      operationId: string;
+      events: ProviderAuthEvent[];
+    };
+    const manualPrompt = oaStart.events.find((event): event is Extract<ProviderAuthEvent, { type: "prompt" }> => event.type === "prompt");
+    expect(manualPrompt?.prompt.type).toBe("manual_code");
+    await client.run("provider_auth_respond", { operation: oaStart.operationId, prompt: manualPrompt!.promptId, value: "code-ok" });
+    expect(readStoredAuth().openai).toMatchObject({ type: "oauth", access: "oa-code-ok" });
+    expect(readPiModels(home).providers?.openai).toBeUndefined();
+    await client.run("provider_key", { provider: "openai", value: "sk-new-key" });
+    expect(readStoredAuth().openai).toBeUndefined();
+    expect(readPiModels(home).providers).toMatchObject({ openai: { baseUrl: "https://relay.example.test/v1" } });
+    const listAfterKey = ((await client.run("providers", {})).data as { providers: { id: string; set: boolean; authType?: string; keySet?: boolean }[] }).providers;
+    expect(listAfterKey.find((p) => p.id === "openai")).toMatchObject({ set: true, keySet: true, authType: "api_key" });
+
+    // 5. OAuth-only provider rejects provider_key with next command pointing at provider login.
+    await expect(client.run("provider_key", { provider: "openai-codex", value: "sk-invalid" })).rejects.toMatchObject({
+      body: { code: "invalid_input", next: "omg provider login openai-codex" },
+    });
+
+    // SSE stream observed provider.auth events.
+    expect(authEvents.some((event) => event.provider === "github-copilot" && event.type === "completed")).toBe(true);
+
+    await reader.cancel();
+    await pumpSse;
+  } finally {
+    await engine?.close();
+    rmSync(temp, { recursive: true, force: true, maxRetries: 20 });
+  }
+});
+
+describe("Pi visual history budget, merged Codex probe, rejection replay, and driver diagnostics", () => {
+  test("imageBudgetExtension trims older images beyond byte and count budgets while keeping recent images and cache identity intact", async () => {
+    const temp = realpathSync(mkdtempSync(path.join(os.tmpdir(), "omg-pi-budget-")));
+    const prevBytes = process.env.OMG_PI_IMAGE_BUDGET_BYTES;
+    const prevCount = process.env.OMG_PI_IMAGE_BUDGET_COUNT;
+    try {
+      const register = (fn: (pi: unknown) => void) => {
+        const handlers = new Map<string, (event: unknown, ctx?: unknown) => unknown>();
+        fn({
+          on: (name: string, handler: (event: unknown, ctx?: unknown) => unknown) => handlers.set(name, handler),
+        });
+        return handlers.get("context")!;
+      };
+      const onContext = register(imageBudgetExtension);
+      const makeMessages = () => [
+        { role: "user", content: [{ type: "text", text: "turn 1" }, { type: "image", mimeType: "image/png", data: "A".repeat(100) }] },
+        { role: "assistant", content: [{ type: "text", text: "saw 1" }] },
+        { role: "toolResult", content: [{ type: "text", text: "read" }, { type: "image", mimeType: "image/png", data: "B".repeat(100) }] },
+        { role: "user", content: [{ type: "text", text: "turn 2" }, { type: "image", mimeType: "image/png", data: "C".repeat(100) }] },
+      ];
+
+      // 1. Within budget: returns undefined so Pi preserves exact references and prompt cache.
+      process.env.OMG_PI_IMAGE_BUDGET_BYTES = "500";
+      process.env.OMG_PI_IMAGE_BUDGET_COUNT = "10";
+      expect(onContext({ messages: makeMessages() })).toBeUndefined();
+
+      // 2. Over byte budget (250 B): keeps newest 2 images (200 B) and omits oldest with text placeholder without mutating inputs.
+      process.env.OMG_PI_IMAGE_BUDGET_BYTES = "250";
+      const original = makeMessages();
+      const trimmed = onContext({ messages: original }) as { messages: { role: string; content: { type: string; text?: string; data?: string }[] }[] };
+      expect(original[0]!.content[1]).toEqual({ type: "image", mimeType: "image/png", data: "A".repeat(100) });
+      expect(trimmed.messages[0]!.content).toEqual([
+        { type: "text", text: "turn 1" },
+        { type: "text", text: "[older image omitted to fit request size limit]" },
+      ]);
+      expect(trimmed.messages[2]!.content[1]).toEqual({ type: "image", mimeType: "image/png", data: "B".repeat(100) });
+      expect(trimmed.messages[3]!.content[1]).toEqual({ type: "image", mimeType: "image/png", data: "C".repeat(100) });
+
+      // 3. Over count budget (1 image): keeps only the newest image.
+      process.env.OMG_PI_IMAGE_BUDGET_BYTES = "5000";
+      process.env.OMG_PI_IMAGE_BUDGET_COUNT = "1";
+      const byCount = onContext({ messages: makeMessages() }) as { messages: { content: { type: string; text?: string; data?: string }[] }[] };
+      expect(byCount.messages[0]!.content[1]).toEqual({ type: "text", text: "[older image omitted to fit request size limit]" });
+      expect(byCount.messages[2]!.content[1]).toEqual({ type: "text", text: "[older image omitted to fit request size limit]" });
+      expect(byCount.messages[3]!.content[1]).toEqual({ type: "image", mimeType: "image/png", data: "C".repeat(100) });
+
+      // 4. piDriver writes `<home>/pi/ohmygame-image-budget.mjs` as valid runnable ESM and passes it via `-e`.
+      const home = path.join(temp, "home");
+      const argsFile = path.join(temp, "pi-args.json");
+      const fakePi = path.join(temp, "fake-pi-args.mjs");
+      writeFileSync(
+        fakePi,
+        `import { writeFileSync } from "node:fs";\nwriteFileSync(${JSON.stringify(argsFile)}, JSON.stringify(process.argv.slice(2)));\nsetTimeout(() => {}, 5000);\n`,
+      );
+      const session = piDriver({ command: [process.execPath, fakePi] }).start(
+        { cwd: temp, env: { OMG_HOME: home } },
+        { session() {}, text() {}, tool() {}, confirm: async () => "no", questions: async () => undefined, ended() {}, exited() {} },
+      );
+      try {
+        for (let i = 0; i < 100 && !existsSync(argsFile); i++) await new Promise((resolve) => setTimeout(resolve, 15));
+        const extPath = path.join(piFolder(home), "ohmygame-image-budget.mjs");
+        expect(existsSync(extPath)).toBe(true);
+        const passed = JSON.parse(readFileSync(argsFile, "utf8")) as string[];
+        const flagIdx = passed.indexOf(extPath);
+        expect(flagIdx).toBeGreaterThan(0);
+        expect(passed[flagIdx - 1]).toBe("-e");
+        const loaded = (await import(pathToFileURL(extPath).href)) as { default: (pi: unknown) => void };
+        const loadedContext = register(loaded.default);
+        process.env.OMG_PI_IMAGE_BUDGET_BYTES = "150";
+        process.env.OMG_PI_IMAGE_BUDGET_COUNT = "10";
+        const fromModule = loadedContext({ messages: makeMessages() }) as { messages: { content: { type: string; text?: string }[] }[] };
+        expect(fromModule.messages[0]!.content[1]).toEqual({ type: "text", text: "[older image omitted to fit request size limit]" });
+      } finally {
+        await session.close();
+      }
+    } finally {
+      if (prevBytes === undefined) delete process.env.OMG_PI_IMAGE_BUDGET_BYTES;
+      else process.env.OMG_PI_IMAGE_BUDGET_BYTES = prevBytes;
+      if (prevCount === undefined) delete process.env.OMG_PI_IMAGE_BUDGET_COUNT;
+      else process.env.OMG_PI_IMAGE_BUDGET_COUNT = prevCount;
+      rmSync(temp, { recursive: true, force: true, maxRetries: 20 });
+    }
+  });
+
+  test("concurrent Codex models and limits probes share one short-lived app-server process and close immediately after", async () => {
+    const temp = realpathSync(mkdtempSync(path.join(os.tmpdir(), "omg-codex-probe-")));
+    try {
+      const spawnsFile = path.join(temp, "spawns.log");
+      const probeScript = path.join(temp, "probe-codex.mjs");
+      writeFileSync(
+        probeScript,
+        `import { appendFileSync } from "node:fs";
+import readline from "node:readline";
+appendFileSync(${JSON.stringify(spawnsFile)}, String(process.pid) + "\\n");
+const rl = readline.createInterface({ input: process.stdin });
+const send = (obj) => process.stdout.write(JSON.stringify(obj) + "\\n");
+rl.on("line", (line) => {
+  if (!line.trim()) return;
+  const msg = JSON.parse(line);
+  if (msg.method === "initialize") return send({ id: msg.id, result: { userAgent: "fake-codex" } });
+  if (msg.method === "config/read") return send({ id: msg.id, result: { config: {} } });
+  if (msg.method === "model/list") {
+    return setTimeout(() => send({ id: msg.id, result: { data: [{ id: "gpt-5.4", displayName: "GPT-5.4", isDefault: true }] } }), 40);
+  }
+  if (msg.method === "account/rateLimits/read") {
+    return setTimeout(() => send({ id: msg.id, result: { rateLimits: { primary: { usedPercent: 25, windowDurationMins: 300 } } } }), 40);
+  }
+});
+`,
+      );
+      const driver = codexDriver({ command: [process.execPath, probeScript] });
+      const start = { cwd: temp, env: { OMG_HOME: temp } };
+      const [models, limits] = await Promise.all([driver.models(start), driver.limits!(start)]);
+      expect(models).toEqual([expect.objectContaining({ id: "gpt-5.4", default: true })]);
+      expect(limits).toEqual([expect.objectContaining({ id: "codex/primary", usedPercent: 25 })]);
+      const concurrentSpawns = readFileSync(spawnsFile, "utf8").trim().split("\n");
+      expect(concurrentSpawns).toHaveLength(1);
+
+      // Process closed immediately once both finished (no warm pool): next sequential probe spawns a fresh process.
+      await driver.limits!(start);
+      const totalSpawns = readFileSync(spawnsFile, "utf8").trim().split("\n");
+      expect(totalSpawns).toHaveLength(2);
+    } finally {
+      rmSync(temp, { recursive: true, force: true, maxRetries: 20 });
+    }
+  });
+
+  test("Codex replays transient turn/start rejections after interrupt, surfaces imageView reads, and attaches failure diagnostics", async () => {
+    const temp = realpathSync(mkdtempSync(path.join(os.tmpdir(), "omg-codex-replay-")));
+    try {
+      const script = path.join(temp, "replay-codex.mjs");
+      writeFileSync(
+        script,
+        `import readline from "node:readline";
+const rl = readline.createInterface({ input: process.stdin });
+const send = (obj) => process.stdout.write(JSON.stringify(obj) + "\\n");
+let startCount = 0;
+let rejectedOnce = false;
+let threadStarts = 0;
+const seenThreads = [];
+rl.on("line", (line) => {
+  if (!line.trim()) return;
+  const msg = JSON.parse(line);
+  if (msg.method === "initialize") return send({ id: msg.id, result: { userAgent: "fake-codex" } });
+  if (msg.method === "thread/start") {
+    threadStarts++;
+    if (threadStarts === 1) return send({ id: msg.id, result: { thread: { id: "th-1" }, model: "gpt-5.4" } });
+    return send({ id: msg.id, result: { thread: { id: "th-2" }, model: msg.params.model ?? "gpt-5.4" } });
+  }
+  if (msg.method === "turn/steer") {
+    seenThreads.push("steer:" + msg.params.threadId);
+    return send({ id: msg.id, result: { turnId: msg.params.expectedTurnId } });
+  }
+  if (msg.method === "turn/interrupt") {
+    seenThreads.push("interrupt:" + msg.params.threadId);
+    send({ id: msg.id, result: {} });
+    return send({ method: "turn/completed", params: { turn: { id: msg.params.turnId, status: "interrupted" } } });
+  }
+  if (msg.method === "turn/start") {
+    const text = msg.params.input?.[0]?.text ?? "";
+    if (text === "first-stop") {
+      startCount++;
+      send({ id: msg.id, result: { turn: { id: "t-1" } } });
+      send({ method: "turn/started", params: { turn: { id: "t-1" } } });
+      return send({ method: "item/agentMessage/delta", params: { itemId: "m-1", delta: "t1-ready" } });
+    }
+    if (text === "after-stop" && !rejectedOnce) {
+      rejectedOnce = true;
+      return send({ id: msg.id, error: { code: -32001, message: "Previous turn is still interrupting" } });
+    }
+    if (text === "after-stop") {
+      startCount++;
+      send({ id: msg.id, result: { turn: { id: "t-2" } } });
+      send({ method: "item/completed", params: { item: { id: "img-1", type: "imageView", path: "assets/hero.png", status: "completed" } } });
+      send({ method: "item/agentMessage/delta", params: { itemId: "m-2", delta: "Replayed ok" } });
+      return send({ method: "turn/completed", params: { turn: { id: "t-2", status: "completed" } } });
+    }
+    if (text === "fail-504") {
+      send({ id: msg.id, result: { turn: { id: "t-3" } } });
+      send({ method: "error", params: { turnId: "t-3", willRetry: true, error: { message: "Reconnecting 1/3", additionalDetails: "HTTP 504" } } });
+      return send({
+        method: "turn/completed",
+        params: {
+          turn: {
+            id: "t-3",
+            status: "failed",
+            error: {
+              message: "Upstream gateway timeout",
+              codexErrorInfo: { httpConnectionFailed: { httpStatusCode: 504 } },
+              additionalDetails: "gateway timed out",
+            },
+          },
+        },
+      });
+    }
+    if (text === "recover-thread") {
+      if (msg.params.threadId === "th-1") {
+        return send({ id: msg.id, error: { code: -32002, message: "Thread not found" } });
+      }
+      seenThreads.push("start:" + msg.params.threadId);
+      send({ id: msg.id, result: { turn: { id: "t-4" } } });
+      return send({ method: "turn/completed", params: { turn: { id: "t-4", status: "completed" } } });
+    }
+    if (text === "after-recovery") {
+      seenThreads.push("start:" + msg.params.threadId);
+      send({ id: msg.id, result: { turn: { id: "t-5" } } });
+      send({ method: "turn/started", params: { turn: { id: "t-5" } } });
+      return send({ method: "item/agentMessage/delta", params: { itemId: "m-5", delta: "t5-ready" } });
+    }
+    if (text === "fail-own") {
+      seenThreads.push("own:" + msg.params.threadId);
+      send({ id: msg.id, result: { turn: { id: "t-6" } } });
+      send({ method: "item/agentMessage/delta", params: { itemId: "m-6", delta: seenThreads.join(",") } });
+      return send({
+        method: "turn/completed",
+        params: {
+          turn: {
+            id: "t-6",
+            status: "failed",
+            error: { message: "Relay failed", codexErrorInfo: { httpConnectionFailed: { httpStatusCode: 502 } } },
+          },
+        },
+      });
+    }
+  }
+});
+`,
+      );
+      const sessions: string[] = [];
+      const texts: string[] = [];
+      const tools: { title: string; step?: unknown; status: string }[] = [];
+      let resolveTurn!: (outcome: { stopped?: boolean; error?: string }) => void;
+      const waitTurn = () => new Promise<{ stopped?: boolean; error?: string }>((resolve) => (resolveTurn = resolve));
+      const textWaiters = new Map<string, () => void>();
+      const waitText = (marker: string) =>
+        texts.includes(marker) ? Promise.resolve() : new Promise<void>((resolve) => textWaiters.set(marker, resolve));
+      const sink: DriverSink = {
+        session(id) {
+          sessions.push(id);
+        },
+        text(_id, delta) {
+          texts.push(delta);
+          const waiter = textWaiters.get(delta);
+          if (waiter) {
+            textWaiters.delete(delta);
+            waiter();
+          }
+        },
+        tool(_id, title, status, _detail, step) {
+          tools.push({ title, step, status });
+        },
+        confirm: async () => "no",
+        questions: async () => undefined,
+        ended(outcome) {
+          resolveTurn(outcome);
+        },
+        exited() {},
+      };
+      const session = codexDriver({ command: [process.execPath, script] }).start({ cwd: temp, env: { OMG_HOME: temp } }, sink);
+      try {
+        const turn1 = waitTurn();
+        session.send({ text: "first-stop", images: [] });
+        await waitText("t1-ready");
+        session.stop();
+        expect(await turn1).toMatchObject({ stopped: true });
+        texts.length = 0;
+
+        // Turn 2 hits a transient `Previous turn is still interrupting` rejection and replays cleanly.
+        const turn2 = waitTurn();
+        session.send({ text: "after-stop", images: [] });
+        expect(await turn2).toEqual({});
+        expect(texts.join("")).toBe("Replayed ok");
+        expect(tools).toContainEqual({ title: "Read assets/hero.png", status: "done", step: { action: "read", target: "assets/hero.png" } });
+
+        // Turn 3 fails with structured Codex error diagnostics attached to the sink.
+        const turn3 = waitTurn();
+        session.send({ text: "fail-504", images: [] });
+        expect(await turn3).toMatchObject({ error: "Upstream gateway timeout" });
+        expect(takeSinkDiagnostics(sink)).toEqual({
+          provider: "codex",
+          model: "gpt-5.4",
+          status: 504,
+          retries: 1,
+          code: "httpConnectionFailed",
+          detail: "gateway timed out",
+        });
+
+        // Turn 4 recovers from a missing thread (`th-1` -> `th-2`), and subsequent send/steer/stop target `th-2`.
+        const turn4 = waitTurn();
+        session.send({ text: "recover-thread", images: [] });
+        expect(await turn4).toEqual({});
+        expect(sessions).toEqual(["th-1", "th-2"]);
+
+        const turn5 = waitTurn();
+        session.send({ text: "after-recovery", images: [] });
+        await waitText("t5-ready");
+        expect(await session.steer!({ text: "nudge", images: [] })).toBe(true);
+        session.stop();
+        expect(await turn5).toMatchObject({ stopped: true });
+
+        // Turn 6 fails with a per-turn `ohmygame/` model and attributes diagnostics to `provider: "ohmygame"`.
+        texts.length = 0;
+        const turn6 = waitTurn();
+        session.send({ text: "fail-own", images: [], model: "ohmygame/gpt-5.4" });
+        expect(await turn6).toMatchObject({ error: "Relay failed" });
+        expect(texts.join("")).toBe("interrupt:th-1,start:th-2,start:th-2,steer:th-2,interrupt:th-2,own:th-2");
+        expect(takeSinkDiagnostics(sink)).toEqual({
+          provider: "ohmygame",
+          model: "gpt-5.4",
+          status: 502,
+          code: "httpConnectionFailed",
+          detail: "Relay failed",
+        });
+      } finally {
+        await session.close();
+      }
+    } finally {
+      rmSync(temp, { recursive: true, force: true, maxRetries: 20 });
+    }
+  });
+
+  test("Pi, Claude, and ACP drivers attach structured failure diagnostics and map ACP image reads", async () => {
+    const temp = realpathSync(mkdtempSync(path.join(os.tmpdir(), "omg-driver-diag-")));
+    try {
+      // 1. Pi diagnostics from omg-response-diag + auto_retry_start + message_end error.
+      const piScript = path.join(temp, "diag-pi.mjs");
+      writeFileSync(
+        piScript,
+        `import readline from "node:readline";
+const rl = readline.createInterface({ input: process.stdin });
+const send = (obj) => process.stdout.write(JSON.stringify(obj) + "\\n");
+rl.on("line", (line) => {
+  if (!line.trim()) return;
+  const msg = JSON.parse(line);
+  if (msg.type === "get_state") return send({ type: "response", id: msg.id, command: "get_state", success: true, data: { sessionId: "pi-s1", model: { provider: "openai", id: "gpt-5" } } });
+  if (msg.type === "get_fork_messages") return send({ type: "response", id: msg.id, command: "get_fork_messages", success: true, data: { messages: [] } });
+  if (msg.type === "get_session_stats") return send({ type: "response", id: msg.id, command: "get_session_stats", success: true, data: {} });
+  if (msg.type === "prompt") {
+    send({ type: "response", id: msg.id, command: "prompt", success: true, data: {} });
+    send({ type: "auto_retry_start", attempt: 1, maxAttempts: 3, errorMessage: "HTTP 429" });
+    send({ type: "extension_ui_request", id: "n1", method: "notify", message: 'omg-response-diag:{"status":429,"requestId":"req_pi_1","provider":"openai","model":"openai/gpt-5"}' });
+    send({ type: "message_end", message: { role: "assistant", provider: "openai", model: "gpt-5", stopReason: "error", errorMessage: "Rate limited" } });
+    return send({ type: "agent_settled" });
+  }
+});
+`,
+      );
+      let piDone!: (outcome: { error?: string }) => void;
+      const piWait = new Promise<{ error?: string }>((resolve) => (piDone = resolve));
+      const piSink: DriverSink = {
+        session() {},
+        text() {},
+        tool() {},
+        confirm: async () => "no",
+        questions: async () => undefined,
+        ended: (outcome) => piDone(outcome),
+        exited() {},
+      };
+      const piSession = piDriver({ command: [process.execPath, piScript] }).start({ cwd: temp, env: { OMG_HOME: path.join(temp, "home") } }, piSink);
+      try {
+        piSession.send({ text: "hello", images: [] });
+        expect(await piWait).toMatchObject({ error: "Rate limited" });
+        expect(takeSinkDiagnostics(piSink)).toEqual({
+          status: 429,
+          requestId: "req_pi_1",
+          provider: "openai",
+          model: "openai/gpt-5",
+          retries: 1,
+          detail: "Rate limited",
+        });
+      } finally {
+        await piSession.close();
+      }
+
+      // 2. Claude diagnostics from api_retry + is_api_error_message + result.
+      const claudeScript = path.join(temp, "diag-claude.mjs");
+      writeFileSync(
+        claudeScript,
+        `import readline from "node:readline";
+const rl = readline.createInterface({ input: process.stdin });
+const send = (obj) => process.stdout.write(JSON.stringify(obj) + "\\n");
+rl.on("line", (line) => {
+  if (!line.trim()) return;
+  const msg = JSON.parse(line);
+  if (msg.type === "control_request") return send({ type: "control_response", response: { subtype: "success", request_id: msg.request_id, response: {} } });
+  if (msg.type === "user") {
+    send({ type: "system", subtype: "api_retry", attempt: 1, max_retries: 3, error_status: 529, error: "overloaded_error", retry_delay_ms: 1000 });
+    send({ type: "assistant", is_api_error_message: true, error: "overloaded_error", message: { model: "claude-sonnet-4-6" } });
+    return send({ type: "result", subtype: "error_during_execution", is_error: true, result: "Overloaded" });
+  }
+});
+`,
+      );
+      let claudeDone!: (outcome: { error?: string }) => void;
+      const claudeWait = new Promise<{ error?: string }>((resolve) => (claudeDone = resolve));
+      const claudeSink: DriverSink = {
+        session() {},
+        text() {},
+        tool() {},
+        confirm: async () => "no",
+        questions: async () => undefined,
+        ended: (outcome) => claudeDone(outcome),
+        exited() {},
+      };
+      const claudeSession = claudeDriver({ command: [process.execPath, claudeScript] }).start({ cwd: temp, env: { OMG_HOME: path.join(temp, "home") } }, claudeSink);
+      try {
+        claudeSession.send({ text: "hello", images: [] });
+        expect(await claudeWait).toMatchObject({ error: "Overloaded" });
+        expect(takeSinkDiagnostics(claudeSink)).toEqual({
+          provider: "anthropic",
+          model: "claude-sonnet-4-6",
+          status: 529,
+          retries: 1,
+          code: "overloaded_error",
+          detail: "Overloaded",
+        });
+      } finally {
+        await claudeSession.close();
+      }
+
+      // 3. ACP diagnostics + mapping `view_image` (kind: "other") to `step.action === "read"`.
+      const acpScript = path.join(temp, "diag-acp.mjs");
+      writeFileSync(
+        acpScript,
+        `import readline from "node:readline";
+const rl = readline.createInterface({ input: process.stdin });
+const send = (obj) => process.stdout.write(JSON.stringify(obj) + "\\n");
+rl.on("line", (line) => {
+  if (!line.trim()) return;
+  const msg = JSON.parse(line);
+  if (msg.method === "initialize") return send({ jsonrpc: "2.0", id: msg.id, result: { protocolVersion: 1, agentCapabilities: {} } });
+  if (msg.method === "session/new") return send({ jsonrpc: "2.0", id: msg.id, result: { sessionId: "acp-1", models: { currentModelId: "oc/model-1", availableModels: [{ id: "oc/model-1", name: "Model 1" }] } } });
+  if (msg.method === "session/prompt") {
+    send({
+      jsonrpc: "2.0",
+      method: "session/update",
+      params: {
+        sessionId: "acp-1",
+        update: {
+          sessionUpdate: "tool_call",
+          toolCallId: "tc-1",
+          name: "view_image",
+          title: "View assets/hero.png",
+          kind: "other",
+          status: "completed",
+          rawInput: { path: "assets/hero.png" },
+        },
+      },
+    });
+    return send({ jsonrpc: "2.0", id: msg.id, error: { code: -32005, message: "Backend failed", data: "HTTP 503 upstream" } });
+  }
+});
+`,
+      );
+      const acpTools: { title: string; step?: unknown }[] = [];
+      let acpDone!: (outcome: { error?: string }) => void;
+      const acpWait = new Promise<{ error?: string }>((resolve) => (acpDone = resolve));
+      const acpSink: DriverSink = {
+        session() {},
+        text() {},
+        tool(_id, title, _status, _detail, step) {
+          acpTools.push({ title, step });
+        },
+        confirm: async () => "no",
+        questions: async () => undefined,
+        ended: (outcome) => acpDone(outcome),
+        exited() {},
+      };
+      const acpSession = acpDriver(
+        { id: "opencode", title: "OpenCode", driver: "acp", command: process.execPath, args: [acpScript] },
+        { program: process.execPath },
+      ).start({ cwd: temp, env: { OMG_HOME: path.join(temp, "home") } }, acpSink);
+      try {
+        acpSession.send({ text: "inspect", images: [] });
+        expect(await acpWait).toMatchObject({ error: "OpenCode couldn't take the message: Backend failed" });
+        expect(acpTools).toContainEqual({ title: "View assets/hero.png", step: { action: "read", target: "assets/hero.png" } });
+        expect(takeSinkDiagnostics(acpSink)).toEqual({
+          provider: "opencode",
+          model: "oc/model-1",
+          code: "-32005",
+          detail: "HTTP 503 upstream",
+        });
+      } finally {
+        await acpSession.close();
+      }
+    } finally {
+      rmSync(temp, { recursive: true, force: true, maxRetries: 20 });
+    }
+  });
 });

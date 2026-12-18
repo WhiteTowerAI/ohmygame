@@ -121,16 +121,19 @@ export function useNativeGame(element: RefObject<HTMLElement | null>, url: strin
   };
   const reloadNow = useRef(reload);
   reloadNow.current = reload;
+  const lastReload = useRef(reload);
   const replace = useRef<() => void>(() => {});
 
   useLayoutEffect(() => {
     if (!url) return;
+    lastReload.current = reloadNow.current;
     let animation = 0;
     let hideTimer: ReturnType<typeof setTimeout> | undefined;
     let hideFrame1 = 0;
     let hideFrame2 = 0;
     let last = "";
     let shown = false;
+    let paused = false;
     let disposed = false;
     const cancelHide = () => {
       clearTimeout(hideTimer);
@@ -155,7 +158,7 @@ export function useNativeGame(element: RefObject<HTMLElement | null>, url: strin
     };
     const prepare = (event: Event) => {
       // Only a control opens a menu or dialog; typing never needs a still.
-      if (!shown || !(event.target instanceof Element) || element.current?.contains(event.target)) return;
+      if (paused || !shown || !(event.target instanceof Element) || element.current?.contains(event.target)) return;
       if (event instanceof KeyboardEvent && event.key !== "Enter" && event.key !== " " && event.key !== "ArrowDown") return;
       const control = event.target.closest('button, [role="button"], [role="menuitem"], [role="combobox"]');
       if (!control) return;
@@ -165,14 +168,14 @@ export function useNativeGame(element: RefObject<HTMLElement | null>, url: strin
       early = { at: performance.now(), still: takeStill() };
     };
     const update = () => {
-      if (disposed || !element.current) return;
+      if (disposed || paused || !element.current) return;
       const place = placement(element.current, true);
       const serialized = JSON.stringify([place, reloadNow.current]);
       if (serialized === last) return;
       cancelHide();
       last = serialized;
       const send = () => {
-        if (!disposed && last === serialized) void invoke("game_place", { url, reload: reloadNow.current, ...place }).catch(() => {});
+        if (!disposed && !paused && last === serialized) void invoke("game_place", { url, reload: reloadNow.current, ...place }).catch(() => {});
       };
       const covered = shown && !place.visible;
       shown = place.visible;
@@ -212,7 +215,7 @@ export function useNativeGame(element: RefObject<HTMLElement | null>, url: strin
       });
     };
     const schedule = () => {
-      if (animation) return;
+      if (animation || paused) return;
       animation = requestAnimationFrame(() => {
         animation = 0;
         update();
@@ -220,10 +223,36 @@ export function useNativeGame(element: RefObject<HTMLElement | null>, url: strin
     };
     // The zoom changed (the View menu): the same CSS pixels are other points, so place it again.
     const rezoom = () => {
+      if (paused) return;
       last = "";
       schedule();
     };
-    replace.current = rezoom;
+    const onCrashed = (event: Event) => {
+      const detail = (event as CustomEvent<{ url?: string | null; reloading?: boolean; reason?: string }>).detail;
+      if (detail?.url && detail.url !== url) return;
+      cancelHide();
+      if (early) {
+        discard(early.still);
+        early = undefined;
+      }
+      showStill(undefined);
+      if (detail?.reloading) {
+        // Desktop hid the native view while reloading; reset `loaded` listeners so the loading state shows.
+        window.dispatchEvent(new CustomEvent("omg-game-loaded", { detail: { url: undefined } }));
+        return;
+      }
+      // Crash-loop guard tripped and desktop removed the overlay; pause placement until `url` or `reload` changes.
+      paused = true;
+      cancelAnimationFrame(animation);
+      animation = 0;
+      shown = false;
+      last = "";
+    };
+    replace.current = () => {
+      paused = false;
+      last = "";
+      schedule();
+    };
     const resize = new ResizeObserver(schedule);
     for (let parent: Element | null = element.current; parent; parent = parent.parentElement) resize.observe(parent);
     const mutations = new MutationObserver(schedule);
@@ -231,6 +260,7 @@ export function useNativeGame(element: RefObject<HTMLElement | null>, url: strin
     window.addEventListener("resize", schedule);
     window.addEventListener("scroll", schedule, true);
     window.addEventListener("omg-zoom", rezoom);
+    window.addEventListener("omg-game-crashed", onCrashed);
     document.addEventListener("pointerdown", prepare, true);
     document.addEventListener("keydown", prepare, true);
     update();
@@ -244,6 +274,7 @@ export function useNativeGame(element: RefObject<HTMLElement | null>, url: strin
       window.removeEventListener("resize", schedule);
       window.removeEventListener("scroll", schedule, true);
       window.removeEventListener("omg-zoom", rezoom);
+      window.removeEventListener("omg-game-crashed", onCrashed);
       document.removeEventListener("pointerdown", prepare, true);
       document.removeEventListener("keydown", prepare, true);
       replace.current = () => {};
@@ -252,7 +283,11 @@ export function useNativeGame(element: RefObject<HTMLElement | null>, url: strin
   }, [url]);
 
   // A reload is a new placement: the view reloads, and the still (if any) goes.
-  useEffect(() => replace.current(), [reload]);
+  useEffect(() => {
+    if (lastReload.current === reload) return;
+    lastReload.current = reload;
+    replace.current();
+  }, [reload]);
   useEffect(
     () => () => {
       if (shownStill.current) URL.revokeObjectURL(shownStill.current);

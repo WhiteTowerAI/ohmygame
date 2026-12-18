@@ -14,6 +14,7 @@ import type { AgentSpec } from "../plugins/manifest.ts";
 import { readSkill, stageSkills } from "../skills/library.ts";
 import { type AgentDriver, AgentProcess, type DriverSink, mcpStep, shellStep, type StartOptions, type UserMessage, attachedNote, effortsOf, findProgram, imageType, isFound, isSlashControlCommand, programVersion, todoList, withInstructions } from "./driver.ts";
 import { commandPermissionKey, isOhMyGameMcpTool, mcpPermissionKey, parseMcpTool, pathPermissionKey } from "./permissions.ts";
+import { setSinkDiagnostics } from "./store.ts";
 import { isWithinPath, relativePath } from "../core/relative.ts";
 
 /** The ACP version this driver speaks. */
@@ -35,7 +36,10 @@ const INSTRUCTIONS =
 export const agentSetting = (id: string) => `OMG_${id.toUpperCase().replaceAll("-", "_")}`;
 
 /** The driver for `spec`, an agent a plugin declares. `program` overrides where its program is (tests). */
-export function acpDriver(spec: AgentSpec, options: { program?: string } = {}): AgentDriver {
+export function acpDriver(
+  spec: AgentSpec,
+  options: { program?: string; plugin?: string; icon?: () => Promise<string | undefined> } = {},
+): AgentDriver {
   const program = () => options.program ?? findProgram(spec.command!, process.env[agentSetting(spec.id)] || undefined);
   const args = spec.args ?? [];
   const title = spec.title;
@@ -43,6 +47,8 @@ export function acpDriver(spec: AgentSpec, options: { program?: string } = {}): 
     title,
     instructions: INSTRUCTIONS,
     plans: true,
+    ...(options.plugin ? { plugin: options.plugin } : {}),
+    ...(options.icon ? { icon: options.icon } : {}),
     ...(spec.install ? { install: spec.install } : {}),
     installed: () => isFound(program()),
     program,
@@ -54,7 +60,7 @@ export function acpDriver(spec: AgentSpec, options: { program?: string } = {}): 
       return (await listed(program(), args, title, start, true)).commands;
     },
     start(start, sink) {
-      const child = spawnProgram(program(), args, { cwd: start.cwd, env: { ...process.env, ...start.env, OMG_WAIT: String(TOOL_WAIT_S) }, stdio: ["pipe", "pipe", "pipe"] });
+      const child = spawnProgram(program(), args, { cwd: start.cwd, env: { ...process.env, ...start.env, OMG_WAIT: String(TOOL_WAIT_S) }, stdio: ["pipe", "pipe", "pipe"], detached: process.platform !== "win32" });
       return new AcpSession(child, spec, start, sink);
     },
   };
@@ -62,7 +68,7 @@ export function acpDriver(spec: AgentSpec, options: { program?: string } = {}): 
 
 /** What the agent offers in a session made only to ask, then closed (deleted when it can be): no model request. */
 async function listed(program: string, args: string[], title: string, start: Omit<StartOptions, "resume" | "fork" | "model">, needCommands: boolean): Promise<{ models: ChatModel[]; commands: ChatCommand[] }> {
-  const child = spawnProgram(program, args, { cwd: start.cwd, env: { ...process.env, ...start.env }, stdio: ["pipe", "pipe", "pipe"] });
+  const child = spawnProgram(program, args, { cwd: start.cwd, env: { ...process.env, ...start.env }, stdio: ["pipe", "pipe", "pipe"], detached: process.platform !== "win32" });
   const session = new AcpSession(child, { id: "list", title, driver: "acp" }, { ...start, mcp: [] }, QUIET, true);
   try {
     await session.ready;
@@ -199,7 +205,7 @@ class AcpSession {
       this.#resumeLost = Boolean(resume);
     }
     this.#setConfig(opened.configOptions);
-    this.#ownThought = this.#option("thought_level")?.currentValue;
+    this.#syncThought();
     this.#setModes(opened.modes);
     this.#setModels(opened.models);
     if (!listing) this.#sink.session(this.#session!);
@@ -251,6 +257,18 @@ class AcpSession {
     return this.#config.find((option) => option.category === category);
   }
 
+  #currentModel(): string | undefined {
+    return this.#option("model")?.currentValue ?? this.#models?.currentModelId ?? this.#start.model;
+  }
+
+  /** Syncs `#ownThought` and drops any persisted `#effort` that the current model's `thought_level` option no longer offers (#1249). */
+  #syncThought(): void {
+    const thought = this.#option("thought_level");
+    const valid = (value: string | undefined) => Boolean(value && thought?.options.some((each) => each.value === value));
+    this.#ownThought = valid(thought?.currentValue) ? thought!.currentValue : undefined;
+    if (this.#effort && !valid(this.#effort)) this.#effort = undefined;
+  }
+
   /** Slash commands reported by this session once `available_commands_update` arrives. */
   async commands(): Promise<ChatCommand[] | undefined> {
     if (this.#commands) return this.#commands;
@@ -269,12 +287,12 @@ class AcpSession {
     return this.#commands;
   }
 
-  /** The models in the session's model option (or legacy `models` field); each takes the levels of its thought-level option. */
+  /** The models in the session's model option (or legacy `models` field); each takes only the thinking levels it supports (#1249). */
   models(): ChatModel[] {
     const model = this.#option("model");
     const thought = this.#option("thought_level");
-    const { efforts } = effortsOf(thought?.options.map((option) => option.value));
-    const own = efforts && thought?.currentValue && efforts.includes(thought.currentValue) ? thought.currentValue : undefined;
+    const rawLevels = thought?.options.map((option) => option.value) ?? [];
+    const byModel = model?.options.length ? levelsByModel(model.options, rawLevels, this.#models?.availableModels) : undefined;
     const list = model?.options.length
       ? model.options.map((option) => ({ id: option.value, title: option.name, ...(option.description ? { description: option.description } : {}), default: option.value === model.currentValue }))
       : (this.#models?.availableModels ?? []).map((entry) => ({
@@ -283,13 +301,17 @@ class AcpSession {
           ...(entry.description ? { description: entry.description } : {}),
           default: entry.id === this.#models?.currentModelId,
         }));
-    return list.map(({ id, title, description, default: isDefault }) => ({
-      id,
-      title,
-      ...(description ? { description } : {}),
-      ...(isDefault ? { default: true } : {}),
-      ...(efforts ? { efforts, ...(own ? { defaultEffort: own } : {}) } : {}),
-    }));
+    return list.map(({ id, title, description, default: isDefault }) => {
+      const { efforts } = effortsOf(byModel?.get(id) ?? rawLevels);
+      const own = efforts && thought?.currentValue && efforts.includes(thought.currentValue) ? thought.currentValue : undefined;
+      return {
+        id,
+        title,
+        ...(description ? { description } : {}),
+        ...(isDefault ? { default: true } : {}),
+        ...(efforts ? { efforts, ...(own ? { defaultEffort: own } : {}) } : {}),
+      };
+    });
   }
 
   #setModels(raw: unknown): void {
@@ -404,11 +426,13 @@ class AcpSession {
         await this.ready;
         if (await this.#choose("model", message.model)) {
           this.#modelConfirmed = true;
-          this.#ownThought = this.#option("thought_level")?.currentValue;
+          this.#syncThought();
         }
-        const targetThought = message.effort ?? (this.#effort !== undefined ? this.#ownThought : undefined);
+        const thought = this.#option("thought_level");
+        const validEffort = message.effort && thought?.options.some((each) => each.value === message.effort) ? message.effort : undefined;
+        const targetThought = validEffort ?? (this.#effort !== undefined ? this.#ownThought : undefined);
         if (targetThought !== undefined) await this.#choose("thought_level", targetThought);
-        this.#effort = message.effort;
+        this.#effort = validEffort;
         const ownPlan = message.plan ? await this.#applyMode("plan") : (await this.#applyMode(this.#permission), false);
         this.#planning = Boolean(message.plan);
         this.#planned = "";
@@ -429,9 +453,12 @@ class AcpSession {
           // advertise a default model in configOptions without binding it until session/set_config_option runs.
           if (this.#modelConfirmed || this.#stopped || !/model not specified/i.test(cause instanceof Error ? cause.message : String(cause)) || !(await this.#choose("model", message.model, true))) throw cause;
           this.#modelConfirmed = true;
-          this.#ownThought = this.#option("thought_level")?.currentValue;
-          const retryThought = message.effort ?? this.#ownThought;
+          this.#syncThought();
+          const retryOption = this.#option("thought_level");
+          const retryValid = message.effort && retryOption?.options.some((each) => each.value === message.effort) ? message.effort : undefined;
+          const retryThought = retryValid ?? this.#ownThought;
           if (retryThought !== undefined) await this.#choose("thought_level", retryThought);
+          this.#effort = retryValid;
           await this.#applyMode(message.plan ? "plan" : this.#permission);
           if (this.#stopped) {
             this.#busy = false;
@@ -451,14 +478,40 @@ class AcpSession {
           const planText = resolveAcpPlanText(this.#planned, this.#planFile, this.#start.cwd);
           this.#sink.plan?.(`${this.#prefix}-plan-${this.#segment}`, planText);
         }
-        if (reason === "refusal") return this.#sink.ended({ error: `${this.#spec.title} refused to go on.`, ...withUsage });
-        if (reason === "max_tokens" || reason === "max_turn_requests") return this.#sink.ended({ error: `${this.#spec.title} stopped: it reached its limit for one turn.`, ...withUsage });
+        if (reason === "refusal") {
+          setSinkDiagnostics(this.#sink, {
+            provider: this.#spec.id,
+            ...(this.#currentModel() ? { model: this.#currentModel() } : {}),
+            code: reason,
+          });
+          return this.#sink.ended({ error: `${this.#spec.title} refused to go on.`, ...withUsage });
+        }
+        if (reason === "max_tokens" || reason === "max_turn_requests") {
+          setSinkDiagnostics(this.#sink, {
+            provider: this.#spec.id,
+            ...(this.#currentModel() ? { model: this.#currentModel() } : {}),
+            code: reason,
+          });
+          return this.#sink.ended({ error: `${this.#spec.title} stopped: it reached its limit for one turn.`, ...withUsage });
+        }
         this.#sink.ended(withUsage);
       } catch (cause) {
         this.#busy = false;
         if (this.#gone) return;
         if (this.#stopped) return this.#sink.ended({ stopped: true });
-        const error = cause as Error & { code?: number };
+        const error = cause as Error & { code?: number; data?: unknown };
+        const detail =
+          typeof error.data === "string"
+            ? error.data
+            : error.data && typeof error.data === "object"
+              ? JSON.stringify(error.data)
+              : error.message;
+        setSinkDiagnostics(this.#sink, {
+          provider: this.#spec.id,
+          ...(this.#currentModel() ? { model: this.#currentModel() } : {}),
+          ...(error.code !== undefined ? { code: String(error.code) } : {}),
+          ...(detail ? { detail } : {}),
+        });
         const signIn = this.#spec.install?.signIn;
         if (error.code === AUTH_REQUIRED || /auth|sign.?in|log.?in|api key/i.test(error.message))
           return this.#sink.ended({ error: `${this.#spec.title} isn't signed in${signIn ? `: run \`${signIn}\` in a terminal, then send the message again` : ""}. (${error.message})`, signedOut: true });
@@ -526,7 +579,16 @@ class AcpSession {
     if (record.method !== undefined && record.id !== undefined) return void this.#answer(record);
     if (record.method === "session/update") return this.#update(record.params ?? {});
     if (record.id === undefined) return;
-    this.#process.settle(record.id, record.error ? Object.assign(new Error(String(record.error.message ?? "failed")), { code: record.error.code }) : undefined, record.result);
+    this.#process.settle(
+      record.id,
+      record.error
+        ? Object.assign(new Error(String(record.error.message ?? "failed")), {
+            ...(record.error.code !== undefined ? { code: record.error.code } : {}),
+            ...(record.error.data !== undefined ? { data: record.error.data } : {}),
+          })
+        : undefined,
+      record.result,
+    );
   }
 
   /** The agent asks: permission requests (`session/request_permission`) or structured form questions (`elicitation/create`). */
@@ -585,7 +647,11 @@ class AcpSession {
     if (params.sessionId !== this.#session && this.#session) return;
     switch (update.sessionUpdate) {
       case "config_option_update":
-        return this.#setConfig(update.configOptions);
+        if (Array.isArray(update.configOptions)) {
+          this.#setConfig(update.configOptions);
+          this.#syncThought();
+        }
+        return;
       case "current_mode_update":
         if (this.#modes && typeof update.currentModeId === "string") this.#modes.currentModeId = update.currentModeId;
         return;
@@ -691,7 +757,7 @@ function isTodoTool(call: ToolDetails): boolean {
 function describe(call: ToolDetails, cwd: string, ohmygameTools?: ReadonlySet<string>): { title: string; step: ChatStep } {
   const suppliedTitle = nonEmpty(call.title);
   const title = suppliedTitle?.slice(0, 200) ?? "Used a tool";
-  const where = call.path !== undefined ? relativePath(cwd, call.path) || "." : undefined;
+  const where = call.path !== undefined ? (path.isAbsolute(call.path) ? relativePath(cwd, call.path) || "." : call.path.replaceAll("\\", "/")) : undefined;
   const mcpTitle = /^(?:mcp__|mcp_)?ohmygame(?:__|_|\.|\/|:)/.test(title) || /\(ohmygame/.test(title);
   const mcpName = typeof call.name === "string" && /ohmygame/.test(call.name);
   if (mcpTitle || mcpName) {
@@ -708,7 +774,12 @@ function describe(call: ToolDetails, cwd: string, ohmygameTools?: ReadonlySet<st
       return { title, step: server ? mcpStep(server, parsed.tool, call.rawInput) : { action: "mcp", name: parsed.tool } };
     }
   }
-  const action: ChatStep["action"] = ({ read: "read", edit: "edit", delete: "edit", move: "edit", search: "search", execute: "command", fetch: "web_fetch", think: "other" } as Record<string, ChatStep["action"]>)[String(call.kind)] ?? "other";
+  const rawAction: ChatStep["action"] = ({ read: "read", edit: "edit", delete: "edit", move: "edit", search: "search", execute: "command", fetch: "web_fetch", think: "other" } as Record<string, ChatStep["action"]>)[String(call.kind)] ?? "other";
+  const normalizedTool = (nonEmpty(call.name) ?? suppliedTitle)?.toLowerCase().replace(/[\s-]+/g, "_");
+  const action: ChatStep["action"] =
+    rawAction === "other" && where && normalizedTool && /^(?:read|read_?file|view_?file|view_?image)$/.test(normalizedTool)
+      ? "read"
+      : rawAction;
   if (action === "command") return { title, step: shellStep(call.command ?? suppliedTitle ?? "") };
   const target =
     action === "search"
@@ -859,6 +930,33 @@ function acpElicitationQuestions(rawSchema: unknown): { questions: ChatQuestion[
       return out;
     },
   };
+}
+
+/**
+ * The thinking levels each model offers (#1249). The `thought_level` config option lists only the
+ * current model's; an agent that also names every model+level variant in `models.availableModels`
+ * (e.g. `gemini-4-carbon-high`) tells which levels each model supports.
+ */
+function levelsByModel(
+  models: readonly { value: string }[],
+  levels: readonly string[],
+  availableModels: readonly { id: string }[] | undefined,
+): Map<string, string[]> {
+  const variants = new Set((availableModels ?? []).map((entry) => entry.id));
+  const offered = new Map(
+    models.map((model) => [
+      model.value,
+      levels.filter((level) => variants.has(`${model.value}-${level}`)),
+    ]),
+  );
+  // Without any `<model>-<level>` variant listed, every model inherits the current one's levels.
+  if (![...offered.values()].some((found) => found.length)) {
+    return new Map(models.map((model) => [model.value, [...levels]]));
+  }
+  for (const [model, found] of offered) {
+    if (!found.length && !variants.has(model)) offered.set(model, [...levels]);
+  }
+  return offered;
 }
 
 /** A finished tool call's text output, for its detail. */

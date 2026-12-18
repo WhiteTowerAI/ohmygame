@@ -31,6 +31,8 @@
     "allow-request-attention",
     "allow-read-clipboard-files",
     "allow-relaunch-desktop",
-    "allow-install-cli"
+    "allow-install-cli",
+    "allow-ensure-engine",
+    "allow-set-menu-language"
   ]
 }

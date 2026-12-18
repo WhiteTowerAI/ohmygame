@@ -8,12 +8,14 @@ A Skill is a standard [Agent Skills](https://agentskills.io) folder: a `SKILL.md
 | --- | --- | --- |
 | Built-in | `skills/ohmygame` in the install | OhMyGame's own Skill (how to use `omg`), included in every chat |
 | Plugin | Folder named by a plugin manifest's `skills` | Active in projects where the plugin is starred or open as a panel; see [plugin Skills](plugins.md#skills) |
-| Global (all projects) | `skills/<name>/` under `<home>` | Included in chats across every project |
+| Global (all projects) | `skills/<name>/` under `<home>` | Available across every project (`always` active by default, or `on-demand` with 0 tokens until enabled in a project or `@`-mentioned); may also be a hot-reloading dev link from a Skill Studio |
 | Project | `<project>/.agents/skills/<name>/` | Checked into Git and included in project exports |
+| Skill Studio | `<home>/skill-projects/<slug>/skills/<name>/` | Standalone AI authoring & clean-room sandbox workbench (`ohmygame.json: { "skill": "skills" }`), managed under **Skills › Mine** |
 
 - When names collide, a project's own Skill overrides a global Skill, and a global Skill overrides a plugin's Skill.
-- A project can disable a shared (global, active plugin, or built-in) Skill—or enable an unstarred plugin's Skill—in `ohmygame.json`: `{ "skills": { "hit-feel": false, "tiled-maps": true } }`.
-- Skills placed in `<project>/.claude/skills` are read natively by Claude Code only; OhMyGame lists them for visibility without forwarding them to other agents.
+- A global Skill can be set to `on-demand` (`omg skill mode <name> on-demand`): it costs 0 tokens by default across projects until explicitly enabled in a project's `ohmygame.json` (`{ "skills": { "<name>": true } }`) or invoked via `@<name>` in chat.
+- A project can disable a shared (global, active plugin, or built-in) Skill—or enable an `on-demand` global or unstarred plugin Skill—in `ohmygame.json`: `{ "skills": { "hit-feel": false, "tiled-maps": true } }`.
+- Skills placed in `<project>/.claude/skills` are read natively by Claude Code only; OhMyGame lists them for visibility without forwarding them to other agents, and offers one-click adoption to `<project>/.agents/skills` (`omg skill move <name> --to agents`) or into a standalone Skill Studio (`omg skill studio <name> --action copy`).
 
 ## Keeping descriptions short
 
@@ -52,28 +54,45 @@ OhMyGame stages active Skills when starting an agent process for a chat and remo
 - `omg skill remove <name> [--project]`.
 - `omg skill update [name] [--project]`: checks for and applies updates to marketplace-installed Skills, warning in the preview if local files were modified since installation.
 - `omg skill enable <name> --enabled/--no-enabled [--global]`: enables or disables a shared Skill (global, plugin, or built-in) in the current project's `ohmygame.json`, or with `--global`, toggles a global Skill across all projects in `<home>/skills.json`.
+- `omg skill mode <name> always|on-demand`: sets whether a global Skill is always active in every project (`always`) or costs 0 tokens by default (`on-demand`, loading only when enabled per project or `@`-mentioned in chat).
+- `omg skill new <folder> [--name <name>] [--description <text>]`: scaffolds a starter Skill folder with `SKILL.md`.
+- `omg skill check <folder>`: validates a Skill folder or collection (`SKILL.md` frontmatter, name/folder match, description token budget, relative file links, size/file limits, symlink and secret checks).
+- `omg skill dev <folder> [--replace] [--mode always|on-demand]`: symlinks a local Skill folder (or collection) into `<home>/skills/` with live file watching so edits take effect immediately without copying. `omg skill remove <name>` unlinks it without deleting your source files.
+- `omg skill fork <name> [folder] [--scope …] [--plugin …] [--new-name <name>]`: copies an installed, project, plugin, or built-in Skill into a local folder for customization.
+- `omg skill studio <name> [--scope …] [--plugin …] [--action move|copy] [--new-name <name>]`: opens, migrates (`move`), or forks (`copy`) an existing Skill into a standalone Skill Studio under `<home>/skill-projects/`.
+- `omg skill lab [--action list|save|reset]`: manages saved regression test cases (`skill-lab.json`) and resets the clean-room `sandbox/` inside a Skill Studio.
+- `omg project skill`: inspects a Skill Studio's Skills, validation issues, token budgets, dev-link state, and saved lab test cases.
 - `omg skill open <name> [--scope …] [--plugin …]`: opens the Skill's folder in the system file manager (local machine only).
 - `omg skill market [--refresh]`: lists Skills and collections from the marketplace and marks installed ones, falling back to the cached index with a notice when offline.
 - `omg skill show <name> [--scope …] [--plugin …] [--file <path>]`: reads the active Skill's `SKILL.md` (or another text or image file inside it) along with its file listing.
-- `omg skill move <name> --to global|project [--replace]`: moves a Skill between the current project and all projects, preserving its recorded install source.
-- `omg skill publish <name>… [--project] [--cover <image>] [--categories a,b] [--repository <repo> --title <title> [--description …]]`: publishes to the marketplace; see [Publishing](#publishing) below.
+- `omg skill move <name> --to global|project|agents [--replace]`: moves a Skill between the current project and all projects (preserving its recorded install source), or with `--to agents`, copies a Claude-only `.claude/skills` Skill into `.agents/skills` for every agent.
+- `omg skill publish <name>… [--project] [--folder <dir>] [--cover <image>] [--categories a,b] [--repository <repo> --title <title> [--description …]]`: publishes to the marketplace; see [Publishing](#publishing) below.
 - `omg github login [--background]`, `omg github status`, `omg github logout`: manages the GitHub account used for publishing.
 
 ## Saving from a chat
 
 The first item in the chat composer's `/` menu is **Save as Skill** (provided by OhMyGame regardless of whether the agent supports native slash commands). Selecting it adds a **Save as Skill** chip above the composer where you can describe what to capture—or send it blank, which defaults to `"Save this as a Skill."` OhMyGame appends instructions telling the agent to write `<project>/.agents/skills/<name>/SKILL.md` with `name` and `description` frontmatter, omit secrets and machine-specific absolute paths, and update an existing related Skill rather than duplicating it.
 
-When the turn finishes, the engine compares `<project>/.agents/skills/*/SKILL.md` before and after the turn. Any created or updated Skill adds a notice row in the chat ("Saved Skill X" or "Updated Skill X") with **View** (opens it in the Skills page) and **Use in all projects** (`omg skill move X --to global`, also available from a project Skill's menu on the Skills page).
+When the turn finishes, the engine compares `<project>/.agents/skills/*/SKILL.md` before and after the turn. Any created or updated Skill adds a notice row in the chat ("Saved Skill X" or "Updated Skill X") with **Polish in Studio** (`omg skill studio X --action move`), **View** (opens it in the Skills page), and **Use in all projects** (`omg skill move X --to global`, also available from a project Skill's menu on the Skills page).
 
 ## Skills page
 
-**Skills** sits in the sidebar ahead of **Plugins**, with two tabs (**Discover** opens first when marketplace entries exist):
+**Skills** sits in the sidebar ahead of **Plugins**, with three tabs (**Discover** opens first when marketplace entries exist; `?tab=mine` opens **Mine**):
 
 - **Discover**: category-filtered cover cards—with collections shown as a single card ("N Skills") and animated previews on hover. Clicking a card opens a detail sheet showing its description, **Install** / **Install collection** (choosing all projects or one project), metadata (publisher, size, whether scripts are included, parent collection), and any linked Skills installed alongside it. Name collisions prompt before replacing. When the marketplace is unreachable, the page explains why and notes that Skills can still be added from GitHub or this computer; when disabled, it says so. Cover images load strictly from the marketplace host.
-- **Add** (local machine only): accepts a GitHub URL or a local folder/ZIP path, lets you choose all projects or a single project, and previews discovered Skills before installing.
-- **Installed**: groups global Skills on the left under **All projects** (folding installed market collections into pack rows with covers and global on/off switches), with per-project Skills and plugin/OhMyGame Skills folded below; the right pane renders the selected Skill pack or Skill's `SKILL.md` and file tree, with global toggles and delete actions on the local machine. Plugin Skills follow their plugin's lifecycle and are read-only here, with **Open plugin** jumping to the Plugins page.
+- **Add** (local machine only): creates a new Skill Studio (**Make with AI**), or adds Skills from a GitHub URL or a local folder/ZIP path, letting you choose all projects or a single project and previewing discovered Skills before installing.
+- **Installed**: groups global Skills on the left under **All projects** (folding installed market collections into pack rows with covers and global on/off switches, and flagging `On-demand` Skills), with per-project Skills (game projects only) and plugin/OhMyGame Skills folded below; the right pane renders the selected Skill pack or Skill's `SKILL.md` and file tree, switches global `Always active` vs `On-demand` mode, and offers **Edit in Studio**, **Open in Studio…** (Move vs Copy for project Skills; Copy to `.agents/skills` vs Copy to Studio for `.claude/skills`), and **Fork to Studio** (for market, plugin, and built-in Skills). Plugin Skills follow their plugin's lifecycle and are read-only here, with **Open plugin** jumping to the Plugins page.
+- **Mine**: lists standalone Skill Studio workspaces (showing Draft / In use status and Skill counts) alongside external dev-linked Skills, with **Make with AI** starting a fresh Skill Studio directly.
 
 Symlinks inside Skills are rejected, and a single source archive/folder may not exceed 50 MB or 5,000 files. Install provenance is tracked in `<home>/skills.json` (never overwritten if unreadable).
+
+## Skill Studio & Sandbox Lab
+
+`omg new --kind skill` (or **Skills › Mine › Make with AI**) creates a standalone Skill Studio workspace under `<home>/skill-projects/` with `"skill": "skills"` in `ohmygame.json`, `AGENTS.md`, the built-in `ohmygame-skill` authoring guide in `.agents/skills/`, starter `skills/<name>/SKILL.md`, and an isolated `sandbox/` folder marked `{ "sandbox": true }`:
+
+- **Draft-first lifecycle**: newly created Skill Studios start as unlinked drafts (`Draft`) so unfinished experiments never pollute real game projects. The right-side **Activation** switch (`Draft` | `On demand` | `Always`) lets you hot-link into `<home>/skills/` in zero-token `on-demand` mode (`omg skill dev skills --mode on-demand --yes`), promote to `Always`, or unlink back to `Draft` in one click; **Install to project…** in `⋯` vendors a portable copy into a game project's `.agents/skills/`.
+- **Clean-room Sandbox Lab**: the **Lab** tab runs isolated agent sessions in `<studio>/sandbox` staging strictly `ohmygame` + the Studio's candidate Skill(s) (`ohmygame/skill-lab`) or `ohmygame` alone (`ohmygame/skill-lab-baseline`) for A/B comparison—while the authoring chat on the left excludes the Studio's own candidate Skills so it edits them instead of executing them. Each turn detects whether the candidate Skill was triggered, supports saving reusable regression prompts in `skill-lab.json`, and sends structured feedback back to the authoring chat.
+- **Zero-pollution previews**: `omg preview` and `omg play` inside a Skill Studio serve `sandbox/index.html` when present, while `sandbox/` stays hidden from `omg project list`.
 
 ## Marketplace
 

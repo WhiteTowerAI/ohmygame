@@ -5,9 +5,10 @@ import path from "node:path";
 import { Type } from "typebox";
 import { defineEntry, requireLocal, type Entry } from "./entry.ts";
 import { EngineError } from "./errors.ts";
-import { bypassProblem, proxyProblem, shownProxy } from "./network.ts";
+import { bypassProblem, normalizeProxyUrl, proxyProblem, shownProxy } from "./network.ts";
 import { expandTilde } from "./relative.ts";
 import { readStored, refuseUnreadable, stringsOf, type Stored, writeStored } from "./stored.ts";
+import { normalizePosthogHost, parseSentryDsn } from "./telemetry.ts";
 
 interface KeySpec {
   description: string;
@@ -19,6 +20,8 @@ interface KeySpec {
   builtIn?: boolean;
   /** What is used while it is unset, worked out on this computer; output shows it beside the missing value. */
   fallback?: () => string;
+  /** Optional canonicalizer applied before validation and persistence. */
+  normalize?: (value: string) => string;
   /** Why a value can't be used, or undefined. */
   check?: (value: string) => string | undefined;
   /** The value as output shows it (a proxy's password hidden). */
@@ -35,6 +38,10 @@ export const CONFIG_KEYS = {
   "gen.codex-image": {
     description: "on (the default): Codex Image is one of the image models while Codex is installed; off: it isn't",
     check: (value: string) => (["on", "off"].includes(value) ? undefined : "gen.codex-image is on or off"),
+  },
+  "gen.antigravity-image": {
+    description: "on (the default): Antigravity Image (Nano Banana) is one of the image models while Antigravity CLI is installed; off: it isn't",
+    check: (value: string) => (["on", "off"].includes(value) ? undefined : "gen.antigravity-image is on or off"),
   },
   "chat.permission": {
     description: "Default permission mode for new chats: ask, accept-edits, auto (default; approves commands & spending, still asks on publishing), or bypass (skips all confirmations including publishing)",
@@ -105,7 +112,8 @@ export const CONFIG_KEYS = {
     localOnly: true,
   },
   "network.proxy": {
-    description: "A proxy for reaching the internet, http://host:port (or with user:password@): generation, the cloud, updates and downloads go through it, and agents and plugins' programs get it as HTTPS_PROXY",
+    description: "A proxy for reaching the internet, http://host:port (or host:port, with optional user:password@): generation, the cloud, updates and downloads go through it, and agents and plugins' programs get it as HTTPS_PROXY",
+    normalize: normalizeProxyUrl,
     check: proxyProblem,
     show: shownProxy,
     localOnly: true,
@@ -181,6 +189,31 @@ export const CONFIG_KEYS = {
   "ui.sidebar": {
     description: "The web UI's sidebar entries in order, comma-separated, a leading - hiding one: home, projects, community, skills, plugins and plugin:<name>:<page>; ones left out show after, in their usual order",
     check: sidebarProblem,
+    localOnly: true,
+  },
+  "telemetry.enabled": {
+    description: "on (the default): send anonymous usage data and redacted crash reports when this build is configured for them; off: send neither (OMG_NO_TELEMETRY=1 or DO_NOT_TRACK=1 also turns both off)",
+    check: (value: string) => (["on", "off"].includes(value) ? undefined : "telemetry.enabled is on or off"),
+    localOnly: true,
+  },
+  "telemetry.posthogKey": {
+    description: "PostHog project token for anonymous usage data, set by release builds",
+    env: "OMG_POSTHOG_KEY",
+    builtIn: true,
+    localOnly: true,
+  },
+  "telemetry.posthogHost": {
+    description: "PostHog API address for anonymous usage data, set by release builds",
+    env: "OMG_POSTHOG_HOST",
+    builtIn: true,
+    check: (value: string) => (normalizePosthogHost(value) ? undefined : "telemetry.posthogHost must be an HTTPS URL without credentials"),
+    localOnly: true,
+  },
+  "telemetry.sentryDsn": {
+    description: "Sentry DSN for redacted crash reports, set by release builds",
+    env: "OMG_SENTRY_DSN",
+    builtIn: true,
+    check: (value: string) => (parseSentryDsn(value) ? undefined : "telemetry.sentryDsn must be a valid HTTPS Sentry DSN"),
     localOnly: true,
   },
 } satisfies Record<string, KeySpec>;
@@ -328,7 +361,8 @@ export function configEntries(config: Config): Entry[] {
         if (spec.localOnly) requireLocal(context);
         // A folder typed with ~, as people do (the web page has no shell to expand it).
         const typed = spec.path ? expandTilde(input.value) : input.value;
-        const value = spec.path ? path.resolve(context.cwd ?? process.cwd(), typed) : typed;
+        const resolved = spec.path ? path.resolve(context.cwd ?? process.cwd(), typed) : typed;
+        const value = spec.normalize ? spec.normalize(resolved) : resolved;
         const problem = spec.check?.(value);
         if (problem) throw new EngineError("invalid_input", problem);
         config.set(input.key, value);

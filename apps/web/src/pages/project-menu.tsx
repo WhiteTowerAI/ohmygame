@@ -2,9 +2,9 @@
 // (on a card), rename, duplicate, open its folder (on this computer; elsewhere, copy its path), export, its icon, the
 // models it generates with, its file history, and remove it from the list. Renaming updates `title` in ohmygame.json
 // without moving the folder; removing asks first, keeping the folder by default with an opt-in option to move it to the OS Trash.
-import { type ReactNode, useCallback, useEffect, useRef, useState } from "react";
+import { lazy, type ReactNode, Suspense, useCallback, useEffect, useRef, useState } from "react";
 import { navigate } from "../app.tsx";
-import { engine, isLocal, onNewEvents, type Project, projectClient, projectDisplayName } from "../engine.ts";
+import { engine, isGameProject, isLocal, onNewEvents, type Project, projectClient, projectDisplayName, projectKind } from "../engine.ts";
 import { copyText } from "../clipboard.ts";
 import { t } from "../i18n.ts";
 import { isComposing } from "../keys.ts";
@@ -13,7 +13,6 @@ import { forgetProject } from "../preferences.ts";
 import { Ban, ChevronDown, ChevronUp, Copy, Download, Duplicate, FolderOpen, History, Image, Pin, Play, Plug, SettingsMinimal, SlidersHorizontal, Trash2 } from "../icons.ts";
 import { isProjectPinned, toggleProjectPin, usePinnedProjects } from "../project-list.tsx";
 import { FileHistoryDialog } from "./file-history.tsx";
-import { intoProject, MediaPicker } from "./media-picker.tsx";
 import { useProjectPluginsPanel } from "./project-plugins-dialog.tsx";
 import { useProjectSkillsPanel } from "./project-skills-dialog.tsx";
 import { ProjectCover, projectPath, refreshProjects, SYMBOL_ICONS } from "../shell.tsx";
@@ -21,7 +20,10 @@ import { PROJECT_SYMBOLS, PROJECT_TONES, projectSymbol, UNTITLED_PROJECT } from 
 import { Alert, Button, Checkbox, Dialog, IconButton, Input, Loading, type MenuEntry, Popover, Select, Tabs, useToast } from "../ui/index.ts";
 import { mediaModelName, providerLabel } from "../providers/icons.ts";
 import { ProviderMark } from "./model-picker.tsx";
-import { Group, Row } from "./settings.tsx";
+import { Group, Row } from "./settings-shared.tsx";
+
+const loadMediaPicker = () => import("./media-picker.tsx");
+const MediaPicker = lazy(() => loadMediaPicker().then((mod) => ({ default: mod.MediaPicker })));
 
 const failure = (cause: unknown) => (cause as { body?: { message?: string } }).body?.message ?? (cause instanceof Error ? cause.message : String(cause));
 /** The pictures `omg project icon` takes. */
@@ -46,7 +48,8 @@ export function ForgetProjectDialog({ project, onClose }: { project: Project; on
     try {
       await engine.run("project_forget", { folder: project.root, ...(canTrash && trash ? { trash: true } : {}) }, { yes: true });
       forgetProject(project.name);
-      if (hereAt(project)) navigate(project.plugin ? "/plugins?tab=mine" : "/");
+      const kind = projectKind(project);
+      if (hereAt(project)) navigate(kind === "plugin" ? "/plugins?tab=mine" : kind === "skill" ? "/skills?tab=mine" : "/");
       await refreshProjects();
       onClose();
     } catch (cause) {
@@ -151,7 +154,7 @@ export function useProjectMenu(project: Project, open?: () => void): { menu: Men
       ? { label: t("projectMenu.openFolder"), icon: <FolderOpen size="sm" />, onSelect: () => void openFolder() }
       : { label: t("projectMenu.copyPath"), icon: <Copy size="sm" />, onSelect: () => void copyPath() },
     { label: t("projectMenu.duplicate"), icon: <Duplicate size="sm" />, onSelect: () => void duplicate() },
-    ...(project.plugin ? [] : [{ label: t("projectMenu.export"), icon: <Download size="sm" />, onSelect: () => setExporting(true) }]),
+    ...(!isGameProject(project) ? [] : [{ label: t("projectMenu.export"), icon: <Download size="sm" />, onSelect: () => setExporting(true) }]),
     "separator",
     forgetItem,
   ];
@@ -227,7 +230,9 @@ function ProjectSettingsDialog({ project, initialTab, onClose }: { project: Proj
   const [symbolsExpanded, setSymbolsExpanded] = useState(() => !ownPicture && PROJECT_SYMBOLS.indexOf(shown.icon) >= COMPACT_SYMBOLS);
   const typed = name.trim();
   const currentTitle = editableTitle(project);
-  const dirtyName = !project.plugin && Boolean(typed) && typed !== currentTitle;
+  const kind = projectKind(project);
+  const studio = kind !== "game";
+  const dirtyName = !studio && Boolean(typed) && typed !== currentTitle;
 
   useEffect(() => {
     let live = true;
@@ -256,7 +261,7 @@ function ProjectSettingsDialog({ project, initialTab, onClose }: { project: Proj
   };
 
   useEffect(() => {
-    if (project.plugin) return;
+    if (studio) return;
     let live = true;
     void projectClient(project.root)
       .run("project_cover", {})
@@ -267,7 +272,7 @@ function ProjectSettingsDialog({ project, initialTab, onClose }: { project: Proj
     return () => {
       live = false;
     };
-  }, [project.plugin, project.root]);
+  }, [studio, project.root]);
 
   const saveName = async () => {
     if (!dirtyName) return;
@@ -311,21 +316,25 @@ function ProjectSettingsDialog({ project, initialTab, onClose }: { project: Proj
   if (picking) {
     const target = picking;
     return (
-      <MediaPicker
-        title={target === "cover" ? t("mediaPicker.chooseCover") : t("mediaPicker.chooseIcon")}
-        root={project.root}
-        kinds={["image"]}
-        accept={(file) => ICON_FILE.test(file)}
-        upload="image/png,image/jpeg,image/webp,image/gif"
-        onClose={() => setPicking(undefined)}
-        onPick={([item]) => {
-          setPicking(undefined);
-          void intoProject(project.root, item!).then(
-            (image) => (target === "cover" ? changeCover({ image }) : changeIcon({ image })),
-            (cause: unknown) => toast({ title: t(target === "cover" ? "mediaPicker.coverFailed" : "mediaPicker.iconFailed"), description: failure(cause), tone: "danger" }),
-          );
-        }}
-      />
+      <Suspense fallback={null}>
+        <MediaPicker
+          title={target === "cover" ? t("mediaPicker.chooseCover") : t("mediaPicker.chooseIcon")}
+          root={project.root}
+          kinds={["image"]}
+          accept={(file) => ICON_FILE.test(file)}
+          upload="image/png,image/jpeg,image/webp,image/gif"
+          onClose={() => setPicking(undefined)}
+          onPick={([item]) => {
+            setPicking(undefined);
+            void loadMediaPicker()
+              .then(({ intoProject }) => intoProject(project.root, item!))
+              .then(
+                (image) => (target === "cover" ? changeCover({ image }) : changeIcon({ image })),
+                (cause: unknown) => toast({ title: t(target === "cover" ? "mediaPicker.coverFailed" : "mediaPicker.iconFailed"), description: failure(cause), tone: "danger" }),
+              );
+          }}
+        />
+      </Suspense>
     );
   }
 
@@ -347,12 +356,12 @@ function ProjectSettingsDialog({ project, initialTab, onClose }: { project: Proj
       </div>
       {tab === "general" ? (
         <div className="project-settings-body">
-          {project.plugin ? (
+          {studio ? (
             <div className="project-settings-media-row">
               <div className="project-settings-media-copy">
                 <span className="ui-field-label">{t("projectMenu.name")}</span>
                 <span className="project-settings-media-hint">
-                  {projectDisplayName(project)} · {t("projectMenu.pluginNameHint")}
+                  {projectDisplayName(project)} · {t(kind === "skill" ? "projectMenu.skillNameHint" : "projectMenu.pluginNameHint")}
                 </span>
               </div>
             </div>
@@ -393,7 +402,7 @@ function ProjectSettingsDialog({ project, initialTab, onClose }: { project: Proj
               ) : null}
             </form>
           )}
-          {!project.plugin ? (
+          {!studio ? (
             <>
               <div className="project-settings-icon">
                 <div className="project-settings-media-row">

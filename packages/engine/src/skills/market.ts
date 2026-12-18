@@ -7,7 +7,7 @@ import { createHash, createPublicKey, verify } from "node:crypto";
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import { EngineError } from "../core/errors.ts";
-import { netFetch } from "../core/network.ts";
+import { fetchWithRetry, readResponseBytes } from "../core/network.ts";
 import { writeStoredAsync } from "../core/stored.ts";
 import { LOCALE_TAG, MAX_DISPLAY_NAME, MAX_SUMMARY, SKILL_NAME, SKILL_NAME_MAX } from "./library.ts";
 
@@ -81,11 +81,13 @@ export function marketUrl(setting: string | undefined): string | undefined {
 }
 
 async function read(url: string, maxBytes: number, redirect: "follow" | "error" = "follow", timeoutMs = TIMEOUT_MS): Promise<Buffer> {
-  const response = await netFetch(url, { redirect, signal: AbortSignal.timeout(timeoutMs) });
-  if (!response.ok) throw new Error(`${response.status} from ${url}`);
-  const bytes = Buffer.from(await response.arrayBuffer());
-  if (bytes.length > maxBytes) throw new Error(`${url} is larger than expected`);
-  return bytes;
+  const response = await fetchWithRetry(url, { redirect }, { timeoutMs });
+  if (!response.ok) {
+    await response.body?.cancel().catch(() => {});
+    throw new Error(`${response.status} from ${url}`);
+  }
+  const bytes = await readResponseBytes(response, maxBytes, url);
+  return Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength);
 }
 
 const sha256 = (bytes: Buffer) => createHash("sha256").update(bytes).digest("hex");
@@ -190,17 +192,21 @@ export async function readMarket(home: string, url: string, refresh = false): Pr
   }
   if (kept && !refresh && Date.now() - kept.at < FRESH_MS) return { index: kept.index, from: kept.from };
   try {
-    const pointerResponse = await netFetch(url, {
-      ...(kept?.etag ? { headers: { "if-none-match": kept.etag } } : {}),
-      signal: AbortSignal.timeout(TIMEOUT_MS),
-    });
-    if (pointerResponse.status === 304 && kept) {
-      await writeStoredAsync(file, { ...kept, at: Date.now() } satisfies Kept);
-      return { index: kept.index, from: kept.from };
+    const pointerResponse = await fetchWithRetry(url, kept?.etag ? { headers: { "if-none-match": kept.etag } } : undefined, { timeoutMs: TIMEOUT_MS });
+    if (pointerResponse.status === 304) {
+      await pointerResponse.body?.cancel().catch(() => {});
+      if (kept) {
+        await writeStoredAsync(file, { ...kept, at: Date.now() } satisfies Kept);
+        return { index: kept.index, from: kept.from };
+      }
+      throw new Error("the market's index answered 304 without a cached copy");
     }
-    if (!pointerResponse.ok) throw new Error(`${pointerResponse.status} from ${url}`);
-    const pointerBytes = Buffer.from(await pointerResponse.arrayBuffer());
-    if (pointerBytes.length > 64 * 1024) throw new Error(`${url} is larger than expected`);
+    if (!pointerResponse.ok) {
+      await pointerResponse.body?.cancel().catch(() => {});
+      throw new Error(`${pointerResponse.status} from ${url}`);
+    }
+    const rawPointer = await readResponseBytes(pointerResponse, 64 * 1024, url);
+    const pointerBytes = Buffer.from(rawPointer.buffer, rawPointer.byteOffset, rawPointer.byteLength);
     const nextEtag = pointerResponse.headers.get("etag") ?? undefined;
     const pointer = JSON.parse(pointerBytes.toString("utf8")) as { latest?: unknown; sha256?: unknown };
     if (typeof pointer.latest !== "string" || !pointer.latest.trim() || typeof pointer.sha256 !== "string" || !/^[0-9a-f]{64}$/.test(pointer.sha256))

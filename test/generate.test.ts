@@ -1,19 +1,24 @@
 // `omg gen` and `omg models`: plugins' models (entries that `provides` the media) and Codex Image, behind one command.
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, truncateSync, writeFileSync } from "node:fs";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import { EngineClient } from "../packages/client/src/index.ts";
-import { canvasModule, generateModule, pluginsModule, projectModule, providersModule, readPicture, startEngine, writePicture, type EngineModule, type RunningEngine } from "../packages/engine/src/index.ts";
+import { CHAT_HEADER, CWD_HEADER, type CanvasBoardData } from "../packages/protocol/src/index.ts";
+import { canvasModule, generateModule, pluginsModule, projectModule, providerKeys, providersModule, readPicture, startEngine, writePicture, type EngineModule, type RunningEngine } from "../packages/engine/src/index.ts";
+import { sealedCodexImageConfig } from "../packages/engine/src/generate/codex-image.ts";
+import { piHasKey } from "../packages/engine/src/providers/module.ts";
 import { mediaUsageRows } from "../packages/engine/src/generate/usage.ts";
 import { fakeModel, linkIfAllowed } from "./fakes.ts";
 
 const codex = { command: [process.execPath, path.resolve(import.meta.dirname, "fixtures/fake-codex.ts")] };
+const agyCommand = [process.execPath, path.resolve(import.meta.dirname, "fixtures/fake-agy.ts")];
 let home: string;
 let game: string;
 let engine: RunningEngine | undefined;
+let previousAgy: string | undefined;
 
 // A picture plugin: two models and their ratios; a blue square on magenta.
 // "slow" waits until the job is cancelled.
@@ -49,6 +54,8 @@ const sprite = () => {
 };
 
 beforeEach(async () => {
+  previousAgy = process.env.OMG_ANTIGRAVITY;
+  process.env.OMG_ANTIGRAVITY = "no-agy-here";
   home = realpathSync(mkdtempSync(path.join(os.tmpdir(), "omg-gen-")));
   game = path.join(home, "game");
   mkdirSync(game);
@@ -63,6 +70,8 @@ beforeEach(async () => {
 afterEach(async () => {
   await engine?.close();
   engine = undefined;
+  if (previousAgy === undefined) delete process.env.OMG_ANTIGRAVITY;
+  else process.env.OMG_ANTIGRAVITY = previousAgy;
   rmSync(home, { recursive: true, force: true, maxRetries: 20 });
 });
 
@@ -183,6 +192,73 @@ describe("with plugins", () => {
     }
   });
 
+  test("local OpenAI-compatible providers (Ollama / LM Studio) discover models and save without an API key", async () => {
+    const authSeen: (string | undefined)[] = [];
+    const server: Server = createServer((req, res) => {
+      if (req.url === "/v1/models") {
+        authSeen.push(req.headers.authorization);
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(JSON.stringify({ object: "list", data: [{ id: "llama3.2:latest" }, { id: "qwen2.5-coder:7b" }] }));
+        return;
+      }
+      res.writeHead(404).end();
+    });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}/v1`;
+    try {
+      await start(providersModule());
+      expect(piHasKey(home)).toBe(false);
+
+      // Live model preview works with no key and sends no Authorization header.
+      const preview = await client().run("provider_fetch_models", { url, api: "openai-completions" });
+      expect(preview.data).toMatchObject({ models: ["llama3.2:latest", "qwen2.5-coder:7b"] });
+      expect(authSeen).toEqual([undefined]);
+
+      // Adding Ollama with no key auto-discovers models, writes Pi models.json, and sets the Pi stand-in env var.
+      const ollama = await client().run("provider_add", { name: "Ollama", url, api: "openai-completions" });
+      expect(ollama.data).toEqual({ id: "ollama", kinds: ["language"], models: ["llama3.2:latest", "qwen2.5-coder:7b"] });
+      expect(authSeen).toEqual([undefined, undefined]);
+      expect(piHasKey(home)).toBe(true);
+      expect(providerKeys(home).env()).toMatchObject({ OMG_PROVIDER_KEY_OLLAMA: "none" });
+      const listed = ((await client().run("providers")).data as { providers: { id: string; set: boolean; enabled: boolean; custom?: { url: string; api: string; models: string[] } }[] }).providers;
+      expect(listed).toContainEqual(
+        expect.objectContaining({
+          id: "ollama",
+          title: "Ollama",
+          kinds: ["language"],
+          set: false,
+          enabled: true,
+          custom: expect.objectContaining({ url, api: "openai-completions", models: ["llama3.2:latest", "qwen2.5-coder:7b"], discoveredModels: ["llama3.2:latest", "qwen2.5-coder:7b"] }),
+        }),
+      );
+      const piModels = JSON.parse(readFileSync(path.join(home, "pi", "models.json"), "utf8")).providers.ollama;
+      expect(piModels).toMatchObject({
+        baseUrl: url,
+        api: "openai-completions",
+        apiKey: "$OMG_PROVIDER_KEY_OLLAMA",
+        models: [{ id: "llama3.2:latest" }, { id: "qwen2.5-coder:7b" }],
+      });
+
+      // Adding LM Studio with an explicit empty key also succeeds keyless, and provider_update preserves keyless state.
+      const lmStudio = await client().run("provider_add", { name: "LM Studio", url, api: "openai-completions", key: "" });
+      expect(lmStudio.data).toEqual({ id: "lm-studio", kinds: ["language"], models: ["llama3.2:latest", "qwen2.5-coder:7b"] });
+      expect(providerKeys(home).env()).toMatchObject({ OMG_PROVIDER_KEY_LM_STUDIO: "none" });
+      await client().run("provider_update", { provider: "lm-studio", models: ["qwen2.5-coder:7b"] });
+      expect(((await client().run("providers")).data as { providers: { id: string; set: boolean }[] }).providers.find((each) => each.id === "lm-studio")?.set).toBe(false);
+
+      // Unreachable local endpoints surface a concrete connection reason instead of bare "fetch failed".
+      const closed = createServer();
+      await new Promise<void>((resolve) => closed.listen(0, "127.0.0.1", resolve));
+      const closedPort = (closed.address() as AddressInfo).port;
+      await new Promise<void>((resolve) => closed.close(() => resolve()));
+      await expect(client().run("provider_fetch_models", { url: `http://127.0.0.1:${closedPort}/v1`, api: "openai-completions" })).rejects.toMatchObject({
+        body: { code: "failed", message: expect.not.stringMatching(/fetch failed$/) },
+      });
+    } finally {
+      server.close();
+    }
+  });
+
   test("refresh rejects an API change while model discovery is in flight", async () => {
     const server = createServer(async (_, res) => {
       await client().run("provider_update", { provider: "relay-art", api: "openai-completions" });
@@ -278,6 +354,351 @@ describe("with plugins", () => {
     }
   });
 
+  test("multi-usage custom relay: URL probing, pagination, auto-classification, presets, and model lifecycle", async () => {
+    const server: Server = createServer((req, res) => {
+      const reqUrl = new URL(req.url ?? "/", "http://127.0.0.1");
+      res.setHeader("content-type", "application/json");
+      // Bare `/models` returns 404 so discovery probes `/v1/models` and reports `resolvedUrl`.
+      if (reqUrl.pathname === "/v1/models") {
+        if (req.headers["anthropic-version"]) {
+          const after = reqUrl.searchParams.get("after_id");
+          if (!after) {
+            res.end(JSON.stringify({ data: [{ id: "claude-opus-4-6", display_name: "Claude Opus 4.6" }], has_more: true, last_id: "claude-opus-4-6" }));
+          } else {
+            res.end(JSON.stringify({ data: [{ id: "claude-sonnet-4-6" }], has_more: false }));
+          }
+          return;
+        }
+        res.end(
+          JSON.stringify({
+            data: [
+              { id: "gpt-5.4" },
+              { id: "gpt-image-2" },
+              { id: "gemini-3.1-flash-image" },
+              { id: "gpt-4o-image" },
+              { id: "relay-custom-pic", architecture: { output_modalities: ["image"] } },
+              { id: "veo-3.1" },
+              { id: "doubao-seedance-2-5" },
+              { id: "text-embedding-3-large" },
+              { id: "embed-hidden", model_type: "embedding" },
+            ],
+          }),
+        );
+        return;
+      }
+      if (reqUrl.pathname === "/v1beta/models") {
+        const token = reqUrl.searchParams.get("pageToken");
+        if (!token) {
+          res.end(JSON.stringify({ models: [{ name: "models/gemini-2.5-pro", displayName: "Gemini 2.5 Pro" }], nextPageToken: "page-2" }));
+        } else {
+          res.end(JSON.stringify({ models: [{ name: "models/gemini-3.1-flash-image" }] }));
+        }
+        return;
+      }
+      res.writeHead(404).end(JSON.stringify({ error: { message: "not found" } }));
+    });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const origin = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+    try {
+      await start(providersModule());
+
+      // Bare origin probes `/v1` and returns `resolvedUrl`; pasted `/chat/completions` suffix is stripped too.
+      const probed = (await client().run("provider_fetch_models", { url: origin })).data as {
+        models: string[];
+        resolvedUrl?: string;
+        modelConfigs?: Record<string, { usages?: Record<string, unknown> }>;
+      };
+      expect(probed.resolvedUrl).toBe(`${origin}/v1`);
+      expect(probed.models).toEqual([
+        "gpt-5.4",
+        "gpt-image-2",
+        "gemini-3.1-flash-image",
+        "gpt-4o-image",
+        "relay-custom-pic",
+        "veo-3.1",
+        "doubao-seedance-2-5",
+        "text-embedding-3-large",
+      ]);
+      // `embed-hidden` (explicit `model_type: "embedding"`) is filtered out completely.
+      expect(probed.models).not.toContain("embed-hidden");
+      expect(probed.modelConfigs?.["gpt-5.4"]?.usages).toBeUndefined();
+      expect(probed.modelConfigs?.["gpt-image-2"]?.usages).toEqual({ image: { protocol: "openai-images" } });
+      expect(probed.modelConfigs?.["gemini-3.1-flash-image"]?.usages).toEqual({ image: { protocol: "gemini-generate-content" } });
+      expect(probed.modelConfigs?.["gpt-4o-image"]?.usages).toEqual({ image: { protocol: "openai-chat-images" } });
+      expect(probed.modelConfigs?.["relay-custom-pic"]?.usages).toEqual({ image: { protocol: "openai-images" } });
+      expect(probed.modelConfigs?.["veo-3.1"]?.usages).toEqual({ video: { protocol: "openrouter-videos" } });
+      expect(probed.modelConfigs?.["doubao-seedance-2-5"]?.usages).toEqual({ video: { protocol: "seedance" } });
+      expect(probed.modelConfigs?.["text-embedding-3-large"]?.usages).toEqual({});
+
+      const stripped = (await client().run("provider_fetch_models", { url: `${origin}/v1/chat/completions` })).data as { resolvedUrl?: string };
+      expect(stripped.resolvedUrl).toBe(`${origin}/v1`);
+
+      // Anthropic (`after_id`) and Google (`pageToken`) pagination fetch across multiple pages.
+      const anthropic = (await client().run("provider_fetch_models", { url: origin, api: "anthropic-messages" })).data as {
+        models: string[];
+        modelConfigs?: Record<string, { name?: string }>;
+      };
+      expect(anthropic.models).toEqual(["claude-opus-4-6", "claude-sonnet-4-6"]);
+      expect(anthropic.modelConfigs?.["claude-opus-4-6"]?.name).toBe("Claude Opus 4.6");
+
+      const google = (await client().run("provider_fetch_models", { url: origin, api: "google-generative-ai" })).data as {
+        models: string[];
+        resolvedUrl?: string;
+        modelConfigs?: Record<string, { name?: string; usages?: Record<string, unknown> }>;
+      };
+      expect(google.resolvedUrl).toBe(`${origin}/v1beta`);
+      expect(google.models).toEqual(["gemini-2.5-pro", "gemini-3.1-flash-image"]);
+      expect(google.modelConfigs?.["gemini-2.5-pro"]?.name).toBe("Gemini 2.5 Pro");
+      expect(google.modelConfigs?.["gemini-3.1-flash-image"]?.usages).toEqual({ image: { protocol: "gemini-generate-content" } });
+
+      // Add the mixed relay with hidden models and `allowOverwrite: false`.
+      const added = await client().run("provider_add", {
+        name: "One Relay",
+        url: `${origin}/v1/chat/completions`,
+        models: probed.models,
+        discoveredModels: probed.models,
+        modelConfigs: probed.modelConfigs,
+        hiddenModels: ["text-embedding-3-large"],
+        key: "relay-key",
+        allowOverwrite: false,
+      });
+      expect(added.data).toMatchObject({ id: "one-relay", kinds: ["language", "image", "video"] });
+      await expect(
+        client().run("provider_add", { name: "one relay", url: `${origin}/v1`, models: ["gpt-5.4"], allowOverwrite: false }),
+      ).rejects.toMatchObject({ body: { code: "conflict" } });
+
+      // Pi receives only language models; image and video catalogs receive their respective models.
+      const piModels = JSON.parse(readFileSync(path.join(home, "pi", "models.json"), "utf8")).providers["one-relay"].models.map((m: { id: string }) => m.id);
+      expect(piModels).toEqual(["gpt-5.4"]);
+      const imgModels = ((await client().run("models", { media: "image" })).data as { media: { models: { name: string }[] }[] }).media[0]!.models.map((m) => m.name);
+      expect(imgModels).toEqual(expect.arrayContaining(["one-relay/gpt-image-2", "one-relay/gemini-3.1-flash-image", "one-relay/gpt-4o-image", "one-relay/relay-custom-pic"]));
+      const vidModels = ((await client().run("models", { media: "video" })).data as { media: { models: { name: string }[] }[] }).media[0]!.models.map((m) => m.name);
+      expect(vidModels).toEqual(expect.arrayContaining(["one-relay/veo-3.1", "one-relay/doubao-seedance-2-5"]));
+
+      // `provider_model` preserves `discoveredModels` and auto-unhides an unassigned model when given its first usage.
+      await client().run("provider_model", { provider: "one-relay", model: "text-embedding-3-large", usages: { image: { protocol: "openai-images" } } });
+      const listed = (await client().run("providers")).data as {
+        providers: { id: string; custom?: { discoveredModels?: string[]; models: string[] } }[];
+        hiddenModels?: string[];
+      };
+      expect(listed.providers.find((p) => p.id === "one-relay")?.custom?.discoveredModels).toEqual(probed.models);
+      expect(listed.hiddenModels ?? []).not.toContain("one-relay/text-embedding-3-large");
+      const imgAfterAssign = ((await client().run("models", { media: "image" })).data as { media: { models: { name: string }[] }[] }).media[0]!.models.map((m) => m.name);
+      expect(imgAfterAssign).toContain("one-relay/text-embedding-3-large");
+
+      // `provider_model --remove` deletes the model cleanly from models, discoveredModels, and media catalog.
+      await client().run("provider_model", { provider: "one-relay", model: "text-embedding-3-large", remove: true });
+      const imgAfterRemove = ((await client().run("models", { media: "image" })).data as { media: { models: { name: string }[] }[] }).media[0]!.models.map((m) => m.name);
+      expect(imgAfterRemove).not.toContain("one-relay/text-embedding-3-large");
+      const listedAfterRemove = (await client().run("providers")).data as { providers: { id: string; custom?: { discoveredModels?: string[]; models: string[] } }[] };
+      expect(listedAfterRemove.providers.find((p) => p.id === "one-relay")?.custom?.models).not.toContain("text-embedding-3-large");
+      expect(listedAfterRemove.providers.find((p) => p.id === "one-relay")?.custom?.discoveredModels).not.toContain("text-embedding-3-large");
+
+      // Local keyless preset (`auth: "none"`, `preset: "ollama"`).
+      await client().run("provider_add", { name: "Ollama", url: `${origin}/v1`, auth: "none", preset: "ollama", models: ["qwen3:8b"] });
+      const ollamaRow = ((await client().run("providers")).data as { providers: { id: string; set: boolean; custom?: { auth?: string; preset?: string } }[] }).providers.find((p) => p.id === "ollama");
+      expect(ollamaRow).toMatchObject({ id: "ollama", set: false, custom: { auth: "none", preset: "ollama" } });
+    } finally {
+      server.close();
+    }
+  });
+
+  test("custom image and video protocols run through gen image and gen video", async () => {
+    const pngBytes = Buffer.from(
+      "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==",
+      "base64",
+    );
+    const pngBase64 = pngBytes.toString("base64");
+    const fakeMp4 = Buffer.from("00000018667479706d703432", "hex");
+    let chatCalls = 0;
+    let orVideoPolls = 0;
+    let seedancePolls = 0;
+    const seen: { path: string; auth?: string; googKey?: string; body?: string; contentType?: string }[] = [];
+
+    const server: Server = createServer(async (req, res) => {
+      const chunks: Buffer[] = [];
+      for await (const chunk of req) chunks.push(chunk as Buffer);
+      const rawBody = Buffer.concat(chunks).toString("utf8");
+      const reqUrl = new URL(req.url ?? "/", "http://127.0.0.1");
+      seen.push({
+        path: reqUrl.pathname,
+        auth: req.headers.authorization,
+        googKey: typeof req.headers["x-goog-api-key"] === "string" ? req.headers["x-goog-api-key"] : undefined,
+        body: rawBody,
+        contentType: req.headers["content-type"],
+      });
+
+      if (reqUrl.pathname === "/v1/images/edits") {
+        res.setHeader("content-type", "application/json");
+        res.end(JSON.stringify({ data: [{ b64_json: pngBase64 }] }));
+        return;
+      }
+      if (reqUrl.pathname === "/v1beta/models/gemini-3.1-flash-image:generateContent") {
+        res.setHeader("content-type", "application/json");
+        res.end(
+          JSON.stringify({
+            candidates: [
+              {
+                content: {
+                  parts: [
+                    // Thought part must be skipped in favor of the real output image.
+                    { thought: true, inlineData: { mimeType: "image/png", data: "invalid" } },
+                    { inlineData: { mimeType: "image/png", data: pngBase64 } },
+                  ],
+                },
+              },
+            ],
+          }),
+        );
+        return;
+      }
+      if (reqUrl.pathname === "/v1/images") {
+        res.setHeader("content-type", "application/json");
+        res.end(JSON.stringify({ data: [{ b64_json: pngBase64 }] }));
+        return;
+      }
+      if (reqUrl.pathname === "/v1/chat/completions") {
+        chatCalls += 1;
+        res.setHeader("content-type", "application/json");
+        const parsed = JSON.parse(rawBody) as { modalities?: string[] };
+        if (parsed.modalities) {
+          res.writeHead(400).end(JSON.stringify({ error: { message: "unknown field: modalities" } }));
+          return;
+        }
+        res.end(JSON.stringify({ choices: [{ message: { content: `Here it is:\n![out](${origin}/files/pic.png)` } }] }));
+        return;
+      }
+      if (reqUrl.pathname === "/files/pic.png") {
+        res.setHeader("content-type", "image/png");
+        res.end(pngBytes);
+        return;
+      }
+      if (req.method === "POST" && reqUrl.pathname === "/v1/videos") {
+        res.setHeader("content-type", "application/json");
+        res.end(JSON.stringify({ id: "vid-1", polling_url: `${origin}/v1/videos/vid-1` }));
+        return;
+      }
+      if (req.method === "GET" && reqUrl.pathname === "/v1/videos/vid-1") {
+        orVideoPolls += 1;
+        res.setHeader("content-type", "application/json");
+        res.end(JSON.stringify(orVideoPolls < 2 ? { status: "running" } : { status: "completed", unsigned_urls: [`${origin}/files/or.mp4`] }));
+        return;
+      }
+      if (req.method === "POST" && reqUrl.pathname === "/v1/contents/generations/tasks") {
+        res.setHeader("content-type", "application/json");
+        res.end(JSON.stringify({ id: "ark-1" }));
+        return;
+      }
+      if (req.method === "GET" && reqUrl.pathname === "/v1/contents/generations/tasks/ark-1") {
+        seedancePolls += 1;
+        res.setHeader("content-type", "application/json");
+        res.end(JSON.stringify(seedancePolls < 2 ? { status: "running" } : { status: "succeeded", content: { video_url: `${origin}/files/ark.mp4` } }));
+        return;
+      }
+      if (reqUrl.pathname === "/files/or.mp4" || reqUrl.pathname === "/files/ark.mp4") {
+        res.setHeader("content-type", "video/mp4");
+        res.end(fakeMp4);
+        return;
+      }
+      res.writeHead(404).end(JSON.stringify({ error: { message: `unexpected ${req.method} ${reqUrl.pathname}` } }));
+    });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const origin = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+    const prevPoll = process.env.OMG_CUSTOM_POLL_MS;
+    process.env.OMG_CUSTOM_POLL_MS = "10";
+    try {
+      await start(providersModule());
+      mkdirSync(path.join(game, "refs"), { recursive: true });
+      writeFileSync(path.join(game, "refs/ref.png"), pngBytes);
+
+      await client().run("provider_add", {
+        name: "Media Relay",
+        url: `${origin}/v1`,
+        key: "media-secret",
+        models: ["gpt-image-2", "gemini-3.1-flash-image", "or-img", "gpt-4o-image", "veo-3.1", "doubao-seedance-2-5"],
+        modelConfigs: {
+          "gpt-image-2": { usages: { image: { protocol: "openai-images" } } },
+          "gemini-3.1-flash-image": { usages: { image: { protocol: "gemini-generate-content" } } },
+          "or-img": { usages: { image: { protocol: "openrouter-images" } } },
+          "gpt-4o-image": { usages: { image: { protocol: "openai-chat-images" } } },
+          "veo-3.1": { usages: { video: { protocol: "openrouter-videos" } } },
+          "doubao-seedance-2-5": { usages: { video: { protocol: "seedance" } } },
+        },
+      });
+
+      // 1. OpenAI Images with reference picture + 2K resolution → multipart POST /v1/images/edits with 2048x1152.
+      const oaiEdit = await client().run("gen_image", { prompt: "recolor knight", model: "media-relay/gpt-image-2", aspectRatio: "16:9", resolution: "2K", images: ["refs/ref.png"] });
+      expect(existsSync(oaiEdit.files![0]!)).toBe(true);
+      const editReq = seen.find((req) => req.path === "/v1/images/edits");
+      expect(editReq?.contentType).toContain("multipart/form-data");
+      expect(editReq?.body).toContain("2048x1152");
+      expect(editReq?.auth).toBe("Bearer media-secret");
+
+      // 2. Gemini generateContent maps `/v1` → `/v1beta/models/...:generateContent`, forwards reference inlineData, skips thought part.
+      const gem = await client().run("gen_image", { prompt: "pixel sword", model: "media-relay/gemini-3.1-flash-image", aspectRatio: "1:1", resolution: "2K", images: ["refs/ref.png"] });
+      expect(existsSync(gem.files![0]!)).toBe(true);
+      const gemReq = seen.find((req) => req.path === "/v1beta/models/gemini-3.1-flash-image:generateContent");
+      expect(gemReq?.googKey).toBe("media-secret");
+      expect(JSON.parse(gemReq!.body!)).toMatchObject({
+        generationConfig: { responseModalities: ["TEXT", "IMAGE"], imageConfig: { aspectRatio: "1:1", imageSize: "2K" } },
+      });
+
+      // 3. OpenRouter Images posts to `/v1/images` with `input_references`.
+      const orImg = await client().run("gen_image", { prompt: "shield icon", model: "media-relay/or-img", aspectRatio: "4:3", images: ["refs/ref.png"] });
+      expect(existsSync(orImg.files![0]!)).toBe(true);
+      const orImgReq = seen.find((req) => req.path === "/v1/images");
+      expect(JSON.parse(orImgReq!.body!)).toMatchObject({
+        model: "or-img",
+        aspect_ratio: "4:3",
+        input_references: [{ type: "image_url", image_url: { url: expect.stringContaining("data:image/png;base64,") } }],
+      });
+
+      // 4. OpenAI Chat Images retries without `modalities` on HTTP 400 and downloads markdown image URL.
+      const chatImg = await client().run("gen_image", { prompt: "coin icon", model: "media-relay/gpt-4o-image" });
+      expect(existsSync(chatImg.files![0]!)).toBe(true);
+      expect(chatCalls).toBe(2);
+
+      // 5. OpenRouter Videos creates job, polls until completed, downloads MP4.
+      const orVid = await client().run("gen_video", { prompt: "waves crashing", model: "media-relay/veo-3.1", aspectRatio: "16:9", resolution: "720p", seconds: 6, images: ["refs/ref.png"] });
+      expect(orVid.files![0]).toMatch(/\.mp4$/);
+      expect(readFileSync(orVid.files![0]!)).toEqual(fakeMp4);
+      expect(orVideoPolls).toBe(2);
+
+      // 6. Seedance (Ark) creates task with `role: "first_frame"`, polls until succeeded, downloads MP4.
+      const arkVid = await client().run("gen_video", { prompt: "hero jumps", model: "media-relay/doubao-seedance-2-5", aspectRatio: "16:9", resolution: "720p", seconds: 5, images: ["refs/ref.png"] });
+      expect(arkVid.files![0]).toMatch(/\.mp4$/);
+      expect(readFileSync(arkVid.files![0]!)).toEqual(fakeMp4);
+      expect(seedancePolls).toBe(2);
+      const arkCreate = seen.find((req) => req.path === "/v1/contents/generations/tasks");
+      expect(JSON.parse(arkCreate!.body!)).toMatchObject({
+        model: "doubao-seedance-2-5",
+        ratio: "16:9",
+        duration: 5,
+        content: [{ type: "text", text: "hero jumps" }, { type: "image_url", role: "first_frame" }],
+      });
+
+      // 7. Pre-flight reference validation refuses non-images, oversized files (>32 MB), and outside-project/symlink paths before calling the provider.
+      const beforeInvalid = seen.length;
+      const outside = path.join(home, "outside.png");
+      writeFileSync(outside, pngBytes);
+      writeFileSync(path.join(game, "note.txt"), "not a picture");
+      const huge = path.join(game, "huge.png");
+      writeFileSync(huge, "");
+      truncateSync(huge, 33 * 1024 * 1024);
+      await expect(client().run("gen_image", { prompt: "x", model: "media-relay/gpt-image-2", images: ["note.txt"] })).rejects.toMatchObject({ body: { code: "invalid_input", message: expect.stringContaining("PNG, JPEG or WebP") } });
+      await expect(client().run("gen_image", { prompt: "x", model: "media-relay/gpt-image-2", images: ["huge.png"] })).rejects.toMatchObject({ body: { code: "invalid_input", message: expect.stringContaining("max 32 MB") } });
+      await expect(client().run("gen_image", { prompt: "x", model: "media-relay/gpt-image-2", images: ["../outside.png"] })).rejects.toMatchObject({ body: { code: "invalid_input" } });
+      if (linkIfAllowed(outside, path.join(game, "escape.png"))) {
+        await expect(client().run("gen_image", { prompt: "x", model: "media-relay/gpt-image-2", images: ["escape.png"] })).rejects.toMatchObject({ body: { code: "invalid_input" } });
+      }
+      expect(seen.length).toBe(beforeInvalid);
+    } finally {
+      if (prevPoll === undefined) delete process.env.OMG_CUSTOM_POLL_MS;
+      else process.env.OMG_CUSTOM_POLL_MS = prevPoll;
+      server.close();
+    }
+  });
+
   test("an unknown model or a setting the model doesn't take is refused, not ignored", async () => {
     await start();
     await expect(client().run("gen_image", { prompt: "a ship", model: "pics/oil" })).rejects.toMatchObject({ body: { code: "not_found", next: "omg models image" } });
@@ -286,6 +707,63 @@ describe("with plugins", () => {
     await expect(client().run("gen_image", { prompt: "a ship", model: "pics/sketch", resolution: "2K" })).rejects.toMatchObject({ body: { code: "invalid_input", message: "pics/sketch takes no resolution." } });
     await expect(client().run("gen_image", { prompt: "a ship", model: "pics/sketch", aspectRatio: "4:3" })).rejects.toMatchObject({ body: { code: "invalid_input", message: "pics/sketch takes aspect ratio 1:1, 16:9, not 4:3." } });
     await expect(client().run("gen_video", { prompt: "a ship" })).rejects.toMatchObject({ body: { code: "unavailable" } });
+  });
+
+  test("bundled media plugins expose per-model conditional allOf schemas in models and enforce them pre-flight in gen", async () => {
+    await start();
+    for (const name of ["fal", "gemini", "volcengine", "minimax", "meshy", "tripo", "hyper3d"]) {
+      await client().run("plugin_add", { source: path.resolve("plugins", name) }, { yes: true });
+    }
+    type ListedModel = { name: string; settings: Record<string, Record<string, unknown>>; maxImages?: number; maxVideos?: number; maxAudios?: number };
+    const listed = async (media: "image" | "video" | "3d") => {
+      const res = await client().run("models", { media });
+      return new Map(((res.data as { media: { models: ListedModel[] }[] }).media[0]!.models).map((m) => [m.name, m]));
+    };
+
+    const images = await listed("image");
+    expect(images.get("fal/flux-schnell")).toMatchObject({ maxImages: 0, settings: { aspectRatio: { enum: ["1:1", "4:3", "3:4", "16:9", "9:16"] } } });
+    expect(images.get("fal/nano-banana")!.maxImages).toBe(8);
+    expect(images.get("fal/nano-banana")!.settings.aspectRatio!.enum).toContain("21:9");
+    expect(images.get("gemini/gemini-2.5-flash-image")).toMatchObject({ maxImages: 3, settings: { resolution: { enum: ["1K"] } } });
+    expect(images.get("gemini/gemini-2.5-flash-image")!.settings.aspectRatio!.enum).not.toContain("8:1");
+    expect(images.get("gemini/gemini-3.1-flash-image")).toMatchObject({ maxImages: 14, settings: { resolution: { enum: ["1K", "2K", "4K"] } } });
+    expect(images.get("gemini/gemini-3.1-flash-image")!.settings.aspectRatio!.enum).toContain("8:1");
+    expect(images.get("volcengine/doubao-seedream-5-0-pro-260628")).toMatchObject({ maxImages: 10, settings: { resolution: { enum: ["1K", "2K"] } } });
+    expect(images.get("volcengine/doubao-seedream-5-0-260128")).toMatchObject({ maxImages: 14, settings: { resolution: { enum: ["2K", "4K"] } } });
+
+    const videos = await listed("video");
+    expect(videos.get("volcengine/doubao-seedance-2-5-260628")).toMatchObject({
+      maxImages: 30,
+      maxVideos: 10,
+      maxAudios: 10,
+      settings: { seconds: { minimum: 4, maximum: 30 }, resolution: { enum: ["480p", "720p", "1080p"] } },
+    });
+    expect(videos.get("volcengine/doubao-seedance-2-0-260128")).toMatchObject({
+      maxImages: 9,
+      maxVideos: 3,
+      maxAudios: 3,
+      settings: { seconds: { minimum: 4, maximum: 15 }, resolution: { enum: ["480p", "720p", "1080p", "4K"] } },
+    });
+    expect(videos.get("minimax/MiniMax-H3")).toMatchObject({ settings: { seconds: { minimum: 4, maximum: 15 }, resolution: { enum: ["768p", "2K"] } } });
+    expect(videos.get("minimax/MiniMax-H3-Max")).toMatchObject({ settings: { seconds: { minimum: 5, maximum: 15 }, resolution: { enum: ["480p", "768p"] } } });
+
+    const meshes = await listed("3d");
+    expect(meshes.get("meshy/meshy-t2.5")).toMatchObject({ maxImages: 1, settings: { faces: { minimum: 100, maximum: 30_000, default: 15_000 } } });
+    expect(meshes.get("meshy/meshy-6")).toMatchObject({ maxImages: 4, settings: { faces: { minimum: 100, maximum: 300_000, default: 30_000 } } });
+    expect(meshes.get("tripo/P1-20260311")).toMatchObject({ settings: { faces: { minimum: 50, maximum: 20_000, default: 4_000 } } });
+    expect(meshes.get("tripo/v3.1-20260211")).toMatchObject({ settings: { faces: { minimum: 100, maximum: 1_500_000, default: 30_000 } } });
+    expect(meshes.get("hyper3d/Regular")).toMatchObject({ settings: { faces: { minimum: 500, maximum: 200_000 } } });
+    expect(meshes.get("hyper3d/Gen-2.5-High")).toMatchObject({ settings: { faces: { minimum: 500, maximum: 2_000_000 } } });
+
+    // Pre-flight gen validation rejects incompatible per-model inputs before invoking the plugin (no API keys needed).
+    await expect(client().run("gen_image", { prompt: "a ship", model: "fal/flux-schnell", images: ["a.png"] })).rejects.toMatchObject({ body: { code: "invalid_input", message: "fal/flux-schnell takes no images." } });
+    await expect(client().run("gen_image", { prompt: "a ship", model: "fal/flux-schnell", aspectRatio: "21:9" })).rejects.toMatchObject({ body: { code: "invalid_input", message: expect.stringContaining("takes aspect ratio 1:1, 4:3, 3:4, 16:9, 9:16, not 21:9") } });
+    await expect(client().run("gen_image", { prompt: "a ship", model: "gemini/gemini-2.5-flash-image", resolution: "2K" })).rejects.toMatchObject({ body: { code: "invalid_input", message: "gemini/gemini-2.5-flash-image takes resolution 1K, not 2K." } });
+    await expect(client().run("gen_image", { prompt: "a ship", model: "gemini/gemini-2.5-flash-image", images: ["1.png", "2.png", "3.png", "4.png"] })).rejects.toMatchObject({ body: { code: "invalid_input", message: expect.stringContaining("/images") } });
+    await expect(client().run("gen_3d", { prompt: "a crate", model: "meshy/meshy-t2.5", images: ["a.png", "b.png"] })).rejects.toMatchObject({ body: { code: "invalid_input", message: expect.stringContaining("/images") } });
+    await expect(client().run("gen_3d", { prompt: "a crate", model: "meshy/meshy-t2.5", options: { faces: 50_000 } })).rejects.toMatchObject({ body: { code: "invalid_input", message: expect.stringContaining("/faces") } });
+    await expect(client().run("gen_3d", { prompt: "a crate", model: "hyper3d/Regular", options: { faces: 300_000 } })).rejects.toMatchObject({ body: { code: "invalid_input", message: expect.stringContaining("/faces") } });
+    await expect(client().run("gen_video", { prompt: "waves", model: "volcengine/doubao-seedance-2-0-260128", seconds: 20 })).rejects.toMatchObject({ body: { code: "invalid_input", message: expect.stringContaining("/seconds") } });
   });
 
   test("--save-as copies it into the game", async () => {
@@ -613,6 +1091,190 @@ describe("on the canvas", () => {
       "framesAud: failed: clips/frames takes no audios.",
     ]);
   });
+
+  test("gen_image and canvas_gen record by: agent when called with chat context and omit it otherwise", async () => {
+    await start(({ askInChat }) => (askInChat(async () => true), { stop: async () => {} }));
+    const callWithChat = async (entry: string, input: unknown, chat?: string) => {
+      const response = await fetch(`${engine!.url}/v1/call/${entry}`, {
+        method: "POST",
+        headers: {
+          authorization: `Bearer ${engine!.token}`,
+          "content-type": "application/json",
+          [CWD_HEADER]: encodeURIComponent(game),
+          ...(chat ? { [CHAT_HEADER]: chat } : {}),
+        },
+        body: JSON.stringify(input),
+      });
+      return { status: response.status, body: (await response.json()) as { ok: boolean; result?: { data?: Record<string, unknown> } } };
+    };
+
+    // Direct user call (no chat context): no `by` field on job, run, or version.
+    const userGen = await client().run("gen_image", { prompt: "user hero", model: "pics/sketch" });
+    const nodeId = (userGen.data as { node: string }).node;
+
+    // Agent call (with x-omg-chat) creating a second version on the same node: sets `by: "agent"`.
+    const agentGen = await callWithChat("gen_image", { prompt: "agent hero", model: "pics/sketch", node: nodeId }, "chat42");
+    expect(agentGen.status).toBe(200);
+    expect(agentGen.body.ok).toBe(true);
+
+    const boardData = (await client().run("canvas_board", {})).data as CanvasBoardData;
+    expect(boardData.runs[nodeId]).toMatchObject({ status: "succeeded", by: "agent" });
+    expect(boardData.versions[nodeId]).toHaveLength(2);
+    expect(boardData.versions[nodeId]![0]).not.toHaveProperty("by");
+    expect(boardData.versions[nodeId]![1]).toMatchObject({ by: "agent" });
+
+    // Agent canvas_gen call (both succeeded and pre-flight failed) propagates `by: "agent"`.
+    await client().run("canvas_edit", {
+      edits: [
+        { op: "add", id: "agent-node", type: "image", data: { prompt: "agent sprite", model: { provider: "pics", id: "sketch" } } },
+        { op: "add", id: "broken-node", type: "image", data: { prompt: "missing", model: { provider: "nope", id: "missing" } } },
+      ],
+    });
+    const okRun = await callWithChat("canvas_gen", { nodes: ["agent-node"] }, "chat42");
+    expect(okRun.status).toBe(200);
+    const badRun = await callWithChat("canvas_gen", { nodes: ["broken-node"] }, "chat42");
+    expect(badRun.status).toBe(500);
+
+    const after = (await client().run("canvas_board", {})).data as CanvasBoardData;
+    expect(after.runs["agent-node"]).toMatchObject({ status: "succeeded", by: "agent" });
+    expect(after.versions["agent-node"]?.[0]).toMatchObject({ by: "agent" });
+    expect(after.runs["broken-node"]).toMatchObject({ status: "failed", by: "agent" });
+  });
+
+  test("canvas gen deduplicates identical succeeded and in-flight runs via upstream fingerprint while force runs fresh", async () => {
+    await start();
+    const countedDir = path.join(home, "counted");
+    mkdirSync(countedDir);
+    writeFileSync(path.join(countedDir, "omg-plugin.json"), JSON.stringify({ name: "counted", version: "1.0.0", description: "Counting generator", entries: "./entries.mjs" }));
+    writeFileSync(
+      path.join(countedDir, "entries.mjs"),
+      `let calls = 0;
+      export default [{
+        name: "make", summary: "Make a counted image", risk: "paid", scope: "project", provides: "image", positional: ["prompt"],
+        input: {
+          type: "object",
+          properties: {
+            prompt: { type: "string" },
+            images: { type: "array", items: { type: "string" } },
+            mask: { type: "string" },
+            aspectRatio: { enum: ["1:1", "16:9"] },
+          },
+          required: ["prompt"],
+          additionalProperties: false,
+        },
+        run: async (input, host) => {
+          calls += 1;
+          const n = calls;
+          if (input.prompt.includes("delay")) {
+            await new Promise((resolve, reject) => {
+              const timer = setTimeout(resolve, 1_000);
+              host.signal.addEventListener("abort", () => { clearTimeout(timer); reject(new Error("aborted")); }, { once: true });
+            });
+          }
+          const out = await host.save("out-" + n + ".png", "png-" + n);
+          return { text: "Made out-" + n + ".png", files: [out] };
+        },
+      }];`,
+    );
+    await client().run("plugin_add", { source: countedDir }, { yes: true });
+
+    mkdirSync(path.join(game, "refs"), { recursive: true });
+    writeFileSync(path.join(game, "refs/style.png"), "style-v1");
+    writeFileSync(path.join(game, "refs/mask.png"), "mask-v1");
+    await client().run("canvas_edit", {
+      edits: [
+        { op: "add", type: "image", id: "hero", data: { prompt: "knight", model: { provider: "counted", id: "make" }, images: [{ type: "library", path: "refs/style.png" }], params: { mask: "refs/mask.png" } } },
+        { op: "add", type: "image", id: "slow", data: { prompt: "delay knight", model: { provider: "counted", id: "make" } } },
+        { op: "add", type: "image", id: "slow-cancel", data: { prompt: "delay dragon", model: { provider: "counted", id: "make" } } },
+        { op: "add", type: "image", id: "slow-primary-cancel", data: { prompt: "delay phoenix", model: { provider: "counted", id: "make" } } },
+      ],
+    });
+
+    const usageCount = () => mediaUsageRows(home).find((row) => row.model === "counted/make")?.count ?? 0;
+
+    // First run executes the provider and records upstream fingerprint on the JobRecord.
+    const first = await client().run("canvas_gen", { nodes: ["hero"] });
+    expect(first.text).toBe("hero: .ohmygame/media/plugins/counted/out-1.png");
+    expect(usageCount()).toBe(1);
+    const jobFiles = readdirSync(path.join(game, ".ohmygame/jobs")).filter((name) => name.endsWith(".json"));
+    const firstJob = JSON.parse(readFileSync(path.join(game, ".ohmygame/jobs", jobFiles[0]!), "utf8")) as { upstream?: Record<string, string> };
+    expect(firstJob.upstream).toMatchObject({
+      fingerprint: expect.stringMatching(/^[0-9a-f]{64}$/),
+      model: "counted/make",
+      "file:refs/style.png": expect.stringMatching(/^[0-9a-f]{64}$/),
+      "file:refs/mask.png": expect.stringMatching(/^[0-9a-f]{64}$/),
+    });
+
+    // Second run with identical inputs reuses existing output and reports free cost without invoking the provider again.
+    expect(await engine!.catalog.get("canvas_gen")!.cost!({ nodes: ["hero"] }, context())).toEqual({ model: "counted/make", free: true });
+    const reused = await client().run("canvas_gen", { nodes: ["hero"] });
+    expect(reused.text).toBe("hero: .ohmygame/media/plugins/counted/out-1.png");
+    expect(usageCount()).toBe(1);
+
+    // Explicit `force: true` reports paid cost and generates a fresh variant.
+    expect(await engine!.catalog.get("canvas_gen")!.cost!({ nodes: ["hero"], force: true }, context())).toEqual({ model: "counted/make", free: false });
+    const forced = await client().run("canvas_gen", { nodes: ["hero"], force: true });
+    expect(forced.text).toBe("hero: .ohmygame/media/plugins/counted/out-2.png");
+    expect(usageCount()).toBe(2);
+
+    // Deleting the output file on disk invalidates reuse and runs fresh.
+    rmSync(path.join(game, ".ohmygame/media/plugins/counted/out-2.png"));
+    const recreated = await client().run("canvas_gen", { nodes: ["hero"] });
+    expect(recreated.text).toBe("hero: .ohmygame/media/plugins/counted/out-3.png");
+    expect(usageCount()).toBe(3);
+
+    // Editing upstream reference file bytes or mask file bytes changes the fingerprint and runs fresh.
+    writeFileSync(path.join(game, "refs/style.png"), "style-v2");
+    const changedRef = await client().run("canvas_gen", { nodes: ["hero"] });
+    expect(changedRef.text).toBe("hero: .ohmygame/media/plugins/counted/out-4.png");
+    expect(usageCount()).toBe(4);
+    writeFileSync(path.join(game, "refs/mask.png"), "mask-v2");
+    const changedMask = await client().run("canvas_gen", { nodes: ["hero"] });
+    expect(changedMask.text).toBe("hero: .ohmygame/media/plugins/counted/out-5.png");
+    expect(usageCount()).toBe(5);
+
+    // Two concurrent identical `canvas_gen` calls attach to the single in-flight run instead of erroring or double-billing.
+    const [a, b] = await Promise.all([
+      client().run("canvas_gen", { nodes: ["slow"] }),
+      client().run("canvas_gen", { nodes: ["slow"] }),
+    ]);
+    expect(a.text).toBe("slow: .ohmygame/media/plugins/counted/out-6.png");
+    expect(b.text).toBe("slow: .ohmygame/media/plugins/counted/out-6.png");
+    expect(usageCount()).toBe(6);
+
+    // Cancelling an attached waiter does not cancel the primary in-flight generation; a concurrent `force: true` conflicts cleanly.
+    const primary = await client().call("canvas_gen", { nodes: ["slow-cancel"] }, { wait: 0, yes: true });
+    if (!("job" in primary)) throw new Error("expected primary job");
+    for (let attempt = 0; attempt < 100; attempt++) {
+      const boardData = (await client().run("canvas_board", {})).data as { runs: Record<string, { status: string; jobId?: string }> };
+      if (boardData.runs["slow-cancel"]?.status === "running" && boardData.runs["slow-cancel"]?.jobId === primary.job.id) break;
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    }
+    const waiter = await client().call("canvas_gen", { nodes: ["slow-cancel"] }, { wait: 0, yes: true });
+    if (!("job" in waiter)) throw new Error("expected waiter job");
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    await expect(client().run("canvas_gen", { nodes: ["slow-cancel"], force: true })).rejects.toMatchObject({ body: { code: "failed", message: expect.stringContaining("already generating") } });
+    await client().cancel(waiter.job.id);
+    const primaryDone = await client().job(primary.job.id, 10_000);
+    expect("result" in primaryDone && primaryDone.result.text).toBe("slow-cancel: .ohmygame/media/plugins/counted/out-7.png");
+    expect(usageCount()).toBe(7);
+
+    // Cancelling the PRIMARY caller while an attached waiter is still active keeps the shared run alive for the waiter.
+    const firstCaller = await client().call("canvas_gen", { nodes: ["slow-primary-cancel"] }, { wait: 0, yes: true });
+    if (!("job" in firstCaller)) throw new Error("expected firstCaller job");
+    for (let attempt = 0; attempt < 100; attempt++) {
+      const boardData = (await client().run("canvas_board", {})).data as { runs: Record<string, { status: string; jobId?: string }> };
+      if (boardData.runs["slow-primary-cancel"]?.status === "running" && boardData.runs["slow-primary-cancel"]?.jobId === firstCaller.job.id) break;
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    }
+    const secondCaller = await client().call("canvas_gen", { nodes: ["slow-primary-cancel"] }, { wait: 0, yes: true });
+    if (!("job" in secondCaller)) throw new Error("expected secondCaller job");
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    await client().cancel(firstCaller.job.id);
+    const secondDone = await client().job(secondCaller.job.id, 10_000);
+    expect("result" in secondDone && secondDone.result.text).toBe("slow-primary-cancel: .ohmygame/media/plugins/counted/out-8.png");
+    expect(usageCount()).toBe(8);
+  });
 });
 
 describe("Codex Image", () => {
@@ -633,7 +1295,14 @@ describe("Codex Image", () => {
     expect(readFileSync(made.files![0]!).subarray(1, 4).toString()).toBe("PNG");
     const thread = JSON.parse(readFileSync(path.join(home, "thread.json"), "utf8"));
     expect(thread).toMatchObject({ ephemeral: true, approvalPolicy: "never", permissions: "ohmygame-image" });
-    expect(thread.config).toMatchObject({ "features.shell_tool": false, "features.image_generation": true, "mcp_servers.mine.enabled": false, web_search: "disabled" });
+    expect(thread.config).toMatchObject({ "features.shell_tool": false, "features.image_generation": true, "mcp_servers.mine.enabled": false, model_reasoning_effort: "low", web_search: "disabled" });
+    // Windows sandbox requires `:root` read access, while POSIX keeps `:minimal` (#409).
+    expect(sealedCodexImageConfig(undefined, "win32").permissions).toEqual({
+      "ohmygame-image": { filesystem: { ":root": "read", ":workspace_roots": { ".": "read" } }, network: { enabled: true } },
+    });
+    expect(sealedCodexImageConfig(undefined, "darwin").permissions).toEqual({
+      "ohmygame-image": { filesystem: { ":minimal": "read", ":workspace_roots": { ".": "read" } }, network: { enabled: true } },
+    });
     expect(thread.cwd).not.toBe(game);
     expect(await engine!.catalog.get("gen_image")!.cost!({ prompt: "a ship" }, context())).toEqual({ model: "Codex Image", free: true });
     // Its three sizes, asked for in the request; others are refused with what it takes (H1 in M8: every agent asked for one).
@@ -683,5 +1352,89 @@ describe("Codex Image", () => {
     } finally {
       delete process.env.OMG_CODEX;
     }
+  });
+});
+
+describe("Antigravity Image", () => {
+  let brainDir: string;
+  const startWithAgy = async (withCodex = true) => {
+    brainDir = path.join(home, "agy-brain");
+    mkdirSync(brainDir, { recursive: true });
+    process.env.FAKE_AGY_BRAIN = brainDir;
+    engine = await startEngine({
+      home,
+      modules: [
+        projectModule(),
+        canvasModule(),
+        pluginsModule(),
+        generateModule({ ...(withCodex ? { codex } : {}), antigravity: { command: agyCommand, brainDir } }),
+      ],
+    });
+    await client().run("plugin_add", { source: path.join(home, "pics") }, { yes: true });
+  };
+
+  afterEach(() => {
+    delete process.env.FAKE_AGY_BRAIN;
+    delete process.env.FAKE_AGY_OUT;
+    delete process.env.FAKE_AGY_CLEANED;
+  });
+
+  test("draws in an isolated folder with low effort, ranks after Codex Image, costs nothing extra, and cleans up", async () => {
+    await startWithAgy(true);
+    const listed = await client().run("models", { media: "image" });
+    expect(listed.text).toBe("image:\n  codex/codex-image  Codex Image  (default)\n  antigravity/antigravity-image  Antigravity Image\n  pics/sketch\n  pics/paint");
+    expect(listed.data).toMatchObject({ codexImage: true, antigravityImage: true });
+
+    // Turning Codex Image off promotes Antigravity Image to the automatic default; turning Antigravity Image off hides it.
+    await client().run("config_set", { key: "gen.codex-image", value: "off" });
+    expect((await client().run("models", { media: "image" })).text).toBe("image:\n  antigravity/antigravity-image  Antigravity Image  (default)\n  pics/sketch\n  pics/paint");
+    await client().run("config_set", { key: "gen.antigravity-image", value: "off" });
+    expect((await client().run("models", { media: "image" })).text).toBe("image:\n  pics/sketch  (default)\n  pics/paint");
+    await client().run("config_unset", { key: "gen.antigravity-image" });
+
+    process.env.FAKE_AGY_OUT = path.join(home, "agy-run.json");
+    process.env.FAKE_AGY_CLEANED = path.join(home, "agy-cleaned.json");
+    mkdirSync(path.join(game, "art"));
+    await writePicture(path.join(game, "art/hero.png"), sprite());
+    const made = await client().run("gen_image", { prompt: "a sunset rooftop\nwith neon signs", aspectRatio: "16:9", images: ["art/hero.png"] });
+    expect(made.text).toMatch(/^Drew it with Antigravity Image:\n\.ohmygame\/media\/antigravity\/antigravity-\d{4}-\d\d-\d\d-[0-9a-f]{10}\.png: 64 × 36 PNG, no transparency\.$/);
+    expect(made.data).toMatchObject({ model: "antigravity/antigravity-image" });
+    expect(await engine!.catalog.get("gen_image")!.cost!({ prompt: "a ship" }, context())).toEqual({ model: "Antigravity Image", free: true });
+
+    const runInfo = JSON.parse(readFileSync(path.join(home, "agy-run.json"), "utf8")) as { args: string[]; cwd: string; files: string[] };
+    expect(runInfo.cwd).not.toBe(game);
+    expect(runInfo.files).toEqual(["ref-1.png"]);
+    expect(runInfo.args).toEqual(expect.arrayContaining(["--effort", "low", "--output-format", "stream-json", "--sandbox", "--disable-slash-commands"]));
+    expect(runInfo.args).not.toContain("--dangerously-skip-permissions");
+    expect(runInfo.args.every((arg) => !/[\r\n]/.test(arg))).toBe(true);
+    // Ephemeral conversation is cleaned up afterward.
+    const cleaned = JSON.parse(readFileSync(path.join(home, "agy-cleaned.json"), "utf8")) as string[];
+    expect(cleaned).toHaveLength(1);
+    expect(existsSync(path.join(brainDir, cleaned[0]!))).toBe(false);
+
+    // Fallback: finds the picture in the conversation's brain folder even when the reply omits the path.
+    const fallback = await client().run("gen_image", { prompt: "no-path-in-reply" });
+    expect(fallback.files?.[0]).toMatch(/antigravity-\d{4}-\d\d-\d\d-[0-9a-f]{10}\.png$/);
+
+    // Rejects unsupported ratios, non-image files, directories, and symlinks escaping the project.
+    await expect(client().run("gen_image", { prompt: "a sky", aspectRatio: "7:3" })).rejects.toMatchObject({ body: { message: expect.stringContaining("antigravity/antigravity-image takes aspect ratio") } });
+    writeFileSync(path.join(game, "art/notes.txt"), "not an image");
+    await expect(client().run("gen_image", { prompt: "a ship", images: ["art/notes.txt"] })).rejects.toMatchObject({ body: { code: "invalid_input" } });
+    await expect(client().run("gen_image", { prompt: "a ship", images: ["art"] })).rejects.toMatchObject({ body: { code: "invalid_input" } });
+    const outsideImg = path.join(home, "outside.png");
+    await writePicture(outsideImg, sprite());
+    if (linkIfAllowed(outsideImg, path.join(game, "art/escape.png"))) {
+      await expect(client().run("gen_image", { prompt: "a ship", images: ["art/escape.png"] })).rejects.toMatchObject({ body: { code: "invalid_input" } });
+    }
+  });
+
+  test("rejects escaped brain paths, refusals, signed-out runs, and missing binary cleanly", async () => {
+    await startWithAgy(false);
+    await expect(client().run("gen_image", { prompt: "escape", model: "antigravity/antigravity-image" })).rejects.toThrow("Antigravity made no picture");
+    await expect(client().run("gen_image", { prompt: "refuse", model: "antigravity/antigravity-image" })).rejects.toThrow("Antigravity made no picture");
+    await expect(client().run("gen_image", { prompt: "signed-out", model: "antigravity/antigravity-image" })).rejects.toMatchObject({ body: { code: "auth_required", next: "agy acp --login" } });
+    await engine!.close();
+    engine = await startEngine({ home, modules: [projectModule(), generateModule({ codex: { command: [path.join(home, "no-codex")] }, antigravity: { command: [path.join(home, "no-agy")], brainDir } })] });
+    await expect(client().run("gen_image", { prompt: "a ship", model: "antigravity/antigravity-image" })).rejects.toThrow("OMG_ANTIGRAVITY");
   });
 });

@@ -1,3 +1,4 @@
+import type { ChatStatusEvent, TelemetryStatus } from "@omg/protocol";
 import { Type } from "typebox";
 import { defineEntry, type Entry } from "./entry.ts";
 import type { Jobs } from "./jobs.ts";
@@ -16,6 +17,10 @@ export interface CoreOptions {
   downloaded?: () => string | undefined;
   /** Number of running engine-managed background processes (such as plugin `host.process` workers). */
   activeProcesses?: () => number;
+  /** Current telemetry opt-in state and build-configured endpoints for frontends. */
+  telemetry?: () => TelemetryStatus;
+  /** Chats currently working or waiting on the person, with canonical project roots. */
+  activeChats?: () => ChatStatusEvent[];
 }
 
 /** Running jobs other than the caller's own. */
@@ -43,6 +48,7 @@ export function coreEntries(options: CoreOptions): Entry[] {
       async run(_input, context) {
         const running = othersRunning(options.jobs, context.jobId);
         const processesRunning = options.activeProcesses?.() ?? 0;
+        const activeChats = options.activeChats?.() ?? [];
         const update = options.update?.();
         const downloaded = options.downloaded?.();
         const data = {
@@ -55,8 +61,10 @@ export function coreEntries(options: CoreOptions): Entry[] {
           uptimeMs: Date.now() - options.startedAt,
           jobsRunning: running,
           ...(processesRunning ? { processesRunning } : {}),
+          ...(activeChats.length ? { activeChats } : {}),
           home: context.home,
           cwd: context.cwd ?? null,
+          ...(options.telemetry ? { telemetry: options.telemetry() } : {}),
         };
         const lines = [
           `Engine ${options.version} · pid ${process.pid} · up ${duration(data.uptimeMs)}`,

@@ -179,6 +179,16 @@
   app-region: no-drag;
 }
 
+/* Media viewers sit over Windows frameless window controls (--z-window-controls: 2000) so clicking the top-right corner
+   never triggers window close; popovers opened from inside a viewer (Tools menu, crop/grid Select) stack right above it. */
+.ui-backdrop-viewer {
+  z-index: var(--z-viewer);
+}
+
+body:has(> .ui-backdrop-viewer) > .ui-popover {
+  z-index: calc(var(--z-viewer) + 10);
+}
+
 @keyframes ui-fade-in {
   from {
     opacity: 0;

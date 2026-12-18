@@ -1,5 +1,6 @@
 // What is in a project: its files (`omg project files`) and its media
 // (`omg project assets`), for people and agents finding their way around.
+import type { Dirent } from "node:fs";
 import { lstat, readdir, readFile } from "node:fs/promises";
 import path from "node:path";
 import { readAssets, readJobs } from "../canvas/store.ts";
@@ -19,24 +20,49 @@ export interface ProjectFile {
   modifiedAt: string;
 }
 
+const SCAN_CONCURRENCY = 32;
+
 /** Files under `folder` (relative to `root`), not following symlinks, at most `limit`. */
 async function walk(root: string, folder: string, limit: number, skip: (name: string, folder: string, relative: string) => boolean): Promise<{ files: ProjectFile[]; folders: string[]; truncated: boolean }> {
   const files: ProjectFile[] = [];
   const folders: string[] = [];
   const pending = [folder];
   while (pending.length) {
-    const current = pending.shift()!;
-    const names = (await readdir(path.join(root, current)).catch(() => [] as string[])).sort();
-    for (const name of names) {
-      const relative = current ? `${current}/${name}` : name;
-      if (skip(name, current, relative)) continue;
-      const info = await lstat(path.join(root, relative)).catch(() => undefined);
-      if (info?.isDirectory()) {
-        pending.push(relative);
-        folders.push(relative);
-      } else if (info?.isFile()) {
-        if (files.length === limit) return { files, folders, truncated: true };
-        files.push({ path: relative, size: info.size, modifiedAt: info.mtime.toISOString() });
+    // Process queued BFS directories in bounded parallel batches while preserving exact sorted BFS order.
+    const batch = pending.splice(0, SCAN_CONCURRENCY);
+    const dirEntries = await Promise.all(
+      batch.map(async (current) => {
+        const listed = await readdir(path.join(root, current), { withFileTypes: true }).catch(() => [] as Dirent[]);
+        listed.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
+        const kept: { relative: string; dirent: Dirent }[] = [];
+        for (const dirent of listed) {
+          const relative = current ? `${current}/${dirent.name}` : dirent.name;
+          if (!skip(dirent.name, current, relative)) kept.push({ relative, dirent });
+        }
+        return kept;
+      }),
+    );
+    const entries = dirEntries.flat();
+    for (let start = 0; start < entries.length; start += SCAN_CONCURRENCY) {
+      const chunk = entries.slice(start, start + SCAN_CONCURRENCY);
+      const infos = await Promise.all(
+        chunk.map(({ relative, dirent }) => {
+          // Skip lstat for known directories (no size/mtime needed) and symlinks (excluded from results).
+          if (dirent.isDirectory() || dirent.isSymbolicLink()) return undefined;
+          return lstat(path.join(root, relative)).catch(() => undefined);
+        }),
+      );
+      for (let index = 0; index < chunk.length; index++) {
+        const { relative, dirent } = chunk[index]!;
+        const info = infos[index];
+        if (dirent.isDirectory() || info?.isDirectory()) {
+          pending.push(relative);
+          folders.push(relative);
+        } else if (info?.isFile()) {
+          if (files.length === limit) return { files, folders, truncated: true };
+          // Truncate sub-millisecond mtimeMs so Date.parse(modifiedAt) matches serveFile's `?v=` revision exactly.
+          files.push({ path: relative, size: info.size, modifiedAt: new Date(Math.trunc(info.mtimeMs)).toISOString() });
+        }
       }
     }
   }

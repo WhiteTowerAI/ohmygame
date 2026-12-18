@@ -14,15 +14,19 @@ import { type CallContext, defineEntry, type Entry } from "../core/entry.ts";
 import { EngineError } from "../core/errors.ts";
 import { refreshUserPath } from "../core/process.ts";
 import type { ModuleContext } from "../core/module.ts";
-import { describeFetchError, netFetch } from "../core/network.ts";
+import { describeFetchError, netFetch, readResponseBytes as readCappedBytes, ResponseTooLargeError, RETRYABLE_HTTP_STATUS, retryBackoffMs, waitAbortable } from "../core/network.ts";
 import { isWithinPath, relativePath } from "../core/relative.ts";
 import { findProject, projectRoot, writeInside } from "../project/paths.ts";
-import { allowedHost, checkEntry, entryPrefix, type Manifest, type Program, wordsIn } from "./manifest.ts";
+import { allowedHost, checkEntry, entryPrefix, type EntrySpec, type Manifest, type Program, wordsIn } from "./manifest.ts";
 import type { ManagedProcessInfo, ManagedProcesses } from "./processes.ts";
 import { environment, findProgram, findPrograms, programOf, runProgram } from "./programs.ts";
 import { type FetchAnswer, type FetchRequest, type PluginProcesses, type SaveCredit, toResult } from "./runner.ts";
 
 const MAX_RESPONSE = 100 * 1024 * 1024;
+const MIN_FETCH_TIMEOUT_MS = 1_000;
+const MAX_FETCH_TIMEOUT_MS = 600_000;
+const MAX_FETCH_RETRIES = 5;
+const MAX_RETRY_AFTER_MS = 30_000;
 const PLACEHOLDER = /\{\{secret:([a-zA-Z][a-zA-Z0-9]*)\}\}/g;
 const HAS_PLACEHOLDER = /\{\{secret:([a-zA-Z][a-zA-Z0-9]*)\}\}/;
 const URL_PLACEHOLDER = /(?:(?:\{|%7[Bb]){2})secret(?::|%3[Aa])([a-zA-Z][a-zA-Z0-9]*)(?:(?:\}|%7[Dd]){2})/g;
@@ -30,6 +34,61 @@ const HAS_URL_PLACEHOLDER = /(?:(?:\{|%7[Bb]){2})secret(?::|%3[Aa])([a-zA-Z][a-z
 export const CREDITS_FILE = "CREDITS.md";
 /** Licenses that ask for no credit. */
 const NO_CREDIT = /\bCC0\b|public domain|unlicense/i;
+
+class NonRetryableFetchError extends Error {}
+
+/** Reads a fetch response body via streaming while enforcing a hard byte cap to prevent unbounded buffering. */
+export function readResponseBytes(response: Response, maxBytes = MAX_RESPONSE): Promise<Uint8Array> {
+  return readCappedBytes(response, maxBytes, "host.fetch: the response");
+}
+
+export interface RetryFetchOptions {
+  signal: AbortSignal;
+  timeoutMs?: number;
+  retries?: number;
+  /** Computes delay in ms before retrying; defaults to capped exponential backoff honoring Retry-After. */
+  retryDelay?: (attempt: number, retryAfter: string | null) => number;
+}
+
+/**
+ * Runs a fetch attempt with optional per-attempt timeout and opt-in retries for strictly transient failures
+ * (network errors, per-attempt timeouts, HTTP 408/429/500/502/503/504). Never retries caller aborts, non-retryable
+ * errors, or client errors such as 400/401/402/403/404.
+ */
+export async function retryFetch<T extends { status: number; retryAfter?: string | null; discard?: () => Promise<void> }>(
+  runAttempt: (attemptSignal: AbortSignal, canRetry: boolean) => Promise<T>,
+  options: RetryFetchOptions,
+): Promise<T> {
+  const timeoutMs =
+    typeof options.timeoutMs === "number" && Number.isFinite(options.timeoutMs) && options.timeoutMs > 0
+      ? Math.min(Math.max(Math.round(options.timeoutMs), MIN_FETCH_TIMEOUT_MS), MAX_FETCH_TIMEOUT_MS)
+      : undefined;
+  const maxRetries =
+    typeof options.retries === "number" && Number.isFinite(options.retries) && options.retries > 0
+      ? Math.min(Math.floor(options.retries), MAX_FETCH_RETRIES)
+      : 0;
+  const delayOf = options.retryDelay ?? ((attempt: number, retryAfter: string | null) => retryBackoffMs(attempt, retryAfter, 1_000, MAX_RETRY_AFTER_MS));
+  for (let attempt = 0; ; attempt++) {
+    if (options.signal.aborted) throw options.signal.reason ?? new Error("Cancelled");
+    const canRetry = attempt < maxRetries;
+    const attemptSignal = timeoutMs !== undefined ? AbortSignal.any([options.signal, AbortSignal.timeout(timeoutMs)]) : options.signal;
+    let result: T;
+    try {
+      result = await runAttempt(attemptSignal, canRetry);
+    } catch (cause) {
+      if (options.signal.aborted) throw options.signal.reason ?? cause;
+      if (cause instanceof NonRetryableFetchError || cause instanceof ResponseTooLargeError || !canRetry) throw cause;
+      await waitAbortable(delayOf(attempt, null), options.signal);
+      continue;
+    }
+    if (canRetry && RETRYABLE_HTTP_STATUS.has(result.status)) {
+      await result.discard?.().catch(() => {});
+      await waitAbortable(delayOf(attempt, result.retryAfter ?? null), options.signal);
+      continue;
+    }
+    return result;
+  }
+}
 
 export function pluginHost({ home, catalog, ask, readKeys, allowsAi, ownEntries, processes }: { home: string; catalog: EntryCatalog; ask: ModuleContext["ask"]; readKeys: () => Record<string, Record<string, string>>; allowsAi: (plugin: string) => boolean; ownEntries: (plugin: string) => string[]; processes: ManagedProcesses }) {
   /**
@@ -76,62 +135,91 @@ export function pluginHost({ home, catalog, ask, readKeys, allowsAi, ownEntries,
     const plain = Object.fromEntries(Object.entries(request.headers).filter(([, value]) => !HAS_PLACEHOLDER.test(String(value))));
     // Redirects are followed here, so every hop is checked and a secret goes on only to its own hosts.
     const keepsSecrets = (target: URL) => [...used].every((key) => allowedHost(manifest.secrets[key]!.hosts, target.hostname));
-    let target = new URL(url.href);
-    const searchEntries = [...target.searchParams.entries()];
+    const initialTarget = new URL(url.href);
+    const searchEntries = [...initialTarget.searchParams.entries()];
     if (searchEntries.some(([key, value]) => HAS_URL_PLACEHOLDER.test(key) || HAS_URL_PLACEHOLDER.test(value))) {
       const filled = searchEntries.map(([key, value]) => [fill(key, false, URL_PLACEHOLDER), fill(value, false, URL_PLACEHOLDER)] as const);
-      target.search = filled.map(([key, value]) => `${encodeURIComponent(key)}=${encodeURIComponent(value)}`).join("&");
+      initialTarget.search = filled.map(([key, value]) => `${encodeURIComponent(key)}=${encodeURIComponent(value)}`).join("&");
     }
-    const hadPathSecret = HAS_URL_PLACEHOLDER.test(target.pathname);
-    if (hadPathSecret) target.pathname = fill(target.pathname, true, URL_PLACEHOLDER);
-    if (!keepsSecrets(target)) throw new Error(`host.fetch: secret host check failed for ${target.hostname}`);
-    let method = request.method.toUpperCase();
-    let body: Uint8Array | undefined = request.body;
-    for (let hop = 0; ; hop++) {
-      let response: Response;
-      try {
-        response = await netFetch(target, {
-          method,
-          headers: keepsSecrets(target) ? withSecrets : plain,
-          ...(body && method !== "GET" && method !== "HEAD" ? { body: Buffer.from(body) } : {}),
-          redirect: "manual",
-          signal,
-        });
-      } catch (cause) {
-        if (signal.aborted) throw cause;
-        throw new Error(describeFetchError(target, cause));
-      }
-      const location = response.headers.get("location");
-      if (response.status >= 300 && response.status < 400 && location && hop < 5) {
-        const next = new URL(location, target);
-        if (!reachable(next)) throw new Error(`host.fetch: redirected to ${next.origin}, which isn't https`);
-        if (response.status === 303 || ((response.status === 301 || response.status === 302) && method === "POST")) {
-          method = "GET";
-          body = undefined;
+    const hadPathSecret = HAS_URL_PLACEHOLDER.test(initialTarget.pathname);
+    if (hadPathSecret) initialTarget.pathname = fill(initialTarget.pathname, true, URL_PLACEHOLDER);
+    if (!keepsSecrets(initialTarget)) throw new Error(`host.fetch: secret host check failed for ${initialTarget.hostname}`);
+    const initialMethod = request.method.toUpperCase();
+    const initialBody: Uint8Array | undefined = request.body;
+    let lastTarget = initialTarget;
+    const fetched = await retryFetch(
+      async (attemptSignal, canRetry) => {
+        let target = new URL(initialTarget.href);
+        let method = initialMethod;
+        let body = initialBody;
+        for (let hop = 0; ; hop++) {
+          lastTarget = target;
+          const response = await netFetch(target, {
+            method,
+            headers: keepsSecrets(target) ? withSecrets : plain,
+            ...(body && method !== "GET" && method !== "HEAD" ? { body: Buffer.from(body) } : {}),
+            redirect: "manual",
+            signal: attemptSignal,
+          });
+          const location = response.headers.get("location");
+          if (response.status >= 300 && response.status < 400 && location && hop < 5) {
+            await response.body?.cancel().catch(() => {});
+            let next: URL;
+            try {
+              next = new URL(location, target);
+            } catch {
+              throw new NonRetryableFetchError(`host.fetch: invalid redirect target ${location}`);
+            }
+            if (!reachable(next)) throw new NonRetryableFetchError(`host.fetch: redirected to ${next.origin}, which isn't https`);
+            if (response.status === 303 || ((response.status === 301 || response.status === 302) && method === "POST")) {
+              method = "GET";
+              body = undefined;
+            }
+            target = next;
+            continue;
+          }
+          if (canRetry && RETRYABLE_HTTP_STATUS.has(response.status)) {
+            return {
+              status: response.status,
+              retryAfter: response.headers.get("retry-after"),
+              discard: async () => {
+                await response.body?.cancel();
+              },
+              answer: undefined as FetchAnswer | undefined,
+            };
+          }
+          let bytes: Uint8Array;
+          if (method === "HEAD") {
+            await response.body?.cancel().catch(() => {});
+            bytes = new Uint8Array();
+          } else {
+            // A HEAD answer carries the size of what a GET would send, and no body.
+            bytes = await readResponseBytes(response, MAX_RESPONSE);
+          }
+          // The public part of the address only: secrets in the query, path, or fragment never come back to the plugin.
+          const shown = new URL(target);
+          if (hadPathSecret && shown.origin === url.origin) shown.pathname = url.pathname;
+          shown.search = "";
+          shown.hash = "";
+          shown.username = "";
+          shown.password = "";
+          return {
+            status: response.status,
+            answer: { url: shown.href, status: response.status, headers: Object.fromEntries(response.headers), body: bytes },
+          };
         }
-        target = next;
-        continue;
-      }
-      const length = Number(response.headers.get("content-length") ?? 0);
-      // A HEAD answer carries the size of what a GET would send, and no body.
-      if (method !== "HEAD" && length > MAX_RESPONSE) throw new Error("host.fetch: the response is larger than 100 MB");
-      let bytes: Uint8Array;
-      try {
-        bytes = new Uint8Array(await response.arrayBuffer());
-      } catch (cause) {
-        if (signal.aborted) throw cause;
-        throw new Error(describeFetchError(target, cause));
-      }
-      if (bytes.length > MAX_RESPONSE) throw new Error("host.fetch: the response is larger than 100 MB");
-      // The public part of the address only: secrets in the query, path, or fragment never come back to the plugin.
-      const shown = new URL(target);
-      if (hadPathSecret && shown.origin === url.origin) shown.pathname = url.pathname;
-      shown.search = "";
-      shown.hash = "";
-      shown.username = "";
-      shown.password = "";
-      return { url: shown.href, status: response.status, headers: Object.fromEntries(response.headers), body: bytes };
-    }
+      },
+      {
+        signal,
+        ...(request.timeoutMs !== undefined ? { timeoutMs: request.timeoutMs } : {}),
+        ...(request.retries !== undefined ? { retries: request.retries } : {}),
+      },
+    ).catch((cause) => {
+      if (signal.aborted) throw signal.reason ?? cause;
+      if (cause instanceof NonRetryableFetchError || cause instanceof ResponseTooLargeError) throw new Error(cause.message);
+      throw new Error(describeFetchError(lastTarget, cause));
+    });
+    return fetched.answer!;
   };
 
   /**
@@ -196,11 +284,12 @@ export function pluginHost({ home, catalog, ask, readKeys, allowsAi, ownEntries,
     manifest: Manifest,
     runner: PluginProcesses,
     specs: unknown[],
-    overrides?: { data?: string; processes?: ManagedProcesses; untrusted?: boolean },
-  ): { entries: Entry[]; problems: string[] } => {
+    overrides?: { data?: string; processes?: ManagedProcesses; untrusted?: boolean; onRunFailure?: (cause: unknown, entry: string) => Promise<void> | void },
+  ): { entries: Entry[]; specs: EntrySpec[]; problems: string[] } => {
     const managed = overrides?.processes ?? processes;
     const untrusted = overrides?.untrusted ?? false;
     const entries: Entry[] = [];
+    const validated: EntrySpec[] = [];
     const problems: string[] = [];
     for (const value of specs) {
       const spec = checkEntry(value);
@@ -212,6 +301,7 @@ export function pluginHost({ home, catalog, ask, readKeys, allowsAi, ownEntries,
         problems.push(`Entry ${spec.name} has no run function`);
         continue;
       }
+      validated.push(spec);
       entries.push(
         defineEntry({
           name: `${entryPrefix(name)}_${spec.name}`,
@@ -252,103 +342,108 @@ export function pluginHost({ home, catalog, ask, readKeys, allowsAi, ownEntries,
             const realProject = project ? await realpath(project) : undefined;
             const processScope = spec.scope === "project" ? realProject : undefined;
             const ownProcessInfo = ({ plugin: _plugin, ...rest }: ManagedProcessInfo) => rest;
-            const value = await runner.for(realProject).run(spec.name, withDefaults(spec.input, input), {
-              signal: context.signal,
-              ...(project ? { project } : {}),
-              progress: context.progress,
-              fetch: (request, signal) => pluginFetch(name, manifest, request, signal, untrusted),
-              save: async (file, body, credit) => {
-                const root = inProject(project, "host.save", file);
-                const target = await writeInside(root, path.join(".ohmygame", "media", "plugins", name, path.normalize(file)), body);
-                if (credit) await recordCredit(root, target, manifest.displayName ? wordsIn(manifest.displayName) : name, credit);
-                saved.push(target);
-                return target;
-              },
-              write: async (file, body, credit) => {
-                const root = inProject(project, "host.write", file);
-                const target = await writeInside(root, path.normalize(file), body);
-                if (credit) await recordCredit(root, target, manifest.displayName ? wordsIn(manifest.displayName) : name, credit);
-                saved.push(target);
-                return target;
-              },
-              exec: async (request, signal) => {
-                const found = await programPlaces("host.run", request.program);
-                // `at` picks one of the places found (a version of an editor), never anything else.
-                const at = request.options.at;
-                if (at !== undefined && !found.includes(at)) throw new Error(`host.run: ${at} isn't one of the places ${request.program} was found (${found.join(", ")})`);
-                const executable = at ?? found[0]!;
-                // In the project, a folder in it, or (outside one: `godot --version`) the temp folder.
-                const cwd = request.options.cwd === undefined ? (project ?? os.tmpdir()) : await folderInside(inProject(project, "host.run", request.options.cwd), request.options.cwd);
-                return runProgram(executable, request, cwd, signal, (line) => context.progress(line));
-              },
-              mcp: async (request, signal) => runner.servers.ask(name, (await programPlaces("host.mcp", request.program))[0]!, request, realProject ?? os.tmpdir(), environment(request.env), signal),
-              processStart: async (request, signal) => {
-                const found = await programPlaces("host.process", request.program);
-                const at = request.at;
-                if (at !== undefined && !found.includes(at)) throw new Error(`host.process: ${at} isn't one of the places ${request.program} was found (${found.join(", ")})`);
-                const executable = at ?? found[0]!;
-                let cwd: string;
-                if (spec.scope === "project") {
-                  const root = inProject(processScope, "host.process", request.cwd ?? ".");
-                  cwd = request.cwd === undefined ? root : await folderInside(root, request.cwd, "host.process", "project");
-                } else {
-                  await mkdir(data, { recursive: true });
-                  cwd = request.cwd === undefined ? data : await folderInside(data, request.cwd, "host.process", "plugin data folder");
-                }
-                const started = await managed.start(name, processScope, executable, request, cwd, environment(request.env), signal);
-                return ownProcessInfo(started);
-              },
-              processStop: async (id) => managed.stop(name, processScope, id),
-              processGet: async (id) => {
-                const found = managed.get(name, processScope, id);
-                return found ? ownProcessInfo(found) : null;
-              },
-              processList: async () => managed.listScoped(name, processScope).map(ownProcessInfo),
-              call: async (wanted, given) => {
-                const result = await hostCall(name, manifest, spec.risk, wanted, given, context, project, untrusted);
-                saved.push(...(result.files ?? []));
-                return result;
-              },
-              which: async (program, all) => {
-                const known = manifest.programs[program];
-                if (!known) throw new Error(`host.which: ${program} isn't one of the plugin's "programs"`);
-                const specForProgram = untrusted ? known : programOf(home, name, program, known);
-                const read = () => (all ? findPrograms(specForProgram, data) : (findProgram(specForProgram, data) ?? null));
-                const first = read();
-                if (all ? (first as string[]).length : first) return first;
-                await refreshUserPath();
-                return read();
-              },
-              read: async (file) => {
-                const root = inProject(project, "host.read", file);
-                const target = path.join(root, path.normalize(file));
-                // The real path too: a link in the project mustn't lead out of it.
-                const real = await realpath(target).catch(() => {
-                  throw new Error(`host.read: no file ${file} in the project`);
-                });
-                if (!real.startsWith(`${await realpath(root)}${path.sep}`)) throw new Error(`host.read: ${file} is outside the project`);
-                return new Uint8Array(await readFile(real));
-              },
-              list: async (folder) => {
-                // "." is the project itself; folders end with "/".
-                const root = inProject(project, "host.list", folder || ".");
-                const real = await realpath(path.join(root, path.normalize(folder || "."))).catch(() => {
-                  throw new Error(`host.list: no folder ${folder} in the project`);
-                });
-                const top = await realpath(root);
-                if (!isWithinPath(top, real)) throw new Error(`host.list: ${folder} is outside the project`);
-                const names = await readdir(real, { withFileTypes: true }).catch(() => {
-                  throw new Error(`host.list: ${folder} isn't a folder`);
-                });
-                return names.map((entry) => (entry.isDirectory() ? `${entry.name}/` : entry.name)).sort();
-              },
-            });
-            return toResult(value, saved);
+            try {
+              const value = await runner.for(realProject).run(spec.name, withDefaults(spec.input, input), {
+                signal: context.signal,
+                ...(project ? { project } : {}),
+                progress: context.progress,
+                fetch: (request, signal) => pluginFetch(name, manifest, request, signal, untrusted),
+                save: async (file, body, credit) => {
+                  const root = inProject(project, "host.save", file);
+                  const target = await writeInside(root, path.join(".ohmygame", "media", "plugins", name, path.normalize(file)), body);
+                  if (credit) await recordCredit(root, target, manifest.displayName ? wordsIn(manifest.displayName) : name, credit);
+                  saved.push(target);
+                  return target;
+                },
+                write: async (file, body, credit) => {
+                  const root = inProject(project, "host.write", file);
+                  const target = await writeInside(root, path.normalize(file), body);
+                  if (credit) await recordCredit(root, target, manifest.displayName ? wordsIn(manifest.displayName) : name, credit);
+                  saved.push(target);
+                  return target;
+                },
+                exec: async (request, signal) => {
+                  const found = await programPlaces("host.run", request.program);
+                  // `at` picks one of the places found (a version of an editor), never anything else.
+                  const at = request.options.at;
+                  if (at !== undefined && !found.includes(at)) throw new Error(`host.run: ${at} isn't one of the places ${request.program} was found (${found.join(", ")})`);
+                  const executable = at ?? found[0]!;
+                  // In the project, a folder in it, or (outside one: `godot --version`) the temp folder.
+                  const cwd = request.options.cwd === undefined ? (project ?? os.tmpdir()) : await folderInside(inProject(project, "host.run", request.options.cwd), request.options.cwd);
+                  return runProgram(executable, request, cwd, signal, (line) => context.progress(line));
+                },
+                mcp: async (request, signal) => runner.servers.ask(name, (await programPlaces("host.mcp", request.program))[0]!, request, realProject ?? os.tmpdir(), environment(request.env), signal),
+                processStart: async (request, signal) => {
+                  const found = await programPlaces("host.process", request.program);
+                  const at = request.at;
+                  if (at !== undefined && !found.includes(at)) throw new Error(`host.process: ${at} isn't one of the places ${request.program} was found (${found.join(", ")})`);
+                  const executable = at ?? found[0]!;
+                  let cwd: string;
+                  if (spec.scope === "project") {
+                    const root = inProject(processScope, "host.process", request.cwd ?? ".");
+                    cwd = request.cwd === undefined ? root : await folderInside(root, request.cwd, "host.process", "project");
+                  } else {
+                    await mkdir(data, { recursive: true });
+                    cwd = request.cwd === undefined ? data : await folderInside(data, request.cwd, "host.process", "plugin data folder");
+                  }
+                  const started = await managed.start(name, processScope, executable, request, cwd, environment(request.env), signal);
+                  return ownProcessInfo(started);
+                },
+                processStop: async (id) => managed.stop(name, processScope, id),
+                processGet: async (id) => {
+                  const found = managed.get(name, processScope, id);
+                  return found ? ownProcessInfo(found) : null;
+                },
+                processList: async () => managed.listScoped(name, processScope).map(ownProcessInfo),
+                call: async (wanted, given) => {
+                  const result = await hostCall(name, manifest, spec.risk, wanted, given, context, project, untrusted);
+                  saved.push(...(result.files ?? []));
+                  return result;
+                },
+                which: async (program, all) => {
+                  const known = manifest.programs[program];
+                  if (!known) throw new Error(`host.which: ${program} isn't one of the plugin's "programs"`);
+                  const specForProgram = untrusted ? known : programOf(home, name, program, known);
+                  const read = () => (all ? findPrograms(specForProgram, data) : (findProgram(specForProgram, data) ?? null));
+                  const first = read();
+                  if (all ? (first as string[]).length : first) return first;
+                  await refreshUserPath();
+                  return read();
+                },
+                read: async (file) => {
+                  const root = inProject(project, "host.read", file);
+                  const target = path.join(root, path.normalize(file));
+                  // The real path too: a link in the project mustn't lead out of it.
+                  const real = await realpath(target).catch(() => {
+                    throw new Error(`host.read: no file ${file} in the project`);
+                  });
+                  if (!real.startsWith(`${await realpath(root)}${path.sep}`)) throw new Error(`host.read: ${file} is outside the project`);
+                  return new Uint8Array(await readFile(real));
+                },
+                list: async (folder) => {
+                  // "." is the project itself; folders end with "/".
+                  const root = inProject(project, "host.list", folder || ".");
+                  const real = await realpath(path.join(root, path.normalize(folder || "."))).catch(() => {
+                    throw new Error(`host.list: no folder ${folder} in the project`);
+                  });
+                  const top = await realpath(root);
+                  if (!isWithinPath(top, real)) throw new Error(`host.list: ${folder} is outside the project`);
+                  const names = await readdir(real, { withFileTypes: true }).catch(() => {
+                    throw new Error(`host.list: ${folder} isn't a folder`);
+                  });
+                  return names.map((entry) => (entry.isDirectory() ? `${entry.name}/` : entry.name)).sort();
+                },
+              });
+              return toResult(value, saved);
+            } catch (cause) {
+              await overrides?.onRunFailure?.(cause, spec.name);
+              throw cause;
+            }
           },
         }),
       );
     }
-    return { entries, problems };
+    return { entries, specs: validated, problems };
   };
 
   /**

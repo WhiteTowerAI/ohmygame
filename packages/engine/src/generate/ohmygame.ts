@@ -1,8 +1,6 @@
 // OhMyGame's own media models, for `omg gen` when signed in: pictures from the relay's image models (included in your
 // OhMyGame subscription, through the gateway's key). Their entry follows the account: `syncOhMyGameMedia` puts it in
 // the catalog with the models the account has, or takes it out.
-import { createHash } from "node:crypto";
-import { mkdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { Type } from "typebox";
 import type { EntryCatalog } from "../core/catalog.ts";
@@ -11,52 +9,26 @@ import { EngineError } from "../core/errors.ts";
 import { netFetch } from "../core/network.ts";
 import { type Gateway, isImageModel, relayError } from "../gateway/module.ts";
 import { projectRoot } from "../project/module.ts";
-import { resolveProjectInput } from "../project/paths.ts";
-import { pictureType } from "./codex-image.ts";
+import { pictureType } from "../image/picture.ts";
+import { MAX_PICTURE_BYTES, readReferencePictures, saveGeneratedPicture } from "./codex-image.ts";
 
 const GROUP = "ohmygame-media";
 /** The sizes OpenAI's image models take, by shape; other models get the shape as words. */
 const SIZES: Record<string, string> = { "1:1": "1024x1024", "3:2": "1536x1024", "2:3": "1024x1536" };
-const MAX_PICTURE = 32 * 1024 * 1024;
 const IMAGE_TIMEOUT_MS = 5 * 60_000;
-
-const stamp = () => new Date().toLocaleDateString("sv-SE");
-const hash = (bytes: Buffer) => createHash("sha256").update(bytes).digest("hex").slice(0, 10);
-
-/** Project files given as references, read; none outside the project (including through symlinks). */
-async function references(files: string[] | undefined, cwd: string, root: string): Promise<{ file: string; bytes: Buffer; type: "png" | "jpg" | "webp" }[]> {
-  return Promise.all(
-    (files ?? []).map(async (file) => {
-      const { real } = await resolveProjectInput(root, cwd, file);
-      const bytes = await readFile(real).catch(() => {
-        throw new EngineError("not_found", `No picture ${file}`);
-      });
-      const type = pictureType(bytes);
-      if (!type) throw new EngineError("invalid_input", `${file} isn't a PNG, JPEG or WebP picture`);
-      return { file, bytes, type };
-    }),
-  );
-}
-
-async function save(root: string, kind: string, bytes: Buffer, extension: string): Promise<string> {
-  const file = path.join(root, ".ohmygame", "media", "ohmygame", `${kind}-${stamp()}-${hash(bytes)}.${extension}`);
-  await mkdir(path.dirname(file), { recursive: true });
-  await writeFile(file, bytes);
-  return file;
-}
 
 /** The picture in an Images API answer: its base64, or its address (fetched, as pictures only). */
 async function pictureFrom(answer: { data?: { b64_json?: unknown; url?: unknown }[] }, signal: AbortSignal): Promise<Buffer> {
   const first = answer.data?.[0];
   if (typeof first?.b64_json === "string" && first.b64_json) {
-    if (first.b64_json.length > Math.ceil(MAX_PICTURE / 3) * 4) throw new EngineError("failed", "The picture OhMyGame's relay sent is too large.");
+    if (first.b64_json.length > Math.ceil(MAX_PICTURE_BYTES / 3) * 4) throw new EngineError("failed", "The picture OhMyGame's relay sent is too large.");
     return Buffer.from(first.b64_json, "base64");
   }
   if (typeof first?.url === "string" && first.url.startsWith("https://")) {
     const response = await netFetch(first.url, { signal, redirect: "follow" });
     if (!response.ok) throw new EngineError("failed", `Couldn't download the picture (${response.status}).`);
     const bytes = Buffer.from(await response.arrayBuffer());
-    if (bytes.length > MAX_PICTURE) throw new EngineError("failed", "The picture OhMyGame's relay sent is too large.");
+    if (bytes.length > MAX_PICTURE_BYTES) throw new EngineError("failed", "The picture OhMyGame's relay sent is too large.");
     return bytes;
   }
   throw new EngineError("failed", "OhMyGame's relay answered without a picture.");
@@ -88,7 +60,7 @@ function imageEntry(gateway: Gateway, models: string[]): Entry {
       const cwd = context.cwd ?? process.cwd();
       const root = await projectRoot(cwd);
       const model = input.model ?? models[0]!;
-      const given = await references(input.images, cwd, root);
+      const given = await readReferencePictures(input.images, cwd, root);
       const size = input.aspectRatio ? SIZES[input.aspectRatio] : undefined;
       const signal = AbortSignal.any([context.signal, AbortSignal.timeout(IMAGE_TIMEOUT_MS)]);
       context.progress(`${model} is drawing`);
@@ -114,7 +86,7 @@ function imageEntry(gateway: Gateway, models: string[]): Entry {
       const bytes = await pictureFrom(answer ?? {}, signal);
       const type = pictureType(bytes);
       if (!type) throw new EngineError("failed", "OhMyGame's relay sent something that isn't a PNG, JPEG or WebP picture.");
-      const file = await save(root, "image", bytes, type);
+      const file = await saveGeneratedPicture(root, "ohmygame", "image", bytes, type);
       return { text: `Drew it with ${model}, on your OhMyGame subscription:`, data: { model }, files: [file] };
     },
   });

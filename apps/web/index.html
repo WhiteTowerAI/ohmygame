@@ -9,10 +9,12 @@
       // (src/appearance.ts), else the system's.
       var kept = null;
       var palette = null;
-      try {
-        kept = localStorage.getItem("omg.appearance");
-        palette = localStorage.getItem("omg.palette");
-      } catch (error) {}
+      if (!location.pathname.startsWith("/shot/plugin/")) {
+        try {
+          kept = localStorage.getItem("omg.appearance");
+          palette = localStorage.getItem("omg.palette");
+        } catch (error) {}
+      }
       var dark = kept === "dark" || (kept !== "light" && matchMedia("(prefers-color-scheme: dark)").matches);
       document.documentElement.dataset.appearance = dark ? "dark" : "light";
       if (palette === "warm" || palette === "contrast") document.documentElement.dataset.palette = palette;
