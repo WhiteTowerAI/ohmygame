@@ -36,6 +36,7 @@ import { publishPlugin } from "./publish.ts";
 import { pluginPages } from "./pages.ts";
 import { pluginEvents } from "./events.ts";
 import { GitHubAccount } from "../github/account.ts";
+import { REPOSITORY_NAME_PATTERN } from "../github/commit.ts";
 import { expandTilde, isWithinPath, relativePath, shellPath } from "../core/relative.ts";
 import { editedSince } from "../core/watch.ts";
 import { openFolder, refreshUserPath, userPathRead } from "../core/process.ts";
@@ -1669,7 +1670,7 @@ export function pluginsModule(): EngineModule {
         positional: ["folder"],
         input: Type.Object({
           folder: Type.String({ minLength: 1, description: "The plugin's folder, the one with omg-plugin.json" }),
-          repository: Type.Optional(Type.String({ minLength: 1, maxLength: 100, pattern: "^(?!\\.\\.?$)[A-Za-z0-9._-]+$", description: "The repository's name; the plugin's by default" })),
+          repository: Type.Optional(Type.String({ minLength: 1, maxLength: 100, pattern: REPOSITORY_NAME_PATTERN, description: "The repository's name; the plugin's by default" })),
         }),
         preview: async (input, context) => {
           const login = GitHubAccount.for(home).view().login;

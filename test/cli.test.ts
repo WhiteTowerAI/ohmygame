@@ -7,6 +7,7 @@ import { createServer } from "node:http";
 import { createInterface } from "node:readline";
 import { afterAll, afterEach, beforeAll, describe, expect, test } from "vitest";
 import { claudeDriver, codexDriver, findWebKit, flagName, piDriver, writePicture, writeZip } from "../packages/engine/src/index.ts";
+import { schemaPatternProblem } from "../packages/engine/src/core/catalog.ts";
 import { unzip } from "../packages/engine/src/core/zip.ts";
 import { TAR } from "../packages/engine/src/core/process.ts";
 import { packageName } from "../packages/engine/src/update/module.ts";
@@ -2868,10 +2869,13 @@ describe("omg mcp", () => {
   test("--all gives every command, also what only a person does", async () => {
     const { child, request } = await session({}, ["mcp", "--all"]);
     await request("initialize", { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "test", version: "1" } });
-    const names = (await request("tools/list")).result.tools.map((tool: { name: string }) => tool.name);
+    const tools = (await request("tools/list")).result.tools as { name: string; inputSchema: unknown }[];
+    const names = tools.map((tool) => tool.name);
     expect(names).toEqual(expect.arrayContaining(["status", "account_login", "chat_send", "config_set", "provider_key"]));
     expect(names).not.toContain("codex_image");
     expect(names).not.toContain("antigravity_image");
+    // Every advertised MCP tool schema must stay RE2-compatible (no lookarounds/backreferences).
+    for (const tool of tools) expect(schemaPatternProblem(tool.inputSchema), `tool ${tool.name}`).toBeUndefined();
     child.stdin!.end();
     await new Promise((resolve) => child.once("exit", resolve));
   });

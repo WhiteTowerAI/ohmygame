@@ -5,6 +5,7 @@ import { readFile, realpath, stat } from "node:fs/promises";
 import path from "node:path";
 import { parseJson } from "../core/stored.ts";
 import { TOOL_MEDIA, type Tool } from "@omg/protocol";
+import { schemaPatternProblem } from "../core/catalog.ts";
 import { EngineError } from "../core/errors.ts";
 import { newer } from "../update/module.ts";
 
@@ -377,6 +378,8 @@ export function checkEntry(value: unknown): EntrySpec | string {
   if (!RISKS.includes(spec.risk as never)) return `Entry ${spec.name} risk must be one of ${RISKS.join(", ")}`;
   const input = spec.input ?? { type: "object", properties: {} };
   if (!input || typeof input !== "object" || Array.isArray(input) || (input as { type?: unknown }).type !== "object") return `Entry ${spec.name} input must be a JSON Schema object`;
+  const patternIssue = schemaPatternProblem(input);
+  if (patternIssue) return `Entry ${spec.name} schema ${patternIssue}`;
   if (spec.provides !== undefined && !MEDIA.includes(spec.provides)) return `Entry ${spec.name} provides must be one of ${MEDIA.join(", ")}`;
   let tool: Tool | undefined;
   if (spec.tool !== undefined) {
