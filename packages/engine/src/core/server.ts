@@ -304,6 +304,9 @@ export function createEngineServer(options: ServerOptions): Server {
       [EVENTS_OLDEST_HEADER]: String(options.events.oldest),
       [EVENTS_LATEST_HEADER]: String(options.events.latest),
     });
+    // Flush immediately so reconnects with `since >= latest` (no queued events) resolve `fetch()` right away instead of
+    // stalling until the first 15 s keep-alive.
+    response.flushHeaders();
     let closed = false;
     let unsubscribe = () => {};
     let forget = () => {};

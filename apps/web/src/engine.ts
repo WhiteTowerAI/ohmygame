@@ -1,7 +1,8 @@
 // The page the engine served talks to that engine, signed in by its cookie.
 import { EngineCallError, EngineClient } from "@omg/client";
 import { type EngineEvent, EVENTS_BOOT_HEADER, EVENTS_LATEST_HEADER, type JobState, UNTITLED_PROJECT, WEB_HEADER } from "@omg/protocol";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { inShell, shellInvoke } from "./appearance.ts";
 import { language, t, type Words, wordsIn } from "./i18n.ts";
 import { samePath, within } from "./paths.ts";
 
@@ -48,7 +49,7 @@ export const engine = new EngineClient({ url: "", fetch: trackedFetch });
 
 /** Opened on this computer, not from a paired device on the network. */
 export function isLocal(): boolean {
-  return location.hostname === "127.0.0.1" || location.hostname === "localhost";
+  return typeof location !== "undefined" && (location.hostname === "127.0.0.1" || location.hostname === "localhost" || location.hostname === "[::1]");
 }
 
 /** A client for one project's entries: they act on the folder a call comes from. */
@@ -170,10 +171,69 @@ const INITIAL_BACKOFF_MS = 500;
 const MAX_BACKOFF_MS = 30_000;
 /** Minimum stream lifetime before resetting reconnect backoff, so rapid open/close loops still back off. */
 const STABLE_STREAM_MS = 5_000;
+/** Consecutive failed stream opens before surfacing a disconnected state or asking the desktop shell to wake the engine. */
+const DISCONNECT_FAILURES = 2;
 
+export type EngineConnection =
+  | { status: "connected" }
+  | { status: "reconnecting" }
+  | { status: "disconnected"; error?: string; canStopOther?: boolean };
+
+interface EnsureEngineOutcome {
+  status?: "healthy" | "restarted" | "navigating" | "failed" | "busy" | "unavailable";
+  message?: string;
+  canStopOther?: boolean;
+}
+
+let connection: EngineConnection = { status: "connected" };
+const connectionListeners = new Set<() => void>();
+let updateHolding = false;
+let wakePending: (() => void) | undefined;
+let autoWoke = false;
+let wasDisconnected = false;
+
+function sameConnection(a: EngineConnection, b: EngineConnection): boolean {
+  if (a.status !== b.status) return false;
+  if (a.status !== "disconnected" || b.status !== "disconnected") return true;
+  return a.error === b.error && a.canStopOther === b.canStopOther;
+}
+
+function setConnection(next: EngineConnection): void {
+  if (next.status !== "connected") wasDisconnected = true;
+  if (sameConnection(connection, next)) return;
+  connection = next;
+  for (const listener of Array.from(connectionListeners)) listener();
+}
+
+function setDisconnected(outcome?: EnsureEngineOutcome): void {
+  setConnection({
+    status: "disconnected",
+    ...(outcome?.message ? { error: outcome.message } : {}),
+    ...(outcome?.canStopOther ? { canStopOther: true } : {}),
+  });
+}
+
+/** Suppresses automatic wake and disconnect notices while an engine-driven update is replacing and restarting the engine. */
+export function setEngineUpdateHold(holding: boolean): void {
+  updateHolding = holding;
+  if (holding && connection.status !== "connected") setConnection({ status: "connected" });
+}
+
+/** Current engine stream connectivity, updated once consecutive reconnects fail and cleared when the stream reopens. */
+export function useEngineConnection(): EngineConnection {
+  return useSyncExternalStore(
+    (listener) => {
+      connectionListeners.add(listener);
+      return () => connectionListeners.delete(listener);
+    },
+    () => connection,
+  );
+}
+
+// Loopback connections stay reachable without internet access; only paired LAN clients wait for `navigator.onLine`.
 const isPageActive = (): boolean =>
   (typeof document === "undefined" || document.visibilityState !== "hidden") &&
-  (typeof navigator === "undefined" || navigator.onLine !== false);
+  (isLocal() || typeof navigator === "undefined" || navigator.onLine !== false);
 
 const streamLife = new AbortController();
 if (import.meta.hot) {
@@ -182,13 +242,14 @@ if (import.meta.hot) {
   });
 }
 
-/** Waits until the page is visible and online before reconnecting the event stream. */
+/** Waits until the page is visible (and online for LAN devices) before reconnecting the event stream. */
 function waitUntilActive(signal: AbortSignal): Promise<void> {
   if (signal.aborted || isPageActive() || typeof window === "undefined") return Promise.resolve();
   return new Promise<void>((resolve) => {
     const done = () => {
       document.removeEventListener("visibilitychange", check);
       window.removeEventListener("online", check);
+      window.removeEventListener("focus", check);
       signal.removeEventListener("abort", done);
       resolve();
     };
@@ -197,11 +258,12 @@ function waitUntilActive(signal: AbortSignal): Promise<void> {
     };
     document.addEventListener("visibilitychange", check);
     window.addEventListener("online", check);
+    window.addEventListener("focus", check);
     signal.addEventListener("abort", done, { once: true });
   });
 }
 
-/** Waits up to `ms`, waking early if the tab returns to the foreground or the network comes back online. */
+/** Waits up to `ms`, waking early on foreground/focus, network recovery, desktop engine wake, or an explicit retry. */
 function waitBackoff(ms: number, signal: AbortSignal): Promise<boolean> {
   if (signal.aborted) return Promise.resolve(false);
   return new Promise<boolean>((resolve) => {
@@ -211,21 +273,59 @@ function waitBackoff(ms: number, signal: AbortSignal): Promise<boolean> {
       if (hasWindow) {
         document.removeEventListener("visibilitychange", wake);
         window.removeEventListener("online", wake);
+        window.removeEventListener("focus", wake);
+        window.removeEventListener("omg-engine-ready", wakeNow);
       }
       signal.removeEventListener("abort", abort);
+      if (wakePending === wakeNow) wakePending = undefined;
       resolve(woke);
     };
+    const wakeNow = () => finish(true);
     const wake = () => {
       if (isPageActive()) finish(true);
     };
     const abort = () => finish(false);
+    wakePending = wakeNow;
     const timer = setTimeout(abort, ms);
     if (hasWindow) {
       document.addEventListener("visibilitychange", wake);
       window.addEventListener("online", wake);
+      window.addEventListener("focus", wake);
+      window.addEventListener("omg-engine-ready", wakeNow);
     }
     signal.addEventListener("abort", abort, { once: true });
   });
+}
+
+async function wakeDesktopEngine(stopFirst = false): Promise<EnsureEngineOutcome | undefined> {
+  if (!inShell()) return undefined;
+  try {
+    return (await shellInvoke("ensure_engine", stopFirst ? { stopFirst: true } : {})) as EnsureEngineOutcome | undefined;
+  } catch (cause) {
+    return { status: "failed", message: cause instanceof Error ? cause.message : String(cause) };
+  }
+}
+
+/** Actively tries to reconnect (and asks the desktop shell to restart a stopped engine when running in the shell). */
+export async function reconnectEngine(options: { stopFirst?: boolean } = {}): Promise<void> {
+  setConnection({ status: "reconnecting" });
+  if (inShell()) {
+    autoWoke = true;
+    const outcome = await wakeDesktopEngine(Boolean(options.stopFirst));
+    if (outcome?.status === "failed") {
+      setDisconnected(outcome);
+      return;
+    }
+    if (outcome?.status === "navigating") return;
+  }
+  if (wakePending) wakePending();
+  else if (!following && listeners.size && !streamLife.signal.aborted) {
+    following = true;
+    void follow();
+  }
+  const healthy = await engine.health();
+  if (!healthy) setDisconnected();
+  else if (!listeners.size) setConnection({ status: "connected" });
 }
 
 /**
@@ -266,12 +366,16 @@ async function follow(): Promise<void> {
           openedAt = Date.now();
           const first = !streamOpened;
           streamOpened = true;
+          const recovered = wasDisconnected;
+          wasDisconnected = false;
+          autoWoke = false;
+          setConnection({ status: "connected" });
           const restarted = boot !== "" && opened.boot !== boot;
           const missed = !restarted && last > 0 && opened.oldest > last + 1;
           boot = opened.boot;
           currentBoot = opened.boot;
           if (first) liveAfter = baselineBoot === opened.boot && Number.isFinite(baselineId) ? Math.min(baselineId, opened.latest) : opened.latest;
-          if (!restarted && !missed) return;
+          if (!restarted && !missed && !recovered) return;
           if (restarted) last = 0;
           liveAfter = opened.latest;
           seen.length = 0;
@@ -300,16 +404,43 @@ async function follow(): Promise<void> {
       currentBoot = "";
       baselineBoot = "";
       baselineId = Number.POSITIVE_INFINITY;
+      wasDisconnected = false;
+      autoWoke = false;
       seen.length = 0;
+      setConnection({ status: "connected" });
       for (const each of Array.from(unauthorizedListeners)) each();
       return;
     }
     if (received || (openedAt > 0 && Date.now() - openedAt >= STABLE_STREAM_MS)) failures = 0;
     else failures++;
+    if (failures >= DISCONNECT_FAILURES && !updateHolding && isPageActive()) {
+      if (inShell() && !autoWoke) {
+        autoWoke = true;
+        setConnection({ status: "reconnecting" });
+        const outcome = await wakeDesktopEngine(false);
+        if (streamLife.signal.aborted) {
+          following = false;
+          return;
+        }
+        if (outcome?.status === "restarted" || outcome?.status === "healthy") {
+          failures = 0;
+          continue;
+        }
+        if (outcome?.status === "failed") setDisconnected(outcome);
+        else if (outcome?.status !== "navigating") setDisconnected();
+      } else if (!inShell()) {
+        setDisconnected();
+      } else if (connection.status === "reconnecting" && failures > DISCONNECT_FAILURES) {
+        setDisconnected();
+      }
+    }
     const cap = Math.min(MAX_BACKOFF_MS, INITIAL_BACKOFF_MS * 2 ** Math.min(failures, 6));
     const delay = Math.round(cap * (0.5 + Math.random() * 0.5));
     const woke = await waitBackoff(delay, streamLife.signal);
-    if (woke) failures = 0;
+    if (woke) {
+      failures = 0;
+      if (connection.status === "disconnected") autoWoke = false;
+    }
   }
 }
 

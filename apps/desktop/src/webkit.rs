@@ -12,7 +12,10 @@
 pub fn plugin<R: tauri::Runtime>() -> tauri::plugin::TauriPlugin<R> {
     let builder = tauri::plugin::Builder::new("webkit").on_webview_ready(|_webview| {
         #[cfg(target_os = "macos")]
-        let _ = _webview.with_webview(|platform| unsafe { mac::adopt(platform.inner().cast()) });
+        {
+            let label = _webview.label().to_owned();
+            let _ = _webview.with_webview(move |platform| unsafe { mac::adopt(platform.inner().cast(), label) });
+        }
     });
     #[cfg(target_os = "macos")]
     let builder = builder.js_init_script_on_all_frames(include_str!("webkit-movement.js"));
@@ -45,17 +48,24 @@ pub fn is_pointer_locked(view: usize) -> bool {
     mac::is_pointer_locked(view)
 }
 
-/// Clears any tracked Pointer Lock state for a WKWebView being removed or destroyed.
+/// Clears tracked per-view state (pointer lock, label, crash reload cooldown) when a WKWebView is removed or destroyed.
 #[cfg(target_os = "macos")]
-pub fn clear_pointer_lock(view: usize) {
-    mac::clear_pointer_lock(view);
+pub fn forget_view(view: usize) {
+    mac::forget_view(view);
+}
+
+/// Clears tracked per-view state when a window closes.
+pub fn forget_label(_label: &str) {
+    #[cfg(target_os = "macos")]
+    mac::forget_label(_label);
 }
 
 #[cfg(target_os = "macos")]
 mod mac {
-    use std::collections::HashSet;
+    use std::collections::{HashMap, HashSet};
     use std::ffi::{c_char, c_void};
     use std::sync::{Mutex, OnceLock};
+    use std::time::{Duration, Instant};
 
     use block2::Block;
     use objc2::encode::{Encode, Encoding};
@@ -96,7 +106,13 @@ mod mac {
 
     /// Adds the methods to the class of `view`'s UI delegate (once; adding again does nothing) and sets the delegate
     /// again, since WebKit reads which methods a delegate has only when it is set.
-    pub unsafe fn adopt(view: *mut AnyObject) {
+    pub unsafe fn adopt(view: *mut AnyObject, label: String) {
+        if !view.is_null() {
+            let mut lock = VIEW_LABELS.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+            let map = lock.get_or_insert_with(HashMap::new);
+            map.retain(|_, existing| existing != &label);
+            map.insert(view as usize, label);
+        }
         let delegate: *mut AnyObject = msg_send![view, UIDelegate];
         if delegate.is_null() {
             return;
@@ -111,10 +127,12 @@ mod mac {
         let _: () = msg_send![view, setUIDelegate: delegate];
         let navigation: *mut AnyObject = msg_send![view, navigationDelegate];
         if !navigation.is_null() {
+            let nav_class = object_getClass(navigation.cast());
             DECIDE.get_or_init(|| {
-                let class = object_getClass(navigation.cast());
-                class_replaceMethod(class, sel!(webView:decidePolicyForNavigationAction:decisionHandler:), decide as *mut c_void, c"v@:@@@?".as_ptr()) as usize
+                class_replaceMethod(nav_class, sel!(webView:decidePolicyForNavigationAction:decisionHandler:), decide as *mut c_void, c"v@:@@@?".as_ptr()) as usize
             });
+            class_addMethod(nav_class, sel!(webViewWebContentProcessDidTerminate:), content_process_terminated as *const c_void, c"v@:@".as_ptr());
+            let _: () = msg_send![view, setNavigationDelegate: navigation];
         }
     }
 
@@ -145,6 +163,9 @@ mod mac {
     }
 
     static POINTER_LOCKED: Mutex<Option<HashSet<usize>>> = Mutex::new(None);
+    static VIEW_LABELS: Mutex<Option<HashMap<usize, String>>> = Mutex::new(None);
+    static WEB_CONTENT_RELOADS: Mutex<Option<HashMap<usize, Instant>>> = Mutex::new(None);
+    const CONTENT_RELOAD_COOLDOWN: Duration = Duration::from_secs(10);
 
     pub fn is_pointer_locked(view: usize) -> bool {
         POINTER_LOCKED
@@ -154,9 +175,65 @@ mod mac {
             .is_some_and(|views| views.contains(&view))
     }
 
-    pub fn clear_pointer_lock(view: usize) {
+    fn clear_pointer_lock(view: usize) {
         if let Some(views) = POINTER_LOCKED.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).as_mut() {
             views.remove(&view);
+        }
+    }
+
+    pub fn forget_view(view: usize) {
+        clear_pointer_lock(view);
+        if let Some(reloads) = WEB_CONTENT_RELOADS.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).as_mut() {
+            reloads.remove(&view);
+        }
+        if let Some(labels) = VIEW_LABELS.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).as_mut() {
+            labels.remove(&view);
+        }
+    }
+
+    pub fn forget_label(label: &str) {
+        let dropped: Vec<usize> = VIEW_LABELS
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .as_ref()
+            .map(|labels| labels.iter().filter_map(|(&ptr, existing)| (existing == label).then_some(ptr)).collect())
+            .unwrap_or_default();
+        for ptr in dropped {
+            forget_view(ptr);
+        }
+    }
+
+    /// Reloads a WKWebView if macOS terminated its WebContent process (e.g. overnight memory pressure),
+    /// ensuring the local engine is running first for app pages and rate-limiting retries to avoid loops.
+    extern "C" fn content_process_terminated(_this: *mut AnyObject, _: Sel, view: *mut AnyObject) {
+        if view.is_null() {
+            return;
+        }
+        let key = view as usize;
+        clear_pointer_lock(key);
+        let label = VIEW_LABELS
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .as_ref()
+            .and_then(|labels| labels.get(&key).cloned());
+        let allow = {
+            let mut lock = WEB_CONTENT_RELOADS.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+            let map = lock.get_or_insert_with(HashMap::new);
+            let now = Instant::now();
+            if map.get(&key).is_some_and(|at| now.duration_since(*at) < CONTENT_RELOAD_COOLDOWN) {
+                false
+            } else {
+                map.insert(key, now);
+                true
+            }
+        };
+        if !allow {
+            return;
+        }
+        if !label.as_deref().is_some_and(crate::recover_mac_web_content) {
+            unsafe {
+                let _: *mut AnyObject = msg_send![view, reload];
+            }
         }
     }
 
@@ -181,11 +258,13 @@ mod mac {
 
     /// The page asked to close its window: a popup's closes; any other page's request does nothing.
     extern "C" fn close(_this: *mut AnyObject, _: Sel, view: *mut AnyObject) {
-        if !view.is_null() {
-            clear_pointer_lock(view as usize);
+        if view.is_null() {
+            return;
         }
+        clear_pointer_lock(view as usize);
         unsafe {
             if !objc_getAssociatedObject(view, (&raw const POPUP).cast()).is_null() {
+                forget_view(view as usize);
                 let window: *mut AnyObject = msg_send![view, window];
                 if !window.is_null() {
                     let _: () = msg_send![window, close];

@@ -215,15 +215,17 @@ describe("events", () => {
     await engine.close();
     engine = await startEngine({ home, testEntries: true });
     const again = new EngineClient({ url: engine.url, token: engine.token });
-    for await (const _ of again.events({ stallMs: 100, onOpen: (info) => opened.push(info) }));
+    // Reconnecting after a restart with a higher `since` still flushes headers immediately instead of waiting for the 15 s heartbeat.
+    for await (const _ of again.events({ since: 999, stallMs: 100, onOpen: (info) => opened.push(info) }));
     expect(opened[1]!.boot).not.toBe(opened[0]!.boot);
   });
 
   test("aborts the underlying fetch on stall, early break, and pre-aborted signals so connections close cleanly", async () => {
     const responses = new Set<ServerResponse>();
-    const srv = createServer((_req, res) => {
+    const srv = createServer((req, res) => {
       responses.add(res);
       res.on("close", () => responses.delete(res));
+      if (req.url?.includes("since=999")) return;
       res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-store" });
       res.write(`id: 1\nevent: engine.ready\ndata: ${JSON.stringify({ id: 1, type: "engine.ready", at: "2026-01-01T00:00:00Z", data: {} })}\n\n`);
     });
@@ -242,10 +244,18 @@ describe("events", () => {
       expect(signals[0]?.aborted).toBe(true);
       await expect.poll(() => responses.size, { timeout: 2_000 }).toBe(0);
 
-      // Breaking out of the async iterator early also aborts fetch and closes the server connection.
-      for await (const _ of client.events()) break;
+      // A server that never sends response headers also aborts cleanly at stallMs instead of hanging forever.
+      const started = Date.now();
+      for await (const _ of client.events({ since: 999, stallMs: 120 }));
+      expect(Date.now() - started).toBeLessThan(1_000);
       expect(signals).toHaveLength(2);
       expect(signals[1]?.aborted).toBe(true);
+      await expect.poll(() => responses.size, { timeout: 2_000 }).toBe(0);
+
+      // Breaking out of the async iterator early also aborts fetch and closes the server connection.
+      for await (const _ of client.events()) break;
+      expect(signals).toHaveLength(3);
+      expect(signals[2]?.aborted).toBe(true);
       await expect.poll(() => responses.size, { timeout: 2_000 }).toBe(0);
 
       // A pre-aborted caller signal returns cleanly without opening a request.
@@ -254,7 +264,7 @@ describe("events", () => {
       const seen: EngineEvent[] = [];
       for await (const event of client.events({ signal: already.signal })) seen.push(event);
       expect(seen).toEqual([]);
-      expect(signals).toHaveLength(2);
+      expect(signals).toHaveLength(3);
 
       // Multi-byte UTF-8 split across chunks decodes cleanly via TextDecoder without pipeThrough.
       const utf8 = new TextEncoder().encode(`data: ${JSON.stringify({ id: 1, type: "engine.ready", at: "2026-01-01T00:00:00Z", data: { note: "你好🎮" } })}\n\n`);
@@ -278,7 +288,7 @@ describe("events", () => {
       const decoded: EngineEvent[] = [];
       for await (const event of chunkedClient.events()) decoded.push(event);
       expect(decoded).toEqual([{ id: 1, type: "engine.ready", at: "2026-01-01T00:00:00Z", data: { note: "你好🎮" } }]);
-      expect(signals[2]?.aborted).toBe(true);
+      expect(signals[3]?.aborted).toBe(true);
     } finally {
       for (const res of responses) res.destroy();
       srv.close();

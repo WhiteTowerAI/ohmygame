@@ -1,7 +1,7 @@
 import { useEffect, useSyncExternalStore } from "react";
 import { navigate } from "./app.tsx";
 import { inShell, macWindow, shellInvoke } from "./appearance.ts";
-import { engine, isLocal, onEvents, onResync } from "./engine.ts";
+import { engine, isLocal, onEvents, onResync, setEngineUpdateHold } from "./engine.ts";
 import { t } from "./i18n.ts";
 import { ArrowDownToLine, DangerCircle, RefreshCw, Spinner } from "./icons.ts";
 
@@ -37,6 +37,7 @@ function reloadUpdatedApp(): void {
 
 function set(next: Update): void {
   update = next;
+  setEngineUpdateHold(next.state === "installing");
   for (const listener of Array.from(listeners)) listener();
 }
 

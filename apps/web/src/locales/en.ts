@@ -87,6 +87,14 @@ export default {
     ready: "omg {{version}} is downloaded; restart to use it.",
     noRestart: "The engine didn't start again after the update. Run omg status in a terminal.",
   },
+  engine: {
+    reconnecting: "Reconnecting to OhMyGame…",
+    disconnected: "OhMyGame engine stopped",
+    disconnectedBrowserHint: "Run {{command}} to start it again.",
+    disconnectedPhone: "Can't reach the computer. Check that OhMyGame is still running there.",
+    restart: "Restart engine",
+    stopAndRestart: "Stop other & restart",
+  },
   account: {
     you: "You",
     signOut: "Sign out",
