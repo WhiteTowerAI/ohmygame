@@ -2,13 +2,19 @@
   "version": 1,
   "source": {
     "repository": "WhiteTowerAI/ohmygame-examples",
-    "commit": "b7bd822ccef2369e393ed8ad29b845057dc71813"
+    "commit": "2ce6cbf94e610b1bd6beb31d151b4888aabdc3bf"
   },
   "examples": [
     {
-      "id": "folio-2019",
-      "name": "Toy Stunt Park (Folio 2019)",
-      "description": "Drive a physics-powered toy jeep across a 180m × 180m seven-district 3D clay world: clear ten stunt gates, hit turbo pads, smash giant bowling lanes, windmills, cyber arenas and brick pyramids. Three.js, Cannon.js, Howler.js and Vite.",
+      "id": "storm-chasers",
+      "name": "Storm Chasers Island",
+      "description": "Pilot an all-weather 4x4 telemetry rover across a four-season 3D island: intercept roaming EF4 tornadoes, run blizzard & monsoon beacon relays, override climates, unlock 6 TSL shader coats, and compete on Dry & Storm Circuit @ohmygame/game-sdk leaderboards. Three.js WebGPU/TSL, Rapier 3D, Howler.js and Vite, in Chinese and English.",
+      "build": true
+    },
+    {
+      "id": "chess-3d",
+      "name": "Chess 3D",
+      "description": "Play 3D chess with sculpted glassmorphic, metallic, marble and wooden pieces reflected in panoramic forest HDR lighting: challenge a three-tier tactical AI, play local two-player matches, inspect post-game move accuracy graphs, solve rated tactical puzzles, step through interactive tutorials, and sync progress with @ohmygame/game-sdk cloud saves and leaderboards. React, Three.js, React Three Fiber, TypeScript and Vite.",
       "build": true
     },
     {
@@ -36,7 +42,7 @@
     {
       "id": "night-run",
       "name": "Night Run",
-      "description": "Race and drift modified trucks across a rain-soaked neon synthwave circuit with launch-boost timing, AI rivals and browser-hosted multiplayer rooms. PixiJS 3D, TypeScript and Vite.",
+      "description": "Drift modified trucks through a rain-soaked 3D neon night circuit against AI rivals, draw and share custom loops in a 14×9 track forge with Web Worker CMA-ES AI line optimization, and sync tracks and time-trial records with @ohmygame/game-sdk cloud saves and leaderboards. PixiJS 3D, TypeScript and Vite, in Chinese and English.",
       "build": true
     },
     {
