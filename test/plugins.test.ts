@@ -19,7 +19,7 @@ import { unpack } from "../packages/engine/src/plugins/archive.ts";
 import { folderProblems, indexedPlugin } from "../packages/engine/src/plugins/check.ts";
 import { pluginHost, readResponseBytes, retryFetch } from "../packages/engine/src/plugins/host.ts";
 import { ManagedProcesses } from "../packages/engine/src/plugins/processes.ts";
-import { readManifest } from "../packages/engine/src/plugins/manifest.ts";
+import { checkEntry, readManifest } from "../packages/engine/src/plugins/manifest.ts";
 import { environment, findPrograms } from "../packages/engine/src/plugins/programs.ts";
 import { packPlugin } from "../packages/engine/src/plugins/publish.ts";
 import { PLUGIN_PROJECT_NOTES, pluginSkillFiles } from "../packages/engine/src/plugins/plugin-skill.ts";
@@ -1147,6 +1147,10 @@ describe("working on a plugin", () => {
 
       const preview = await client(home).call("plugin_publish", { folder: "tinter" });
       expect(preview).toMatchObject({ confirm: { text: expect.stringContaining("Publish tinter 0.1.0 to the public repository github.com/Octo/tinter"), data: { id: "octo/tinter", files: 6 } } });
+      expect(await client(home).call("plugin_publish", { folder: "tinter", repository: "." })).toMatchObject({ ok: false, error: { code: "invalid_input" } });
+      expect(await client(home).call("plugin_publish", { folder: "tinter", repository: ".." })).toMatchObject({ ok: false, error: { code: "invalid_input" } });
+      expect(await client(home).call("plugin_publish", { folder: "tinter", repository: ".github" })).toMatchObject({ confirm: { text: expect.stringContaining("github.com/Octo/.github") } });
+      expect(checkEntry({ name: "bad", summary: "Bad regex", risk: "read", input: { type: "object", properties: { repo: { type: "string", pattern: "^(?!\\.\\.?$)[a-z]+$" } } } })).toMatch(/lookahead.*RE2/);
       const published = await client(home).run("plugin_publish", { folder: "tinter" }, { yes: true });
       expect(published.data).toEqual({ id: "octo/tinter", repository: "https://github.com/Octo/tinter", tag: "v0.1.0", release: "https://github.com/Octo/tinter/releases/tag/v0.1.0", asset: "tinter-0.1.0.tar.gz" });
       const repo = fake.repos.get("octo/tinter")!;

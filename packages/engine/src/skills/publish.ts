@@ -9,7 +9,7 @@ import { readdirSync, readFileSync, statSync } from "node:fs";
 import path from "node:path";
 import { EngineError } from "../core/errors.ts";
 import type { GitHubApi } from "../github/account.ts";
-import { alreadyExists, commitFiles, gitBlob, type RepositoryFile } from "../github/commit.ts";
+import { alreadyExists, commitFiles, gitBlob, isValidRepositoryName, type RepositoryFile } from "../github/commit.ts";
 import { readSkillText, SKILL_NAME, SKILL_NAME_MAX } from "./library.ts";
 
 export const TOPIC = "ohmygame-skill";
@@ -20,7 +20,6 @@ const DESCRIPTION_MAX = 1024;
 export const COVER_MAX_BYTES = 5 * 1024 * 1024;
 /** Folders an install leaves out, as hidden files are. */
 const LEFT_OUT = new Set(["__MACOSX", "node_modules"]);
-export const REPOSITORY_NAME = /^(?!\.\.?$)[A-Za-z0-9._-]{1,100}$/;
 
 export interface SkillToPublish {
   name: string;
@@ -59,7 +58,7 @@ type PublishedFile = RepositoryFile;
 export function prepare(skills: readonly SkillToPublish[], collection: Collection | undefined, others: readonly string[], options?: PublishOptions): { files: PublishedFile[]; tag: string; description: string } {
   if (skills.length > 1 !== Boolean(collection)) throw new EngineError("invalid_input", "Several Skills are published as a collection (--repository and --title), one alone");
   if (collection) {
-    if (!REPOSITORY_NAME.test(collection.repository)) throw new EngineError("invalid_input", "A repository's name has letters, digits, '.', '-' and '_'");
+    if (!isValidRepositoryName(collection.repository)) throw new EngineError("invalid_input", "A repository's name has letters, digits, '.', '-' and '_'");
     if (!collection.title.trim()) throw new EngineError("invalid_input", "Give the collection a title (--title)");
   }
   const categories = options?.categories?.length ? validateCategories(options.categories) : undefined;

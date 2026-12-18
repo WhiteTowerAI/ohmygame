@@ -318,10 +318,12 @@ describe("chats", () => {
   test("stopping ends the turn, by entry or by cancelling the job; questions left open are answered no", async () => {
     const slow = await sendLater("slow please");
     await slowReplying();
+    expect((await client.run("status")).data).toMatchObject({ activeChats: [{ chat: expect.any(String), project, status: "working" }] });
     expect((await client.run("chat_stop")).data).toMatchObject({ stopped: true });
     const stopped = await finished(slow);
     expect(stopped.status).toBe("succeeded");
     expect(stopped.text).toMatch(/^Fake agent: 1\n.*\n {2}— Stopped\.$/s);
+    expect(((await client.run("status")).data as { activeChats?: unknown[] }).activeChats).toBeUndefined();
 
     const cancelled = await sendLater("slow again");
     await new Promise((resolve) => setTimeout(resolve, 60));
@@ -331,6 +333,7 @@ describe("chats", () => {
 
     const asking = await sendLater("ask me", { mode: "accept-edits" });
     await eventsUntil(itemOf("confirm"));
+    expect((await client.run("status")).data).toMatchObject({ activeChats: [{ chat: expect.any(String), project, status: "waiting" }] });
     await client.run("chat_stop");
     expect((await finished(asking)).text).toMatch(/^ {2}\? \[\d+\] Write notes\.txt \(notes\.txt in the project\): no\n {2}— Stopped\.$/);
     expect((await client.run("chat_stop")).data).toMatchObject({ stopped: false });
@@ -900,6 +903,15 @@ describe("chats", () => {
     await start();
     const told = (await client.run("chat_edit", { item: "3", text: "recall told", chat: branched.chat.id })).data as Turn;
     expect(texts(told.items).at(-1)).toBe("agent:I remember: recall told (told what was said)");
+
+    // Retrying / editing a turn reports `activeChats` in `status` while working and clears once stopped.
+    const slowEdit = await client.call("chat_edit", { item: told.items[1]!.id, text: "slow please", chat: branched.chat.id }, { wait: 0 });
+    expect(slowEdit).toMatchObject({ ok: true, job: { status: "running" } });
+    await slowReplying();
+    expect((await client.run("status")).data).toMatchObject({ activeChats: [{ chat: branched.chat.id, project, status: "working" }] });
+    await client.run("chat_stop", { chat: branched.chat.id });
+    await finished((slowEdit as { job: JobState }).job);
+    expect(((await client.run("status")).data as { activeChats?: unknown[] }).activeChats).toBeUndefined();
   });
 
   test("a message set for later goes when due, waits as missed when the engine was stopped, and can be taken out", async () => {
@@ -2235,5 +2247,86 @@ describe("chats", () => {
       { name: "quick-tip", description: "Quick OpenCode tip" },
       { name: "shader-pass", description: "Build post-processing shaders" },
     ]);
+  });
+
+  test("chat_send and chat_edit check effort and speed from cached models without spawning driver.models()", async () => {
+    let modelsCalls = 0;
+    let releaseRefresh: (() => void) | undefined;
+    const sent: { effort?: string; speed?: string }[] = [];
+    const driver: AgentDriver = {
+      title: "CachedModelsAgent",
+      async models() {
+        modelsCalls++;
+        if (modelsCalls === 2) await new Promise<void>((resolve) => { releaseRefresh = resolve; });
+        return [
+          {
+            id: "fast-1",
+            title: "Fast 1",
+            default: true,
+            efforts: ["low", "high"],
+            speeds: [{ id: "priority", label: "Fast" }],
+          },
+        ];
+      },
+      start(_options, sink) {
+        return {
+          send(message) {
+            sent.push({ effort: message.effort, speed: message.speed });
+            sink.text("reply", "ok");
+            sink.ended({});
+          },
+          stop() {},
+          async close() {},
+        };
+      },
+    };
+
+    await engine.close();
+    engine = await startEngine({
+      home: path.join(temp, "home"),
+      modules: [projectModule(), chatModule({ drivers: { cached: driver }, idleMs: 60_000 })],
+    });
+    client = new EngineClient({ url: engine.url, token: engine.token, cwd: project });
+
+    // Cold cache: chat_send with effort/speed never blocks on driver.models().
+    const first = (await client.run("chat_send", { agent: "cached", text: "hi", effort: "high", speed: "priority" })).data as Turn;
+    expect(modelsCalls).toBe(0);
+    expect(sent).toEqual([{ effort: "high", speed: "priority" }]);
+
+    // Warm cache: chat_models populates the cache; invalid effort/speed is refused on both chat_send and chat_edit without re-listing.
+    await client.run("chat_models", { agent: "cached" });
+    expect(modelsCalls).toBe(1);
+    await expect(client.run("chat_send", { chat: first.chat.id, text: "bad effort", effort: "turbo" })).rejects.toMatchObject({
+      body: { code: "invalid_input", message: expect.stringContaining("not turbo") },
+    });
+    await expect(client.run("chat_send", { chat: first.chat.id, text: "bad speed", speed: "warp" })).rejects.toMatchObject({
+      body: { code: "invalid_input", message: expect.stringContaining("not warp") },
+    });
+    await expect(client.run("chat_edit", { chat: first.chat.id, item: first.items[0]!.id, text: "edited", effort: "turbo" })).rejects.toMatchObject({
+      body: { code: "invalid_input", message: expect.stringContaining("not turbo") },
+    });
+    expect(modelsCalls).toBe(1);
+
+    // Refresh in-flight preserves previous resolved models for concurrent chat_send validation.
+    const refreshing = client.run("chat_models", { agent: "cached", refresh: true });
+    while (!releaseRefresh) await new Promise((resolve) => setTimeout(resolve, 10));
+    await expect(client.run("chat_send", { chat: first.chat.id, text: "mid refresh", effort: "turbo" })).rejects.toMatchObject({
+      body: { code: "invalid_input", message: expect.stringContaining("not turbo") },
+    });
+    releaseRefresh();
+    await refreshing;
+    expect(modelsCalls).toBe(2);
+
+    // Stale cache (>10 min TTL): chat_send still validates against stale cached models without spawning driver.models().
+    const nowSpy = vi.spyOn(Date, "now").mockReturnValue(Date.now() + 11 * 60_000);
+    try {
+      await client.run("chat_send", { chat: first.chat.id, text: "still fast", effort: "low", speed: "priority" });
+      await expect(client.run("chat_send", { chat: first.chat.id, text: "still checked", effort: "turbo" })).rejects.toMatchObject({
+        body: { code: "invalid_input", message: expect.stringContaining("not turbo") },
+      });
+      expect(modelsCalls).toBe(2);
+    } finally {
+      nowSpy.mockRestore();
+    }
   });
 });

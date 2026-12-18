@@ -8,6 +8,8 @@ import path from "node:path";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 
 import { claudePath, codexPath, defineEntry, EngineRunningError, EntryCatalog, flagName, previewModule, projectModule, startEngine, Type, type RunningEngine } from "../packages/engine/src/index.ts";
+import { re2PatternProblem, schemaPatternProblem } from "../packages/engine/src/core/catalog.ts";
+import { isValidRepositoryName, REPOSITORY_NAME_PATTERN } from "../packages/engine/src/github/commit.ts";
 import { ConfirmRequired, EngineClient } from "../packages/client/src/index.ts";
 import { connectLocal } from "../packages/client/src/node.ts";
 import { compareVersion, type CallResponse, type Catalog, type Endpoint, type EngineEvent } from "../packages/protocol/src/index.ts";
@@ -352,6 +354,25 @@ describe("catalog registration", () => {
 
   test("derives flags the way the CLI does", () => {
     expect([flagName("aspectRatio"), flagName("aspect_ratio"), flagName("times")]).toEqual(["aspect-ratio", "aspect-ratio", "times"]);
+  });
+
+  test("rejects RE2-incompatible JSON Schema regex patterns and validates repository names", () => {
+    const catalog = () => new EntryCatalog("x");
+    for (const bad of ["^(?!\\.\\.?$)[a-z]+$", "^(?=a)a$", "(?<=a)b", "(?<!a)b", "(?<name>a)", "(?>a)", "(a)\\1", "\\k<name>", "[unclosed"]) {
+      expect(re2PatternProblem(bad)).toBeTruthy();
+      expect(() => catalog().register(entry("bad", ["bad"], Type.Object({ value: Type.String({ pattern: bad }) })))).toThrow(/schema \/properties\/value pattern/);
+    }
+    // Nested schema constructs (allOf / items / patternProperties) are checked too; data defaults are ignored.
+    expect(schemaPatternProblem({ type: "object", properties: { list: { type: "array", items: { type: "string", pattern: "(?!x)y" } } } })).toMatch(/\/properties\/list\/items/);
+    expect(schemaPatternProblem({ type: "object", patternProperties: { "^(?!foo)": { type: "string" } } })).toMatch(/\/patternProperties/);
+    expect(schemaPatternProblem({ type: "object", properties: { text: { type: "string", default: "(?!not-a-regex)" } } })).toBeUndefined();
+    for (const good of [REPOSITORY_NAME_PATTERN, "^(?:a|b)+$", "^[(?!]+$", "^\\(?!literal\\)$", "^[A-Za-z0-9_-]{1,64}$"]) {
+      expect(re2PatternProblem(good)).toBeUndefined();
+    }
+    expect(() => catalog().register(entry("ok", ["ok"], Type.Object({ repo: Type.String({ pattern: REPOSITORY_NAME_PATTERN }) })))).not.toThrow();
+
+    for (const valid of ["a", "my-repo_1.2", ".github", "..dots", "...", "a".repeat(100)]) expect(isValidRepositoryName(valid)).toBe(true);
+    for (const invalid of ["", ".", "..", "a/b", "bad space", "a".repeat(101)]) expect(isValidRepositoryName(invalid)).toBe(false);
   });
 });
 

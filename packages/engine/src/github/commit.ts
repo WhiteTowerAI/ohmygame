@@ -77,3 +77,12 @@ export function alreadyExists(data: any): boolean {
 export function gitBlob(bytes: Buffer): string {
   return createHash("sha1").update(`blob ${bytes.length}\0`).update(bytes).digest("hex");
 }
+
+/**
+ * RE2-compatible GitHub repository name pattern: `[A-Za-z0-9._-]+`, excluding `.` and `..`.
+ * Pair with `minLength: 1, maxLength: 100` in JSON Schema (or use `isValidRepositoryName`).
+ */
+export const REPOSITORY_NAME_PATTERN = "^(?:[A-Za-z0-9_-]|\\.[A-Za-z0-9_-]|\\.\\.[A-Za-z0-9._-])[A-Za-z0-9._-]*$";
+const REPOSITORY_NAME_RE = new RegExp(REPOSITORY_NAME_PATTERN);
+
+export const isValidRepositoryName = (name: string): boolean => name.length >= 1 && name.length <= 100 && REPOSITORY_NAME_RE.test(name);

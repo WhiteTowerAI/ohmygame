@@ -19,6 +19,7 @@ const NAMES = new Set([
   "omg.runSound",
   "omg.projects-sort",
   "omg.projects-layout",
+  "omg.assets-sort",
   "ohmygame:usage-color",
   "ohmygame:sidebar-collapsed",
   "ohmygame:sidebar-width",

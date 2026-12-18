@@ -5,7 +5,7 @@ import { type DragEvent, type FormEvent, type MouseEvent, type ReactNode, useEff
 import { navigate } from "../app.tsx";
 import { inShell, shellInvoke } from "../appearance.ts";
 import { type DroppedEntry, useFileDrop } from "../file-drop.ts";
-import { ago, engine, isGameProject, isProjectWorking, onNewEvents, prepareProjectExport, type Project, projectClient, projectDisplayName, upload, useWorkingProjects } from "../engine.ts";
+import { ago, engine, isGameProject, onNewEvents, prepareProjectExport, type Project, projectClient, projectDisplayName, upload } from "../engine.ts";
 import { formatBytes } from "../format.ts";
 import { language, t } from "../i18n.ts";
 import { Archive, Check, Download, FilePlus, FolderOpen, Import, LayoutGrid, List, MoreHorizontal, Plus, Search, Spinner, Trash2, X } from "../icons.ts";
@@ -63,7 +63,6 @@ export function Projects({ paid }: { paid: Set<string> }) {
     };
   }, []);
   const projectsFolder = useProjectsFolder();
-  const working = useWorkingProjects();
   const alerts = useProjectAlerts();
   const [query, setQuery] = useState("");
   // The from-file dialog, open with what was dropped on the page when that is how it opened.
@@ -203,7 +202,7 @@ export function Projects({ paid }: { paid: Set<string> }) {
           <>
             <div className={`projects-grid${selection.selecting ? " is-selecting" : ""}`}>
               {shown!.slice(0, page.limit).map((project, index) => (
-                <ProjectCard key={project.root} project={project} working={isProjectWorking(working, project.root)} waiting={alerts.waiting.has(project.root)} selection={selection.selectionFor(project)} lazy={index >= 8} />
+                <ProjectCard key={project.root} project={project} working={alerts.working.has(project.root)} waiting={alerts.waiting.has(project.root)} selection={selection.selectionFor(project)} lazy={index >= 8} />
               ))}
             </div>
             {page.more}
@@ -218,7 +217,7 @@ export function Projects({ paid }: { paid: Set<string> }) {
               </div>
               {shown!.slice(0, page.limit).map((project, index) => (
                 <div key={project.root} role="listitem">
-                  <ProjectRow project={project} working={isProjectWorking(working, project.root)} waiting={alerts.waiting.has(project.root)} selection={selection.selectionFor(project)} lazy={index >= 8} />
+                  <ProjectRow project={project} working={alerts.working.has(project.root)} waiting={alerts.waiting.has(project.root)} selection={selection.selectionFor(project)} lazy={index >= 8} />
                 </div>
               ))}
             </div>

@@ -282,7 +282,7 @@ export async function play(options: PlayOptions): Promise<PlayReport> {
       const isNavCancelled = trackPageNavigations(page);
       page.on("requestfailed", (request) => {
         const reason = request.failure()?.errorText ?? "failed";
-        // Leaving the page (navigation, redirect, reload) drops in-flight loads; Chromium reports those as net::ERR_FAILED.
+        // Leaving the page (navigation, redirect, reload) drops in-flight loads; Chromium reports those as net::ERR_FAILED or net::ERR_ABORTED.
         if (isNavCancelled(request, reason)) return;
         // The page itself cancelled it (Godot's loader drops its first read of the .wasm, for one): not a failed load.
         if (reason === "net::ERR_ABORTED" || reason === "cancelled" || reason === "Load request cancelled") return;
@@ -526,37 +526,63 @@ export async function listPlaytests(root: string, limit = KEEP_RUNS): Promise<Pl
   );
 }
 
+/** How Chromium reports an in-flight request dropped when its page navigates away. */
+const LEFT_PAGE_ERRORS = new Set(["net::ERR_FAILED", "net::ERR_ABORTED"]);
+
+function normalizeNavUrl(raw: string): string {
+  try {
+    const parsed = new URL(raw);
+    parsed.hash = "";
+    return parsed.href;
+  } catch {
+    return raw.split("#", 1)[0]!;
+  }
+}
+
 /**
  * Tracks main-frame cross-document navigations on a page so requests started on an earlier document that get
- * aborted with `net::ERR_FAILED` during a redirect, reload, or navigation aren't falsely reported as failed loads,
- * while same-document history updates (`pushState`/hash) and failures on the current page still report.
+ * aborted with `net::ERR_FAILED` or `net::ERR_ABORTED` during a redirect, reload, or navigation aren't falsely
+ * reported as failed loads, while same-document history updates (`pushState`/hash), failed or non-committing
+ * navigations, and failures on the current page still report.
  */
 export function trackPageNavigations(page: Pick<Page, "mainFrame" | "on">): (request: Request, reason: string) => boolean {
-  let generation = 0;
-  let navigating = false;
+  let committedLoad = 0;
+  let nextLoad = 0;
+  let pendingNav: { request: Request; load: number; url?: string } | undefined;
   const startedAt = new WeakMap<Request, number>();
+  const effectiveLoad = () => pendingNav?.load ?? committedLoad;
   const isMainNavigation = (request: Request) => request.isNavigationRequest() && request.frame() === page.mainFrame();
   page.on("request", (request) => {
     if (isMainNavigation(request)) {
-      generation += 1;
-      navigating = true;
+      nextLoad += 1;
+      pendingNav = {
+        request,
+        load: nextLoad,
+        url: typeof request.url === "function" ? normalizeNavUrl(request.url()) : undefined,
+      };
     }
-    startedAt.set(request, generation);
+    startedAt.set(request, effectiveLoad());
+  });
+  page.on("response", (response) => {
+    if (!pendingNav || response.request() !== pendingNav.request) return;
+    const status = response.status();
+    const disposition = response.headers()["content-disposition"] ?? "";
+    if (status === 204 || status === 205 || /^\s*attachment\b/i.test(disposition)) pendingNav = undefined;
   });
   page.on("framenavigated", (frame) => {
-    if (frame !== page.mainFrame()) return;
-    if (navigating) {
-      generation += 1;
-      navigating = false;
-    }
-  });
-  page.on("requestfinished", (request) => {
-    if (isMainNavigation(request) && startedAt.get(request) === generation) navigating = false;
+    if (frame !== page.mainFrame() || !pendingNav) return;
+    if (pendingNav.url !== undefined && typeof frame.url === "function" && normalizeNavUrl(frame.url()) !== pendingNav.url) return;
+    nextLoad += 1;
+    committedLoad = nextLoad;
+    pendingNav = undefined;
   });
   return (request, reason) => {
     const started = startedAt.get(request);
-    if (isMainNavigation(request) && started === generation) navigating = false;
-    return reason === "net::ERR_FAILED" && started !== undefined && started < generation;
+    if (pendingNav && request === pendingNav.request) {
+      pendingNav = undefined;
+      return false;
+    }
+    return LEFT_PAGE_ERRORS.has(reason) && started !== undefined && started < effectiveLoad();
   };
 }
 

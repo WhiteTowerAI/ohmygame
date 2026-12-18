@@ -1,6 +1,6 @@
 // Zero-dependency helpers for large lists and tables: fixed-row virtualization (`useVirtualRows`) and incremental
 // reveal (`useListPage`), shared across the file tree, canvas tables, projects, assets, and community grids.
-import { type RefObject, type UIEvent, useCallback, useEffect, useRef, useState } from "react";
+import { type RefObject, type UIEvent, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { virtualRange } from "./virtual-range.ts";
 
 /** Tracks a scroll container's size and row-quantized scroll offset to render only visible fixed-height rows. */
@@ -86,14 +86,24 @@ export function useListPage(
     keepAs?: string;
     batch?: number;
     root?: RefObject<Element | null>;
+    resetKey?: string;
   },
 ) {
   const keepAs = options?.keepAs;
   const batch = options?.batch ?? DEFAULT_PAGE_BATCH;
   const root = options?.root;
+  const resetKey = options?.resetKey;
   const [limit, setLimit] = useState(() => (keepAs ? Math.max(batch, keptPageLimit.get(keepAs) ?? batch) : batch));
   const sentinel = useRef<HTMLDivElement>(null);
-  const shown = Math.min(limit, total);
+  const prevResetKey = useRef(resetKey);
+  const shown = Math.min(prevResetKey.current !== resetKey ? batch : limit, total);
+  useLayoutEffect(() => {
+    if (prevResetKey.current === resetKey) return;
+    prevResetKey.current = resetKey;
+    setLimit(batch);
+    if (keepAs) keptPageLimit.set(keepAs, batch);
+    if (root?.current) root.current.scrollTop = 0;
+  }, [resetKey, batch, keepAs, root]);
   useEffect(() => {
     if (keepAs) keptPageLimit.set(keepAs, limit);
   }, [keepAs, limit]);

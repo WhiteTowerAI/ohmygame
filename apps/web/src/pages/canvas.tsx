@@ -10,6 +10,7 @@ import { keepChoice, readChoice } from "../choices.ts";
 import { copyText, handlePasteFiles } from "../clipboard.ts";
 import { useFileDrop } from "../file-drop.ts";
 import { fileOfUrl, fileUrl, fileVersion, onNewEvents, upload } from "../engine.ts";
+import { formatBytes } from "../format.ts";
 import { t } from "../i18n.ts";
 import { Box, ChevronDown, Clipboard, Columns2, Copy, Download, FileText, Film, Hand, type IconComponent, Image, Layers3, Maximize, Minus, MousePointer2, Music2, Pencil, Play, Plus, Redo2, Scissors, Skill, Trash2, Type, Undo2, Upload, WandSparkles, WindowFrame } from "../icons.ts";
 import { download } from "../download.ts";
@@ -17,12 +18,12 @@ import { shortcut } from "../command-menu.tsx";
 import { Button, Dialog, DropdownMenu, Input, MenuAtPoint, type MenuEntry, Spinner, useConfirm, useToast } from "../ui/index.ts";
 import { BoardMenu, boardName } from "./canvas-boards.tsx";
 import { Actions, DocumentNode, FileNode, GEN_MEDIA, GroupNode, mediaKind, mediaKindOfPath, type MediaModel, type MediaModelList, MediaNode, type NodeInputs, type NodeMediaInput, OtherNode, type PortMenu, type SaveDocumentResult, type Shown, TextNode } from "./canvas-nodes.tsx";
-import { type AlignmentGuide, type DragNode, planDragEdits, SNAP_THRESHOLD, snapNodeAlignment } from "./canvas-drag.ts";
+import { type AlignmentGuide, ALT_COPY_MIN_DISTANCE, cloneNodeForDuplicate, type DragNode, planDragEdits, remapNodeRefs, SNAP_THRESHOLD, snapNodeAlignment } from "./canvas-drag.ts";
 import { applyOptimisticEdits, orderParentsFirst, readField } from "./canvas-optimistic.ts";
-import { canvasDownloadName, MAX_ZOOM, MIN_ZOOM, parseCanvasViews, pinchedViewport, putCanvasView, WIDTH } from "./canvas-view.ts";
+import { canvasDownloadName, type DropSizeEntry, GenerationMemory, type GenerationMediaKind, MAX_ZOOM, MIN_ZOOM, parseCanvasViews, pinchedViewport, putCanvasView, type RememberedGenerationSettings, shouldConfirmFolderDrop, summarizeFolderDrop, WIDTH } from "./canvas-view.ts";
 import { TableNode } from "./canvas-table.tsx";
 import { filesInEntry } from "../pick.ts";
-import { zipFiles } from "../zip.ts";
+import { type PickedFile, zipFiles } from "../zip.ts";
 import { intoProject, MediaPicker, type Picked } from "./media-picker.tsx";
 import { runTool, useMediaTools } from "../media-tools.ts";
 import { mediaModelName } from "../providers/icons.ts";
@@ -170,24 +171,6 @@ function useSpacePan(target: React.RefObject<HTMLElement | null>): boolean {
   return held;
 }
 
-/** `data` with each node it reads (`{ type: "node", nodeId }`) as `to` says: another id, or left out. */
-function readsOn(data: CanvasNode["data"], to: (id: string) => string | undefined): CanvasNode["data"] {
-  const walk = (value: unknown): unknown => {
-    if (Array.isArray(value)) return value.map(walk).filter((item) => item !== undefined);
-    if (!value || typeof value !== "object") return value;
-    const fields = value as Record<string, unknown>;
-    if (fields.type === "node" && typeof fields.nodeId === "string") {
-      const id = to(fields.nodeId);
-      return id ? { ...fields, nodeId: id } : undefined;
-    }
-    return Object.fromEntries(Object.entries(fields).flatMap(([key, item]) => {
-      const next = walk(item);
-      return next === undefined ? [] : [[key, next]];
-    }));
-  };
-  return walk(data) as CanvasNode["data"];
-}
-
 /** The lines a board shows, as OhMyGame draws them: what each node reads, and the board's own lines. */
 function lines(board: CanvasBoardData["board"], before: Edge[] = []): Edge[] {
   if (!board) return [];
@@ -203,7 +186,8 @@ function lines(board: CanvasBoardData["board"], before: Edge[] = []): Edge[] {
 
 
 /** A file dropped or uploaded, a folder dropped, or a file on this computer by its path (one picked from a project). */
-type Dropped = File | { folder: string; entry: FileSystemDirectoryEntry } | { path: string };
+type Dropped = File | { folder: string; entry: FileSystemDirectoryEntry } | { path: string; size?: number; dir?: boolean; count?: number };
+type ResolvedDrop = File | { folder: string; picked: PickedFile[] } | { path: string; size?: number; dir?: boolean; count?: number };
 
 const kind = (node: CanvasNode, filePath?: string) => (mediaKind(node, filePath) ? "media" : node.type === "text" || node.type === "group" || node.type === "document" || node.type === "table" || node.type === "file" ? node.type : "other");
 /** What Add, a double-click on the board and a node's ports make, as the old app's, without its 3D animation or plugin nodes. */
@@ -246,8 +230,27 @@ function sameGuides(a: readonly AlignmentGuide[], b: readonly AlignmentGuide[]):
 
 /** Nodes copied on a canvas, pasted on any board of the same project (their files are that project's). */
 let copied: { root: string; nodes: CanvasNode[]; fresh?: boolean } | undefined;
-/** A document's or a table's copy would share what it holds; those aren't copied. Groups copy with their children. */
+/** Last user-chosen generation model & params per media kind, remembered within this session. */
+const rememberedGeneration = new GenerationMemory();
+/** A document's or a table's copy would share what it holds; those aren't copied via clipboard. Groups copy with their children. */
 const copyable = (node: CanvasNode) => !["document", "table"].includes(node.type);
+/** Option/Alt-drag clones tables into independent table copies too; only file-backed documents stay non-duplicated. */
+const altCopyable = (node: CanvasNode) => node.type !== "document";
+
+function absoluteFlowPosition(byId: ReadonlyMap<string, Shown>, node: Shown): { x: number; y: number } {
+  let x = node.position.x;
+  let y = node.position.y;
+  const seen = new Set<string>([node.id]);
+  for (let parentId = node.parentId; parentId && !seen.has(parentId); ) {
+    seen.add(parentId);
+    const parent = byId.get(parentId);
+    if (!parent) break;
+    x += parent.position.x;
+    y += parent.position.y;
+    parentId = parent.parentId;
+  }
+  return { x, y };
+}
 
 /** Grouped nodes share a group, or none, before they are grouped. */
 const groupable = (chosen: Shown[]) => chosen.length > 1 && chosen.every((node) => node.parentId === chosen[0]!.parentId && !chosen.some((other) => other.id === node.parentId));
@@ -402,6 +405,14 @@ function Board({ client, root, phone, files, knownFiles, onFocus, onSaveStyle, o
     assetCacheRef.current.clear();
   }, [root]);
   const [guides, setGuides] = useState<AlignmentGuide[]>([]);
+  const [altCopyIds, setAltCopyIds] = useState<ReadonlySet<string>>();
+  const altCopyRef = useRef<{
+    origins: Map<string, { x: number; y: number }>;
+    absOrigins: Map<string, { x: number; y: number }>;
+    rootIds: string[];
+    cancelled: boolean;
+  }>(undefined);
+  const pendingSelectionRef = useRef<ReadonlySet<string>>(undefined);
   const altHeld = useRef(false);
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
@@ -439,7 +450,13 @@ function Board({ client, root, phone, files, knownFiles, onFocus, onSaveStyle, o
       }
       dataRef.current = result;
       setData(result);
-      setNodes((before) => toFlow(result, root, before));
+      const selectIds = pendingSelectionRef.current;
+      const applyPending = Boolean(selectIds && result.board?.nodes.some((node) => selectIds.has(node.id)));
+      if (applyPending) pendingSelectionRef.current = undefined;
+      setNodes((before) => {
+        const next = toFlow(result, root, before);
+        return applyPending && selectIds ? next.map((node) => ({ ...node, selected: selectIds.has(node.id) })) : next;
+      });
       setEdges((before) => lines(result.board, before));
     } catch (cause) {
       if (req !== loadSeq.current || boardId !== boardIdRef.current || !mountedRef.current) return;
@@ -567,7 +584,14 @@ function Board({ client, root, phone, files, knownFiles, onFocus, onSaveStyle, o
       if (queued) saveBoardViewport(queued.root, queued.boardId, queued.viewport);
     }, 250);
   }, []);
-  useEffect(() => flushSavedViewport, [boardKey, flushSavedViewport]);
+  useEffect(() => {
+    const onHide = () => flushSavedViewport();
+    addEventListener("pagehide", onHide);
+    return () => {
+      removeEventListener("pagehide", onHide);
+      flushSavedViewport();
+    };
+  }, [boardKey, flushSavedViewport]);
   const edit = useCallback(
     async (edits: unknown[], targetBoard = current ?? "") => {
       setFailed(undefined);
@@ -675,6 +699,9 @@ function Board({ client, root, phone, files, knownFiles, onFocus, onSaveStyle, o
     history.current = { undo: [], redo: [] };
     counted();
     setGuides((prev) => (prev.length ? [] : prev));
+    altCopyRef.current = undefined;
+    setAltCopyIds(undefined);
+    pendingSelectionRef.current = undefined;
     setRenamingId(undefined);
     setPickingOnCanvas(undefined);
   }, [current, counted]);
@@ -740,6 +767,8 @@ function Board({ client, root, phone, files, knownFiles, onFocus, onSaveStyle, o
   }, [step, phone]);
 
   const [mediaModels, setMediaModels] = useState<Record<string, MediaModelList>>({});
+  const mediaModelsRef = useRef(mediaModels);
+  mediaModelsRef.current = mediaModels;
   const models = useCallback((media: string): MediaModelList => mediaModels[media] ?? "loading", [mediaModels]);
   const asked = useRef(new Set<string>());
   // The latest request for each kind: an older answer arriving after it is dropped.
@@ -775,6 +804,10 @@ function Board({ client, root, phone, files, knownFiles, onFocus, onSaveStyle, o
     },
     [client],
   );
+  // Pre-load model catalogs for kinds with remembered session settings so newly added nodes can validate them.
+  useEffect(() => {
+    for (const media of rememberedGeneration.kinds()) loadModels(media);
+  }, [loadModels]);
   // A provider connected, a default changed, or a dev-linked `provides` plugin reloaded: refresh shown model lists.
   useEffect(
     () =>
@@ -786,6 +819,9 @@ function Board({ client, root, phone, files, knownFiles, onFocus, onSaveStyle, o
       }),
     [loadModels],
   );
+  const rememberGeneration = useCallback((media: GenerationMediaKind, settings: RememberedGenerationSettings) => {
+    rememberedGeneration.remember(media, settings);
+  }, []);
 
   const startGen = useCallback(
     async (nodeIds: string[]) => {
@@ -917,7 +953,18 @@ function Board({ client, root, phone, files, knownFiles, onFocus, onSaveStyle, o
       return;
     }
     const title = type === "image" ? t("canvas.newImage") : type === "group" ? t("canvas.group") : type === "table" ? t(`canvas.kind.${type}`) : undefined;
-    await placeNode(type, title ? { title } : {}, at, from);
+    const media = GEN_MEDIA[type];
+    const list = media ? mediaModelsRef.current[media] : undefined;
+    const remembered = media && typeof list === "object" ? rememberedGeneration.resolve(media, list.models, list.off) : {};
+    const seededData: Record<string, unknown> = {
+      ...(remembered.model ? { model: remembered.model } : {}),
+      ...(remembered.params && Object.keys(remembered.params).length ? { params: remembered.params } : {}),
+    };
+    const extra: Record<string, unknown> = {
+      ...(title ? { title } : {}),
+      ...(Object.keys(seededData).length ? { data: seededData } : {}),
+    };
+    await placeNode(type, extra, at, from);
   };
   const addItems = (at?: { x: number; y: number }, from?: PortMenu): MenuEntry[] => {
     const anchor = from && saved(from.node);
@@ -935,6 +982,7 @@ function Board({ client, root, phone, files, knownFiles, onFocus, onSaveStyle, o
   // Files dropped on the board or picked from Add: uploaded, then `canvas import` copies them into the project and adds
   // their nodes from where they were dropped. Undo takes the nodes off; the files stay in the project.
   const [importing, setImporting] = useState(false);
+  const importingRef = useRef(false);
   const [dropping, setDropping] = useState(false);
   // As OhMyGame's canvas: Select drags nodes and draws a selection box, Pan drags the board; holding Space pans too.
   const [mode, setMode] = useState<"pointer" | "pan">("pointer");
@@ -942,18 +990,53 @@ function Board({ client, root, phone, files, knownFiles, onFocus, onSaveStyle, o
   const panning = mode === "pan" || spacePanning;
   const picker = useRef<HTMLInputElement>(null);
   const [picking, setPicking] = useState(false);
-  const importFiles = async (files: Dropped[], at?: { x: number; y: number }) => {
-    if (!files.length || importing) return;
+  const importFiles = async (files: Dropped[], at?: { x: number; y: number }, confirmLarge = false) => {
+    if (!files.length || importingRef.current) return;
     const box = surface.current?.getBoundingClientRect();
     const where = at ?? flow.screenToFlowPosition({ x: (box?.left ?? 0) + (box?.width ?? 0) / 2, y: (box?.top ?? 0) + (box?.height ?? 0) / 3 });
-    setImporting(true);
+    importingRef.current = true;
     setFailed(undefined);
     const log = history.current;
     try {
+      // Resolve dropped folder entries immediately while FileSystemDirectoryEntry handles are live.
+      const resolved: ResolvedDrop[] = await Promise.all(
+        files.map(async (file): Promise<ResolvedDrop> => (file instanceof File || "path" in file ? file : { folder: file.folder, picked: await filesInEntry(file.entry) })),
+      );
+      if (confirmLarge) {
+        const sizeEntries = resolved.flatMap((item): DropSizeEntry[] =>
+          item instanceof File
+            ? [{ size: item.size }]
+            : "picked" in item
+              ? item.picked.length
+                ? item.picked.map((entry) => ({ size: entry.file.size, folder: true }))
+                : [{ size: 0, count: 0, folder: true }]
+              : [{ size: item.size, ...(item.dir ? { folder: true, count: item.count ?? 0 } : {}) }],
+        );
+        if (shouldConfirmFolderDrop(sizeEntries)) {
+          const { count, bytes, hasFolder } = summarizeFolderDrop(sizeEntries);
+          const accepted = await confirm({
+            title: hasFolder
+              ? count === 1
+                ? t("canvas.importFolderTitleOne")
+                : t("canvas.importFolderTitle", { count })
+              : t("canvas.importFilesTitle", { count }),
+            description: hasFolder
+              ? count === 1
+                ? t("canvas.importFolderDetailOne", { size: formatBytes(bytes) })
+                : t("canvas.importFolderDetail", { count, size: formatBytes(bytes) })
+              : t("canvas.importFilesDetail", { count, size: formatBytes(bytes) }),
+            confirmLabel: t("canvas.importFolderConfirm"),
+          });
+          if (!accepted) return;
+        }
+      }
+      setImporting(true);
       // A folder goes packed as a ZIP, its name ending in / (canvas import unpacks it).
-      const paths = await Promise.all(files.map(async (file) => (file instanceof File ? upload(file, file.name) : "path" in file ? file.path : upload(await zipFiles(await filesInEntry(file.entry)), `${file.folder}.zip`))));
+      const paths = await Promise.all(
+        resolved.map(async (file) => (file instanceof File ? upload(file, file.name) : "path" in file ? file.path : upload(await zipFiles(file.picked), `${file.folder}.zip`))),
+      );
       const result = await serial(async () => {
-        const result = await client.run("canvas_import", { files: paths, names: files.map((file) => (file instanceof File ? file.name : "path" in file ? "" : `${file.folder}/`)), x: Math.round(where.x - WIDTH / 2), y: Math.round(where.y), ...(current ? { board: current } : {}) });
+        const result = await client.run("canvas_import", { files: paths, names: resolved.map((file) => (file instanceof File ? file.name : "path" in file ? "" : `${file.folder}/`)), x: Math.round(where.x - WIDTH / 2), y: Math.round(where.y), ...(current ? { board: current } : {}) });
         record(log, (result.data as { added: string[] }).added.map((id) => ({ op: "remove", id })));
         return result;
       });
@@ -973,14 +1056,21 @@ function Board({ client, root, phone, files, knownFiles, onFocus, onSaveStyle, o
       });
     } catch (cause) {
       say(cause);
+    } finally {
+      importingRef.current = false;
+      setImporting(false);
     }
-    setImporting(false);
   };
   const carriesFiles = (event: React.DragEvent) => !phone && event.dataTransfer.types.includes("Files");
   useFileDrop(surface, {
     disabled: phone || importing,
     onHover: setDropping,
-    onDrop: (entries, point) => void importFiles(entries.map((entry) => ({ path: entry.path })), flow.screenToFlowPosition(point)),
+    onDrop: (entries, point) =>
+      void importFiles(
+        entries.map((entry) => ({ path: entry.path, size: entry.size, dir: entry.dir, count: entry.count })),
+        flow.screenToFlowPosition(point),
+        true,
+      ),
   });
 
   // As OhMyGame's: the kept part of a video becomes a node of its own to the right of the one it came from.
@@ -1200,8 +1290,9 @@ function Board({ client, root, phone, files, knownFiles, onFocus, onSaveStyle, o
       pickingOnCanvas,
       canPickOnCanvas,
       togglePickOnCanvas,
+      rememberGeneration,
     }),
-    [current, root, knownFiles, phone, multiSelected, change, run, cancelRun, models, loadModels, placeBeside, openPort, tools, applyTool, mainDocument, setMain, saveDocument, renamingId, startRename, finishRename, openDesign, openProjectModels, pickReferences, removeLibraryReference, pickingOnCanvas, canPickOnCanvas, togglePickOnCanvas],
+    [current, root, knownFiles, phone, multiSelected, change, run, cancelRun, models, loadModels, placeBeside, openPort, tools, applyTool, mainDocument, setMain, saveDocument, renamingId, startRename, finishRename, openDesign, openProjectModels, pickReferences, removeLibraryReference, pickingOnCanvas, canPickOnCanvas, togglePickOnCanvas, rememberGeneration],
   );
   // Dedicated edge hover/marker context so hovering a wire never re-renders canvas nodes.
   const markerPrefix = useId().replace(/:/g, "");
@@ -1294,7 +1385,7 @@ function Board({ client, root, phone, files, knownFiles, onFocus, onSaveStyle, o
       const nextPos = copiedParent
         ? { x: Math.round(position.x), y: Math.round(position.y) }
         : { x: Math.round(position.x + shift.x), y: Math.round(position.y + shift.y) };
-      const data = readsOn(fields, (read) => ids.get(read) ?? (saved(read) ? read : undefined));
+      const data = remapNodeRefs(fields, (read) => ids.get(read) ?? (saved(read) ? read : undefined));
       return { op: "add", id: ids.get(id), type, position: nextPos, data, ...(title ? { title } : {}), ...(description ? { description } : {}), ...(width ? { width } : {}), ...(height ? { height } : {}), ...(kept ? { parentId: kept } : {}) };
     });
     const added = await change(copies);
@@ -1351,7 +1442,11 @@ function Board({ client, root, phone, files, knownFiles, onFocus, onSaveStyle, o
         },
         onNative: (entries) => {
           if (copied) copied.fresh = false;
-          void importFiles(entries.map((entry) => ({ path: entry.path })));
+          void importFiles(
+            entries.map((entry) => ({ path: entry.path, size: entry.size, dir: entry.dir, count: entry.count })),
+            undefined,
+            true,
+          );
         },
         onError: say,
         onFallback: () => {
@@ -1485,10 +1580,42 @@ function Board({ client, root, phone, files, knownFiles, onFocus, onSaveStyle, o
   }, [current, named, pickedIds, clicks, onFocus]);
   useEffect(() => () => onFocus?.(undefined), [onFocus]);
 
+  // Escape cancels an in-progress Option/Alt-drag duplication and immediately snaps dragged nodes back.
+  useEffect(() => {
+    if (!altCopyIds?.size) return;
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key !== "Escape") return;
+      const session = altCopyRef.current;
+      if (!session || session.cancelled) return;
+      event.preventDefault();
+      event.stopPropagation();
+      session.cancelled = true;
+      setAltCopyIds(undefined);
+      setGuides((prev) => (prev.length ? [] : prev));
+      setNodes((list) =>
+        list.map((item) => {
+          const origin = session.origins.get(item.id);
+          return origin ? { ...item, position: origin } : item;
+        }),
+      );
+    };
+    document.addEventListener("keydown", onKey, true);
+    return () => document.removeEventListener("keydown", onKey, true);
+  }, [altCopyIds, setNodes]);
+
   // Snap single-node drags to sibling edges/centers purely from React Flow's measured bounds (zero DOM reads).
   const handleNodesChange = useCallback<OnNodesChange<Shown>>(
     (changes) => {
       const clearGuides = () => setGuides((prev) => (prev.length ? [] : prev));
+      const cancelledOrigins = altCopyRef.current?.cancelled ? altCopyRef.current.origins : undefined;
+      if (cancelledOrigins) {
+        clearGuides();
+        for (const item of changes.getByType("position")) {
+          if (cancelledOrigins.has(item.id)) changes.remove(item);
+        }
+        onNodesChange(changes);
+        return;
+      }
       if (phone || altHeld.current) {
         clearGuides();
         onNodesChange(changes);
@@ -1520,9 +1647,151 @@ function Board({ client, root, phone, files, knownFiles, onFocus, onSaveStyle, o
     [phone, flow, onNodesChange],
   );
 
-  // Saves moved positions, reparents nodes dragged into or out of groups, and expands groups when children overflow an edge.
+  // Starts Option/Alt-drag duplication when the user initiates a drag while holding Alt/Option.
+  const handleNodeDragStart = (event: MouseEvent | TouchEvent, _node: Shown, dragged: Shown[]) => {
+    setAddMenu(undefined);
+    setPortMenu(undefined);
+    setContextMenu(undefined);
+    altCopyRef.current = undefined;
+    setAltCopyIds(undefined);
+    if (phone || pickTarget || !(event.altKey || altHeld.current) || !dragged.length) return;
+    const draggedIds = new Set(dragged.map((item) => item.id));
+    const rootIds = dragged
+      .filter((item) => (!item.parentId || !draggedIds.has(item.parentId)) && altCopyable(item.data.node))
+      .map((item) => item.id);
+    if (!rootIds.length) return;
+    const all = flow.getNodes();
+    const byId = new Map(all.map((item) => [item.id, item]));
+    for (const item of dragged) byId.set(item.id, item);
+    const origins = new Map<string, { x: number; y: number }>();
+    const absOrigins = new Map<string, { x: number; y: number }>();
+    for (const item of dragged) {
+      origins.set(item.id, { x: item.position.x, y: item.position.y });
+      absOrigins.set(item.id, absoluteFlowPosition(byId, item));
+    }
+    const visualIds = new Set(rootIds);
+    let grew = true;
+    while (grew) {
+      grew = false;
+      for (const item of all) {
+        if (item.parentId && visualIds.has(item.parentId) && !visualIds.has(item.id) && altCopyable(item.data.node)) {
+          visualIds.add(item.id);
+          grew = true;
+        }
+      }
+    }
+    altCopyRef.current = { origins, absOrigins, rootIds, cancelled: false };
+    setAltCopyIds(visualIds);
+  };
+
+  // Saves moved positions, reparents nodes dragged into or out of groups, and expands groups when children overflow an edge;
+  // during an Option/Alt-drag, snaps originals back locally and commits cloned copy nodes atomically at the drop spots.
   const handleNodeDragStop = (moved: Shown[]) => {
     setGuides((prev) => (prev.length ? [] : prev));
+    const session = altCopyRef.current;
+    if (session) {
+      altCopyRef.current = undefined;
+      setAltCopyIds(undefined);
+      setNodes((list) =>
+        list.map((item) => {
+          const origin = session.origins.get(item.id);
+          return origin ? { ...item, position: origin, dragging: false } : item;
+        }),
+      );
+      if (session.cancelled) return;
+      let maxDistance = 0;
+      for (const item of moved) {
+        const origin = session.origins.get(item.id);
+        if (!origin) continue;
+        maxDistance = Math.max(maxDistance, Math.hypot(item.position.x - origin.x, item.position.y - origin.y));
+      }
+      if (maxDistance < ALT_COPY_MIN_DISTANCE) return;
+      const boardData = dataRef.current;
+      const boardNodes = boardData?.board?.nodes ?? [];
+      const included = new Set(session.rootIds);
+      let grew = true;
+      while (grew) {
+        grew = false;
+        for (const candidate of boardNodes) {
+          if (candidate.parentId && included.has(candidate.parentId) && !included.has(candidate.id)) {
+            included.add(candidate.id);
+            grew = true;
+          }
+        }
+      }
+      const originals = orderParentsFirst(boardNodes.filter((candidate) => included.has(candidate.id) && altCopyable(candidate)));
+      if (!originals.length) return;
+      const movedById = new Map(moved.map((item) => [item.id, item]));
+      const allFlowNodes = flow.getNodes();
+      const allFlowById = new Map(allFlowNodes.map((item) => [item.id, item]));
+      const idMap = new Map(originals.map((orig) => [orig.id, `${orig.type}-${crypto.randomUUID().slice(0, 8)}`]));
+      const existingSnapshot: DragNode[] = allFlowNodes.map((item) =>
+        toDragNode(item, session.origins.get(item.id) ?? item.position),
+      );
+      const absDropByCloneId = new Map<string, { x: number; y: number }>();
+      const cloneRootDragNodes: DragNode[] = [];
+      const rootCloneIds = new Set<string>();
+      for (const orig of originals) {
+        if (orig.parentId && idMap.has(orig.parentId)) continue;
+        const cloneId = idMap.get(orig.id)!;
+        const movedNode = movedById.get(orig.id);
+        const flowNode = movedNode ?? allFlowById.get(orig.id);
+        const origin = session.origins.get(orig.id) ?? orig.position;
+        const absOrigin = session.absOrigins.get(orig.id) ?? orig.position;
+        const dropPos = movedNode?.position ?? origin;
+        const absDrop = { x: absOrigin.x + (dropPos.x - origin.x), y: absOrigin.y + (dropPos.y - origin.y) };
+        const nodeW = flowNode?.measured?.width ?? orig.width ?? SIZED[orig.type]?.width ?? WIDTH;
+        const nodeH = flowNode?.measured?.height ?? orig.height ?? SIZED[orig.type]?.height ?? WIDTH;
+        absDropByCloneId.set(cloneId, absDrop);
+        rootCloneIds.add(cloneId);
+        cloneRootDragNodes.push({
+          id: cloneId,
+          type: orig.type,
+          parentId: null,
+          position: absDrop,
+          width: nodeW,
+          height: nodeH,
+        });
+      }
+      const placementEdits = planDragEdits([...existingSnapshot, ...cloneRootDragNodes], rootCloneIds);
+      const placementById = new Map(placementEdits.map((item) => [item.id, item]));
+      const addEdits = originals.map((orig) => {
+        const cloneId = idMap.get(orig.id)!;
+        const clonedParent = orig.parentId ? idMap.get(orig.parentId) : undefined;
+        let nextParentId: string | undefined;
+        let nextPos: { x: number; y: number };
+        if (clonedParent) {
+          nextParentId = clonedParent;
+          nextPos = orig.position;
+        } else {
+          const placed = placementById.get(cloneId);
+          nextParentId = placed?.parentId ?? undefined;
+          nextPos = placed?.position ?? absDropByCloneId.get(cloneId) ?? orig.position;
+        }
+        const tableId = orig.type === "table" && typeof orig.data.tableId === "string" ? orig.data.tableId : undefined;
+        const table = tableId ? boardData?.tables?.[tableId] : undefined;
+        return cloneNodeForDuplicate(orig, nextPos, {
+          id: cloneId,
+          ...(nextParentId ? { parentId: nextParentId } : {}),
+          ...(table ? { table } : {}),
+          remapNodeRef: (refId) => idMap.get(refId),
+        });
+      });
+      const groupAdjustEdits = placementEdits.filter((item) => !rootCloneIds.has(item.id));
+      pendingSelectionRef.current = rootCloneIds;
+      void change([...addEdits, ...groupAdjustEdits]).then((added) => {
+        if (!added?.length) {
+          if (pendingSelectionRef.current === rootCloneIds) pendingSelectionRef.current = undefined;
+          return;
+        }
+        setNodes((list) => {
+          if (!list.some((item) => rootCloneIds.has(item.id))) return list;
+          if (pendingSelectionRef.current === rootCloneIds) pendingSelectionRef.current = undefined;
+          return list.map((item) => ({ ...item, selected: rootCloneIds.has(item.id) }));
+        });
+      });
+      return;
+    }
     if (!moved.length) return;
     const all = flow.getNodes();
     const byId = new Map(all.map((node) => [node.id, node]));
@@ -1549,8 +1818,11 @@ function Board({ client, root, phone, files, knownFiles, onFocus, onSaveStyle, o
     [pickTarget, pickLinked, pickBlocked, data],
   );
   const displayNodes = useMemo(() => {
-    if (!pickTarget) return nodes;
+    if (!pickTarget && !altCopyIds?.size) return nodes;
     return nodes.map((shown) => {
+      const copying = Boolean(altCopyIds?.has(shown.id));
+      const nextData = copying ? { ...shown.data, altCopying: true } : shown.data;
+      if (!pickTarget) return copying ? { ...shown, data: nextData } : shown;
       const state = pickStateOf(shown.data.node);
       const title = nodeDisplayName(shown.data.node, data);
       const className =
@@ -1571,9 +1843,9 @@ function Board({ client, root, phone, files, knownFiles, onFocus, onSaveStyle, o
             : state === "unavailable"
               ? t("canvas.pickReferenceUnavailable", { title })
               : title;
-      return { ...shown, className, ariaLabel };
+      return { ...shown, data: nextData, className, ariaLabel };
     });
-  }, [nodes, pickTarget, pickStateOf, data]);
+  }, [nodes, pickTarget, pickStateOf, data, altCopyIds]);
   const pickLinkedCount = pickTarget && pickLinked ? (data?.board?.nodes.filter((node) => pickLinked.has(node.id)).length ?? 0) : 0;
 
   return (
@@ -1602,7 +1874,7 @@ function Board({ client, root, phone, files, knownFiles, onFocus, onSaveStyle, o
             const file = item.getAsFile();
             return file ? [file] : [];
           });
-          void importFiles(dropped, flow.screenToFlowPosition({ x: event.clientX, y: event.clientY }));
+          void importFiles(dropped, flow.screenToFlowPosition({ x: event.clientX, y: event.clientY }), true);
         }}
       >
         <ReactFlow<Shown, Edge>
@@ -1623,6 +1895,7 @@ function Board({ client, root, phone, files, knownFiles, onFocus, onSaveStyle, o
             }
             setClicks((count) => count + 1);
           }}
+          onNodeDragStart={(event, node, dragged) => handleNodeDragStart(event, node, dragged)}
           onNodeDragStop={(_event, _node, moved) => handleNodeDragStop(moved)}
           onNodeContextMenu={(event, node) => {
             // A field being written in keeps the browser's own menu (cut, copy, paste).

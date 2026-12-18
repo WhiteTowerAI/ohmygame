@@ -11,7 +11,7 @@ import path from "node:path";
 import { EngineError } from "../core/errors.ts";
 import { TAR, tarFailure, tarPath } from "../core/process.ts";
 import type { GitHubApi } from "../github/account.ts";
-import { alreadyExists, commitFiles, type RepositoryFile } from "../github/commit.ts";
+import { alreadyExists, commitFiles, isValidRepositoryName, type RepositoryFile } from "../github/commit.ts";
 import { type Manifest, MANIFEST, wordsIn } from "./manifest.ts";
 import { TOPIC } from "./market.ts";
 
@@ -47,6 +47,7 @@ export async function packPlugin(root: string, name: string, files: readonly str
  * version that is already released there, before changing anything.
  */
 export async function publishPlugin(github: GitHubApi, root: string, manifest: Manifest, files: readonly string[], repository = manifest.name, wait?: (ms: number) => Promise<unknown>): Promise<PublishedPlugin> {
+  if (!isValidRepositoryName(repository)) throw new EngineError("invalid_input", "A repository's name has letters, digits, '.', '-' and '_' (and cannot be '.' or '..')");
   const login = String((await github.ok("GET", "/user")).login);
   const id = `${login.toLowerCase()}/${manifest.name}`;
   const tag = `v${manifest.version}`;
