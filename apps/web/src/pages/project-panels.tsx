@@ -356,14 +356,12 @@ export function PlaytestPanel({ root, playtests, error, playing, onPlaytest, onA
       </div>
       {error && <p className="playtest-problems is-danger">{error}</p>}
       {playtest.video && (
-        // A playtest has no sound, so nothing to caption.
         <video
           key={playtest.video}
           className="playtest-video"
           src={fileUrl(root, playtest.video)}
           poster={playtest.screenshots.length ? fileUrl(root, playtest.screenshots.at(-1)!) : undefined}
           controls
-          muted
           playsInline
           preload="metadata"
           aria-label={t("playtest.recording")}

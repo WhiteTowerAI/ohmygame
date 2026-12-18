@@ -427,7 +427,8 @@ export function previewModule(): EngineModule {
           height: Type.Integer({ minimum: 200, maximum: 2160, default: 640, description: "Viewport height in pixels" }),
           settle: Type.Integer({ minimum: 0, maximum: 30_000, default: 1000, description: "Milliseconds to let the game start before the first step" }),
           engine: Type.Union([Type.Literal("chromium"), Type.Literal("webkit")], { default: "chromium", description: "Browser engine: chromium (default) or webkit (for Safari/iOS/macOS desktop checks)" }),
-          record: Type.Boolean({ default: false, description: "Also record the playtest as a WebM video (no sound; the first minute)" }),
+          record: Type.Boolean({ default: false, description: "Also record the playtest as a WebM video (with game audio by default; the first minute)" }),
+          audio: Type.Boolean({ default: true, description: "Capture game audio with --record (use --no-audio for silent video)" }),
           players: Type.Integer({ minimum: 1, maximum: MAX_PLAYERS, default: 1, description: "Players, each in a browser of their own, for multiplayer games" }),
         }),
         async run(input, context) {
@@ -445,6 +446,7 @@ export function previewModule(): EngineModule {
             settleMs: input.settle,
             engine: input.engine,
             record: input.record,
+            audio: input.audio,
             players: input.players,
             signal: context.signal,
             progress: (message) => context.progress(message),
@@ -512,8 +514,17 @@ function describeReport(report: PlayReport): string[] {
     ...(report.rooms ? [`Rooms: ${report.rooms}`] : []),
     ...(report.state === undefined ? [] : report.players ? (report.state as unknown[]).map((state, at) => `Player ${at + 1}'s state: ${clip(JSON.stringify(state) ?? "none")}`) : [`Game state: ${JSON.stringify(report.state)}`]),
     ...describeDiagnostics(report),
-    ...(report.video ? [`Recording: ${report.video}`] : report.noVideo ? [`No recording: ${report.noVideo}.`] : []),
+    ...(report.video ? [describeRecording(report)] : report.noVideo ? [`No recording: ${report.noVideo}.`] : []),
   ];
+}
+
+function describeRecording(report: PlayReport): string {
+  const base = `Recording: ${report.video}`;
+  const audio = report.audio;
+  if (!audio) return base;
+  if (!audio.captured) return `${base} (no audible audio captured)`;
+  const seconds = (audio.activeMs / 1000).toFixed(1);
+  return `${base} (audio: ${seconds}s active${audio.peakDb !== undefined ? `, peak ${audio.peakDb} dB` : ""})`;
 }
 
 function describeDiagnostics(report: PlayReport): string[] {

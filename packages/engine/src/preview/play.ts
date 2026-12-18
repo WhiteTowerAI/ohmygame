@@ -6,7 +6,7 @@ import type { Page, Request } from "playwright-core";
 import { EngineError } from "../core/errors.ts";
 import { sortPlaytestShots } from "../project/registry.ts";
 import { closeBrowser, launchBrowser, type PlayEngine, withTimeout } from "./browser.ts";
-import { record } from "./record.ts";
+import { record, type RecordingAudio } from "./record.ts";
 
 export const STEP_HELP =
   "Steps: `wait <ms>` or `wait <css selector>` (until it shows, up to 10 seconds), `press <key>`, `hold <key>[+<key>] <ms>`, `click <x> <y>` or `click <css selector>`, `type <text>`, `shot`; `wait <ms>` and `hold` steps get 60 seconds in all. Keys are browser key names (Enter, Space, ArrowLeft, KeyA) or left, right, up, down, space, enter, esc.";
@@ -122,6 +122,8 @@ export interface PlayOptions {
   engine?: PlayEngine;
   /** Also records the playtest as a video (record.ts); one player only, Chromium only. */
   record?: boolean;
+  /** Capture game audio when recording (default true; pass false for silent recording). */
+  audio?: boolean;
   /** Separate browsers playing together (multiplayer); 1 by default. */
   players?: number;
   signal: AbortSignal;
@@ -147,6 +149,8 @@ export interface PlayReport {
   stoppedAt?: string;
   /** The playtest as a WebM video, with --record. */
   video?: string;
+  /** Audio capture summary when recorded with audio enabled. */
+  audio?: RecordingAudio;
   /** Why --record made no video. */
   noVideo?: string;
 }
@@ -294,7 +298,7 @@ export async function play(options: PlayOptions): Promise<PlayReport> {
       });
       pages.push(page);
     }
-    const recording = options.record ? await record(browser, pages[0]!, options.width, options.height) : undefined;
+    const recording = options.record ? await record(browser, pages[0]!, { width: options.width, height: options.height, audio: options.audio }) : undefined;
     options.progress(players > 1 ? `Opening the game for ${players} players` : "Opening the game");
     await Promise.all(pages.map((page) => page.goto(url.href, { waitUntil: "load", timeout: 30_000 })));
     await pages[0]!.waitForTimeout(options.settleMs);
@@ -350,8 +354,10 @@ export async function play(options: PlayOptions): Promise<PlayReport> {
       options.progress("Saving the recording");
       const video = path.join(folder, VIDEO);
       const saved = await recording.finish(video);
-      if (saved.saved) report.video = video;
-      else report.noVideo = saved.why;
+      if (saved.saved) {
+        report.video = video;
+        if (saved.audio) report.audio = saved.audio;
+      } else report.noVideo = saved.why;
     }
     await writeFile(path.join(folder, REPORT), `${JSON.stringify({ version: 1, ...report, screenshots: report.screenshots.map((file) => path.basename(file)), ...(report.video ? { video: VIDEO } : {}) }, null, 2)}\n`);
     return report;

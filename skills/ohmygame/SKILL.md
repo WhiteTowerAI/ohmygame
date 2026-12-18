@@ -52,9 +52,11 @@ then decide on another. Never run the same generation twice to "make sure".
 
 `omg play` opens the game in a headless browser, acts like a player and
 reports screenshots, page errors, console errors and failed loads. Add
-`--record` for a single-player Chromium WebM clip; `omg playtests` reads recent
-reports. Use it after every real change instead of assuming the game works, and
-look at the screenshots it lists (read them as images).
+`--record` for a single-player Chromium WebM clip with game audio (pass
+`--no-audio` for silent video; the report notes whether audible sound was
+captured); `omg playtests` reads recent reports. Use it after every real
+change instead of assuming the game works, and look at the screenshots it lists
+(read them as images).
 
     omg play --step "press Enter" --step "hold Space+ArrowLeft 1500" --step shot --step "hold right 800"
 

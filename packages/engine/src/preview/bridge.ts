@@ -2,68 +2,28 @@
 // web UI showing it: as OhMyGame's preview bridge (preview-proxy.ts), the next click picks an element for the chat
 // when asked, instead of reaching the game, and goes to the page that asked by postMessage. The game's uncaught
 // errors go there too. And it records the game
-// while the person plays, when asked: the largest canvas and the game's Web Audio, a
+// while the person plays, when asked: the largest canvas and the game's audio (Web Audio and HTMLMediaElement), a
 // piece each second to the page, which saves them. In the desktop shell the game is a view of its own, not a frame
 // (apps/desktop/src/game_view.rs): the shell gives it __omgHost to tell the page, and passes the page's asks as omg-host.
+import { AUDIO_TAP_HELPER } from "./audio-tap.ts";
+
 export const BRIDGE = `(() => {
   const host = window.__omgHost;
   if (window.__omgBridge || window.__omgPlaytest || (window.parent === window && !host)) return;
   window.__omgBridge = true;
   const tell = (message) => (host ? host.post({ ohmygame: message.type, ...message }) : window.parent.postMessage({ ohmygame: message.type, ...message }, "*"));
+  ${AUDIO_TAP_HELPER}
   // Recording what the person plays, when the page asks: the largest canvas, and the sound the game sends to any Web
-  // Audio destination (including AudioContexts created after recording starts), mixed onto one audio track so
-  // MediaRecorder never fails on multiple audio tracks.
-  const taps = new Map();
-  let rawConnect;
-  let mixer;
-  let mixed;
-  let wiredTaps = new WeakSet();
-  const wakeMixer = () => {
-    if (mixer && mixer.state === "suspended") mixer.resume().catch(() => {});
-  };
-  const wireTap = (tap) => {
-    if (!tap || !mixer || !mixed || wiredTaps.has(tap)) return;
-    try {
-      const source = mixer.createMediaStreamSource(tap.stream);
-      if (rawConnect) rawConnect.call(source, mixed);
-      else source.connect(mixed);
-      wiredTaps.add(tap);
-      wakeMixer();
-    } catch {}
-  };
-  if (window.AudioNode && AudioNode.prototype.connect) {
-    const connect = AudioNode.prototype.connect;
-    rawConnect = connect;
-    const disconnect = AudioNode.prototype.disconnect;
-    const tapOf = (context) => {
-      if (context === mixer) return undefined;
-      if (!taps.has(context)) {
-        try { taps.set(context, context.createMediaStreamDestination()); } catch { return undefined; }
-      }
-      return taps.get(context);
-    };
-    AudioNode.prototype.connect = function (target, ...rest) {
-      const result = connect.call(this, target, ...rest);
-      try {
-        const tap = target && target === this.context.destination ? tapOf(this.context) : undefined;
-        if (tap) {
-          connect.call(this, tap, rest[0] || 0);
-          wireTap(tap);
-        }
-      } catch {}
-      return result;
-    };
-    AudioNode.prototype.disconnect = function (...rest) {
-      const result = disconnect.apply(this, rest);
-      try {
-        if (rest[0] && rest[0] === this.context.destination && taps.has(this.context)) disconnect.call(this, taps.get(this.context));
-      } catch {}
-      return result;
-    };
-  }
+  // Audio destination or same-origin/CORS <audio>/<video> (including sources created after recording starts), mixed
+  // onto one audio track so MediaRecorder never fails on multiple audio tracks.
+  const audioTap = createAudioTap();
   const RECORD_TYPES = ["video/mp4;codecs=avc1.42E01E,mp4a.40.2", "video/mp4", "video/webm;codecs=vp9,opus", "video/webm;codecs=vp8,opus", "video/webm"];
   let recorder;
   let abortRecording;
+  let activeMixer;
+  const wakeMixer = () => {
+    if (activeMixer) activeMixer.wake();
+  };
   const largestCanvas = () => {
     let best, most = 0;
     for (const canvas of document.querySelectorAll("canvas")) {
@@ -75,11 +35,9 @@ export const BRIDGE = `(() => {
   const stopMixer = () => {
     window.removeEventListener("pointerdown", wakeMixer, true);
     window.removeEventListener("keydown", wakeMixer, true);
-    const active = mixer;
-    mixer = undefined;
-    mixed = undefined;
-    wiredTaps = new WeakSet();
-    if (active) active.close().catch(() => {});
+    const active = activeMixer;
+    activeMixer = undefined;
+    if (active) active.stop();
   };
   const startRecording = () => {
     if (recorder) return;
@@ -94,43 +52,38 @@ export const BRIDGE = `(() => {
         recorder = undefined;
         abortRecording = undefined;
       }
+      audioTap.disableMediaTap();
       if (stream) {
         for (const track of stream.getVideoTracks()) track.stop();
-        if (mixed) for (const track of mixed.stream.getAudioTracks()) track.stop();
       }
       stopMixer();
     };
     try {
       stream = canvas.captureStream(30);
-      const AudioCtor = window.AudioContext || window.webkitAudioContext;
+      audioTap.enableMediaTap();
       let addedAudio = false;
-      // Only attach a mixer audio track when the game already has Web Audio taps: an idle suspended
-      // MediaStreamAudioDestinationNode can stall MediaRecorder muxing on video-only games.
-      if (AudioCtor && taps.size > 0) {
-        try {
-          mixer = new AudioCtor();
-          mixed = mixer.createMediaStreamDestination();
-          wiredTaps = new WeakSet();
-          for (const tap of taps.values()) wireTap(tap);
-          const audioTrack = mixed.stream.getAudioTracks()[0];
-          if (audioTrack) {
-            stream.addTrack(audioTrack);
-            addedAudio = true;
-            window.addEventListener("pointerdown", wakeMixer, true);
-            window.addEventListener("keydown", wakeMixer, true);
-            wakeMixer();
-          } else {
-            stopMixer();
-          }
-        } catch {
-          stopMixer();
+      const mixer = audioTap.createMixer({ keepAlive: true });
+      // Attach the mixer track when the mixer is running (so silent keepalive pumps frames even before the first game
+      // sound) or when the game already has tapped audio sources; skip an idle suspended mixer on un-interacted
+      // video-only games so MediaRecorder never stalls waiting for a first audio frame.
+      if (mixer && (mixer.context.state === "running" || audioTap.hasTaps())) {
+        const audioTrack = mixer.stream && mixer.stream.getAudioTracks()[0];
+        if (audioTrack) {
+          activeMixer = mixer;
+          stream.addTrack(audioTrack);
+          addedAudio = true;
+          window.addEventListener("pointerdown", wakeMixer, true);
+          window.addEventListener("keydown", wakeMixer, true);
+          wakeMixer();
+        } else {
+          mixer.stop();
         }
+      } else if (mixer) {
+        mixer.stop();
       }
-      if (!addedAudio && taps.size > 0) {
-        for (const tap of taps.values()) {
-          const track = tap.stream.getAudioTracks()[0];
-          if (track) { stream.addTrack(track); break; }
-        }
+      if (!addedAudio && audioTap.hasTaps()) {
+        const track = audioTap.firstTrack();
+        if (track) stream.addTrack(track);
       }
       const mimeType = RECORD_TYPES.find((type) => MediaRecorder.isTypeSupported(type));
       own = recorder = new MediaRecorder(stream, { ...(mimeType ? { mimeType } : {}), videoBitsPerSecond: 4000000 });
