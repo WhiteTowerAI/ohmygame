@@ -2,9 +2,9 @@
 // with a project command. Kept in <home>/projects.json; a project's own files
 // stay in its folder, so a folder moved away is only marked missing.
 import { existsSync } from "node:fs";
-import { mkdir, readdir, readFile, realpath, stat, writeFile } from "node:fs/promises";
+import { lstat, mkdir, readdir, readFile, realpath, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
-import { IO_CONCURRENCY, readAssets, readBoard, readIndex } from "../canvas/store.ts";
+import { ASSETS_FILE, CANVAS_FOLDER, IO_CONCURRENCY, readAssets, readBoard, readIndex } from "../canvas/store.ts";
 import { mapConcurrent } from "../core/files.ts";
 import { isInsidePath } from "../core/relative.ts";
 import { parseJson, parseStored, replaceFile } from "../core/stored.ts";
@@ -338,38 +338,124 @@ export async function latestShot(root: string): Promise<string | undefined> {
   return undefined;
 }
 
+interface CachedCanvasCandidates {
+  indexSig: string;
+  assetsSig: string;
+  boardsSig: string;
+  boardIds: string[];
+  candidates: { full: string; dir: string; name: string; rank: number }[];
+}
+
+const MAX_CANVAS_COVER_CACHE = 128;
+const canvasCoverCache = new Map<string, CachedCanvasCandidates>();
+
+async function fileSig(file: string): Promise<string | undefined> {
+  const info = await stat(file).catch(() => undefined);
+  return info?.isFile() ? `${info.mtimeMs}:${info.size}` : undefined;
+}
+
+async function boardsSignature(root: string, boardIds: readonly string[]): Promise<string> {
+  const sigs = await mapConcurrent(boardIds, IO_CONCURRENCY, async (id) => `${id}=${(await fileSig(path.join(root, CANVAS_FOLDER, "boards", `${id}.json`))) ?? ""}`);
+  return sigs.join("|");
+}
+
+function cacheCanvasCandidates(root: string, entry: CachedCanvasCandidates): void {
+  canvasCoverCache.delete(root);
+  canvasCoverCache.set(root, entry);
+  while (canvasCoverCache.size > MAX_CANVAS_COVER_CACHE) {
+    const oldest = canvasCoverCache.keys().next().value;
+    if (oldest === undefined) break;
+    canvasCoverCache.delete(oldest);
+  }
+}
+
 /**
  * Falls back to the most recent existing image asset referenced on a project's canvas boards when no explicit cover
  * or playtest screenshot exists (so Asset Canvas cards show real visuals on Home & Projects).
+ * Caches parsed board/asset candidate lists by file mtime+size and deduplicates parent directory `realpath` lookups.
  */
 export async function latestCanvasCover(root: string): Promise<string | undefined> {
-  const index = await readIndex(root).catch(() => undefined);
-  if (!index?.boards.length) return undefined;
-  const assets = await readAssets(root).catch(() => undefined);
-  if (!assets) return undefined;
-  const boards = await mapConcurrent(index.boards, IO_CONCURRENCY, (entry) => readBoard(root, entry.id).catch(() => undefined));
-  const orderedIds = new Map<string, number>();
-  let order = 0;
-  for (const board of boards) {
-    if (!board) continue;
-    for (const node of board.nodes) {
-      if (node.type !== "image" && node.type !== "asset") continue;
-      const assetId = typeof node.data?.assetId === "string" ? node.data.assetId : undefined;
-      if (!assetId) continue;
-      orderedIds.set(assetId, ++order);
+  const [indexSig, assetsSig] = await Promise.all([
+    fileSig(path.join(root, CANVAS_FOLDER, "index.json")),
+    fileSig(path.join(root, ASSETS_FILE)),
+  ]);
+  if (!indexSig || !assetsSig) {
+    canvasCoverCache.delete(root);
+    return undefined;
+  }
+
+  let candidateList: CachedCanvasCandidates["candidates"] | undefined;
+  const cached = canvasCoverCache.get(root);
+  if (cached && cached.indexSig === indexSig && cached.assetsSig === assetsSig) {
+    const currentBoardsSig = await boardsSignature(root, cached.boardIds);
+    if (currentBoardsSig === cached.boardsSig) {
+      cacheCanvasCandidates(root, cached);
+      candidateList = cached.candidates;
     }
   }
-  if (!orderedIds.size) return undefined;
+
+  if (!candidateList) {
+    const index = await readIndex(root).catch(() => undefined);
+    if (!index?.boards.length) {
+      canvasCoverCache.delete(root);
+      return undefined;
+    }
+    const assets = await readAssets(root).catch(() => undefined);
+    if (!assets) {
+      canvasCoverCache.delete(root);
+      return undefined;
+    }
+    const boardIds = index.boards.map((entry) => entry.id);
+    const [boardsSig, boards] = await Promise.all([
+      boardsSignature(root, boardIds),
+      mapConcurrent(index.boards, IO_CONCURRENCY, (entry) => readBoard(root, entry.id).catch(() => undefined)),
+    ]);
+    const orderedIds = new Map<string, number>();
+    let order = 0;
+    for (const board of boards) {
+      if (!board) continue;
+      for (const node of board.nodes) {
+        if (node.type !== "image" && node.type !== "asset") continue;
+        const assetId = typeof node.data?.assetId === "string" ? node.data.assetId : undefined;
+        if (!assetId) continue;
+        orderedIds.set(assetId, ++order);
+      }
+    }
+    candidateList = [];
+    for (const [assetId, rank] of orderedIds.entries()) {
+      const assetPath = assets[assetId]?.path;
+      if (typeof assetPath !== "string" || !COVER_IMAGE.test(assetPath)) continue;
+      const full = path.resolve(root, assetPath);
+      if (!isInsidePath(root, full)) continue;
+      candidateList.push({ full, dir: path.dirname(full), name: path.basename(full), rank });
+    }
+    cacheCanvasCandidates(root, { indexSig, assetsSig, boardsSig, boardIds, candidates: candidateList });
+  }
+
+  if (!candidateList.length) return undefined;
   const realRoot = await realpath(root).catch(() => path.resolve(root));
-  const candidates = await mapConcurrent([...orderedIds.entries()], IO_CONCURRENCY, async ([assetId, rank]) => {
-    const assetPath = assets[assetId]?.path;
-    if (typeof assetPath !== "string" || !COVER_IMAGE.test(assetPath)) return undefined;
-    const full = path.resolve(root, assetPath);
-    if (!isInsidePath(root, full)) return undefined;
-    const real = await realpath(full).catch(() => undefined);
-    if (!real || !isInsidePath(realRoot, real)) return undefined;
-    const info = await stat(real).catch(() => undefined);
-    return info?.isFile() ? { full, mtimeMs: info.mtimeMs, rank } : undefined;
+  const realDirs = new Map<string, Promise<string | undefined>>();
+  const realDirOf = (dir: string) => {
+    let pending = realDirs.get(dir);
+    if (!pending) {
+      pending = realpath(dir).catch(() => undefined);
+      realDirs.set(dir, pending);
+    }
+    return pending;
+  };
+  const candidates = await mapConcurrent(candidateList, IO_CONCURRENCY, async ({ full, dir, name, rank }) => {
+    const info = await lstat(full).catch(() => undefined);
+    if (!info) return undefined;
+    if (info.isSymbolicLink()) {
+      const real = await realpath(full).catch(() => undefined);
+      if (!real || !isInsidePath(realRoot, real)) return undefined;
+      const target = await stat(real).catch(() => undefined);
+      return target?.isFile() ? { full, mtimeMs: target.mtimeMs, rank } : undefined;
+    }
+    if (!info.isFile()) return undefined;
+    const realDir = await realDirOf(dir);
+    if (!realDir || !isInsidePath(realRoot, path.join(realDir, name))) return undefined;
+    return { full, mtimeMs: info.mtimeMs, rank };
   });
   let best: { full: string; mtimeMs: number; rank: number } | undefined;
   for (const candidate of candidates) {

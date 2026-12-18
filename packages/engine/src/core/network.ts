@@ -327,6 +327,8 @@ export interface NetFetchRetryOptions {
   baseDelayMs?: number;
   /** Maximum backoff or Retry-After delay in ms (default 2_000). */
   maxDelayMs?: number;
+  /** Underlying fetch implementation (defaults to `netFetch`). */
+  fetcher?: typeof fetch;
 }
 
 /**
@@ -341,6 +343,7 @@ export async function fetchWithRetry(
   const maxRetries = Math.max(0, options.retries ?? 2);
   const baseDelayMs = options.baseDelayMs ?? 200;
   const maxDelayMs = options.maxDelayMs ?? 2_000;
+  const runFetch = options.fetcher ?? netFetch;
   const callerSignal = init?.signal ?? undefined;
   for (let attempt = 0; ; attempt++) {
     if (callerSignal?.aborted) throw callerSignal.reason ?? new Error("Cancelled");
@@ -353,7 +356,7 @@ export async function fetchWithRetry(
         : callerSignal;
     let response: Response;
     try {
-      response = await netFetch(input, { ...init, ...(attemptSignal ? { signal: attemptSignal } : {}) });
+      response = await runFetch(input, { ...init, ...(attemptSignal ? { signal: attemptSignal } : {}) });
     } catch (cause) {
       if (callerSignal?.aborted) throw callerSignal.reason ?? cause;
       if (!canRetry) throw cause;

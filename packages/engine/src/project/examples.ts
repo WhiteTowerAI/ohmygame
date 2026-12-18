@@ -16,7 +16,7 @@ import { EngineError } from "../core/errors.ts";
 import { unzipFile } from "../core/zip.ts";
 import { createArchiveTempDir } from "./archive.ts";
 import { projectFiles } from "./contents.ts";
-import { netFetch } from "../core/network.ts";
+import { fetchWithRetry, netFetch, readResponseBytes, ResponseTooLargeError } from "../core/network.ts";
 
 export const EXAMPLES = path.join(import.meta.dirname, "examples");
 export const DEFAULT_EXAMPLES_URL = "https://updates.ohmygame.ai/desktop/examples-v1/";
@@ -71,7 +71,7 @@ async function fetchExample(home: string, destination: string, base: string, com
   const offline = (cause: unknown) =>
     new EngineError("unavailable", `Couldn't download the example (${cause instanceof Error ? cause.message : String(cause)}). Examples are downloaded the first time they're used; check the connection and try again, or start from a template.`, { retryable: true });
   const openResponse = async (url: URL, limit: number): Promise<Response> => {
-    const response = await fetcher(url, { redirect: "error", signal: AbortSignal.timeout(TIMEOUT_MS) }).catch((cause: unknown) => {
+    const response = await fetchWithRetry(url, { redirect: "error" }, { fetcher, retries: 2, timeoutMs: TIMEOUT_MS }).catch((cause: unknown) => {
       throw offline(cause);
     });
     if (!response.ok) {
@@ -88,9 +88,10 @@ async function fetchExample(home: string, destination: string, base: string, com
   progress("Reading the examples list");
   const manifestUrl = new URL("manifest.json", folder);
   const manifestResponse = await openResponse(manifestUrl, MAX_MANIFEST_BYTES);
-  const manifestBytes = Buffer.from(await manifestResponse.arrayBuffer());
-  if (manifestBytes.length > MAX_MANIFEST_BYTES) throw offline(new Error(`${manifestUrl.href} is larger than expected`));
-  const manifest = JSON.parse(manifestBytes.toString("utf8")) as { version?: number; commit?: string; archives?: Record<string, { sha256?: string; bytes?: number }> };
+  const manifestBytes = await readResponseBytes(manifestResponse, MAX_MANIFEST_BYTES, manifestUrl.href).catch((cause: unknown) => {
+    throw offline(cause instanceof ResponseTooLargeError ? new Error(`${manifestUrl.href} is larger than expected`) : cause);
+  });
+  const manifest = JSON.parse(Buffer.from(manifestBytes).toString("utf8")) as { version?: number; commit?: string; archives?: Record<string, { sha256?: string; bytes?: number }> };
   const record = manifest.archives?.[key];
   if (manifest.version !== 1 || manifest.commit !== commit || !record || !/^[0-9a-f]{64}$/.test(record.sha256 ?? "") || !Number.isSafeInteger(record.bytes) || record.bytes! <= 0 || record.bytes! > MAX_ARCHIVE_BYTES)
     throw new EngineError("failed", `The examples download has no valid ${key} for this version of OhMyGame.`);

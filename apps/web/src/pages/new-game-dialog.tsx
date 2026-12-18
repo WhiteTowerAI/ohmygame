@@ -243,7 +243,7 @@ function NewGameDialog({
   const loadMentions = useCallback(() => {
     if (mentions) return;
     setMentions("loading");
-    fetchMentions(engine).then(setMentions, () => setMentions("failed"));
+    fetchMentions(engine, { projectScoped: false }).then(setMentions, () => setMentions("failed"));
   }, [mentions]);
   const at = /(?:^|\s)@([\w-]*)$/.exec(text.slice(0, caret));
   const mentionQuery = (at?.[1] ?? "").toLowerCase();

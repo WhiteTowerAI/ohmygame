@@ -598,7 +598,7 @@ function useHistoryState(): { back: boolean; forward: boolean } {
 }
 
 /** Surfaces a danger toast with a Copy link action whenever the desktop shell or browser fails to open an external URL. */
-function useOpenExternalFailureToast(): void {
+export function OpenExternalFailureListener(): null {
   const toast = useToast();
   useEffect(() => {
     const onFailed = (event: Event) => {
@@ -626,26 +626,27 @@ function useOpenExternalFailureToast(): void {
     addEventListener("omg-open-external-failed", onFailed);
     return () => removeEventListener("omg-open-external-failed", onFailed);
   }, [toast]);
+  return null;
 }
 
 /**
  * The window's controls on Windows, as OhMyGame's: over the page's top right corner, taking no space, so each page's
  * top row reaches the window's edge (the shell's window has no title bar there). Closing the main window hides it.
- * Also hosts the global `omg-open-external-failed` toast listener on every platform.
  */
 export function WindowControls() {
-  useOpenExternalFailureToast();
+  return windowsWindow() ? <WindowsWindowControls /> : null;
+}
+
+function WindowsWindowControls() {
   const historyState = useHistoryState();
   const [maximized, setMaximized] = useState(false);
   useEffect(() => {
-    if (!windowsWindow()) return;
     // Maximizing or restoring resizes the page, by the buttons, the title bar or Windows' own keys.
     const read = () => void shellInvoke("plugin:window|is_maximized", {}, true).then((value) => setMaximized(value === true), () => undefined);
     read();
     addEventListener("resize", read);
     return () => removeEventListener("resize", read);
   }, []);
-  if (!windowsWindow()) return null;
   const run = (command: string) => () => void shellInvoke(`plugin:window|${command}`, {}, true).catch(() => undefined);
   const resize = maximized ? t("windowControls.restore") : t("windowControls.maximize");
   return (
