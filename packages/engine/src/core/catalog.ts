@@ -59,12 +59,13 @@ export function re2PatternProblem(pattern: string): string | undefined {
       if (next === ">") return 'atomic group "(?>" is not supported by RE2';
     }
   }
+  if (inClass) return 'character class "[" is not closed in RE2';
   return undefined;
 }
 
 const SCHEMA_MAPS = ["properties", "patternProperties", "$defs", "definitions"] as const;
 const SCHEMA_SINGLES = ["items", "additionalProperties", "not", "if", "then", "else", "contains", "propertyNames"] as const;
-const SCHEMA_LISTS = ["allOf", "anyOf", "oneOf", "prefixItems"] as const;
+const SCHEMA_LISTS = ["items", "allOf", "anyOf", "oneOf", "prefixItems"] as const;
 
 /** Walks a JSON Schema object and returns the first RE2-incompatible `pattern` (or `patternProperties` key) problem. */
 export function schemaPatternProblem(schema: unknown, at = "/"): string | undefined {

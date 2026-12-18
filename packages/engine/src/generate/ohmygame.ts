@@ -6,7 +6,7 @@ import { Type } from "typebox";
 import type { EntryCatalog } from "../core/catalog.ts";
 import { defineEntry, type Entry } from "../core/entry.ts";
 import { EngineError } from "../core/errors.ts";
-import { netFetch } from "../core/network.ts";
+import { netFetch, readResponseBytes, ResponseTooLargeError } from "../core/network.ts";
 import { type Gateway, isImageModel, relayError } from "../gateway/module.ts";
 import { projectRoot } from "../project/module.ts";
 import { pictureType } from "../image/picture.ts";
@@ -27,9 +27,13 @@ async function pictureFrom(answer: { data?: { b64_json?: unknown; url?: unknown 
   if (typeof first?.url === "string" && first.url.startsWith("https://")) {
     const response = await netFetch(first.url, { signal, redirect: "follow" });
     if (!response.ok) throw new EngineError("failed", `Couldn't download the picture (${response.status}).`);
-    const bytes = Buffer.from(await response.arrayBuffer());
-    if (bytes.length > MAX_PICTURE_BYTES) throw new EngineError("failed", "The picture OhMyGame's relay sent is too large.");
-    return bytes;
+    try {
+      const bytes = await readResponseBytes(response, MAX_PICTURE_BYTES, "The picture OhMyGame's relay sent");
+      return Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+    } catch (cause) {
+      if (cause instanceof ResponseTooLargeError) throw new EngineError("failed", "The picture OhMyGame's relay sent is too large.");
+      throw cause;
+    }
   }
   throw new EngineError("failed", "OhMyGame's relay answered without a picture.");
 }

@@ -580,7 +580,6 @@ function useHistoryState(): { back: boolean; forward: boolean } {
   };
   const [state, setState] = useState(read);
   useEffect(() => {
-    if (!windowsWindow()) return;
     const nav = (window as { navigation?: NavigationLike }).navigation;
     const sync = () => {
       const next = read();

@@ -8,7 +8,8 @@ import path from "node:path";
 import { Type, type TSchema } from "typebox";
 import { defineEntry, type Entry } from "../core/entry.ts";
 import { EngineError } from "../core/errors.ts";
-import { netFetch } from "../core/network.ts";
+import { netFetch, readResponseBytes, ResponseTooLargeError } from "../core/network.ts";
+import { MAX_PICTURE_BYTES, readReferencePictures } from "../generate/codex-image.ts";
 import { pictureType, type PictureType } from "../image/picture.ts";
 import { projectRoot, resolveProjectInput } from "../project/paths.ts";
 import {
@@ -22,7 +23,6 @@ import {
   type CustomVideoUsage,
 } from "./custom.ts";
 
-const MAX_PICTURE = 32 * 1024 * 1024;
 const MAX_VIDEO = 256 * 1024 * 1024;
 const IMAGE_TIMEOUT_MS = 5 * 60_000;
 const VIDEO_MAX_WAIT_MS = 15 * 60_000;
@@ -116,33 +116,17 @@ function wait(ms: number, signal: AbortSignal): Promise<void> {
   });
 }
 
-async function readReferences(files: string[] | undefined, cwd: string, root: string): Promise<{ file: string; bytes: Buffer; type: PictureType }[]> {
-  return Promise.all(
-    (files ?? []).map(async (file) => {
-      const { real } = await resolveProjectInput(root, cwd, file);
-      const info = await stat(real).catch(() => {
-        throw new EngineError("not_found", `No picture ${file}`);
-      });
-      if (!info.isFile()) throw new EngineError("not_found", `No picture ${file}`);
-      if (info.size > MAX_PICTURE) throw new EngineError("invalid_input", `${file} is too large for a reference picture (max 32 MB)`);
-      const bytes = await readFile(real).catch(() => {
-        throw new EngineError("not_found", `No picture ${file}`);
-      });
-      if (bytes.length > MAX_PICTURE) throw new EngineError("invalid_input", `${file} is too large for a reference picture (max 32 MB)`);
-      const type = pictureType(bytes);
-      if (!type) throw new EngineError("invalid_input", `${file} isn't a PNG, JPEG or WebP picture`);
-      return { file, bytes, type };
-    }),
-  );
-}
-
 async function downloadBytes(url: string, maxBytes: number, headers: Record<string, string>, signal: AbortSignal, label: string): Promise<Buffer> {
   if (!/^https?:\/\//i.test(url)) throw new EngineError("failed", `${label} returned an invalid download URL`);
   const response = await netFetch(url, { headers, signal, redirect: "follow" });
   if (!response.ok) throw new EngineError("failed", `Couldn't download from ${label} (HTTP ${response.status})`);
-  const bytes = Buffer.from(await response.arrayBuffer());
-  if (bytes.length > maxBytes) throw new EngineError("failed", `File returned by ${label} is too large`);
-  return bytes;
+  try {
+    const raw = await readResponseBytes(response, maxBytes, label);
+    return Buffer.from(raw.buffer, raw.byteOffset, raw.byteLength);
+  } catch (cause) {
+    if (cause instanceof ResponseTooLargeError) throw new EngineError("failed", `File returned by ${label} is too large`);
+    throw cause;
+  }
 }
 
 async function decodeImagePayload(
@@ -155,7 +139,7 @@ async function decodeImagePayload(
   let bytes: Buffer | undefined;
   if (typeof payload?.b64_json === "string" && payload.b64_json.trim()) {
     const cleaned = payload.b64_json.trim().replace(/^data:[^,]*,/, "");
-    if (cleaned.length > Math.ceil(MAX_PICTURE / 3) * 4 + 64) throw new EngineError("failed", `${providerName} returned an image that is too large`);
+    if (cleaned.length > Math.ceil(MAX_PICTURE_BYTES / 3) * 4 + 64) throw new EngineError("failed", `${providerName} returned an image that is too large`);
     bytes = Buffer.from(cleaned, "base64");
   } else if (typeof payload?.url === "string" && payload.url.trim()) {
     const trimmed = payload.url.trim();
@@ -164,7 +148,7 @@ async function decodeImagePayload(
       if (match?.[1]) bytes = Buffer.from(match[1], "base64");
     } else {
       const headers = sameOrigin(trimmed, baseUrl) ? authHeaders : {};
-      bytes = await downloadBytes(trimmed, MAX_PICTURE, headers, signal, providerName);
+      bytes = await downloadBytes(trimmed, MAX_PICTURE_BYTES, headers, signal, providerName);
     }
   }
   const type = bytes && pictureType(bytes);
@@ -503,7 +487,7 @@ export function customImageEntry(provider: CustomProvider, models: CustomImageMo
       if (rawMask && spec.usage.protocol !== "openai-images") {
         throw new EngineError("invalid_input", `${provider.id}/${modelId} does not support edit masks.`);
       }
-      const [refs, mask] = await Promise.all([readReferences(rawImages, cwd, root), readMask(rawMask, cwd, root)]);
+      const [refs, mask] = await Promise.all([readReferencePictures(rawImages, cwd, root), readMask(rawMask, cwd, root)]);
       const baseUrl = (spec.usage.baseUrl ?? provider.url).replace(/\/+$/, "");
       const secret = key();
       const signal = AbortSignal.any([context.signal, AbortSignal.timeout(IMAGE_TIMEOUT_MS)]);
@@ -744,7 +728,7 @@ export function customVideoEntry(provider: CustomProvider, models: CustomVideoMo
       if (rawImages?.length && rawImages.length > refLimit) {
         throw new EngineError("invalid_input", refLimit ? `${provider.id}/${modelId} takes up to ${refLimit} reference picture${refLimit === 1 ? "" : "s"}.` : `${provider.id}/${modelId} takes no reference pictures.`);
       }
-      const refs = await readReferences(rawImages, cwd, root);
+      const refs = await readReferencePictures(rawImages, cwd, root);
       const mode = (input as { imagesAs?: "frame" | "reference" }).imagesAs ?? spec.usage.referenceMode ?? (spec.usage.protocol === "seedance" ? "frame" : "reference");
       const baseUrl = (spec.usage.baseUrl ?? provider.url).replace(/\/+$/, "");
       const secret = key();

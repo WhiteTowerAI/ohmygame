@@ -156,7 +156,7 @@ describe("installing", () => {
     const state = JSON.parse(readFileSync(path.join(home, "plugins.json"), "utf8"));
     expect(state.plugins.demo).toMatchObject({ source, version: "0.1.0", sha256: expect.stringMatching(/^[0-9a-f]{64}$/) });
     expect((await client().run("plugin_list", {})).text).toContain("demo 0.1.0  7 entries  needs apiKey");
-    expect((await client().run("plugin_list", {})).data).toMatchObject({ plugins: [{ name: "demo", keys: { apiKey: false }, keyNotes: { apiKey: "The demo key" } }] });
+    expect((await client().run("plugin_list", {})).data).toMatchObject({ plugins: [{ name: "demo", hasCommands: true, keys: { apiKey: false }, keyNotes: { apiKey: "The demo key" } }] });
     await expect(client().run("plugin_add", { source })).rejects.toMatchObject({ confirm: { data: { replaces: "0.1.0" } } });
 
     // Optional secret titles pass through `keyTitles` for Settings UI and reject empty/overlong values.
@@ -404,7 +404,7 @@ describe("installing", () => {
     writePlugin(
       folder,
       { name: "kit", version: "1.0.0", description: "Knows", skills: "./skills", pages: [{ id: "board", place: "project", file: "board.html" }] },
-      "export default [];",
+      'export default [{ name: "ui_state", summary: "UI only", risk: "read", agents: false, input: { type: "object", properties: {} }, run: async () => "ok" }];',
     );
     writeFileSync(path.join(folder, "board.html"), "<h1>Board</h1>");
     const skill = (root: string, name: string, description: string) => {
@@ -420,8 +420,7 @@ describe("installing", () => {
     expect(preview.confirm.data).toMatchObject({ skills: ["level-design", "pixel"] });
     await client().run("plugin_add", { source: folder }, { yes: true });
     const listedKit = ((await client().run("plugin_list", {})).data as { plugins: { name: string; skills?: string[]; projectTool?: boolean; hasCommands?: boolean }[] }).plugins;
-    expect(listedKit).toMatchObject([{ name: "kit", skills: ["level-design", "pixel"], projectTool: true }]);
-    expect(listedKit[0]!.hasCommands).toBeUndefined();
+    expect(listedKit).toMatchObject([{ name: "kit", skills: ["level-design", "pixel"], projectTool: true, hasCommands: false }]);
     const skills = async () => ((await client().run("skill_list", {})).data as { skills: { name: string; scope: string; plugin?: string; on: boolean; off?: string }[] }).skills.filter((each) => each.scope !== "builtin");
     // Unstarred in this project and panel closed: listed with off: "unstarred", while global skill_list (outside a project) sees it on.
     expect(await skills()).toEqual([

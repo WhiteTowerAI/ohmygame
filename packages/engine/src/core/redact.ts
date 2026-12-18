@@ -30,8 +30,8 @@ export function redactSecrets(text: string, options: RedactOptions = {}): string
     .replace(/([a-z][a-z0-9+.-]*:\/\/[^/\s?#@:]*:)[^/\s?#@]+@/gi, `$1${replacement}@`)
     .replace(/([?&](?:api[_-]?key|apikey|key|token|access_token|refresh_token|secret|auth|password|passwd|sig|signature|code)=)[^&#\s]+/gi, `$1${replacement}`)
     .replace(
-      /(\b(?:authorization|proxy-authorization|x-api-key|api[_-]?key|apikey|access[_-]?token|refresh[_-]?token|client_secret|secret|password|passwd)["']?\s*[:=]\s*["']?(?:(?:Bearer|Basic)\s+)?)[^\s"',;{}]+/gi,
+      /(\b(?:authorization|proxy-authorization|x-api-key|api[_-]?key|apikey|access[_-]?token|refresh[_-]?token|client_secret|secret|password|passwd)["']?\s*[:=]\s*["']?(?:(?:Bearer|Basic)\s+)?)[^\s&#"',;{}]+/gi,
       `$1${replacement}`,
     )
-    .replace(/([?&;\s"']?(?:token|signature|sig|auth_code|code_verifier)["']?\s*[=:]\s*["']?)[^\s&"',;}]{6,}/gi, `$1${replacement}`);
+    .replace(/([?&;\s"']?(?:token|signature|sig|auth_code|code_verifier)["']?\s*[=:]\s*["']?)[^\s&#"',;}]{6,}/gi, `$1${replacement}`);
 }

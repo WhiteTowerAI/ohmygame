@@ -7,6 +7,7 @@ import { EngineError } from "../core/errors.ts";
 import { listenHttp } from "../core/listen.ts";
 import { netFetch } from "../core/network.ts";
 import { killProcessTree, spawnProgram } from "../core/process.ts";
+import { redactSecrets as redactCoreSecrets } from "../core/redact.ts";
 import { ENGINE_VERSION } from "../core/version.ts";
 import type { McpForAgent } from "./module.ts";
 
@@ -25,13 +26,9 @@ export interface McpProbeResult {
 
 const isRecord = (value: unknown): value is Record<string, unknown> => Boolean(value) && typeof value === "object" && !Array.isArray(value);
 
-/** Removes any configured secret values (and trims length) before returning diagnostic text. */
+/** Removes any configured secret values and credential patterns before returning diagnostic text. */
 function redactSecrets(text: string, secrets: readonly string[]): string {
-  let clean = text.replace(/\r?\n+/g, " ").trim();
-  for (const secret of secrets) {
-    if (secret && secret.length >= 4) clean = clean.split(secret).join("***");
-  }
-  return clean.slice(0, 240);
+  return redactCoreSecrets(text.replace(/\r?\n+/g, " ").trim(), { known: secrets, replacement: "***", minKnownLength: 4 }).slice(0, 240);
 }
 
 /** Parses one JSON-RPC message (object) and returns result/error if it matches `id`. */

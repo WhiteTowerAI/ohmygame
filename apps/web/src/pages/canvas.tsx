@@ -7,7 +7,7 @@ import type { CanvasBoardData, CanvasChangedEvent, CanvasNode, JobFinishedEvent,
 import { Background, BackgroundVariant, BaseEdge, type Connection, type Edge, EdgeLabelRenderer, type EdgeProps, getBezierPath, NodeToolbar, type OnNodesChange, Panel, Position, ReactFlow, ReactFlowProvider, useEdgesState, useNodesState, useNodesInitialized, useReactFlow, useNodesStore, useViewportStore, type Viewport, ViewportPortal } from "@xyflow/react";
 import { createContext, memo, useCallback, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { keepChoice, readChoice } from "../choices.ts";
-import { canCopyImage, copyText, fetchImageAsPng, handlePasteFiles } from "../clipboard.ts";
+import { canCopyImage, copyText, fetchImageAsPng, handlePasteFiles, writePngClipboard } from "../clipboard.ts";
 import { useFileDrop } from "../file-drop.ts";
 import { fileOfUrl, fileUrl, fileVersion, onNewEvents, upload } from "../engine.ts";
 import { formatBytes } from "../format.ts";
@@ -65,7 +65,7 @@ function copyNodesToSystemClipboard(chosen: readonly Shown[]): void {
           if (seq !== clipboardWriteSeq) throw new Error("superseded");
           return blob;
         });
-        void navigator.clipboard.write([new ClipboardItem({ "image/png": png })]).catch(() => undefined);
+        void writePngClipboard(png).catch(() => undefined);
       }
       return;
     }
@@ -296,17 +296,58 @@ function nodeInputs(node: CanvasNode, data: CanvasBoardData, root: string, byId:
   return { ...(prompt ? { prompt } : {}), media, ...(source ? { source } : {}) };
 }
 
+/** Adjacency map (`source -> targets`) from `board`, decoupled from React Flow's UI `edges` selection state. */
+function buildOutgoingMap(board: CanvasBoardData["board"] | undefined): Map<string, string[]> {
+  const map = new Map<string, string[]>();
+  if (!board) return map;
+  const ids = new Set(board.nodes.map((node) => node.id));
+  const link = (source: string, target: string) => {
+    if (!ids.has(source) || !ids.has(target)) return;
+    const list = map.get(source);
+    if (list) list.push(target);
+    else map.set(source, [target]);
+  };
+  for (const node of board.nodes) for (const source of reads(node)) link(source, node.id);
+  for (const edge of board.edges) link(edge.source, edge.target);
+  return map;
+}
+
+/** Nodes transitively reading `targetId` (including `targetId`), for cycle prevention and "Run from here". */
+function collectDownstream(outgoing: ReadonlyMap<string, string[]>, targetId: string): Set<string> {
+  const found = new Set([targetId]);
+  for (const at of found) for (const next of outgoing.get(at) ?? []) found.add(next);
+  return found;
+}
+
 /** The board as React Flow draws it; unchanged nodes keep their prior references so memoized node views skip re-renders. */
 function toFlow(data: CanvasBoardData, root: string, before: Shown[]): Shown[] {
   const kept = new Map(before.map((node) => [node.id, node]));
   const boardNodes = orderParentsFirst(data.board?.nodes ?? []);
   const byId = new Map(boardNodes.map((node) => [node.id, node]));
+  const outgoing = buildOutgoingMap(data.board);
+  const candidates = boardNodes.flatMap((candidate) => {
+    if (candidate.type === "group") return [];
+    const assetPath = typeof candidate.data.assetId === "string" ? data.assets[candidate.data.assetId]?.path : undefined;
+    return [{ id: candidate.id, type: readType(candidate, assetPath) }];
+  });
+  const canPickFor = (target: CanvasNode): boolean => {
+    if (!GEN_MEDIA[target.type] || candidates.length < 2) return false;
+    const linked = new Set(reads(target));
+    const blocked = outgoing.has(target.id) ? collectDownstream(outgoing, target.id) : undefined;
+    return candidates.some((candidate) => {
+      if (candidate.id === target.id) return false;
+      if (linked.has(candidate.id)) return true;
+      if (blocked?.has(candidate.id)) return false;
+      return Boolean(readField(candidate.type, target.type));
+    });
+  };
   const next = boardNodes.map((node) => {
     const old = kept.get(node.id);
     const assetId = typeof node.data.assetId === "string" ? node.data.assetId : undefined;
     const asset = assetId ? data.assets[assetId] : undefined;
     const version = asset && !asset.missing ? fileVersion(asset) : undefined;
     const inputs = nodeInputs(node, data, root, byId);
+    const canPickOnCanvas = canPickFor(node);
     const nextType = kind(node, asset?.path);
     const position = old?.dragging ? old.position : node.position;
     const parentId = node.parentId || undefined;
@@ -331,6 +372,7 @@ function toFlow(data: CanvasBoardData, root: string, before: Shown[]): Shown[] {
       ...(typeof node.data.tableId === "string" && data.tables?.[node.data.tableId] ? { table: data.tables[node.data.tableId] } : {}),
       ...(node.type === "file" && typeof node.data.path === "string" && data.files?.[node.data.path] ? { stats: data.files[node.data.path] } : {}),
       ...(inputs ? { inputs } : {}),
+      ...(canPickOnCanvas ? { canPickOnCanvas: true } : {}),
     };
     if (
       old &&
@@ -381,7 +423,6 @@ function Board({ client, root, phone, files, knownFiles, onFocus, onSaveStyle, o
   const flow = useReactFlow<Shown, Edge>();
   const toast = useToast();
   const surface = useRef<HTMLDivElement>(null);
-  const movingRef = useRef(false);
   const say = useCallback((cause: unknown) => setFailed(cause instanceof Error ? cause.message : String(cause)), []);
   const dataRef = useRef<CanvasBoardData | undefined>(undefined);
   const boardIdRef = useRef(boardId);
@@ -1149,54 +1190,13 @@ function Board({ client, root, phone, files, knownFiles, onFocus, onSaveStyle, o
   const openPort = useCallback((menu: PortMenu) => setPortMenu(menu), []);
   const [pickingRefsFor, setPickingRefsFor] = useState<{ node: CanvasNode; max: number; kinds: ("image" | "video" | "audio")[] }>();
   const pickReferences = useCallback((node: CanvasNode, max: number, kinds: ("image" | "video" | "audio")[]) => setPickingRefsFor({ node, max, kinds }), []);
-  // Adjacency map (`source -> targets`) from `data.board`, decoupled from React Flow's UI `edges` selection state.
-  const outgoingById = useMemo(() => {
-    const map = new Map<string, string[]>();
-    const board = data?.board;
-    if (!board) return map;
-    const ids = new Set(board.nodes.map((node) => node.id));
-    const link = (source: string, target: string) => {
-      if (!ids.has(source) || !ids.has(target)) return;
-      const list = map.get(source);
-      if (list) list.push(target);
-      else map.set(source, [target]);
-    };
-    for (const node of board.nodes) for (const source of reads(node)) link(source, node.id);
-    for (const edge of board.edges) link(edge.source, edge.target);
-    return map;
-  }, [data?.board]);
-  // Nodes transitively reading `targetId` (including `targetId`), for cycle prevention and "Run from here".
-  const downstreamOf = useCallback(
-    (targetId: string): Set<string> => {
-      const found = new Set([targetId]);
-      for (const at of found) for (const next of outgoingById.get(at) ?? []) found.add(next);
-      return found;
-    },
-    [outgoingById],
-  );
+  const outgoingById = useMemo(() => buildOutgoingMap(data?.board), [data?.board]);
+  const downstreamOf = useCallback((targetId: string): Set<string> => collectDownstream(outgoingById, targetId), [outgoingById]);
   /** A node and the ones that read it, and those that read them: what runs again when it changed. */
   const following = (id: string) => {
     const found = downstreamOf(id);
     return nodes.filter((node) => found.has(node.id) && GEN_MEDIA[node.data.node.type]);
   };
-  const canPickOnCanvas = useCallback(
-    (targetId: string): boolean => {
-      const boardNodes = data?.board?.nodes;
-      if (!data || !boardNodes?.length) return false;
-      const target = boardNodes.find((candidate) => candidate.id === targetId);
-      if (!target) return false;
-      const linked = new Set(reads(target));
-      const blocked = downstreamOf(targetId);
-      return boardNodes.some((candidate) => {
-        if (candidate.id === targetId || candidate.type === "group") return false;
-        if (linked.has(candidate.id)) return true;
-        if (blocked.has(candidate.id)) return false;
-        const assetPath = typeof candidate.data.assetId === "string" ? data.assets[candidate.data.assetId]?.path : undefined;
-        return Boolean(readField(readType(candidate, assetPath), target.type));
-      });
-    },
-    [data, downstreamOf],
-  );
   const togglePickOnCanvas = useCallback((nodeId: string) => {
     setAddMenu(undefined);
     setPortMenu(undefined);
@@ -1292,11 +1292,10 @@ function Board({ client, root, phone, files, knownFiles, onFocus, onSaveStyle, o
       pickReferences,
       removeLibraryReference,
       pickingOnCanvas,
-      canPickOnCanvas,
       togglePickOnCanvas,
       rememberGeneration,
     }),
-    [current, root, knownFiles, phone, multiSelected, change, run, cancelRun, models, loadModels, placeBeside, openPort, tools, applyTool, mainDocument, setMain, saveDocument, renamingId, startRename, finishRename, openDesign, openProjectModels, pickReferences, removeLibraryReference, pickingOnCanvas, canPickOnCanvas, togglePickOnCanvas, rememberGeneration],
+    [current, root, knownFiles, phone, multiSelected, change, run, cancelRun, models, loadModels, placeBeside, openPort, tools, applyTool, mainDocument, setMain, saveDocument, renamingId, startRename, finishRename, openDesign, openProjectModels, pickReferences, removeLibraryReference, pickingOnCanvas, togglePickOnCanvas, rememberGeneration],
   );
   // Dedicated edge hover/marker context so hovering a wire never re-renders canvas nodes.
   const markerPrefix = useId().replace(/:/g, "");
@@ -1895,8 +1894,10 @@ function Board({ client, root, phone, files, knownFiles, onFocus, onSaveStyle, o
               else if (state === "candidate") void change([{ op: "connect", from: clicked.id, to: pickTarget.id }]);
               return;
             }
-            // Clicking an already-selected node re-reports focus without re-rendering the board: the chat may have cleared it.
-            if (clicked.selected && current && named) onFocus?.({ board: current, name: named, nodes: pickedIds });
+            // Plain-clicking the sole already-selected node re-reports focus without re-rendering the board: the chat may have cleared it.
+            if (clicked.selected && pickedIds.length === 1 && pickedIds[0] === clicked.id && !(event.shiftKey || event.metaKey || event.ctrlKey) && current && named) {
+              onFocus?.({ board: current, name: named, nodes: pickedIds });
+            }
           }}
           onNodeDragStart={(event, node, dragged) => handleNodeDragStart(event, node, dragged)}
           onNodeDragStop={(_event, _node, moved) => handleNodeDragStop(moved)}
@@ -1962,16 +1963,13 @@ function Board({ client, root, phone, files, knownFiles, onFocus, onSaveStyle, o
             setAddMenu({ x: event.clientX, y: event.clientY, at: flow.screenToFlowPosition({ x: event.clientX, y: event.clientY }) });
           }}
           onMoveStart={() => {
-            movingRef.current = true;
             surface.current?.classList.add("is-moving");
             setAddMenu(undefined);
             setPortMenu(undefined);
             setContextMenu(undefined);
           }}
           onMoveEnd={(_event, viewport) => {
-            movingRef.current = false;
             surface.current?.classList.remove("is-moving");
-            surface.current?.style.setProperty("--canvas-zoom", String(viewport.zoom));
             if (viewportReady && current) scheduleSaveViewport(root, current, viewport);
           }}
           deleteKeyCode={phone || pickTarget ? null : ["Backspace", "Delete"]}
@@ -1995,7 +1993,7 @@ function Board({ client, root, phone, files, knownFiles, onFocus, onSaveStyle, o
           </svg>
           <Background variant={BackgroundVariant.Dots} gap={24} size={1} color="var(--canvas-grid)" />
           {guides.length > 0 && <AlignmentGuides guides={guides} />}
-          <ZoomVariable target={surface} moving={movingRef} />
+          <ZoomVariable target={surface} />
           <PinchZoomOverScrollingContent
             target={surface}
             minZoom={MIN_ZOOM}
@@ -2262,7 +2260,6 @@ const CanvasEdge = memo(function CanvasEdge({ id, source, target, sourceX, sourc
 /** Crisp 1px accent SVG guide lines rendered in React Flow viewport coordinates while dragging a node. */
 function AlignmentGuides({ guides }: { guides: readonly AlignmentGuide[] }) {
   const zoom = useViewportStore((state) => state.transform[2]);
-  if (!guides.length) return null;
   const strokeWidth = 1 / zoom;
   return (
     <ViewportPortal>
@@ -2310,12 +2307,12 @@ function PinchZoomOverScrollingContent({ target, minZoom, maxZoom, onZoom }: { t
   return null;
 }
 
-/** Tells the CSS the zoom, so a node's label, frame and handles keep their size on screen (deferred while actively panning/zooming). */
-function ZoomVariable({ target, moving }: { target: React.RefObject<HTMLDivElement | null>; moving: React.RefObject<boolean> }) {
+/** Tells the CSS the zoom, so a node's label, frame and handles keep their size on screen. */
+function ZoomVariable({ target }: { target: React.RefObject<HTMLDivElement | null> }) {
   const zoom = useViewportStore((state) => state.transform[2]);
   useLayoutEffect(() => {
-    if (!moving.current) target.current?.style.setProperty("--canvas-zoom", String(zoom));
-  }, [target, moving, zoom]);
+    target.current?.style.setProperty("--canvas-zoom", String(zoom));
+  }, [target, zoom]);
   return null;
 }
 

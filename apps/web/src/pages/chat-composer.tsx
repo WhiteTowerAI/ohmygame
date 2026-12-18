@@ -958,9 +958,7 @@ export function mentionMenuRows(mentions: Mention[], query: string, onPick: (nam
     ...(mention.description ? { description: mention.description } : {}),
     pick: () => onPick(mention.name),
   });
-  const eligiblePlugin = (mention: Mention) =>
-    mention.kind === "plugin" && !mention.mediaOnly && Boolean(mention.starred || mention.hasCommands);
-  return [...sort(mentions.filter(eligiblePlugin)), ...sort(mentions.filter((mention) => mention.kind === "skill"))].map(row);
+  return [...sort(mentions.filter((mention) => mention.kind === "plugin")), ...sort(mentions.filter((mention) => mention.kind === "skill"))].map(row);
 }
 
 /**

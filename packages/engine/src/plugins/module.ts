@@ -1934,7 +1934,7 @@ export function pluginsModule(): EngineModule {
               ...(installed.disabled ? { disabled: true } : {}),
               ...(starredSet.has(name) ? { starred: true } : {}),
               ...(isProjectTool(effectiveManifest, provides) ? { projectTool: true } : {}),
-              ...(hasCommands ? { hasCommands: true } : {}),
+              hasCommands,
               ...(update ? { update } : {}),
               ...(manifest ? { description: manifest.description, programs: Object.keys(manifest.programs), ...(!installed.disabled && manifest.pages ? { pages: pagesOf(manifest) } : {}) } : {}),
               ...((own, shipped) => ({
@@ -1983,6 +1983,7 @@ export function pluginsModule(): EngineModule {
                 ...(manifest.try ? { try: manifest.try } : {}),
                 ...(icon ? { icon } : {}),
                 entries: [],
+                hasCommands: false,
                 ...(made.length ? { provides: made } : {}),
                 ...agentsOf(manifest),
                 templates: (await templatesOf(shippedFolder, manifest)).map(({ name, title }) => ({ name, title })),

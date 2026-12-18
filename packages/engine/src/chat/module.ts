@@ -468,7 +468,7 @@ export function chatModule(options: ChatOptions): EngineModule {
     const modelInput = Type.Optional(Type.String({ minLength: 1, maxLength: 100, description: "The agent's model, by its id (see `omg chat models`); kept for the chat's later messages" }));
     const effortInput = Type.Optional(Type.String({ pattern: "^[a-z]{1,20}$", description: "How hard the model thinks: one of its levels (see `omg chat models`), or `default` for the agent's own; kept for the chat's later messages until the model changes" }));
     const speedInput = Type.Optional(Type.String({ pattern: "^[a-zA-Z0-9_-]{1,32}$", description: "Speed tier for the model: one of its `speeds` (see `omg chat models`, e.g. `priority`, `ultrafast`, `fast`), `standard` for normal speed, or `default` for the agent's own; kept until the model changes" }));
-    const checkTurnOptions = async (named: string | undefined, options: { plan?: boolean; model?: string; effort?: string; speed?: string }) => {
+    const checkTurnOptions = (named: string | undefined, options: { plan?: boolean; model?: string; effort?: string; speed?: string }) => {
       if (options.plan && !(named && chats.drivers[named]?.plans)) throw new EngineError("invalid_input", `${named ? titleOf(named) : "This agent"} has no plan mode; Claude Code and Codex do.`);
       const checkEffort = Boolean(named && options.effort && options.effort !== "default");
       const checkSpeed = Boolean(named && options.speed && options.speed !== "default" && options.speed !== "standard");
@@ -789,7 +789,7 @@ export function chatModule(options: ChatOptions): EngineModule {
             // Another agent for this chat: its models and levels are its own, from where the chat left it if it had it.
             const switching = found && input.agent && input.agent !== found.meta.agent ? input.agent : undefined;
             const model = input.model ?? (switching ? found?.meta.others?.[switching]?.model : found?.meta.model) ?? undefined;
-            await checkTurnOptions(named, { plan: input.plan, model, effort: input.effort, speed: input.speed });
+            checkTurnOptions(named, { plan: input.plan, model, effort: input.effort, speed: input.speed });
             chat = found ?? chats.start(root, input.agent, "", input.model, input.panel, input.mode as ChatPermissionMode | undefined);
             if (found && input.mode) chats.setMode(chat, input.mode as ChatPermissionMode);
             const prepare = async (): Promise<Outgoing> => {
@@ -842,7 +842,7 @@ export function chatModule(options: ChatOptions): EngineModule {
         }),
         async run(input, call) {
           const chat = await named(call.cwd, input.chat);
-          await checkTurnOptions(chat.meta.agent, {
+          checkTurnOptions(chat.meta.agent, {
             plan: input.plan,
             model: input.model ?? chat.meta.model ?? undefined,
             effort: input.effort,

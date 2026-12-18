@@ -12,7 +12,7 @@ import { askFirst } from "../core/consent.ts";
 import type { EntryCatalog } from "../core/catalog.ts";
 import { type CallContext, defineEntry, type Entry, isUnchangedPreview } from "../core/entry.ts";
 import { EngineError } from "../core/errors.ts";
-import { refreshUserPath } from "../core/process.ts";
+import { refreshUserPath, userPathRead } from "../core/process.ts";
 import type { ModuleContext } from "../core/module.ts";
 import { describeFetchError, netFetch, readResponseBytes, ResponseTooLargeError, RETRYABLE_HTTP_STATUS, retryBackoffMs, waitAbortable } from "../core/network.ts";
 import { isWithinPath, relativePath } from "../core/relative.ts";
@@ -331,6 +331,7 @@ export function pluginHost({ home, catalog, ask, readKeys, allowsAi, ownEntries,
               const declared = manifest.programs[wanted];
               if (!declared) throw new Error(`${how}: ${wanted} isn't one of the plugin's "programs" (${Object.keys(manifest.programs).join(", ") || "none"})`);
               const program = programOf(home, name, wanted, declared);
+              if (process.platform === "win32") await userPathRead();
               let found = findPrograms(program, data);
               if (!found.length) {
                 await refreshUserPath();
@@ -406,6 +407,7 @@ export function pluginHost({ home, catalog, ask, readKeys, allowsAi, ownEntries,
                   if (!known) throw new Error(`host.which: ${program} isn't one of the plugin's "programs"`);
                   const specForProgram = untrusted ? known : programOf(home, name, program, known);
                   const read = () => (all ? findPrograms(specForProgram, data) : (findProgram(specForProgram, data) ?? null));
+                  if (all && process.platform === "win32") await userPathRead();
                   const first = read();
                   if (all ? (first as string[]).length : first) return first;
                   await refreshUserPath();

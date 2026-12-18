@@ -54,7 +54,7 @@ export interface ChatInstructions {
   mcp: string[];
 }
 
-/** A plugin with commands, or a Skill, that `@name` in a message tells the agent about (the engine's `chat_send`). */
+/** A plugin with commands or Skills, or a Skill, that `@name` in a message tells the agent about (the engine's `chat_send`). */
 export interface Mention {
   kind: "plugin" | "skill";
   name: string;
@@ -62,10 +62,6 @@ export interface Mention {
   description?: string;
   icon?: string;
   starred?: boolean;
-  /** Plugin has at least one agent-usable non-media command in the catalog. */
-  hasCommands?: boolean;
-  /** Plugin only provides media generation (`provides`) with no non-media agent commands. */
-  mediaOnly?: boolean;
 }
 
 /** Reads installed plugins with commands or Skills and enabled (or unstarred plugin) Skills, for the `@` menu in projects and New Game. */
@@ -84,10 +80,8 @@ export async function fetchMentions(client: EngineClient, options?: { projectSco
         icon?: string;
         disabled?: boolean;
         starred?: boolean;
-        projectTool?: boolean;
         hasCommands?: boolean;
         provides?: string[];
-        entries: string[];
         skills?: string[];
       }[];
     }
@@ -95,9 +89,8 @@ export async function fetchMentions(client: EngineClient, options?: { projectSco
   return [
     ...pluginRows.flatMap((plugin): Mention[] => {
       if (plugin.disabled) return [];
-      const hasCommands = plugin.hasCommands ?? (plugin.entries.length > 0 && !(plugin.provides?.length && !plugin.projectTool));
-      const mediaOnly = Boolean(plugin.provides?.length) && !hasCommands;
-      if (mediaOnly) return [];
+      const hasCommands = Boolean(plugin.hasCommands);
+      if (plugin.provides?.length && !hasCommands) return [];
       if (projectScoped && !plugin.starred && !hasCommands) return [];
       if (!hasCommands && !(plugin.skills?.length ?? 0)) return [];
       return [
@@ -108,7 +101,6 @@ export async function fetchMentions(client: EngineClient, options?: { projectSco
           ...(plugin.description ? { description: wordsIn(plugin.description) } : {}),
           ...(plugin.icon ? { icon: plugin.icon } : {}),
           ...(plugin.starred ? { starred: true } : {}),
-          ...(hasCommands ? { hasCommands: true } : {}),
         },
       ];
     }),
