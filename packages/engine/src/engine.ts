@@ -160,7 +160,8 @@ export async function startEngine(options: EngineOptions): Promise<RunningEngine
       ...(options.verifyCodesign === false ? { verifyCodesign: false } : {}),
     });
     const activeProcesses = () => modules.reduce((sum, mod) => sum + (mod.activeProcesses?.() ?? 0), 0);
-    catalog.register(...coreEntries({ version, startedAt, jobs, ...(desktopRuntime ? { desktopRuntime } : {}), stop: () => void close(), update: updates.available, downloaded: updates.downloaded, activeProcesses, telemetry: () => activeTelemetry.status() }));
+    const activeChats = () => modules.flatMap((mod) => mod.activeChats?.() ?? []);
+    catalog.register(...coreEntries({ version, startedAt, jobs, ...(desktopRuntime ? { desktopRuntime } : {}), stop: () => void close(), update: updates.available, downloaded: updates.downloaded, activeProcesses, activeChats, telemetry: () => activeTelemetry.status() }));
     catalog.register(...updates.entries);
     catalog.register(...configEntries(config));
     catalog.register(...networkEntries());

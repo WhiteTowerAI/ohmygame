@@ -1,6 +1,6 @@
 import type { Jobs } from "./jobs.ts";
 import type { EntryCatalog } from "./catalog.ts";
-import type { CallResult, EngineEvent, EntryDescriptor, EventType } from "@omg/protocol";
+import type { CallResult, ChatStatusEvent, EngineEvent, EntryDescriptor, EventType } from "@omg/protocol";
 import type { Config } from "./config.ts";
 import type { AccountAccess } from "../account/module.ts";
 import type { LanAccess } from "../lan/module.ts";
@@ -88,4 +88,9 @@ export interface ModuleContext {
 
 /** A part of the engine that adds entries and may own processes, such as plugins. */
 /** `closing` runs as the engine starts to close, before its running jobs are cancelled. */
-export type EngineModule = (context: ModuleContext) => { closing?(): void; stop(): Promise<void>; activeProcesses?(): number };
+export type EngineModule = (context: ModuleContext) => {
+  closing?(): void;
+  stop(): Promise<void>;
+  activeProcesses?(): number;
+  activeChats?(): ChatStatusEvent[];
+};

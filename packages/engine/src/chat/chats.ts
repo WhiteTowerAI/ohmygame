@@ -1256,6 +1256,17 @@ export class Chats {
     return [...this.#chats.values()].find((other) => other.project === project && (other.turn || other.settling));
   }
 
+  /** Chats currently running a turn (`working`) or waiting on the person (`waiting`). */
+  active(): ChatStatusEvent[] {
+    const out: ChatStatusEvent[] = [];
+    for (const chat of this.#chats.values()) {
+      if (chat.status === "working" || chat.status === "waiting") {
+        out.push({ chat: chat.meta.id, project: chat.project, status: chat.status });
+      }
+    }
+    return out;
+  }
+
   /** Clears the project's file history from before `before` (a time); not while an agent works there. */
   async clearHistory(project: string, before: number): Promise<{ turns: number; bytes: number }> {
     const working = this.working(project);
