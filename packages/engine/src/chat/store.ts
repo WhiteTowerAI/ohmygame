@@ -7,6 +7,7 @@ import { appendFileSync, type BigIntStats, closeSync, existsSync, fstatSync, mkd
 import path from "node:path";
 import type { ChatErrorDiagnostics, ChatItem, ChatPermissionMode } from "@omg/protocol";
 import { normalizeProxyUrl } from "../core/network.ts";
+import { redactSecrets } from "../core/redact.ts";
 
 export const CHATS_FOLDER = path.join(".ohmygame", "chats");
 const VERSION = 1;
@@ -565,40 +566,12 @@ export function handoffOf(
   return `${header}${said ? `\n\n${said}` : ""}${footer}`;
 }
 
-/** Per-sink structured failure diagnostics passed from a driver right before `ended`/`exited`. */
-const sinkDiagnostics = new WeakMap<object, ChatErrorDiagnostics>();
-
-/** Attaches bounded failure diagnostics to a driver sink for the current failing turn. */
-export function setSinkDiagnostics(sink: object, diagnostics: ChatErrorDiagnostics | undefined): void {
-  if (!diagnostics) sinkDiagnostics.delete(sink);
-  else sinkDiagnostics.set(sink, diagnostics);
-}
-
-/** Reads and clears any driver-attached failure diagnostics for `sink`. */
-export function takeSinkDiagnostics(sink: object): ChatErrorDiagnostics | undefined {
-  const found = sinkDiagnostics.get(sink);
-  if (found) sinkDiagnostics.delete(sink);
-  return found;
-}
-
-const SECRET_PATTERNS: readonly [RegExp, string][] = [
-  [/(\b(?:Bearer|Basic)\s+)[A-Za-z0-9._~+/=-]{6,}/gi, "$1[redacted]"],
-  [/(https?:\/\/)[^@\s/]+@/gi, "$1***@"],
-  [/\b(?:sk-(?:proj-|ant-|live-|test-)?|AIza|ghp_|gho_|ghu_|ghs_|github_pat_|xox[baprs]-|AKIA|omg_)[A-Za-z0-9_-]{8,}\b/g, "[redacted]"],
-  [/([?&](?:api[_-]?key|key|token|access_token|refresh_token|secret|auth|password|passwd|sig|signature)=)[^&#\s]+/gi, "$1[redacted]"],
-  [/(\b(?:authorization|proxy-authorization|x-api-key|api[_-]?key|access[_-]?token|refresh[_-]?token|client_secret|secret|password)["']?\s*[:=]\s*["']?(?:(?:Bearer|Basic)\s+)?)[^\s"',;{}]+/gi, "$1[redacted]"],
-];
-
 /** Redacts credentials, tokens, and URL userinfo from diagnostic text and caps its length cleanly. */
 export function redactDiagnosticText(value: unknown, maxLength = 1_000, extraSecrets: readonly string[] = []): string | undefined {
   if (typeof value !== "string") return undefined;
-  let text = value.replace(/\r\n/g, "\n").trim();
-  if (!text) return undefined;
-  for (const secret of extraSecrets) {
-    if (secret && secret.length >= 3) text = text.replaceAll(secret, "[redacted]");
-  }
-  for (const [pattern, replacement] of SECRET_PATTERNS) text = text.replace(pattern, replacement);
-  return boundedText(text, maxLength);
+  const trimmed = value.replace(/\r\n/g, "\n").trim();
+  if (!trimmed) return undefined;
+  return boundedText(redactSecrets(trimmed, { known: extraSecrets, replacement: "[redacted]", minKnownLength: 3 }), maxLength);
 }
 
 /** Sanitizes a proxy URL down to `scheme://host[:port]` with all credentials, paths, and queries removed. */

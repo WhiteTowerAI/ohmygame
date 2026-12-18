@@ -21,7 +21,6 @@ import { builtinSkill, PROJECT_SKILLS } from "../skills/library.ts";
 import { describeTool, toolStep } from "./claude.ts";
 import { type AgentDriver, AgentProcess, agentQuestions, attachedNote, chatApprovalInstructions, type DriverSink, effortsOf, imageType, isFound, programVersion, runOnce, type StartOptions, type UserMessage, withInstructions } from "./driver.ts";
 import { commandPermissionKey, mcpPermissionKey, parseMcpTool, pathPermissionKey } from "./permissions.ts";
-import { setSinkDiagnostics } from "./store.ts";
 
 /** Said before a message in plan mode on Pi: read-only planning with mutating tools blocked by OhMyGame's extension. */
 const PLAN_ONLY = "[Plan mode: read what you need, change nothing and run nothing that changes anything; reply with a clear Markdown plan for the person to approve.]\n\n";
@@ -785,16 +784,16 @@ class PiSession {
         const said = cause instanceof Error ? cause.message : String(cause);
         const activeModel = this.#model ?? this.#want;
         const provider = this.#responseDiag?.provider ?? (activeModel ? splitModel(activeModel).provider || undefined : undefined);
-        setSinkDiagnostics(this.#sink, {
+        const diagnostics = {
           ...this.#responseDiag,
           ...(provider ? { provider } : {}),
           ...(activeModel ? { model: activeModel } : {}),
           ...(this.#retries ? { retries: this.#retries } : {}),
           detail: said,
-        });
+        };
         // Pi without a key for any model points at its own terminal's /login.
-        if (said.startsWith("No API key found")) return this.#sink.ended({ error: NO_MODEL });
-        this.#sink.ended({ error: said.startsWith("Pi couldn't") ? said : `Pi couldn't take the message: ${said}` });
+        if (said.startsWith("No API key found")) return this.#sink.ended({ error: NO_MODEL, diagnostics });
+        this.#sink.ended({ error: said.startsWith("Pi couldn't") ? said : `Pi couldn't take the message: ${said}`, diagnostics });
       }
     })();
   }
@@ -985,8 +984,7 @@ class PiSession {
           const usage = baseUsage ? { usage: { ...baseUsage, ...(context ? { context } : {}) } } : {};
           if (record.aborted) return this.#sink.ended({ stopped: true, ...usage });
           if (failed) {
-            setSinkDiagnostics(this.#sink, failedDiag);
-            return this.#sink.ended({ error: failed, ...usage });
+            return this.#sink.ended({ error: failed, ...(failedDiag ? { diagnostics: failedDiag } : {}), ...usage });
           }
           return this.#sink.ended(usage);
         });

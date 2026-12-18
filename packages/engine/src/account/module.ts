@@ -12,6 +12,7 @@ import { defineEntry, type Entry } from "../core/entry.ts";
 import { EngineError } from "../core/errors.ts";
 import { Secret } from "../core/secrets.ts";
 import { fetchErrorReason, netFetch } from "../core/network.ts";
+import { redactSecrets } from "../core/redact.ts";
 
 export const CALLBACK_PATH = "/auth/callback/";
 /** Refreshed when less than this is left, so a call never starts with a token about to lapse. */
@@ -556,12 +557,9 @@ function extractSecretStrings(body: unknown): string[] {
 }
 
 function unreachableMessage(service: string, cause: unknown, options: { timedOut?: boolean; secrets?: (string | undefined)[] } = {}): string {
-  let reason = options.timedOut ? "timed out" : fetchErrorReason(cause);
-  // Redact any inline URL userinfo password or request secret that a transport error could echo.
-  reason = reason.replace(/(https?:\/\/[^:/@\s]*:)[^@\s/]+@/gi, "$1***@");
-  for (const secret of options.secrets ?? []) {
-    if (secret) reason = reason.replaceAll(secret, "***");
-  }
+  const raw = options.timedOut ? "timed out" : fetchErrorReason(cause);
+  // Redact any inline URL userinfo password, credential token, or request secret that a transport error could echo.
+  const reason = redactSecrets(raw, { known: options.secrets, replacement: "***", minKnownLength: 1 });
   return `Couldn't reach ${service} (${reason}). Check your network connection or network.proxy setting.`;
 }
 

@@ -21,7 +21,6 @@ import { codexCustomAuth, codexLimits } from "../packages/engine/src/chat/codex.
 import { acpDriver } from "../packages/engine/src/chat/acp.ts";
 import { pluginAgents } from "../packages/engine/src/chat/agents.ts";
 import { AgentProcess, agentUpdateCommand, type DriverSink } from "../packages/engine/src/chat/driver.ts";
-import { takeSinkDiagnostics } from "../packages/engine/src/chat/store.ts";
 import * as processes from "../packages/engine/src/core/process.ts";
 import type { AgentLimit, ChatItem, ChatModel, ChatSummary, JobState, ProviderAuthEvent } from "../packages/protocol/src/index.ts";
 import { FAKE_USER, fakeCloud, type FakeModel, fakeModel, linkIfAllowed } from "./fakes.ts";
@@ -3159,17 +3158,19 @@ rl.on("line", (line) => {
         expect(texts.join("")).toBe("Replayed ok");
         expect(tools).toContainEqual({ title: "Read assets/hero.png", status: "done", step: { action: "read", target: "assets/hero.png" } });
 
-        // Turn 3 fails with structured Codex error diagnostics attached to the sink.
+        // Turn 3 fails with structured Codex error diagnostics passed directly in `ended`.
         const turn3 = waitTurn();
         session.send({ text: "fail-504", images: [] });
-        expect(await turn3).toMatchObject({ error: "Upstream gateway timeout" });
-        expect(takeSinkDiagnostics(sink)).toEqual({
-          provider: "codex",
-          model: "gpt-5.4",
-          status: 504,
-          retries: 1,
-          code: "httpConnectionFailed",
-          detail: "gateway timed out",
+        expect(await turn3).toMatchObject({
+          error: "Upstream gateway timeout",
+          diagnostics: {
+            provider: "codex",
+            model: "gpt-5.4",
+            status: 504,
+            retries: 1,
+            code: "httpConnectionFailed",
+            detail: "gateway timed out",
+          },
         });
 
         // Turn 4 recovers from a missing thread (`th-1` -> `th-2`), and subsequent send/steer/stop target `th-2`.
@@ -3189,15 +3190,17 @@ rl.on("line", (line) => {
         texts.length = 0;
         const turn6 = waitTurn();
         session.send({ text: "fail-own", images: [], model: "ohmygame/gpt-5.4" });
-        expect(await turn6).toMatchObject({ error: "Relay failed" });
-        expect(texts.join("")).toBe("interrupt:th-1,start:th-2,start:th-2,steer:th-2,interrupt:th-2,own:th-2");
-        expect(takeSinkDiagnostics(sink)).toEqual({
-          provider: "ohmygame",
-          model: "gpt-5.4",
-          status: 502,
-          code: "httpConnectionFailed",
-          detail: "Relay failed",
+        expect(await turn6).toMatchObject({
+          error: "Relay failed",
+          diagnostics: {
+            provider: "ohmygame",
+            model: "gpt-5.4",
+            status: 502,
+            code: "httpConnectionFailed",
+            detail: "Relay failed",
+          },
         });
+        expect(texts.join("")).toBe("interrupt:th-1,start:th-2,start:th-2,steer:th-2,interrupt:th-2,own:th-2");
       } finally {
         await session.close();
       }
@@ -3246,14 +3249,16 @@ rl.on("line", (line) => {
       const piSession = piDriver({ command: [process.execPath, piScript] }).start({ cwd: temp, env: { OMG_HOME: path.join(temp, "home") } }, piSink);
       try {
         piSession.send({ text: "hello", images: [] });
-        expect(await piWait).toMatchObject({ error: "Rate limited" });
-        expect(takeSinkDiagnostics(piSink)).toEqual({
-          status: 429,
-          requestId: "req_pi_1",
-          provider: "openai",
-          model: "openai/gpt-5",
-          retries: 1,
-          detail: "Rate limited",
+        expect(await piWait).toMatchObject({
+          error: "Rate limited",
+          diagnostics: {
+            status: 429,
+            requestId: "req_pi_1",
+            provider: "openai",
+            model: "openai/gpt-5",
+            retries: 1,
+            detail: "Rate limited",
+          },
         });
       } finally {
         await piSession.close();
@@ -3292,14 +3297,16 @@ rl.on("line", (line) => {
       const claudeSession = claudeDriver({ command: [process.execPath, claudeScript] }).start({ cwd: temp, env: { OMG_HOME: path.join(temp, "home") } }, claudeSink);
       try {
         claudeSession.send({ text: "hello", images: [] });
-        expect(await claudeWait).toMatchObject({ error: "Overloaded" });
-        expect(takeSinkDiagnostics(claudeSink)).toEqual({
-          provider: "anthropic",
-          model: "claude-sonnet-4-6",
-          status: 529,
-          retries: 1,
-          code: "overloaded_error",
-          detail: "Overloaded",
+        expect(await claudeWait).toMatchObject({
+          error: "Overloaded",
+          diagnostics: {
+            provider: "anthropic",
+            model: "claude-sonnet-4-6",
+            status: 529,
+            retries: 1,
+            code: "overloaded_error",
+            detail: "Overloaded",
+          },
         });
       } finally {
         await claudeSession.close();
@@ -3359,14 +3366,16 @@ rl.on("line", (line) => {
       ).start({ cwd: temp, env: { OMG_HOME: path.join(temp, "home") } }, acpSink);
       try {
         acpSession.send({ text: "inspect", images: [] });
-        expect(await acpWait).toMatchObject({ error: "OpenCode couldn't take the message: Backend failed" });
-        expect(acpTools).toContainEqual({ title: "View assets/hero.png", step: { action: "read", target: "assets/hero.png" } });
-        expect(takeSinkDiagnostics(acpSink)).toEqual({
-          provider: "opencode",
-          model: "oc/model-1",
-          code: "-32005",
-          detail: "HTTP 503 upstream",
+        expect(await acpWait).toMatchObject({
+          error: "OpenCode couldn't take the message: Backend failed",
+          diagnostics: {
+            provider: "opencode",
+            model: "oc/model-1",
+            code: "-32005",
+            detail: "HTTP 503 upstream",
+          },
         });
+        expect(acpTools).toContainEqual({ title: "View assets/hero.png", step: { action: "read", target: "assets/hero.png" } });
       } finally {
         await acpSession.close();
       }

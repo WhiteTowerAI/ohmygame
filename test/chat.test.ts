@@ -11,7 +11,7 @@ import { EngineCallError, EngineClient } from "../packages/client/src/index.ts";
 import { discoverAgentCommands, INTERRUPTED_NOTICE, producedMediaFiles, readImageFiles, reconcileMediaFiles } from "../packages/engine/src/chat/chats.ts";
 import { clearHistory, forgetProjectHashes, snapshot } from "../packages/engine/src/chat/checkpoints.ts";
 import { laterTime } from "../packages/engine/src/chat/later.ts";
-import { appendItem, appendMeta, appendTurn, createChat, deleteChat, extractDiagnosticsFromText, forgetProjectChats, handoffOf, listChats, readChat, redactDiagnosticText, sanitizeDiagnostics, sanitizeProxyHost, setSinkDiagnostics } from "../packages/engine/src/chat/store.ts";
+import { appendItem, appendMeta, appendTurn, createChat, deleteChat, extractDiagnosticsFromText, forgetProjectChats, handoffOf, listChats, readChat, redactDiagnosticText, sanitizeDiagnostics, sanitizeProxyHost } from "../packages/engine/src/chat/store.ts";
 import { MAX_THINK_BUFFER, stripThinking, ThinkingStripper } from "../packages/engine/src/chat/thinking.ts";
 import { describeUsageRows, usageRows } from "../packages/engine/src/chat/usage.ts";
 import { mediaUsageRows, recordMediaUsage } from "../packages/engine/src/generate/usage.ts";
@@ -2029,7 +2029,7 @@ describe("chats", () => {
         proxy: "http://proxy.internal.test:8080",
         retries: 2,
         code: "upstream_error",
-        detail: "failed with Bearer [redacted] and http://***@proxy.internal.test:8080",
+        detail: "failed with Bearer [redacted] and http://bob:[redacted]@proxy.internal.test:8080",
       });
 
       const failingDriver: AgentDriver = {
@@ -2040,15 +2040,17 @@ describe("chats", () => {
             send() {
               sink.retrying?.("r1", "Retrying 1/2");
               sink.retrying?.("r1", "Retrying 2/2");
-              setSinkDiagnostics(sink, {
-                status: 503,
-                provider: "openai",
-                model: "openai/gpt-5",
-                requestId: "req_fail_42",
-                code: "overloaded_error",
-                detail: "Upstream rejected Bearer secret_header_token via p4ssw0rdSecret",
+              sink.ended({
+                error: "HTTP 503 failed with sk-ant-secretkey1234567890",
+                diagnostics: {
+                  status: 503,
+                  provider: "openai",
+                  model: "openai/gpt-5",
+                  requestId: "req_fail_42",
+                  code: "overloaded_error",
+                  detail: "Upstream rejected Bearer secret_header_token via p4ssw0rdSecret",
+                },
               });
-              sink.ended({ error: "HTTP 503 failed with sk-ant-secretkey1234567890" });
             },
             stop() {},
             async close() {},
@@ -2228,7 +2230,7 @@ describe("chats", () => {
       mkdirSync(path.dirname(full), { recursive: true });
       writeFileSync(full, content);
     };
-    put(".claude/commands/balance.md", "---\ndescription: Tune weapon balance\nargument-hint: <weapon>\n---\nBalance values.");
+    put(".claude/commands/balance.md", "---\ndescription: >\n  Tune weapon\n  balance\nargument-hint: <weapon>\n---\nBalance values.");
     put(".claude/commands/game/tune.md", "# Tune physics\nAdjust gravity and jump arcs.");
     put(".claude/commands/hidden.md", "---\nuser-invocable: false\ndescription: Internal\n---\nHidden.");
     put(".codex/skills/pixel-polish/SKILL.md", "---\nname: pixel-polish\ndescription: Polish pixel art edges\n---\nInstructions.");
@@ -2236,14 +2238,14 @@ describe("chats", () => {
     put(".opencode/skills/quick-tip.md", "---\ndescription: Quick OpenCode tip\n---\nTip.");
     put(".opencode/skills/node_modules/ignored/SKILL.md", "---\nname: ignored\ndescription: Must be skipped\n---\nNo.");
 
-    expect(discoverAgentCommands("claude", project)).toEqual([
+    expect(await discoverAgentCommands("claude", project)).toEqual([
       { name: "balance", description: "Tune weapon balance", argument: "<weapon>" },
       { name: "game:tune", description: "Tune physics" },
     ]);
-    expect(discoverAgentCommands("codex", project)).toEqual([
+    expect(await discoverAgentCommands("codex", project)).toEqual([
       { name: "pixel-polish", description: "Polish pixel art edges" },
     ]);
-    expect(discoverAgentCommands("opencode", project)).toEqual([
+    expect(await discoverAgentCommands("opencode", project)).toEqual([
       { name: "quick-tip", description: "Quick OpenCode tip" },
       { name: "shader-pass", description: "Build post-processing shaders" },
     ]);

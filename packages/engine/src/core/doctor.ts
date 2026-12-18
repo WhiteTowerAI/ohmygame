@@ -11,6 +11,7 @@ import { EngineError } from "./errors.ts";
 import type { Check } from "./module.ts";
 import { normalizeProxyUrl } from "./network.ts";
 import { openProgram } from "./process.ts";
+import { redactSecrets } from "./redact.ts";
 import type { RouteHandler } from "./server.ts";
 import { createArchiveTempDir, streamTempArchive } from "../project/archive.ts";
 import { writeZip } from "../share/pack.ts";
@@ -28,15 +29,7 @@ const rank = (check: Check) => {
 
 /** Text with anything that looks like a credential replaced; `known` are values to take out wherever they are. */
 export function redact(text: string, known: string[] = []): string {
-  let clean = text;
-  for (const value of known) if (value.length >= 6) clean = clean.split(value).join("[removed]");
-  return clean
-    .replace(/\beyJ[\w-]{8,}\.[\w-]{8,}\.[\w-]{8,}/g, "[removed]")
-    .replace(/\b(Bearer|Basic)\s+[\w.~+/=-]{8,}/gi, "$1 [removed]")
-    .replace(/\b(sk|pk|rk|key|fal|xi|gsk|r8|xai|msy|tsk)[-_][\w-]{16,}/g, "[removed]")
-    .replace(/\b(AIza[\w-]{20,}|gh[pousr]_[\w]{20,}|github_pat_[\w]{20,})/g, "[removed]")
-    .replace(/([a-z][a-z0-9+.-]*:\/\/[^/\s?#@:]*:)[^/\s?#@]+@/gi, "$1[removed]@")
-    .replace(/([?&;\s"']?(?:access_token|refresh_token|token|api[_-]?key|apikey|key|secret|password|signature|sig|code)["']?\s*[=:]\s*["']?)[^\s&"',;}]{6,}/gi, "$1[removed]");
+  return redactSecrets(text, { known, replacement: "[removed]", minKnownLength: 6 });
 }
 
 async function tail(file: string, bytes: number): Promise<string | undefined> {
