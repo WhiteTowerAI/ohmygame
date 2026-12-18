@@ -2,24 +2,30 @@
 // the ones OhMyGame offers. The catalog and covers ship with the engine; each game's files are downloaded when
 // someone starts from it, from where OhMyGame publishes them (the examples.url setting): a manifest for the pinned
 // commit gives each archive's SHA-256 and size, and the archive is named by its SHA-256. Downloads are checked,
-// unpacked into <home>/examples/<commit>/, and kept for the next project.
+// unpacked into <home>/examples/<commit>/, and kept for the next project. Setting examples.url (OMG_EXAMPLES_URL) to a
+// local ohmygame-examples checkout reads catalog.json, covers and game folders straight from disk.
 //
 // Games built with Vite (`build`) also have a "play" archive, their built game: it goes into the project's dist/, so
 // the game plays at once, before anything is installed; the project's own build makes it again after a change.
 import { createHash } from "node:crypto";
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { cp, mkdir, readdir, rename, rm, stat, utimes } from "node:fs/promises";
+import os from "node:os";
 import path from "node:path";
 import { EngineError } from "../core/errors.ts";
-import { unzip } from "../core/zip.ts";
-import { projectFiles } from "./contents.ts";
 import { netFetch } from "../core/network.ts";
+import { unzip } from "../core/zip.ts";
+import { buildGame, builtFolder } from "../share/pack.ts";
+import { startFrom } from "./archive.ts";
+import { projectFiles } from "./contents.ts";
 
 export const EXAMPLES = path.join(import.meta.dirname, "examples");
 export const DEFAULT_EXAMPLES_URL = "https://updates.ohmygame.ai/desktop/examples-v1/";
 const MAX_ARCHIVE_BYTES = 256 * 1_048_576;
 const MAX_MANIFEST_BYTES = 64 * 1024;
 const TIMEOUT_MS = 5 * 60_000;
+
+export const isExamplesUrl = (source: string): boolean => /^https?:\/\//.test(source);
 
 export interface Example {
   id: string;
@@ -34,8 +40,47 @@ interface Catalog {
   examples: Example[];
 }
 
+interface LocalExample extends Example {
+  folder: string;
+  cover?: string;
+}
+
+function readLocalCheckout(source: string): { root: string; examples: LocalExample[] } {
+  const expanded = source.replace(/^~(?=[\\/]|$)/, process.env.HOME || os.homedir());
+  const root = path.resolve(expanded);
+  const prefix = `${root}${path.sep}`;
+  const catalogFile = path.join(root, "catalog.json");
+  let raw: { version?: unknown; examples?: unknown };
+  try {
+    raw = JSON.parse(readFileSync(catalogFile, "utf8")) as { version?: unknown; examples?: unknown };
+  } catch (cause) {
+    throw new EngineError("not_found", `Couldn't read ${catalogFile}: ${cause instanceof Error ? cause.message : String(cause)}`);
+  }
+  if (raw.version !== 1 || !Array.isArray(raw.examples)) throw new EngineError("invalid_input", `${catalogFile} is not a valid examples catalog.`);
+  const examples: LocalExample[] = [];
+  for (const item of raw.examples as Record<string, unknown>[]) {
+    if (!item || typeof item !== "object") continue;
+    const { id, type, name, description, path: relPath, cover: relCover } = item;
+    if (typeof id !== "string" || !id || (type !== undefined && type !== "web-game") || typeof name !== "string" || !name || typeof description !== "string" || typeof relPath !== "string" || !relPath) continue;
+    const folder = path.resolve(root, relPath);
+    if (!folder.startsWith(prefix) || !existsSync(folder)) continue;
+    const build = existsSync(path.join(folder, "package.json"));
+    const coverCandidate = typeof relCover === "string" && relCover ? path.resolve(root, relCover) : undefined;
+    const cover = coverCandidate && coverCandidate.startsWith(prefix) && existsSync(coverCandidate) ? coverCandidate : undefined;
+    examples.push({ id, name, description, ...(build ? { build: true } : {}), folder, ...(cover ? { cover } : {}) });
+  }
+  return { root, examples };
+}
+
 let loaded: Catalog | undefined;
-export function exampleCatalog(): Catalog {
+export function exampleCatalog(source?: string): Catalog {
+  if (source && !isExamplesUrl(source)) {
+    const local = readLocalCheckout(source);
+    return {
+      source: { repository: local.root, commit: "local" },
+      examples: local.examples.map(({ id, name, description, build }) => ({ id, name, description, ...(build ? { build } : {}) })),
+    };
+  }
   try {
     loaded ??= JSON.parse(readFileSync(path.join(EXAMPLES, "catalog.json"), "utf8")) as Catalog;
   } catch {
@@ -45,12 +90,47 @@ export function exampleCatalog(): Catalog {
   return loaded;
 }
 
-export const coverOf = (id: string): string | undefined => (exampleCatalog().examples.some((example) => example.id === id) ? path.join(EXAMPLES, `${id}.webp`) : undefined);
+export function coverOf(id: string, source?: string): string | undefined {
+  if (source && !isExamplesUrl(source)) {
+    const entry = readLocalCheckout(source).examples.find((example) => example.id === id);
+    if (!entry) return undefined;
+    if (entry.cover) return entry.cover;
+    const fallback = path.join(EXAMPLES, `${id}.webp`);
+    return existsSync(fallback) ? fallback : undefined;
+  }
+  return exampleCatalog().examples.some((example) => example.id === id) ? path.join(EXAMPLES, `${id}.webp`) : undefined;
+}
 
 const pending = new Map<string, Promise<string>>();
 
-/** The example's files (or its built game), downloaded once into the engine's home and reused after. */
+async function localExampleFolder(source: string, id: string, kind: "files" | "play", progress: (message: string) => void): Promise<string> {
+  const local = readLocalCheckout(source);
+  const entry = local.examples.find((example) => example.id === id);
+  if (!entry) throw new EngineError("not_found", `There is no example ${id} in ${local.root}.`);
+  if (kind === "files") return entry.folder;
+  const built = await builtFolder(entry.folder);
+  if (!built) {
+    if (!existsSync(path.join(entry.folder, "index.html"))) throw new EngineError("failed", `The ${id} example has no index.html.`);
+    return entry.folder;
+  }
+  if (existsSync(path.join(built.folder, "index.html"))) return built.folder;
+  const key = `local-build:${entry.folder}`;
+  let building = pending.get(key);
+  if (!building) {
+    building = (async () => {
+      await buildGame(entry.folder, AbortSignal.timeout(TIMEOUT_MS), { install: true, progress });
+      const after = await builtFolder(entry.folder);
+      if (!after || !existsSync(path.join(after.folder, "index.html"))) throw new EngineError("failed", `Building ${id} finished without an index.html.`);
+      return after.folder;
+    })().finally(() => pending.delete(key));
+    pending.set(key, building);
+  }
+  return building;
+}
+
+/** The example's files (or its built game), downloaded once into the engine's home and reused after, or read from a local checkout. */
 export function exampleFolder(home: string, base: string, id: string, kind: "files" | "play", progress: (message: string) => void, fetcher: typeof fetch = netFetch): Promise<string> {
+  if (!isExamplesUrl(base)) return localExampleFolder(base, id, kind, progress);
   const { commit } = exampleCatalog().source;
   const destination = path.join(home, "examples", commit, id, kind);
   const key = destination;
@@ -110,6 +190,11 @@ async function fetchExample(destination: string, base: string, commit: string, k
 export async function copyExample(home: string, base: string, example: Example, root: string, progress: (message: string) => void, fetcher?: typeof fetch): Promise<void> {
   const files = await exampleFolder(home, base, example.id, "files", progress, fetcher);
   const built = example.build ? await exampleFolder(home, base, example.id, "play", progress, fetcher) : undefined;
+  if (!isExamplesUrl(base)) {
+    await startFrom(files, root, progress);
+    if (built) await cp(built, path.join(root, "dist"), { recursive: true });
+    return;
+  }
   await mkdir(root, { recursive: true });
   // Entry by entry: cp counts the folder itself, already there, as a clash.
   for (const entry of await readdir(files)) await cp(path.join(files, entry), path.join(root, entry), { recursive: true, errorOnExist: true, force: false });

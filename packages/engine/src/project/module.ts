@@ -89,11 +89,12 @@ async function renameFolder(from: string, to: string): Promise<void> {
 export function projectModule(): EngineModule {
   return ({ home, catalog, config, log, onCall, route, releaseProject, publish }) => {
     const registry = ProjectRegistry.for(home);
+    const examplesSource = () => config.get("examples.url").value ?? DEFAULT_EXAMPLES_URL;
     // Uploads a page left behind (a dialog closed before starting the project).
     void forgetUploads(path.join(home, UPLOADS), DAY_MS);
     // GET /v1/example-cover?id=<example>: the covers the new-project dialog shows.
     route("example-cover", async (url, response) => {
-      const cover = coverOf(url.searchParams.get("id") ?? "");
+      const cover = coverOf(url.searchParams.get("id") ?? "", examplesSource());
       const bytes = cover ? await readFile(cover).catch(() => undefined) : undefined;
       if (!bytes) {
         response.writeHead(404, { "content-type": "text/plain; charset=utf-8" });
@@ -216,8 +217,9 @@ export function projectModule(): EngineModule {
         async run(input, context) {
           if ([input.example, input.template, input.from, input.kind].filter(Boolean).length > 1) throw new EngineError("invalid_input", "Start from a template, an example, --from or --kind, only one.");
           const start = input.kind ? STARTS[input.kind] : undefined;
-          const example = input.example ? exampleCatalog().examples.find((candidate) => candidate.id === input.example) : undefined;
-          if (input.example && !example) throw new EngineError("invalid_input", `There is no example ${input.example}; there are ${exampleCatalog().examples.map((candidate) => candidate.id).join(", ")}.`, { next: "omg examples" });
+          const availableExamples = input.example ? exampleCatalog(examplesSource()).examples : [];
+          const example = input.example ? availableExamples.find((candidate) => candidate.id === input.example) : undefined;
+          if (input.example && !example) throw new EngineError("invalid_input", `There is no example ${input.example}; there are ${availableExamples.map((candidate) => candidate.id).join(", ")}.`, { next: "omg examples" });
           const templates = await allTemplates(home);
           const name = input.template ?? DEFAULT_TEMPLATE;
           const template = templates.find((candidate) => candidate.name === name);
@@ -280,7 +282,7 @@ export function projectModule(): EngineModule {
           }
           if (example) {
             try {
-              await copyExample(home, config.get("examples.url").value ?? DEFAULT_EXAMPLES_URL, example, root, context.progress);
+              await copyExample(home, examplesSource(), example, root, context.progress);
             } catch (cause) {
               // Only what this made: the folder was empty or not there.
               for (const entry of await readdir(root).catch(() => [] as string[])) if (entry !== ".DS_Store") await rm(path.join(root, entry), { recursive: true, force: true });
@@ -374,7 +376,7 @@ export function projectModule(): EngineModule {
         scope: "global",
         input: Type.Object({}),
         async run() {
-          const examples = exampleCatalog().examples;
+          const examples = exampleCatalog(examplesSource()).examples;
           if (!examples.length) return { text: "This engine came without examples.", data: { examples } };
           const width = Math.max(...examples.map((example) => example.id.length));
           return { text: examples.map((example) => `${example.id.padEnd(width)}  ${example.name}  ${example.description}`).join("\n"), data: { examples } };

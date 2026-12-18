@@ -241,9 +241,11 @@ export function previewModule(): EngineModule {
           id: Type.String({ minLength: 1, description: "An example id from `omg examples`" }),
         }),
         async run(input, context) {
-          const example = exampleCatalog().examples.find((candidate) => candidate.id === input.id);
-          if (!example) throw new EngineError("not_found", `There is no example ${input.id}; there are ${exampleCatalog().examples.map((candidate) => candidate.id).join(", ")}.`, { next: "omg examples" });
-          const folder = await exampleFolder(home, config.get("examples.url").value ?? DEFAULT_EXAMPLES_URL, example.id, example.build ? "play" : "files", (message) => context.progress(message));
+          const source = config.get("examples.url").value ?? DEFAULT_EXAMPLES_URL;
+          const catalogExamples = exampleCatalog(source).examples;
+          const example = catalogExamples.find((candidate) => candidate.id === input.id);
+          if (!example) throw new EngineError("not_found", `There is no example ${input.id}; there are ${catalogExamples.map((candidate) => candidate.id).join(", ")}.`, { next: "omg examples" });
+          const folder = await exampleFolder(home, source, example.id, example.build ? "play" : "files", (message) => context.progress(message));
           const preview = await previews.openStatic(`example:${example.id}`, folder);
           return {
             text: preview.url,

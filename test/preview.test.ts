@@ -306,6 +306,37 @@ describe("projects", () => {
       const later = new Date(Date.now() + 5000);
       utimesSync(path.join(circuit, "src/main.ts"), later, later);
       expect(await (await fetch((await client(circuit).run("preview", {})).text)).text()).toBe("<h1>rebuilt</h1>");
+
+      // Local ohmygame-examples checkout: reads catalog, covers, play builds and remix files straight from disk without node_modules.
+      const localRepo = path.join(home, "local-examples");
+      mkdirSync(path.join(localRepo, "covers"), { recursive: true });
+      mkdirSync(path.join(localRepo, "web-game/local-chess/node_modules/pkg"), { recursive: true });
+      mkdirSync(path.join(localRepo, "web-game/local-chess/dist"), { recursive: true });
+      mkdirSync(path.join(localRepo, "web-game/local-chess/src"), { recursive: true });
+      writeFileSync(
+        path.join(localRepo, "catalog.json"),
+        JSON.stringify({
+          version: 1,
+          examples: [{ id: "local-chess", type: "web-game", name: "Local Chess", description: "Glass board", path: "web-game/local-chess", cover: "covers/local-chess.webp" }],
+        }),
+      );
+      writeFileSync(path.join(localRepo, "covers/local-chess.webp"), "RIFFwebp");
+      writeFileSync(path.join(localRepo, "web-game/local-chess/package.json"), JSON.stringify({ scripts: { build: "node -e 0" } }));
+      writeFileSync(path.join(localRepo, "web-game/local-chess/src/main.ts"), "board()");
+      writeFileSync(path.join(localRepo, "web-game/local-chess/dist/index.html"), "<h1>local-chess-dist</h1>");
+      writeFileSync(path.join(localRepo, "web-game/local-chess/node_modules/pkg/index.js"), "skip()");
+      process.env.OMG_EXAMPLES_URL = localRepo;
+
+      expect((await client(home).run("project_examples", {})).text).toBe("local-chess  Local Chess  Glass board");
+      const coverRes = await fetch(`${engine.url}/v1/example-cover?id=local-chess`, { headers: { authorization: `Bearer ${engine.token}` } });
+      expect([coverRes.status, await coverRes.text()]).toEqual([200, "RIFFwebp"]);
+      const playedLocal = (await client(home).run("example_play", { id: "local-chess" })).data as { url: string };
+      expect(await (await fetch(playedLocal.url)).text()).toBe("<h1>local-chess-dist</h1>");
+      const remixed = path.join(home, "remixed-chess");
+      await client(home).run("project_new", { folder: remixed, example: "local-chess" });
+      expect(existsSync(path.join(remixed, "node_modules"))).toBe(false);
+      expect(readFileSync(path.join(remixed, "dist/index.html"), "utf8")).toBe("<h1>local-chess-dist</h1>");
+      expect(await (await fetch((await client(remixed).run("preview", {})).text)).text()).toBe("<h1>local-chess-dist</h1>");
     } finally {
       delete process.env.OMG_EXAMPLES_URL;
       await examples.close();

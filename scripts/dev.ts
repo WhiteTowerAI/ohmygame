@@ -1,7 +1,7 @@
 // `bun run dev [--desktop]`: run this checkout's engine and Vite, opening the page signed in. Ctrl-C stops both.
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { once } from "node:events";
-import { mkdirSync } from "node:fs";
+import { existsSync, mkdirSync } from "node:fs";
 import { createServer } from "node:http";
 import os from "node:os";
 import path from "node:path";
@@ -18,7 +18,9 @@ const exe = process.platform === "win32" ? ".exe" : "";
 const omg = path.join(repo, `crates/omg/target/debug/omg${exe}`);
 const home = path.resolve(process.env.OMG_HOME || path.join(os.tmpdir(), "omg-dev"));
 mkdirSync(home, { recursive: true });
-const env = { ...process.env, OMG_HOME: home, OMG_KEYCHAIN: process.env.OMG_KEYCHAIN || "file", OMG_CLOUD_URL: process.env.OMG_CLOUD_URL || PRODUCTION_CLOUD };
+const siblingExamples = path.resolve(repo, "../ohmygame-examples");
+const localExamples = !process.env.OMG_EXAMPLES_URL && existsSync(path.join(siblingExamples, "catalog.json")) ? { OMG_EXAMPLES_URL: siblingExamples } : {};
+const env = { ...process.env, OMG_HOME: home, OMG_KEYCHAIN: process.env.OMG_KEYCHAIN || "file", OMG_CLOUD_URL: process.env.OMG_CLOUD_URL || PRODUCTION_CLOUD, ...localExamples };
 const say = (message: string) => process.stderr.write(`${message}\n`);
 
 function run(command: string, args: string[]): string {

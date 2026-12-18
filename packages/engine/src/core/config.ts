@@ -79,8 +79,9 @@ export const CONFIG_KEYS = {
     builtIn: true,
   },
   "examples.url": {
-    description: "Where `omg new --example` downloads example games: a manifest per catalog commit and archives named by their SHA-256",
+    description: "Where `omg new --example` and `omg example play` get example games: a URL with a manifest per catalog commit and archives named by their SHA-256, or a local ohmygame-examples folder",
     env: "OMG_EXAMPLES_URL",
+    path: true,
   },
   "update.url": {
     description: "Where `omg update` downloads new versions, as install.sh does: a URL or a folder with omg-<os>-<arch>.tar.gz, its .sha256 and .version",
@@ -274,8 +275,9 @@ export function configEntries(config: Config): Entry[] {
       async run(input, context) {
         const spec = CONFIG_KEYS[input.key] as KeySpec;
         // A folder typed with ~, as people do (the web page has no shell to expand it).
-        const typed = spec.path && /^~(?=$|\/)/.test(input.value) ? path.join(os.homedir(), input.value.slice(1)) : input.value;
-        const value = spec.path ? path.resolve(context.cwd ?? process.cwd(), typed) : typed;
+        const isPath = spec.path && !/^https?:\/\//.test(input.value);
+        const typed = isPath && /^~(?=$|\/)/.test(input.value) ? path.join(os.homedir(), input.value.slice(1)) : input.value;
+        const value = isPath ? path.resolve(context.cwd ?? process.cwd(), typed) : typed;
         const problem = spec.check?.(value);
         if (problem) throw new EngineError("invalid_input", problem);
         config.set(input.key, value);
