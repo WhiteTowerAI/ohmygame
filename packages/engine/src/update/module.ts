@@ -32,6 +32,8 @@ const UPDATE_PREFIX = ".omg-update-";
 const CHECK_EVERY_MS = 2 * 60 * 60_000;
 /** Minimum gap before a fresh engine startup re-queries the update server. */
 const STARTUP_CHECK_COOLDOWN_MS = 30 * 60_000;
+/** Short backoff retries when the initial startup background check fails while offline. */
+const STARTUP_RETRY_DELAYS_MS = [2 * 60_000, 10 * 60_000] as const;
 const METADATA_TIMEOUT_MS = 15_000;
 const DOWNLOAD_STALL_TIMEOUT_MS = 30_000;
 const VERSION_PATTERN = /^v?\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/;
@@ -359,7 +361,7 @@ export async function newest(sources: string[], signal?: AbortSignal, options: {
       return { version, source };
     } catch (cause) {
       signal?.throwIfAborted();
-      if (cause instanceof EngineError && cause.code === "invalid_input") throw cause;
+      if (cause instanceof EngineError && (cause.code === "invalid_input" || cause.reason === "disk_full" || cause.reason === "permission_denied")) throw cause;
       failure = cause;
     }
   }
@@ -375,6 +377,48 @@ export interface Staged {
   source?: string;
 }
 
+const SOCKET_SYSCALLS = new Set(["connect", "bind", "listen", "accept", "socket"]);
+
+/** Translates disk-full (`ENOSPC`) and permission (`EACCES`/`EPERM`/`EROFS`) errors during update download or install into clear, actionable `EngineError`s. */
+export function describeUpdateFsError(cause: unknown, targetDir: string, phase: "download" | "install"): EngineError | undefined {
+  if (cause instanceof EngineError) {
+    if (cause.code !== "failed" || cause.reason) return undefined;
+    if (/\b(?:ENOSPC|No space left on device|not enough space)\b/i.test(cause.message)) {
+      return new EngineError("failed", `Not enough disk space in ${targetDir} to ${phase} the update. Free some disk space and try again.`, {
+        reason: "disk_full",
+        retryable: false,
+      });
+    }
+    if (/\b(?:EACCES|EPERM|EROFS|Permission denied|Operation not permitted)\b/i.test(cause.message)) {
+      return new EngineError(
+        "failed",
+        `Permission denied while trying to ${phase} the update in ${targetDir}. Check folder permissions or move OhMyGame to a writable location and try again.`,
+        { reason: "permission_denied", retryable: false },
+      );
+    }
+    return undefined;
+  }
+  const err = cause as (NodeJS.ErrnoException & { cause?: NodeJS.ErrnoException }) | undefined;
+  const syscall = err?.syscall ?? err?.cause?.syscall;
+  if (syscall && SOCKET_SYSCALLS.has(syscall)) return undefined;
+  const code = err?.code ?? err?.cause?.code;
+  const message = cause instanceof Error ? cause.message : String(cause);
+  if (code === "ENOSPC" || /\b(?:ENOSPC|No space left on device|not enough space)\b/i.test(message)) {
+    return new EngineError("failed", `Not enough disk space in ${targetDir} to ${phase} the update. Free some disk space and try again.`, {
+      reason: "disk_full",
+      retryable: false,
+    });
+  }
+  if (code === "EACCES" || code === "EPERM" || code === "EROFS" || /\b(?:EACCES|EPERM|EROFS|Permission denied|Operation not permitted)\b/i.test(message)) {
+    return new EngineError(
+      "failed",
+      `Permission denied while trying to ${phase} the update in ${targetDir}. Check folder permissions or move OhMyGame to a writable location and try again.`,
+      { reason: "permission_denied", retryable: false },
+    );
+  }
+  return undefined;
+}
+
 async function stageFromSource(
   root: string,
   parent: string,
@@ -388,7 +432,12 @@ async function stageFromSource(
   const fromSetup = bySetup(root);
   const metadataTimeoutMs = options.timeoutMs ?? METADATA_TIMEOUT_MS;
   const downloadTimeoutMs = options.timeoutMs ?? DOWNLOAD_STALL_TIMEOUT_MS;
-  const folder = await mkdtemp(path.join(parent, UPDATE_PREFIX));
+  let folder: string;
+  try {
+    folder = await mkdtemp(path.join(parent, UPDATE_PREFIX));
+  } catch (cause) {
+    throw describeUpdateFsError(cause, parent, "download") ?? cause;
+  }
   try {
     let version: string;
     const unpacked = path.join(folder, "unpacked");
@@ -465,7 +514,7 @@ async function stageFromSource(
     return { version, folder, source };
   } catch (cause) {
     await rm(folder, { recursive: true, force: true }).catch(() => {});
-    throw cause;
+    throw describeUpdateFsError(cause, parent, "download") ?? cause;
   }
 }
 
@@ -497,7 +546,7 @@ export async function stageUpdate(
       return ready;
     } catch (cause) {
       signal?.throwIfAborted();
-      if (cause instanceof EngineError && cause.code === "invalid_input") throw cause;
+      if (cause instanceof EngineError && (cause.code === "invalid_input" || cause.reason === "disk_full" || cause.reason === "permission_denied")) throw cause;
       failure = cause;
     }
   }
@@ -541,15 +590,19 @@ export async function installStaged(root: string, staged: Staged, options: { aft
     const setup = path.join(staged.folder, "setup.exe");
     if (!existsSync(setup)) throw new EngineError("failed", "The downloaded update is gone; download it again.");
     const env = options.home ? { ...process.env, OMG_HOME: options.home } : process.env;
-    await new Promise<void>((resolve, reject) => {
-      // `windowsVerbatimArguments` keeps NSIS's trailing `/D=<root>` unquoted even when `root` contains spaces.
-      const child = spawn(setup, setupUpdateArgs(root, options), { detached: true, stdio: "ignore", windowsHide: true, windowsVerbatimArguments: true, env });
-      child.once("error", reject);
-      child.once("spawn", () => {
-        child.unref();
-        resolve();
+    try {
+      await new Promise<void>((resolve, reject) => {
+        // `windowsVerbatimArguments` keeps NSIS's trailing `/D=<root>` unquoted even when `root` contains spaces.
+        const child = spawn(setup, setupUpdateArgs(root, options), { detached: true, stdio: "ignore", windowsHide: true, windowsVerbatimArguments: true, env });
+        child.once("error", reject);
+        child.once("spawn", () => {
+          child.unref();
+          resolve();
+        });
       });
-    });
+    } catch (cause) {
+      throw describeUpdateFsError(cause, root, "install") ?? cause;
+    }
     return staged.version;
   }
   const fresh = stagedRoot(root, staged.folder);
@@ -561,7 +614,7 @@ export async function installStaged(root: string, staged: Staged, options: { aft
       await move(root, old);
     } catch (cause) {
       keepBackup = true;
-      throw cause;
+      throw describeUpdateFsError(cause, root, "install") ?? cause;
     }
     try {
       await move(fresh, root);
@@ -572,7 +625,7 @@ export async function installStaged(root: string, staged: Staged, options: { aft
       } catch {
         keepBackup = true;
       }
-      throw cause;
+      throw describeUpdateFsError(cause, root, "install") ?? cause;
     }
     return staged.version;
   } finally {
@@ -618,6 +671,8 @@ export function updateEntries(options: {
   changed: (event: UpdateChangedEvent) => void;
   /** Test hook: skip `codesign --verify` when testing fake non-Mach-O `.app` bundles. */
   verifyCodesign?: boolean;
+  /** Test hook: override backoff delays (ms) for transient startup offline update-check retries. */
+  startupRetryDelaysMs?: readonly number[];
 }): { entries: Entry[]; available: () => string | undefined; downloaded: () => string | undefined; installOnExit(): Promise<void>; stop(): void } {
   const { config, root } = options;
   const macApp = isMacApp(root);
@@ -711,16 +766,40 @@ export function updateEntries(options: {
       });
     autoPromise = work;
   };
-  const look = async () => {
+  const retryDelays = options.startupRetryDelaysMs ?? STARTUP_RETRY_DELAYS_MS;
+  let stopped = false;
+  const checkAbort = new AbortController();
+  let delayTimer: NodeJS.Timeout | undefined;
+  let retryTimer: NodeJS.Timeout | undefined;
+  let timer: NodeJS.Timeout | undefined;
+  const clearRetry = () => {
+    clearTimeout(retryTimer);
+    retryTimer = undefined;
+  };
+  const isTransientCheckError = (cause: unknown): boolean => (cause instanceof EngineError ? cause.code === "unavailable" && cause.retryable : true);
+  const look = async (startupRetryIndex?: number) => {
+    if (stopped) return;
     try {
-      const found = await newest(sources(), undefined, { macApp });
+      const found = await newest(sources(), checkAbort.signal, { macApp });
+      if (stopped) return;
+      clearRetry();
       foundSource = found.source;
       const later = newer(found.version, current);
       saveCheckState({ checkedAt: Date.now(), source: found.source, ...(later ? { available: found.version } : {}) });
       offer({ available: later ? found.version : undefined, staged });
       stageInBackground();
     } catch (cause) {
+      if (stopped || checkAbort.signal.aborted) return;
       options.log(`update check: ${cause instanceof Error ? cause.message : String(cause)}`);
+      if (startupRetryIndex !== undefined && startupRetryIndex < retryDelays.length && isTransientCheckError(cause)) {
+        clearRetry();
+        const waitMs = retryDelays[startupRetryIndex]!;
+        retryTimer = setTimeout(() => {
+          retryTimer = undefined;
+          if (!stopped) void look(startupRetryIndex + 1);
+        }, waitMs);
+        retryTimer.unref();
+      }
     }
   };
   config.onChange((key) => {
@@ -728,6 +807,7 @@ export function updateEntries(options: {
       if (config.get("update.auto").value === "on") stageInBackground();
       else autoDownload?.abort();
     } else if (key === "update.url") {
+      clearRetry();
       foundSource = undefined;
       autoDownload?.abort();
       if (staged && (!staged.source || !sources().includes(staged.source))) {
@@ -738,8 +818,6 @@ export function updateEntries(options: {
     }
   });
   // Only installed engines look by themselves: a source checkout updates with git.
-  let delayTimer: NodeJS.Timeout | undefined;
-  let timer: NodeJS.Timeout | undefined;
   const scheduleInterval = () => {
     timer = setInterval(() => void look(), CHECK_EVERY_MS);
     timer.unref();
@@ -761,7 +839,7 @@ export function updateEntries(options: {
       }, CHECK_EVERY_MS - elapsed);
       delayTimer.unref();
     } else {
-      void look();
+      void look(0);
       scheduleInterval();
     }
   }
@@ -790,6 +868,7 @@ export function updateEntries(options: {
       const latest = found?.version ?? staged!.version;
       const later = newer(latest, current);
       if (found) {
+        clearRetry();
         foundSource = found.source;
         saveCheckState({ checkedAt: Date.now(), source: found.source, ...(later ? { available: found.version } : {}) });
       }
@@ -883,6 +962,9 @@ export function updateEntries(options: {
       }
     },
     stop() {
+      stopped = true;
+      checkAbort.abort();
+      clearRetry();
       clearTimeout(delayTimer);
       clearInterval(timer);
       autoDownload?.abort();

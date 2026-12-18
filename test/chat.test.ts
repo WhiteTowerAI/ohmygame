@@ -8,10 +8,10 @@ import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 
 import { chatModule, EngineError, defineEntry, fakeDriver, previewModule, projectModule, startEngine, Type, type AgentDriver, type RunningEngine } from "../packages/engine/src/index.ts";
 import { EngineCallError, EngineClient } from "../packages/client/src/index.ts";
-import { producedMediaFiles, reconcileMediaFiles } from "../packages/engine/src/chat/chats.ts";
+import { discoverAgentCommands, INTERRUPTED_NOTICE, producedMediaFiles, readImageFiles, reconcileMediaFiles } from "../packages/engine/src/chat/chats.ts";
 import { clearHistory, forgetProjectHashes, snapshot } from "../packages/engine/src/chat/checkpoints.ts";
 import { laterTime } from "../packages/engine/src/chat/later.ts";
-import { appendItem, appendMeta, appendTurn, createChat, deleteChat, forgetProjectChats, handoffOf, listChats, readChat } from "../packages/engine/src/chat/store.ts";
+import { appendItem, appendMeta, appendTurn, createChat, deleteChat, extractDiagnosticsFromText, forgetProjectChats, handoffOf, listChats, readChat, redactDiagnosticText, sanitizeDiagnostics, sanitizeProxyHost, setSinkDiagnostics } from "../packages/engine/src/chat/store.ts";
 import { MAX_THINK_BUFFER, stripThinking, ThinkingStripper } from "../packages/engine/src/chat/thinking.ts";
 import { describeUsageRows, usageRows } from "../packages/engine/src/chat/usage.ts";
 import { mediaUsageRows, recordMediaUsage } from "../packages/engine/src/generate/usage.ts";
@@ -439,10 +439,10 @@ describe("chats", () => {
     expect(await finished(second)).toEqual({ status: "failed", text: "Taken out of the queue before it was sent." });
     expect(await failure(client.run("chat_unqueue", { id: "q2" }))).toMatchObject({ code: "not_found" });
 
-    // Send now: the slow turn stops, the third goes, then the first.
+    // Send now: the slow turn stops, the third goes (receiving the interrupted notice once), then the first.
     expect((await client.run("chat_send_now", { id: "q3" })).text).toBe("Stopping the turn; q3 goes next.");
     expect((await finished(slow)).text).toMatch(/— Stopped\.$/);
-    expect((await finished(third)).text).toBe("Fake agent: You said: third in line");
+    expect((await finished(third)).text).toBe(`Fake agent: You said: third in line\n\n${INTERRUPTED_NOTICE}`);
     expect((await finished(first)).text).toBe("Fake agent: You said: first in line");
     const { items, chat } = (await client.run("chat_show")).data as Turn;
     expect(items.filter((item) => item.kind === "user").map((item) => "text" in item && item.text)).toEqual(["slow please", "third in line", "first in line"]);
@@ -491,7 +491,7 @@ describe("chats", () => {
     const moved = new EngineClient({ url: engine.url, token: engine.token, cwd: path.join(temp, "renamed") });
     const { chats } = (await moved.run("chats")).data as { chats: ChatSummary[] };
     expect(chats).toMatchObject([{ project: path.join(temp, "renamed"), status: "off" }]);
-    expect(texts(((await moved.run("chat_send", { text: "still here?" })).data as Turn).items).at(-1)).toBe("agent:You said: still here?");
+    expect(texts(((await moved.run("chat_send", { text: "still here?" })).data as Turn).items).at(-1)).toBe(`agent:You said: still here?\n\n${INTERRUPTED_NOTICE}`);
   });
 
   test("an agent that quits is started again on the next message, resuming its session", async () => {
@@ -517,7 +517,7 @@ describe("chats", () => {
     expect((await finished(slow)).text).toContain(`${cant} This reply isn't kept.`);
     await idle();
     chmodSync(file, 0o644);
-    expect(texts((await send("back?")).items)).toEqual(["user:back?", "agent:You said: back?"]);
+    expect(texts((await send("back?")).items)).toEqual(["user:back?", `agent:You said: back?\n\n${INTERRUPTED_NOTICE}`]);
   });
 
   test("an idle agent stops, and the next message resumes it", async () => {
@@ -1977,5 +1977,263 @@ describe("chats", () => {
     expect(summary).toContain("Last turn ended early (stopped by user)");
     expect(summary).toContain("Modified files: src/boss.ts, src/arena.ts");
     expect(summary).not.toContain("src/undone.ts");
+  });
+
+  test("structured error diagnostics propagate through failed turns and redact secrets and proxy credentials", async () => {
+    await engine.close();
+    const prevProxy = process.env.HTTPS_PROXY;
+    process.env.HTTPS_PROXY = "http://alice:p4ssw0rdSecret@proxy.internal.test:8080/ignored?token=abc";
+    try {
+      // Unit checks on redaction, host-only proxy sanitization, and text extraction.
+      expect(sanitizeProxyHost("http://alice:p4ssw0rdSecret@proxy.internal.test:8080/path?x=1")).toBe("http://proxy.internal.test:8080");
+      expect(redactDiagnosticText("Authorization: Bearer super_secret_token_12345 sk-proj-abcdefghijklmno")).toBe("Authorization: Bearer [redacted] [redacted]");
+      const jsonError = '{"api_key":"raw_secret","password":"pw","status":429,"request_id":"req_abc"}';
+      expect(redactDiagnosticText(jsonError)).toBe('{"api_key":"[redacted]","password":"[redacted]","status":429,"request_id":"req_abc"}');
+      expect(extractDiagnosticsFromText(jsonError)).toEqual({ status: 429, requestId: "req_abc" });
+      expect(extractDiagnosticsFromText("HTTP 502 Bad Gateway (request_id: req_98765432, ECONNRESET)")).toEqual({
+        status: 502,
+        requestId: "req_98765432",
+        code: "ECONNRESET",
+      });
+      expect(
+        sanitizeDiagnostics(
+          {
+            status: 502,
+            provider: "openai",
+            model: "openai/gpt-5",
+            requestId: "req_xyz123",
+            proxy: "http://user:pw@proxy.internal.test:8080/foo",
+            retries: 2,
+            code: "upstream_error",
+            detail: "failed with Bearer my_secret_token and http://bob:pw@proxy.internal.test:8080",
+          },
+          ["pw"],
+        ),
+      ).toEqual({
+        status: 502,
+        provider: "openai",
+        model: "openai/gpt-5",
+        requestId: "req_xyz123",
+        proxy: "http://proxy.internal.test:8080",
+        retries: 2,
+        code: "upstream_error",
+        detail: "failed with Bearer [redacted] and http://***@proxy.internal.test:8080",
+      });
+
+      const failingDriver: AgentDriver = {
+        title: "Failing",
+        models: async () => [{ id: "openai/gpt-5", title: "GPT-5", default: true }],
+        start(_options, sink) {
+          return {
+            send() {
+              sink.retrying?.("r1", "Retrying 1/2");
+              sink.retrying?.("r1", "Retrying 2/2");
+              setSinkDiagnostics(sink, {
+                status: 503,
+                provider: "openai",
+                model: "openai/gpt-5",
+                requestId: "req_fail_42",
+                code: "overloaded_error",
+                detail: "Upstream rejected Bearer secret_header_token via p4ssw0rdSecret",
+              });
+              sink.ended({ error: "HTTP 503 failed with sk-ant-secretkey1234567890" });
+            },
+            stop() {},
+            async close() {},
+          };
+        },
+      };
+      engine = await startEngine({
+        home: path.join(temp, "home"),
+        modules: [projectModule(), chatModule({ drivers: { failing: failingDriver } })],
+      });
+      client = new EngineClient({ url: engine.url, token: engine.token, cwd: project });
+
+      const started = (await client.run("chat_start", { agent: "failing" })).data as ChatSummary;
+      await expect(send("boom", { chat: started.id })).rejects.toThrow("HTTP 503 failed with [redacted]");
+      const shown = (await client.run("chat_show", { chat: started.id })).data as Turn;
+      const errNote = shown.items.find((item) => item.kind === "note" && item.about === "error");
+      expect(errNote).toMatchObject({
+        kind: "note",
+        about: "error",
+        text: "HTTP 503 failed with [redacted]",
+        diagnostics: {
+          status: 503,
+          provider: "openai",
+          model: "openai/gpt-5",
+          requestId: "req_fail_42",
+          proxy: "http://proxy.internal.test:8080",
+          retries: 2,
+          code: "overloaded_error",
+          detail: "Upstream rejected Bearer [redacted] via [redacted]",
+        },
+      });
+      const rawJsonl = readFileSync(path.join(project, ".ohmygame/chats", `${started.id}.jsonl`), "utf8");
+      expect(rawJsonl).not.toContain("secret_header_token");
+      expect(rawJsonl).not.toContain("p4ssw0rdSecret");
+      expect(rawJsonl).not.toContain("sk-ant-secretkey1234567890");
+    } finally {
+      if (prevProxy === undefined) delete process.env.HTTPS_PROXY;
+      else process.env.HTTPS_PROXY = prevProxy;
+    }
+  });
+
+  test("stopping a turn delivers INTERRUPTED_NOTICE once to the next user turn without polluting visible text or /compact", async () => {
+    await engine.close();
+    const received: string[] = [];
+    const driver: AgentDriver = {
+      title: "Recorder",
+      models: async () => [],
+      start(_options, sink) {
+        let timer: NodeJS.Timeout | undefined;
+        return {
+          send(message) {
+            received.push(message.text);
+            if (message.text.includes("wait forever")) {
+              timer = setTimeout(() => {
+                sink.text("t", "finished");
+                sink.ended({});
+              }, 10_000);
+              return;
+            }
+            sink.text(`r-${received.length}`, `ok:${received.length}`);
+            sink.ended({});
+          },
+          stop() {
+            if (timer) {
+              clearTimeout(timer);
+              timer = undefined;
+              sink.ended({ stopped: true });
+            }
+          },
+          async close() {},
+        };
+      },
+    };
+    engine = await startEngine({
+      home: path.join(temp, "home"),
+      modules: [projectModule(), chatModule({ drivers: { recorder: driver } })],
+    });
+    client = new EngineClient({ url: engine.url, token: engine.token, cwd: project });
+
+    const chat = (await client.run("chat_start", { agent: "recorder" })).data as ChatSummary;
+    const held = await sendLater("wait forever", { chat: chat.id });
+    for (let tries = 0; tries < 100 && received.length === 0; tries++) await new Promise((resolve) => setTimeout(resolve, 10));
+    await client.run("chat_stop", { chat: chat.id });
+    await finished(held);
+
+    // Control slash commands stay clean and do not consume the interrupted notice.
+    await send("/compact", { chat: chat.id });
+    expect(received.at(-1)).toBe("/compact");
+
+    // Next normal user message carries INTERRUPTED_NOTICE to the agent while keeping visible user text clean.
+    const next = await send("keep going", { chat: chat.id });
+    expect(received.at(-1)).toBe(`keep going\n\n${INTERRUPTED_NOTICE}`);
+    const nextUser = next.items.find((item) => item.kind === "user");
+    expect(nextUser?.kind === "user" && nextUser.text).toBe("keep going");
+
+    // Delivered once only: subsequent turn receives plain text.
+    await send("afterward", { chat: chat.id });
+    expect(received.at(-1)).toBe("afterward");
+
+    // After another stop, a slash skill keeps `/name` at the start so drivers still parse it.
+    const held2 = await sendLater("wait forever 2", { chat: chat.id });
+    for (let tries = 0; tries < 100 && received.length < 5; tries++) await new Promise((resolve) => setTimeout(resolve, 10));
+    await client.run("chat_stop", { chat: chat.id });
+    await finished(held2);
+    await send("/my-skill extra", { chat: chat.id });
+    expect(received.at(-1)).toBe(`/my-skill extra\n\n${INTERRUPTED_NOTICE}`);
+  });
+
+  test("readImageFiles surfaces read project images (including SVG) while ignoring source files and deduplicating generated media", async () => {
+    const put = (rel: string, content = "img") => {
+      const full = path.join(project, rel);
+      mkdirSync(path.dirname(full), { recursive: true });
+      writeFileSync(full, content);
+      return full;
+    };
+    put("assets/existing.png", "png-bytes");
+    put("assets/icon.svg", "<svg xmlns='http://www.w3.org/2000/svg'/>");
+    put("assets/empty.png", "");
+    put("src/game.ts", "const hero = 'assets/existing.png';");
+    put(".tmp/scratch.png", "tmp");
+    put(".ohmygame/chats/c1/a.png", "chat");
+    const outside = path.join(temp, "outside.png");
+    writeFileSync(outside, "outside");
+
+    expect(readImageFiles(project, { action: "read", target: "assets/existing.png" })).toEqual(["assets/existing.png"]);
+    expect(readImageFiles(project, { action: "read", target: "assets/icon.svg" })).toEqual(["assets/icon.svg"]);
+    expect(readImageFiles(project, { action: "read", target: "assets/empty.png" })).toEqual([]);
+    expect(readImageFiles(project, { action: "read", target: "src/game.ts" })).toEqual([]);
+    expect(readImageFiles(project, { action: "read", target: ".tmp/scratch.png" })).toEqual([]);
+    expect(readImageFiles(project, { action: "read", target: ".ohmygame/chats/c1/a.png" })).toEqual([]);
+    expect(readImageFiles(project, { action: "read", target: outside })).toEqual([]);
+    expect(readImageFiles(project, { action: "edit", target: "assets/existing.png" })).toEqual([]);
+
+    // End-to-end: reading images attaches thumbnails, reading code does not, and reading a just-generated image does not duplicate it.
+    await engine.close();
+    const readerDriver: AgentDriver = {
+      title: "Reader",
+      models: async () => [],
+      start(_options, sink) {
+        return {
+          send() {
+            const fresh = put("assets/generated.png", "fresh-gen-bytes");
+            sink.tool("t1", "Generated sprite", "done", fresh, { action: "command", target: "omg gen image sprite" });
+            sink.tool("t2", "Read assets/generated.png", "done", "image bytes", { action: "read", target: "assets/generated.png" });
+            sink.tool("t3", "Read assets/existing.png", "done", "image bytes", { action: "read", target: "assets/existing.png" });
+            sink.tool("t4", "Read assets/icon.svg", "done", "<svg/>", { action: "read", target: "assets/icon.svg" });
+            sink.tool("t5", "Read src/game.ts", "done", "assets/existing.png", { action: "read", target: "src/game.ts" });
+            sink.text("a1", "Looked at the sprites.");
+            sink.ended({});
+          },
+          stop() {},
+          async close() {},
+        };
+      },
+    };
+    engine = await startEngine({
+      home: path.join(temp, "home"),
+      modules: [projectModule(), chatModule({ drivers: { reader: readerDriver } })],
+    });
+    client = new EngineClient({ url: engine.url, token: engine.token, cwd: project });
+
+    const turn = await send("inspect sprites");
+    const tools = turn.items.filter((item): item is Extract<ChatItem, { kind: "tool" }> => item.kind === "tool");
+    expect(tools.find((t) => t.title === "Generated sprite")?.files).toEqual(["assets/generated.png"]);
+    // Duplicate read of the same generated image in the same turn is reconciled away.
+    expect(tools.find((t) => t.title === "Read assets/generated.png")?.files).toBeUndefined();
+    // Existing pre-turn images read explicitly surface cleanly.
+    expect(tools.find((t) => t.title === "Read assets/existing.png")?.files).toEqual(["assets/existing.png"]);
+    expect(tools.find((t) => t.title === "Read assets/icon.svg")?.files).toEqual(["assets/icon.svg"]);
+    // Reading source code that mentions an image path never attaches thumbnails.
+    expect(tools.find((t) => t.title === "Read src/game.ts")?.files).toBeUndefined();
+  });
+
+  test("discoverAgentCommands finds project .claude/commands, .codex/skills, and .opencode/skills cleanly", async () => {
+    const put = (rel: string, content: string) => {
+      const full = path.join(project, rel);
+      mkdirSync(path.dirname(full), { recursive: true });
+      writeFileSync(full, content);
+    };
+    put(".claude/commands/balance.md", "---\ndescription: Tune weapon balance\nargument-hint: <weapon>\n---\nBalance values.");
+    put(".claude/commands/game/tune.md", "# Tune physics\nAdjust gravity and jump arcs.");
+    put(".claude/commands/hidden.md", "---\nuser-invocable: false\ndescription: Internal\n---\nHidden.");
+    put(".codex/skills/pixel-polish/SKILL.md", "---\nname: pixel-polish\ndescription: Polish pixel art edges\n---\nInstructions.");
+    put(".opencode/skills/shader-pass/SKILL.md", "---\nname: shader-pass\ndescription: Build post-processing shaders\n---\nInstructions.");
+    put(".opencode/skills/quick-tip.md", "---\ndescription: Quick OpenCode tip\n---\nTip.");
+    put(".opencode/skills/node_modules/ignored/SKILL.md", "---\nname: ignored\ndescription: Must be skipped\n---\nNo.");
+
+    expect(discoverAgentCommands("claude", project)).toEqual([
+      { name: "balance", description: "Tune weapon balance", argument: "<weapon>" },
+      { name: "game:tune", description: "Tune physics" },
+    ]);
+    expect(discoverAgentCommands("codex", project)).toEqual([
+      { name: "pixel-polish", description: "Polish pixel art edges" },
+    ]);
+    expect(discoverAgentCommands("opencode", project)).toEqual([
+      { name: "quick-tip", description: "Quick OpenCode tip" },
+      { name: "shader-pass", description: "Build post-processing shaders" },
+    ]);
   });
 });

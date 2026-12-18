@@ -6,10 +6,11 @@ import { mkdir, readdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { EngineError } from "../core/errors.ts";
 import { extractTarGz } from "../core/process.ts";
-import { netFetch } from "../core/network.ts";
+import { fetchWithRetry, readResponseBytes, readResponseText, ResponseTooLargeError } from "../core/network.ts";
 import { MANIFEST } from "./manifest.ts";
 
 const MAX_DOWNLOAD = 50 * 1024 * 1024;
+const MAX_RELEASE_META_BYTES = 5 * 1024 * 1024;
 const MAX_UNPACKED = 250 * 1024 * 1024;
 const MAX_ARCHIVE_ENTRIES = 10_000;
 const GITHUB_SHORT = /^([A-Za-z0-9-]+)\/([A-Za-z0-9._-]+)(?:@(.+))?$/;
@@ -76,21 +77,42 @@ export async function fetchReleaseMeta(
   const api = process.env.OMG_GITHUB_API || "https://api.github.com";
   const endpoint = `${api}/repos/${owner}/${repo}/releases/${options?.tag ? `tags/${encodeURIComponent(options.tag)}` : "latest"}`;
   const request = (withToken: boolean) =>
-    netFetch(endpoint, {
-      headers: {
-        accept: "application/vnd.github+json",
-        ...(options?.etag ? { "if-none-match": options.etag } : {}),
-        ...(withToken && options?.token ? { authorization: `Bearer ${options.token}` } : {}),
+    fetchWithRetry(
+      endpoint,
+      {
+        headers: {
+          accept: "application/vnd.github+json",
+          ...(options?.etag ? { "if-none-match": options.etag } : {}),
+          ...(withToken && options?.token ? { authorization: `Bearer ${options.token}` } : {}),
+        },
       },
-      signal: AbortSignal.timeout(30_000),
-    });
+      { timeoutMs: 30_000 },
+    );
   let release = await request(Boolean(options?.token));
   // A revoked publish token must not block reading public releases.
-  if (release.status === 401 && options?.token) release = await request(false);
-  if (release.status === 304) return { status: 304 };
-  if (release.status === 404) throw new EngineError("not_found", `${owner}/${repo} has no release${options?.tag ? ` ${options.tag}` : ""} on GitHub`);
-  if (!release.ok) throw new EngineError("unavailable", `GitHub answered ${release.status} for ${owner}/${repo}`, { retryable: true });
-  const body = (await release.json()) as { tag_name?: string; tarball_url?: string; assets?: { name: string; browser_download_url: string }[] };
+  if (release.status === 401 && options?.token) {
+    await release.body?.cancel().catch(() => {});
+    release = await request(false);
+  }
+  if (release.status === 304) {
+    await release.body?.cancel().catch(() => {});
+    return { status: 304 };
+  }
+  if (release.status === 404) {
+    await release.body?.cancel().catch(() => {});
+    throw new EngineError("not_found", `${owner}/${repo} has no release${options?.tag ? ` ${options.tag}` : ""} on GitHub`);
+  }
+  if (!release.ok) {
+    await release.body?.cancel().catch(() => {});
+    throw new EngineError("unavailable", `GitHub answered ${release.status} for ${owner}/${repo}`, { retryable: release.status === 429 || release.status >= 500 });
+  }
+  let body: { tag_name?: string; tarball_url?: string; assets?: { name: string; browser_download_url: string }[] };
+  try {
+    body = JSON.parse(await readResponseText(release, MAX_RELEASE_META_BYTES, endpoint)) as typeof body;
+  } catch (cause) {
+    if (cause instanceof ResponseTooLargeError) throw new EngineError("invalid_input", cause.message);
+    throw cause;
+  }
   const asset = body.assets?.find((item) => /\.(tar\.gz|tgz)$/.test(item.name));
   const url = asset?.browser_download_url ?? body.tarball_url;
   const tag = typeof body.tag_name === "string" ? body.tag_name : undefined;
@@ -107,10 +129,19 @@ export async function download(owner: string, repo: string, tag: string | undefi
     if (meta.status === 200) url = meta.url;
   }
   if (!url) throw new EngineError("not_found", `${owner}/${repo}'s release has nothing to download`);
-  const response = await netFetch(url, { signal: AbortSignal.timeout(120_000) });
-  if (!response.ok) throw new EngineError("unavailable", `Downloading ${url} failed: ${response.status}`, { retryable: true });
-  const bytes = Buffer.from(await response.arrayBuffer());
-  if (bytes.length > MAX_DOWNLOAD) throw new EngineError("invalid_input", "The plugin's archive is larger than 50 MB");
+  const response = await fetchWithRetry(url, undefined, { timeoutMs: 120_000 });
+  if (!response.ok) {
+    await response.body?.cancel().catch(() => {});
+    throw new EngineError("unavailable", `Downloading ${url} failed: ${response.status}`, { retryable: response.status === 429 || response.status >= 500 });
+  }
+  let raw: Uint8Array;
+  try {
+    raw = await readResponseBytes(response, MAX_DOWNLOAD, "The plugin's archive");
+  } catch (cause) {
+    if (cause instanceof ResponseTooLargeError) throw new EngineError("invalid_input", "The plugin's archive is larger than 50 MB");
+    throw cause;
+  }
+  const bytes = Buffer.from(raw.buffer, raw.byteOffset, raw.byteLength);
   return unpack(bytes, dir, `${owner}/${repo}`);
 }
 

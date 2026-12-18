@@ -390,6 +390,53 @@ export interface WriteZipOptions {
   signal?: AbortSignal;
 }
 
+function canonicalArchivePath(archivePath: string): string {
+  const normalized = archivePath.replaceAll("\\", "/").replace(/\/+/g, "/").replace(/^\.\//, "").replace(/\/$/, "");
+  return normalized.normalize("NFC").toLowerCase().normalize("NFC");
+}
+
+function collisionError(first: string, second: string, purpose: string): EngineError {
+  if (first === second) {
+    return new EngineError("invalid_input", `Cannot pack for ${purpose}: duplicate archive path "${first}".`);
+  }
+  const firstNorm = first.replaceAll("\\", "/").replace(/\/+/g, "/").replace(/^\.\//, "");
+  const secondNorm = second.replaceAll("\\", "/").replace(/\/+/g, "/").replace(/^\.\//, "");
+  if (firstNorm.normalize("NFC") === secondNorm.normalize("NFC")) {
+    return new EngineError(
+      "invalid_input",
+      `Cannot pack for ${purpose}: "${first}" and "${second}" collide after Unicode normalization (NFC/NFD) on macOS/Windows. Rename one of them before packing.`,
+    );
+  }
+  return new EngineError(
+    "invalid_input",
+    `Cannot pack for ${purpose}: "${first}" and "${second}" collide on case-insensitive file systems (macOS/Windows). Rename one of them before packing.`,
+  );
+}
+
+/**
+ * Validates that no two archive entries collide across case-insensitive (Windows/macOS) or Unicode NFC/NFD
+ * (macOS APFS/HFS+) file systems, including file-vs-directory prefix conflicts.
+ */
+export function validateArchivePaths(files: readonly PackFile[], purpose = "sharing"): void {
+  const seenFiles = new Map<string, string>();
+  const seenDirs = new Map<string, string>();
+  for (const file of files) {
+    const key = canonicalArchivePath(file.path);
+    const existingFile = seenFiles.get(key);
+    if (existingFile !== undefined) throw collisionError(existingFile, file.path, purpose);
+    const existingDir = seenDirs.get(key);
+    if (existingDir !== undefined) throw collisionError(existingDir, file.path, purpose);
+    const parts = key.split("/");
+    for (let depth = 1; depth < parts.length; depth++) {
+      const dirKey = parts.slice(0, depth).join("/");
+      const conflictingFile = seenFiles.get(dirKey);
+      if (conflictingFile !== undefined) throw collisionError(conflictingFile, file.path, purpose);
+      if (!seenDirs.has(dirKey)) seenDirs.set(dirKey, file.path);
+    }
+    seenFiles.set(key, file.path);
+  }
+}
+
 /** Writes `files` from `folder` as a deterministic zip at `out`, streaming without buffering whole files in RAM. With `stripImages`, strips image metadata from the packed copies only; with `hash`, stream-hashes the finalized archive. */
 export function writeZip(
   folder: string,
@@ -419,6 +466,7 @@ export async function writeZip(
   } = options;
   if (signal?.aborted) throw new EngineError("cancelled", "Cancelled.");
   if (files.length >= 0xffff) throw new EngineError("invalid_input", `The game has ${files.length} files, more than ${purpose} takes (65,534).`);
+  validateArchivePaths(files, purpose);
   const handle = await open(out, "wx", 0o600);
   let closed = false;
   const closeHandle = async () => {

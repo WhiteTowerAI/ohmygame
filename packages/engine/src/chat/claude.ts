@@ -13,6 +13,7 @@ import { stageSkills } from "../skills/library.ts";
 import { DEFAULT_CHAT_PERMISSION, type ChatCommand, type ChatModel, type ChatPermissionMode, type ChatStep, type ChatUsage } from "@omg/protocol";
 import { type AgentDriver, type AgentLimit, AgentProcess, agentQuestions, mcpStep, shellStep, type DriverSink, findProgram, homeDir, type StartOptions, type UserMessage, attachedNote, effortsOf, imageType, type AgentInstall, couldNotRun, isFound, programOutput, programVersion, runOnce, todoList, versionedSubdirs, withInstructions } from "./driver.ts";
 import { commandPermissionKey, isOhMyGameMcpTool, mcpPermissionKey, parseMcpTool, pathPermissionKey } from "./permissions.ts";
+import { setSinkDiagnostics } from "./store.ts";
 import { isWithinPath, relativePath } from "../core/relative.ts";
 
 /** Told to Claude Code on top of its own prompt. Agents read English. */
@@ -545,6 +546,10 @@ class ClaudeSession {
   #taskSeq = 0;
   /** This turn's API error was that it isn't signed in. */
   #signedOut = false;
+  #retries = 0;
+  #lastErrorStatus: number | undefined;
+  #lastErrorCode: string | undefined;
+  #lastErrorModel: string | undefined;
   #requests = 0;
 
   constructor(child: ChildProcess, program: string, start: StartOptions, sink: DriverSink) {
@@ -583,6 +588,10 @@ class ClaudeSession {
     this.#request = { prompt: 0, output: 0 };
     this.#lastText = "";
     this.#planFile = undefined;
+    this.#retries = 0;
+    this.#lastErrorStatus = undefined;
+    this.#lastErrorCode = undefined;
+    this.#lastErrorModel = undefined;
     this.#pendingPlanWrites.clear();
     this.#pendingTasks.clear();
     // Claude Code takes requests in order, so the turn runs on the new model.
@@ -673,7 +682,10 @@ class ClaudeSession {
       case "system":
         if (message.subtype === "init" && typeof message.session_id === "string") this.#sink.session(message.session_id);
         if (message.subtype === "api_retry") {
+          this.#retries++;
           const { attempt, max_retries: max, error_status: status, error } = message;
+          if (count(status)) this.#lastErrorStatus = count(status);
+          if (typeof error === "string" && error) this.#lastErrorCode = error;
           const delay = count(message.retry_delay_ms);
           const detail = [
             count(attempt) && (count(max) ? `${attempt}/${max}` : attempt),
@@ -705,6 +717,8 @@ class ClaudeSession {
         // An API error comes as a made-up reply and again as the turn's result: said once, there.
         if (message.is_api_error_message) {
           if (message.error === "authentication_failed") this.#signedOut = true;
+          if (typeof message.error === "string" && message.error) this.#lastErrorCode = message.error;
+          if (typeof message.message?.model === "string" && message.message.model) this.#lastErrorModel = message.message.model;
           return;
         }
         // The turn's last reply is where a fork goes through to.
@@ -819,6 +833,15 @@ class ClaudeSession {
         if (stopped) return this.#sink.ended({ stopped: true, ...spent });
         if (message.subtype === "success" && !message.is_error) return this.#sink.ended(spent);
         const said = typeof message.result === "string" && message.result ? message.result : Array.isArray(message.errors) ? message.errors.join(" ") : "";
+        const activeModel = this.#lastErrorModel ?? this.#request.model ?? this.#model ?? this.#start.model;
+        setSinkDiagnostics(this.#sink, {
+          provider: isOwnModel(this.#model ?? this.#start.model) ? "ohmygame" : "anthropic",
+          ...(activeModel ? { model: activeModel } : {}),
+          ...(this.#lastErrorStatus !== undefined ? { status: this.#lastErrorStatus } : {}),
+          ...(this.#retries ? { retries: this.#retries } : {}),
+          ...(this.#lastErrorCode ? { code: this.#lastErrorCode } : typeof message.subtype === "string" && message.subtype !== "success" ? { code: message.subtype } : {}),
+          ...(said ? { detail: said } : {}),
+        });
         // Its own words are "Please run /login", a command of its terminal.
         if (this.#signedOut) {
           this.#signedOut = false;

@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { existsSync, linkSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
+import { existsSync, linkSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, utimesSync, watch, writeFileSync } from "node:fs";
 import { setTimeout as delay } from "node:timers/promises";
 import { createServer, request as httpRequest } from "node:http";
 import os from "node:os";
@@ -7,9 +7,10 @@ import path from "node:path";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import { EngineClient } from "../packages/client/src/index.ts";
 import type { CanvasChangedEvent, EngineEvent, PreviewChangedEvent, ProjectChangedEvent } from "../packages/protocol/src/index.ts";
-import { findWebKit, previewModule, projectModule, startEngine, writeZip, type RunningEngine } from "../packages/engine/src/index.ts";
+import { EntryCatalog, EventLog, findWebKit, Jobs, previewModule, projectModule, startEngine, writeZip, type RunningEngine } from "../packages/engine/src/index.ts";
 import { browserModule } from "../packages/engine/src/browser/module.ts";
 import { streamFile } from "../packages/engine/src/core/files.ts";
+import { createEngineServer, UPLOADS } from "../packages/engine/src/core/server.ts";
 import { closeBrowser, launchBrowser, playwrightProxy } from "../packages/engine/src/preview/browser.ts";
 import { listPlaytests, play, trackPageNavigations } from "../packages/engine/src/preview/play.ts";
 import { Previews } from "../packages/engine/src/preview/module.ts";
@@ -17,6 +18,7 @@ import { projectArchiveFiles } from "../packages/engine/src/project/archive.ts";
 import { projectFiles } from "../packages/engine/src/project/contents.ts";
 import { chosenDesign, writeInside } from "../packages/engine/src/project/paths.ts";
 import { latestShot, ProjectRegistry } from "../packages/engine/src/project/registry.ts";
+import { ProjectWatch, RootWatchRegistry } from "../packages/engine/src/project/watch.ts";
 import { gitChanges, gitDiff } from "../packages/engine/src/project/git.ts";
 import { fakeExamples, linkIfAllowed } from "./fakes.ts";
 
@@ -73,6 +75,59 @@ describe("preview", () => {
     expect((await get(url, "/%2e%2e/secret.txt")).status).toBe(404);
     if (linkIfAllowed(path.join(home, "secret.txt"), path.join(game, "leak.txt"))) expect((await get(url, "/leak.txt")).status).toBe(404);
     expect((await get(url, "/missing.png")).status).toBe(404);
+  });
+
+  test("redirects static directories containing index.html to trailing-slash URLs on GET and HEAD, preserving queries", async () => {
+    mkdirSync(path.join(game, "sub"), { recursive: true });
+    writeFileSync(path.join(game, "sub", "index.html"), "<h1>sub</h1>");
+    mkdirSync(path.join(game, "my stage"), { recursive: true });
+    writeFileSync(path.join(game, "my stage", "index.html"), "<h1>stage</h1>");
+    mkdirSync(path.join(game, "empty-dir"), { recursive: true });
+    mkdirSync(path.join(game, "escape-dir"), { recursive: true });
+    const escapedLinked = linkIfAllowed(path.join(home, "secret.txt"), path.join(game, "escape-dir", "index.html"));
+
+    const { url } = (await client().run("preview", {})).data as { url: string };
+
+    // GET directory without trailing slash returns 301 preserving encoded path and query string.
+    const getRedirect = await fetch(new URL("/sub?level=2&mode=hard", url), { redirect: "manual" });
+    expect(getRedirect.status).toBe(301);
+    expect(getRedirect.headers.get("location")).toBe("/sub/?level=2&mode=hard");
+    expect(getRedirect.headers.get("cache-control")).toBe("no-store");
+    expect(getRedirect.headers.get("content-length")).toBe("0");
+    expect(await getRedirect.text()).toBe("");
+
+    // HEAD directory without trailing slash returns 301 with empty body and Location.
+    const headRedirect = await fetch(new URL("/sub?level=2", url), { method: "HEAD", redirect: "manual" });
+    expect(headRedirect.status).toBe(301);
+    expect(headRedirect.headers.get("location")).toBe("/sub/?level=2");
+    expect(headRedirect.headers.get("content-length")).toBe("0");
+    expect(await headRedirect.text()).toBe("");
+
+    // Percent-encoded directory names preserve encoding in Location.
+    const encodedRedirect = await fetch(new URL("/my%20stage?a=1", url), { redirect: "manual" });
+    expect(encodedRedirect.status).toBe(301);
+    expect(encodedRedirect.headers.get("location")).toBe("/my%20stage/?a=1");
+
+    // Trailing slash and root serve index.html directly with 200 (no redirect loop).
+    const canonical = await fetch(new URL("/sub/?level=2", url), { redirect: "manual" });
+    expect(canonical.status).toBe(200);
+    expect(await canonical.text()).toContain("<h1>sub</h1>");
+    const rootRes = await fetch(new URL("/", url), { redirect: "manual" });
+    expect(rootRes.status).toBe(200);
+
+    // Missing index.html or symlink-escaping index.html returns 404 instead of 301.
+    expect((await fetch(new URL("/empty-dir", url), { redirect: "manual" })).status).toBe(404);
+    if (escapedLinked) {
+      expect((await fetch(new URL("/escape-dir", url), { redirect: "manual" })).status).toBe(404);
+    }
+
+    // /v1/files serves files by query parameter and never emits a bogus root-relative directory redirect.
+    const filesRoute = await fetch(`${engine.url}/v1/files?${new URLSearchParams({ root: game, path: "sub" })}`, {
+      headers: { authorization: `Bearer ${engine.token}` },
+      redirect: "manual",
+    });
+    expect(filesRoute.status).toBe(200);
+    expect(await filesRoute.text()).toBe("<h1>sub</h1>");
   });
 
   test("built web games (package.json scripts.build) still inject the preview bridge while static examples skip it", async () => {
@@ -1071,6 +1126,194 @@ test("project.changed reports .ohmygame/media/ and game files without reloading 
 
   controller.abort();
   await listening;
+});
+
+test("shared watcher deduplicates recursive fs.watch across ProjectWatch and Previews and releases on idle", async () => {
+  let openCount = 0;
+  let closeCount = 0;
+  const registry = new RootWatchRegistry((root, listener) => {
+    openCount += 1;
+    const watcher = watch(root, { recursive: true }, listener);
+    const close = watcher.close.bind(watcher);
+    watcher.close = () => {
+      closeCount += 1;
+      close();
+    };
+    return watcher;
+  });
+
+  const projectEvents: ProjectChangedEvent[] = [];
+  const previewEvents: { root: string; files: string[] }[] = [];
+  const projectWatch = new ProjectWatch((event) => projectEvents.push(event), () => {}, { registry, idleMs: 0 });
+  const previews = new Previews(() => {}, undefined, (root, files) => previewEvents.push({ root, files }), undefined, { registry, watchIdleMs: 0 });
+
+  try {
+    await previews.open(game);
+    expect(openCount).toBe(1);
+    expect(registry.size).toBe(1);
+    expect(registry.subscribers(game)).toBe(1);
+
+    // Second subscriber on the exact same project root reuses the single recursive OS watcher.
+    projectWatch.watch(game);
+    expect(openCount).toBe(1);
+    expect(registry.size).toBe(1);
+    expect(registry.subscribers(game)).toBe(2);
+
+    // macOS replays setup writes to a new watcher; discard those first.
+    await delay(600);
+    projectEvents.length = 0;
+    previewEvents.length = 0;
+
+    // A game file edit fires both project.changed and preview.changed through the single shared watcher.
+    writeFileSync(path.join(game, "src", "main.js"), "console.log(99)");
+    for (let tries = 0; tries < 300 && (!projectEvents.some((e) => e.files.includes("src/main.js")) || !previewEvents.some((e) => e.files.includes("src/main.js"))); tries++) {
+      await delay(10);
+    }
+    expect(projectEvents.flatMap((e) => e.files)).toContain("src/main.js");
+    expect(previewEvents.flatMap((e) => e.files)).toContain("src/main.js");
+
+    // Releasing one subscriber keeps the shared watcher alive for the remaining subscriber.
+    await previews.close(game);
+    expect(registry.size).toBe(1);
+    expect(registry.subscribers(game)).toBe(1);
+    expect(closeCount).toBe(0);
+
+    // Releasing the last subscriber immediately closes the underlying OS watcher.
+    projectWatch.forget(game);
+    expect(registry.size).toBe(0);
+    expect(registry.subscribers(game)).toBe(0);
+    expect(closeCount).toBe(1);
+  } finally {
+    await previews.closeAll();
+    projectWatch.close();
+  }
+
+  // Idle release: when both ProjectWatch and Previews go idle, the shared OS watcher closes automatically,
+  // while the preview HTTP server stays reachable and re-acquires the watcher on the next request.
+  const idleProjectWatch = new ProjectWatch(() => {}, () => {}, { registry, idleMs: 120 });
+  const idlePreviews = new Previews(() => {}, undefined, () => {}, undefined, { registry, watchIdleMs: 120 });
+  try {
+    const opened = await idlePreviews.open(game);
+    idleProjectWatch.watch(game);
+    expect(openCount).toBe(2);
+    expect(registry.size).toBe(1);
+    expect(registry.subscribers(game)).toBe(2);
+
+    for (let tries = 0; tries < 150 && registry.size > 0; tries++) await delay(20);
+    expect(registry.size).toBe(0);
+    expect(registry.subscribers(game)).toBe(0);
+    expect(closeCount).toBe(2);
+
+    // Visiting the preview re-attaches the watcher on demand.
+    const res = await fetch(opened.url);
+    expect(res.status).toBe(200);
+    expect(registry.size).toBe(1);
+    expect(registry.subscribers(game)).toBe(1);
+    expect(openCount).toBe(3);
+  } finally {
+    await idlePreviews.closeAll();
+    idleProjectWatch.close();
+  }
+  expect(registry.size).toBe(0);
+  expect(closeCount).toBe(3);
+});
+
+test("chunked /v1/uploads streams chunks directly to disk, integrates with file_new, and cleans up on abort, overflow, and idle TTL", async () => {
+  const authHeaders = { authorization: `Bearer ${engine.token}` };
+
+  // Unauthenticated chunked start is rejected.
+  expect((await fetch(`${engine.url}/v1/uploads?name=unauth.webm`, { method: "POST" })).status).toBe(401);
+
+  // Start -> sequential PATCH appends -> finish -> consume via file_new.
+  const startedRes = await fetch(`${engine.url}/v1/uploads?name=recording-test.webm`, { method: "POST", headers: authHeaders });
+  expect(startedRes.status).toBe(200);
+  const started = (await startedRes.json()) as { ok: boolean; id: string; bytes: number };
+  expect(started).toMatchObject({ ok: true, id: expect.any(String), bytes: 0 });
+
+  for (const [chunk, total] of [
+    ["chunk-one-", 10],
+    ["chunk-two-", 20],
+    ["chunk-three", 31],
+  ] as const) {
+    const appendedRes = await fetch(`${engine.url}/v1/uploads/${started.id}`, { method: "PATCH", headers: authHeaders, body: chunk });
+    expect(appendedRes.status).toBe(200);
+    expect(await appendedRes.json()).toEqual({ ok: true, id: started.id, bytes: total });
+  }
+
+  const finishedRes = await fetch(`${engine.url}/v1/uploads/${started.id}/finish`, { method: "POST", headers: authHeaders });
+  expect(finishedRes.status).toBe(200);
+  const finished = (await finishedRes.json()) as { ok: boolean; path: string; bytes: number };
+  expect(finished).toMatchObject({ ok: true, bytes: 31 });
+  expect(finished.path.endsWith(".webm")).toBe(true);
+  expect(readFileSync(finished.path, "utf8")).toBe("chunk-one-chunk-two-chunk-three");
+
+  // Once finalized, the session id cannot be appended to or finished again.
+  expect((await fetch(`${engine.url}/v1/uploads/${started.id}`, { method: "PATCH", headers: authHeaders, body: "late" })).status).toBe(404);
+  expect((await fetch(`${engine.url}/v1/uploads/${started.id}/finish`, { method: "POST", headers: authHeaders })).status).toBe(404);
+
+  // Consuming via file_new copies the recording into the project and removes the temp upload file.
+  const saved = (await client().run("file_new", { path: ".ohmygame/media/recordings/recording-test.webm", from: finished.path, free: true })).data as { path: string };
+  expect(saved.path).toBe(".ohmygame/media/recordings/recording-test.webm");
+  expect(readFileSync(path.join(game, saved.path), "utf8")).toBe("chunk-one-chunk-two-chunk-three");
+  expect(existsSync(finished.path)).toBe(false);
+
+  // DELETE aborts an active upload, removes its partial file from disk, and is idempotent.
+  const abortedStart = (await (await fetch(`${engine.url}/v1/uploads?name=aborted.webm`, { method: "POST", headers: authHeaders })).json()) as { id: string };
+  expect((await fetch(`${engine.url}/v1/uploads/${abortedStart.id}`, { method: "PATCH", headers: authHeaders, body: "partial" })).status).toBe(200);
+  const partialFile = path.join(home, UPLOADS, `${abortedStart.id}.webm`);
+  expect(existsSync(partialFile)).toBe(true);
+  const abortRes = await fetch(`${engine.url}/v1/uploads/${abortedStart.id}`, { method: "DELETE", headers: authHeaders });
+  expect(abortRes.status).toBe(200);
+  expect(await abortRes.json()).toEqual({ ok: true, deleted: true });
+  expect(existsSync(partialFile)).toBe(false);
+  expect(await (await fetch(`${engine.url}/v1/uploads/${abortedStart.id}`, { method: "DELETE", headers: authHeaders })).json()).toEqual({ ok: true, deleted: false });
+
+  // Backwards-compatible single-shot PUT /v1/uploads still works identically.
+  const singleRes = await fetch(`${engine.url}/v1/uploads?name=clip.mp4`, { method: "PUT", headers: authHeaders, body: "single-shot" });
+  expect(singleRes.status).toBe(200);
+  const single = (await singleRes.json()) as { ok: boolean; path: string; bytes: number };
+  expect(single).toMatchObject({ ok: true, bytes: 11 });
+  expect(readFileSync(single.path, "utf8")).toBe("single-shot");
+  rmSync(single.path, { force: true });
+
+  // Dedicated server with tight size limit and idle TTL verifies overflow and idle expiration cleanup.
+  const uploadHome = path.join(home, "upload-limits");
+  mkdirSync(uploadHome, { recursive: true });
+  const events = new EventLog();
+  const limitServer = createEngineServer({
+    catalog: new EntryCatalog("0.0.0-test"),
+    jobs: new Jobs(events),
+    events,
+    token: "limit-token",
+    home: uploadHome,
+    maxUploadBytes: 10,
+    uploadIdleMs: 120,
+  });
+  await new Promise<void>((resolve) => limitServer.listen(0, "127.0.0.1", () => resolve()));
+  try {
+    const { port } = limitServer.address() as { port: number };
+    const base = `http://127.0.0.1:${port}`;
+    const limitHeaders = { authorization: "Bearer limit-token" };
+
+    // Cumulative size overflow drops the session and deletes the partial temp file.
+    const over = (await (await fetch(`${base}/v1/uploads?name=over.webm`, { method: "POST", headers: limitHeaders })).json()) as { id: string };
+    expect((await fetch(`${base}/v1/uploads/${over.id}`, { method: "PATCH", headers: limitHeaders, body: "123456" })).status).toBe(200);
+    expect((await fetch(`${base}/v1/uploads/${over.id}`, { method: "PATCH", headers: limitHeaders, body: "123456" })).status).toBe(400);
+    expect(existsSync(path.join(uploadHome, UPLOADS, `${over.id}.webm`))).toBe(false);
+    expect((await fetch(`${base}/v1/uploads/${over.id}/finish`, { method: "POST", headers: limitHeaders })).status).toBe(404);
+
+    // Idle un-finalized upload is automatically purged after uploadIdleMs.
+    const idle = (await (await fetch(`${base}/v1/uploads?name=stale.webm`, { method: "POST", headers: limitHeaders })).json()) as { id: string };
+    expect((await fetch(`${base}/v1/uploads/${idle.id}`, { method: "PATCH", headers: limitHeaders, body: "1234" })).status).toBe(200);
+    const staleFile = path.join(uploadHome, UPLOADS, `${idle.id}.webm`);
+    expect(existsSync(staleFile)).toBe(true);
+    for (let tries = 0; tries < 100 && existsSync(staleFile); tries++) await delay(20);
+    expect(existsSync(staleFile)).toBe(false);
+    expect((await fetch(`${base}/v1/uploads/${idle.id}/finish`, { method: "POST", headers: limitHeaders })).status).toBe(404);
+  } finally {
+    limitServer.closeAllConnections();
+    await new Promise<void>((resolve) => limitServer.close(() => resolve()));
+  }
 });
 
 describe("preview, playtest, recording, and browser hardening", () => {

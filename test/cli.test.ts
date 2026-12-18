@@ -1712,7 +1712,7 @@ describe("with the engine", () => {
     expect(run({ home, cwd: game }, ["chat", "unqueue", "q7"])).toMatchObject({ code: 1, stderr: expect.stringContaining("has no queued message q7") });
     expect(run({ home, cwd: game }, ["chat", "send-now", "q1"])).toMatchObject({ code: 0, stdout: "Stopping the turn; q1 goes next." });
     expect((await slow).stdout).toMatch(/— Stopped\.$/);
-    expect(await waiting).toMatchObject({ code: 0, stdout: "Fake agent: You said: after that" });
+    expect(await waiting).toMatchObject({ code: 0, stdout: "Fake agent: You said: after that\n\n[Note: The previous turn was stopped by the user before finishing.]" });
     // Going back to the first message, changed: the rest is folded and its files put back; a branch is a new chat.
     expect(run({ home, cwd: game }, ["chat", "edit", "1", "recall this", "--conflicts", "overwrite"])).toMatchObject({ code: 0, stdout: "↺ Went back to before [1] and sent the message changed; what came after is folded above\nFake agent: I remember: recall this" });
     expect(existsSync(path.join(game, "notes.txt"))).toBe(false);

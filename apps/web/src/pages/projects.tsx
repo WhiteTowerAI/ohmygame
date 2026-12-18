@@ -32,8 +32,36 @@ export interface ProjectSelection {
   onToggle: (range: boolean) => void;
 }
 
+/** Minimum interval between silent project-list refreshes on window focus or visibility return. */
+const FOCUS_REFRESH_MS = 20_000;
+
 export function Projects({ paid }: { paid: Set<string> }) {
   const { projects, error: projectsError, retry: retryProjects } = useProjectsState();
+  const projectsRef = useRef(projects);
+  projectsRef.current = projects;
+  const lastRefresh = useRef(0);
+  const refreshing = useRef(false);
+  useEffect(() => {
+    if (projects !== undefined) lastRefresh.current = Date.now();
+  }, [projects]);
+  // Silently refresh when the window regains focus or returns to the foreground (e.g. after CLI or Finder changes).
+  useEffect(() => {
+    const refreshOnReturn = () => {
+      if (document.hidden || !projectsRef.current || refreshing.current) return;
+      if (Date.now() - lastRefresh.current < FOCUS_REFRESH_MS) return;
+      refreshing.current = true;
+      lastRefresh.current = Date.now();
+      void refreshProjects().finally(() => {
+        refreshing.current = false;
+      });
+    };
+    window.addEventListener("focus", refreshOnReturn);
+    document.addEventListener("visibilitychange", refreshOnReturn);
+    return () => {
+      window.removeEventListener("focus", refreshOnReturn);
+      document.removeEventListener("visibilitychange", refreshOnReturn);
+    };
+  }, []);
   const projectsFolder = useProjectsFolder();
   const working = useWorkingProjects();
   const alerts = useProjectAlerts();

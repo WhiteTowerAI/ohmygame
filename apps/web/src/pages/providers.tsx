@@ -41,6 +41,12 @@ const KINDS = ["language", "image", "video", "3d", "audio"] as const;
 type Kind = (typeof KINDS)[number];
 type ModelProvider = CustomProviderSummary;
 
+/** Parses `?kind=<language|image|video|3d|audio>` from `/settings/providers` query strings. */
+export function parseProviderKind(search: string): Kind | undefined {
+  const value = new URLSearchParams(search).get("kind")?.trim().toLowerCase();
+  return value && (KINDS as readonly string[]).includes(value) ? (value as Kind) : undefined;
+}
+
 const POPULAR_BY_LANG: Record<Language, readonly string[]> = {
   en: ["openai", "anthropic", "google", "deepseek", "github-copilot", "meshy", "tripo", "fal", "elevenlabs"],
   "zh-CN": ["deepseek", "moonshotai-cn", "kimi-coding", "zhipu", "minimax-cn", "qwen-token-plan-cn", "volcengine", "openai", "anthropic", "google"],
@@ -76,15 +82,35 @@ function ProviderList() {
   const [agents, setAgents] = useState<AgentRow[]>([]);
   const [togglingAgent, setTogglingAgent] = useState<string>();
   const [failed, setFailed] = useState<string>();
-  const [kind, setKind] = useState<"all" | "added" | Kind>("all");
+  const [kind, setKind] = useState<"all" | "added" | Kind>(() => parseProviderKind(location.search) ?? "all");
   const [query, setQuery] = useState("");
   const [adding, setAdding] = useState<"custom" | CustomPresetId>();
   const [moreOpen, setMoreOpen] = useState(false);
   const [own, setOwn] = useState<OwnModels>();
+  const catalogueRef = useRef<HTMLElement>(null);
   // Whether CLI image generators are on; undefined when their CLI isn't installed.
   const [codexImage, setCodexImage] = useState<boolean>();
   const [antigravityImage, setAntigravityImage] = useState<boolean>();
   const user = useUser();
+  useEffect(() => {
+    const sync = () => {
+      if (location.pathname !== "/settings/providers") return;
+      setKind(parseProviderKind(location.search) ?? "all");
+    };
+    addEventListener("popstate", sync);
+    return () => removeEventListener("popstate", sync);
+  }, []);
+  const chooseKind = (next: "all" | "added" | Kind) => {
+    setKind(next);
+    if (location.search) {
+      const params = new URLSearchParams(location.search);
+      if (next === "all" || next === "added") params.delete("kind");
+      else params.set("kind", next);
+      const nextSearch = params.toString();
+      const nextUrl = nextSearch ? `${location.pathname}?${nextSearch}` : location.pathname;
+      if (nextUrl !== `${location.pathname}${location.search}`) history.replaceState(null, "", nextUrl);
+    }
+  };
   const load = useCallback(async () => {
     try {
       const [listed, offered, loadedAgents] = await Promise.all([
@@ -163,11 +189,32 @@ function ProviderList() {
   };
   const defaults = hasModels ? (
       <Group title={t("settings.models")}>
-        {/* As OhMyGame's, a kind shows once some model makes it. */}
-        {MEDIA.filter((media) => models?.[media]?.length || config.value(`gen.${media}`)).map((media) => {
+        {MEDIA.map((media) => {
           const list = models?.[media] ?? [];
           const rawCurrent = config.value(`gen.${media}`);
           const current = rawCurrent?.trim().toLowerCase() === "off" ? "off" : (rawCurrent ?? "");
+          if (models && !list.length && !current) {
+            const href = `/settings/providers?kind=${encodeURIComponent(media)}`;
+            return (
+              <Row key={media} compact title={t(`settings.media.${media}`)}>
+                <a
+                  href={href}
+                  className="ui-button ui-button-ghost ui-button-sm"
+                  aria-label={t("settings.providerConnectFor", { kind: t(`settings.media.${media}`) })}
+                  onClick={(event) => {
+                    if (event.metaKey || event.ctrlKey || event.shiftKey || event.button !== 0) return;
+                    event.preventDefault();
+                    setQuery("");
+                    setKind(media);
+                    if (`${location.pathname}${location.search}` !== href) navigate(href);
+                    catalogueRef.current?.scrollIntoView({ behavior: "smooth", block: "nearest" });
+                  }}
+                >
+                  {t("settings.providerConnectKind")}
+                </a>
+              </Row>
+            );
+          }
           const automatic = list.find((model) => model.default) ?? list[0];
           const options = [
             automatic
@@ -271,7 +318,7 @@ function ProviderList() {
       {!providers ? (
         failed ? null : <Loading />
       ) : (
-        <section className="settings-catalogue" aria-label={t("settings.providers")}>
+        <section ref={catalogueRef} className="settings-catalogue" aria-label={t("settings.providers")}>
           <header className="settings-catalogue-head">
             <div>
               {hasModels || !(addedCount || own?.models.length) ? (
@@ -286,7 +333,7 @@ function ProviderList() {
           </header>
           <div className="settings-catalogue-filters">
             <SearchInput value={query} onChange={setQuery} placeholder={t("settings.providerSearch")} label={t("settings.providerSearch")} />
-            <Tabs variant="pills" label={t("settings.providerFilter.label")} tabs={tabs} value={shown} onChange={setKind} />
+            <Tabs variant="pills" label={t("settings.providerFilter.label")} tabs={tabs} value={shown} onChange={chooseKind} />
           </div>
           {builtIn}
           {shownAgents.length ? (

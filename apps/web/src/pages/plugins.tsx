@@ -43,6 +43,7 @@ interface PageFact {
 }
 
 interface Installed {
+  id?: string;
   name: string;
   displayName?: Words;
   /** Its icon, as a data: URL. */
@@ -118,6 +119,7 @@ export const usesAi = (uses: Used[] | undefined) => (uses ?? []).some((each) => 
 
 /** A plugin that comes with OhMyGame, or one in the plugin index, that isn't installed. */
 interface Available {
+  id?: string;
   name: string;
   /** What `plugin add` installs: the name for one that comes with OhMyGame, `<owner>/<name>` from the index. */
   source?: string;
@@ -234,6 +236,54 @@ interface MarketMeta {
 }
 
 const EMPTY_MARKET: MarketMeta = { featured: [], stars: {} };
+
+const KNOWN_PLUGIN_CATEGORIES = new Set(["engine", "gateway", "art", "3d", "audio", "video", "design", "story", "templates", "testing", "publishing", "online", "workflow", "integration", "agent", "theme", "learning"]);
+
+export interface PluginSearchable {
+  id?: string;
+  name: string;
+  title?: string;
+  displayName?: Words;
+  description?: Words;
+  source?: string;
+  repository?: string;
+  categories?: string[];
+}
+
+/** Flattens a localized `Words` value across every locale so English queries still match on localized UIs. */
+const everyWord = (value: Words | undefined) => (value === undefined ? "" : typeof value === "string" ? value : Object.values(value).join(" "));
+
+/** Matches a plugin search query against id, name, title/description, repository/source, and categories. */
+export function matchesPluginQuery(plugin: PluginSearchable, query: string): boolean {
+  const words = query.trim().toLowerCase();
+  if (!words) return true;
+  const marketId = plugin.source?.startsWith("market:") ? plugin.source.slice("market:".length) : undefined;
+  const githubSource = plugin.source && GITHUB_PLUGIN_SOURCE.test(plugin.source) ? plugin.source : undefined;
+  const sourceOwner = marketId?.includes("/")
+    ? marketId.split("/")[0]
+    : githubSource
+      ? githubSource.split("/")[0]
+      : undefined;
+  const repoOwner = plugin.repository?.includes("/") ? plugin.repository.split("/")[0] : undefined;
+  const categoryTerms = (plugin.categories ?? []).flatMap((category) => (KNOWN_PLUGIN_CATEGORIES.has(category) ? [category, t(`plugins.categories.${category}`)] : [category]));
+  const haystack = [
+    plugin.id,
+    marketId,
+    githubSource,
+    plugin.name,
+    plugin.title,
+    everyWord(plugin.displayName),
+    everyWord(plugin.description),
+    plugin.repository,
+    repoOwner,
+    sourceOwner,
+    ...categoryTerms,
+  ]
+    .filter(Boolean)
+    .join(" ")
+    .toLowerCase();
+  return haystack.includes(words);
+}
 
 /** What places a plugin on Discover. */
 interface Facts {
@@ -449,9 +499,7 @@ export function Plugins({ selected }: { selected?: string }) {
   }, [selected]);
 
   const words = query.trim().toLowerCase();
-  // In every language it's written in, so a search in English finds it on a Chinese page too.
-  const every = (value: Words | undefined) => (value === undefined ? "" : typeof value === "string" ? value : Object.values(value).join(" "));
-  const matches = (plugin: { name: string; displayName?: Words; title?: string; description?: Words }) => !words || `${plugin.name} ${plugin.title ?? ""} ${every(plugin.displayName)} ${every(plugin.description)}`.toLowerCase().includes(words);
+  const matches = (plugin: PluginSearchable) => matchesPluginQuery(plugin, query);
   const updates = (plugins ?? []).filter((plugin) => plugin.update);
   const listed: Listed[] = [
     ...(plugins ?? []).map((plugin) => ({ name: plugin.name, title: titleOf(plugin), icon: plugin.icon, description: plugin.description ? wordsIn(plugin.description) : "", categories: plugin.categories, keys: Object.keys(plugin.keys).length, provides: plugin.provides, agents: plugin.agents, installed: plugin })),
@@ -1393,7 +1441,7 @@ function Information({ source, repository, homepage, name, facts, version, stars
           {source === name ? (
             t("plugins.bundled")
           ) : repository ? (
-            <a href={`https://github.com/${repository}`} target="_blank" rel="noreferrer">
+            <a href={`https://github.com/${repository}`} title={`https://github.com/${repository}`} target="_blank" rel="noreferrer">
               {repository}
             </a>
           ) : (
@@ -1404,7 +1452,7 @@ function Information({ source, repository, homepage, name, facts, version, stars
           <>
             <dt>{t("plugins.homepage")}</dt>
             <dd>
-              <a href={link.href} target="_blank" rel="noreferrer">
+              <a href={link.href} title={link.href} target="_blank" rel="noreferrer">
                 {link.label}
               </a>
             </dd>
@@ -1417,9 +1465,7 @@ function Information({ source, repository, homepage, name, facts, version, stars
           </>
         ) : null}
         <dt>{t("plugins.version")}</dt>
-        <dd>
-          <span className="plugins-mono">v{version}</span>
-        </dd>
+        <dd className="plugins-mono">v{version}</dd>
         {typeof stars === "number" ? (
           <>
             <dt>{t("plugins.stars")}</dt>

@@ -5,7 +5,8 @@
 // that itself, and `meta.session` says which of its sessions to resume.
 import { appendFileSync, type BigIntStats, closeSync, existsSync, fstatSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, rmSync, statSync } from "node:fs";
 import path from "node:path";
-import type { ChatItem, ChatPermissionMode } from "@omg/protocol";
+import type { ChatErrorDiagnostics, ChatItem, ChatPermissionMode } from "@omg/protocol";
+import { normalizeProxyUrl } from "../core/network.ts";
 
 export const CHATS_FOLDER = path.join(".ohmygame", "chats");
 const VERSION = 1;
@@ -33,6 +34,8 @@ export interface ChatMeta {
   fork?: { session: string; through?: string; before?: string } | null;
   /** Told to the agent with the next message: the conversation so far, for a session that starts without it. */
   handoff?: string | null;
+  /** The person stopped the previous turn before it finished; cleared once the next turn tells the agent. */
+  interrupted?: boolean | null;
   /** Auto: the agent's questions and OhMyGame's spending are answered yes without asking (not publishing); null once off. */
   auto?: boolean | null;
   /** Permission mode (`chat_mode`): ask, accept-edits, auto, or bypass; null falls back to default. */
@@ -560,4 +563,101 @@ export function handoffOf(
     said = notice + kept.join("\n\n");
   }
   return `${header}${said ? `\n\n${said}` : ""}${footer}`;
+}
+
+/** Per-sink structured failure diagnostics passed from a driver right before `ended`/`exited`. */
+const sinkDiagnostics = new WeakMap<object, ChatErrorDiagnostics>();
+
+/** Attaches bounded failure diagnostics to a driver sink for the current failing turn. */
+export function setSinkDiagnostics(sink: object, diagnostics: ChatErrorDiagnostics | undefined): void {
+  if (!diagnostics) sinkDiagnostics.delete(sink);
+  else sinkDiagnostics.set(sink, diagnostics);
+}
+
+/** Reads and clears any driver-attached failure diagnostics for `sink`. */
+export function takeSinkDiagnostics(sink: object): ChatErrorDiagnostics | undefined {
+  const found = sinkDiagnostics.get(sink);
+  if (found) sinkDiagnostics.delete(sink);
+  return found;
+}
+
+const SECRET_PATTERNS: readonly [RegExp, string][] = [
+  [/(\b(?:Bearer|Basic)\s+)[A-Za-z0-9._~+/=-]{6,}/gi, "$1[redacted]"],
+  [/(https?:\/\/)[^@\s/]+@/gi, "$1***@"],
+  [/\b(?:sk-(?:proj-|ant-|live-|test-)?|AIza|ghp_|gho_|ghu_|ghs_|github_pat_|xox[baprs]-|AKIA|omg_)[A-Za-z0-9_-]{8,}\b/g, "[redacted]"],
+  [/([?&](?:api[_-]?key|key|token|access_token|refresh_token|secret|auth|password|passwd|sig|signature)=)[^&#\s]+/gi, "$1[redacted]"],
+  [/(\b(?:authorization|proxy-authorization|x-api-key|api[_-]?key|access[_-]?token|refresh[_-]?token|client_secret|secret|password)["']?\s*[:=]\s*["']?(?:(?:Bearer|Basic)\s+)?)[^\s"',;{}]+/gi, "$1[redacted]"],
+];
+
+/** Redacts credentials, tokens, and URL userinfo from diagnostic text and caps its length cleanly. */
+export function redactDiagnosticText(value: unknown, maxLength = 1_000, extraSecrets: readonly string[] = []): string | undefined {
+  if (typeof value !== "string") return undefined;
+  let text = value.replace(/\r\n/g, "\n").trim();
+  if (!text) return undefined;
+  for (const secret of extraSecrets) {
+    if (secret && secret.length >= 3) text = text.replaceAll(secret, "[redacted]");
+  }
+  for (const [pattern, replacement] of SECRET_PATTERNS) text = text.replace(pattern, replacement);
+  return boundedText(text, maxLength);
+}
+
+/** Sanitizes a proxy URL down to `scheme://host[:port]` with all credentials, paths, and queries removed. */
+export function sanitizeProxyHost(raw: string | undefined): string | undefined {
+  const candidate = raw ? normalizeProxyUrl(raw) : "";
+  if (!candidate) return undefined;
+  try {
+    const url = new URL(candidate);
+    if ((url.protocol !== "http:" && url.protocol !== "https:") || !url.host) return undefined;
+    return boundedText(`${url.protocol}//${url.host}`, 120);
+  } catch {
+    return undefined;
+  }
+}
+
+/** Extracts bounded HTTP status, request ID, and error code hints from an agent error string. */
+export function extractDiagnosticsFromText(text: string): Partial<ChatErrorDiagnostics> {
+  const out: Partial<ChatErrorDiagnostics> = {};
+  const statusMatch =
+    /\b(?:HTTP|status(?:[\s_-]*code)?)["']?\s*[:=]?\s*["']?([45]\d\d)\b/i.exec(text) ??
+    /(?:^|\()([45]\d\d)(?:\)|:|\s)/.exec(text.trim());
+  if (statusMatch) {
+    const parsed = Number(statusMatch[1]);
+    if (Number.isInteger(parsed) && parsed >= 100 && parsed <= 599) out.status = parsed;
+  }
+  const reqMatch =
+    /\b(?:x-request-id|request[_ -]?id|anthropic-request-id|cf-ray)["']?\s*[:=]\s*["']?([A-Za-z0-9_.:-]{4,120})/i.exec(text) ??
+    /\b(req_[A-Za-z0-9_-]{6,80})\b/.exec(text);
+  if (reqMatch?.[1]) out.requestId = reqMatch[1].replace(/[.,;)\]}'"]+$/, "");
+  const codeMatch =
+    /\b(ECONNREFUSED|ECONNRESET|ENOTFOUND|ETIMEDOUT|EAI_AGAIN|EPIPE|EHOSTUNREACH|ERR_[A-Z0-9_]{3,60}|rate_limit_exceeded|insufficient_quota|insufficient_user_quota|context_length_exceeded|overloaded_error|authentication_error|invalid_api_key|subscription_required|subscription_model_unavailable)\b/.exec(text);
+  if (codeMatch?.[1]) out.code = codeMatch[1];
+  return out;
+}
+
+/** Normalizes, bounds, and redacts structured chat error diagnostics so secrets never reach transcripts or UI. */
+export function sanitizeDiagnostics(
+  input: ChatErrorDiagnostics | undefined,
+  extraSecrets: readonly string[] = [],
+): ChatErrorDiagnostics | undefined {
+  if (!input) return undefined;
+  const out: ChatErrorDiagnostics = {};
+  if (typeof input.status === "number" && Number.isInteger(input.status) && input.status >= 100 && input.status <= 599) {
+    out.status = input.status;
+  }
+  const provider = redactDiagnosticText(input.provider, 80, extraSecrets);
+  if (provider) out.provider = provider;
+  const model = redactDiagnosticText(input.model, 120, extraSecrets);
+  if (model) out.model = model;
+  const requestId = redactDiagnosticText(input.requestId, 120, extraSecrets);
+  if (requestId) out.requestId = requestId;
+  const proxy = sanitizeProxyHost(input.proxy);
+  if (proxy) out.proxy = proxy;
+  if (typeof input.retries === "number" && Number.isInteger(input.retries) && input.retries > 0) {
+    out.retries = input.retries;
+  }
+  const code = redactDiagnosticText(input.code, 80, extraSecrets);
+  if (code) out.code = code;
+  const detail = redactDiagnosticText(input.detail, 1_000, extraSecrets);
+  if (detail) out.detail = detail;
+  return Object.keys(out).length ? out : undefined;
 }

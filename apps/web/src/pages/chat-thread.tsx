@@ -3,22 +3,23 @@
 import { isComposing } from "../keys.ts";
 import { sendsMessage } from "../preferences.ts";
 import { EngineCallError } from "@omg/client";
-import type { ChatAnswer, ChatQuestionAnswers, ChatItem } from "@omg/protocol";
+import type { ChatAnswer, ChatErrorDiagnostics, ChatQuestionAnswers, ChatItem } from "@omg/protocol";
 import { memo, type MouseEvent, type ReactNode, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { navigate } from "../app.tsx";
 import { fileUrl, isLocal, projectClient, useNow } from "../engine.ts";
 import { projectPath, refreshProjects } from "../shell.tsx";
-import { useCopied } from "../clipboard.ts";
+import { copyText, useCopied } from "../clipboard.ts";
+import { download } from "../download.ts";
 import { ChangeCounts, DiffHunks, type FileDiff } from "../diff-view.tsx";
 import { formatBytes } from "../format.ts";
 import { language, t } from "../i18n.ts";
-import { ArrowLeft, ArrowLeftRight, ArrowRight, Box, ChatSquare, Check, ChevronRight, ClipboardList, Copy, DangerCircle, ExternalLink, FilePlus, FileText, Film, Folder, GitBranch, type IconComponent, InfoCircle, Layers3, Pause, Skill as SkillMark, MousePointer2, Pencil, Play, RefreshCw, Spinner, Terminal, Trash2, X } from "../icons.ts";
+import { ArrowLeft, ArrowLeftRight, ArrowRight, Box, ChatSquare, Check, ChevronRight, ClipboardList, Copy, DangerCircle, Download, ExternalLink, FilePlus, FileText, Film, Folder, GitBranch, type IconComponent, InfoCircle, Layers3, Pause, Skill as SkillMark, MousePointer2, Pencil, Play, RefreshCw, Spinner, Terminal, Trash2, X } from "../icons.ts";
 import { foldGenerationWaits } from "./generation-steps.ts";
 import { coalesceSteps, stepLine, type StepParts, stepsSummary, type Tool, words } from "./steps.ts";
 import { Markdown } from "../markdown.tsx";
 import { useMediaThumbnail } from "../media-thumbnails.ts";
 import { ModelStill, viewable } from "./model-view.tsx";
-import { Button, CategoryMark, IconButton, Input, Kbd, PIXEL_ART } from "../ui/index.ts";
+import { Button, CategoryMark, Disclosure, IconButton, Input, Kbd, type MenuEntry, PIXEL_ART, useContextMenu, useToast } from "../ui/index.ts";
 import { boardName } from "./canvas-boards.tsx";
 import { type ChatState } from "./chat.tsx";
 import { type OpenFile } from "./project.tsx";
@@ -393,15 +394,15 @@ const Turn = memo(function Turn({
     <div key={item.id} className="user-input">
       {item.images?.length ? (
         <div className="user-message-images">
-          {item.images.map((file, number) =>
-            onOpenFile ? (
-              <button key={file} type="button" className="user-message-image-open" aria-label={t("chat.picture", { number: number + 1 })} onClick={() => onOpenFile(file, undefined, item.images!.map((path) => ({ path })))}>
-                <img src={fileUrl(root, file, fileVersions?.get(file))} alt={t("chat.picture", { number: number + 1 })} loading="lazy" decoding="async" />
-              </button>
-            ) : (
-              <img key={file} src={fileUrl(root, file, fileVersions?.get(file))} alt={t("chat.picture", { number: number + 1 })} loading="lazy" decoding="async" />
-            ),
-          )}
+          {item.images.map((file, number) => (
+            <ChatUserImage
+              key={file}
+              url={fileUrl(root, file, fileVersions?.get(file))}
+              name={file.split("/").at(-1) ?? file}
+              label={t("chat.picture", { number: number + 1 })}
+              onOpen={onOpenFile ? () => onOpenFile(file, undefined, item.images!.map((path) => ({ path }))) : undefined}
+            />
+          ))}
         </div>
       ) : null}
       {item.files?.length || item.folders?.length ? (
@@ -575,6 +576,11 @@ const Turn = memo(function Turn({
           afterLimitScheduled={afterLimitScheduled}
           onScheduleLimit={actions.scheduleLimit}
         />
+      ) : item.diagnostics ? (
+        <div key={item.id}>
+          <Event icon={InfoCircle} wrap text={item.text} />
+          <ChatDiagnostics text={item.text} diagnostics={item.diagnostics} />
+        </div>
       ) : (
         <Event key={item.id} icon={InfoCircle} wrap text={item.text} />
       )
@@ -983,11 +989,12 @@ function formatRename(from: string, to: string): string {
 
 type ChangeEntry = Changes["files"][number];
 const AUDIO = /\.(?:mp3|wav|ogg|m4a)$/i;
-const PICTURE = /\.(?:png|jpe?g|webp|gif)$/i;
+const CHECKPOINT_PICTURE = /\.(?:png|jpe?g|webp|gif)$/i;
+const PICTURE = /\.(?:png|jpe?g|webp|gif|svg)$/i;
 const VIDEO = /\.(?:mp4|webm)$/i;
 const MODEL = /\.(?:glb|gltf)$/i;
 type PreviewMediaKind = "audio" | "image" | "video";
-const previewMediaKind = (file: string): PreviewMediaKind | undefined => (AUDIO.test(file) ? "audio" : PICTURE.test(file) ? "image" : VIDEO.test(file) ? "video" : undefined);
+const previewMediaKind = (file: string): PreviewMediaKind | undefined => (AUDIO.test(file) ? "audio" : CHECKPOINT_PICTURE.test(file) ? "image" : VIDEO.test(file) ? "video" : undefined);
 
 /** Inline preview for added, removed, modified, or moved audio/image/video files from their kept checkpoint objects. */
 function MediaDiffPreview({ root, checkpoint, path, diff, kind }: { root: string; checkpoint: string; path: string; diff: FileDiff; kind: PreviewMediaKind }) {
@@ -1355,6 +1362,108 @@ function collectStepFiles(steps: Tool[]): { files: string[]; times: Map<string, 
   return { files, times };
 }
 
+async function imageBlobToPng(blob: Blob): Promise<Blob> {
+  if (blob.type === "image/png") return blob;
+  const canvas = document.createElement("canvas");
+  if (blob.type !== "image/svg+xml" && typeof createImageBitmap === "function") {
+    try {
+      const bitmap = await createImageBitmap(blob);
+      try {
+        canvas.width = bitmap.width;
+        canvas.height = bitmap.height;
+        canvas.getContext("2d")!.drawImage(bitmap, 0, 0);
+      } finally {
+        bitmap.close();
+      }
+      return await new Promise<Blob>((resolve, reject) => canvas.toBlob((png) => (png ? resolve(png) : reject(new Error("no PNG"))), "image/png"));
+    } catch {
+      // Fall through to HTMLImageElement decoding.
+    }
+  }
+  const objectUrl = URL.createObjectURL(blob);
+  try {
+    const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+      const el = new Image();
+      el.onload = () => resolve(el);
+      el.onerror = () => reject(new Error("image load failed"));
+      el.src = objectUrl;
+    });
+    canvas.width = img.naturalWidth || img.width || 512;
+    canvas.height = img.naturalHeight || img.height || 512;
+    canvas.getContext("2d")!.drawImage(img, 0, 0, canvas.width, canvas.height);
+    return await new Promise<Blob>((resolve, reject) => canvas.toBlob((png) => (png ? resolve(png) : reject(new Error("no PNG"))), "image/png"));
+  } finally {
+    URL.revokeObjectURL(objectUrl);
+  }
+}
+
+async function fetchImageAsPng(url: string): Promise<Blob> {
+  const response = await fetch(url);
+  if (!response.ok) throw new Error(`HTTP ${response.status}`);
+  return imageBlobToPng(await response.blob());
+}
+
+/** Right-click Copy image / Save image context menu for chat image thumbnails. */
+function useChatImageMenu(url: string, name: string, enabled = true) {
+  const toast = useToast();
+  const items = useMemo<MenuEntry[]>(
+    () => [
+      {
+        label: t("chat.copyImage"),
+        icon: <Copy size="sm" />,
+        onSelect: () => {
+          const copyImage = async () => {
+            if (window.isSecureContext && typeof ClipboardItem !== "undefined" && typeof navigator.clipboard?.write === "function") {
+              const pngPromise = fetchImageAsPng(url);
+              try {
+                // Pass the PNG promise synchronously into ClipboardItem so Safari/WebKit keeps the user gesture.
+                await navigator.clipboard.write([new ClipboardItem({ "image/png": pngPromise })]);
+                toast({ title: t("imageViewer.copied"), tone: "success" });
+                return;
+              } catch {
+                try {
+                  const blob = await pngPromise;
+                  await navigator.clipboard.write([new ClipboardItem({ "image/png": blob })]);
+                  toast({ title: t("imageViewer.copied"), tone: "success" });
+                  return;
+                } catch {
+                  // Fall through to URL fallback.
+                }
+              }
+            }
+            if (await copyText(new URL(url, location.href).href)) toast({ title: t("common.copied") });
+            else toast({ title: t("imageViewer.copyFailed"), tone: "danger" });
+          };
+          void copyImage();
+        },
+      },
+      {
+        label: t("chat.saveImage"),
+        icon: <Download size="sm" />,
+        onSelect: () => download(url, name),
+      },
+    ],
+    [name, toast, url],
+  );
+  return useContextMenu(items, { disabled: !enabled, contained: true });
+}
+
+function ChatUserImage({ url, name, label, onOpen }: { url: string; name: string; label: string; onOpen?: () => void }) {
+  const { onContextMenu, menu } = useChatImageMenu(url, name, true);
+  return (
+    <>
+      {onOpen ? (
+        <button type="button" className="user-message-image-open" aria-label={label} onClick={onOpen} onContextMenu={onContextMenu}>
+          <img src={url} alt={label} loading="lazy" decoding="async" />
+        </button>
+      ) : (
+        <img src={url} alt={label} loading="lazy" decoding="async" onContextMenu={onContextMenu} />
+      )}
+      {menu}
+    </>
+  );
+}
+
 /** One generated media tile in a chat turn, using bounded image/video thumbnails and versioned 3D stills. */
 function StepFileTile({
   file,
@@ -1383,6 +1492,7 @@ function StepFileTile({
     rootMargin: "160px",
     trackExit: true,
   });
+  const imageMenu = useChatImageMenu(url, name, isPicture);
 
   if (isPicture && (failedUrl === url || thumb.failed)) return null;
   if (isAudio) {
@@ -1432,7 +1542,7 @@ function StepFileTile({
     </span>
   );
   return (
-    <div ref={tileRef} className={`tool-artifact-tile${isPicture ? " tool-artifact-tile-image" : ""}`}>
+    <div ref={tileRef} className={`tool-artifact-tile${isPicture ? " tool-artifact-tile-image" : ""}`} onContextMenu={isPicture ? imageMenu.onContextMenu : undefined}>
       {onOpenFile ? (
         <button type="button" className="tool-artifact-open" aria-label={t("chat.openFile", { name })} onClick={() => onOpenFile(file)}>
           {tile}
@@ -1440,6 +1550,7 @@ function StepFileTile({
       ) : (
         tile
       )}
+      {isPicture ? imageMenu.menu : null}
     </div>
   );
 }
@@ -1475,6 +1586,39 @@ const ENDED = {
   signedOut: ["chat.endedSignedOut", "chat.endedSignedOutHint"],
 } as const;
 
+function formatDiagnostics(text: string, diagnostics: ChatErrorDiagnostics): string {
+  const lines: string[] = [];
+  if (diagnostics.status !== undefined) lines.push(`status: ${diagnostics.status}`);
+  if (diagnostics.provider) lines.push(`provider: ${diagnostics.provider}`);
+  if (diagnostics.model) lines.push(`model: ${diagnostics.model}`);
+  if (diagnostics.requestId) lines.push(`request_id: ${diagnostics.requestId}`);
+  if (diagnostics.proxy) lines.push(`proxy: ${diagnostics.proxy}`);
+  if (diagnostics.retries !== undefined) lines.push(`retries: ${diagnostics.retries}`);
+  if (diagnostics.code) lines.push(`code: ${diagnostics.code}`);
+  if (diagnostics.detail) lines.push(`detail: ${diagnostics.detail}`);
+  else if (text.trim()) lines.push(`message: ${text.trim()}`);
+  return lines.join("\n");
+}
+
+function ChatDiagnostics({ text, diagnostics }: { text: string; diagnostics: ChatErrorDiagnostics }) {
+  const { copied, copy } = useCopied();
+  const formatted = useMemo(() => formatDiagnostics(text, diagnostics), [text, diagnostics]);
+  return (
+    <Disclosure className="chat-diagnostics" summary={t("chat.showDetails")}>
+      <pre className="chat-diagnostics-pre">{formatted}</pre>
+      <Button
+        size="sm"
+        variant="ghost"
+        className={copied ? "is-copied" : undefined}
+        icon={copied ? <Check size="xs" /> : <Copy size="xs" />}
+        onClick={() => void copy(formatted)}
+      >
+        {t(copied ? "common.copied" : "chat.copyDetails")}
+      </Button>
+    </Disclosure>
+  );
+}
+
 /**
  * A turn that ended on an error, as OhMyGame shows one: what happened and what to do; the agent's own words behind
  * Details. The latest turn's can send its message again, and one at a usage limit go on once it resets.
@@ -1482,6 +1626,7 @@ const ENDED = {
 function TurnError({ item, retry, agent, afterLimitScheduled, onScheduleLimit }: { item: ChatItem & { kind: "note" }; retry?: () => void; agent?: string; afterLimitScheduled: boolean; onScheduleLimit: () => void }) {
   const [open, setOpen] = useState(false);
   const { copied, copy } = useCopied();
+  const hasDiagnostics = Boolean(item.diagnostics);
   const kind = item.about === "limit" ? "limit" : item.about === "signedOut" ? "signedOut" : "failed";
   const [title, hint] = ENDED[kind];
   const resets = item.resets ? new Intl.DateTimeFormat(language(), { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" }).format(Date.parse(item.resets)) : "";
@@ -1509,9 +1654,11 @@ function TurnError({ item, retry, agent, afterLimitScheduled, onScheduleLimit }:
         <DangerCircle size="sm" aria-hidden="true" />
         <strong>{t(title)}</strong>
         <span className="agent-error-spacer" />
-        <Button size="sm" variant="ghost" aria-expanded={open} onClick={() => setOpen((value) => !value)}>
-          {t("chat.showDetails")}
-        </Button>
+        {!hasDiagnostics ? (
+          <Button size="sm" variant="ghost" aria-expanded={open} onClick={() => setOpen((value) => !value)}>
+            {t("chat.showDetails")}
+          </Button>
+        ) : null}
       </div>
       {kind === "failed" ? (
         <p className="agent-error-preview" title={item.text}>
@@ -1519,7 +1666,9 @@ function TurnError({ item, retry, agent, afterLimitScheduled, onScheduleLimit }:
         </p>
       ) : null}
       <p className="agent-error-text">{t(hint, { time: resets })}</p>
-      {open ? (
+      {item.diagnostics ? (
+        <ChatDiagnostics text={item.text} diagnostics={item.diagnostics} />
+      ) : open ? (
         <dl className="agent-error-rows">
           <div>
             <dt>{t("chat.agentSaid")}</dt>
@@ -1527,7 +1676,7 @@ function TurnError({ item, retry, agent, afterLimitScheduled, onScheduleLimit }:
           </div>
         </dl>
       ) : null}
-      {retry || open || recovery || billingUrl ? (
+      {retry || (!hasDiagnostics && open) || recovery || billingUrl ? (
         <div className="agent-error-actions">
           {retry ? (
             <Button size="sm" variant="primary" icon={<RefreshCw size="sm" />} onClick={retry}>
@@ -1549,7 +1698,7 @@ function TurnError({ item, retry, agent, afterLimitScheduled, onScheduleLimit }:
               {recovery.label}
             </Button>
           ) : null}
-          {open ? (
+          {!hasDiagnostics && open ? (
             <Button size="sm" variant="ghost" className={copied ? "is-copied" : undefined} onClick={() => void copy(item.text)}>
               {t(copied ? "common.copied" : "chat.copyDetails")}
             </Button>
