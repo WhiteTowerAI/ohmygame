@@ -135,6 +135,10 @@ export function pluginsModule(): EngineModule {
     const inFlightRunners = new Set<PluginProcesses>();
     const keys = new Secret(home, "plugin-keys.json", "plugin keys");
     const loaded = new Map<string, Loaded>();
+    config.onChange((key) => {
+      if (key !== "network.proxy" && key !== "network.bypass") return;
+      for (const current of loaded.values()) current.process?.servers.recycle();
+    });
     /** Per-plugin runtime logs kept in memory (ring buffer), with stored keys redacted on write. */
     const pluginLogs = new Map<string, PluginLogEntry[]>();
     /** Plugins linked with `omg plugin dev`: stops watching their folders and clears any pending reload timer. */

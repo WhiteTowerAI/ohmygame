@@ -270,6 +270,8 @@ describe.each(AGENTS)("$title", (agent) => {
       console.error(`${agent.title} trace:\n${existsSync(trace) ? readFileSync(trace, "utf8") : "(none)"}\nchats:\n${records.join("\n")}`);
     }
     await engine.close();
+    delete process.env[agent.argsEnv];
+    delete process.env.FAKE_CODEX_TRACE;
     rmSync(temp, { recursive: true, force: true, maxRetries: 20 });
   });
 
@@ -570,6 +572,116 @@ describe.each(AGENTS)("$title", (agent) => {
     expect(texts((await send("what mode")).items).at(-1)).toBe("agent:Mode: manual");
     await client.run("chat_mode", { mode: "bypass" });
     expect(texts((await send("what mode")).items).at(-1)).toBe("agent:Mode: bypassPermissions");
+  });
+
+  test.runIf(agent.name === "codex")("Codex auto keeps on-request inside workspace-write, handles permissions/network approvals, uses MCP plugin prompts, and restarts on proxy change", async () => {
+    const readPolicy = async () => {
+      const reply = texts((await send("what policy")).items).at(-1)!;
+      return JSON.parse(reply.replace(/^agent:Policy: /, "")) as {
+        thread: { approvalPolicy?: string; sandbox?: string };
+        turn: { approvalPolicy?: string; sandboxPolicy?: { type: string } };
+      };
+    };
+
+    // 1. Default auto starts with on-request inside workspace-write so sandboxed commands can escalate and auto-approve (never sticky).
+    expect(await readPolicy()).toEqual({ thread: { approvalPolicy: "on-request", sandbox: "workspace-write" }, turn: {} });
+    const escalated = await send("run: toy mylist");
+    expect(escalated.items.filter((item) => item.kind === "confirm")).toEqual([]);
+    expect(texts(escalated.items).at(-1)).toBe("agent:Allowed.");
+
+    // 2. Switching among ask / accept-edits / auto never overrides workspaceWrite sandboxPolicy; leaving bypass restores the thread's resolved workspaceWrite policy.
+    await client.run("chat_mode", { mode: "accept-edits" });
+    expect((await readPolicy()).turn).toEqual({});
+    await client.run("chat_mode", { mode: "ask" });
+    expect((await readPolicy()).turn).toEqual({ approvalPolicy: "untrusted" });
+    await client.run("chat_mode", { mode: "bypass" });
+    expect((await readPolicy()).turn).toEqual({ approvalPolicy: "never", sandboxPolicy: { type: "dangerFullAccess" } });
+    await client.run("chat_mode", { mode: "auto" });
+    expect((await readPolicy()).turn).toEqual({
+      approvalPolicy: "on-request",
+      sandboxPolicy: { type: "workspaceWrite", writableRoots: [project, "/extra/root"], networkAccess: true, excludeTmpdirEnvVar: false, excludeSlashTmp: false },
+    });
+
+    // 3. item/permissions/requestApproval auto-approves with turn scope in auto, discloses every read/write grant in title & step.target (for web cards), rejects undescribable grants, and stays revocable via chat_permissions --clear.
+    const autoPerms = texts((await send("need perms")).items).at(-1)!;
+    const autoPermsJson = JSON.parse(autoPerms.replace(/^agent:Permissions: /, "")) as { permissions: { network?: { enabled: boolean }; fileSystem?: { read: string[]; write: null } }; scope: string };
+    expect(autoPermsJson.scope).toBe("turn");
+    expect(autoPermsJson.permissions.network).toEqual({ enabled: true });
+    expect(autoPermsJson.permissions.fileSystem?.read).toEqual([path.join(project, "../.toy")]);
+
+    await client.run("chat_mode", { mode: "accept-edits" });
+    const structured = await sendAndAsk("need structured perms");
+    expect(structured.question).toMatchObject({
+      title: "Allow network access; read ../r1, ../r2, ../r3; write ../w1, ../w2",
+      detail: "Read configs and write outputs",
+      always: true,
+      step: { action: "other", name: "permissions", target: "network access; read ../r1, ../r2, ../r3; write ../w1, ../w2" },
+    });
+    await client.run("chat_answer", { question: structured.question.id, answer: "no" });
+    expect((await structured.finish()).split("\n").at(-1)).toBe('Codex: Permissions: {"permissions":{},"scope":"turn"}');
+
+    // Undescribable permission shapes fail closed without prompting or granting.
+    expect(texts((await send("need unknown perms")).items).at(-1)).toBe('agent:Permissions: {"permissions":{},"scope":"turn"}');
+
+    // Answering "always" grants turn scope backed by saved project rules, skips prompting on the next turn, and prompts again after chat_permissions --clear.
+    const alwaysPerms = await sendAndAsk("need perms");
+    expect(alwaysPerms.question).toMatchObject({
+      title: "Allow network access; read ../.toy",
+      detail: "Access Toy CLI config and proxy",
+      always: true,
+      step: { action: "other", name: "permissions", target: "network access; read ../.toy" },
+    });
+    await client.run("chat_answer", { question: alwaysPerms.question.id, answer: "always" });
+    const alwaysPermsReply = (await alwaysPerms.finish()).split("\n").at(-1)!;
+    expect(alwaysPermsReply).toContain('"scope":"turn"');
+    expect(alwaysPermsReply).toContain('"network":{"enabled":true}');
+    const repeatPerms = await send("need perms");
+    expect(repeatPerms.items.filter((item) => item.kind === "confirm")).toEqual([]);
+    expect(texts(repeatPerms.items).at(-1)).toContain('"scope":"turn"');
+    await client.run("chat_permissions", { clear: true });
+    const afterClear = await sendAndAsk("need perms");
+    await client.run("chat_answer", { question: afterClear.question.id, answer: "no" });
+    expect((await afterClear.finish()).split("\n").at(-1)).toBe('Codex: Permissions: {"permissions":{},"scope":"turn"}');
+
+    // 4. Commandless network approval formats the target host in both title and step.target.
+    const askedNet = await sendAndAsk("need network");
+    expect(askedNet.question).toMatchObject({ title: "Allow network access to api.toy.example", detail: "Connect to Toy API", always: false, step: { action: "other", name: "network", target: "api.toy.example" } });
+    await client.run("chat_answer", { question: askedNet.question.id, answer: "yes" });
+    expect((await askedNet.finish()).split("\n").at(-1)).toBe("Codex: Network: accept");
+
+    // 5. MCP-based drivers receive MCP tool names in plugin instructions, @mentions, and panel chats (not `omg` CLI commands).
+    mkdirSync(path.join(temp, "home", "plugins", "kit", "skills", "kit-maps"), { recursive: true });
+    writeFileSync(path.join(temp, "home", "plugins", "kit", "omg-plugin.json"), JSON.stringify({ name: "kit", version: "1.0.0", description: "Maps", skills: "./skills" }));
+    writeFileSync(path.join(temp, "home", "plugins", "kit", "skills", "kit-maps", "SKILL.md"), "---\nname: kit-maps\ndescription: Maps.\n---\n");
+    writeFileSync(path.join(temp, "home", "plugins.json"), JSON.stringify({ plugins: { test: {}, project: {}, kit: {} } }));
+    writeFileSync(path.join(project, "ohmygame.json"), JSON.stringify({ plugins: ["test", "project"] }));
+    const { chat } = (await client.run("chat_show")).data as { chat: ChatSummary };
+    const { instructions } = (await client.run("chat_instructions", { chat: chat.id })).data as { instructions: string };
+    expect(instructions).toContain("Project plugins: project (project_");
+    expect(instructions).toContain("test (test_drop_events");
+    expect(instructions).toContain("Call these via the ohmygame MCP tools (`plugin_list` for all plugins, `panels` for open plugin panels).");
+    expect(instructions).not.toContain("Run `omg <plugin>`");
+
+    const mentioned = texts((await send("try @project and @kit or @kit-maps")).items).at(-1)!;
+    expect(mentioned).toContain("- @project is the plugin project; its MCP tools: `project_");
+    expect(mentioned).toContain('- @kit is the plugin kit (bundled Skill: `skill_show` ({"name":"kit-maps","plugin":"kit"}))');
+    expect(mentioned).toContain('- @kit-maps is the Skill kit-maps (from plugin kit; read it with `skill_show` ({"name":"kit-maps","plugin":"kit"})): use it');
+
+    const panelChat = (await client.run("chat_start", { agent: "codex", panel: "project/board" })).data as ChatSummary;
+    const panelReply = texts((await send("check panel", { chat: panelChat.id })).items).at(-1)!;
+    expect(panelReply).toContain("the `panels` MCP tool says what it shows now. Its MCP tools: `project_");
+
+    // 6. Changing network.proxy / network.bypass restarts idle Codex processes so the next turn inherits the new proxy env.
+    try {
+      await client.run("config_set", { key: "network.proxy", value: "http://127.0.0.1:17890" }, { yes: true });
+      await client.run("config_set", { key: "network.bypass", value: "toy.internal" }, { yes: true });
+      const withProxy = texts((await send("what proxy")).items).at(-1)!;
+      expect(withProxy).toContain("agent:Proxy: http://127.0.0.1:17890|");
+      expect(withProxy).toContain("toy.internal");
+    } finally {
+      await client.run("config_unset", { key: "network.proxy" }, { yes: true }).catch(() => {});
+      await client.run("config_unset", { key: "network.bypass" }, { yes: true }).catch(() => {});
+    }
   });
 
   test("plan mode makes a turn that proposes a plan and changes nothing; the next message works again", async () => {
@@ -1706,6 +1818,14 @@ describe("ACP agent", () => {
     const opened = requests("session/new").at(-1)!.params;
     expect(opened.cwd).toBe(project);
     expect(opened.mcpServers[0]).toMatchObject({ name: "ohmygame", command: omg, args: ["mcp"], env: expect.arrayContaining([{ name: "OMG_CHAT", value: first.chat.id }, { name: "OMG_WAIT", value: "540" }]) });
+    // ACP agents also use the ohmygame MCP server, so plugin instructions expose MCP tool names rather than `omg` CLI syntax.
+    writeFileSync(path.join(temp, "home", "plugins.json"), JSON.stringify({ plugins: { test: {} } }));
+    writeFileSync(path.join(project, "ohmygame.json"), JSON.stringify({ plugins: ["test"] }));
+    const acpInstructions = ((await client.run("chat_instructions", { chat: first.chat.id })).data as { instructions?: string }).instructions ?? "";
+    expect(acpInstructions).toContain("Project plugins: test (test_");
+    expect(acpInstructions).toContain("test_drop_events");
+    expect(acpInstructions).toContain("ohmygame MCP tools");
+    writeFileSync(path.join(project, "ohmygame.json"), "{}\n");
     expect(texts((await send("told?")).items).at(-1)).toBe("agent:Not told.");
     const session = sessionOf(first.chat.id);
     expect(session).toBeTruthy();
@@ -2048,6 +2168,34 @@ test("omg chat agents says which agents are here and their versions and the one 
     expect(await client.run("chat_program", { agent: "other", path: path.join(temp, "nothing") }, { yes: true }).catch((error: { body: unknown }) => error.body)).toMatchObject({ code: "invalid_input" });
     await client.run("chat_program", { agent: "other" }, { yes: true });
     expect(((await client.run("agents", {})).data as { agents: { name: string }[] }).agents.find((agent) => agent.name === "other")).toMatchObject({ installed: false, programSet: null });
+
+    // Queued `@` mentions resolve against the receiving agent after earlier queued agent switches take effect.
+    mkdirSync(path.join(temp, "home", "plugins", "kit", "skills", "kit-maps"), { recursive: true });
+    writeFileSync(path.join(temp, "home", "plugins", "kit", "omg-plugin.json"), JSON.stringify({ name: "kit", version: "1.0.0", description: "Maps", skills: "./skills" }));
+    writeFileSync(path.join(temp, "home", "plugins", "kit", "skills", "kit-maps", "SKILL.md"), "---\nname: kit-maps\ndescription: Maps.\n---\n");
+    writeFileSync(path.join(temp, "home", "plugins.json"), JSON.stringify({ plugins: { kit: {} } }));
+    const queuedChat = ((await client.run("chat_start", { agent: "codex", mode: "ask" })).data as ChatSummary).id;
+    const waitJob = ((await client.call("chat_send", { chat: queuedChat, text: "need perms" }, { wait: 0 })) as { job: JobState }).job;
+    let permQuestion: ChatItem | undefined;
+    for (let tries = 0; tries < 200 && !permQuestion; tries++) {
+      permQuestion = ((await client.run("chat_show", { chat: queuedChat })).data as { items: ChatItem[] }).items.find((item) => item.kind === "confirm");
+      if (!permQuestion) await new Promise((resolve) => setTimeout(resolve, 15));
+    }
+    expect(permQuestion).toBeDefined();
+    const switchJob = ((await client.call("chat_send", { chat: queuedChat, text: "hello", agent: "claude" }, { wait: 0 })) as { job: JobState }).job;
+    const mentionJob = ((await client.call("chat_send", { chat: queuedChat, text: "try @kit-maps" }, { wait: 0 })) as { job: JobState }).job;
+    for (let tries = 0; tries < 200; tries++) {
+      const shown = (await client.run("chat_show", { chat: queuedChat })).data as { chat: ChatSummary };
+      if ((shown.chat.queued?.length ?? 0) === 2) break;
+      await new Promise((resolve) => setTimeout(resolve, 15));
+    }
+    await client.run("chat_answer", { chat: queuedChat, question: permQuestion!.id, answer: "no" });
+    await client.job(waitJob.id, 5_000);
+    await client.job(switchJob.id, 5_000);
+    const mentionDone = await client.job(mentionJob.id, 5_000);
+    const mentionText = "result" in mentionDone ? mentionDone.result.text : "";
+    expect(mentionText).toContain("`omg skill show kit-maps --plugin kit`");
+    expect(mentionText).not.toContain("`skill_show`");
 
     // Changing an agent's program invalidates cached models/auth via Chats.programChanged().
     let modelGeneration = 1;

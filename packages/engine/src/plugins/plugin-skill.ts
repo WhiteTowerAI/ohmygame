@@ -432,6 +432,8 @@ export default [
 | \`host.process\` | \`start(id, program, args?, { env?, cwd?, at?, replace?, ready?: { pattern? \\| port? \\| url?, timeoutMs? } })\`, \`stop(id)\`, \`get(id)\`, \`list()\` | Engine-managed background processes scoped by calling entry's \`scope\`. Max **4** running per plugin. \`ready\` accepts at most one probe (default **30 s**, max **5 min**). Retains **200** redacted log lines (40 KB). Emits \`process.changed\` to this plugin's pages. Auto-stops on project close, disable, uninstall, or engine stop. |
 | \`host.call\` | \`host.call(entry, input?)\` → \`CallResult\` | Calls own entries or \`manifest.uses\` (max depth **8**). Refuses \`localOnly\`, \`risk: "secret"\`, global \`risk: "write"\`, and chat-control entries. Escalations (\`paid\`, \`public\`, \`ai\`) prompt in chat and fail outside chat. |
 
+- **Sandbox-safe CLI rule**: Wrap external or networked CLIs that coding agents need in \`entries.mjs\` (\`programs\` + \`host.run\` / \`host.mcp\` / \`host.fetch\`) rather than telling agents to run raw shell commands in a \`SKILL.md\`. Sandboxed agents (such as Codex) block network and loopback proxy sockets in their shell, whereas catalog entries execute on the engine host and work uniformly across CLI and \`omg mcp\`.
+
 ---
 
 ## 3. Discovering & Using Built-In Catalog Entries (\`uses\`)
