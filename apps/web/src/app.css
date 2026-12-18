@@ -915,8 +915,7 @@ input.canvas-node-rename.canvas-group-name {
   }
 }
 
-/* A plugin project's Plugin panel: the plugin page's layout, padded on the panel's surface, as a container so its
-   side column drops under the rest when the panel is narrow. */
+/* A plugin or skill Studio panel: OhMyGame's native .plugin-page layout on the panel's surface. */
 .plugin-builder {
   height: 100%;
   overflow: auto;
@@ -1616,13 +1615,14 @@ button.project-skill-row.project-skill-open {
   }
 }
 
-/* In the Plugin Builder dock panel, 5 action buttons sit on their own toolbar row so the title & description always get full width. */
-.plugin-builder .plugin-head {
-  grid-template-columns: auto minmax(0, 1fr);
-}
+@container (max-width: 640px) {
+  .plugin-builder .plugin-head {
+    grid-template-columns: auto minmax(0, 1fr);
+  }
 
-.plugin-builder .plugin-head-actions {
-  grid-column: 1 / -1;
+  .plugin-builder .plugin-head-actions {
+    grid-column: 1 / -1;
+  }
 }
 
 /* A narrow Discover dialog: its buttons go under the name, which then has the line up to the close button. */
@@ -7152,4 +7152,354 @@ a:not(:where(.markdown-content, .assistant-message, .user-message, .skill-markdo
   height: 100dvh;
   background: var(--color-app);
   color: var(--color-text);
+}
+
+/* Skills: activation mode block & Studio promotion / .claude/skills import choices */
+.skill-mode-field {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--space-1);
+  padding-bottom: var(--space-3);
+  border-bottom: 1px solid var(--color-hairline);
+}
+
+.skill-mode-label {
+  color: var(--color-text-secondary);
+  font-size: var(--text-xs);
+}
+
+.skill-mode-hint {
+  display: block;
+  margin-top: 2px;
+  color: var(--color-text-tertiary);
+  font-size: var(--text-xs);
+  line-height: 1.45;
+}
+
+.skill-promote-options {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+
+.skill-promote-option {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 3px;
+  width: 100%;
+  padding: var(--space-3);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
+  background: var(--color-surface);
+  color: var(--color-text);
+  text-align: left;
+  cursor: pointer;
+  transition: background var(--duration-fast) var(--ease-out), border-color var(--duration-fast) var(--ease-out);
+}
+
+.skill-promote-option:hover:not(:disabled) {
+  border-color: var(--color-border-strong);
+  background: var(--color-hover);
+}
+
+.skill-promote-option:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+
+.skill-promote-option strong {
+  font-size: var(--text-sm);
+  font-weight: var(--weight-medium);
+}
+
+.skill-promote-option small {
+  color: var(--color-text-secondary);
+  font-size: var(--text-xs);
+  line-height: 1.45;
+}
+
+/* Skill Studio: SkillBuilder panel */
+.skill-builder-switcher {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-1);
+  margin-bottom: var(--space-3);
+}
+
+.skill-builder-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 10px;
+  border: 1px solid var(--color-border);
+  border-radius: 999px;
+  background: var(--color-surface);
+  color: var(--color-text-secondary);
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+  cursor: pointer;
+  transition: background var(--duration-fast) var(--ease-out), color var(--duration-fast) var(--ease-out), border-color var(--duration-fast) var(--ease-out);
+}
+
+.skill-builder-pill:hover {
+  background: var(--color-hover);
+  color: var(--color-text);
+}
+
+.skill-builder-pill.is-active {
+  border-color: var(--color-border-strong);
+  background: var(--color-selected);
+  color: var(--color-text);
+}
+
+.skill-builder-pill.is-error {
+  border-color: color-mix(in srgb, var(--color-danger) 45%, transparent);
+}
+
+.skill-builder-pill.is-add {
+  border-style: dashed;
+  font-family: var(--font-sans);
+}
+
+.skill-builder-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  background: var(--color-success);
+}
+
+.skill-builder-editor {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+
+.skill-builder-editor-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+}
+
+.skill-builder-editor-actions {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.skill-builder-textarea textarea,
+textarea.skill-builder-textarea {
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+  line-height: 1.55;
+}
+
+.skill-builder-files-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+}
+
+.plugin-props dd.is-warn {
+  color: var(--color-warning);
+}
+
+.plugin-props dd.is-danger {
+  color: var(--color-danger);
+}
+
+.skill-builder-dialog {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+}
+
+/* Skill Studio: clean-room Sandbox Lab panel */
+.skill-lab {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+  background: var(--color-surface);
+}
+
+.skill-lab-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  padding: var(--space-2) var(--space-3);
+  border-bottom: 1px solid var(--color-hairline);
+}
+
+.skill-lab-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.skill-lab-skill-pick {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-1);
+}
+
+.skill-lab-actions {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+}
+
+.skill-lab-meta {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  padding: var(--space-2) var(--space-3);
+  border-bottom: 1px solid var(--color-hairline);
+  background: var(--color-stage);
+}
+
+.skill-lab-mode-note {
+  margin: 0;
+  color: var(--color-text-secondary);
+  font-size: var(--text-xs);
+  line-height: 1.45;
+}
+
+.skill-lab-cases {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.skill-lab-cases-label {
+  color: var(--color-text-tertiary);
+  font-size: var(--text-xs);
+  white-space: nowrap;
+}
+
+.skill-lab-case-list {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-1);
+  min-width: 0;
+}
+
+.skill-lab-case-chip {
+  display: inline-flex;
+  align-items: center;
+  max-width: 260px;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-sm);
+  background: var(--color-surface);
+  overflow: hidden;
+}
+
+.skill-lab-case-run {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  padding: 3px 7px;
+  border: 0;
+  background: transparent;
+  color: var(--color-text);
+  font-size: var(--text-xs);
+  cursor: pointer;
+}
+
+.skill-lab-case-run:hover:not(:disabled) {
+  background: var(--color-hover);
+}
+
+.skill-lab-case-mode {
+  flex: none;
+  padding: 0 4px;
+  border-radius: 3px;
+  background: var(--color-fill);
+  color: var(--color-text-secondary);
+  font-family: var(--font-mono);
+  font-size: 10px;
+}
+
+.skill-lab-case-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.skill-lab-case-del {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 3px 5px;
+  border: 0;
+  border-left: 1px solid var(--color-hairline);
+  background: transparent;
+  color: var(--color-text-tertiary);
+  cursor: pointer;
+}
+
+.skill-lab-case-del:hover:not(:disabled) {
+  background: var(--color-hover);
+  color: var(--color-danger);
+}
+
+.skill-lab-verdict {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  padding: var(--space-2) var(--space-3);
+  border-bottom: 1px solid var(--color-hairline);
+  font-size: var(--text-xs);
+}
+
+.skill-lab-verdict.is-hit {
+  background: color-mix(in srgb, var(--color-success) 10%, var(--color-surface));
+  color: var(--color-success);
+}
+
+.skill-lab-verdict.is-miss {
+  background: color-mix(in srgb, var(--color-warning) 11%, var(--color-surface));
+  color: var(--color-warning);
+}
+
+.skill-lab-verdict.is-baseline,
+.skill-lab-verdict.is-running {
+  background: var(--color-fill);
+  color: var(--color-text-secondary);
+}
+
+.skill-lab-verdict-text {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-weight: var(--weight-medium);
+}
+
+.skill-lab-verdict-actions {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+}
+
+.skill-lab-chat {
+  flex: 1;
+  min-height: 0;
+}
+
+.skill-lab-chat .agent-pane {
+  height: 100%;
 }

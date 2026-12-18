@@ -4,7 +4,7 @@
 import { lazy, Suspense, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { navigate } from "../app.tsx";
-import { engine, isLocal, isProjectWorking, type Project, useWorkingProjects } from "../engine.ts";
+import { engine, isGameProject, isLocal, isProjectWorking, type Project, useWorkingProjects } from "../engine.ts";
 import { t, wordsIn } from "../i18n.ts";
 import { CircleHelp, Maximize, Pencil, Play, Plus, Spinner, X } from "../icons.ts";
 import { pathName } from "../paths.ts";
@@ -43,8 +43,8 @@ export function Home() {
   const alerts = useProjectAlerts();
   const pluginTemplates = usePluginTemplates();
   const [continueColumns, continueGrid] = useShelfColumns();
-  // Plugin projects are listed in Plugins › Mine.
-  const live = projects?.filter((project) => !project.missing && !project.plugin) ?? [];
+  // Plugin and Skill Studios live in Plugins › Mine and Skills › Mine.
+  const live = projects?.filter((project) => !project.missing && isGameProject(project)) ?? [];
   const loadingProjects = projects === undefined && !projectsError;
   const expectedProjects = cachedProjectCount();
   const showContinueSkeleton = loadingProjects && expectedProjects !== 0;

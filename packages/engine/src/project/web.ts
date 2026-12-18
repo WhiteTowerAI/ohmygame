@@ -7,7 +7,7 @@ import path from "node:path";
 import type { EntryCatalog } from "../core/catalog.ts";
 import type { CallContext } from "../core/entry.ts";
 import { EngineError } from "../core/errors.ts";
-import { entryPrefix, readManifest } from "../plugins/manifest.ts";
+import { entryPrefix, installedPlugins, readManifest } from "../plugins/manifest.ts";
 import { builtFolder, buildGame, hasPendingInstall } from "../share/pack.ts";
 import { projectFiles } from "./contents.ts";
 import { relativePath } from "../core/relative.ts";
@@ -25,7 +25,9 @@ export interface WebBuild {
 /** The web build an installed plugin makes for the project at `root`, if one does. */
 export async function webBuildOf(home: string, catalog: EntryCatalog, root: string): Promise<WebBuild | undefined> {
   const plugins = path.join(home, "plugins");
+  const active = new Set(installedPlugins(home));
   for (const name of (await readdir(plugins).catch(() => [] as string[])).sort()) {
+    if (!active.has(name)) continue;
     const manifest = await readManifest(path.join(plugins, name)).catch(() => undefined);
     if (!manifest?.web || !existsSync(path.join(root, manifest.web.when))) continue;
     const entry = `${entryPrefix(manifest.name)}_${manifest.web.build}`;

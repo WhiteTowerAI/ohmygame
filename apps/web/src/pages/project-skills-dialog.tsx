@@ -2,9 +2,10 @@
 // on or off in ohmygame.json (`omg skill enable <name> --enabled/--no-enabled`).
 import { useCallback, useEffect, useState } from "react";
 import { navigate } from "../app.tsx";
-import { onNewEvents, type Project, projectClient } from "../engine.ts";
+import { isLocal, onNewEvents, type Project, projectClient } from "../engine.ts";
 import { t } from "../i18n.ts";
-import { Skill as SkillMark } from "../icons.ts";
+import { Skill as SkillMark, Sparkles, Spinner } from "../icons.ts";
+import { projectPath, refreshProjects } from "../shell.tsx";
 import { Alert, Button, Empty, Loading, Switch } from "../ui/index.ts";
 
 interface ProjectSkill {
@@ -13,7 +14,9 @@ interface ProjectSkill {
   scope: "builtin" | "plugin" | "global" | "project";
   plugin?: string;
   on: boolean;
-  off?: "disabled" | "turned-off" | "shadowed" | "unstarred";
+  off?: "disabled" | "turned-off" | "shadowed" | "unstarred" | "on-demand";
+  mode?: "always" | "on-demand";
+  agents?: string[];
 }
 
 const failure = (cause: unknown) => (cause as { body?: { message?: string } }).body?.message ?? (cause instanceof Error ? cause.message : String(cause));
@@ -72,6 +75,25 @@ export function useProjectSkillsPanel(project: Project, onClose: () => void, act
     onClose();
     navigate(`/skills?${params}`);
   };
+  const openInStudio = async (skill: ProjectSkill) => {
+    setPending(`studio:${skill.name}`);
+    setFailed(undefined);
+    try {
+      const claudeOnly = skill.agents?.length === 1 && skill.agents[0] === "claude";
+      const result = await projectClient(project.root).run("skill_studio", {
+        name: skill.name,
+        scope: "project",
+        action: claudeOnly ? "copy" : "copy",
+      });
+      const data = result.data as { projectName: string };
+      await refreshProjects();
+      onClose();
+      navigate(projectPath({ name: data.projectName }));
+    } catch (cause) {
+      setFailed(failure(cause));
+      setPending(undefined);
+    }
+  };
 
   const own = (skills ?? []).filter((skill) => skill.scope === "project");
   const shared = (skills ?? []).filter((skill) => skill.scope === "global");
@@ -82,6 +104,7 @@ export function useProjectSkillsPanel(project: Project, onClose: () => void, act
     const shadowed = skill.off === "shadowed";
     const disabledGlobally = skill.off === "disabled";
     const locked = shadowed || disabledGlobally;
+    const onDemandTag = skill.scope === "global" && skill.mode === "on-demand" ? t("projectSkills.onDemand") : undefined;
     const meta = disabledGlobally
       ? t("projectSkills.disabled")
       : shadowed
@@ -90,7 +113,7 @@ export function useProjectSkillsPanel(project: Project, onClose: () => void, act
           ? `${skill.plugin}${skill.off === "unstarred" ? ` · ${t("projectSkills.unstarredPlugin")}` : ""}${skill.description ? ` · ${skill.description}` : ""}`
           : skill.scope === "builtin"
             ? `OhMyGame${skill.description ? ` · ${skill.description}` : ""}`
-            : skill.description || t("skills.noDescription");
+            : [onDemandTag, skill.description || t("skills.noDescription")].filter(Boolean).join(" · ");
     return (
       <div key={`${skill.scope}:${skill.plugin ?? ""}:${skill.name}`} className="project-skill-row">
         <button type="button" className="project-skill-open" onClick={() => openSkill(skill)}>
@@ -141,15 +164,28 @@ export function useProjectSkillsPanel(project: Project, onClose: () => void, act
           <h3>{t("projectSkills.here")}</h3>
           <div className="project-skills-list">
             {own.map((skill) => (
-              <button key={skill.name} type="button" className="project-skill-row project-skill-open" onClick={() => openSkill(skill)}>
-                <span className="plugin-tile skill-icon" aria-hidden="true">
-                  <SkillMark size="sm" />
-                </span>
-                <span className="project-skill-text">
-                  <strong>{skill.name}</strong>
-                  <small>{skill.description || t("skills.noDescription")}</small>
-                </span>
-              </button>
+              <div key={skill.name} className="project-skill-row">
+                <button type="button" className="project-skill-open" onClick={() => openSkill(skill)}>
+                  <span className="plugin-tile skill-icon" aria-hidden="true">
+                    <SkillMark size="sm" />
+                  </span>
+                  <span className="project-skill-text">
+                    <strong>{skill.name}</strong>
+                    <small>{skill.description || t("skills.noDescription")}</small>
+                  </span>
+                </button>
+                {isLocal() ? (
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    disabled={pending !== undefined}
+                    icon={pending === `studio:${skill.name}` ? <Spinner size="xs" /> : <Sparkles size="xs" />}
+                    onClick={() => void openInStudio(skill)}
+                  >
+                    {t("skills.polishInStudio")}
+                  </Button>
+                ) : null}
+              </div>
             ))}
           </div>
         </section>

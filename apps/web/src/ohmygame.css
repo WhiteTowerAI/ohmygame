@@ -2315,6 +2315,13 @@
   padding: var(--space-4);
   border-radius: var(--radius-lg);
   background: var(--color-surface-raised);
+  box-shadow: var(--shadow-edge);
+}
+[data-appearance="light"] .plugin-side {
+  background: var(--color-stage);
+}
+[data-appearance="light"] .plugin-side .plugin-capability-list {
+  background: var(--color-surface);
 }
 .plugin-side h2 {
   margin: 0;

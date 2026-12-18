@@ -1,6 +1,6 @@
 // Pure panel layout data and transitions: four areas (left, center, right, bottom) of tabs, kept per project.
 
-export type BuiltIn = "chat" | "game" | "canvas" | "design" | "playtest" | "assets" | "files" | "browser" | "plugin";
+export type BuiltIn = "chat" | "game" | "canvas" | "design" | "playtest" | "assets" | "files" | "browser" | "plugin" | "skill" | "lab";
 /** A built-in panel, a plugin project's own page (`page:<id>`), or an installed plugin's (`plugin:<name>:<page>`). */
 export type PanelId = BuiltIn | `page:${string}` | `plugin:${string}`;
 
@@ -32,9 +32,16 @@ export const SIZES: Record<AreaId, number> = { left: 380, center: 0, right: 280,
 /** Where a panel opens when it isn't in the layout: the chat on the left, the rest in the middle. */
 export const homeOf = (id: PanelId): AreaId => (id === "chat" ? "left" : "center");
 
-/** The chat on the left, and the project's default panels in the middle (`game` + `canvas` for games, `canvas` + `assets` for asset projects, own pages + `plugin` for plugin projects). */
+/** The chat on the left, and the project's default panels in the middle (`game` + `canvas` for games, `canvas` + `assets` for asset projects, own pages + `plugin` for plugin projects, `skill` + `lab` for skill studios). */
 export function defaultLayout(front: PanelId, ownPages: PanelId[] = []): Layout {
-  const centerPanels: PanelId[] = front === "plugin" ? [...ownPages, "plugin"] : front === "canvas" ? ["canvas", "assets"] : ["game", "canvas"];
+  const centerPanels: PanelId[] =
+    front === "plugin"
+      ? [...ownPages, "plugin"]
+      : front === "skill"
+        ? ["skill", "lab"]
+        : front === "canvas"
+          ? ["canvas", "assets"]
+          : ["game", "canvas"];
   const active: PanelId = front === "plugin" && ownPages.length ? ownPages[0]! : front;
   return {
     left: { panels: ["chat"], active: "chat", size: SIZES.left },
@@ -111,7 +118,9 @@ export function resolveLayout(own: Layout | undefined, latest: Layout | undefine
   // and a layout missing the project's default front panel (e.g. an assets project's Canvas + Assets layout
   // without Game) falls back to its own clean defaults.
   const hasFront = !fallback.center.active || AREAS.some((area) => latest?.[area].panels.includes(fallback.center.active!));
-  if (!latest || !hasFront || fallback.center.panels.includes("plugin") || AREAS.some((area) => latest[area].panels.includes("plugin") || latest[area].panels.some(isOwnPagePanel))) return fallback;
+  const isStudioLayout = (layout: Layout) =>
+    AREAS.some((area) => layout[area].panels.some((id) => id === "plugin" || id === "skill" || id === "lab" || isOwnPagePanel(id)));
+  if (!latest || !hasFront || isStudioLayout(fallback) || isStudioLayout(latest)) return fallback;
   return Object.fromEntries(
     AREAS.map((area) => {
       const stripped = latest[area].panels.filter((id) => !isPluginPanel(id) && !isOwnPagePanel(id));

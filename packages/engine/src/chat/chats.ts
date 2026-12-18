@@ -5,7 +5,7 @@
 import { isOwnModel } from "../gateway/module.ts";
 import { OHMYGAME_PROVIDER, readDisabledProviders, readHiddenModels } from "../providers/custom.ts";
 import { createHash, randomBytes } from "node:crypto";
-import { readdirSync, readFileSync, realpathSync, rmSync, statSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { DEFAULT_CHAT_PERMISSION, type ChatAnswer, type ChatChangedEvent, type ChatQuestion, type ChatQuestionAnswers, type ChatCommand, type ChatItem, type ChatItemEvent, type ChatModel, type ChatPermissionMode, type ChatQueued, type ChatQueueEvent, type ChatStatus, type ChatStatusEvent, type ChatStep, type ChatSummary, type ChatDeltaEvent, type ChatFinishedEvent, type JobState, type ProjectChangedEvent } from "@omg/protocol";
@@ -16,8 +16,8 @@ import { disabledProviderOwners, providerKeys } from "../providers/module.ts";
 import { KeepAwake } from "../core/keep-awake.ts";
 import { expandTilde, shownPath } from "../core/relative.ts";
 import { mcpServers } from "../mcp/module.ts";
-import { PROJECT_FILE } from "../project/paths.ts";
-import { activeProjectPlugins, PROJECT_SKILLS, readSkill, sessionSkills } from "../skills/library.ts";
+import { chosenSkillSync, PROJECT_FILE, projectFileText } from "../project/paths.ts";
+import { activeProjectPlugins, builtinSkill, PROJECT_SKILLS, readSkill, sessionSkills, studioSkillFolders } from "../skills/library.ts";
 import { stagingFolder } from "../skills/module.ts";
 import { applyCheckpoint, checkpointDiff, clearHistory, diff, forgetProjectHashes, pruneUnreferencedObjects, saveCheckpoint, snapshot, type Snapshot, type SnapshotResult } from "./checkpoints.ts";
 import { type AgentDriver, type AgentLimit, type DriverSession, isSlashControlCommand } from "./driver.ts";
@@ -28,6 +28,33 @@ import { TITLE_LENGTH, foldedItems, oneLine, speakers } from "./describe.ts";
 import { stripThinking, ThinkingStripper } from "./thinking.ts";
 import { parseJson } from "../core/stored.ts";
 import { installedPlugins, MANIFEST, words, wordsIn } from "../plugins/manifest.ts";
+
+export const SKILL_LAB_PANEL = "ohmygame/skill-lab";
+export const SKILL_LAB_BASELINE_PANEL = "ohmygame/skill-lab-baseline";
+
+/** True when a chat runs inside a Skill Studio's clean-room Sandbox Lab. */
+export function isSkillLabPanel(panel: string | undefined): panel is typeof SKILL_LAB_PANEL | typeof SKILL_LAB_BASELINE_PANEL {
+  return panel === SKILL_LAB_PANEL || panel === SKILL_LAB_BASELINE_PANEL;
+}
+
+/** Ensures `<studio>/sandbox/ohmygame.json` exists (`{ "sandbox": true }`) so sandbox runs can use `omg gen`/`play`/`preview` without polluting the project list. */
+function ensureSkillSandbox(project: string): string {
+  const dir = path.join(project, "sandbox");
+  mkdirSync(dir, { recursive: true });
+  const marker = path.join(dir, PROJECT_FILE);
+  if (!existsSync(marker)) writeFileSync(marker, projectFileText({ sandbox: true }), "utf8");
+  return dir;
+}
+
+/** Skills handed to a chat: in a Skill Studio Sandbox Lab, stages ONLY `ohmygame` + the studio's candidate Skill(s) (or `ohmygame` alone for baseline). */
+function chatSkills(home: string, project: string, panel: string | undefined): string[] {
+  if (isSkillLabPanel(panel) && chosenSkillSync(project)) {
+    const builtin = builtinSkill();
+    const base = builtin ? [builtin] : [];
+    return panel === SKILL_LAB_BASELINE_PANEL ? base : [...base, ...studioSkillFolders(project)];
+  }
+  return sessionSkills(home, project);
+}
 
 /** Best-effort removal of a staged skills folder: Windows can hold files briefly while an agent exits. */
 function removeStaging(dir: string): void {
@@ -586,7 +613,7 @@ export class Chats {
       agent: driver?.title ?? chat.meta.agent,
       ...(base ? { instructions: base } : {}),
       ...(own ? { own } : {}),
-      skills: sessionSkills(this.#context.home, chat.project).map((folder) => path.basename(folder)),
+      skills: chatSkills(this.#context.home, chat.project, chat.meta.panel).map((folder) => path.basename(folder)),
       mcp: mcpServers(this.#context.home)
         .forAgents()
         .map((server) => server.name),
@@ -1168,6 +1195,13 @@ export class Chats {
       if (files.some((file) => file.path === PROJECT_FILE)) {
         this.#context.publish("project.changed", { project: chat.project, files: [PROJECT_FILE] } satisfies ProjectChangedEvent);
       }
+      const studioDir = chosenSkillSync(chat.project);
+      if (studioDir) {
+        const prefix = `${path.relative(chat.project, studioDir).split(path.sep).join("/")}/`;
+        if (files.some((file) => file.path.startsWith(prefix))) {
+          this.#context.publish("skills.changed", { project: chat.project });
+        }
+      }
       const checkpoint = await saveCheckpoint(chat.project, before, after);
       // The lines, as OhMyGame's summary shows them (+36 −1), kept per file as well as for the whole turn.
       const diffs = await checkpointDiff(chat.project, checkpoint);
@@ -1745,17 +1779,19 @@ export class Chats {
     };
     const fallbackHandoff = pendingRestore && !chat.meta.handoff ? () => this.#handoffForLostResume(chat) ?? "" : undefined;
     let session: DriverSession;
+    const labRun = isSkillLabPanel(chat.meta.panel) && Boolean(chosenSkillSync(chat.project));
+    const runCwd = labRun ? ensureSkillSandbox(chat.project) : chat.project;
     try {
       session = driver.start(
       {
-        cwd: chat.project,
+        cwd: runCwd,
         ...(chat.meta.fork ? { fork: chat.meta.fork, ...(fallbackHandoff ? { fallbackHandoff } : {}) } : chat.meta.session ? { resume: chat.meta.session, ...(fallbackHandoff ? { fallbackHandoff } : {}) } : {}),
         ...(chat.meta.model ? { model: chat.meta.model } : {}),
         permission: permissionOf(chat.meta),
         ohmygameTools: () => this.#ohmygameTools(),
         env: { OMG_HOME: this.#context.home, OMG_CHAT: chat.meta.id, ...agentPath() },
         ...(chat.meta.agent === "claude" ? { identifyAsOhMyGame: this.identifyClaudeAsOhMyGame } : {}),
-        skills: { folders: sessionSkills(this.#context.home, chat.project), staging: stagingFolder(this.#context.home, chat.meta.id) },
+        skills: { folders: chatSkills(this.#context.home, chat.project, chat.meta.panel), staging: stagingFolder(this.#context.home, chat.meta.id) },
         mcp: mcpServers(this.#context.home).forAgents(),
         ...(this.#ownInstructions() ? { instructions: this.#ownInstructions() } : {}),
         ...(this.#pluginInstructions(chat.project) ? { plugins: this.#pluginInstructions(chat.project) } : {}),

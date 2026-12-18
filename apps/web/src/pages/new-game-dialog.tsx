@@ -40,6 +40,7 @@ const IDEAS: Record<Kind | "godot", string[]> = {
   assets: ["home.ideas.assets.knight", "home.ideas.assets.forest", "home.ideas.assets.effects"],
   godot: ["home.ideas.godot.thirdPerson", "home.ideas.godot.shooter", "home.ideas.godot.physics"],
   plugin: [],
+  skill: [],
 };
 
 /** The message being written, kept while the dialog is closed, until it is sent. */

@@ -1221,10 +1221,27 @@ describe("working on a plugin", () => {
     }
     expect(readFileSync(path.join(root, "AGENTS.md"), "utf8")).toContain(PLUGIN_PROJECT_NOTES);
 
-    // Newly created plugin projects auto-link their generated scaffold out of the box.
-    expect((await client(root).run("project_plugin", {})).data).toMatchObject({ plugin: { relative: "plugin", name: "lamp-maker", linked: true, entries: ["lamp_maker_hello"], problems: [], pages: [{ id: "panel", place: "project" }] } });
+    // Newly created plugin projects start in Studio-only mode: previewable & testable inside their Studio while invisible to global `plugin_list`, game projects, and boot autoload.
+    expect((await client(root).run("project_plugin", {})).data).toMatchObject({ plugin: { relative: "plugin", name: "lamp-maker", linked: true, scope: "studio", entries: ["lamp_maker_hello"], problems: [], pages: [{ id: "panel", place: "project" }] } });
+    expect(((await client(home).run("plugin_list", {})).data as { plugins: { name: string }[] }).plugins.some((p) => p.name === "lamp-maker")).toBe(false);
     expect((await client(root).run("plugin_ui", { plugin: "lamp-maker", page: "panel" })).data).toMatchObject({ page: "panel", place: "project" });
     await client(root).run("plugin_check", { folder: "plugin" });
+
+    // After an engine restart, Studio-only dev plugins stay dormant (not eagerly booted or in `plugin_list`) and wake lazily when `project_plugin` opens their Studio again.
+    await engine!.close();
+    await start();
+    expect(((await client(home).run("plugin_list", {})).data as { plugins: { name: string }[] }).plugins.some((p) => p.name === "lamp-maker")).toBe(false);
+    expect((await client(home).catalog()).entries.some((entry) => entry.name === "lamp_maker_hello")).toBe(false);
+    expect((await client(root).run("project_plugin", {})).data).toMatchObject({ plugin: { name: "lamp-maker", linked: true, scope: "studio", entries: ["lamp_maker_hello"] } });
+    expect((await client(root).run("lamp_maker_hello", { name: "Ada" })).text).toBe("Hello, Ada!");
+
+    // Promoting to global via `plugin_dev` exposes it in `plugin_list`, and passing `studio: true` demotes it cleanly back to Studio-only.
+    await client(root).run("plugin_dev", { folder: "plugin" }, { yes: true });
+    expect((await client(root).run("project_plugin", {})).data).toMatchObject({ plugin: { linked: true, scope: "global" } });
+    expect(((await client(home).run("plugin_list", {})).data as { plugins: { name: string }[] }).plugins.some((p) => p.name === "lamp-maker")).toBe(true);
+    await client(root).run("plugin_dev", { folder: "plugin", studio: true }, { yes: true });
+    expect((await client(root).run("project_plugin", {})).data).toMatchObject({ plugin: { linked: true, scope: "studio" } });
+    expect(((await client(home).run("plugin_list", {})).data as { plugins: { name: string }[] }).plugins.some((p) => p.name === "lamp-maker")).toBe(false);
 
     // Unlinking preserves the folder and reports not linked; `project_list --plugins` still exposes `pluginInfo` (including icon) from omg-plugin.json.
     mkdirSync(path.join(root, "plugin", "assets"), { recursive: true });
@@ -1356,6 +1373,48 @@ describe("working on a plugin", () => {
     writeFileSync(path.join(renamed, "plugin", "omg-plugin.json"), "{");
     expect((await client(renamed).run("project_plugin", {})).data).toMatchObject({ plugin: { relative: "plugin", problem: expect.stringContaining("not valid JSON") } });
     expect((await client(game).run("project_plugin", {})).data).toEqual({ plugin: null });
+  });
+
+  test("plugin_studio forks installed plugins and adopts external dev folders into standalone Plugin Studios", async () => {
+    await start();
+    const external = path.join(home, "ext-plugin");
+    writePlugin(
+      external,
+      { name: "ext-fx", version: "0.1.0", description: "External FX plugin", entries: "./entries.mjs" },
+      'export default [{ name: "ping", summary: "Ping", risk: "read", async run() { return "ext-pong"; } }];\n',
+    );
+    await client(home).run("plugin_dev", { folder: external }, { yes: true });
+
+    // Adopt external global dev-linked plugin into `<home>/plugin-projects/` and keep its global link active.
+    const adopted = (await client(home).run("plugin_studio", { source: "ext-fx", action: "adopt" })).data as {
+      root: string;
+      name: string;
+      action: string;
+      linked: boolean;
+      scope?: string;
+    };
+    expect(adopted).toMatchObject({ name: "ext-fx", action: "adopt", linked: true, scope: "global" });
+    expect(realpathSync(path.dirname(adopted.root))).toBe(realpathSync(path.join(home, "plugin-projects")));
+    expect(existsSync(path.join(adopted.root, "plugin", "omg-plugin.json"))).toBe(true);
+    expect(existsSync(path.join(adopted.root, ".agents", "skills", "ohmygame-plugin", "SKILL.md"))).toBe(true);
+    expect((await client(home).run("ext_fx_ping", {})).text).toBe("ext-pong");
+
+    // Adopting an already-managed Plugin Studio jumps straight back to it without creating a duplicate.
+    const reopened = (await client(home).run("plugin_studio", { source: "ext-fx", action: "adopt" })).data as { root: string; existing?: boolean };
+    expect(reopened).toMatchObject({ root: adopted.root, existing: true });
+
+    // Fork creates a new independent Plugin Studio in Studio-only mode (invisible to global `plugin_list`, runnable inside its Studio).
+    const forked = (await client(home).run("plugin_studio", { source: "ext-fx", action: "fork", name: "ext-fx-remix" })).data as {
+      root: string;
+      name: string;
+      action: string;
+      linked: boolean;
+      scope?: string;
+    };
+    expect(forked).toMatchObject({ name: "ext-fx-remix", action: "fork", linked: true, scope: "studio" });
+    expect(forked.root).not.toBe(adopted.root);
+    expect(((await client(home).run("plugin_list", {})).data as { plugins: { name: string }[] }).plugins.some((p) => p.name === "ext-fx-remix")).toBe(false);
+    expect((await client(home).run("ext_fx_remix_ping", {})).text).toBe("ext-pong");
   });
 
   test("plugin_enable, plugin_logs (redacting secrets), skill_show --plugin, and plugin_remove --keep-data", async () => {

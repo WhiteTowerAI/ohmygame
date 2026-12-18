@@ -7,6 +7,7 @@ import type { ChatAnswer, ChatQuestionAnswers, ChatItem } from "@omg/protocol";
 import { memo, type MouseEvent, type ReactNode, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { navigate } from "../app.tsx";
 import { fileUrl, isLocal, projectClient, useNow } from "../engine.ts";
+import { projectPath, refreshProjects } from "../shell.tsx";
 import { useCopied } from "../clipboard.ts";
 import { ChangeCounts, DiffHunks, type FileDiff } from "../diff-view.tsx";
 import { formatBytes } from "../format.ts";
@@ -804,14 +805,14 @@ export function Event({ icon: Icon, text, muted = false, error = false, wrap = f
   );
 }
 
-/** "Saved the Skill level-tips": the Skill a turn asked to save one wrote; View opens it, and it can go to every project. */
+/** "Saved the Skill level-tips": the Skill a turn asked to save one wrote; View opens it, Studio polishes it independently, and it can go to every project. */
 function SkillSaved({ item, root }: { item: ChatItem & { kind: "skill" }; root: string }) {
   const [moved, setMoved] = useState(false);
-  const [working, setWorking] = useState(false);
+  const [working, setWorking] = useState<"share" | "studio">();
   const [error, setError] = useState<string>();
   const view = () => navigate(`/skills?${new URLSearchParams({ name: item.name, ...(moved ? { scope: "global" } : { scope: "project", root }) })}`);
   const share = async () => {
-    setWorking(true);
+    setWorking("share");
     setError(undefined);
     try {
       await projectClient(root).run("skill_move", { name: item.name, to: "global" }, { yes: true });
@@ -819,7 +820,24 @@ function SkillSaved({ item, root }: { item: ChatItem & { kind: "skill" }; root: 
     } catch (cause) {
       setError(callFailure(cause).message);
     }
-    setWorking(false);
+    setWorking(undefined);
+  };
+  const openStudio = async () => {
+    setWorking("studio");
+    setError(undefined);
+    try {
+      const result = await projectClient(root).run("skill_studio", {
+        name: item.name,
+        scope: moved ? "global" : "project",
+        action: moved ? "move" : "copy",
+      });
+      const data = result.data as { projectName: string };
+      await refreshProjects();
+      navigate(projectPath({ name: data.projectName }));
+    } catch (cause) {
+      setError(callFailure(cause).message);
+      setWorking(undefined);
+    }
   };
   return (
     <div className="chat-skill-saved">
@@ -831,11 +849,16 @@ function SkillSaved({ item, root }: { item: ChatItem & { kind: "skill" }; root: 
         </div>
       </div>
       <div className="chat-skill-actions">
+        {isLocal() ? (
+          <Button size="sm" variant="ghost" disabled={working !== undefined} onClick={() => void openStudio()}>
+            {t("chat.skillPolish")}
+          </Button>
+        ) : null}
         <Button size="sm" variant="ghost" onClick={view}>
           {t("chat.skillView")}
         </Button>
         {!moved && isLocal() ? (
-          <Button size="sm" variant="ghost" disabled={working} onClick={() => void share()}>
+          <Button size="sm" variant="ghost" disabled={working !== undefined} onClick={() => void share()}>
             {t("chat.skillShare")}
           </Button>
         ) : null}

@@ -15,7 +15,7 @@ import { EngineError } from "../core/errors.ts";
 import { mergeLines } from "../core/line-diff.ts";
 import { isWithinPath, nameProblem, samePath } from "../core/relative.ts";
 import { keyedLock, replaceFile } from "../core/stored.ts";
-import { assertProjectPathNames, changeSettings, PROJECT_FILE, projectRoot } from "./paths.ts";
+import { assertProjectPathNames, changeSettings, chosenSkillSync, PROJECT_FILE, projectRoot } from "./paths.ts";
 import { moveAssets, registerAsset, withCanvasLock } from "../canvas/store.ts";
 import { UPLOADS } from "../core/server.ts";
 import { assetKind, IMPORTED_MEDIA } from "./contents.ts";
@@ -296,6 +296,10 @@ export function fileEntries(publish?: (type: EventType, data: unknown) => void):
           return { written, merged };
         });
         const bytes = Buffer.byteLength(written, "utf8");
+        const studioDir = chosenSkillSync(root);
+        if (studioDir && isWithinPath(studioDir, full)) {
+          publish?.("skills.changed", { project: root });
+        }
         return {
           text: merged ? `Merged and saved ${relative}.` : `Saved ${relative}.`,
           data: { root, path: relative, bytes, ...(merged ? { merged: true, content: written } : {}) },

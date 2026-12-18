@@ -29,10 +29,10 @@ import { ProjectRegistry } from "../project/registry.ts";
 import { dayIn, describeUsageRows, totalTokens, usageRows } from "./usage.ts";
 import { CHATS_FOLDER } from "./store.ts";
 import { pluginFolders } from "./agents.ts";
-import { listSkills } from "../skills/library.ts";
+import { listSkills, studioSkillFolders } from "../skills/library.ts";
 import { TITLE_LENGTH, foldedItems, oneLine, localTime, describeLater, speakers, describeItem, describeUsage, chatUsage, describeLimit, describeClear } from "./describe.ts";
 import { permissionOf } from "./permissions.ts";
-import { DAY_MS, type ChatOptions, type Outgoing, Chat, Chats } from "./chats.ts";
+import { DAY_MS, isSkillLabPanel, SKILL_LAB_PANEL, type ChatOptions, type Outgoing, Chat, Chats } from "./chats.ts";
 
 /** What agents take per picture (Claude's limit), and how many a message may carry. */
 const MAX_IMAGE_BYTES = 5 * 1024 * 1024;
@@ -200,13 +200,16 @@ const commandsOf = (plugin: string, entries: EntryDescriptor[]) =>
  * shows, and its plugin's commands. A word that names neither is left as written, and so is one in a quote or in code.
  */
 function mentionContext(text: string, home: string, project: string, entries: EntryDescriptor[], panel?: string): string {
-  const beside = panel?.split("/")[0];
+  const isLab = isSkillLabPanel(panel);
+  const beside = panel && !isLab && panel.includes("/") ? panel.split("/")[0] : undefined;
   const own = text.replace(/```[\s\S]*?(?:```|$)/g, "").replace(/`[^`\n]*`/g, "").replace(/^\s*>.*$/gm, "");
   const named = new Set([...own.matchAll(/(?:^|\s)@([a-z0-9][a-z0-9_-]*)/gi)].map((match) => match[1]!.toLowerCase()));
   const plugins = named.size ? pluginFolders(home) : new Map<string, string>();
   const allSkills = named.size ? listSkills(home, project) : [];
-  const activeSkills = new Set(allSkills.filter((skill) => skill.on).map((skill) => skill.name));
-  const dormantSkills = new Map(allSkills.filter((skill) => skill.off === "unstarred" && skill.plugin).map((skill) => [skill.name, skill.plugin!]));
+  const labSkillNames = panel === SKILL_LAB_PANEL ? new Set(studioSkillFolders(project).map((folder) => path.basename(folder))) : new Set<string>();
+  const activeSkills = new Set([...allSkills.filter((skill) => skill.on).map((skill) => skill.name), ...labSkillNames]);
+  const dormantPluginSkills = new Map(allSkills.filter((skill) => skill.off === "unstarred" && skill.plugin).map((skill) => [skill.name, skill.plugin!]));
+  const dormantGlobalSkills = new Set(allSkills.filter((skill) => skill.off === "on-demand" && skill.scope === "global").map((skill) => skill.name));
   const lines = [...named].flatMap((name) => {
     // The page's plugin is told below.
     const commands = plugins.has(name) && name !== beside ? commandsOf(name, entries) : "";
@@ -217,10 +220,17 @@ function mentionContext(text: string, home: string, project: string, entries: En
       : activeBundled.length
         ? ` (use Skill${activeBundled.length > 1 ? "s" : ""}: ${activeBundled.map((skill) => skill.name).join(", ")})`
         : "";
-    const dormantPlugin = dormantSkills.get(name);
+    const dormantPlugin = dormantPluginSkills.get(name);
+    const dormantGlobal = dormantGlobalSkills.has(name);
     return [
       ...(commands || dormantBundled.length || activeBundled.length ? [`- @${name} is the plugin ${name}${commands ? `; its commands: ${commands}` : ""}${skillNote}`] : []),
-      ...(activeSkills.has(name) ? [`- @${name} is the Skill ${name}: use it`] : dormantPlugin ? [`- @${name} is the Skill ${name} (from plugin ${dormantPlugin}; read it with \`omg skill show ${name} --plugin ${dormantPlugin}\`): use it`] : []),
+      ...(activeSkills.has(name)
+        ? [`- @${name} is the Skill ${name}: use it`]
+        : dormantGlobal
+          ? [`- @${name} is the Skill ${name} (read it with \`omg skill show ${name} --scope global\`): use it`]
+          : dormantPlugin
+            ? [`- @${name} is the Skill ${name} (from plugin ${dormantPlugin}; read it with \`omg skill show ${name} --plugin ${dormantPlugin}\`): use it`]
+            : []),
     ];
   });
   const listed = beside ? commandsOf(beside, entries) : "";
@@ -751,6 +761,7 @@ export function chatModule(options: ChatOptions): EngineModule {
           files: Type.Optional(Type.Array(Type.String({ minLength: 1 }), { maxItems: MAX_FILES, description: "Other files to send with it (documents, ZIPs, sounds…, up to 500 MB each and 1 GB in all): copied into the chat's folder, and the agent told where; a small picture among them is sent as a picture. A folder is not copied: the agent is told where it is" })),
           names: Type.Optional(Type.Array(Type.String({ maxLength: 255 }), { maxItems: MAX_FILES, description: "The files' own names, in the same order, for ones a page uploaded (PUT /v1/uploads)" })),
           chat: chatInput,
+          panel: panelInput,
           agent: agentInput,
           model: modelInput,
           board: Type.Optional(Type.String({ minLength: 1, maxLength: 100, description: "The canvas board the person has open: the agent is told which it is" })),
@@ -773,13 +784,13 @@ export function chatModule(options: ChatOptions): EngineModule {
           try {
             await before;
             const root = await project(call.cwd);
-            const found = input.chat === undefined && input.agent !== undefined ? undefined : chats.find(root, input.chat);
+            const found = input.chat === undefined && (input.agent !== undefined || input.panel !== undefined) ? undefined : chats.find(root, input.chat);
             const named = input.agent ?? found?.meta.agent ?? chats.defaultAgent;
             // Another agent for this chat: its models and levels are its own, from where the chat left it if it had it.
             const switching = found && input.agent && input.agent !== found.meta.agent ? input.agent : undefined;
             const model = input.model ?? (switching ? found?.meta.others?.[switching]?.model : found?.meta.model) ?? undefined;
             await checkTurnOptions(named, { plan: input.plan, model, effort: input.effort, speed: input.speed });
-            chat = found ?? chats.start(root, input.agent, "", input.model, undefined, input.mode as ChatPermissionMode | undefined);
+            chat = found ?? chats.start(root, input.agent, "", input.model, input.panel, input.mode as ChatPermissionMode | undefined);
             if (found && input.mode) chats.setMode(chat, input.mode as ChatPermissionMode);
             const prepare = async (): Promise<Outgoing> => {
               const control = isSlashControlCommand(input.text);
@@ -887,6 +898,7 @@ export function chatModule(options: ChatOptions): EngineModule {
           when: Type.String({ minLength: 1, maxLength: 20, description: "30m, 2h, 1d, 02:30, or limit" }),
           text: Type.Optional(Type.String({ minLength: 1, description: "The message; to continue where it left off by default" })),
           chat: chatInput,
+          panel: panelInput,
           agent: agentInput,
         }),
         async run(input, call) {

@@ -19,7 +19,7 @@ import { readProjectsFolder, suggestFolder } from "./projects.tsx";
 const LazyNewGameHostActive = lazy(() => import("./new-game-dialog.tsx").then((mod) => ({ default: mod.NewGameHostActive })));
 
 /** What a project starts as. The kind does its work when the project is made (`omg new --kind`): the project doesn't remember it. */
-export type Kind = "web" | "general" | "assets" | "plugin";
+export type Kind = "web" | "general" | "assets" | "plugin" | "skill";
 /** A template contributed by an installed plugin (`omg templates`). */
 export interface PluginTemplate {
   name: string;
@@ -32,7 +32,7 @@ export interface PluginTemplate {
 export type StartChoice = { kind: Kind } | { template: string };
 
 /** OhMyGame's names for them, which their words are kept under. */
-const WORDS: Record<Kind, string> = { web: "web-game", general: "general", assets: "asset-canvas", plugin: "plugin" };
+const WORDS: Record<Kind, string> = { web: "web-game", general: "general", assets: "asset-canvas", plugin: "plugin", skill: "skill" };
 /** The kinds a game starts as; plugins are made from Plugins › Mine. */
 export const KINDS: { kind: Kind; picture: string; icon: typeof Globe2 }[] = [
   { kind: "web", picture: webGame, icon: Globe2 },
@@ -44,7 +44,7 @@ export const kindName = (kind: Kind) => t(`projectType.${WORDS[kind]}`);
 export const kindHint = (kind: Kind) => t(`projectTypeDescription.${WORDS[kind]}`);
 /** What the chat's box asks for in a project just made of this kind. */
 export const kindPlaceholder = (kind: Kind) => t(`newGame.placeholder.${WORDS[kind]}`);
-export const isKind = (value: string | null): value is Kind => value === "web" || value === "general" || value === "assets" || value === "plugin";
+export const isKind = (value: string | null): value is Kind => value === "web" || value === "general" || value === "assets" || value === "plugin" || value === "skill";
 
 const parseTemplates = (raw: unknown): PluginTemplate[] | undefined =>
   Array.isArray(raw) ? raw.filter((each): each is PluginTemplate => Boolean(each && typeof each === "object" && typeof (each as PluginTemplate).name === "string" && typeof (each as PluginTemplate).plugin === "string")) : undefined;
@@ -126,12 +126,13 @@ export function openNewGame(request: NewGameRequest = {}): void {
   dispatchEvent(new CustomEvent<OpenDetail>(OPEN_EVENT, { detail: { kind: request.kind, template: request.template, from, start: request.start } }));
 }
 
-/** Makes a project of `choice` (built-in kind or plugin template): plugin projects live in `<home>/plugin-projects`, games beside the others. */
+/** Makes a project of `choice` (built-in kind or plugin template): plugin and skill studios live under `<home>`, games beside the others. */
 export async function makeProject(choice: StartChoice, projects: Project[]): Promise<{ root: string; path: string }> {
+  const studio = "kind" in choice && (choice.kind === "plugin" || choice.kind === "skill");
   const input = {
     ...choice,
     autoName: true,
-    ...("kind" in choice && choice.kind === "plugin" ? {} : { folder: suggestFolder(projects, await readProjectsFolder()) }),
+    ...(studio ? {} : { folder: suggestFolder(projects, await readProjectsFolder()) }),
   };
   const made = (await engine.run("project_new", input)).data as { root: string };
   await refreshProjects();

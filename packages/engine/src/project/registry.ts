@@ -6,7 +6,11 @@ import { mkdir, readdir, readFile, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { parseJson, parseStored, replaceFile } from "../core/stored.ts";
 import { iconOf, MANIFEST, words, type Words } from "../plugins/manifest.ts";
-import { chosenCover, chosenIcon, chosenPlugin, chosenSymbol, chosenTitle, PROJECT_FILE, readProjectSettings } from "./paths.ts";
+import { readSkill } from "../skills/library.ts";
+import { discoverSkillDirs } from "../skills/scaffold.ts";
+import { chosenCover, chosenIcon, chosenPlugin, chosenSkill, chosenSymbol, chosenTitle, isSandboxProject, PROJECT_FILE, readProjectSettings } from "./paths.ts";
+
+export type ProjectKind = "game" | "plugin" | "skill";
 
 export interface ProjectRecord {
   root: string;
@@ -14,6 +18,8 @@ export interface ProjectRecord {
   lastUsedAt: string;
   /** Remembered from ohmygame.json so a moved or missing plugin project stays classified as a plugin project. */
   plugin?: true;
+  /** Remembered from ohmygame.json so a moved or missing Skill Studio stays classified as a skill project. */
+  skill?: true;
 }
 
 export interface ProjectPluginInfo {
@@ -23,8 +29,17 @@ export interface ProjectPluginInfo {
   icon?: string;
 }
 
+export interface ProjectSkillInfo {
+  name: string;
+  description?: string;
+  skills: string[];
+  collection?: { repository?: string; title?: string; description?: string };
+}
+
 export interface ProjectListing extends ProjectRecord {
   name: string;
+  /** Workspace kind: game project, plugin studio, or skill studio. */
+  kind: ProjectKind;
   /** Human-facing display title stored in ohmygame.json (`omg project title`), decoupled from the folder name. */
   title?: string;
   /** The folder or its ohmygame.json is gone. */
@@ -39,6 +54,10 @@ export interface ProjectListing extends ProjectRecord {
   plugin?: true;
   /** Metadata read from the plugin project's `omg-plugin.json` so rails and Plugins › Mine show its name and icon even when unlinked. */
   pluginInfo?: ProjectPluginInfo;
+  /** It authors Agent Skills: its ohmygame.json names its skills folder (a Skill Studio, `omg new --kind skill`). */
+  skill?: true;
+  /** Metadata read from the Skill Studio's `skills/` folder so rails and Skills › Mine show its name, count, and description even when unlinked. */
+  skillInfo?: ProjectSkillInfo;
 }
 
 interface CachedPluginInfo {
@@ -104,6 +123,32 @@ export async function readPluginInfo(pluginFolder: string): Promise<ProjectPlugi
     value,
   });
   return value;
+}
+
+export function readSkillInfo(skillFolder: string, settings?: Record<string, unknown>): ProjectSkillInfo | undefined {
+  const dirs = discoverSkillDirs(skillFolder);
+  const found = dirs.map((dir) => {
+    const read = readSkill(dir);
+    return { name: read?.name || path.basename(dir), description: read?.description || "" };
+  });
+  const rawCol = settings?.collection;
+  const collection =
+    rawCol && typeof rawCol === "object" && !Array.isArray(rawCol)
+      ? {
+          ...(typeof (rawCol as { repository?: unknown }).repository === "string" && (rawCol as { repository: string }).repository.trim() ? { repository: (rawCol as { repository: string }).repository.trim() } : {}),
+          ...(typeof (rawCol as { title?: unknown }).title === "string" && (rawCol as { title: string }).title.trim() ? { title: (rawCol as { title: string }).title.trim() } : {}),
+          ...(typeof (rawCol as { description?: unknown }).description === "string" && (rawCol as { description: string }).description.trim() ? { description: (rawCol as { description: string }).description.trim() } : {}),
+        }
+      : undefined;
+  const hasCollection = Boolean(collection && Object.keys(collection).length);
+  if (!found.length && !hasCollection) return undefined;
+  const primary = found[0];
+  return {
+    name: (found.length > 1 && collection?.title) || primary?.name || path.basename(skillFolder),
+    ...((found.length > 1 && collection?.description) || primary?.description ? { description: (found.length > 1 && collection?.description) || primary?.description } : {}),
+    skills: found.map((each) => each.name),
+    ...(hasCollection ? { collection } : {}),
+  };
 }
 
 const FILE = "projects.json";
@@ -175,12 +220,15 @@ export class ProjectRegistry {
 
   /** Notes that `root` was made or used now. */
   async record(root: string, options: { force?: boolean } = {}): Promise<void> {
+    const settings = await readProjectSettings(root);
+    if (isSandboxProject(settings)) return;
     const records = await this.#load();
     const now = new Date();
     const known = records.get(root);
-    const plugin = (await chosenPlugin(root)) ? (true as const) : undefined;
-    if (known && !options.force && known.plugin === plugin && now.getTime() - Date.parse(known.lastUsedAt) < TOUCH_EVERY_MS) return;
-    records.set(root, { root, addedAt: known?.addedAt ?? now.toISOString(), lastUsedAt: now.toISOString(), ...(plugin ? { plugin } : {}) });
+    const plugin = (await chosenPlugin(root, settings)) ? (true as const) : undefined;
+    const skill = !plugin && (await chosenSkill(root, settings)) ? (true as const) : undefined;
+    if (known && !options.force && known.plugin === plugin && known.skill === skill && now.getTime() - Date.parse(known.lastUsedAt) < TOUCH_EVERY_MS) return;
+    records.set(root, { root, addedAt: known?.addedAt ?? now.toISOString(), lastUsedAt: now.toISOString(), ...(plugin ? { plugin } : {}), ...(skill ? { skill } : {}) });
     await this.#save(records);
   }
 
@@ -199,13 +247,18 @@ export class ProjectRegistry {
         const title = missing ? undefined : await chosenTitle(record.root, settings);
         const pluginFolder = missing ? undefined : await chosenPlugin(record.root, settings);
         const plugin = missing ? Boolean(record.plugin) : Boolean(pluginFolder);
-        const cover = missing ? undefined : ((await chosenCover(record.root, settings)) ?? (plugin ? undefined : await latestShot(record.root)));
+        const skillFolder = missing || plugin ? undefined : await chosenSkill(record.root, settings);
+        const skill = !plugin && (missing ? Boolean(record.skill) : Boolean(skillFolder));
+        const kind: ProjectKind = plugin ? "plugin" : skill ? "skill" : "game";
+        const cover = missing ? undefined : ((await chosenCover(record.root, settings)) ?? (kind !== "game" ? undefined : await latestShot(record.root)));
         const icon = missing ? undefined : await chosenIcon(record.root, settings);
         const symbol = missing ? undefined : await chosenSymbol(record.root, settings);
         const pluginInfo = pluginFolder ? await readPluginInfo(pluginFolder) : undefined;
+        const skillInfo = skillFolder ? readSkillInfo(skillFolder, settings) : undefined;
         return {
           ...record,
           name: path.basename(record.root),
+          kind,
           ...(title ? { title } : {}),
           missing,
           ...(cover ? { cover } : {}),
@@ -213,6 +266,8 @@ export class ProjectRegistry {
           ...(symbol ? { symbol } : {}),
           ...(plugin ? { plugin: true as const } : {}),
           ...(pluginInfo ? { pluginInfo } : {}),
+          ...(skill ? { skill: true as const } : {}),
+          ...(skillInfo ? { skillInfo } : {}),
         };
       }),
     );
@@ -234,7 +289,13 @@ export class ProjectRegistry {
     const records = await this.#load();
     const known = records.get(from);
     records.delete(from);
-    records.set(to, { root: to, addedAt: known?.addedAt ?? new Date().toISOString(), lastUsedAt: new Date().toISOString(), ...(known?.plugin ? { plugin: true as const } : {}) });
+    records.set(to, {
+      root: to,
+      addedAt: known?.addedAt ?? new Date().toISOString(),
+      lastUsedAt: new Date().toISOString(),
+      ...(known?.plugin ? { plugin: true as const } : {}),
+      ...(known?.skill ? { skill: true as const } : {}),
+    });
     await this.#save(records);
   }
 

@@ -26,6 +26,9 @@ import { PLUGIN_NAME, wordsIn } from "../plugins/manifest.ts";
 import { knownPluginNames } from "../chat/agents.ts";
 import { PLUGIN_PROJECT_NOTES, PLUGIN_SKILL_DIR, pluginSkillFiles } from "../plugins/plugin-skill.ts";
 import { scaffold } from "../plugins/scaffold.ts";
+import { listSkills, SKILL_NAME, SKILL_NAME_MAX } from "../skills/library.ts";
+import { initSkillStudioBase, SKILL_STUDIO_NOTES } from "../skills/module.ts";
+import { scaffoldSkillFiles } from "../skills/scaffold.ts";
 import { ProjectRegistry } from "./registry.ts";
 import { ensurePlayable } from "./web.ts";
 import { formatBytes, gameContents, writeZip } from "../share/pack.ts";
@@ -39,7 +42,7 @@ export { changeSettings, findProject, PROJECT_FILE, PROJECT_FILE_TEXT, projectRo
  * here: the project doesn't remember it, and the project page follows what is in the folder. Notes for agents go
  * in AGENTS.md.
  */
-export const STARTS: Record<string, { summary: string; template?: string; notes?: string; plugin?: true }> = {
+export const STARTS: Record<string, { summary: string; template?: string; notes?: string; plugin?: true; skill?: true }> = {
   web: { summary: "a small playable web game to replace", template: DEFAULT_TEMPLATE },
   general: {
     summary: "a game whose engine isn't chosen yet",
@@ -53,6 +56,11 @@ export const STARTS: Record<string, { summary: string; template?: string; notes?
     summary: "an OhMyGame plugin to make, in plugin/",
     notes: PLUGIN_PROJECT_NOTES,
     plugin: true,
+  },
+  skill: {
+    summary: "a Skill Studio workspace to author and test Agent Skills, in skills/",
+    notes: SKILL_STUDIO_NOTES,
+    skill: true,
   },
 };
 
@@ -102,6 +110,7 @@ async function assertSafeToTrash(root: string, home: string, projectsFolder: str
     os.homedir(),
     home,
     path.join(home, "plugin-projects"),
+    path.join(home, "skill-projects"),
     ...(projectsFolder ? [expandTilde(projectsFolder)] : []),
   ];
   for (const target of protectedTargets) {
@@ -365,7 +374,7 @@ export function projectModule(options: ProjectModuleOptions = {}): EngineModule 
         scope: "global",
         positional: ["folder"],
         input: Type.Object({
-          folder: Type.Optional(Type.String({ minLength: 1, description: "The folder to make, relative to here, or ~/... (optional for --kind plugin, which defaults to <home>/plugin-projects)" })),
+          folder: Type.Optional(Type.String({ minLength: 1, description: "The folder to make, relative to here, or ~/... (optional for --kind plugin or --kind skill)" })),
           template: Type.Optional(Type.String({ minLength: 1, description: `What to start from; \`omg templates\` lists them. Default ${DEFAULT_TEMPLATE}` })),
           example: Type.Optional(Type.String({ minLength: 1, description: "Start from a finished example game instead (`omg examples` lists them); downloaded the first time" })),
           from: Type.Optional(Type.String({ minLength: 1, description: "Start from a game's .zip or folder instead, such as one `omg export` made" })),
@@ -381,8 +390,12 @@ export function projectModule(options: ProjectModuleOptions = {}): EngineModule 
           const name = input.template ?? DEFAULT_TEMPLATE;
           const template = templates.find((candidate) => candidate.name === name);
           if (!template && !example && !start) throw new EngineError("invalid_input", `There is no template ${name}; there are ${templates.map((candidate) => candidate.name).join(", ")}.`, { next: "omg templates" });
-          const defaultPluginFolder = start?.plugin ? path.join(home, "plugin-projects", "plugin") : undefined;
-          const rawFolder = input.folder?.trim() || defaultPluginFolder;
+          const defaultStudioFolder = start?.plugin
+            ? path.join(home, "plugin-projects", "plugin")
+            : start?.skill
+              ? path.join(home, "skill-projects", "skill")
+              : undefined;
+          const rawFolder = input.folder?.trim() || defaultStudioFolder;
           if (!rawFolder) throw new EngineError("invalid_input", "Name the folder to make: omg new <folder>");
           const folder = expandTilde(rawFolder);
           const asked = path.resolve(context.cwd ?? process.cwd(), folder);
@@ -409,7 +422,7 @@ export function projectModule(options: ProjectModuleOptions = {}): EngineModule 
           // A name for now takes the next free number, as the app's new projects do (my-game, my-game-2, ...).
           // For auto-placed plugin projects, claim the folder atomically via mkdir so concurrent requests don't collide.
           let root = asked;
-          if (!input.folder && defaultPluginFolder) {
+          if (!input.folder && defaultStudioFolder) {
             await mkdir(path.dirname(asked), { recursive: true });
             const base = asked.replace(/-\d+$/, "");
             for (let number = 1; ; number++) {
@@ -466,32 +479,48 @@ export function projectModule(options: ProjectModuleOptions = {}): EngineModule 
           }
           if (start && !start.template) {
             await mkdir(root, { recursive: true });
-            await writeFile(path.join(root, PROJECT_FILE), start.plugin ? projectFileText({ plugin: PLUGIN_FOLDER }) : projectFileText(input.autoName ? { title: UNTITLED_PROJECT } : {}));
-            await writeFile(path.join(root, ".gitignore"), DEFAULT_GITIGNORE);
-            await writeNotes(root, start.notes);
-            if (start.plugin) {
-              // Named after an explicit folder when that can be a plugin slug; auto-placed plugin projects take a unique my-plugin(-N) placeholder that the agent renames for what it does.
-              const autoPlaced = !input.folder && Boolean(defaultPluginFolder);
+            if (start.skill) {
+              await initSkillStudioBase(root);
+              const autoPlaced = !input.folder && Boolean(defaultStudioFolder);
               const word = path.basename(root).toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").replace(/^[0-9-]+/, "");
-              const takenCommands = new Set(catalog.document().entries.map((entry) => entry.command[0]));
-              const takenPlugins = knownPluginNames(home);
-              const validSlug = (candidate: string) => PLUGIN_NAME.test(candidate) && candidate.length <= 40 && candidate !== "plugin";
-              const freeSlug = (candidate: string) => validSlug(candidate) && !takenCommands.has(candidate) && !takenPlugins.has(candidate);
-              const baseSlug = !autoPlaced && validSlug(word) ? word : "my-plugin";
-              let name = baseSlug;
-              for (let number = 2; !freeSlug(name); number++) name = `${baseSlug.slice(0, 36)}-${number}`;
-              for (const [file, text] of Object.entries({ ...prefixed(scaffold(name, { page: true, skill: false }), PLUGIN_FOLDER), ...prefixed(pluginSkillFiles(), PLUGIN_SKILL_DIR) })) {
+              const takenSkills = new Set(listSkills(home).map((each) => each.name));
+              const validSkillSlug = (candidate: string) => SKILL_NAME.test(candidate) && candidate.length <= SKILL_NAME_MAX && candidate !== "ohmygame" && candidate !== "skill";
+              const baseSlug = !autoPlaced && validSkillSlug(word) ? word : "my-skill";
+              let skillName = baseSlug;
+              for (let number = 2; takenSkills.has(skillName); number++) skillName = `${baseSlug.slice(0, 56)}-${number}`;
+              const skillFiles = scaffoldSkillFiles(skillName);
+              for (const [file, text] of Object.entries(prefixed(skillFiles, path.join("skills", skillName)))) {
                 await mkdir(path.dirname(path.join(root, file)), { recursive: true });
                 await writeFile(path.join(root, file), text);
+              }
+            } else {
+              await writeFile(path.join(root, PROJECT_FILE), start.plugin ? projectFileText({ plugin: PLUGIN_FOLDER }) : projectFileText(input.autoName ? { title: UNTITLED_PROJECT } : {}));
+              await writeFile(path.join(root, ".gitignore"), DEFAULT_GITIGNORE);
+              await writeNotes(root, start.notes);
+              if (start.plugin) {
+                // Named after an explicit folder when that can be a plugin slug; auto-placed plugin projects take a unique my-plugin(-N) placeholder that the agent renames for what it does.
+                const autoPlaced = !input.folder && Boolean(defaultStudioFolder);
+                const word = path.basename(root).toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").replace(/^[0-9-]+/, "");
+                const takenCommands = new Set(catalog.document().entries.map((entry) => entry.command[0]));
+                const takenPlugins = knownPluginNames(home);
+                const validSlug = (candidate: string) => PLUGIN_NAME.test(candidate) && candidate.length <= 40 && candidate !== "plugin";
+                const freeSlug = (candidate: string) => validSlug(candidate) && !takenCommands.has(candidate) && !takenPlugins.has(candidate);
+                const baseSlug = !autoPlaced && validSlug(word) ? word : "my-plugin";
+                let name = baseSlug;
+                for (let number = 2; !freeSlug(name); number++) name = `${baseSlug.slice(0, 36)}-${number}`;
+                for (const [file, text] of Object.entries({ ...prefixed(scaffold(name, { page: true, skill: false }), PLUGIN_FOLDER), ...prefixed(pluginSkillFiles(), PLUGIN_SKILL_DIR) })) {
+                  await mkdir(path.dirname(path.join(root, file)), { recursive: true });
+                  await writeFile(path.join(root, file), text);
+                }
               }
             }
             const files = (await readdir(root)).filter((name) => name !== ".DS_Store").sort();
             const realRoot = await realpath(root);
             await remember(realRoot, true);
             if (start.plugin) {
-              // The freshly generated scaffold has zero secrets, programs, or external `uses`: link it at once so its Dock preview and commands work out of the box.
+              // Link in Studio-only mode so preview and commands work inside this Plugin Studio without leaking into global Installed, sidebar, or game projects.
               const dev = catalog.get("plugin_dev");
-              if (dev) await dev.run({ folder: path.join(realRoot, PLUGIN_FOLDER) }, { ...context, cwd: realRoot }).catch((cause: unknown) => log(`plugin dev ${realRoot}: ${cause instanceof Error ? cause.message : String(cause)}`));
+              if (dev) await dev.run({ folder: path.join(realRoot, PLUGIN_FOLDER), studio: true }, { ...context, cwd: realRoot }).catch((cause: unknown) => log(`plugin dev ${realRoot}: ${cause instanceof Error ? cause.message : String(cause)}`));
             }
             return { text: `Made ${shown}, ${start.summary}: ${files.join(", ")}.`, data: { root: realRoot, kind: input.kind, files } };
           }
@@ -626,13 +655,20 @@ export function projectModule(options: ProjectModuleOptions = {}): EngineModule 
         scope: "global",
         input: Type.Object({
           forgetMissing: Type.Boolean({ default: false, description: "Drop projects whose folders are gone" }),
-          all: Type.Boolean({ default: false, description: "Include plugin projects alongside game projects" }),
+          all: Type.Boolean({ default: false, description: "Include plugin and Skill Studio projects alongside game projects" }),
           plugins: Type.Boolean({ default: false, description: "Only list plugin projects" }),
+          skills: Type.Boolean({ default: false, description: "Only list Skill Studio projects" }),
         }),
         async run(input) {
           const forgotten = input.forgetMissing ? await registry.forgetMissing() : 0;
           const every = await registry.list();
-          const projects = input.plugins ? every.filter((project) => project.plugin) : input.all ? every : every.filter((project) => !project.plugin);
+          const projects = input.plugins
+            ? every.filter((project) => project.kind === "plugin")
+            : input.skills
+              ? every.filter((project) => project.kind === "skill")
+              : input.all
+                ? every
+                : every.filter((project) => project.kind === "game");
           const ago = (iso: string) => {
             const minutes = Math.round((Date.now() - Date.parse(iso)) / 60_000);
             return minutes < 1 ? "just now" : minutes < 60 ? `${minutes} min ago` : minutes < 48 * 60 ? `${Math.round(minutes / 60)} h ago` : `${Math.round(minutes / 1440)} days ago`;

@@ -147,7 +147,7 @@ export function CommandMenuHost() {
           id: `project-${project.root}`,
           group: t("commandMenu.projects"),
           label: projectDisplayName(project),
-          keywords: [project.name, project.pluginInfo?.name].filter(Boolean).join(" "),
+          keywords: [project.name, project.pluginInfo?.name, project.skillInfo?.name, ...(project.skillInfo?.skills ?? [])].filter(Boolean).join(" "),
           icon: <ProjectCover project={project} className="sidebar-cover" iconSize={12} mark />,
           run: () => go(projectPath(project)),
         })),

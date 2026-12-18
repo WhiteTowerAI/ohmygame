@@ -4,7 +4,7 @@
 // side with nothing in it yet; the layout is plain data, kept for each project. On a phone the panels share one area.
 import { type CSSProperties, type PointerEvent as ReactPointerEvent, type ReactNode, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { ChatSquare, ChevronDown, ChevronRight, Code2, FileText, GalleryWide, Gamepad2, Globe2, Image, Maximize, Minimize, Plug, Plus, Running, Search, Star, StarBold, X, type IconComponent } from "../icons.ts";
+import { ChatSquare, ChevronDown, ChevronRight, Code2, FileText, GalleryWide, Gamepad2, Globe2, Image, Maximize, Minimize, Plug, Plus, Running, Search, Skill, Sparkles, Star, StarBold, X, type IconComponent } from "../icons.ts";
 import { t } from "../i18n.ts";
 import { PluginTile } from "../plugin-tile.tsx";
 import { Button, ContextMenu, DropdownMenu, Empty, IconButton, Popover, Skeleton, type MenuEntry } from "../ui/index.ts";
@@ -48,6 +48,8 @@ const BUILT_IN: Record<BuiltIn, { icon: IconComponent; title: () => string }> = 
   files: { icon: Code2, title: () => t("panels.files") },
   browser: { icon: Globe2, title: () => t("panels.browser") },
   plugin: { icon: Plug, title: () => t("panels.plugin") },
+  skill: { icon: Skill, title: () => t("panels.skill") },
+  lab: { icon: Sparkles, title: () => t("panels.lab") },
 };
 
 export const BUILT_INS = Object.keys(BUILT_IN) as BuiltIn[];

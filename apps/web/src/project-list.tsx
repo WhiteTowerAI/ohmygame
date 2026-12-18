@@ -6,7 +6,7 @@ import { createPortal } from "react-dom";
 import { navigate } from "./app.tsx";
 import { keepChoice, readChoice, useChoice } from "./choices.ts";
 import { copyText } from "./clipboard.ts";
-import { ago, isLocal, isProjectWorking, onNewEvents, onResync, type Project, projectClient, projectDisplayName, useWorkingProjects } from "./engine.ts";
+import { ago, isGameProject, isLocal, isProjectWorking, onNewEvents, onResync, type Project, projectClient, projectDisplayName, useWorkingProjects } from "./engine.ts";
 import { t } from "./i18n.ts";
 import { Check, Copy, FolderOpen, MessageSquarePlus, Pencil, Pin, Plus, Spinner, Trash2 } from "./icons.ts";
 import { ForgetProjectDialog, RenameProjectDialog } from "./pages/project-menu.tsx";
@@ -578,7 +578,7 @@ export function ProjectNavList({
           onSelect: () => void toggleProjectPin(menu.project.root),
         },
         "separator",
-        ...(!menu.project.plugin
+        ...(isGameProject(menu.project)
           ? [
               {
                 label: t("projectMenu.rename"),
