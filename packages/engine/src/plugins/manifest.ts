@@ -11,18 +11,18 @@ import { newer } from "../update/module.ts";
 export const MANIFEST = "omg-plugin.json";
 
 /** The installed plugins' records in `home` (plugins.json), by name; none when it can't be read. */
-export function installedState(home: string): Record<string, { disabled?: boolean }> {
+export function installedState(home: string): Record<string, { disabled?: boolean; studio?: string }> {
   try {
-    return (parseJson(readFileSync(path.join(home, "plugins.json"), "utf8")) as { plugins?: Record<string, { disabled?: boolean }> }).plugins ?? {};
+    return (parseJson(readFileSync(path.join(home, "plugins.json"), "utf8")) as { plugins?: Record<string, { disabled?: boolean; studio?: string }> }).plugins ?? {};
   } catch {
     return {};
   }
 }
 
-/** The installed plugins that are on, sorted. */
+/** The globally installed plugins that are on, sorted (excludes disabled and Studio-only dev plugins). */
 export function installedPlugins(home: string): string[] {
   return Object.entries(installedState(home))
-    .filter(([, value]) => !value?.disabled)
+    .filter(([, value]) => !value?.disabled && !value?.studio)
     .map(([name]) => name)
     .sort();
 }

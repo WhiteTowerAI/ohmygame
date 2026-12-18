@@ -2191,10 +2191,11 @@ describe("with the engine", () => {
     );
     const there = (...args: string[]) => run({ home: pluginHome }, args);
     try {
-      // Plugin projects default to `<home>/plugin-projects/`, auto-link their scaffolded plugin, expose `pluginInfo`, and stay out of default `omg project list`.
+      // Plugin projects default to `<home>/plugin-projects/`, start in Studio-only mode (invisible to global `omg plugin list`), expose `pluginInfo`, and stay out of default `omg project list`.
       const created = JSON.parse(there("new", "--kind", "plugin", "--json").stdout).result.data as { root: string };
       expect(realpathSync(path.dirname(created.root))).toBe(realpathSync(path.join(pluginHome, "plugin-projects")));
-      expect(JSON.parse(run({ home: pluginHome, cwd: created.root }, ["project", "plugin", "--json"]).stdout).result.data).toMatchObject({ plugin: { name: "my-plugin", linked: true } });
+      expect(JSON.parse(run({ home: pluginHome, cwd: created.root }, ["project", "plugin", "--json"]).stdout).result.data).toMatchObject({ plugin: { name: "my-plugin", linked: true, scope: "studio" } });
+      expect(JSON.parse(there("plugin", "list", "--json").stdout).result.data.plugins).toHaveLength(0);
       expect(JSON.parse(there("project", "list", "--json").stdout).result.data.projects).toHaveLength(0);
       expect(JSON.parse(there("project", "list", "--plugins", "--json").stdout).result.data.projects).toMatchObject([{ plugin: true, pluginInfo: { name: "my-plugin", displayName: "My Plugin" } }]);
       expect(JSON.parse(there("project", "list", "--all", "--json").stdout).result.data.projects).toHaveLength(1);
@@ -2274,6 +2275,27 @@ describe("with the engine", () => {
       expect(JSON.parse(inGame("skill", "show", "retro-fx", "--file", "shot.png", "--json").stdout).result.data.image).toMatch(/^data:image\/png;base64,/);
       expect(inGame("skill", "move", "retro-fx", "--to", "project", "--yes").code).toBe(0);
       expect(existsSync(path.join(gameDir, ".agents", "skills", "retro-fx", "SKILL.md"))).toBe(true);
+
+      // Skill Studio & Plugin Studio CLI e2e: new --kind skill, project skill, skill check/dev/mode/lab/studio, plugin studio.
+      const studioCreated = JSON.parse(there("new", "--kind", "skill", "--json").stdout).result.data as { root: string; kind: string };
+      expect(studioCreated.kind).toBe("skill");
+      expect(realpathSync(path.dirname(studioCreated.root))).toBe(realpathSync(path.join(pluginHome, "skill-projects")));
+      expect(JSON.parse(there("project", "list", "--skills", "--json").stdout).result.data.projects).toMatchObject([{ kind: "skill", skill: true, skillInfo: { name: "my-skill" } }]);
+      const inStudio = (...args: string[]) => run({ home: pluginHome, cwd: studioCreated.root }, args);
+      expect(JSON.parse(inStudio("project", "skill", "--json").stdout).result.data.studio.skills[0]).toMatchObject({ name: "my-skill", linked: false });
+      expect(inStudio("skill", "check", "skills").code).toBe(0);
+      expect(inStudio("skill", "dev", "skills", "--yes").code).toBe(0);
+      expect(there("skill", "mode", "my-skill", "on-demand").code).toBe(0);
+      expect(JSON.parse(inStudio("project", "skill", "--json").stdout).result.data.studio.skills[0]).toMatchObject({ name: "my-skill", linked: true, mode: "on-demand" });
+      expect(inStudio("skill", "lab", "--action", "reset").code).toBe(0);
+      // Promote project Skill `retro-fx` into a standalone Skill Studio and fork plugin `spark` into a Plugin Studio.
+      const promoted = JSON.parse(inGame("skill", "studio", "retro-fx", "--scope", "project", "--action", "move", "--json").stdout).result.data as { root: string; linked: boolean };
+      expect(promoted.linked).toBe(true);
+      expect(existsSync(path.join(promoted.root, "skills", "retro-fx", "SKILL.md"))).toBe(true);
+      const pluginStudio = JSON.parse(there("plugin", "studio", "spark", "--action", "fork", "--name", "spark-studio", "--json").stdout).result.data as { root: string; name: string; linked: boolean };
+      expect(pluginStudio).toMatchObject({ name: "spark-studio", linked: false });
+      expect(run({ home: pluginHome, cwd: pluginStudio.root }, ["plugin", "dev", "plugin", "--yes"]).code).toBe(0);
+      expect(there("spark-studio", "ping")).toMatchObject({ code: 0, stdout: "pong" });
     } finally {
       there("stop", "--no-start");
     }

@@ -8,8 +8,9 @@ import { openCommandMenu, shortcut } from "./command-menu.tsx";
 import { useSidebarEntries } from "./sidebar-entries.tsx";
 import { BrandLogo } from "./brand/brand-logo.tsx";
 import { projectSymbol, type ProjectChangedEvent, type ProjectRenamedEvent, type ProjectSymbol } from "@omg/protocol";
-import { fileUrl, isLocal, listProjects, onNewEvents, onResync, type Project, projectDisplayName } from "./engine.ts";
+import { fileUrl, isGameProject, isLocal, listProjects, onNewEvents, onResync, type Project, projectDisplayName, projectKind } from "./engine.ts";
 import { PluginTile } from "./plugin-tile.tsx";
+import { Skill as SkillMark } from "./icons.ts";
 import { t } from "./i18n.ts";
 import { pathName } from "./paths.ts";
 import {
@@ -164,7 +165,7 @@ export const cachedProjectCount = (): number | undefined => keptLocal("project-c
 function publishProjects(list: Project[]): void {
   projects = list;
   projectsError = undefined;
-  keepLocal("project-count", list.filter((project) => !project.missing && !project.plugin).length);
+  keepLocal("project-count", list.filter((project) => !project.missing && isGameProject(project)).length);
   notifyProjects();
 }
 
@@ -283,8 +284,8 @@ export function follow(event: React.MouseEvent, to: string): void {
 export function PageFrame({ active, bare = false, children }: { active: "home" | "projects" | "community" | "skills" | "plugins" | "settings" | `plugin:${string}`; bare?: boolean; children: ReactNode }) {
   const { collapsed, narrow, width } = useSidebarLayout();
   const list = useProjects();
-  // Plugin projects are listed in Plugins › Mine.
-  const quick = list?.filter((project) => !project.missing && !project.plugin) ?? [];
+  // Plugin and Skill Studios live in Plugins › Mine and Skills › Mine.
+  const quick = list?.filter((project) => !project.missing && isGameProject(project)) ?? [];
   const mac = macWindow();
   const { folded, count } = useQuickAccess();
   const fold = () => keepChoice(QUICK_FOLDED_KEY, folded ? "0" : "1");
@@ -517,7 +518,7 @@ export function SymbolTile({ symbol, iconSize }: { symbol: { icon: ProjectSymbol
  */
 export function ProjectCover({ project, className, iconSize, mark = false }: { project: Project; className: string; iconSize: number; mark?: boolean }) {
   const [failed, setFailed] = useState<string>();
-  if (project.plugin) {
+  if (projectKind(project) === "plugin") {
     return (
       <PluginTile
         size={iconSize >= 32 ? "lg" : iconSize >= 18 ? "rail" : "xs"}
@@ -525,6 +526,14 @@ export function ProjectCover({ project, className, iconSize, mark = false }: { p
         name={projectDisplayName(project)}
         icon={project.pluginInfo?.icon}
       />
+    );
+  }
+  if (projectKind(project) === "skill") {
+    const tileClass = iconSize >= 32 ? "plugin-tile plugin-tile-large skill-icon" : iconSize >= 18 ? "plugin-tile plugin-tile-rail skill-icon" : "plugin-tile plugin-tile-xs skill-icon";
+    return (
+      <span className={tileClass} aria-hidden="true">
+        <SkillMark size={iconSize >= 32 ? "lg" : iconSize >= 18 ? "md" : "xs"} />
+      </span>
     );
   }
   const picture = mark ? project.icon || (project.symbol ? undefined : project.cover) : project.cover;

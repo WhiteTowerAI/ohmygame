@@ -57,6 +57,8 @@ export function projectClient(root: string): EngineClient {
   return new EngineClient({ url: "", cwd: root, fetch: trackedFetch });
 }
 
+export type ProjectKind = "game" | "plugin" | "skill";
+
 export interface ProjectPluginInfo {
   name: string;
   displayName?: Words;
@@ -64,8 +66,17 @@ export interface ProjectPluginInfo {
   icon?: string;
 }
 
+export interface ProjectSkillInfo {
+  name: string;
+  description?: string;
+  skills: string[];
+  collection?: { repository?: string; title?: string; description?: string };
+}
+
 export interface Project {
   name: string;
+  /** Workspace kind: game project, plugin studio, or skill studio. */
+  kind?: ProjectKind;
   /** Human-facing display title stored in ohmygame.json (`omg project title`), decoupled from the folder name. */
   title?: string;
   root: string;
@@ -81,7 +92,18 @@ export interface Project {
   plugin?: true;
   /** Metadata from `<plugin>/omg-plugin.json` so rails, command menus, and Plugins › Mine show the plugin's title and icon even when unlinked. */
   pluginInfo?: ProjectPluginInfo;
+  /** It authors Agent Skills (a Skill Studio project). */
+  skill?: true;
+  /** Metadata from the Skill Studio's `skills/` folder so rails, command menus, and Skills › Mine show its name and summary even when unlinked. */
+  skillInfo?: ProjectSkillInfo;
 }
+
+/** Resolves a project's workspace kind consistently across older and newer engine payloads. */
+export const projectKind = (project: Pick<Project, "kind" | "plugin" | "skill">): ProjectKind =>
+  project.kind ?? (project.plugin ? "plugin" : project.skill ? "skill" : "game");
+
+/** True when `project` is an ordinary game/asset project (not a Plugin Studio or Skill Studio). */
+export const isGameProject = (project: Pick<Project, "kind" | "plugin" | "skill">): boolean => projectKind(project) === "game";
 
 /** The human-facing title of a plugin: its manifest `displayName` in the current language, else its slug. */
 export const pluginTitle = (plugin: { name: string; displayName?: Words }): string =>
@@ -91,9 +113,10 @@ export const pluginTitle = (plugin: { name: string; displayName?: Words }): stri
 export const pluginSecretTitle = (plugin: { keyTitles?: Record<string, Words> } | undefined, key: string): string =>
   plugin?.keyTitles?.[key] ? wordsIn(plugin.keyTitles[key]) : key;
 
-/** Human-facing label for a project: plugin manifest displayName for plugin projects, else ohmygame.json `title` (localized when still untitled), else folder name. */
-export const projectDisplayName = (project: Pick<Project, "name" | "title" | "plugin" | "pluginInfo">): string => {
-  if (project.plugin && project.pluginInfo) return pluginTitle(project.pluginInfo);
+/** Human-facing label for a project: plugin manifest displayName, Skill Studio primary name, ohmygame.json `title`, else folder name. */
+export const projectDisplayName = (project: Pick<Project, "name" | "title" | "kind" | "plugin" | "pluginInfo" | "skill" | "skillInfo">): string => {
+  if (projectKind(project) === "plugin" && project.pluginInfo) return pluginTitle(project.pluginInfo);
+  if (projectKind(project) === "skill" && project.skillInfo) return project.skillInfo.collection?.title || project.skillInfo.name;
   if (project.title) return project.title === UNTITLED_PROJECT ? t("projects.untitled") : project.title;
   return project.name;
 };

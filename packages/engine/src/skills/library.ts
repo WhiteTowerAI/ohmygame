@@ -8,10 +8,10 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { openProjectPlugins } from "../plugins/pages.ts";
-import { projectPlugins, readProjectSettingsSync } from "../project/paths.ts";
+import { chosenSkillSync, projectPlugins, readProjectSettingsSync } from "../project/paths.ts";
 import { installedPlugins, MANIFEST } from "../plugins/manifest.ts";
 import { parseJson } from "../core/stored.ts";
-import { isInsidePath } from "../core/relative.ts";
+import { isInsidePath, isWithinPath } from "../core/relative.ts";
 
 export const SKILL_NAME = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
 export const SKILL_NAME_MAX = 64;
@@ -37,7 +37,11 @@ export interface Skill {
   /** Loaded in this project: not turned off there, and not hidden by another of that name. */
   on: boolean;
   /** Why it isn't, when it isn't. */
-  off?: "disabled" | "turned-off" | "shadowed" | "unstarred";
+  off?: "disabled" | "turned-off" | "shadowed" | "unstarred" | "on-demand";
+  /** For global Skills: "always" (active in every project unless turned off) or "on-demand" (active when enabled in ohmygame.json or @-mentioned). */
+  mode?: "always" | "on-demand";
+  /** Linked live from a local folder (`omg skill dev`) rather than copied into `<home>/skills`. */
+  dev?: true;
   /** The agents that get it: every one for those OhMyGame hands over, only Claude Code for a project's `.claude/skills`. */
   agents: AgentName[];
 }
@@ -259,6 +263,32 @@ export function disabledGlobalSkills(home: string): Set<string> {
   }
 }
 
+/** Global Skill metadata from `<home>/skills.json` (`mode: "on-demand"` and `dev: true`). */
+function globalSkillMeta(home: string): { onDemand: Set<string>; dev: Set<string> } {
+  const onDemand = new Set<string>();
+  const dev = new Set<string>();
+  try {
+    const places = (JSON.parse(readFileSync(path.join(home, "skills.json"), "utf8")) as { places?: Record<string, Record<string, { mode?: unknown; dev?: unknown }>> }).places;
+    const global = places?.global;
+    if (!global || typeof global !== "object") return { onDemand, dev };
+    for (const [name, rec] of Object.entries(global)) {
+      if (rec?.mode === "on-demand") onDemand.add(name);
+      if (rec?.dev === true) dev.add(name);
+    }
+  } catch {
+    // Missing or unreadable skills.json defaults to always-on, non-dev.
+  }
+  return { onDemand, dev };
+}
+
+/** Skill folders inside a Skill Studio project's `"skill"` directory (e.g. `skills/<name>/`). */
+export function studioSkillFolders(project: string): string[] {
+  const root = chosenSkillSync(project);
+  if (!root) return [];
+  if (existsSync(path.join(root, "SKILL.md"))) return readSkill(root) ? [root] : [];
+  return skillsIn(root).map((each) => each.folder);
+}
+
 /** The Skills of the installed plugins (plugins.json), each plugin's from the folder its manifest's `skills` names. */
 function pluginSkills(home: string): (Found & { plugin: string })[] {
   return installedPlugins(home).flatMap((plugin) => {
@@ -280,14 +310,15 @@ export function listSkills(home: string, project?: string): Skill[] {
   const overrides = project ? skillOverrides(project) : { on: new Set<string>(), off: new Set<string>() };
   const activePlugins = project ? activeProjectPlugins(home, project) : undefined;
   const disabledGlobals = disabledGlobalSkills(home);
+  const { onDemand: onDemandGlobals, dev: devGlobals } = globalSkillMeta(home);
   const builtin = builtinSkill();
   const builtins: Found[] = builtin ? [{ ...(readSkill(builtin) ?? { name: "ohmygame", description: "" }), name: "ohmygame", folder: builtin }] : [];
   const plugins = pluginSkills(home).filter((skill) => skill.name !== "ohmygame");
   const globals = skillsIn(globalSkills(home)).filter((skill) => skill.name !== "ohmygame");
   const own = project ? skillsIn(path.join(project, PROJECT_SKILLS)) : [];
-  const globalActive = (skill: Found) => !disabledGlobals.has(skill.name);
+  const globalActive = (skill: Found) => !disabledGlobals.has(skill.name) && (!project || !onDemandGlobals.has(skill.name) || overrides.on.has(skill.name));
   const pluginActive = (skill: Found & { plugin: string }) => !activePlugins || activePlugins.has(skill.plugin) || overrides.on.has(skill.name);
-  // Of the same name the first here wins: the project's, then enabled global, then active plugins', then built-in, then disabled global and unstarred plugins'.
+  // Of the same name the first here wins: the project's, then active global, then active plugins', then built-in, then inactive global and unstarred plugins'.
   const winners = new Map<string, Found>();
   for (const skill of [
     ...own,
@@ -300,6 +331,7 @@ export function listSkills(home: string, project?: string): Skill[] {
     if (!winners.has(skill.name)) winners.set(skill.name, skill);
   }
   const shared = (scope: "builtin" | "plugin" | "global") => (skill: Found & { plugin?: string }): Skill => {
+    const isOnDemand = scope === "global" && onDemandGlobals.has(skill.name);
     const why =
       scope === "global" && disabledGlobals.has(skill.name)
         ? ("disabled" as const)
@@ -307,10 +339,20 @@ export function listSkills(home: string, project?: string): Skill[] {
           ? ("shadowed" as const)
           : overrides.off.has(skill.name)
             ? ("turned-off" as const)
-            : scope === "plugin" && activePlugins && !activePlugins.has(skill.plugin!) && !overrides.on.has(skill.name)
-              ? ("unstarred" as const)
-              : undefined;
-    return { ...skill, scope, on: !why, ...(why ? { off: why } : {}), agents: EVERY_AGENT };
+            : isOnDemand && project && !overrides.on.has(skill.name)
+              ? ("on-demand" as const)
+              : scope === "plugin" && activePlugins && !activePlugins.has(skill.plugin!) && !overrides.on.has(skill.name)
+                ? ("unstarred" as const)
+                : undefined;
+    return {
+      ...skill,
+      scope,
+      on: !why,
+      ...(why ? { off: why } : {}),
+      ...(scope === "global" ? { mode: isOnDemand ? ("on-demand" as const) : ("always" as const) } : {}),
+      ...(scope === "global" && devGlobals.has(skill.name) ? { dev: true as const } : {}),
+      agents: EVERY_AGENT,
+    };
   };
   // Claude Code reads a project's .claude/skills itself (`omg setup claude` puts OhMyGame's there): listed, not handed over.
   const claudes = project ? skillsIn(path.join(project, ".claude", "skills")).filter((skill) => !winners.has(skill.name)) : [];
@@ -325,8 +367,29 @@ export function listSkills(home: string, project?: string): Skill[] {
 
 /** The folders of the Skills a chat in `project` hands to its agent. */
 export function sessionSkills(home: string, project: string): string[] {
+  // In a Skill Studio's authoring chat, exclude the studio's own dev-linked Skills so the authoring agent edits them
+  // rather than trying to execute them; Sandbox Lab chats explicitly stage `studioSkillFolders(project)` instead.
+  const studioRoot = chosenSkillSync(project);
+  let studioReal: string | undefined;
+  if (studioRoot) {
+    try {
+      studioReal = realpathSync(studioRoot);
+    } catch {
+      studioReal = path.resolve(studioRoot);
+    }
+  }
   return listSkills(home, project)
-    .filter((skill) => skill.on && skill.agents.length === EVERY_AGENT.length)
+    .filter((skill) => {
+      if (!skill.on || skill.agents.length !== EVERY_AGENT.length) return false;
+      if (studioReal && skill.scope === "global") {
+        try {
+          if (isWithinPath(studioReal, realpathSync(skill.folder))) return false;
+        } catch {
+          // Ignore broken links.
+        }
+      }
+      return true;
+    })
     .map((skill) => skill.folder);
 }
 

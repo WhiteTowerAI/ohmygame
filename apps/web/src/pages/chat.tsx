@@ -78,7 +78,7 @@ export async function fetchMentions(client: EngineClient): Promise<Mention[]> {
         ...(plugin.starred ? { starred: true } : {}),
       })),
     ...(skills.data as { skills: { name: string; description: string; on: boolean; off?: string }[] }).skills
-      .filter((skill) => skill.on || skill.off === "unstarred")
+      .filter((skill) => skill.on || skill.off === "unstarred" || skill.off === "on-demand")
       .map((skill): Mention => ({ kind: "skill", name: skill.name, description: skill.description, ...(skill.on ? { starred: true } : {}) })),
   ];
 }
@@ -104,11 +104,12 @@ const LAST_SHOWN = 8;
 
 /** One project's chats: the list, the one shown, what it says, and what can be done with it. */
 /** `fresh`: start on a new chat instead of the latest ("Try it" from the plugins page puts its words in its box). */
-export function useChat(client: EngineClient, root: string, { fresh = false, initialChat }: { fresh?: boolean; initialChat?: string } = {}) {
+export function useChat(client: EngineClient, root: string, { fresh = false, initialChat, panel }: { fresh?: boolean; initialChat?: string; panel?: string } = {}) {
+  const cacheKey = panel ? `${root}\0${panel}` : root;
   const [agents, setAgents] = useState<Agent[]>([]);
   const [chats, setChats] = useState<ChatSummary[]>();
   /** What this project showed last, shown until the chat is read again. */
-  const [shownBefore] = useState(() => (fresh || initialChat ? undefined : lastShown.get(root)));
+  const [shownBefore] = useState(() => (fresh || initialChat ? undefined : lastShown.get(cacheKey)));
   /** The chat shown; undefined while writing the first message of a new one. */
   const [current, setCurrent] = useState<string | undefined>(shownBefore?.chat);
   const [newAgent, setNewAgent] = useState<string>();
@@ -149,14 +150,14 @@ export function useChat(client: EngineClient, root: string, { fresh = false, ini
 
   const loadList = useCallback(
     () =>
-      client.run("chats", {}).then((result) => {
+      client.run("chats", panel ? { panel } : {}).then((result) => {
         const data = result.data as { chats: ChatSummary[]; agents: Agent[]; defaultPermission?: ChatPermissionMode };
         setAgents(data.agents);
         setChats(data.chats);
         if (data.defaultPermission) setDefaultPermission(data.defaultPermission);
         return data;
       }),
-    [client],
+    [client, panel],
   );
 
   const startFresh = useRef(fresh);
@@ -265,10 +266,10 @@ export function useChat(client: EngineClient, root: string, { fresh = false, ini
   // Kept for coming back: what the chat says once read (and as it goes on), not a half-read one.
   useEffect(() => {
     if (!current || loadingChat || read.current !== current) return;
-    lastShown.delete(root);
-    lastShown.set(root, { chat: current, items, status });
+    lastShown.delete(cacheKey);
+    lastShown.set(cacheKey, { chat: current, items, status });
     for (const oldest of lastShown.keys()) if (lastShown.size > LAST_SHOWN) lastShown.delete(oldest);
-  }, [root, current, items, status, loadingChat]);
+  }, [cacheKey, current, items, status, loadingChat]);
   // Until it is read again, what it said before, with what has come since.
   const prefilled = standIn.current && loadingChat && current !== undefined && current === shownBefore?.chat;
   const shownItems = useMemo(() => (prefilled ? merge(shownBefore!.items, items) : items), [prefilled, shownBefore, items]);
@@ -339,8 +340,8 @@ export function useChat(client: EngineClient, root: string, { fresh = false, ini
       if (event.type === "chat.changed") {
         const { summary } = data as ChatChangedEvent;
         // Renamed or brought back: in the list as it is now; archived or deleted: out of it, and no longer shown.
-        // A plugin page's own chat isn't the project's.
-        if (summary?.panel) return;
+        // Scope strictly to this panel (or non-panel project chats when `panel` is undefined).
+        if (summary && (summary.panel ?? undefined) !== panel) return;
         if (summary && !summary.archivedAt) setChats((list) => (list?.some((chat) => chat.id === summary.id) ? list.map((chat) => (chat.id === summary.id ? { ...chat, title: summary.title, auto: summary.auto, permission: summary.permission } : chat)) : [summary, ...(list ?? [])].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))));
         else {
           setChats((list) => list?.filter((chat) => chat.id !== data.chat));
@@ -384,7 +385,7 @@ export function useChat(client: EngineClient, root: string, { fresh = false, ini
       if (deltaFrame !== null) cancelAnimationFrame(deltaFrame);
       if (resyncTimer !== null) clearTimeout(resyncTimer);
     };
-  }, [root, loadList, resyncChat, reportJobFailure]);
+  }, [root, panel, loadList, resyncChat, reportJobFailure]);
 
   const chat = chats?.find((candidate) => candidate.id === current);
   // A new chat starts on the model chosen last, of whichever agent is ready; else on the engine's default agent.
@@ -492,8 +493,9 @@ export function useChat(client: EngineClient, root: string, { fresh = false, ini
    */
   /** The chat shown, or a new one made for the first message. */
   const ensureChat = async (): Promise<string> => {
-    if (current) return current;
-    const started = (await client.run("chat_start", { ...(agent ? { agent } : {}), ...(model ? { model } : {}), ...(rememberedPermission ? { mode: rememberedPermission } : {}) })).data as ChatSummary;
+    if (currentRef.current) return currentRef.current;
+    const started = (await client.run("chat_start", { ...(agent ? { agent } : {}), ...(model ? { model } : {}), ...(panel ? { panel } : {}), ...(rememberedPermission ? { mode: rememberedPermission } : {}) })).data as ChatSummary;
+    currentRef.current = started.id;
     setChats((list) => [started, ...(list ?? [])]);
     setCurrent(started.id);
     return started.id;
@@ -565,12 +567,14 @@ export function useChat(client: EngineClient, root: string, { fresh = false, ini
     current,
     open: (id: string | undefined) => {
       userChose.current = true;
+      currentRef.current = id;
       setCurrent(id);
       setPlanning(false);
     },
     /** A new chat starts with the next message. */
     startNew: () => {
       userChose.current = true;
+      currentRef.current = undefined;
       setCurrent(undefined);
       setPlanning(false);
       // Back to the model chosen last.
