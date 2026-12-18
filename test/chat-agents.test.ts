@@ -3032,7 +3032,8 @@ rl.on("line", (line) => {
     if (text === "first-stop") {
       startCount++;
       send({ id: msg.id, result: { turn: { id: "t-1" } } });
-      return send({ method: "turn/started", params: { turn: { id: "t-1" } } });
+      send({ method: "turn/started", params: { turn: { id: "t-1" } } });
+      return send({ method: "item/agentMessage/delta", params: { itemId: "m-1", delta: "t1-ready" } });
     }
     if (text === "after-stop" && !rejectedOnce) {
       rejectedOnce = true;
@@ -3074,7 +3075,8 @@ rl.on("line", (line) => {
     if (text === "after-recovery") {
       seenThreads.push("start:" + msg.params.threadId);
       send({ id: msg.id, result: { turn: { id: "t-5" } } });
-      return send({ method: "turn/started", params: { turn: { id: "t-5" } } });
+      send({ method: "turn/started", params: { turn: { id: "t-5" } } });
+      return send({ method: "item/agentMessage/delta", params: { itemId: "m-5", delta: "t5-ready" } });
     }
     if (text === "fail-own") {
       seenThreads.push("own:" + msg.params.threadId);
@@ -3100,12 +3102,20 @@ rl.on("line", (line) => {
       const tools: { title: string; step?: unknown; status: string }[] = [];
       let resolveTurn!: (outcome: { stopped?: boolean; error?: string }) => void;
       const waitTurn = () => new Promise<{ stopped?: boolean; error?: string }>((resolve) => (resolveTurn = resolve));
+      const textWaiters = new Map<string, () => void>();
+      const waitText = (marker: string) =>
+        texts.includes(marker) ? Promise.resolve() : new Promise<void>((resolve) => textWaiters.set(marker, resolve));
       const sink: DriverSink = {
         session(id) {
           sessions.push(id);
         },
         text(_id, delta) {
           texts.push(delta);
+          const waiter = textWaiters.get(delta);
+          if (waiter) {
+            textWaiters.delete(delta);
+            waiter();
+          }
         },
         tool(_id, title, status, _detail, step) {
           tools.push({ title, step, status });
@@ -3121,9 +3131,10 @@ rl.on("line", (line) => {
       try {
         const turn1 = waitTurn();
         session.send({ text: "first-stop", images: [] });
-        await new Promise((resolve) => setTimeout(resolve, 60));
+        await waitText("t1-ready");
         session.stop();
         expect(await turn1).toMatchObject({ stopped: true });
+        texts.length = 0;
 
         // Turn 2 hits a transient `Previous turn is still interrupting` rejection and replays cleanly.
         const turn2 = waitTurn();
@@ -3153,7 +3164,7 @@ rl.on("line", (line) => {
 
         const turn5 = waitTurn();
         session.send({ text: "after-recovery", images: [] });
-        await new Promise((resolve) => setTimeout(resolve, 60));
+        await waitText("t5-ready");
         expect(await session.steer!({ text: "nudge", images: [] })).toBe(true);
         session.stop();
         expect(await turn5).toMatchObject({ stopped: true });
