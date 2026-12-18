@@ -438,7 +438,8 @@ describe("archives", () => {
     const overflow = spawnSync(process.execPath, ["-e", "process.stdout.write('x'.repeat(4096))"], {
       encoding: "utf8", maxBuffer: 1024, windowsHide: true,
     });
-    expect(overflow.error?.code).toBe("ENOBUFS");
+    const error = overflow.error;
+    expect(error && "code" in error ? error.code : undefined).toBe("ENOBUFS");
     expect(tarFailure(overflow)).toBe(`${path.basename(TAR)} exceeded the output capture limit`);
   });
 
