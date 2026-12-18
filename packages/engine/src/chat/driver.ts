@@ -9,7 +9,7 @@ import { mkdir, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { envValue, execProgram, killProcessTree, type Message, onPath, programIn, readRecords, recordLine, runnable, snapshotDescendantGroups } from "../core/process.ts";
-import type { AgentLimit, ChatAnswer, ChatCommand, ChatModel, ChatPermissionMode, ChatQuestion, ChatQuestionAnswers, ChatStep, ChatTodo, ChatUsage } from "@omg/protocol";
+import type { AgentLimit, ChatAnswer, ChatCommand, ChatErrorDiagnostics, ChatModel, ChatPermissionMode, ChatQuestion, ChatQuestionAnswers, ChatStep, ChatTodo, ChatUsage } from "@omg/protocol";
 import { relativePath, shownPath } from "../core/relative.ts";
 
 /** What a driver reports while a chat's agent runs. */
@@ -52,9 +52,10 @@ export interface DriverSink {
   limits?(limits: AgentLimit[]): void;
   /**
    * The turn ended: by itself, stopped, or failed with `error` (what to tell the person); `usage` when the agent said
-   * what it spent; `signedOut` when it failed because the program isn't signed in.
+   * what it spent; `signedOut` when it failed because the program isn't signed in; `diagnostics` for structured
+   * upstream failure metadata.
    */
-  ended(outcome: { stopped?: boolean; error?: string; usage?: ChatUsage; signedOut?: boolean }): void;
+  ended(outcome: { stopped?: boolean; error?: string; usage?: ChatUsage; signedOut?: boolean; diagnostics?: ChatErrorDiagnostics }): void;
   /** The process is gone; `error` when it wasn't asked to go. */
   exited(error?: string): void;
 }

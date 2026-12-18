@@ -6,7 +6,7 @@ import { isOwnModel } from "../gateway/module.ts";
 import { OHMYGAME_PROVIDER, readDisabledProviders, readHiddenModels } from "../providers/custom.ts";
 import { createHash, randomBytes } from "node:crypto";
 import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
-import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { mkdir, readdir, readFile, realpath, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { DEFAULT_CHAT_PERMISSION, type ChatAnswer, type ChatChangedEvent, type ChatErrorDiagnostics, type ChatQuestion, type ChatQuestionAnswers, type ChatCommand, type ChatItem, type ChatItemEvent, type ChatModel, type ChatPermissionMode, type ChatQueued, type ChatQueueEvent, type ChatStatus, type ChatStatusEvent, type ChatStep, type ChatSummary, type ChatDeltaEvent, type ChatFinishedEvent, type JobState, type ProjectChangedEvent } from "@omg/protocol";
 import { EngineError, fileProblem } from "../core/errors.ts";
@@ -18,12 +18,12 @@ import { KeepAwake } from "../core/keep-awake.ts";
 import { expandTilde, shownPath } from "../core/relative.ts";
 import { mcpServers } from "../mcp/module.ts";
 import { chosenSkillSync, PROJECT_FILE, projectFileText } from "../project/paths.ts";
-import { activeProjectPlugins, builtinSkill, PROJECT_SKILLS, readSkill, readSkillText, sessionSkills, studioSkillFolders } from "../skills/library.ts";
+import { activeProjectPlugins, builtinSkill, parseFrontMatter, PROJECT_SKILLS, readSkill, readSkillText, sessionSkills, studioSkillFolders } from "../skills/library.ts";
 import { stagingFolder } from "../skills/module.ts";
 import { applyCheckpoint, checkpointDiff, clearHistory, diff, forgetProjectHashes, pruneUnreferencedObjects, saveCheckpoint, snapshot, type Snapshot, type SnapshotResult } from "./checkpoints.ts";
 import { type AgentDriver, type AgentLimit, type DriverSession, type DriverSink, isSlashControlCommand } from "./driver.ts";
 import { LIMIT_MARGIN_MS } from "./later.ts";
-import { appendItem, appendMeta, appendTurn, chatExists, createChat, deleteChat, extractDiagnosticsFromText, forgetProjectChats, handoffOf, listChats, MAX_LOADED_CHATS, readChat, redactDiagnosticText, sanitizeDiagnostics, takeSinkDiagnostics, type AgentStay, type ChatMeta, type TurnPoint } from "./store.ts";
+import { appendItem, appendMeta, appendTurn, chatExists, createChat, deleteChat, extractDiagnosticsFromText, forgetProjectChats, handoffOf, listChats, MAX_LOADED_CHATS, readChat, redactDiagnosticText, sanitizeDiagnostics, type AgentStay, type ChatMeta, type TurnPoint } from "./store.ts";
 import { addProjectPermission, clearProjectPermissions, permissionOf, readProjectPermissions } from "./permissions.ts";
 import { TITLE_LENGTH, foldedItems, oneLine, speakers } from "./describe.ts";
 import { stripThinking, ThinkingStripper } from "./thinking.ts";
@@ -769,7 +769,7 @@ export class Chats {
   /** The `/` commands `agent` runs in `project`; merges agent-reported commands with project command/skill folders. */
   async commands(agent: string, project: string): Promise<ChatCommand[]> {
     const driver = this.#driver(agent);
-    const local = discoverAgentCommands(agent, project);
+    const local = await discoverAgentCommands(agent, project);
     if (!driver.commands) return local;
     const at = key(project, agent);
     const now = Date.now();
@@ -1946,7 +1946,7 @@ export class Chats {
             : undefined;
         let reportedError = outcome.error;
         if (outcome.error) {
-          const { text, diagnostics } = this.#failurePayload(chat, sink, outcome.error, chat.turn?.retries ?? 0);
+          const { text, diagnostics } = this.#failurePayload(chat, outcome.error, chat.turn?.retries ?? 0, outcome.diagnostics);
           reportedError = text;
           this.#add(chat, {
             kind: "note",
@@ -1955,8 +1955,6 @@ export class Chats {
             ...(limitResets ? { resets: new Date(limitResets).toISOString() } : {}),
             ...(diagnostics ? { diagnostics } : {}),
           });
-        } else {
-          takeSinkDiagnostics(sink);
         }
         // Known at once, not at the next minute's asking: the composer says how to sign in.
         if (outcome.signedOut) this.#auth.set(chat.meta.agent, { at: Date.now(), value: { signedIn: false } });
@@ -1988,11 +1986,9 @@ export class Chats {
         if (pendingRestore && error && MISSING_SESSION.test(error)) resetLostRestore();
         let reportedError = error;
         if (error) {
-          const { text, diagnostics } = this.#failurePayload(chat, sink, error, chat.turn?.retries ?? 0);
+          const { text, diagnostics } = this.#failurePayload(chat, error, chat.turn?.retries ?? 0);
           reportedError = text;
           this.#add(chat, { kind: "note", text, about: "error", ...(diagnostics ? { diagnostics } : {}) });
-        } else {
-          takeSinkDiagnostics(sink);
         }
         clearTimeout(chat.idle);
         this.#status(chat, "off");
@@ -2046,8 +2042,7 @@ export class Chats {
     }
   }
 
-  #failurePayload(chat: Chat, sink: object, error: string, retries: number): { text: string; diagnostics?: ChatErrorDiagnostics } {
-    const driverDiag = takeSinkDiagnostics(sink);
+  #failurePayload(chat: Chat, error: string, retries: number, driverDiag?: ChatErrorDiagnostics): { text: string; diagnostics?: ChatErrorDiagnostics } {
     const proxyRaw = activeProxyRaw();
     const secrets = activeProxySecrets(proxyRaw);
     const text = redactDiagnosticText(error, 4_000, secrets) ?? error;
@@ -2580,31 +2575,16 @@ function mergeCommands(primary: readonly ChatCommand[], extra: readonly ChatComm
   return out;
 }
 
-function parseCommandFrontmatter(text: string): { fields: Record<string, string>; body: string } {
-  const match = /^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/.exec(text);
-  if (!match) return { fields: {}, body: text };
-  const fields: Record<string, string> = {};
-  for (const line of match[1]!.split(/\r?\n/)) {
-    const field = /^([A-Za-z0-9_-]+):\s*(.*)$/.exec(line);
-    if (!field) continue;
-    const raw = field[2]!.trim();
-    const unquoted =
-      (raw.startsWith('"') && raw.endsWith('"')) || (raw.startsWith("'") && raw.endsWith("'"))
-        ? raw.slice(1, -1)
-        : raw;
-    fields[field[1]!.toLowerCase()] = unquoted.trim();
-  }
-  return { fields, body: text.slice(match[0].length) };
-}
-
-function readDiscoveredCommand(file: string, fallbackName: string, kind: "skill" | "command" | "opencode"): ChatCommand | undefined {
+async function readDiscoveredCommand(file: string, fallbackName: string, kind: "skill" | "command" | "opencode"): Promise<ChatCommand | undefined> {
   let content: string;
   try {
-    content = readFileSync(file, "utf8");
+    content = await readFile(file, "utf8");
   } catch {
     return undefined;
   }
-  const { fields, body } = parseCommandFrontmatter(content);
+  const { fields: rawFields, body } = parseFrontMatter(content);
+  const fields: Record<string, string> = {};
+  for (const [k, v] of Object.entries(rawFields)) fields[k.toLowerCase()] = v;
   if (fields["user-invocable"]?.toLowerCase() === "false") return undefined;
   const skillMeta = kind !== "command" ? readSkillText(content) : undefined;
   const name = kind === "skill" ? (skillMeta?.name ?? fields.name ?? fallbackName) : fallbackName;
@@ -2626,32 +2606,32 @@ function readDiscoveredCommand(file: string, fallbackName: string, kind: "skill"
   };
 }
 
-function sortedEntries(folder: string) {
+async function sortedEntries(folder: string) {
   try {
-    return readdirSync(folder, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name));
+    return (await readdir(folder, { withFileTypes: true })).sort((a, b) => a.name.localeCompare(b.name));
   } catch {
     return [];
   }
 }
 
-function walkCommandMarkdown(root: string, prefix = "", depth = 0, visited = new Set<string>()): { file: string; name: string }[] {
+async function walkCommandMarkdown(root: string, prefix = "", depth = 0, visited = new Set<string>()): Promise<{ file: string; name: string }[]> {
   if (depth > 4) return [];
   try {
-    const real = realpathSync(root);
+    const real = await realpath(root);
     if (visited.has(real)) return [];
     visited.add(real);
   } catch {
     return [];
   }
   const found: { file: string; name: string }[] = [];
-  for (const entry of sortedEntries(root)) {
+  for (const entry of await sortedEntries(root)) {
     if (entry.name.startsWith(".")) continue;
     const full = path.join(root, entry.name);
-    const info = entry.isSymbolicLink() ? statSync(full, { throwIfNoEntry: false }) : entry;
+    const info = entry.isSymbolicLink() ? await stat(full).catch(() => undefined) : entry;
     if (!info) continue;
     if (info.isDirectory()) {
       const nextPrefix = prefix ? `${prefix}:${entry.name}` : entry.name;
-      found.push(...walkCommandMarkdown(full, nextPrefix, depth + 1, visited));
+      found.push(...(await walkCommandMarkdown(full, nextPrefix, depth + 1, visited)));
     } else if (info.isFile() && entry.name.endsWith(".md")) {
       const base = entry.name.slice(0, -3);
       found.push({ file: full, name: prefix ? `${prefix}:${base}` : base });
@@ -2660,26 +2640,30 @@ function walkCommandMarkdown(root: string, prefix = "", depth = 0, visited = new
   return found;
 }
 
-function walkOpenCodeSkillFiles(directory: string, depth = 0, visited = new Set<string>()): string[] {
+async function walkOpenCodeSkillFiles(directory: string, depth = 0, visited = new Set<string>()): Promise<string[]> {
   try {
-    const real = realpathSync(directory);
+    const real = await realpath(directory);
     if (visited.has(real)) return [];
     visited.add(real);
   } catch {
     return [];
   }
-  const children = sortedEntries(directory)
-    .filter((entry) => !entry.name.startsWith(".") && !OPENCODE_IGNORED_DIRS.has(entry.name))
-    .map((entry) => {
+  const entries = (await sortedEntries(directory)).filter((entry) => !entry.name.startsWith(".") && !OPENCODE_IGNORED_DIRS.has(entry.name));
+  const children = await Promise.all(
+    entries.map(async (entry) => {
       const file = path.join(directory, entry.name);
-      const info = entry.isSymbolicLink() ? statSync(file, { throwIfNoEntry: false }) : entry;
+      const info = entry.isSymbolicLink() ? await stat(file).catch(() => undefined) : entry;
       return { name: entry.name, file, isFile: info?.isFile() ?? false, isDirectory: info?.isDirectory() ?? false };
-    });
+    }),
+  );
   const skill = children.find((child) => child.isFile && child.name === "SKILL.md");
   if (skill) return [skill.file];
   const flat = depth === 0 ? children.filter((child) => child.isFile && child.name.endsWith(".md")).map((child) => child.file) : [];
   if (depth >= 6) return flat;
-  const nested = children.filter((child) => child.isDirectory).flatMap((child) => walkOpenCodeSkillFiles(child.file, depth + 1, visited));
+  const nested: string[] = [];
+  for (const child of children) {
+    if (child.isDirectory) nested.push(...(await walkOpenCodeSkillFiles(child.file, depth + 1, visited)));
+  }
   return [...flat, ...nested];
 }
 
@@ -2688,34 +2672,34 @@ function walkOpenCodeSkillFiles(directory: string, depth = 0, visited = new Set<
  * `.opencode/skills`, `.opencode/skill`, `.opencode/commands`) so slash menus stay complete even when a CLI
  * omits them or runs without a live session.
  */
-export function discoverAgentCommands(agent: string, project: string): ChatCommand[] {
+export async function discoverAgentCommands(agent: string, project: string): Promise<ChatCommand[]> {
   const found: ChatCommand[] = [];
   const push = (command: ChatCommand | undefined) => {
     if (command) found.push(command);
   };
   if (agent === "claude") {
-    for (const entry of walkCommandMarkdown(path.join(project, ".claude", "commands"))) {
-      push(readDiscoveredCommand(entry.file, entry.name, "command"));
+    for (const entry of await walkCommandMarkdown(path.join(project, ".claude", "commands"))) {
+      push(await readDiscoveredCommand(entry.file, entry.name, "command"));
     }
     const skillsDir = path.join(project, ".claude", "skills");
-    for (const entry of sortedEntries(skillsDir)) {
+    for (const entry of await sortedEntries(skillsDir)) {
       if (entry.name.startsWith(".")) continue;
       const full = path.join(skillsDir, entry.name);
-      const info = entry.isSymbolicLink() ? statSync(full, { throwIfNoEntry: false }) : entry;
-      if (info?.isDirectory()) push(readDiscoveredCommand(path.join(full, "SKILL.md"), entry.name, "skill"));
+      const info = entry.isSymbolicLink() ? await stat(full).catch(() => undefined) : entry;
+      if (info?.isDirectory()) push(await readDiscoveredCommand(path.join(full, "SKILL.md"), entry.name, "skill"));
     }
   } else if (agent === "codex") {
     for (const folder of [path.join(project, ".codex", "skills"), path.join(project, PROJECT_SKILLS)]) {
-      for (const entry of sortedEntries(folder)) {
+      for (const entry of await sortedEntries(folder)) {
         if (entry.name.startsWith(".")) continue;
         const full = path.join(folder, entry.name);
-        const info = entry.isSymbolicLink() ? statSync(full, { throwIfNoEntry: false }) : entry;
-        if (info?.isDirectory()) push(readDiscoveredCommand(path.join(full, "SKILL.md"), entry.name, "skill"));
+        const info = entry.isSymbolicLink() ? await stat(full).catch(() => undefined) : entry;
+        if (info?.isDirectory()) push(await readDiscoveredCommand(path.join(full, "SKILL.md"), entry.name, "skill"));
       }
     }
   } else if (agent === "opencode") {
-    for (const entry of walkCommandMarkdown(path.join(project, ".opencode", "commands"))) {
-      push(readDiscoveredCommand(entry.file, entry.name, "command"));
+    for (const entry of await walkCommandMarkdown(path.join(project, ".opencode", "commands"))) {
+      push(await readDiscoveredCommand(entry.file, entry.name, "command"));
     }
     for (const root of [
       path.join(project, ".opencode", "skills"),
@@ -2723,9 +2707,9 @@ export function discoverAgentCommands(agent: string, project: string): ChatComma
       path.join(project, ".claude", "skills"),
       path.join(project, PROJECT_SKILLS),
     ]) {
-      for (const file of walkOpenCodeSkillFiles(root).sort()) {
+      for (const file of (await walkOpenCodeSkillFiles(root)).sort()) {
         const id = path.basename(file) === "SKILL.md" ? path.basename(path.dirname(file)) : path.basename(file, ".md");
-        push(readDiscoveredCommand(file, id, "opencode"));
+        push(await readDiscoveredCommand(file, id, "opencode"));
       }
     }
   }

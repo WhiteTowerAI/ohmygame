@@ -14,7 +14,6 @@ import type { AgentSpec } from "../plugins/manifest.ts";
 import { readSkill, stageSkills } from "../skills/library.ts";
 import { type AgentDriver, AgentProcess, type DriverSink, mcpStep, shellStep, type StartOptions, type UserMessage, attachedNote, effortsOf, findProgram, imageType, isFound, isSlashControlCommand, programVersion, todoList, withInstructions } from "./driver.ts";
 import { commandPermissionKey, isOhMyGameMcpTool, mcpPermissionKey, parseMcpTool, pathPermissionKey } from "./permissions.ts";
-import { setSinkDiagnostics } from "./store.ts";
 import { isWithinPath, relativePath } from "../core/relative.ts";
 
 /** The ACP version this driver speaks. */
@@ -479,20 +478,26 @@ class AcpSession {
           this.#sink.plan?.(`${this.#prefix}-plan-${this.#segment}`, planText);
         }
         if (reason === "refusal") {
-          setSinkDiagnostics(this.#sink, {
-            provider: this.#spec.id,
-            ...(this.#currentModel() ? { model: this.#currentModel() } : {}),
-            code: reason,
+          return this.#sink.ended({
+            error: `${this.#spec.title} refused to go on.`,
+            diagnostics: {
+              provider: this.#spec.id,
+              ...(this.#currentModel() ? { model: this.#currentModel() } : {}),
+              code: reason,
+            },
+            ...withUsage,
           });
-          return this.#sink.ended({ error: `${this.#spec.title} refused to go on.`, ...withUsage });
         }
         if (reason === "max_tokens" || reason === "max_turn_requests") {
-          setSinkDiagnostics(this.#sink, {
-            provider: this.#spec.id,
-            ...(this.#currentModel() ? { model: this.#currentModel() } : {}),
-            code: reason,
+          return this.#sink.ended({
+            error: `${this.#spec.title} stopped: it reached its limit for one turn.`,
+            diagnostics: {
+              provider: this.#spec.id,
+              ...(this.#currentModel() ? { model: this.#currentModel() } : {}),
+              code: reason,
+            },
+            ...withUsage,
           });
-          return this.#sink.ended({ error: `${this.#spec.title} stopped: it reached its limit for one turn.`, ...withUsage });
         }
         this.#sink.ended(withUsage);
       } catch (cause) {
@@ -506,16 +511,20 @@ class AcpSession {
             : error.data && typeof error.data === "object"
               ? JSON.stringify(error.data)
               : error.message;
-        setSinkDiagnostics(this.#sink, {
+        const diagnostics = {
           provider: this.#spec.id,
           ...(this.#currentModel() ? { model: this.#currentModel() } : {}),
           ...(error.code !== undefined ? { code: String(error.code) } : {}),
           ...(detail ? { detail } : {}),
-        });
+        };
         const signIn = this.#spec.install?.signIn;
         if (error.code === AUTH_REQUIRED || /auth|sign.?in|log.?in|api key/i.test(error.message))
-          return this.#sink.ended({ error: `${this.#spec.title} isn't signed in${signIn ? `: run \`${signIn}\` in a terminal, then send the message again` : ""}. (${error.message})`, signedOut: true });
-        this.#sink.ended({ error: `${this.#spec.title} couldn't take the message: ${error.message}` });
+          return this.#sink.ended({
+            error: `${this.#spec.title} isn't signed in${signIn ? `: run \`${signIn}\` in a terminal, then send the message again` : ""}. (${error.message})`,
+            signedOut: true,
+            diagnostics,
+          });
+        this.#sink.ended({ error: `${this.#spec.title} couldn't take the message: ${error.message}`, diagnostics });
       }
     })();
   }

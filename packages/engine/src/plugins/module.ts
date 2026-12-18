@@ -40,6 +40,7 @@ import { REPOSITORY_NAME_PATTERN } from "../github/commit.ts";
 import { expandTilde, isWithinPath, relativePath, shellPath } from "../core/relative.ts";
 import { editedSince } from "../core/watch.ts";
 import { openFolder, refreshUserPath, userPathRead } from "../core/process.ts";
+import { redactSecrets } from "../core/redact.ts";
 import { formatBytes } from "../share/pack.ts";
 
 /** What a plugin's keys are and where each goes, for lists and previews; an older bundled copy inherits secret titles from the shipped copy. */
@@ -193,9 +194,7 @@ export function pluginsModule(): EngineModule {
     };
     // Redact the full text BEFORE truncating so a secret crossing the length boundary never leaves a visible prefix.
     const redactLog = (text: string, secrets = secretCache()): string => {
-      let clean = text.trim();
-      for (const secret of secrets) clean = clean.split(secret).join("[redacted]");
-      clean = clean.replace(/\b(Bearer\s+)[A-Za-z0-9._~+/=-]{12,}/gi, "$1[redacted]").replace(/\bsk-[A-Za-z0-9_-]{16,}\b/g, "[redacted]");
+      const clean = redactSecrets(text.trim(), { known: secrets, replacement: "[redacted]", minKnownLength: 1 });
       return clean.length > 1000 ? `${clean.slice(0, 1000)}…` : clean;
     };
     const recordLog = (name: string, level: "info" | "error", text: string) => {

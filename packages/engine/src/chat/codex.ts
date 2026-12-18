@@ -18,7 +18,6 @@ import { type AgentDriver, type AgentLimit, AgentProcess, agentQuestions, mcpSte
 import { commandPermissionKey, pathPermissionKey } from "./permissions.ts";
 import { relativePath } from "../core/relative.ts";
 import { readCodexPicture, saveCodexPicture } from "../generate/codex-image.ts";
-import { setSinkDiagnostics } from "./store.ts";
 
 /** Maps OhMyGame's unified permission mode to Codex's native approvalPolicy + sandbox mode / per-turn sandboxPolicy. */
 function codexPermission(mode: ChatPermissionMode): { approvalPolicy: "untrusted" | "on-request" | "never"; sandbox: "workspace-write" | "danger-full-access"; sandboxPolicy: { type: "workspaceWrite" } | { type: "dangerFullAccess" } } {
@@ -771,14 +770,16 @@ class CodexSession {
         if (this.#stopWanted) return this.#sink.ended({ stopped: true });
         const err = cause as Error & { code?: unknown; data?: unknown };
         const why = cause instanceof Error ? cause.message : String(cause);
-        setSinkDiagnostics(this.#sink, {
-          provider: isOwnModel(message.model ?? this.#requestedModel ?? this.#start.model ?? this.#model) ? "ohmygame" : "codex",
-          ...(this.#model ?? message.model ?? this.#start.model ? { model: this.#model ?? message.model ?? this.#start.model } : {}),
-          ...(this.#retries ? { retries: this.#retries } : {}),
-          ...(err?.code !== undefined ? { code: String(err.code) } : {}),
-          detail: why,
+        this.#sink.ended({
+          error: `Codex couldn't take the message: ${why}`,
+          diagnostics: {
+            provider: isOwnModel(message.model ?? this.#requestedModel ?? this.#start.model ?? this.#model) ? "ohmygame" : "codex",
+            ...(this.#model ?? message.model ?? this.#start.model ? { model: this.#model ?? message.model ?? this.#start.model } : {}),
+            ...(this.#retries ? { retries: this.#retries } : {}),
+            ...(err?.code !== undefined ? { code: String(err.code) } : {}),
+            detail: why,
+          },
         });
-        this.#sink.ended({ error: `Codex couldn't take the message: ${why}` });
       }
     })();
   }
@@ -971,16 +972,13 @@ class CodexSession {
     const spent = usage && (usage.input || usage.output || usage.cacheRead || usage.cacheWrite) ? { usage } : {};
     if (turn.status === "interrupted") return this.#sink.ended({ stopped: true, ...spent });
     if (turn.status === "failed") {
-      setSinkDiagnostics(
-        this.#sink,
-        codexTurnDiagnostics(
-          turn.error as Message | undefined,
-          isOwnModel(this.#requestedModel ?? this.#start.model ?? this.#model) ? "ohmygame" : "codex",
-          this.#model ?? this.#start.model,
-          this.#retries,
-        ),
+      const diagnostics = codexTurnDiagnostics(
+        turn.error as Message | undefined,
+        isOwnModel(this.#requestedModel ?? this.#start.model ?? this.#model) ? "ohmygame" : "codex",
+        this.#model ?? this.#start.model,
+        this.#retries,
       );
-      return this.#sink.ended({ error: String(turn.error?.message ?? "Codex couldn't finish."), ...spent });
+      return this.#sink.ended({ error: String(turn.error?.message ?? "Codex couldn't finish."), diagnostics, ...spent });
     }
     return this.#sink.ended(spent);
   }

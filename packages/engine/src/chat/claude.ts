@@ -13,7 +13,6 @@ import { stageSkills } from "../skills/library.ts";
 import { DEFAULT_CHAT_PERMISSION, type ChatCommand, type ChatModel, type ChatPermissionMode, type ChatStep, type ChatUsage } from "@omg/protocol";
 import { type AgentDriver, type AgentLimit, AgentProcess, agentQuestions, mcpStep, shellStep, type DriverSink, findProgram, homeDir, type StartOptions, type UserMessage, attachedNote, effortsOf, imageType, type AgentInstall, couldNotRun, isFound, programOutput, programVersion, runOnce, todoList, versionedSubdirs, withInstructions } from "./driver.ts";
 import { commandPermissionKey, isOhMyGameMcpTool, mcpPermissionKey, parseMcpTool, pathPermissionKey } from "./permissions.ts";
-import { setSinkDiagnostics } from "./store.ts";
 import { isWithinPath, relativePath } from "../core/relative.ts";
 
 /** Told to Claude Code on top of its own prompt. Agents read English. */
@@ -834,20 +833,20 @@ class ClaudeSession {
         if (message.subtype === "success" && !message.is_error) return this.#sink.ended(spent);
         const said = typeof message.result === "string" && message.result ? message.result : Array.isArray(message.errors) ? message.errors.join(" ") : "";
         const activeModel = this.#lastErrorModel ?? this.#request.model ?? this.#model ?? this.#start.model;
-        setSinkDiagnostics(this.#sink, {
+        const diagnostics = {
           provider: isOwnModel(this.#model ?? this.#start.model) ? "ohmygame" : "anthropic",
           ...(activeModel ? { model: activeModel } : {}),
           ...(this.#lastErrorStatus !== undefined ? { status: this.#lastErrorStatus } : {}),
           ...(this.#retries ? { retries: this.#retries } : {}),
           ...(this.#lastErrorCode ? { code: this.#lastErrorCode } : typeof message.subtype === "string" && message.subtype !== "success" ? { code: message.subtype } : {}),
           ...(said ? { detail: said } : {}),
-        });
+        };
         // Its own words are "Please run /login", a command of its terminal.
         if (this.#signedOut) {
           this.#signedOut = false;
-          return this.#sink.ended({ error: CLAUDE_SIGNED_OUT, signedOut: true, ...spent });
+          return this.#sink.ended({ error: CLAUDE_SIGNED_OUT, signedOut: true, diagnostics, ...spent });
         }
-        return this.#sink.ended({ error: said || `Claude Code ended the turn: ${message.subtype}.`, ...spent });
+        return this.#sink.ended({ error: said || `Claude Code ended the turn: ${message.subtype}.`, diagnostics, ...spent });
       }
     }
   }

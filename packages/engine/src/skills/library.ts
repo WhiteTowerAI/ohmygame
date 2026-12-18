@@ -72,11 +72,18 @@ export function readSkill(folder: string): SkillMeta | undefined {
   return readSkillText(text);
 }
 
+/** Parses leading YAML front matter (`--- ... ---`) into top-level fields, `metadata`, and the remaining Markdown body. */
+export function parseFrontMatter(text: string): { fields: Record<string, string>; metadata: Record<string, string>; body: string; hasFrontMatter: boolean } {
+  const match = /^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/.exec(text);
+  if (!match) return { fields: {}, metadata: {}, body: text, hasFrontMatter: false };
+  const { fields, metadata } = frontMatter(match[1]!);
+  return { fields, metadata, body: text.slice(match[0].length), hasFrontMatter: true };
+}
+
 /** `readSkill` of a SKILL.md's text. */
 export function readSkillText(text: string): SkillMeta | undefined {
-  const front = /^---\r?\n([\s\S]*?)\r?\n---/.exec(text)?.[1];
-  if (front === undefined) return undefined;
-  const { fields, metadata } = frontMatter(front);
+  const { fields, metadata, hasFrontMatter } = parseFrontMatter(text);
+  if (!hasFrontMatter) return undefined;
   const name = fields.name?.trim();
   if (!name) return undefined;
   const displayName = localizedMetadata(metadata, "ohmygame-title", MAX_DISPLAY_NAME);
