@@ -4,10 +4,10 @@
 import { existsSync } from "node:fs";
 import { readdir, stat } from "node:fs/promises";
 import path from "node:path";
-import { type Manifest, MAX_ICON_BYTES } from "./manifest.ts";
-import { MAX_ARCHIVE_BYTES } from "./market.ts";
-import { readTemplate } from "../project/templates.ts";
-import { readSkill } from "../skills/library.ts";
+import { CATEGORIES, type Manifest, MAX_ICON_BYTES } from "./manifest.ts";
+import { type IndexedPlugin, MAX_ARCHIVE_BYTES } from "./market.ts";
+import { readTemplate, templatesOf } from "../project/templates.ts";
+import { readSkill, skillsOf } from "../skills/library.ts";
 import { pluginFiles } from "./scaffold.ts";
 
 export async function folderProblems(root: string, manifest: Manifest): Promise<{ problems: string[]; files: string[]; bytes: number; templates: number; skills: number }> {
@@ -42,4 +42,36 @@ export async function folderProblems(root: string, manifest: Manifest): Promise<
   const { files, bytes } = await pluginFiles(root);
   if (bytes > MAX_ARCHIVE_BYTES) problems.push(`Its files come to ${Math.round(bytes / 1024 / 1024)} MB; a plugin can be at most ${MAX_ARCHIVE_BYTES / 1024 / 1024} MB`);
   return { problems, files, bytes, templates, skills };
+}
+
+/**
+ * Projects a validated plugin folder and manifest into the `IndexedPlugin` record written to index v3
+ * (`WhiteTowerAI/ohmygame-plugins`), keeping every Discover field in lockstep with `market.ts`.
+ */
+export async function indexedPlugin(root: string, manifest: Manifest, id: string, icon?: string): Promise<IndexedPlugin> {
+  const categories = manifest.categories?.filter((item) => CATEGORIES.includes(item));
+  const pages = manifest.pages?.map(({ id: pageId, place, title }) => ({ id: pageId, place, ...(title ? { title } : {}) }));
+  const templates = (await templatesOf(root, manifest)).map(({ name, title }) => ({ name, title }));
+  const skills = skillsOf(root, manifest.skills);
+  const agents = manifest.agents?.map((agent) => agent.id);
+  return {
+    id,
+    name: manifest.name,
+    ...(manifest.minAppVersion ? { minAppVersion: manifest.minAppVersion } : {}),
+    ...(manifest.displayName ? { displayName: manifest.displayName } : {}),
+    description: manifest.description,
+    ...(manifest.about ? { about: manifest.about } : {}),
+    ...(manifest.homepage ? { homepage: manifest.homepage } : {}),
+    ...(categories?.length ? { categories } : {}),
+    ...(icon ? { icon } : {}),
+    ...(Object.keys(manifest.secrets).length ? { secrets: manifest.secrets } : {}),
+    ...(manifest.uses?.length ? { uses: manifest.uses } : {}),
+    ...(Object.keys(manifest.programs).length ? { programs: Object.keys(manifest.programs) } : {}),
+    ...(pages?.length ? { pages } : {}),
+    ...(templates.length ? { templates } : {}),
+    ...(skills.length ? { skills } : {}),
+    ...(agents?.length ? { agents } : {}),
+    ...(manifest.try?.length ? { try: manifest.try } : {}),
+    code: Boolean(manifest.entries),
+  };
 }

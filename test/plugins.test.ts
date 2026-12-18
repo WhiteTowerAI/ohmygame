@@ -16,6 +16,8 @@ import { fakePluginIndex, type FakePluginIndex, linkIfAllowed, programFile, writ
 import { startFakeGitHub } from "./fixtures/fake-github.ts";
 import { TAR, tarFailure } from "../packages/engine/src/core/process.ts";
 import { unpack } from "../packages/engine/src/plugins/archive.ts";
+import { folderProblems, indexedPlugin } from "../packages/engine/src/plugins/check.ts";
+import { readManifest } from "../packages/engine/src/plugins/manifest.ts";
 import { ManagedProcesses } from "../packages/engine/src/plugins/processes.ts";
 import { environment } from "../packages/engine/src/plugins/programs.ts";
 import { packPlugin } from "../packages/engine/src/plugins/publish.ts";
@@ -1352,28 +1354,63 @@ describe("the plugin index", () => {
     expect((await client().run("tint_hello", {})).text).toBe("Hello from ada/tint 0.2.0");
     expect(JSON.parse(readFileSync(path.join(home, "plugins.json"), "utf8")).plugins.tint).toMatchObject({ source: "market:ada/tint", version: "0.2.0" });
 
-    // Optional rich index metadata (about, homepage, try, pages, templates, skills, agents) passes through sanitized; unsafe URLs are stripped.
-    index.add(
-      "ada/rich",
-      "0.1.0",
-      "Rich plugin",
-      {
-        about: { en: "Longer overview.", "zh-CN": "更详细的介绍。" },
-        homepage: "https://rich.example.test/docs",
-        try: ["Try rich"],
-        pages: [{ id: "panel", place: "project", title: "Rich" }],
-        templates: [{ name: "rich/start", title: "Starter" }],
-        skills: ["rich-skill"],
-        agents: ["rich-agent"],
-      },
-      "ada/rich-plugin",
-    );
+    // Optional rich index metadata (about, homepage, try, pages, templates, skills, agents) projected by indexedPlugin() passes through sanitized; unsafe URLs are stripped.
+    const richFolder = path.join(home, "rich-src");
+    writePlugin(richFolder, {
+      name: "rich",
+      displayName: { en: "Rich", "zh-CN": "丰富" },
+      version: "0.1.0",
+      minAppVersion: "0.0.1",
+      description: { en: "Rich plugin", "zh-CN": "丰富插件" },
+      about: { en: "Longer overview.", "zh-CN": "更详细的介绍。" },
+      homepage: "https://rich.example.test/docs",
+      categories: ["art", "unknown"],
+      try: [{ en: "Try rich", "zh-CN": "试试 rich" }],
+      pages: [{ id: "panel", place: "project", file: "panel.html", title: "Rich" }],
+      templates: "templates",
+      skills: "skills",
+      agents: [{ id: "rich-agent", title: "Rich Agent", driver: "acp", command: "rich-cli", args: ["acp"], install: { command: "npm i -g rich-cli", url: "https://rich.example.test/install", signIn: "rich-cli login" } }],
+      secrets: { apiKey: { about: "Rich key", hosts: ["api.rich.test"] } },
+      uses: ["project_files"],
+      programs: { tool: { about: "Rich tool", find: ["rich-tool"] } },
+      entries: "./entries.mjs",
+    });
+    writeFileSync(path.join(richFolder, "panel.html"), "<!doctype html><p>Rich</p>");
+    mkdirSync(path.join(richFolder, "templates/start"), { recursive: true });
+    writeFileSync(path.join(richFolder, "templates/start/template.json"), JSON.stringify({ title: "Starter" }));
+    mkdirSync(path.join(richFolder, "skills/rich-skill"), { recursive: true });
+    writeFileSync(path.join(richFolder, "skills/rich-skill/SKILL.md"), "---\nname: rich-skill\ndescription: Rich guidance\n---\n");
+    const richManifest = await readManifest(richFolder);
+    expect((await folderProblems(richFolder, richManifest)).problems).toEqual([]);
+    const projected = await indexedPlugin(richFolder, richManifest, "ada/rich", "assets/rich.svg");
+    expect(projected).toEqual({
+      id: "ada/rich",
+      name: "rich",
+      minAppVersion: "0.0.1",
+      displayName: { en: "Rich", "zh-CN": "丰富" },
+      description: { en: "Rich plugin", "zh-CN": "丰富插件" },
+      about: { en: "Longer overview.", "zh-CN": "更详细的介绍。" },
+      homepage: "https://rich.example.test/docs",
+      categories: ["art"],
+      icon: "assets/rich.svg",
+      secrets: { apiKey: { about: "Rich key", hosts: ["api.rich.test"] } },
+      uses: ["project_files"],
+      programs: ["tool"],
+      pages: [{ id: "panel", place: "project", title: "Rich" }],
+      templates: [{ name: "rich/start", title: "Starter" }],
+      skills: ["rich-skill"],
+      agents: ["rich-agent"],
+      try: [{ en: "Try rich", "zh-CN": "试试 rich" }],
+      code: true,
+    });
+    const { icon: _projectedIcon, ...projectedFields } = projected;
+    index.add("ada/rich", "0.1.0", "Rich plugin", projectedFields, "ada/rich-plugin");
     index.add("ada/badurl", "0.1.0", "Unsafe url", { homepage: "javascript:alert(1)", about: { "zh-CN": "缺英文" } }, "ada/badurl-plugin");
     const richMarket = (await client().run("plugin_market", { refresh: true })).data as { plugins: Record<string, unknown>[] };
     expect(richMarket.plugins.find((plugin) => plugin.id === "ada/rich")).toMatchObject({
       about: { en: "Longer overview.", "zh-CN": "更详细的介绍。" },
       homepage: "https://rich.example.test/docs",
-      try: ["Try rich"],
+      try: [{ en: "Try rich", "zh-CN": "试试 rich" }],
       pages: [{ id: "panel", place: "project", title: "Rich" }],
       templates: [{ name: "rich/start", title: "Starter" }],
       skills: ["rich-skill"],
