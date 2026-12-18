@@ -152,32 +152,43 @@ async function zipEntry(reader, file) {
   return bytes;
 }
 
+const downloading = new Map();
+
 /** Reads the two files the web build uses out of the official release into this plugin's folder. */
 async function downloadTemplates(host, build) {
   const problem = templatesProblem(build);
   if (problem) throw new Error(problem);
   const folder = templatesFolder(host, build);
-  const tag = `${build.number}-${build.status}`;
-  const repository = build.status === "stable" ? "godot" : "godot-builds";
-  const reader = ranges(host, `https://github.com/godotengine/${repository}/releases/download/${tag}/Godot_v${tag}_export_templates.tpz`);
-  host.progress("Reading the templates archive");
-  const files = await zipDirectory(reader);
-  const staging = `${folder}.partial`;
-  await rm(staging, { recursive: true, force: true });
-  await mkdir(staging, { recursive: true });
-  try {
-    for (const [index, name] of TEMPLATE_FILES.entries()) {
-      const file = files.get(`templates/${name}`);
-      if (!file) throw new Error(`The templates archive has no ${name}`);
-      host.progress(`Downloading ${name}`, index / TEMPLATE_FILES.length);
-      await writeFile(path.join(staging, name), await zipEntry(reader, file));
+  const pending = downloading.get(folder);
+  if (pending) return pending;
+  const run = (async () => {
+    const tag = `${build.number}-${build.status}`;
+    const repository = build.status === "stable" ? "godot" : "godot-builds";
+    const reader = ranges(host, `https://github.com/godotengine/${repository}/releases/download/${tag}/Godot_v${tag}_export_templates.tpz`);
+    host.progress("Reading the templates archive");
+    const files = await zipDirectory(reader);
+    const staging = `${folder}.partial-${process.pid}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
+    await mkdir(staging, { recursive: true });
+    try {
+      for (const [index, name] of TEMPLATE_FILES.entries()) {
+        const file = files.get(`templates/${name}`);
+        if (!file) throw new Error(`The templates archive has no ${name}`);
+        host.progress(`Downloading ${name}`, index / TEMPLATE_FILES.length);
+        await writeFile(path.join(staging, name), await zipEntry(reader, file));
+      }
+      await rm(folder, { recursive: true, force: true });
+      await rename(staging, folder);
+    } finally {
+      await rm(staging, { recursive: true, force: true });
     }
-    await rm(folder, { recursive: true, force: true });
-    await rename(staging, folder);
+    return folder;
+  })();
+  downloading.set(folder, run);
+  try {
+    return await run;
   } finally {
-    await rm(staging, { recursive: true, force: true });
+    if (downloading.get(folder) === run) downloading.delete(folder);
   }
-  return folder;
 }
 
 async function exportWeb(host) {
