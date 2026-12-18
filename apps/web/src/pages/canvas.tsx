@@ -4,7 +4,7 @@
 import "@xyflow/react/dist/base.css";
 import type { EngineClient } from "@omg/client";
 import type { CanvasBoardData, CanvasChangedEvent, CanvasNode, JobFinishedEvent, ProjectChangedEvent } from "@omg/protocol";
-import { Background, BackgroundVariant, BaseEdge, type Connection, type Edge, EdgeLabelRenderer, type EdgeProps, getBezierPath, NodeToolbar, type OnNodesChange, Panel, Position, ReactFlow, ReactFlowProvider, useEdgesState, useNodesState, useNodesInitialized, useReactFlow, useNodesStore, useViewport, useViewportStore, type Viewport, ViewportPortal } from "@xyflow/react";
+import { Background, BackgroundVariant, BaseEdge, type Connection, type Edge, EdgeLabelRenderer, type EdgeProps, getBezierPath, NodeToolbar, type OnNodesChange, Panel, Position, ReactFlow, ReactFlowProvider, useEdgesState, useNodesState, useNodesInitialized, useReactFlow, useNodesStore, useViewportStore, type Viewport, ViewportPortal } from "@xyflow/react";
 import { createContext, memo, useCallback, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { keepChoice, readChoice } from "../choices.ts";
 import { copyText, handlePasteFiles } from "../clipboard.ts";
@@ -171,9 +171,31 @@ function useSpacePan(target: React.RefObject<HTMLElement | null>): boolean {
   return held;
 }
 
+/** Structural value equality for plain canvas data (primitives, arrays, plain objects) to preserve memoized node references. */
+function sameValue(a: unknown, b: unknown): boolean {
+  if (Object.is(a, b)) return true;
+  if (!a || !b || typeof a !== "object" || typeof b !== "object") return false;
+  if (Array.isArray(a) !== Array.isArray(b)) return false;
+  if (Array.isArray(a)) {
+    const right = b as unknown[];
+    if (a.length !== right.length) return false;
+    for (let i = 0; i < a.length; i++) if (!sameValue(a[i], right[i])) return false;
+    return true;
+  }
+  const left = a as Record<string, unknown>;
+  const right = b as Record<string, unknown>;
+  const leftKeys = Object.keys(left);
+  const rightKeys = Object.keys(right);
+  if (leftKeys.length !== rightKeys.length) return false;
+  for (const key of leftKeys) {
+    if (!Object.prototype.hasOwnProperty.call(right, key) || !sameValue(left[key], right[key])) return false;
+  }
+  return true;
+}
+
 /** The lines a board shows, as OhMyGame draws them: what each node reads, and the board's own lines. */
 function lines(board: CanvasBoardData["board"], before: Edge[] = []): Edge[] {
-  if (!board) return [];
+  if (!board) return before.length ? [] : before;
   const kept = new Map(before.map((edge) => [edge.id, edge]));
   const ids = new Set(board.nodes.map((node) => node.id));
   const read = board.nodes.flatMap((node) => reads(node).filter((source) => ids.has(source)).map((source) => ({ id: `reads:${node.id}:${source}`, source, target: node.id })));
@@ -181,7 +203,13 @@ function lines(board: CanvasBoardData["board"], before: Edge[] = []): Edge[] {
   const drawn = board.edges
     .filter((edge) => ids.has(edge.source) && ids.has(edge.target) && !seen.has(`${edge.source}\0${edge.target}`))
     .map((edge) => ({ id: edge.id, source: edge.source, target: edge.target }));
-  return [...read, ...drawn].map((edge) => ({ ...edge, selected: kept.get(edge.id)?.selected ?? false }));
+  const next = [...read, ...drawn].map((edge) => {
+    const old = kept.get(edge.id);
+    const selected = old?.selected ?? false;
+    if (old && old.source === edge.source && old.target === edge.target && Boolean(old.selected) === selected) return old;
+    return { ...edge, selected };
+  });
+  return next.length === before.length && next.every((edge, index) => edge === before[index]) ? before : next;
 }
 
 
@@ -315,46 +343,68 @@ function nodeInputs(node: CanvasNode, data: CanvasBoardData, root: string, byId:
   return { ...(prompt ? { prompt } : {}), media, ...(source ? { source } : {}) };
 }
 
-/** The board as React Flow draws it; what the person is dragging keeps the place they are giving it. */
+/** The board as React Flow draws it; unchanged nodes keep their prior references so memoized node views skip re-renders. */
 function toFlow(data: CanvasBoardData, root: string, before: Shown[]): Shown[] {
   const kept = new Map(before.map((node) => [node.id, node]));
   const boardNodes = orderParentsFirst(data.board?.nodes ?? []);
   const byId = new Map(boardNodes.map((node) => [node.id, node]));
-  return boardNodes.map((node) => {
+  const next = boardNodes.map((node) => {
     const old = kept.get(node.id);
     const assetId = typeof node.data.assetId === "string" ? node.data.assetId : undefined;
     const asset = assetId ? data.assets[assetId] : undefined;
     const version = asset && !asset.missing ? fileVersion(asset) : undefined;
     const inputs = nodeInputs(node, data, root, byId);
+    const nextType = kind(node, asset?.path);
+    const position = old?.dragging ? old.position : node.position;
+    const parentId = node.parentId || undefined;
+    const style = SIZED[node.type] ? { width: node.width ?? SIZED[node.type]!.width, height: node.height ?? SIZED[node.type]!.height } : undefined;
+    const selected = old?.selected ?? false;
+    const dragging = old?.dragging ?? false;
+    const nextData: Shown["data"] = {
+      node,
+      ...(asset
+        ? asset.missing
+          ? { missing: asset.path }
+          : {
+              file: fileUrl(root, asset.path, version),
+              ...(asset.bytes !== undefined ? { fileBytes: asset.bytes } : {}),
+              ...(version ? { fileVersion: version } : {}),
+              ...(asset.width && asset.height ? { dimensions: { width: asset.width, height: asset.height } } : {}),
+            }
+        : {}),
+      ...(data.runs[node.id] ? { run: data.runs[node.id] } : {}),
+      ...(data.versions[node.id] ? { versions: data.versions[node.id] } : {}),
+      ...(node.type === "document" && typeof node.data.path === "string" && data.documents?.[node.data.path] ? { document: data.documents[node.data.path] } : {}),
+      ...(typeof node.data.tableId === "string" && data.tables?.[node.data.tableId] ? { table: data.tables[node.data.tableId] } : {}),
+      ...(node.type === "file" && typeof node.data.path === "string" && data.files?.[node.data.path] ? { stats: data.files[node.data.path] } : {}),
+      ...(inputs ? { inputs } : {}),
+    };
+    if (
+      old &&
+      old.type === nextType &&
+      old.position.x === position.x &&
+      old.position.y === position.y &&
+      old.parentId === parentId &&
+      old.style?.width === style?.width &&
+      old.style?.height === style?.height &&
+      Boolean(old.selected) === selected &&
+      Boolean(old.dragging) === dragging &&
+      sameValue(old.data, nextData)
+    ) {
+      return old;
+    }
     return {
       id: node.id,
-      type: kind(node, asset?.path),
-      position: old?.dragging ? old.position : node.position,
-      ...(node.parentId ? { parentId: node.parentId } : {}),
-      ...(SIZED[node.type] ? { style: { width: node.width ?? SIZED[node.type]!.width, height: node.height ?? SIZED[node.type]!.height } } : {}),
-      selected: old?.selected ?? false,
-      dragging: old?.dragging ?? false,
-      data: {
-        node,
-        ...(asset
-          ? asset.missing
-            ? { missing: asset.path }
-            : {
-                file: fileUrl(root, asset.path, version),
-                ...(asset.bytes !== undefined ? { fileBytes: asset.bytes } : {}),
-                ...(version ? { fileVersion: version } : {}),
-                ...(asset.width && asset.height ? { dimensions: { width: asset.width, height: asset.height } } : {}),
-              }
-          : {}),
-        ...(data.runs[node.id] ? { run: data.runs[node.id] } : {}),
-        ...(data.versions[node.id] ? { versions: data.versions[node.id] } : {}),
-        ...(node.type === "document" && typeof node.data.path === "string" && data.documents?.[node.data.path] ? { document: data.documents[node.data.path] } : {}),
-        ...(typeof node.data.tableId === "string" && data.tables?.[node.data.tableId] ? { table: data.tables[node.data.tableId] } : {}),
-        ...(node.type === "file" && typeof node.data.path === "string" && data.files?.[node.data.path] ? { stats: data.files[node.data.path] } : {}),
-        ...(inputs ? { inputs } : {}),
-      },
+      type: nextType,
+      position,
+      ...(parentId ? { parentId } : {}),
+      ...(style ? { style } : {}),
+      selected,
+      dragging,
+      data: nextData,
     };
   });
+  return next.length === before.length && next.every((node, index) => node === before[index]) ? before : next;
 }
 
 /** The board shown and the nodes selected on it, for the chat to tell the agent; undefined once the canvas closes. */
@@ -378,6 +428,7 @@ function Board({ client, root, phone, files, knownFiles, onFocus, onSaveStyle, o
   const flow = useReactFlow<Shown, Edge>();
   const toast = useToast();
   const surface = useRef<HTMLDivElement>(null);
+  const movingRef = useRef(false);
   const say = useCallback((cause: unknown) => setFailed(cause instanceof Error ? cause.message : String(cause)), []);
   const dataRef = useRef<CanvasBoardData | undefined>(undefined);
   const boardIdRef = useRef(boardId);
@@ -1573,11 +1624,9 @@ function Board({ client, root, phone, files, knownFiles, onFocus, onSaveStyle, o
   const board = useMemo(() => data?.boards.find((option) => option.id === current), [data?.boards, current]);
   // What the chat tells the agent: the board and, as OhMyGame's, the nodes selected on it.
   const named = board ? boardName(board.name) : undefined;
-  // Clicking a node says the focus again, even when it was selected already: the chat may have taken it off.
-  const [clicks, setClicks] = useState(0);
   useEffect(() => {
     if (current && named) onFocus?.({ board: current, name: named, nodes: pickedIds });
-  }, [current, named, pickedIds, clicks, onFocus]);
+  }, [current, named, pickedIds, onFocus]);
   useEffect(() => () => onFocus?.(undefined), [onFocus]);
 
   // Escape cancels an in-progress Option/Alt-drag duplication and immediately snaps dragged nodes back.
@@ -1893,7 +1942,8 @@ function Board({ client, root, phone, files, knownFiles, onFocus, onSaveStyle, o
               else if (state === "candidate") void change([{ op: "connect", from: clicked.id, to: pickTarget.id }]);
               return;
             }
-            setClicks((count) => count + 1);
+            // Clicking an already-selected node re-reports focus without re-rendering the board: the chat may have cleared it.
+            if (clicked.selected && current && named) onFocus?.({ board: current, name: named, nodes: pickedIds });
           }}
           onNodeDragStart={(event, node, dragged) => handleNodeDragStart(event, node, dragged)}
           onNodeDragStop={(_event, _node, moved) => handleNodeDragStop(moved)}
@@ -1958,8 +2008,17 @@ function Board({ client, root, phone, files, knownFiles, onFocus, onSaveStyle, o
             if (phone || panning || pickTarget || !(event.target as Element).classList.contains("react-flow__pane")) return;
             setAddMenu({ x: event.clientX, y: event.clientY, at: flow.screenToFlowPosition({ x: event.clientX, y: event.clientY }) });
           }}
-          onMoveStart={() => (setAddMenu(undefined), setPortMenu(undefined), setContextMenu(undefined))}
+          onMoveStart={() => {
+            movingRef.current = true;
+            surface.current?.classList.add("is-moving");
+            setAddMenu(undefined);
+            setPortMenu(undefined);
+            setContextMenu(undefined);
+          }}
           onMoveEnd={(_event, viewport) => {
+            movingRef.current = false;
+            surface.current?.classList.remove("is-moving");
+            surface.current?.style.setProperty("--canvas-zoom", String(viewport.zoom));
             if (viewportReady && current) scheduleSaveViewport(root, current, viewport);
           }}
           deleteKeyCode={phone || pickTarget ? null : ["Backspace", "Delete"]}
@@ -1982,8 +2041,8 @@ function Board({ client, root, phone, files, knownFiles, onFocus, onSaveStyle, o
             </defs>
           </svg>
           <Background variant={BackgroundVariant.Dots} gap={24} size={1} color="var(--canvas-grid)" />
-          <AlignmentGuides guides={guides} />
-          <ZoomVariable target={surface} />
+          {guides.length > 0 && <AlignmentGuides guides={guides} />}
+          <ZoomVariable target={surface} moving={movingRef} />
           <PinchZoomOverScrollingContent
             target={surface}
             minZoom={MIN_ZOOM}
@@ -2249,7 +2308,7 @@ const CanvasEdge = memo(function CanvasEdge({ id, source, target, sourceX, sourc
 
 /** Crisp 1px accent SVG guide lines rendered in React Flow viewport coordinates while dragging a node. */
 function AlignmentGuides({ guides }: { guides: readonly AlignmentGuide[] }) {
-  const { zoom } = useViewport();
+  const zoom = useViewportStore((state) => state.transform[2]);
   if (!guides.length) return null;
   const strokeWidth = 1 / zoom;
   return (
@@ -2298,12 +2357,12 @@ function PinchZoomOverScrollingContent({ target, minZoom, maxZoom, onZoom }: { t
   return null;
 }
 
-/** Tells the CSS the zoom, so a node's label, frame and handles keep their size on screen. */
-function ZoomVariable({ target }: { target: React.RefObject<HTMLDivElement | null> }) {
-  const { zoom } = useViewport();
+/** Tells the CSS the zoom, so a node's label, frame and handles keep their size on screen (deferred while actively panning/zooming). */
+function ZoomVariable({ target, moving }: { target: React.RefObject<HTMLDivElement | null>; moving: React.RefObject<boolean> }) {
+  const zoom = useViewportStore((state) => state.transform[2]);
   useLayoutEffect(() => {
-    target.current?.style.setProperty("--canvas-zoom", String(zoom));
-  }, [target, zoom]);
+    if (!moving.current) target.current?.style.setProperty("--canvas-zoom", String(zoom));
+  }, [target, moving, zoom]);
   return null;
 }
 
@@ -2456,7 +2515,7 @@ function BoardViewport({
 
 function ZoomMenu() {
   const { zoomIn, zoomOut, zoomTo, fitView } = useReactFlow();
-  const { zoom } = useViewport();
+  const percent = useViewportStore((state) => Math.round(state.transform[2] * 100));
   return (
     <DropdownMenu
       placement="top"
@@ -2469,7 +2528,7 @@ function ZoomMenu() {
       ]}
       trigger={(props) => (
         <button {...props} type="button" className="canvas-zoom-value" aria-label={t("canvas.zoom")}>
-          {Math.round(zoom * 100)}%<ChevronDown size="sm" />
+          {percent}%<ChevronDown size="sm" />
         </button>
       )}
     />
