@@ -320,9 +320,11 @@ export function userPathRead(): Promise<void> | undefined {
   return userPathReadAt === -Infinity ? refreshing : undefined;
 }
 
+const activeUserPath = (): readonly string[] => (process.env.OMG_PATH_PROBE === "1" ? [] : cachedUserPath);
+
 /** The inherited PATH merged with discovered user PATH entries (Windows registry or POSIX login shell). */
 export function inheritedPath(): string | undefined {
-  return mergePath(envValue(process.env, "PATH"), cachedUserPath);
+  return mergePath(envValue(process.env, "PATH"), activeUserPath());
 }
 
 /**
@@ -487,7 +489,7 @@ export function shimTarget(
 export function spawnProgram(command: string, args: readonly string[], options: SpawnOptions): ChildProcess {
   let env = options.env;
   const current = envValue(process.env, "PATH");
-  const updated = cachedUserPath.length ? inheritedPath() : current;
+  const updated = activeUserPath().length ? inheritedPath() : current;
   const paths = Object.entries(env ?? process.env).filter(([key]) => (process.platform === "win32" ? key.toLowerCase() === "path" : key === "PATH"));
   // A copied environment inherits the process PATH. Leave a caller's different PATH alone.
   const inherited = !env || env === process.env || (paths.length > 0 && paths.every(([, value]) => value === current));
@@ -938,7 +940,8 @@ export function onPath(
   const current = envValue(env, "PATH", platform);
   const useLive = env === process.env && platform === process.platform;
   if (useLive) void refreshUserPath();
-  const base = useLive && cachedUserPath.length ? mergePath(current, cachedUserPath, platform) : current;
+  const userDirs = activeUserPath();
+  const base = useLive && userDirs.length ? mergePath(current, userDirs, platform) : current;
   const keyOf = (folder: string) => (platform === "win32" ? folder.toLowerCase() : folder);
   const seen = new Set<string>();
   const folders = [...pathEntries(base, platform), ...(options.extra ?? [])].filter((folder) => {

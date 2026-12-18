@@ -275,12 +275,14 @@ fn install_windows_process_failed(view: tauri::Webview) {
 
     let app = view.app_handle().clone();
     let label = view.label().to_owned();
+    let view_label = label.clone();
     // SAFETY: CoreWebView2 and event args are used only on the UI thread inside the callback.
     // The WebView releases the handler on close. Do not capture `view` itself.
     let result = view.with_webview(move |platform| unsafe {
         let Ok(core) = platform.controller().CoreWebView2() else {
             return;
         };
+        let handler_label = view_label.clone();
         let handler = ProcessFailedEventHandler::create(Box::new(move |_, args| {
             let Some(args) = args else { return Ok(()) };
             let mut kind = COREWEBVIEW2_PROCESS_FAILED_KIND::default();
@@ -292,20 +294,20 @@ fn install_windows_process_failed(view: tauri::Webview) {
                 COREWEBVIEW2_PROCESS_FAILED_KIND_FRAME_RENDER_PROCESS_EXITED => ("frame-render-process-exited", false, false),
                 COREWEBVIEW2_PROCESS_FAILED_KIND_GPU_PROCESS_EXITED => ("gpu-process-exited", false, false),
                 other => {
-                    eprintln!("WebView '{label}' reported process failure kind {}.", other.0);
+                    eprintln!("WebView '{handler_label}' reported process failure kind {}.", other.0);
                     return Ok(());
                 }
             };
             if !should_recover {
-                eprintln!("WebView '{label}' reported non-fatal process failure ({reason}).");
+                eprintln!("WebView '{handler_label}' reported non-fatal process failure ({reason}).");
                 return Ok(());
             }
-            schedule_webview_recovery(app.clone(), label.clone(), reason, browser_exited);
+            schedule_webview_recovery(app.clone(), handler_label.clone(), reason, browser_exited);
             Ok(())
         }));
         let mut token = 0;
         if let Err(error) = core.add_ProcessFailed(&handler, &mut token) {
-            eprintln!("Could not register WebView2 ProcessFailed handler for '{label}': {error}");
+            eprintln!("Could not register WebView2 ProcessFailed handler for '{view_label}': {error}");
         }
     });
     if let Err(error) = result {

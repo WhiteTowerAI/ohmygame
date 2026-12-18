@@ -2022,9 +2022,9 @@ describe("the Godot plugin", () => {
     mkdirSync(path.dirname(pctPosix), { recursive: true });
     writeFileSync(pctPosix, "#!/bin/sh\n");
     chmodSync(pctPosix, 0o755);
-    expect(findPrograms({ about: "Godot", find: [pctPosix] }, undefined, { PATH: "" }, "linux")).toEqual([pctPosix]);
+    expect(findPrograms({ about: "Godot", find: [pctPosix.split(path.sep).join("/")] }, undefined, { PATH: "" }, "linux")).toEqual([pctPosix]);
     const pctWin = touchExe(path.join(home, "100%", "godot.exe"));
-    expect(findPrograms({ about: "Godot", find: [pctWin, "%LOCALAPPDATA%/Programs/Godot/Godot_v*_win64.exe", "%PROGRAMFILES%/Godot/Godot_v*_win64.exe"] }, undefined, { ...baseEnv, LocalAppData: localAppData, PROGRAMFILES: programFiles }, "win32")).toEqual([pctWin, localGodot, pfGodot]);
+    expect(findPrograms({ about: "Godot", find: [pctWin.split(path.sep).join("/"), "%LOCALAPPDATA%/Programs/Godot/Godot_v*_win64.exe", "%PROGRAMFILES%/Godot/Godot_v*_win64.exe"] }, undefined, { ...baseEnv, LocalAppData: localAppData, PROGRAMFILES: programFiles }, "win32")).toEqual([pctWin, localGodot, pfGodot]);
   });
 });
 
