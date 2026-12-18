@@ -2279,7 +2279,7 @@ const shortened = (text: string) => (text.length > DETAIL_LENGTH ? `${text.slice
 type ToolChatItem = ChatItem & { kind: "tool" };
 
 /** Pictures, models, sounds and videos a page can show. */
-const MEDIA = /\.(?:png|jpe?g|webp|gif|glb|gltf|mp3|wav|ogg|m4a|mp4|webm)$/i;
+const MEDIA = /\.(?:png|jpe?g|webp|gif|glb|gltf|mp3|wav|ogg|m4a|mp4|webm|mov)$/i;
 /** Project images surfaced when an agent explicitly reads them via a `Read` tool call. */
 const READ_IMAGE = /\.(?:png|jpe?g|webp|gif|svg)$/i;
 /** Read-only step actions never produce new media artifacts. */

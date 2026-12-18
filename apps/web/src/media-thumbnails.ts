@@ -7,13 +7,19 @@ const THUMB_MAX = 320;
 const SMALL_IMAGE_BYTES = 32 * 1024;
 const IMAGE_CONCURRENCY = 4;
 const VIDEO_CONCURRENCY = 2;
-const VIDEO_TIMEOUT_MS = 4_000;
-const THUMB_CACHE = "omg-thumbnails-v1";
+const VIDEO_TIMEOUT_MS = 6_000;
+const VIDEO_SEEK_TIMEOUT_MS = 1_200;
+const VIDEO_NUDGE_TIMEOUT_MS = 800;
+const THUMB_CACHE = "omg-thumbnails-v2";
+const LEGACY_THUMB_CACHE = "omg-thumbnails-v1";
+const DURATION_HEADER = "x-omg-duration";
 const MAX_CACHE_ENTRIES = 300;
 const PRUNE_EVERY = 25;
 const MAX_MEM_ENTRIES = 96;
 const MAX_MEM_BYTES = 4 * 1024 * 1024;
 const MAX_BYPASS_ENTRIES = 512;
+const FRAME_GRID = 16;
+const UNIFORM_SPREAD = 12;
 
 export interface Semaphore {
   run<T>(task: () => Promise<T>, signal?: AbortSignal): Promise<T>;
@@ -188,21 +194,46 @@ export function useNearViewport(
 // --- Persistent CacheStorage helpers (shared with 3D stills) ---
 
 const cacheWrites = new Map<string, number>();
+let legacyCachePruned = false;
 
-/** Reads a cached Blob by request key from `CacheStorage`, returning undefined when unavailable or absent. */
-export async function readCachedBlob(cacheName: string, key: string): Promise<Blob | undefined> {
+function pruneLegacyThumbCache(): void {
+  if (legacyCachePruned || typeof caches === "undefined") return;
+  legacyCachePruned = true;
+  void caches.delete(LEGACY_THUMB_CACHE).catch(() => {});
+}
+
+function parseDurationHeader(value: string | null): number | undefined {
+  if (!value) return undefined;
+  const parsed = Number(value);
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : undefined;
+}
+
+async function matchCachedResponse(cacheName: string, key: string): Promise<Response | undefined> {
   if (typeof caches === "undefined") return undefined;
   try {
     const cache = await caches.open(cacheName);
-    const match = await cache.match(key);
-    return match ? await match.blob() : undefined;
+    return (await cache.match(key)) ?? undefined;
   } catch {
     return undefined;
   }
 }
 
+/** Reads a cached Blob by request key from `CacheStorage`, returning undefined when unavailable or absent. */
+export async function readCachedBlob(cacheName: string, key: string): Promise<Blob | undefined> {
+  const match = await matchCachedResponse(cacheName, key);
+  return match ? match.blob().catch(() => undefined) : undefined;
+}
+
+async function readCachedThumb(key: string): Promise<{ blob: Blob; duration?: number } | undefined> {
+  pruneLegacyThumbCache();
+  const match = await matchCachedResponse(THUMB_CACHE, key);
+  if (!match) return undefined;
+  const blob = await match.blob().catch(() => undefined);
+  return blob ? { blob, duration: parseDurationHeader(match.headers.get(DURATION_HEADER)) } : undefined;
+}
+
 /** Writes `blob` to `CacheStorage` under `key` and periodically prunes oldest entries past `maxEntries`. */
-export async function writeCachedBlob(cacheName: string, key: string, blob: Blob, maxEntries: number): Promise<void> {
+export async function writeCachedBlob(cacheName: string, key: string, blob: Blob, maxEntries: number, extraHeaders?: Record<string, string>): Promise<void> {
   if (typeof caches === "undefined") return;
   try {
     const cache = await caches.open(cacheName);
@@ -212,6 +243,7 @@ export async function writeCachedBlob(cacheName: string, key: string, blob: Blob
         headers: {
           "content-type": blob.type || "image/webp",
           "cache-control": "private, max-age=31536000, immutable",
+          ...extraHeaders,
         },
       }),
     );
@@ -229,12 +261,19 @@ export async function writeCachedBlob(cacheName: string, key: string, blob: Blob
   }
 }
 
+async function writeCachedThumb(key: string, blob: Blob, duration?: number): Promise<void> {
+  pruneLegacyThumbCache();
+  const extra = duration !== undefined && Number.isFinite(duration) && duration > 0 ? { [DURATION_HEADER]: String(Math.round(duration * 100) / 100) } : undefined;
+  await writeCachedBlob(THUMB_CACHE, key, blob, MAX_CACHE_ENTRIES, extra);
+}
+
 // --- Bounded ref-counted in-memory Object URL LRU ---
 
 interface MemEntry {
   objectUrl: string;
   bytes: number;
   refs: number;
+  duration?: number;
 }
 
 const memCache = new Map<string, MemEntry>();
@@ -251,25 +290,25 @@ function evictMem(): void {
   }
 }
 
-function acquireExistingMem(key: string): string | undefined {
+function acquireExistingMem(key: string): { objectUrl: string; duration?: number } | undefined {
   const entry = memCache.get(key);
   if (!entry) return undefined;
   // Touch to MRU position.
   memCache.delete(key);
   memCache.set(key, entry);
   entry.refs += 1;
-  return entry.objectUrl;
+  return { objectUrl: entry.objectUrl, duration: entry.duration };
 }
 
-function acquireMem(key: string, blob: Blob): string {
+function acquireMem(key: string, blob: Blob, duration?: number): { objectUrl: string; duration?: number } {
   const existing = acquireExistingMem(key);
   if (existing) return existing;
   const objectUrl = URL.createObjectURL(blob);
   const bytes = blob.size;
-  memCache.set(key, { objectUrl, bytes, refs: 1 });
+  memCache.set(key, { objectUrl, bytes, refs: 1, duration });
   memBytes += bytes;
   evictMem();
-  return objectUrl;
+  return { objectUrl, duration };
 }
 
 function releaseMem(key: string): void {
@@ -378,6 +417,10 @@ async function inspectImageHeader(blob: Blob): Promise<ImageHeader> {
   return {};
 }
 
+function canvasToBlob(canvas: HTMLCanvasElement, type: string, quality?: number): Promise<Blob | null> {
+  return new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, type, quality));
+}
+
 async function encodeDrawable(source: CanvasImageSource, width: number, height: number): Promise<Blob> {
   if (typeof OffscreenCanvas !== "undefined" && typeof OffscreenCanvas.prototype.convertToBlob === "function") {
     const canvas = new OffscreenCanvas(width, height);
@@ -398,15 +441,137 @@ async function encodeDrawable(source: CanvasImageSource, width: number, height: 
     const context = canvas.getContext("2d");
     if (!context) throw new Error("2D canvas unavailable");
     context.drawImage(source, 0, 0, width, height);
-    const webp = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, "image/webp", 0.8));
+    const webp = await canvasToBlob(canvas, "image/webp", 0.8);
     if (webp) return webp;
-    const png = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, "image/png"));
+    const png = await canvasToBlob(canvas, "image/png");
     if (png) return png;
     throw new Error("Thumbnail encoding failed");
   } finally {
     canvas.width = 0;
     canvas.height = 0;
   }
+}
+
+class MissingMediaError extends Error {
+  constructor() {
+    super("Media file not found");
+    this.name = "MissingMediaError";
+  }
+}
+
+export type FrameQuality = "transparent" | "uniform" | "content";
+
+/**
+ * Classifies RGBA pixels captured from a video frame so uncomposited transparent frames are never
+ * cached as blank thumbnails, and flat fade-in/loading frames can trigger a later timestamp sample.
+ */
+export function classifyFramePixels(
+  data: Uint8ClampedArray,
+  width: number,
+  height: number,
+): { kind: FrameQuality; hasAlpha: boolean } {
+  if (width <= 0 || height <= 0 || data.length < width * height * 4) {
+    return { kind: "transparent", hasAlpha: false };
+  }
+  const cols = Math.min(FRAME_GRID, width);
+  const rows = Math.min(FRAME_GRID, height);
+  let maxAlpha = 0;
+  let minAlpha = 255;
+  let minR = 255;
+  let maxR = 0;
+  let minG = 255;
+  let maxG = 0;
+  let minB = 255;
+  let maxB = 0;
+
+  for (let row = 0; row < rows; row++) {
+    const y = rows === 1 ? Math.floor(height / 2) : Math.min(height - 1, Math.floor(((row + 0.5) / rows) * height * 0.9 + height * 0.05));
+    for (let col = 0; col < cols; col++) {
+      const x = cols === 1 ? Math.floor(width / 2) : Math.min(width - 1, Math.floor(((col + 0.5) / cols) * width * 0.9 + width * 0.05));
+      const offset = (y * width + x) * 4;
+      const a = data[offset + 3]!;
+      if (a > maxAlpha) maxAlpha = a;
+      if (a < minAlpha) minAlpha = a;
+      if (a > 0) {
+        const r = data[offset]!;
+        const g = data[offset + 1]!;
+        const b = data[offset + 2]!;
+        if (r < minR) minR = r;
+        if (r > maxR) maxR = r;
+        if (g < minG) minG = g;
+        if (g > maxG) maxG = g;
+        if (b < minB) minB = b;
+        if (b > maxB) maxB = b;
+      }
+    }
+  }
+
+  if (maxAlpha === 0) {
+    // Full-alpha fallback ensures a small centered sprite on a transparent video isn't dismissed.
+    for (let i = 3; i < data.length; i += 4) {
+      if (data[i]! > 0) return { kind: "content", hasAlpha: true };
+    }
+    return { kind: "transparent", hasAlpha: false };
+  }
+
+  const hasAlpha = minAlpha < 250;
+  if (hasAlpha && maxAlpha > 20) return { kind: "content", hasAlpha: true };
+  const uniform = maxR - minR <= UNIFORM_SPREAD && maxG - minG <= UNIFORM_SPREAD && maxB - minB <= UNIFORM_SPREAD;
+  return { kind: uniform ? "uniform" : "content", hasAlpha };
+}
+
+/** Candidate seek timestamps (in seconds) for capturing a representative non-blank video poster frame. */
+export function videoPosterTimestamps(duration: number): number[] {
+  if (!Number.isFinite(duration) || duration <= 0) return [0];
+  if (duration <= 0.4) return [Math.min(0.1, duration / 4)];
+  const first = Math.min(0.5, duration * 0.15);
+  const second = Math.min(1.5, duration * 0.35);
+  return second - first >= 0.15 ? [first, second] : [first];
+}
+
+let supportsWebpEncode: boolean | undefined;
+
+/** Encodes a video frame canvas as WebP where supported, falling back to JPEG (opaque) or PNG (alpha) on WebKit. */
+async function encodeVideoCanvas(canvas: HTMLCanvasElement, hasAlpha: boolean): Promise<Blob> {
+  if (supportsWebpEncode !== false) {
+    const webp = await canvasToBlob(canvas, "image/webp", 0.8);
+    if (webp && webp.type === "image/webp") {
+      supportsWebpEncode = true;
+      return webp;
+    }
+    supportsWebpEncode = false;
+  }
+  if (!hasAlpha) {
+    const jpeg = await canvasToBlob(canvas, "image/jpeg", 0.82);
+    if (jpeg) return jpeg;
+  }
+  const png = await canvasToBlob(canvas, "image/png");
+  if (png) return png;
+  throw new Error("Video thumbnail encoding failed");
+}
+
+function createFrameSampler(width: number, height: number) {
+  const canvas = document.createElement("canvas");
+  canvas.width = width;
+  canvas.height = height;
+  const context = canvas.getContext("2d", { willReadFrequently: true });
+  if (!context) {
+    canvas.width = 0;
+    canvas.height = 0;
+    throw new Error("2D canvas unavailable");
+  }
+  return {
+    sample(source: CanvasImageSource) {
+      context.clearRect(0, 0, width, height);
+      context.drawImage(source, 0, 0, width, height);
+      return classifyFramePixels(context.getImageData(0, 0, width, height).data, width, height);
+    },
+    encode: (hasAlpha: boolean) => encodeVideoCanvas(canvas, hasAlpha),
+    dispose() {
+      canvas.width = 0;
+      canvas.height = 0;
+    },
+  };
 }
 
 function fitBounds(width: number, height: number, max: number): { width: number; height: number } {
@@ -416,15 +581,16 @@ function fitBounds(width: number, height: number, max: number): { width: number;
   return { width: Math.max(1, Math.round(width * scale)), height: Math.max(1, Math.round(height * scale)) };
 }
 
-type ThumbResult = { kind: "blob"; blob: Blob } | { kind: "passthrough" };
+type ThumbResult = { kind: "blob"; blob: Blob; duration?: number } | { kind: "passthrough" };
 
 async function generateImageThumb(url: string, cacheKey: string, versioned: boolean, signal: AbortSignal): Promise<ThumbResult> {
   if (versioned) {
-    const cached = await readCachedBlob(THUMB_CACHE, cacheKey);
-    if (cached) return { kind: "blob", blob: cached };
+    const cached = await readCachedThumb(cacheKey);
+    if (cached) return { kind: "blob", blob: cached.blob };
   }
   return imageSemaphore.run(async () => {
     const response = await fetch(url, { signal });
+    if (response.status === 404 || response.status === 410) throw new MissingMediaError();
     if (!response.ok) throw new Error(`HTTP ${response.status}`);
     const blob = await response.blob();
     if (blob.size <= SMALL_IMAGE_BYTES || blob.type === "image/gif" || blob.type === "image/svg+xml") {
@@ -455,7 +621,7 @@ async function generateImageThumb(url: string, cacheKey: string, versioned: bool
       const target = fitBounds(bitmap.width, bitmap.height, THUMB_MAX);
       const encoded = await encodeDrawable(bitmap, target.width, target.height);
       const result = encoded.size < blob.size ? encoded : blob;
-      if (versioned) void writeCachedBlob(THUMB_CACHE, cacheKey, result, MAX_CACHE_ENTRIES);
+      if (versioned) void writeCachedThumb(cacheKey, result);
       return { kind: "blob", blob: result };
     } finally {
       bitmap.close();
@@ -463,82 +629,266 @@ async function generateImageThumb(url: string, cacheKey: string, versioned: bool
   }, signal);
 }
 
-/** Captures a single 320px WebP poster frame and immediately tears down the `<video>` hardware decoder. */
+async function isMissingUrl(url: string, signal: AbortSignal): Promise<boolean> {
+  try {
+    const response = await fetch(url, { method: "HEAD", signal });
+    return response.status === 404 || response.status === 410;
+  } catch (cause) {
+    if (cause instanceof DOMException && cause.name === "AbortError") throw cause;
+    return false;
+  }
+}
+
+function waitVideoEvent(
+  video: HTMLVideoElement,
+  readyCheck: (event?: Event) => boolean,
+  events: readonly string[],
+  timeoutMs: number,
+  signal: AbortSignal,
+  onStart?: () => void,
+): Promise<boolean> {
+  if (signal.aborted) return Promise.reject(new DOMException("Aborted", "AbortError"));
+  if (!onStart && readyCheck()) return Promise.resolve(true);
+  return new Promise<boolean>((resolve, reject) => {
+    let settled = false;
+    const cleanup = () => {
+      clearTimeout(timer);
+      signal.removeEventListener("abort", onAbort);
+      video.removeEventListener("error", onError);
+      for (const name of events) video.removeEventListener(name, onReady);
+    };
+    const finish = (ok: boolean, error?: unknown) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      if (error) reject(error);
+      else resolve(ok);
+    };
+    const onAbort = () => finish(false, new DOMException("Aborted", "AbortError"));
+    const onError = () => finish(false, new Error("Video failed to decode"));
+    const onReady = (event: Event) => {
+      if (readyCheck(event)) finish(true);
+    };
+    signal.addEventListener("abort", onAbort, { once: true });
+    video.addEventListener("error", onError, { once: true });
+    for (const name of events) video.addEventListener(name, onReady);
+    const timer = setTimeout(() => finish(readyCheck()), timeoutMs);
+    if (onStart) {
+      try {
+        onStart();
+      } catch {
+        finish(false);
+      }
+    }
+  });
+}
+
+function seekVideoTo(video: HTMLVideoElement, target: number, signal: AbortSignal): Promise<boolean> {
+  if (target <= 0 || Math.abs(video.currentTime - target) < 0.01) {
+    return waitVideoEvent(video, () => video.readyState >= 2, ["loadeddata", "canplay"], VIDEO_SEEK_TIMEOUT_MS, signal);
+  }
+  let seeked = false;
+  return waitVideoEvent(
+    video,
+    (event) => {
+      if (event?.type === "seeked") seeked = true;
+      return seeked && video.readyState >= 2;
+    },
+    ["seeked", "loadeddata", "canplay"],
+    VIDEO_SEEK_TIMEOUT_MS,
+    signal,
+    () => {
+      video.currentTime = target;
+    },
+  );
+}
+
+/**
+ * Forces WebKit to upload a video frame into the 2D canvas compositor when a detached paused
+ * `<video>` renders an all-transparent bitmap on `drawImage`.
+ */
+async function nudgeVideoFrame(video: HTMLVideoElement, signal: AbortSignal): Promise<void> {
+  if (signal.aborted) throw new DOMException("Aborted", "AbortError");
+  if (!video.isConnected && typeof document !== "undefined" && document.body) {
+    video.setAttribute("aria-hidden", "true");
+    video.style.cssText = "position:fixed;left:-9999px;top:-9999px;width:2px;height:2px;opacity:0.001;pointer-events:none;";
+    document.body.appendChild(video);
+  }
+  await new Promise<void>((resolve, reject) => {
+    let settled = false;
+    let rvfcId: number | undefined;
+    let rafId: number | undefined;
+    const withRvfc = video as HTMLVideoElement & {
+      requestVideoFrameCallback?: (cb: () => void) => number;
+      cancelVideoFrameCallback?: (id: number) => void;
+    };
+    const cleanup = () => {
+      clearTimeout(timer);
+      if (rafId !== undefined) cancelAnimationFrame(rafId);
+      signal.removeEventListener("abort", onAbort);
+      video.removeEventListener("timeupdate", onDone);
+      if (rvfcId !== undefined && typeof withRvfc.cancelVideoFrameCallback === "function") {
+        try {
+          withRvfc.cancelVideoFrameCallback(rvfcId);
+        } catch {
+          // Ignore teardown errors on cancelled callback handles.
+        }
+      }
+      video.pause();
+    };
+    const finish = (error?: unknown) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      if (error) reject(error);
+      else resolve();
+    };
+    const onAbort = () => finish(new DOMException("Aborted", "AbortError"));
+    const onDone = () => finish();
+    signal.addEventListener("abort", onAbort, { once: true });
+    video.addEventListener("timeupdate", onDone, { once: true });
+    if (typeof withRvfc.requestVideoFrameCallback === "function") {
+      rvfcId = withRvfc.requestVideoFrameCallback(onDone);
+    }
+    const timer = setTimeout(onDone, VIDEO_NUDGE_TIMEOUT_MS);
+    void video.play().catch(() => {
+      // Autoplay denied: still give the attached element two paint ticks to commit the seeked frame.
+      rafId = requestAnimationFrame(() => {
+        rafId = requestAnimationFrame(onDone);
+      });
+    });
+  });
+}
+
+async function captureViaVideoElement(url: string, signal: AbortSignal): Promise<{ blob: Blob; duration?: number }> {
+  const video = document.createElement("video");
+  video.muted = true;
+  video.defaultMuted = true;
+  video.volume = 0;
+  video.playsInline = true;
+  video.preload = "auto";
+  let sampler: ReturnType<typeof createFrameSampler> | undefined;
+  let nudged = false;
+  try {
+    video.src = url;
+    video.load();
+    const hasMeta = await waitVideoEvent(
+      video,
+      () => video.readyState >= 1 && video.videoWidth > 0 && video.videoHeight > 0,
+      ["loadedmetadata", "loadeddata", "canplay"],
+      VIDEO_TIMEOUT_MS,
+      signal,
+    );
+    if (!hasMeta || video.videoWidth <= 0 || video.videoHeight <= 0) {
+      throw new Error("Video thumbnail timed out");
+    }
+
+    const duration = Number.isFinite(video.duration) && video.duration > 0 ? video.duration : undefined;
+    const target = fitBounds(video.videoWidth, video.videoHeight, THUMB_MAX);
+    sampler = createFrameSampler(target.width, target.height);
+
+    let uniformFallback: Blob | undefined;
+    for (const timestamp of videoPosterTimestamps(duration ?? 0)) {
+      if (signal.aborted) throw new DOMException("Aborted", "AbortError");
+      const soughtOk = await seekVideoTo(video, timestamp, signal);
+      if (video.readyState < 2 && !nudged) {
+        nudged = true;
+        await nudgeVideoFrame(video, signal);
+      }
+      if (video.readyState < 2) continue;
+
+      let inspection = sampler.sample(video);
+      if (inspection.kind === "transparent" && !nudged) {
+        nudged = true;
+        await nudgeVideoFrame(video, signal);
+        if (video.readyState >= 2) inspection = sampler.sample(video);
+      }
+
+      if (inspection.kind === "content") {
+        return { blob: await sampler.encode(inspection.hasAlpha), duration };
+      }
+      if (inspection.kind === "uniform" && !uniformFallback) {
+        uniformFallback = await sampler.encode(inspection.hasAlpha);
+      }
+      // Unseekable streams (e.g. MediaRecorder WebM without Cues) won't benefit from additional seeks.
+      if (!soughtOk && timestamp > 0) break;
+    }
+
+    if (uniformFallback) return { blob: uniformFallback, duration };
+    throw new Error("Video rendered a blank frame");
+  } finally {
+    video.pause();
+    video.removeAttribute("src");
+    video.src = "";
+    video.load();
+    if (video.parentNode) video.parentNode.removeChild(video);
+    sampler?.dispose();
+  }
+}
+
+/** Secondary WebCodecs poster extractor via lazy-loaded `mediabunny` when `<video>` cannot decode or composite a frame. */
+async function captureViaMediabunny(url: string, signal: AbortSignal): Promise<{ blob: Blob; duration?: number }> {
+  if (typeof VideoDecoder === "undefined") throw new Error("WebCodecs unavailable");
+  if (signal.aborted) throw new DOMException("Aborted", "AbortError");
+  const { ALL_FORMATS, CanvasSink, Input, UrlSource } = await import("mediabunny");
+  if (signal.aborted) throw new DOMException("Aborted", "AbortError");
+  const input = new Input({
+    formats: ALL_FORMATS,
+    source: new UrlSource(url, { getRetryDelay: () => null, parallelism: 1, maxCacheSize: 4 * 1024 * 1024 }),
+  });
+  const onAbort = () => input.dispose();
+  signal.addEventListener("abort", onAbort, { once: true });
+  const timeout = setTimeout(() => input.dispose(), VIDEO_TIMEOUT_MS);
+  let sampler: ReturnType<typeof createFrameSampler> | undefined;
+  try {
+    const track = await input.getPrimaryVideoTrack();
+    if (!track || !(await track.canDecode())) throw new Error("Video track not decodable");
+    const start = await track.getFirstTimestamp();
+    const rawDuration = (await track.computeDuration()) - start;
+    const duration = Number.isFinite(rawDuration) && rawDuration > 0 ? rawDuration : undefined;
+    const target = fitBounds(track.displayWidth || THUMB_MAX, track.displayHeight || THUMB_MAX, THUMB_MAX);
+    sampler = createFrameSampler(target.width, target.height);
+    const sink = new CanvasSink(track, { width: target.width, height: target.height, fit: "fill", poolSize: 1 });
+    let uniformFallback: Blob | undefined;
+    for (const ts of videoPosterTimestamps(duration ?? 0)) {
+      if (signal.aborted) throw new DOMException("Aborted", "AbortError");
+      const wrapped = await sink.getCanvas(start + ts);
+      if (!wrapped) continue;
+      const inspection = sampler.sample(wrapped.canvas);
+      if (inspection.kind === "content") {
+        return { blob: await sampler.encode(inspection.hasAlpha), duration };
+      }
+      if (inspection.kind === "uniform" && !uniformFallback) {
+        uniformFallback = await sampler.encode(inspection.hasAlpha);
+      }
+    }
+    if (uniformFallback) return { blob: uniformFallback, duration };
+    throw new Error("Video rendered a blank frame");
+  } finally {
+    clearTimeout(timeout);
+    signal.removeEventListener("abort", onAbort);
+    input.dispose();
+    sampler?.dispose();
+  }
+}
+
+/** Captures a single bounded poster frame (plus duration) and immediately tears down the `<video>` hardware decoder. */
 async function generateVideoThumb(url: string, cacheKey: string, versioned: boolean, signal: AbortSignal): Promise<ThumbResult> {
   if (versioned) {
-    const cached = await readCachedBlob(THUMB_CACHE, cacheKey);
-    if (cached) return { kind: "blob", blob: cached };
+    const cached = await readCachedThumb(cacheKey);
+    if (cached) return { kind: "blob", blob: cached.blob, duration: cached.duration };
   }
   return videoSemaphore.run(async () => {
-    const video = document.createElement("video");
-    video.muted = true;
-    video.playsInline = true;
-    video.preload = "auto";
-    let timer: ReturnType<typeof setTimeout> | undefined;
+    let captured: { blob: Blob; duration?: number };
     try {
-      const ready = await new Promise<void>((resolve, reject) => {
-        let settled = false;
-        const finish = (error?: unknown) => {
-          if (settled) return;
-          settled = true;
-          signal.removeEventListener("abort", onAbort);
-          if (error) reject(error);
-          else resolve();
-        };
-        const onAbort = () => finish(new DOMException("Aborted", "AbortError"));
-        signal.addEventListener("abort", onAbort, { once: true });
-        timer = setTimeout(() => finish(new Error("Video thumbnail timed out")), VIDEO_TIMEOUT_MS);
-
-        let sought = false;
-        let seekDone = false;
-        const captureWhenReady = () => {
-          if (video.readyState >= 2 && video.videoWidth > 0 && video.videoHeight > 0) finish();
-        };
-        video.onloadedmetadata = () => {
-          const target = Number.isFinite(video.duration) && video.duration > 0 ? Math.min(0.1, video.duration / 4) : 0;
-          if (target > 0) {
-            sought = true;
-            try {
-              video.currentTime = target;
-            } catch {
-              sought = false;
-              captureWhenReady();
-            }
-          } else {
-            captureWhenReady();
-          }
-        };
-        video.onseeked = () => {
-          seekDone = true;
-          captureWhenReady();
-        };
-        video.onloadeddata = () => {
-          if (!sought || seekDone) captureWhenReady();
-        };
-        video.oncanplay = () => {
-          if (!sought || seekDone) captureWhenReady();
-        };
-        video.onerror = () => finish(new Error("Video failed to decode"));
-        video.src = url;
-        video.load();
-      });
-      void ready;
-      const target = fitBounds(video.videoWidth, video.videoHeight, THUMB_MAX);
-      const blob = await encodeDrawable(video, target.width, target.height);
-      if (versioned) void writeCachedBlob(THUMB_CACHE, cacheKey, blob, MAX_CACHE_ENTRIES);
-      return { kind: "blob", blob };
-    } finally {
-      if (timer !== undefined) clearTimeout(timer);
-      video.onloadedmetadata = null;
-      video.onloadeddata = null;
-      video.oncanplay = null;
-      video.onseeked = null;
-      video.onerror = null;
-      video.pause();
-      video.removeAttribute("src");
-      video.src = "";
-      video.load();
+      captured = await captureViaVideoElement(url, signal);
+    } catch (cause) {
+      if (signal.aborted || (cause instanceof DOMException && cause.name === "AbortError")) throw cause;
+      if (await isMissingUrl(url, signal)) throw new MissingMediaError();
+      captured = await captureViaMediabunny(url, signal);
     }
+    if (versioned) void writeCachedThumb(cacheKey, captured.blob, captured.duration);
+    return { kind: "blob", blob: captured.blob, duration: captured.duration };
   }, signal);
 }
 
@@ -589,8 +939,15 @@ function requestThumb(
   };
 }
 
+export interface MediaThumbnailState {
+  src: string | undefined;
+  failed: boolean;
+  missing: boolean;
+  duration?: number;
+}
+
 /**
- * Loads a bounded WebP thumbnail for `url` while `ref` is near the viewport, releasing its Object URL
+ * Loads a bounded WebP/JPEG thumbnail for `url` while `ref` is near the viewport, releasing its Object URL
  * reference when scrolled away. Small/pixel-art/GIF/APNG/SVG images pass through untouched.
  */
 export function useMediaThumbnail(
@@ -598,14 +955,14 @@ export function useMediaThumbnail(
   url: string | undefined,
   kind: "image" | "video",
   options?: { bytes?: number; rootMargin?: string; trackExit?: boolean; active?: boolean },
-): { src: string | undefined; failed: boolean } {
+): MediaThumbnailState {
   const active = options?.active ?? true;
   const near = useNearViewport(ref, {
     rootMargin: options?.rootMargin ?? "160px",
     trackExit: options?.trackExit ?? true,
     enabled: Boolean(url) && active,
   });
-  const [state, setState] = useState<{ url: string; src?: string; failed: boolean }>();
+  const [state, setState] = useState<{ url: string; src?: string; duration?: number; failed: boolean; missing: boolean }>();
 
   useEffect(() => {
     if (!url || !active || !near) {
@@ -614,14 +971,14 @@ export function useMediaThumbnail(
     }
     const info = urlInfo(url);
     if (kind === "image" && (isBypassExtension(info.path) || (options?.bytes !== undefined && options.bytes <= SMALL_IMAGE_BYTES) || bypassedUrls.has(url))) {
-      setState({ url, src: url, failed: false });
+      setState({ url, src: url, failed: false, missing: false });
       return;
     }
 
     const memKey = `${kind}:${info.absolute}`;
     const existing = acquireExistingMem(memKey);
     if (existing) {
-      setState({ url, src: existing, failed: false });
+      setState({ url, src: existing.objectUrl, duration: existing.duration, failed: false, missing: false });
       return () => releaseMem(memKey);
     }
 
@@ -634,16 +991,16 @@ export function useMediaThumbnail(
       (result) => {
         if (cancelled) return;
         if (result.kind === "passthrough") {
-          setState({ url, src: url, failed: false });
+          setState({ url, src: url, failed: false, missing: false });
           return;
         }
         heldKey = memKey;
-        const objectUrl = acquireMem(memKey, result.blob);
-        setState({ url, src: objectUrl, failed: false });
+        const acquired = acquireMem(memKey, result.blob, result.duration);
+        setState({ url, src: acquired.objectUrl, duration: acquired.duration, failed: false, missing: false });
       },
       (cause: unknown) => {
         if (cancelled || (cause instanceof DOMException && cause.name === "AbortError")) return;
-        setState({ url, src: undefined, failed: true });
+        setState({ url, src: undefined, failed: true, missing: cause instanceof MissingMediaError });
       },
     );
 
@@ -654,7 +1011,7 @@ export function useMediaThumbnail(
     };
   }, [url, kind, active, near, options?.bytes]);
 
-  if (!url || !active || !near) return { src: undefined, failed: false };
-  if (state?.url !== url) return { src: undefined, failed: false };
-  return { src: state.src, failed: state.failed };
+  if (!url || !active || !near) return { src: undefined, failed: false, missing: false };
+  if (state?.url !== url) return { src: undefined, failed: false, missing: false };
+  return { src: state.src, failed: state.failed, missing: state.missing, duration: state.duration };
 }

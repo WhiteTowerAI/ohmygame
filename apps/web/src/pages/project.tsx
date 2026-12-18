@@ -9,6 +9,7 @@ import { BrandLogo } from "../brand/brand-logo.tsx";
 import { GameRecordStatus, useGameRecording } from "../game-recording.tsx";
 import { gameLink, useGameWindow } from "../native-game.tsx";
 import { engine, fileUrl, fileVersion, isGameProject, isHistoricalEvent, isLocal, onEvents, onNewEvents, onResync, pageSettled, pluginTitle, type Project as ProjectInfo, projectClient, projectDisplayName, projectKind, useGenerating } from "../engine.ts";
+import { formatDuration } from "../format.ts";
 import { previewErrorFile } from "../paths.ts";
 import { t, wordsIn } from "../i18n.ts";
 import {
@@ -94,6 +95,8 @@ export interface Playtest {
   incomplete?: boolean;
   /** The playtest as a WebM, when it was recorded. */
   video?: string;
+  /** Audio capture summary when recorded with audio enabled. */
+  audio?: { captured: boolean; activeMs: number; peakDb?: number; sources: { webAudio: number; htmlMedia: number } };
 }
 
 export interface Asset {
@@ -1444,15 +1447,6 @@ function ModelWithToolsDialog({ version, ...props }: { root: string; path: strin
   return <ModelDialog {...props} url={fileUrl(props.root, props.path, version)} tools={tools.filter((tool) => tool.media.includes("3d"))} />;
 }
 
-/** Formats seconds as `m:ss` (or `h:mm:ss`) for audio viewer metadata. */
-function formatAudioDuration(seconds: number): string {
-  const total = Math.max(0, Math.round(seconds));
-  const hours = Math.floor(total / 3600);
-  const minutes = Math.floor((total % 3600) / 60);
-  const rest = total % 60;
-  return hours > 0 ? `${hours}:${String(minutes).padStart(2, "0")}:${String(rest).padStart(2, "0")}` : `${minutes}:${String(rest).padStart(2, "0")}`;
-}
-
 /** A project sound in the same lg viewer frame as pictures, videos and models: centered stage + footer with duration and download. */
 function AudioDialog({ root, path, version, details, nav, onClose }: { root: string; path: string; version?: string; details?: ReactNode; nav?: DialogNav; onClose: () => void }) {
   const url = fileUrl(root, path, version);
@@ -1460,7 +1454,7 @@ function AudioDialog({ root, path, version, details, nav, onClose }: { root: str
   const ext = extensionOf(path).toUpperCase();
   const [loaded, setLoaded] = useState<{ url: string; seconds: number }>();
   const duration = loaded?.url === url ? loaded.seconds : undefined;
-  const meta = [ext, duration !== undefined && Number.isFinite(duration) ? formatAudioDuration(duration) : undefined].filter(Boolean).join(" · ");
+  const meta = [ext, duration !== undefined && Number.isFinite(duration) ? formatDuration(duration) : undefined].filter(Boolean).join(" · ");
   return (
     <Dialog open size="lg" title={name} nav={nav} onClose={onClose} className="image-viewer-dialog audio-viewer-dialog" backdropClassName="ui-backdrop-viewer">
       <div className="image-viewer">
