@@ -14,7 +14,7 @@ import os from "node:os";
 import path from "node:path";
 import { PROJECT_SKILLS, stageSkills } from "../skills/library.ts";
 import { DEFAULT_CHAT_PERMISSION, type ChatCommand, type ChatErrorDiagnostics, type ChatModel, type ChatModelSpeed, type ChatPermissionMode, type ChatStep, type ChatUsage } from "@omg/protocol";
-import { type AgentDriver, type AgentLimit, AgentProcess, agentQuestions, mcpStep, shellStep, type DriverSink, findProgram, homeDir, type StartOptions, type UserMessage, attachedNote, effortsOf, type AgentInstall, couldNotRun, isFound, programOutput, programVersion, runOnce, todoList, withInstructions } from "./driver.ts";
+import { type AgentDriver, type AgentLimit, AgentProcess, agentQuestions, chatApprovalInstructions, mcpStep, shellStep, type DriverSink, findProgram, homeDir, type StartOptions, type UserMessage, attachedNote, effortsOf, type AgentInstall, couldNotRun, isFound, programOutput, programVersion, runOnce, todoList, withInstructions } from "./driver.ts";
 import { commandPermissionKey, pathPermissionKey } from "./permissions.ts";
 import { relativePath } from "../core/relative.ts";
 import { readCodexPicture, saveCodexPicture } from "../generate/codex-image.ts";
@@ -35,8 +35,7 @@ function codexPermission(mode: ChatPermissionMode): { approvalPolicy: "untrusted
 }
 
 /** Told to Codex on top of its own instructions. Agents read English. */
-const INSTRUCTIONS =
-  "You are in a chat inside OhMyGame, working on the game in the current folder. The person reads your replies in a chat panel, maybe on a phone: keep them short. Use the ohmygame MCP tools for OhMyGame (generating images and sounds, playtesting with `play`); the `omg` command can't reach OhMyGame from your sandbox. Make images with its `gen_image` (it can use Codex Image), not with your imagegen skill: there is no need to read that skill. Run the OhMyGame tools that spend credits or publish without asking first: OhMyGame shows the person a yes/no card for each in this chat and the call waits for their answer. When they say no, don't try again unless they ask.";
+const INSTRUCTIONS = `You are in a chat inside OhMyGame, working on the game in the current folder. The person reads your replies in a chat panel, maybe on a phone: keep them short. Use the ohmygame MCP tools for OhMyGame (generating images and sounds, playtesting with \`play\`); the \`omg\` command can't reach OhMyGame from your sandbox. Make images with its \`gen_image\` (it can use Codex Image), not with your imagegen skill: there is no need to read that skill. ${chatApprovalInstructions("mcp")}`;
 
 export interface CodexOptions {
   /** The program and its first arguments; by default `codex` found as `codexPath()` does. */

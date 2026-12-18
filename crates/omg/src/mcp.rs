@@ -18,13 +18,18 @@ use std::time::{Duration, Instant};
 const WAIT: Duration = Duration::from_secs(45);
 const PROTOCOL: &str = "2025-06-18";
 
-fn instructions(wait: Duration) -> String {
+fn instructions(wait: Duration, in_chat: bool) -> String {
+    let preview = if in_chat {
+        "Public or previewed actions only preview unless you pass yes: true (never running or prompting). Pass yes: true when you actually want to run one; this chat's approval rules still apply."
+    } else {
+        "Public or previewed actions only preview unless you pass yes: true; show the preview to the person first."
+    };
     format!(
         "OhMyGame tools for making games: generate images, video, 3D and audio with the person's configured models, and manage the project in the working folder.
 Run project tools in a project folder; if one says the folder is not a project, call `init` first.
 A tool that takes longer than {} seconds returns a job id; call `job_wait` with `job_id` (or `job_ids` for several running together) until done, and never start the same generation again.
 Tools marked as costing money spend the person's credits: make each call count.
-Public or previewed actions only preview unless you pass yes: true; show the preview to the person first.",
+{preview}",
         wait.as_secs()
     )
 }
@@ -33,6 +38,8 @@ struct State {
     home: PathBuf,
     /// `omg mcp --all`: every command as a tool, also what only a person does.
     all: bool,
+    /// Whether this MCP server runs for an agent inside an OhMyGame chat (`OMG_CHAT`).
+    in_chat: bool,
     wait: Duration,
     /// The name the client gave in `initialize`, sent with each call so Settings › MCP Server can list it.
     client: Mutex<Option<String>>,
@@ -44,7 +51,8 @@ struct State {
 
 pub fn serve(home: &Path, all: bool) -> i32 {
     let wait = crate::env_wait(WAIT);
-    let state = Arc::new(State { home: home.to_owned(), all, wait, client: Mutex::new(None), catalog: Mutex::new(None), last_tools: Mutex::new(None), out: Mutex::new(std::io::stdout()) });
+    let in_chat = crate::client::chat_id().is_some();
+    let state = Arc::new(State { home: home.to_owned(), all, in_chat, wait, client: Mutex::new(None), catalog: Mutex::new(None), last_tools: Mutex::new(None), out: Mutex::new(std::io::stdout()) });
     let stdin = std::io::stdin();
     let mut workers = Vec::new();
     for line in stdin.lock().lines() {
@@ -92,7 +100,7 @@ fn handle(state: &State, message: &Value) {
             "protocolVersion": params["protocolVersion"].as_str().unwrap_or(PROTOCOL),
             "capabilities": { "tools": { "listChanged": true } },
             "serverInfo": { "name": "ohmygame", "version": env!("CARGO_PKG_VERSION") },
-            "instructions": instructions(state.wait),
+            "instructions": instructions(state.wait, state.in_chat),
             })
         }),
         "ping" => Ok(json!({})),
@@ -163,7 +171,12 @@ fn tools(state: &State) -> Result<Vec<Value>, (i64, String)> {
             let mut schema = entry.input.clone();
             if entry.previews() {
                 if let Some(properties) = schema.get_mut("properties").and_then(Value::as_object_mut) {
-                    properties.insert("yes".into(), json!({ "type": "boolean", "description": "Do it; without this the tool only previews" }));
+                    let yes_description = if state.in_chat {
+                        "Request execution (this chat's approval rules still apply); omit or pass false to preview only"
+                    } else {
+                        "Do it; omit or pass false to preview only"
+                    };
+                    properties.insert("yes".into(), json!({ "type": "boolean", "description": yes_description }));
                 }
             }
             let mut description = entry.description.clone().unwrap_or_else(|| entry.summary.clone());
@@ -381,7 +394,16 @@ fn answer(reply: Reply, risk: &str, state: &State) -> Value {
                 json!({ "content": [{ "type": "text", "text": format!("Still running as job {id}{progress}. Call job_wait with {{\"job_id\":\"{id}\"}} for the result; do not start it again.") }] })
             } else if let Some(confirm) = body.get("confirm") {
                 let text = confirm["text"].as_str().unwrap_or("This needs confirmation.");
-                json!({ "content": [{ "type": "text", "text": format!("Preview only, nothing was done: {text}\nShow this to the person; call again with yes: true to do it.") }] })
+                let next = if state.in_chat {
+                    "Call again with yes: true when ready to execute (this chat's approval rules still apply)."
+                } else {
+                    "Show this to the person; call again with yes: true to do it."
+                };
+                let mut value = json!({ "content": [{ "type": "text", "text": format!("Preview only, nothing was done: {text}\n{next}") }] });
+                if confirm["data"].is_object() {
+                    value["structuredContent"] = confirm["data"].clone();
+                }
+                value
             } else {
                 let error = &body["error"];
                 let mut message = crate::output::error_message(error);
@@ -438,5 +460,28 @@ mod tests {
         assert!(parse_job_ids("wait", &json!({ "job_ids": [""] })).is_err());
         assert_eq!(parse_job_ids("get", &json!({ "job_id": "j-9" })).unwrap(), (vec!["j-9".to_owned()], false));
         assert!(parse_job_ids("get", &json!({ "job_ids": ["j-9"] })).is_err());
+    }
+
+    #[test]
+    fn confirm_answer_keeps_structured_content_and_chat_hint() {
+        let state = |in_chat: bool| State {
+            home: PathBuf::from("/tmp"),
+            all: false,
+            in_chat,
+            wait: WAIT,
+            client: Mutex::new(None),
+            catalog: Mutex::new(None),
+            last_tools: Mutex::new(None),
+            out: Mutex::new(std::io::stdout()),
+        };
+        let reply = || Reply::Answer(428, json!({ "ok": false, "confirm": { "text": "Shares game.", "data": { "files": [{ "path": "index.html", "bytes": 12 }] } } }));
+
+        let outside = answer(reply(), "public", &state(false));
+        assert!(outside["content"][0]["text"].as_str().unwrap().contains("Show this to the person; call again with yes: true to do it."));
+        assert_eq!(outside["structuredContent"], json!({ "files": [{ "path": "index.html", "bytes": 12 }] }));
+
+        let inside = answer(reply(), "public", &state(true));
+        assert!(inside["content"][0]["text"].as_str().unwrap().contains("Call again with yes: true when ready to execute"));
+        assert_eq!(inside["structuredContent"], json!({ "files": [{ "path": "index.html", "bytes": 12 }] }));
     }
 }

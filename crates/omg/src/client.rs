@@ -5,6 +5,11 @@ use crate::protocol::{Endpoint, CHAT_HEADER, CWD_HEADER, MCP_CLIENT_HEADER};
 use serde_json::Value;
 use std::time::Duration;
 
+/// Valid `OMG_CHAT` identifier when invoked from inside an OhMyGame chat.
+pub fn chat_id() -> Option<String> {
+    std::env::var("OMG_CHAT").ok().filter(|chat| !chat.is_empty() && chat.bytes().all(|byte| byte.is_ascii_alphanumeric()))
+}
+
 pub struct Client {
     endpoint: Endpoint,
     agent: ureq::Agent,
@@ -53,9 +58,9 @@ impl Client {
             Some(name) => request.set(MCP_CLIENT_HEADER, &percent_encode(name)),
             None => request,
         };
-        let request = match std::env::var("OMG_CHAT") {
-            Ok(chat) if !chat.is_empty() && chat.bytes().all(|byte| byte.is_ascii_alphanumeric()) => request.set(CHAT_HEADER, &chat),
-            _ => request,
+        let request = match chat_id() {
+            Some(chat) => request.set(CHAT_HEADER, &chat),
+            None => request,
         };
         match &self.cwd {
             Some(cwd) => request.set(CWD_HEADER, &percent_encode(&cwd.to_string_lossy())),

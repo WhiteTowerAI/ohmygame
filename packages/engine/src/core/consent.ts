@@ -1,7 +1,7 @@
 // When a call waits for the person to say yes, and what they are asked: the rules, apart from how calls arrive (an
 // agent through the engine's address, a plugin through `host.call`).
-import type { ConfirmBody, EntryDescriptor } from "@omg/protocol";
-import type { CallContext, Entry } from "./entry.ts";
+import type { CallResult, ConfirmBody, EntryDescriptor } from "@omg/protocol";
+import { isUnchangedPreview, type CallContext, type Entry } from "./entry.ts";
 import { EngineError } from "./errors.ts";
 
 /**
@@ -15,8 +15,8 @@ export type PageCalls = (page: string, entry: Entry, input: unknown) => Promise<
 export type AskInChat = (request: { chat: string; cwd: string | undefined; entry: EntryDescriptor; title: string; detail?: string; signal: AbortSignal }) => Promise<boolean>;
 
 /**
- * An agent in a chat can't say yes for the person: spending, publishing and anything else that previews (installing a
- * plugin) wait for them in the chat instead of previewing to the agent.
+ * Inside a chat, `--yes` / `yes: true` requests execution rather than bypassing the person: spending, publishing, and
+ * previewed write entries still go through the chat's approval rules before running.
  */
 export const asksInChat = (entry: Entry): boolean => entry.descriptor.risk === "paid" || entry.descriptor.risk === "public" || entry.preview !== undefined;
 
@@ -34,11 +34,14 @@ export interface AskFirst {
 /**
  * Asks the person in `chat` before `entry` runs, and throws when they say no. What it runs on goes on the card when the
  * entry can tell; a call that can't run (a model that isn't there) fails here, as nobody should say yes to it.
+ * Returns a ready `CallResult` when `entry.preview` found nothing to change and no extra approval is needed.
  */
-export async function askFirst(entry: Entry, input: unknown, context: CallContext & { chat: string }, options: AskFirst): Promise<void> {
+export async function askFirst(entry: Entry, input: unknown, context: CallContext & { chat: string }, options: AskFirst): Promise<CallResult | undefined> {
   const quiet = { ...context, progress: () => {} };
-  const preview = entry.preview ? await entry.preview(input, quiet) : undefined;
-  if (!preview && !options.always) return;
+  const outcome = entry.preview ? await entry.preview(input, quiet) : undefined;
+  if (isUnchangedPreview(outcome) && !options.always) return outcome.unchanged;
+  const preview = outcome && !isUnchangedPreview(outcome) ? outcome : undefined;
+  if (!preview && !options.always) return undefined;
   const cost = entry.cost
     ? await entry.cost(input, quiet).catch((cause: unknown) => {
         if (cause instanceof EngineError && (cause.code === "not_found" || cause.code === "invalid_input")) throw cause;
@@ -46,7 +49,7 @@ export async function askFirst(entry: Entry, input: unknown, context: CallContex
       })
     : undefined;
   // Nothing to spend and nothing to show: it just runs.
-  if (cost?.free && !preview) return;
+  if (cost?.free && !preview) return undefined;
   const { risk, command } = entry.descriptor;
   const verb = risk === "public" ? "Make public" : risk !== "paid" ? "Allow" : "Spend credits";
   const shown = `omg ${command.join(" ")}`;
@@ -62,4 +65,5 @@ export async function askFirst(entry: Entry, input: unknown, context: CallContex
     signal: context.signal,
   });
   if (!yes) throw new EngineError("failed", `The person said no to ${shown} in the chat. Don't try this again unless they ask for it.`);
+  return undefined;
 }

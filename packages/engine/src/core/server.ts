@@ -9,7 +9,7 @@ import { CHAT_HEADER, CWD_HEADER, EVENTS_BOOT_HEADER, EVENTS_LATEST_HEADER, EVEN
 import { Default } from "typebox/value";
 import type { EntryCatalog } from "./catalog.ts";
 import { askFirst, asksInChat, type AskInChat, type PageCalls } from "./consent.ts";
-import { LOCAL_ONLY_MESSAGE } from "./entry.ts";
+import { isUnchangedPreview, LOCAL_ONLY_MESSAGE } from "./entry.ts";
 import { EngineError, errorBody } from "./errors.ts";
 import type { EventLog } from "./events.ts";
 import type { UiChoices } from "./ui.ts";
@@ -290,15 +290,19 @@ export function createEngineServer(options: ServerOptions): Server {
     if (page?.confirm && yes) await page.confirmed?.();
     const asked = page?.confirm && !yes ? page.confirm : undefined;
 
-    if (!inChat && (entry.preview || asked) && !yes) {
+    if ((entry.preview || asked) && !yes) {
+      // Preview intent is terminal everywhere (including inside a chat): never start a job, prompt, or run.
       // The preview stops when the caller goes away.
       const gone = new AbortController();
       response.once("close", () => gone.abort());
-      const confirm = entry.preview ? await entry.preview(input, { ...base, signal: gone.signal, progress: () => {} }) : undefined;
+      const outcome = entry.preview ? await entry.preview(input, { ...base, signal: gone.signal, progress: () => {} }) : undefined;
+      const confirm = outcome && !isUnchangedPreview(outcome) ? outcome : undefined;
       // One question: the page's, with what the entry would do (`detail`).
       if (asked) return send(response, HTTP_STATUS.confirm, { ok: false, confirm: confirm ? { text: `${asked.text}\n\n${confirm.text}`, data: { ...(asked.data as object), detail: confirm.text } } : asked } satisfies CallResponse);
-      // Nothing to say yes to: it runs as it is.
       if (confirm) return send(response, HTTP_STATUS.confirm, { ok: false, confirm } satisfies CallResponse);
+      // Nothing to change: return the preview's result directly without falling through to `run()`.
+      if (isUnchangedPreview(outcome)) return send(response, HTTP_STATUS.result, { ok: true, result: outcome.unchanged } satisfies CallResponse);
+      return fail(response, new EngineError("failed", `Preview for ${name} returned no result.`));
     }
     options.onCall?.(entry.descriptor, cwd);
     const first = entry.descriptor.positional?.[0];
@@ -316,7 +320,11 @@ export function createEngineServer(options: ServerOptions): Server {
     const state = options.jobs.start(
       name,
       async (signal, progress, jobId) => {
-        if (inChat) await askFirst(entry, input, { ...base, chat: inChat.chat, signal, progress: () => {} }, { ask: inChat.ask, always: entry.descriptor.risk === "paid" || entry.descriptor.risk === "public", ...(subject ? { subject } : {}), progress });
+        const unchanged = inChat
+          ? await askFirst(entry, input, { ...base, chat: inChat.chat, signal, progress: () => {} }, { ask: inChat.ask, always: entry.descriptor.risk === "paid" || entry.descriptor.risk === "public", ...(subject ? { subject } : {}), progress })
+          : undefined;
+        if (unchanged) return unchanged;
+        signal.throwIfAborted();
         const result = await entry.run(input, { ...base, signal, progress, jobId });
         // Linked steps receive the files with the final job state. Keep live delivery for agents that omit the id.
         if (chat && !generation?.linked && result.files?.length) options.onChatFiles?.(chat, cwd, result.files);

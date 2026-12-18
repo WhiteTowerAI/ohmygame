@@ -2329,4 +2329,169 @@ describe("chats", () => {
       nowSpy.mockRestore();
     }
   });
+
+  test("in-chat preview intent stays read-only across all permission modes, unchanged previews never run, and plan turns block mode-switch auto-approval", async () => {
+    const runs = { public: 0, install: 0, noop: 0 };
+    const probeModule = () => ({ catalog }: { catalog: { register: (...entries: ReturnType<typeof defineEntry>[]) => void } }) => {
+      catalog.register(
+        defineEntry({
+          name: "probe_public",
+          command: ["probe", "public"],
+          summary: "Publish a probe",
+          risk: "public",
+          scope: "project",
+          input: Type.Object({ title: Type.String() }),
+          preview: async (input) => ({ text: `Would publish "${input.title}".`, data: { title: input.title, files: ["index.html"] } }),
+          run: async (input) => {
+            runs.public++;
+            return { text: `Published "${input.title}".` };
+          },
+        }),
+        defineEntry({
+          name: "probe_install",
+          command: ["probe", "install"],
+          summary: "Install a probe",
+          risk: "write",
+          scope: "project",
+          input: Type.Object({ name: Type.String() }),
+          preview: async (input) => ({ text: `Would install ${input.name}.`, data: { name: input.name } }),
+          run: async (input) => {
+            runs.install++;
+            return { text: `Installed ${input.name}.` };
+          },
+        }),
+        defineEntry({
+          name: "probe_noop",
+          command: ["probe", "noop"],
+          summary: "Check for updates with nothing to change",
+          risk: "write",
+          scope: "project",
+          input: Type.Object({}),
+          preview: async () => ({ unchanged: { text: "Already up to date.", data: { updated: [] } } }),
+          run: async () => {
+            runs.noop++;
+            return { text: "Unexpected run" };
+          },
+        }),
+      );
+      return { async stop() {} };
+    };
+
+    let finishTurn: (() => void) | undefined;
+    const holdDriver: AgentDriver = {
+      title: "Hold",
+      plans: true,
+      models: async () => [],
+      start(_options, sink) {
+        return {
+          send() {
+            finishTurn = () => sink.ended({});
+          },
+          stop() {
+            sink.ended({ stopped: true });
+          },
+          async close() {},
+        };
+      },
+    };
+
+    await engine.close();
+    engine = await startEngine({
+      home: path.join(temp, "home"),
+      modules: [projectModule(), probeModule(), chatModule({ drivers: { hold: holdDriver }, idleMs: 60_000 })],
+    });
+    client = new EngineClient({ url: engine.url, token: engine.token, cwd: project });
+
+    const callEntry = (name: string, body: unknown, opts: { chat?: string; yes?: boolean } = {}) =>
+      fetch(`${engine.url}/v1/call/${name}${opts.yes ? "?yes=1" : ""}`, {
+        method: "POST",
+        headers: {
+          authorization: `Bearer ${engine.token}`,
+          "content-type": "application/json",
+          [CWD_HEADER]: encodeURIComponent(project),
+          ...(opts.chat ? { [CHAT_HEADER]: opts.chat } : {}),
+        },
+        body: JSON.stringify(body),
+      });
+
+    // Unchanged preview outside a chat returns 200 directly without calling run().
+    const outsideNoop = await callEntry("probe_noop", {});
+    expect(outsideNoop.status).toBe(200);
+    expect(await outsideNoop.json()).toMatchObject({ ok: true, result: { text: "Already up to date.", data: { updated: [] } } });
+    expect(runs.noop).toBe(0);
+
+    const chat = ((await client.run("chat_start", { agent: "hold", mode: "ask" })).data as ChatSummary).id;
+    const turn = client.run("chat_send", { chat, text: "check" });
+    await vi.waitFor(() => expect(finishTurn).toBeDefined());
+
+    const openConfirms = async () =>
+      ((await client.run("chat_show", { chat })).data as Turn).items.filter((item) => item.kind === "confirm" && !item.answer);
+
+    // Preview intent (without ?yes=1) NEVER runs and NEVER opens a confirm card in any permission mode.
+    for (const mode of ["ask", "accept-edits", "auto", "bypass"] as const) {
+      await client.run("chat_mode", { chat, mode });
+      const pubPreview = await callEntry("probe_public", { title: mode }, { chat });
+      expect(pubPreview.status).toBe(428);
+      expect(await pubPreview.json()).toMatchObject({ ok: false, confirm: { text: `Would publish "${mode}".`, data: { title: mode, files: ["index.html"] } } });
+
+      const writePreview = await callEntry("probe_install", { name: mode }, { chat });
+      expect(writePreview.status).toBe(428);
+      expect(await writePreview.json()).toMatchObject({ ok: false, confirm: { text: `Would install ${mode}.`, data: { name: mode } } });
+
+      const noopPreview = await callEntry("probe_noop", {}, { chat });
+      expect(noopPreview.status).toBe(200);
+      expect(await noopPreview.json()).toMatchObject({ ok: true, result: { text: "Already up to date." } });
+
+      expect(await openConfirms()).toEqual([]);
+      expect(runs).toEqual({ public: 0, install: 0, noop: 0 });
+    }
+
+    // With ?yes=1, write+preview executes in auto, while public+preview still prompts in auto and executes in bypass; noop never calls run().
+    await client.run("chat_mode", { chat, mode: "auto" });
+    expect(await (await callEntry("probe_install", { name: "auto-ok" }, { chat, yes: true })).json()).toMatchObject({ ok: true, result: { text: "Installed auto-ok." } });
+    expect(runs.install).toBe(1);
+    expect(await (await callEntry("probe_noop", {}, { chat, yes: true })).json()).toMatchObject({ ok: true, result: { text: "Already up to date." } });
+    expect(runs.noop).toBe(0);
+
+    const autoPub = callEntry("probe_public", { title: "AutoGate" }, { chat, yes: true }).then((r) => r.json());
+    await vi.waitFor(async () => expect(await openConfirms()).toHaveLength(1));
+    await client.run("chat_answer", { chat, question: (await openConfirms())[0]!.id, answer: "no" });
+    expect(await autoPub).toMatchObject({ ok: false });
+    expect(runs.public).toBe(0);
+
+    await client.run("chat_mode", { chat, mode: "accept-edits" });
+    const acceptWrite = callEntry("probe_install", { name: "gated" }, { chat, yes: true }).then((r) => r.json());
+    await vi.waitFor(async () => expect(await openConfirms()).toHaveLength(1));
+    await client.run("chat_answer", { chat, question: (await openConfirms())[0]!.id, answer: "no" });
+    expect(await acceptWrite).toMatchObject({ ok: false });
+    expect(runs.install).toBe(1);
+
+    await client.run("chat_mode", { chat, mode: "bypass" });
+    expect(await (await callEntry("probe_public", { title: "BypassOk" }, { chat, yes: true })).json()).toMatchObject({ ok: true, result: { text: 'Published "BypassOk".' } });
+    expect(runs.public).toBe(1);
+
+    finishTurn!();
+    await turn;
+
+    // Plan turns stay read-only even if the user switches mode to auto or bypass while a confirm card is open.
+    finishTurn = undefined;
+    await client.run("chat_mode", { chat, mode: "ask" });
+    const planTurn = client.run("chat_send", { chat, text: "plan only", plan: true });
+    await vi.waitFor(() => expect(finishTurn).toBeDefined());
+
+    const planInstall = callEntry("probe_install", { name: "during-plan" }, { chat, yes: true }).then((r) => r.json());
+    await vi.waitFor(async () => expect(await openConfirms()).toHaveLength(1));
+    const planConfirmId = (await openConfirms())[0]!.id;
+    await client.run("chat_mode", { chat, mode: "auto" });
+    await client.run("chat_mode", { chat, mode: "bypass" });
+    expect((await openConfirms()).map((item) => item.id)).toEqual([planConfirmId]);
+    expect(runs.install).toBe(1);
+
+    await client.run("chat_answer", { chat, question: planConfirmId, answer: "no" });
+    expect(await planInstall).toMatchObject({ ok: false });
+    expect(runs.install).toBe(1);
+
+    finishTurn!();
+    await planTurn;
+  });
 });
