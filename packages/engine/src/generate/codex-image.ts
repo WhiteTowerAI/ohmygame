@@ -5,7 +5,7 @@
 import { isInsidePath } from "../core/relative.ts";
 import { type Message, spawnProgram } from "../core/process.ts";
 import { createHash } from "node:crypto";
-import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, realpath, rm, stat, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { Type } from "typebox";
@@ -13,13 +13,13 @@ import { CODEX_ENV, CODEX_INSTALL, codexPath } from "../chat/codex.ts";
 import { AgentProcess, couldNotRun } from "../chat/driver.ts";
 import { defineEntry, type Entry } from "../core/entry.ts";
 import { EngineError } from "../core/errors.ts";
-import { cropMiddle, decodePicture, encodePng, pictureType } from "../image/picture.ts";
+import { cropMiddle, decodePicture, encodePng, pictureType, type PictureType } from "../image/picture.ts";
 import { projectRoot } from "../project/module.ts";
 import { resolveProjectInput } from "../project/paths.ts";
 
 const TIMEOUT_MS = 5 * 60_000;
 const REQUEST_TIMEOUT_MS = 30_000;
-const MAX_BYTES = 32 * 1024 * 1024;
+export const MAX_PICTURE_BYTES = 32 * 1024 * 1024;
 const PROFILE = "ohmygame-image";
 const INSTRUCTIONS =
   "Generate exactly one image using your built-in image generation tool. Use the supplied reference images in their given order if present. Do not ask questions, run commands, edit files, use external tools or delegate. Do not substitute SVG, code, text or an API script for a generated image. If image generation is unavailable, report that failure.";
@@ -45,6 +45,8 @@ export function sealedCodexImageConfig(configured: Message | undefined, platform
     ...Object.fromEntries(TOOL_FEATURES.map((name) => [`features.${name}`, false])),
     "features.image_generation": true,
     "features.multi_agent_v2.enabled": false,
+    // Low reasoning keeps one-shot image threads from inheriting a global high/xhigh coding effort.
+    model_reasoning_effort: "low",
     "agents_md.max_total": 0,
     // Without it Codex still reads project instructions, which the Windows sandbox refuses for this profile (#1806).
     project_doc_max_bytes: 0,
@@ -102,7 +104,7 @@ class AppServer {
 export async function readCodexPicture(item: Message, threadId: string): Promise<Buffer> {
   if (typeof item.result === "string" && item.result) {
     const encoded = item.result.replace(PICTURE, "");
-    if (encoded.length > Math.ceil(MAX_BYTES / 3) * 4 || !/^[A-Za-z0-9+/]+={0,2}$/.test(encoded)) throw new Error("Codex returned an unreadable picture");
+    if (encoded.length > Math.ceil(MAX_PICTURE_BYTES / 3) * 4 || !/^[A-Za-z0-9+/]+={0,2}$/.test(encoded)) throw new Error("Codex returned an unreadable picture");
     return Buffer.from(encoded, "base64");
   }
   // Only this thread's folder of generated pictures, never a path the model could choose.
@@ -111,23 +113,48 @@ export async function readCodexPicture(item: Message, threadId: string): Promise
   const file = await realpath(item.savedPath);
   if (!isInsidePath(folder, file)) throw new Error("Codex's picture is outside this thread's folder");
   const bytes = await readFile(file);
-  if (bytes.length > MAX_BYTES) throw new Error("Codex's picture is too large");
+  if (bytes.length > MAX_PICTURE_BYTES) throw new Error("Codex's picture is too large");
   return bytes;
 }
 
-/** Validates image bytes and saves a Codex-generated image into `<root>/.ohmygame/media/codex/`. */
-export async function saveCodexPicture(root: string, bytes: Buffer): Promise<{ file: string; type: "png" | "jpg" | "webp" }> {
-  const type = pictureType(bytes);
-  if (!type) throw new EngineError("failed", "Codex returned something that isn't a PNG, JPEG or WebP picture");
-  const name = `codex-${new Date().toLocaleDateString("sv-SE")}-${createHash("sha256").update(bytes).digest("hex").slice(0, 10)}.${type}`;
-  const file = path.join(root, ".ohmygame", "media", "codex", name);
+/** Saves generated picture bytes under `.ohmygame/media/<folder>/<prefix>-YYYY-MM-DD-<hash>.<extension>`. */
+export async function saveGeneratedPicture(root: string, folder: string, prefix: string, bytes: Buffer, extension: string): Promise<string> {
+  const name = `${prefix}-${new Date().toLocaleDateString("sv-SE")}-${createHash("sha256").update(bytes).digest("hex").slice(0, 10)}.${extension}`;
+  const file = path.join(root, ".ohmygame", "media", folder, name);
   await mkdir(path.dirname(file), { recursive: true });
   await writeFile(file, bytes);
-  return { file, type };
+  return file;
+}
+
+/** Reads verified PNG/JPEG/WebP reference pictures from inside the project (including through symlinks). */
+export async function readReferencePictures(files: string[] | undefined, cwd: string, root: string): Promise<{ file: string; bytes: Buffer; type: PictureType }[]> {
+  return Promise.all(
+    (files ?? []).map(async (file) => {
+      const { real } = await resolveProjectInput(root, cwd, file);
+      const info = await stat(real).catch(() => {
+        throw new EngineError("not_found", `No picture ${file}`);
+      });
+      if (info.size > MAX_PICTURE_BYTES) throw new EngineError("invalid_input", `${file} is too large for a reference picture (max 32 MB)`);
+      const bytes = await readFile(real).catch(() => {
+        throw new EngineError("not_found", `No picture ${file}`);
+      });
+      if (bytes.length > MAX_PICTURE_BYTES) throw new EngineError("invalid_input", `${file} is too large for a reference picture (max 32 MB)`);
+      const type = pictureType(bytes);
+      if (!type) throw new EngineError("invalid_input", `${file} isn't a PNG, JPEG or WebP picture`);
+      return { file, bytes, type };
+    }),
+  );
+}
+
+/** Validates image bytes and saves a Codex-generated image into `<root>/.ohmygame/media/codex/`. */
+export async function saveCodexPicture(root: string, bytes: Buffer): Promise<{ file: string; type: PictureType }> {
+  const type = pictureType(bytes);
+  if (!type) throw new EngineError("failed", "Codex returned something that isn't a PNG, JPEG or WebP picture");
+  return { file: await saveGeneratedPicture(root, "codex", "codex", bytes, type), type };
 }
 
 /** Asks Codex for one picture; `images` are files it is shown first. */
-async function generate(command: string[], prompt: string, images: string[], signal: AbortSignal): Promise<{ bytes: Buffer; revisedPrompt?: string }> {
+async function generate(command: string[], prompt: string, images: string[], signal: AbortSignal, progress?: (message: string) => void): Promise<{ bytes: Buffer; revisedPrompt?: string }> {
   const folder = await mkdtemp(path.join(os.tmpdir(), "omg-codex-image-"));
   // macOS's sandbox won't start Codex's helper through a link (~/.local/bin/codex), so the real file.
   const [program, ...first] = command;
@@ -142,6 +169,7 @@ async function generate(command: string[], prompt: string, images: string[], sig
     server.onNotification = (method, params) => {
       if (!threadId || params.threadId !== threadId) return;
       const item = params.item as Message | undefined;
+      if (method === "item/started" && item?.type === "imageGeneration") progress?.("Codex is drawing");
       if (method === "item/completed" && item?.type === "imageGeneration" && !picture) {
         if (item.status !== "completed" || item.failure) return reject(new EngineError("failed", "Codex couldn't make the picture. Check your Codex plan's usage limits."));
         picture = readCodexPicture(item, threadId).then((bytes) => ({ bytes, ...(typeof item.revisedPrompt === "string" ? { revisedPrompt: item.revisedPrompt } : {}) }));
@@ -231,11 +259,11 @@ export function codexImageEntry(options: CodexImageOptions = {}): Entry {
       const cwd = context.cwd ?? process.cwd();
       const root = await projectRoot(cwd);
       const images = await Promise.all((input.images ?? []).map(async (file) => (await resolveProjectInput(root, cwd, file)).real));
-      context.progress("Codex is drawing");
+      context.progress("Codex is preparing");
       // Codex picks the size from what it's asked; the shape goes in the request, as its own sizes.
       const shape = input.aspectRatio ? shapeFor(input.aspectRatio) : undefined;
       const prompt = shape ? `${input.prompt.trim()}\n\n${shape.ask}` : input.prompt;
-      const drawn = await generate(options.command ?? [codexPath()], prompt, images, context.signal);
+      const drawn = await generate(options.command ?? [codexPath()], prompt, images, context.signal, context.progress);
       const { revisedPrompt } = drawn;
       let bytes = drawn.bytes;
       const type = pictureType(bytes);

@@ -14,9 +14,11 @@ import { mediaUsageRows } from "../packages/engine/src/generate/usage.ts";
 import { fakeModel, linkIfAllowed } from "./fakes.ts";
 
 const codex = { command: [process.execPath, path.resolve(import.meta.dirname, "fixtures/fake-codex.ts")] };
+const agyCommand = [process.execPath, path.resolve(import.meta.dirname, "fixtures/fake-agy.ts")];
 let home: string;
 let game: string;
 let engine: RunningEngine | undefined;
+let previousAgy: string | undefined;
 
 // A picture plugin: two models and their ratios; a blue square on magenta.
 // "slow" waits until the job is cancelled.
@@ -52,6 +54,8 @@ const sprite = () => {
 };
 
 beforeEach(async () => {
+  previousAgy = process.env.OMG_ANTIGRAVITY;
+  process.env.OMG_ANTIGRAVITY = "no-agy-here";
   home = realpathSync(mkdtempSync(path.join(os.tmpdir(), "omg-gen-")));
   game = path.join(home, "game");
   mkdirSync(game);
@@ -66,6 +70,8 @@ beforeEach(async () => {
 afterEach(async () => {
   await engine?.close();
   engine = undefined;
+  if (previousAgy === undefined) delete process.env.OMG_ANTIGRAVITY;
+  else process.env.OMG_ANTIGRAVITY = previousAgy;
   rmSync(home, { recursive: true, force: true, maxRetries: 20 });
 });
 
@@ -1289,7 +1295,7 @@ describe("Codex Image", () => {
     expect(readFileSync(made.files![0]!).subarray(1, 4).toString()).toBe("PNG");
     const thread = JSON.parse(readFileSync(path.join(home, "thread.json"), "utf8"));
     expect(thread).toMatchObject({ ephemeral: true, approvalPolicy: "never", permissions: "ohmygame-image" });
-    expect(thread.config).toMatchObject({ "features.shell_tool": false, "features.image_generation": true, "mcp_servers.mine.enabled": false, web_search: "disabled" });
+    expect(thread.config).toMatchObject({ "features.shell_tool": false, "features.image_generation": true, "mcp_servers.mine.enabled": false, model_reasoning_effort: "low", web_search: "disabled" });
     // Windows sandbox requires `:root` read access, while POSIX keeps `:minimal` (#409).
     expect(sealedCodexImageConfig(undefined, "win32").permissions).toEqual({
       "ohmygame-image": { filesystem: { ":root": "read", ":workspace_roots": { ".": "read" } }, network: { enabled: true } },
@@ -1346,5 +1352,88 @@ describe("Codex Image", () => {
     } finally {
       delete process.env.OMG_CODEX;
     }
+  });
+});
+
+describe("Antigravity Image", () => {
+  let brainDir: string;
+  const startWithAgy = async (withCodex = true) => {
+    brainDir = path.join(home, "agy-brain");
+    mkdirSync(brainDir, { recursive: true });
+    process.env.FAKE_AGY_BRAIN = brainDir;
+    engine = await startEngine({
+      home,
+      modules: [
+        projectModule(),
+        canvasModule(),
+        pluginsModule(),
+        generateModule({ ...(withCodex ? { codex } : {}), antigravity: { command: agyCommand, brainDir } }),
+      ],
+    });
+    await client().run("plugin_add", { source: path.join(home, "pics") }, { yes: true });
+  };
+
+  afterEach(() => {
+    delete process.env.FAKE_AGY_BRAIN;
+    delete process.env.FAKE_AGY_OUT;
+    delete process.env.FAKE_AGY_CLEANED;
+  });
+
+  test("draws in an isolated folder with low effort, ranks after Codex Image, costs nothing extra, and cleans up", async () => {
+    await startWithAgy(true);
+    const listed = await client().run("models", { media: "image" });
+    expect(listed.text).toBe("image:\n  codex/codex-image  Codex Image  (default)\n  antigravity/antigravity-image  Antigravity Image\n  pics/sketch\n  pics/paint");
+    expect(listed.data).toMatchObject({ codexImage: true, antigravityImage: true });
+
+    // Turning Codex Image off promotes Antigravity Image to the automatic default; turning Antigravity Image off hides it.
+    await client().run("config_set", { key: "gen.codex-image", value: "off" });
+    expect((await client().run("models", { media: "image" })).text).toBe("image:\n  antigravity/antigravity-image  Antigravity Image  (default)\n  pics/sketch\n  pics/paint");
+    await client().run("config_set", { key: "gen.antigravity-image", value: "off" });
+    expect((await client().run("models", { media: "image" })).text).toBe("image:\n  pics/sketch  (default)\n  pics/paint");
+    await client().run("config_unset", { key: "gen.antigravity-image" });
+
+    process.env.FAKE_AGY_OUT = path.join(home, "agy-run.json");
+    process.env.FAKE_AGY_CLEANED = path.join(home, "agy-cleaned.json");
+    mkdirSync(path.join(game, "art"));
+    await writePicture(path.join(game, "art/hero.png"), sprite());
+    const made = await client().run("gen_image", { prompt: "a sunset rooftop", aspectRatio: "16:9", images: ["art/hero.png"] });
+    expect(made.text).toMatch(/^Drew it with Antigravity Image:\n\.ohmygame\/media\/antigravity\/antigravity-\d{4}-\d\d-\d\d-[0-9a-f]{10}\.png: 64 × 36 PNG, no transparency\.$/);
+    expect(made.data).toMatchObject({ model: "antigravity/antigravity-image" });
+    expect(await engine!.catalog.get("gen_image")!.cost!({ prompt: "a ship" }, context())).toEqual({ model: "Antigravity Image", free: true });
+
+    const runInfo = JSON.parse(readFileSync(path.join(home, "agy-run.json"), "utf8")) as { args: string[]; cwd: string; files: string[] };
+    expect(runInfo.cwd).not.toBe(game);
+    expect(runInfo.files).toEqual(["ref-1.png"]);
+    expect(runInfo.args).toEqual(expect.arrayContaining(["--effort", "low", "--output-format", "stream-json", "--sandbox", "--disable-slash-commands"]));
+    expect(runInfo.args).not.toContain("--dangerously-skip-permissions");
+    // Ephemeral conversation is cleaned up afterward.
+    const cleaned = JSON.parse(readFileSync(path.join(home, "agy-cleaned.json"), "utf8")) as string[];
+    expect(cleaned).toHaveLength(1);
+    expect(existsSync(path.join(brainDir, cleaned[0]!))).toBe(false);
+
+    // Fallback: finds the picture in the conversation's brain folder even when the reply omits the path.
+    const fallback = await client().run("gen_image", { prompt: "no-path-in-reply" });
+    expect(fallback.files?.[0]).toMatch(/antigravity-\d{4}-\d\d-\d\d-[0-9a-f]{10}\.png$/);
+
+    // Rejects unsupported ratios, non-image files, directories, and symlinks escaping the project.
+    await expect(client().run("gen_image", { prompt: "a sky", aspectRatio: "7:3" })).rejects.toMatchObject({ body: { message: expect.stringContaining("antigravity/antigravity-image takes aspect ratio") } });
+    writeFileSync(path.join(game, "art/notes.txt"), "not an image");
+    await expect(client().run("gen_image", { prompt: "a ship", images: ["art/notes.txt"] })).rejects.toMatchObject({ body: { code: "invalid_input" } });
+    await expect(client().run("gen_image", { prompt: "a ship", images: ["art"] })).rejects.toMatchObject({ body: { code: "invalid_input" } });
+    const outsideImg = path.join(home, "outside.png");
+    await writePicture(outsideImg, sprite());
+    if (linkIfAllowed(outsideImg, path.join(game, "art/escape.png"))) {
+      await expect(client().run("gen_image", { prompt: "a ship", images: ["art/escape.png"] })).rejects.toMatchObject({ body: { code: "invalid_input" } });
+    }
+  });
+
+  test("rejects escaped brain paths, refusals, signed-out runs, and missing binary cleanly", async () => {
+    await startWithAgy(false);
+    await expect(client().run("gen_image", { prompt: "escape", model: "antigravity/antigravity-image" })).rejects.toThrow("Antigravity made no picture");
+    await expect(client().run("gen_image", { prompt: "refuse", model: "antigravity/antigravity-image" })).rejects.toThrow("Antigravity made no picture");
+    await expect(client().run("gen_image", { prompt: "signed-out", model: "antigravity/antigravity-image" })).rejects.toMatchObject({ body: { code: "auth_required", next: "agy acp --login" } });
+    await engine!.close();
+    engine = await startEngine({ home, modules: [projectModule(), generateModule({ codex: { command: [path.join(home, "no-codex")] }, antigravity: { command: [path.join(home, "no-agy")], brainDir } })] });
+    await expect(client().run("gen_image", { prompt: "a ship", model: "antigravity/antigravity-image" })).rejects.toThrow("OMG_ANTIGRAVITY");
   });
 });

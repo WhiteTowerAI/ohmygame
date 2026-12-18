@@ -170,6 +170,7 @@ const PROVIDER_LABELS: Readonly<Record<string, string>> = {
   ohmygame: "OhMyGame",
   fal: "fal.ai",
   codex: "Codex",
+  antigravity: "Antigravity",
   elevenlabs: "ElevenLabs",
   "fish-audio": "Fish Audio",
   hyper3d: "Hyper3D",

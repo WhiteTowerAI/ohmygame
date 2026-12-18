@@ -81,8 +81,9 @@ function ProviderList() {
   const [adding, setAdding] = useState<"custom" | CustomPresetId>();
   const [moreOpen, setMoreOpen] = useState(false);
   const [own, setOwn] = useState<OwnModels>();
-  // Whether Codex Image is on; undefined without Codex.
+  // Whether CLI image generators are on; undefined when their CLI isn't installed.
   const [codexImage, setCodexImage] = useState<boolean>();
+  const [antigravityImage, setAntigravityImage] = useState<boolean>();
   const user = useUser();
   const load = useCallback(async () => {
     try {
@@ -91,9 +92,10 @@ function ProviderList() {
         engine.run("providers", {}),
         engine.run("agents", {}).catch(() => undefined),
       ]);
-      const lists = listed.data as { media: { media: string; models: Listed[] }[]; codexImage?: boolean };
+      const lists = listed.data as { media: { media: string; models: Listed[] }[]; codexImage?: boolean; antigravityImage?: boolean };
       setModels(Object.fromEntries(lists.media.map((list) => [list.media, list.models])));
       setCodexImage(lists.codexImage);
+      setAntigravityImage(lists.antigravityImage);
       setProviders((offered.data as { providers: ModelProvider[] }).providers);
       setOwn((offered.data as { ohmygame?: OwnModels }).ohmygame);
       if (loadedAgents) setAgents((loadedAgents.data as { agents: AgentRow[] }).agents);
@@ -112,7 +114,7 @@ function ProviderList() {
   const added = providers?.filter((provider) => provider.set || provider.custom) ?? [];
   const installedAgents = agents.filter((agent) => agent.installed && agent.name !== "pi");
   const readyAgents = installedAgents.filter((agent) => !agent.hidden && !agent.needs);
-  const addedCount = added.length + readyAgents.length + (own?.signedIn ? 1 : 0) + (codexImage ? 1 : 0);
+  const addedCount = added.length + readyAgents.length + (own?.signedIn ? 1 : 0) + (codexImage ? 1 : 0) + (antigravityImage ? 1 : 0);
   // Added goes with the last provider in it.
   const shown = kind === "added" && !addedCount ? "all" : kind;
   const words = query.trim().toLowerCase();
@@ -197,20 +199,41 @@ function ProviderList() {
       setFailed(failure(cause));
     }
   };
-  // What OhMyGame brings without a key: the account's models, and Codex Image with Codex.
+  // What OhMyGame brings without a key: the account's models, and CLI image generators when installed.
   const ownRow = own && (shown === "all" || shown === "language" || (shown === "added" && own.signedIn)) && found("OhMyGame");
   const codexRow = codexImage !== undefined && (shown === "all" || shown === "image" || (shown === "added" && codexImage)) && found("Codex Image");
+  const antigravityRow = antigravityImage !== undefined && (shown === "all" || shown === "image" || (shown === "added" && antigravityImage)) && found("Antigravity Image Nano Banana");
   const builtIn =
-    ownRow || codexRow ? (
+    ownRow || codexRow || antigravityRow ? (
       <section className="settings-group" aria-label="OhMyGame">
         <div className="settings-card">
           {ownRow ? <OwnModelsRow own={own} userId={user?.id} onToggle={local && own.signedIn ? (on) => void toggleProvider("ohmygame", on) : undefined} /> : null}
           {codexRow ? (
-            <CodexImageRow
+            <CliImageRow
+              id="codex"
+              markName="Codex"
+              title="Codex Image"
+              description={t("settings.codexImage")}
+              switchLabel={t("settings.codexImageSwitch")}
               on={codexImage}
               onChange={async (on) => {
                 setCodexImage(on);
                 await config.change("gen.codex-image", on ? "" : "off");
+                await load();
+              }}
+            />
+          ) : null}
+          {antigravityRow ? (
+            <CliImageRow
+              id="antigravity"
+              markName="Antigravity"
+              title="Antigravity Image"
+              description={t("settings.antigravityImage")}
+              switchLabel={t("settings.antigravityImageSwitch")}
+              on={antigravityImage}
+              onChange={async (on) => {
+                setAntigravityImage(on);
+                await config.change("gen.antigravity-image", on ? "" : "off");
                 await load();
               }}
             />
@@ -592,21 +615,21 @@ function OhMyGameProviderDetail() {
   );
 }
 
-/** Codex Image: draws with the person's Codex sign-in, so it has a switch instead of a key. */
-function CodexImageRow({ on, onChange }: { on: boolean; onChange: (on: boolean) => void }) {
+/** CLI-backed image generation (Codex Image, Antigravity Image): draws with a local CLI sign-in, toggled with a switch. */
+function CliImageRow({ id, markName, title, description, switchLabel, on, onChange }: { id: string; markName: string; title: string; description: string; switchLabel: string; on: boolean; onChange: (on: boolean) => void }) {
   return (
     <div className="settings-row settings-provider-row">
       <span className="settings-row-icon">
-        <SettingsMark id="codex" name="Codex" />
+        <SettingsMark id={id} name={markName} />
       </span>
       <div className="settings-row-text">
         <strong>
-          <span className="settings-provider-name">Codex Image</span>
+          <span className="settings-provider-name">{title}</span>
         </strong>
-        <span className="settings-meta">{t("settings.codexImage")}</span>
+        <span className="settings-meta">{description}</span>
       </div>
       <div className="settings-row-control">
-        <Switch checked={on} label={t("settings.codexImageSwitch")} onChange={onChange} />
+        <Switch checked={on} label={switchLabel} onChange={onChange} />
         <span className="settings-row-chevron-spacer" aria-hidden="true" />
       </div>
     </div>
