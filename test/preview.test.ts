@@ -457,7 +457,139 @@ describe("play", () => {
       ]);
     }
   }, 60_000);
+
+  test("--record captures Web Audio and HTMLMediaElement audio by default, reports silence, and respects --no-audio", async () => {
+    writeFileSync(path.join(game, "tone.wav"), makeSineWav(440, 2.0));
+    writeFileSync(
+      path.join(game, "index.html"),
+      `<!doctype html><title>AudioGame</title><canvas id="c" width="200" height="120"></canvas>
+<button id="bgm">BGM</button>
+<script>
+  const ctx2d = document.getElementById("c").getContext("2d");
+  let tick = 0;
+  setInterval(() => { ctx2d.fillStyle = tick++ % 2 ? "#4af" : "#f84"; ctx2d.fillRect(0, 0, 200, 120); }, 30);
+  addEventListener("keydown", (event) => {
+    if (event.code !== "Space") return;
+    const ac = new AudioContext();
+    const osc = ac.createOscillator();
+    osc.frequency.value = 440;
+    const gain = ac.createGain();
+    gain.gain.value = 0.35;
+    osc.connect(gain);
+    gain.connect(ac.destination);
+    osc.start();
+  });
+  document.getElementById("bgm").addEventListener("click", () => {
+    const el = new Audio("/tone.wav");
+    el.loop = true;
+    void el.play();
+  });
+</script>`,
+    );
+
+    type AudioSummary = { captured: boolean; activeMs: number; peakDb?: number; sources: { webAudio: number; htmlMedia: number } };
+    type RecordedData = { video?: string; audio?: AudioSummary };
+
+    // 1. Web Audio started after load (on keypress) is captured into recording.webm and persisted in playtests.
+    const webAudioRun = await client().run("play", { step: ["press Space", "wait 700"], settle: 150, record: true });
+    const webAudioData = webAudioRun.data as RecordedData;
+    expect(webAudioData.video).toBeDefined();
+    expect(webAudioData.audio).toMatchObject({ captured: true, sources: { webAudio: 1, htmlMedia: 0 } });
+    expect(webAudioData.audio!.activeMs).toBeGreaterThan(200);
+    expect(webAudioData.audio!.peakDb).toBeGreaterThan(-20);
+    expect(webAudioRun.text).toMatch(/Recording: .*recording\.webm \(audio: \d+\.\ds active, peak -?\d+(\.\d+)? dB\)/);
+    const listed = (await client().run("playtest_list", { limit: 1 })).data as { playtests: RecordedData[] };
+    expect(listed.playtests[0]!.audio).toEqual(webAudioData.audio);
+
+    // 2. HTMLAudioElement (`new Audio("/tone.wav")`) is captured too.
+    const htmlAudioRun = await client().run("play", { step: ["click #bgm", "wait 700"], settle: 150, record: true });
+    const htmlAudioData = htmlAudioRun.data as RecordedData;
+    expect(htmlAudioData.video).toBeDefined();
+    expect(htmlAudioData.audio).toMatchObject({ captured: true, sources: { webAudio: 0, htmlMedia: 1 } });
+    expect(htmlAudioData.audio!.activeMs).toBeGreaterThan(200);
+
+    // 3. Silent run still produces a valid video and reports that no audible audio was captured.
+    const silentRun = await client().run("play", { step: ["wait 300"], settle: 150, record: true });
+    const silentData = silentRun.data as RecordedData;
+    expect(silentData.video).toBeDefined();
+    expect(silentData.audio).toEqual({ captured: false, activeMs: 0, sources: { webAudio: 0, htmlMedia: 0 } });
+    expect(silentRun.text).toContain(`Recording: ${silentData.video} (no audible audio captured)`);
+
+    // 4. --no-audio (`audio: false`) omits audio capture and audio track cleanly.
+    const mutedRun = await client().run("play", { step: ["press Space", "wait 400"], settle: 150, record: true, audio: false });
+    const mutedData = mutedRun.data as RecordedData;
+    expect(mutedData.video).toBeDefined();
+    expect(mutedData.audio).toBeUndefined();
+    expect(mutedRun.text).toContain(`Recording: ${mutedData.video}`);
+    expect(mutedRun.text).not.toContain("(audio:");
+    expect(mutedRun.text).not.toContain("no audible audio captured");
+
+    // Verify the saved WebM files by decoding their actual Opus audio tracks in Chromium.
+    const browser = await launchBrowser();
+    try {
+      const verifier = await browser.newPage();
+      const decodePeak = async (file: string) => {
+        const b64 = readFileSync(file).toString("base64");
+        return verifier.evaluate<{ ok: true; peak: number; duration: number } | { ok: false }>(
+          `(async (encoded) => {
+            const raw = atob(encoded);
+            const bytes = new Uint8Array(raw.length);
+            for (let i = 0; i < raw.length; i++) bytes[i] = raw.charCodeAt(i);
+            const ac = new AudioContext();
+            try {
+              const decoded = await ac.decodeAudioData(bytes.buffer.slice(0));
+              const ch = decoded.getChannelData(0);
+              let peak = 0;
+              for (let i = 0; i < ch.length; i++) {
+                const abs = Math.abs(ch[i]);
+                if (abs > peak) peak = abs;
+              }
+              return { ok: true, peak, duration: decoded.duration };
+            } catch {
+              return { ok: false };
+            } finally {
+              await ac.close();
+            }
+          })(${JSON.stringify(b64)})`,
+        );
+      };
+      const webAudioDecoded = await decodePeak(webAudioData.video!);
+      expect(webAudioDecoded).toMatchObject({ ok: true });
+      if (webAudioDecoded.ok) expect(webAudioDecoded.peak).toBeGreaterThan(0.1);
+
+      const htmlAudioDecoded = await decodePeak(htmlAudioData.video!);
+      expect(htmlAudioDecoded).toMatchObject({ ok: true });
+      if (htmlAudioDecoded.ok) expect(htmlAudioDecoded.peak).toBeGreaterThan(0.1);
+
+      const mutedDecoded = await decodePeak(mutedData.video!);
+      expect(mutedDecoded).toEqual({ ok: false });
+    } finally {
+      await closeBrowser(browser);
+    }
+  }, 90_000);
 });
+
+/** Generates a 16-bit mono PCM WAV sine wave for audio recording tests. */
+function makeSineWav(freq = 440, durationSec = 1.5, sampleRate = 48_000): Buffer {
+  const numSamples = Math.floor(durationSec * sampleRate);
+  const dataSize = numSamples * 2;
+  const buf = Buffer.alloc(44 + dataSize);
+  buf.write("RIFF", 0);
+  buf.writeUInt32LE(36 + dataSize, 4);
+  buf.write("WAVE", 8);
+  buf.write("fmt ", 12);
+  buf.writeUInt32LE(16, 16);
+  buf.writeUInt16LE(1, 20);
+  buf.writeUInt16LE(1, 22);
+  buf.writeUInt32LE(sampleRate, 24);
+  buf.writeUInt32LE(sampleRate * 2, 28);
+  buf.writeUInt16LE(2, 32);
+  buf.writeUInt16LE(16, 34);
+  buf.write("data", 36);
+  buf.writeUInt32LE(dataSize, 40);
+  for (let i = 0; i < numSamples; i++) buf.writeInt16LE(Math.round(Math.sin((2 * Math.PI * freq * i) / sampleRate) * 16_000), 44 + i * 2);
+  return buf;
+}
 
 describe("projects", () => {
   /** A zip of these files, as the examples download has them. */
@@ -1729,7 +1861,8 @@ writeFileSync("dist/index.html", "<h1>single</h1>");
     }
   }, 30_000);
 
-  test("preview bridge reports record-failed on captureStream error and records AudioContexts created after start", async () => {
+  test("preview bridge reports record-failed on captureStream error and records late AudioContexts and HTMLAudioElement", async () => {
+    writeFileSync(path.join(game, "tone.wav"), makeSineWav(520, 2.0));
     writeFileSync(
       path.join(game, "index.html"),
       `<!doctype html><canvas id="c" width="160" height="120"></canvas>
@@ -1741,12 +1874,25 @@ writeFileSync("dist/index.html", "<h1>single</h1>");
   window.startLateAudio = () => {
     const a1 = new AudioContext();
     const osc1 = a1.createOscillator();
-    osc1.connect(a1.destination);
+    const g1 = a1.createGain();
+    g1.gain.value = 0.35;
+    osc1.connect(g1);
+    g1.connect(a1.destination);
     osc1.start();
     const a2 = new AudioContext();
     const osc2 = a2.createOscillator();
-    osc2.connect(a2.destination);
+    const g2 = a2.createGain();
+    g2.gain.value = 0.2;
+    osc2.connect(g2);
+    g2.connect(a2.destination);
     osc2.start();
+    return () => { osc1.stop(); osc2.stop(); a1.close(); a2.close(); };
+  };
+  window.startHtmlAudio = () => {
+    const el = new Audio("/tone.wav");
+    el.loop = true;
+    window.__bgm = el;
+    return el.play();
   };
 </script>`,
     );
@@ -1756,10 +1902,34 @@ writeFileSync("dist/index.html", "<h1>single</h1>");
       const page = await browser.newPage();
       await page.addInitScript(`
         window.__messages = [];
-        window.__omgHost = { post(msg) { window.__messages.push({ type: msg.ohmygame, reason: msg.reason, size: msg.data?.size ?? 0 }); } };
+        window.__chunks = [];
+        window.__omgHost = {
+          post(msg) {
+            if (msg.ohmygame === "record-data" && msg.data instanceof Blob) window.__chunks.push(msg.data);
+            window.__messages.push({ type: msg.ohmygame, reason: msg.reason, size: msg.data?.size ?? 0 });
+          },
+        };
       `);
+      const decodeRecordedPeak = () =>
+        page.evaluate<number>(`(async () => {
+          const blob = new Blob(window.__chunks);
+          const ab = await blob.arrayBuffer();
+          const ac = new AudioContext();
+          try {
+            const decoded = await ac.decodeAudioData(ab.slice(0));
+            const ch = decoded.getChannelData(0);
+            let peak = 0;
+            for (let i = 0; i < ch.length; i++) {
+              const abs = Math.abs(ch[i]);
+              if (abs > peak) peak = abs;
+            }
+            return peak;
+          } finally {
+            await ac.close();
+          }
+        })()`);
       await page.goto(preview.url, { waitUntil: "load" });
-      // Video-only recording (no AudioContext taps yet) records cleanly without attaching a suspended mixer track.
+      // Video-only recording (no AudioContext taps yet) records cleanly without stalling.
       await page.evaluate(`dispatchEvent(new CustomEvent("omg-host", { detail: { ohmygame: "record", action: "start" } }))`);
       await page.waitForFunction(`window.__messages.some((m) => m.type === "record-started")`);
       await page.waitForTimeout(300);
@@ -1769,17 +1939,30 @@ writeFileSync("dist/index.html", "<h1>single</h1>");
       expect(videoOnly.some((m) => m.type === "record-data" && m.size > 0)).toBe(true);
       expect(videoOnly.some((m) => m.type === "record-failed")).toBe(false);
 
-      // Multiple AudioContexts (pre-existing + created after recording starts) mix onto one track without multi-track failure.
-      await page.evaluate(`(() => { window.__messages.length = 0; window.startLateAudio(); })()`);
+      // Zero AudioContexts before start, then first AudioContexts created AFTER recording starts (0 -> 2): audio is still captured.
+      await page.evaluate(`(() => { window.__messages.length = 0; window.__chunks.length = 0; })()`);
       await page.evaluate(`dispatchEvent(new CustomEvent("omg-host", { detail: { ohmygame: "record", action: "start" } }))`);
       await page.waitForFunction(`window.__messages.some((m) => m.type === "record-started")`);
-      await page.evaluate(`window.startLateAudio()`);
-      await page.waitForTimeout(300);
+      await page.evaluate(`window.__stopLate = window.startLateAudio()`);
+      await page.waitForTimeout(450);
       await page.evaluate(`dispatchEvent(new CustomEvent("omg-host", { detail: { ohmygame: "record", action: "stop" } }))`);
       await page.waitForFunction(`window.__messages.some((m) => m.type === "record-stopped")`);
-      const messages = await page.evaluate<{ type: string; size: number }[]>(`window.__messages`);
-      expect(messages.some((m) => m.type === "record-data" && m.size > 0)).toBe(true);
-      expect(messages.some((m) => m.type === "record-failed")).toBe(false);
+      await page.evaluate(`window.__stopLate && window.__stopLate()`);
+      const lateMessages = await page.evaluate<{ type: string; size: number }[]>(`window.__messages`);
+      expect(lateMessages.some((m) => m.type === "record-data" && m.size > 0)).toBe(true);
+      expect(lateMessages.some((m) => m.type === "record-failed")).toBe(false);
+      expect(await decodeRecordedPeak()).toBeGreaterThan(0.1);
+
+      // Detached HTMLAudioElement (`new Audio("/tone.wav")`) already playing before start is captured and keeps playing after stop.
+      await page.evaluate(`(() => { window.__messages.length = 0; window.__chunks.length = 0; return window.startHtmlAudio(); })()`);
+      await page.evaluate(`dispatchEvent(new CustomEvent("omg-host", { detail: { ohmygame: "record", action: "start" } }))`);
+      await page.waitForFunction(`window.__messages.some((m) => m.type === "record-started")`);
+      await page.waitForTimeout(450);
+      await page.evaluate(`dispatchEvent(new CustomEvent("omg-host", { detail: { ohmygame: "record", action: "stop" } }))`);
+      await page.waitForFunction(`window.__messages.some((m) => m.type === "record-stopped")`);
+      expect(await decodeRecordedPeak()).toBeGreaterThan(0.1);
+      expect(await page.evaluate(`!window.__bgm.paused`)).toBe(true);
+      await page.evaluate(`window.__bgm.pause()`);
 
       // A captureStream failure emits record-failed cleanly instead of throwing uncaught.
       await page.evaluate(`(() => {

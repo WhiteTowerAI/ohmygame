@@ -493,6 +493,13 @@ describe("with the engine", () => {
     expect(run({ home, cwd: game }, ["project", "assets"]).stdout).toMatch(/In the game \(2\):\n {2}ship-crop\.png {2}image/);
     expect(run({ home, cwd: game }, ["playtests"]).stdout).toBe("No playtests yet. `omg play` runs one.");
     expect(run({ home, cwd: game }, ["play", "--engine", "webkit", "--record"])).toMatchObject({ code: 2, stderr: expect.stringContaining("--record uses Chromium") });
+    const recordedSilent = JSON.parse(run({ home, cwd: game }, ["play", "--record", "--no-audio", "--settle", "100", "--step", "wait 200", "--json"]).stdout);
+    expect(recordedSilent.result.data.video).toMatch(/recording\.webm$/);
+    expect(recordedSilent.result.data.audio).toBeUndefined();
+    const recordedDefault = JSON.parse(run({ home, cwd: game }, ["play", "--record", "--settle", "100", "--step", "wait 200", "--json"]).stdout);
+    expect(recordedDefault.result.data.video).toMatch(/recording\.webm$/);
+    expect(recordedDefault.result.data.audio).toEqual({ captured: false, activeMs: 0, sources: { webAudio: 0, htmlMedia: 0 } });
+    expect(recordedDefault.result.text).toContain("(no audible audio captured)");
     if (findWebKit()) {
       const webkitPlay = JSON.parse(run({ home, cwd: game }, ["play", "--engine", "webkit", "--settle", "200", "--json"]).stdout);
       expect(webkitPlay.result.data).toMatchObject({ engine: "webkit", title: "my-game", errors: [], diagnostics: { fps: expect.any(Number), maxStallMs: expect.any(Number) } });
@@ -539,7 +546,7 @@ describe("with the engine", () => {
     const id = /board (\S+)/.exec(added.stdout)![1]!;
     expect(run({ home, cwd: game }, ["canvas", "boards", "--board", id, "--move", "up"]).stdout).toBe(`Moved board ${id} "Bosses" to 1 of 2.`);
     expect(run({ home, cwd: game }, ["canvas", "boards", "--board", id, "--remove"]).stdout).toBe(`Removed board ${id} "Bosses".`);
-  });
+  }, 60_000);
 
   test("omg multiplayer setup makes rooms the preview serves on this computer; omg multiplayer test exits 1 on a failure", async () => {
     expect(omg("new", "duel").code).toBe(0);
