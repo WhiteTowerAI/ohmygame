@@ -18,10 +18,11 @@ import { DropdownMenu, Kbd } from "../ui/index.ts";
 import type { CanvasFocus } from "./canvas.tsx";
 import type { Mention } from "./chat.tsx";
 import { MediaPicker, type Picked } from "./media-picker.tsx";
-import { size } from "./file-history.tsx";
+import { formatBytes } from "../format.ts";
 import { AgentUsageInline } from "./agent-usage.tsx";
 import { ModelPicker } from "./model-picker.tsx";
-import { type PickedElement, type ChatState, pickLabel } from "./chat.tsx";
+import { type PickedElement, type ChatState, pickLabel, useChatStructuralItems } from "./chat.tsx";
+import { chatDraftKey, clearChatDraftText, readChatDraft, writeChatDraft } from "./chat-drafts.ts";
 import { type ChatDropItem, dropItemToComposer, registerDropTarget } from "./chat-drop.ts";
 
 /** OhMyGame's prompt box: the text, then the agent in the model selector's place, then send or stop. */
@@ -96,17 +97,15 @@ export interface Picks {
   sent: (sent: PickedElement[]) => void;
 }
 
-/** What each chat's box says, unsent: it stays across chat switches and page resyncs. */
-const MAX_UNSENT = 50;
-const unsent = new Map<string, string>();
-
 export function Composer({ state, busy, waiting = false, blocked, autoFocus = false, focus, picks, asks }: { state: ChatState; busy: boolean; waiting?: boolean; blocked?: boolean; autoFocus?: boolean; focus?: CanvasFocus; picks?: Picks; asks?: Asks }) {
   // As OhMyGame's: the open board goes with each message until taken off. Only the focus taken off stays off: the canvas
   // says a new one for each board, selection or click on a node, so choosing the same nodes again brings it back.
   const [dismissed, setDismissed] = useState<CanvasFocus>();
   const carried = focus && focus !== dismissed ? focus : undefined;
-  const draftKey = `${state.root}:${state.current ?? "new"}`;
-  const [text, setText] = useState(() => unsent.get(draftKey) ?? "");
+  const draftKey = chatDraftKey(state.root, state.current);
+  const [text, setText] = useState(() => readChatDraft(draftKey).text);
+  const textRef = useRef(text);
+  textRef.current = text;
   const [pictures, setPictures] = useState<Picture[]>([]);
   const [attached, setAttached] = useState<Attached[]>([]);
   const [notice, setNotice] = useState<string>();
@@ -126,9 +125,10 @@ export function Composer({ state, busy, waiting = false, blocked, autoFocus = fa
     setRecallingHistory(false);
     setText(next);
   }, []);
+  const items = useChatStructuralItems(state);
   const sentHistory = useMemo(
-    () => state.items.filter((item): item is ChatItem & { kind: "user" } => item.kind === "user" && Boolean(item.text.trim())).map((item) => item.text),
-    [state.items],
+    () => items.filter((item): item is ChatItem & { kind: "user" } => item.kind === "user" && Boolean(item.text.trim())).map((item) => item.text),
+    [items],
   );
   const prevDraft = useRef({ root: state.root, chat: state.current, key: draftKey });
   useEffect(() => {
@@ -137,30 +137,21 @@ export function Composer({ state, busy, waiting = false, blocked, autoFocus = fa
       prevDraft.current = { root: state.root, chat: state.current, key: draftKey };
       if (sendingKeyRef.current === prev.key && prev.root === state.root && prev.chat === undefined && state.current !== undefined) {
         sendingKeyRef.current = draftKey;
-        unsent.delete(prev.key);
-      } else {
-        updateText(unsent.get(draftKey) ?? "");
-        setPictures((list) => {
-          list.forEach((picture) => revokePicture(picture.url));
-          return [];
-        });
-        setAttached([]);
-        setSavingSkill(false);
-        setNotice(undefined);
+        writeChatDraft(prev.key, { text: "" });
+        if (text) writeChatDraft(draftKey, { text });
         return;
       }
+      updateText(readChatDraft(draftKey).text);
+      setPictures((list) => {
+        list.forEach((picture) => revokePicture(picture.url));
+        return [];
+      });
+      setAttached([]);
+      setSavingSkill(false);
+      setNotice(undefined);
+      return;
     }
-    if (text) {
-      unsent.delete(draftKey);
-      unsent.set(draftKey, text);
-      while (unsent.size > MAX_UNSENT) {
-        const oldest = unsent.keys().next().value;
-        if (oldest === undefined) break;
-        unsent.delete(oldest);
-      }
-    } else {
-      unsent.delete(draftKey);
-    }
+    writeChatDraft(draftKey, { text });
   }, [draftKey, state.root, state.current, text, updateText]);
   const field = useRef<HTMLTextAreaElement>(null);
   const formRef = useRef<HTMLFormElement>(null);
@@ -315,6 +306,7 @@ export function Composer({ state, busy, waiting = false, blocked, autoFocus = fa
     // While the agent works the message waits in the chat's queue, above the box.
     if (!message || sending || blocked) return;
     const submittedKey = draftKey;
+    const submittedText = text;
     // `/later <when> [message]`: set to go later, as OhMyGame's; text only.
     const later = /^\/later(?:\s+(\S+)(?:\s+([\s\S]*))?)?$/i.exec(message);
     if (later) {
@@ -325,10 +317,10 @@ export function Composer({ state, busy, waiting = false, blocked, autoFocus = fa
       try {
         await state.schedule(later[1], later[2]?.trim() || undefined);
         const targetKey = sendingKeyRef.current;
-        unsent.delete(submittedKey);
-        if (targetKey) unsent.delete(targetKey);
+        clearChatDraftText(submittedKey, submittedText);
+        if (targetKey && targetKey !== submittedKey) clearChatDraftText(targetKey, submittedText);
         if (draftKeyRef.current === targetKey) {
-          updateText("");
+          if (textRef.current === submittedText) updateText("");
           setNotice(undefined);
         }
       } catch (cause) {
@@ -355,6 +347,8 @@ export function Composer({ state, busy, waiting = false, blocked, autoFocus = fa
     const saveSkillCommand = !savingSkill && !planCommand ? /^\/save-skill(?:\s+([\s\S]*))?$/i.exec(message) : null;
     const outgoing = planCommand ? planCommand[1]!.trim() : saveSkillCommand ? saveSkillCommand[1]?.trim() || SAVE_SKILL_TEXT : message;
     const sendPlan = state.planning || Boolean(planCommand);
+    const submittedPictures = new Set(pictures.map((picture) => picture.id));
+    const submittedAttached = new Set(attached.map((each) => each.id));
     sendingKeyRef.current = submittedKey;
     setSending(true);
     try {
@@ -369,18 +363,23 @@ export function Composer({ state, busy, waiting = false, blocked, autoFocus = fa
       );
       await state.send(outgoing, await Promise.all(pictures.map((picture) => ("file" in picture ? dataUrl(picture.file) : picture.path))), carried, elements, Boolean(savingSkill || saveSkillCommand), sendPlan, files, { ...(savingSkill === "style" ? { style: true } : {}), ...(asks?.document ? { document: asks.document.path } : {}) });
       const targetKey = sendingKeyRef.current;
-      unsent.delete(submittedKey);
-      if (targetKey) unsent.delete(targetKey);
+      clearChatDraftText(submittedKey, submittedText);
+      if (targetKey && targetKey !== submittedKey) clearChatDraftText(targetKey, submittedText);
       picks?.sent(elements);
       if (asks?.document) asks.dropDocument();
       if (draftKeyRef.current === targetKey) {
         setSavingSkill(false);
-        updateText("");
+        // Only clear the draft if the user hasn't started typing a follow-up while uploads/send ran (#119).
+        if (textRef.current === submittedText) updateText("");
         setPictures((list) => {
-          list.forEach((picture) => revokePicture(picture.url));
-          return [];
+          const kept: Picture[] = [];
+          for (const picture of list) {
+            if (submittedPictures.has(picture.id)) revokePicture(picture.url);
+            else kept.push(picture);
+          }
+          return kept;
         });
-        setAttached([]);
+        setAttached((list) => list.filter((each) => !submittedAttached.has(each.id)));
         setNotice(undefined);
       }
     } catch (cause) {
@@ -535,15 +534,15 @@ export function Composer({ state, busy, waiting = false, blocked, autoFocus = fa
       }
     },
     onPaste: (event: ClipboardEvent<HTMLElement>) => {
-      handlePasteFiles(event, add, setNotice);
+      handlePasteFiles(event, { onFiles: add, onNative: addNative, onError: setNotice });
     },
   };
 
-  const turnTodo = turnTodos(state.items);
+  const turnTodo = turnTodos(items);
   const showTodos = Boolean(turnTodo?.todos.length) && (busy || todoDismissedFor !== turnTodo?.id);
   const hasDraft = Boolean(text.trim() || (savingSkill && savingSkill !== "make"));
-  const showCompact = state.canCompact && state.items.some((item) => item.kind === "user");
-  const contextPercent = showCompact ? lastContextPercent(state.items) : undefined;
+  const showCompact = state.canCompact && items.some((item) => item.kind === "user");
+  const contextPercent = showCompact ? lastContextPercent(items) : undefined;
 
   return (
     <div className="composer">
@@ -639,7 +638,7 @@ export function Composer({ state, busy, waiting = false, blocked, autoFocus = fa
           <div className="composer-attachments" aria-label={t("chat.files")}>
             {attached.map((each) => {
               const name = "file" in each ? each.file.name : "localFile" in each ? each.localFile.name : each.folder.replace(/[\\/]+$/, "").split(/[\\/]/).at(-1) || each.folder;
-              const tip = "file" in each ? `${name} · ${size(each.file.size)}` : "localFile" in each ? `${each.localFile.path} · ${size(each.localFile.size)}` : each.folder;
+              const tip = "file" in each ? `${name} · ${formatBytes(each.file.size)}` : "localFile" in each ? `${each.localFile.path} · ${formatBytes(each.localFile.size)}` : each.folder;
               return (
                 <div key={each.id} className="composer-attachment" title={tip}>
                   {"folder" in each ? <Folder size="sm" /> : <FileText size="sm" />}
@@ -661,7 +660,7 @@ export function Composer({ state, busy, waiting = false, blocked, autoFocus = fa
               rows={1}
               value={text}
               className="prompt-editor"
-              placeholder={savingSkill ? t(savingSkill === "make" ? "chat.makeSkillPlaceholder" : "chat.saveSkillPlaceholder") : t(waiting ? "chat.waitingFollowUp" : busy ? "chat.followUp" : state.items.length ? "chat.change" : "chat.start")}
+              placeholder={savingSkill ? t(savingSkill === "make" ? "chat.makeSkillPlaceholder" : "chat.saveSkillPlaceholder") : t(waiting ? "chat.waitingFollowUp" : busy ? "chat.followUp" : items.length ? "chat.change" : "chat.start")}
               autoFocus={autoFocus}
               aria-label={t("chat.message")}
               {...(menu.open ? { role: "combobox", "aria-expanded": true, "aria-controls": "chat-commands", "aria-autocomplete": "list" as const, ...(menu.rows[menu.selected] ? { "aria-activedescendant": `chat-command-${menu.selected}` } : {}) } : {})}

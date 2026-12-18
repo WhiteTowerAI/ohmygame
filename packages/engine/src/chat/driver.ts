@@ -8,8 +8,8 @@ import { randomBytes } from "node:crypto";
 import { mkdir, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { envValue, execProgram, killProgram, type Message, onPath, programIn, readRecords, recordLine, runnable } from "../core/process.ts";
-import type { AgentLimit, ChatAnswer, ChatCommand, ChatModel, ChatPermissionMode, ChatQuestion, ChatQuestionAnswers, ChatStep, ChatTodo, ChatUsage } from "@omg/protocol";
+import { envValue, execProgram, killProcessTree, type Message, onPath, programIn, readRecords, recordLine, runnable, snapshotDescendantGroups } from "../core/process.ts";
+import type { AgentLimit, ChatAnswer, ChatCommand, ChatErrorDiagnostics, ChatModel, ChatPermissionMode, ChatQuestion, ChatQuestionAnswers, ChatStep, ChatTodo, ChatUsage } from "@omg/protocol";
 import { relativePath, shownPath } from "../core/relative.ts";
 
 /** What a driver reports while a chat's agent runs. */
@@ -38,8 +38,11 @@ export interface DriverSink {
    * from what a person reads: "always" can only be offered with one, and covers what has the same key.
    */
   confirm(request: { title: string; detail?: string; always: boolean; key?: string; step?: ChatStep }): Promise<ChatAnswer>;
-  /** The agent's questions with choices: resolves with the person's answers, or undefined when they skip them or the turn stops first. */
-  questions(questions: ChatQuestion[]): Promise<ChatQuestionAnswers | undefined>;
+  /**
+   * The agent's questions with choices: resolves with the person's answers, or undefined when they skip them or the
+   * turn stops first. `async`: non-blocking question emitted while the turn keeps running (skips auto-answer timer).
+   */
+  questions(questions: ChatQuestion[], options?: { async?: boolean }): Promise<ChatQuestionAnswers | undefined>;
   /**
    * Optional: the agent's request to its model failed and it will try again by itself, as `message` says (the
    * attempt, and the provider's words). One `item` a turn, said again for each try, until the turn goes on or ends.
@@ -49,9 +52,10 @@ export interface DriverSink {
   limits?(limits: AgentLimit[]): void;
   /**
    * The turn ended: by itself, stopped, or failed with `error` (what to tell the person); `usage` when the agent said
-   * what it spent; `signedOut` when it failed because the program isn't signed in.
+   * what it spent; `signedOut` when it failed because the program isn't signed in; `diagnostics` for structured
+   * upstream failure metadata.
    */
-  ended(outcome: { stopped?: boolean; error?: string; usage?: ChatUsage; signedOut?: boolean }): void;
+  ended(outcome: { stopped?: boolean; error?: string; usage?: ChatUsage; signedOut?: boolean; diagnostics?: ChatErrorDiagnostics }): void;
   /** The process is gone; `error` when it wasn't asked to go. */
   exited(error?: string): void;
 }
@@ -212,6 +216,10 @@ export interface AgentDriver {
   installed?(): boolean;
   /** Where its program is (`OMG_<AGENT>`, else found on the PATH): one a person can point elsewhere in Settings. */
   program?(): string;
+  /** Plugin name contributing this agent, when declared by an ACP agent plugin. */
+  plugin?: string;
+  /** Optional custom plugin icon (`data:` URL) from the contributing plugin manifest. */
+  icon?(): Promise<string | undefined>;
   /** How a person gets it: the official install command, the page that explains it, and how to sign in after. */
   install?: AgentInstall;
   /** The installed version as the program says it (`--version`); undefined when it can't tell. */
@@ -548,22 +556,41 @@ export class AgentProcess {
   /** Closes its input and waits for it to end; `kill` ends it at once too, else only when it hasn't ended in a while. */
   async close(kill = true): Promise<void> {
     this.#closing = true;
+    if (kill) {
+      this.child.stdin!.end();
+      await Promise.all([killProcessTree(this.child, { graceMs: STOP_GRACE_MS }), this.exited]);
+      return;
+    }
+    const earlier = this.child.pid ? await snapshotDescendantGroups(this.child) : undefined;
     this.child.stdin!.end();
     let forced: Promise<void> | undefined;
     const timer = setTimeout(() => {
-      forced = killProgram(this.child, "SIGKILL");
+      forced = killProcessTree(this.child, { ...(earlier ? { earlier } : {}), force: true });
     }, STOP_GRACE_MS);
-    const killing = kill ? killProgram(this.child) : undefined;
+    timer.unref();
     await this.exited;
     clearTimeout(timer);
-    // On Windows the process-tree stop can outlive the agent's wrapper.
-    await Promise.all([killing, forced]);
+    if (forced) {
+      // On Windows or with detached descendants, the process-tree stop can outlive the agent's wrapper.
+      await forced;
+    } else if (this.child.pid) {
+      // Even after a graceful leader exit, clean up any lingering descendants in its tree or captured groups.
+      await killProcessTree(this.child, { ...(earlier ? { earlier } : {}), graceMs: STOP_GRACE_MS });
+    }
   }
 
   #failPending(reason: string): void {
     for (const { reject } of this.#pending.values()) reject(new Error(reason));
     this.#pending.clear();
   }
+}
+
+/** Shared preview and approval instructions told to every in-chat agent driver (`mcp` vs CLI `omg`). */
+export function chatApprovalInstructions(surface: "mcp" | "cli"): string {
+  const yes = surface === "mcp" ? "`yes: true`" : "`--yes`";
+  const preview = surface === "mcp" ? "without `yes: true` (or with `yes: false`)" : "without `--yes`";
+  const kind = surface === "mcp" ? "tools" : "commands";
+  return `OhMyGame ${kind} that preview (such as publishing, or installing, updating or removing plugins or Skills) only return a preview ${preview} without running or prompting. When the person asks you to run one—or for paid ${kind} that spend credits—call it directly (with ${yes} for previewed ${kind}) without asking in prose first: OhMyGame applies this chat's approval rules (including yes/no cards when required). When they say no, don't try again unless they ask.`;
 }
 
 /** An agent's to-do list as OhMyGame keeps it: each entry's text under `key`, its status as Claude Code, Codex and ACP say it. */

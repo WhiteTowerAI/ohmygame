@@ -1,26 +1,59 @@
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { once } from "node:events";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { createServer, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
 import os from "node:os";
 import path from "node:path";
-import { afterEach, beforeEach, describe, expect, test } from "vitest";
+import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 
-import { claudePath, codexPath, defineEntry, EngineRunningError, EntryCatalog, flagName, projectModule, startEngine, Type, type RunningEngine } from "../packages/engine/src/index.ts";
+import { claudePath, codexPath, defineEntry, EngineRunningError, EntryCatalog, flagName, previewModule, projectModule, startEngine, Type, type RunningEngine } from "../packages/engine/src/index.ts";
+import { re2PatternProblem, schemaPatternProblem } from "../packages/engine/src/core/catalog.ts";
+import { isValidRepositoryName, REPOSITORY_NAME_PATTERN } from "../packages/engine/src/github/commit.ts";
 import { ConfirmRequired, EngineClient } from "../packages/client/src/index.ts";
 import { connectLocal } from "../packages/client/src/node.ts";
-import type { CallResponse, Catalog, Endpoint, EngineEvent } from "../packages/protocol/src/index.ts";
+import { compareVersion, type CallResponse, type Catalog, type Endpoint, type EngineEvent } from "../packages/protocol/src/index.ts";
 import { packageName } from "../packages/engine/src/update/module.ts";
 import { EventLog } from "../packages/engine/src/core/events.ts";
 import { redact } from "../packages/engine/src/core/doctor.ts";
 import { Jobs, KEEP_FINISHED } from "../packages/engine/src/core/jobs.ts";
-import { netFetch } from "../packages/engine/src/core/network.ts";
-import { execProgram, mergePath, onPath, parseRegSubkeys, parseRegValue, parseShellPath, parseWindowsPath, refreshUserPath } from "../packages/engine/src/core/process.ts";
+import { mergeLines } from "../packages/engine/src/core/line-diff.ts";
+import { fetchWithRetry, netFetch, normalizeProxyUrl, proxyProblem, readResponseBytes, readResponseText, ResponseTooLargeError } from "../packages/engine/src/core/network.ts";
+import { Account } from "../packages/engine/src/account/module.ts";
+import { removeFileWithRetry } from "../packages/engine/src/engine.ts";
+import { download as downloadPluginArchive, fetchReleaseMeta } from "../packages/engine/src/plugins/archive.ts";
+import { readIndex as readPluginIndex } from "../packages/engine/src/plugins/market.ts";
+import { expandWindowsDrives, findPrograms as findPluginPrograms } from "../packages/engine/src/plugins/programs.ts";
+import {
+  captureDescendantGroups,
+  execProgram,
+  isGroupAlive,
+  isZombieOrExitingStat,
+  killProcessTree,
+  mergePath,
+  onPath,
+  parseProcessList,
+  parseRegSubkeys,
+  parseRegValue,
+  parseShellPath,
+  parseWindowsDiscovery,
+  parseWindowsPath,
+  refreshUserPath,
+  shimTarget,
+  signalProcessGroup,
+  spawnProgram,
+  survivingCapturedGroups,
+  windowsAppPath,
+} from "../packages/engine/src/core/process.ts";
 import { isInsidePath, isWithinPath, samePath } from "../packages/engine/src/core/relative.ts";
 import { Secret } from "../packages/engine/src/core/secrets.ts";
 import { ENGINE_VERSION } from "../packages/engine/src/core/version.ts";
 import { editedSince } from "../packages/engine/src/core/watch.ts";
-import { unzip } from "../packages/engine/src/core/zip.ts";
+import { unzip, unzipFile } from "../packages/engine/src/core/zip.ts";
+import { archiveCacheDir, clearStaleArchives, sanitizeExportName } from "../packages/engine/src/project/archive.ts";
+import { ensurePlayable } from "../packages/engine/src/project/web.ts";
 import { findProgram, versionedSubdirs } from "../packages/engine/src/chat/driver.ts";
+import { runProgram } from "../packages/engine/src/plugins/programs.ts";
 import { Config } from "../packages/engine/src/core/config.ts";
 import { cliStatus, isTransientMacApp } from "../packages/engine/src/mcp/clients.ts";
 import { McpOAuth, probeMcpServer } from "../packages/engine/src/mcp/probe.ts";
@@ -204,6 +237,19 @@ describe("events", () => {
     expect(events.map((event) => event.id)).toEqual(events.map((event) => event.id).toSorted((a, b) => a - b));
   });
 
+  test("config.changed emits only the changed key name, never its value", async () => {
+    const controller = new AbortController();
+    const response = await fetch(`${engine.url}/v1/events?since=0`, { headers: { authorization: `Bearer ${engine.token}` }, signal: controller.signal });
+    const reader = response.body!.getReader();
+    await call("config_set", { key: "telemetry.enabled", value: "off" });
+    let text = "";
+    while (!text.includes("event: config.changed")) text += new TextDecoder().decode((await reader.read()).value);
+    controller.abort();
+    const event = text.split("\n\n").find((chunk) => chunk.includes("event: config.changed")) ?? "";
+    expect(event).toContain('"data":{"key":"telemetry.enabled"}');
+    expect(event).not.toContain('"off"');
+  });
+
   test("a stream says which run of the engine it is and the oldest event kept; a stalled one ends", async () => {
     const client = new EngineClient({ url: engine.url, token: engine.token });
     const opened: { boot: string; oldest: number; latest: number }[] = [];
@@ -215,15 +261,17 @@ describe("events", () => {
     await engine.close();
     engine = await startEngine({ home, testEntries: true });
     const again = new EngineClient({ url: engine.url, token: engine.token });
-    for await (const _ of again.events({ stallMs: 100, onOpen: (info) => opened.push(info) }));
+    // Reconnecting after a restart with a higher `since` still flushes headers immediately instead of waiting for the 15 s heartbeat.
+    for await (const _ of again.events({ since: 999, stallMs: 100, onOpen: (info) => opened.push(info) }));
     expect(opened[1]!.boot).not.toBe(opened[0]!.boot);
   });
 
   test("aborts the underlying fetch on stall, early break, and pre-aborted signals so connections close cleanly", async () => {
     const responses = new Set<ServerResponse>();
-    const srv = createServer((_req, res) => {
+    const srv = createServer((req, res) => {
       responses.add(res);
       res.on("close", () => responses.delete(res));
+      if (req.url?.includes("since=999")) return;
       res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-store" });
       res.write(`id: 1\nevent: engine.ready\ndata: ${JSON.stringify({ id: 1, type: "engine.ready", at: "2026-01-01T00:00:00Z", data: {} })}\n\n`);
     });
@@ -242,10 +290,18 @@ describe("events", () => {
       expect(signals[0]?.aborted).toBe(true);
       await expect.poll(() => responses.size, { timeout: 2_000 }).toBe(0);
 
-      // Breaking out of the async iterator early also aborts fetch and closes the server connection.
-      for await (const _ of client.events()) break;
+      // A server that never sends response headers also aborts cleanly at stallMs instead of hanging forever.
+      const started = Date.now();
+      for await (const _ of client.events({ since: 999, stallMs: 120 }));
+      expect(Date.now() - started).toBeLessThan(1_000);
       expect(signals).toHaveLength(2);
       expect(signals[1]?.aborted).toBe(true);
+      await expect.poll(() => responses.size, { timeout: 2_000 }).toBe(0);
+
+      // Breaking out of the async iterator early also aborts fetch and closes the server connection.
+      for await (const _ of client.events()) break;
+      expect(signals).toHaveLength(3);
+      expect(signals[2]?.aborted).toBe(true);
       await expect.poll(() => responses.size, { timeout: 2_000 }).toBe(0);
 
       // A pre-aborted caller signal returns cleanly without opening a request.
@@ -254,7 +310,7 @@ describe("events", () => {
       const seen: EngineEvent[] = [];
       for await (const event of client.events({ signal: already.signal })) seen.push(event);
       expect(seen).toEqual([]);
-      expect(signals).toHaveLength(2);
+      expect(signals).toHaveLength(3);
 
       // Multi-byte UTF-8 split across chunks decodes cleanly via TextDecoder without pipeThrough.
       const utf8 = new TextEncoder().encode(`data: ${JSON.stringify({ id: 1, type: "engine.ready", at: "2026-01-01T00:00:00Z", data: { note: "你好🎮" } })}\n\n`);
@@ -278,7 +334,7 @@ describe("events", () => {
       const decoded: EngineEvent[] = [];
       for await (const event of chunkedClient.events()) decoded.push(event);
       expect(decoded).toEqual([{ id: 1, type: "engine.ready", at: "2026-01-01T00:00:00Z", data: { note: "你好🎮" } }]);
-      expect(signals[2]?.aborted).toBe(true);
+      expect(signals[3]?.aborted).toBe(true);
     } finally {
       for (const res of responses) res.destroy();
       srv.close();
@@ -301,6 +357,26 @@ describe("catalog registration", () => {
 
   test("derives flags the way the CLI does", () => {
     expect([flagName("aspectRatio"), flagName("aspect_ratio"), flagName("times")]).toEqual(["aspect-ratio", "aspect-ratio", "times"]);
+  });
+
+  test("rejects RE2-incompatible JSON Schema regex patterns and validates repository names", () => {
+    const catalog = () => new EntryCatalog("x");
+    for (const bad of ["^(?!\\.\\.?$)[a-z]+$", "^(?=a)a$", "(?<=a)b", "(?<!a)b", "(?<name>a)", "(?>a)", "(a)\\1", "\\k<name>", "[unclosed", "[]", "[^]", "[^](?!foo)"]) {
+      expect(re2PatternProblem(bad)).toBeTruthy();
+      expect(() => catalog().register(entry("bad", ["bad"], Type.Object({ value: Type.String({ pattern: bad }) })))).toThrow(/schema \/properties\/value pattern/);
+    }
+    // Nested schema constructs (allOf / items / tuple items / patternProperties) are checked too; data defaults are ignored.
+    expect(schemaPatternProblem({ type: "object", properties: { list: { type: "array", items: { type: "string", pattern: "(?!x)y" } } } })).toMatch(/\/properties\/list\/items/);
+    expect(schemaPatternProblem({ type: "object", properties: { pair: { type: "array", items: [{ type: "string" }, { type: "string", pattern: "(?!x)y" }] } } })).toMatch(/\/properties\/pair\/items\/1/);
+    expect(schemaPatternProblem({ type: "object", patternProperties: { "^(?!foo)": { type: "string" } } })).toMatch(/\/patternProperties/);
+    expect(schemaPatternProblem({ type: "object", properties: { text: { type: "string", default: "(?!not-a-regex)" } } })).toBeUndefined();
+    for (const good of [REPOSITORY_NAME_PATTERN, "^(?:a|b)+$", "^[(?!]+$", "^\\(?!literal\\)$", "^[A-Za-z0-9_-]{1,64}$"]) {
+      expect(re2PatternProblem(good)).toBeUndefined();
+    }
+    expect(() => catalog().register(entry("ok", ["ok"], Type.Object({ repo: Type.String({ pattern: REPOSITORY_NAME_PATTERN }) })))).not.toThrow();
+
+    for (const valid of ["a", "my-repo_1.2", ".github", "..dots", "...", "a".repeat(100)]) expect(isValidRepositoryName(valid)).toBe(true);
+    for (const invalid of ["", ".", "..", "a/b", "bad space", "a".repeat(101)]) expect(isValidRepositoryName(invalid)).toBe(false);
   });
 });
 
@@ -397,6 +473,31 @@ describe("network.proxy", () => {
     }
   });
 
+  test("normalizeProxyUrl prepends http:// to bare host:port values while still rejecting unsupported schemes", async () => {
+    expect(normalizeProxyUrl("127.0.0.1:7890")).toBe("http://127.0.0.1:7890");
+    expect(normalizeProxyUrl("  localhost:7890  ")).toBe("http://localhost:7890");
+    expect(normalizeProxyUrl("user:pass@127.0.0.1:7890")).toBe("http://user:pass@127.0.0.1:7890");
+    expect(normalizeProxyUrl("http://127.0.0.1:7890")).toBe("http://127.0.0.1:7890");
+    expect(normalizeProxyUrl("https://proxy.example.com:8443")).toBe("https://proxy.example.com:8443");
+    expect(normalizeProxyUrl("socks5://127.0.0.1:1080")).toBe("socks5://127.0.0.1:1080");
+    expect(proxyProblem("127.0.0.1:7890")).toBeUndefined();
+    expect(proxyProblem("localhost:7890")).toBeUndefined();
+    expect(proxyProblem("http://127.0.0.1:7890")).toBeUndefined();
+    expect(proxyProblem("https://proxy.example.com:8443")).toBeUndefined();
+    expect(proxyProblem("socks5://127.0.0.1:1080")).toContain("SOCKS isn't supported");
+    expect(proxyProblem("   ")).toContain("isn't an address");
+
+    const before = process.env.HTTPS_PROXY;
+    try {
+      const set = await call("config_set", { key: "network.proxy", value: "  localhost:7890 " });
+      expect(set.body).toMatchObject({ ok: true, result: { text: "network.proxy = http://localhost:7890", data: { value: "http://localhost:7890" } } });
+      expect(process.env.HTTPS_PROXY).toBe("http://localhost:7890");
+    } finally {
+      await call("config_unset", { key: "network.proxy" });
+      expect(process.env.HTTPS_PROXY).toBe(before);
+    }
+  });
+
   test("netFetch sends a versioned User-Agent by default and preserves an explicit caller header", async () => {
     const seen: (string | undefined)[] = [];
     const server = createServer((req, res) => {
@@ -483,6 +584,51 @@ describe("program lookup", () => {
       "C:\\Tools",
     ]);
     expect(parseWindowsPath("")).toEqual([]);
+
+    // Windows discovery probe parses PATH, local fixed drives (system drive first), and App Paths (HKCU over HKLM).
+    const discovered = parseWindowsDiscovery(
+      JSON.stringify({
+        path: ['"C:\\Tools";E:\\Bin', "C:\\Windows\\System32"],
+        drives: ["e:", "C:", "d:", "E:"],
+        appPaths: [
+          { k: "Blender.exe", v: ' "E:\\Program Files\\Blender Foundation\\Blender 5.2\\blender.exe" ' },
+          { k: "blender.exe", v: "C:\\Ignored\\blender.exe" },
+          { k: "tiled.exe", v: "D:\\Apps\\Tiled\\tiled.exe" },
+          { k: "bad.exe", v: "relative\\bad.exe" },
+          { k: "unc.exe", v: "\\\\attacker\\share\\unc.exe" },
+        ],
+      }),
+      "C:",
+    );
+    expect(discovered).toBeDefined();
+    expect(discovered!.path).toEqual(["C:\\Tools", "E:\\Bin", "C:\\Windows\\System32"]);
+    expect(discovered!.drives).toEqual(["C:", "D:", "E:"]);
+    expect(windowsAppPath("blender", discovered!.appPaths)).toBe("E:\\Program Files\\Blender Foundation\\Blender 5.2\\blender.exe");
+    expect(windowsAppPath("TILED.EXE", discovered!.appPaths)).toBe("D:\\Apps\\Tiled\\tiled.exe");
+    expect(windowsAppPath("bad", discovered!.appPaths)).toBeUndefined();
+    expect(windowsAppPath("unc", discovered!.appPaths)).toBeUndefined();
+    expect(parseWindowsDiscovery("not-json")).toBeUndefined();
+
+    // Manifest paths anchored at C:/ expand across fixed drives; non-C: and POSIX paths stay literal.
+    expect(expandWindowsDrives("C:/Program Files/Blender Foundation/Blender */blender.exe", ["C:", "E:", "c:"])).toEqual([
+      "C:/Program Files/Blender Foundation/Blender */blender.exe",
+      "E:/Program Files/Blender Foundation/Blender */blender.exe",
+    ]);
+    expect(expandWindowsDrives("E:/Custom/blender.exe", ["C:", "E:"])).toEqual(["E:/Custom/blender.exe"]);
+    expect(expandWindowsDrives("/usr/bin/blender", ["C:", "E:"])).toEqual(["/usr/bin/blender"]);
+
+    // Plugin program lookup falls back to Windows App Paths when not on PATH, skips POSIX /... paths on Windows, and lets pointed overrides win.
+    const appPathDir = path.join(home, "reg-app");
+    mkdirSync(appPathDir, { recursive: true });
+    const regExe = path.join(appPathDir, "blender.exe");
+    writeFileSync(regExe, "");
+    const regMap = new Map([["blender.exe", regExe]]);
+    const findList = process.platform === "win32" ? [regExe.replace(/^[A-Za-z]:/, "").replaceAll("\\", "/"), "blender"] : ["blender"];
+    expect(findPluginPrograms({ about: "Blender", find: findList }, undefined, { Path: "" }, "win32", { drives: ["C:"], appPaths: regMap })).toEqual([regExe]);
+    const pointedExe = path.join(quotedBin, "tool.exe");
+    expect(
+      findPluginPrograms({ about: "Blender", find: ["blender"], pointed: pointedExe }, undefined, { Path: "" }, "win32", { drives: ["C:"], appPaths: regMap }),
+    ).toEqual([pointedExe, regExe]);
 
     const userProfile = path.join(home, "win-home");
     const pnpmBin = path.join(localAppData, "pnpm");
@@ -763,6 +909,7 @@ describe("reliability and boundary hardening", () => {
       "proxy http://pat:s3cr3tPass@proxy.example:8080/ok",
       "empty-user http://:secret@proxy:8080",
       "query-at http://127.0.0.1:4399?email=alice@example.com",
+      "query-secret https://api.example.com/v1?api_key=secret123&model=gpt-5#top",
       "ssh://git@github.com/org/repo.git",
       "google AIzaSyD1234567890abcdefghij1234567890",
       "ghp_1234567890abcdefghijklmnopqrstuvwxyz",
@@ -778,13 +925,14 @@ describe("reliability and boundary hardening", () => {
     expect(clean).toContain("proxy http://pat:[removed]@proxy.example:8080/ok");
     expect(clean).toContain("empty-user http://:[removed]@proxy:8080");
     expect(clean).toContain("query-at http://127.0.0.1:4399?email=alice@example.com");
+    expect(clean).toContain("query-secret https://api.example.com/v1?api_key=[removed]&model=gpt-5#top");
     expect(clean).toContain("ssh://git@github.com/org/repo.git");
-    for (const leaked of ["s3cr3tPass", ":secret@", "AIzaSyD", "ghp_", "gho_", "github_pat_", "gsk_", "xai-", "r8_", "msy_", "tsk_"]) {
+    for (const leaked of ["s3cr3tPass", ":secret@", "secret123", "AIzaSyD", "ghp_", "gho_", "github_pat_", "gsk_", "xai-", "r8_", "msy_", "tsk_"]) {
       expect(clean).not.toContain(leaked);
     }
 
-    // Doctor bundle also redacts a standalone occurrence of the configured network.proxy password.
-    await call("config_set", { key: "network.proxy", value: "http://pat:hunter2@127.0.0.1:8888" });
+    // Doctor bundle also redacts a standalone occurrence of the configured network.proxy password (including schemeless host:port values).
+    await call("config_set", { key: "network.proxy", value: "pat:hunter2@127.0.0.1:8888" });
     writeFileSync(path.join(home, "run/engine.log"), "proxy auth failed for hunter2\n", { flag: "a" });
     try {
       const bundle = path.join(home, "diag.zip");
@@ -868,6 +1016,40 @@ describe("reliability and boundary hardening", () => {
     }
   }, 15_000);
 
+  test("main.ts ignores EPIPE on closed stdout/stderr pipes instead of crashing", async () => {
+    const epipeHome = mkdtempSync(path.join(os.tmpdir(), "omg-epipe-"));
+    const entry = path.resolve(import.meta.dirname, "../packages/engine/src/main.ts");
+    const { spawn } = await import("node:child_process");
+    const child = spawn(process.execPath, [entry, "serve", "--home", epipeHome, "--port", "0"], {
+      env: { ...process.env, OMG_NO_UPDATE_CHECK: "1" },
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+    // Close our read ends immediately so the engine's startup write to stdout hits a broken pipe (EPIPE).
+    child.stdout?.destroy();
+    child.stderr?.destroy();
+    const endpointFile = path.join(epipeHome, "run/endpoint.json");
+    try {
+      for (let i = 0; i < 100 && !existsSync(endpointFile) && child.exitCode === null; i++) {
+        await new Promise((resolve) => setTimeout(resolve, 50));
+      }
+      expect(existsSync(endpointFile)).toBe(true);
+      // Let the post-listen stdout write and its EPIPE error event settle on the child's event loop.
+      await new Promise((resolve) => setTimeout(resolve, 200));
+      expect(child.exitCode).toBeNull();
+      const client = await connectLocal({ home: epipeHome });
+      expect((await client.run("status", {})).text).toContain("Engine");
+      await client.run("engine_stop", {});
+      const exitCode = await new Promise<number | null>((resolve) =>
+        child.exitCode !== null || child.signalCode !== null ? resolve(child.exitCode) : child.once("exit", (code) => resolve(code)),
+      );
+      expect(exitCode).toBe(0);
+    } finally {
+      if (child.exitCode === null && child.signalCode === null) child.kill();
+      await new Promise<void>((resolve) => (child.exitCode !== null || child.signalCode !== null ? resolve() : child.once("exit", () => resolve())));
+      rmSync(epipeHome, { recursive: true, force: true, maxRetries: 20 });
+    }
+  }, 15_000);
+
   test.runIf(process.platform !== "win32")("execProgram cleans up POSIX process-group grandchildren on timeout and abort", async () => {
     const pidFile = path.join(home, "grandchild.pid");
     const started = performance.now();
@@ -906,6 +1088,210 @@ describe("reliability and boundary hardening", () => {
     }
     expect(aliveAfterAbort).toBe(false);
   });
+
+  test("parseProcessList, isGroupAlive, captureDescendantGroups, survivingCapturedGroups, and macOS zombie EPERM handling", async () => {
+    const sample = [
+      "  100     1    90 Ss   Thu Dec  4 17:00:00 2026",
+      "  200   100   200 Ss   Thu Dec  4 17:00:01 2026",
+      "  201   200   200 S    Thu Dec  4 17:00:02 2026",
+      "  202   201   202 Ss+  Thu Dec  4 17:00:03 2026",
+      "  203   202   202 S    Thu Dec  4 17:00:04 2026",
+      "  204   100    90 S    Thu Dec  4 17:00:05 2026",
+      "  300     1   300 Z    Thu Dec  4 17:00:06 2026",
+      "  301     1   301 Z+   Thu Dec  4 17:00:07 2026",
+      "  302     1   302 RE   Thu Dec  4 17:00:08 2026",
+      "  303     1   303 E    Thu Dec  4 17:00:09 2026",
+      "  304     1   304 Z    Thu Dec  4 17:00:10 2026",
+      "  305   304   304 S    Thu Dec  4 17:00:11 2026",
+      "bad line",
+      "",
+    ].join("\n");
+    const rows = parseProcessList(sample);
+    expect(rows).toHaveLength(12);
+    expect(rows[0]).toEqual({ pid: 100, ppid: 1, pgid: 90, stat: "Ss", start: "Thu Dec  4 17:00:00 2026" });
+
+    // Zombie / exiting stat detection covers Z, Z+, E, and macOS RE/SE exiting flags.
+    for (const stat of ["Z", "Z+", "Zs", "E", "RE", "SE", "UE"]) expect(isZombieOrExitingStat(stat)).toBe(true);
+    for (const stat of ["S", "Ss", "R", "R+", "I", "T"]) expect(isZombieOrExitingStat(stat)).toBe(false);
+
+    expect(isGroupAlive(rows, 200)).toBe(true);
+    expect(isGroupAlive(rows, 300)).toBe(false);
+    expect(isGroupAlive(rows, 301)).toBe(false);
+    expect(isGroupAlive(rows, 302)).toBe(false);
+    expect(isGroupAlive(rows, 303)).toBe(false);
+    // Group 304 has a zombie leader PLUS a live child 305 -> still alive!
+    expect(isGroupAlive(rows, 304)).toBe(true);
+    expect(isGroupAlive(rows, 9999)).toBe(false);
+
+    // Captures detached descendant group 202 while excluding root group 200 and engine's own pgid 90 (selfPid 100).
+    const captured = captureDescendantGroups(rows, 200, { useGroup: true, selfPid: 100 });
+    expect([...captured.keys()]).toEqual([202]);
+    expect(captured.get(202)).toEqual([
+      { pid: 202, start: "Thu Dec  4 17:00:03 2026" },
+      { pid: 203, start: "Thu Dec  4 17:00:04 2026" },
+    ]);
+
+    // Refuses to walk descendants if rootPid does not lead its own group (PID reuse guard).
+    expect(captureDescendantGroups(rows, 201, { useGroup: true, selfPid: 100 }).size).toBe(0);
+
+    // When the detached group leader has already exited/reaped, still seeds from same-group survivors (pgid === rootPid).
+    const leaderGone = rows.filter((row) => row.pid !== 200);
+    expect([...captureDescendantGroups(leaderGone, 200, { useGroup: true, selfPid: 100 }).keys()]).toEqual([202]);
+    expect(captureDescendantGroups(leaderGone, 200, { useGroup: false, selfPid: 100 }).size).toBe(0);
+    expect(captureDescendantGroups(leaderGone, 90, { useGroup: true, selfPid: 100 }).size).toBe(0);
+
+    // survivingCapturedGroups matches (pid, pgid, start) and rejects PID reuse with a different lstart.
+    expect(survivingCapturedGroups(rows, captured, 100)).toEqual([202]);
+    const reusedRows = rows.map((row) => (row.pgid === 202 ? { ...row, start: "Fri Dec  5 09:00:00 2026" } : row));
+    expect(survivingCapturedGroups(reusedRows, captured, 100)).toEqual([]);
+    const zombieRows = rows.map((row) => (row.pgid === 202 ? { ...row, stat: "Z+" } : row));
+    expect(survivingCapturedGroups(zombieRows, captured, 100)).toEqual([]);
+
+    // signalProcessGroup treats macOS EPERM as "gone" when ps shows only zombie/exiting members, and "refused" otherwise.
+    const killSpy = vi.spyOn(process, "kill").mockImplementation(() => {
+      throw Object.assign(new Error("kill EPERM"), { code: "EPERM" });
+    });
+    try {
+      expect(await signalProcessGroup(300, "SIGKILL", { list: async () => rows })).toBe("gone");
+      expect(await signalProcessGroup(301, "SIGKILL", { list: async () => rows })).toBe("gone");
+      expect(await signalProcessGroup(302, "SIGKILL", { list: async () => rows })).toBe("gone");
+      expect(await signalProcessGroup(303, "SIGKILL", { list: async () => rows })).toBe("gone");
+      expect(await signalProcessGroup(9999, "SIGKILL", { list: async () => rows })).toBe("gone");
+      expect(await signalProcessGroup(200, "SIGKILL", { list: async () => rows })).toBe("refused");
+      expect(await signalProcessGroup(304, "SIGKILL", { list: async () => rows })).toBe("refused");
+      expect(await signalProcessGroup(300, "SIGKILL", { list: async () => undefined })).toBe("refused");
+    } finally {
+      killSpy.mockRestore();
+    }
+  });
+
+  test.runIf(process.platform !== "win32")("killProcessTree terminates detached grandchildren and escalates to SIGKILL when leader exits early", async () => {
+    const pidAlive = (pid: number): boolean => {
+      try {
+        process.kill(pid, 0);
+        return true;
+      } catch (error) {
+        return (error as NodeJS.ErrnoException).code !== "ESRCH";
+      }
+    };
+    const cleanupPids: number[] = [];
+    try {
+      // 1. Detached child spawns a grandchild in its own process group (`detached: true` / setsid).
+      const parent1 = spawnProgram(
+        process.execPath,
+        [
+          "-e",
+          `const { spawn } = require("node:child_process");
+           const grand = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { detached: true, stdio: "ignore" });
+           console.log(grand.pid);
+           setInterval(() => {}, 1000);`,
+        ],
+        { detached: true, stdio: ["ignore", "pipe", "ignore"] },
+      );
+      cleanupPids.push(parent1.pid!);
+      const [line1] = await once(parent1.stdout!, "data");
+      const grand1 = Number(String(line1).trim());
+      cleanupPids.push(grand1);
+      expect(grand1).toBeGreaterThan(0);
+      expect(pidAlive(grand1)).toBe(true);
+
+      await killProcessTree(parent1, { graceMs: 300 });
+      expect(pidAlive(parent1.pid!)).toBe(false);
+      expect(pidAlive(grand1)).toBe(false);
+
+      // 2. Leader exits immediately on SIGTERM while a same-group child AND a detached grandchild ignore SIGTERM -> escalates to SIGKILL.
+      const parent2 = spawnProgram(
+        process.execPath,
+        [
+          "-e",
+          `const { spawn } = require("node:child_process");
+           const stubborn = "process.on('SIGTERM', () => {}); console.log('ready'); setInterval(() => {}, 1000);";
+           const sameGroup = spawn(process.execPath, ["-e", stubborn], { stdio: ["ignore", "pipe", "ignore"] });
+           const detachedGrand = spawn(process.execPath, ["-e", stubborn], { detached: true, stdio: ["ignore", "pipe", "ignore"] });
+           process.on("SIGTERM", () => process.exit(0));
+           let ready = 0;
+           const onReady = () => { if (++ready === 2) console.log(sameGroup.pid + " " + detachedGrand.pid); };
+           sameGroup.stdout.once("data", onReady);
+           detachedGrand.stdout.once("data", onReady);
+           setInterval(() => {}, 1000);`,
+        ],
+        { detached: true, stdio: ["ignore", "pipe", "ignore"] },
+      );
+      cleanupPids.push(parent2.pid!);
+      const [line2] = await once(parent2.stdout!, "data");
+      const [sameGroupPid, detachedGrandPid] = String(line2).trim().split(/\s+/).map(Number);
+      cleanupPids.push(sameGroupPid!, detachedGrandPid!);
+      expect(pidAlive(sameGroupPid!)).toBe(true);
+      expect(pidAlive(detachedGrandPid!)).toBe(true);
+
+      const startedEscalation = performance.now();
+      await killProcessTree(parent2, { graceMs: 200 });
+      expect(parent2.exitCode).toBe(0);
+      expect(performance.now() - startedEscalation).toBeGreaterThanOrEqual(180);
+      expect(pidAlive(sameGroupPid!)).toBe(false);
+      expect(pidAlive(detachedGrandPid!)).toBe(false);
+
+      // 3. Plugin `runProgram` runs detached on POSIX and tears down its descendant tree on abort.
+      const runPidFile = path.join(home, "plugin-grand.pid");
+      const controller = new AbortController();
+      const running = runProgram(
+        process.execPath,
+        {
+          program: "node",
+          args: [
+            "-e",
+            `const { spawn } = require("node:child_process");
+             const fs = require("node:fs");
+             const grand = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { detached: true, stdio: "ignore" });
+             fs.writeFileSync(${JSON.stringify(runPidFile)}, String(grand.pid));
+             console.log("ready");
+             setInterval(() => {}, 1000);`,
+          ],
+          options: {},
+        },
+        home,
+        controller.signal,
+        (line) => {
+          if (line === "ready") controller.abort();
+        },
+      );
+      await expect(running).rejects.toThrow("Cancelled.");
+      const pluginGrandPid = Number(readFileSync(runPidFile, "utf8").trim());
+      cleanupPids.push(pluginGrandPid);
+      expect(pluginGrandPid).toBeGreaterThan(0);
+      expect(pidAlive(pluginGrandPid)).toBe(false);
+
+      // 4. On macOS, a zombie group leader that hasn't been reaped yet causes kill(-pgid) to throw EPERM;
+      // signalProcessGroup checks `ps` stat (`Z`) and treats the group as "gone".
+      if (process.platform === "darwin") {
+        const perl = spawnProgram("perl", ["-e", '$| = 1; my $p = fork(); if (!$p) { setpgrp(0, 0); exit 0 } print "$p\\n"; sleep 30'], {
+          detached: true,
+          stdio: ["ignore", "pipe", "ignore"],
+        });
+        cleanupPids.push(perl.pid!);
+        const [zombieLine] = await once(perl.stdout!, "data");
+        const zombiePid = Number(String(zombieLine).trim());
+        expect(zombiePid).toBeGreaterThan(0);
+        // Wait until the forked child enters zombie state (Z).
+        for (let i = 0; i < 40; i++) {
+          const check = await execProgram("/bin/ps", ["-o", "stat=", "-p", String(zombiePid)]);
+          if (/^\s*Z/.test(check.stdout)) break;
+          await new Promise((resolve) => setTimeout(resolve, 25));
+        }
+        expect(await signalProcessGroup(zombiePid, "SIGKILL")).toBe("gone");
+        await killProcessTree(perl, { graceMs: 200 });
+      }
+    } finally {
+      for (const pid of cleanupPids) {
+        try {
+          process.kill(-pid, "SIGKILL");
+        } catch {}
+        try {
+          process.kill(pid, "SIGKILL");
+        } catch {}
+      }
+    }
+  }, 15_000);
 });
 
 describe("MCP probe, OAuth, and WebSearch hardening", () => {
@@ -1262,6 +1648,574 @@ rl.on("line", (line) => {
       }
     } finally {
       rmSync(temp, { recursive: true, force: true });
+    }
+  });
+
+  test("mergeLines performs 3-way line merges, preserves line endings/newlines, and rejects conflicts or limit overruns", () => {
+    // Fast paths.
+    expect(mergeLines("a\n", "a\n", "b\n")).toBe("b\n");
+    expect(mergeLines("a\n", "b\n", "a\n")).toBe("b\n");
+    expect(mergeLines("a\n", "b\n", "b\n")).toBe("b\n");
+    expect(mergeLines("", "", "")).toBe("");
+
+    // Non-overlapping edits merge cleanly.
+    const base = "# Game\n\n## Story\nOld story\n\n## Mechanics\nOld jump\n";
+    const current = "# Game\n\n## Story\nNew story\n\n## Mechanics\nOld jump\n";
+    const incoming = "# Game\n\n## Story\nOld story\n\n## Mechanics\nDouble jump\n";
+    expect(mergeLines(base, current, incoming)).toBe("# Game\n\n## Story\nNew story\n\n## Mechanics\nDouble jump\n");
+
+    // Identical overlapping edits converge alongside additional disjoint edits.
+    const bothEditedTop = "# Title\n\n## Story\nSame story\n\n## Mechanics\nOld jump\n";
+    const bothPlusBottom = "# Title\n\n## Story\nSame story\n\n## Mechanics\nWall jump\n";
+    expect(mergeLines(base, bothEditedTop, bothPlusBottom)).toBe("# Title\n\n## Story\nSame story\n\n## Mechanics\nWall jump\n");
+
+    // Identical insertions at the same position converge; different ones conflict.
+    expect(mergeLines("a\nb\n", "a\nx\nb\n", "a\nx\nb\n")).toBe("a\nx\nb\n");
+    expect(mergeLines("a\nb\n", "a\nx\nb\n", "a\ny\nb\n")).toBeUndefined();
+    expect(mergeLines("", "first\n", "second\n")).toBeUndefined();
+
+    // Overlapping or adjacent conflicting edits return undefined.
+    expect(mergeLines("a\nb\nc\n", "a\nB1\nc\n", "a\nB2\nc\n")).toBeUndefined();
+    expect(mergeLines("a\nb\n", "A\nb\n", "a\nB\n")).toBeUndefined();
+    expect(mergeLines("a\nb\nc\n", "", "a\nb\nC\n")).toBeUndefined();
+
+    // Non-overlapping deletions leave empty string when everything is removed cleanly, or keep untouched lines.
+    expect(mergeLines("a\nmid\nb\n", "mid\nb\n", "a\nmid\n")).toBe("mid\n");
+
+    // CRLF and trailing newline preservation (including LF incoming from browser textarea against CRLF disk).
+    expect(mergeLines("a\r\nb\r\nc\r\n", "A\r\nb\r\nc\r\n", "a\r\nb\r\nC\r\n")).toBe("A\r\nb\r\nC\r\n");
+    expect(mergeLines("a\r\nb\r\nc\r\n", "A\r\nb\r\nc\r\n", "a\nb\nC\n")).toBe("A\r\nb\r\nC\r\n");
+    expect(mergeLines("a\nb\nc", "A\nb\nc", "a\nb\nC")).toBe("A\nb\nC");
+    expect(mergeLines("a\nb\nc", "A\nb\nc", "a\nb\nc\n")).toBe("A\nb\nc\n");
+
+    // Diff limits exceeded (> MAX_EDITS edits) refuses to guess and returns undefined.
+    const bigBase = Array.from({ length: 2_200 }, (_, i) => `base-${i}`).join("\n") + "\n";
+    const bigCurrent = Array.from({ length: 2_200 }, (_, i) => `cur-${i}`).join("\n") + "\n";
+    const bigIncoming = "inc-0\n" + Array.from({ length: 2_199 }, (_, i) => `base-${i + 1}`).join("\n") + "\n";
+    expect(mergeLines(bigBase, bigCurrent, bigIncoming)).toBeUndefined();
+  });
+
+  test("shimTarget unwraps both native .exe and Node .js npm/pnpm .cmd shims while ignoring non-node wrappers", () => {
+    const dir = mkdtempSync(path.join(os.tmpdir(), "omg-shim-"));
+    try {
+      const exePath = path.join(dir, "node_modules", "opencode-ai", "bin", "opencode.exe");
+      const jsPath = path.join(dir, "node_modules", "@anthropic-ai", "claude-code", "cli.js");
+      mkdirSync(path.dirname(exePath), { recursive: true });
+      mkdirSync(path.dirname(jsPath), { recursive: true });
+      writeFileSync(exePath, "MZ");
+      writeFileSync(jsPath, "console.log('hi');\n");
+
+      const exeCmd = path.join(dir, "opencode.cmd");
+      writeFileSync(exeCmd, '@ECHO off\r\n"%dp0%\\node_modules\\opencode-ai\\bin\\opencode.exe"   %*\r\n');
+      expect(shimTarget(exeCmd)).toEqual({ file: exePath, args: [] });
+      // Absolute path without extension resolves through programAt on Windows.
+      expect(shimTarget(path.join(dir, "opencode"), { PATHEXT: ".CMD;.EXE" }, "win32")).toEqual({ file: exePath, args: [] });
+
+      // %~dp0 already ends with a backslash, so no extra `\\` is required; `title ... &` stays in command position.
+      const noSlashExeCmd = path.join(dir, "opencode-noslash.cmd");
+      writeFileSync(noSlashExeCmd, '@ECHO off\r\ntitle OpenCode & "%~dp0node_modules\\opencode-ai\\bin\\opencode.exe" %*\r\n');
+      expect(shimTarget(noSlashExeCmd)).toEqual({ file: exePath, args: [] });
+
+      // Empty `_prog` clears the variable and still allows direct .exe unwrapping.
+      const clearedProgExeCmd = path.join(dir, "opencode-clear.cmd");
+      writeFileSync(clearedProgExeCmd, '@ECHO off\r\nSET "_prog="\r\n"%~dp0\\node_modules\\opencode-ai\\bin\\opencode.exe" %*\r\n');
+      expect(shimTarget(clearedProgExeCmd)).toEqual({ file: exePath, args: [] });
+
+      // Non-command-position .exe or .exe shim setting a non-empty `_prog` must not be unwrapped.
+      const argExeCmd = path.join(dir, "arg-exe.cmd");
+      writeFileSync(argExeCmd, '@ECHO off\r\nwrapper.exe "%dp0%\\node_modules\\opencode-ai\\bin\\opencode.exe" %*\r\n');
+      expect(shimTarget(argExeCmd)).toBeUndefined();
+      const progExeCmd = path.join(dir, "prog-exe.cmd");
+      writeFileSync(progExeCmd, '@ECHO off\r\nSET "_prog=wine"\r\n"%dp0%\\node_modules\\opencode-ai\\bin\\opencode.exe" %*\r\n');
+      expect(shimTarget(progExeCmd)).toBeUndefined();
+
+      const jsCmd = path.join(dir, "claude.cmd");
+      writeFileSync(
+        jsCmd,
+        '@ECHO off\r\nIF EXIST "%dp0%\\node.exe" (\r\n  SET "_prog=%dp0%\\node.exe"\r\n) ELSE (\r\n  SET "_prog=node"\r\n)\r\n"%_prog%"  "%dp0%\\node_modules\\@anthropic-ai\\claude-code\\cli.js" %*\r\n',
+      );
+      expect(shimTarget(jsCmd)).toEqual({ file: process.execPath, args: [jsPath] });
+
+      // Bundled node.exe next to the shim takes precedence over process.execPath.
+      const bundledNode = path.join(dir, "node.exe");
+      writeFileSync(bundledNode, "MZ");
+      expect(shimTarget(jsCmd)).toEqual({ file: bundledNode, args: [jsPath] });
+
+      // Non-node wrapper (`SET "_prog=sh"`) is left alone.
+      const shCmd = path.join(dir, "shell.cmd");
+      writeFileSync(shCmd, '@ECHO off\r\nSET "_prog=sh"\r\n"%_prog%" "%dp0%\\node_modules\\@anthropic-ai\\claude-code\\cli.js" %*\r\n');
+      expect(shimTarget(shCmd)).toBeUndefined();
+
+      // Missing target returns undefined.
+      const brokenCmd = path.join(dir, "broken.cmd");
+      writeFileSync(brokenCmd, '@ECHO off\r\n"%dp0%\\node_modules\\missing\\bin\\app.exe" %*\r\n');
+      expect(shimTarget(brokenCmd)).toBeUndefined();
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("archive cache and project export", () => {
+  test("clearStaleArchives and engine startup sweep leftover files in <home>/cache/archives/", async () => {
+    const staleHome = realpathSync(mkdtempSync(path.join(os.tmpdir(), "omg-archive-sweep-")));
+    try {
+      const cache = archiveCacheDir(staleHome);
+      mkdirSync(path.join(cache, "export-crashed"), { recursive: true });
+      mkdirSync(path.join(cache, "share-crashed"), { recursive: true });
+      writeFileSync(path.join(cache, "export-crashed/project.zip"), "partial");
+      writeFileSync(path.join(cache, "stray.zip"), "leftover");
+
+      const started = await startEngine({ home: staleHome });
+      try {
+        for (let tries = 0; tries < 50 && readdirSync(cache).length > 0; tries++) await new Promise((resolve) => setTimeout(resolve, 20));
+        expect(readdirSync(cache)).toEqual([]);
+      } finally {
+        await started.close();
+      }
+
+      // Direct clearStaleArchives removes new leftovers as well.
+      mkdirSync(path.join(cache, "import-leftover"), { recursive: true });
+      writeFileSync(path.join(cache, "import-leftover/a.txt"), "x");
+      await clearStaleArchives(staleHome);
+      expect(readdirSync(cache)).toEqual([]);
+    } finally {
+      rmSync(staleHome, { recursive: true, force: true, maxRetries: 20 });
+    }
+  });
+
+  test("/v1/project-export locks concurrent web builds, cleans up on client abort, and streams ticketed batch exports", async () => {
+    await engine.close();
+    const realHome = realpathSync(home);
+    engine = await startEngine({ home: realHome, modules: [projectModule(), previewModule()] });
+    const client = new EngineClient({ url: engine.url, token: engine.token, cwd: realHome });
+
+    // 1. Two projects sharing the same display title + one missing path: catalog project_export --ticket -> one-time GET ?ticket=
+    const workspace = path.join(realHome, "games");
+    mkdirSync(workspace, { recursive: true });
+    const projA = path.join(workspace, "alpha");
+    const projB = path.join(workspace, "beta");
+    await client.run("project_new", { folder: projA });
+    await client.run("project_new", { folder: projB });
+    writeFileSync(path.join(projA, "ohmygame.json"), JSON.stringify({ title: "Shared Name" }));
+    writeFileSync(path.join(projB, "ohmygame.json"), JSON.stringify({ title: "Shared Name" }));
+    writeFileSync(path.join(projA, "alpha.txt"), "from-alpha");
+    writeFileSync(path.join(projB, "beta.txt"), "from-beta");
+
+    const missingRoot = path.join(workspace, "does-not-exist");
+    const prepared = await client.run("project_export", { roots: [projA, projB, missingRoot], ticket: true });
+    const ticketBody = prepared.data as { ticket: string; name: string; bytes: number; exported: string[]; failed: string[] };
+    expect(ticketBody.ticket).toBeTruthy();
+    expect(ticketBody.name).toBe("ohmygame-projects-2.zip");
+    expect(ticketBody.exported).toEqual([projA, projB]);
+    expect(ticketBody.failed).toEqual([missingRoot]);
+    expect(ticketBody.bytes).toBeGreaterThan(0);
+
+    const redeemed = await fetch(`${engine.url}/v1/project-export?${new URLSearchParams({ ticket: ticketBody.ticket })}`, {
+      headers: { authorization: `Bearer ${engine.token}` },
+    });
+    expect(redeemed.status).toBe(200);
+    expect(redeemed.headers.get("content-disposition")).toContain("ohmygame-projects-2.zip");
+    const batchZip = path.join(realHome, "batch.zip");
+    writeFileSync(batchZip, Buffer.from(await redeemed.arrayBuffer()));
+    const batchOut = path.join(realHome, "batch-out");
+    const unpacked = await unzipFile(batchZip, batchOut, { maxFiles: 100, maxBytes: 10_000_000 });
+    expect(unpacked).toContain("Shared Name/alpha.txt");
+    expect(unpacked).toContain("Shared Name-2/beta.txt");
+    expect(readFileSync(path.join(batchOut, "Shared Name/alpha.txt"), "utf8")).toBe("from-alpha");
+    expect(readFileSync(path.join(batchOut, "Shared Name-2/beta.txt"), "utf8")).toBe("from-beta");
+
+    // Ticket is strictly one-time.
+    expect((await fetch(`${engine.url}/v1/project-export?${new URLSearchParams({ ticket: ticketBody.ticket })}`, { headers: { authorization: `Bearer ${engine.token}` } })).status).toBe(404);
+    // All-unknown roots rejects with not_found.
+    await expect(client.run("project_export", { roots: [missingRoot], ticket: true })).rejects.toMatchObject({ body: { code: "not_found" } });
+    // Private POST /v1/project-export is not exposed (route() is strictly GET-only).
+    expect(
+      (await fetch(`${engine.url}/v1/project-export`, {
+        method: "POST",
+        headers: { authorization: `Bearer ${engine.token}`, "content-type": "application/json" },
+        body: JSON.stringify({ roots: [projA] }),
+      })).status,
+    ).toBe(404);
+    // Multi-project export directly to an output file via the catalog entry.
+    const directOut = path.join(realHome, "catalog-batch.zip");
+    const directResult = await client.run("project_export", { roots: [projA, projB], file: directOut });
+    expect(directResult.data).toMatchObject({ file: directOut, exported: [projA, projB], failed: [] });
+    expect(await unzipFile(directOut, path.join(realHome, "catalog-batch-out"), { maxFiles: 100, maxBytes: 10_000_000 })).toEqual(unpacked);
+
+    // Direct GET with repeated root= params also streams the multi-project archive.
+    const directBatch = await fetch(`${engine.url}/v1/project-export?${new URLSearchParams([["root", projA], ["root", projB]])}`, {
+      headers: { authorization: `Bearer ${engine.token}` },
+    });
+    expect(directBatch.status).toBe(200);
+    const directZip = path.join(realHome, "direct-batch.zip");
+    writeFileSync(directZip, Buffer.from(await directBatch.arrayBuffer()));
+    expect(await unzipFile(directZip, path.join(realHome, "direct-batch-out"), { maxFiles: 100, maxBytes: 10_000_000 })).toEqual(unpacked);
+
+    // file_write --base must conflict instead of resurrecting a deleted file; base "" still creates a new file.
+    const projAClient = new EngineClient({ url: engine.url, token: engine.token, cwd: projA });
+    rmSync(path.join(projA, "alpha.txt"));
+    await expect(projAClient.run("file_write", { path: "alpha.txt", content: "from-alpha\nmore\n", base: "from-alpha" })).rejects.toMatchObject({ body: { code: "conflict" } });
+    expect(existsSync(path.join(projA, "alpha.txt"))).toBe(false);
+    await projAClient.run("file_write", { path: "created.txt", content: "brand new", base: "" });
+    expect(readFileSync(path.join(projA, "created.txt"), "utf8")).toBe("brand new");
+
+    // sanitizeExportName normalizes Windows reserved names, control chars, and trailing dots/spaces.
+    expect(sanitizeExportName("CON.v2")).toBe("_CON.v2");
+    expect(sanitizeExportName("  nul  ")).toBe("_nul");
+    expect(sanitizeExportName("game\x01:name?. ")).toBe("game__name_");
+    expect(sanitizeExportName("...")).toBe("project");
+
+    // compareVersion strips +build metadata and splits on the first hyphen for pre-release tags.
+    expect(compareVersion("0.1.0-beta-2", "0.1.0-beta-1")).toBe(1);
+    expect(compareVersion("0.1.0-beta-1", "0.1.0-beta-2")).toBe(-1);
+    expect(compareVersion("1.0.0+build.1", "1.0.0+build.2")).toBe(0);
+    expect(compareVersion("1.0.0-alpha-1+meta", "1.0.0")).toBe(-1);
+
+    // 2. Concurrent web export + preview shares ensurePlayable's per-project build lock.
+    const built = path.join(workspace, "built-lock");
+    mkdirSync(built, { recursive: true });
+    writeFileSync(path.join(built, "ohmygame.json"), "{}");
+    writeFileSync(path.join(built, "package.json"), JSON.stringify({ scripts: { build: "node build.mjs" } }));
+    writeFileSync(
+      path.join(built, "build.mjs"),
+      `import { appendFileSync, mkdirSync, writeFileSync } from "node:fs";
+await new Promise((resolve) => setTimeout(resolve, 250));
+appendFileSync("builds.log", "1\\n");
+mkdirSync("dist", { recursive: true });
+writeFileSync("dist/index.html", "<h1>locked</h1>");
+`,
+    );
+    const builtClient = new EngineClient({ url: engine.url, token: engine.token, cwd: built });
+    await builtClient.run("project_init", {});
+    const [previewResult, webExportRes] = await Promise.all([
+      builtClient.run("preview", {}),
+      fetch(`${engine.url}/v1/project-export?${new URLSearchParams({ root: built, web: "1" })}`, {
+        headers: { authorization: `Bearer ${engine.token}` },
+      }),
+    ]);
+    expect((previewResult.data as { url: string }).url).toMatch(/^http:\/\/(?:127\.0\.0\.1|localhost):/);
+    expect(webExportRes.status).toBe(200);
+    const webZip = path.join(realHome, "web-export.zip");
+    writeFileSync(webZip, Buffer.from(await webExportRes.arrayBuffer()));
+    const webOut = path.join(realHome, "web-out");
+    expect(await unzipFile(webZip, webOut, { maxFiles: 20, maxBytes: 1_000_000 })).toEqual(["index.html"]);
+    expect(readFileSync(path.join(webOut, "index.html"), "utf8")).toBe("<h1>locked</h1>");
+    expect(readFileSync(path.join(built, "builds.log"), "utf8").trim().split("\n")).toHaveLength(1);
+
+    // 2b. When dist/ is already fresh, a concurrent rebuild: true call still rebuilds instead of returning the non-rebuild fast path.
+    const freshCtx = { home: realHome, signal: new AbortController().signal, progress: () => {} };
+    await Promise.all([
+      ensurePlayable(realHome, engine.catalog, built, freshCtx),
+      ensurePlayable(realHome, engine.catalog, built, freshCtx, { rebuild: true }),
+    ]);
+    expect(readFileSync(path.join(built, "builds.log"), "utf8").trim().split("\n")).toHaveLength(2);
+
+    // 3. Aborting /v1/project-export?web=1 mid-build cancels the build and cleans up <home>/cache/archives/.
+    const slow = path.join(workspace, "slow-abort");
+    mkdirSync(slow, { recursive: true });
+    writeFileSync(path.join(slow, "ohmygame.json"), "{}");
+    writeFileSync(path.join(slow, "package.json"), JSON.stringify({ scripts: { build: "node slow.mjs" } }));
+    writeFileSync(
+      path.join(slow, "slow.mjs"),
+      `import { mkdirSync, writeFileSync } from "node:fs";
+writeFileSync("started.txt", "1");
+setTimeout(() => {
+  mkdirSync("dist", { recursive: true });
+  writeFileSync("dist/index.html", "<h1>late</h1>");
+}, 2000);
+`,
+    );
+    await new EngineClient({ url: engine.url, token: engine.token, cwd: slow }).run("project_init", {});
+    const abort = new AbortController();
+    const slowFetch = fetch(`${engine.url}/v1/project-export?${new URLSearchParams({ root: slow, web: "1" })}`, {
+      headers: { authorization: `Bearer ${engine.token}` },
+      signal: abort.signal,
+    }).catch(() => undefined);
+    for (let tries = 0; tries < 100 && !existsSync(path.join(slow, "started.txt")); tries++) await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(existsSync(path.join(slow, "started.txt"))).toBe(true);
+    abort.abort();
+    await slowFetch;
+    const cache = archiveCacheDir(realHome);
+    for (let tries = 0; tries < 100 && existsSync(cache) && readdirSync(cache).length > 0; tries++) await new Promise((resolve) => setTimeout(resolve, 25));
+    expect(existsSync(cache) ? readdirSync(cache) : []).toEqual([]);
+    await new Promise((resolve) => setTimeout(resolve, 1200));
+    expect(existsSync(path.join(slow, "dist/index.html"))).toBe(false);
+  }, 30_000);
+
+  test("readResponseBytes, fetchWithRetry, market/archive retries, and streaming byte caps enforce limits and fail fast on 4xx", async () => {
+    const hits = new Map<string, number>();
+    let chunkedCount = 0;
+    const srv = createServer((req, res) => {
+      const pathname = (req.url ?? "/").split("?")[0]!;
+      const count = (hits.get(pathname) ?? 0) + 1;
+      hits.set(pathname, count);
+      if (pathname === "/flaky-503") {
+        if (count <= 2) return void res.writeHead(503).end("busy");
+        return void res.writeHead(200).end("recovered");
+      }
+      if (pathname === "/flaky-429") {
+        if (count === 1) return void res.writeHead(429, { "retry-after": "0" }).end("slow down");
+        return void res.writeHead(200).end("ok-after-429");
+      }
+      if (pathname === "/perm-400") return void res.writeHead(400).end("bad");
+      if (pathname === "/perm-401") return void res.writeHead(401).end("unauth");
+      if (pathname === "/perm-403") return void res.writeHead(403).end("forbidden");
+      if (pathname === "/perm-404") return void res.writeHead(404).end("missing");
+      if (pathname === "/chunked-huge") {
+        res.writeHead(200, { "transfer-encoding": "chunked" });
+        const chunk = Buffer.alloc(1024, 0x78);
+        const timer = setInterval(() => {
+          if (res.destroyed || res.writableEnded) return clearInterval(timer);
+          chunkedCount++;
+          res.write(chunk);
+          if (chunkedCount >= 64) {
+            clearInterval(timer);
+            res.end();
+          }
+        }, 5);
+        req.on("close", () => clearInterval(timer));
+        return;
+      }
+      if (pathname === "/plugins/index.json") {
+        if (count === 1) return void res.writeHead(503).end("retry");
+        const indexBody = Buffer.from(JSON.stringify({ schemaVersion: 3, versions: [], repositories: {}, featured: [] }));
+        const digest = createHash("sha256").update(indexBody).digest("hex");
+        return void res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ latest: "index.v3.json", sha256: digest }));
+      }
+      if (pathname === "/plugins/index.v3.json") {
+        return void res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ schemaVersion: 3, versions: [], repositories: {}, featured: [] }));
+      }
+      if (pathname === "/plugins/huge-pointer.json") {
+        res.writeHead(200, { "transfer-encoding": "chunked" });
+        const chunk = Buffer.alloc(16 * 1024, 0x61);
+        for (let i = 0; i < 8; i++) res.write(chunk);
+        return void res.end();
+      }
+      if (pathname === "/repos/acme/demo/releases/latest") {
+        if (count === 1) return void res.writeHead(502).end("bad gateway");
+        return void res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ tag_name: "v1.2.3", tarball_url: `${base}/archive.tar.gz` }));
+      }
+      if (pathname === "/repos/acme/missing/releases/latest") {
+        return void res.writeHead(404).end("{}");
+      }
+      if (pathname === "/huge-archive.tar.gz") {
+        return void res.writeHead(200, { "content-length": String(60 * 1024 * 1024) }).end();
+      }
+      res.writeHead(404).end();
+    });
+    await new Promise<void>((resolve) => srv.listen(0, "127.0.0.1", resolve));
+    const base = `http://127.0.0.1:${(srv.address() as AddressInfo).port}`;
+    const prevGh = process.env.OMG_GITHUB_API;
+    process.env.OMG_GITHUB_API = base;
+    try {
+      // 1. Streaming byte cap cancels chunked transfer early without Content-Length and handles null body safely.
+      const chunkedRes = await fetch(`${base}/chunked-huge`);
+      await expect(readResponseBytes(chunkedRes, 4096, "chunked")).rejects.toThrow(ResponseTooLargeError);
+      expect(chunkedCount).toBeLessThan(20);
+      expect((await readResponseBytes(new Response(null, { status: 204 }), 1024)).byteLength).toBe(0);
+      expect(await readResponseText(new Response("hello"), 1024)).toBe("hello");
+      await expect(readResponseText(new Response("too long"), 4, "body")).rejects.toThrow("body is larger than 4 bytes");
+
+      // 2. fetchWithRetry retries 503/429 and fails fast on permanent 4xx (400/401/403/404).
+      const recovered = await fetchWithRetry(`${base}/flaky-503`, undefined, { retries: 2, baseDelayMs: 10, maxDelayMs: 50 });
+      expect(await recovered.text()).toBe("recovered");
+      expect(hits.get("/flaky-503")).toBe(3);
+
+      const after429 = await fetchWithRetry(`${base}/flaky-429`, undefined, { retries: 2, baseDelayMs: 10, maxDelayMs: 50 });
+      expect(await after429.text()).toBe("ok-after-429");
+      expect(hits.get("/flaky-429")).toBe(2);
+
+      for (const status of [400, 401, 403, 404]) {
+        const res = await fetchWithRetry(`${base}/perm-${status}`, undefined, { retries: 2, baseDelayMs: 10, maxDelayMs: 50 });
+        expect(res.status).toBe(status);
+        await res.body?.cancel();
+        expect(hits.get(`/perm-${status}`)).toBe(1);
+      }
+
+      // 3. Plugin market index retries transient 503 and rejects oversized chunked pointers.
+      const marketHome = realpathSync(mkdtempSync(path.join(os.tmpdir(), "omg-market-cap-")));
+      try {
+        const loaded = await readPluginIndex(marketHome, `${base}/plugins/index.json`, undefined, true);
+        expect(loaded.index.plugins).toEqual([]);
+        expect(hits.get("/plugins/index.json")).toBe(2);
+        await expect(readPluginIndex(marketHome, `${base}/plugins/huge-pointer.json`, undefined, true)).rejects.toThrow(/larger than/);
+      } finally {
+        rmSync(marketHome, { recursive: true, force: true, maxRetries: 20 });
+      }
+
+      // 4. Plugin archive fetchReleaseMeta retries 502, fails fast on 404, and download rejects >50 MB via header/streaming cap.
+      const meta = await fetchReleaseMeta("acme", "demo");
+      expect(meta).toMatchObject({ status: 200, tag: "v1.2.3", version: "1.2.3" });
+      expect(hits.get("/repos/acme/demo/releases/latest")).toBe(2);
+      await expect(fetchReleaseMeta("acme", "missing")).rejects.toMatchObject({ code: "not_found" });
+      expect(hits.get("/repos/acme/missing/releases/latest")).toBe(1);
+      await expect(downloadPluginArchive("acme", "demo", undefined, home, { url: `${base}/huge-archive.tar.gz` })).rejects.toMatchObject({
+        code: "invalid_input",
+        message: "The plugin's archive is larger than 50 MB",
+      });
+    } finally {
+      if (prevGh === undefined) delete process.env.OMG_GITHUB_API;
+      else process.env.OMG_GITHUB_API = prevGh;
+      srv.closeAllConnections();
+      srv.close();
+    }
+  });
+
+  test("Account unwraps network failures via fetchErrorReason with a network.proxy hint and never leaks secrets", async () => {
+    const acctHome = realpathSync(mkdtempSync(path.join(os.tmpdir(), "omg-acct-net-")));
+    try {
+      const config = new Config(acctHome);
+      config.set("auth.url", "https://auth.example.test");
+      config.set("auth.key", "sb_publishable_test");
+      config.set("cloud.url", "https://cloud.example.test");
+
+      // 1. Nested undici-style fetch error with proxy password + auth secret echoed in cause.
+      const failingFetch: typeof fetch = async () => {
+        const cause = Object.assign(new Error("connect ECONNREFUSED https://pat:superSecretPass@127.0.0.1:7890 with tok-secret-999"), {
+          code: "ECONNREFUSED",
+        });
+        throw Object.assign(new TypeError("fetch failed"), { cause });
+      };
+      const account = new Account(acctHome, config, failingFetch);
+      await expect(account.sendCode("pat@example.com")).rejects.toMatchObject({
+        code: "unavailable",
+        retryable: true,
+        message: expect.stringMatching(/ECONNREFUSED[\s\S]*network\.proxy/),
+      });
+      try {
+        await account.sendCode("pat@example.com");
+      } catch (err) {
+        const msg = (err as Error).message;
+        expect(msg).not.toContain("superSecretPass");
+        expect(msg).toContain("https://pat:***@127.0.0.1:7890");
+      }
+
+      // 2. TimeoutError surfaces "timed out" + network.proxy hint.
+      const timingOutFetch: typeof fetch = async () => {
+        throw new DOMException("The operation was aborted due to timeout", "TimeoutError");
+      };
+      const timedAccount = new Account(acctHome, config, timingOutFetch);
+      await expect(timedAccount.sendCode("pat@example.com")).rejects.toMatchObject({
+        code: "unavailable",
+        retryable: true,
+        message: expect.stringMatching(/timed out[\s\S]*network\.proxy/),
+      });
+
+      // 3. Cloud rename network error unwraps cause, hints network.proxy, and never leaks the bearer access token.
+      const prevKeychain = process.env.OMG_KEYCHAIN;
+      process.env.OMG_KEYCHAIN = "file";
+      try {
+        writeFileSync(
+          path.join(acctHome, "account.json"),
+          JSON.stringify({
+            version: 1,
+            service: "https://auth.example.test",
+            accessToken: "secret-access-token-xyz",
+            refreshToken: "secret-refresh-token-xyz",
+            expiresAt: Math.floor(Date.now() / 1000) + 3600,
+            user: { id: "u1", name: "Pat" },
+          }),
+          { mode: 0o600 },
+        );
+        const cloudFailFetch: typeof fetch = async () => {
+          const cause = Object.assign(new Error("getaddrinfo ENOTFOUND cloud.example.test (Bearer secret-access-token-xyz)"), {
+            code: "ENOTFOUND",
+          });
+          throw Object.assign(new TypeError("fetch failed"), { cause });
+        };
+        const cloudAccount = new Account(acctHome, config, cloudFailFetch);
+        let caught: Error | undefined;
+        try {
+          await cloudAccount.rename("Captain Pat");
+        } catch (err) {
+          caught = err as Error;
+        }
+        expect(caught).toBeDefined();
+        expect(caught!.message).toContain("ENOTFOUND");
+        expect(caught!.message).toContain("network.proxy");
+        expect(caught!.message).not.toContain("secret-access-token-xyz");
+      } finally {
+        if (prevKeychain === undefined) delete process.env.OMG_KEYCHAIN;
+        else process.env.OMG_KEYCHAIN = prevKeychain;
+      }
+    } finally {
+      rmSync(acctHome, { recursive: true, force: true, maxRetries: 20 });
+    }
+  });
+
+  test("engine lock retries transient Windows EPERM/EBUSY removals and reclaims stale locks from recycled live PIDs via /v1/health", async () => {
+    // 1. removeFileWithRetry retries transient EPERM and EBUSY failures before succeeding, and fails fast on non-transient errors.
+    let tries = 0;
+    removeFileWithRetry("ignored.lock", {
+      retries: 5,
+      delayMs: 1,
+      remove: () => {
+        tries++;
+        if (tries === 1) throw Object.assign(new Error("locked"), { code: "EPERM" });
+        if (tries === 2) throw Object.assign(new Error("busy"), { code: "EBUSY" });
+      },
+    });
+    expect(tries).toBe(3);
+
+    let fatalTries = 0;
+    expect(() =>
+      removeFileWithRetry("ignored.lock", {
+        retries: 5,
+        delayMs: 1,
+        remove: () => {
+          fatalTries++;
+          throw Object.assign(new Error("is a directory"), { code: "EISDIR" });
+        },
+      }),
+    ).toThrow("is a directory");
+    expect(fatalTries).toBe(1);
+
+    // 2. Spawn an unrelated live dummy process to simulate a recycled OS PID.
+    const { spawn } = await import("node:child_process");
+    const dummy = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { stdio: "ignore" });
+    await new Promise((resolve) => dummy.once("spawn", resolve));
+    const pidReuseHome = realpathSync(mkdtempSync(path.join(os.tmpdir(), "omg-pid-reuse-")));
+    mkdirSync(path.join(pidReuseHome, "run"), { recursive: true });
+    const dummyServer = createServer((_req, res) => {
+      res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ ok: true, pid: dummy.pid! + 9999 }));
+    });
+    await new Promise<void>((resolve) => dummyServer.listen(0, "127.0.0.1", resolve));
+    const wrongServerUrl = `http://127.0.0.1:${(dummyServer.address() as AddressInfo).port}`;
+    try {
+      // 2a. Recycled live PID + endpoint.json pointing to a dead port -> /v1/health fails immediately -> reclaims lock and starts!
+      writeFileSync(path.join(pidReuseHome, "run/engine.lock"), `${dummy.pid}\n`);
+      writeFileSync(
+        path.join(pidReuseHome, "run/endpoint.json"),
+        JSON.stringify({ protocolVersion: 1, url: "http://127.0.0.1:1", token: "stale", pid: dummy.pid, startedAt: new Date().toISOString() }),
+      );
+      const started1 = await startEngine({ home: pidReuseHome });
+      await started1.close();
+
+      // 2b. Recycled live PID + endpoint.json pointing to a server answering a different PID -> reclaims lock and starts!
+      writeFileSync(path.join(pidReuseHome, "run/engine.lock"), `${dummy.pid}\n`);
+      writeFileSync(
+        path.join(pidReuseHome, "run/endpoint.json"),
+        JSON.stringify({ protocolVersion: 1, url: wrongServerUrl, token: "stale", pid: dummy.pid, startedAt: new Date().toISOString() }),
+      );
+      const started2 = await startEngine({ home: pidReuseHome });
+      await started2.close();
+
+      // 2c. Recycled live PID + no endpoint.json + aged lock file -> reclaims lock immediately and starts!
+      const lockPath = path.join(pidReuseHome, "run/engine.lock");
+      writeFileSync(lockPath, `${dummy.pid}\n`);
+      const past = new Date(Date.now() - 10_000);
+      utimesSync(lockPath, past, past);
+      const started3 = await startEngine({ home: pidReuseHome });
+      // While started3 is genuinely running and answering /v1/health, a second engine is still refused!
+      await expect(startEngine({ home: pidReuseHome })).rejects.toBeInstanceOf(EngineRunningError);
+      await started3.close();
+    } finally {
+      dummyServer.closeAllConnections();
+      dummyServer.close();
+      dummy.kill();
+      await new Promise<void>((resolve) => (dummy.exitCode !== null || dummy.signalCode !== null ? resolve() : dummy.once("exit", () => resolve())));
+      rmSync(pidReuseHome, { recursive: true, force: true, maxRetries: 20 });
     }
   });
 });

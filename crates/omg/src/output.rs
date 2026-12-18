@@ -166,7 +166,12 @@ impl Output {
             self.json_line(envelope);
         } else {
             self.data(envelope["confirm"]["text"].as_str().unwrap_or("This needs confirmation."));
-            self.note(&format!("{} run the same command with --yes to do it", self.paint("2", "next:")));
+            let hint = if crate::client::chat_id().is_some() {
+                "run the same command with --yes when ready (this chat's approval rules still apply)"
+            } else {
+                "run the same command with --yes to do it"
+            };
+            self.note(&format!("{} {hint}", self.paint("2", "next:")));
         }
         Exit::ConfirmRequired
     }

@@ -9,7 +9,7 @@ import { t } from "./i18n.ts";
 import { isComposing } from "./keys.ts";
 import { CirclePlus, FolderWithFiles, House, Palette, Plug, Skill, UsersGroupRounded } from "./icons.ts";
 import { openNewGame } from "./pages/new-game.tsx";
-import { SETTINGS_NAV } from "./pages/settings.tsx";
+import { SETTINGS_NAV } from "./pages/settings-shared.tsx";
 import { PluginPageIcon, pluginPagePath, pluginSection, usePluginPages } from "./plugin-pages.tsx";
 import { ProjectCover, projectPath } from "./shell.tsx";
 import { type Command, CommandMenu } from "./ui/index.ts";
@@ -147,7 +147,7 @@ export function CommandMenuHost() {
           id: `project-${project.root}`,
           group: t("commandMenu.projects"),
           label: projectDisplayName(project),
-          keywords: [project.name, project.pluginInfo?.name].filter(Boolean).join(" "),
+          keywords: [project.name, project.pluginInfo?.name, project.skillInfo?.name, ...(project.skillInfo?.skills ?? [])].filter(Boolean).join(" "),
           icon: <ProjectCover project={project} className="sidebar-cover" iconSize={12} mark />,
           run: () => go(projectPath(project)),
         })),

@@ -19,6 +19,7 @@ const NAMES = new Set([
   "omg.runSound",
   "omg.projects-sort",
   "omg.projects-layout",
+  "omg.assets-sort",
   "ohmygame:usage-color",
   "ohmygame:sidebar-collapsed",
   "ohmygame:sidebar-width",
@@ -31,6 +32,7 @@ const NAMES = new Set([
   "ohmygame:model-recents",
   "ohmygame:chat-permission",
   "ohmygame:new-game-kind",
+  "ohmygame:canvas-views",
   "omg.onboarding",
   "omg.letterSeen",
 ]);
@@ -49,6 +51,8 @@ const notify = () => {
 
 /** Reads a kept choice, falling back to this page's memory when localStorage is unavailable. */
 export function readChoice(key: string): string | null {
+  // Headless `omg plugin shot` pages stay isolated from persisted user choices so Playwright's colorScheme and locale win.
+  if (typeof location !== "undefined" && location.pathname.startsWith("/shot/plugin/")) return null;
   try {
     return localStorage.getItem(key);
   } catch {

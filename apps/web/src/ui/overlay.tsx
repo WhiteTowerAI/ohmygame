@@ -615,6 +615,7 @@ export function Dialog({
   media,
   nav,
   className,
+  backdropClassName,
   children,
 }: {
   open: boolean;
@@ -627,6 +628,8 @@ export function Dialog({
   media?: ReactNode;
   nav?: DialogNav;
   className?: string;
+  /** Extra class on the backdrop, e.g. `ui-backdrop-viewer` to stack media viewers above Windows window controls. */
+  backdropClassName?: string;
   children?: ReactNode;
 }) {
   const panel = useModal(open, onClose);
@@ -654,7 +657,7 @@ export function Dialog({
   if (!open) return null;
   return createPortal(
     <div
-      className="ui-backdrop"
+      className={`ui-backdrop${backdropClassName ? ` ${backdropClassName}` : ""}`}
       onPointerDown={(event) => {
         if (event.target === event.currentTarget) onClose();
       }}

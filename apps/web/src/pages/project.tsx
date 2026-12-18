@@ -8,7 +8,7 @@ import { navigate } from "../app.tsx";
 import { BrandLogo } from "../brand/brand-logo.tsx";
 import { GameRecordStatus, useGameRecording } from "../game-recording.tsx";
 import { gameLink, useGameWindow } from "../native-game.tsx";
-import { engine, fileUrl, isHistoricalEvent, isLocal, onEvents, onNewEvents, onResync, pageSettled, pluginTitle, type Project as ProjectInfo, projectClient, projectDisplayName, useGenerating } from "../engine.ts";
+import { engine, fileUrl, fileVersion, isGameProject, isHistoricalEvent, isLocal, onEvents, onNewEvents, onResync, pageSettled, pluginTitle, type Project as ProjectInfo, projectClient, projectDisplayName, projectKind, useGenerating } from "../engine.ts";
 import { previewErrorFile } from "../paths.ts";
 import { t, wordsIn } from "../i18n.ts";
 import {
@@ -50,7 +50,6 @@ import { useMediaTools } from "../media-tools.ts";
 import { openCommandMenu, useCommands } from "../command-menu.tsx";
 import { AccountMenu } from "./account.tsx";
 import { ChatActions, ChatInput, ChatPane, chatTitle, MAX_PICKS, type PickedElement, useChat } from "./chat.tsx";
-import { waitsForAnswer } from "./chat-thread.tsx";
 import type { CanvasFocus } from "./canvas.tsx";
 import { type DesignReference, documentTitle, useDesign } from "./design.tsx";
 import { ModelDialog, viewable } from "./model-view.tsx";
@@ -62,6 +61,8 @@ import { BUILT_INS, builtInPanel, Dock, hasOwnLayout, loadLayout, ownPagePanel, 
 import { usePluginPages } from "../plugin-pages.tsx";
 import { isKind, openNewGame, startProject } from "./new-game.tsx";
 import { PluginBuilder, useProjectPlugin } from "./plugin-builder.tsx";
+import { SkillBuilder, useProjectSkill } from "./skill-builder.tsx";
+import { SkillLab } from "./skill-lab.tsx";
 import { VideoDialog } from "../video-trimmer.tsx";
 import { type GitState, CodePanel, MEDIA, extensionOf } from "./project-code.tsx";
 import { GAME_SIZES, type GameSize, GamePanel, PlaytestPanel, AssetsPanel, useAssetImport } from "./project-panels.tsx";
@@ -143,7 +144,15 @@ export function Project({ name, paid }: { name: string; paid: Set<string> }) {
     forgetProject(name);
     return (
       <PageFrame active="projects">
-        <Empty fill title={t("project.notFound", { name })} />
+        <Empty
+          fill
+          title={t("project.notFound", { name })}
+          action={
+            <Button variant="secondary" onClick={() => navigate("/projects")}>
+              {t("project.backToProjects")}
+            </Button>
+          }
+        />
       </PageFrame>
     );
   }
@@ -153,7 +162,8 @@ export function Project({ name, paid }: { name: string; paid: Set<string> }) {
 /** The project's folder was moved or deleted: one place says so, with the ways on. */
 function FolderGone({ project }: { project: ProjectInfo }) {
   const toast = useToast();
-  const back = project.plugin ? "/plugins?tab=mine" : "/projects";
+  const kind = projectKind(project);
+  const back = kind === "plugin" ? "/plugins?tab=mine" : kind === "skill" ? "/skills?tab=mine" : "/projects";
   const remove = async () => {
     try {
       await engine.run("project_forget", { folder: project.root }, { yes: true });
@@ -165,7 +175,7 @@ function FolderGone({ project }: { project: ProjectInfo }) {
     }
   };
   return (
-    <PageFrame active={project.plugin ? "plugins" : "projects"}>
+    <PageFrame active={kind === "plugin" ? "plugins" : kind === "skill" ? "skills" : "projects"}>
       <Empty
         fill
         title={t("project.folderGone")}
@@ -173,7 +183,7 @@ function FolderGone({ project }: { project: ProjectInfo }) {
         action={
           <>
             <Button variant="secondary" onClick={() => navigate(back)}>
-              {project.plugin ? t("plugins.mineTab") : t("project.backToProjects")}
+              {kind === "plugin" ? t("plugins.mineTab") : kind === "skill" ? t("skills.mineTab") : t("project.backToProjects")}
             </Button>
             <Button onClick={() => void remove()}>{t("project.removeFromList")}</Button>
           </>
@@ -185,10 +195,10 @@ function FolderGone({ project }: { project: ProjectInfo }) {
 
 function Workspace({ project, projects, paid }: { project: ProjectInfo; projects: ProjectInfo[]; paid: Set<string> }) {
   const client = useMemo(() => projectClient(project.root), [project.root]);
-  // Plugin projects live in Plugins › Mine and don't take over "Open to: Last project".
+  // Plugin and Skill studio projects live under Plugins/Skills › Mine and don't take over "Open to: Last project".
   useEffect(() => {
-    if (!project.plugin) rememberProject(project.name);
-  }, [project.name, project.plugin]);
+    if (isGameProject(project)) rememberProject(project.name);
+  }, [project]);
   const projectMenu = useProjectMenu(project);
   const { narrow } = useSidebarLayout();
   // A phone has no room for the rail: hidden until the title bar's button shows it.
@@ -244,9 +254,12 @@ function Workspace({ project, projects, paid }: { project: ProjectInfo; projects
         .catch(fail),
     [client, fail],
   );
-  // Request sequence guards so an older response finishing late never overwrites fresher assets/files.
+  // Request sequence guards so an older response finishing late never overwrites fresher assets/files/git state.
   const assetsSeq = useRef(0);
   const filesSeq = useRef(0);
+  const gitSeq = useRef(0);
+  const assetsShownRef = useRef(false);
+  const filesShownRef = useRef(false);
   const loadAssets = useCallback(() => {
     const seq = ++assetsSeq.current;
     void client
@@ -267,19 +280,23 @@ function Workspace({ project, projects, paid }: { project: ProjectInfo; projects
         setFolders(data.folders ?? []);
       })
       .catch(fail);
+  }, [client, fail]);
+  const loadGit = useCallback(() => {
+    const seq = ++gitSeq.current;
     void client.run("file_changes", {}).then(
       (result) => {
-        if (seq === filesSeq.current) setGit(result.data as GitState);
+        if (seq === gitSeq.current) setGit(result.data as GitState);
       },
       (cause: unknown) => {
-        if (seq === filesSeq.current) setGit({ failed: (cause as { body?: { message?: string } }).body?.message ?? String(cause) });
+        if (seq === gitSeq.current) setGit({ failed: (cause as { body?: { message?: string } }).body?.message ?? String(cause) });
       },
     );
-  }, [client, fail]);
+  }, [client]);
   const loadContents = useCallback(() => {
-    loadAssets();
     loadFiles();
-  }, [loadAssets, loadFiles]);
+    if (assetsShownRef.current) loadAssets();
+    if (filesShownRef.current) loadGit();
+  }, [loadFiles, loadAssets, loadGit]);
   const jobs = useGenerating(paid, project.root, loadContents);
   const [designReference, setDesignReference] = useState<DesignReference>();
   const designRename = useRef<(from: string, to: string) => void>(() => {});
@@ -334,8 +351,11 @@ function Workspace({ project, projects, paid }: { project: ProjectInfo; projects
     );
   }, [client]);
   // A plugin project (its ohmygame.json names the plugin's folder) opens on its first declared page or Plugin panel.
-  const [pluginProject, setPluginProject] = useState(kind === "plugin" || Boolean(project.plugin));
+  // A Skill Studio project (its ohmygame.json names the skill folder) opens on Skill + Lab panels.
+  const [pluginProject, setPluginProject] = useState(kind === "plugin" || projectKind(project) === "plugin");
+  const skillProject = kind === "skill" || projectKind(project) === "skill";
   const ownPluginState = useProjectPlugin(client, project.root, project.pluginInfo?.name);
+  const ownSkillState = useProjectSkill(client, project.root, skillProject);
   const ownPlugin = ownPluginState.plugin;
   const validOwnPlugin = ownPlugin && ownPlugin.problem === undefined ? ownPlugin : undefined;
   const ownPages = useMemo(() => (validOwnPlugin ? validOwnPlugin.pages : []), [validOwnPlugin]);
@@ -346,11 +366,11 @@ function Workspace({ project, projects, paid }: { project: ProjectInfo; projects
       void loadPreview();
       void loadPlaytest();
     }
-    loadContents();
-  }, [pluginProject, loadPreview, loadPlaytest, loadContents]);
+    loadFiles();
+  }, [pluginProject, loadPreview, loadPlaytest, loadFiles]);
 
   // Where the panels are (panels.tsx), kept for each project; on a phone, which one shows.
-  const front: PanelId = kind === "plugin" || project.plugin ? "plugin" : kind === "assets" ? "canvas" : "game";
+  const front: PanelId = pluginProject ? "plugin" : skillProject ? "skill" : kind === "assets" ? "canvas" : "game";
   // A project opened for the first time starts from the latest layout and keeps a copy of its own at once, so
   // arranging another project later doesn't move its panels.
   const openChatOnLoad = Boolean(initialChat || freshNew);
@@ -372,7 +392,7 @@ function Workspace({ project, projects, paid }: { project: ProjectInfo; projects
     // Once, as it opened; changes are saved as they are made.
   }, [firstOpen, pluginProject, ownPlugin !== undefined, project.root]);
   const [phoneActive, setPhoneActive] = useState<PanelId>(openChatOnLoad ? "chat" : front);
-  const focusChatOnOpen = justCreated || pluginProject;
+  const focusChatOnOpen = justCreated || pluginProject || skillProject;
   const seenOwnPages = useRef<{ root: string; ids: Set<string> } | undefined>(undefined);
   useEffect(() => {
     if (!ownPlugin) return;
@@ -524,7 +544,7 @@ function Workspace({ project, projects, paid }: { project: ProjectInfo; projects
         const files = changed.files ?? [];
         const touchedGame = !files.length || files.some((file) => !file.startsWith(".ohmygame/"));
         if (touchedGame) loadContents();
-        else loadAssets();
+        else if (assetsShownRef.current) loadAssets();
         return;
       }
       const data = event.data as { project?: string; status?: string };
@@ -554,7 +574,19 @@ function Workspace({ project, projects, paid }: { project: ProjectInfo; projects
     setCodeFile(path);
     show("files");
   }, [show]);
-  const [openFile, fileDialog] = useOpenFile(project.root, loadContents, { onOpenCode: openCodeFile, editable: false });
+  const fileVersions = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const asset of assets ?? []) {
+      const version = fileVersion(asset);
+      if (version) map.set(asset.path, version);
+    }
+    for (const file of files ?? []) {
+      const version = fileVersion(file);
+      if (version) map.set(file.path, version);
+    }
+    return map;
+  }, [files, assets]);
+  const [openFile, fileDialog] = useOpenFile(project.root, loadContents, { onOpenCode: openCodeFile, editable: false, fileVersions });
   const toggleRail = () => {
     if (narrow) setNarrowRailOpen((open) => !open);
     else keepChoice(RAIL_HIDDEN_KEY, desktopRailHidden ? null : "1");
@@ -565,27 +597,28 @@ function Workspace({ project, projects, paid }: { project: ProjectInfo; projects
   const [canvasFocus, setCanvasFocus] = useState<CanvasFocus>();
   const phoneBeside = useRef<PanelId>(phoneActive);
   if (phoneActive !== "chat") phoneBeside.current = phoneActive;
-  const canvasShown = narrow ? phoneBeside.current === "canvas" : visiblePanels(layout, maximized).includes("canvas");
-  const assetsShown = narrow ? phoneActive === "assets" : visiblePanels(layout, maximized).includes("assets");
-  const assetsShownRef = useRef(assetsShown);
+  const shownPanels = narrow ? undefined : visiblePanels(layout, maximized);
+  const canvasShown = narrow ? phoneBeside.current === "canvas" : shownPanels!.includes("canvas");
+  const assetsShown = narrow ? phoneActive === "assets" : shownPanels!.includes("assets");
+  const filesShown = narrow ? phoneActive === "files" : shownPanels!.includes("files");
   assetsShownRef.current = assetsShown;
-  // Opening or switching back to Assets re-reads immediately so files added before the watcher/stream settled appear at once.
-  const assetsMounted = useRef(false);
+  filesShownRef.current = filesShown;
+  // Opening or switching back to Assets or Code re-reads immediately so files and Git changes are fresh on entry.
   useEffect(() => {
-    if (!assetsMounted.current) {
-      assetsMounted.current = true;
-      return;
-    }
     if (assetsShown) loadAssets();
   }, [assetsShown, loadAssets]);
+  useEffect(() => {
+    if (filesShown) loadGit();
+  }, [filesShown, loadGit]);
   useEffect(() => {
     const onFocus = () => {
       void refreshProjects();
       if (assetsShownRef.current) loadAssets();
+      if (filesShownRef.current) loadGit();
     };
     window.addEventListener("focus", onFocus);
     return () => window.removeEventListener("focus", onFocus);
-  }, [loadAssets]);
+  }, [loadAssets, loadGit]);
 
   // Plugins' project pages, for the + menu: each opens in the area its manifest names.
   const pluginPages = usePluginPages("project");
@@ -699,7 +732,7 @@ function Workspace({ project, projects, paid }: { project: ProjectInfo; projects
   const [previewReloads, setPreviewReloads] = useState<Record<string, number>>({});
   const [previewLogsOpen, setPreviewLogsOpen] = useState(false);
   const linkOwnPlugin = () =>
-    ownPluginState.link().catch((cause: unknown) => {
+    ownPluginState.link("studio").catch((cause: unknown) => {
       toast({ title: t("pluginBuilder.problems"), description: cause instanceof Error ? cause.message : String(cause), tone: "danger" });
     });
   const handleReference = useCallback(
@@ -755,7 +788,7 @@ function Workspace({ project, projects, paid }: { project: ProjectInfo; projects
   // Fix it: prefill the error into the chat composer so the person can review or add context before sending.
   const askToFix = (what: "start" | "crash", error: string) =>
     prefillChat(`${what === "start" ? "The game didn't start in the preview:" : "The game threw this error while I played it:"}\n\n\`\`\`\n${error}\n\`\`\`\n\nFind the cause and fix it.`);
-  const chatAttention = chat.items.some(waitsForAnswer);
+  const chatAttention = chat.attention;
   const chatRunning = chat.status === "working" || chat.status === "waiting";
   const chatInputNode = (
     <ChatInput
@@ -776,7 +809,28 @@ function Workspace({ project, projects, paid }: { project: ProjectInfo; projects
         onPrompt={prefillChat}
       />
     ),
-    chat: () => <ChatPane state={chat} input={chatInputNode} onOpenFile={openFile} />,
+    skill: () => (
+      <SkillBuilder
+        client={client}
+        root={project.root}
+        state={ownSkillState}
+        onOpenLab={() => show("lab")}
+        onPrompt={prefillChat}
+        onOpenFile={openFile}
+      />
+    ),
+    lab: () => (
+      <SkillLab
+        client={client}
+        root={project.root}
+        studio={ownSkillState.studio}
+        onSendFeedback={prefillChat}
+        onOpenFile={openFile}
+        onOpenGame={() => show("game")}
+        onStudioChanged={() => void ownSkillState.reload()}
+      />
+    ),
+    chat: () => <ChatPane state={chat} input={chatInputNode} onOpenFile={openFile} fileVersions={fileVersions} />,
     game: () => (
       <GamePanel
         title={projectDisplayName(project)}
@@ -920,8 +974,12 @@ function Workspace({ project, projects, paid }: { project: ProjectInfo; projects
     ),
   };
   // Plugin projects omit Game and Playtest while keeping Design, Canvas, Assets, Code, Browser, and companion plugins available in `+`.
+  // Skill Studio projects show Skill + Sandbox Lab by default and keep Game/Playtest (backed by sandbox/), Canvas, Assets, Design, Code, and Browser available in `+`.
   const PLUGIN_PANELS = new Set<PanelId>(["chat", "plugin", "design", "canvas", "assets", "files", "browser"]);
+  const SKILL_PANELS = new Set<PanelId>(["chat", "skill", "lab", "game", "playtest", "design", "canvas", "assets", "files", "browser"]);
   const ownPluginTitle = validOwnPlugin ? pluginTitle(validOwnPlugin) : projectDisplayName(project);
+  const ownSkillTitle = ownSkillState.studio?.skills[0]?.name ?? projectDisplayName(project);
+  const headerTitle = pluginProject ? ownPluginTitle : skillProject ? ownSkillTitle : projectDisplayName(project);
   const ownPluginSlug = validOwnPlugin?.name ?? ownPluginState.lastKnownName ?? project.pluginInfo?.name;
   const ownErrorCount = validOwnPlugin?.errorCount ?? 0;
   const ownPageDefs: PanelDef[] = pluginProject
@@ -997,8 +1055,8 @@ function Workspace({ project, projects, paid }: { project: ProjectInfo; projects
                   title={pageTitle}
                   description={t("pluginBuilder.notInUse")}
                   action={
-                    <Button variant="primary" icon={ownPluginState.linking ? <Spinner size="sm" /> : <Plug size="sm" />} disabled={ownPluginState.linking} onClick={() => void linkOwnPlugin()}>
-                      {t("pluginBuilder.useAndPreview")}
+                    <Button variant="primary" icon={ownPluginState.linking ? <Spinner size="sm" /> : <Play size="sm" />} disabled={ownPluginState.linking} onClick={() => void linkOwnPlugin()}>
+                      {t("pluginBuilder.previewInStudio")}
                     </Button>
                   }
                 />
@@ -1011,11 +1069,11 @@ function Workspace({ project, projects, paid }: { project: ProjectInfo; projects
     (page) => !pluginProject || page.plugin !== ownPluginSlug,
   );
   const registry: PanelDef[] = [
-    ...BUILT_INS.filter((id) => (pluginProject ? PLUGIN_PANELS.has(id) : id !== "plugin")).map((id) =>
+    ...BUILT_INS.filter((id) => (pluginProject ? PLUGIN_PANELS.has(id) : skillProject ? SKILL_PANELS.has(id) : id !== "plugin" && id !== "skill" && id !== "lab")).map((id) =>
       builtInPanel(id, views[id], {
         toolbar: toolbars[id],
-        // Keep Chat (unsent attachments), Canvas (board/undo state), and an actively recording Game alive across close/reopen.
-        keepMounted: id === "chat" || id === "canvas" || (id === "game" && recording.status !== "idle"),
+        // Keep Chat (unsent attachments), Canvas (board/undo state), Skill Lab (active A/B runs), and an actively recording Game alive across close/reopen.
+        keepMounted: id === "chat" || id === "canvas" || (id === "lab" && skillProject) || (id === "game" && recording.status !== "idle"),
         // Beside the other panels on a phone, the chat is named by what it is, not by its first message.
         ...(id === "chat" && !narrow ? { heading: chatTitle(chat), headingLoading: chat.chats === undefined } : {}),
         ...(id === "assets" && jobs.length ? { badge: jobs.length } : {}),
@@ -1087,7 +1145,7 @@ function Workspace({ project, projects, paid }: { project: ProjectInfo; projects
                 items={projectMenu.menu}
                 trigger={(props) => (
                   <button {...props} type="button" className="project-name">
-                    <span title={pluginProject ? ownPluginTitle : projectDisplayName(project)}>{pluginProject ? ownPluginTitle : projectDisplayName(project)}</span>
+                    <span title={headerTitle}>{headerTitle}</span>
                     <ChevronDown size="xs" aria-hidden="true" />
                   </button>
                 )}
@@ -1125,8 +1183,8 @@ function Workspace({ project, projects, paid }: { project: ProjectInfo; projects
                 )}
               </span>
             )}
-            {/* A plugin project publishes its plugin from the Plugin panel, a TapTap Maker game on Maker: there is no web game to share. */}
-            {pluginProject || noPage === "taptap-maker" ? null : (
+            {/* Plugin and Skill Studio projects publish from their own panels; TapTap Maker games publish on Maker. */}
+            {pluginProject || skillProject || noPage === "taptap-maker" ? null : (
               <Suspense
                 fallback={
                   <Button variant="primary" size="sm" icon={<Share2 size="sm" />} onClick={() => (setShareWanted(true), shareClicked())}>
@@ -1191,10 +1249,11 @@ function Workspace({ project, projects, paid }: { project: ProjectInfo; projects
             })()
           : null}
         <Dock
+          project={project.root}
           layout={layout}
           panels={registry}
           onChange={changeLayout}
-          onReset={() => changeLayout(defaultLayout(pluginProject ? "plugin" : front, pluginProject ? ownPageIds : []))}
+          onReset={() => changeLayout(defaultLayout(pluginProject ? "plugin" : skillProject ? "skill" : front, pluginProject ? ownPageIds : []))}
           maximized={maximized}
           onMaximize={setMaximized}
           phone={narrow}
@@ -1212,16 +1271,22 @@ function Workspace({ project, projects, paid }: { project: ProjectInfo; projects
 /** What the AI playtest button asks the chat's agent; in English, as all text sent to agents. */
 const PLAYTEST_REQUEST = "Playtest the game like a player with `omg play`: get past the start screen into the game, try its main controls and goals, look at the screenshots, and tell me what works and what's broken. Pass --record on the run that plays the most, so I can watch it. Don't change any files.";
 
-/** The collapsed sidebar: in a game project it switches games; in a plugin project it returns to Plugins › Mine and switches plugin workspaces. */
+/** The collapsed sidebar: in a game project it switches games; in a plugin or skill studio it returns to its Mine tab and switches workspaces of the same kind. */
 function Rail({ current, projects, chatContext }: { current: ProjectInfo; projects: ProjectInfo[]; chatContext: ProjectNavChatContext }) {
   const [creating, setCreating] = useState(false);
-  const isPlugin = Boolean(current.plugin);
-  const items = projects.filter((project) => !project.missing && (isPlugin ? Boolean(project.plugin) : !project.plugin));
-  const createPlugin = async () => {
+  const kind = projectKind(current);
+  const isPlugin = kind === "plugin";
+  const isSkill = kind === "skill";
+  const isStudio = isPlugin || isSkill;
+  const items = projects.filter((project) => !project.missing && projectKind(project) === kind);
+  const backHref = isPlugin ? "/plugins?tab=mine" : isSkill ? "/skills?tab=mine" : "/";
+  const backLabel = isPlugin ? t("plugins.mineTab") : isSkill ? t("skills.mineTab") : t("sidebar.brandHome");
+  const newLabel = isPlugin ? t("plugins.createWithAi") : isSkill ? t("skills.createWithAi") : t("sidebar.newProject");
+  const createStudio = async () => {
     if (creating) return;
     setCreating(true);
     try {
-      await startProject("plugin", projects);
+      await startProject(isPlugin ? "plugin" : "skill", projects);
     } finally {
       setCreating(false);
     }
@@ -1232,24 +1297,24 @@ function Rail({ current, projects, chatContext }: { current: ProjectInfo; projec
       {macWindow() ? <div className="sidebar-titlebar" data-tauri-drag-region="deep" /> : null}
       <div className="sidebar-head" {...(windowsWindow() ? { "data-tauri-drag-region": "deep" } : {})}>
         <a
-          href={isPlugin ? "/plugins?tab=mine" : "/"}
+          href={backHref}
           className="sidebar-brand"
-          aria-label={isPlugin ? t("plugins.mineTab") : t("sidebar.brandHome")}
-          title={isPlugin ? t("plugins.mineTab") : t("sidebar.brandHome")}
-          onClick={(event) => follow(event, isPlugin ? "/plugins?tab=mine" : "/")}
+          aria-label={backLabel}
+          title={backLabel}
+          onClick={(event) => follow(event, backHref)}
         >
-          {isPlugin ? <ArrowLeft size="md" /> : <BrandLogo size={windowsWindow() ? 24 : 32} />}
+          {isStudio ? <ArrowLeft size="md" /> : <BrandLogo size={windowsWindow() ? 24 : 32} />}
         </a>
       </div>
       <div className="sidebar-group sidebar-recent">
         <ProjectNavList items={items} variant="rail" activeRoot={current.root} chatContext={chatContext} />
-        <Tooltip content={isPlugin ? t("plugins.createWithAi") : t("sidebar.newProject")} placement="right-start">
+        <Tooltip content={newLabel} placement="right-start">
           <button
             type="button"
             className="sidebar-app sidebar-app-new"
             disabled={creating}
-            aria-label={isPlugin ? t("plugins.createWithAi") : t("sidebar.newProject")}
-            onClick={() => (isPlugin ? void createPlugin() : openNewGame())}
+            aria-label={newLabel}
+            onClick={() => (isStudio ? void createStudio() : openNewGame())}
           >
             {creating ? <Spinner size="md" /> : <CirclePlus size="md" />}
           </button>
@@ -1299,10 +1364,11 @@ export type OpenFile = (path: string, details?: ReactNode, gallery?: readonly Me
 export function useOpenFile(
   root: string,
   onMade?: () => void,
-  options?: { onOpenCode?: (path: string) => void; editable?: boolean },
+  options?: { onOpenCode?: (path: string) => void; editable?: boolean; fileVersions?: ReadonlyMap<string, string> },
 ): [OpenFile, ReactNode] {
   const onOpenCode = options?.onOpenCode;
   const editable = options?.editable ?? true;
+  const fileVersions = options?.fileVersions;
   const [shown, setShown] = useState<{ items: MediaItem[]; index: number }>();
   const toast = useToast();
   const openFile = useCallback<OpenFile>(
@@ -1345,8 +1411,13 @@ export function useOpenFile(
     toast({ title: paths.length === 1 ? t("assets.saved", { path: paths[0]! }) : t("assets.made", { count: paths.length }) });
   };
   const kind = MEDIA[extensionOf(path)];
+  const version = fileVersions?.get(path);
   const dialog = viewable(path) ? (
-    <ModelDialog url={fileUrl(root, path)} name={name} details={details} nav={nav} onClose={close} />
+    editable ? (
+      <ModelWithToolsDialog root={root} path={path} version={version} name={name} details={details} nav={nav} onClose={close} onSaved={made} />
+    ) : (
+      <ModelDialog url={fileUrl(root, path, version)} name={name} editable={false} details={details} nav={nav} onClose={close} />
+    )
   ) : kind === "video" ? (
     <VideoDialog root={root} path={path} details={details} nav={nav} onClose={close} onSaved={(saved) => made([saved])} />
   ) : kind === "image" ? (
@@ -1356,7 +1427,7 @@ export function useOpenFile(
       <ImageDialog root={root} path={path} editable={false} details={details} nav={nav} onClose={close} onSaved={made} />
     )
   ) : (
-    <AudioDialog root={root} path={path} details={details} nav={nav} onClose={close} />
+    <AudioDialog root={root} path={path} version={version} details={details} nav={nav} onClose={close} />
   );
   return [openFile, dialog];
 }
@@ -1365,6 +1436,12 @@ export function useOpenFile(
 function PictureDialog(props: { root: string; path: string; details: ReactNode; nav?: DialogNav; onClose: () => void; onSaved: (paths: string[]) => void }) {
   const tools = useMediaTools(props.root);
   return <ImageDialog {...props} tools={tools.filter((tool) => tool.media.includes("image"))} />;
+}
+
+/** A project 3D model in the viewer, with the tools there are for 3D models. */
+function ModelWithToolsDialog({ version, ...props }: { root: string; path: string; version?: string; name: string; details: ReactNode; nav?: DialogNav; onClose: () => void; onSaved: (paths: string[]) => void }) {
+  const tools = useMediaTools(props.root);
+  return <ModelDialog {...props} url={fileUrl(props.root, props.path, version)} tools={tools.filter((tool) => tool.media.includes("3d"))} />;
 }
 
 /** Formats seconds as `m:ss` (or `h:mm:ss`) for audio viewer metadata. */
@@ -1377,15 +1454,15 @@ function formatAudioDuration(seconds: number): string {
 }
 
 /** A project sound in the same lg viewer frame as pictures, videos and models: centered stage + footer with duration and download. */
-function AudioDialog({ root, path, details, nav, onClose }: { root: string; path: string; details?: ReactNode; nav?: DialogNav; onClose: () => void }) {
-  const url = fileUrl(root, path);
+function AudioDialog({ root, path, version, details, nav, onClose }: { root: string; path: string; version?: string; details?: ReactNode; nav?: DialogNav; onClose: () => void }) {
+  const url = fileUrl(root, path, version);
   const name = path.slice(path.lastIndexOf("/") + 1);
   const ext = extensionOf(path).toUpperCase();
   const [loaded, setLoaded] = useState<{ url: string; seconds: number }>();
   const duration = loaded?.url === url ? loaded.seconds : undefined;
   const meta = [ext, duration !== undefined && Number.isFinite(duration) ? formatAudioDuration(duration) : undefined].filter(Boolean).join(" · ");
   return (
-    <Dialog open size="lg" title={name} nav={nav} onClose={onClose} className="image-viewer-dialog audio-viewer-dialog">
+    <Dialog open size="lg" title={name} nav={nav} onClose={onClose} className="image-viewer-dialog audio-viewer-dialog" backdropClassName="ui-backdrop-viewer">
       <div className="image-viewer">
         <div className="audio-viewer-stage">
           <span className="audio-viewer-mark" aria-hidden="true">

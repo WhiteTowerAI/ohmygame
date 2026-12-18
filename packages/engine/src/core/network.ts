@@ -32,15 +32,24 @@ let agent: Agent | undefined;
 // What the engine was started with, put back when the setting is cleared.
 const started: Partial<Record<(typeof VARIABLES)[number], string>> = Object.fromEntries(VARIABLES.filter((name) => process.env[name] !== undefined).map((name) => [name, process.env[name]!]));
 
-/** Why `value` can't be a proxy, or undefined when it can: http(s)://[user:password@]host[:port]. */
+/** Trims whitespace and prepends `http://` when no `scheme://` is present (handling `localhost:7890` without letting `new URL` treat `localhost:` as a URL scheme). */
+export function normalizeProxyUrl(raw: string): string {
+  const trimmed = raw.trim();
+  if (!trimmed) return "";
+  return /^[a-zA-Z][a-zA-Z\d+\-.]*:\/\//.test(trimmed) ? trimmed : `http://${trimmed}`;
+}
+
+/** Why `value` can't be a proxy, or undefined when it can: [http(s)://][user:password@]host[:port]. */
 export function proxyProblem(value: string): string | undefined {
+  const normalized = normalizeProxyUrl(value);
   let url: URL;
   try {
-    url = new URL(value);
+    url = new URL(normalized);
   } catch {
     return `${value} isn't an address; a proxy looks like http://127.0.0.1:7890`;
   }
   if (url.protocol !== "http:" && url.protocol !== "https:") return `A proxy starts with http:// or https:// (SOCKS isn't supported); got ${url.protocol}`;
+  if (!url.hostname) return `${value} isn't an address; a proxy looks like http://127.0.0.1:7890`;
   if ((url.pathname && url.pathname !== "/") || url.search || url.hash) return "A proxy is only an address and a port, with no path";
   return undefined;
 }
@@ -54,7 +63,7 @@ export const bypassInUse = (): readonly string[] => bypass;
 /** The address with its password hidden, for output. */
 export function shownProxy(value: string): string {
   try {
-    const url = new URL(value);
+    const url = new URL(normalizeProxyUrl(value));
     if (url.password) url.password = "***";
     return url.href.replace(/\/$/, "");
   } catch {
@@ -118,7 +127,7 @@ function shouldBypass(url: URL, entries: readonly string[]): boolean {
 
 /** Uses `value` from now on (undefined: none), for the engine's requests and the programs it starts. */
 export function useProxy(value: string | undefined, bypassValue?: string): void {
-  const nextProxy = value || undefined;
+  const nextProxy = value ? normalizeProxyUrl(value) || undefined : undefined;
   const nextBypass = parseBypass(bypassValue);
   if (nextProxy === proxy && nextBypass.join(",") === bypass.join(",")) return;
   void agent?.close().catch(() => {});
@@ -215,6 +224,156 @@ export const netFetch: typeof fetch = async (input, init) => {
   throw new TypeError("Too many redirects");
 };
 
+const formatByteCap = (maxBytes: number) =>
+  maxBytes >= 1024 * 1024 ? `${Math.round(maxBytes / (1024 * 1024))} MB` : `${maxBytes} bytes`;
+
+/** Thrown by `readResponseBytes` / `readResponseText` when a response exceeds its configured byte cap. */
+export class ResponseTooLargeError extends Error {
+  readonly maxBytes: number;
+  constructor(maxBytes: number, label = "The response") {
+    super(`${label} is larger than ${formatByteCap(maxBytes)}`);
+    this.name = "ResponseTooLargeError";
+    this.maxBytes = maxBytes;
+  }
+}
+
+/**
+ * Reads a fetch response body via streaming while enforcing a hard `maxBytes` cap, including on chunked transfers
+ * without `Content-Length`. Cancels the stream immediately when exceeded and falls back safely when `body` is null.
+ */
+export async function readResponseBytes(response: Response, maxBytes: number, label?: string): Promise<Uint8Array> {
+  const declared = Number(response.headers.get("content-length") ?? 0);
+  if (Number.isFinite(declared) && declared > maxBytes) {
+    await response.body?.cancel().catch(() => {});
+    throw new ResponseTooLargeError(maxBytes, label);
+  }
+  if (!response.body) {
+    const raw = typeof response.arrayBuffer === "function" ? new Uint8Array(await response.arrayBuffer()) : new Uint8Array();
+    if (raw.byteLength > maxBytes) throw new ResponseTooLargeError(maxBytes, label);
+    return raw;
+  }
+  const reader = response.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (!value?.byteLength) continue;
+      total += value.byteLength;
+      if (total > maxBytes) {
+        await reader.cancel().catch(() => {});
+        throw new ResponseTooLargeError(maxBytes, label);
+      }
+      chunks.push(value);
+    }
+  } catch (cause) {
+    if (!(cause instanceof ResponseTooLargeError)) await reader.cancel().catch(() => {});
+    throw cause;
+  } finally {
+    reader.releaseLock();
+  }
+  if (chunks.length === 0) return new Uint8Array();
+  if (chunks.length === 1) return chunks[0]!;
+  const out = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) {
+    out.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return out;
+}
+
+/** Reads a UTF-8 response body via streaming while enforcing a hard `maxBytes` cap. */
+export async function readResponseText(response: Response, maxBytes: number, label?: string): Promise<string> {
+  return new TextDecoder().decode(await readResponseBytes(response, maxBytes, label));
+}
+
+export const RETRYABLE_HTTP_STATUS: ReadonlySet<number> = new Set([408, 429, 500, 502, 503, 504]);
+
+export function retryBackoffMs(attempt: number, retryAfter: string | null, baseDelayMs: number, maxDelayMs: number): number {
+  const backoff = Math.min(baseDelayMs * 2 ** attempt, maxDelayMs);
+  if (!retryAfter) return backoff;
+  const trimmed = retryAfter.trim();
+  if (/^\d+$/.test(trimmed)) return Math.min(Math.max(Number(trimmed) * 1_000, 0), maxDelayMs);
+  const at = Date.parse(trimmed);
+  if (Number.isFinite(at)) return Math.min(Math.max(at - Date.now(), 0), maxDelayMs);
+  return backoff;
+}
+
+export function waitAbortable(ms: number, signal?: AbortSignal): Promise<void> {
+  if (signal?.aborted) return Promise.reject(signal.reason ?? new Error("Cancelled"));
+  if (ms <= 0) return Promise.resolve();
+  return new Promise((resolve, reject) => {
+    const onAbort = () => {
+      clearTimeout(timer);
+      reject(signal!.reason ?? new Error("Cancelled"));
+    };
+    const timer = setTimeout(() => {
+      signal?.removeEventListener("abort", onAbort);
+      resolve();
+    }, ms);
+    timer.unref();
+    signal?.addEventListener("abort", onAbort, { once: true });
+  });
+}
+
+export interface NetFetchRetryOptions {
+  /** Number of retries after the first attempt (default 2). */
+  retries?: number;
+  /** Per-attempt timeout in ms. */
+  timeoutMs?: number;
+  /** Initial backoff delay in ms (default 200). */
+  baseDelayMs?: number;
+  /** Maximum backoff or Retry-After delay in ms (default 2_000). */
+  maxDelayMs?: number;
+  /** Underlying fetch implementation (defaults to `netFetch`). */
+  fetcher?: typeof fetch;
+}
+
+/**
+ * `netFetch` with short-backoff retries for transient failures (network errors, per-attempt timeouts, HTTP
+ * 408/429/5xx). Fails fast on permanent 4xx responses (400/401/403/404) and caller aborts.
+ */
+export async function fetchWithRetry(
+  input: Parameters<typeof fetch>[0],
+  init?: RequestInit,
+  options: NetFetchRetryOptions = {},
+): Promise<Response> {
+  const maxRetries = Math.max(0, options.retries ?? 2);
+  const baseDelayMs = options.baseDelayMs ?? 200;
+  const maxDelayMs = options.maxDelayMs ?? 2_000;
+  const runFetch = options.fetcher ?? netFetch;
+  const callerSignal = init?.signal ?? undefined;
+  for (let attempt = 0; ; attempt++) {
+    if (callerSignal?.aborted) throw callerSignal.reason ?? new Error("Cancelled");
+    const canRetry = attempt < maxRetries;
+    const attemptSignal =
+      options.timeoutMs !== undefined
+        ? callerSignal
+          ? AbortSignal.any([callerSignal, AbortSignal.timeout(options.timeoutMs)])
+          : AbortSignal.timeout(options.timeoutMs)
+        : callerSignal;
+    let response: Response;
+    try {
+      response = await runFetch(input, { ...init, ...(attemptSignal ? { signal: attemptSignal } : {}) });
+    } catch (cause) {
+      if (callerSignal?.aborted) throw callerSignal.reason ?? cause;
+      if (!canRetry) throw cause;
+      if (init?.redirect === "error" && /redirect/i.test(fetchErrorReason(cause))) throw cause;
+      await waitAbortable(retryBackoffMs(attempt, null, baseDelayMs, maxDelayMs), callerSignal);
+      continue;
+    }
+    if (canRetry && RETRYABLE_HTTP_STATUS.has(response.status)) {
+      const retryAfter = response.headers.get("retry-after");
+      await response.body?.cancel().catch(() => {});
+      await waitAbortable(retryBackoffMs(attempt, retryAfter, baseDelayMs, maxDelayMs), callerSignal);
+      continue;
+    }
+    return response;
+  }
+}
+
 /** Where `omg network check` knocks: a model provider's API, which answers anyone (401 without a key). */
 const CHECK_URL = "https://api.openai.com/v1/models";
 
@@ -236,10 +395,11 @@ async function systemProxy(): Promise<string | undefined> {
     // One address for all, or one per protocol: "http=host:port;https=host:port".
     const parts = new Map(server?.split(";").map((part): [string, string] => (part.includes("=") ? (part.split("=", 2) as [string, string]) : ["", part])));
     const address = parts.get("https") ?? parts.get("http") ?? parts.get("");
-    if (address) found = /^\w+:\/\//.test(address) ? address : `http://${address}`;
+    if (address) found = normalizeProxyUrl(address);
   }
   found ??= started.HTTPS_PROXY ?? started.https_proxy ?? started.HTTP_PROXY ?? started.http_proxy;
-  return found && !proxyProblem(found) && !new URL(found).password ? found.replace(/\/$/, "") : undefined;
+  const normalized = found ? normalizeProxyUrl(found) : undefined;
+  return normalized && !proxyProblem(normalized) && !new URL(normalized).password ? normalized.replace(/\/$/, "") : undefined;
 }
 
 /** `omg network check`: whether the engine reaches the internet as it is set, and the system's proxy to try. */

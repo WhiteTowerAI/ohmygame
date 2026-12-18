@@ -6,7 +6,7 @@ import { createPortal } from "react-dom";
 import { navigate } from "./app.tsx";
 import { keepChoice, readChoice, useChoice } from "./choices.ts";
 import { copyText } from "./clipboard.ts";
-import { ago, isLocal, isProjectWorking, onNewEvents, onResync, type Project, projectClient, projectDisplayName, useWorkingProjects } from "./engine.ts";
+import { ago, isGameProject, isLocal, onNewEvents, onResync, type Project, projectClient, projectDisplayName } from "./engine.ts";
 import { t } from "./i18n.ts";
 import { Check, Copy, FolderOpen, MessageSquarePlus, Pencil, Pin, Plus, Spinner, Trash2 } from "./icons.ts";
 import { ForgetProjectDialog, RenameProjectDialog } from "./pages/project-menu.tsx";
@@ -246,7 +246,6 @@ export function ProjectNavList({
 }) {
   const pinnedRoots = usePinnedProjects();
   const orderRoots = useProjectOrder();
-  const working = useWorkingProjects();
   const alerts = useProjectAlerts();
   const toast = useToast();
 
@@ -255,12 +254,12 @@ export function ProjectNavList({
     if (limit <= 0) return undefined;
     const set = new Set<string>();
     for (const project of items) {
-      if (project.root === activeRoot || isProjectWorking(working, project.root) || alerts.waiting.has(project.root) || alerts.unread.has(project.root)) {
+      if (project.root === activeRoot || alerts.working.has(project.root) || alerts.waiting.has(project.root) || alerts.unread.has(project.root)) {
         set.add(project.root);
       }
     }
     return set;
-  }, [limit, items, activeRoot, working, alerts.waiting, alerts.unread]);
+  }, [limit, items, activeRoot, alerts.working, alerts.waiting, alerts.unread]);
   const shownRecent = useMemo(() => visibleUnpinnedProjects(recent, pinned.length, limit, keepVisible), [recent, pinned.length, limit, keepVisible]);
   const visible = useMemo(() => [...pinned, ...shownRecent], [pinned, shownRecent]);
   const pinnedSet = useMemo(() => new Set(pinned.map((project) => project.root)), [pinned]);
@@ -578,7 +577,7 @@ export function ProjectNavList({
           onSelect: () => void toggleProjectPin(menu.project.root),
         },
         "separator",
-        ...(!menu.project.plugin
+        ...(isGameProject(menu.project)
           ? [
               {
                 label: t("projectMenu.rename"),
@@ -610,7 +609,7 @@ export function ProjectNavList({
     const pinnedHere = pinnedSet.has(project.root);
     const dragged = dragging === project.root;
     const dropClass = drop?.root === project.root && dragging !== project.root ? (drop.edge === "before" ? " is-drop-before" : " is-drop-after") : "";
-    const busy = isProjectWorking(working, project.root);
+    const busy = alerts.working.has(project.root);
     const waiting = alerts.waiting.has(project.root);
     const unread = !here && alerts.unread.has(project.root);
     const status = waiting ? "waiting" : busy ? "working" : unread ? "unread" : undefined;
@@ -643,7 +642,7 @@ export function ProjectNavList({
             setMenu({ project, x: event.clientX, y: event.clientY });
           }}
         >
-          <ProjectCover project={project} className="sidebar-app-cover" iconSize={18} mark />
+          <ProjectCover project={project} className="sidebar-app-cover" iconSize={18} mark lazy />
           {status ? (
             <span className={`sidebar-app-status is-${status}`} title={statusLabel} aria-hidden="true">
               {status === "working" ? <Spinner size={10} /> : null}
@@ -674,7 +673,7 @@ export function ProjectNavList({
         }}
       >
         <span className="sidebar-item-icon" aria-hidden="true">
-          <ProjectCover project={project} className="sidebar-cover" iconSize={12} mark />
+          <ProjectCover project={project} className="sidebar-cover" iconSize={12} mark lazy />
         </span>
         <span className="sidebar-item-label">{projectDisplayName(project)}</span>
         {status === "waiting" ? (

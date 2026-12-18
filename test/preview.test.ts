@@ -1,20 +1,25 @@
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
+import { existsSync, linkSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, utimesSync, watch, writeFileSync } from "node:fs";
 import { setTimeout as delay } from "node:timers/promises";
-import { createServer, request as httpRequest } from "node:http";
+import { createServer, request as httpRequest, type ServerResponse } from "node:http";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import { EngineClient } from "../packages/client/src/index.ts";
 import type { CanvasChangedEvent, EngineEvent, PreviewChangedEvent, ProjectChangedEvent } from "../packages/protocol/src/index.ts";
-import { findWebKit, previewModule, projectModule, startEngine, writeZip, type RunningEngine } from "../packages/engine/src/index.ts";
+import { EntryCatalog, EventLog, findWebKit, Jobs, previewModule, projectModule, startEngine, writeZip, type RunningEngine } from "../packages/engine/src/index.ts";
 import { browserModule } from "../packages/engine/src/browser/module.ts";
+import { streamFile } from "../packages/engine/src/core/files.ts";
+import { createEngineServer, UPLOADS } from "../packages/engine/src/core/server.ts";
 import { closeBrowser, launchBrowser, playwrightProxy } from "../packages/engine/src/preview/browser.ts";
-import { play } from "../packages/engine/src/preview/play.ts";
+import { listPlaytests, parseSteps, play, trackPageNavigations } from "../packages/engine/src/preview/play.ts";
+import { checkDocs } from "../scripts/check-docs.ts";
 import { Previews } from "../packages/engine/src/preview/module.ts";
 import { projectArchiveFiles } from "../packages/engine/src/project/archive.ts";
+import { projectFiles } from "../packages/engine/src/project/contents.ts";
 import { chosenDesign, writeInside } from "../packages/engine/src/project/paths.ts";
-import { ProjectRegistry } from "../packages/engine/src/project/registry.ts";
+import { latestShot, ProjectRegistry } from "../packages/engine/src/project/registry.ts";
+import { ProjectWatch, RootWatchRegistry } from "../packages/engine/src/project/watch.ts";
 import { gitChanges, gitDiff } from "../packages/engine/src/project/git.ts";
 import { fakeExamples, linkIfAllowed } from "./fakes.ts";
 
@@ -73,6 +78,59 @@ describe("preview", () => {
     expect((await get(url, "/missing.png")).status).toBe(404);
   });
 
+  test("redirects static directories containing index.html to trailing-slash URLs on GET and HEAD, preserving queries", async () => {
+    mkdirSync(path.join(game, "sub"), { recursive: true });
+    writeFileSync(path.join(game, "sub", "index.html"), "<h1>sub</h1>");
+    mkdirSync(path.join(game, "my stage"), { recursive: true });
+    writeFileSync(path.join(game, "my stage", "index.html"), "<h1>stage</h1>");
+    mkdirSync(path.join(game, "empty-dir"), { recursive: true });
+    mkdirSync(path.join(game, "escape-dir"), { recursive: true });
+    const escapedLinked = linkIfAllowed(path.join(home, "secret.txt"), path.join(game, "escape-dir", "index.html"));
+
+    const { url } = (await client().run("preview", {})).data as { url: string };
+
+    // GET directory without trailing slash returns 301 preserving encoded path and query string.
+    const getRedirect = await fetch(new URL("/sub?level=2&mode=hard", url), { redirect: "manual" });
+    expect(getRedirect.status).toBe(301);
+    expect(getRedirect.headers.get("location")).toBe("/sub/?level=2&mode=hard");
+    expect(getRedirect.headers.get("cache-control")).toBe("no-store");
+    expect(getRedirect.headers.get("content-length")).toBe("0");
+    expect(await getRedirect.text()).toBe("");
+
+    // HEAD directory without trailing slash returns 301 with empty body and Location.
+    const headRedirect = await fetch(new URL("/sub?level=2", url), { method: "HEAD", redirect: "manual" });
+    expect(headRedirect.status).toBe(301);
+    expect(headRedirect.headers.get("location")).toBe("/sub/?level=2");
+    expect(headRedirect.headers.get("content-length")).toBe("0");
+    expect(await headRedirect.text()).toBe("");
+
+    // Percent-encoded directory names preserve encoding in Location.
+    const encodedRedirect = await fetch(new URL("/my%20stage?a=1", url), { redirect: "manual" });
+    expect(encodedRedirect.status).toBe(301);
+    expect(encodedRedirect.headers.get("location")).toBe("/my%20stage/?a=1");
+
+    // Trailing slash and root serve index.html directly with 200 (no redirect loop).
+    const canonical = await fetch(new URL("/sub/?level=2", url), { redirect: "manual" });
+    expect(canonical.status).toBe(200);
+    expect(await canonical.text()).toContain("<h1>sub</h1>");
+    const rootRes = await fetch(new URL("/", url), { redirect: "manual" });
+    expect(rootRes.status).toBe(200);
+
+    // Missing index.html or symlink-escaping index.html returns 404 instead of 301.
+    expect((await fetch(new URL("/empty-dir", url), { redirect: "manual" })).status).toBe(404);
+    if (escapedLinked) {
+      expect((await fetch(new URL("/escape-dir", url), { redirect: "manual" })).status).toBe(404);
+    }
+
+    // /v1/files serves files by query parameter and never emits a bogus root-relative directory redirect.
+    const filesRoute = await fetch(`${engine.url}/v1/files?${new URLSearchParams({ root: game, path: "sub" })}`, {
+      headers: { authorization: `Bearer ${engine.token}` },
+      redirect: "manual",
+    });
+    expect(filesRoute.status).toBe(200);
+    expect(await filesRoute.text()).toBe("<h1>sub</h1>");
+  });
+
   test("built web games (package.json scripts.build) still inject the preview bridge while static examples skip it", async () => {
     const built = path.join(home, "vite-game");
     mkdirSync(path.join(built, "dist"), { recursive: true });
@@ -91,6 +149,9 @@ describe("preview", () => {
   test("files are read fresh, the address stays the same, and --stop closes it", async () => {
     const first = (await client().run("preview", {})).text;
     writeFileSync(path.join(game, "index.html"), "<h1>changed</h1>");
+    writeFileSync(path.join(game, "sprite.png"), "png");
+    const sprite = await fetch(new URL("/sprite.png", first));
+    expect([sprite.status, sprite.headers.get("cache-control"), sprite.headers.get("etag")]).toEqual([200, "no-store", null]);
     expect((await get(first, "/")).body).toContain("<h1>changed</h1>");
     expect((await client(path.join(game, "src")).run("preview", {})).text).toBe(first);
     expect((await client().run("preview", { stop: true })).text).toContain("Stopped");
@@ -154,7 +215,11 @@ describe("play", () => {
     expect(data.failedRequests).toEqual(["GET /missing.png: HTTP 404"]);
     expect(data.console).toEqual(["warning: warming up"]);
     expect(data.screenshots).toHaveLength(2);
-    for (const file of data.screenshots) expect(file.startsWith(path.join(game, ".ohmygame", "playtest"))).toBe(true);
+    expect(data.screenshots.map((file) => path.basename(file))).toEqual(["1.jpg", "2.jpg"]);
+    for (const file of data.screenshots) {
+      expect(file.startsWith(path.join(game, ".ohmygame", "playtest"))).toBe(true);
+      expect([...readFileSync(file).subarray(0, 2)]).toEqual([0xff, 0xd8]);
+    }
     expect(result.files).toEqual(data.screenshots);
     expect(result.text).toContain("Failed loads (1):");
     expect(result.text).toContain('Game state: {"score":2');
@@ -188,7 +253,7 @@ describe("play", () => {
     expect(one!.flag).toBe("1");
     expect(data.errors).toEqual(["player 2: boom"]);
     expect(data.rooms).toBe(`all 2 players in ${one!.multiplayer.roomId} at 1 (playing)`);
-    expect(data.screenshots.map((file) => path.basename(file))).toEqual(["1-p1.png", "2-p2.png"]);
+    expect(data.screenshots.map((file) => path.basename(file))).toEqual(["1-p1.jpg", "2-p2.jpg"]);
     expect(result.text).toContain(`Played "Pair" as 2 players with 4 steps; 2 screenshots, 1 page error.`);
     expect(result.text).toContain("Player 2's state: ");
     // Without the code, player 2 stays in a room of its own.
@@ -287,6 +352,110 @@ describe("play", () => {
     expect(result.text).toContain('Played "WK" in WebKit with 0 steps; 1 screenshot.');
     expect(result.text).toContain("Unsupported media types: video/ogg");
     expect(result.text).toContain("Canvas 2D hotspots: ctx.filter used (ignored in WebKit), 60 radial gradients, 60 shadowBlur calls");
+  }, 60_000);
+
+  test("ignores prior-page in-flight fetches dropped by navigation while reporting failures on the new page", async () => {
+    const openResponses: ServerResponse[] = [];
+    let sawPending = false;
+    let eventsRes: ServerResponse | undefined;
+    let readySent = false;
+    const notifyReady = () => {
+      if (sawPending && eventsRes && !readySent) {
+        readySent = true;
+        eventsRes.write("data: ready\n\n");
+      }
+    };
+    const corsServer = createServer((_req, res) => {
+      res.writeHead(200, { "content-type": "text/plain" });
+      res.end("no-cors");
+    });
+    await new Promise<void>((resolve) => corsServer.listen(0, "127.0.0.1", () => resolve()));
+    const { port: corsPort } = corsServer.address() as { port: number };
+    const mainServer = createServer((req, res) => {
+      if (req.url === "/pending") {
+        sawPending = true;
+        openResponses.push(res);
+        notifyReady();
+        return;
+      }
+      if (req.url === "/events") {
+        res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-cache" });
+        res.write(": open\n\n");
+        eventsRes = res;
+        openResponses.push(res);
+        notifyReady();
+        return;
+      }
+      if (req.url === "/page2") {
+        res.writeHead(200, { "content-type": "text/html; charset=utf-8" });
+        res.end(`<!doctype html><title>Page 2</title><script>
+          addEventListener("load", () => {
+            Promise.allSettled([
+              fetch("/missing-on-page2"),
+              fetch("/dropped-on-page2"),
+              fetch("http://127.0.0.1:${corsPort}/cors-blocked"),
+            ]).then(() => {
+              const done = document.createElement("p");
+              done.id = "done";
+              done.textContent = "done";
+              document.body.append(done);
+            });
+          });
+        </script>`);
+        return;
+      }
+      if (req.url === "/missing-on-page2") {
+        res.writeHead(404, { "content-type": "text/plain" });
+        res.end("missing");
+        return;
+      }
+      if (req.url === "/dropped-on-page2") {
+        req.socket.destroy();
+        return;
+      }
+      if (req.url === "/favicon.ico") {
+        res.writeHead(204);
+        res.end();
+        return;
+      }
+      res.writeHead(200, { "content-type": "text/html; charset=utf-8" });
+      res.end(`<!doctype html><title>Page 1</title><button id="go" hidden onclick="location.href='/page2'">Go</button><script>
+        addEventListener("load", () => {
+          fetch("/pending").catch(() => {});
+          const stream = new EventSource("/events");
+          stream.onmessage = () => { document.getElementById("go").hidden = false; };
+        });
+      </script>`);
+    });
+    await new Promise<void>((resolve) => mainServer.listen(0, "127.0.0.1", () => resolve()));
+    try {
+      const { port: mainPort } = mainServer.address() as { port: number };
+      const report = await play({
+        url: `http://127.0.0.1:${mainPort}/`,
+        root: game,
+        steps: parseSteps(["wait #go", "click #go", "wait #done", "wait 150"]),
+        width: 320,
+        height: 240,
+        settleMs: 100,
+        signal: new AbortController().signal,
+        progress: () => {},
+      });
+      expect(readySent).toBe(true);
+      expect(report.title).toBe("Page 2");
+      expect(report.stoppedAt).toBeUndefined();
+      expect(report.failedRequests.some((entry) => entry.includes("/pending") || entry.includes("/events"))).toBe(false);
+      expect(report.failedRequests).toContain("GET /missing-on-page2: HTTP 404");
+      expect(report.failedRequests.some((entry) => entry.startsWith("GET /dropped-on-page2: "))).toBe(true);
+      expect(report.failedRequests).toContain(`GET http://127.0.0.1:${corsPort}/cors-blocked: net::ERR_FAILED`);
+    } finally {
+      for (const res of openResponses) res.destroy();
+      mainServer.closeAllConnections();
+      corsServer.closeAllConnections();
+      await Promise.all([
+        new Promise<void>((resolve) => mainServer.close(() => resolve())),
+        new Promise<void>((resolve) => corsServer.close(() => resolve())),
+      ]);
+    }
   }, 60_000);
 });
 
@@ -693,6 +862,281 @@ describe("projects", () => {
     expect(listed).toContain(moved.root);
     expect(listed).not.toContain(root);
   });
+
+  test("file_rename and project_rename guard against dangling symlinks, symlinks, and hard links while allowing case-only renames", async () => {
+    const root = path.join(home, "rename-guard");
+    await client(home).run("project_new", { folder: "rename-guard" });
+    const source = path.join(root, "foo.txt");
+    writeFileSync(source, "original");
+
+    // Refuses overwriting an existing hard link.
+    const hardlink = path.join(root, "hard.txt");
+    linkSync(source, hardlink);
+    await expect(client(root).run("file_rename", { path: "foo.txt", name: "hard.txt" })).rejects.toMatchObject({ body: { code: "conflict" } });
+    expect(readdirSync(root)).toEqual(expect.arrayContaining(["foo.txt", "hard.txt"]));
+    expect(readFileSync(source, "utf8")).toBe("original");
+
+    // On case-sensitive filesystems, refuses renaming onto a distinct case-variant hard link too.
+    const caseInsensitive = existsSync(path.join(root, "FOO.TXT"));
+    if (!caseInsensitive) {
+      linkSync(source, path.join(root, "Foo.txt"));
+      await expect(client(root).run("file_rename", { path: "foo.txt", name: "Foo.txt" })).rejects.toMatchObject({ body: { code: "conflict" } });
+      expect(readdirSync(root)).toEqual(expect.arrayContaining(["foo.txt", "Foo.txt"]));
+      rmSync(path.join(root, "Foo.txt"));
+    }
+
+    // Refuses overwriting a dangling symlink or a symlink pointing to the source itself.
+    if (linkIfAllowed(path.join(root, "does-not-exist.txt"), path.join(root, "dangling.txt"))) {
+      await expect(client(root).run("file_rename", { path: "foo.txt", name: "dangling.txt" })).rejects.toMatchObject({ body: { code: "conflict" } });
+      expect(lstatSync(path.join(root, "dangling.txt")).isSymbolicLink()).toBe(true);
+      expect(existsSync(source)).toBe(true);
+    }
+    if (linkIfAllowed(source, path.join(root, "alias.txt"))) {
+      await expect(client(root).run("file_rename", { path: "foo.txt", name: "alias.txt" })).rejects.toMatchObject({ body: { code: "conflict" } });
+      expect(lstatSync(path.join(root, "alias.txt")).isSymbolicLink()).toBe(true);
+      expect(existsSync(source)).toBe(true);
+    }
+
+    // Allows a true case-only rename of the same entry.
+    await client(root).run("file_rename", { path: "foo.txt", name: "Foo.txt" });
+    expect(readdirSync(root)).toContain("Foo.txt");
+    expect(readFileSync(path.join(root, "Foo.txt"), "utf8")).toBe("original");
+
+    // project_rename refuses overwriting a dangling symlink or a symlink to the project, and allows case-only rename.
+    if (linkIfAllowed(path.join(home, "missing-target"), path.join(home, "dangling-proj"))) {
+      await expect(client(root).run("project_rename", { name: "dangling-proj" })).rejects.toMatchObject({ body: { code: "conflict" } });
+      expect(lstatSync(path.join(home, "dangling-proj")).isSymbolicLink()).toBe(true);
+    }
+    if (linkIfAllowed(root, path.join(home, "alias-proj"))) {
+      await expect(client(root).run("project_rename", { name: "alias-proj" })).rejects.toMatchObject({ body: { code: "conflict" } });
+      expect(lstatSync(path.join(home, "alias-proj")).isSymbolicLink()).toBe(true);
+    }
+    const renamedProject = (await client(root).run("project_rename", { name: "Rename-Guard" })).data as { root: string };
+    expect(path.basename(renamedProject.root)).toBe("Rename-Guard");
+    expect(readdirSync(home)).toContain("Rename-Guard");
+  });
+
+  test("HEAD returns 200 with accurate content-length and empty body across Range, injected HTML, rewritten manifest, errors, and streamFile", async () => {
+    writeFileSync(path.join(game, "clip.mp4"), "0123456789");
+    writeFileSync(path.join(game, "empty.mp4"), "");
+    writeFileSync(path.join(game, "manifest.json"), JSON.stringify({ name: "Moon" }));
+    mkdirSync(path.join(game, "ohmygame"), { recursive: true });
+    writeFileSync(path.join(game, "ohmygame", "client.js"), "export {}");
+    const url = (await client().run("preview", {})).text;
+
+    // Range headers (valid, unsatisfiable, or on empty files) are ignored on HEAD.
+    for (const [pathname, range, expectedLength] of [
+      ["/clip.mp4", "bytes=2-5", "10"],
+      ["/clip.mp4", "bytes=10-", "10"],
+      ["/empty.mp4", "bytes=0-", "0"],
+    ] as const) {
+      const res = await fetch(new URL(pathname, url), { method: "HEAD", headers: { range } });
+      expect(res.status, `${pathname} ${range}`).toBe(200);
+      expect(res.headers.get("content-length")).toBe(expectedLength);
+      expect(res.headers.get("content-type")).toBe("video/mp4");
+      expect(res.headers.get("accept-ranges")).toBe("bytes");
+      expect(res.headers.has("content-range")).toBe(false);
+      expect(await res.text()).toBe("");
+    }
+
+    // GET still honors byte ranges normally.
+    const partial = await fetch(new URL("/clip.mp4", url), { headers: { range: "bytes=2-5" } });
+    expect(partial.status).toBe(206);
+    expect(partial.headers.get("content-range")).toBe("bytes 2-5/10");
+    expect(await partial.text()).toBe("2345");
+
+    // Injected HTML and rewritten manifest.json return accurate content-length and empty body on HEAD.
+    const getHtml = await fetch(new URL("/", url));
+    const htmlBody = await getHtml.text();
+    const headHtml = await fetch(new URL("/", url), { method: "HEAD" });
+    expect(headHtml.status).toBe(200);
+    expect(headHtml.headers.get("content-type")).toBe("text/html; charset=utf-8");
+    expect(headHtml.headers.get("content-length")).toBe(String(Buffer.byteLength(htmlBody)));
+    expect(await headHtml.text()).toBe("");
+
+    const getManifest = await fetch(new URL("/manifest.json", url));
+    const manifestBody = await getManifest.text();
+    const headManifest = await fetch(new URL("/manifest.json", url), { method: "HEAD" });
+    expect(headManifest.status).toBe(200);
+    expect(headManifest.headers.get("content-type")).toBe("application/json; charset=utf-8");
+    expect(headManifest.headers.get("content-length")).toBe(String(Buffer.byteLength(manifestBody)));
+    expect(await headManifest.text()).toBe("");
+
+    // Missing paths return 404 with empty body on HEAD.
+    const headMissing = await fetch(new URL("/nope.txt", url), { method: "HEAD" });
+    expect(headMissing.status).toBe(404);
+    expect(Number(headMissing.headers.get("content-length"))).toBeGreaterThan(0);
+    expect(await headMissing.text()).toBe("");
+
+    // streamFile on HEAD does not open a read stream (nonexistent path still succeeds with 200 and headers).
+    const probe = createServer((req, res) => {
+      void streamFile(path.join(home, "never-opened.bin"), 42, "application/octet-stream", res, req);
+    });
+    await new Promise<void>((resolve) => probe.listen(0, "127.0.0.1", () => resolve()));
+    try {
+      const { port } = probe.address() as { port: number };
+      const res = await fetch(`http://127.0.0.1:${port}/`, { method: "HEAD", headers: { range: "bytes=0-10" } });
+      expect(res.status).toBe(200);
+      expect(res.headers.get("content-length")).toBe("42");
+      expect(res.headers.has("content-range")).toBe(false);
+      expect(await res.text()).toBe("");
+    } finally {
+      probe.close();
+    }
+  });
+
+  test("projectFiles parallel scan preserves deterministic sorted BFS order, exclusions, symlinks, and truncation cap", async () => {
+    const root = path.join(home, "parallel-scan");
+    mkdirSync(root, { recursive: true });
+    writeFileSync(path.join(root, "ohmygame.json"), "{}\n");
+    writeFileSync(path.join(root, "root-a.txt"), "a");
+    writeFileSync(path.join(root, "root-b.txt"), "bb");
+    // Span more than 32 directories so multiple parallel BFS batches execute.
+    for (let dir = 0; dir < 40; dir++) {
+      const name = `dir-${String(dir).padStart(2, "0")}`;
+      mkdirSync(path.join(root, name, "nested"), { recursive: true });
+      writeFileSync(path.join(root, name, "alpha.ts"), `export const a = ${dir};\n`);
+      writeFileSync(path.join(root, name, "nested", "leaf.ts"), `export const l = ${dir};\n`);
+    }
+    mkdirSync(path.join(root, "empty-folder"), { recursive: true });
+    for (const skipped of ["node_modules/pkg/index.js", ".git/HEAD", ".ohmygame/state.json", "dist/out.js", ".tmp/scratch.txt", ".DS_Store"]) {
+      mkdirSync(path.dirname(path.join(root, skipped)), { recursive: true });
+      writeFileSync(path.join(root, skipped), "skip");
+    }
+    const outside = path.join(home, "outside-scan");
+    mkdirSync(outside, { recursive: true });
+    writeFileSync(path.join(outside, "ext.txt"), "outside");
+    linkIfAllowed(path.join(outside, "ext.txt"), path.join(root, "linked-file.txt"));
+    linkIfAllowed(outside, path.join(root, "linked-dir"));
+
+    const expectedFiles = [
+      "ohmygame.json",
+      "root-a.txt",
+      "root-b.txt",
+      ...Array.from({ length: 40 }, (_, i) => `dir-${String(i).padStart(2, "0")}/alpha.ts`),
+      ...Array.from({ length: 40 }, (_, i) => `dir-${String(i).padStart(2, "0")}/nested/leaf.ts`),
+    ];
+    const expectedFolders = [
+      ...Array.from({ length: 40 }, (_, i) => `dir-${String(i).padStart(2, "0")}`),
+      "empty-folder",
+      ...Array.from({ length: 40 }, (_, i) => `dir-${String(i).padStart(2, "0")}/nested`),
+    ];
+
+    const first = await projectFiles(root);
+    const second = await projectFiles(root);
+    expect(first.truncated).toBe(false);
+    expect(first.files.map((f) => f.path)).toEqual(expectedFiles);
+    expect(first.folders).toEqual(expectedFolders);
+    expect(second.files.map((f) => f.path)).toEqual(expectedFiles);
+    expect(second.folders).toEqual(expectedFolders);
+
+    const skippedRes = await projectFiles(root, 5000, { skipPaths: new Set(["dir-00", "root-b.txt"]) });
+    expect(skippedRes.files.map((f) => f.path)).not.toContain("root-b.txt");
+    expect(skippedRes.files.map((f) => f.path)).not.toContain("dir-00/alpha.ts");
+    expect(skippedRes.files.map((f) => f.path)).not.toContain("dir-00/nested/leaf.ts");
+
+    const capped = await projectFiles(root, 20);
+    expect(capped.truncated).toBe(true);
+    expect(capped.files.map((f) => f.path)).toEqual(expectedFiles.slice(0, 20));
+  });
+
+  test("gitChanges and gitDiff handle git rm --cached, filemode, symlinks, special paths, renames, and parallel untracked reads", async () => {
+    const repo = path.join(home, "git-status-cases");
+    mkdirSync(repo, { recursive: true });
+    const runGit = (...args: string[]) =>
+      execFileSync("git", ["-C", repo, "-c", "commit.gpgsign=false", ...args], {
+        encoding: "utf8",
+        env: { ...process.env, GIT_CONFIG_GLOBAL: "/dev/null", GIT_LITERAL_PATHSPECS: "1", LC_ALL: "C" },
+      });
+    runGit("init", "-q");
+    runGit("config", "user.email", "test@example.com");
+    runGit("config", "user.name", "Test");
+    runGit("config", "core.filemode", "false");
+
+    const write = (rel: string, content: string | Buffer) => {
+      mkdirSync(path.dirname(path.join(repo, rel)), { recursive: true });
+      writeFileSync(path.join(repo, rel), content);
+    };
+    write(".gitignore", "ignored.txt\n");
+    write("keep.txt", "same\n");
+    write("edit.txt", "line1\nline2\n");
+    write("remove.txt", "gone\n");
+    write("rename-from.txt", "moved\n");
+    write("nested/cached.txt", "before\n");
+    write("场景 space.txt", "before\n");
+    write("-option.txt", "before\n");
+    write("exec.sh", "echo ok\n");
+    write("ignored.txt", "secret\n");
+    runGit("add", ".");
+    runGit("add", "-f", "ignored.txt");
+    runGit("update-index", "--chmod=+x", "exec.sh");
+    runGit("commit", "-qm", "initial");
+
+    // git rm --cached on unchanged working copies omits them (including mode-ignored files), while ignored files stay removed.
+    runGit("rm", "--cached", "--", "nested/cached.txt", "场景 space.txt", "-option.txt", "exec.sh", "ignored.txt");
+    const afterCachedRm = await gitChanges(repo);
+    expect(afterCachedRm).toMatchObject({
+      available: true,
+      changes: [{ path: "ignored.txt", change: "removed", added: 0, removed: 1 }],
+    });
+
+    // Editing git rm --cached working copies lists them as modified (untracked) with counts matching gitDiff.
+    write("nested/cached.txt", "before\nadded\n");
+    write("场景 space.txt", "after\n");
+    write("-option.txt", "after\nextra\n");
+    write("edit.txt", "line1\nchanged\nline3\n");
+    rmSync(path.join(repo, "remove.txt"));
+    runGit("mv", "rename-from.txt", "rename-to.txt");
+    for (let i = 0; i < 20; i++) write(`untracked/u-${String(i).padStart(2, "0")}.txt`, `row ${i}\nsecond\n`);
+    write("untracked/bin.dat", Buffer.from([0, 1, 2, 3]));
+
+    const listed = await gitChanges(repo);
+    expect(listed.available).toBe(true);
+    if (!listed.available) return;
+    const byPath = new Map(listed.changes.map((item) => [item.path, item]));
+    expect(byPath.get("keep.txt")).toBeUndefined();
+    expect(byPath.get("exec.sh")).toBeUndefined();
+    expect(byPath.get("ignored.txt")).toEqual({ path: "ignored.txt", change: "removed", added: 0, removed: 1 });
+    expect(byPath.get("nested/cached.txt")).toEqual({ path: "nested/cached.txt", change: "modified", untracked: true, added: 1, removed: 0 });
+    expect(byPath.get("场景 space.txt")).toEqual({ path: "场景 space.txt", change: "modified", untracked: true, added: 1, removed: 1 });
+    expect(byPath.get("-option.txt")).toEqual({ path: "-option.txt", change: "modified", untracked: true, added: 2, removed: 1 });
+    expect(byPath.get("edit.txt")).toEqual({ path: "edit.txt", change: "modified", added: 2, removed: 1 });
+    expect(byPath.get("remove.txt")).toEqual({ path: "remove.txt", change: "removed", added: 0, removed: 1 });
+    expect(byPath.get("rename-from.txt")).toEqual({ path: "rename-from.txt", change: "removed", added: 0, removed: 1 });
+    expect(byPath.get("rename-to.txt")).toEqual({ path: "rename-to.txt", change: "added", added: 1, removed: 0 });
+    expect(byPath.get("untracked/u-00.txt")).toEqual({ path: "untracked/u-00.txt", change: "added", untracked: true, added: 2, removed: 0 });
+    expect(byPath.get("untracked/u-19.txt")).toEqual({ path: "untracked/u-19.txt", change: "added", untracked: true, added: 2, removed: 0 });
+    expect(byPath.get("untracked/bin.dat")).toEqual({ path: "untracked/bin.dat", change: "added", untracked: true });
+
+    // gitDiff agrees with gitChanges on git rm --cached files (including unicode and leading-dash paths).
+    for (const [rel, expectedAdded, expectedRemoved] of [
+      ["nested/cached.txt", 1, 0],
+      ["场景 space.txt", 1, 1],
+      ["-option.txt", 2, 1],
+    ] as const) {
+      const diff = await gitDiff(repo, rel);
+      expect(diff).toMatchObject({ path: rel, change: "modified", added: expectedAdded, removed: expectedRemoved });
+    }
+
+    // core.symlinks=false honors symlink placeholder files after git rm --cached without false mode diffs.
+    runGit("config", "core.symlinks", "false");
+    write("link.txt", "target.txt");
+    const oid = runGit("hash-object", "-w", "link.txt").trim();
+    runGit("update-index", "--add", "--cacheinfo", `120000,${oid},link.txt`);
+    runGit("commit", "-qm", "add link");
+    runGit("rm", "--cached", "link.txt");
+    const symUnchanged = await gitChanges(repo);
+    expect(symUnchanged.available && symUnchanged.changes.find((c) => c.path === "link.txt")).toBeUndefined();
+    write("link.txt", "other.txt");
+    const symChanged = await gitChanges(repo);
+    expect(symChanged.available && symChanged.changes.find((c) => c.path === "link.txt")).toEqual({
+      path: "link.txt",
+      change: "modified",
+      untracked: true,
+      added: 1,
+      removed: 1,
+    });
+  });
 });
 
 test("preview.changed says which of a previewed game's files changed, not the engine's own", async () => {
@@ -789,6 +1233,194 @@ test("project.changed reports .ohmygame/media/ and game files without reloading 
   await listening;
 });
 
+test("shared watcher deduplicates recursive fs.watch across ProjectWatch and Previews and releases on idle", async () => {
+  let openCount = 0;
+  let closeCount = 0;
+  const registry = new RootWatchRegistry((root, listener) => {
+    openCount += 1;
+    const watcher = watch(root, { recursive: true }, listener);
+    const close = watcher.close.bind(watcher);
+    watcher.close = () => {
+      closeCount += 1;
+      close();
+    };
+    return watcher;
+  });
+
+  const projectEvents: ProjectChangedEvent[] = [];
+  const previewEvents: { root: string; files: string[] }[] = [];
+  const projectWatch = new ProjectWatch((event) => projectEvents.push(event), () => {}, { registry, idleMs: 0 });
+  const previews = new Previews(() => {}, undefined, (root, files) => previewEvents.push({ root, files }), undefined, { registry, watchIdleMs: 0 });
+
+  try {
+    await previews.open(game);
+    expect(openCount).toBe(1);
+    expect(registry.size).toBe(1);
+    expect(registry.subscribers(game)).toBe(1);
+
+    // Second subscriber on the exact same project root reuses the single recursive OS watcher.
+    projectWatch.watch(game);
+    expect(openCount).toBe(1);
+    expect(registry.size).toBe(1);
+    expect(registry.subscribers(game)).toBe(2);
+
+    // macOS replays setup writes to a new watcher; discard those first.
+    await delay(600);
+    projectEvents.length = 0;
+    previewEvents.length = 0;
+
+    // A game file edit fires both project.changed and preview.changed through the single shared watcher.
+    writeFileSync(path.join(game, "src", "main.js"), "console.log(99)");
+    for (let tries = 0; tries < 300 && (!projectEvents.some((e) => e.files.includes("src/main.js")) || !previewEvents.some((e) => e.files.includes("src/main.js"))); tries++) {
+      await delay(10);
+    }
+    expect(projectEvents.flatMap((e) => e.files)).toContain("src/main.js");
+    expect(previewEvents.flatMap((e) => e.files)).toContain("src/main.js");
+
+    // Releasing one subscriber keeps the shared watcher alive for the remaining subscriber.
+    await previews.close(game);
+    expect(registry.size).toBe(1);
+    expect(registry.subscribers(game)).toBe(1);
+    expect(closeCount).toBe(0);
+
+    // Releasing the last subscriber immediately closes the underlying OS watcher.
+    projectWatch.forget(game);
+    expect(registry.size).toBe(0);
+    expect(registry.subscribers(game)).toBe(0);
+    expect(closeCount).toBe(1);
+  } finally {
+    await previews.closeAll();
+    projectWatch.close();
+  }
+
+  // Idle release: when both ProjectWatch and Previews go idle, the shared OS watcher closes automatically,
+  // while the preview HTTP server stays reachable and re-acquires the watcher on the next request.
+  const idleProjectWatch = new ProjectWatch(() => {}, () => {}, { registry, idleMs: 120 });
+  const idlePreviews = new Previews(() => {}, undefined, () => {}, undefined, { registry, watchIdleMs: 120 });
+  try {
+    const opened = await idlePreviews.open(game);
+    idleProjectWatch.watch(game);
+    expect(openCount).toBe(2);
+    expect(registry.size).toBe(1);
+    expect(registry.subscribers(game)).toBe(2);
+
+    for (let tries = 0; tries < 150 && registry.size > 0; tries++) await delay(20);
+    expect(registry.size).toBe(0);
+    expect(registry.subscribers(game)).toBe(0);
+    expect(closeCount).toBe(2);
+
+    // Visiting the preview re-attaches the watcher on demand.
+    const res = await fetch(opened.url);
+    expect(res.status).toBe(200);
+    expect(registry.size).toBe(1);
+    expect(registry.subscribers(game)).toBe(1);
+    expect(openCount).toBe(3);
+  } finally {
+    await idlePreviews.closeAll();
+    idleProjectWatch.close();
+  }
+  expect(registry.size).toBe(0);
+  expect(closeCount).toBe(3);
+});
+
+test("chunked /v1/uploads streams chunks directly to disk, integrates with file_new, and cleans up on abort, overflow, and idle TTL", async () => {
+  const authHeaders = { authorization: `Bearer ${engine.token}` };
+
+  // Unauthenticated chunked start is rejected.
+  expect((await fetch(`${engine.url}/v1/uploads?name=unauth.webm`, { method: "POST" })).status).toBe(401);
+
+  // Start -> sequential PATCH appends -> finish -> consume via file_new.
+  const startedRes = await fetch(`${engine.url}/v1/uploads?name=recording-test.webm`, { method: "POST", headers: authHeaders });
+  expect(startedRes.status).toBe(200);
+  const started = (await startedRes.json()) as { ok: boolean; id: string; bytes: number };
+  expect(started).toMatchObject({ ok: true, id: expect.any(String), bytes: 0 });
+
+  for (const [chunk, total] of [
+    ["chunk-one-", 10],
+    ["chunk-two-", 20],
+    ["chunk-three", 31],
+  ] as const) {
+    const appendedRes = await fetch(`${engine.url}/v1/uploads/${started.id}`, { method: "PATCH", headers: authHeaders, body: chunk });
+    expect(appendedRes.status).toBe(200);
+    expect(await appendedRes.json()).toEqual({ ok: true, id: started.id, bytes: total });
+  }
+
+  const finishedRes = await fetch(`${engine.url}/v1/uploads/${started.id}/finish`, { method: "POST", headers: authHeaders });
+  expect(finishedRes.status).toBe(200);
+  const finished = (await finishedRes.json()) as { ok: boolean; path: string; bytes: number };
+  expect(finished).toMatchObject({ ok: true, bytes: 31 });
+  expect(finished.path.endsWith(".webm")).toBe(true);
+  expect(readFileSync(finished.path, "utf8")).toBe("chunk-one-chunk-two-chunk-three");
+
+  // Once finalized, the session id cannot be appended to or finished again.
+  expect((await fetch(`${engine.url}/v1/uploads/${started.id}`, { method: "PATCH", headers: authHeaders, body: "late" })).status).toBe(404);
+  expect((await fetch(`${engine.url}/v1/uploads/${started.id}/finish`, { method: "POST", headers: authHeaders })).status).toBe(404);
+
+  // Consuming via file_new copies the recording into the project and removes the temp upload file.
+  const saved = (await client().run("file_new", { path: ".ohmygame/media/recordings/recording-test.webm", from: finished.path, free: true })).data as { path: string };
+  expect(saved.path).toBe(".ohmygame/media/recordings/recording-test.webm");
+  expect(readFileSync(path.join(game, saved.path), "utf8")).toBe("chunk-one-chunk-two-chunk-three");
+  expect(existsSync(finished.path)).toBe(false);
+
+  // DELETE aborts an active upload, removes its partial file from disk, and is idempotent.
+  const abortedStart = (await (await fetch(`${engine.url}/v1/uploads?name=aborted.webm`, { method: "POST", headers: authHeaders })).json()) as { id: string };
+  expect((await fetch(`${engine.url}/v1/uploads/${abortedStart.id}`, { method: "PATCH", headers: authHeaders, body: "partial" })).status).toBe(200);
+  const partialFile = path.join(home, UPLOADS, `${abortedStart.id}.webm`);
+  expect(existsSync(partialFile)).toBe(true);
+  const abortRes = await fetch(`${engine.url}/v1/uploads/${abortedStart.id}`, { method: "DELETE", headers: authHeaders });
+  expect(abortRes.status).toBe(200);
+  expect(await abortRes.json()).toEqual({ ok: true, deleted: true });
+  expect(existsSync(partialFile)).toBe(false);
+  expect(await (await fetch(`${engine.url}/v1/uploads/${abortedStart.id}`, { method: "DELETE", headers: authHeaders })).json()).toEqual({ ok: true, deleted: false });
+
+  // Backwards-compatible single-shot PUT /v1/uploads still works identically.
+  const singleRes = await fetch(`${engine.url}/v1/uploads?name=clip.mp4`, { method: "PUT", headers: authHeaders, body: "single-shot" });
+  expect(singleRes.status).toBe(200);
+  const single = (await singleRes.json()) as { ok: boolean; path: string; bytes: number };
+  expect(single).toMatchObject({ ok: true, bytes: 11 });
+  expect(readFileSync(single.path, "utf8")).toBe("single-shot");
+  rmSync(single.path, { force: true });
+
+  // Dedicated server with tight size limit and idle TTL verifies overflow and idle expiration cleanup.
+  const uploadHome = path.join(home, "upload-limits");
+  mkdirSync(uploadHome, { recursive: true });
+  const events = new EventLog();
+  const limitServer = createEngineServer({
+    catalog: new EntryCatalog("0.0.0-test"),
+    jobs: new Jobs(events),
+    events,
+    token: "limit-token",
+    home: uploadHome,
+    maxUploadBytes: 10,
+    uploadIdleMs: 120,
+  });
+  await new Promise<void>((resolve) => limitServer.listen(0, "127.0.0.1", () => resolve()));
+  try {
+    const { port } = limitServer.address() as { port: number };
+    const base = `http://127.0.0.1:${port}`;
+    const limitHeaders = { authorization: "Bearer limit-token" };
+
+    // Cumulative size overflow drops the session and deletes the partial temp file.
+    const over = (await (await fetch(`${base}/v1/uploads?name=over.webm`, { method: "POST", headers: limitHeaders })).json()) as { id: string };
+    expect((await fetch(`${base}/v1/uploads/${over.id}`, { method: "PATCH", headers: limitHeaders, body: "123456" })).status).toBe(200);
+    expect((await fetch(`${base}/v1/uploads/${over.id}`, { method: "PATCH", headers: limitHeaders, body: "123456" })).status).toBe(400);
+    expect(existsSync(path.join(uploadHome, UPLOADS, `${over.id}.webm`))).toBe(false);
+    expect((await fetch(`${base}/v1/uploads/${over.id}/finish`, { method: "POST", headers: limitHeaders })).status).toBe(404);
+
+    // Idle un-finalized upload is automatically purged after uploadIdleMs.
+    const idle = (await (await fetch(`${base}/v1/uploads?name=stale.webm`, { method: "POST", headers: limitHeaders })).json()) as { id: string };
+    expect((await fetch(`${base}/v1/uploads/${idle.id}`, { method: "PATCH", headers: limitHeaders, body: "1234" })).status).toBe(200);
+    const staleFile = path.join(uploadHome, UPLOADS, `${idle.id}.webm`);
+    expect(existsSync(staleFile)).toBe(true);
+    for (let tries = 0; tries < 100 && existsSync(staleFile); tries++) await delay(20);
+    expect(existsSync(staleFile)).toBe(false);
+    expect((await fetch(`${base}/v1/uploads/${idle.id}/finish`, { method: "POST", headers: limitHeaders })).status).toBe(404);
+  } finally {
+    limitServer.closeAllConnections();
+    await new Promise<void>((resolve) => limitServer.close(() => resolve()));
+  }
+});
+
 describe("preview, playtest, recording, and browser hardening", () => {
   test("playwrightProxy forwards credentials and bypasses loopback, and closeBrowser force-kills hung browsers", async () => {
     expect(playwrightProxy(undefined, [])).toBeUndefined();
@@ -818,6 +1450,231 @@ describe("preview, playtest, recording, and browser hardening", () => {
     };
     await closeBrowser(hung as unknown as Parameters<typeof closeBrowser>[0], 25);
     expect(signals).toEqual(["SIGKILL"]);
+
+    // When browser.close() tears down Playwright's internal connection map before timing out,
+    // closeBrowser still kills the pre-captured child process and never throws.
+    let tornDown = false;
+    const preCapturedSignals: (NodeJS.Signals | undefined)[] = [];
+    const tearingDown = {
+      close: () => {
+        tornDown = true;
+        return new Promise<void>(() => {});
+      },
+      process: () => {
+        if (tornDown) throw new TypeError("Cannot read properties of undefined (reading '_object')");
+        return {
+          kill: (signal?: NodeJS.Signals) => {
+            preCapturedSignals.push(signal);
+            return true;
+          },
+        };
+      },
+      _connection: {
+        toImpl: () => {
+          if (tornDown) throw new TypeError("Cannot read properties of undefined (reading '_object')");
+          return undefined;
+        },
+      },
+    };
+    await expect(closeBrowser(tearingDown as unknown as Parameters<typeof closeBrowser>[0], 25)).resolves.toBeUndefined();
+    expect(preCapturedSignals).toEqual(["SIGKILL"]);
+
+    // Even if process() and _connection.toImpl() always throw, closeBrowser resolves cleanly.
+    const broken = {
+      close: () => new Promise<void>(() => {}),
+      process: () => {
+        throw new TypeError("Cannot read properties of undefined (reading '_object')");
+      },
+      _connection: {
+        toImpl: () => {
+          throw new TypeError("Cannot read properties of undefined (reading '_object')");
+        },
+      },
+    };
+    await expect(closeBrowser(broken as unknown as Parameters<typeof closeBrowser>[0], 25)).resolves.toBeUndefined();
+  });
+
+  test("latestShot and listPlaytests discover .jpg, legacy .png, and multiplayer screenshots in order", async () => {
+    const runs = path.join(game, ".ohmygame", "playtest");
+    const legacyRun = path.join(runs, "2026-12-01T10-00-00-000Z");
+    const multiRun = path.join(runs, "2026-12-02T10-00-00-000Z");
+    const jpegRun = path.join(runs, "2026-12-03T10-00-00-000Z");
+    mkdirSync(legacyRun, { recursive: true });
+    mkdirSync(multiRun, { recursive: true });
+    mkdirSync(jpegRun, { recursive: true });
+    for (const file of ["1.png", "2.png", "10.png", "notes.png"]) writeFileSync(path.join(legacyRun, file), "x");
+    for (const file of ["2-p2.jpg", "1-p2.png", "1-p1.png", "10-p1.jpg", "ignore.txt"]) writeFileSync(path.join(multiRun, file), "x");
+    for (const file of ["1.jpg", "2.jpg", "10.jpg"]) writeFileSync(path.join(jpegRun, file), "x");
+
+    expect(await latestShot(game)).toBe(path.join(jpegRun, "10.jpg"));
+    const listed = await listPlaytests(game, 10);
+    expect(listed.map((run) => run.screenshots.map((file) => path.basename(file)))).toEqual([
+      ["1.jpg", "2.jpg", "10.jpg"],
+      ["1-p1.png", "1-p2.png", "2-p2.jpg", "10-p1.jpg"],
+      ["1.png", "2.png", "10.png"],
+    ]);
+
+    // When the latest run is a multiplayer run, latestShot picks its final multiplayer frame.
+    rmSync(jpegRun, { recursive: true });
+    expect(await latestShot(game)).toBe(path.join(multiRun, "10-p1.jpg"));
+    rmSync(multiRun, { recursive: true });
+    expect(await latestShot(game)).toBe(path.join(legacyRun, "10.png"));
+  });
+
+  test("trackPageNavigations filters navigation-cancelled net::ERR_FAILED while keeping real failures", () => {
+    let mainUrl = "http://127.0.0.1/page1";
+    const mainFrame = { id: "main", url: () => mainUrl };
+    const childFrame = { id: "child", url: () => "http://127.0.0.1/iframe" };
+    const handlers = new Map<string, ((arg: unknown) => void)[]>();
+    const emit = (event: string, arg: unknown) => {
+      for (const fn of handlers.get(event) ?? []) fn(arg);
+    };
+    const fakePage = {
+      mainFrame: () => mainFrame,
+      on: (event: string, fn: (arg: unknown) => void) => {
+        const list = handlers.get(event) ?? [];
+        list.push(fn);
+        handlers.set(event, list);
+      },
+    };
+    const req = (nav: boolean, url = mainUrl, frame = mainFrame) =>
+      ({ isNavigationRequest: () => nav, frame: () => frame, url: () => url }) as unknown as Parameters<typeof isNavCancelled>[0];
+    const res = (request: Parameters<typeof isNavCancelled>[0], status: number, headers: Record<string, string> = {}) => ({
+      request: () => request,
+      status: () => status,
+      headers: () => headers,
+    });
+    const isNavCancelled = trackPageNavigations(fakePage as unknown as Parameters<typeof trackPageNavigations>[0]);
+
+    // Initial page load + subresources on page 1.
+    const doc1 = req(true, "http://127.0.0.1/page1");
+    emit("request", doc1);
+    emit("framenavigated", mainFrame);
+    const asset1 = req(false, "http://127.0.0.1/a1.png");
+    const missing1 = req(false, "http://127.0.0.1/m1.png");
+    emit("request", asset1);
+    emit("request", missing1);
+
+    // Same-document pushState/hash fires framenavigated without a navigation request: real failures must still report.
+    mainUrl = "http://127.0.0.1/page1#section";
+    emit("framenavigated", mainFrame);
+    expect(isNavCancelled(missing1, "net::ERR_FAILED")).toBe(false);
+
+    // Cross-document navigation to page 2: page 1's in-flight asset dropped before OR after commit is filtered,
+    // and a same-document pushState while doc2 is still in flight must not consume the pending commit.
+    const doc2 = req(true, "http://127.0.0.1/page2");
+    emit("request", doc2);
+    const lateAsset1 = req(false, "http://127.0.0.1/late1.png");
+    emit("request", lateAsset1);
+    expect(isNavCancelled(asset1, "net::ERR_FAILED")).toBe(true);
+    expect(isNavCancelled(asset1, "net::ERR_ABORTED")).toBe(true);
+    expect(isNavCancelled(asset1, "net::ERR_CONNECTION_REFUSED")).toBe(false);
+    mainUrl = "http://127.0.0.1/page1/state";
+    emit("framenavigated", mainFrame); // same-document pushState while doc2 is in flight
+    emit("requestfinished", doc2); // finishing before commit must not prevent framenavigated from advancing pageLoad
+    emit("framenavigated", childFrame); // iframe commit does not advance main-frame generation
+    mainUrl = "http://127.0.0.1/page2#top";
+    emit("framenavigated", mainFrame);
+    expect(isNavCancelled(lateAsset1, "net::ERR_FAILED")).toBe(true);
+    expect(isNavCancelled(lateAsset1, "net::ERR_ABORTED")).toBe(true);
+
+    // Requests started on page 2 BEFORE a failed navigation still report after that navigation fails (rollback).
+    const asset2 = req(false, "http://127.0.0.1/a2.png");
+    emit("request", asset2);
+    expect(isNavCancelled(asset2, "net::ERR_FAILED")).toBe(false);
+    expect(isNavCancelled(asset2, "net::ERR_ABORTED")).toBe(false);
+    const failedDoc = req(true, "http://127.0.0.1/unreachable");
+    emit("request", failedDoc);
+    expect(isNavCancelled(failedDoc, "net::ERR_FAILED")).toBe(false);
+    expect(isNavCancelled(asset2, "net::ERR_FAILED")).toBe(false);
+    expect(isNavCancelled(asset2, "net::ERR_ABORTED")).toBe(false);
+    // After a failed navigation, a subsequent same-document framenavigated does not falsely suppress page 2 loads.
+    mainUrl = "http://127.0.0.1/page2/tab";
+    emit("framenavigated", mainFrame);
+    const asset3 = req(false, "http://127.0.0.1/a3.png");
+    emit("request", asset3);
+    expect(isNavCancelled(asset3, "net::ERR_FAILED")).toBe(false);
+
+    // Non-committing responses (204, 205, Content-Disposition: attachment) roll back so in-flight page 2 loads still report.
+    const noContentDoc = req(true, "http://127.0.0.1/ping-204");
+    emit("request", noContentDoc);
+    emit("response", res(noContentDoc, 204));
+    expect(isNavCancelled(asset2, "net::ERR_FAILED")).toBe(false);
+
+    const resetDoc = req(true, "http://127.0.0.1/reset-205");
+    emit("request", resetDoc);
+    emit("response", res(resetDoc, 205));
+    expect(isNavCancelled(asset2, "net::ERR_FAILED")).toBe(false);
+
+    const downloadDoc = req(true, "http://127.0.0.1/export.zip");
+    emit("request", downloadDoc);
+    emit("response", res(downloadDoc, 200, { "content-disposition": 'attachment; filename="export.zip"' }));
+    expect(isNavCancelled(asset2, "net::ERR_FAILED")).toBe(false);
+
+    // Superseded navigation: docA cancelled by docB is ignored and does not prevent docB from committing.
+    const docA = req(true, "http://127.0.0.1/pageA");
+    emit("request", docA);
+    const docB = req(true, "http://127.0.0.1/pageB");
+    emit("request", docB);
+    const betweenAB = req(false, "http://127.0.0.1/between.png");
+    emit("request", betweenAB);
+    expect(isNavCancelled(docA, "net::ERR_ABORTED")).toBe(true);
+    mainUrl = "http://127.0.0.1/pageB";
+    emit("framenavigated", mainFrame);
+    expect(isNavCancelled(betweenAB, "net::ERR_FAILED")).toBe(true);
+  });
+
+  test("checkDocs validates local Markdown links, skips code/external/placeholders, and handles CRLF", () => {
+    const docsRoot = path.join(home, "docs-check");
+    mkdirSync(path.join(docsRoot, "docs", "nested"), { recursive: true });
+    mkdirSync(path.join(docsRoot, "node_modules", "pkg"), { recursive: true });
+    writeFileSync(path.join(docsRoot, "docs", "my guide.md"), "# Guide\n");
+    writeFileSync(path.join(docsRoot, "docs", "nested", "img.png"), "png");
+    writeFileSync(path.join(docsRoot, "node_modules", "pkg", "README.md"), "[ignored](does-not-exist.md)\n");
+    writeFileSync(path.join(docsRoot, "UPPER.MD"), "[valid](docs/my%20guide.md) and [missing-upper](docs/upper-missing.md)\n");
+    writeFileSync(
+      path.join(docsRoot, "README.md"),
+      [
+        "# Docs",
+        "Valid: [guide](docs/my%20guide.md?v=1#top) and [space](<docs/my guide.md>) and [`code-label`](docs/my%20guide.md) and [dir](docs/) and [ref][ok] and [ref2][ok-space].",
+        'HTML: <a href="docs/my%20guide.md">g</a> <img src="docs/nested/img.png" /> <source srcset="docs/nested/img.png 1x, docs/nested/img.png 2x" />',
+        "External & skipped: [http](https://example.com) [mail](mailto:a@b.c) [file](file:///tmp/x) [data](data:text/plain,a) [proto](%2F%2Fexample.com/x) [hash](#top) [tmpl](docs/<slug>.md).",
+        "[Note]: Run omg play",
+        "Inline code skipped: `[bad](missing-inline.md)` and ``[bad2](missing-double.md)``.",
+        "```md",
+        "[fenced](missing-fence.md)",
+        "```",
+        "~~~md",
+        "[tilde](missing-tilde.md)",
+        "~~~",
+        "Broken inline: [gone](docs/nope.md) and [bad-space](<docs/missing file.md>) and [not-dir](docs/my%20guide.md/) and [bad-pct](docs/%ZZ.md) and [escape](../../etc/hosts) and [escape-real](../secret.txt).",
+        'Broken HTML: <img src="docs/missing.png" />',
+        "",
+        "[ok]: docs/my%20guide.md",
+        '[ok-space]: <docs/my guide.md> "Guide"',
+        "[badref]: docs/missing-ref.md",
+        "[badref-space]: <docs/missing file.md>",
+      ].join("\r\n"),
+    );
+
+    const expected = [
+      "README.md:13: missing target docs/nope.md",
+      "README.md:13: missing target docs/missing file.md",
+      "README.md:13: missing target docs/my%20guide.md/",
+      "README.md:13: invalid percent-encoding in docs/%ZZ.md",
+      "README.md:13: target escapes repository root ../../etc/hosts",
+      "README.md:13: target escapes repository root ../secret.txt",
+      "README.md:14: missing target docs/missing.png",
+      "README.md:18: missing target docs/missing-ref.md",
+      "README.md:19: missing target docs/missing file.md",
+      "UPPER.MD:1: missing target docs/upper-missing.md",
+    ];
+    expect(checkDocs(docsRoot)).toEqual(expected);
+
+    // Git-tracked mode (`git ls-files -z`) also checks uppercase `.MD` files consistently.
+    execFileSync("git", ["init", "-q"], { cwd: docsRoot });
+    execFileSync("git", ["add", "README.md", "UPPER.MD", "docs"], { cwd: docsRoot });
+    expect(checkDocs(docsRoot)).toEqual(expected);
   });
 
   test("play aborts immediately when signal is already aborted", async () => {

@@ -1064,6 +1064,18 @@
 .dock-tab-list::-webkit-scrollbar {
   display: none;
 }
+.dock-tabs.is-scrolled-start .dock-tab-list {
+  mask-image: linear-gradient(to right, transparent, black 24px);
+}
+.dock-tabs.is-scrolled-end .dock-tab-list {
+  mask-image: linear-gradient(to left, transparent, black 24px);
+}
+.dock-tabs.is-scrolled-start.is-scrolled-end .dock-tab-list {
+  mask-image: linear-gradient(to right, transparent, black 24px, black calc(100% - 24px), transparent);
+}
+.dock-tabs:not(.is-crowded) .dock-all {
+  display: none;
+}
 /* No tabs: + sits at the start. */
 .dock-tab-list:empty {
   min-width: 0;
@@ -1074,9 +1086,8 @@
 .dock-tab {
   position: relative;
   display: flex;
-  flex: 0 1 auto;
+  flex: none;
   align-items: center;
-  min-width: 72px;
   height: 28px;
   border-radius: var(--radius-md);
   color: var(--color-text-secondary);
@@ -1087,7 +1098,6 @@
   color: var(--color-text);
 }
 .dock-tab.is-active {
-  flex: none;
   background: var(--color-selected);
   color: var(--color-text);
 }
@@ -1138,7 +1148,7 @@
 }
 .dock-tab-label {
   min-width: 0;
-  max-width: 10em;
+  max-width: 12em;
   overflow: hidden;
   text-overflow: ellipsis;
 }
@@ -1186,6 +1196,7 @@
   background: color-mix(in srgb, var(--color-text) 10%, transparent);
   color: var(--color-text);
 }
+.dock-all,
 .dock-add {
   flex: none;
 }
@@ -1426,7 +1437,7 @@
   display: flex;
   flex-direction: column;
   gap: 2px;
-  width: 320px;
+  width: 280px;
   max-width: calc(100vw - 16px);
   max-height: min(440px, calc(100dvh - 16px));
   padding: var(--space-1);
@@ -2304,6 +2315,13 @@
   padding: var(--space-4);
   border-radius: var(--radius-lg);
   background: var(--color-surface-raised);
+  box-shadow: var(--shadow-edge);
+}
+[data-appearance="light"] .plugin-side {
+  background: var(--color-stage);
+}
+[data-appearance="light"] .plugin-side .plugin-capability-list {
+  background: var(--color-surface);
 }
 .plugin-side h2 {
   margin: 0;
@@ -4089,12 +4107,18 @@ button.skills-open-row:hover::before,
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: var(--space-3);
+  gap: var(--space-2);
   min-width: 0;
   margin-top: calc(var(--space-1) * -1);
   padding: 0 2px;
   color: var(--color-text-tertiary);
   font-size: var(--text-sm);
+}
+.community-card-date {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .community-creator {
   position: relative;
@@ -4139,7 +4163,7 @@ button.skills-open-row:hover::before,
   position: relative;
   display: inline-flex;
   align-items: center;
-  gap: 5px;
+  gap: 4px;
   padding: 0;
   border: 0;
   background: none;
@@ -4148,6 +4172,9 @@ button.skills-open-row:hover::before,
   white-space: nowrap;
   font-variant-numeric: tabular-nums;
 }
+.community-count.is-emphasized {
+  color: var(--color-text-secondary);
+}
 /* The heart sits above the card's link. */
 .community-like {
   z-index: 1;
@@ -4155,6 +4182,15 @@ button.skills-open-row:hover::before,
   padding: 4px 6px;
   border-radius: var(--radius-sm);
   cursor: pointer;
+}
+.community-like.is-zero {
+  opacity: 0.65;
+  transition: color var(--duration-fast), opacity var(--duration-fast);
+}
+.community-card:hover .community-like.is-zero,
+.community-like.is-zero:hover,
+.community-like.is-zero:focus-visible {
+  opacity: 1;
 }
 .community-like:not(:disabled, .is-liked):hover {
   color: var(--color-text);
@@ -4478,6 +4514,7 @@ button.skills-open-row:hover::before,
   gap: var(--space-1);
   color: var(--color-text-secondary);
 }
+.community-game-actions > .community-views,
 .community-game-actions > .community-stats {
   margin-right: var(--space-2);
 }
@@ -4769,54 +4806,12 @@ button.skills-open-row:hover::before,
   font-size: var(--text-sm);
 }
 /*  library.css  */
-.library-filter-row {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: var(--space-2);
-  margin-bottom: var(--space-4);
-}
 .library-filter-spacer {
   flex: 1;
-}
-.library-page-dialog-error {
-  margin: 0 0 var(--space-3);
-  color: var(--color-danger);
-  font-size: var(--text-sm);
-}
-.library-page-dialog-error {
-  margin: var(--space-2) 0 0;
-}
-.library-tiles {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(180px, 1fr));
-  gap: var(--space-4);
-  padding-bottom: var(--space-6);
-}
-.library-tiles > .ui-context-area {
-  display: flex;
-  flex-direction: column;
-  min-width: 0;
-}
-.library-sheet-preview {
-  display: grid;
-  place-items: center;
-  min-height: 160px;
-  overflow: hidden;
-  border-radius: var(--radius-md);
-  background: var(--color-surface-raised);
-}
-.library-sheet-preview > img,
-.library-sheet-preview > video {
-  display: block;
-  width: 100%;
-  max-height: 50dvh;
-  object-fit: contain;
 }
 .library-sheet-props {
   display: grid;
   grid-template-columns: max-content 1fr;
-  gap: 6px var(--space-4);
   gap: 6px var(--space-2);
   margin: 0;
   font-size: var(--text-md);
@@ -5938,11 +5933,17 @@ button {
   position: relative;
   width: 210px;
   overflow: hidden;
+  contain: layout style;
   border: var(--canvas-px, 1px) solid var(--color-border);
   border-radius: var(--canvas-node-radius, var(--radius-lg));
   background: var(--canvas-editor-surface);
   color: var(--color-text);
   transition: border-color var(--duration-fast), box-shadow var(--duration-fast);
+}
+.canvas-surface.is-moving .canvas-node,
+.canvas-surface.is-moving .canvas-text-output,
+.canvas-surface.is-moving .canvas-media-stage {
+  transition: none;
 }
 .canvas-node:hover {
   border-color: var(--color-border-strong);
@@ -6107,8 +6108,7 @@ button {
   z-index: 2;
   justify-content: center;
   padding: 20px;
-  background: color-mix(in srgb, var(--canvas-editor-stage) 82%, transparent);
-  backdrop-filter: blur(6px);
+  background: color-mix(in srgb, var(--canvas-editor-stage) 90%, transparent);
   color: var(--color-text-secondary);
 }
 .canvas-media-generation strong {
@@ -7674,9 +7674,12 @@ summary.work-summary:hover {
   height: 96px;
   object-fit: cover;
 }
-/* A picture is the result itself, so all of it shows. */
+/* A picture is the result itself, so all of it shows; video posters fill the tile. */
 .tool-artifact-tile img {
   object-fit: contain;
+}
+.tool-artifact-tile img.is-cover {
+  object-fit: cover;
 }
 .tool-artifact-tile img.is-pixelated {
   box-sizing: border-box;
@@ -8950,16 +8953,21 @@ summary.work-summary:hover {
 .message-queue-time.is-missed {
   color: var(--color-warning);
 }
+/* Hidden actions collapse so queued text uses the full row while staying keyboard-focusable. */
 .message-queue-actions {
   display: flex;
   flex: none;
   gap: 2px;
+  width: 0;
+  overflow: hidden;
   opacity: 0;
   pointer-events: none;
   transition: opacity var(--duration-fast) var(--ease-out);
 }
 .message-queue-row:hover .message-queue-actions,
 .message-queue-row:focus-within .message-queue-actions {
+  width: auto;
+  overflow: visible;
   opacity: 1;
   pointer-events: auto;
 }
@@ -9669,6 +9677,7 @@ summary.work-summary:hover {
   flex: 0 0 auto;
   align-items: center;
   height: 20px;
+  margin-left: 0;
   padding: 0 7px;
   border-radius: var(--radius-pill);
   background: var(--color-hover);
@@ -9676,6 +9685,10 @@ summary.work-summary:hover {
   font-family: inherit;
   font-size: var(--text-xs);
   font-weight: var(--weight-semibold);
+}
+.canvas-node-label .canvas-node-status.is-agent {
+  background: var(--color-accent-soft);
+  color: var(--color-link);
 }
 .canvas-node-label .canvas-node-status.is-danger {
   background: color-mix(in srgb, var(--color-danger) 16%, transparent);
@@ -9713,7 +9726,7 @@ summary.work-summary:hover {
 .canvas-text-node { display: flex; flex-direction: column; width: 100%; height: 100%; }
 .canvas-text-node > .canvas-text-output { display: flex; flex: 1; flex-direction: column; min-height: 0; }
 .canvas-text-output > textarea { flex: 1; min-height: 0; }
-.canvas-node-auxiliary { position: absolute; top: 100%; left: 0; width: 100%; }
+.canvas-node-auxiliary { position: absolute; top: 100%; left: 50%; translate: -50% 0; width: max(100%, 240px); }
 .canvas-node-resize-handle { width: 5px !important; height: 5px !important; border: 1px solid var(--color-accent) !important; border-radius: 1px !important; background: var(--color-surface) !important; scale: var(--canvas-chrome-scale, 1); }
 .canvas-node-resize-handle:not(.top.left, .top.right, .bottom.left, .bottom.right) { opacity: 0; }
 .canvas-node-resize-handle:hover { background: var(--color-accent) !important; }

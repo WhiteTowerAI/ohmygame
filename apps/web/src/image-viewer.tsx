@@ -4,7 +4,7 @@
 // crop|grid`), as new PNGs beside the picture; the caller gets their paths, a tool's files too. Only PNG and JPEG can be
 // cut, as the engine reads those.
 import { type PointerEvent, type ReactNode, useState } from "react";
-import { copyText } from "./clipboard.ts";
+import { canCopyImage, copyImageUrl } from "./clipboard.ts";
 import { download } from "./download.ts";
 import { fileUrl, projectClient } from "./engine.ts";
 import { type MediaTool, runTool } from "./media-tools.ts";
@@ -57,20 +57,13 @@ export function ImageDialog({ root, path, editable = true, tools = [], details, 
   const error = errorState?.path === path ? errorState.text : undefined;
   const setError = (text?: string) => setErrorState(text ? { path, text } : undefined);
   const [drag, setDrag] = useState<{ start: Point; area: Area; handle: string }>();
-  const canCopy = window.isSecureContext && typeof ClipboardItem !== "undefined";
+  const canCopy = canCopyImage();
 
   const copy = async () => {
-    try {
-      const blob = await (await fetch(url)).blob();
-      // Clipboards take PNG; a JPEG is drawn into one first.
-      const png = blob.type === "image/png" ? blob : await toPng(blob);
-      await navigator.clipboard.write([new ClipboardItem({ "image/png": png })]);
-      toast({ title: t("imageViewer.copied"), tone: "success" });
-    } catch {
-      // Some browsers let pages copy text only: the picture's address then.
-      if (await copyText(new URL(url, location.href).href)) toast({ title: t("common.copied") });
-      else toast({ title: t("imageViewer.copyFailed"), tone: "danger" });
-    }
+    const copied = await copyImageUrl(url);
+    if (copied === "image") toast({ title: t("imageViewer.copied"), tone: "success" });
+    else if (copied === "url") toast({ title: t("common.copied") });
+    else toast({ title: t("imageViewer.copyFailed"), tone: "danger" });
   };
 
   const ratio = aspect === "original" ? size.width / size.height : aspect === "free" ? undefined : Number(aspect);
@@ -170,7 +163,7 @@ export function ImageDialog({ root, path, editable = true, tools = [], details, 
     : [];
 
   return (
-    <Dialog open size="lg" title={name} nav={mode === "view" && !busy ? nav : undefined} onClose={() => !busy && onClose()} className="image-viewer-dialog">
+    <Dialog open size="lg" title={name} nav={mode === "view" && !busy ? nav : undefined} onClose={() => !busy && onClose()} className="image-viewer-dialog" backdropClassName="ui-backdrop-viewer">
       <div className="image-viewer">
         <div className="image-viewer-stage">
           <div
@@ -326,14 +319,4 @@ export function ImageDialog({ root, path, editable = true, tools = [], details, 
       </div>
     </Dialog>
   );
-}
-
-async function toPng(blob: Blob): Promise<Blob> {
-  const bitmap = await createImageBitmap(blob);
-  const canvas = document.createElement("canvas");
-  canvas.width = bitmap.width;
-  canvas.height = bitmap.height;
-  canvas.getContext("2d")!.drawImage(bitmap, 0, 0);
-  bitmap.close();
-  return new Promise((resolve, reject) => canvas.toBlob((png) => (png ? resolve(png) : reject(new Error("no PNG"))), "image/png"));
 }

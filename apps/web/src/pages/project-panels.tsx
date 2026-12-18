@@ -1,22 +1,24 @@
 // The project page's Game, Playtest and Assets panels (project.tsx lays them out).
-import { type DragEvent, type ReactNode, type RefObject, useEffect, useRef, useState } from "react";
+import { type DragEvent, type PointerEvent, type ReactNode, type RefObject, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { navigate } from "../app.tsx";
+import { keepChoice, useChoice } from "../choices.ts";
 import { copyText } from "../clipboard.ts";
 import { type DroppedEntry, useFileDrop } from "../file-drop.ts";
 import { nativeGame, useNativeGame } from "../native-game.tsx";
-import { ago, fileUrl, isLocal, projectClient, useNow } from "../engine.ts";
+import { ago, fileUrl, fileVersion, isLocal, projectClient, useNow } from "../engine.ts";
 import { within } from "../paths.ts";
 import { language, t } from "../i18n.ts";
 import { ChevronLeft, ChevronRight, DangerCircle, Eye, FolderOpen, Image, MessageCircle, Pause, Play, Running, Search, Spinner, Upload, X } from "../icons.ts";
 import { refreshProjects } from "../shell.tsx";
 import { Button, CategoryMark, ContextMenu, Empty, IconButton, MediaTile, SearchInput, Select, Tabs, useToast } from "../ui/index.ts";
-import { onceSeen } from "../seen.ts";
+import { useListPage } from "../list-window.tsx";
+import { useMediaThumbnail } from "../media-thumbnails.ts";
 import { beginPointerDrag, type ChatDropItem } from "./chat-drop.ts";
 import type { useFileActions } from "./code-actions.tsx";
 import { intoProject } from "./media-picker.tsx";
-import { ModelStill, viewable } from "./model-view.tsx";
+import { LARGE_MODEL_BYTES, ModelStill, viewable } from "./model-view.tsx";
 import { type Playtest, type Asset, useOpenFile } from "./project.tsx";
-import { size } from "./project-code.tsx";
+import { formatBytes } from "../format.ts";
 import { GameIcon } from "../game-icon.tsx";
 import { filesInEntry } from "../pick.ts";
 
@@ -92,18 +94,7 @@ export function GamePanel({
     return (
       <section className="viewer-pane coding-workspace" aria-label={t("panels.game")}>
         <div className="coding-workspace-preview-panel">
-          <Empty
-            fill
-            title={t("game.notRunning")}
-            description={error}
-            tone="error"
-            action={
-              <>
-                <Button onClick={onRetry}>{t("common.retry")}</Button>
-                <Button onClick={() => onFix("start", error)}>{t("game.fix")}</Button>
-              </>
-            }
-          />
+          <GameBuildError error={error} onRetry={onRetry} onFix={() => onFix("start", error)} />
         </div>
       </section>
     );
@@ -149,6 +140,73 @@ export function GamePanel({
         ) : null}
       </div>
     </section>
+  );
+}
+
+const BUILD_ERROR_LINE_LIMIT = 6;
+const BUILD_ERROR_CHAR_LIMIT = 400;
+const BUILD_ERROR_SUMMARY_CHARS = 320;
+const BUILD_ERROR_KEYWORD = /\b(error|err!|failed|cannot|could not|syntaxerror|referenceerror|typeerror|enoent|unexpected)\b|✘/i;
+const STACK_FRAME_LINE = /^\s*at\s+/;
+const SCRIPT_ECHO_LINE = /^>\s+/;
+
+/** Splits a long game build error into a concise summary upfront while folding the full verbose build log. */
+export function summarizeBuildError(raw: string): { summary: string; isLong: boolean } {
+  const trimmed = raw.replace(/\r\n?/g, "\n").trim();
+  const lines = trimmed.split("\n");
+  const isLong = lines.length > BUILD_ERROR_LINE_LIMIT || trimmed.length > BUILD_ERROR_CHAR_LIMIT;
+  if (!isLong) return { summary: trimmed, isLong: false };
+  const nonEmpty = lines.map((line) => line.trim()).filter(Boolean);
+  const diagnostic = nonEmpty.filter((line) => !STACK_FRAME_LINE.test(line) && !SCRIPT_ECHO_LINE.test(line) && BUILD_ERROR_KEYWORD.test(line));
+  let picked: string[];
+  if (diagnostic.length) {
+    picked = diagnostic.slice(0, 2);
+    const tail = diagnostic.at(-1);
+    if (tail && !picked.includes(tail)) picked.push(tail);
+  } else {
+    const meaningful = nonEmpty.filter((line) => !STACK_FRAME_LINE.test(line) && !SCRIPT_ECHO_LINE.test(line));
+    picked = (meaningful.length ? meaningful : nonEmpty).slice(0, 3);
+  }
+  const joined = picked.join("\n");
+  const summary = joined.length > BUILD_ERROR_SUMMARY_CHARS ? `${joined.slice(0, BUILD_ERROR_SUMMARY_CHARS - 1).trimEnd()}…` : joined;
+  return { summary, isLong: true };
+}
+
+/** Preview startup/build failure view: short errors show inline; long stack traces fold behind a collapsible details block. */
+function GameBuildError({ error, onRetry, onFix }: { error: string; onRetry: () => void; onFix: () => void }) {
+  const toast = useToast();
+  const { summary, isLong } = useMemo(() => summarizeBuildError(error), [error]);
+  return (
+    <Empty
+      key={error}
+      fill
+      title={t("game.notRunning")}
+      description={
+        isLong ? (
+          summary.split("\n").map((line, index) => (
+            <p key={index}>{line}</p>
+          ))
+        ) : (
+          summary
+        )
+      }
+      tone="error"
+      action={
+        <>
+          <Button onClick={onRetry}>{t("common.retry")}</Button>
+          <Button onClick={onFix}>{t("game.fix")}</Button>
+          {isLong ? (
+            <Button
+              variant="ghost"
+              onClick={() => void copyText(error).then((copied) => copied && toast({ title: t("game.copied") }))}
+            >
+              {t("game.copyError")}
+            </Button>
+          ) : null}
+        </>
+      }
+      details={isLong ? error : undefined}
+    />
   );
 }
 
@@ -375,19 +433,83 @@ type AssetsProps = {
   importer: ReturnType<typeof useAssetImport>;
 };
 
-const nameOf = (asset: Asset) => asset.path.slice(asset.path.lastIndexOf("/") + 1);
+const nameOf = (asset: Pick<Asset, "path">) => {
+  const slash = Math.max(asset.path.lastIndexOf("/"), asset.path.lastIndexOf("\\"));
+  return slash >= 0 ? asset.path.slice(slash + 1) : asset.path;
+};
 const folderOf = (asset: Asset) => {
   const slash = asset.path.lastIndexOf("/");
   return slash > 0 ? asset.path.slice(0, slash) : "";
 };
-const SORTS = {
-  newest: (a: Asset, b: Asset) => b.modifiedAt.localeCompare(a.modifiedAt),
-  oldest: (a: Asset, b: Asset) => a.modifiedAt.localeCompare(b.modifiedAt),
-  largest: (a: Asset, b: Asset) => b.size - a.size,
-  smallest: (a: Asset, b: Asset) => a.size - b.size,
-  name: (a: Asset, b: Asset) => nameOf(a).localeCompare(nameOf(b), undefined, { numeric: true }),
+
+export const ASSETS_SORT_KEY = "omg.assets-sort";
+export const ASSET_SORTS = ["newest", "oldest", "largest", "smallest", "name"] as const;
+export type AssetSort = (typeof ASSET_SORTS)[number];
+export const ASSET_SOURCES = ["generated", "imported", "recorded", "project"] as const;
+export type AssetSource = (typeof ASSET_SOURCES)[number];
+export const ASSET_TIME_RANGES = ["all", "today", "week", "month"] as const;
+export type AssetTimeRange = (typeof ASSET_TIME_RANGES)[number];
+
+const DAY_MS = 24 * 60 * 60 * 1000;
+const TIME_RANGE_MS: Record<Exclude<AssetTimeRange, "all">, number> = {
+  today: DAY_MS,
+  week: 7 * DAY_MS,
+  month: 30 * DAY_MS,
 };
-type Sort = keyof typeof SORTS;
+
+/** Validates a stored asset sort choice, falling back to `"newest"`. */
+export function parseAssetSort(value: string | null | undefined): AssetSort {
+  return value && (ASSET_SORTS as readonly string[]).includes(value) ? (value as AssetSort) : "newest";
+}
+
+/** Classifies an asset's source: recording paths first, then origin metadata, then project-relative path prefixes. */
+export function assetSourceOf(asset: Pick<Asset, "path" | "origin"> | string): AssetSource {
+  const normalized = (typeof asset === "string" ? asset : asset.path).replace(/\\/g, "/").replace(/^\/+/, "").toLowerCase();
+  if (normalized.startsWith(".ohmygame/media/recordings/") || normalized.startsWith(".ohmygame/playtest/") || normalized.startsWith(".ohmygame/playtests/")) {
+    return "recorded";
+  }
+  const origin = typeof asset === "string" ? undefined : asset.origin;
+  if (origin === "generated") return "generated";
+  if (origin === "uploaded" || origin === "source") return "imported";
+  if (
+    normalized.startsWith(".ohmygame/media/imported/") ||
+    normalized.startsWith(".ohmygame/media/files/") ||
+    normalized.startsWith(".ohmygame/imported/")
+  ) {
+    return "imported";
+  }
+  if (normalized.startsWith(".ohmygame/media/")) return "generated";
+  return "project";
+}
+
+/** Whether an asset timestamp (ISO string or epoch ms) falls within `range` relative to `now`. */
+export function matchesAssetTime(modifiedAt: string | number | undefined, range: AssetTimeRange, now = Date.now()): boolean {
+  if (range === "all") return true;
+  const time = typeof modifiedAt === "number" ? modifiedAt : typeof modifiedAt === "string" ? Date.parse(modifiedAt) : Number.NaN;
+  if (!Number.isFinite(time)) return false;
+  return time >= now - TIME_RANGE_MS[range];
+}
+
+function assetTimestamp(modifiedAt: string): number | undefined {
+  const time = Date.parse(modifiedAt);
+  return Number.isFinite(time) ? time : undefined;
+}
+
+function compareAssets(left: Pick<Asset, "path" | "size" | "modifiedAt">, right: Pick<Asset, "path" | "size" | "modifiedAt">, sort: AssetSort): number {
+  if (sort === "largest") return right.size - left.size;
+  if (sort === "smallest") return left.size - right.size;
+  if (sort === "name") return nameOf(left).localeCompare(nameOf(right), undefined, { numeric: true, sensitivity: "base" });
+  const leftTime = assetTimestamp(left.modifiedAt);
+  const rightTime = assetTimestamp(right.modifiedAt);
+  // Assets with no parseable timestamp stay at the end in either direction.
+  if (leftTime === undefined || rightTime === undefined) return Number(leftTime === undefined) - Number(rightTime === undefined);
+  return sort === "newest" ? rightTime - leftTime : leftTime - rightTime;
+}
+
+/** Returns a sorted copy of `assets`, breaking equal primary keys deterministically by path. */
+export function sortAssets<T extends Pick<Asset, "path" | "size" | "modifiedAt">>(assets: readonly T[], sort: AssetSort): T[] {
+  return [...assets].sort((left, right) => compareAssets(left, right, sort) || left.path.localeCompare(right.path));
+}
 
 /** What's known of an asset, under it in its viewer: where it came from, what made it, its size, time and path. */
 function AssetFacts({ asset }: { asset: Asset }) {
@@ -411,24 +533,57 @@ function AssetFacts({ asset }: { asset: Asset }) {
       {origin && row(t("assets.origin.label"), credit?.url && /^https?:\/\//i.test(credit.url) ? <a href={credit.url} target="_blank" rel="noreferrer">{origin}</a> : origin)}
       {asset.model && row(t("assets.model"), asset.model)}
       {asset.prompt && row(t("assets.prompt"), <span className="asset-facts-prompt">{asset.prompt}</span>)}
-      {row(t("assets.size"), size(asset.size))}
+      {row(t("assets.size"), formatBytes(asset.size))}
       {row(t("assets.modified"), new Intl.DateTimeFormat(language(), { dateStyle: "medium", timeStyle: "short" }).format(Date.parse(asset.modifiedAt)))}
       {row(t("assets.path"), asset.path)}
     </dl>
   );
 }
 
-/** A video's first frame, once it's on screen. */
-function VideoFrame({ url }: { url: string }) {
-  const [seen, setSeen] = useState(false);
-  const mark = useRef<HTMLSpanElement>(null);
-  useEffect(() => (mark.current ? onceSeen(mark.current, () => setSeen(true)) : undefined), []);
-  return seen ? (
-    <video src={`${url}#t=0.1`} preload="metadata" muted playsInline />
-  ) : (
-    <span ref={mark}>
-      <CategoryMark category="video" size={20} />
-    </span>
+/** One asset grid tile using bounded image/video WebP thumbnails and cached 3D stills. */
+function AssetTile({
+  asset,
+  url,
+  version,
+  folder,
+  badge,
+  action,
+  onClick,
+  onPointerDown,
+}: {
+  asset: Asset;
+  url: string;
+  version: string;
+  folder: string;
+  badge?: string;
+  action?: ReactNode;
+  onClick: () => void;
+  onPointerDown: (event: PointerEvent<HTMLButtonElement>) => void;
+}) {
+  const tileRef = useRef<HTMLButtonElement>(null);
+  const thumbKind = asset.kind === "video" ? "video" : "image";
+  const wantsThumb = asset.kind === "image" || asset.kind === "video";
+  const thumb = useMediaThumbnail(tileRef, wantsThumb ? url : undefined, thumbKind, {
+    bytes: asset.kind === "image" ? asset.size : undefined,
+    rootMargin: "160px",
+    trackExit: true,
+  });
+  return (
+    <MediaTile
+      ref={tileRef}
+      src={wantsThumb ? thumb.src : undefined}
+      preview={asset.kind === "model" && viewable(asset.path) && asset.size <= LARGE_MODEL_BYTES ? <ModelStill url={url} version={version} /> : undefined}
+      category={asset.kind}
+      name={nameOf(asset)}
+      title={asset.path}
+      meta={folder ? `${folder} · ${formatBytes(asset.size)}` : formatBytes(asset.size)}
+      ratio="1 / 1"
+      badge={badge}
+      action={action}
+      actionReveal={asset.kind !== "audio"}
+      onClick={onClick}
+      onPointerDown={onPointerDown}
+    />
   );
 }
 
@@ -554,20 +709,56 @@ export function useAssetImport(root: string, onImported: () => void) {
   };
 }
 
+/** Pauses an audio element and drops its src/decoder so Chromium/WebKit/Windows release open file handles immediately. */
+function releaseAudio(audio: HTMLAudioElement | null): void {
+  if (!audio) return;
+  audio.pause();
+  if (audio.hasAttribute("src") || audio.currentSrc) {
+    audio.removeAttribute("src");
+    audio.load();
+  }
+}
+
 export function AssetsPanel({ root, cover, icon, assets, jobs, actions, onChanged, onAttach, importer }: AssetsProps) {
-  const [openFile, dialog] = useOpenFile(root, onChanged);
+  const assetVersions = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const asset of assets ?? []) {
+      const version = fileVersion(asset);
+      if (version) map.set(asset.path, version);
+    }
+    return map;
+  }, [assets]);
+  const [openFile, dialog] = useOpenFile(root, onChanged, { fileVersions: assetVersions });
   const toast = useToast();
   const paneRef = useRef<HTMLDivElement>(null);
+  const listRef = useRef<HTMLDivElement>(null);
   const [kind, setKind] = useState<"all" | Asset["kind"]>("all");
+  const [source, setSource] = useState<"all" | AssetSource>("all");
+  const [timeRange, setTimeRange] = useState<AssetTimeRange>("all");
   const [query, setQuery] = useState("");
-  const [sort, setSort] = useState<Sort>("newest");
+  const sort = parseAssetSort(useChoice(ASSETS_SORT_KEY));
+  const setSort = (next: AssetSort) => keepChoice(ASSETS_SORT_KEY, next);
+  const [prevRoot, setPrevRoot] = useState(root);
+  if (root !== prevRoot) {
+    setPrevRoot(root);
+    setKind("all");
+    setSource("all");
+    setTimeRange("all");
+    setQuery("");
+  }
   useFileDrop(paneRef, {
     disabled: importer.importing,
     onHover: importer.setDropping,
     onDrop: importer.importNative,
   });
-  // One sound at a time plays on the tiles.
-  const player = useRef<HTMLAudioElement>(null);
+  // One sound at a time plays on the tiles; callback ref guarantees decoder/file handles release on unmount too.
+  const player = useRef<HTMLAudioElement | null>(null);
+  const setPlayer = useCallback((node: HTMLAudioElement | null) => {
+    if (player.current && player.current !== node) {
+      releaseAudio(player.current);
+    }
+    player.current = node;
+  }, []);
   const [playing, setPlaying] = useState<string>();
   const local = isLocal();
   const reveal = async (file: string) => {
@@ -585,44 +776,77 @@ export function AssetsPanel({ root, cover, icon, assets, jobs, actions, onChange
       toast({ title: t("assets.coverFailed"), description: (cause as { body?: { message?: string } }).body?.message ?? String(cause), tone: "danger" });
     }
   };
-  const stop = () => {
-    player.current?.pause();
+  const stop = useCallback(() => {
+    releaseAudio(player.current);
     setPlaying(undefined);
-  };
+  }, []);
+  useEffect(() => {
+    stop();
+  }, [root, stop]);
+  useEffect(() => {
+    if (playing && assets && !assets.some((asset) => asset.path === playing)) {
+      stop();
+    }
+  }, [assets, playing, stop]);
   const listen = (path: string) => {
     const audio = player.current;
     if (!audio) return;
     if (playing === path) return stop();
-    audio.src = fileUrl(root, path);
+    releaseAudio(audio);
+    const nextUrl = fileUrl(root, path, assetVersions.get(path));
+    audio.src = nextUrl;
     setPlaying(path);
     // A sound picked before this one started is stopped by this one, not the other way round.
-    audio.play().catch(() => setPlaying((current) => (current === path ? undefined : current)));
+    audio.play().catch(() => {
+      if (audio.getAttribute("src") === nextUrl) releaseAudio(audio);
+      setPlaying((current) => (current === path ? undefined : current));
+    });
   };
+  // Kinds and sources the project actually has; with only one, there's nothing to pick.
+  const kinds = assets ? KINDS.filter((each) => assets.some((asset) => asset.kind === each)) : [];
+  const shownKind = kinds.includes(kind as Asset["kind"]) ? kind : "all";
+  const sources = assets ? ASSET_SOURCES.filter((each) => assets.some((asset) => assetSourceOf(asset) === each)) : [];
+  const shownSource: "all" | AssetSource = source !== "all" && sources.includes(source) ? source : "all";
+  const words = query.trim().toLowerCase();
+  const now = Date.now();
+  const narrowed = assets
+    ? assets.filter(
+        (asset) =>
+          (shownSource === "all" || assetSourceOf(asset) === shownSource) &&
+          matchesAssetTime(asset.modifiedAt, timeRange, now) &&
+          (!words || asset.path.toLowerCase().includes(words) || !!asset.prompt?.toLowerCase().includes(words)),
+      )
+    : [];
+  const shown = sortAssets(shownKind === "all" ? narrowed : narrowed.filter((asset) => asset.kind === shownKind), sort);
+  const inGameAssets = shown.filter((asset) => asset.inGame);
+  const generatedAssets = shown.filter((asset) => !asset.inGame);
+  const hasActiveFilters = shownKind !== "all" || shownSource !== "all" || timeRange !== "all" || words.length > 0;
+  const clearFilters = () => {
+    setKind("all");
+    setSource("all");
+    setTimeRange("all");
+    setQuery("");
+  };
+  const pageKey = `${root}\0${shownKind}\0${shownSource}\0${timeRange}\0${words}\0${sort}`;
+  const page = useListPage(shown.length, { batch: 36, root: listRef, resetKey: pageKey });
   if (!assets) return null;
   const uploadButton = (
     <Button variant="secondary" size="sm" icon={importer.importing ? <Spinner size="sm" /> : <Upload size="sm" />} disabled={importer.importing} onClick={importer.pick}>
       {t(importer.importing ? "assets.importing" : "assets.upload")}
     </Button>
   );
-  // Kinds the project has, in the old app's order; with one kind there's nothing to pick.
-  const kinds = KINDS.filter((each) => assets.some((asset) => asset.kind === each));
-  const shownKind = kinds.includes(kind as Asset["kind"]) ? kind : "all";
-  const words = query.trim().toLowerCase();
-  const shown = assets
-    .filter((asset) => (shownKind === "all" || asset.kind === shownKind) && (!words || asset.path.toLowerCase().includes(words) || !!asset.prompt?.toLowerCase().includes(words)))
-    .sort(SORTS[sort]);
   const openAsset = (asset: Asset) => {
     stop();
-    const ordered = [...shown.filter((each) => each.inGame), ...shown.filter((each) => !each.inGame)];
+    const ordered = [...inGameAssets, ...generatedAssets];
     openFile(
       asset.path,
       <AssetFacts asset={asset} />,
       ordered.map((each) => ({ path: each.path, details: <AssetFacts asset={each} /> })),
     );
   };
-  const group = (title: string, inGame: boolean) => {
-    const items = shown.filter((asset) => asset.inGame === inGame);
-    if (!items.length) return null;
+  const group = (title: string, items: Asset[], visibleCount: number, inGame: boolean) => {
+    if (!items.length || visibleCount <= 0) return null;
+    const shownItems = items.slice(0, visibleCount);
     return (
       <section className="asset-group">
         <h3>
@@ -630,11 +854,12 @@ export function AssetsPanel({ root, cover, icon, assets, jobs, actions, onChange
           <span className="asset-group-count">{items.length}</span>
         </h3>
         <div className="asset-grid">
-          {items.map((asset) => {
+          {shownItems.map((asset) => {
             const isCover = !!cover && within(root, cover) === asset.path;
             const isIcon = !!icon && within(root, icon) === asset.path;
             const canCover = asset.kind === "image" && /\.(png|jpe?g|webp|gif)$/i.test(asset.path);
-            const url = fileUrl(root, asset.path);
+            const version = fileVersion(asset);
+            const url = fileUrl(root, asset.path, version);
             const dropItem: ChatDropItem = asset.kind === "image" ? { name: nameOf(asset), imageUrl: url } : { name: nameOf(asset), fileUrl: url };
             const target = { path: asset.path, folder: false };
             const items = [
@@ -656,14 +881,11 @@ export function AssetsPanel({ root, cover, icon, assets, jobs, actions, onChange
             const folder = inGame ? folderOf(asset) : "";
             return (
               <ContextMenu key={asset.path} items={items}>
-                <MediaTile
-                  src={asset.kind === "image" ? url : undefined}
-                  preview={asset.kind === "video" ? <VideoFrame url={url} /> : asset.kind === "model" && viewable(asset.path) ? <ModelStill url={url} version={asset.modifiedAt} /> : undefined}
-                  category={asset.kind}
-                  name={nameOf(asset)}
-                  title={asset.path}
-                  meta={folder ? `${folder} · ${size(asset.size)}` : size(asset.size)}
-                  ratio="1 / 1"
+                <AssetTile
+                  asset={asset}
+                  url={url}
+                  version={version ?? asset.modifiedAt}
+                  folder={folder}
                   badge={[isCover && t("assets.cover"), isIcon && t("assets.icon")].filter(Boolean).join(" · ") || undefined}
                   action={
                     asset.kind === "audio" ? (
@@ -676,7 +898,6 @@ export function AssetsPanel({ root, cover, icon, assets, jobs, actions, onChange
                       </IconButton>
                     ) : undefined
                   }
-                  actionReveal={asset.kind !== "audio"}
                   onClick={() => openAsset(asset)}
                   onPointerDown={(event) => beginPointerDrag(event, dropItem, root, "assets")}
                 />
@@ -712,7 +933,7 @@ export function AssetsPanel({ root, cover, icon, assets, jobs, actions, onChange
       {!assets.length && !jobs.length ? (
         <Empty fill art={<GameIcon name="palette" tone="neutral" size={40} />} title={t("assets.none")} action={uploadButton} />
       ) : (
-        <div className="assets scroll-on-hover">
+        <div ref={listRef} className="assets scroll-on-hover">
           {assets.length > 0 && (
             <div className="assets-toolbar">
               {kinds.length > 1 && (
@@ -722,26 +943,63 @@ export function AssetsPanel({ root, cover, icon, assets, jobs, actions, onChange
                   value={shownKind}
                   onChange={setKind}
                   tabs={[
-                    { value: "all" as const, label: t("assets.kind.all"), count: assets.length },
-                    ...kinds.map((each) => ({ value: each, label: t(`assets.kind.${each}`), icon: <CategoryMark category={each} />, count: assets.filter((asset) => asset.kind === each).length })),
+                    { value: "all" as const, label: t("assets.kind.all"), count: narrowed.length },
+                    ...kinds.map((each) => ({ value: each, label: t(`assets.kind.${each}`), icon: <CategoryMark category={each} />, count: narrowed.filter((asset) => asset.kind === each).length })),
                   ]}
                 />
               )}
               <div className="assets-search">
                 <SearchInput value={query} onChange={setQuery} label={t("assets.search")} placeholder={t("assets.search")} />
               </div>
-              <Select size="sm" label={t("assets.sort.label")} value={sort} onChange={setSort} options={(Object.keys(SORTS) as Sort[]).map((value) => ({ value, label: t(`assets.sort.${value}`) }))} />
+              {sources.length > 1 && (
+                <Select
+                  label={t("assets.source.label")}
+                  value={shownSource}
+                  onChange={setSource}
+                  options={[
+                    { value: "all" as const, label: t("assets.source.all") },
+                    ...sources.map((each) => ({ value: each, label: t(`assets.source.${each}`) })),
+                  ]}
+                />
+              )}
+              <Select
+                label={t("assets.time.label")}
+                value={timeRange}
+                onChange={setTimeRange}
+                options={ASSET_TIME_RANGES.map((value) => ({ value, label: t(`assets.time.${value}`) }))}
+              />
+              {hasActiveFilters && (
+                <Button variant="ghost" onClick={clearFilters}>
+                  {t("assets.clearFilters")}
+                </Button>
+              )}
+              <span className="assets-sort">
+                <Select label={t("assets.sort.label")} value={sort} onChange={setSort} options={ASSET_SORTS.map((value) => ({ value, label: t(`assets.sort.${value}`) }))} />
+              </span>
             </div>
           )}
           {jobs.map((job) => (
             <Job key={job.id} subject={job.subject} startedAt={job.startedAt} />
           ))}
-          {group(t("assets.inGame"), true)}
-          {group(t("assets.generated"), false)}
-          {assets.length > 0 && !shown.length && <Empty icon={<Search size="md" />} title={t("assets.noMatch")} />}
+          {group(t("assets.inGame"), inGameAssets, page.limit, true)}
+          {group(t("assets.generated"), generatedAssets, page.limit - inGameAssets.length, false)}
+          {page.more}
+          {assets.length > 0 && !shown.length && (
+            <Empty
+              icon={<Search size="md" />}
+              title={t("assets.noMatch")}
+              action={
+                hasActiveFilters ? (
+                  <Button variant="secondary" size="sm" onClick={clearFilters}>
+                    {t("assets.clearFilters")}
+                  </Button>
+                ) : undefined
+              }
+            />
+          )}
         </div>
       )}
-      <audio ref={player} hidden onEnded={() => setPlaying(undefined)} />
+      <audio ref={setPlayer} hidden onEnded={stop} />
       {dialog}
     </div>
   );

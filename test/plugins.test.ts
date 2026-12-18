@@ -1,6 +1,6 @@
 // Plugins: installing from a folder or a GitHub release, their entries in the catalog, the child process's
 // limits, and keys that only the engine puts into requests to the plugin's own hosts.
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { createServer, type Server } from "node:http";
@@ -16,13 +16,19 @@ import { fakePluginIndex, type FakePluginIndex, linkIfAllowed, programFile, writ
 import { startFakeGitHub } from "./fixtures/fake-github.ts";
 import { TAR, tarFailure } from "../packages/engine/src/core/process.ts";
 import { unpack } from "../packages/engine/src/plugins/archive.ts";
+import { folderProblems, indexedPlugin } from "../packages/engine/src/plugins/check.ts";
+import { readResponseBytes } from "../packages/engine/src/core/network.ts";
+import { pluginHost, retryFetch } from "../packages/engine/src/plugins/host.ts";
 import { ManagedProcesses } from "../packages/engine/src/plugins/processes.ts";
-import { environment } from "../packages/engine/src/plugins/programs.ts";
+import { checkEntry, readManifest } from "../packages/engine/src/plugins/manifest.ts";
+import { environment, findPrograms } from "../packages/engine/src/plugins/programs.ts";
 import { packPlugin } from "../packages/engine/src/plugins/publish.ts";
+import { PLUGIN_PROJECT_NOTES, pluginSkillFiles } from "../packages/engine/src/plugins/plugin-skill.ts";
 import { readIndex } from "../packages/engine/src/plugins/market.ts";
 import { McpServers } from "../packages/engine/src/plugins/mcp.ts";
+import { PluginProcesses } from "../packages/engine/src/plugins/runner.ts";
 import { GitHubAccount } from "../packages/engine/src/github/account.ts";
-import { defineEntry, type EngineModule, githubModule, pluginsModule, previewModule, projectModule, providersModule, skillsModule, startEngine, Type, type RunningEngine } from "../packages/engine/src/index.ts";
+import { defineEntry, ENGINE_VERSION, EngineError, EntryCatalog, type EngineModule, githubModule, pluginsModule, previewModule, projectModule, providersModule, skillsModule, startEngine, Type, type RunningEngine } from "../packages/engine/src/index.ts";
 
 let home: string;
 let source: string;
@@ -150,7 +156,7 @@ describe("installing", () => {
     const state = JSON.parse(readFileSync(path.join(home, "plugins.json"), "utf8"));
     expect(state.plugins.demo).toMatchObject({ source, version: "0.1.0", sha256: expect.stringMatching(/^[0-9a-f]{64}$/) });
     expect((await client().run("plugin_list", {})).text).toContain("demo 0.1.0  7 entries  needs apiKey");
-    expect((await client().run("plugin_list", {})).data).toMatchObject({ plugins: [{ name: "demo", keys: { apiKey: false }, keyNotes: { apiKey: "The demo key" } }] });
+    expect((await client().run("plugin_list", {})).data).toMatchObject({ plugins: [{ name: "demo", hasCommands: true, keys: { apiKey: false }, keyNotes: { apiKey: "The demo key" } }] });
     await expect(client().run("plugin_add", { source })).rejects.toMatchObject({ confirm: { data: { replaces: "0.1.0" } } });
 
     // Optional secret titles pass through `keyTitles` for Settings UI and reject empty/overlong values.
@@ -216,7 +222,19 @@ describe("installing", () => {
       await expect(client().run("plugin_add", { source: path.join(home, name) }, { yes: true })).rejects.toMatchObject({ body: { code: "invalid_input", message: expect.stringContaining(says) } });
     }
     writePlugin(path.join(home, "gem"), { ...manifest, name: "gem", agents: [agent] });
+    const preview = ((await client().run("plugin_add", { source: path.join(home, "gem") }).catch((cause: unknown) => cause)) as ConfirmRequired).confirm;
+    expect(preview.text).toContain("Agents: Gem CLI (gem, runs gem --acp)");
+    expect(preview.data).toMatchObject({ agents: [{ id: "gem", title: "Gem CLI", command: "gem", args: ["--acp"] }] });
     await client().run("plugin_add", { source: path.join(home, "gem") }, { yes: true });
+    // Agent-only plugins (no entries) say which agent they added rather than pointing at a broken --help.
+    const agentOnly = path.join(home, "gem-only");
+    writePlugin(agentOnly, { name: "gem-only", version: "0.1.0", description: "Agent only", agents: [{ ...agent, id: "gem-only" }] });
+    const onlyPreview = ((await client().run("plugin_add", { source: agentOnly }).catch((cause: unknown) => cause)) as ConfirmRequired).confirm;
+    expect(onlyPreview.text).toContain("It adds coding agents to chats");
+    const installedOnly = await client().run("plugin_add", { source: agentOnly }, { yes: true });
+    expect(installedOnly.text).toBe("Installed gem-only 0.1.0: 1 agent (gem-only; omg chat agents)");
+    const linkedOnly = await client().run("plugin_dev", { folder: agentOnly }, { yes: true });
+    expect(linkedOnly.text).toContain("1 agent (gem-only; omg chat agents)");
   });
 
   test("a plugin's icon comes with the list as a data: URL, and must be an image in its folder", async () => {
@@ -225,11 +243,14 @@ describe("installing", () => {
     mkdirSync(path.join(home, "pictured/assets"));
     writeFileSync(path.join(home, "pictured/assets/icon.svg"), '<svg xmlns="http://www.w3.org/2000/svg"/>');
     await client().run("plugin_add", { source: path.join(home, "pictured") }, { yes: true });
-    const listed = (await client().run("plugin_list", { all: true })).data as { plugins: { name: string; icon?: string; builtIn?: true }[] };
+    const listAll = await client().run("plugin_list", { all: true });
+    const listed = listAll.data as { plugins: { name: string; icon?: string; builtIn?: true }[] };
     expect(listed.plugins.find((plugin) => plugin.name === "pictured")?.icon).toBe(`data:image/svg+xml;base64,${Buffer.from('<svg xmlns="http://www.w3.org/2000/svg"/>').toString("base64")}`);
-    // The plugins that come with OhMyGame have OhMyGame's icons.
+    // The plugins that come with OhMyGame have OhMyGame's icons, and built-in key hints reflect whether every missing key goes through `omg provider key`.
     expect(listed.plugins.find((plugin) => plugin.name === "fal")?.icon).toMatch(/^data:image\/svg\+xml;base64,/);
     expect(listed.plugins.filter((plugin) => plugin.builtIn).every((plugin) => plugin.icon?.startsWith("data:image/"))).toBe(true);
+    expect(listAll.text).toMatch(/  fal \S+  needs apiKey \(omg provider key\)/);
+    expect(listAll.text).toMatch(/  volcengine \S+  needs apiKey, byteplusKey, speechKey \(omg provider key \/ omg plugin config volcengine\)/);
     writePlugin(path.join(home, "unpictured"), { ...manifest, name: "unpictured", icon: "../icon.svg" });
     await expect(client().run("plugin_add", { source: path.join(home, "unpictured") }, { yes: true })).rejects.toMatchObject({ body: { code: "invalid_input", message: expect.stringContaining('"icon"') } });
     writePlugin(path.join(home, "unpictured"), { ...manifest, name: "unpictured", icon: "icon.gif" });
@@ -250,6 +271,9 @@ describe("installing", () => {
     ]);
     expect((await client().run("plugin_ui", { plugin: "paged" })).data).toMatchObject({ html: "<p>board</p>", page: "board", place: "sidebar" });
     expect((await client().run("plugin_ui", { plugin: "paged", page: "panel" })).data).toMatchObject({ html: "<p>panel</p>", page: "panel", place: "project" });
+    await client().run("plugin_enable", { name: "paged", enabled: false });
+    await expect(client().run("plugin_ui", { plugin: "paged" })).rejects.toMatchObject({ body: { code: "not_found", message: "paged is disabled", next: "omg plugin enable paged" } });
+    await client().run("plugin_enable", { name: "paged", enabled: true });
     await expect(client().run("plugin_ui", { plugin: "paged", page: "nope" })).rejects.toMatchObject({ body: { code: "not_found", message: expect.stringContaining("board, panel") } });
     await expect(client().run("plugin_ui", { plugin: "demo" })).rejects.toMatchObject({ body: { code: "not_found" } });
     // A picture of a page that isn't there fails before a browser starts.
@@ -265,6 +289,88 @@ describe("installing", () => {
     await rejects([{ id: "a", place: "home", file: "a.html", area: "left" }], '"area"');
     writePlugin(broken, { ...manifest, name: "broken", ui: "panel.html" });
     await expect(client().run("plugin_add", { source: broken }, { yes: true })).rejects.toMatchObject({ body: { message: expect.stringContaining('"pages": [{ "id": "panel", "place": "project", "file": "panel.html" }]') } });
+  });
+
+  test("plugin_shot routes through /login?then=, uses place-specific default sizes, switches light/dark, and flags native <select>", async () => {
+    const previousWebDir = process.env.OMG_WEB_DIR;
+    const appDir = path.join(home, "shot-web");
+    mkdirSync(appDir, { recursive: true });
+    writeFileSync(
+      path.join(appDir, "index.html"),
+      `<!doctype html><html><body><main class="plugin-shot-page"></main><script type="module">
+        const scheme = matchMedia("(prefers-color-scheme: dark)");
+        const current = () => (scheme.matches ? "dark" : "light");
+        document.documentElement.dataset.appearance = current();
+        const mountShot = async () => {
+          const match = /^\\/shot\\/plugin\\/([^/]+)\\/([^/]+)/.exec(location.pathname);
+          if (!match) return;
+          const res = await fetch("/v1/call/plugin_ui?wait=10000", { method: "POST", headers: { "content-type": "application/json", "x-omg-web": "1" }, body: JSON.stringify({ plugin: decodeURIComponent(match[1]), page: decodeURIComponent(match[2]) }) });
+          const body = await res.json();
+          const draw = () => {
+            const appearance = current();
+            document.documentElement.dataset.appearance = appearance;
+            const frame = document.createElement("iframe");
+            frame.className = "plugin-panel";
+            frame.dataset.calls = "0";
+            frame.style.cssText = "width:100vw;height:100vh;border:0;display:block";
+            frame.srcdoc = body.result.data.html.replace("<html>", '<html data-appearance="' + appearance + '">');
+            document.querySelector(".plugin-shot-page").replaceChildren(frame);
+          };
+          draw();
+          scheme.addEventListener("change", draw);
+        };
+        if (location.pathname === "/login") {
+          const code = location.hash.slice(1);
+          const then = new URLSearchParams(location.search).get("then") || "/";
+          await fetch("/v1/login", { method: "POST", headers: { "content-type": "application/json", "x-omg-web": "1" }, body: JSON.stringify({ code }) });
+          history.pushState(null, "", then);
+          await mountShot();
+        } else {
+          await mountShot();
+        }
+      </script></body></html>`,
+    );
+    process.env.OMG_WEB_DIR = appDir;
+    try {
+      await start();
+      const folder = path.join(home, "shot-demo");
+      writePlugin(folder, {
+        ...manifest,
+        name: "shot-demo",
+        pages: [
+          { id: "board", place: "sidebar", file: "board.html", title: "Board" },
+          { id: "card", place: "home", file: "card.html", title: "Card" },
+          { id: "prefs", place: "settings", file: "prefs.html", title: "Prefs" },
+        ],
+      });
+      writeFileSync(path.join(folder, "board.html"), "<!doctype html><html><body style='margin:0'><p>board</p></body></html>");
+      writeFileSync(path.join(folder, "card.html"), "<!doctype html><html><body style='margin:0'><select><option>a</option></select></body></html>");
+      writeFileSync(path.join(folder, "prefs.html"), "<!doctype html><html><body style='margin:0'><p>prefs</p></body></html>");
+      await client().run("plugin_add", { source: folder }, { yes: true });
+
+      const pngSize = (file: string) => {
+        const buf = readFileSync(file);
+        return { width: buf.readUInt32BE(16), height: buf.readUInt32BE(20) };
+      };
+      const boardShot = await client().run("plugin_shot", { plugin: "shot-demo", page: "board", appearance: "both" });
+      expect(boardShot.text).toContain("shot-demo's board page, 1040×720:");
+      const boardFiles = (boardShot.data as { files: string[]; problems: string[] }).files;
+      expect(boardFiles).toHaveLength(2);
+      expect(pngSize(boardFiles[0]!)).toEqual({ width: 1040, height: 720 });
+      expect(pngSize(boardFiles[1]!)).toEqual({ width: 1040, height: 720 });
+
+      const cardShot = await client().run("plugin_shot", { plugin: "shot-demo", page: "card", appearance: "light" });
+      expect(cardShot.text).toContain("shot-demo's card page, 480×240:");
+      expect((cardShot.data as { problems: string[] }).problems).toEqual([expect.stringContaining("Native <select>")]);
+      expect(pngSize((cardShot.data as { files: string[] }).files[0]!)).toEqual({ width: 480, height: 240 });
+
+      const prefsShot = await client().run("plugin_shot", { plugin: "shot-demo", page: "prefs", appearance: "dark" });
+      expect(prefsShot.text).toContain("shot-demo's prefs page, 720×420:");
+      expect(pngSize((prefsShot.data as { files: string[] }).files[0]!)).toEqual({ width: 720, height: 420 });
+    } finally {
+      if (previousWebDir === undefined) delete process.env.OMG_WEB_DIR;
+      else process.env.OMG_WEB_DIR = previousWebDir;
+    }
   });
 
   test("a plugin's templates show before it installs, list after, and start new projects without its links", async () => {
@@ -298,7 +404,7 @@ describe("installing", () => {
     writePlugin(
       folder,
       { name: "kit", version: "1.0.0", description: "Knows", skills: "./skills", pages: [{ id: "board", place: "project", file: "board.html" }] },
-      "export default [];",
+      'export default [{ name: "ui_state", summary: "UI only", risk: "read", agents: false, input: { type: "object", properties: {} }, run: async () => "ok" }];',
     );
     writeFileSync(path.join(folder, "board.html"), "<h1>Board</h1>");
     const skill = (root: string, name: string, description: string) => {
@@ -313,7 +419,8 @@ describe("installing", () => {
     expect(preview.confirm.text).toContain("Skills for projects using it: level-design, pixel");
     expect(preview.confirm.data).toMatchObject({ skills: ["level-design", "pixel"] });
     await client().run("plugin_add", { source: folder }, { yes: true });
-    expect((await client().run("plugin_list", {})).data).toMatchObject({ plugins: [{ name: "kit", skills: ["level-design", "pixel"], projectTool: true }] });
+    const listedKit = ((await client().run("plugin_list", {})).data as { plugins: { name: string; skills?: string[]; projectTool?: boolean; hasCommands?: boolean }[] }).plugins;
+    expect(listedKit).toMatchObject([{ name: "kit", skills: ["level-design", "pixel"], projectTool: true, hasCommands: false }]);
     const skills = async () => ((await client().run("skill_list", {})).data as { skills: { name: string; scope: string; plugin?: string; on: boolean; off?: string }[] }).skills.filter((each) => each.scope !== "builtin");
     // Unstarred in this project and panel closed: listed with off: "unstarred", while global skill_list (outside a project) sees it on.
     expect(await skills()).toEqual([
@@ -435,6 +542,12 @@ describe("archives", () => {
     }
     expect(tarFailure({ error: new Error("spawn ENOENT"), status: null })).toMatch(/couldn't start \(spawn ENOENT\)/);
     expect(tarFailure({ status: 2, stderr: "  \n" })).toBe("tar exited with code 2 and said nothing");
+    const overflow = spawnSync(process.execPath, ["-e", "process.stdout.write('x'.repeat(4096))"], {
+      encoding: "utf8", maxBuffer: 1024, windowsHide: true,
+    });
+    const error = overflow.error;
+    expect(error && "code" in error ? error.code : undefined).toBe("ENOBUFS");
+    expect(tarFailure(overflow)).toBe(`${path.basename(TAR)} exceeded the output capture limit`);
   });
 
   test.runIf(process.platform !== "win32")("unpack rejects archives containing symlinks", async () => {
@@ -485,6 +598,53 @@ describe("updating", () => {
     expect((await client().run("plugin_config", { plugin: "demo" })).text).toContain("apiKey  set");
     expect((await client().run("plugin_list", {})).data).toMatchObject({ plugins: [{ name: "demo", version: "0.2.0" }] });
     expect((await client().run("plugin_list", {})).data).not.toMatchObject({ plugins: [{ update: expect.anything() }] });
+  });
+
+  test("bundled plugins automatically sync updated code and versions on startup while respecting disabled state", async () => {
+    const shipped = path.join(home, "shipped");
+    process.env.OMG_PLUGINS_DIR = shipped;
+    const helloEntry = (reply: string) => `export default [{ name: "hello", summary: "Say version", risk: "read", run: async () => ${JSON.stringify(reply)} }];`;
+    writePlugin(path.join(shipped, "openai"), { ...manifest, name: "openai", displayName: "OpenAI", version: "0.1.0" }, helloEntry("openai-v1"));
+    writeFileSync(path.join(shipped, "openai", "legacy.txt"), "old-file");
+    writePlugin(path.join(shipped, "demo"), { ...manifest, name: "demo", version: "0.1.0" }, helloEntry("demo-v1"));
+    const customDir = path.join(home, "custom-local");
+    writePlugin(customDir, { ...manifest, name: "custom", version: "0.1.0" }, helloEntry("custom-v1"));
+
+    engine = await startEngine({ home, modules: [projectModule(), pluginsModule(), providersModule()] });
+    await client().run("provider_key", { provider: "openai", value: "sk-test" });
+    await client().run("plugin_add", { source: "demo" }, { yes: true });
+    await client().run("plugin_store", { plugin: "demo", key: "kept", value: "yes" });
+    await client().run("plugin_enable", { name: "demo", enabled: false });
+    await client().run("plugin_add", { source: customDir }, { yes: true });
+    expect((await client().run("openai_hello", {})).text).toBe("openai-v1");
+    expect(existsSync(path.join(home, "plugins", "openai", "legacy.txt"))).toBe(true);
+    await engine.close();
+
+    // Simulate an app upgrade updating bundled plugins (version bump + deleted stale file + new code).
+    rmSync(path.join(shipped, "openai", "legacy.txt"), { force: true });
+    writePlugin(path.join(shipped, "openai"), { ...manifest, name: "openai", displayName: "OpenAI", version: "0.2.0" }, helloEntry("openai-v2"));
+    writePlugin(path.join(shipped, "demo"), { ...manifest, name: "demo", version: "0.2.0" }, helloEntry("demo-v2"));
+    engine = await startEngine({ home, modules: [projectModule(), pluginsModule(), providersModule()] });
+
+    expect((await client().run("openai_hello", {})).text).toBe("openai-v2");
+    expect(existsSync(path.join(home, "plugins", "openai", "legacy.txt"))).toBe(false);
+    const listed = ((await client().run("plugin_list", {})).data as { plugins: { name: string; version: string; update?: string; disabled?: boolean; entries: string[]; keys: Record<string, boolean> }[] }).plugins;
+    expect(listed.find((plugin) => plugin.name === "openai")).toMatchObject({ version: "0.2.0", keys: { apiKey: true } });
+    expect(listed.find((plugin) => plugin.name === "openai")?.update).toBeUndefined();
+    // Disabled bundled plugin syncs its files/version on disk but remains disabled until re-enabled.
+    expect(listed.find((plugin) => plugin.name === "demo")).toMatchObject({ version: "0.2.0", disabled: true, entries: [] });
+    expect(engine.catalog.get("demo_hello")).toBeUndefined();
+    await client().run("plugin_enable", { name: "demo", enabled: true });
+    expect((await client().run("demo_hello", {})).text).toBe("demo-v2");
+    expect(((await client().run("plugin_store", { plugin: "demo", key: "kept" })).data as { value: unknown }).value).toBe("yes");
+    // Non-bundled plugins stay untouched.
+    expect((await client().run("custom_hello", {})).text).toBe("custom-v1");
+
+    // Even a same-version bugfix in the bundled folder syncs automatically via digest mismatch.
+    await engine.close();
+    writePlugin(path.join(shipped, "openai"), { ...manifest, name: "openai", displayName: "OpenAI", version: "0.2.0" }, helloEntry("openai-v2-hotfix"));
+    engine = await startEngine({ home, modules: [projectModule(), pluginsModule(), providersModule()] });
+    expect((await client().run("openai_hello", {})).text).toBe("openai-v2-hotfix");
   });
 
   test("a GitHub plugin updates to its latest release when named; a folder's is added again", async () => {
@@ -595,7 +755,24 @@ describe("providers", () => {
     const begin = async () => (engine = await startEngine({ home, modules: [projectModule(), pluginsModule(), providersModule()] }));
     await begin();
     const openai = async () => ((await client().run("providers")).data as { providers: { id: string }[] }).providers.find((provider) => provider.id === "openai");
-    expect(await openai()).toEqual({ id: "openai", title: "OpenAI", kinds: ["language", "image"], keyUrl: "https://platform.openai.com/api-keys", set: false, enabled: true, canBaseUrl: true, defaultBaseUrl: "https://api.openai.com/v1", pi: "openai", piApi: "openai-responses", plugin: "openai", pluginKey: "apiKey" });
+    expect(await openai()).toEqual({
+      id: "openai",
+      title: "OpenAI",
+      kinds: ["language", "image"],
+      keyUrl: "https://platform.openai.com/api-keys",
+      set: false,
+      enabled: true,
+      canBaseUrl: true,
+      defaultBaseUrl: "https://api.openai.com/v1",
+      pi: "openai",
+      piApi: "openai-responses",
+      plugin: "openai",
+      pluginKey: "apiKey",
+      authMethods: [
+        { type: "oauth", label: "Sign in with ChatGPT" },
+        { type: "api_key", label: "OpenAI API key" },
+      ],
+    });
 
     // Built-in language provider Base URL override writes into Pi's models.json and clears cleanly.
     await client().run("provider_url", { provider: "openai", url: "https://relay.example.test/v1/" });
@@ -614,7 +791,34 @@ describe("providers", () => {
     // Cleared from the plugin, it is cleared for every use.
     expect((await client().run("plugin_config", { plugin: "openai", key: "apiKey", value: "" })).text).toBe("Cleared openai apiKey, OpenAI's key for every use (kept in a file only you can read)");
     expect(await openai()).toMatchObject({ set: false });
+    // Removing a media-only provider plugin clears its provider key too so provider list doesn't stay stuck set.
+    writePlugin(path.join(home, "shipped/meshy"), { ...manifest, name: "meshy", displayName: "Meshy" });
+    await client().run("provider_key", { provider: "meshy", value: "sk-meshy-test" });
+    const meshyProvider = async () => ((await client().run("providers")).data as { providers: { id: string; set: boolean }[] }).providers.find((provider) => provider.id === "meshy");
+    expect(await meshyProvider()).toMatchObject({ set: true });
+    await client().run("plugin_remove", { name: "meshy" });
+    expect(await meshyProvider()).toMatchObject({ set: false });
+    const stop = new AbortController();
+    const seenEvents: { type: string; data: unknown }[] = [];
+    for await (const event of client().events({ since: 0, signal: stop.signal })) {
+      seenEvents.push({ type: event.type, data: event.data });
+      if (event.type === "plugin.changed" && (event.data as { name?: string; removed?: boolean }).name === "meshy" && (event.data as { removed?: boolean }).removed) stop.abort();
+    }
+    expect(seenEvents.filter((event) => event.type === "providers.changed" && (event.data as { provider?: string }).provider === "meshy")).toHaveLength(2);
     await expect(client().run("provider_key", { provider: "nope", value: "x" })).rejects.toMatchObject({ body: { code: "invalid_input", next: "omg provider list" } });
+
+    // A third-party media provider plugin exposes its custom manifest icon on `provider list`.
+    const customDir = path.join(home, "custom-media");
+    mkdirSync(path.join(customDir, "assets"), { recursive: true });
+    writeFileSync(path.join(customDir, "assets/icon.svg"), '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><rect width="24" height="24" fill="#3a86ff"/></svg>');
+    writePlugin(
+      customDir,
+      { name: "spark-art", displayName: "Spark Art", version: "1.0.0", description: "Images", icon: "assets/icon.svg", secrets: { apiKey: { about: "key", hosts: ["api.spark.test"] } }, entries: "./entries.mjs" },
+      'export default [{ name: "make", summary: "Make image", risk: "paid", provides: "image", input: { type: "object", properties: { prompt: { type: "string" } }, required: ["prompt"] }, async run() { return "ok"; } }];\n',
+    );
+    await client().run("plugin_add", { source: customDir }, { yes: true });
+    const sparkProvider = ((await client().run("providers")).data as { providers: { id: string; icon?: string; plugin?: string }[] }).providers.find((provider) => provider.id === "spark-art");
+    expect(sparkProvider).toMatchObject({ id: "spark-art", plugin: "spark-art", icon: expect.stringMatching(/^data:image\/svg\+xml;base64,/) });
   });
 });
 
@@ -856,7 +1060,7 @@ describe("working on a plugin", () => {
     const checked = await client(home).run("plugin_check", { folder: "tinter" });
     expect(checked.text).toContain("tinter 0.1.0 is ready: 1 entry, 1 page, 1 Skill");
     expect(checked.text).not.toContain("Note:");
-    expect(checked.data).toMatchObject({ entries: ["tinter_hello"], skills: 1, examples: [{ entry: "tinter_hello", input: { name: "Ada" }, ok: true, text: "Hello, Ada!" }] });
+    expect(checked.data).toMatchObject({ entries: ["tinter_hello"], pages: 1, skills: 1, examples: [{ entry: "tinter_hello", input: { name: "Ada" }, ok: true, text: "Hello, Ada!" }] });
     const panelHtml = readFileSync(path.join(folder, "pages", "panel.html"), "utf8");
     writeFileSync(path.join(folder, "pages", "panel.html"), panelHtml.replace("</omg-panel>", "<select><option>16:9</option></select></omg-panel>"));
     const withRawSelect = await client(home).run("plugin_check", { folder: "tinter" });
@@ -945,6 +1149,10 @@ describe("working on a plugin", () => {
 
       const preview = await client(home).call("plugin_publish", { folder: "tinter" });
       expect(preview).toMatchObject({ confirm: { text: expect.stringContaining("Publish tinter 0.1.0 to the public repository github.com/Octo/tinter"), data: { id: "octo/tinter", files: 6 } } });
+      expect(await client(home).call("plugin_publish", { folder: "tinter", repository: "." })).toMatchObject({ ok: false, error: { code: "invalid_input" } });
+      expect(await client(home).call("plugin_publish", { folder: "tinter", repository: ".." })).toMatchObject({ ok: false, error: { code: "invalid_input" } });
+      expect(await client(home).call("plugin_publish", { folder: "tinter", repository: ".github" })).toMatchObject({ confirm: { text: expect.stringContaining("github.com/Octo/.github") } });
+      expect(checkEntry({ name: "bad", summary: "Bad regex", risk: "read", input: { type: "object", properties: { repo: { type: "string", pattern: "^(?!\\.\\.?$)[a-z]+$" } } } })).toMatch(/lookahead.*RE2/);
       const published = await client(home).run("plugin_publish", { folder: "tinter" }, { yes: true });
       expect(published.data).toEqual({ id: "octo/tinter", repository: "https://github.com/Octo/tinter", tag: "v0.1.0", release: "https://github.com/Octo/tinter/releases/tag/v0.1.0", asset: "tinter-0.1.0.tar.gz" });
       const repo = fake.repos.get("octo/tinter")!;
@@ -996,10 +1204,15 @@ describe("working on a plugin", () => {
     expect(readFileSync(path.join(root, ".gitignore"), "utf8")).toContain(".ohmygame/");
     expect(JSON.parse(readFileSync(path.join(root, "ohmygame.json"), "utf8"))).toEqual({ plugin: "plugin" });
     expect(JSON.parse(readFileSync(path.join(root, "plugin", "omg-plugin.json"), "utf8"))).toMatchObject({ name: "lamp-maker", pages: [{ id: "panel", place: "project" }] });
-    const skill = readFileSync(path.join(root, ".agents", "skills", "ohmygame-plugin", "SKILL.md"), "utf8");
+    const skillDir = path.join(root, ".agents", "skills", "ohmygame-plugin");
+    const skillFiles = pluginSkillFiles();
+    for (const [relative, expected] of Object.entries(skillFiles)) {
+      expect(readFileSync(path.join(skillDir, relative), "utf8")).toBe(expected);
+    }
+    const skill = readFileSync(path.join(skillDir, "SKILL.md"), "utf8");
     expect(skill).toContain("name: ohmygame-plugin");
     expect(skill).toContain('"name": "palette"');
-    // Every component it names is one OhMyGame's page components have.
+    // Every component/event/CSS token named across SKILL.md and its references exists in OhMyGame's plugin UI kit.
     const elements = JSON.parse(readFileSync(path.join(import.meta.dirname, "../sdk/plugin-ui/ui/1/custom-elements.json"), "utf8"));
     const declarations = elements.modules.flatMap((module: { declarations?: { tagName?: string; events?: { name: string }[]; cssProperties?: { name: string }[] }[] }) => module.declarations ?? []);
     const known = new Set([
@@ -1011,14 +1224,36 @@ describe("working on a plugin", () => {
       "omg-plugin",
       "omg-plugin-check",
       "omg-kv",
+      "omg-accent",
+      "omg-on-accent",
+      "omg-menu",
     ]);
-    expect([...new Set(skill.match(/\bomg-[a-z-]+/g))].filter((tag) => !known.has(tag))).toEqual([]);
-    expect(readFileSync(path.join(root, "AGENTS.md"), "utf8")).toContain("omg plugin check plugin");
+    for (const [relative, content] of Object.entries(skillFiles)) {
+      expect([...new Set(content.match(/\bomg-[a-z-]+/g))].filter((tag) => !known.has(tag)), relative).toEqual([]);
+    }
+    expect(readFileSync(path.join(root, "AGENTS.md"), "utf8")).toContain(PLUGIN_PROJECT_NOTES);
 
-    // Newly created plugin projects auto-link their generated scaffold out of the box.
-    expect((await client(root).run("project_plugin", {})).data).toMatchObject({ plugin: { relative: "plugin", name: "lamp-maker", linked: true, entries: ["lamp_maker_hello"], problems: [], pages: [{ id: "panel", place: "project" }] } });
+    // Newly created plugin projects start in Studio-only mode: previewable & testable inside their Studio while invisible to global `plugin_list`, game projects, and boot autoload.
+    expect((await client(root).run("project_plugin", {})).data).toMatchObject({ plugin: { relative: "plugin", name: "lamp-maker", linked: true, scope: "studio", entries: ["lamp_maker_hello"], problems: [], pages: [{ id: "panel", place: "project" }] } });
+    expect(((await client(home).run("plugin_list", {})).data as { plugins: { name: string }[] }).plugins.some((p) => p.name === "lamp-maker")).toBe(false);
     expect((await client(root).run("plugin_ui", { plugin: "lamp-maker", page: "panel" })).data).toMatchObject({ page: "panel", place: "project" });
     await client(root).run("plugin_check", { folder: "plugin" });
+
+    // After an engine restart, Studio-only dev plugins stay dormant (not eagerly booted or in `plugin_list`) and wake lazily when `project_plugin` opens their Studio again.
+    await engine!.close();
+    await start();
+    expect(((await client(home).run("plugin_list", {})).data as { plugins: { name: string }[] }).plugins.some((p) => p.name === "lamp-maker")).toBe(false);
+    expect((await client(home).catalog()).entries.some((entry) => entry.name === "lamp_maker_hello")).toBe(false);
+    expect((await client(root).run("project_plugin", {})).data).toMatchObject({ plugin: { name: "lamp-maker", linked: true, scope: "studio", entries: ["lamp_maker_hello"] } });
+    expect((await client(root).run("lamp_maker_hello", { name: "Ada" })).text).toBe("Hello, Ada!");
+
+    // Promoting to global via `plugin_dev` exposes it in `plugin_list`, and passing `studio: true` demotes it cleanly back to Studio-only.
+    await client(root).run("plugin_dev", { folder: "plugin" }, { yes: true });
+    expect((await client(root).run("project_plugin", {})).data).toMatchObject({ plugin: { linked: true, scope: "global" } });
+    expect(((await client(home).run("plugin_list", {})).data as { plugins: { name: string }[] }).plugins.some((p) => p.name === "lamp-maker")).toBe(true);
+    await client(root).run("plugin_dev", { folder: "plugin", studio: true }, { yes: true });
+    expect((await client(root).run("project_plugin", {})).data).toMatchObject({ plugin: { linked: true, scope: "studio" } });
+    expect(((await client(home).run("plugin_list", {})).data as { plugins: { name: string }[] }).plugins.some((p) => p.name === "lamp-maker")).toBe(false);
 
     // Unlinking preserves the folder and reports not linked; `project_list --plugins` still exposes `pluginInfo` (including icon) from omg-plugin.json.
     mkdirSync(path.join(root, "plugin", "assets"), { recursive: true });
@@ -1046,13 +1281,16 @@ describe("working on a plugin", () => {
     await client(root).run("plugin_dev", { folder: "plugin" }, { yes: true });
     expect((await client(root).run("project_plugin", {})).data).toMatchObject({ plugin: { linked: true, entries: ["lamp_maker_hello"], problems: [] } });
 
-    // `project_plugin` refreshes an older ohmygame-plugin Skill snapshot in place and reports saved secret states (`keys`) for Plugin Builder configuration.
-    const skillPath = path.join(root, ".agents", "skills", "ohmygame-plugin", "SKILL.md");
+    // `project_plugin` refreshes an older ohmygame-plugin Skill snapshot (and missing references) in place and reports saved secret states (`keys`) for Plugin Builder configuration.
+    const skillPath = path.join(skillDir, "SKILL.md");
+    const uiDesignPath = path.join(skillDir, "references", "ui-design.md");
     writeFileSync(skillPath, "---\nname: ohmygame-plugin\ndescription: stale\n---\n");
+    rmSync(uiDesignPath);
     const withSecret = { ...JSON.parse(readFileSync(path.join(root, "plugin", "omg-plugin.json"), "utf8")), secrets: { apiKey: { about: "Lamp API key", hosts: ["api.lamp.test"] } } };
     writeFileSync(path.join(root, "plugin", "omg-plugin.json"), `${JSON.stringify(withSecret, null, 2)}\n`);
     expect((await client(root).run("project_plugin", {})).data).toMatchObject({ plugin: { keys: { apiKey: false } } });
     expect(readFileSync(skillPath, "utf8")).toBe(skill);
+    expect(readFileSync(uiDesignPath, "utf8")).toBe(skillFiles["references/ui-design.md"]);
     await client(root).run("plugin_config", { plugin: "lamp-maker", key: "apiKey", value: "secret-lamp" });
     expect((await client(root).run("project_plugin", {})).data).toMatchObject({ plugin: { keys: { apiKey: true } } });
     writeFileSync(path.join(root, "plugin", "omg-plugin.json"), `${JSON.stringify(withIcon, null, 2)}\n`);
@@ -1149,6 +1387,48 @@ describe("working on a plugin", () => {
     expect((await client(game).run("project_plugin", {})).data).toEqual({ plugin: null });
   });
 
+  test("plugin_studio forks installed plugins and adopts external dev folders into standalone Plugin Studios", async () => {
+    await start();
+    const external = path.join(home, "ext-plugin");
+    writePlugin(
+      external,
+      { name: "ext-fx", version: "0.1.0", description: "External FX plugin", entries: "./entries.mjs" },
+      'export default [{ name: "ping", summary: "Ping", risk: "read", async run() { return "ext-pong"; } }];\n',
+    );
+    await client(home).run("plugin_dev", { folder: external }, { yes: true });
+
+    // Adopt external global dev-linked plugin into `<home>/plugin-projects/` and keep its global link active.
+    const adopted = (await client(home).run("plugin_studio", { source: "ext-fx", action: "adopt" })).data as {
+      root: string;
+      name: string;
+      action: string;
+      linked: boolean;
+      scope?: string;
+    };
+    expect(adopted).toMatchObject({ name: "ext-fx", action: "adopt", linked: true, scope: "global" });
+    expect(realpathSync(path.dirname(adopted.root))).toBe(realpathSync(path.join(home, "plugin-projects")));
+    expect(existsSync(path.join(adopted.root, "plugin", "omg-plugin.json"))).toBe(true);
+    expect(existsSync(path.join(adopted.root, ".agents", "skills", "ohmygame-plugin", "SKILL.md"))).toBe(true);
+    expect((await client(home).run("ext_fx_ping", {})).text).toBe("ext-pong");
+
+    // Adopting an already-managed Plugin Studio jumps straight back to it without creating a duplicate.
+    const reopened = (await client(home).run("plugin_studio", { source: "ext-fx", action: "adopt" })).data as { root: string; existing?: boolean };
+    expect(reopened).toMatchObject({ root: adopted.root, existing: true });
+
+    // Fork creates a new independent Plugin Studio in Studio-only mode (invisible to global `plugin_list`, runnable inside its Studio).
+    const forked = (await client(home).run("plugin_studio", { source: "ext-fx", action: "fork", name: "ext-fx-remix" })).data as {
+      root: string;
+      name: string;
+      action: string;
+      linked: boolean;
+      scope?: string;
+    };
+    expect(forked).toMatchObject({ name: "ext-fx-remix", action: "fork", linked: true, scope: "studio" });
+    expect(forked.root).not.toBe(adopted.root);
+    expect(((await client(home).run("plugin_list", {})).data as { plugins: { name: string }[] }).plugins.some((p) => p.name === "ext-fx-remix")).toBe(false);
+    expect((await client(home).run("ext_fx_remix_ping", {})).text).toBe("ext-pong");
+  });
+
   test("plugin_enable, plugin_logs (redacting secrets), skill_show --plugin, and plugin_remove --keep-data", async () => {
     engine = await startEngine({ home, modules: [projectModule(), pluginsModule(), skillsModule()] });
     const src = path.join(home, "lab-plugin");
@@ -1202,6 +1482,26 @@ describe("working on a plugin", () => {
     expect(logs.logs.map((entry) => entry.text).join("\n")).not.toContain("super-secret-value-123");
     const cleared = (await client(home).run("plugin_logs", { name: "lab", clear: true })).data as { logs: unknown[]; errorCount: number };
     expect(cleared).toEqual({ name: "lab", logs: [], errorCount: 0 });
+
+    // Page script errors reported via plugin_logs are redacted, tagged by page, and increment errorCount.
+    const recorded = (
+      await client(home).run("plugin_logs", {
+        name: "lab",
+        page: "board",
+        level: "error",
+        message: "TypeError: failed with super-secret-value-123 and Bearer abcdefghijklmnop",
+      })
+    ).data as { name: string; errorCount: number };
+    expect(recorded).toEqual({ name: "lab", errorCount: 1 });
+    const afterPageError = (await client(home).run("plugin_logs", { name: "lab" })).data as { logs: { level: string; text: string }[]; errorCount: number };
+    expect(afterPageError.errorCount).toBe(1);
+    expect(afterPageError.logs[0]).toMatchObject({
+      level: "error",
+      text: "[page:board] TypeError: failed with [redacted] and Bearer [redacted]",
+    });
+    const listedWithPageError = ((await client(home).run("plugin_list", {})).data as { plugins: { name: string; errorCount?: number }[] }).plugins;
+    expect(listedWithPageError.find((each) => each.name === "lab")?.errorCount).toBe(1);
+    await client(home).run("plugin_logs", { name: "lab", clear: true });
 
     // Disabling unloads entries, templates, and skills while keeping files, keys, and store data.
     await client(home).run("plugin_enable", { name: "lab", enabled: false }, { yes: true });
@@ -1320,28 +1620,63 @@ describe("the plugin index", () => {
     expect((await client().run("tint_hello", {})).text).toBe("Hello from ada/tint 0.2.0");
     expect(JSON.parse(readFileSync(path.join(home, "plugins.json"), "utf8")).plugins.tint).toMatchObject({ source: "market:ada/tint", version: "0.2.0" });
 
-    // Optional rich index metadata (about, homepage, try, pages, templates, skills, agents) passes through sanitized; unsafe URLs are stripped.
-    index.add(
-      "ada/rich",
-      "0.1.0",
-      "Rich plugin",
-      {
-        about: { en: "Longer overview.", "zh-CN": "更详细的介绍。" },
-        homepage: "https://rich.example.test/docs",
-        try: ["Try rich"],
-        pages: [{ id: "panel", place: "project", title: "Rich" }],
-        templates: [{ name: "rich/start", title: "Starter" }],
-        skills: ["rich-skill"],
-        agents: ["rich-agent"],
-      },
-      "ada/rich-plugin",
-    );
+    // Optional rich index metadata (about, homepage, try, pages, templates, skills, agents) projected by indexedPlugin() passes through sanitized; unsafe URLs are stripped.
+    const richFolder = path.join(home, "rich-src");
+    writePlugin(richFolder, {
+      name: "rich",
+      displayName: { en: "Rich", "zh-CN": "丰富" },
+      version: "0.1.0",
+      minAppVersion: "0.0.1",
+      description: { en: "Rich plugin", "zh-CN": "丰富插件" },
+      about: { en: "Longer overview.", "zh-CN": "更详细的介绍。" },
+      homepage: "https://rich.example.test/docs",
+      categories: ["art", "unknown"],
+      try: [{ en: "Try rich", "zh-CN": "试试 rich" }],
+      pages: [{ id: "panel", place: "project", file: "panel.html", title: "Rich" }],
+      templates: "templates",
+      skills: "skills",
+      agents: [{ id: "rich-agent", title: "Rich Agent", driver: "acp", command: "rich-cli", args: ["acp"], install: { command: "npm i -g rich-cli", url: "https://rich.example.test/install", signIn: "rich-cli login" } }],
+      secrets: { apiKey: { about: "Rich key", hosts: ["api.rich.test"] } },
+      uses: ["project_files"],
+      programs: { tool: { about: "Rich tool", find: ["rich-tool"] } },
+      entries: "./entries.mjs",
+    });
+    writeFileSync(path.join(richFolder, "panel.html"), "<!doctype html><p>Rich</p>");
+    mkdirSync(path.join(richFolder, "templates/start"), { recursive: true });
+    writeFileSync(path.join(richFolder, "templates/start/template.json"), JSON.stringify({ title: "Starter" }));
+    mkdirSync(path.join(richFolder, "skills/rich-skill"), { recursive: true });
+    writeFileSync(path.join(richFolder, "skills/rich-skill/SKILL.md"), "---\nname: rich-skill\ndescription: Rich guidance\n---\n");
+    const richManifest = await readManifest(richFolder);
+    expect((await folderProblems(richFolder, richManifest)).problems).toEqual([]);
+    const projected = await indexedPlugin(richFolder, richManifest, "ada/rich", "assets/rich.svg");
+    expect(projected).toEqual({
+      id: "ada/rich",
+      name: "rich",
+      minAppVersion: "0.0.1",
+      displayName: { en: "Rich", "zh-CN": "丰富" },
+      description: { en: "Rich plugin", "zh-CN": "丰富插件" },
+      about: { en: "Longer overview.", "zh-CN": "更详细的介绍。" },
+      homepage: "https://rich.example.test/docs",
+      categories: ["art"],
+      icon: "assets/rich.svg",
+      secrets: { apiKey: { about: "Rich key", hosts: ["api.rich.test"] } },
+      uses: ["project_files"],
+      programs: ["tool"],
+      pages: [{ id: "panel", place: "project", title: "Rich" }],
+      templates: [{ name: "rich/start", title: "Starter" }],
+      skills: ["rich-skill"],
+      agents: ["rich-agent"],
+      try: [{ en: "Try rich", "zh-CN": "试试 rich" }],
+      code: true,
+    });
+    const { icon: _projectedIcon, ...projectedFields } = projected;
+    index.add("ada/rich", "0.1.0", "Rich plugin", projectedFields, "ada/rich-plugin");
     index.add("ada/badurl", "0.1.0", "Unsafe url", { homepage: "javascript:alert(1)", about: { "zh-CN": "缺英文" } }, "ada/badurl-plugin");
     const richMarket = (await client().run("plugin_market", { refresh: true })).data as { plugins: Record<string, unknown>[] };
     expect(richMarket.plugins.find((plugin) => plugin.id === "ada/rich")).toMatchObject({
       about: { en: "Longer overview.", "zh-CN": "更详细的介绍。" },
       homepage: "https://rich.example.test/docs",
-      try: ["Try rich"],
+      try: [{ en: "Try rich", "zh-CN": "试试 rich" }],
       pages: [{ id: "panel", place: "project", title: "Rich" }],
       templates: [{ name: "rich/start", title: "Starter" }],
       skills: ["rich-skill"],
@@ -1413,6 +1748,38 @@ describe("the plugin index", () => {
     process.env.OMG_PLUGINS_URL = "off";
     expect((await client().run("plugin_market", {})).data).toMatchObject({ off: true, plugins: [] });
     await expect(client().run("plugin_add", { source: "market:ada/tint" }, { yes: true })).rejects.toMatchObject({ body: { code: "unavailable", message: expect.stringContaining("The plugin index is off") } });
+  });
+
+  test("omits repository stars when multiple signed plugins share a repository while keeping stars for single-plugin repositories", async () => {
+    // Initially WhiteTowerAI/ohmygame-plugins hosts only ohmygame/sprites, so its stars apply to that single plugin.
+    index.setStars("WhiteTowerAI/ohmygame-plugins", 999);
+    await start();
+    const single = (await client().run("plugin_market", { refresh: true })).data as { plugins: { id: string; stars?: number }[] };
+    expect(single.plugins.find((plugin) => plugin.id === "ohmygame/sprites")?.stars).toBe(999);
+    expect(single.plugins.find((plugin) => plugin.id === "ada/tint")?.stars).toBe(12);
+
+    // Adding a second signed plugin in the same repository (even with different repo casing) strips stars from both,
+    // while multiple versions of a single-plugin repo (ada/tint) keep its stars and rank above shared-repo plugins.
+    index.add("ohmygame/tiles", "1.0.0", "Tile tools in the shared monorepo", {}, "whitetowerai/ohmygame-plugins");
+    index.release("0.2.0");
+    const shared = (await client().run("plugin_market", { refresh: true })).data as { plugins: { id: string; stars?: number }[] };
+    const sprites = shared.plugins.find((plugin) => plugin.id === "ohmygame/sprites");
+    const tiles = shared.plugins.find((plugin) => plugin.id === "ohmygame/tiles");
+    const tint = shared.plugins.find((plugin) => plugin.id === "ada/tint");
+    expect(sprites).toBeDefined();
+    expect(tiles).toBeDefined();
+    expect(sprites).not.toHaveProperty("stars");
+    expect(tiles).not.toHaveProperty("stars");
+    expect(tint?.stars).toBe(12);
+    expect(shared.plugins[0]?.id).toBe("ada/tint");
+
+    // Even when a sibling plugin in a monorepo is tooNew for an older app release, the repo still hosts multiple plugins.
+    index.setStars("WhiteTowerAI/future-mono", 500);
+    index.add("ohmygame/now", "1.0.0", "Compatible now", { minAppVersion: "0.1.0" }, "WhiteTowerAI/future-mono");
+    index.add("ohmygame/later", "1.0.0", "Needs newer app", { minAppVersion: "9.0.0" }, "WhiteTowerAI/future-mono");
+    const olderRead = await readIndex(home, index.url, "0.1.0", true);
+    expect(olderRead.index.plugins.find((plugin) => plugin.id === "ohmygame/now")).not.toHaveProperty("stars");
+    expect(olderRead.index.plugins.find((plugin) => plugin.id === "ada/tint")?.stars).toBe(12);
   });
 });
 
@@ -1574,7 +1941,7 @@ describe("the ElevenLabs plugin", () => {
   test("installs from the repository's folder and asks for its key before calling ElevenLabs", async () => {
     await start();
     const added = await client().run("plugin_add", { source: path.resolve("plugins/elevenlabs") }, { yes: true });
-    expect(added.text).toContain("Installed elevenlabs 0.1.1: 5 entries");
+    expect(added.text).toContain("Installed elevenlabs 0.1.2: 5 entries");
     expect(await commands()).toEqual(expect.arrayContaining(["elevenlabs speak", "elevenlabs sound", "elevenlabs music", "elevenlabs transcribe", "elevenlabs voices"]));
     await expect(client().run("elevenlabs_voices", {})).rejects.toMatchObject({ body: { code: "auth_required", next: "omg plugin config elevenlabs apiKey <value>" } });
     await expect(client().run("elevenlabs_speak", { text: "hi" }, { yes: true })).rejects.toMatchObject({ body: { code: "invalid_input" } });
@@ -1675,6 +2042,61 @@ describe("the Godot plugin", () => {
     await expect(exported).rejects.toThrow("offline");
     expect(fetched[0]).toBe("https://github.com/godotengine/godot/releases/download/4.6.1-stable/Godot_v4.6.1-stable_export_templates.tpz");
   });
+
+  test("finds Godot executables on Windows across PATH, %LOCALAPPDATA%, WinGet, Scoop, %PROGRAMFILES%, and Steam", async () => {
+    const manifest = await readManifest(path.resolve("plugins/godot"));
+    const godotProgram = manifest.programs.godot!;
+    const touchExe = (file: string) => {
+      mkdirSync(path.dirname(file), { recursive: true });
+      writeFileSync(file, "");
+      return file;
+    };
+    const baseEnv = { PATH: "", PATHEXT: ".COM;.EXE;.BAT;.CMD" };
+
+    // 1. Official release names on PATH: newest version wins, arm64/win32 match, and _console companion is ignored.
+    const pathDir = path.join(home, "win-path");
+    const v43 = touchExe(path.join(pathDir, "Godot_v4.3-stable_win64.exe"));
+    const v410 = touchExe(path.join(pathDir, "godot_v4.10-stable_win64.exe"));
+    touchExe(path.join(pathDir, "Godot_v4.10-stable_win64_console.exe"));
+    const arm64 = touchExe(path.join(pathDir, "Godot_v4.4-stable_windows_arm64.exe"));
+    const win32 = touchExe(path.join(pathDir, "Godot_v4.3-stable_win32.exe"));
+    expect(findPrograms(godotProgram, undefined, { ...baseEnv, PATH: pathDir }, "win32")).toEqual([v410, v43, arm64, win32]);
+
+    // 2. %LOCALAPPDATA% (direct Programs/Godot + WinGet Links + WinGet Packages).
+    const localAppData = path.join(home, "win-localappdata");
+    const localGodot = touchExe(path.join(localAppData, "Programs", "Godot", "Godot_v4.4-stable_win64.exe"));
+    const wingetPkg = touchExe(path.join(localAppData, "Microsoft", "WinGet", "Packages", "GodotEngine.GodotEngine_8wekyb3d8bbwe", "Godot_v4.5-stable_win64.exe"));
+    expect(findPrograms(godotProgram, undefined, { ...baseEnv, LocalAppData: localAppData }, "win32")).toEqual([localGodot, wingetPkg]);
+
+    // 3. Scoop (%SCOOP% and ~/scoop via USERPROFILE).
+    const scoopDir = path.join(home, "win-scoop");
+    const scoopExe = touchExe(path.join(scoopDir, "shims", "godot.exe"));
+    expect(findPrograms(godotProgram, undefined, { ...baseEnv, SCOOP: scoopDir }, "win32")).toEqual([scoopExe]);
+    const userProfile = path.join(home, "win-userprofile");
+    const homeScoopExe = touchExe(path.join(userProfile, "scoop", "shims", "godot4.exe"));
+    expect(findPrograms(godotProgram, undefined, { ...baseEnv, USERPROFILE: userProfile }, "win32")).toEqual([homeScoopExe]);
+
+    // 4. %PROGRAMFILES% and %PROGRAMFILES(X86)% Steam builds (preferring non-console editor binary).
+    const programFiles = path.join(home, "win-pf");
+    const programFilesX86 = path.join(home, "win-pfx86");
+    const pfGodot = touchExe(path.join(programFiles, "Godot", "Godot_v4.4-stable_win64.exe"));
+    const steamEditor = touchExe(path.join(programFilesX86, "Steam", "steamapps", "common", "Godot Engine", "godot.windows.editor.x86_64.exe"));
+    touchExe(path.join(programFilesX86, "Steam", "steamapps", "common", "Godot Engine", "godot.windows.editor.x86_64.console.exe"));
+    const steamLegacy = touchExe(path.join(programFilesX86, "Steam", "steamapps", "common", "Godot Engine", "godot.windows.opt.tools.64.exe"));
+    const foundPfAndSteam = findPrograms(godotProgram, undefined, { ...baseEnv, PROGRAMFILES: programFiles, "PROGRAMFILES(X86)": programFilesX86 }, "win32");
+    expect(foundPfAndSteam[0]).toBe(pfGodot);
+    expect(foundPfAndSteam[1]).toBe(steamEditor);
+    expect(foundPfAndSteam).toContain(steamLegacy);
+
+    // 5. POSIX paths containing `%` (including `%VAR%`-shaped segments) are never dropped, and Windows literal `%` paths work alongside consecutive `%VAR%` expansions.
+    const pctPosix = path.join(home, "dir%100", "%LOCALAPPDATA%", "godot");
+    mkdirSync(path.dirname(pctPosix), { recursive: true });
+    writeFileSync(pctPosix, "#!/bin/sh\n");
+    chmodSync(pctPosix, 0o755);
+    expect(findPrograms({ about: "Godot", find: [pctPosix.split(path.sep).join("/")] }, undefined, { PATH: "" }, "linux")).toEqual([pctPosix]);
+    const pctWin = touchExe(path.join(home, "100%", "godot.exe"));
+    expect(findPrograms({ about: "Godot", find: [pctWin.split(path.sep).join("/"), "%LOCALAPPDATA%/Programs/Godot/Godot_v*_win64.exe", "%PROGRAMFILES%/Godot/Godot_v*_win64.exe"] }, undefined, { ...baseEnv, LocalAppData: localAppData, PROGRAMFILES: programFiles }, "win32")).toEqual([pctWin, localGodot, pfGodot]);
+  });
 });
 
 // Laid out as on macOS; their Windows places come with M40 task 3.
@@ -1732,10 +2154,16 @@ describe("the Unity plugin", () => {
     for (let tries = 0; tries < 50 && !existsSync(path.join(project, "editor-opened")); tries++) await new Promise((resolve) => setTimeout(resolve, 50));
     expect(existsSync(path.join(project, "editor-opened"))).toBe(true);
 
+    // Unity China version suffixes (e.g. `2022.3.62f3c1`) match their standalone or Hub folder cleanly.
+    mkdirSync(path.join(home, "Hub", "Editor", "2022.3.62f3c1"), { recursive: true });
+    writeProgram(path.join(home, "Hub", "Editor", "2022.3.62f3c1", "Unity"), path.resolve("test/fixtures/fake-unity.ts"));
+    writeFileSync(path.join(project, "ProjectSettings/ProjectVersion.txt"), "m_EditorVersion: 2022.3.62f3c1\nm_EditorVersionWithRevision: 2022.3.62f3c1 (abc123)\n");
+    expect((await client(project).run("unity_check", {})).text).toBe("Compiled with Unity 2022.3.62f3c1: no errors.");
+
     // A version this computer hasn't got: never another one (it would upgrade the project), but the Hub link.
     writeFileSync(path.join(project, "ProjectSettings/ProjectVersion.txt"), "m_EditorVersion: 2022.3.62f1\nm_EditorVersionWithRevision: 2022.3.62f1 (4af31df58517)\n");
     await expect(client(project).run("unity_check", {})).rejects.toMatchObject({
-      body: { message: "This project needs Unity 2022.3.62f1; this computer has 6000.0.23f1, 2022.3.10f1. Install it with Unity Hub: unityhub://2022.3.62f1/4af31df58517\nOpening the project in another version upgrades it; do that in Unity Hub if you mean to." },
+      body: { message: "This project needs Unity 2022.3.62f1; this computer has 6000.0.23f1, 2022.3.62f3c1, 2022.3.10f1. Install it with Unity Hub: unityhub://2022.3.62f1/4af31df58517\nOpening the project in another version upgrades it; do that in Unity Hub if you mean to." },
     });
     await expect(client(game).run("unity_check", {})).rejects.toMatchObject({ body: { message: expect.stringContaining("This isn't a Unity project: it has no ProjectSettings/ProjectVersion.txt") } });
   });
@@ -2051,9 +2479,10 @@ describe("the Douyin mini game plugin", () => {
     expect(qr).toMatch(/^\.ohmygame\/build\/douyin-preview-\w+\.png$/);
     expect(readFileSync(path.join(project, qr), "utf8")).toBe("PNG");
     expect(calls().at(-1)).toBe(`preview ${minigame} --output ${project}/${qr}`);
-    // A failed preview exits 0: the missing image tells, and an earlier one isn't taken for it.
+    // A failed preview exits 0: the missing image tells, an earlier one isn't taken for it, and the empty placeholder is cleaned up.
     process.env.FAKE_TMG_FAIL = "preview";
     await expect(client(project).run("douyin_minigame_preview", {})).rejects.toMatchObject(message("tmg made no QR code:\n✖ Error: 代码包超过 20MB"));
+    expect(readdirSync(path.join(project, ".ohmygame/build")).filter((name) => name.startsWith("douyin-preview-"))).toEqual([path.basename(qr)]);
     process.env.FAKE_TMG_FAIL = "login";
     await expect(client(project).run("douyin_minigame_preview", {})).rejects.toMatchObject(message("Sign in to Douyin's developer platform once in a terminal: tmg login (it asks for your phone number and a code)."));
     delete process.env.FAKE_TMG_FAIL;
@@ -2202,6 +2631,25 @@ describe("the Xiaohongshu plugin", () => {
       },
     });
     expect(existsSync(path.join(project, ".ohmygame/build/xiaohongshu.zip"))).toBe(false);
+
+    // Extensionless files (even one named "js") are rejected rather than packed, and single-quoted style='' URLs are caught.
+    writeFileSync(path.join(project, "index.html"), "<!doctype html><body style='background: url(https://cdn.example.com/single.png)'></body>");
+    rmSync(path.join(project, "about.html"));
+    writeFileSync(path.join(project, "game.js"), "console.log('ok');");
+    writeFileSync(path.join(project, "js"), "not javascript");
+    writeFileSync(path.join(project, "CNAME"), "example.com");
+    await expect(client(project).run("xiaohongshu_pack", {})).rejects.toMatchObject({
+      body: {
+        message: expect.stringContaining("https://cdn.example.com/single.png is on the network"),
+      },
+    });
+    writeFileSync(path.join(project, "index.html"), "<!doctype html><body>ok</body>");
+    const packedAgain = await client(project).run("xiaohongshu_pack", {});
+    expect(packedAgain.text).toContain("CNAME: mini tools don't take files without an extension.");
+    expect(packedAgain.text).toContain("js: mini tools don't take files without an extension.");
+    const unpackedAgain = await unzip(readFileSync(path.join(project, ".ohmygame/build/xiaohongshu.zip")), path.join(home, "unpacked-2"), { maxFiles: 100, maxBytes: 1_000_000 });
+    expect(unpackedAgain).not.toContain("js");
+    expect(unpackedAgain).not.toContain("CNAME");
   });
 });
 
@@ -2251,7 +2699,7 @@ describe("the Aseprite plugin", () => {
     await expect(client(folder).run("aseprite_export", { file: "art/hero.aseprite" })).rejects.toMatchObject({ body: { message: "The export of art/hero.aseprite looks wrong:\ntag jump names frames 4–6, but there are 4" } });
 
     writeFileSync(path.join(folder, "make.lua"), "print('hi')");
-    expect((await client(folder).run("aseprite_script", { script: "make.lua", file: "art/hero.aseprite", param: ["size=32"] })).text).toBe("Ran make.lua. It printed:\nran make.lua with art/hero.aseprite size=32");
+    expect((await client(folder).run("aseprite_script", { script: "make.lua", file: "art/hero.aseprite", param: ["size=32", "note=0-errors"] })).text).toBe("Ran make.lua. It printed:\nran make.lua with art/hero.aseprite size=32 note=0-errors");
   });
 });
 
@@ -2284,7 +2732,7 @@ describe("the Tiled plugin", () => {
     writeFileSync(path.join(folder, "maps/cave.tmx"), "<map/>");
     writeFileSync(path.join(folder, "maps/tiles.png"), "png");
     const exported = await client(folder).run("tiled_export", { file: "maps/cave.tmx" });
-    expect(exported.text).toBe("Exported maps/cave.tmx to maps/cave.json: 10×8 tiles of 16×16; layers: ground (tiles), spawns (1 objects); tilesets: tiles.");
+    expect(exported.text).toBe("Exported maps/cave.tmx to maps/cave.json: 10×8 tiles of 16×16; layers: ground (tiles), spawns (1 object); tilesets: tiles.");
     expect(exported.files).toEqual([path.join(folder, "maps/cave.json")]);
     expect(readFileSync(log, "utf8").trim().split("\n").at(-1)).toBe("--export-map json --embed-tilesets --resolve-types-and-properties maps/cave.tmx maps/cave.json");
     // A tileset image that isn't there, or a map out of the project, is said plainly.
@@ -2362,51 +2810,100 @@ describe("the media plugins: fal, OpenAI, Gemini, Meshy, Tripo, Hyper3D, MiniMax
       const installed = await client().run("plugin_add", { source }, { yes: true });
       expect(installed.text).toContain(`Installed ${name} ${version}: ${entries.length} ${entries.length === 1 ? "entry" : "entries"}`);
     }
-    expect((await client().run("plugin_add", { source: path.resolve("plugins/gemini") }, { yes: true })).text).toContain("Installed gemini 0.1.1: 1 entry");
+    expect((await client().run("plugin_add", { source: path.resolve("plugins/gemini") }, { yes: true })).text).toContain("Installed gemini 0.1.2: 1 entry");
     expect(await commands()).toEqual(expect.arrayContaining(["fal image", "fal video", "fal 3d", "fal sound", "openai image", "gemini image"]));
     await expect(client().run("gemini_image", { prompt: "a ship" })).rejects.toMatchObject({ body: { code: "auth_required", next: "omg plugin config gemini apiKey <value>" } });
     await expect(client().run("fal_image", { prompt: "a ship" })).rejects.toMatchObject({ body: { code: "auth_required", next: "omg plugin config fal apiKey <value>" } });
     await expect(client().run("openai_image", { prompt: "a ship" })).rejects.toMatchObject({ body: { code: "auth_required", next: "omg plugin config openai apiKey <value>" } });
-    for (const [name, version] of [["meshy", "0.1.2"], ["tripo", "0.1.1"], ["hyper3d", "0.1.1"]]) {
-      expect((await client().run("plugin_add", { source: path.resolve(`plugins/${name}`) }, { yes: true })).text).toContain(`Installed ${name} ${version}: 1 entry`);
+    for (const [name, version, count] of [["meshy", "0.2.0", 6], ["tripo", "0.2.0", 5], ["hyper3d", "0.2.0", 3]] as const) {
+      expect((await client().run("plugin_add", { source: path.resolve(`plugins/${name}`) }, { yes: true })).text).toContain(`Installed ${name} ${version}: ${count} entries`);
       await expect(client().run(`${name}_model`, { prompt: "a crate" })).rejects.toMatchObject({ body: { code: "auth_required", next: `omg plugin config ${name} apiKey <value>` } });
     }
-    expect((await client().run("plugin_add", { source: path.resolve("plugins/minimax") }, { yes: true })).text).toContain("Installed minimax 0.1.2: 1 entry");
+    expect((await client().run("plugin_add", { source: path.resolve("plugins/minimax") }, { yes: true })).text).toContain("Installed minimax 0.1.3: 1 entry");
     // The China models ask for the China key.
     await expect(client().run("minimax_video", { prompt: "waves", model: "MiniMax-H3-cn" })).rejects.toMatchObject({ body: { code: "auth_required", next: "omg plugin config minimax chinaKey <value>" } });
-    expect((await client().run("plugin_add", { source: path.resolve("plugins/volcengine") }, { yes: true })).text).toContain("Installed volcengine 0.2.2: 5 entries");
+    expect((await client().run("plugin_add", { source: path.resolve("plugins/volcengine") }, { yes: true })).text).toContain("Installed volcengine 0.2.3: 5 entries");
     await expect(client().run("volcengine_speak", { text: "Hi" })).rejects.toMatchObject({ body: { code: "auth_required", next: "omg plugin config volcengine speechKey <value>" } });
     await expect(client().run("volcengine_video", { prompt: "waves", model: "dreamina-seedance-2-0-260128" })).rejects.toMatchObject({ body: { code: "auth_required", next: "omg plugin config volcengine byteplusKey <value>" } });
-    expect((await client().run("plugin_add", { source: path.resolve("plugins/openrouter") }, { yes: true })).text).toContain("Installed openrouter 0.1.2: 3 entries");
+    expect((await client().run("plugin_add", { source: path.resolve("plugins/openrouter") }, { yes: true })).text).toContain("Installed openrouter 0.1.3: 3 entries");
     await expect(client().run("openrouter_models", {})).rejects.toMatchObject({ body: { code: "auth_required", next: "omg plugin config openrouter apiKey <value>" } });
     expect((await client().run("plugin_add", { source: path.resolve("plugins/fish-audio") }, { yes: true })).text).toContain("Installed fish-audio 0.1.0: 2 entries");
     await expect(client().run("fish_audio_voices", {})).rejects.toMatchObject({ body: { code: "auth_required", next: "omg plugin config fish-audio apiKey <value>" } });
-    expect(await commands()).toEqual(expect.arrayContaining(["meshy 3d", "tripo 3d", "hyper3d 3d", "minimax video", "volcengine image", "volcengine video", "volcengine speak", "volcengine audio", "volcengine voices", "openrouter image", "openrouter video", "openrouter models"]));
+    expect(await commands()).toEqual(expect.arrayContaining([
+      "meshy 3d", "meshy retexture", "meshy remesh", "meshy animate", "meshy animations", "meshy balance",
+      "tripo 3d", "tripo retexture", "tripo remesh", "tripo animate", "tripo balance",
+      "hyper3d 3d", "hyper3d retexture", "hyper3d balance",
+      "minimax video", "volcengine image", "volcengine video", "volcengine speak", "volcengine audio", "volcengine voices", "openrouter image", "openrouter video", "openrouter models",
+    ]));
+    const catalog = (await client().catalog()).entries;
+    for (const name of ["meshy_retexture", "meshy_remesh", "meshy_animate", "tripo_retexture", "tripo_remesh", "tripo_animate"]) {
+      expect(catalog.find((entry) => entry.name === name)?.tool).toMatchObject({ media: ["3d"], title: { en: expect.any(String), "zh-CN": expect.any(String) } });
+    }
+    expect(catalog.find((entry) => entry.name === "hyper3d_retexture")?.tool).toBeUndefined();
   });
 
   /** Runs an entry of a plugin's module with a host that answers like the provider, and records what was sent. */
-  async function sent(plugin: string, entry: string, input: Record<string, unknown>, answer: (url: string, init: RequestInit) => Response, files: Record<string, Uint8Array> = {}) {
+  async function sent(
+    plugin: string,
+    entry: string,
+    input: Record<string, unknown>,
+    answer: (url: string, init: RequestInit & { timeoutMs?: number; retries?: number }) => Response | Promise<Response>,
+    files: Record<string, Uint8Array> = {},
+    options: { data?: string; project?: string; signal?: AbortSignal; save?: (file: string, bytes: Uint8Array | ArrayBuffer) => Promise<string> } = {},
+  ) {
     const module = (await import(path.resolve(`plugins/${plugin}/entries.mjs`))) as { default: { name: string; run(input: unknown, host: unknown): Promise<unknown> }[] };
     const requests: { url: string; method: string; body?: unknown }[] = [];
+    const fetchOpts: { url: string; method: string; timeoutMs?: number; retries?: number }[] = [];
     const saved: string[] = [];
     const contents: Buffer[] = [];
+    const progress: string[] = [];
     const host = {
-      signal: new AbortController().signal,
-      progress() {},
+      signal: options.signal ?? new AbortController().signal,
+      ...(options.data !== undefined ? { data: options.data } : {}),
+      ...(options.project !== undefined ? { project: options.project } : {}),
+      progress(message: string) {
+        progress.push(message);
+      },
       read: async (file: string) => files[file] ?? new Uint8Array([0x89, 0x50, 0x4e, 0x47]),
       save: async (file: string, bytes: Uint8Array | ArrayBuffer) => {
+        if (options.save) return options.save(file, bytes);
         saved.push(file);
         contents.push(Buffer.from(new Uint8Array(bytes)));
         return file;
       },
-      fetch: async (url: string, init: RequestInit = {}) => {
+      fetch: async (url: string, init: RequestInit & { timeoutMs?: number; retries?: number } = {}) => {
         const body = typeof init.body === "string" ? JSON.parse(init.body) : init.body instanceof FormData ? Object.fromEntries([...init.body.keys()].map((key) => [key, init.body instanceof FormData ? init.body.getAll(key).length : 0])) : undefined;
-        requests.push({ url, method: init.method ?? "GET", ...(body ? { body } : {}) });
-        return answer(url, init);
+        fetchOpts.push({
+          url,
+          method: init.method ?? "GET",
+          ...(init.timeoutMs !== undefined ? { timeoutMs: init.timeoutMs } : {}),
+          ...(init.retries !== undefined ? { retries: init.retries } : {}),
+        });
+        const fetched = await retryFetch(
+          async () => {
+            requests.push({ url, method: init.method ?? "GET", ...(body ? { body } : {}) });
+            const response = await answer(url, init);
+            return {
+              status: response.status,
+              retryAfter: response.headers.get("retry-after"),
+              discard: async () => {
+                await response.body?.cancel();
+              },
+              response,
+            };
+          },
+          {
+            signal: init.signal ?? new AbortController().signal,
+            ...(init.timeoutMs !== undefined ? { timeoutMs: init.timeoutMs } : {}),
+            ...(init.retries !== undefined ? { retries: init.retries } : {}),
+            retryDelay: () => 0,
+          },
+        );
+        return fetched.response;
       },
     };
     const result = await module.default.find((item) => item.name === entry)!.run(input, host).catch((cause: Error) => cause);
-    return { requests, saved, contents, result, failed: result instanceof Error ? result.message : undefined };
+    return { requests, fetchOpts, saved, contents, progress, result, failed: result instanceof Error ? result.message : undefined };
   }
   const json = (value: unknown) => new Response(JSON.stringify(value), { headers: { "content-type": "application/json" } });
 
@@ -2574,6 +3071,394 @@ describe("the media plugins: fal, OpenAI, Gemini, Meshy, Tripo, Hyper3D, MiniMax
     expect((await sent("hyper3d", "model", { prompt: "a crate", model: "Regular", faces: 300_000 }, () => json({}))).failed).toBe("Rodin Gen 1/1.5 Regular makes 500 to 200,000 faces");
     expect((await sent("hyper3d", "model", { images: ["a.webp"] }, () => json({}))).failed).toBe("Hyper3D takes PNG or JPEG pictures, not a.webp");
     expect((await sent("hyper3d", "model", {}, () => json({}))).failed).toBe("Give a prompt or a picture");
+  });
+
+  /** Minimal spec-compliant animated GLB 2.0 builder/parser for testing animation clip merging and skeleton checks. */
+  function makeAnimatedGlb(clips: { name: string; y?: number }[], variant?: "transform" | "parent" | "duplicate-name" | "bind-pose"): Buffer {
+    const align4 = (n: number) => (n + 3) & ~3;
+    const parts: Uint8Array[] = [];
+    let binLen = 0;
+    const bufferViews: Record<string, unknown>[] = [];
+    const accessors: Record<string, unknown>[] = [];
+    const addFloats = (values: number[], type: string) => {
+      const bytes = new Uint8Array(new Float32Array(values).buffer);
+      const byteOffset = binLen;
+      parts.push(bytes);
+      const padded = align4(bytes.byteLength);
+      if (padded > bytes.byteLength) parts.push(new Uint8Array(padded - bytes.byteLength));
+      binLen += padded;
+      const bufferView = bufferViews.length;
+      bufferViews.push({ buffer: 0, byteOffset, byteLength: bytes.byteLength });
+      const count = type === "SCALAR" ? values.length : type === "VEC3" ? values.length / 3 : values.length / 16;
+      const accessor = accessors.length;
+      accessors.push({ bufferView, componentType: 5126, count, type });
+      return accessor;
+    };
+    const ibm = variant === "bind-pose"
+      ? [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 5, 0, 0, 1]
+      : [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1];
+    const ibmAccessor = addFloats(ibm, "MAT4");
+    const rootNode: Record<string, unknown> = { name: "Root", ...(variant === "transform" ? { translation: [0, 2, 0] } : {}) };
+    const nodes: Record<string, unknown>[] = [rootNode];
+    let sceneNodes = [0];
+    if (variant === "parent") {
+      nodes.push({ name: "DifferentParent", children: [0] });
+      sceneNodes = [1];
+    } else if (variant === "duplicate-name") {
+      nodes.push({ name: "Root" });
+      sceneNodes = [0, 1];
+    }
+    const animations = clips.map(({ name, y = 1 }) => {
+      const input = addFloats([0, 1], "SCALAR");
+      const output = addFloats([0, 0, 0, 0, y, 0], "VEC3");
+      return {
+        name,
+        samplers: [{ input, output, interpolation: "LINEAR" }],
+        channels: [{ sampler: 0, target: { node: 0, path: "translation" } }],
+      };
+    });
+    const doc = {
+      asset: { version: "2.0" },
+      scenes: [{ nodes: sceneNodes }],
+      scene: 0,
+      nodes,
+      skins: [{ joints: [0], inverseBindMatrices: ibmAccessor }],
+      buffers: [{ byteLength: binLen }],
+      bufferViews,
+      accessors,
+      animations,
+    };
+    const jsonBytes = new TextEncoder().encode(JSON.stringify(doc));
+    const jsonLen = align4(jsonBytes.byteLength);
+    const total = 12 + 8 + jsonLen + 8 + binLen;
+    const out = Buffer.alloc(total);
+    out.writeUInt32LE(0x46546c67, 0);
+    out.writeUInt32LE(2, 4);
+    out.writeUInt32LE(total, 8);
+    out.writeUInt32LE(jsonLen, 12);
+    out.writeUInt32LE(0x4e4f534a, 16);
+    out.set(jsonBytes, 20);
+    out.fill(0x20, 20 + jsonBytes.byteLength, 20 + jsonLen);
+    const binHeader = 20 + jsonLen;
+    out.writeUInt32LE(binLen, binHeader);
+    out.writeUInt32LE(0x004e4942, binHeader + 4);
+    let at = binHeader + 8;
+    for (const part of parts) {
+      out.set(part, at);
+      at += part.byteLength;
+    }
+    return out;
+  }
+
+  function parseGlb(buf: Buffer) {
+    const jsonLen = buf.readUInt32LE(12);
+    const json = JSON.parse(buf.subarray(20, 20 + jsonLen).toString("utf8")) as {
+      nodes: { name: string }[];
+      bufferViews: { byteOffset?: number; byteLength: number }[];
+      accessors: { bufferView: number; byteOffset?: number; count: number; type: string }[];
+      animations: { name: string; samplers: { input: number; output: number }[]; channels: { sampler: number; target: { node: number; path: string } }[] }[];
+    };
+    const binStart = 20 + jsonLen + 8;
+    const bin = buf.subarray(binStart, binStart + buf.readUInt32LE(20 + jsonLen));
+    const floats = (accessorIdx: number) => {
+      const acc = json.accessors[accessorIdx]!;
+      const bv = json.bufferViews[acc.bufferView]!;
+      const start = (bv.byteOffset ?? 0) + (acc.byteOffset ?? 0);
+      const slice = bin.subarray(start, start + bv.byteLength);
+      return Array.from(new Float32Array(slice.buffer, slice.byteOffset, slice.byteLength / 4));
+    };
+    return { json, floats };
+  }
+
+  test("Meshy supports retexture, remesh, animation batching with GLB clip merging, rig cache reuse, library and balance", async () => {
+    const glbBytes = new Uint8Array([0x67, 0x6c, 0x54, 0x46, 2, 0, 0, 0]);
+    const files = { "hero.glb": glbBytes, "style.png": new Uint8Array([0x89, 0x50, 0x4e, 0x47]) };
+
+    // Retexture: prompt, image, PBR + preserveUv, and one-click auto mode.
+    const retextured = await sent("meshy", "retexture", { file: "hero.glb", prompt: "rusty iron", pbr: true, preserveUv: true }, (url, init) => {
+      if (url === "https://api.meshy.ai/openapi/v2/retexture" && init.method === "POST") return json({ id: "rt1" });
+      if (url.endsWith("/tasks/rt1")) return json({ id: "rt1", status: "SUCCEEDED", output: { model_urls: { glb: "https://assets.meshy.ai/rt1.glb" } } });
+      return new Response(glbBytes);
+    }, files);
+    expect(retextured.failed).toBeUndefined();
+    expect(retextured.requests[0]).toEqual({
+      url: "https://api.meshy.ai/openapi/v2/retexture",
+      method: "POST",
+      body: { model_url: expect.stringMatching(/^data:application\/octet-stream;base64,/), texture_model: "meshy-7", enable_pbr: true, texture_prompt: "rusty iron", uv_mode: "preserve" },
+    });
+    expect(retextured.saved[0]).toMatch(/^meshy-retexture-\d+\.glb$/);
+
+    const byImage = await sent("meshy", "retexture", { task: "prev-1", image: "style.png" }, (url, init) =>
+      init.method === "POST" ? json({ id: "rt2" }) : url.endsWith("/tasks/rt2") ? json({ id: "rt2", status: "SUCCEEDED", output: { model_urls: { glb: "https://assets.meshy.ai/rt2.glb" } } }) : new Response(glbBytes),
+    files);
+    expect(byImage.requests[0]!.body).toEqual({ input_task_id: "prev-1", texture_model: "meshy-7", enable_pbr: false, texture_image_url: expect.stringMatching(/^data:image\/png;base64,/) });
+    expect((await sent("meshy", "retexture", { file: "hero.glb", prompt: "a", image: "style.png" }, () => json({}), files)).failed).toContain("not both");
+    expect((await sent("meshy", "retexture", { file: "hero.glb", model: "meshy-n1", pbr: true }, () => json({}), files)).failed).toContain("Meshy N1 paints base color only");
+
+    // Remesh: custom faces + quad topology, and early bounds check.
+    const remeshed = await sent("meshy", "remesh", { file: "hero.glb", faces: 10_000, topology: "quad" }, (url, init) => {
+      if (url === "https://api.meshy.ai/openapi/v2/remesh" && init.method === "POST") return json({ id: "rm1" });
+      if (url.endsWith("/tasks/rm1")) return json({ id: "rm1", status: "SUCCEEDED", output: { model_urls: { glb: "https://assets.meshy.ai/rm1.glb" } } });
+      return new Response(glbBytes);
+    }, files);
+    expect(remeshed.failed).toBeUndefined();
+    expect(remeshed.requests[0]).toEqual({
+      url: "https://api.meshy.ai/openapi/v2/remesh",
+      method: "POST",
+      body: { model_url: expect.stringMatching(/^data:application\/octet-stream;base64,/), target_polycount: 10000, topology: "quad", target_formats: ["glb"] },
+    });
+    expect(remeshed.saved[0]).toMatch(/^meshy-remesh-\d+\.glb$/);
+    expect((await sent("meshy", "remesh", { file: "hero.glb", faces: 50 }, () => json({}), files)).failed).toContain("100 to 300,000");
+
+    // Animate: paid rig cache reuse across calls, re-rig on height change or forgotten task ID, and >10 move batching + GLB clip merge.
+    const dataDir = path.join(home, "meshy-data");
+    const batchA = makeAnimatedGlb([{ name: "Idle", y: 1 }, { name: "Walk", y: 2 }]);
+    const batchB = makeAnimatedGlb([{ name: "Idle", y: 3 }, { name: "Run", y: 4 }]);
+    let rigs = 0;
+    let anims = 0;
+    let forgottenRig = false;
+    const meshyAnimApi = (url: string, init: RequestInit) => {
+      if (url === "https://api.meshy.ai/openapi/v2/rigging" && init.method === "POST") return json({ id: `rig-${++rigs}` });
+      if (url === "https://api.meshy.ai/openapi/v2/animations" && init.method === "POST") return json({ id: `anim-${++anims}` });
+      if (url.endsWith("/tasks/rig-1") && forgottenRig) return json({ id: "other-task", status: "SUCCEEDED", expires_at: Date.now() + 72 * 3600_000 });
+      if (url.includes("/tasks/rig-")) return json({ id: url.split("/").pop(), status: "SUCCEEDED", expires_at: Date.now() + 72 * 3600_000 });
+      if (url.includes("/tasks/anim-")) {
+        const idx = Number(url.split("-").pop());
+        return json({ id: `anim-${idx}`, status: "SUCCEEDED", output: { animation_glb_url: `https://assets.meshy.ai/batch-${idx % 2 === 1 ? "a" : "b"}.glb` } });
+      }
+      if (url.endsWith("/batch-a.glb")) return new Response(new Uint8Array(batchA));
+      return new Response(new Uint8Array(batchB));
+    };
+
+    const twelveMoves = ["idle", "walk", "run", "jump", "attack", "hit", "dead", "11", "12", "13", "14", "15"];
+    const first = await sent("meshy", "animate", { file: "hero.glb", moves: twelveMoves, height: 1.6 }, meshyAnimApi, files, { data: dataDir });
+    expect(first.failed).toBeUndefined();
+    expect(first.requests.filter((r) => r.url.endsWith("/rigging") && r.method === "POST")).toHaveLength(1);
+    const animBodies = first.requests.filter((r) => r.url.endsWith("/animations") && r.method === "POST").map((r) => r.body);
+    expect(animBodies).toEqual([
+      { rig_task_id: "rig-1", action_ids: [0, 30, 16, 466, 4, 178, 8, 11, 12, 13] },
+      { rig_task_id: "rig-1", action_ids: [14, 15] },
+    ]);
+    expect((first.result as { data: { reusedRig: boolean } }).data.reusedRig).toBe(false);
+    // Merged GLB contains all clips with deduplicated names and exact keyframe data.
+    const merged = parseGlb(first.contents[0]!);
+    expect(merged.json.animations.map((a) => a.name)).toEqual(["Idle", "Walk", "Idle_2", "Run"]);
+    expect(merged.json.animations.flatMap((a) => a.channels).every((c) => c.target.node === 0)).toBe(true);
+    expect(merged.floats(merged.json.animations[2]!.samplers[0]!.output)).toEqual([0, 0, 0, 0, 3, 0]);
+    expect(merged.floats(merged.json.animations[3]!.samplers[0]!.output)).toEqual([0, 0, 0, 0, 4, 0]);
+    expect(readdirSync(path.join(dataDir, "rigs")).filter((name) => /^[0-9a-f]{64}\.json$/.test(name))).toHaveLength(1);
+
+    // Second animate with same GLB + height reuses rig-1 without calling POST /rigging.
+    const second = await sent("meshy", "animate", { file: "hero.glb", moves: ["walk"], height: 1.6 }, meshyAnimApi, files, { data: dataDir });
+    expect(second.failed).toBeUndefined();
+    expect(second.requests.filter((r) => r.url.endsWith("/rigging") && r.method === "POST")).toHaveLength(0);
+    expect(second.requests.find((r) => r.url.endsWith("/animations") && r.method === "POST")?.body).toEqual({ rig_task_id: "rig-1", action_ids: [30] });
+    expect(second.fetchOpts[0]).toMatchObject({ method: "GET", timeoutMs: 60_000, retries: 3 });
+    expect((second.result as { data: { reusedRig: boolean } }).data.reusedRig).toBe(true);
+
+    // Transient 503 and 429 during rigAvailable preserve the cached paid rig (never delete or re-rig).
+    for (const status of [503, 429]) {
+      const transient = await sent(
+        "meshy",
+        "animate",
+        { file: "hero.glb", moves: ["walk"], height: 1.6 },
+        (url) => (url.endsWith("/tasks/rig-1") ? new Response(JSON.stringify({ message: "temporary" }), { status }) : json({})),
+        files,
+        { data: dataDir },
+      );
+      expect(transient.failed).toBeDefined();
+      expect(transient.requests.filter((r) => r.url.endsWith("/rigging") && r.method === "POST")).toHaveLength(0);
+      expect(readdirSync(path.join(dataDir, "rigs")).filter((name) => name.endsWith(".json"))).toHaveLength(1);
+    }
+    const afterTransient = await sent("meshy", "animate", { file: "hero.glb", moves: ["walk"], height: 1.6 }, meshyAnimApi, files, { data: dataDir });
+    expect(afterTransient.failed).toBeUndefined();
+    expect(afterTransient.requests.filter((r) => r.url.endsWith("/rigging") && r.method === "POST")).toHaveLength(0);
+    expect((afterTransient.result as { data: { rigTask: string; reusedRig: boolean } }).data).toMatchObject({ rigTask: "rig-1", reusedRig: true });
+
+    // Different height triggers a new paid rig; forgotten rig-1 also triggers a new rig.
+    const taller = await sent("meshy", "animate", { file: "hero.glb", moves: ["idle"], height: 1.8 }, meshyAnimApi, files, { data: dataDir });
+    expect(taller.requests.filter((r) => r.url.endsWith("/rigging") && r.method === "POST")).toHaveLength(1);
+    expect((taller.result as { data: { rigTask: string; reusedRig: boolean } }).data).toMatchObject({ rigTask: "rig-2", reusedRig: false });
+
+    forgottenRig = true;
+    const afterForget = await sent("meshy", "animate", { file: "hero.glb", moves: ["idle"], height: 1.6 }, meshyAnimApi, files, { data: dataDir });
+    expect(afterForget.requests.filter((r) => r.url.endsWith("/rigging") && r.method === "POST")).toHaveLength(1);
+    expect((afterForget.result as { data: { rigTask: string; reusedRig: boolean } }).data).toMatchObject({ rigTask: "rig-3", reusedRig: false });
+
+    // Incompatible skeletons are rejected by mergeAnimationClips.
+    const { mergeAnimationClips } = (await import(path.resolve("plugins/meshy/glb.mjs"))) as { mergeAnimationClips(files: Buffer[]): Buffer };
+    for (const variant of ["transform", "parent", "duplicate-name", "bind-pose"] as const) {
+      expect(() => mergeAnimationClips([makeAnimatedGlb([{ name: "Idle" }]), makeAnimatedGlb([{ name: "Walk" }], variant)])).toThrow("incompatible skeletons");
+    }
+
+    // Animations library and balance (free read-only endpoints).
+    const lib = await sent("meshy", "animations", { search: "wave", rigType: "biped" }, () =>
+      json([
+        { action_id: 28, name: "Big Wave Hello", category: "Daily", sub_category: "Greeting", rig_type: "biped" },
+        { action_id: 99, name: "Wave Tail", category: "Animal", sub_category: "Idle", rig_type: "quadruped" },
+        { action_id: "bad", name: "Broken" },
+      ]),
+    );
+    expect(lib.requests[0]!.url).toBe("https://api.meshy.ai/openapi/v2/animations/library");
+    expect(lib.fetchOpts[0]).toMatchObject({ method: "GET", timeoutMs: 60_000, retries: 3 });
+    expect((lib.result as { text: string; data: { animations: unknown[] } }).data.animations).toEqual([{ id: 28, name: "Big Wave Hello", category: "Daily", subCategory: "Greeting", rigType: "biped" }]);
+
+    const bal = await sent("meshy", "balance", {}, () => json({ balance: 1000, monthly_credits: 600, permanent_credits: 400 }));
+    expect(bal.requests[0]!.url).toBe("https://api.meshy.ai/openapi/v2/balance");
+    expect(bal.fetchOpts[0]).toMatchObject({ method: "GET", timeoutMs: 60_000, retries: 3 });
+    expect(bal.result).toEqual({ text: "Meshy balance: 1000 credits (600 monthly, 400 permanent)", data: { balance: 1000, monthlyCredits: 600, permanentCredits: 400 } });
+  });
+
+  test("Tripo supports retexture, remesh, rig-check + cached rig animation, and balance", async () => {
+    const glbBytes = new Uint8Array([0x67, 0x6c, 0x54, 0x46, 2, 0, 0, 0]);
+    const files = { "hero.glb": glbBytes, "ref.png": new Uint8Array([0x89, 0x50, 0x4e, 0x47]) };
+
+    // Retexture with prompt & fast quality, plus promptless one-click tool call.
+    let uploads = 0;
+    const retextured = await sent("tripo", "retexture", { file: "hero.glb", prompt: "mossy stone", quality: "fast", pbr: true }, (url) => {
+      if (url.endsWith("/files")) return json({ code: 0, data: { file_token: `tok-${++uploads}` } });
+      if (url.endsWith("/models/texture")) return json({ code: 0, data: { task_id: "tex-1" } });
+      if (url.endsWith("/tasks/tex-1")) return json({ code: 0, data: { status: "success", output: { model_url: "https://files.tripo3d.ai/tex-1.glb" } } });
+      return new Response(glbBytes);
+    }, files);
+    expect(retextured.failed).toBeUndefined();
+    expect(retextured.requests[1]).toEqual({
+      url: "https://openapi.tripo3d.ai/v3/models/texture",
+      method: "POST",
+      body: { input: "tok-1", model: "v3.5-20260815", pbr: true, texture_quality: "fast", texture_prompt: { text: "mossy stone" } },
+    });
+    expect(retextured.saved[0]).toMatch(/^tripo-retexture-\d+\.glb$/);
+    expect((await sent("tripo", "retexture", { file: "hero.glb", model: "v3.0-20250812", quality: "fast" }, () => json({}), files)).failed).toContain("Fast textures require Tripo Texture V3.5");
+
+    // Remesh (mesh/decimate).
+    const remeshed = await sent("tripo", "remesh", { file: "hero.glb", faces: 10_000, quad: true }, (url) => {
+      if (url.endsWith("/files")) return json({ code: 0, data: { file_token: "tok-m" } });
+      if (url.endsWith("/mesh/decimate")) return json({ code: 0, data: { task_id: "dec-1" } });
+      if (url.endsWith("/tasks/dec-1")) return json({ code: 0, data: { status: "success", output: { model_url: "https://files.tripo3d.ai/dec-1.glb" } } });
+      return new Response(glbBytes);
+    }, files);
+    expect(remeshed.failed).toBeUndefined();
+    expect(remeshed.requests[1]).toEqual({
+      url: "https://openapi.tripo3d.ai/v3/mesh/decimate",
+      method: "POST",
+      body: { input: "tok-m", model: "v3.0", face_limit: 10000, quad: true, bake: true },
+    });
+    expect((await sent("tripo", "remesh", { file: "hero.glb", faces: 30_000 }, () => json({}), files)).failed).toContain("500 to 20,000");
+
+    // Animate: rig-check -> rig -> retarget, plus rig cache reuse across calls.
+    const dataDir = path.join(home, "tripo-data");
+    let rigTypeAnswer = "biped";
+    const taskKinds = new Map<string, string>();
+    let seq = 0;
+    const tripoAnimApi = (url: string, init: RequestInit) => {
+      if (url.endsWith("/files")) return json({ code: 0, data: { file_token: "tok-char" } });
+      if (init.method === "POST") {
+        const id = `t-${++seq}`;
+        taskKinds.set(id, url);
+        return json({ code: 0, data: { task_id: id } });
+      }
+      if (url.includes("/tasks/")) {
+        const id = url.split("/").pop()!;
+        const kind = taskKinds.get(id) ?? "";
+        return json({
+          code: 0,
+          data: {
+            task_id: id,
+            status: "success",
+            output: kind.endsWith("rig-check") ? { riggable: true, rig_type: rigTypeAnswer } : { model_url: "https://files.tripo3d.ai/anim.glb" },
+          },
+        });
+      }
+      return new Response(glbBytes);
+    };
+
+    const first = await sent("tripo", "animate", { file: "hero.glb", moves: ["idle", "walk"], inPlace: true }, tripoAnimApi, files, { data: dataDir });
+    expect(first.failed).toBeUndefined();
+    expect(first.requests.filter((r) => r.method === "POST").map((r) => r.url.replace("https://openapi.tripo3d.ai/v3/", ""))).toEqual([
+      "files",
+      "animations/rig-check",
+      "animations/rig",
+      "animations/retarget",
+    ]);
+    expect(first.requests.find((r) => r.url.endsWith("/animations/retarget"))?.body).toEqual({
+      input: "t-2",
+      animations: ["preset:biped:idle", "preset:biped:walk"],
+      out_format: "glb",
+      bake_animation: true,
+      export_with_geometry: true,
+      animate_in_place: true,
+    });
+    expect((first.result as { data: { reusedRig: boolean } }).data.reusedRig).toBe(false);
+
+    // Second animate reuses cached rig t-2 directly (no upload, no rig-check, no rig).
+    const second = await sent("tripo", "animate", { file: "hero.glb", moves: ["run"] }, tripoAnimApi, files, { data: dataDir });
+    expect(second.failed).toBeUndefined();
+    expect(second.requests.filter((r) => r.method === "POST").map((r) => r.url.replace("https://openapi.tripo3d.ai/v3/", ""))).toEqual(["animations/retarget"]);
+    expect(second.requests.find((r) => r.url.endsWith("/animations/retarget"))?.body).toMatchObject({ input: "t-2", animations: ["preset:biped:run"] });
+    expect(second.fetchOpts[0]).toMatchObject({ method: "GET", timeoutMs: 60_000, retries: 3 });
+    expect((second.result as { data: { reusedRig: boolean } }).data.reusedRig).toBe(true);
+    expect(readdirSync(path.join(dataDir, "rigs")).filter((name) => /^[0-9a-f]{64}\.json$/.test(name))).toHaveLength(1);
+
+    // Transient 503 and 429 during rigAvailable preserve the cached paid rig instead of deleting or re-rigging.
+    for (const answer of [() => new Response("unavailable", { status: 503 }), () => json({ code: 2000, message: "rate limit" })]) {
+      const transient = await sent("tripo", "animate", { file: "hero.glb", moves: ["run"] }, (url) => (url.endsWith("/tasks/t-2") ? answer() : json({})), files, { data: dataDir });
+      expect(transient.failed).toBeDefined();
+      expect(transient.requests.filter((r) => r.method === "POST")).toEqual([]);
+      expect(readdirSync(path.join(dataDir, "rigs")).filter((name) => name.endsWith(".json"))).toHaveLength(1);
+    }
+    const stillCached = await sent("tripo", "animate", { file: "hero.glb", moves: ["run"] }, tripoAnimApi, files, { data: dataDir });
+    expect(stillCached.failed).toBeUndefined();
+    expect((stillCached.result as { data: { rigTask: string; reusedRig: boolean } }).data).toMatchObject({ rigTask: "t-2", reusedRig: true });
+
+    // Rig-check mismatch stops before paid rig.
+    rigTypeAnswer = "quadruped";
+    const mismatch = await sent("tripo", "animate", { file: "hero.glb", rigModel: "v3.0-20260909", rigType: "biped", moves: ["walk"] }, tripoAnimApi, files, { data: dataDir });
+    expect(mismatch.failed).toContain("quadruped");
+    expect(mismatch.requests.some((r) => r.url.endsWith("/animations/rig"))).toBe(false);
+
+    // Invalid preset rejected before upload.
+    const badPreset = await sent("tripo", "animate", { file: "hero.glb", moves: ["0"] }, tripoAnimApi, files, { data: dataDir });
+    expect(badPreset.failed).toContain("not available");
+    expect(badPreset.requests).toEqual([]);
+
+    // Balance.
+    const bal = await sent("tripo", "balance", {}, () => json({ code: 0, data: { balance: 80, frozen: 10 } }));
+    expect(bal.requests[0]!.url).toBe("https://openapi.tripo3d.ai/v3/account/balance");
+    expect(bal.fetchOpts[0]).toMatchObject({ method: "GET", timeoutMs: 60_000, retries: 3 });
+    expect(bal.result).toEqual({ text: "Tripo balance: 80 credits (10 frozen)", data: { balance: 80, frozen: 10 } });
+  });
+
+  test("Hyper3D Rodin supports texture-only retexturing and balance", async () => {
+    const glbBytes = new Uint8Array([0x67, 0x6c, 0x54, 0x46]);
+    const files = { "hero.glb": glbBytes, "ref.png": new Uint8Array([0x89, 0x50, 0x4e, 0x47]) };
+    let form: Record<string, unknown> = {};
+    const fields = (init: RequestInit) => Object.fromEntries([...(init.body as FormData)].filter(([, value]) => typeof value === "string"));
+
+    const retextured = await sent("hyper3d", "retexture", { file: "hero.glb", image: "ref.png", prompt: "gold", pbr: true }, (url, init) => {
+      if (url.endsWith("/rodin_texture_only")) return ((form = fields(init)), json({ uuid: "u-tex", jobs: { subscription_key: "s-tex" }, error: [] }));
+      if (url.endsWith("/status")) return json({ jobs: [{ status: "Done" }] });
+      if (url.endsWith("/download")) return json({ list: [{ name: "textured.glb", url: "https://file.hyper3d.com/u-tex/textured.glb" }] });
+      return new Response(glbBytes);
+    }, files);
+    expect(retextured.failed).toBeUndefined();
+    expect(retextured.requests[0]).toEqual({
+      url: "https://api.hyper3d.com/api/v2/rodin_texture_only",
+      method: "POST",
+      body: { model: 1, image: 1, prompt: 1, geometry_file_format: 1, material: 1, resolution: 1 },
+    });
+    expect(form).toEqual({ prompt: "gold", geometry_file_format: "glb", material: "PBR", resolution: "Basic" });
+    expect(retextured.fetchOpts[0]).toMatchObject({ url: "https://api.hyper3d.com/api/v2/rodin_texture_only", method: "POST", timeoutMs: 60_000 });
+    expect(retextured.fetchOpts[0]!.retries).toBeUndefined();
+    expect(retextured.fetchOpts[1]).toMatchObject({ url: "https://api.hyper3d.com/api/v2/status", method: "POST", timeoutMs: 60_000, retries: 3 });
+    expect(retextured.fetchOpts[2]).toMatchObject({ url: "https://api.hyper3d.com/api/v2/download", method: "POST", timeoutMs: 60_000, retries: 3 });
+    expect(retextured.fetchOpts[3]).toMatchObject({ url: "https://file.hyper3d.com/u-tex/textured.glb", method: "GET", timeoutMs: 60_000, retries: 3 });
+    expect(retextured.saved[0]).toMatch(/^rodin-retexture-\d+\.glb$/);
+    expect((await sent("hyper3d", "retexture", { file: "hero.obj", image: "ref.png" }, () => json({}), files)).failed).toContain(".glb");
+
+    const bal = await sent("hyper3d", "balance", {}, () => json({ balance: 4.5 }));
+    expect(bal.requests[0]!.url).toBe("https://api.hyper3d.com/api/v2/check_balance");
+    expect(bal.fetchOpts[0]).toMatchObject({ method: "GET", timeoutMs: 60_000, retries: 3 });
+    expect(bal.result).toEqual({ text: "Hyper3D balance: 4.5 credits", data: { balance: 4.5 } });
   });
 
   test("MiniMax sends the prompt and frames as content, follows the task and downloads the video", async () => {
@@ -2878,6 +3763,1187 @@ describe("the media plugins: fal, OpenAI, Gemini, Meshy, Tripo, Hyper3D, MiniMax
     expect((await sent("gemini", "image", { prompt: "a ship", model: "gemini-3-pro-image", aspectRatio: "8:1" }, () => json(answer))).failed).toBe("gemini-3-pro-image doesn't take 8:1; gemini-nano-banana-2.1 and gemini-3.1-flash-image do");
     expect((await sent("gemini", "image", { prompt: "a ship", model: "gemini-3-pro-image" }, () => json({ promptFeedback: { blockReason: "SAFETY" } }))).failed).toBe("Gemini made no picture (SAFETY)");
     expect((await sent("gemini", "image", { prompt: "a ship", model: "gemini-3-pro-image" }, () => new Response(JSON.stringify({ error: { code: 400, message: "API key not valid. Please pass a valid API key.", status: "INVALID_ARGUMENT" } }), { status: 400 }))).failed).toContain("Gemini turned the API key down");
+  });
+
+  test("async media plugins use opt-in retries on polls/downloads, never retry POST creation, and fail fast on OpenRouter 401/402", async () => {
+    // OpenRouter: fatal 401 and 402 during poll fail immediately on attempt 1 with status preserved; non-object JSON errors never crash.
+    const orCatalog = { data: [{ id: "google/veo-3.1", name: "Veo 3.1", description: "Text and image-to-video", supported_durations: [4], supported_resolutions: ["720p"], supported_aspect_ratios: ["16:9"] }] };
+    for (const [status, expectedMsg] of [[401, "turned the API key down"], [402, "no credits left"]] as const) {
+      const failedPoll = await sent("openrouter", "video", { prompt: "waves", model: "google/veo-3.1" }, (url) => {
+        if (url.endsWith("/videos/models")) return json(orCatalog);
+        if (url.endsWith("/videos")) return json({ id: "job-auth" });
+        return new Response("null", { status });
+      });
+      expect(failedPoll.failed).toContain(expectedMsg);
+      expect((failedPoll.result as Error & { status?: number }).status).toBe(status);
+      expect(failedPoll.requests.filter((req) => req.url.endsWith("/videos/job-auth"))).toHaveLength(1);
+    }
+    const nonObjErr = await sent("openrouter", "image", { prompt: "a castle" }, () => new Response("null", { status: 500 }));
+    expect(nonObjErr.failed).toBe("OpenRouter: HTTP 500");
+    // POST creation must not retry on 502 (retries omitted / 0).
+    const postFail = await sent("openrouter", "image", { prompt: "a castle" }, () => new Response("bad gateway", { status: 502 }));
+    expect(postFail.requests).toHaveLength(1);
+    expect(postFail.fetchOpts[0]).toMatchObject({ method: "POST", timeoutMs: 60_000 });
+    expect(postFail.fetchOpts[0]!.retries).toBeUndefined();
+
+    // Volcengine Seedance: recovers from transient 502 during poll and download; POST creation has timeoutMs only.
+    let volcPolls = 0;
+    let volcDownloads = 0;
+    const volc = await sent("volcengine", "video", { prompt: "waves" }, (url) => {
+      if (url.endsWith("/contents/generations/tasks")) return json({ id: "v-1" });
+      if (url.endsWith("/tasks/v-1")) return volcPolls++ === 0 ? new Response("gw", { status: 502 }) : json({ status: "succeeded", content: { video_url: "https://cdn.example/v.mp4" } });
+      return volcDownloads++ === 0 ? new Response("gw", { status: 502 }) : new Response(new Uint8Array([1, 2, 3]));
+    });
+    expect(volc.failed).toBeUndefined();
+    expect(volc.fetchOpts[0]).toEqual({ url: "https://ark.cn-beijing.volces.com/api/v3/contents/generations/tasks", method: "POST", timeoutMs: 60_000 });
+    expect(volc.fetchOpts[1]).toMatchObject({ method: "GET", timeoutMs: 60_000, retries: 3 });
+    expect(volc.fetchOpts[2]).toMatchObject({ url: "https://cdn.example/v.mp4", method: "GET", timeoutMs: 60_000, retries: 3 });
+
+    // MiniMax: recovers from transient 502 during poll; POST creation has timeoutMs only.
+    let mmPolls = 0;
+    const mm = await sent("minimax", "video", { prompt: "waves" }, (url) => {
+      if (url.endsWith("/v2/video_generation")) return json({ task_id: "m-1" });
+      if (url.endsWith("/v2/query/video_generation/m-1")) return mmPolls++ === 0 ? new Response("gw", { status: 502 }) : json({ task: { status: "Succeeded", content: { url: "https://cdn.minimax.io/m-1.mp4" } } });
+      return new Response(new Uint8Array([1, 2, 3]));
+    });
+    expect(mm.failed).toBeUndefined();
+    expect(mm.fetchOpts[0]).toEqual({ url: "https://api.minimax.io/v2/video_generation", method: "POST", timeoutMs: 60_000 });
+    expect(mm.fetchOpts[1]).toMatchObject({ method: "GET", timeoutMs: 60_000, retries: 3 });
+    expect(mm.fetchOpts[2]).toMatchObject({ method: "GET", timeoutMs: 60_000, retries: 3 });
+
+    // fal: recovers from transient 502 during status poll and response fetch; POST creation has timeoutMs only.
+    const falQueue = "https://queue.fal.run/fal-ai/flux/requests/r-502";
+    let falPolls = 0;
+    const falRun = await sent("fal", "image", { prompt: "a ship", model: "flux-schnell" }, (url) => {
+      if (url === "https://queue.fal.run/fal-ai/flux/schnell") return json({ status_url: `${falQueue}/status`, response_url: falQueue });
+      if (url.endsWith("/status")) return falPolls++ === 0 ? new Response("gw", { status: 502 }) : json({ status: "COMPLETED" });
+      if (url === falQueue) return json({ images: [{ url: "https://v3.fal.media/files/ship.png" }] });
+      return new Response(new Uint8Array([1, 2, 3]));
+    });
+    expect(falRun.failed).toBeUndefined();
+    expect(falRun.fetchOpts[0]).toEqual({ url: "https://queue.fal.run/fal-ai/flux/schnell", method: "POST", timeoutMs: 60_000 });
+    expect(falRun.fetchOpts[1]).toMatchObject({ url: `${falQueue}/status`, method: "GET", timeoutMs: 60_000, retries: 3 });
+    expect(falRun.fetchOpts[2]).toMatchObject({ url: falQueue, method: "GET", timeoutMs: 60_000, retries: 3 });
+    expect(falRun.fetchOpts[3]).toMatchObject({ url: "https://v3.fal.media/files/ship.png", method: "GET", timeoutMs: 60_000, retries: 3 });
+
+    // Meshy, Tripo, Hyper3D: recover from transient 502 during poll; POST creation has timeoutMs only.
+    let meshyPolls = 0;
+    const meshyRun = await sent("meshy", "model", { prompt: "a crate" }, (url, init) => {
+      if (init.method === "POST") return json({ id: "t-502" });
+      if (url.endsWith("/tasks/t-502")) return meshyPolls++ === 0 ? new Response("gw", { status: 502 }) : json({ id: "t-502", status: "SUCCEEDED", output: { model_urls: { glb: "https://assets.meshy.ai/1/model.glb" } } });
+      return new Response(new Uint8Array([0x67, 0x6c, 0x54, 0x46]));
+    });
+    expect(meshyRun.failed).toBeUndefined();
+    expect(meshyRun.fetchOpts[0]).toMatchObject({ method: "POST", timeoutMs: 60_000 });
+    expect(meshyRun.fetchOpts[0]!.retries).toBeUndefined();
+    expect(meshyRun.fetchOpts[1]).toMatchObject({ method: "GET", timeoutMs: 60_000, retries: 3 });
+    expect(meshyRun.fetchOpts[2]).toMatchObject({ method: "GET", timeoutMs: 60_000, retries: 3 });
+
+    let tripoPolls = 0;
+    const tripoRun = await sent("tripo", "model", { prompt: "a crate" }, (url, init) => {
+      if (init.method === "POST") return json({ code: 0, data: { task_id: "tr-502" } });
+      if (url.endsWith("/tasks/tr-502")) return tripoPolls++ === 0 ? new Response("gw", { status: 502 }) : json({ code: 0, data: { status: "success", output: { model_url: "https://tripo-data.rg1.data.tripo3d.com/tr.glb" } } });
+      return new Response(new Uint8Array([0x67, 0x6c, 0x54, 0x46]));
+    });
+    expect(tripoRun.failed).toBeUndefined();
+    expect(tripoRun.fetchOpts[0]).toMatchObject({ method: "POST", timeoutMs: 60_000 });
+    expect(tripoRun.fetchOpts[0]!.retries).toBeUndefined();
+    expect(tripoRun.fetchOpts[1]).toMatchObject({ method: "GET", timeoutMs: 60_000, retries: 3 });
+    expect(tripoRun.fetchOpts[2]).toMatchObject({ method: "GET", timeoutMs: 60_000, retries: 3 });
+
+    let hyperPolls = 0;
+    const hyperRun = await sent("hyper3d", "model", { prompt: "a crate" }, (url) => {
+      if (url.endsWith("/rodin")) return json({ uuid: "u-502", jobs: { subscription_key: "s-502" } });
+      if (url.endsWith("/status")) return hyperPolls++ === 0 ? new Response("gw", { status: 502 }) : json({ jobs: [{ status: "Done" }] });
+      if (url.endsWith("/download")) return json({ list: [{ name: "model.glb", url: "https://file.hyper3d.com/u/model.glb" }] });
+      return new Response(new Uint8Array([0x67, 0x6c, 0x54, 0x46]));
+    });
+    expect(hyperRun.failed).toBeUndefined();
+    expect(hyperRun.fetchOpts[0]).toMatchObject({ url: "https://api.hyper3d.com/api/v2/rodin", method: "POST", timeoutMs: 60_000 });
+    expect(hyperRun.fetchOpts[0]!.retries).toBeUndefined();
+    expect(hyperRun.fetchOpts[1]).toMatchObject({ url: "https://api.hyper3d.com/api/v2/status", method: "POST", timeoutMs: 60_000, retries: 3 });
+    expect(hyperRun.fetchOpts[2]).toMatchObject({ url: "https://api.hyper3d.com/api/v2/download", method: "POST", timeoutMs: 60_000, retries: 3 });
+    expect(hyperRun.fetchOpts[3]).toMatchObject({ url: "https://file.hyper3d.com/u/model.glb", method: "GET", timeoutMs: 60_000, retries: 3 });
+  });
+
+  /** Reads all per-key receipt JSON files under `<dir>/pending-tasks/`. */
+  function readReceipts(dir: string): Record<string, Record<string, unknown>> {
+    const receiptsDir = path.join(dir, "pending-tasks");
+    if (!existsSync(receiptsDir)) return {};
+    const out: Record<string, Record<string, unknown>> = {};
+    for (const file of readdirSync(receiptsDir)) {
+      if (!file.endsWith(".json")) continue;
+      out[file.slice(0, -5)] = JSON.parse(readFileSync(path.join(receiptsDir, file), "utf8")) as Record<string, unknown>;
+    }
+    return out;
+  }
+
+  test("Meshy persists task receipts across poll/download/save failures, resumes with zero POSTs, clears after delivery, and falls back on expired/404/failed/mismatched receipts", async () => {
+    const data = path.join(home, "receipts-meshy");
+    const receiptsDir = path.join(data, "pending-tasks");
+    const readMap = () => readReceipts(data) as Record<string, { id: string; createdAt: number }>;
+    const input = { prompt: "a brass lantern", model: "meshy-6" };
+
+    // 1. Poll fails after POST -> receipt stays on disk.
+    const first = await sent(
+      "meshy",
+      "model",
+      input,
+      (url, init) => {
+        if (init.method === "POST") return json({ id: "m-1", status: "PENDING" });
+        if (url.endsWith("/tasks/m-1")) return new Response(JSON.stringify({ message: "rate limited" }), { status: 429 });
+        return new Response(new Uint8Array([1]));
+      },
+      {},
+      { data, project: "/proj/a" },
+    );
+    expect(first.failed).toBe("Meshy is limiting requests; try again in a minute.");
+    expect(first.requests.filter((r) => r.method === "POST")).toHaveLength(1);
+    expect(Object.values(readMap())).toEqual([expect.objectContaining({ id: "m-1" })]);
+
+    // 2. Retry with identical input resumes m-1 (0 POSTs), retries transient download 503, saves, and clears receipt.
+    let downloadAttempts = 0;
+    const second = await sent(
+      "meshy",
+      "model",
+      input,
+      (url) => {
+        if (url.endsWith("/tasks/m-1")) return json({ id: "m-1", status: "SUCCEEDED", output: { model_urls: { glb: "https://assets.meshy.ai/m1.glb" } } });
+        if (url === "https://assets.meshy.ai/m1.glb") return downloadAttempts++ === 0 ? new Response("busy", { status: 503 }) : new Response(new Uint8Array([0x67, 0x6c, 0x54, 0x46]));
+        throw new Error(`Unexpected request: ${url}`);
+      },
+      {},
+      { data, project: "/proj/a" },
+    );
+    expect(second.failed).toBeUndefined();
+    expect(second.requests.filter((r) => r.method === "POST")).toHaveLength(0);
+    expect(second.progress).toContain("Resuming previous task...");
+    expect(downloadAttempts).toBe(2);
+    expect(second.result).toMatchObject({ data: { model: "meshy-6", task: "m-1" } });
+    expect(readMap()).toEqual({});
+
+    // 3. Third run after successful delivery submits a brand new POST (no stale reuse).
+    const third = await sent(
+      "meshy",
+      "model",
+      input,
+      (url, init) => {
+        if (init.method === "POST") return json({ id: "m-2" });
+        if (url.endsWith("/tasks/m-2")) return json({ id: "m-2", status: "SUCCEEDED", output: { model_urls: { glb: "https://assets.meshy.ai/m2.glb" } } });
+        return new Response(new Uint8Array([0x67, 0x6c, 0x54, 0x46]));
+      },
+      {},
+      { data, project: "/proj/a" },
+    );
+    expect(third.failed).toBeUndefined();
+    expect(third.requests.filter((r) => r.method === "POST")).toHaveLength(1);
+    expect(third.result).toMatchObject({ data: { task: "m-2" } });
+
+    // 4. host.save failure preserves receipt -> next run resumes with 0 POSTs and clears receipt on save.
+    const saveFail = await sent(
+      "meshy",
+      "model",
+      input,
+      (url, init) => {
+        if (init.method === "POST") return json({ id: "m-save" });
+        if (url.endsWith("/tasks/m-save")) return json({ id: "m-save", status: "SUCCEEDED", output: { model_urls: { glb: "https://assets.meshy.ai/save.glb" } } });
+        return new Response(new Uint8Array([1, 2, 3]));
+      },
+      {},
+      { data, project: "/proj/a", save: async () => { throw new Error("disk full"); } },
+    );
+    expect(saveFail.failed).toBe("disk full");
+    expect(Object.values(readMap())).toEqual([expect.objectContaining({ id: "m-save" })]);
+    const saveRetry = await sent(
+      "meshy",
+      "model",
+      input,
+      (url) => {
+        if (url.endsWith("/tasks/m-save")) return json({ id: "m-save", status: "SUCCEEDED", output: { model_urls: { glb: "https://assets.meshy.ai/save.glb" } } });
+        return new Response(new Uint8Array([1, 2, 3]));
+      },
+      {},
+      { data, project: "/proj/a" },
+    );
+    expect(saveRetry.failed).toBeUndefined();
+    expect(saveRetry.requests.filter((r) => r.method === "POST")).toHaveLength(0);
+    expect(readMap()).toEqual({});
+
+    // 5. Resumed receipt returning 404 or FAILED clears stale receipt and falls through ONCE to submit fresh.
+    const abortGone = new AbortController();
+    const seededGone = await sent(
+      "meshy",
+      "model",
+      input,
+      (url, init) => {
+        if (init.method === "POST") return json({ id: "m-gone" });
+        abortGone.abort(new Error("cancelled"));
+        return json({ id: "m-gone", status: "IN_PROGRESS" });
+      },
+      {},
+      { data, project: "/proj/a", signal: abortGone.signal },
+    );
+    expect(seededGone.failed).toBe("cancelled");
+    const recovered404 = await sent(
+      "meshy",
+      "model",
+      input,
+      (url, init) => {
+        if (url.endsWith("/tasks/m-gone")) return new Response(JSON.stringify({ message: "not found" }), { status: 404 });
+        if (init.method === "POST") return json({ id: "m-fresh" });
+        if (url.endsWith("/tasks/m-fresh")) return json({ id: "m-fresh", status: "SUCCEEDED", output: { model_urls: { glb: "https://assets.meshy.ai/fresh.glb" } } });
+        return new Response(new Uint8Array([4, 5, 6]));
+      },
+      {},
+      { data, project: "/proj/a" },
+    );
+    expect(recovered404.failed).toBeUndefined();
+    expect(recovered404.requests.filter((r) => r.method === "POST")).toHaveLength(1);
+    expect(recovered404.result).toMatchObject({ data: { task: "m-fresh" } });
+
+    const seededFailed = await sent(
+      "meshy",
+      "model",
+      input,
+      (url, init) => (init.method === "POST" ? json({ id: "m-dead" }) : new Response("{}", { status: 429 })),
+      {},
+      { data, project: "/proj/a" },
+    );
+    expect(seededFailed.failed).toContain("limiting");
+    const recoveredFailed = await sent(
+      "meshy",
+      "model",
+      input,
+      (url, init) => {
+        if (url.endsWith("/tasks/m-dead")) return json({ id: "m-dead", status: "FAILED", task_error: { message: "bad mesh" } });
+        if (init.method === "POST") return json({ id: "m-reborn" });
+        if (url.endsWith("/tasks/m-reborn")) return json({ id: "m-reborn", status: "SUCCEEDED", output: { model_urls: { glb: "https://assets.meshy.ai/reborn.glb" } } });
+        return new Response(new Uint8Array([7, 8, 9]));
+      },
+      {},
+      { data, project: "/proj/a" },
+    );
+    expect(recoveredFailed.failed).toBeUndefined();
+    expect(recoveredFailed.requests.filter((r) => r.method === "POST")).toHaveLength(1);
+    expect(recoveredFailed.result).toMatchObject({ data: { task: "m-reborn" } });
+
+    // 6. Expired (>24h) receipt is pruned and submits fresh without polling the expired id.
+    const seededExpired = await sent(
+      "meshy",
+      "model",
+      input,
+      (_url, init) => (init.method === "POST" ? json({ id: "m-old" }) : new Response("{}", { status: 429 })),
+      {},
+      { data, project: "/proj/a" },
+    );
+    expect(seededExpired.failed).toContain("limiting");
+    const expiredMap = readMap();
+    const expiredKeys = Object.keys(expiredMap);
+    expect(expiredKeys).toHaveLength(1);
+    for (const [key, entry] of Object.entries(expiredMap)) {
+      entry.createdAt = Date.now() - 25 * 60 * 60 * 1000;
+      writeFileSync(path.join(receiptsDir, `${key}.json`), JSON.stringify(entry));
+    }
+    const afterExpiry = await sent(
+      "meshy",
+      "model",
+      input,
+      (url, init) => {
+        if (url.endsWith("/tasks/m-old")) throw new Error("should not poll expired receipt");
+        if (init.method === "POST") return json({ id: "m-new" });
+        if (url.endsWith("/tasks/m-new")) return json({ id: "m-new", status: "SUCCEEDED", output: { model_urls: { glb: "https://assets.meshy.ai/new.glb" } } });
+        return new Response(new Uint8Array([1, 2]));
+      },
+      {},
+      { data, project: "/proj/a" },
+    );
+    expect(afterExpiry.failed).toBeUndefined();
+    expect(afterExpiry.requests.filter((r) => r.method === "POST")).toHaveLength(1);
+    expect(afterExpiry.result).toMatchObject({ data: { task: "m-new" } });
+
+    // 6b. Corrupt per-key receipt JSON recovers cleanly without throwing and removes the corrupt file.
+    writeFileSync(path.join(receiptsDir, `${expiredKeys[0]}.json`), "{broken");
+    const afterCorrupt = await sent(
+      "meshy",
+      "model",
+      input,
+      (url, init) => {
+        if (init.method === "POST") return json({ id: "m-clean" });
+        if (url.endsWith("/tasks/m-clean")) return json({ id: "m-clean", status: "SUCCEEDED", output: { model_urls: { glb: "https://assets.meshy.ai/clean.glb" } } });
+        return new Response(new Uint8Array([1, 2]));
+      },
+      {},
+      { data, project: "/proj/a" },
+    );
+    expect(afterCorrupt.failed).toBeUndefined();
+    expect(afterCorrupt.requests.filter((r) => r.method === "POST")).toHaveLength(1);
+    expect(readMap()).toEqual({});
+
+    // 6c. Mismatched task ID on pollTask is treated as terminal: clears stale resumed receipt and resubmits once; rejects fresh mismatch.
+    await sent("meshy", "model", input, (_url, init) => (init.method === "POST" ? json({ id: "m-wrong" }) : new Response("{}", { status: 429 })), {}, { data, project: "/proj/a" });
+    const recoveredMismatch = await sent(
+      "meshy",
+      "model",
+      input,
+      (url, init) => {
+        if (url.endsWith("/tasks/m-wrong")) return json({ id: "someone-elses-task", status: "SUCCEEDED", output: { model_urls: { glb: "https://assets.meshy.ai/wrong.glb" } } });
+        if (init.method === "POST") return json({ id: "m-right" });
+        if (url.endsWith("/tasks/m-right")) return json({ id: "m-right", status: "SUCCEEDED", output: { model_urls: { glb: "https://assets.meshy.ai/right.glb" } } });
+        return new Response(new Uint8Array([1, 2]));
+      },
+      {},
+      { data, project: "/proj/a" },
+    );
+    expect(recoveredMismatch.failed).toBeUndefined();
+    expect(recoveredMismatch.requests.filter((r) => r.method === "POST")).toHaveLength(1);
+    expect(recoveredMismatch.result).toMatchObject({ data: { task: "m-right" } });
+    const freshMismatch = await sent(
+      "meshy",
+      "model",
+      input,
+      (url, init) => (init.method === "POST" ? json({ id: "m-expected" }) : json({ id: "m-other", status: "SUCCEEDED", output: { model_urls: { glb: "https://assets.meshy.ai/other.glb" } } })),
+      {},
+      { data, project: "/proj/a" },
+    );
+    expect(freshMismatch.failed).toContain("Meshy returned task m-other instead of m-expected");
+    expect(readMap()).toEqual({});
+
+    // 7. Input file content digest and project root isolate receipts.
+    const imgA = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 1]);
+    const imgB = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 2]);
+    await sent("meshy", "model", { images: ["hero.png"] }, (_url, init) => (init.method === "POST" ? json({ id: "m-img-a" }) : new Response("{}", { status: 429 })), { "hero.png": imgA }, { data, project: "/proj/a" });
+    const changedBytes = await sent(
+      "meshy",
+      "model",
+      { images: ["hero.png"] },
+      (url, init) => {
+        if (init.method === "POST") return json({ id: "m-img-b" });
+        if (url.endsWith("/tasks/m-img-b")) return json({ id: "m-img-b", status: "SUCCEEDED", output: { model_urls: { glb: "https://assets.meshy.ai/b.glb" } } });
+        return new Response(new Uint8Array([1]));
+      },
+      { "hero.png": imgB },
+      { data, project: "/proj/a" },
+    );
+    expect(changedBytes.requests.filter((r) => r.method === "POST")).toHaveLength(1);
+    const otherProject = await sent(
+      "meshy",
+      "model",
+      { images: ["hero.png"] },
+      (url, init) => {
+        if (init.method === "POST") return json({ id: "m-proj-b" });
+        if (url.endsWith("/tasks/m-proj-b")) return json({ id: "m-proj-b", status: "SUCCEEDED", output: { model_urls: { glb: "https://assets.meshy.ai/pb.glb" } } });
+        return new Response(new Uint8Array([1]));
+      },
+      { "hero.png": imgA },
+      { data, project: "/proj/b" },
+    );
+    expect(otherProject.requests.filter((r) => r.method === "POST")).toHaveLength(1);
+    const originalResume = await sent(
+      "meshy",
+      "model",
+      { images: ["hero.png"] },
+      (url) => {
+        if (url.endsWith("/tasks/m-img-a")) return json({ id: "m-img-a", status: "SUCCEEDED", output: { model_urls: { glb: "https://assets.meshy.ai/a.glb" } } });
+        return new Response(new Uint8Array([1]));
+      },
+      { "hero.png": imgA },
+      { data, project: "/proj/a" },
+    );
+    expect(originalResume.failed).toBeUndefined();
+    expect(originalResume.requests.filter((r) => r.method === "POST")).toHaveLength(0);
+    expect(originalResume.result).toMatchObject({ data: { task: "m-img-a" } });
+  });
+
+  test("Tripo, Hyper3D, Volcengine, MiniMax, fal, and OpenRouter persist and resume paid task receipts without double billing", async () => {
+    // ── Tripo: skips both /v3/files upload and /generation POST on resume, clears after delivery, falls back on 404.
+    const tripoData = path.join(home, "receipts-tripo");
+    const tripoFail = await sent(
+      "tripo",
+      "model",
+      { images: ["front.png"] },
+      (url) => {
+        if (url.endsWith("/files")) return json({ code: 0, data: { file_token: "tok-1" } });
+        if (url.endsWith("/image-to-model")) return json({ code: 0, data: { task_id: "tripo-1" } });
+        return json({ code: 2000, message: "rate limit" });
+      },
+      {},
+      { data: tripoData, project: "/proj/t" },
+    );
+    expect(tripoFail.failed).toContain("limiting");
+    const tripoResume = await sent(
+      "tripo",
+      "model",
+      { images: ["front.png"] },
+      (url) => {
+        if (url.endsWith("/tasks/tripo-1")) return json({ code: 0, data: { status: "success", output: { model_url: "https://tripo-data.rg1.data.tripo3d.com/1.glb" } } });
+        return new Response(new Uint8Array([0x67, 0x6c, 0x54, 0x46]));
+      },
+      {},
+      { data: tripoData, project: "/proj/t" },
+    );
+    expect(tripoResume.failed).toBeUndefined();
+    expect(tripoResume.requests.filter((r) => r.method === "POST")).toHaveLength(0);
+    expect(tripoResume.progress).toContain("Resuming previous task...");
+    expect(tripoResume.result).toMatchObject({ data: { task: "tripo-1" } });
+    // Fresh run after delivery submits a new upload + generation POST.
+    const tripoFresh = await sent(
+      "tripo",
+      "model",
+      { images: ["front.png"] },
+      (url) => {
+        if (url.endsWith("/files")) return json({ code: 0, data: { file_token: "tok-2" } });
+        if (url.endsWith("/image-to-model")) return json({ code: 0, data: { task_id: "tripo-2" } });
+        if (url.endsWith("/tasks/tripo-2")) return json({ code: 0, data: { status: "success", output: { model_url: "https://tripo-data.rg1.data.tripo3d.com/2.glb" } } });
+        return new Response(new Uint8Array([0x67, 0x6c, 0x54, 0x46]));
+      },
+      {},
+      { data: tripoData, project: "/proj/t" },
+    );
+    expect(tripoFresh.requests.filter((r) => r.url.endsWith("/image-to-model"))).toHaveLength(1);
+    // Stale 404 clears receipt and resubmits once.
+    await sent(
+      "tripo",
+      "model",
+      { prompt: "a shield" },
+      (url) => (url.endsWith("/text-to-model") ? json({ code: 0, data: { task_id: "tripo-stale" } }) : json({ code: 2000, message: "rate limit" })),
+      {},
+      { data: tripoData, project: "/proj/t" },
+    );
+    const tripoFallback = await sent(
+      "tripo",
+      "model",
+      { prompt: "a shield" },
+      (url) => {
+        if (url.endsWith("/tasks/tripo-stale")) return new Response(JSON.stringify({ code: 2001, message: "not found" }), { status: 404 });
+        if (url.endsWith("/text-to-model")) return json({ code: 0, data: { task_id: "tripo-new" } });
+        if (url.endsWith("/tasks/tripo-new")) return json({ code: 0, data: { status: "success", output: { model_url: "https://tripo-data.rg1.data.tripo3d.com/new.glb" } } });
+        return new Response(new Uint8Array([1, 2]));
+      },
+      {},
+      { data: tripoData, project: "/proj/t" },
+    );
+    expect(tripoFallback.failed).toBeUndefined();
+    expect(tripoFallback.requests.filter((r) => r.url.endsWith("/text-to-model"))).toHaveLength(1);
+    expect(tripoFallback.result).toMatchObject({ data: { task: "tripo-new" } });
+
+    // ── Hyper3D: persists BOTH uuid and subscription_key; resumes status+download with 0 /rodin POSTs; falls back on Failed.
+    const hyperData = path.join(home, "receipts-hyper3d");
+    const hyperFail = await sent(
+      "hyper3d",
+      "model",
+      { prompt: "a treasure chest" },
+      (url) => {
+        if (url.endsWith("/rodin")) return json({ uuid: "u-1", jobs: { subscription_key: "sub-1" } });
+        if (url.endsWith("/status")) return json({ jobs: [{ status: "Done" }] });
+        if (url.endsWith("/download")) return json({ list: [{ name: "mesh.glb", url: "https://file.hyper3d.com/u1.glb" }] });
+        return new Response(new Uint8Array([1, 2, 3]));
+      },
+      {},
+      { data: hyperData, project: "/proj/h", save: async () => { throw new Error("save failed"); } },
+    );
+    expect(hyperFail.failed).toBe("save failed");
+    const hyperResume = await sent(
+      "hyper3d",
+      "model",
+      { prompt: "a treasure chest" },
+      (url) => {
+        if (url.endsWith("/status")) return json({ jobs: [{ status: "Done" }] });
+        if (url.endsWith("/download")) return json({ list: [{ name: "mesh.glb", url: "https://file.hyper3d.com/u1.glb" }] });
+        return new Response(new Uint8Array([0x67, 0x6c, 0x54, 0x46]));
+      },
+      {},
+      { data: hyperData, project: "/proj/h" },
+    );
+    expect(hyperResume.failed).toBeUndefined();
+    expect(hyperResume.requests.filter((r) => r.url.endsWith("/rodin"))).toHaveLength(0);
+    expect(hyperResume.requests[0]).toEqual({ url: "https://api.hyper3d.com/api/v2/status", method: "POST", body: { subscription_key: "sub-1" } });
+    expect(hyperResume.requests[1]).toEqual({ url: "https://api.hyper3d.com/api/v2/download", method: "POST", body: { task_uuid: "u-1" } });
+    expect(hyperResume.progress).toContain("Resuming previous task...");
+    // Stale Failed receipt clears and resubmits once.
+    await sent(
+      "hyper3d",
+      "model",
+      { prompt: "a helmet" },
+      (url) => (url.endsWith("/rodin") ? json({ uuid: "u-dead", jobs: { subscription_key: "sub-dead" } }) : new Response("{}", { status: 401 })),
+      {},
+      { data: hyperData, project: "/proj/h" },
+    );
+    const hyperFallback = await sent(
+      "hyper3d",
+      "model",
+      { prompt: "a helmet" },
+      (url, init) => {
+        if (url.endsWith("/status") && JSON.parse(String(init.body)).subscription_key === "sub-dead") return json({ jobs: [{ status: "Failed" }] });
+        if (url.endsWith("/rodin")) return json({ uuid: "u-fresh", jobs: { subscription_key: "sub-fresh" } });
+        if (url.endsWith("/status")) return json({ jobs: [{ status: "Done" }] });
+        if (url.endsWith("/download")) return json({ list: [{ name: "mesh.glb", url: "https://file.hyper3d.com/fresh.glb" }] });
+        return new Response(new Uint8Array([1]));
+      },
+      {},
+      { data: hyperData, project: "/proj/h" },
+    );
+    expect(hyperFallback.failed).toBeUndefined();
+    expect(hyperFallback.requests.filter((r) => r.url.endsWith("/rodin"))).toHaveLength(1);
+    expect(hyperFallback.result).toMatchObject({ data: { task: "u-fresh" } });
+
+    // ── Volcengine Seedance: download failure (initial + 3 retries) preserves receipt -> resume succeeds with 0 POSTs -> 3rd run fresh.
+    const volcData = path.join(home, "receipts-volcengine");
+    const volcFail = await sent(
+      "volcengine",
+      "video",
+      { prompt: "the knight jumps", model: "dreamina-seedance-2-0-260128" },
+      (url) => {
+        if (url.endsWith("/contents/generations/tasks")) return json({ id: "cgt-1" });
+        if (url.endsWith("/tasks/cgt-1")) return json({ status: "succeeded", content: { video_url: "https://cdn.example/cgt-1.mp4" } });
+        return new Response("upstream error", { status: 503 });
+      },
+      {},
+      { data: volcData, project: "/proj/v" },
+    );
+    expect(volcFail.failed).toBe("Could not download BytePlus ModelArk's video (HTTP 503)");
+    expect(volcFail.requests.filter((r) => r.url === "https://cdn.example/cgt-1.mp4")).toHaveLength(4);
+    const volcResume = await sent(
+      "volcengine",
+      "video",
+      { prompt: "the knight jumps", model: "dreamina-seedance-2-0-260128" },
+      (url) => {
+        if (url.endsWith("/tasks/cgt-1")) return json({ status: "succeeded", content: { video_url: "https://cdn.example/cgt-1.mp4" } });
+        return new Response(new Uint8Array([0, 0, 0, 0x20]));
+      },
+      {},
+      { data: volcData, project: "/proj/v" },
+    );
+    expect(volcResume.failed).toBeUndefined();
+    expect(volcResume.requests.filter((r) => r.method === "POST")).toHaveLength(0);
+    expect(volcResume.result).toMatchObject({ data: { task: "cgt-1" } });
+    const volcFresh = await sent(
+      "volcengine",
+      "video",
+      { prompt: "the knight jumps", model: "dreamina-seedance-2-0-260128" },
+      (url) => {
+        if (url.endsWith("/contents/generations/tasks")) return json({ id: "cgt-2" });
+        if (url.endsWith("/tasks/cgt-2")) return json({ status: "succeeded", content: { video_url: "https://cdn.example/cgt-2.mp4" } });
+        return new Response(new Uint8Array([0, 0, 0, 0x20]));
+      },
+      {},
+      { data: volcData, project: "/proj/v" },
+    );
+    expect(volcFresh.requests.filter((r) => r.method === "POST")).toHaveLength(1);
+    expect(volcFresh.result).toMatchObject({ data: { task: "cgt-2" } });
+    // Stale expired receipt clears and falls back once to submit fresh.
+    await sent(
+      "volcengine",
+      "video",
+      { prompt: "the knight jumps", model: "dreamina-seedance-2-0-260128" },
+      (url) => (url.endsWith("/contents/generations/tasks") ? json({ id: "cgt-old" }) : new Response("{}", { status: 429 })),
+      {},
+      { data: volcData, project: "/proj/v" },
+    );
+    const volcFallback = await sent(
+      "volcengine",
+      "video",
+      { prompt: "the knight jumps", model: "dreamina-seedance-2-0-260128" },
+      (url) => {
+        if (url.endsWith("/tasks/cgt-old")) return json({ status: "expired" });
+        if (url.endsWith("/contents/generations/tasks")) return json({ id: "cgt-3" });
+        if (url.endsWith("/tasks/cgt-3")) return json({ status: "succeeded", content: { video_url: "https://cdn.example/cgt-3.mp4" } });
+        return new Response(new Uint8Array([0, 0, 0, 0x20]));
+      },
+      {},
+      { data: volcData, project: "/proj/v" },
+    );
+    expect(volcFallback.failed).toBeUndefined();
+    expect(volcFallback.requests.filter((r) => r.method === "POST")).toHaveLength(1);
+    expect(volcFallback.result).toMatchObject({ data: { task: "cgt-3" } });
+
+    // ── MiniMax: poll failure preserves receipt -> resume succeeds with 0 POSTs -> stale 404 falls back once.
+    const mmData = path.join(home, "receipts-minimax");
+    const mmFail = await sent(
+      "minimax",
+      "video",
+      { prompt: "ocean tide", model: "MiniMax-H3-cn" },
+      (url) => (url.endsWith("/video_generation") ? json({ task_id: "mm-1" }) : new Response("{}", { status: 429 })),
+      {},
+      { data: mmData, project: "/proj/m" },
+    );
+    expect(mmFail.failed).toContain("limiting");
+    const mmResume = await sent(
+      "minimax",
+      "video",
+      { prompt: "ocean tide", model: "MiniMax-H3-cn" },
+      (url) => {
+        if (url.endsWith("/video_generation/mm-1")) return json({ task: { status: "Succeeded", content: { url: "https://cdn.minimax.cn/mm-1.mp4" } } });
+        return new Response(new Uint8Array([0, 0, 0, 0x20]));
+      },
+      {},
+      { data: mmData, project: "/proj/m" },
+    );
+    expect(mmResume.failed).toBeUndefined();
+    expect(mmResume.requests.filter((r) => r.method === "POST")).toHaveLength(0);
+    expect(mmResume.result).toMatchObject({ data: { task: "mm-1" } });
+    await sent(
+      "minimax",
+      "video",
+      { prompt: "ocean tide", model: "MiniMax-H3-cn" },
+      (url) => (url.endsWith("/video_generation") ? json({ task_id: "mm-gone" }) : new Response("{}", { status: 429 })),
+      {},
+      { data: mmData, project: "/proj/m" },
+    );
+    const mmFallback = await sent(
+      "minimax",
+      "video",
+      { prompt: "ocean tide", model: "MiniMax-H3-cn" },
+      (url) => {
+        if (url.endsWith("/video_generation/mm-gone")) return new Response("{}", { status: 404 });
+        if (url.endsWith("/video_generation")) return json({ task_id: "mm-2" });
+        if (url.endsWith("/video_generation/mm-2")) return json({ task: { status: "Succeeded", content: { url: "https://cdn.minimax.cn/mm-2.mp4" } } });
+        return new Response(new Uint8Array([0, 0, 0, 0x20]));
+      },
+      {},
+      { data: mmData, project: "/proj/m" },
+    );
+    expect(mmFallback.failed).toBeUndefined();
+    expect(mmFallback.requests.filter((r) => r.method === "POST")).toHaveLength(1);
+    expect(mmFallback.result).toMatchObject({ data: { task: "mm-2" } });
+
+    // ── fal: persists request_id + status_url + response_url; keeps receipt when cancel is refused (in-progress) or response fails; clears on delivery.
+    const falData = path.join(home, "receipts-fal");
+    const falQueue = "https://queue.fal.run/fal-ai/flux/requests/req-1";
+    const falAbort = new AbortController();
+    const falStopped = await sent(
+      "fal",
+      "image",
+      { prompt: "a lighthouse" },
+      (url, init) => {
+        if (init.method === "POST") return json({ request_id: "req-1", status_url: `${falQueue}/status`, response_url: falQueue, cancel_url: `${falQueue}/cancel` });
+        if (init.method === "PUT") return new Response("already running", { status: 400 });
+        falAbort.abort(new Error("stopped"));
+        return json({ status: "IN_PROGRESS" });
+      },
+      {},
+      { data: falData, project: "/proj/f", signal: falAbort.signal },
+    );
+    expect(falStopped.failed).toBe("stopped");
+    const falResume = await sent(
+      "fal",
+      "image",
+      { prompt: "a lighthouse" },
+      (url) => {
+        if (url === `${falQueue}/status`) return json({ status: "COMPLETED" });
+        if (url === falQueue) return json({ images: [{ url: "https://v3.fal.media/files/lighthouse.png" }] });
+        return new Response(new Uint8Array([1, 2, 3]));
+      },
+      {},
+      { data: falData, project: "/proj/f" },
+    );
+    expect(falResume.failed).toBeUndefined();
+    expect(falResume.requests.filter((r) => r.method === "POST")).toHaveLength(0);
+    expect(falResume.progress).toContain("Resuming previous task...");
+    // Third run after delivery submits fresh; stale 404 falls back once.
+    const falFresh = await sent(
+      "fal",
+      "image",
+      { prompt: "a lighthouse" },
+      (url, init) => {
+        if (init.method === "POST") return json({ request_id: "req-2", status_url: "https://queue.fal.run/r2/status", response_url: "https://queue.fal.run/r2" });
+        if (url.endsWith("/status")) return json({ status: "COMPLETED" });
+        if (url === "https://queue.fal.run/r2") return json({ images: [{ url: "https://v3.fal.media/files/lighthouse2.png" }] });
+        return new Response(new Uint8Array([4, 5, 6]));
+      },
+      {},
+      { data: falData, project: "/proj/f" },
+    );
+    expect(falFresh.requests.filter((r) => r.method === "POST")).toHaveLength(1);
+    // Confirmed queue cancel (PUT 200) clears the receipt; stale 404 falls back once.
+    const falCancelOk = new AbortController();
+    await sent(
+      "fal",
+      "image",
+      { prompt: "a lighthouse" },
+      (url, init) => {
+        if (init.method === "POST") return json({ request_id: "req-cancel", status_url: "https://queue.fal.run/rc/status", response_url: "https://queue.fal.run/rc", cancel_url: "https://queue.fal.run/rc/cancel" });
+        if (init.method === "PUT") return json({ status: "CANCELED" });
+        falCancelOk.abort(new Error("cancelled"));
+        return json({ status: "IN_QUEUE" });
+      },
+      {},
+      { data: falData, project: "/proj/f", signal: falCancelOk.signal },
+    );
+    expect(readReceipts(falData)).toEqual({});
+    await sent(
+      "fal",
+      "image",
+      { prompt: "a lighthouse" },
+      (_url, init) =>
+        init.method === "POST"
+          ? json({ request_id: "req-gone", status_url: "https://queue.fal.run/rg/status", response_url: "https://queue.fal.run/rg" })
+          : new Response("rate limited", { status: 429 }),
+      {},
+      { data: falData, project: "/proj/f" },
+    );
+    const falFallback = await sent(
+      "fal",
+      "image",
+      { prompt: "a lighthouse" },
+      (url, init) => {
+        if (url === "https://queue.fal.run/rg/status") return new Response("not found", { status: 404 });
+        if (init.method === "POST") return json({ request_id: "req-3", status_url: "https://queue.fal.run/r3/status", response_url: "https://queue.fal.run/r3" });
+        if (url === "https://queue.fal.run/r3/status") return json({ status: "COMPLETED" });
+        if (url === "https://queue.fal.run/r3") return json({ images: [{ url: "https://v3.fal.media/files/lighthouse3.png" }] });
+        return new Response(new Uint8Array([7, 8, 9]));
+      },
+      {},
+      { data: falData, project: "/proj/f" },
+    );
+    expect(falFallback.failed).toBeUndefined();
+    expect(falFallback.requests.filter((r) => r.method === "POST")).toHaveLength(1);
+
+    // ── OpenRouter video: /content download failure preserves receipt -> resume skips POST /videos -> stale 404 /content falls back once.
+    const orData = path.join(home, "receipts-openrouter");
+    const orCatalog = { data: [{ id: "bytedance/seedance-2.0-mini", name: "Seedance 2.0 Mini", description: "Fast", supported_durations: [5], supported_resolutions: ["480p"], supported_aspect_ratios: ["16:9"] }] };
+    const orFail = await sent(
+      "openrouter",
+      "video",
+      { prompt: "starlight" },
+      (url, init) => {
+        if (url.endsWith("/videos/models")) return json(orCatalog);
+        if (url.endsWith("/videos") && init.method === "POST") return json({ id: "or-1" });
+        if (url.endsWith("/videos/or-1")) return json({ status: "completed" });
+        return new Response(JSON.stringify({ error: { message: "bad gateway" } }), { status: 502 });
+      },
+      {},
+      { data: orData, project: "/proj/o" },
+    );
+    expect(orFail.failed).toBe("OpenRouter: bad gateway");
+    expect(orFail.requests.filter((r) => r.url.endsWith("/videos/or-1/content"))).toHaveLength(4);
+    let orContentTries = 0;
+    const orResume = await sent(
+      "openrouter",
+      "video",
+      { prompt: "starlight" },
+      (url) => {
+        if (url.endsWith("/videos/models")) return json(orCatalog);
+        if (url.endsWith("/videos/or-1")) return json({ status: "completed" });
+        if (url.endsWith("/videos/or-1/content")) return orContentTries++ === 0 ? new Response("retry", { status: 503 }) : new Response(new Uint8Array([0, 0, 0, 0x20]));
+        throw new Error(`Unexpected request: ${url}`);
+      },
+      {},
+      { data: orData, project: "/proj/o" },
+    );
+    expect(orResume.failed).toBeUndefined();
+    expect(orResume.requests.filter((r) => r.method === "POST")).toHaveLength(0);
+    expect(orContentTries).toBe(2);
+    expect(orResume.result).toMatchObject({ data: { job: "or-1" } });
+    // Stale 404 on resumed /content clears receipt and falls back once to POST /videos.
+    await sent(
+      "openrouter",
+      "video",
+      { prompt: "starlight" },
+      (url, init) => {
+        if (url.endsWith("/videos/models")) return json(orCatalog);
+        if (url.endsWith("/videos") && init.method === "POST") return json({ id: "or-stale" });
+        return new Response("{}", { status: 401 });
+      },
+      {},
+      { data: orData, project: "/proj/o" },
+    );
+    const orFallback = await sent(
+      "openrouter",
+      "video",
+      { prompt: "starlight" },
+      (url, init) => {
+        if (url.endsWith("/videos/models")) return json(orCatalog);
+        if (url.endsWith("/videos/or-stale")) return json({ status: "completed" });
+        if (url.endsWith("/videos/or-stale/content")) return new Response(JSON.stringify({ error: { message: "expired" } }), { status: 404 });
+        if (url.endsWith("/videos") && init.method === "POST") return json({ id: "or-2" });
+        if (url.endsWith("/videos/or-2")) return json({ status: "completed" });
+        return new Response(new Uint8Array([0, 0, 0, 0x20]));
+      },
+      {},
+      { data: orData, project: "/proj/o" },
+    );
+    expect(orFallback.failed).toBeUndefined();
+    expect(orFallback.requests.filter((r) => r.method === "POST")).toHaveLength(1);
+    expect(orFallback.result).toMatchObject({ data: { job: "or-2" } });
+  });
+
+  test("media plugin task receipts survive a sandboxed plugin process restart under Node --permission", async () => {
+    const pluginFolder = realpathSync(path.resolve("plugins/meshy"));
+    const entriesFile = path.join(pluginFolder, "entries.mjs");
+    const data = realpathSync(mkdtempSync(path.join(home, "sandbox-data-")));
+    const project = realpathSync(mkdtempSync(path.join(home, "sandbox-proj-")));
+    const jsonBytes = (value: unknown) => new TextEncoder().encode(JSON.stringify(value));
+    const hooks = (onFetch: (url: string, method: string) => { status: number; body: Uint8Array }, saved: string[] = []) => ({
+      signal: new AbortController().signal,
+      project,
+      progress() {},
+      fetch: async (request: { url: string; method: string }) => {
+        const answer = onFetch(request.url, request.method);
+        return { url: request.url, status: answer.status, headers: { "content-type": "application/json" }, body: answer.body };
+      },
+      save: async (file: string) => (saved.push(file), path.join(project, file)),
+      read: async () => new Uint8Array(),
+      list: async () => [],
+      write: async (file: string) => file,
+      exec: async () => ({ exitCode: 0, output: "", stdout: "", stderr: "" }),
+      which: async () => null,
+      mcp: async () => ({}),
+      processStart: async () => { throw new Error("unused"); },
+      processStop: async () => ({ id: "", stopped: false }),
+      processGet: async () => null,
+      processList: async () => [],
+      call: async () => ({ text: "" }),
+    });
+
+    // Process 1: submits task, writes receipt under --permission, then fails before completing and stops.
+    const firstRunner = new PluginProcesses("meshy", pluginFolder, entriesFile, data);
+    try {
+      await expect(
+        firstRunner.for(project).run(
+          "model",
+          { prompt: "a stone arch", model: "meshy-6" },
+          hooks((url, method) => (method === "POST" ? { status: 200, body: jsonBytes({ id: "sandbox-1" }) } : { status: 429, body: jsonBytes({ message: "slow down" }) })),
+        ),
+      ).rejects.toThrow("limiting requests");
+    } finally {
+      firstRunner.stop();
+    }
+    expect(Object.values(readReceipts(data))).toEqual([expect.objectContaining({ id: "sandbox-1" })]);
+
+    // Process 2 (fresh Node --permission child): resumes sandbox-1 with 0 POST calls, saves output, clears receipt.
+    const seenMethods: string[] = [];
+    const savedFiles: string[] = [];
+    const secondRunner = new PluginProcesses("meshy", pluginFolder, entriesFile, data);
+    try {
+      const result = await secondRunner.for(project).run(
+        "model",
+        { prompt: "a stone arch", model: "meshy-6" },
+        hooks((url, method) => {
+          seenMethods.push(`${method} ${url}`);
+          if (url.endsWith("/tasks/sandbox-1"))
+            return { status: 200, body: jsonBytes({ id: "sandbox-1", status: "SUCCEEDED", output: { model_urls: { glb: "https://assets.meshy.ai/sandbox-1.glb" } } }) };
+          return { status: 200, body: new Uint8Array([0x67, 0x6c, 0x54, 0x46]) };
+        }, savedFiles),
+      );
+      expect(result).toMatchObject({ data: { model: "meshy-6", task: "sandbox-1" } });
+    } finally {
+      secondRunner.stop();
+    }
+    expect(seenMethods.filter((line) => line.startsWith("POST "))).toEqual([]);
+    expect(savedFiles[0]).toMatch(/^meshy-6-\d+\.glb$/);
+    expect(readReceipts(data)).toEqual({});
+  });
+
+  test("fal cancellation delivers PUT cancel_url through PluginProcesses + pluginHost and clears its receipt", async () => {
+    const pluginFolder = realpathSync(path.resolve("plugins/fal"));
+    const falManifest = await readManifest(pluginFolder);
+    const entriesFile = path.join(pluginFolder, falManifest.entries!);
+    const data = realpathSync(mkdtempSync(path.join(home, "fal-cancel-data-")));
+    const project = realpathSync(mkdtempSync(path.join(home, "fal-cancel-proj-")));
+    writeFileSync(path.join(project, "ohmygame.json"), "{}");
+    const runner = new PluginProcesses("fal", pluginFolder, entriesFile, data);
+    const managed = new ManagedProcesses({ redact: (text) => text });
+    const catalog = new EntryCatalog(ENGINE_VERSION);
+    const { toEntries } = pluginHost({
+      home,
+      catalog,
+      ask: async () => false,
+      readKeys: () => ({ fal: { apiKey: "sk-fal-test" } }),
+      allowsAi: () => false,
+      ownEntries: () => [],
+      processes: managed,
+    });
+    const controller = new AbortController();
+    const seenRequests: { url: string; method: string; auth: string | null; aborted: boolean; runAborted: boolean }[] = [];
+    let receiptsDuringPoll: Record<string, Record<string, unknown>> = {};
+    const realFetch = globalThis.fetch;
+    globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+      const method = (init?.method ?? "GET").toUpperCase();
+      const headers = new Headers(init?.headers);
+      seenRequests.push({
+        url,
+        method,
+        auth: headers.get("authorization"),
+        aborted: init?.signal?.aborted ?? false,
+        runAborted: controller.signal.aborted,
+      });
+      if (url === "https://queue.fal.run/fal-ai/stable-audio" && method === "POST") {
+        return json({
+          request_id: "req-sandbox-cancel",
+          status_url: "https://queue.fal.run/fal-ai/stable-audio/requests/req-sandbox-cancel/status",
+          response_url: "https://queue.fal.run/fal-ai/stable-audio/requests/req-sandbox-cancel",
+          cancel_url: "https://queue.fal.run/fal-ai/stable-audio/requests/req-sandbox-cancel/cancel",
+        });
+      }
+      if (url.endsWith("/status")) {
+        receiptsDuringPoll = readReceipts(data);
+        setTimeout(() => controller.abort(new EngineError("cancelled", "Cancelled")), 10);
+        return json({ status: "IN_QUEUE", queue_position: 1 });
+      }
+      if (url.endsWith("/cancel") && method === "PUT") {
+        return json({ status: "CANCELED" });
+      }
+      return new Response("unexpected", { status: 500 });
+    }) as typeof globalThis.fetch;
+    try {
+      const specs = await runner.entries();
+      const { entries } = toEntries("fal", falManifest, runner, specs, { data, processes: managed });
+      const sound = entries.find((entry) => entry.descriptor.name === "fal_sound")!;
+      await expect(sound.run({ prompt: "a chime", seconds: 2 }, { home, cwd: project, signal: controller.signal, progress() {} })).rejects.toThrow(/aborted|cancelled/i);
+    } finally {
+      globalThis.fetch = realFetch;
+      runner.stop();
+      await managed.stopAll();
+    }
+    expect(Object.values(receiptsDuringPoll)).toEqual([expect.objectContaining({ request_id: "req-sandbox-cancel" })]);
+    expect(seenRequests.at(-1)).toEqual({
+      url: "https://queue.fal.run/fal-ai/stable-audio/requests/req-sandbox-cancel/cancel",
+      method: "PUT",
+      auth: "Key sk-fal-test",
+      aborted: false,
+      runAborted: true,
+    });
+    expect(readReceipts(data)).toEqual({});
+  });
+
+  test("3D post-processing entries (Hyper3D, Meshy, Tripo) persist and resume task receipts and reject mismatched Tripo task IDs", async () => {
+    const glbBytes = new Uint8Array([0x67, 0x6c, 0x54, 0x46, 2, 0, 0, 0]);
+    const files = { "hero.glb": glbBytes, "ref.png": new Uint8Array([0x89, 0x50, 0x4e, 0x47]) };
+
+    // 1. Hyper3D retexture: poll failure preserves receipt -> resume skips POST /rodin_texture_only and clears receipt.
+    const hyperData = path.join(home, "post-hyper3d");
+    const hyperFail = await sent(
+      "hyper3d",
+      "retexture",
+      { file: "hero.glb", image: "ref.png", prompt: "bronze", pbr: true },
+      (url) => (url.endsWith("/rodin_texture_only") ? json({ uuid: "u-rt", jobs: { subscription_key: "sub-rt" } }) : new Response("{}", { status: 401 })),
+      files,
+      { data: hyperData, project: "/proj/p" },
+    );
+    expect(hyperFail.failed).toContain("API key");
+    expect(Object.values(readReceipts(hyperData))).toEqual([expect.objectContaining({ uuid: "u-rt", subscription: "sub-rt" })]);
+    const hyperResume = await sent(
+      "hyper3d",
+      "retexture",
+      { file: "hero.glb", image: "ref.png", prompt: "bronze", pbr: true },
+      (url) => {
+        if (url.endsWith("/status")) return json({ jobs: [{ status: "Done" }] });
+        if (url.endsWith("/download")) return json({ list: [{ name: "out.glb", url: "https://file.hyper3d.com/u-rt.glb" }] });
+        return new Response(glbBytes);
+      },
+      files,
+      { data: hyperData, project: "/proj/p" },
+    );
+    expect(hyperResume.failed).toBeUndefined();
+    expect(hyperResume.requests.filter((r) => r.url.endsWith("/rodin_texture_only"))).toHaveLength(0);
+    expect(hyperResume.result).toMatchObject({ data: { task: "u-rt" } });
+    expect(readReceipts(hyperData)).toEqual({});
+
+    // 2. Meshy retexture, remesh, rigging, and multi-batch animate all resume without duplicate POSTs.
+    const meshyData = path.join(home, "post-meshy");
+    await sent("meshy", "retexture", { file: "hero.glb", prompt: "jade" }, (_url, init) => (init.method === "POST" ? json({ id: "mrt-1" }) : new Response("{}", { status: 429 })), files, { data: meshyData, project: "/proj/p" });
+    const meshyRtResume = await sent(
+      "meshy",
+      "retexture",
+      { file: "hero.glb", prompt: "jade" },
+      (url) => (url.endsWith("/tasks/mrt-1") ? json({ id: "mrt-1", status: "SUCCEEDED", output: { model_urls: { glb: "https://assets.meshy.ai/mrt-1.glb" } } }) : new Response(glbBytes)),
+      files,
+      { data: meshyData, project: "/proj/p" },
+    );
+    expect(meshyRtResume.failed).toBeUndefined();
+    expect(meshyRtResume.requests.filter((r) => r.method === "POST")).toHaveLength(0);
+    expect(meshyRtResume.result).toMatchObject({ data: { task: "mrt-1" } });
+
+    await sent("meshy", "remesh", { file: "hero.glb", faces: 5000 }, (_url, init) => (init.method === "POST" ? json({ id: "mrm-1" }) : new Response("{}", { status: 429 })), files, { data: meshyData, project: "/proj/p" });
+    const meshyRmResume = await sent(
+      "meshy",
+      "remesh",
+      { file: "hero.glb", faces: 5000 },
+      (url) => (url.endsWith("/tasks/mrm-1") ? json({ id: "mrm-1", status: "SUCCEEDED", output: { model_urls: { glb: "https://assets.meshy.ai/mrm-1.glb" } } }) : new Response(glbBytes)),
+      files,
+      { data: meshyData, project: "/proj/p" },
+    );
+    expect(meshyRmResume.failed).toBeUndefined();
+    expect(meshyRmResume.requests.filter((r) => r.method === "POST")).toHaveLength(0);
+    expect(meshyRmResume.result).toMatchObject({ data: { task: "mrm-1" } });
+
+    // Meshy animate: interrupt during rigging -> resume rigging (0 POST /rigging), fail during batch 2 -> resume BOTH batches (0 POST /rigging & 0 POST /animations).
+    const twelveMoves = ["idle", "walk", "run", "jump", "attack", "hit", "dead", "11", "12", "13", "14", "15"];
+    const batchA = makeAnimatedGlb([{ name: "Idle", y: 1 }]);
+    const batchB = makeAnimatedGlb([{ name: "Run", y: 2 }]);
+    const meshyRigFail = await sent(
+      "meshy",
+      "animate",
+      { file: "hero.glb", moves: twelveMoves },
+      (url, init) => (url.endsWith("/rigging") && init.method === "POST" ? json({ id: "mrig-1" }) : new Response("{}", { status: 429 })),
+      files,
+      { data: meshyData, project: "/proj/p" },
+    );
+    expect(meshyRigFail.failed).toContain("limiting");
+    let animBatchSeq = 0;
+    const meshyBatch2Fail = await sent(
+      "meshy",
+      "animate",
+      { file: "hero.glb", moves: twelveMoves },
+      (url, init) => {
+        if (url.endsWith("/tasks/mrig-1")) return json({ id: "mrig-1", status: "SUCCEEDED", expires_at: Date.now() + 72 * 3600_000 });
+        if (url.endsWith("/animations") && init.method === "POST") return json({ id: `manim-${++animBatchSeq}` });
+        if (url.endsWith("/tasks/manim-1")) return json({ id: "manim-1", status: "SUCCEEDED", output: { animation_glb_url: "https://assets.meshy.ai/ba.glb" } });
+        if (url.endsWith("/ba.glb")) return new Response(new Uint8Array(batchA));
+        if (url.endsWith("/tasks/manim-2")) return new Response("{}", { status: 429 });
+        throw new Error(`Unexpected Meshy call: ${init.method} ${url}`);
+      },
+      files,
+      { data: meshyData, project: "/proj/p" },
+    );
+    expect(meshyBatch2Fail.failed).toContain("limiting");
+    expect(meshyBatch2Fail.requests.filter((r) => r.url.endsWith("/rigging"))).toHaveLength(0);
+    expect(Object.keys(readReceipts(meshyData))).toHaveLength(2);
+    const meshyAnimResume = await sent(
+      "meshy",
+      "animate",
+      { file: "hero.glb", moves: twelveMoves },
+      (url, init) => {
+        if (url.endsWith("/tasks/mrig-1")) return json({ id: "mrig-1", status: "SUCCEEDED", expires_at: Date.now() + 72 * 3600_000 });
+        if (url.endsWith("/tasks/manim-1")) return json({ id: "manim-1", status: "SUCCEEDED", output: { animation_glb_url: "https://assets.meshy.ai/ba.glb" } });
+        if (url.endsWith("/tasks/manim-2")) return json({ id: "manim-2", status: "SUCCEEDED", output: { animation_glb_url: "https://assets.meshy.ai/bb.glb" } });
+        if (url.endsWith("/ba.glb")) return new Response(new Uint8Array(batchA));
+        if (url.endsWith("/bb.glb")) return new Response(new Uint8Array(batchB));
+        throw new Error(`Unexpected Meshy call: ${init.method} ${url}`);
+      },
+      files,
+      { data: meshyData, project: "/proj/p" },
+    );
+    expect(meshyAnimResume.failed).toBeUndefined();
+    expect(meshyAnimResume.requests.filter((r) => r.method === "POST")).toHaveLength(0);
+    expect(meshyAnimResume.result).toMatchObject({ data: { rigTask: "mrig-1", reusedRig: true, tasks: ["manim-1", "manim-2"] } });
+    expect(readReceipts(meshyData)).toEqual({});
+
+    // 3. Tripo retexture, remesh, rigging, and animate all resume without duplicate POSTs (or re-uploads), and pollTask rejects mismatched task_id.
+    const tripoData = path.join(home, "post-tripo");
+    await sent(
+      "tripo",
+      "retexture",
+      { file: "hero.glb", prompt: "marble" },
+      (url) => (url.endsWith("/files") ? json({ code: 0, data: { file_token: "tok-rt" } }) : url.endsWith("/models/texture") ? json({ code: 0, data: { task_id: "trt-1" } }) : json({ code: 2000, message: "rate limit" })),
+      files,
+      { data: tripoData, project: "/proj/p" },
+    );
+    const tripoRtResume = await sent(
+      "tripo",
+      "retexture",
+      { file: "hero.glb", prompt: "marble" },
+      (url) => (url.endsWith("/tasks/trt-1") ? json({ code: 0, data: { task_id: "trt-1", status: "success", output: { model_url: "https://files.tripo3d.ai/trt-1.glb" } } }) : new Response(glbBytes)),
+      files,
+      { data: tripoData, project: "/proj/p" },
+    );
+    expect(tripoRtResume.failed).toBeUndefined();
+    expect(tripoRtResume.requests.filter((r) => r.method === "POST")).toHaveLength(0);
+    expect(tripoRtResume.result).toMatchObject({ data: { task: "trt-1" } });
+
+    await sent(
+      "tripo",
+      "remesh",
+      { file: "hero.glb", faces: 4000 },
+      (url) => (url.endsWith("/files") ? json({ code: 0, data: { file_token: "tok-rm" } }) : url.endsWith("/mesh/decimate") ? json({ code: 0, data: { task_id: "trm-1" } }) : json({ code: 2000, message: "rate limit" })),
+      files,
+      { data: tripoData, project: "/proj/p" },
+    );
+    const tripoRmResume = await sent(
+      "tripo",
+      "remesh",
+      { file: "hero.glb", faces: 4000 },
+      (url) => (url.endsWith("/tasks/trm-1") ? json({ code: 0, data: { task_id: "trm-1", status: "success", output: { model_url: "https://files.tripo3d.ai/trm-1.glb" } } }) : new Response(glbBytes)),
+      files,
+      { data: tripoData, project: "/proj/p" },
+    );
+    expect(tripoRmResume.failed).toBeUndefined();
+    expect(tripoRmResume.requests.filter((r) => r.method === "POST")).toHaveLength(0);
+    expect(tripoRmResume.result).toMatchObject({ data: { task: "trm-1" } });
+
+    // Tripo animate: interrupt during rigging -> resume rigging (0 upload/rig-check/rig POSTs), interrupt during retarget -> resume retarget (0 POSTs).
+    const tripoRigFail = await sent(
+      "tripo",
+      "animate",
+      { file: "hero.glb", moves: ["idle"] },
+      (url) => {
+        if (url.endsWith("/files")) return json({ code: 0, data: { file_token: "tok-rig" } });
+        if (url.endsWith("/animations/rig-check")) return json({ code: 0, data: { task_id: "trc-1" } });
+        if (url.endsWith("/tasks/trc-1")) return json({ code: 0, data: { task_id: "trc-1", status: "success", output: { riggable: true, rig_type: "biped" } } });
+        if (url.endsWith("/animations/rig")) return json({ code: 0, data: { task_id: "trig-1" } });
+        return json({ code: 2000, message: "rate limit" });
+      },
+      files,
+      { data: tripoData, project: "/proj/p" },
+    );
+    expect(tripoRigFail.failed).toContain("limiting");
+    const tripoRetargetFail = await sent(
+      "tripo",
+      "animate",
+      { file: "hero.glb", moves: ["idle"] },
+      (url) => {
+        if (url.endsWith("/tasks/trig-1")) return json({ code: 0, data: { task_id: "trig-1", status: "success", output: {} } });
+        if (url.endsWith("/animations/retarget")) return json({ code: 0, data: { task_id: "tret-1" } });
+        return json({ code: 2000, message: "rate limit" });
+      },
+      files,
+      { data: tripoData, project: "/proj/p" },
+    );
+    expect(tripoRetargetFail.failed).toContain("limiting");
+    expect(tripoRetargetFail.requests.filter((r) => r.method === "POST").map((r) => r.url)).toEqual(["https://openapi.tripo3d.ai/v3/animations/retarget"]);
+    const tripoAnimResume = await sent(
+      "tripo",
+      "animate",
+      { file: "hero.glb", moves: ["idle"] },
+      (url) => {
+        if (url.endsWith("/tasks/trig-1")) return json({ code: 0, data: { task_id: "trig-1", status: "success", output: {} } });
+        if (url.endsWith("/tasks/tret-1")) return json({ code: 0, data: { task_id: "tret-1", status: "success", output: { model_url: "https://files.tripo3d.ai/tret-1.glb" } } });
+        return new Response(glbBytes);
+      },
+      files,
+      { data: tripoData, project: "/proj/p" },
+    );
+    expect(tripoAnimResume.failed).toBeUndefined();
+    expect(tripoAnimResume.requests.filter((r) => r.method === "POST")).toHaveLength(0);
+    expect(tripoAnimResume.result).toMatchObject({ data: { rigTask: "trig-1", reusedRig: true, task: "tret-1" } });
+    expect(readReceipts(tripoData)).toEqual({});
+
+    // Tripo pollTask treats mismatched task_id as terminal (clears stale resumed receipt and resubmits once; fails on fresh mismatch).
+    await sent(
+      "tripo",
+      "model",
+      { prompt: "a chalice" },
+      (url) => (url.endsWith("/text-to-model") ? json({ code: 0, data: { task_id: "tr-stale" } }) : json({ code: 2000, message: "rate limit" })),
+      {},
+      { data: tripoData, project: "/proj/p" },
+    );
+    const tripoMismatchRecover = await sent(
+      "tripo",
+      "model",
+      { prompt: "a chalice" },
+      (url) => {
+        if (url.endsWith("/tasks/tr-stale")) return json({ code: 0, data: { task_id: "tr-wrong", status: "success", output: { model_url: "https://files.tripo3d.ai/wrong.glb" } } });
+        if (url.endsWith("/text-to-model")) return json({ code: 0, data: { task_id: "tr-real" } });
+        if (url.endsWith("/tasks/tr-real")) return json({ code: 0, data: { task_id: "tr-real", status: "success", output: { model_url: "https://files.tripo3d.ai/real.glb" } } });
+        return new Response(glbBytes);
+      },
+      {},
+      { data: tripoData, project: "/proj/p" },
+    );
+    expect(tripoMismatchRecover.failed).toBeUndefined();
+    expect(tripoMismatchRecover.requests.filter((r) => r.url.endsWith("/text-to-model"))).toHaveLength(1);
+    expect(tripoMismatchRecover.result).toMatchObject({ data: { task: "tr-real" } });
+    const tripoFreshMismatch = await sent(
+      "tripo",
+      "model",
+      { prompt: "a chalice" },
+      (url) => (url.endsWith("/text-to-model") ? json({ code: 0, data: { task_id: "tr-expected" } }) : json({ code: 0, data: { task_id: "tr-other", status: "success", output: { model_url: "https://files.tripo3d.ai/other.glb" } } })),
+      {},
+      { data: tripoData, project: "/proj/p" },
+    );
+    expect(tripoFreshMismatch.failed).toContain("Tripo returned task tr-other instead of tr-expected");
+    expect(readReceipts(tripoData)).toEqual({});
   });
 });
 
@@ -3587,5 +5653,367 @@ rl.on("line", (line) => {
     await client().run("plugin_enable", { name: "slowrun", enabled: false });
     expect(await inFlight).toMatchObject({ body: { message: expect.stringContaining("stopped") } });
     expect(Date.now() - t0).toBeLessThan(5_000);
+  });
+
+  test("closing the engine cancels and drains in-flight startup plugin loading without leaving orphaned processes", async () => {
+    const dir = path.join(home, "slowboot-src");
+    writePlugin(
+      dir,
+      { name: "slowboot", version: "0.1.0", description: "Slow startup plugin", entries: "./entries.mjs" },
+      `export default [{ name: "ping", summary: "Ping", risk: "read", run: async () => "pong" }];`,
+    );
+    await start();
+    await client().run("plugin_add", { source: dir }, { yes: true });
+    await engine!.close();
+    engine = undefined;
+
+    // Replace the installed entries module with one that records its PID in host.data and blocks for 10 s during startup.
+    const pidFile = path.join(home, "plugin-data", "slowboot", "boot.pid");
+    writeFileSync(
+      path.join(home, "plugins", "slowboot", "entries.mjs"),
+      [
+        'import { writeFileSync } from "node:fs";',
+        'import path from "node:path";',
+        'writeFileSync(path.join(process.argv[2], "boot.pid"), String(process.pid));',
+        "await new Promise((resolve) => setTimeout(resolve, 10_000));",
+        'export default [{ name: "ping", summary: "Ping", risk: "read", run: async () => "pong" }];',
+      ].join("\n"),
+    );
+
+    // Clear the entry spec cache so startup actually spawns the plugin runner to inspect entries.
+    rmSync(path.join(home, "plugins-spec-cache.json"), { force: true });
+
+    // Start a fresh engine and close it while slowboot's startup runner is actively mid-load.
+    engine = await startEngine({ home, modules: [projectModule(), pluginsModule()] });
+    const waitPid = Date.now() + 5_000;
+    while (!existsSync(pidFile) && Date.now() < waitPid) await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(existsSync(pidFile)).toBe(true);
+    const childPid = Number(readFileSync(pidFile, "utf8").trim());
+    expect(childPid).toBeGreaterThan(0);
+
+    const t0 = Date.now();
+    await engine.close();
+    engine = undefined;
+    expect(Date.now() - t0).toBeLessThan(4_000);
+    const deadBy = Date.now() + 2_000;
+    while (alive(childPid) && Date.now() < deadBy) await new Promise((resolve) => setTimeout(resolve, 25));
+    expect(alive(childPid)).toBe(false);
+
+    // Immediate close right after startEngine() also drains cleanly without leaving a live process behind.
+    rmSync(pidFile, { force: true });
+    engine = await startEngine({ home, modules: [projectModule(), pluginsModule()] });
+    const t1 = Date.now();
+    await engine.close();
+    engine = undefined;
+    expect(Date.now() - t1).toBeLessThan(4_000);
+    if (existsSync(pidFile)) {
+      const immediatePid = Number(readFileSync(pidFile, "utf8").trim());
+      if (immediatePid > 0) {
+        const deadline = Date.now() + 2_000;
+        while (alive(immediatePid) && Date.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 25));
+        expect(alive(immediatePid)).toBe(false);
+      }
+    }
+  });
+
+  test("host.fetch enforces streaming byte caps, opt-in transient retries, non-retryable 4xx, per-attempt timeoutMs, and caller abort", async () => {
+    const counts: Record<string, number> = {};
+    let streamedChunks = 0;
+    const flaky = createServer((req, res) => {
+      const pathname = new URL(req.url!, "http://127.0.0.1").pathname;
+      counts[pathname] = (counts[pathname] ?? 0) + 1;
+      if (pathname === "/flaky-502") {
+        if (counts[pathname]! <= 2) return void res.writeHead(502, { "retry-after": "0" }).end("bad gateway");
+        return void res.writeHead(200).end("recovered-502");
+      }
+      if (pathname === "/flaky-429") {
+        if (counts[pathname]! === 1) return void res.writeHead(429, { "retry-after": "0" }).end("slow down");
+        return void res.writeHead(200).end("recovered-429");
+      }
+      if (pathname === "/unauth") return void res.writeHead(401).end("denied");
+      if (pathname === "/forbidden") return void res.writeHead(403).end("forbidden");
+      if (pathname === "/post-502") return void res.writeHead(502, { "retry-after": "0" }).end("bad gateway");
+      if (pathname === "/slow-once") {
+        if (counts[pathname]! === 1) return; // stall first attempt until timeoutMs aborts it
+        return void res.writeHead(200).end("recovered-timeout");
+      }
+      if (pathname === "/always-slow") return; // never responds
+      if (pathname === "/wait-retry") return void res.writeHead(503, { "retry-after": "10" }).end("busy");
+      if (pathname === "/huge-header") {
+        res.writeHead(200, { "content-length": String(100 * 1024 * 1024 + 1) });
+        res.end();
+        return;
+      }
+      if (pathname === "/chunked-huge") {
+        res.writeHead(200, { "transfer-encoding": "chunked" });
+        const chunk = Buffer.alloc(1024, 0x61);
+        const timer = setInterval(() => {
+          if (res.destroyed || res.writableEnded) return clearInterval(timer);
+          streamedChunks++;
+          res.write(chunk);
+          if (streamedChunks >= 64) {
+            clearInterval(timer);
+            res.end();
+          }
+        }, 5);
+        req.on("close", () => clearInterval(timer));
+        return;
+      }
+      res.writeHead(200).end("ok");
+    });
+    await new Promise<void>((resolve) => flaky.listen(0, "127.0.0.1", resolve));
+    const base = `http://127.0.0.1:${(flaky.address() as AddressInfo).port}`;
+
+    try {
+      // Streaming response cap aborts chunked transfers immediately instead of buffering the whole body.
+      const streamRes = await fetch(`${base}/chunked-huge`);
+      await expect(readResponseBytes(streamRes, 4096, "host.fetch: the response")).rejects.toThrow("host.fetch: the response is larger than 4096 bytes");
+      expect(streamedChunks).toBeLessThan(20);
+
+      // End-to-end through the real plugin runner and host.fetch IPC bridge.
+      const dir = path.join(home, "fetch-retry");
+      writePlugin(
+        dir,
+        { name: "netprobe", version: "0.1.0", description: "Fetch retry probe", entries: "./entries.mjs" },
+        `export default [{
+          name: "probe",
+          summary: "Run host.fetch with options",
+          risk: "read",
+          input: {
+            type: "object",
+            properties: {
+              path: { type: "string" },
+              method: { type: "string" },
+              retries: { type: "integer" },
+              timeoutMs: { type: "integer" },
+            },
+            required: ["path"],
+          },
+          async run(input, host) {
+            const res = await host.fetch(${JSON.stringify(base)} + input.path, {
+              ...(input.method ? { method: input.method } : {}),
+              ...(input.retries !== undefined ? { retries: input.retries } : {}),
+              ...(input.timeoutMs !== undefined ? { timeoutMs: input.timeoutMs } : {}),
+              signal: host.signal,
+            });
+            return { text: res.status + " " + (await res.text()), data: { status: res.status } };
+          },
+        }];`,
+      );
+      await start();
+      await client().run("plugin_add", { source: dir }, { yes: true });
+
+      // Opt-in retries recover from 502 and 429 (honoring Retry-After: 0).
+      expect((await client().run("netprobe_probe", { path: "/flaky-502", retries: 3 })).text).toBe("200 recovered-502");
+      expect(counts["/flaky-502"]).toBe(3);
+      expect((await client().run("netprobe_probe", { path: "/flaky-429", retries: 3 })).text).toBe("200 recovered-429");
+      expect(counts["/flaky-429"]).toBe(2);
+
+      // Fatal 401 and 403 are NEVER retried even with retries: 3.
+      expect((await client().run("netprobe_probe", { path: "/unauth", retries: 3 })).text).toBe("401 denied");
+      expect(counts["/unauth"]).toBe(1);
+      expect((await client().run("netprobe_probe", { path: "/forbidden", retries: 3 })).text).toBe("403 forbidden");
+      expect(counts["/forbidden"]).toBe(1);
+
+      // Default retries = 0 never retries POST (prevents double-submitting paid jobs).
+      expect((await client().run("netprobe_probe", { path: "/post-502", method: "POST" })).text).toBe("502 bad gateway");
+      expect(counts["/post-502"]).toBe(1);
+
+      // Content-Length > 100 MB is rejected immediately without retrying.
+      await expect(client().run("netprobe_probe", { path: "/huge-header", retries: 3 })).rejects.toMatchObject({
+        body: { message: expect.stringContaining("larger than 100 MB") },
+      });
+      expect(counts["/huge-header"]).toBe(1);
+
+      // Per-attempt timeoutMs aborts a stalled attempt and retries when retries > 0; fails with "timed out" when retries = 0.
+      expect((await client().run("netprobe_probe", { path: "/slow-once", timeoutMs: 1000, retries: 2 })).text).toBe("200 recovered-timeout");
+      expect(counts["/slow-once"]).toBe(2);
+      await expect(client().run("netprobe_probe", { path: "/always-slow", timeoutMs: 1000 })).rejects.toMatchObject({
+        body: { message: expect.stringContaining("timed out") },
+      });
+      expect(counts["/always-slow"]).toBe(1);
+
+      // Caller cancellation aborts retry backoff sleep immediately without issuing another attempt.
+      const started = await client().call("netprobe_probe", { path: "/wait-retry", retries: 3 }, { wait: 150 });
+      if (!("job" in started)) throw new Error("expected a running job");
+      const tCancel = Date.now();
+      await client().cancel(started.job.id);
+      let state = await client().job(started.job.id);
+      for (let attempt = 0; attempt < 50 && "job" in state && state.job.status === "running"; attempt++) state = await client().job(started.job.id, 100);
+      expect(state).toMatchObject({ error: { code: "cancelled" } });
+      expect(Date.now() - tCancel).toBeLessThan(3_000);
+      expect(counts["/wait-retry"]).toBe(1);
+    } finally {
+      flaky.close();
+      flaky.closeAllConnections();
+    }
+  });
+
+  test("installed plugins lazy-spawn from plugins-spec-cache.json on cold start and invalidate on changes, dev plugins, or failures", async () => {
+    const cacheFile = path.join(home, "plugins-spec-cache.json");
+    const spawnLog = (plugin: string) => path.join(home, "plugin-data", plugin, "spawns.log");
+    const spawnCount = (plugin: string) =>
+      existsSync(spawnLog(plugin)) ? readFileSync(spawnLog(plugin), "utf8").trim().split("\n").filter(Boolean).length : 0;
+    const trackingEntries = (label: string) => `
+      import fs from "node:fs";
+      import path from "node:path";
+      fs.appendFileSync(path.join(process.argv[2], "spawns.log"), process.pid + "\\n");
+      export default [
+        { name: "ping", summary: "Return pong", risk: "read", input: { type: "object", properties: {} }, run: async () => "${label}" },
+        { name: "boom", summary: "Fail on run", risk: "read", input: { type: "object", properties: {} }, run: async () => { throw new Error("kaboom"); } },
+      ];
+    `;
+
+    const settledCommands = async () => {
+      const response = await fetch(`${engine!.url}/v1/catalog?settle=5000`, { headers: { authorization: `Bearer ${engine!.token}` } });
+      const catalog = (await response.json()) as { entries: { command: string[] }[] };
+      return catalog.entries.map((entry) => entry.command.join(" "));
+    };
+
+    // 1. First install inspects live once and writes validated EntrySpec[] to plugins-spec-cache.json.
+    const lazySrc = path.join(home, "lazy-src");
+    writePlugin(lazySrc, { name: "lazy", version: "0.1.0", description: "Lazy plugin", entries: "./entries.mjs" }, trackingEntries("pong"));
+    await start();
+    await client().run("plugin_add", { source: lazySrc }, { yes: true });
+    expect(spawnCount("lazy")).toBe(1);
+    const cachedDoc = JSON.parse(readFileSync(cacheFile, "utf8")) as {
+      version: number;
+      plugins: Record<string, { version: string; sha256: string; release: string; specs: { name: string }[] }>;
+    };
+    expect(cachedDoc.version).toBe(1);
+    expect(cachedDoc.plugins.lazy).toMatchObject({
+      version: "0.1.0",
+      sha256: expect.stringMatching(/^[0-9a-f]{64}$/),
+      release: ENGINE_VERSION,
+      specs: [expect.objectContaining({ name: "ping" }), expect.objectContaining({ name: "boom" })],
+    });
+
+    // 2. Second engine boot serves catalog entries from cache with 0 spawned Node processes until an entry is called.
+    await engine!.close();
+    await start();
+    expect(await settledCommands()).toEqual(expect.arrayContaining(["lazy ping", "lazy boom"]));
+    expect((await client().run("plugin_list", {})).text).toContain("lazy 0.1.0  2 entries");
+    expect(spawnCount("lazy")).toBe(1);
+
+    // First entry call spawns lazily once, executes cleanly, and reuses the warm process on subsequent calls.
+    expect((await client().run("lazy_ping", {})).text).toBe("pong");
+    expect(spawnCount("lazy")).toBe(2);
+    expect((await client().run("lazy_ping", {})).text).toBe("pong");
+    expect(spawnCount("lazy")).toBe(2);
+
+    // 3. Modifying installed sha256 or version bypasses the stale cache and re-inspects live.
+    await engine!.close();
+    const stateFile = path.join(home, "plugins.json");
+    const state = JSON.parse(readFileSync(stateFile, "utf8")) as { plugins: Record<string, { sha256: string; version: string }> };
+    state.plugins.lazy!.sha256 = "0".repeat(64);
+    writeFileSync(stateFile, JSON.stringify(state));
+    await start();
+    expect(await settledCommands()).toContain("lazy ping");
+    expect(spawnCount("lazy")).toBe(3);
+    expect(JSON.parse(readFileSync(cacheFile, "utf8")).plugins.lazy.sha256).toBe("0".repeat(64));
+
+    await engine!.close();
+    const installedManifest = path.join(home, "plugins", "lazy", "omg-plugin.json");
+    writeFileSync(installedManifest, JSON.stringify({ ...JSON.parse(readFileSync(installedManifest, "utf8")), version: "0.2.0" }));
+    state.plugins.lazy!.version = "0.2.0";
+    writeFileSync(stateFile, JSON.stringify(state));
+    await start();
+    expect(await settledCommands()).toContain("lazy ping");
+    expect(spawnCount("lazy")).toBe(4);
+    expect(JSON.parse(readFileSync(cacheFile, "utf8")).plugins.lazy.version).toBe("0.2.0");
+
+    // 4. Records lacking sha256 fall back to folder digest: inspect once, then hit cache on the next boot.
+    await engine!.close();
+    state.plugins.lazy!.sha256 = "";
+    writeFileSync(stateFile, JSON.stringify(state));
+    await start();
+    expect(await settledCommands()).toContain("lazy ping");
+    expect(spawnCount("lazy")).toBe(5);
+    await engine!.close();
+    await start();
+    expect(await settledCommands()).toContain("lazy ping");
+    expect(spawnCount("lazy")).toBe(5);
+
+    // 5. Tampered/invalid cached specs fail checkEntry validation and fall back to live inspection.
+    await engine!.close();
+    const tampered = JSON.parse(readFileSync(cacheFile, "utf8"));
+    tampered.plugins.lazy.specs = [{ name: "Bad Name", summary: "invalid", risk: "read" }];
+    writeFileSync(cacheFile, JSON.stringify(tampered));
+    await start();
+    expect(await settledCommands()).toContain("lazy ping");
+    expect(spawnCount("lazy")).toBe(6);
+    expect(JSON.parse(readFileSync(cacheFile, "utf8")).plugins.lazy.specs.map((s: { name: string }) => s.name)).toEqual(["ping", "boom"]);
+
+    // 6. Ordinary runtime entry errors keep the cache intact; missing cached entry ("No entry") and broken module load invalidate it.
+    await engine!.close();
+    await start();
+    expect(await settledCommands()).toContain("lazy boom");
+    expect(spawnCount("lazy")).toBe(6);
+    await expect(client().run("lazy_boom", {})).rejects.toThrow("kaboom");
+    expect(spawnCount("lazy")).toBe(7);
+    expect(existsSync(cacheFile)).toBe(true);
+    expect(JSON.parse(readFileSync(cacheFile, "utf8")).plugins.lazy).toBeDefined();
+
+    // Missing cached entry ("No entry ghost") invalidates the cache.
+    await engine!.close();
+    const withGhost = JSON.parse(readFileSync(cacheFile, "utf8"));
+    withGhost.plugins.lazy.specs.push({ name: "ghost", command: ["ghost"], summary: "Missing", risk: "read", scope: "global", input: { type: "object", properties: {} } });
+    writeFileSync(cacheFile, JSON.stringify(withGhost));
+    await start();
+    expect(await settledCommands()).toContain("lazy ghost");
+    expect(spawnCount("lazy")).toBe(7);
+    await expect(client().run("lazy_ghost", {})).rejects.toThrow("No entry ghost");
+    expect(spawnCount("lazy")).toBe(8);
+    expect(existsSync(cacheFile)).toBe(false);
+
+    // Broken cached module ("couldn't load") invalidates the cache.
+    await engine!.close();
+    state.plugins.lazy!.sha256 = "a".repeat(64);
+    writeFileSync(stateFile, JSON.stringify(state));
+    await start();
+    expect(await settledCommands()).toContain("lazy ping");
+    expect(spawnCount("lazy")).toBe(9);
+    const installedEntries = path.join(home, "plugins", "lazy", "entries.mjs");
+    const savedEntries = readFileSync(installedEntries, "utf8");
+    await engine!.close();
+    writeFileSync(installedEntries, 'throw new Error("broken module");\n');
+    await start();
+    expect(await settledCommands()).toContain("lazy ping");
+    expect(spawnCount("lazy")).toBe(9);
+    await expect(client().run("lazy_ping", {})).rejects.toThrow("couldn't load: broken module");
+    expect(existsSync(cacheFile)).toBe(false);
+    writeFileSync(installedEntries, savedEntries);
+
+    // 7. Unreadable cache file (from a newer version) is left untouched while plugins still load live.
+    await engine!.close();
+    writeFileSync(cacheFile, '{"version":99}');
+    await start();
+    expect(await settledCommands()).toContain("lazy ping");
+    expect(spawnCount("lazy")).toBe(10);
+    expect(readFileSync(cacheFile, "utf8")).toBe('{"version":99}');
+    rmSync(cacheFile);
+
+    // 8. Dev-linked plugins are never cached and always re-inspect live across restarts.
+    const devSrc = path.join(home, "dev-lazy");
+    writePlugin(devSrc, { name: "dev-lazy", version: "0.1.0", description: "Dev lazy plugin", entries: "./entries.mjs" }, trackingEntries("dev-pong"));
+    await client().run("plugin_dev", { folder: devSrc }, { yes: true });
+    expect(spawnCount("dev-lazy")).toBe(1);
+    if (existsSync(cacheFile)) {
+      expect(JSON.parse(readFileSync(cacheFile, "utf8")).plugins["dev-lazy"]).toBeUndefined();
+    }
+    await engine!.close();
+    await start();
+    expect(await settledCommands()).toContain("dev-lazy ping");
+    expect(spawnCount("dev-lazy")).toBe(2);
+    expect(JSON.parse(readFileSync(cacheFile, "utf8")).plugins["dev-lazy"]).toBeUndefined();
+    expect(JSON.parse(readFileSync(cacheFile, "utf8")).plugins.lazy).toBeDefined();
+
+    // 9. Disabling and removing invalidate the cache entry.
+    await client().run("plugin_enable", { name: "lazy", enabled: false });
+    expect(existsSync(cacheFile)).toBe(false);
+    await client().run("plugin_enable", { name: "lazy", enabled: true });
+    expect(JSON.parse(readFileSync(cacheFile, "utf8")).plugins.lazy).toBeDefined();
+    await client().run("plugin_remove", { name: "lazy" });
+    expect(existsSync(cacheFile)).toBe(false);
   });
 });

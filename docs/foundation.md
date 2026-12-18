@@ -26,7 +26,7 @@ Agreed with the maintainers on 2026-12-05: how the major subsystems are structur
 - **Plugins are the package; providers are a role**: plugins handle distribution, installation, and removal; any plugin that takes an API key and exposes models appears as a provider in the UI.
 - **Language-model providers are configuration, not plugins**: a base URL and a key handed to Pi's provider registry and `models.json`. Image, video, 3D, and audio APIs differ across vendors and require code, so those are plugins.
 - **One "Providers" page in Settings**: matching the legacy app, a single list combining language-model providers, bundled media providers, and installed media-producing plugins. Selecting one opens its page: API key, models grouped by kind, and media plugins; if a plugin is not installed yet, entering a key installs it.
-- **Custom providers**: name, base URL, key, and wire format. Language models sync into Pi's `models.json`; image models go through a built-in OpenAI-compatible catalog entry.
+- **Custom providers**: one entry per relay or local service (name, base URL, optional key, default protocol, and local presets such as Ollama and LM Studio) with per-model usages (`language`, `image`, `video`, or unassigned) and per-model protocol overrides. Language models sync into Pi's `models.json`; image and video models register dynamic catalog entries supporting OpenAI Images, Gemini `generateContent`, OpenRouter Images/Videos, OpenAI Chat image relays, and Seedance.
 - **One stored key per vendor**: entering an OpenAI key once powers both Pi chats and GPT Image generation.
 
 ## Plugins

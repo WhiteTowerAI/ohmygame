@@ -1,7 +1,7 @@
 // Drag-and-drop, chat attachment, and clipboard helpers shared between plugin panels, the Assets panel, and the chat
 // composer. Both sandboxed plugin iframes (via postMessage) and same-origin surfaces (such as the Assets panel) use
 // pointer-event drags so they never conflict with Tauri's native OS file-drop handler.
-import { copyText } from "../clipboard.ts";
+import { copyText, imageBlobToPng, writePngClipboard } from "../clipboard.ts";
 
 export interface ChatDropItem {
   /** Filename or display name, e.g. "red-dragon-42@4x.png" or "Low Poly Tree". */
@@ -271,19 +271,8 @@ export async function copyFromPlugin(raw: unknown): Promise<void> {
   if (typeof record.imageUrl === "string") {
     const decoded = decodeImageDataUrl(record.imageUrl);
     if (!decoded) throw new Error("Only PNG, JPEG, WebP, or GIF images can be copied");
-    if (typeof ClipboardItem === "undefined" || !navigator.clipboard?.write) throw new Error("Copying images isn't supported in this browser");
-    let blob: Blob = new Blob([decoded.bytes], { type: decoded.mime });
     // ClipboardItem reliably accepts image/png across WebKit and Chromium.
-    if (decoded.mime !== "image/png") {
-      const bitmap = await createImageBitmap(blob);
-      const canvas = document.createElement("canvas");
-      canvas.width = bitmap.width;
-      canvas.height = bitmap.height;
-      canvas.getContext("2d")?.drawImage(bitmap, 0, 0);
-      bitmap.close();
-      blob = await new Promise<Blob>((resolve, reject) => canvas.toBlob((out) => (out ? resolve(out) : reject(new Error("Couldn't encode PNG"))), "image/png"));
-    }
-    await navigator.clipboard.write([new ClipboardItem({ "image/png": blob })]);
+    await writePngClipboard(imageBlobToPng(new Blob([decoded.bytes], { type: decoded.mime })));
     return;
   }
   if (typeof record.text === "string" && record.text.length <= MAX_COPY_TEXT_LENGTH) {

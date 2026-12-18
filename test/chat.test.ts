@@ -1,15 +1,18 @@
 // Chats (M6): entries, events and the record in .ohmygame/chats/, driven by the scripted fake agent.
+import { createHash } from "node:crypto";
 import { execFileSync } from "node:child_process";
-import { appendFileSync, chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { appendFileSync, chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 
 import { chatModule, EngineError, defineEntry, fakeDriver, previewModule, projectModule, startEngine, Type, type AgentDriver, type RunningEngine } from "../packages/engine/src/index.ts";
 import { EngineCallError, EngineClient } from "../packages/client/src/index.ts";
-import { producedMediaFiles, reconcileMediaFiles } from "../packages/engine/src/chat/chats.ts";
+import { discoverAgentCommands, INTERRUPTED_NOTICE, producedMediaFiles, readImageFiles, reconcileMediaFiles } from "../packages/engine/src/chat/chats.ts";
+import { clearHistory, forgetProjectHashes, snapshot } from "../packages/engine/src/chat/checkpoints.ts";
 import { laterTime } from "../packages/engine/src/chat/later.ts";
-import { appendItem, createChat } from "../packages/engine/src/chat/store.ts";
+import { appendItem, appendMeta, appendTurn, createChat, deleteChat, extractDiagnosticsFromText, forgetProjectChats, handoffOf, listChats, readChat, redactDiagnosticText, sanitizeDiagnostics, sanitizeProxyHost } from "../packages/engine/src/chat/store.ts";
+import { MAX_THINK_BUFFER, stripThinking, ThinkingStripper } from "../packages/engine/src/chat/thinking.ts";
 import { describeUsageRows, usageRows } from "../packages/engine/src/chat/usage.ts";
 import { mediaUsageRows, recordMediaUsage } from "../packages/engine/src/generate/usage.ts";
 import { estimateTokenCost, lookupModelsDevCosts } from "../packages/engine/src/providers/custom.ts";
@@ -96,7 +99,7 @@ const itemOf = (kind: string) => (event: EngineEvent) => event.type === "chat.it
 describe("chats", () => {
   test("a message gets the agent's reply as a result, as events and in the project's record", async () => {
     const turn = await send("hello there");
-    expect(turn.chat).toMatchObject({ agent: "fake", title: "hello there", status: "idle", project });
+    expect(turn.chat).toMatchObject({ agent: "fake", title: "hello there", status: "idle", project, permission: "auto", auto: true });
     expect(texts(turn.items)).toEqual(["user:hello there", "agent:You said: hello there"]);
 
     // Everything a frontend needs to follow along: the item appears, its text streams in, then it is complete.
@@ -125,14 +128,26 @@ describe("chats", () => {
     expect(lines[0].meta).toMatchObject({ version: 1, id: turn.chat.id, agent: "fake" });
     expect(lines.filter((line) => line.item).map((line) => texts([line.item])[0])).toEqual(["user:hello there", "agent:You said: hello there"]);
 
-    const list = (await client.run("chats")).data as { chats: ChatSummary[]; agents: { name: string }[] };
+    const list = (await client.run("chats")).data as { chats: ChatSummary[]; agents: { name: string }[]; defaultPermission: string };
     expect(list.chats.map((chat) => chat.id)).toEqual([turn.chat.id]);
     expect(list.agents.map((agent) => agent.name)).toEqual(["fake"]);
+    expect(list.defaultPermission).toBe("auto");
     expect((await client.run("chat_show")).text).toBe(`Chat ${turn.chat.id} with Fake agent (idle): hello there\nYou [1]: hello there\nFake agent: You said: hello there`);
 
     // The next message goes to the same chat; --agent starts another.
     expect((await send("again")).chat.id).toBe(turn.chat.id);
     expect((await send("new one", { agent: "fake" })).chat.id).not.toBe(turn.chat.id);
+
+    // Default permission mode for new chats honors chat.auto=off and chat.permission overrides.
+    await client.run("config_set", { key: "chat.auto", value: "off" }, { yes: true });
+    expect((await client.run("chats")).data).toMatchObject({ defaultPermission: "accept-edits" });
+    expect((await client.run("chat_start", {})).data).toMatchObject({ permission: "accept-edits" });
+    await client.run("config_set", { key: "chat.permission", value: "ask" }, { yes: true });
+    expect((await client.run("chats")).data).toMatchObject({ defaultPermission: "ask" });
+    expect((await client.run("chat_start", {})).data).toMatchObject({ permission: "ask" });
+    await client.run("config_unset", { key: "chat.permission" }, { yes: true });
+    await client.run("config_unset", { key: "chat.auto" }, { yes: true });
+    expect((await client.run("chats")).data).toMatchObject({ defaultPermission: "auto" });
   });
 
   test("a message about the open canvas board tells the agent the board and the selected nodes", async () => {
@@ -168,6 +183,73 @@ describe("chats", () => {
     expect(style.items[0]).toMatchObject({ skill: true, style: true });
     expect(texts(style.items)[1]).toBe("agent:Saved the style as level-tips.");
     await expect(send("no pictures", { skill: true, style: true })).rejects.toThrow("--style goes with --skill");
+  });
+
+  test("canvasContext skips redundant re-injection when the board is unchanged and re-injects once a board changes", async () => {
+    mkdirSync(path.join(project, ".ohmygame/canvas/boards"), { recursive: true });
+    writeFileSync(
+      path.join(project, ".ohmygame/canvas/index.json"),
+      JSON.stringify({ version: 1, boards: [{ id: "b1", name: "Levels" }, { id: "b2", name: "Bosses" }] }),
+    );
+    const writeB1 = (nodes: unknown[]) =>
+      writeFileSync(path.join(project, ".ohmygame/canvas/boards/b1.json"), JSON.stringify({ version: 2, viewport: { width: 1280, height: 720 }, nodes, edges: [] }));
+    writeB1([
+      { id: "hero", type: "image", title: "Hero", position: { x: 0, y: 0 }, data: {} },
+      { id: "note", type: "text", title: "Note", position: { x: 0, y: 0 }, data: { text: "v1" } },
+    ]);
+    writeFileSync(path.join(project, ".ohmygame/canvas/boards/b2.json"), JSON.stringify({ version: 2, viewport: { width: 1280, height: 720 }, nodes: [], edges: [] }));
+
+    // Turn 1: first time seeing b1 -> injects full board + selection context.
+    const t1 = await send("first", { board: "b1", nodes: ["hero"] });
+    expect(t1.items[0]).toMatchObject({ kind: "user", canvas: { name: "Levels", selected: 1 } });
+    expect(texts(t1.items)[1]).toContain('The person has canvas board "Levels" (b1) open');
+    expect(texts(t1.items)[1]).toContain("canvas_read");
+
+    // Turn 2: identical board + selection + revision -> omits redundant prompt injection while keeping UI badge.
+    const t2 = await send("second", { board: "b1", nodes: ["hero"] });
+    expect(t2.items[0]).toMatchObject({ kind: "user", canvas: { name: "Levels", selected: 1 } });
+    expect(texts(t2.items)[1]).toBe("agent:You said: second");
+
+    // Turn 3: selection changed while board itself is unchanged -> reports new selection without nudging canvas_read.
+    const t3 = await send("third", { board: "b1", nodes: ["note"] });
+    expect(t3.items[0]).toMatchObject({ kind: "user", canvas: { name: "Levels", selected: 1 } });
+    expect(texts(t3.items)[1]).toContain('note "Note" (text)');
+    expect(texts(t3.items)[1]).toContain("board itself is unchanged");
+    expect(texts(t3.items)[1]).not.toContain("canvas_read");
+
+    // Turn 4: board content changes -> re-injects with changed notice and canvas_read.
+    writeB1([
+      { id: "hero", type: "image", title: "Hero", position: { x: 0, y: 0 }, data: {} },
+      { id: "note", type: "text", title: "Note", position: { x: 0, y: 0 }, data: { text: "v2" } },
+    ]);
+    const t4 = await send("fourth", { board: "b1", nodes: ["note"] });
+    expect(texts(t4.items)[1]).toContain("The board changed since you were last told");
+    expect(texts(t4.items)[1]).toContain("canvas_read (`omg canvas read --board b1`)");
+
+    // Turn 5: same revised board again -> skipped again.
+    const t5 = await send("fifth", { board: "b1", nodes: ["note"] });
+    expect(texts(t5.items)[1]).toBe("agent:You said: fifth");
+
+    // Turn 6: a new job record for b1 changes its revision -> re-injects.
+    mkdirSync(path.join(project, ".ohmygame/jobs"), { recursive: true });
+    writeFileSync(
+      path.join(project, ".ohmygame/jobs/j1.json"),
+      JSON.stringify({ id: "j1", toolId: "generate-image", createdAt: "2026-12-18T00:00:00.000Z", status: "succeeded", title: "Hero", context: { boardId: "b1", nodeId: "hero" }, run: { files: [{ assetId: "a1", path: "hero.png" }] } }),
+    );
+    const t6 = await send("sixth", { board: "b1", nodes: ["note"] });
+    expect(texts(t6.items)[1]).toContain("The board changed since you were last told");
+
+    // Turn 7: a failed prepare() (e.g. missing document) must NOT commit canvasTold for b2 before delivery.
+    await expect(send("bad doc", { board: "b2", document: "docs/missing.md" })).rejects.toThrow("There is no document docs/missing.md.");
+    const t7 = await send("seventh", { board: "b2" });
+    expect(texts(t7.items)[1]).toContain('The person has canvas board "Bosses" (b2) open');
+    expect(texts(t7.items)[1]).not.toContain("changed since you were last told");
+
+    // Turn 8: rewinding via chat_edit resets canvasTold so a subsequent turn re-injects board context cleanly.
+    const firstUserId = t1.items.find((item) => item.kind === "user")!.id;
+    await client.run("chat_edit", { item: firstUserId, text: "rewound" });
+    const afterEdit = await send("after rewind", { board: "b2" });
+    expect(texts(afterEdit.items)[1]).toContain('The person has canvas board "Bosses" (b2) open');
   });
 
   test("elements picked in the game go with a message: the agent is told where they are, the chat names them", async () => {
@@ -206,7 +288,7 @@ describe("chats", () => {
   });
 
   test("tool calls show as items, and a question waits for whoever answers first", async () => {
-    const { data } = await client.run("chat_start", {});
+    const { data } = await client.run("chat_start", { mode: "accept-edits" });
     const chat = (data as ChatSummary).id;
     const job = await sendLater("use a tool, then ask");
     const events = await eventsUntil(status("waiting"));
@@ -236,10 +318,12 @@ describe("chats", () => {
   test("stopping ends the turn, by entry or by cancelling the job; questions left open are answered no", async () => {
     const slow = await sendLater("slow please");
     await slowReplying();
+    expect((await client.run("status")).data).toMatchObject({ activeChats: [{ chat: expect.any(String), project, status: "working" }] });
     expect((await client.run("chat_stop")).data).toMatchObject({ stopped: true });
     const stopped = await finished(slow);
     expect(stopped.status).toBe("succeeded");
     expect(stopped.text).toMatch(/^Fake agent: 1\n.*\n {2}— Stopped\.$/s);
+    expect(((await client.run("status")).data as { activeChats?: unknown[] }).activeChats).toBeUndefined();
 
     const cancelled = await sendLater("slow again");
     await new Promise((resolve) => setTimeout(resolve, 60));
@@ -247,8 +331,9 @@ describe("chats", () => {
     expect((await finished(cancelled)).status).toBe("cancelled");
     await idle();
 
-    const asking = await sendLater("ask me");
+    const asking = await sendLater("ask me", { mode: "accept-edits" });
     await eventsUntil(itemOf("confirm"));
+    expect((await client.run("status")).data).toMatchObject({ activeChats: [{ chat: expect.any(String), project, status: "waiting" }] });
     await client.run("chat_stop");
     expect((await finished(asking)).text).toMatch(/^ {2}\? \[\d+\] Write notes\.txt \(notes\.txt in the project\): no\n {2}— Stopped\.$/);
     expect((await client.run("chat_stop")).data).toMatchObject({ stopped: false });
@@ -357,10 +442,10 @@ describe("chats", () => {
     expect(await finished(second)).toEqual({ status: "failed", text: "Taken out of the queue before it was sent." });
     expect(await failure(client.run("chat_unqueue", { id: "q2" }))).toMatchObject({ code: "not_found" });
 
-    // Send now: the slow turn stops, the third goes, then the first.
+    // Send now: the slow turn stops, the third goes (receiving the interrupted notice once), then the first.
     expect((await client.run("chat_send_now", { id: "q3" })).text).toBe("Stopping the turn; q3 goes next.");
     expect((await finished(slow)).text).toMatch(/— Stopped\.$/);
-    expect((await finished(third)).text).toBe("Fake agent: You said: third in line");
+    expect((await finished(third)).text).toBe(`Fake agent: You said: third in line\n\n${INTERRUPTED_NOTICE}`);
     expect((await finished(first)).text).toBe("Fake agent: You said: first in line");
     const { items, chat } = (await client.run("chat_show")).data as Turn;
     expect(items.filter((item) => item.kind === "user").map((item) => "text" in item && item.text)).toEqual(["slow please", "third in line", "first in line"]);
@@ -398,7 +483,7 @@ describe("chats", () => {
   });
 
   test("a project can't be renamed while its agent works; after, its chats go with it", async () => {
-    const asking = await sendLater("ask me");
+    const asking = await sendLater("ask me", { mode: "accept-edits" });
     await eventsUntil(itemOf("confirm"));
     expect(await failure(client.run("project_rename", { name: "renamed" }))).toMatchObject({ code: "conflict", message: "game is in use: an agent is working in it; stop its chat first." });
     await client.run("chat_stop");
@@ -409,7 +494,7 @@ describe("chats", () => {
     const moved = new EngineClient({ url: engine.url, token: engine.token, cwd: path.join(temp, "renamed") });
     const { chats } = (await moved.run("chats")).data as { chats: ChatSummary[] };
     expect(chats).toMatchObject([{ project: path.join(temp, "renamed"), status: "off" }]);
-    expect(texts(((await moved.run("chat_send", { text: "still here?" })).data as Turn).items).at(-1)).toBe("agent:You said: still here?");
+    expect(texts(((await moved.run("chat_send", { text: "still here?" })).data as Turn).items).at(-1)).toBe(`agent:You said: still here?\n\n${INTERRUPTED_NOTICE}`);
   });
 
   test("an agent that quits is started again on the next message, resuming its session", async () => {
@@ -435,7 +520,7 @@ describe("chats", () => {
     expect((await finished(slow)).text).toContain(`${cant} This reply isn't kept.`);
     await idle();
     chmodSync(file, 0o644);
-    expect(texts((await send("back?")).items)).toEqual(["user:back?", "agent:You said: back?"]);
+    expect(texts((await send("back?")).items)).toEqual(["user:back?", `agent:You said: back?\n\n${INTERRUPTED_NOTICE}`]);
   });
 
   test("an idle agent stops, and the next message resumes it", async () => {
@@ -643,6 +728,134 @@ describe("chats", () => {
     expect(objectCount()).toBeGreaterThan(afterEdit);
   });
 
+  test("checkpoint hash index persists settled stats across restarts, always re-hashes unsettled edits, and serializes concurrent object writes", async () => {
+    const sha256 = (text: string) => createHash("sha256").update(text).digest("hex");
+    const indexFile = path.join(project, ".ohmygame", "checkpoints", "hash-index.json");
+    const aFile = path.join(project, "a.txt");
+    const bFile = path.join(project, "b.txt");
+    writeFileSync(aFile, "alpha-settled");
+    writeFileSync(bFile, "beta-settled");
+
+    // 1. Settled files persist to hash-index.json and avoid re-hashing after forgetProjectHashes (engine restart).
+    const baseNow = Date.now();
+    const nowSpy = vi.spyOn(Date, "now").mockReturnValue(baseNow + 10_000);
+    try {
+      const first = await snapshot(project);
+      expect(first.files["a.txt"]).toBe(sha256("alpha-settled"));
+      expect(first.files["b.txt"]).toBe(sha256("beta-settled"));
+      expect(existsSync(indexFile)).toBe(true);
+      const saved = JSON.parse(readFileSync(indexFile, "utf8")) as {
+        version: number;
+        files: Record<string, { size: number; mtimeNs: string; ctimeNs: string; ino: string; sha: string }>;
+      };
+      expect(saved.version).toBe(1);
+      expect(saved.files["a.txt"]).toMatchObject({ size: "alpha-settled".length, sha: sha256("alpha-settled") });
+      expect(saved.files["a.txt"]!.mtimeNs).toMatch(/^-?[0-9]+$/);
+      expect(saved.files["a.txt"]!.ctimeNs).toMatch(/^-?[0-9]+$/);
+      expect(saved.files["a.txt"]!.ino).toMatch(/^[0-9]+$/);
+
+      // Replace a.txt's cached sha with a sentinel while keeping its exact (size, mtimeNs, ctimeNs, ino):
+      // after forgetProjectHashes, snapshot must reuse the persisted index instead of re-reading a.txt.
+      const sentinelSha = "a".repeat(64);
+      saved.files["a.txt"]!.sha = sentinelSha;
+      writeFileSync(indexFile, JSON.stringify(saved));
+      forgetProjectHashes(project);
+      const fromIndex = await snapshot(project);
+      expect(fromIndex.files["a.txt"]).toBe(sentinelSha);
+      expect(fromIndex.files["b.txt"]).toBe(sha256("beta-settled"));
+
+      // Changing any stat field (e.g. 64-bit ino string) invalidates the persisted cache entry and forces a re-hash.
+      saved.files["a.txt"]!.ino = (BigInt(saved.files["a.txt"]!.ino) + 1n).toString();
+      writeFileSync(indexFile, JSON.stringify(saved));
+      forgetProjectHashes(project);
+      const afterStatMismatch = await snapshot(project);
+      expect(afterStatMismatch.files["a.txt"]).toBe(sha256("alpha-settled"));
+
+      // Newer-version hash-index.json (version > VERSION) is treated as unreadable and never overwritten or deleted.
+      const futureIndex = JSON.stringify({ version: 99, files: { "future.txt": { custom: true } } });
+      writeFileSync(indexFile, futureIndex);
+      forgetProjectHashes(project);
+      const withFuture = await snapshot(project);
+      expect(withFuture.files["a.txt"]).toBe(sha256("alpha-settled"));
+      expect(readFileSync(indexFile, "utf8")).toBe(futureIndex);
+      await clearHistory(project, Date.now() + 1_000);
+      expect(readFileSync(indexFile, "utf8")).toBe(futureIndex);
+
+      // Corrupt hash-index.json is ignored gracefully and healed on the next dirty snapshot.
+      writeFileSync(indexFile, "{corrupt json");
+      forgetProjectHashes(project);
+      const healed = await snapshot(project);
+      expect(healed.files["a.txt"]).toBe(sha256("alpha-settled"));
+      expect(JSON.parse(readFileSync(indexFile, "utf8")).files["a.txt"].sha).toBe(sha256("alpha-settled"));
+
+      // clearHistory removes hash-index.json along with in-memory hashes.
+      await clearHistory(project, Date.now() + 1_000);
+      expect(existsSync(indexFile)).toBe(false);
+    } finally {
+      nowSpy.mockRestore();
+    }
+
+    // 2. Unsettled files (< 2s old) are never trusted from cache and never persisted, catching same-tick same-size edits.
+    const freshFile = path.join(project, "fresh.txt");
+    writeFileSync(freshFile, "aaaa");
+    const freshStat = lstatSync(freshFile, { bigint: true });
+    const freshNumStat = lstatSync(freshFile);
+    const snap1 = await snapshot(project);
+    expect(snap1.files["fresh.txt"]).toBe(sha256("aaaa"));
+    if (existsSync(indexFile)) {
+      expect(JSON.parse(readFileSync(indexFile, "utf8")).files["fresh.txt"]).toBeUndefined();
+    }
+    // Even if hash-index.json already holds fresh.txt's exact stat signature, an unsettled same-size edit is re-hashed.
+    writeFileSync(
+      indexFile,
+      JSON.stringify({
+        version: 1,
+        files: {
+          "fresh.txt": {
+            size: Number(freshStat.size),
+            mtimeNs: freshStat.mtimeNs.toString(),
+            ctimeNs: freshStat.ctimeNs.toString(),
+            ino: freshStat.ino.toString(),
+            sha: sha256("aaaa"),
+          },
+        },
+      }),
+    );
+    writeFileSync(freshFile, "bbbb");
+    utimesSync(freshFile, freshNumStat.atime, freshNumStat.mtime);
+    forgetProjectHashes(project);
+    const snap2 = await snapshot(project);
+    expect(snap2.files["fresh.txt"]).toBe(sha256("bbbb"));
+    expect(snap2.files["fresh.txt"]).not.toBe(snap1.files["fresh.txt"]);
+    if (existsSync(indexFile)) {
+      expect(JSON.parse(readFileSync(indexFile, "utf8")).files["fresh.txt"]).toBeUndefined();
+    }
+
+    // 3. Concurrent snapshots across duplicate and distinct files serialize same-SHA writes cleanly with no .tmp leftovers.
+    await clearHistory(project, Date.now() + 1_000);
+    rmSync(path.join(project, ".ohmygame", "checkpoints"), { recursive: true, force: true });
+    mkdirSync(path.join(project, "bulk"), { recursive: true });
+    for (let i = 0; i < 40; i++) {
+      // Every 4 files share the same content to exercise both in-snapshot and cross-snapshot SHA deduplication.
+      writeFileSync(path.join(project, "bulk", `f${i}.txt`), `group-${i % 10}`);
+    }
+    forgetProjectHashes(project);
+    const concurrent = await Promise.all([snapshot(project), snapshot(project), snapshot(project), snapshot(project)]);
+    for (const entry of concurrent) {
+      expect(entry.files).toEqual(concurrent[0]!.files);
+      expect(entry.files["bulk/f0.txt"]).toBe(sha256("group-0"));
+      expect(entry.files["bulk/f39.txt"]).toBe(sha256("group-9"));
+    }
+    const uniqueShas = new Set(Object.values(concurrent[0]!.files));
+    expect(concurrent.reduce((sum, entry) => sum + entry.created, 0)).toBe(uniqueShas.size);
+    const objectsRoot = path.join(project, ".ohmygame", "checkpoints", "objects");
+    for (const bucket of readdirSync(objectsRoot)) {
+      for (const name of readdirSync(path.join(objectsRoot, bucket))) {
+        expect(name.endsWith(".tmp")).toBe(false);
+      }
+    }
+  });
+
   test("going back to a message folds what came after, puts its files back and carries on from there; a branch is a new chat", async () => {
     const file = path.join(project, "src/a.txt");
     const hello = (await send("hello")).items[0]!;
@@ -690,6 +903,15 @@ describe("chats", () => {
     await start();
     const told = (await client.run("chat_edit", { item: "3", text: "recall told", chat: branched.chat.id })).data as Turn;
     expect(texts(told.items).at(-1)).toBe("agent:I remember: recall told (told what was said)");
+
+    // Retrying / editing a turn reports `activeChats` in `status` while working and clears once stopped.
+    const slowEdit = await client.call("chat_edit", { item: told.items[1]!.id, text: "slow please", chat: branched.chat.id }, { wait: 0 });
+    expect(slowEdit).toMatchObject({ ok: true, job: { status: "running" } });
+    await slowReplying();
+    expect((await client.run("status")).data).toMatchObject({ activeChats: [{ chat: branched.chat.id, project, status: "working" }] });
+    await client.run("chat_stop", { chat: branched.chat.id });
+    await finished((slowEdit as { job: JobState }).job);
+    expect(((await client.run("status")).data as { activeChats?: unknown[] }).activeChats).toBeUndefined();
   });
 
   test("a message set for later goes when due, waits as missed when the engine was stopped, and can be taken out", async () => {
@@ -1348,5 +1570,930 @@ describe("chats", () => {
 
     controller.abort();
     await reading.catch(() => {});
+  });
+
+  test("readChat/listChats cache hits avoid reparsing, isolate mutations, handle incremental appends, rewrites, unterminated lines, and deleteChat cleanup", () => {
+    const id = "cache01";
+    const record = path.join(project, ".ohmygame", "chats", `${id}.jsonl`);
+    createChat(project, {
+      id,
+      agent: "fake",
+      title: "Cache initial",
+      createdAt: "2026-01-01T00:00:00.000Z",
+      allowed: ["write:notes.txt"],
+      others: { codex: { session: "s-old", seen: "1" } },
+    });
+    appendItem(project, id, { id: "1", at: "2026-01-01T00:00:01.000Z", kind: "user", text: "你好 🎮" });
+    appendTurn(project, id, { item: "1", session: "s1", mark: "m1" });
+
+    // Cold read populates cache.
+    const first = readChat(project, id)!;
+    expect(first.meta).toMatchObject({ id, agent: "fake", title: "Cache initial", allowed: ["write:notes.txt"] });
+    expect(first.items).toEqual([{ id: "1", at: "2026-01-01T00:00:01.000Z", kind: "user", text: "你好 🎮" }]);
+    expect(first.turns.get("1")).toEqual({ item: "1", session: "s1", mark: "m1" });
+    expect(first.updatedAt).toBe("2026-01-01T00:00:01.000Z");
+
+    const parseSpy = vi.spyOn(JSON, "parse");
+    try {
+      // Cache hit: repeated readChat and listChats do 0 JSON.parse calls.
+      const second = readChat(project, id)!;
+      const listed = listChats(project);
+      expect(parseSpy).toHaveBeenCalledTimes(0);
+      expect(second).toEqual(first);
+      expect(listed.map((chat) => chat.meta.id)).toEqual([id]);
+
+      // Returned snapshots must not share mutable references (even nested) with cached state.
+      second.meta.title = "MUTATED";
+      second.meta.allowed?.push("hack");
+      if (second.meta.others) {
+        second.meta.others.codex!.session = "mutated-session";
+        second.meta.others.extra = { session: "bad", seen: "9" };
+      }
+      if (second.items[0]?.kind === "user") second.items[0].text = "MUTATED ITEM";
+      second.items.push({ id: "999", at: "2026-01-01T00:09:00.000Z", kind: "note", text: "injected" });
+      second.turns.get("1")!.mark = "mutated-mark";
+      second.turns.set("999", { item: "999", session: "bad" });
+
+      const third = readChat(project, id)!;
+      expect(parseSpy).toHaveBeenCalledTimes(0);
+      expect(third.meta.title).toBe("Cache initial");
+      expect(third.meta.allowed).toEqual(["write:notes.txt"]);
+      expect(third.meta.others).toEqual({ codex: { session: "s-old", seen: "1" } });
+      expect(third.items).toEqual([{ id: "1", at: "2026-01-01T00:00:01.000Z", kind: "user", text: "你好 🎮" }]);
+      expect(third.turns.size).toBe(1);
+      expect(third.turns.get("1")).toEqual({ item: "1", session: "s1", mark: "m1" });
+
+      // forgetProjectChats evicts cached transcripts for the project so the next read reparses from disk.
+      forgetProjectChats(project);
+      expect(readChat(project, id)?.meta.title).toBe("Cache initial");
+      expect(parseSpy).toHaveBeenCalledTimes(3);
+      parseSpy.mockClear();
+
+      // Incremental append: appendMeta, appendItem (UTF-8/emoji), appendTurn parse ONLY the 3 new lines.
+      appendMeta(project, id, { title: "Updated title", model: "model-2" });
+      appendItem(project, id, { id: "2", at: "2026-01-01T00:00:02.000Z", kind: "agent", text: "中文回复 🚀" });
+      appendTurn(project, id, { item: "1", session: "s1", mark: "m2" });
+
+      const afterAppend = readChat(project, id)!;
+      expect(parseSpy).toHaveBeenCalledTimes(3);
+      expect(afterAppend.meta).toMatchObject({ title: "Updated title", model: "model-2" });
+      expect(afterAppend.items).toEqual([
+        { id: "1", at: "2026-01-01T00:00:01.000Z", kind: "user", text: "你好 🎮" },
+        { id: "2", at: "2026-01-01T00:00:02.000Z", kind: "agent", text: "中文回复 🚀" },
+      ]);
+      expect(afterAppend.turns.get("1")).toEqual({ item: "1", session: "s1", mark: "m2" });
+      expect(afterAppend.updatedAt).toBe("2026-01-01T00:00:02.000Z");
+
+      // Replacing an earlier item id parses only 1 line and keeps updatedAt on the last inserted item.
+      parseSpy.mockClear();
+      appendItem(project, id, { id: "1", at: "2026-01-01T00:00:05.000Z", kind: "user", text: "你好更新 🎮" });
+      const afterReplace = readChat(project, id)!;
+      expect(parseSpy).toHaveBeenCalledTimes(1);
+      expect(afterReplace.items[0]).toMatchObject({ id: "1", text: "你好更新 🎮" });
+      expect(afterReplace.updatedAt).toBe("2026-01-01T00:00:02.000Z");
+
+      // Usage rows also observe incremental appends and hit cache on repeat reads.
+      parseSpy.mockClear();
+      appendItem(project, id, {
+        id: "3",
+        at: "2026-01-02T12:00:00.000Z",
+        kind: "usage",
+        agent: "fake",
+        model: "model-2",
+        usage: { input: 100, output: 20, cacheRead: 10, cacheWrite: 0 },
+      });
+      const rows1 = usageRows([project], "UTC");
+      expect(parseSpy).toHaveBeenCalledTimes(1);
+      expect(rows1).toMatchObject([{ date: "2026-01-02", input: 100, output: 20, turns: 1 }]);
+      parseSpy.mockClear();
+      expect(usageRows([project], "UTC")).toEqual(rows1);
+      expect(parseSpy).toHaveBeenCalledTimes(0);
+
+      // Truncated rewrite invalidates cache and reparses cleanly.
+      const shortMeta = { version: 1, id, agent: "fake", title: "Short", createdAt: "2026-01-01T00:00:00.000Z" };
+      writeFileSync(record, `${JSON.stringify({ meta: shortMeta })}\n`);
+      const afterTruncate = readChat(project, id)!;
+      expect(afterTruncate.meta.title).toBe("Short");
+      expect(afterTruncate.items).toEqual([]);
+      expect(afterTruncate.turns.size).toBe(0);
+
+      // In-place longer rewrite on the SAME inode (tail mismatch) falls back to cold read and reparses cleanly.
+      const longerMeta = { version: 1, id, agent: "fake", title: "Rewritten in place with a much longer title than before", createdAt: "2026-01-01T00:00:00.000Z" };
+      writeFileSync(record, `${JSON.stringify({ meta: longerMeta })}\n`);
+      expect(readChat(project, id)?.meta.title).toBe("Rewritten in place with a much longer title than before");
+
+      // Same-size rewrite with bumped mtime invalidates cache and reparses cleanly.
+      const sameLenMeta = { version: 1, id, agent: "fake", title: "REWRITTEN IN PLACE WITH A MUCH LONGER TITLE THAN BEFORE", createdAt: "2026-01-01T00:00:00.000Z" };
+      writeFileSync(record, `${JSON.stringify({ meta: sameLenMeta })}\n`);
+      const bumped = new Date(Date.now() + 5_000);
+      utimesSync(record, bumped, bumped);
+      expect(readChat(project, id)?.meta.title).toBe("REWRITTEN IN PLACE WITH A MUCH LONGER TITLE THAN BEFORE");
+
+      // Unterminated valid trailing line: repaired with newline, parsed once, and future appends stay incremental.
+      appendFileSync(record, JSON.stringify({ item: { id: "10", at: "2026-01-01T00:01:00.000Z", kind: "user", text: "no newline" } }));
+      const afterUnterminated = readChat(project, id)!;
+      expect(afterUnterminated.items.at(-1)).toMatchObject({ id: "10", text: "no newline" });
+      expect(readFileSync(record, "utf8").endsWith("\n")).toBe(true);
+      parseSpy.mockClear();
+      appendItem(project, id, { id: "11", at: "2026-01-01T00:01:01.000Z", kind: "agent", text: "cleanly separated" });
+      const afterNext = readChat(project, id)!;
+      expect(parseSpy).toHaveBeenCalledTimes(1);
+      expect(afterNext.items.map((item) => item.id)).toEqual(["10", "11"]);
+
+      // Unterminated torn/corrupt trailing line: skipped and repaired so subsequent appends are not glued onto it.
+      appendFileSync(record, '{"item":{"id":"99","text":"cut-mid-write');
+      expect(readChat(project, id)?.items.map((item) => item.id)).toEqual(["10", "11"]);
+      expect(readFileSync(record, "utf8").endsWith("\n")).toBe(true);
+      appendItem(project, id, { id: "12", at: "2026-01-01T00:01:02.000Z", kind: "note", text: "after torn tail" });
+      expect(readChat(project, id)?.items.map((item) => item.id)).toEqual(["10", "11", "12"]);
+
+      // Read-only file with an unterminated trailing line: returns valid trailing item without caching stale sig.
+      if (process.platform !== "win32") {
+        appendFileSync(record, JSON.stringify({ item: { id: "13", at: "2026-01-01T00:01:03.000Z", kind: "note", text: "readonly tail" } }));
+        chmodSync(record, 0o444);
+        try {
+          expect(readChat(project, id)?.items.map((item) => item.id)).toEqual(["10", "11", "12", "13"]);
+          expect(readChat(project, id)?.items.map((item) => item.id)).toEqual(["10", "11", "12", "13"]);
+        } finally {
+          chmodSync(record, 0o644);
+        }
+        // Once writable again, readChat repairs the newline and subsequent reads hit the cache.
+        expect(readChat(project, id)?.items.map((item) => item.id)).toEqual(["10", "11", "12", "13"]);
+        parseSpy.mockClear();
+        expect(readChat(project, id)?.items.map((item) => item.id)).toEqual(["10", "11", "12", "13"]);
+        expect(parseSpy).toHaveBeenCalledTimes(0);
+      }
+
+      // deleteChat evicts cache cleanly and recreating the same id reads fresh state.
+      deleteChat(project, id);
+      expect(readChat(project, id)).toBeUndefined();
+      expect(listChats(project).some((chat) => chat.meta.id === id)).toBe(false);
+      createChat(project, { id, agent: "fake", title: "Recreated", createdAt: "2026-01-03T00:00:00.000Z" });
+      const recreated = readChat(project, id)!;
+      expect(recreated.meta.title).toBe("Recreated");
+      expect(recreated.items).toEqual([]);
+    } finally {
+      parseSpy.mockRestore();
+    }
+  });
+
+  test("strips leaked <thinking> and <thought> tags across streamed chunks, persisted text, plans, and ai_answer while preserving fenced code blocks", async () => {
+    // 1. Unit invariance: arbitrary 1-char chunking matches stripThinking() identically across edge cases.
+    const stream = (raw: string, step = 1) => {
+      const stripper = new ThinkingStripper();
+      let out = "";
+      for (let i = 0; i < raw.length; i += step) out += stripper.push(raw.slice(i, i + step));
+      return out + stripper.flush();
+    };
+    const cases: [string, string][] = [
+      ["<thinking>secret</thinking>Answer", "Answer"],
+      ["  <THINKING>a</thinking>\n\n<Thought>b</thought>\nFinal", "Final"],
+      ["Hello\n<thinking>mid thought</thinking>\nWorld", "Hello\nWorld"],
+      ["<thinking>only thought</thinking>\n\n", ""],
+      ["Use <thinking> as an XML tag", "Use <thinking> as an XML tag"],
+      ["```xml\n<thinking>inside fence</thinking>\n```\n<thinking>leaked</thinking>\nDone", "```xml\n<thinking>inside fence</thinking>\n```\nDone"],
+      ["~~~\r\n<thought>tilde fence</thought>\r\n~~~\r\n<thought>gone</thought>\r\nOk", "~~~\r\n<thought>tilde fence</thought>\r\n~~~\r\nOk"],
+      ["<thinking>pre</thinking>\n```html\n<thinking>kept</thinking>\n```", "```html\n<thinking>kept</thinking>\n```"],
+      ["Use <this> value and <<thinking>gone</thinking>ok", "Use <this> value and <ok"],
+      // Inline backtick code spans protect `<thinking>` / `</thinking>` at line start and mid-line.
+      ["Use `<thinking>` and `</thinking>` in prose", "Use `<thinking>` and `</thinking>` in prose"],
+      ["`<thinking>kept</thinking>`", "`<thinking>kept</thinking>`"],
+      ["``<thinking>kept</thinking>``<thinking>leaked</thinking>ok", "``<thinking>kept</thinking>``ok"],
+      ["  `<thinking>indented</thinking>` then <thought>gone</thought>ok", "  `<thinking>indented</thinking>` then ok"],
+      // Non-fence lines after a stripped block reset `#skipLeadingNewlines` so following blank lines stay intact.
+      ["Hello\n<thinking>x</thinking>``\n\nWorld", "Hello\n``\n\nWorld"],
+      // A blank line closes an unclosed inline backtick span so later thinking tags are still stripped.
+      ["Hello\n``\n\n<thinking>leaked</thinking>World", "Hello\n``\n\nWorld"],
+      // Trailing `\r` whitespace after leading thinking is discarded on flush; plain `\r` whitespace stays intact.
+      ["<thinking>only</thinking>  \r", ""],
+      ["  \r", "  \r"],
+    ];
+    for (const [input, expected] of cases) {
+      expect(stripThinking(input)).toBe(expected);
+      expect(stream(input, 1)).toBe(expected);
+      expect(stream(input, 4)).toBe(expected);
+    }
+
+    // Unclosed `<thinking>` exceeding MAX_THINK_BUFFER flushes raw text mid-stream without wedging.
+    const oversizeBody = "a".repeat(MAX_THINK_BUFFER + 10);
+    const oversizeInput = `<thinking>${oversizeBody}`;
+    const capStripper = new ThinkingStripper();
+    const pushed = capStripper.push(oversizeInput);
+    expect(pushed).toBe(oversizeInput);
+    expect(capStripper.push(" tail")).toBe(" tail");
+    expect(capStripper.flush()).toBe("");
+    expect(stripThinking(oversizeInput)).toBe(oversizeInput);
+    expect(stream(oversizeInput, 1024)).toBe(oversizeInput);
+
+    // 2. Live chat relay & ai_answer strip leaked thinking before SSE deltas, JSONL persistence, and plans.
+    await engine.close();
+    const leaky: AgentDriver = {
+      title: "Leaky",
+      plans: true,
+      models: async () => [],
+      answer: async () => "<thought>private chain</thought>\nShort answer",
+      start(_options, sink) {
+        return {
+          send({ text, plan }) {
+            if (plan) {
+              sink.plan?.("p1", "<thinking>drafting</thinking>\n# Real Plan\n1. Ship");
+              sink.ended({});
+              return;
+            }
+            if (text === "only-think") {
+              sink.text("m0", "<thinking>all private</thinking>");
+              sink.ended({});
+              return;
+            }
+            for (const chunk of ["<thi", "nking>hid", "den</thi", "nking>\n\nVisible\n```xml\n<thin", "king>kept</thinking>\n```"]) {
+              sink.text("m1", chunk);
+            }
+            sink.ended({});
+          },
+          stop() {},
+          async close() {},
+        };
+      },
+    };
+    engine = await startEngine({ home: path.join(temp, "home"), modules: [projectModule(), chatModule({ drivers: { leaky }, idleMs: 60_000 })] });
+    client = new EngineClient({ url: engine.url, token: engine.token, cwd: project });
+
+    const deltas: string[] = [];
+    const controller = new AbortController();
+    const reading = (async () => {
+      for await (const event of client.events({ signal: controller.signal })) {
+        if (event.type === "chat.delta") deltas.push((event.data as { text: string }).text);
+      }
+    })();
+
+    const turn = (await client.run("chat_send", { text: "go" })).data as Turn;
+    const expectedText = "Visible\n```xml\n<thinking>kept</thinking>\n```";
+    expect(turn.items.find((item) => item.kind === "agent")).toMatchObject({ text: expectedText });
+    expect(deltas.join("")).toBe(expectedText);
+    const jsonl = readFileSync(path.join(project, ".ohmygame/chats", `${turn.chat.id}.jsonl`), "utf8");
+    expect(jsonl).not.toContain("hidden");
+    expect(jsonl).toContain("<thinking>kept</thinking>");
+
+    const emptyTurn = (await client.run("chat_send", { chat: turn.chat.id, text: "only-think" })).data as Turn;
+    expect(emptyTurn.items.filter((item) => item.kind === "agent")).toEqual([]);
+
+    const planTurn = (await client.run("chat_send", { chat: turn.chat.id, text: "plan", plan: true })).data as Turn;
+    expect(planTurn.items.find((item) => item.kind === "plan")).toMatchObject({ text: "# Real Plan\n1. Ship" });
+
+    const answered = await client.run("ai_answer", { prompt: "hi" });
+    expect(answered.text).toBe("Short answer");
+
+    controller.abort();
+    await reading.catch(() => {});
+  });
+
+  test("transient retrying notices stream over SSE, clear on recovery, and never persist to .jsonl", async () => {
+    await engine.close();
+    const retryDriver: AgentDriver = {
+      title: "Retry",
+      models: async () => [],
+      start(_options, sink) {
+        return {
+          send() {
+            sink.retrying?.("retry-1", "Attempt 1/3: 429");
+            sink.retrying?.("retry-1", "Attempt 2/3: 429");
+            sink.text("reply-1", "Recovered cleanly.");
+            sink.ended({});
+          },
+          stop() {},
+          async close() {},
+        };
+      },
+    };
+    engine = await startEngine({ home: path.join(temp, "home"), modules: [projectModule(), chatModule({ drivers: { retry: retryDriver }, idleMs: 60_000 })] });
+    client = new EngineClient({ url: engine.url, token: engine.token, cwd: project });
+
+    const retryEvents: ChatItem[] = [];
+    const controller = new AbortController();
+    const reading = (async () => {
+      for await (const event of client.events({ signal: controller.signal })) {
+        if (event.type === "chat.item") {
+          const item = (event.data as { item: ChatItem }).item;
+          if (item.kind === "note" && item.about === "retrying") retryEvents.push(item);
+        }
+      }
+    })();
+
+    const turn = (await client.run("chat_send", { text: "try" })).data as Turn;
+    await vi.waitFor(() => expect(retryEvents.length).toBeGreaterThanOrEqual(3));
+    expect(retryEvents.map((item) => (item.kind === "note" ? item.text : ""))).toEqual(["Attempt 1/3: 429", "Attempt 2/3: 429", ""]);
+    expect(new Set(retryEvents.map((item) => item.id)).size).toBe(1);
+    expect(turn.items.filter((item) => item.kind === "note")).toEqual([]);
+    const shown = (await client.run("chat_show", { chat: turn.chat.id })).data as { items: ChatItem[] };
+    expect(shown.items.filter((item) => item.kind === "note")).toEqual([]);
+    const raw = readFileSync(path.join(project, ".ohmygame/chats", `${turn.chat.id}.jsonl`), "utf8");
+    expect(raw).not.toContain("retrying");
+    expect(raw).not.toContain("Attempt 1/3");
+
+    controller.abort();
+    await reading.catch(() => {});
+  });
+
+  test("chat_edit respects optional plan, model, effort, and speed overrides while defaulting omitted plan to the original message", async () => {
+    await engine.close();
+    const received: Array<{ text: string; plan?: boolean; model?: string; effort?: string; speed?: string }> = [];
+    const driver: AgentDriver = {
+      title: "Planner",
+      plans: true,
+      models: async () => [
+        { id: "m1", title: "Model One", default: true, efforts: ["low", "high"], speeds: [{ id: "fast", label: "Fast" }] },
+        { id: "m2", title: "Model Two", efforts: ["low", "high"], speeds: [{ id: "fast", label: "Fast" }] },
+      ],
+      start(_options, sink) {
+        return {
+          send(message) {
+            received.push({ text: message.text, plan: message.plan, model: message.model, effort: message.effort, speed: message.speed });
+            if (message.plan) sink.plan?.(`p-${received.length}`, `Plan for ${message.text}`);
+            else sink.text(`t-${received.length}`, `Done ${message.text}`);
+            sink.ended({});
+          },
+          stop() {},
+          async close() {},
+        };
+      },
+    };
+    engine = await startEngine({ home: path.join(temp, "home"), modules: [projectModule(), chatModule({ drivers: { planner: driver }, idleMs: 60_000 })] });
+    client = new EngineClient({ url: engine.url, token: engine.token, cwd: project });
+
+    const first = (await client.run("chat_send", { text: "first", model: "m1" })).data as Turn;
+    const firstUser = first.items.find((item) => item.kind === "user")!;
+
+    // Edit normal message with explicit plan: true + model/effort/speed overrides.
+    const toPlan = (await client.run("chat_edit", {
+      chat: first.chat.id,
+      item: firstUser.id,
+      text: "first planned",
+      plan: true,
+      model: "m2",
+      effort: "high",
+      speed: "fast",
+    })).data as Turn;
+    expect(received.at(-1)).toEqual({ text: "first planned", plan: true, model: "m2", effort: "high", speed: "fast" });
+    expect(toPlan.chat).toMatchObject({ model: "m2", effort: "high", speed: "fast" });
+    const planUser = toPlan.items.find((item) => item.kind === "user")!;
+    expect(planUser.kind === "user" && planUser.plan).toBe(true);
+
+    // Edit without `plan` keeps the edited message's original plan mode (true).
+    const keepPlan = (await client.run("chat_edit", { chat: first.chat.id, item: planUser.id, text: "still planned" })).data as Turn;
+    expect(received.at(-1)?.plan).toBe(true);
+    const secondPlanUser = keepPlan.items.find((item) => item.kind === "user")!;
+
+    // Edit a plan message with explicit plan: false switches it back to normal execution mode.
+    const toNormal = (await client.run("chat_edit", { chat: first.chat.id, item: secondPlanUser.id, text: "now build", plan: false })).data as Turn;
+    expect(received.at(-1)?.plan).toBeUndefined();
+    const normalUser = toNormal.items.find((item) => item.kind === "user")!;
+    expect(normalUser.kind === "user" && normalUser.plan).toBeUndefined();
+  });
+
+  test("handoffOf drops oldest whole messages without mid-message slicing and preserves structured context", () => {
+    const at = "2026-12-18T00:00:00.000Z";
+    const items: ChatItem[] = [
+      { id: "1", at, kind: "user", text: `Oldest message ${"A".repeat(400)}` },
+      { id: "2", at, kind: "agent", text: `Oldest reply ${"B".repeat(400)}` },
+      { id: "3", at, kind: "plan", text: "# Old Plan\n1. Deprecated" },
+      { id: "4", at, kind: "plan", text: "# Current Plan\n1. Add boss arena" },
+      {
+        id: "5",
+        at,
+        kind: "questions",
+        questions: [{ id: "style", question: "Which art style?", options: [{ label: "Pixel art" }], other: false }],
+        answers: { style: ["Pixel art"] },
+      },
+      { id: "6", at, kind: "tool", title: "Ran npm test", status: "failed", detail: "first failure", step: { action: "command", target: "npm test" } },
+      { id: "7", at, kind: "tool", title: "Ran npm test", status: "done", detail: "passed", step: { action: "command", target: "npm test" } },
+      { id: "8", at, kind: "tool", title: "Ran npm run build", status: "failed", detail: "TS2322 type mismatch", step: { action: "command", target: "npm run build" } },
+      { id: "9", at, kind: "changes", checkpoint: "cp1", count: 2, files: [{ path: "src/boss.ts", change: "added" }, { path: "src/arena.ts", change: "modified" }] },
+      { id: "10", at, kind: "changes", checkpoint: "cp2", count: 1, files: [{ path: "src/undone.ts", change: "added" }], undone: true },
+      { id: "11", at, kind: "user", text: "Latest user ask" },
+      { id: "12", at, kind: "agent", text: "Latest reply" },
+      { id: "13", at, kind: "note", text: "Stopped.", about: "stopped" },
+    ];
+
+    const summary = handoffOf(items, "Another agent joined", "The project's files are as that conversation left them.", () => "Claude Code", undefined, 800);
+    // Drops oldest whole messages cleanly without slicing inside "AAAA..." or "BBBB...".
+    expect(summary).toContain("[2 earlier messages omitted]");
+    expect(summary).not.toContain("AAAA");
+    expect(summary).not.toContain("BBBB");
+    expect(summary).toContain("Person: Latest user ask\n\nClaude Code: Latest reply");
+    // Structured key context preserves latest plan, Q&A, unresolved failures (excluding resolved ones), stop reason, and non-undone modified files.
+    expect(summary).toContain("Latest proposed plan:\n  # Current Plan\n  1. Add boss arena");
+    expect(summary).not.toContain("Old Plan");
+    expect(summary).toContain("Which art style?: Pixel art");
+    expect(summary).toContain("Ran npm run build: TS2322 type mismatch");
+    expect(summary).not.toContain("first failure");
+    expect(summary).toContain("Last turn ended early (stopped by user)");
+    expect(summary).toContain("Modified files: src/boss.ts, src/arena.ts");
+    expect(summary).not.toContain("src/undone.ts");
+  });
+
+  test("structured error diagnostics propagate through failed turns and redact secrets and proxy credentials", async () => {
+    await engine.close();
+    const prevProxy = process.env.HTTPS_PROXY;
+    process.env.HTTPS_PROXY = "http://alice:p4ssw0rdSecret@proxy.internal.test:8080/ignored?token=abc";
+    try {
+      // Unit checks on redaction, host-only proxy sanitization, and text extraction.
+      expect(sanitizeProxyHost("http://alice:p4ssw0rdSecret@proxy.internal.test:8080/path?x=1")).toBe("http://proxy.internal.test:8080");
+      expect(redactDiagnosticText("Authorization: Bearer super_secret_token_12345 sk-proj-abcdefghijklmno")).toBe("Authorization: Bearer [redacted] [redacted]");
+      const jsonError = '{"api_key":"raw_secret","password":"pw","status":429,"request_id":"req_abc"}';
+      expect(redactDiagnosticText(jsonError)).toBe('{"api_key":"[redacted]","password":"[redacted]","status":429,"request_id":"req_abc"}');
+      expect(extractDiagnosticsFromText(jsonError)).toEqual({ status: 429, requestId: "req_abc" });
+      expect(extractDiagnosticsFromText("HTTP 502 Bad Gateway (request_id: req_98765432, ECONNRESET)")).toEqual({
+        status: 502,
+        requestId: "req_98765432",
+        code: "ECONNRESET",
+      });
+      expect(
+        sanitizeDiagnostics(
+          {
+            status: 502,
+            provider: "openai",
+            model: "openai/gpt-5",
+            requestId: "req_xyz123",
+            proxy: "http://user:pw@proxy.internal.test:8080/foo",
+            retries: 2,
+            code: "upstream_error",
+            detail: "failed with Bearer my_secret_token and http://bob:pw@proxy.internal.test:8080",
+          },
+          ["pw"],
+        ),
+      ).toEqual({
+        status: 502,
+        provider: "openai",
+        model: "openai/gpt-5",
+        requestId: "req_xyz123",
+        proxy: "http://proxy.internal.test:8080",
+        retries: 2,
+        code: "upstream_error",
+        detail: "failed with Bearer [redacted] and http://bob:[redacted]@proxy.internal.test:8080",
+      });
+
+      const failingDriver: AgentDriver = {
+        title: "Failing",
+        models: async () => [{ id: "openai/gpt-5", title: "GPT-5", default: true }],
+        start(_options, sink) {
+          return {
+            send() {
+              sink.retrying?.("r1", "Retrying 1/2");
+              sink.retrying?.("r1", "Retrying 2/2");
+              sink.ended({
+                error: "HTTP 503 failed with sk-ant-secretkey1234567890",
+                diagnostics: {
+                  status: 503,
+                  provider: "openai",
+                  model: "openai/gpt-5",
+                  requestId: "req_fail_42",
+                  code: "overloaded_error",
+                  detail: "Upstream rejected Bearer secret_header_token via p4ssw0rdSecret",
+                },
+              });
+            },
+            stop() {},
+            async close() {},
+          };
+        },
+      };
+      engine = await startEngine({
+        home: path.join(temp, "home"),
+        modules: [projectModule(), chatModule({ drivers: { failing: failingDriver } })],
+      });
+      client = new EngineClient({ url: engine.url, token: engine.token, cwd: project });
+
+      const started = (await client.run("chat_start", { agent: "failing" })).data as ChatSummary;
+      await expect(send("boom", { chat: started.id })).rejects.toThrow("HTTP 503 failed with [redacted]");
+      const shown = (await client.run("chat_show", { chat: started.id })).data as Turn;
+      const errNote = shown.items.find((item) => item.kind === "note" && item.about === "error");
+      expect(errNote).toMatchObject({
+        kind: "note",
+        about: "error",
+        text: "HTTP 503 failed with [redacted]",
+        diagnostics: {
+          status: 503,
+          provider: "openai",
+          model: "openai/gpt-5",
+          requestId: "req_fail_42",
+          proxy: "http://proxy.internal.test:8080",
+          retries: 2,
+          code: "overloaded_error",
+          detail: "Upstream rejected Bearer [redacted] via [redacted]",
+        },
+      });
+      const rawJsonl = readFileSync(path.join(project, ".ohmygame/chats", `${started.id}.jsonl`), "utf8");
+      expect(rawJsonl).not.toContain("secret_header_token");
+      expect(rawJsonl).not.toContain("p4ssw0rdSecret");
+      expect(rawJsonl).not.toContain("sk-ant-secretkey1234567890");
+    } finally {
+      if (prevProxy === undefined) delete process.env.HTTPS_PROXY;
+      else process.env.HTTPS_PROXY = prevProxy;
+    }
+  });
+
+  test("stopping a turn delivers INTERRUPTED_NOTICE once to the next user turn without polluting visible text or /compact", async () => {
+    await engine.close();
+    const received: string[] = [];
+    const driver: AgentDriver = {
+      title: "Recorder",
+      models: async () => [],
+      start(_options, sink) {
+        let timer: NodeJS.Timeout | undefined;
+        return {
+          send(message) {
+            received.push(message.text);
+            if (message.text.includes("wait forever")) {
+              timer = setTimeout(() => {
+                sink.text("t", "finished");
+                sink.ended({});
+              }, 10_000);
+              return;
+            }
+            sink.text(`r-${received.length}`, `ok:${received.length}`);
+            sink.ended({});
+          },
+          stop() {
+            if (timer) {
+              clearTimeout(timer);
+              timer = undefined;
+              sink.ended({ stopped: true });
+            }
+          },
+          async close() {},
+        };
+      },
+    };
+    engine = await startEngine({
+      home: path.join(temp, "home"),
+      modules: [projectModule(), chatModule({ drivers: { recorder: driver } })],
+    });
+    client = new EngineClient({ url: engine.url, token: engine.token, cwd: project });
+
+    const chat = (await client.run("chat_start", { agent: "recorder" })).data as ChatSummary;
+    const held = await sendLater("wait forever", { chat: chat.id });
+    for (let tries = 0; tries < 100 && received.length === 0; tries++) await new Promise((resolve) => setTimeout(resolve, 10));
+    await client.run("chat_stop", { chat: chat.id });
+    await finished(held);
+
+    // Control slash commands stay clean and do not consume the interrupted notice.
+    await send("/compact", { chat: chat.id });
+    expect(received.at(-1)).toBe("/compact");
+
+    // Next normal user message carries INTERRUPTED_NOTICE to the agent while keeping visible user text clean.
+    const next = await send("keep going", { chat: chat.id });
+    expect(received.at(-1)).toBe(`keep going\n\n${INTERRUPTED_NOTICE}`);
+    const nextUser = next.items.find((item) => item.kind === "user");
+    expect(nextUser?.kind === "user" && nextUser.text).toBe("keep going");
+
+    // Delivered once only: subsequent turn receives plain text.
+    await send("afterward", { chat: chat.id });
+    expect(received.at(-1)).toBe("afterward");
+
+    // After another stop, a slash skill keeps `/name` at the start so drivers still parse it.
+    const held2 = await sendLater("wait forever 2", { chat: chat.id });
+    for (let tries = 0; tries < 100 && received.length < 5; tries++) await new Promise((resolve) => setTimeout(resolve, 10));
+    await client.run("chat_stop", { chat: chat.id });
+    await finished(held2);
+    await send("/my-skill extra", { chat: chat.id });
+    expect(received.at(-1)).toBe(`/my-skill extra\n\n${INTERRUPTED_NOTICE}`);
+  });
+
+  test("readImageFiles surfaces read project images (including SVG) while ignoring source files and deduplicating generated media", async () => {
+    const put = (rel: string, content = "img") => {
+      const full = path.join(project, rel);
+      mkdirSync(path.dirname(full), { recursive: true });
+      writeFileSync(full, content);
+      return full;
+    };
+    put("assets/existing.png", "png-bytes");
+    put("assets/icon.svg", "<svg xmlns='http://www.w3.org/2000/svg'/>");
+    put("assets/empty.png", "");
+    put("src/game.ts", "const hero = 'assets/existing.png';");
+    put(".tmp/scratch.png", "tmp");
+    put(".ohmygame/chats/c1/a.png", "chat");
+    const outside = path.join(temp, "outside.png");
+    writeFileSync(outside, "outside");
+
+    expect(readImageFiles(project, { action: "read", target: "assets/existing.png" })).toEqual(["assets/existing.png"]);
+    expect(readImageFiles(project, { action: "read", target: "assets/icon.svg" })).toEqual(["assets/icon.svg"]);
+    expect(readImageFiles(project, { action: "read", target: "assets/empty.png" })).toEqual([]);
+    expect(readImageFiles(project, { action: "read", target: "src/game.ts" })).toEqual([]);
+    expect(readImageFiles(project, { action: "read", target: ".tmp/scratch.png" })).toEqual([]);
+    expect(readImageFiles(project, { action: "read", target: ".ohmygame/chats/c1/a.png" })).toEqual([]);
+    expect(readImageFiles(project, { action: "read", target: outside })).toEqual([]);
+    expect(readImageFiles(project, { action: "edit", target: "assets/existing.png" })).toEqual([]);
+
+    // End-to-end: reading images attaches thumbnails, reading code does not, and reading a just-generated image does not duplicate it.
+    await engine.close();
+    const readerDriver: AgentDriver = {
+      title: "Reader",
+      models: async () => [],
+      start(_options, sink) {
+        return {
+          send() {
+            const fresh = put("assets/generated.png", "fresh-gen-bytes");
+            sink.tool("t1", "Generated sprite", "done", fresh, { action: "command", target: "omg gen image sprite" });
+            sink.tool("t2", "Read assets/generated.png", "done", "image bytes", { action: "read", target: "assets/generated.png" });
+            sink.tool("t3", "Read assets/existing.png", "done", "image bytes", { action: "read", target: "assets/existing.png" });
+            sink.tool("t4", "Read assets/icon.svg", "done", "<svg/>", { action: "read", target: "assets/icon.svg" });
+            sink.tool("t5", "Read src/game.ts", "done", "assets/existing.png", { action: "read", target: "src/game.ts" });
+            sink.text("a1", "Looked at the sprites.");
+            sink.ended({});
+          },
+          stop() {},
+          async close() {},
+        };
+      },
+    };
+    engine = await startEngine({
+      home: path.join(temp, "home"),
+      modules: [projectModule(), chatModule({ drivers: { reader: readerDriver } })],
+    });
+    client = new EngineClient({ url: engine.url, token: engine.token, cwd: project });
+
+    const turn = await send("inspect sprites");
+    const tools = turn.items.filter((item): item is Extract<ChatItem, { kind: "tool" }> => item.kind === "tool");
+    expect(tools.find((t) => t.title === "Generated sprite")?.files).toEqual(["assets/generated.png"]);
+    // Duplicate read of the same generated image in the same turn is reconciled away.
+    expect(tools.find((t) => t.title === "Read assets/generated.png")?.files).toBeUndefined();
+    // Existing pre-turn images read explicitly surface cleanly.
+    expect(tools.find((t) => t.title === "Read assets/existing.png")?.files).toEqual(["assets/existing.png"]);
+    expect(tools.find((t) => t.title === "Read assets/icon.svg")?.files).toEqual(["assets/icon.svg"]);
+    // Reading source code that mentions an image path never attaches thumbnails.
+    expect(tools.find((t) => t.title === "Read src/game.ts")?.files).toBeUndefined();
+  });
+
+  test("discoverAgentCommands finds project .claude/commands, .codex/skills, and .opencode/skills cleanly", async () => {
+    const put = (rel: string, content: string) => {
+      const full = path.join(project, rel);
+      mkdirSync(path.dirname(full), { recursive: true });
+      writeFileSync(full, content);
+    };
+    put(".claude/commands/balance.md", "---\ndescription: >\n  Tune weapon\n  balance\nargument-hint: <weapon>\n---\nBalance values.");
+    put(".claude/commands/game/tune.md", "# Tune physics\nAdjust gravity and jump arcs.");
+    put(".claude/commands/hidden.md", "---\nuser-invocable: false\ndescription: Internal\n---\nHidden.");
+    put(".codex/skills/pixel-polish/SKILL.md", "---\nname: pixel-polish\ndescription: Polish pixel art edges\n---\nInstructions.");
+    put(".opencode/skills/shader-pass/SKILL.md", "---\nname: shader-pass\ndescription: Build post-processing shaders\n---\nInstructions.");
+    put(".opencode/skills/quick-tip.md", "---\ndescription: Quick OpenCode tip\n---\nTip.");
+    put(".opencode/skills/node_modules/ignored/SKILL.md", "---\nname: ignored\ndescription: Must be skipped\n---\nNo.");
+
+    expect(await discoverAgentCommands("claude", project)).toEqual([
+      { name: "balance", description: "Tune weapon balance", argument: "<weapon>" },
+      { name: "game:tune", description: "Tune physics" },
+    ]);
+    expect(await discoverAgentCommands("codex", project)).toEqual([
+      { name: "pixel-polish", description: "Polish pixel art edges" },
+    ]);
+    expect(await discoverAgentCommands("opencode", project)).toEqual([
+      { name: "quick-tip", description: "Quick OpenCode tip" },
+      { name: "shader-pass", description: "Build post-processing shaders" },
+    ]);
+  });
+
+  test("chat_send and chat_edit check effort and speed from cached models without spawning driver.models()", async () => {
+    let modelsCalls = 0;
+    let releaseRefresh: (() => void) | undefined;
+    const sent: { effort?: string; speed?: string }[] = [];
+    const driver: AgentDriver = {
+      title: "CachedModelsAgent",
+      async models() {
+        modelsCalls++;
+        if (modelsCalls === 2) await new Promise<void>((resolve) => { releaseRefresh = resolve; });
+        return [
+          {
+            id: "fast-1",
+            title: "Fast 1",
+            default: true,
+            efforts: ["low", "high"],
+            speeds: [{ id: "priority", label: "Fast" }],
+          },
+        ];
+      },
+      start(_options, sink) {
+        return {
+          send(message) {
+            sent.push({ effort: message.effort, speed: message.speed });
+            sink.text("reply", "ok");
+            sink.ended({});
+          },
+          stop() {},
+          async close() {},
+        };
+      },
+    };
+
+    await engine.close();
+    engine = await startEngine({
+      home: path.join(temp, "home"),
+      modules: [projectModule(), chatModule({ drivers: { cached: driver }, idleMs: 60_000 })],
+    });
+    client = new EngineClient({ url: engine.url, token: engine.token, cwd: project });
+
+    // Cold cache: chat_send with effort/speed never blocks on driver.models().
+    const first = (await client.run("chat_send", { agent: "cached", text: "hi", effort: "high", speed: "priority" })).data as Turn;
+    expect(modelsCalls).toBe(0);
+    expect(sent).toEqual([{ effort: "high", speed: "priority" }]);
+
+    // Warm cache: chat_models populates the cache; invalid effort/speed is refused on both chat_send and chat_edit without re-listing.
+    await client.run("chat_models", { agent: "cached" });
+    expect(modelsCalls).toBe(1);
+    await expect(client.run("chat_send", { chat: first.chat.id, text: "bad effort", effort: "turbo" })).rejects.toMatchObject({
+      body: { code: "invalid_input", message: expect.stringContaining("not turbo") },
+    });
+    await expect(client.run("chat_send", { chat: first.chat.id, text: "bad speed", speed: "warp" })).rejects.toMatchObject({
+      body: { code: "invalid_input", message: expect.stringContaining("not warp") },
+    });
+    await expect(client.run("chat_edit", { chat: first.chat.id, item: first.items[0]!.id, text: "edited", effort: "turbo" })).rejects.toMatchObject({
+      body: { code: "invalid_input", message: expect.stringContaining("not turbo") },
+    });
+    expect(modelsCalls).toBe(1);
+
+    // Refresh in-flight preserves previous resolved models for concurrent chat_send validation.
+    const refreshing = client.run("chat_models", { agent: "cached", refresh: true });
+    while (!releaseRefresh) await new Promise((resolve) => setTimeout(resolve, 10));
+    await expect(client.run("chat_send", { chat: first.chat.id, text: "mid refresh", effort: "turbo" })).rejects.toMatchObject({
+      body: { code: "invalid_input", message: expect.stringContaining("not turbo") },
+    });
+    releaseRefresh();
+    await refreshing;
+    expect(modelsCalls).toBe(2);
+
+    // Stale cache (>10 min TTL): chat_send still validates against stale cached models without spawning driver.models().
+    const nowSpy = vi.spyOn(Date, "now").mockReturnValue(Date.now() + 11 * 60_000);
+    try {
+      await client.run("chat_send", { chat: first.chat.id, text: "still fast", effort: "low", speed: "priority" });
+      await expect(client.run("chat_send", { chat: first.chat.id, text: "still checked", effort: "turbo" })).rejects.toMatchObject({
+        body: { code: "invalid_input", message: expect.stringContaining("not turbo") },
+      });
+      expect(modelsCalls).toBe(2);
+    } finally {
+      nowSpy.mockRestore();
+    }
+  });
+
+  test("in-chat preview intent stays read-only across all permission modes, unchanged previews never run, and plan turns block mode-switch auto-approval", async () => {
+    const runs = { public: 0, install: 0, noop: 0 };
+    const probeModule = () => ({ catalog }: { catalog: { register: (...entries: ReturnType<typeof defineEntry>[]) => void } }) => {
+      catalog.register(
+        defineEntry({
+          name: "probe_public",
+          command: ["probe", "public"],
+          summary: "Publish a probe",
+          risk: "public",
+          scope: "project",
+          input: Type.Object({ title: Type.String() }),
+          preview: async (input) => ({ text: `Would publish "${input.title}".`, data: { title: input.title, files: ["index.html"] } }),
+          run: async (input) => {
+            runs.public++;
+            return { text: `Published "${input.title}".` };
+          },
+        }),
+        defineEntry({
+          name: "probe_install",
+          command: ["probe", "install"],
+          summary: "Install a probe",
+          risk: "write",
+          scope: "project",
+          input: Type.Object({ name: Type.String() }),
+          preview: async (input) => ({ text: `Would install ${input.name}.`, data: { name: input.name } }),
+          run: async (input) => {
+            runs.install++;
+            return { text: `Installed ${input.name}.` };
+          },
+        }),
+        defineEntry({
+          name: "probe_noop",
+          command: ["probe", "noop"],
+          summary: "Check for updates with nothing to change",
+          risk: "write",
+          scope: "project",
+          input: Type.Object({}),
+          preview: async () => ({ unchanged: { text: "Already up to date.", data: { updated: [] } } }),
+          run: async () => {
+            runs.noop++;
+            return { text: "Unexpected run" };
+          },
+        }),
+      );
+      return { async stop() {} };
+    };
+
+    let finishTurn: (() => void) | undefined;
+    const holdDriver: AgentDriver = {
+      title: "Hold",
+      plans: true,
+      models: async () => [],
+      start(_options, sink) {
+        return {
+          send() {
+            finishTurn = () => sink.ended({});
+          },
+          stop() {
+            sink.ended({ stopped: true });
+          },
+          async close() {},
+        };
+      },
+    };
+
+    await engine.close();
+    engine = await startEngine({
+      home: path.join(temp, "home"),
+      modules: [projectModule(), probeModule(), chatModule({ drivers: { hold: holdDriver }, idleMs: 60_000 })],
+    });
+    client = new EngineClient({ url: engine.url, token: engine.token, cwd: project });
+
+    const callEntry = (name: string, body: unknown, opts: { chat?: string; yes?: boolean } = {}) =>
+      fetch(`${engine.url}/v1/call/${name}${opts.yes ? "?yes=1" : ""}`, {
+        method: "POST",
+        headers: {
+          authorization: `Bearer ${engine.token}`,
+          "content-type": "application/json",
+          [CWD_HEADER]: encodeURIComponent(project),
+          ...(opts.chat ? { [CHAT_HEADER]: opts.chat } : {}),
+        },
+        body: JSON.stringify(body),
+      });
+
+    // Unchanged preview outside a chat returns 200 directly without calling run().
+    const outsideNoop = await callEntry("probe_noop", {});
+    expect(outsideNoop.status).toBe(200);
+    expect(await outsideNoop.json()).toMatchObject({ ok: true, result: { text: "Already up to date.", data: { updated: [] } } });
+    expect(runs.noop).toBe(0);
+
+    const chat = ((await client.run("chat_start", { agent: "hold", mode: "ask" })).data as ChatSummary).id;
+    const turn = client.run("chat_send", { chat, text: "check" });
+    await vi.waitFor(() => expect(finishTurn).toBeDefined());
+
+    const openConfirms = async () =>
+      ((await client.run("chat_show", { chat })).data as Turn).items.filter((item) => item.kind === "confirm" && !item.answer);
+
+    // Preview intent (without ?yes=1) NEVER runs and NEVER opens a confirm card in any permission mode.
+    for (const mode of ["ask", "accept-edits", "auto", "bypass"] as const) {
+      await client.run("chat_mode", { chat, mode });
+      const pubPreview = await callEntry("probe_public", { title: mode }, { chat });
+      expect(pubPreview.status).toBe(428);
+      expect(await pubPreview.json()).toMatchObject({ ok: false, confirm: { text: `Would publish "${mode}".`, data: { title: mode, files: ["index.html"] } } });
+
+      const writePreview = await callEntry("probe_install", { name: mode }, { chat });
+      expect(writePreview.status).toBe(428);
+      expect(await writePreview.json()).toMatchObject({ ok: false, confirm: { text: `Would install ${mode}.`, data: { name: mode } } });
+
+      const noopPreview = await callEntry("probe_noop", {}, { chat });
+      expect(noopPreview.status).toBe(200);
+      expect(await noopPreview.json()).toMatchObject({ ok: true, result: { text: "Already up to date." } });
+
+      expect(await openConfirms()).toEqual([]);
+      expect(runs).toEqual({ public: 0, install: 0, noop: 0 });
+    }
+
+    // With ?yes=1, write+preview executes in auto, while public+preview still prompts in auto and executes in bypass; noop never calls run().
+    await client.run("chat_mode", { chat, mode: "auto" });
+    expect(await (await callEntry("probe_install", { name: "auto-ok" }, { chat, yes: true })).json()).toMatchObject({ ok: true, result: { text: "Installed auto-ok." } });
+    expect(runs.install).toBe(1);
+    expect(await (await callEntry("probe_noop", {}, { chat, yes: true })).json()).toMatchObject({ ok: true, result: { text: "Already up to date." } });
+    expect(runs.noop).toBe(0);
+
+    const autoPub = callEntry("probe_public", { title: "AutoGate" }, { chat, yes: true }).then((r) => r.json());
+    await vi.waitFor(async () => expect(await openConfirms()).toHaveLength(1));
+    await client.run("chat_answer", { chat, question: (await openConfirms())[0]!.id, answer: "no" });
+    expect(await autoPub).toMatchObject({ ok: false });
+    expect(runs.public).toBe(0);
+
+    await client.run("chat_mode", { chat, mode: "accept-edits" });
+    const acceptWrite = callEntry("probe_install", { name: "gated" }, { chat, yes: true }).then((r) => r.json());
+    await vi.waitFor(async () => expect(await openConfirms()).toHaveLength(1));
+    await client.run("chat_answer", { chat, question: (await openConfirms())[0]!.id, answer: "no" });
+    expect(await acceptWrite).toMatchObject({ ok: false });
+    expect(runs.install).toBe(1);
+
+    await client.run("chat_mode", { chat, mode: "bypass" });
+    expect(await (await callEntry("probe_public", { title: "BypassOk" }, { chat, yes: true })).json()).toMatchObject({ ok: true, result: { text: 'Published "BypassOk".' } });
+    expect(runs.public).toBe(1);
+
+    finishTurn!();
+    await turn;
+
+    // Plan turns stay read-only even if the user switches mode to auto or bypass while a confirm card is open.
+    finishTurn = undefined;
+    await client.run("chat_mode", { chat, mode: "ask" });
+    const planTurn = client.run("chat_send", { chat, text: "plan only", plan: true });
+    await vi.waitFor(() => expect(finishTurn).toBeDefined());
+
+    const planInstall = callEntry("probe_install", { name: "during-plan" }, { chat, yes: true }).then((r) => r.json());
+    await vi.waitFor(async () => expect(await openConfirms()).toHaveLength(1));
+    const planConfirmId = (await openConfirms())[0]!.id;
+    await client.run("chat_mode", { chat, mode: "auto" });
+    await client.run("chat_mode", { chat, mode: "bypass" });
+    expect((await openConfirms()).map((item) => item.id)).toEqual([planConfirmId]);
+    expect(runs.install).toBe(1);
+
+    await client.run("chat_answer", { chat, question: planConfirmId, answer: "no" });
+    expect(await planInstall).toMatchObject({ ok: false });
+    expect(runs.install).toBe(1);
+
+    finishTurn!();
+    await planTurn;
   });
 });

@@ -1,8 +1,8 @@
 {
   "name": "tripo",
   "displayName": "Tripo",
-  "version": "0.1.1",
-  "description": {"en": "Tripo 3D models from a prompt or pictures, on your Tripo account", "zh-CN": "Tripo 用文字或图片生成 3D 模型，使用你的 Tripo 账号"},
+  "version": "0.2.0",
+  "description": {"en": "Tripo 3D models, retexturing, remeshing, rigging and animation on your Tripo account", "zh-CN": "Tripo 用文字或图片生成 3D 模型，并支持重绘贴图、重构网格、绑定与动画，使用你的 Tripo 账号"},
   "try": [{"en": "Make a 3D model of a cartoon mushroom house.", "zh-CN": "做一个卡通蘑菇屋的 3D 模型。"}],
   "icon": "assets/icon.svg",
   "secrets": {

@@ -8,12 +8,14 @@ import { type FormEvent, useCallback, useEffect, useRef, useState } from "react"
 import { navigate } from "../app.tsx";
 import { type AppearanceChoice, appearanceChoice, framelessWindow, type Palette, paletteChoice, setAppearance, setPalette } from "../appearance.ts";
 import { BrandLogo } from "../brand/brand-logo.tsx";
-import { engine, onNewEvents } from "../engine.ts";
+import { engine, isLocal, onNewEvents } from "../engine.ts";
 import { type Language, language, setLanguage, t } from "../i18n.ts";
-import { ArrowLeft, ArrowRight, Check, ChevronDown, ExternalLink, Globe2, Key, Palette as PaletteIcon, Spinner, X } from "../icons.ts";
+import { ArrowLeft, ArrowRight, Check, ChevronDown, CirclePlus, ExternalLink, Globe2, Key, Palette as PaletteIcon, Spinner, X } from "../icons.ts";
+import { captureEvent } from "../telemetry.ts";
 import { Button, IconButton, Input, SearchInput, SegmentedControl } from "../ui/index.ts";
+import { CustomProviderDialog } from "./custom-provider.tsx";
 import { OnboardingPup } from "./onboarding-pup.tsx";
-import { failure, SettingsMark } from "./settings.tsx";
+import { failure, SettingsMark } from "./settings-shared.tsx";
 import { SystemThemePreview, ThemePreview } from "./theme-preview.tsx";
 
 type Step = "welcome" | "connect";
@@ -22,6 +24,8 @@ const STEPS: readonly Step[] = ["welcome", "connect"];
 interface AgentRow {
   name: string;
   title: string;
+  plugin?: string;
+  icon?: string;
   installed: boolean;
   hidden: boolean;
   needs?: "signIn" | "key";
@@ -30,10 +34,16 @@ interface AgentRow {
 interface ProviderRow {
   id: string;
   title: string;
+  plugin?: string;
+  icon?: string;
   kinds: string[];
   set: boolean;
   enabled: boolean;
   keyUrl?: string;
+  oauthOnly?: boolean;
+  multiStepApiKey?: boolean;
+  requiresBaseUrl?: boolean;
+  custom?: { url: string; api: string; preset?: string; models: string[] };
 }
 
 const APPEARANCES: readonly AppearanceChoice[] = ["system", "light", "dark"];
@@ -41,7 +51,7 @@ const PALETTES: readonly Palette[] = ["neutral", "warm", "contrast"];
 // The providers people in each language reach for first; the rest wait behind "more".
 const POPULAR: Record<Language, readonly string[]> = {
   en: ["openai", "anthropic", "google", "openrouter", "deepseek"],
-  "zh-CN": ["deepseek", "moonshot", "zhipu", "minimax-cn", "openrouter"],
+  "zh-CN": ["deepseek", "moonshotai-cn", "kimi-coding", "zhipu", "minimax-cn", "openrouter"],
 };
 
 export function Onboarding({ replaying = false, onFinish, onClose }: { replaying?: boolean; onFinish: () => void; onClose?: () => void }) {
@@ -58,9 +68,11 @@ export function Onboarding({ replaying = false, onFinish, onClose }: { replaying
   const [allProviders, setAllProviders] = useState(false);
   const [query, setQuery] = useState("");
   const [editingProvider, setEditingProvider] = useState<string>();
+  const [addingCustom, setAddingCustom] = useState(false);
   const [keyDraft, setKeyDraft] = useState("");
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string>();
+  const local = isLocal();
   const heading = useRef<HTMLHeadingElement>(null);
 
   const loadConnect = useCallback(() => {
@@ -94,16 +106,26 @@ export function Onboarding({ replaying = false, onFinish, onClose }: { replaying
   }, [step]);
 
   const languageProviders = (providers ?? []).filter((each) => each.kinds.includes("language") && each.enabled !== false);
-  const ready = accountReady || agents.some(agentReady) || languageProviders.some((each) => each.set);
+  const isProviderReady = (each: ProviderRow) => each.set || Boolean(each.custom);
+  const ready = accountReady || agents.some(agentReady) || languageProviders.some(isProviderReady);
+  const completeOnboarding = (method?: "agent_cli" | "api_key" | "account" | "skipped") => {
+    if (!replaying) {
+      const connectMethod =
+        method ?? (accountReady ? "account" : agents.some(agentReady) ? "agent_cli" : languageProviders.some(isProviderReady) ? "api_key" : "skipped");
+      captureEvent("onboarding_completed", { connect_method: connectMethod });
+    }
+    onFinish();
+  };
 
   const popular = POPULAR[lang];
-  const rank = (provider: ProviderRow) => (provider.set ? -1 : popular.includes(provider.id) ? popular.indexOf(provider.id) : popular.length);
+  const rank = (provider: ProviderRow) => (isProviderReady(provider) ? -1 : popular.includes(provider.id) ? popular.indexOf(provider.id) : popular.length);
   const ordered = [...languageProviders].sort((a, b) => rank(a) - rank(b));
   const trimmedQuery = query.trim().toLowerCase();
   const listedProviders = allProviders
     ? ordered.filter((each) => !trimmedQuery || `${each.title} ${each.id}`.toLowerCase().includes(trimmedQuery))
-    : ordered.filter((each) => each.set || popular.includes(each.id));
+    : ordered.filter((each) => isProviderReady(each) || popular.includes(each.id));
   const moreCount = ordered.length - listedProviders.length;
+  const existingCustomNames = (providers ?? []).filter((each) => Boolean(each.custom)).map((each) => each.title);
 
   const editKey = (providerId?: string) => {
     setEditingProvider(providerId);
@@ -242,7 +264,7 @@ export function Onboarding({ replaying = false, onFinish, onClose }: { replaying
                     <div className="onboarding-card">
                       {agents.map((agent) => (
                         <div key={agent.name} className="onboarding-row">
-                          <SettingsMark id={agent.name} name={agent.title} />
+                          <SettingsMark id={agent.name} name={agent.title} icon={agent.icon} plugin={agent.plugin} />
                           <span className="onboarding-row-copy">
                             <strong>{agent.title}</strong>
                             {agent.needs ? <small>{agent.needs === "signIn" ? t("onboarding.agentSignedOut") : t("onboarding.agentNeedsModel")}</small> : null}
@@ -250,7 +272,7 @@ export function Onboarding({ replaying = false, onFinish, onClose }: { replaying
                           {agent.needs === "signIn" ? (
                             <Button size="sm" onClick={() => {
                                 // Its sign-in is on the agent's settings page: the setup ends there.
-                                onFinish();
+                                completeOnboarding("agent_cli");
                                 navigate(`/settings/agents/${encodeURIComponent(agent.name)}`);
                               }}>
                               {t("sidebar.signIn")}
@@ -269,7 +291,11 @@ export function Onboarding({ replaying = false, onFinish, onClose }: { replaying
                     <h2 id="onboarding-keys" className="onboarding-section-title">
                       {t("onboarding.providers")}
                     </h2>
-                    {keysOpen ? <span className="onboarding-section-note">{t("onboarding.keyLocal")}</span> : null}
+                    {local ? (
+                      <Button size="sm" variant="ghost" icon={<CirclePlus size="sm" />} onClick={() => setAddingCustom(true)}>
+                        {t("settings.providerCustom")}
+                      </Button>
+                    ) : null}
                   </div>
                   <div className="onboarding-card">
                     {!keysOpen ? (
@@ -295,12 +321,24 @@ export function Onboarding({ replaying = false, onFinish, onClose }: { replaying
                       return (
                         <div key={provider.id} className="onboarding-provider">
                           <div className="onboarding-row">
-                            <SettingsMark id={provider.id} name={provider.title} />
+                            <SettingsMark id={provider.custom?.preset ?? provider.id} name={provider.title} icon={provider.icon} plugin={provider.plugin} />
                             <span className="onboarding-row-copy">
                               <strong>{provider.title}</strong>
                             </span>
-                            {provider.set ? (
+                            {isProviderReady(provider) ? (
                               <ReadyTag />
+                            ) : provider.oauthOnly || provider.multiStepApiKey || provider.requiresBaseUrl ? (
+                              <Button
+                                size="sm"
+                                variant="secondary"
+                                onClick={() => {
+                                  // Guided OAuth / multi-step setup lives on the provider's settings page.
+                                  onFinish();
+                                  navigate(`/settings/providers/${encodeURIComponent(provider.id)}`);
+                                }}
+                              >
+                                {provider.oauthOnly ? t("sidebar.signIn") : t("onboarding.configure")}
+                              </Button>
                             ) : (
                               <Button size="sm" variant={open ? "ghost" : "secondary"} aria-expanded={open} onClick={() => editKey(open ? undefined : provider.id)}>
                                 {open ? t("common.cancel") : t("onboarding.configure")}
@@ -367,6 +405,17 @@ export function Onboarding({ replaying = false, onFinish, onClose }: { replaying
           </div>
         )}
       </div>
+      {addingCustom ? (
+        <CustomProviderDialog
+          existingNames={existingCustomNames}
+          onClose={() => setAddingCustom(false)}
+          onSaved={() => {
+            setAddingCustom(false);
+            setKeysOpen(true);
+            loadConnect();
+          }}
+        />
+      ) : null}
 
       <footer className="onboarding-footer">
         {step === "welcome" ? (
@@ -375,7 +424,7 @@ export function Onboarding({ replaying = false, onFinish, onClose }: { replaying
             <ArrowRight size="sm" aria-hidden="true" />
           </Button>
         ) : (
-          <Button variant={ready ? "primary" : "secondary"} className="onboarding-cta" onClick={onFinish}>
+          <Button variant={ready ? "primary" : "secondary"} className="onboarding-cta" onClick={() => completeOnboarding()}>
             {replaying ? t("common.done") : ready ? t("onboarding.start") : t("onboarding.later")}
           </Button>
         )}

@@ -32,6 +32,7 @@ export type Tool = ChatItem & { kind: "tool" };
 const ENTRIES: Record<string, { key: string; icon: IconComponent }> = {
   gen_image: { key: "generateImage", icon: WandSparkles },
   codex_image: { key: "generateImage", icon: WandSparkles },
+  antigravity_image: { key: "generateImage", icon: WandSparkles },
   gen_video: { key: "generateVideo", icon: Film },
   gen_3d: { key: "generate3d", icon: Box },
   gen_audio: { key: "generateAudio", icon: Music2 },
@@ -67,6 +68,7 @@ const COMMANDS: Record<string, string> = {
   "gen 3d": "gen_3d",
   "gen audio": "gen_audio",
   "codex image": "codex_image",
+  "antigravity image": "antigravity_image",
   models: "models",
   "canvas read": "canvas_read",
   "canvas board": "canvas_board",
@@ -114,6 +116,7 @@ function entryOf(step: ChatStep): string | undefined {
     const entry = COMMANDS[step.name.replace(/_/g, " ")] ?? step.name;
     if (ENTRIES[entry]) return entry;
   }
+  if (step.action === "other" && (step.name === "codex_image" || step.name === "antigravity_image")) return step.name;
   if (step.action === "command") {
     const entry = omgEntry(step.target);
     if (entry && ENTRIES[entry]) return entry;
@@ -147,7 +150,7 @@ export function stepLine(tool: Tool): StepDisplay {
   const entry = tool.generation?.entry ?? entryOf(step);
   if (entry && ENTRIES[entry]) {
     const { key, icon } = ENTRIES[entry]!;
-    if (tool.status === "failed" && (entry.startsWith("gen_") || entry === "codex_image")) {
+    if (tool.status === "failed" && (entry.startsWith("gen_") || entry === "codex_image" || entry === "antigravity_image")) {
       const error = tool.generation?.error;
       const status = error?.provider?.httpStatus;
       const label = error?.code === "cancelled" ? t("steps.generationCancelled") : t(`steps.tools.${key}.failed`);

@@ -1,7 +1,7 @@
 {
   "name": "aseprite",
   "displayName": "Aseprite",
-  "version": "0.1.1",
+  "version": "0.1.3",
   "description": {"en": "Pixel art with Aseprite: export .aseprite files as sprite sheets with frame and tag data, and edit them with Lua scripts", "zh-CN": "用 Aseprite 做像素画：把 .aseprite 文件导出成带帧和标签数据的精灵图，并用 Lua 脚本修改"},
   "about": {
     "en": "Automates Aseprite 1.3+ from OhMyGame and coding agents: batch-export .aseprite animations into PNG sprite sheets with JSON frame/tag metadata for game engines, and run headless Lua scripts to generate or tweak pixel art assets.",
@@ -24,7 +24,8 @@
         "/usr/bin/aseprite",
         "/usr/local/bin/aseprite",
         "C:/Program Files/Aseprite/Aseprite.exe",
-        "C:/Program Files (x86)/Steam/steamapps/common/Aseprite/Aseprite.exe"
+        "C:/Program Files (x86)/Steam/steamapps/common/Aseprite/Aseprite.exe",
+        "C:/SteamLibrary/steamapps/common/Aseprite/Aseprite.exe"
       ]
     }
   },

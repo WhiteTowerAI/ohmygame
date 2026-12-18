@@ -1,11 +1,13 @@
 // The canvas (M6 task 8, M8 task 5): `canvas_board` reads OhMyGame's canvas files as the app writes them,
 // `canvas.changed` follows them, whoever writes, and `canvas edit` and `canvas read` work on them as the app does.
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, expect, test } from "vitest";
 
 import { canvasModule, projectModule, startEngine, type RunningEngine } from "../packages/engine/src/index.ts";
+import { clearDimensionsCache, readMediaDimensions } from "../packages/engine/src/canvas/dimensions.ts";
+import { latestCanvasCover, ProjectRegistry } from "../packages/engine/src/project/registry.ts";
 import { EngineCallError, EngineClient } from "../packages/client/src/index.ts";
 import type { CanvasBoardData, CanvasChangedEvent, EngineEvent } from "../packages/protocol/src/index.ts";
 import { zipFiles } from "../apps/web/src/zip.ts";
@@ -42,7 +44,7 @@ function seed() {
   write(".ohmygame/assets.json", { version: 2, assets: { "asset-ship": { name: "ship.png", path: ".ohmygame/media/generated/ship.png", origin: "generated" }, unrelated: { name: "x.png", path: "x.png" } } });
   job("j1", "ship", "failed", "2026-12-04T14:44:00.000Z", { error: "first try failed" });
   job("j0", "ship", "succeeded", "2026-12-04T14:40:00.000Z", { run: { files: [{ assetId: "asset-ship-1" }] } });
-  job("j2", "ship", "succeeded", "2026-12-04T14:45:00.000Z", { run: { files: [{ assetId: "asset-ship" }] } });
+  job("j2", "ship", "succeeded", "2026-12-04T14:45:00.000Z", { run: { files: [{ assetId: "asset-ship" }] }, by: "agent" });
   job("j3", "enemy", "failed", "2026-12-04T14:46:00.000Z", { error: "The model refused" });
   write(".ohmygame/jobs/other-board.json", { id: "x", status: "running", createdAt: "2026-12-04T15:00:00.000Z", context: { boardId: "second", nodeId: "ship" } });
 }
@@ -79,8 +81,12 @@ test("reads a board whole: nodes, lines, the files they made, their latest runs 
   // Only the files this board's nodes made; one not in the project any more says so, and its record stays.
   expect(data.assets).toEqual({ "asset-ship": { path: ".ohmygame/media/generated/ship.png", name: "ship.png", missing: true } });
   mkdirSync(path.join(project, ".ohmygame/media/generated"), { recursive: true });
-  writeFileSync(path.join(project, ".ohmygame/media/generated/ship.png"), "png");
-  expect((await board()).data.assets).toEqual({ "asset-ship": { path: ".ohmygame/media/generated/ship.png", name: "ship.png" } });
+  const shipFile = path.join(project, ".ohmygame/media/generated/ship.png");
+  writeFileSync(shipFile, "png");
+  const shipStat = statSync(shipFile);
+  expect((await board()).data.assets).toEqual({
+    "asset-ship": { path: ".ohmygame/media/generated/ship.png", name: "ship.png", bytes: 3, mtimeMs: Math.trunc(shipStat.mtimeMs) },
+  });
   // An asset path outside the project is treated as missing rather than probing outside `root`.
   const outside = path.join(temp, "outside.png");
   writeFileSync(outside, "png");
@@ -88,14 +94,14 @@ test("reads a board whole: nodes, lines, the files they made, their latest runs 
   expect((await board()).data.assets).toEqual({ "asset-ship": { path: "../outside.png", name: "outside.png", missing: true } });
   writeFileSync(path.join(project, ".ohmygame/assets.json"), JSON.stringify({ version: 2, assets: { "asset-ship": { name: "ship.png", path: ".ohmygame/media/generated/ship.png" } } }));
   expect(data.runs).toEqual({
-    ship: { status: "succeeded", at: "2026-12-04T14:45:00.000Z" },
+    ship: { status: "succeeded", at: "2026-12-04T14:45:00.000Z", by: "agent" },
     enemy: { status: "failed", at: "2026-12-04T14:46:00.000Z", error: "The model refused" },
   });
   // What the successful runs made, oldest first; the failed ones made nothing.
   expect(data.versions).toEqual({
     ship: [
       { assetId: "asset-ship-1", at: "2026-12-04T14:40:00.000Z" },
-      { assetId: "asset-ship", at: "2026-12-04T14:45:00.000Z" },
+      { assetId: "asset-ship", at: "2026-12-04T14:45:00.000Z", by: "agent" },
     ],
   });
   expect(data.issues).toEqual([]);
@@ -540,8 +546,13 @@ test("canvas import puts other files and folders on a board as file nodes, as th
   expect(existsSync(path.join(project, ".ohmygame/media/files/Tiles/node_modules"))).toBe(false);
   expect(readFileSync(path.join(project, ".ohmygame/media/files/Sounds/sfx/boom.txt"), "utf8")).toBe("boom");
   expect(existsSync(packed)).toBe(false);
-  // The page shows each one's size, or how much a folder holds.
-  expect(data.files).toEqual({ ".ohmygame/media/files/level.pdf": { bytes: 8 }, ".ohmygame/media/files/Tiles": { items: 1 }, "maps/one.tmx": { bytes: 6 }, ".ohmygame/media/files/Sounds": { items: 2 } });
+  // The page shows each one's size and mtime, or how much a folder holds.
+  expect(data.files).toEqual({
+    ".ohmygame/media/files/level.pdf": { bytes: 8, mtimeMs: expect.any(Number) },
+    ".ohmygame/media/files/Tiles": { items: 1 },
+    "maps/one.tmx": { bytes: 6, mtimeMs: expect.any(Number) },
+    ".ohmygame/media/files/Sounds": { items: 2 },
+  });
   // Again: beside the first, under a new name.
   await client.run("canvas_import", { files: [path.join(outside, "level.pdf"), path.join(outside, "Tiles")] });
   expect(readdirSync(path.join(project, ".ohmygame/media/files")).sort()).toEqual(["Sounds", "Tiles", "Tiles-2", "level-2.pdf", "level.pdf"]);
@@ -667,4 +678,412 @@ test("canvas edit auto-places multi-column DAGs and wraps standalone roots witho
   expect(pos("c1").x).toBeGreaterThan(pos("r3").x);
   expect(Math.abs(pos("c1").y - pos("c2").y)).toBeGreaterThanOrEqual(320);
   expect(pos("d1").x).toBeGreaterThan(pos("c1").x);
+});
+
+test("file_write --base three-way merges non-overlapping concurrent edits and conflicts on overlap", async () => {
+  const base = "# Design\n\n## Intro\nOld intro\n\n## Rules\nOld rules\n";
+  const disk = "# Design\n\n## Intro\nAgent intro\n\n## Rules\nOld rules\n";
+  const user = "# Design\n\n## Intro\nOld intro\n\n## Rules\nPlayer rules\n";
+  const expected = "# Design\n\n## Intro\nAgent intro\n\n## Rules\nPlayer rules\n";
+  write("docs/design.md", disk);
+
+  const merged = await client.run("file_write", { path: "docs/design.md", content: user, base });
+  expect(merged.text).toBe("Merged and saved docs/design.md.");
+  expect(merged.data).toMatchObject({ path: "docs/design.md", merged: true, content: expected, bytes: Buffer.byteLength(expected, "utf8") });
+  expect(readFileSync(path.join(project, "docs/design.md"), "utf8")).toBe(expected);
+
+  // Overlapping edit against the same base fails with conflict and leaves disk untouched.
+  const overlapping = "# Design\n\n## Intro\nDifferent intro\n\n## Rules\nOld rules\n";
+  await expect(client.run("file_write", { path: "docs/design.md", content: overlapping, base })).rejects.toMatchObject({ body: { code: "conflict" } });
+  expect(readFileSync(path.join(project, "docs/design.md"), "utf8")).toBe(expected);
+
+  // CRLF on disk stays CRLF even when incoming comes normalized to LF.
+  write("docs/crlf.md", "A\r\nb\r\nc\r\n");
+  const crlf = await client.run("file_write", { path: "docs/crlf.md", content: "a\nb\nC\n", base: "a\r\nb\r\nc\r\n" });
+  expect(crlf.data).toMatchObject({ merged: true, content: "A\r\nb\r\nC\r\n" });
+  expect(readFileSync(path.join(project, "docs/crlf.md"), "utf8")).toBe("A\r\nb\r\nC\r\n");
+});
+
+test("canvas import and edit treat .svg files as image nodes and image references", async () => {
+  const outside = path.join(temp, "vectors");
+  mkdirSync(outside, { recursive: true });
+  const svg = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><circle cx="8" cy="8" r="6"/></svg>';
+  writeFileSync(path.join(outside, "badge.svg"), svg);
+  write("art/icon.svg", svg);
+
+  const imported = await client.run("canvas_import", { files: [path.join(outside, "badge.svg"), "art/icon.svg"] });
+  expect(imported.text).toContain('(image "badge.svg")');
+  expect(imported.text).toContain('(image "icon.svg")');
+  const importedBoard = (await board()).data;
+  expect(importedBoard.board!.nodes.map((node) => [node.type, node.title])).toEqual([
+    ["image", "badge"],
+    ["image", "icon"],
+  ]);
+  const paths = importedBoard.board!.nodes.map((node) => importedBoard.assets[node.data.assetId as string]?.path);
+  expect(paths).toEqual([".ohmygame/media/imported/badge.svg", "art/icon.svg"]);
+
+  await client.run("canvas_edit", {
+    edits: [
+      { op: "add", id: "vec-asset", type: "asset", path: "art/icon.svg" },
+      { op: "add", id: "vec-ref", type: "image", data: { prompt: "remix", images: [{ type: "library", path: "art/icon.svg" }] } },
+    ],
+  });
+  const after = (await board()).data;
+  expect(after.board!.nodes.find((node) => node.id === "vec-asset")?.data.mediaType).toBe("image");
+  const refs = after.board!.nodes.find((node) => node.id === "vec-ref")?.data.images as { type: string; assetId: string }[];
+  expect(refs.map((entry) => after.assets[entry.assetId]?.path)).toEqual(["art/icon.svg"]);
+});
+
+test("cached job record reads reflect added, updated, corrupted, and deleted job files and parallel readCanvas handles many nodes", async () => {
+  seed();
+  const initial = (await board()).data;
+  expect(initial.runs.ship).toEqual({ status: "succeeded", at: "2026-12-04T14:45:00.000Z", by: "agent" });
+  expect(initial.versions.ship).toHaveLength(2);
+
+  // Adding a new job file appears immediately on the next read.
+  job("j4", "ship", "running", "2026-12-04T14:50:00.000Z", { jobId: "eng-4" });
+  expect((await board()).data.runs.ship).toEqual({ status: "running", at: "2026-12-04T14:50:00.000Z", jobId: "eng-4" });
+
+  // Updating an existing job file in place (including transitioning status) invalidates its cache entry.
+  job("j4", "ship", "succeeded", "2026-12-04T14:50:00.000Z", { run: { files: [{ assetId: "asset-ship-3", path: "ship3.png" }] } });
+  const afterUpdate = (await board()).data;
+  expect(afterUpdate.runs.ship).toEqual({ status: "succeeded", at: "2026-12-04T14:50:00.000Z" });
+  expect(afterUpdate.versions.ship?.map((entry) => entry.assetId)).toEqual(["asset-ship-1", "asset-ship", "asset-ship-3"]);
+
+  // Corrupting a job file skips it cleanly; fixing it restores it.
+  write(".ohmygame/jobs/j4.json", "{ broken");
+  expect((await board()).data.versions.ship?.map((entry) => entry.assetId)).toEqual(["asset-ship-1", "asset-ship"]);
+  job("j4", "ship", "failed", "2026-12-04T14:51:00.000Z", { error: "boom" });
+  expect((await board()).data.runs.ship).toEqual({ status: "failed", at: "2026-12-04T14:51:00.000Z", error: "boom" });
+
+  // Deleting a job file evicts it from the cache.
+  rmSync(path.join(project, ".ohmygame/jobs/j4.json"));
+  expect((await board()).data.runs.ship).toEqual({ status: "succeeded", at: "2026-12-04T14:45:00.000Z", by: "agent" });
+
+  // Deleting the whole jobs folder clears cached entries cleanly.
+  rmSync(path.join(project, ".ohmygame/jobs"), { recursive: true, force: true });
+  const noJobs = (await board()).data;
+  expect(noJobs.runs).toEqual({});
+  expect(noJobs.versions).toEqual({});
+
+  // Bounded-concurrency readCanvas reads >16 assets, documents, files, and tables accurately.
+  const manyNodes: unknown[] = [];
+  const manyAssets: Record<string, { name: string; path: string }> = {};
+  for (let i = 0; i < 20; i++) {
+    write(`docs/doc-${i}.md`, `# Doc ${i}`);
+    write(`files/f-${i}.bin`, "x".repeat(i + 1));
+    write(`.ohmygame/media/img-${i}.png`, "png");
+    write(`.ohmygame/canvas/tables/t-${i}.json`, { version: 1, id: `t-${i}`, title: `T${i}`, columns: [{ id: "c1", title: "Name", type: "text" }], rows: [] });
+    manyAssets[`a-${i}`] = { name: `img-${i}.png`, path: `.ohmygame/media/img-${i}.png` };
+    manyNodes.push(
+      { id: `d-${i}`, type: "document", position: { x: 0, y: 0 }, data: { path: `docs/doc-${i}.md` } },
+      { id: `f-${i}`, type: "file", position: { x: 0, y: 0 }, data: { path: `files/f-${i}.bin` } },
+      { id: `m-${i}`, type: "image", position: { x: 0, y: 0 }, data: { assetId: `a-${i}` } },
+      { id: `tb-${i}`, type: "table", position: { x: 0, y: 0 }, data: { tableId: `t-${i}` } },
+    );
+  }
+  write(".ohmygame/assets.json", { version: 2, assets: manyAssets });
+  write(`.ohmygame/canvas/boards/${BOARD}.json`, { version: 2, viewport: { width: 1280, height: 720 }, nodes: manyNodes, edges: [] });
+  const loaded = (await board()).data;
+  expect(Object.keys(loaded.documents)).toHaveLength(20);
+  expect(Object.keys(loaded.files)).toHaveLength(20);
+  expect(Object.keys(loaded.assets)).toHaveLength(20);
+  expect(Object.keys(loaded.tables)).toHaveLength(20);
+  expect(loaded.documents["docs/doc-19.md"]).toEqual({ markdown: "# Doc 19" });
+  expect(loaded.files["files/f-19.bin"]).toEqual({ bytes: 20, mtimeMs: expect.any(Number) });
+  expect(loaded.assets["a-19"]).toEqual({ name: "img-19.png", path: ".ohmygame/media/img-19.png", bytes: 3, mtimeMs: expect.any(Number) });
+  expect(loaded.tables["t-19"]?.title).toBe("T19");
+});
+
+function pngChunk(type: string, body: Buffer): Buffer {
+  const header = Buffer.alloc(8);
+  header.writeUInt32BE(body.length, 0);
+  header.write(type, 4, "ascii");
+  return Buffer.concat([header, body, Buffer.alloc(4)]);
+}
+
+function makePng(width: number, height: number, exif?: Buffer): Buffer {
+  const sig = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+  const ihdr = Buffer.alloc(13);
+  ihdr.writeUInt32BE(width, 0);
+  ihdr.writeUInt32BE(height, 4);
+  ihdr[8] = 8;
+  ihdr[9] = 6;
+  return Buffer.concat([sig, pngChunk("IHDR", ihdr), ...(exif ? [pngChunk("eXIf", exif)] : []), pngChunk("IEND", Buffer.alloc(0))]);
+}
+
+function makeExifTiff(orientation: number, littleEndian = true, extraPadding = 0): Buffer {
+  const buf = Buffer.alloc(8 + 2 + 12 + 4 + extraPadding);
+  buf.write(littleEndian ? "II" : "MM", 0, "ascii");
+  const w16 = (v: number, at: number) => (littleEndian ? buf.writeUInt16LE(v, at) : buf.writeUInt16BE(v, at));
+  const w32 = (v: number, at: number) => (littleEndian ? buf.writeUInt32LE(v, at) : buf.writeUInt32BE(v, at));
+  w16(42, 2);
+  w32(8, 4);
+  w16(1, 8);
+  w16(0x0112, 10);
+  w16(3, 12);
+  w32(1, 14);
+  w16(orientation, 18);
+  return buf;
+}
+
+function makeJpeg(width: number, height: number, options: { sof?: number; orientation?: number; padding?: number } = {}): Buffer {
+  const segments: Buffer[] = [Buffer.from([0xff, 0xd8])];
+  if (options.orientation !== undefined) {
+    const tiff = makeExifTiff(options.orientation, true, options.padding ?? 0);
+    const app1Body = Buffer.concat([Buffer.from("Exif\0\0", "latin1"), tiff]);
+    const app1 = Buffer.alloc(4);
+    app1[0] = 0xff;
+    app1[1] = 0xe1;
+    app1.writeUInt16BE(app1Body.length + 2, 2);
+    segments.push(app1, app1Body);
+  }
+  const sof = Buffer.alloc(11);
+  sof[0] = 0xff;
+  sof[1] = options.sof ?? 0xc0;
+  sof.writeUInt16BE(9, 2);
+  sof[4] = 8;
+  sof.writeUInt16BE(height, 5);
+  sof.writeUInt16BE(width, 7);
+  sof[9] = 3;
+  segments.push(sof, Buffer.from([0xff, 0xd9]));
+  return Buffer.concat(segments);
+}
+
+function makeWebp(kind: "VP8 " | "VP8L" | "VP8X", width: number, height: number): Buffer {
+  const head = Buffer.alloc(30);
+  head.write("RIFF", 0, "ascii");
+  head.writeUInt32LE(22, 4);
+  head.write("WEBP", 8, "ascii");
+  head.write(kind, 12, "ascii");
+  head.writeUInt32LE(10, 16);
+  if (kind === "VP8 ") {
+    head[23] = 0x9d;
+    head[24] = 0x01;
+    head[25] = 0x2a;
+    head.writeUInt16LE(width & 0x3fff, 26);
+    head.writeUInt16LE(height & 0x3fff, 28);
+  } else if (kind === "VP8L") {
+    head[20] = 0x2f;
+    const bits = ((width - 1) & 0x3fff) | (((height - 1) & 0x3fff) << 14);
+    head.writeUInt32LE(bits >>> 0, 21);
+  } else {
+    head.writeUIntLE(width - 1, 24, 3);
+    head.writeUIntLE(height - 1, 27, 3);
+  }
+  return head;
+}
+
+function makeGif(width: number, height: number, version: "GIF87a" | "GIF89a" = "GIF89a"): Buffer {
+  const buf = Buffer.alloc(13);
+  buf.write(version, 0, "ascii");
+  buf.writeUInt16LE(width, 6);
+  buf.writeUInt16LE(height, 8);
+  return buf;
+}
+
+function mp4Box(type: string, ...children: Buffer[]): Buffer {
+  const body = Buffer.concat(children);
+  const header = Buffer.alloc(8);
+  header.writeUInt32BE(8 + body.length, 0);
+  header.write(type, 4, "ascii");
+  return Buffer.concat([header, body]);
+}
+
+function makeMp4(width: number, height: number, options: { rotated?: boolean; viaStsdOnly?: boolean } = {}): Buffer {
+  const tkhd = Buffer.alloc(84);
+  const matrix = options.rotated ? [0, 65536, 0, -65536, 0, 0, 0, 0, 0x40000000] : [65536, 0, 0, 0, 65536, 0, 0, 0, 0x40000000];
+  matrix.forEach((value, index) => tkhd.writeInt32BE(value, 40 + index * 4));
+  if (!options.viaStsdOnly) {
+    tkhd.writeUInt32BE(width * 65536, 76);
+    tkhd.writeUInt32BE(height * 65536, 80);
+  }
+  const stsdHeader = Buffer.alloc(8);
+  stsdHeader.writeUInt32BE(1, 4);
+  const entry = Buffer.alloc(40);
+  entry.writeUInt32BE(40, 0);
+  entry.write("avc1", 4, "ascii");
+  entry.writeUInt16BE(width, 32);
+  entry.writeUInt16BE(height, 34);
+  const mdia = mp4Box("mdia", mp4Box("minf", mp4Box("stbl", mp4Box("stsd", stsdHeader, entry))));
+  const audio = mp4Box("trak", mp4Box("tkhd", Buffer.alloc(84)));
+  return Buffer.concat([mp4Box("ftyp", Buffer.from("isom")), mp4Box("mdat", Buffer.alloc(32)), mp4Box("moov", mp4Box("mvhd", Buffer.alloc(100)), audio, mp4Box("trak", mp4Box("tkhd", tkhd), mdia))]);
+}
+
+test("readMediaDimensions probes PNG, JPEG, WebP, GIF, MP4/MOV, and SVG headers without decoding and rejects malformed files", async () => {
+  const dir = path.join(temp, "media-dims");
+  mkdirSync(dir, { recursive: true });
+  const cases: [string, Buffer | string, { width: number; height: number } | undefined][] = [
+    ["plain.png", makePng(640, 480), { width: 640, height: 480 }],
+    ["rotated.png", makePng(640, 480, makeExifTiff(6, false)), { width: 480, height: 640 }],
+    ["baseline.jpg", makeJpeg(1280, 720, { sof: 0xc0 }), { width: 1280, height: 720 }],
+    ["progressive.jpg", makeJpeg(800, 600, { sof: 0xc2 }), { width: 800, height: 600 }],
+    ["rotated-large-exif.jpg", makeJpeg(1600, 900, { orientation: 6, padding: 12_000 }), { width: 900, height: 1600 }],
+    ["wrong-ext.webp", makeJpeg(320, 240), { width: 320, height: 240 }],
+    ["lossy.webp", makeWebp("VP8 ", 512, 384), { width: 512, height: 384 }],
+    ["lossless.webp", makeWebp("VP8L", 256, 128), { width: 256, height: 128 }],
+    ["extended.webp", makeWebp("VP8X", 1920, 1080), { width: 1920, height: 1080 }],
+    ["anim87.gif", makeGif(320, 200, "GIF87a"), { width: 320, height: 200 }],
+    ["anim89.gif", makeGif(400, 300, "GIF89a"), { width: 400, height: 300 }],
+    ["clip.mp4", makeMp4(1920, 1080), { width: 1920, height: 1080 }],
+    ["portrait.mov", makeMp4(1920, 1080, { rotated: true }), { width: 1080, height: 1920 }],
+    ["stsd-fallback.mp4", makeMp4(1280, 720, { viaStsdOnly: true }), { width: 1280, height: 720 }],
+    ["explicit.svg", '<svg xmlns="http://www.w3.org/2000/svg" width="600px" height="400px"></svg>', { width: 600, height: 400 }],
+    ["viewbox.svg", '\uFEFF<?xml version="1.0"?><svg viewBox="0 0 1024 512" width="100%"></svg>', { width: 1024, height: 512 }],
+    ["partial.svg", '<svg width="300" viewBox="0 0 600 300"></svg>', { width: 300, height: 150 }],
+    ["truncated.png", makePng(100, 100).subarray(0, 24), undefined],
+    ["bad-vp8.webp", Buffer.from("RIFF\x16\x00\x00\x00WEBPVP8 \x0a\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00", "latin1"), undefined],
+    ["zero.gif", makeGif(0, 100), undefined],
+    ["garbage.png", "not an image at all", undefined],
+    ["empty.jpg", Buffer.alloc(0), undefined],
+  ];
+  for (const [name, content, expected] of cases) {
+    const full = path.join(dir, name);
+    writeFileSync(full, content);
+    expect(await readMediaDimensions(full), name).toEqual(expected);
+  }
+  expect(await readMediaDimensions(path.join(dir, "does-not-exist.png"))).toBeUndefined();
+
+  // Overwriting a cached file with different dimensions invalidates the stat-keyed cache.
+  const mutable = path.join(dir, "mutable.png");
+  writeFileSync(mutable, makePng(200, 100));
+  expect(await readMediaDimensions(mutable)).toEqual({ width: 200, height: 100 });
+  writeFileSync(mutable, makePng(400, 300, makeExifTiff(1)));
+  expect(await readMediaDimensions(mutable)).toEqual({ width: 400, height: 300 });
+
+  // Parse errors are never negatively cached, and clearDimensionsCache evicts cached entries for the folder.
+  const repairing = path.join(dir, "repairing.png");
+  const validPng = makePng(320, 240);
+  writeFileSync(repairing, Buffer.alloc(validPng.length));
+  expect(await readMediaDimensions(repairing)).toBeUndefined();
+  writeFileSync(repairing, validPng);
+  expect(await readMediaDimensions(repairing)).toEqual({ width: 320, height: 240 });
+  clearDimensionsCache(dir);
+  expect(await readMediaDimensions(repairing)).toEqual({ width: 320, height: 240 });
+});
+
+test("canvas_board surfaces probed width and height on media assets", async () => {
+  seed();
+  mkdirSync(path.join(project, ".ohmygame/media/generated"), { recursive: true });
+  const png = makePng(1024, 768);
+  writeFileSync(path.join(project, ".ohmygame/media/generated/ship.png"), png);
+  const data = (await board()).data;
+  expect(data.assets["asset-ship"]).toEqual({
+    path: ".ohmygame/media/generated/ship.png",
+    name: "ship.png",
+    bytes: png.length,
+    mtimeMs: expect.any(Number),
+    width: 1024,
+    height: 768,
+  });
+});
+
+test("Asset Canvas projects fall back to the most recent existing canvas image as their cover", async () => {
+  const registry = ProjectRegistry.for(path.join(temp, "home"));
+  await registry.record(project, { force: true });
+  const listedCover = async () => (await registry.list()).find((entry) => entry.root === project)?.cover;
+  expect(await listedCover()).toBeUndefined();
+
+  // Seed two boards with multiple images (including a deleted newer node, an unrelated unreferenced image, and a non-image asset).
+  write(".ohmygame/canvas/index.json", {
+    version: 1,
+    boards: [
+      { id: BOARD, name: "Board 1" },
+      { id: "second", name: "Board 2" },
+    ],
+  });
+  write(`.ohmygame/canvas/boards/${BOARD}.json`, {
+    version: 2,
+    viewport: { width: 1280, height: 720 },
+    nodes: [
+      image("old", "Old Hero", "asset-old"),
+      { id: "clip", type: "asset", position: { x: 0, y: 0 }, data: { mediaType: "video", assetId: "asset-video" } },
+      image("gone", "Deleted", "asset-gone"),
+    ],
+    edges: [],
+  });
+  write(".ohmygame/canvas/boards/second.json", {
+    version: 2,
+    viewport: { width: 1280, height: 720 },
+    nodes: [
+      { id: "fresh", type: "asset", position: { x: 0, y: 0 }, data: { mediaType: "image", assetId: "asset-fresh" } },
+      image("escape", "Outside", "asset-escape"),
+      image("link", "Symlink", "asset-link"),
+    ],
+    edges: [],
+  });
+
+  const oldPath = path.join(project, ".ohmygame/media/generated/old.png");
+  const freshPath = path.join(project, ".ohmygame/media/generated/fresh.webp");
+  const unrefPath = path.join(project, ".ohmygame/media/generated/unreferenced.png");
+  const videoPath = path.join(project, ".ohmygame/media/generated/clip.mp4");
+  const outsidePath = path.join(temp, "outside-secret.png");
+  mkdirSync(path.dirname(oldPath), { recursive: true });
+  writeFileSync(oldPath, makePng(64, 64));
+  writeFileSync(freshPath, makeWebp("VP8 ", 64, 64));
+  writeFileSync(unrefPath, makePng(64, 64));
+  writeFileSync(videoPath, "mp4");
+  writeFileSync(outsidePath, makePng(64, 64));
+  const linkPath = path.join(project, ".ohmygame/media/generated/escape-link.png");
+  symlinkSync(outsidePath, linkPath);
+
+  utimesSync(oldPath, new Date("2026-01-01T00:00:00Z"), new Date("2026-01-01T00:00:00Z"));
+  utimesSync(freshPath, new Date("2026-01-02T00:00:00Z"), new Date("2026-01-02T00:00:00Z"));
+  utimesSync(unrefPath, new Date("2026-01-09T00:00:00Z"), new Date("2026-01-09T00:00:00Z"));
+  utimesSync(outsidePath, new Date("2026-01-10T00:00:00Z"), new Date("2026-01-10T00:00:00Z"));
+
+  write(".ohmygame/assets.json", {
+    version: 2,
+    assets: {
+      "asset-old": { name: "old.png", path: ".ohmygame/media/generated/old.png" },
+      "asset-fresh": { name: "fresh.webp", path: ".ohmygame/media/generated/fresh.webp" },
+      "asset-gone": { name: "gone.png", path: ".ohmygame/media/generated/gone.png" },
+      "asset-video": { name: "clip.mp4", path: ".ohmygame/media/generated/clip.mp4" },
+      "asset-escape": { name: "outside-secret.png", path: "../outside-secret.png" },
+      "asset-link": { name: "escape-link.png", path: ".ohmygame/media/generated/escape-link.png" },
+      "asset-unref": { name: "unreferenced.png", path: ".ohmygame/media/generated/unreferenced.png" },
+    },
+  });
+
+  // Picks the newest existing on-board image inside the project (ignoring deleted, non-image, unreferenced, and outside/symlinked files).
+  expect(await latestCanvasCover(project)).toBe(freshPath);
+  expect(await listedCover()).toBe(freshPath);
+
+  // Removing the newest image falls back cleanly to the earlier on-board image.
+  rmSync(freshPath);
+  expect(await listedCover()).toBe(oldPath);
+
+  // Adding a newer image to the board invalidates the cached board/asset candidate list cleanly.
+  const addedPath = path.join(project, ".ohmygame/media/generated/added.png");
+  writeFileSync(addedPath, makePng(64, 64));
+  utimesSync(addedPath, new Date("2026-01-04T00:00:00Z"), new Date("2026-01-04T00:00:00Z"));
+  write(".ohmygame/assets.json", {
+    version: 2,
+    assets: {
+      "asset-old": { name: "old.png", path: ".ohmygame/media/generated/old.png" },
+      "asset-added": { name: "added.png", path: ".ohmygame/media/generated/added.png" },
+    },
+  });
+  write(`.ohmygame/canvas/boards/${BOARD}.json`, {
+    version: 2,
+    viewport: { width: 1280, height: 720 },
+    nodes: [
+      image("old", "Old Hero", "asset-old"),
+      image("added", "Added", "asset-added"),
+    ],
+    edges: [],
+  });
+  expect(await listedCover()).toBe(addedPath);
+
+  // A playtest screenshot takes precedence over the canvas fallback, and an explicit cover takes precedence over both.
+  const shotPath = path.join(project, ".ohmygame/playtest/2026-01-03/1.jpg");
+  mkdirSync(path.dirname(shotPath), { recursive: true });
+  writeFileSync(shotPath, "jpg");
+  expect(await listedCover()).toBe(shotPath);
+
+  const explicitPath = path.join(project, "art/cover.png");
+  mkdirSync(path.dirname(explicitPath), { recursive: true });
+  writeFileSync(explicitPath, makePng(32, 32));
+  write("ohmygame.json", { cover: "art/cover.png" });
+  expect(await listedCover()).toBe(explicitPath);
 });

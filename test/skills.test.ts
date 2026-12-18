@@ -3,16 +3,16 @@
 import { execFileSync } from "node:child_process";
 import { createHash, generateKeyPairSync, sign } from "node:crypto";
 import { gzipSync } from "node:zlib";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import { EngineClient } from "../packages/client/src/index.ts";
-import { githubModule, projectModule, skillsModule, startEngine, writeZip, type RunningEngine } from "../packages/engine/src/index.ts";
+import { chatModule, fakeDriver, githubModule, previewModule, projectModule, skillsModule, startEngine, writeZip, type RunningEngine } from "../packages/engine/src/index.ts";
 import { TAR } from "../packages/engine/src/core/process.ts";
-import { sessionSkills } from "../packages/engine/src/skills/library.ts";
+import { sessionSkills, stageSkills } from "../packages/engine/src/skills/library.ts";
 import { readMarket } from "../packages/engine/src/skills/market.ts";
 import { linkIfAllowed } from "./fakes.ts";
 import { startFakeGitHub } from "./fixtures/fake-github.ts";
@@ -555,6 +555,273 @@ describe("archive and market hardening", () => {
       "/skills/v2/index.json": { body: JSON.stringify({ schemaVersion: 1, latest: "https://evil.example/index.json", sha256: "a".repeat(64) }) },
     });
     await expect(readMarket(home, `${origin}/skills/v2/index.json`, true)).rejects.toThrow("points to another host");
+  });
+
+  test("skills market retries transient 503, fails fast on 404, and enforces streaming byte cap on chunked pointer", async () => {
+    const hits = new Map<string, number>();
+    const indexBytes = Buffer.from(JSON.stringify({ schemaVersion: 2, categories: [], publishers: {}, collections: [], skills: [] }));
+    const digest = createHash("sha256").update(indexBytes).digest("hex");
+    const flaky = createServer((req, res) => {
+      const pathname = (req.url ?? "/").split("?")[0]!;
+      const count = (hits.get(pathname) ?? 0) + 1;
+      hits.set(pathname, count);
+      if (pathname === "/retry/index.json") {
+        if (count === 1) return void res.writeHead(503).end("retry");
+        return void res.writeHead(200).end(JSON.stringify({ latest: `index.${digest}.json`, sha256: digest }));
+      }
+      if (pathname === `/retry/index.${digest}.json`) {
+        return void res.writeHead(200).end(indexBytes);
+      }
+      if (pathname === "/missing/index.json") {
+        return void res.writeHead(404).end("nope");
+      }
+      if (pathname === "/huge/index.json") {
+        res.writeHead(200, { "transfer-encoding": "chunked" });
+        const chunk = Buffer.alloc(16 * 1024, 0x62);
+        for (let i = 0; i < 8; i++) res.write(chunk);
+        return void res.end();
+      }
+      res.writeHead(404).end();
+    });
+    await new Promise<void>((resolve) => flaky.listen(0, "127.0.0.1", resolve));
+    const origin = `http://127.0.0.1:${(flaky.address() as AddressInfo).port}`;
+    try {
+      const ok = await readMarket(home, `${origin}/retry/index.json`, true);
+      expect(ok.index.skills).toEqual([]);
+      expect(hits.get("/retry/index.json")).toBe(2);
+
+      await expect(readMarket(home, `${origin}/missing/index.json`, true)).rejects.toThrow("404");
+      expect(hits.get("/missing/index.json")).toBe(1);
+
+      await expect(readMarket(home, `${origin}/huge/index.json`, true)).rejects.toThrow(/larger than/);
+    } finally {
+      flaky.closeAllConnections();
+      flaky.close();
+    }
+  });
+
+  test("stageSkills excludes top-level cover.* showcase files and preview/ directory while keeping SKILL.md and real assets", () => {
+    const srcRoot = path.join(temp, "stage-src");
+    const target = path.join(temp, "stage-out");
+    skill(srcRoot, "juice", "name: juice\ndescription: Adds screen shake and hitstop");
+    const juice = path.join(srcRoot, "juice");
+    writeFileSync(path.join(juice, "cover.png"), "big-cover-png");
+    writeFileSync(path.join(juice, "cover.mp4"), "big-cover-mp4");
+    writeFileSync(path.join(juice, "Cover.WEBP"), "big-cover-webp");
+    writeFileSync(path.join(juice, "preview.md"), "# Keep top-level markdown file");
+    mkdirSync(path.join(juice, "preview", "clips"), { recursive: true });
+    writeFileSync(path.join(juice, "preview", "shot.png"), "preview-shot");
+    writeFileSync(path.join(juice, "preview", "clips", "demo.mp4"), "preview-video");
+    mkdirSync(path.join(juice, "scripts", "preview"), { recursive: true });
+    writeFileSync(path.join(juice, "scripts", "run.sh"), "echo ok\n");
+    writeFileSync(path.join(juice, "scripts", "preview", "helper.sh"), "echo nested\n");
+    mkdirSync(path.join(juice, "references"), { recursive: true });
+    writeFileSync(path.join(juice, "references", "guide.md"), "# Guide");
+    mkdirSync(path.join(juice, "assets"), { recursive: true });
+    writeFileSync(path.join(juice, "assets", "cover.png"), "nested-asset-cover");
+    writeFileSync(path.join(juice, "assets", "sprite.png"), "sprite");
+    linkIfAllowed("/etc/hosts", path.join(juice, "escape-link"));
+
+    expect(stageSkills([juice], target)).toEqual(["juice"]);
+    const staged = path.join(target, "juice");
+    // Top-level showcase media and symlinks are omitted.
+    expect(existsSync(path.join(staged, "cover.png"))).toBe(false);
+    expect(existsSync(path.join(staged, "cover.mp4"))).toBe(false);
+    expect(existsSync(path.join(staged, "Cover.WEBP"))).toBe(false);
+    expect(existsSync(path.join(staged, "preview"))).toBe(false);
+    expect(existsSync(path.join(staged, "escape-link"))).toBe(false);
+    // SKILL.md, scripts, references, nested cover/preview paths, and top-level non-dir preview.md stay intact.
+    expect(existsSync(path.join(staged, "SKILL.md"))).toBe(true);
+    expect(existsSync(path.join(staged, "preview.md"))).toBe(true);
+    expect(existsSync(path.join(staged, "scripts", "run.sh"))).toBe(true);
+    expect(existsSync(path.join(staged, "scripts", "preview", "helper.sh"))).toBe(true);
+    expect(existsSync(path.join(staged, "references", "guide.md"))).toBe(true);
+    expect(existsSync(path.join(staged, "assets", "cover.png"))).toBe(true);
+    expect(existsSync(path.join(staged, "assets", "sprite.png"))).toBe(true);
+  });
+});
+
+describe("Skill Studio, dev links, on-demand mode, and clean-room Sandbox Lab", () => {
+  test("skill_new, skill_check (budget, links, symlinks, secrets), skill_dev hot-link & unlink, and skill_mode on-demand", async () => {
+    writeFileSync(path.join(game, "ohmygame.json"), "{}\n");
+    const draftDir = path.join(temp, "drafts", "combat-feel");
+    const created = await client(temp).run("skill_new", { folder: draftDir, description: "Adds hitstop, screen shake, and crisp audio feedback." });
+    expect(created.data).toMatchObject({ name: "combat-feel", files: ["SKILL.md"] });
+    expect(existsSync(path.join(draftDir, "SKILL.md"))).toBe(true);
+
+    // Valid check reports token & char budgets cleanly.
+    const okCheck = (await client(temp).run("skill_check", { folder: draftDir })).data as {
+      ok: boolean;
+      skills: { name: string; descriptionChars: number; estimatedTokens: number; warnings: string[]; errors: string[] }[];
+    };
+    expect(okCheck.ok).toBe(true);
+    expect(okCheck.skills[0]).toMatchObject({ name: "combat-feel", errors: [], warnings: [] });
+    expect(okCheck.skills[0]!.estimatedTokens).toBeGreaterThan(0);
+
+    // Warnings (>300 chars, secret, absolute path) still pass check while surfacing warnings.
+    writeFileSync(
+      path.join(draftDir, "SKILL.md"),
+      `---\nname: combat-feel\ndescription: ${"a".repeat(340)}\n---\nUse /Users/alice/ref.png with sk-1234567890abcdefghijklmno\n`,
+    );
+    const warnCheck = (await client(temp).run("skill_check", { folder: draftDir })).data as { ok: boolean; warnings: string[] };
+    expect(warnCheck.ok).toBe(true);
+    expect(warnCheck.warnings.some((w) => w.includes("300"))).toBe(true);
+    expect(warnCheck.warnings.some((w) => w.includes("API key"))).toBe(true);
+    expect(warnCheck.warnings.some((w) => w.includes("absolute path"))).toBe(true);
+
+    // Hard errors (>1024 chars, missing sibling Skill link, name mismatch, symlink inside folder) fail skill_check.
+    writeFileSync(
+      path.join(draftDir, "SKILL.md"),
+      `---\nname: wrong-name\ndescription: ${"b".repeat(1030)}\n---\nSee [guide](references/missing.md) and [sib](../other/SKILL.md).\n`,
+    );
+    await expect(client(temp).run("skill_check", { folder: draftDir })).rejects.toMatchObject({
+      body: { code: "invalid_input", message: expect.stringMatching(/wrong-name.*combat-feel[\s\S]*1024[\s\S]*sibling Skill "other"[\s\S]*missing\.md/s) },
+    });
+
+    // Restore valid SKILL.md and link in dev mode.
+    writeFileSync(path.join(draftDir, "SKILL.md"), "---\nname: combat-feel\ndescription: Heavy combat feedback\n---\nAdd hitstop.\n");
+    if (linkIfAllowed("/etc/hosts", path.join(draftDir, "bad-link"))) {
+      await expect(client(temp).run("skill_check", { folder: draftDir })).rejects.toMatchObject({ body: { code: "invalid_input", message: expect.stringContaining("Symlinks") } });
+      rmSync(path.join(draftDir, "bad-link"));
+    }
+
+    const preview = await client(temp).call("skill_dev", { folder: draftDir });
+    expect(preview).toMatchObject({ ok: false, confirm: expect.anything() });
+    await client(temp).run("skill_dev", { folder: draftDir }, { yes: true });
+    const linkPath = path.join(home, "skills", "combat-feel");
+    expect(lstatSync(linkPath).isSymbolicLink()).toBe(true);
+
+    // Edits in source folder immediately show through `skill_show` and `skill_list`.
+    writeFileSync(path.join(draftDir, "SKILL.md"), "---\nname: combat-feel\ndescription: Crisp combat feedback v2\n---\nAdd 50ms hitstop.\n");
+    const listedDev = ((await client(game).run("skill_list")).data as { skills: { name: string; description: string; dev?: true; on: boolean; mode?: string }[] }).skills;
+    expect(listedDev.find((s) => s.name === "combat-feel")).toMatchObject({ description: "Crisp combat feedback v2", dev: true, on: true, mode: "always" });
+
+    // `skill_mode on-demand`: 0 tokens (off) by default in game projects until enabled via `skill_enable`.
+    await client(temp).run("skill_mode", { name: "combat-feel", mode: "on-demand" });
+    const afterOnDemand = ((await client(game).run("skill_list")).data as { skills: { name: string; on: boolean; off?: string; mode?: string }[] }).skills;
+    expect(afterOnDemand.find((s) => s.name === "combat-feel")).toMatchObject({ on: false, off: "on-demand", mode: "on-demand" });
+    expect(sessionSkills(home, game).some((f) => f.endsWith(`${path.sep}combat-feel`))).toBe(false);
+
+    await client(game).run("skill_enable", { name: "combat-feel", enabled: true });
+    expect(JSON.parse(readFileSync(path.join(game, "ohmygame.json"), "utf8"))).toEqual({ skills: { "combat-feel": true } });
+    expect(sessionSkills(home, game).some((f) => f.endsWith(`${path.sep}combat-feel`))).toBe(true);
+    await client(game).run("skill_enable", { name: "combat-feel", enabled: false });
+    expect(JSON.parse(readFileSync(path.join(game, "ohmygame.json"), "utf8"))).toEqual({});
+
+    // `skill_remove` unlinks the dev symlink without touching the author's source files.
+    await client(temp).run("skill_remove", { name: "combat-feel" }, { yes: true });
+    expect(existsSync(linkPath)).toBe(false);
+    expect(existsSync(path.join(draftDir, "SKILL.md"))).toBe(true);
+  });
+
+  test("Skill Studio lifecycle: project_new --kind skill, project_skill, skill_lab, rename relocation, studio promotion, and .claude/skills adoption", async () => {
+    await client(game).run("project_init", {}, { yes: true });
+    // Create a Skill Studio without an explicit folder → lands under `<home>/skill-projects/`, starts as unlinked Draft.
+    const made = (await client(temp).run("project_new", { kind: "skill" })).data as { root: string; kind: string };
+    expect(made.kind).toBe("skill");
+    expect(realpathSync(path.dirname(made.root))).toBe(realpathSync(path.join(home, "skill-projects")));
+    expect(JSON.parse(readFileSync(path.join(made.root, "ohmygame.json"), "utf8"))).toEqual({ skill: "skills" });
+    expect(existsSync(path.join(made.root, ".agents", "skills", "ohmygame-skill", "SKILL.md"))).toBe(true);
+    expect(existsSync(path.join(made.root, "sandbox", "ohmygame.json"))).toBe(true);
+
+    // Separate from game projects in `project_list` and excluded from `skill_list --everywhere` project scans.
+    const gamesOnly = ((await client(temp).run("project_list", {})).data as { projects: { kind: string; root: string }[] }).projects;
+    expect(gamesOnly.some((p) => p.root === made.root)).toBe(false);
+    const studiosOnly = ((await client(temp).run("project_list", { skills: true })).data as { projects: { kind: string; skill?: true; root: string; skillInfo?: { name: string } }[] }).projects;
+    expect(studiosOnly).toHaveLength(1);
+    expect(studiosOnly[0]).toMatchObject({ kind: "skill", skill: true, root: made.root, skillInfo: { name: "my-skill" } });
+    const everywhere = (await client(temp).run("skill_list", { everywhere: true })).data as { projects: { root: string }[] };
+    expect(everywhere.projects.some((p) => p.root === made.root)).toBe(false);
+
+    // `project_skill` reports Draft status, token budget, and sandbox state; linking + renaming relocates the dev symlink.
+    const initialStudio = ((await client(made.root).run("project_skill", {})).data as { studio: { skills: { name: string; linked: boolean }[]; folder: string } }).studio;
+    expect(initialStudio.skills[0]).toMatchObject({ name: "my-skill", linked: false });
+    await client(made.root).run("skill_dev", { folder: initialStudio.folder }, { yes: true });
+    expect(((await client(made.root).run("project_skill", {})).data as { studio: { skills: { linked: boolean }[] } }).studio.skills[0]?.linked).toBe(true);
+    // Authoring chat inside a Skill Studio auto-excludes its own dev-linked Skill from sessionSkills.
+    expect(sessionSkills(home, made.root).some((f) => path.basename(f) === "my-skill")).toBe(false);
+    expect(sessionSkills(home, made.root).some((f) => path.basename(f) === "ohmygame-skill")).toBe(true);
+
+    const renamedRoot = ((await client(made.root).run("project_rename", { name: "renamed-studio" })).data as { root: string }).root;
+    expect(((await client(renamedRoot).run("project_skill", {})).data as { studio: { skills: { name: string; linked: boolean }[] } }).studio.skills[0]).toMatchObject({
+      name: "my-skill",
+      linked: true,
+    });
+
+    // `skill_lab` saves, lists, and resets `sandbox/` without registering `sandbox/` as a project.
+    await client(renamedRoot).run("skill_lab", {
+      action: "save",
+      cases: [{ id: "c1", prompt: "Build an arcade prototype", mode: "natural" }],
+    });
+    expect(((await client(renamedRoot).run("skill_lab", { action: "list" })).data as { cases: { id: string }[] }).cases).toHaveLength(1);
+    writeFileSync(path.join(renamedRoot, "sandbox", "scratch.txt"), "temp");
+    await client(renamedRoot).run("skill_lab", { action: "reset" });
+    expect(existsSync(path.join(renamedRoot, "sandbox", "scratch.txt"))).toBe(false);
+    expect(JSON.parse(readFileSync(path.join(renamedRoot, "sandbox", "ohmygame.json"), "utf8"))).toEqual({ sandbox: true });
+    // Calling a project command inside sandbox/ must NOT add sandbox/ to ProjectRegistry.
+    await client(path.join(renamedRoot, "sandbox")).run("project_files", {});
+    const allAfterSandbox = ((await client(temp).run("project_list", { all: true })).data as { projects: { root: string }[] }).projects;
+    expect(allAfterSandbox.some((p) => p.root.endsWith(`${path.sep}sandbox`))).toBe(false);
+
+    // Promote a game project's own Skill (move vs copy) and adopt `.claude/skills`.
+    skill(path.join(game, ".agents/skills"), "shader-tips", "name: shader-tips\ndescription: Shader tricks");
+    skill(path.join(game, ".claude/skills"), "claude-helper", "name: claude-helper\ndescription: Claude notes");
+
+    // Copy to Studio leaves the project copy intact.
+    const copiedStudio = (await client(game).run("skill_studio", { name: "shader-tips", scope: "project", action: "copy" })).data as { root: string; linked: boolean };
+    expect(copiedStudio.linked).toBe(false);
+    expect(existsSync(path.join(game, ".agents/skills/shader-tips/SKILL.md"))).toBe(true);
+    expect(existsSync(path.join(copiedStudio.root, "skills/shader-tips/SKILL.md"))).toBe(true);
+
+    // Move to Studio removes the project copy and hot-links globally so the game project still gets it.
+    const movedStudio = (await client(game).run("skill_studio", { name: "shader-tips", scope: "project", action: "move" })).data as { root: string; linked: boolean };
+    expect(movedStudio.linked).toBe(true);
+    expect(existsSync(path.join(game, ".agents/skills/shader-tips"))).toBe(false);
+    expect(sessionSkills(home, game).some((f) => path.basename(f) === "shader-tips")).toBe(true);
+    // Calling `skill_studio` again on that already dev-linked global Skill jumps straight to the existing Studio.
+    const reopened = (await client(temp).run("skill_studio", { name: "shader-tips", scope: "global", action: "move" })).data as { root: string; existing?: boolean };
+    expect(reopened).toMatchObject({ root: movedStudio.root, existing: true });
+
+    // Adopt `.claude/skills` into `.agents/skills` via `skill_move --to agents` (non-destructive copy).
+    await client(game).run("skill_move", { name: "claude-helper", to: "agents" }, { yes: true });
+    expect(existsSync(path.join(game, ".claude/skills/claude-helper/SKILL.md"))).toBe(true);
+    expect(existsSync(path.join(game, ".agents/skills/claude-helper/SKILL.md"))).toBe(true);
+  });
+
+  test("clean-room Sandbox Lab isolates ohmygame/skill-lab and ohmygame/skill-lab-baseline chats and serves sandbox/index.html", async () => {
+    // Restart engine with chat + preview modules so we verify real Sandbox Lab staging and preview routing.
+    await engine.close();
+    engine = await startEngine({
+      home,
+      modules: [projectModule(), previewModule(), skillsModule(), chatModule({ drivers: { fake: fakeDriver } })],
+    });
+    // Add an unrelated global Skill to prove Sandbox Lab filters it out completely.
+    skill(path.join(home, "skills"), "unrelated-global", "name: unrelated-global\ndescription: Must not enter clean-room lab");
+    const made = (await client(temp).run("project_new", { kind: "skill", folder: path.join(temp, "lab-studio") })).data as { root: string };
+    const studioRoot = made.root;
+
+    // 1. Candidate lab chat (`ohmygame/skill-lab`): stages ONLY `ohmygame` + studio candidate skill (`lab-studio`), NO unrelated global skill, NO `ohmygame-skill`.
+    const candidateChat = (await client(studioRoot).run("chat_start", { agent: "fake", panel: "ohmygame/skill-lab" })).data as { id: string };
+    const candidateInst = (await client(studioRoot).run("chat_instructions", { chat: candidateChat.id })).data as { skills: string[] };
+    expect(candidateInst.skills).toEqual(["ohmygame", "lab-studio"]);
+
+    // 2. Baseline lab chat (`ohmygame/skill-lab-baseline`): stages ONLY `ohmygame`, EXCLUDES `lab-studio` for true A/B comparison.
+    const baselineChat = (await client(studioRoot).run("chat_start", { agent: "fake", panel: "ohmygame/skill-lab-baseline" })).data as { id: string };
+    const baselineInst = (await client(studioRoot).run("chat_instructions", { chat: baselineChat.id })).data as { skills: string[] };
+    expect(baselineInst.skills).toEqual(["ohmygame"]);
+
+    // 3. Normal authoring chat in the Skill Studio: includes `ohmygame`, `ohmygame-skill`, and `unrelated-global`, but NOT `lab-studio` even when dev-linked.
+    await client(studioRoot).run("skill_dev", { folder: path.join(studioRoot, "skills") }, { yes: true });
+    const authorChat = (await client(studioRoot).run("chat_start", { agent: "fake" })).data as { id: string };
+    const authorInst = (await client(studioRoot).run("chat_instructions", { chat: authorChat.id })).data as { skills: string[] };
+    expect(authorInst.skills).toContain("ohmygame-skill");
+    expect(authorInst.skills).not.toContain("lab-studio");
+
+    // 4. Preview serves `<studio>/sandbox/index.html` when a test game is built inside `sandbox/`.
+    writeFileSync(path.join(studioRoot, "sandbox", "index.html"), "<title>Sandbox Game</title><h1>Lab</h1>");
+    const preview = (await client(studioRoot).run("preview", {})).data as { url: string; page?: boolean };
+    expect(preview.page).toBe(true);
+    expect(await (await fetch(preview.url)).text()).toContain("<title>Sandbox Game</title>");
   });
 });
 
