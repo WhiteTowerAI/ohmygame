@@ -4,6 +4,181 @@ import { isComposing } from "../keys.ts";
 import { pathName } from "../paths.ts";
 
 export type CanvasMediaKind = "image" | "video" | "audio" | "model";
+export type GenerationMediaKind = "image" | "video" | "3d" | "audio";
+
+export interface ModelRef {
+  provider: string;
+  id: string;
+}
+
+/** One of a model's settings, as its JSON Schema: the canvas offers choices, numbers and switches. */
+export interface Setting {
+  type?: string;
+  title?: string;
+  enum?: unknown[];
+  anyOf?: { const?: unknown; title?: string }[];
+  minimum?: number;
+  maximum?: number;
+  default?: unknown;
+}
+
+export interface ModelSchemaLike {
+  provider: string;
+  id: string;
+  settings: Record<string, Setting>;
+  default?: boolean;
+}
+
+export interface RememberedGenerationSettings {
+  model?: ModelRef;
+  params?: Record<string, unknown>;
+}
+
+/** Where a node keeps a setting: the old app's name for how long, the input's own name for the rest. */
+export const paramOf = (key: string) => (key === "seconds" ? "duration" : key);
+
+/** How the canvas offers a setting, or nothing for one it can't (text, lists). */
+export function shapeOf(setting: Setting): { choices: { value: string | number; label: string }[] } | "number" | "switch" | undefined {
+  const choices = setting.enum?.map((value) => ({ value, label: String(value) })) ?? setting.anyOf?.map((option) => ({ value: option.const, label: option.title ?? String(option.const) }));
+  if (choices?.every((choice) => typeof choice.value === "string" || typeof choice.value === "number")) return { choices: choices as { value: string | number; label: string }[] };
+  if (setting.type === "boolean") return "switch";
+  if (setting.type === "number" || setting.type === "integer") return "number";
+  return undefined;
+}
+
+/** Filters remembered generation params strictly to keys and values supported by `settings`. */
+export function filterParamsForSettings(
+  params: Record<string, unknown> | undefined,
+  settings: Record<string, Setting>,
+): Record<string, unknown> {
+  if (!params) return {};
+  const valid: Record<string, unknown> = {};
+  for (const [schemaKey, setting] of Object.entries(settings)) {
+    const paramKey = paramOf(schemaKey);
+    const value = params[paramKey];
+    if (value === undefined || value === null) continue;
+    const shape = shapeOf(setting);
+    if (!shape) continue;
+    if (typeof shape === "object") {
+      if (shape.choices.some((choice) => choice.value === value)) valid[paramKey] = value;
+    } else if (shape === "switch") {
+      if (typeof value === "boolean") valid[paramKey] = value;
+    } else if (typeof value === "number" && Number.isFinite(value)) {
+      if (setting.type === "integer" && !Number.isInteger(value)) continue;
+      if (setting.minimum !== undefined && value < setting.minimum) continue;
+      if (setting.maximum !== undefined && value > setting.maximum) continue;
+      valid[paramKey] = value;
+    }
+  }
+  return valid;
+}
+
+/**
+ * Resolves remembered model & params against the currently available models for a kind.
+ * Applies `remembered.model` only if still offered, and filters `params` strictly against the target model's schema.
+ */
+export function resolveRememberedGeneration(
+  remembered: RememberedGenerationSettings | undefined,
+  available: readonly ModelSchemaLike[],
+  defaultOff = false,
+): RememberedGenerationSettings {
+  if (!remembered || !available.length) return {};
+  if (remembered.model) {
+    const matched = available.find((model) => model.provider === remembered.model!.provider && model.id === remembered.model!.id);
+    if (matched) {
+      const params = filterParamsForSettings(remembered.params, matched.settings);
+      return {
+        model: { provider: matched.provider, id: matched.id },
+        ...(Object.keys(params).length ? { params } : {}),
+      };
+    }
+  }
+  const fallback = defaultOff ? undefined : available.find((model) => model.default);
+  if (!fallback) return {};
+  const params = filterParamsForSettings(remembered.params, fallback.settings);
+  return Object.keys(params).length ? { params } : {};
+}
+
+/** Session memory of the user's last-chosen generation model & parameters per media kind. */
+export class GenerationMemory {
+  private readonly byKind = new Map<GenerationMediaKind, RememberedGenerationSettings>();
+
+  remember(kind: GenerationMediaKind, next: RememberedGenerationSettings): void {
+    const model = next.model?.provider && next.model?.id ? { provider: next.model.provider, id: next.model.id } : undefined;
+    const cleaned: Record<string, unknown> = {};
+    if (next.params) {
+      for (const [key, value] of Object.entries(next.params)) {
+        if (value !== undefined && value !== null) cleaned[key] = value;
+      }
+    }
+    const hasParams = Object.keys(cleaned).length > 0;
+    if (!model && !hasParams) {
+      this.byKind.delete(kind);
+      return;
+    }
+    this.byKind.set(kind, {
+      ...(model ? { model } : {}),
+      ...(hasParams ? { params: cleaned } : {}),
+    });
+  }
+
+  get(kind: GenerationMediaKind): RememberedGenerationSettings | undefined {
+    const entry = this.byKind.get(kind);
+    if (!entry) return undefined;
+    return {
+      ...(entry.model ? { model: { ...entry.model } } : {}),
+      ...(entry.params ? { params: { ...entry.params } } : {}),
+    };
+  }
+
+  kinds(): GenerationMediaKind[] {
+    return [...this.byKind.keys()];
+  }
+
+  resolve(kind: GenerationMediaKind, available: readonly ModelSchemaLike[], defaultOff = false): RememberedGenerationSettings {
+    return resolveRememberedGeneration(this.byKind.get(kind), available, defaultOff);
+  }
+
+  clear(): void {
+    this.byKind.clear();
+  }
+}
+
+export const FOLDER_DROP_CONFIRM_FILES = 12;
+export const FOLDER_DROP_CONFIRM_BYTES = 50 * 1024 * 1024;
+
+export interface DropSizeEntry {
+  /** Byte size of the file (or aggregated bytes of a folder). */
+  size?: number;
+  /** Number of files represented by this entry (defaults to 1). */
+  count?: number;
+  /** True when this entry came from a dropped folder. */
+  folder?: boolean;
+}
+
+/** Counts total files, total bytes, and whether any dropped entry is a folder. */
+export function summarizeFolderDrop(entries: readonly DropSizeEntry[]): { count: number; bytes: number; hasFolder: boolean } {
+  let count = 0;
+  let bytes = 0;
+  let hasFolder = false;
+  for (const entry of entries) {
+    const itemCount = entry.count !== undefined && Number.isFinite(entry.count) && entry.count >= 0 ? Math.trunc(entry.count) : 1;
+    const itemBytes = entry.size !== undefined && Number.isFinite(entry.size) && entry.size > 0 ? entry.size : 0;
+    count += itemCount;
+    bytes += itemBytes;
+    if (entry.folder === true) hasFolder = true;
+  }
+  return { count, bytes, hasFolder };
+}
+
+/**
+ * True when a dropped batch should prompt before importing: more than 12 files, or over 50 MB across
+ * a folder drop or multi-file batch (a single large non-folder file imports directly without nagging).
+ */
+export function shouldConfirmFolderDrop(entries: readonly DropSizeEntry[]): boolean {
+  const { count, bytes, hasFolder } = summarizeFolderDrop(entries);
+  return count > FOLDER_DROP_CONFIRM_FILES || (bytes > FOLDER_DROP_CONFIRM_BYTES && (hasFolder || count > 1));
+}
 
 export interface CanvasViewport {
   x: number;

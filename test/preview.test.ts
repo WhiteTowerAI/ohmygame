@@ -1,7 +1,7 @@
 import { execFileSync } from "node:child_process";
 import { existsSync, linkSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, utimesSync, watch, writeFileSync } from "node:fs";
 import { setTimeout as delay } from "node:timers/promises";
-import { createServer, request as httpRequest } from "node:http";
+import { createServer, request as httpRequest, type ServerResponse } from "node:http";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
@@ -12,7 +12,8 @@ import { browserModule } from "../packages/engine/src/browser/module.ts";
 import { streamFile } from "../packages/engine/src/core/files.ts";
 import { createEngineServer, UPLOADS } from "../packages/engine/src/core/server.ts";
 import { closeBrowser, launchBrowser, playwrightProxy } from "../packages/engine/src/preview/browser.ts";
-import { listPlaytests, play, trackPageNavigations } from "../packages/engine/src/preview/play.ts";
+import { listPlaytests, parseSteps, play, trackPageNavigations } from "../packages/engine/src/preview/play.ts";
+import { checkDocs } from "../scripts/check-docs.ts";
 import { Previews } from "../packages/engine/src/preview/module.ts";
 import { projectArchiveFiles } from "../packages/engine/src/project/archive.ts";
 import { projectFiles } from "../packages/engine/src/project/contents.ts";
@@ -351,6 +352,110 @@ describe("play", () => {
     expect(result.text).toContain('Played "WK" in WebKit with 0 steps; 1 screenshot.');
     expect(result.text).toContain("Unsupported media types: video/ogg");
     expect(result.text).toContain("Canvas 2D hotspots: ctx.filter used (ignored in WebKit), 60 radial gradients, 60 shadowBlur calls");
+  }, 60_000);
+
+  test("ignores prior-page in-flight fetches dropped by navigation while reporting failures on the new page", async () => {
+    const openResponses: ServerResponse[] = [];
+    let sawPending = false;
+    let eventsRes: ServerResponse | undefined;
+    let readySent = false;
+    const notifyReady = () => {
+      if (sawPending && eventsRes && !readySent) {
+        readySent = true;
+        eventsRes.write("data: ready\n\n");
+      }
+    };
+    const corsServer = createServer((_req, res) => {
+      res.writeHead(200, { "content-type": "text/plain" });
+      res.end("no-cors");
+    });
+    await new Promise<void>((resolve) => corsServer.listen(0, "127.0.0.1", () => resolve()));
+    const { port: corsPort } = corsServer.address() as { port: number };
+    const mainServer = createServer((req, res) => {
+      if (req.url === "/pending") {
+        sawPending = true;
+        openResponses.push(res);
+        notifyReady();
+        return;
+      }
+      if (req.url === "/events") {
+        res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-cache" });
+        res.write(": open\n\n");
+        eventsRes = res;
+        openResponses.push(res);
+        notifyReady();
+        return;
+      }
+      if (req.url === "/page2") {
+        res.writeHead(200, { "content-type": "text/html; charset=utf-8" });
+        res.end(`<!doctype html><title>Page 2</title><script>
+          addEventListener("load", () => {
+            Promise.allSettled([
+              fetch("/missing-on-page2"),
+              fetch("/dropped-on-page2"),
+              fetch("http://127.0.0.1:${corsPort}/cors-blocked"),
+            ]).then(() => {
+              const done = document.createElement("p");
+              done.id = "done";
+              done.textContent = "done";
+              document.body.append(done);
+            });
+          });
+        </script>`);
+        return;
+      }
+      if (req.url === "/missing-on-page2") {
+        res.writeHead(404, { "content-type": "text/plain" });
+        res.end("missing");
+        return;
+      }
+      if (req.url === "/dropped-on-page2") {
+        req.socket.destroy();
+        return;
+      }
+      if (req.url === "/favicon.ico") {
+        res.writeHead(204);
+        res.end();
+        return;
+      }
+      res.writeHead(200, { "content-type": "text/html; charset=utf-8" });
+      res.end(`<!doctype html><title>Page 1</title><button id="go" hidden onclick="location.href='/page2'">Go</button><script>
+        addEventListener("load", () => {
+          fetch("/pending").catch(() => {});
+          const stream = new EventSource("/events");
+          stream.onmessage = () => { document.getElementById("go").hidden = false; };
+        });
+      </script>`);
+    });
+    await new Promise<void>((resolve) => mainServer.listen(0, "127.0.0.1", () => resolve()));
+    try {
+      const { port: mainPort } = mainServer.address() as { port: number };
+      const report = await play({
+        url: `http://127.0.0.1:${mainPort}/`,
+        root: game,
+        steps: parseSteps(["wait #go", "click #go", "wait #done", "wait 150"]),
+        width: 320,
+        height: 240,
+        settleMs: 100,
+        signal: new AbortController().signal,
+        progress: () => {},
+      });
+      expect(readySent).toBe(true);
+      expect(report.title).toBe("Page 2");
+      expect(report.stoppedAt).toBeUndefined();
+      expect(report.failedRequests.some((entry) => entry.includes("/pending") || entry.includes("/events"))).toBe(false);
+      expect(report.failedRequests).toContain("GET /missing-on-page2: HTTP 404");
+      expect(report.failedRequests.some((entry) => entry.startsWith("GET /dropped-on-page2: "))).toBe(true);
+      expect(report.failedRequests).toContain(`GET http://127.0.0.1:${corsPort}/cors-blocked: net::ERR_FAILED`);
+    } finally {
+      for (const res of openResponses) res.destroy();
+      mainServer.closeAllConnections();
+      corsServer.closeAllConnections();
+      await Promise.all([
+        new Promise<void>((resolve) => mainServer.close(() => resolve())),
+        new Promise<void>((resolve) => corsServer.close(() => resolve())),
+      ]);
+    }
   }, 60_000);
 });
 
@@ -1417,8 +1522,9 @@ describe("preview, playtest, recording, and browser hardening", () => {
   });
 
   test("trackPageNavigations filters navigation-cancelled net::ERR_FAILED while keeping real failures", () => {
-    const mainFrame = { id: "main" };
-    const childFrame = { id: "child" };
+    let mainUrl = "http://127.0.0.1/page1";
+    const mainFrame = { id: "main", url: () => mainUrl };
+    const childFrame = { id: "child", url: () => "http://127.0.0.1/iframe" };
     const handlers = new Map<string, ((arg: unknown) => void)[]>();
     const emit = (event: string, arg: unknown) => {
       for (const fn of handlers.get(event) ?? []) fn(arg);
@@ -1431,45 +1537,144 @@ describe("preview, playtest, recording, and browser hardening", () => {
         handlers.set(event, list);
       },
     };
-    const req = (nav: boolean, frame = mainFrame) => ({ isNavigationRequest: () => nav, frame: () => frame }) as unknown as Parameters<typeof isNavCancelled>[0];
+    const req = (nav: boolean, url = mainUrl, frame = mainFrame) =>
+      ({ isNavigationRequest: () => nav, frame: () => frame, url: () => url }) as unknown as Parameters<typeof isNavCancelled>[0];
+    const res = (request: Parameters<typeof isNavCancelled>[0], status: number, headers: Record<string, string> = {}) => ({
+      request: () => request,
+      status: () => status,
+      headers: () => headers,
+    });
     const isNavCancelled = trackPageNavigations(fakePage as unknown as Parameters<typeof trackPageNavigations>[0]);
 
     // Initial page load + subresources on page 1.
-    const doc1 = req(true);
+    const doc1 = req(true, "http://127.0.0.1/page1");
     emit("request", doc1);
     emit("framenavigated", mainFrame);
-    const asset1 = req(false);
-    const missing1 = req(false);
+    const asset1 = req(false, "http://127.0.0.1/a1.png");
+    const missing1 = req(false, "http://127.0.0.1/m1.png");
     emit("request", asset1);
     emit("request", missing1);
 
     // Same-document pushState/hash fires framenavigated without a navigation request: real failures must still report.
+    mainUrl = "http://127.0.0.1/page1#section";
     emit("framenavigated", mainFrame);
     expect(isNavCancelled(missing1, "net::ERR_FAILED")).toBe(false);
 
-    // Cross-document navigation to page 2: page 1's in-flight asset dropped before OR after commit is filtered.
-    const doc2 = req(true);
+    // Cross-document navigation to page 2: page 1's in-flight asset dropped before OR after commit is filtered,
+    // and a same-document pushState while doc2 is still in flight must not consume the pending commit.
+    const doc2 = req(true, "http://127.0.0.1/page2");
     emit("request", doc2);
-    const lateAsset1 = req(false);
+    const lateAsset1 = req(false, "http://127.0.0.1/late1.png");
     emit("request", lateAsset1);
     expect(isNavCancelled(asset1, "net::ERR_FAILED")).toBe(true);
+    expect(isNavCancelled(asset1, "net::ERR_ABORTED")).toBe(true);
     expect(isNavCancelled(asset1, "net::ERR_CONNECTION_REFUSED")).toBe(false);
+    mainUrl = "http://127.0.0.1/page1/state";
+    emit("framenavigated", mainFrame); // same-document pushState while doc2 is in flight
+    emit("requestfinished", doc2); // finishing before commit must not prevent framenavigated from advancing pageLoad
     emit("framenavigated", childFrame); // iframe commit does not advance main-frame generation
+    mainUrl = "http://127.0.0.1/page2#top";
     emit("framenavigated", mainFrame);
     expect(isNavCancelled(lateAsset1, "net::ERR_FAILED")).toBe(true);
+    expect(isNavCancelled(lateAsset1, "net::ERR_ABORTED")).toBe(true);
 
-    // Requests started on page 2 still report net::ERR_FAILED, and a failed navigation itself still reports.
-    const asset2 = req(false);
+    // Requests started on page 2 BEFORE a failed navigation still report after that navigation fails (rollback).
+    const asset2 = req(false, "http://127.0.0.1/a2.png");
     emit("request", asset2);
     expect(isNavCancelled(asset2, "net::ERR_FAILED")).toBe(false);
-    const failedDoc = req(true);
+    expect(isNavCancelled(asset2, "net::ERR_ABORTED")).toBe(false);
+    const failedDoc = req(true, "http://127.0.0.1/unreachable");
     emit("request", failedDoc);
     expect(isNavCancelled(failedDoc, "net::ERR_FAILED")).toBe(false);
+    expect(isNavCancelled(asset2, "net::ERR_FAILED")).toBe(false);
+    expect(isNavCancelled(asset2, "net::ERR_ABORTED")).toBe(false);
     // After a failed navigation, a subsequent same-document framenavigated does not falsely suppress page 2 loads.
+    mainUrl = "http://127.0.0.1/page2/tab";
     emit("framenavigated", mainFrame);
-    const asset3 = req(false);
+    const asset3 = req(false, "http://127.0.0.1/a3.png");
     emit("request", asset3);
     expect(isNavCancelled(asset3, "net::ERR_FAILED")).toBe(false);
+
+    // Non-committing responses (204, 205, Content-Disposition: attachment) roll back so in-flight page 2 loads still report.
+    const noContentDoc = req(true, "http://127.0.0.1/ping-204");
+    emit("request", noContentDoc);
+    emit("response", res(noContentDoc, 204));
+    expect(isNavCancelled(asset2, "net::ERR_FAILED")).toBe(false);
+
+    const resetDoc = req(true, "http://127.0.0.1/reset-205");
+    emit("request", resetDoc);
+    emit("response", res(resetDoc, 205));
+    expect(isNavCancelled(asset2, "net::ERR_FAILED")).toBe(false);
+
+    const downloadDoc = req(true, "http://127.0.0.1/export.zip");
+    emit("request", downloadDoc);
+    emit("response", res(downloadDoc, 200, { "content-disposition": 'attachment; filename="export.zip"' }));
+    expect(isNavCancelled(asset2, "net::ERR_FAILED")).toBe(false);
+
+    // Superseded navigation: docA cancelled by docB is ignored and does not prevent docB from committing.
+    const docA = req(true, "http://127.0.0.1/pageA");
+    emit("request", docA);
+    const docB = req(true, "http://127.0.0.1/pageB");
+    emit("request", docB);
+    const betweenAB = req(false, "http://127.0.0.1/between.png");
+    emit("request", betweenAB);
+    expect(isNavCancelled(docA, "net::ERR_ABORTED")).toBe(true);
+    mainUrl = "http://127.0.0.1/pageB";
+    emit("framenavigated", mainFrame);
+    expect(isNavCancelled(betweenAB, "net::ERR_FAILED")).toBe(true);
+  });
+
+  test("checkDocs validates local Markdown links, skips code/external/placeholders, and handles CRLF", () => {
+    const docsRoot = path.join(home, "docs-check");
+    mkdirSync(path.join(docsRoot, "docs", "nested"), { recursive: true });
+    mkdirSync(path.join(docsRoot, "node_modules", "pkg"), { recursive: true });
+    writeFileSync(path.join(docsRoot, "docs", "my guide.md"), "# Guide\n");
+    writeFileSync(path.join(docsRoot, "docs", "nested", "img.png"), "png");
+    writeFileSync(path.join(docsRoot, "node_modules", "pkg", "README.md"), "[ignored](does-not-exist.md)\n");
+    writeFileSync(path.join(docsRoot, "UPPER.MD"), "[valid](docs/my%20guide.md) and [missing-upper](docs/upper-missing.md)\n");
+    writeFileSync(
+      path.join(docsRoot, "README.md"),
+      [
+        "# Docs",
+        "Valid: [guide](docs/my%20guide.md?v=1#top) and [space](<docs/my guide.md>) and [`code-label`](docs/my%20guide.md) and [dir](docs/) and [ref][ok] and [ref2][ok-space].",
+        'HTML: <a href="docs/my%20guide.md">g</a> <img src="docs/nested/img.png" /> <source srcset="docs/nested/img.png 1x, docs/nested/img.png 2x" />',
+        "External & skipped: [http](https://example.com) [mail](mailto:a@b.c) [file](file:///tmp/x) [data](data:text/plain,a) [proto](%2F%2Fexample.com/x) [hash](#top) [tmpl](docs/<slug>.md).",
+        "[Note]: Run omg play",
+        "Inline code skipped: `[bad](missing-inline.md)` and ``[bad2](missing-double.md)``.",
+        "```md",
+        "[fenced](missing-fence.md)",
+        "```",
+        "~~~md",
+        "[tilde](missing-tilde.md)",
+        "~~~",
+        "Broken inline: [gone](docs/nope.md) and [bad-space](<docs/missing file.md>) and [not-dir](docs/my%20guide.md/) and [bad-pct](docs/%ZZ.md) and [escape](../../etc/hosts) and [escape-real](../secret.txt).",
+        'Broken HTML: <img src="docs/missing.png" />',
+        "",
+        "[ok]: docs/my%20guide.md",
+        '[ok-space]: <docs/my guide.md> "Guide"',
+        "[badref]: docs/missing-ref.md",
+        "[badref-space]: <docs/missing file.md>",
+      ].join("\r\n"),
+    );
+
+    const expected = [
+      "README.md:13: missing target docs/nope.md",
+      "README.md:13: missing target docs/missing file.md",
+      "README.md:13: missing target docs/my%20guide.md/",
+      "README.md:13: invalid percent-encoding in docs/%ZZ.md",
+      "README.md:13: target escapes repository root ../../etc/hosts",
+      "README.md:13: target escapes repository root ../secret.txt",
+      "README.md:14: missing target docs/missing.png",
+      "README.md:18: missing target docs/missing-ref.md",
+      "README.md:19: missing target docs/missing file.md",
+      "UPPER.MD:1: missing target docs/upper-missing.md",
+    ];
+    expect(checkDocs(docsRoot)).toEqual(expected);
+
+    // Git-tracked mode (`git ls-files -z`) also checks uppercase `.MD` files consistently.
+    execFileSync("git", ["init", "-q"], { cwd: docsRoot });
+    execFileSync("git", ["add", "README.md", "UPPER.MD", "docs"], { cwd: docsRoot });
+    expect(checkDocs(docsRoot)).toEqual(expected);
   });
 
   test("play aborts immediately when signal is already aborted", async () => {

@@ -18,6 +18,9 @@ const MAX_FILE_BYTES: u64 = 20 * 1024 * 1024;
 const MAX_TOTAL_BYTES: u64 = 50 * 1024 * 1024;
 const MAX_DROP_PREVIEWS: usize = 4;
 const MAX_PREVIEW_BYTES: u64 = 5 * 1024 * 1024;
+const MAX_DIR_SCAN_FILES: usize = 1001;
+const MAX_DIR_SCAN_BYTES: u64 = 200 * 1024 * 1024 + 1;
+const SKIP_IN_FOLDERS: &[&str] = &["node_modules", ".git", ".DS_Store", "__MACOSX", "Thumbs.db"];
 
 /// Reads individual regular files copied in Finder / File Explorer into JSON payloads (`name`, `lastModified`, `base64`).
 /// Requires the caller's window to be visible and focused (a hidden window cannot silently inspect copied disk files).
@@ -62,8 +65,54 @@ fn preview_mime(path: &Path) -> Option<&'static str> {
     }
 }
 
-/// Classifies paths from a native OS drop (`DragDropEvent::Drop`): folders and large files stay on disk
-/// with zero bytes read; up to 4 small regular image files also include a `data:` URL preview for thumbnails.
+/// Iteratively counts regular files and sums their byte sizes inside `root` without following symlinks,
+/// skipping non-imported metadata/dependency entries and stopping early once scan caps are reached.
+fn summarize_dir_bounded(root: &Path) -> (usize, u64) {
+    let mut stack = vec![root.to_path_buf()];
+    let mut count: usize = 0;
+    let mut bytes: u64 = 0;
+
+    while let Some(dir) = stack.pop() {
+        let Ok(entries) = fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            if entry
+                .file_name()
+                .to_str()
+                .is_some_and(|name| SKIP_IN_FOLDERS.contains(&name))
+            {
+                continue;
+            }
+            let Ok(file_type) = entry.file_type() else {
+                continue;
+            };
+            if file_type.is_symlink() {
+                continue;
+            }
+            let path = entry.path();
+            if file_type.is_dir() {
+                stack.push(path);
+            } else if file_type.is_file() {
+                let Ok(meta) = fs::symlink_metadata(&path) else {
+                    continue;
+                };
+                if meta.file_type().is_symlink() || !meta.is_file() {
+                    continue;
+                }
+                count += 1;
+                bytes = bytes.saturating_add(meta.len());
+                if count >= MAX_DIR_SCAN_FILES || bytes >= MAX_DIR_SCAN_BYTES {
+                    return (count, bytes);
+                }
+            }
+        }
+    }
+    (count, bytes)
+}
+
+/// Classifies paths from a native OS drop (`DragDropEvent::Drop`): folders receive a bounded metadata-only
+/// file count and byte summary while files stay on disk; up to 4 small regular image files also include a `data:` URL preview.
 pub(crate) fn collect_dropped_entries(paths: &[PathBuf]) -> Vec<serde_json::Value> {
     let mut seen = HashSet::new();
     let mut out = Vec::new();
@@ -88,7 +137,12 @@ pub(crate) fn collect_dropped_entries(paths: &[PathBuf]) -> Vec<serde_json::Valu
         let dir = meta
             .as_ref()
             .map_or_else(|err| err.kind() == std::io::ErrorKind::PermissionDenied, |info| info.is_dir());
-        let size = if dir { 0 } else { meta.as_ref().map_or(0, |info| info.len()) };
+        let (size, count) = if dir {
+            let (dir_count, dir_bytes) = summarize_dir_bounded(raw);
+            (dir_bytes, Some(dir_count))
+        } else {
+            (meta.as_ref().map_or(0, |info| info.len()), None)
+        };
         let mut preview = None;
         if !dir && previews < MAX_DROP_PREVIEWS && size > 0 && size <= MAX_PREVIEW_BYTES {
             if let Some(mime) = preview_mime(raw) {
@@ -104,6 +158,9 @@ pub(crate) fn collect_dropped_entries(paths: &[PathBuf]) -> Vec<serde_json::Valu
             "dir": dir,
             "size": size,
         });
+        if let Some(file_count) = count {
+            entry["count"] = serde_json::json!(file_count);
+        }
         if let Some(url) = preview {
             entry["preview"] = serde_json::Value::String(url);
         }
@@ -437,14 +494,45 @@ mod tests {
         assert_eq!(entries.len(), 3);
         assert_eq!(entries[0]["name"], "机关纪元-web");
         assert_eq!(entries[0]["dir"], true);
+        assert_eq!(entries[0]["count"], 0);
+        assert_eq!(entries[0]["size"], 0);
         assert!(entries[0].get("preview").is_none());
         assert_eq!(entries[1]["name"], "hero.png");
         assert_eq!(entries[1]["dir"], false);
+        assert!(entries[1].get("count").is_none());
         assert!(entries[1]["preview"].as_str().unwrap().starts_with("data:image/png;base64,"));
         assert_eq!(entries[2]["name"], "notes.txt");
         assert_eq!(entries[2]["dir"], false);
         assert_eq!(entries[2]["size"], 5);
+        assert!(entries[2].get("count").is_none());
         assert!(entries[2].get("preview").is_none());
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn collect_dropped_entries_summarizes_nested_folder_and_skips_symlinks() {
+        let root = std::env::temp_dir().join(format!("omg-drop-folder-sum-{}", std::process::id()));
+        let folder = root.join("pack");
+        let nested = folder.join("sprites").join("hero");
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&nested).unwrap();
+        fs::write(folder.join("readme.txt"), b"hello").unwrap(); // 5 bytes
+        fs::write(nested.join("idle.bin"), b"0123456789ab").unwrap(); // 12 bytes
+        fs::write(folder.join(".DS_Store"), b"ignored-metadata").unwrap();
+        let outside = root.join("external.bin");
+        fs::write(&outside, b"should-not-be-counted").unwrap();
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(&outside, folder.join("link.bin")).unwrap();
+            std::os::unix::fs::symlink(&folder, nested.join("loop-back")).unwrap();
+        }
+
+        let entries = collect_dropped_entries(std::slice::from_ref(&folder));
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0]["dir"], true);
+        assert_eq!(entries[0]["count"], 2);
+        assert_eq!(entries[0]["size"], 17);
 
         let _ = fs::remove_dir_all(&root);
     }

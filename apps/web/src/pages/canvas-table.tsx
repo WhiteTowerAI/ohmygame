@@ -38,7 +38,7 @@ function csvOf(table: CanvasTable): string {
  * clicking it, and the footer adds rows and columns or removes the chosen cell's. Each change is one to undo. What an
  * agent writes meanwhile shows, unless a cell is being written.
  */
-export const TableNode = memo(function TableNode({ data: { node, table }, selected }: NodeProps<Shown>) {
+export const TableNode = memo(function TableNode({ data: { node, table, altCopying }, selected }: NodeProps<Shown>) {
   const { change, readOnly, renamingId, startRename, finishRename } = useContext(Actions);
   const title = node.title || table?.title || t("canvas.kind.table");
   const editable = !readOnly && !!table;
@@ -214,7 +214,7 @@ export const TableNode = memo(function TableNode({ data: { node, table }, select
     />
   );
   return (
-    <div className={`canvas-node canvas-text-node canvas-table-node${selected ? " is-selected" : ""}`}>
+    <div className={`canvas-node canvas-text-node canvas-table-node${selected ? " is-selected" : ""}${altCopying ? " is-alt-copying" : ""}`}>
       <Resizer node={node} selected={selected} />
       <header className="canvas-media-node-label canvas-node-label is-document" data-tooltip={node.description || undefined}>
         <Columns2 size={14} aria-hidden="true" />
