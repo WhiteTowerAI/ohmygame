@@ -181,17 +181,17 @@ Because Claude Code, Codex CLI, and Pi differ in browser capabilities (and Pi ha
 
 ## Generation and models
 
-### Generation uses entries declaring `provides`; model capabilities live in the entry's input JSON Schema (2026-12-05)
+### Generation uses entries declaring `provides`; model capabilities live in the entry's input JSON Schema (2026-12-05, updated 12-18)
 
-`omg gen <media>` and `omg models <media>` are engine entries that aggregate all `provides` entries as `<plugin>/<model>`, dispatch runs, and centralize `--save-as`, job tracking, and paid confirmations—giving CLI, MCP, agents, and Canvas one schema-driven model contract instead of dozens of custom manifest capability fields. Codex Image reuses the Codex driver as a built-in entry.
+`omg gen <media>` and `omg models <media>` are engine entries that aggregate all `provides` entries as `<plugin>/<model>`, dispatch runs, and centralize `--save-as`, job tracking, and paid confirmations—giving CLI, MCP, agents, and Canvas one schema-driven model contract instead of dozens of custom manifest capability fields. Codex Image and Antigravity Image (Nano Banana via `agy -p`) live as built-in engine entries so they appear dynamically when their CLI is installed, isolate runs in an empty temp folder, execute at zero extra marginal cost without billing prompts, and expose per-CLI switches on Settings › Providers. Codex Image sets `model_reasoning_effort: "low"` in its sealed thread so one-shot generation does not inherit high/xhigh coding effort; Antigravity Image runs with `--effort low --sandbox --disable-slash-commands` without bypassing tool approvals and cleans up its ephemeral conversation via `agy conversations clean --yes`.
 
-### Default model resolution: project override, machine default, then first listed model (2026-12-07)
+### Default model resolution: project override, machine default, then first listed model (2026-12-07, updated 12-18)
 
-`omg models` sorts deterministically (zero-marginal-cost models first, then OhMyGame account models, then user-key plugins) so the top listed model is a predictable default when neither project (`ohmygame.json` `gen`, `omg project models`) nor machine default (`gen.<media>`) is set. Codex Image appears as a toggleable row on the Providers page.
+`omg models` sorts deterministically (zero-marginal-cost CLI models first — Codex Image, then Antigravity Image — followed by OhMyGame account models, then user-key plugins) so the top listed model is a predictable default when neither project (`ohmygame.json` `gen`, `omg project models`) nor machine default (`gen.<media>`) is set. Codex Image and Antigravity Image each appear as toggleable rows on the Providers page when their CLI is installed.
 
-### Paid entries report what they run on: free tiers run directly, paid confirmation cards name only the model (2026-12-07)
+### Paid entries report what they run on: free tiers run directly, paid confirmation cards name only the model (2026-12-07, updated 12-18)
 
-`cost` reports the target model and whether it is free for the current user: free runs (Codex Image) execute without prompting, while paid confirmation cards name only the model (omitting noisy billing-source prose since per-vendor pricing varies externally).
+`cost` reports the target model and whether it is free for the current user: free runs (Codex Image and Antigravity Image) execute without prompting, while paid confirmation cards name only the model (omitting noisy billing-source prose since per-vendor pricing varies externally).
 
 ### Prompts pass through unaltered; no built-in background removal (2026-12-14)
 

@@ -591,6 +591,8 @@ describe("web UI", () => {
     expect(mediaModelName({ name: "ohmygame/openai/gpt-image-1", label: "openai/gpt-image-1" })).toBe("gpt-image-1");
     expect(mediaModelName({ name: "openrouter/openai/gpt-image-2.5-flare", label: "GPT Image 2.5 Flare" })).toBe("GPT Image 2.5 Flare");
     expect(mediaModelName({ name: "codex/codex-image", label: "Codex Image" })).toBe("Codex Image");
+    expect(mediaModelName({ name: "antigravity/antigravity-image", label: "Antigravity Image" })).toBe("Antigravity Image");
+    expect(providerLabel("antigravity")).toBe("Antigravity");
     expect(providerLabel("fal")).toBe("fal.ai");
     expect(providerLabel("ohmygame")).toBe("OhMyGame");
     expect(providerLabel("minimax-cn")).toBe("MiniMax (China)");

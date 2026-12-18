@@ -739,6 +739,8 @@ const zhCN: typeof en = {
     ownModelsNone: "未订阅",
     codexImage: "用你的 Codex 登录画图，不额外花钱",
     codexImageSwitch: "使用 Codex 出图",
+    antigravityImage: "用你的 Antigravity 登录画图（Nano Banana），不额外花钱",
+    antigravityImageSwitch: "使用 Antigravity 出图",
     providerCustomTitle: "添加自定义服务商",
     providerCustomHint: "兼容 OpenAI、Anthropic 或 Gemini 接口的中转站或本地服务。",
     providerCustomAdd: "添加",

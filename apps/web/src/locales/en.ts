@@ -738,6 +738,8 @@ export default {
     ownModelsNone: "No active subscription",
     codexImage: "Draws with your Codex sign-in, at no extra cost",
     codexImageSwitch: "Use Codex Image",
+    antigravityImage: "Draws with your Antigravity sign-in (Nano Banana), at no extra cost",
+    antigravityImageSwitch: "Use Antigravity Image",
     providerCustomTitle: "Add custom provider",
     providerCustomHint: "Connect an OpenAI, Anthropic, or Gemini compatible relay or local service.",
     providerCustomAdd: "Add",

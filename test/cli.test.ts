@@ -2620,14 +2620,15 @@ describe("installed as `bun run package` lays it out", () => {
 describe("generating", () => {
   let genHome: string;
   let game: string;
-  // Codex Image through a stand-in for the Codex CLI.
-  const withCodex = (...args: string[]) => run({ home: genHome, cwd: game, env: { OMG_CODEX: path.join(genHome, "codex") } }, args);
+  // Codex Image and Antigravity Image through stand-ins for their CLIs.
+  const withCodex = (...args: string[]) => run({ home: genHome, cwd: game, env: { OMG_CODEX: path.join(genHome, "codex"), OMG_ANTIGRAVITY: path.join(genHome, "agy"), HOME: genHome, USERPROFILE: genHome } }, args);
 
   beforeAll(() => {
     genHome = realpathSync(mkdtempSync(path.join(os.tmpdir(), "omg-cli-gen-")));
     game = path.join(genHome, "game");
     mkdirSync(game);
     writeProgram(path.join(genHome, "codex"), path.join(root, "test/fixtures/fake-codex.ts"));
+    writeProgram(path.join(genHome, "agy"), path.join(root, "test/fixtures/fake-agy.ts"));
   });
 
   afterAll(() => {
@@ -2643,8 +2644,10 @@ describe("generating", () => {
     expect(withCodex("gen", "image", "--help").stdout).toContain("Risk: paid");
     const models = withCodex("models", "image");
     expect(models.stdout).toMatch(/^  codex\/codex-image  Codex Image  \(default\)$/m);
+    expect(models.stdout).toMatch(/^  antigravity\/antigravity-image  Antigravity Image$/m);
     expect(models.stdout).not.toContain("codex-cli/");
     expect(withCodex("gen", "image", "a ship", "--model", "codex/codex-image")).toMatchObject({ stderr: "", stdout: expect.stringMatching(/^Drew it with Codex Image:\n\.ohmygame\/media\/codex\/codex-.+\.png: 1 × 1 PNG, transparent background\.$/) });
+    expect(withCodex("gen", "image", "a sunset", "--model", "antigravity/antigravity-image", "--aspect-ratio", "16:9")).toMatchObject({ stderr: "", stdout: expect.stringMatching(/^Drew it with Antigravity Image:\n\.ohmygame\/media\/antigravity\/antigravity-.+\.png: 64 × 36 PNG, no transparency\.$/) });
     expect(withCodex("project", "models", "image", "off")).toMatchObject({ code: 0, stdout: expect.stringMatching(/^image: off$/m) });
     expect(withCodex("models", "image").stdout).toContain("image: (off for this project)");
     expect(withCodex("gen", "image", "a ship")).toMatchObject({ code: 3, stderr: expect.stringContaining("Image generation is turned off") });
@@ -2821,7 +2824,7 @@ describe("omg mcp", () => {
     const names = tools.map((tool: { name: string }) => tool.name);
     expect(names).toEqual(expect.arrayContaining(["status", "test_echo", "test_publish", "job_wait", "gen_image"]));
     // Not what only a person does, a key to set, or a model, which `gen_image` reaches.
-    for (const name of ["stop", "account_login", "chat_send", "config_set", "provider_key", "codex_image"]) expect(names).not.toContain(name);
+    for (const name of ["stop", "account_login", "chat_send", "config_set", "provider_key", "codex_image", "antigravity_image"]) expect(names).not.toContain(name);
     expect(tools.find((tool: { name: string }) => tool.name === "test_publish").inputSchema.properties.yes.type).toBe("boolean");
     // Previewed write entries (such as plugin_add) expose yes: true in MCP too: without yes they preview, with yes they run.
     const pluginAddTool = tools.find((tool: { name: string }) => tool.name === "plugin_add");
@@ -2868,6 +2871,7 @@ describe("omg mcp", () => {
     const names = (await request("tools/list")).result.tools.map((tool: { name: string }) => tool.name);
     expect(names).toEqual(expect.arrayContaining(["status", "account_login", "chat_send", "config_set", "provider_key"]));
     expect(names).not.toContain("codex_image");
+    expect(names).not.toContain("antigravity_image");
     child.stdin!.end();
     await new Promise((resolve) => child.once("exit", resolve));
   });
