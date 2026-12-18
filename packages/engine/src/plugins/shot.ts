@@ -33,8 +33,21 @@ async function settled(page: Page, signal: AbortSignal): Promise<void> {
     if ((await frame.getAttribute("data-calls")) !== "0") quietSince = Date.now();
     else if (Date.now() - quietSince >= QUIET_MS) break;
   }
-  // Fonts and the components' first paint.
+  // Fonts, visible remote images inside the plugin iframe, and the components' first paint.
   await page.evaluate("document.fonts.ready");
+  const imageUntil = Math.min(until, Date.now() + 5_000);
+  while (Date.now() < imageUntil && !signal.aborted) {
+    const pending = await page
+      .frameLocator("iframe.plugin-panel")
+      .locator("img")
+      .evaluateAll((images) => images.filter((image) => {
+        const el = image as unknown as { complete?: boolean; offsetParent?: unknown };
+        return !el.complete && Boolean(el.offsetParent);
+      }).length)
+      .catch(() => 0);
+    if (!pending) break;
+    await page.waitForTimeout(100);
+  }
   await page.waitForTimeout(200);
 }
 
