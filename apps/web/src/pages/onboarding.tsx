@@ -35,6 +35,9 @@ interface ProviderRow {
   set: boolean;
   enabled: boolean;
   keyUrl?: string;
+  oauthOnly?: boolean;
+  multiStepApiKey?: boolean;
+  requiresBaseUrl?: boolean;
   custom?: { url: string; api: string; preset?: string; models: string[] };
 }
 
@@ -43,7 +46,7 @@ const PALETTES: readonly Palette[] = ["neutral", "warm", "contrast"];
 // The providers people in each language reach for first; the rest wait behind "more".
 const POPULAR: Record<Language, readonly string[]> = {
   en: ["openai", "anthropic", "google", "openrouter", "deepseek"],
-  "zh-CN": ["deepseek", "moonshot", "zhipu", "minimax-cn", "openrouter"],
+  "zh-CN": ["deepseek", "moonshotai-cn", "kimi-coding", "zhipu", "minimax-cn", "openrouter"],
 };
 
 export function Onboarding({ replaying = false, onFinish, onClose }: { replaying?: boolean; onFinish: () => void; onClose?: () => void }) {
@@ -311,6 +314,18 @@ export function Onboarding({ replaying = false, onFinish, onClose }: { replaying
                             </span>
                             {isProviderReady(provider) ? (
                               <ReadyTag />
+                            ) : provider.oauthOnly || provider.multiStepApiKey || provider.requiresBaseUrl ? (
+                              <Button
+                                size="sm"
+                                variant="secondary"
+                                onClick={() => {
+                                  // Guided OAuth / multi-step setup lives on the provider's settings page.
+                                  onFinish();
+                                  navigate(`/settings/providers/${encodeURIComponent(provider.id)}`);
+                                }}
+                              >
+                                {provider.oauthOnly ? t("sidebar.signIn") : t("onboarding.configure")}
+                              </Button>
                             ) : (
                               <Button size="sm" variant={open ? "ghost" : "secondary"} aria-expanded={open} onClick={() => editKey(open ? undefined : provider.id)}>
                                 {open ? t("common.cancel") : t("onboarding.configure")}

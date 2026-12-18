@@ -2,6 +2,7 @@
 // (language / image / video) and capability overrides, built-in provider Base URL overrides, disabled providers,
 // and hidden models. Kept in <home>/providers.json; custom language models and Base URL overrides are written
 // into Pi's models.json (keys named as variables there, given through Pi's environment).
+import { randomUUID } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { EngineError } from "../core/errors.ts";
@@ -148,6 +149,8 @@ interface ProvidersState {
   disabled: string[];
   /** Model ids hidden from pickers (`<owner>/<model>`), still shown in Settings › Providers to turn back on. */
   hiddenModels: string[];
+  /** Stable installation identifier sent to OAuth flows that identify the host (e.g. OpenAI ChatGPT sign-in). */
+  deviceId?: string;
 }
 
 type CustomUsageKind = "language" | "image" | "video";
@@ -155,7 +158,7 @@ type CustomUsageKind = "language" | "image" | "video";
 const FILE = "providers.json";
 /** Pi's own providers: a custom one by the same name would replace Pi's. */
 const PI_PROVIDERS = new Set(
-  "amazon-bedrock ant-ling anthropic azure baseten cerebras cloudflare-ai-gateway cloudflare-workers-ai deepseek fireworks github-copilot google-vertex google groq huggingface kimi-coding meta minimax-cn minimax mistral moonshotai-cn moonshotai nvidia openai-codex openai opencode-go opencode openrouter qwen-token-plan-cn qwen-token-plan-individual-cn qwen-token-plan-individual qwen-token-plan radius together typesafe vercel-ai-gateway xai xiaomi-token-plan-ams xiaomi-token-plan-cn xiaomi-token-plan-sgp xiaomi zai-coding-cn zai".split(
+  "amazon-bedrock ant-ling anthropic azure baseten cerebras cloudflare-ai-gateway cloudflare-workers-ai deepseek fireworks github-copilot google-ai-ultra google-vertex google groq huggingface kimi-coding meta minimax-cn minimax mistral moonshotai-cn moonshotai nvidia openai-codex openai opencode-go opencode openrouter qwen-token-plan-cn qwen-token-plan-individual-cn qwen-token-plan-individual qwen-token-plan radius together typesafe vercel-ai-gateway xai xiaomi-token-plan-ams xiaomi-token-plan-cn xiaomi-token-plan-sgp xiaomi zai-coding-cn zai".split(
     " ",
   ),
 );
@@ -613,7 +616,12 @@ export interface ModelCost {
 }
 
 function modelsDevSearchOrder(catalog: ModelsDevCatalog, providerHint?: string): string[] {
-  const mappedHint = providerHint === "moonshot" ? "moonshotai" : providerHint;
+  const mappedHint =
+    providerHint === "moonshot" || providerHint === "moonshotai-cn"
+      ? "moonshotai"
+      : providerHint === "minimax-cn"
+        ? "minimax"
+        : providerHint;
   return [
     ...(mappedHint && own(catalog, mappedHint) ? [mappedHint] : []),
     ...MODELS_DEV_PREFERRED.filter((id) => id !== mappedHint && own(catalog, id)),
@@ -806,6 +814,7 @@ const loadState = (home: string): Stored<ProvidersState> =>
     }
     const disabled = Array.isArray(value.disabled) ? value.disabled.filter((item): item is string => typeof item === "string" && item.length > 0) : [];
     const hiddenModels = Array.isArray(value.hiddenModels) ? value.hiddenModels.filter((item): item is string => typeof item === "string" && item.length > 0) : [];
+    const deviceId = typeof value.deviceId === "string" && value.deviceId.trim() ? value.deviceId.trim() : undefined;
     const custom = (value.custom as CustomProvider[]).map((provider) => {
       const models = Array.isArray(provider.models) ? provider.models : [];
       const discoveredModels = pruneDiscoveredModels(models, provider.discoveredModels);
@@ -824,13 +833,32 @@ const loadState = (home: string): Stored<ProvidersState> =>
         ...(modelConfigs ? { modelConfigs } : {}),
       };
     });
-    return { custom, urls, extraModels, disabled, hiddenModels };
+    return { custom, urls, extraModels, disabled, hiddenModels, ...(deviceId ? { deviceId } : {}) };
   });
 
 export const readProvidersState = (home: string): ProvidersState => loadState(home).value;
 export const readCustom = (home: string): CustomProvider[] => readProvidersState(home).custom;
 export const readDisabledProviders = (home: string): Set<string> => new Set(readProvidersState(home).disabled);
 export const readHiddenModels = (home: string): Set<string> => new Set(readProvidersState(home).hiddenModels);
+
+function writeProvidersFile(home: string, state: ProvidersState, cleanedCustom = state.custom): void {
+  const cleanedExtras: Record<string, BuiltInExtraModels> = {};
+  for (const [id, extra] of Object.entries(state.extraModels)) {
+    const unique = [...new Set(extra.models.map((item) => item.trim()).filter(Boolean))];
+    if (!unique.length) continue;
+    const modelConfigs = pruneModelConfigs(unique, undefined, extra.modelConfigs);
+    cleanedExtras[id] = { models: unique, ...(modelConfigs ? { modelConfigs } : {}) };
+  }
+  writeStored(path.join(home, FILE), {
+    version: 1,
+    custom: cleanedCustom,
+    ...(Object.keys(state.urls).length ? { urls: state.urls } : {}),
+    ...(Object.keys(cleanedExtras).length ? { extraModels: cleanedExtras } : {}),
+    ...(state.disabled.length ? { disabled: state.disabled } : {}),
+    ...(state.hiddenModels.length ? { hiddenModels: state.hiddenModels } : {}),
+    ...(state.deviceId ? { deviceId: state.deviceId } : {}),
+  });
+}
 
 /**
  * Saves providers.json and syncs custom language providers and built-in Base URL overrides into Pi's models.json,
@@ -906,21 +934,51 @@ export function saveProvidersState(
     };
   }
   writeStored(piFile, { ...models, providers });
-  const cleanedExtras: Record<string, BuiltInExtraModels> = {};
-  for (const [id, extra] of Object.entries(state.extraModels)) {
-    const unique = [...new Set(extra.models.map((item) => item.trim()).filter(Boolean))];
-    if (!unique.length) continue;
-    const modelConfigs = pruneModelConfigs(unique, undefined, extra.modelConfigs);
-    cleanedExtras[id] = { models: unique, ...(modelConfigs ? { modelConfigs } : {}) };
+  writeProvidersFile(home, state, cleanedCustom);
+}
+
+/** Returns the home's stable installation UUID, generating and persisting it in `providers.json` on first use. */
+export function ensureProviderDeviceId(home: string): string {
+  const stored = loadState(home);
+  if (stored.value.deviceId) return stored.value.deviceId;
+  const id = randomUUID();
+  if (!stored.unreadable) {
+    try {
+      writeProvidersFile(home, { ...stored.value, deviceId: id });
+    } catch {
+      // Fall back to the in-memory id if the store cannot be written.
+    }
   }
-  writeStored(path.join(home, FILE), {
-    version: 1,
-    custom: cleanedCustom,
-    ...(Object.keys(state.urls).length ? { urls: state.urls } : {}),
-    ...(Object.keys(cleanedExtras).length ? { extraModels: cleanedExtras } : {}),
-    ...(state.disabled.length ? { disabled: state.disabled } : {}),
-    ...(state.hiddenModels.length ? { hiddenModels: state.hiddenModels } : {}),
-  });
+  return id;
+}
+
+/**
+ * Syncs isolated `$OMG_PROVIDER_KEY_*` overrides for built-in Pi providers whose default env var is shared across
+ * sibling providers (e.g. `moonshotai`/`moonshotai-cn` and `opencode`/`opencode-go`). Writes `models.json` only
+ * when an entry actually changes, leaving user-authored fields and unrelated providers untouched.
+ */
+export function syncPiKeyRefs(home: string, activeRefs: Record<string, string>, managedPiIds: readonly string[]): void {
+  const piFile = path.join(home, "pi", "models.json");
+  const models = readPiModels(home);
+  const providers = { ...models.providers } as Record<string, Record<string, unknown>>;
+  let changed = false;
+  for (const piId of managedPiIds) {
+    const want = own(activeRefs, piId);
+    const existing = providers[piId];
+    if (want) {
+      if (existing?.apiKey !== want) {
+        providers[piId] = { ...existing, apiKey: want };
+        changed = true;
+      }
+    } else if (typeof existing?.apiKey === "string" && existing.apiKey.startsWith("$OMG_PROVIDER_KEY_")) {
+      const { apiKey: _removed, ...rest } = existing;
+      if (Object.keys(rest).length) providers[piId] = rest;
+      else delete providers[piId];
+      changed = true;
+    }
+  }
+  if (!changed) return;
+  writeStored(piFile, { ...models, providers });
 }
 
 /** Pi's provider for OhMyGame's models, through the engine's gateway (gateway.ts): written by the engine, not a custom one. */

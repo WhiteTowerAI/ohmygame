@@ -9,11 +9,11 @@ import path from "node:path";
 import { PassThrough } from "node:stream";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test, vi } from "vitest";
 
-import { type AgentDriver, chatModule, claudeDriver, codexDriver, piCommand, piDriver, piFolder, projectModule, PROVIDERS, providersModule, skillsModule, startEngine, type RunningEngine } from "../packages/engine/src/index.ts";
+import { type AgentDriver, chatModule, claudeDriver, codexDriver, piCommand, piDriver, piFolder, type PiRuntimeLike, projectModule, PROVIDERS, providersModule, skillsModule, startEngine, type RunningEngine } from "../packages/engine/src/index.ts";
 import { EngineCallError, EngineClient } from "../packages/client/src/index.ts";
 import { mcpServers } from "../packages/engine/src/mcp/module.ts";
 import { piHasKey, providerKeys } from "../packages/engine/src/providers/module.ts";
-import { lookupModelsDev } from "../packages/engine/src/providers/custom.ts";
+import { lookupModelsDev, readPiModels } from "../packages/engine/src/providers/custom.ts";
 import { maybeRefreshPiCatalog } from "../packages/engine/src/chat/pi.ts";
 import { CLAUDE_SIGNED_OUT, claudeCustomAuth, claudeLimits, describeTool, toolStep } from "../packages/engine/src/chat/claude.ts";
 import { codexCustomAuth, codexLimits } from "../packages/engine/src/chat/codex.ts";
@@ -21,7 +21,7 @@ import { acpDriver } from "../packages/engine/src/chat/acp.ts";
 import { pluginAgents } from "../packages/engine/src/chat/agents.ts";
 import { AgentProcess, agentUpdateCommand } from "../packages/engine/src/chat/driver.ts";
 import * as processes from "../packages/engine/src/core/process.ts";
-import type { AgentLimit, ChatItem, ChatModel, ChatSummary, JobState } from "../packages/protocol/src/index.ts";
+import type { AgentLimit, ChatItem, ChatModel, ChatSummary, JobState, ProviderAuthEvent } from "../packages/protocol/src/index.ts";
 import { FAKE_USER, fakeCloud, type FakeModel, fakeModel, linkIfAllowed } from "./fakes.ts";
 
 const root = path.resolve(import.meta.dirname, "..");
@@ -937,7 +937,7 @@ describe("Pi", () => {
     model = await fakeModel();
     process.env.FAKE_MODEL_KEY = "test-key";
     for (const provider of PROVIDERS) {
-      if (!provider.pi) continue;
+      if (!provider.pi?.env) continue;
       outside[provider.pi.env] = process.env[provider.pi.env];
       delete process.env[provider.pi.env];
     }
@@ -2475,6 +2475,254 @@ createInterface({ input: process.stdin }).on("line", (line) => {
       modelsDevServer.closeAllConnections();
       await new Promise<void>((resolve) => modelsDevServer!.close(() => resolve()));
     }
+    rmSync(temp, { recursive: true, force: true, maxRetries: 20 });
+  }
+});
+
+test("providers: isolates shared-env Pi pairs and drives OAuth and multi-step cloud sign-in through the catalog", async () => {
+  const temp = realpathSync(mkdtempSync(path.join(os.tmpdir(), "omg-provider-auth-")));
+  const home = path.join(temp, "home");
+  const authPath = path.join(home, "pi", "auth.json");
+  const readStoredAuth = (): Record<string, unknown> => (existsSync(authPath) ? (JSON.parse(readFileSync(authPath, "utf8")) as Record<string, unknown>) : {});
+  const writeStoredAuth = (next: Record<string, unknown>) => {
+    mkdirSync(path.dirname(authPath), { recursive: true });
+    writeFileSync(authPath, JSON.stringify(next, null, 2));
+  };
+
+  let receivedDeviceId: string | undefined;
+  let cancelObserved = false;
+  const fakeRuntime: PiRuntimeLike = {
+    getProviders: () => [
+      { id: "github-copilot", name: "GitHub Copilot", auth: { oauth: { name: "GitHub Copilot" }, apiKey: { name: "GitHub Copilot token", login: true } } },
+      { id: "amazon-bedrock", name: "Amazon Bedrock", auth: { apiKey: { name: "AWS credentials or bearer token", login: true } } },
+      { id: "openai", name: "OpenAI", auth: { oauth: { name: "OpenAI (ChatGPT subscription)", loginLabel: "Sign in with ChatGPT" }, apiKey: { name: "OpenAI API key", login: true } } },
+    ],
+    getProvider(id) {
+      return this.getProviders().find((provider) => provider.id === id);
+    },
+    getModels: () => [],
+    async login(providerId, method, interaction, opts) {
+      receivedDeviceId = opts?.getDeviceId?.();
+      if (providerId === "github-copilot" && method === "oauth") {
+        const domain = await interaction.prompt({
+          type: "text",
+          message: "GitHub Enterprise URL/domain (blank for github.com)",
+          placeholder: "company.ghe.com",
+        });
+        interaction.notify({ type: "device_code", userCode: "ABCD-1234", verificationUri: "https://github.com/login/device" });
+        writeStoredAuth({ ...readStoredAuth(), [providerId]: { type: "oauth", access: `gh-tok-${domain || "public"}`, refresh: "gh-ref" } });
+        return;
+      }
+      if (providerId === "amazon-bedrock" && method === "api_key") {
+        const mode = await interaction.prompt({
+          type: "select",
+          message: "Select Amazon Bedrock authentication method:",
+          options: [
+            { id: "bearer-token", label: "Bearer token" },
+            { id: "credential-chain", label: "Existing AWS credential chain" },
+          ],
+        });
+        if (mode === "credential-chain") {
+          await interaction.prompt({ type: "text", message: "Configure AWS credentials, then press Enter to continue" });
+          writeStoredAuth({ ...readStoredAuth(), [providerId]: { type: "api_key" } });
+          return;
+        }
+        const token = await interaction.prompt({ type: "secret", message: `Enter ${mode}` });
+        writeStoredAuth({ ...readStoredAuth(), [providerId]: { type: "api_key", key: token } });
+        return;
+      }
+      if (providerId === "openai" && method === "oauth") {
+        interaction.notify({ type: "auth_url", url: "https://auth.openai.example/start" });
+        const pending = new Promise<void>((resolve, reject) => {
+          const onAbort = () => {
+            cancelObserved = true;
+            reject(new Error("aborted"));
+          };
+          interaction.signal.addEventListener("abort", onAbort, { once: true });
+          void interaction.prompt({ type: "manual_code", message: "Paste redirect URL" }).then(
+            (code) => {
+              interaction.signal.removeEventListener("abort", onAbort);
+              writeStoredAuth({ ...readStoredAuth(), openai: { type: "oauth", access: `oa-${code}`, refresh: "oa-ref" } });
+              resolve();
+            },
+            (cause) => {
+              interaction.signal.removeEventListener("abort", onAbort);
+              reject(cause);
+            },
+          );
+        });
+        await pending;
+        return;
+      }
+      throw new Error(`Unexpected login: ${providerId} ${method}`);
+    },
+    async logout(providerId) {
+      const current = readStoredAuth();
+      delete current[providerId];
+      writeStoredAuth(current);
+    },
+  };
+
+  let engine: RunningEngine | undefined;
+  try {
+    engine = await startEngine({
+      home,
+      modules: [providersModule({ createPiRuntime: async () => fakeRuntime })],
+    });
+    const client = new EngineClient({ url: engine.url, token: engine.token });
+    const authEvents: ProviderAuthEvent[] = [];
+    const sse = await fetch(`${engine.url}/v1/events`, { headers: { authorization: `Bearer ${engine.token}` } });
+    const reader = sse.body!.getReader();
+    const decoder = new TextDecoder();
+    let sseBuffer = "";
+    const pumpSse = (async () => {
+      try {
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          sseBuffer += decoder.decode(value, { stream: true });
+          const frames = sseBuffer.split("\n\n");
+          sseBuffer = frames.pop() ?? "";
+          for (const frame of frames) {
+            const dataLine = frame.split("\n").find((line) => line.startsWith("data:"));
+            if (!dataLine) continue;
+            const envelope = JSON.parse(dataLine.slice(5).trim()) as { type: string; data: unknown };
+            if (envelope.type === "provider.auth") authEvents.push(envelope.data as ProviderAuthEvent);
+          }
+        }
+      } catch {
+        // Closed on teardown.
+      }
+    })();
+
+    // 1. Shared-env isolation: moonshotai-cn and opencode-go get isolated $OMG_PROVIDER_KEY_* refs in models.json.
+    await client.run("provider_key", { provider: "moonshotai-cn", value: "cn-moonshot-secret" });
+    await client.run("provider_key", { provider: "opencode-go", value: "go-opencode-secret" });
+    expect(providerKeys(home).env()).toMatchObject({
+      OMG_PROVIDER_KEY_MOONSHOTAI_CN: "cn-moonshot-secret",
+      OMG_PROVIDER_KEY_OPENCODE_GO: "go-opencode-secret",
+    });
+    expect(providerKeys(home).env()).not.toHaveProperty("MOONSHOT_API_KEY");
+    expect(providerKeys(home).env()).not.toHaveProperty("OPENCODE_API_KEY");
+    expect(readPiModels(home).providers).toMatchObject({
+      "moonshotai-cn": { apiKey: "$OMG_PROVIDER_KEY_MOONSHOTAI_CN" },
+      "opencode-go": { apiKey: "$OMG_PROVIDER_KEY_OPENCODE_GO" },
+    });
+    expect(readPiModels(home).providers).not.toHaveProperty("moonshotai");
+    expect(readPiModels(home).providers).not.toHaveProperty("opencode");
+    // Disabling opencode-go drops its models.json apiKey ref without touching moonshotai-cn.
+    await client.run("provider_enable", { provider: "opencode-go", enabled: false });
+    expect(readPiModels(home).providers).not.toHaveProperty("opencode-go");
+    expect(readPiModels(home).providers).toMatchObject({ "moonshotai-cn": { apiKey: "$OMG_PROVIDER_KEY_MOONSHOTAI_CN" } });
+    // Clear both so piHasKey starts false for the OAuth test below.
+    await client.run("provider_key", { provider: "moonshotai-cn", value: "" });
+    await client.run("provider_key", { provider: "opencode-go", value: "" });
+    expect(piHasKey(home)).toBe(false);
+
+    // 2. OAuth device-code + optional prompt flow (GitHub Copilot) updates piHasKey, provider list, enable, and logout.
+    const started = (await client.run("provider_login", { provider: "github-copilot", method: "oauth", background: true })).data as {
+      operationId: string;
+      events: ProviderAuthEvent[];
+    };
+    const domainPrompt = started.events.find((event): event is Extract<ProviderAuthEvent, { type: "prompt" }> => event.type === "prompt");
+    expect(domainPrompt?.prompt).toMatchObject({ type: "text", optional: true });
+    expect(receivedDeviceId).toMatch(/^[0-9a-f-]{36}$/i);
+    const finished = (await client.run("provider_auth_respond", { operation: started.operationId, prompt: domainPrompt!.promptId, value: "" })).data as {
+      events: ProviderAuthEvent[];
+      finished: boolean;
+    };
+    expect(finished.finished).toBe(true);
+    expect(finished.events.some((event) => event.type === "notification" && event.notification.type === "device_code" && event.notification.userCode === "ABCD-1234")).toBe(true);
+    expect(finished.events.at(-1)).toMatchObject({ type: "completed" });
+    expect(piHasKey(home)).toBe(true);
+    const listAfterOAuth = ((await client.run("providers", {})).data as { providers: { id: string; set: boolean; authType?: string }[] }).providers;
+    expect(listAfterOAuth.find((p) => p.id === "github-copilot")).toMatchObject({ set: true, authType: "oauth" });
+    await client.run("provider_enable", { provider: "github-copilot", enabled: false });
+    expect(piHasKey(home)).toBe(false);
+    await client.run("provider_enable", { provider: "github-copilot", enabled: true });
+    expect(piHasKey(home)).toBe(true);
+    await client.run("provider_logout", { provider: "github-copilot" });
+    expect(piHasKey(home)).toBe(false);
+
+    // 3. Multi-step cloud auth (Amazon Bedrock): select + secret validation + stored credential.
+    const bedrockStart = (await client.run("provider_login", { provider: "amazon-bedrock", method: "api_key", background: true })).data as {
+      operationId: string;
+      events: ProviderAuthEvent[];
+    };
+    const selectPrompt = bedrockStart.events.find((event): event is Extract<ProviderAuthEvent, { type: "prompt" }> => event.type === "prompt");
+    expect(selectPrompt?.prompt.type).toBe("select");
+    const step2 = (await client.run("provider_auth_respond", { operation: bedrockStart.operationId, prompt: selectPrompt!.promptId, value: "bearer-token" })).data as {
+      events: ProviderAuthEvent[];
+    };
+    const secretPrompt = [...step2.events].reverse().find((event): event is Extract<ProviderAuthEvent, { type: "prompt" }> => event.type === "prompt");
+    expect(secretPrompt?.prompt.type).toBe("secret");
+    await expect(
+      client.run("provider_auth_respond", { operation: bedrockStart.operationId, prompt: secretPrompt!.promptId, value: "bad token with spaces" }),
+    ).rejects.toThrow(/printable ASCII/);
+    const bedrockDone = (await client.run("provider_auth_respond", { operation: bedrockStart.operationId, prompt: secretPrompt!.promptId, value: "br-token-123" })).data as {
+      finished: boolean;
+    };
+    expect(bedrockDone.finished).toBe(true);
+    expect(piHasKey(home)).toBe(true);
+    await client.run("provider_logout", { provider: "amazon-bedrock" });
+    expect(piHasKey(home)).toBe(false);
+
+    // 3b. Amazon Bedrock existing credential-chain: optional Enter prompt + bare `{ type: "api_key" }` is active.
+    const chainStart = (await client.run("provider_login", { provider: "amazon-bedrock", method: "api_key", background: true })).data as {
+      operationId: string;
+      events: ProviderAuthEvent[];
+    };
+    const chainSelect = chainStart.events.find((event): event is Extract<ProviderAuthEvent, { type: "prompt" }> => event.type === "prompt");
+    const chainStep2 = (await client.run("provider_auth_respond", { operation: chainStart.operationId, prompt: chainSelect!.promptId, value: "credential-chain" })).data as {
+      events: ProviderAuthEvent[];
+    };
+    const enterPrompt = [...chainStep2.events].reverse().find((event): event is Extract<ProviderAuthEvent, { type: "prompt" }> => event.type === "prompt");
+    expect(enterPrompt?.prompt).toMatchObject({ type: "text", optional: true });
+    const chainDone = (await client.run("provider_auth_respond", { operation: chainStart.operationId, prompt: enterPrompt!.promptId, value: "" })).data as {
+      finished: boolean;
+    };
+    expect(chainDone.finished).toBe(true);
+    expect(piHasKey(home)).toBe(true);
+    await client.run("provider_logout", { provider: "amazon-bedrock" });
+    expect(piHasKey(home)).toBe(false);
+
+    // 4. OpenAI OAuth cancel + manual redirect completion drops proxy baseUrl while OAuth is active,
+    // and switching to API key clears the shadowed OAuth credential and restores the saved Base URL.
+    await client.run("provider_url", { provider: "openai", url: "https://relay.example.test/v1" });
+    expect(readPiModels(home).providers).toMatchObject({ openai: { baseUrl: "https://relay.example.test/v1" } });
+    const cancelOp = (await client.run("provider_login", { provider: "openai", method: "oauth", background: true })).data as { operationId: string };
+    const cancelled = (await client.run("provider_auth_cancel", { operation: cancelOp.operationId })).data as { events: ProviderAuthEvent[]; finished: boolean };
+    expect(cancelled.finished).toBe(true);
+    expect(cancelled.events.at(-1)).toMatchObject({ type: "cancelled" });
+    expect(cancelObserved).toBe(true);
+
+    const oaStart = (await client.run("provider_login", { provider: "openai", method: "oauth", background: true })).data as {
+      operationId: string;
+      events: ProviderAuthEvent[];
+    };
+    const manualPrompt = oaStart.events.find((event): event is Extract<ProviderAuthEvent, { type: "prompt" }> => event.type === "prompt");
+    expect(manualPrompt?.prompt.type).toBe("manual_code");
+    await client.run("provider_auth_respond", { operation: oaStart.operationId, prompt: manualPrompt!.promptId, value: "code-ok" });
+    expect(readStoredAuth().openai).toMatchObject({ type: "oauth", access: "oa-code-ok" });
+    expect(readPiModels(home).providers?.openai).toBeUndefined();
+    await client.run("provider_key", { provider: "openai", value: "sk-new-key" });
+    expect(readStoredAuth().openai).toBeUndefined();
+    expect(readPiModels(home).providers).toMatchObject({ openai: { baseUrl: "https://relay.example.test/v1" } });
+    const listAfterKey = ((await client.run("providers", {})).data as { providers: { id: string; set: boolean; authType?: string; keySet?: boolean }[] }).providers;
+    expect(listAfterKey.find((p) => p.id === "openai")).toMatchObject({ set: true, keySet: true, authType: "api_key" });
+
+    // 5. OAuth-only provider rejects provider_key with next command pointing at provider login.
+    await expect(client.run("provider_key", { provider: "openai-codex", value: "sk-invalid" })).rejects.toMatchObject({
+      body: { code: "invalid_input", next: "omg provider login openai-codex" },
+    });
+
+    // SSE stream observed provider.auth events.
+    expect(authEvents.some((event) => event.provider === "github-copilot" && event.type === "completed")).toBe(true);
+
+    await reader.cancel();
+    await pumpSse;
+  } finally {
+    await engine?.close();
     rmSync(temp, { recursive: true, force: true, maxRetries: 20 });
   }
 });

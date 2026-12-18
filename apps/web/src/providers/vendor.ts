@@ -3,19 +3,75 @@
 // aggregator's own icon when the maker is unknown.
 
 /** Providers that serve models from multiple upstream makers under one roof. */
-export const AGGREGATOR_PROVIDERS: ReadonlySet<string> = new Set(["ohmygame", "openrouter"]);
+export const AGGREGATOR_PROVIDERS: ReadonlySet<string> = new Set([
+  "ohmygame",
+  "openrouter",
+  "vercel-ai-gateway",
+  "opencode",
+  "opencode-go",
+  "cloudflare-ai-gateway",
+  "github-copilot",
+  "amazon-bedrock",
+  "fireworks",
+  "together",
+  "huggingface",
+  "baseten",
+  "nvidia",
+  "qwen-token-plan",
+  "qwen-token-plan-cn",
+  "qwen-token-plan-individual",
+  "qwen-token-plan-individual-cn",
+]);
 
 const VENDOR_ALIASES: Readonly<Record<string, string>> = {
   anthropic: "anthropic",
   openai: "openai",
+  "openai-codex": "codex",
   google: "google",
+  "google-ai-ultra": "google",
   gemini: "google",
+  "google-vertex": "google-vertex",
+  "amazon-bedrock": "amazon-bedrock",
+  amazon: "amazon-bedrock",
+  "ant-ling": "ant-ling",
+  azure: "azure",
+  baseten: "baseten",
+  cerebras: "cerebras",
+  cloudflare: "cloudflare",
+  "cloudflare-ai-gateway": "cloudflare",
+  "cloudflare-workers-ai": "cloudflare",
   deepseek: "deepseek",
+  "deepseek-ai": "deepseek",
+  fireworks: "fireworks",
+  "github-copilot": "github-copilot",
+  huggingface: "huggingface",
+  "kimi-coding": "kimi-coding",
+  lmstudio: "lmstudio",
+  meta: "meta",
+  "meta-llama": "meta",
+  "meta-models": "meta",
   moonshot: "moonshot",
   moonshotai: "moonshot",
   "moonshotai-cn": "moonshot",
   minimax: "minimax",
   "minimax-cn": "minimax",
+  minimaxai: "minimax",
+  nvidia: "nvidia",
+  ollama: "ollama",
+  opencode: "opencode",
+  "opencode-go": "opencode",
+  qwen: "qwen",
+  alibaba: "qwen",
+  "qwen-token-plan": "qwen",
+  "qwen-token-plan-cn": "qwen",
+  "qwen-token-plan-individual": "qwen",
+  "qwen-token-plan-individual-cn": "qwen",
+  together: "together",
+  "vercel-ai-gateway": "vercel-ai-gateway",
+  xiaomi: "xiaomi",
+  "xiaomi-token-plan-cn": "xiaomi",
+  "xiaomi-token-plan-sgp": "xiaomi",
+  "xiaomi-token-plan-ams": "xiaomi",
   zhipu: "zhipu",
   "zai-coding-cn": "zhipu",
   zai: "zai",
@@ -38,8 +94,6 @@ const VENDOR_ALIASES: Readonly<Record<string, string>> = {
   hyper3d: "hyper3d",
   rodin: "hyper3d",
   groq: "groq",
-  ollama: "ollama",
-  lmstudio: "lmstudio",
   "lm-studio": "lmstudio",
 };
 
@@ -51,6 +105,11 @@ const BARE_VENDOR_PATTERNS: readonly (readonly [RegExp, string])[] = [
   [/^(?:kimi|moonshot)/i, "moonshot"],
   [/^(?:minimax|abab|hailuo|speech-0|music-)/i, "minimax"],
   [/^(?:glm|chatglm|cogview|cogvideo)/i, "zhipu"],
+  [/^(?:qwen|qwq)/i, "qwen"],
+  [/^(?:llama|muse-)/i, "meta"],
+  [/^mimo/i, "xiaomi"],
+  [/^ling-/i, "ant-ling"],
+  [/^nemotron/i, "nvidia"],
   [/^grok/i, "xai"],
   [/^(?:mistral|ministral|mixtral|codestral|pixtral|devstral|magistral)/i, "mistral"],
   [/^(?:doubao|seedream|seedance)/i, "volcengine"],
@@ -62,15 +121,47 @@ const BARE_VENDOR_PATTERNS: readonly (readonly [RegExp, string])[] = [
 ];
 
 const PROVIDER_LABELS: Readonly<Record<string, string>> = {
+  "amazon-bedrock": "Amazon Bedrock",
+  "ant-ling": "Ant Ling",
   openai: "OpenAI",
+  "openai-codex": "OpenAI Codex",
   anthropic: "Anthropic",
+  azure: "Azure OpenAI",
+  baseten: "Baseten",
+  cerebras: "Cerebras",
+  cloudflare: "Cloudflare",
+  "cloudflare-ai-gateway": "Cloudflare AI Gateway",
+  "cloudflare-workers-ai": "Cloudflare Workers AI",
   google: "Google",
+  "google-ai-ultra": "Google AI Ultra",
+  "google-vertex": "Google Vertex AI",
   gemini: "Gemini",
   openrouter: "OpenRouter",
+  opencode: "OpenCode Zen",
+  "opencode-go": "OpenCode Go",
+  "vercel-ai-gateway": "Vercel AI Gateway",
   deepseek: "DeepSeek",
+  fireworks: "Fireworks",
+  "github-copilot": "GitHub Copilot",
+  huggingface: "Hugging Face",
+  "kimi-coding": "Kimi For Coding",
+  lmstudio: "LM Studio",
+  meta: "Meta",
+  nvidia: "NVIDIA",
+  ollama: "Ollama",
+  qwen: "Qwen",
+  "qwen-token-plan": "Qwen Token Plan Team",
+  "qwen-token-plan-cn": "Qwen Token Plan Team (China)",
+  "qwen-token-plan-individual": "Qwen Token Plan Individual",
+  "qwen-token-plan-individual-cn": "Qwen Token Plan Individual (China)",
+  together: "Together",
   volcengine: "Volcengine",
   minimax: "MiniMax",
   xai: "xAI",
+  xiaomi: "Xiaomi",
+  "xiaomi-token-plan-cn": "Xiaomi Token Plan (China)",
+  "xiaomi-token-plan-sgp": "Xiaomi Token Plan (Singapore)",
+  "xiaomi-token-plan-ams": "Xiaomi Token Plan (Amsterdam)",
   mistral: "Mistral",
   groq: "Groq",
   moonshot: "Moonshot",
@@ -84,8 +175,6 @@ const PROVIDER_LABELS: Readonly<Record<string, string>> = {
   hyper3d: "Hyper3D",
   meshy: "Meshy",
   tripo: "Tripo",
-  ollama: "Ollama",
-  lmstudio: "LM Studio",
   // Regions Pi exposes as separate providers beside the maker's global one.
   "minimax-cn": "MiniMax (China)",
   "moonshotai-cn": "Moonshot (China)",
@@ -108,7 +197,7 @@ export function providerLabel(provider: string): string {
 export function modelIconProvider(provider: string, modelId?: string): string {
   if (!modelId || !AGGREGATOR_PROVIDERS.has(provider)) return vendorOf(provider);
   const trimmed = modelId.trim();
-  if (!trimmed) return provider;
+  if (!trimmed) return vendorOf(provider);
   const stripped = trimmed.startsWith(`${provider}/`) ? trimmed.slice(provider.length + 1) : trimmed;
   const slash = stripped.indexOf("/");
   if (slash > 0) {
@@ -119,7 +208,7 @@ export function modelIconProvider(provider: string, modelId?: string): string {
   for (const [pattern, vendor] of BARE_VENDOR_PATTERNS) {
     if (pattern.test(bare)) return vendor;
   }
-  return provider;
+  return vendorOf(provider);
 }
 
 /**

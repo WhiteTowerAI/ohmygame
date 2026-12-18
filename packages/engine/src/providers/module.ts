@@ -3,6 +3,7 @@
 // key is first given. A company with both (OpenAI: Pi's chats and GPT Image) keeps one key for the two.
 import path from "node:path";
 import { Type } from "typebox";
+import type { ProviderAuthEvent, ProviderAuthMethod, ProviderAuthMethodType } from "@omg/protocol";
 import { type CallContext, defineEntry } from "../core/entry.ts";
 import { EngineError } from "../core/errors.ts";
 import type { EngineModule } from "../core/module.ts";
@@ -35,6 +36,7 @@ import {
   customId,
   discoverModels,
   effectiveUsages,
+  ensureProviderDeviceId,
   isImageApi,
   keyVariable,
   lookupModelsDev,
@@ -55,8 +57,11 @@ import {
   readProvidersState,
   sameOrigin,
   saveProvidersState,
+  syncPiKeyRefs,
 } from "./custom.ts";
 import { customImageEntry, customVideoEntry } from "./custom-media.ts";
+import { describeNotification, PiAuthManager, type AuthOperationSnapshot } from "./pi-auth.ts";
+import { getPiBuiltinProviders, type PiBuiltinProviderInfo, type PiRuntimeLike, type PiStoredCredential, readPiAuth } from "./pi-runtime.ts";
 
 export const PROVIDER_KINDS = ["language", "image", "video", "audio", "3d"] as const;
 export type ProviderKind = (typeof PROVIDER_KINDS)[number];
@@ -66,11 +71,35 @@ export interface ProviderSpec {
   title: string;
   kinds: ProviderKind[];
   /** Where people make a key. */
-  keyUrl: string;
+  keyUrl?: string;
+  /** Multi-vendor aggregator / gateway serving models from several upstream makers. */
+  gateway?: true;
   /** Pi's provider, key env var, wire API, and default Base URL for model discovery and extra models. */
-  pi?: { provider: string; env: string; api: CustomLanguageApi; defaultUrl: string };
+  pi?: {
+    provider: string;
+    env?: string;
+    /** True when Pi's default env var is shared across sibling providers; isolated via `$OMG_PROVIDER_KEY_*` in `models.json`. */
+    sharedEnv?: true;
+    /** True when Pi's default env var is shared across sibling multi-step providers so disabling must not blank it. */
+    noEnvClear?: true;
+    /** True when the provider authenticates strictly via OAuth and accepts no API key. */
+    oauthOnly?: true;
+    /** True when API key setup in Pi requires multiple interactive fields (e.g. AWS, Vertex, Cloudflare). */
+    multiStepApiKey?: true;
+    /** True when the provider requires a user-supplied endpoint URL alongside its API key (e.g. Azure OpenAI). */
+    requiresBaseUrl?: true;
+    api: CustomLanguageApi;
+    defaultUrl: string;
+    /** False on multi-endpoint providers where one Base URL override cannot apply to every model. */
+    canBaseUrl?: false;
+  };
   /** The plugin that makes its media, and which of its secrets is this key. */
   plugin?: { name: string; secret: string; kinds: ProviderKind[] };
+}
+
+export interface ProvidersModuleOptions {
+  /** Optional Pi runtime factory override for tests. */
+  createPiRuntime?: (home: string) => Promise<PiRuntimeLike>;
 }
 
 /** The list Settings shows, in its order: the ones most people have first. */
@@ -78,24 +107,56 @@ export const PROVIDERS: ProviderSpec[] = [
   { id: "openai", title: "OpenAI", kinds: ["language", "image"], keyUrl: "https://platform.openai.com/api-keys", pi: { provider: "openai", env: "OPENAI_API_KEY", api: "openai-responses", defaultUrl: "https://api.openai.com/v1" }, plugin: { name: "openai", secret: "apiKey", kinds: ["image"] } },
   { id: "anthropic", title: "Anthropic", kinds: ["language"], keyUrl: "https://console.anthropic.com/settings/keys", pi: { provider: "anthropic", env: "ANTHROPIC_API_KEY", api: "anthropic-messages", defaultUrl: "https://api.anthropic.com/v1" } },
   { id: "google", title: "Google Gemini", kinds: ["language", "image"], keyUrl: "https://aistudio.google.com/apikey", pi: { provider: "google", env: "GEMINI_API_KEY", api: "google-generative-ai", defaultUrl: "https://generativelanguage.googleapis.com/v1beta" }, plugin: { name: "gemini", secret: "apiKey", kinds: ["image"] } },
-  { id: "openrouter", title: "OpenRouter", kinds: ["language", "image", "video"], keyUrl: "https://openrouter.ai/settings/keys", pi: { provider: "openrouter", env: "OPENROUTER_API_KEY", api: "openai-completions", defaultUrl: "https://openrouter.ai/api/v1" }, plugin: { name: "openrouter", secret: "apiKey", kinds: ["image", "video"] } },
+  { id: "openrouter", title: "OpenRouter", kinds: ["language", "image", "video"], keyUrl: "https://openrouter.ai/settings/keys", gateway: true, pi: { provider: "openrouter", env: "OPENROUTER_API_KEY", api: "openai-completions", defaultUrl: "https://openrouter.ai/api/v1" }, plugin: { name: "openrouter", secret: "apiKey", kinds: ["image", "video"] } },
   { id: "deepseek", title: "DeepSeek", kinds: ["language"], keyUrl: "https://platform.deepseek.com/api_keys", pi: { provider: "deepseek", env: "DEEPSEEK_API_KEY", api: "openai-completions", defaultUrl: "https://api.deepseek.com/v1" } },
   { id: "fal", title: "fal", kinds: ["image", "video", "audio", "3d"], keyUrl: "https://fal.ai/dashboard/keys", plugin: { name: "fal", secret: "apiKey", kinds: ["image", "video", "audio", "3d"] } },
   { id: "volcengine", title: "Volcengine Ark", kinds: ["image", "video", "audio"], keyUrl: "https://console.volcengine.com/ark", plugin: { name: "volcengine", secret: "apiKey", kinds: ["image", "video", "audio"] } },
-  { id: "minimax", title: "MiniMax", kinds: ["language", "video"], keyUrl: "https://platform.minimax.io", pi: { provider: "minimax", env: "MINIMAX_API_KEY", api: "openai-completions", defaultUrl: "https://api.minimax.io/v1" }, plugin: { name: "minimax", secret: "apiKey", kinds: ["video"] } },
+  { id: "minimax", title: "MiniMax", kinds: ["language", "video"], keyUrl: "https://platform.minimax.io", pi: { provider: "minimax", env: "MINIMAX_API_KEY", api: "anthropic-messages", defaultUrl: "https://api.minimax.io/anthropic" }, plugin: { name: "minimax", secret: "apiKey", kinds: ["video"] } },
   { id: "elevenlabs", title: "ElevenLabs", kinds: ["audio"], keyUrl: "https://elevenlabs.io/app/settings/api-keys", plugin: { name: "elevenlabs", secret: "apiKey", kinds: ["audio"] } },
   { id: "fish-audio", title: "Fish Audio", kinds: ["audio"], keyUrl: "https://fish.audio/app/api-keys", plugin: { name: "fish-audio", secret: "apiKey", kinds: ["audio"] } },
   { id: "meshy", title: "Meshy", kinds: ["3d"], keyUrl: "https://www.meshy.ai/settings/api", plugin: { name: "meshy", secret: "apiKey", kinds: ["3d"] } },
   { id: "tripo", title: "Tripo", kinds: ["3d"], keyUrl: "https://platform.tripo3d.ai/api-keys", plugin: { name: "tripo", secret: "apiKey", kinds: ["3d"] } },
   { id: "hyper3d", title: "Hyper3D Rodin", kinds: ["3d"], keyUrl: "https://hyper3d.ai/api-dashboard", plugin: { name: "hyper3d", secret: "apiKey", kinds: ["3d"] } },
   { id: "xai", title: "xAI", kinds: ["language"], keyUrl: "https://console.x.ai", pi: { provider: "xai", env: "XAI_API_KEY", api: "openai-responses", defaultUrl: "https://api.x.ai/v1" } },
-  { id: "mistral", title: "Mistral", kinds: ["language"], keyUrl: "https://console.mistral.ai/api-keys", pi: { provider: "mistral", env: "MISTRAL_API_KEY", api: "openai-completions", defaultUrl: "https://api.mistral.ai/v1" } },
+  { id: "mistral", title: "Mistral", kinds: ["language"], keyUrl: "https://console.mistral.ai/api-keys", pi: { provider: "mistral", env: "MISTRAL_API_KEY", api: "openai-completions", defaultUrl: "https://api.mistral.ai" } },
   { id: "groq", title: "Groq", kinds: ["language"], keyUrl: "https://console.groq.com/keys", pi: { provider: "groq", env: "GROQ_API_KEY", api: "openai-completions", defaultUrl: "https://api.groq.com/openai/v1" } },
-  { id: "moonshot", title: "Moonshot AI (Kimi)", kinds: ["language"], keyUrl: "https://platform.moonshot.ai/console/api-keys", pi: { provider: "moonshotai", env: "MOONSHOT_API_KEY", api: "openai-completions", defaultUrl: "https://api.moonshot.ai/v1" } },
-  // Keys from these companies' platforms in China work only there: Pi has each region as a provider of its own.
-  { id: "minimax-cn", title: "MiniMax (China)", kinds: ["language"], keyUrl: "https://platform.minimaxi.com", pi: { provider: "minimax-cn", env: "MINIMAX_CN_API_KEY", api: "openai-completions", defaultUrl: "https://api.minimaxi.com/v1" } },
+  { id: "moonshot", title: "Moonshot AI (Kimi)", kinds: ["language"], keyUrl: "https://platform.moonshot.ai/console/api-keys", pi: { provider: "moonshotai", env: "MOONSHOT_API_KEY", sharedEnv: true, api: "openai-completions", defaultUrl: "https://api.moonshot.ai/v1" } },
+  // China-region and plan-specific platforms: each region or plan has its own key and endpoint in Pi.
+  { id: "moonshotai-cn", title: "Moonshot AI (China)", kinds: ["language"], keyUrl: "https://platform.moonshot.cn/console/api-keys", pi: { provider: "moonshotai-cn", env: "MOONSHOT_API_KEY", sharedEnv: true, api: "openai-completions", defaultUrl: "https://api.moonshot.cn/v1" } },
+  { id: "kimi-coding", title: "Kimi For Coding", kinds: ["language"], keyUrl: "https://www.kimi.com/code/console", pi: { provider: "kimi-coding", env: "KIMI_API_KEY", api: "openai-completions", defaultUrl: "https://api.kimi.com/coding/v1" } },
+  { id: "minimax-cn", title: "MiniMax (China)", kinds: ["language"], keyUrl: "https://platform.minimaxi.com", pi: { provider: "minimax-cn", env: "MINIMAX_CN_API_KEY", api: "anthropic-messages", defaultUrl: "https://api.minimaxi.com/anthropic" } },
   { id: "zhipu", title: "Zhipu (GLM Coding Plan)", kinds: ["language"], keyUrl: "https://open.bigmodel.cn/usercenter/apikeys", pi: { provider: "zai-coding-cn", env: "ZAI_CODING_CN_API_KEY", api: "openai-completions", defaultUrl: "https://open.bigmodel.cn/api/coding/paas/v4" } },
   { id: "zai", title: "Z.ai (GLM Coding Plan)", kinds: ["language"], keyUrl: "https://z.ai/manage-apikey/apikey-list", pi: { provider: "zai", env: "ZAI_API_KEY", api: "openai-completions", defaultUrl: "https://api.z.ai/api/coding/paas/v4" } },
+  // Multi-vendor gateways.
+  { id: "opencode", title: "OpenCode Zen", kinds: ["language"], keyUrl: "https://opencode.ai/auth", gateway: true, pi: { provider: "opencode", env: "OPENCODE_API_KEY", sharedEnv: true, api: "openai-completions", defaultUrl: "https://opencode.ai/inference/openai/v1", canBaseUrl: false } },
+  { id: "opencode-go", title: "OpenCode Go", kinds: ["language"], keyUrl: "https://opencode.ai/auth", gateway: true, pi: { provider: "opencode-go", env: "OPENCODE_API_KEY", sharedEnv: true, api: "openai-completions", defaultUrl: "https://opencode.ai/inference/go/openai/v1", canBaseUrl: false } },
+  { id: "vercel-ai-gateway", title: "Vercel AI Gateway", kinds: ["language"], keyUrl: "https://vercel.com/d?to=%2F%5Bteam%5D%2F%7E%2Fai%2Fapi-keys", gateway: true, pi: { provider: "vercel-ai-gateway", env: "AI_GATEWAY_API_KEY", api: "anthropic-messages", defaultUrl: "https://ai-gateway.vercel.sh" } },
+  // Qwen Token Plan, Xiaomi, Ant Ling, and global inference platforms built into Pi.
+  { id: "qwen-token-plan-cn", title: "Qwen Token Plan Team (China)", kinds: ["language"], keyUrl: "https://bailian.console.aliyun.com", pi: { provider: "qwen-token-plan-cn", env: "QWEN_TOKEN_PLAN_TEAM_CN_API_KEY", api: "openai-completions", defaultUrl: "https://token-plan.maas.qianwenaiapi.com/compatible-mode/v1" } },
+  { id: "qwen-token-plan", title: "Qwen Token Plan Team", kinds: ["language"], keyUrl: "https://modelstudio.console.alibabacloud.com", pi: { provider: "qwen-token-plan", env: "QWEN_TOKEN_PLAN_TEAM_API_KEY", api: "openai-completions", defaultUrl: "https://token-plan.maas.qwencloudapi.com/compatible-mode/v1" } },
+  { id: "qwen-token-plan-individual-cn", title: "Qwen Token Plan Individual (China)", kinds: ["language"], keyUrl: "https://bailian.console.aliyun.com", pi: { provider: "qwen-token-plan-individual-cn", env: "QWEN_TOKEN_PLAN_INDIVIDUAL_CN_API_KEY", api: "openai-completions", defaultUrl: "https://token-plan.maas.qianwenaiapi.com/compatible-mode/v1" } },
+  { id: "qwen-token-plan-individual", title: "Qwen Token Plan Individual", kinds: ["language"], keyUrl: "https://modelstudio.console.alibabacloud.com", pi: { provider: "qwen-token-plan-individual", env: "QWEN_TOKEN_PLAN_INDIVIDUAL_API_KEY", api: "openai-completions", defaultUrl: "https://token-plan.maas.qwencloudapi.com/compatible-mode/v1" } },
+  { id: "fireworks", title: "Fireworks", kinds: ["language"], keyUrl: "https://fireworks.ai/account/api-keys", pi: { provider: "fireworks", env: "FIREWORKS_API_KEY", api: "openai-completions", defaultUrl: "https://api.fireworks.ai/inference/v1" } },
+  { id: "together", title: "Together", kinds: ["language"], keyUrl: "https://api.together.ai/settings/api-keys", pi: { provider: "together", env: "TOGETHER_API_KEY", api: "openai-completions", defaultUrl: "https://api.together.ai/v1" } },
+  { id: "cerebras", title: "Cerebras", kinds: ["language"], keyUrl: "https://cloud.cerebras.ai", pi: { provider: "cerebras", env: "CEREBRAS_API_KEY", api: "openai-completions", defaultUrl: "https://api.cerebras.ai/v1" } },
+  { id: "nvidia", title: "NVIDIA", kinds: ["language"], keyUrl: "https://build.nvidia.com", pi: { provider: "nvidia", env: "NVIDIA_API_KEY", api: "openai-completions", defaultUrl: "https://integrate.api.nvidia.com/v1" } },
+  { id: "huggingface", title: "Hugging Face", kinds: ["language"], keyUrl: "https://huggingface.co/settings/tokens", pi: { provider: "huggingface", env: "HF_TOKEN", api: "openai-completions", defaultUrl: "https://router.huggingface.co/v1" } },
+  { id: "baseten", title: "Baseten", kinds: ["language"], keyUrl: "https://app.baseten.co/settings/api_keys", pi: { provider: "baseten", env: "BASETEN_API_KEY", api: "openai-completions", defaultUrl: "https://inference.baseten.co/v1" } },
+  { id: "meta", title: "Meta", kinds: ["language"], keyUrl: "https://llama.developer.meta.com", pi: { provider: "meta", env: "META_API_KEY", api: "openai-responses", defaultUrl: "https://api.meta.ai/v1" } },
+  { id: "xiaomi", title: "Xiaomi", kinds: ["language"], keyUrl: "https://platform.xiaomimimo.com", pi: { provider: "xiaomi", env: "XIAOMI_API_KEY", api: "openai-completions", defaultUrl: "https://api.xiaomimimo.com/v1" } },
+  { id: "xiaomi-token-plan-cn", title: "Xiaomi Token Plan (China)", kinds: ["language"], keyUrl: "https://platform.xiaomimimo.com", pi: { provider: "xiaomi-token-plan-cn", env: "XIAOMI_TOKEN_PLAN_CN_API_KEY", api: "openai-completions", defaultUrl: "https://token-plan-cn.xiaomimimo.com/v1" } },
+  { id: "xiaomi-token-plan-sgp", title: "Xiaomi Token Plan (Singapore)", kinds: ["language"], keyUrl: "https://platform.xiaomimimo.com", pi: { provider: "xiaomi-token-plan-sgp", env: "XIAOMI_TOKEN_PLAN_SGP_API_KEY", api: "openai-completions", defaultUrl: "https://token-plan-sgp.xiaomimimo.com/v1" } },
+  { id: "xiaomi-token-plan-ams", title: "Xiaomi Token Plan (Amsterdam)", kinds: ["language"], keyUrl: "https://platform.xiaomimimo.com", pi: { provider: "xiaomi-token-plan-ams", env: "XIAOMI_TOKEN_PLAN_AMS_API_KEY", api: "openai-completions", defaultUrl: "https://token-plan-ams.xiaomimimo.com/v1" } },
+  { id: "ant-ling", title: "Ant Ling", kinds: ["language"], keyUrl: "https://platform.ant-ling.com", pi: { provider: "ant-ling", env: "ANT_LING_API_KEY", api: "openai-completions", defaultUrl: "https://api.ant-ling.com/v1" } },
+  // OAuth subscriptions and cloud / enterprise platforms handled by Pi's interactive login.
+  { id: "github-copilot", title: "GitHub Copilot", kinds: ["language"], keyUrl: "https://github.com/settings/copilot", pi: { provider: "github-copilot", env: "COPILOT_GITHUB_TOKEN", api: "openai-completions", defaultUrl: "https://api.individual.githubcopilot.com", canBaseUrl: false } },
+  { id: "openai-codex", title: "OpenAI Codex", kinds: ["language"], pi: { provider: "openai-codex", oauthOnly: true, api: "openai-responses", defaultUrl: "https://chatgpt.com/backend-api", canBaseUrl: false } },
+  { id: "google-ai-ultra", title: "Google AI Ultra", kinds: ["language"], pi: { provider: "google-ai-ultra", oauthOnly: true, api: "google-generative-ai", defaultUrl: "https://generativelanguage.googleapis.com/v1beta", canBaseUrl: false } },
+  { id: "azure", title: "Azure OpenAI", kinds: ["language"], keyUrl: "https://portal.azure.com", pi: { provider: "azure", env: "AZURE_OPENAI_API_KEY", api: "openai-responses", defaultUrl: "", requiresBaseUrl: true } },
+  { id: "amazon-bedrock", title: "Amazon Bedrock", kinds: ["language"], keyUrl: "https://console.aws.amazon.com/bedrock", pi: { provider: "amazon-bedrock", env: "AWS_BEARER_TOKEN_BEDROCK", api: "openai-completions", defaultUrl: "https://bedrock-runtime.us-east-1.amazonaws.com", canBaseUrl: false, multiStepApiKey: true } },
+  { id: "google-vertex", title: "Google Vertex AI", kinds: ["language"], keyUrl: "https://console.cloud.google.com/vertex-ai", pi: { provider: "google-vertex", env: "GOOGLE_CLOUD_API_KEY", api: "google-generative-ai", defaultUrl: "", canBaseUrl: false, multiStepApiKey: true } },
+  { id: "cloudflare-ai-gateway", title: "Cloudflare AI Gateway", kinds: ["language"], keyUrl: "https://dash.cloudflare.com", gateway: true, pi: { provider: "cloudflare-ai-gateway", env: "CLOUDFLARE_API_KEY", noEnvClear: true, api: "openai-completions", defaultUrl: "", canBaseUrl: false, multiStepApiKey: true } },
+  { id: "cloudflare-workers-ai", title: "Cloudflare Workers AI", kinds: ["language"], keyUrl: "https://dash.cloudflare.com", pi: { provider: "cloudflare-workers-ai", env: "CLOUDFLARE_API_KEY", noEnvClear: true, api: "openai-completions", defaultUrl: "", canBaseUrl: false, multiStepApiKey: true } },
 ];
 
 /** The provider whose key a plugin's secret is, when it is one. */
@@ -148,17 +209,40 @@ export class ProviderKeys {
     return () => this.#listeners.delete(listener);
   }
 
-  /** The variables Pi reads its keys from, for the enabled language model providers that have one; disabled built-in providers clear any inherited key; custom ones without a key get a stand-in, which Pi needs to offer their models. */
+  /** The variables Pi reads its keys from, for the enabled language model providers that have one; disabled built-in providers clear any inherited key (except shared-env pairs, which are isolated via `$OMG_PROVIDER_KEY_*` in `models.json`); custom ones without a key get a stand-in, which Pi needs to offer their models. */
   env(): Record<string, string> {
     const keys = this.read();
     const disabled = readDisabledProviders(this.#home);
     return Object.fromEntries([
-      ...PROVIDERS.flatMap((provider) =>
-        provider.pi ? (disabled.has(provider.id) ? [[provider.pi.env, ""]] : keys[provider.id] ? [[provider.pi.env, keys[provider.id]!]] : []) : [],
-      ),
+      ...PROVIDERS.flatMap((provider) => {
+        if (!provider.pi) return [];
+        if (provider.pi.sharedEnv) {
+          return !disabled.has(provider.id) && keys[provider.id] ? [[keyVariable(provider.id), keys[provider.id]!]] : [];
+        }
+        if (!provider.pi.env) return [];
+        if (disabled.has(provider.id)) return provider.pi.noEnvClear ? [] : [[provider.pi.env, ""]];
+        return keys[provider.id] ? [[provider.pi.env, keys[provider.id]!]] : [];
+      }),
       ...readCustom(this.#home).flatMap((provider) => (!providerLanguageModels(provider).length || disabled.has(provider.id) ? [] : [[keyVariable(provider.id), keys[provider.id] ?? "none"]])),
     ]);
   }
+}
+
+/** Keeps Pi's `models.json` `$OMG_PROVIDER_KEY_*` refs in step for built-in providers whose Pi env var is shared. */
+function syncSharedKeyRefs(home: string, keys: Record<string, string>, disabled: ReadonlySet<string>): void {
+  const shared = PROVIDERS.filter((provider) => provider.pi?.sharedEnv);
+  if (!shared.length) return;
+  const active: Record<string, string> = {};
+  for (const provider of shared) {
+    if (!disabled.has(provider.id) && keys[provider.id]) {
+      active[provider.pi!.provider] = `$${keyVariable(provider.id)}`;
+    }
+  }
+  syncPiKeyRefs(
+    home,
+    active,
+    shared.map((provider) => provider.pi!.provider),
+  );
 }
 
 const byHome = new Map<string, ProviderKeys>();
@@ -171,12 +255,14 @@ export function providerKeys(home: string): ProviderKeys {
   return keys;
 }
 
-/** Whether Pi has a key for some enabled language model: one given here, one in the engine's own environment, a custom provider, or OhMyGame's models for the account signed in. */
+/** Whether Pi has a key or stored auth credential for some enabled language model: one given here, one in Pi's auth.json, one in the engine's own environment, a custom provider, or OhMyGame's models for the account signed in. */
 export function piHasKey(home: string): boolean {
   const keys = providerKeys(home).read();
   const disabled = readDisabledProviders(home);
+  const disabledPi = disabledProviderOwners(home, "pi");
   return (
-    PROVIDERS.some((provider) => provider.pi && !disabled.has(provider.id) && (keys[provider.id] || process.env[provider.pi.env])) ||
+    PROVIDERS.some((provider) => provider.pi && !disabled.has(provider.id) && (keys[provider.id] || (provider.pi.env && process.env[provider.pi.env]))) ||
+    Object.keys(readPiAuth(home)).some((piId) => !disabledPi.has(piId)) ||
     readCustom(home).some((provider) => providerLanguageModels(provider).length > 0 && !disabled.has(provider.id)) ||
     (!disabled.has(OHMYGAME_PROVIDER) && piProviderHasModels(home, OHMYGAME_PROVIDER)) ||
     piHasOwnModels(home, disabled)
@@ -201,7 +287,22 @@ interface Listed {
   title: string;
   kinds: ProviderKind[];
   keyUrl?: string;
+  gateway?: true;
   set: boolean;
+  /** True when a stored API key exists in OhMyGame's secret store (distinct from Pi OAuth/multi-step auth). */
+  keySet?: boolean;
+  /** Active Pi credential type when configured (`oauth` or `api_key`). */
+  authType?: ProviderAuthMethodType;
+  /** Available Pi authentication methods (`oauth` and/or `api_key`). */
+  authMethods?: ProviderAuthMethod[];
+  /** Human-readable signed-in label when connected via OAuth. */
+  signedInLabel?: string;
+  /** True when API key setup requires Pi's interactive multi-step flow (Bedrock, Vertex, Cloudflare). */
+  multiStepApiKey?: true;
+  /** True when the provider authenticates strictly via OAuth (no API key). */
+  oauthOnly?: true;
+  /** True when an endpoint Base URL is required alongside the API key (Azure OpenAI). */
+  requiresBaseUrl?: true;
   /** False when the person temporarily disabled this provider while keeping its key and models. */
   enabled: boolean;
   /** Custom Base URL override for a built-in Pi language provider. */
@@ -266,13 +367,15 @@ function buildCustomProvider(provider: CustomProvider): CustomProvider {
   };
 }
 
-/** Maps only built-in Pi providers that have an active OhMyGame-managed Base URL override. */
-function piUrlMap(urls: Record<string, string>, disabled: Set<string>): Record<string, string> {
+/** Maps only built-in Pi providers that have an active OhMyGame-managed Base URL override (omitted while signed in via OAuth). */
+function piUrlMap(urls: Record<string, string>, disabled: Set<string>, piAuth: Record<string, PiStoredCredential>): Record<string, string> {
+  const byId = new Map(PROVIDERS.filter((provider) => provider.pi).map((provider) => [provider.id, provider.pi!.provider]));
   const mapped: Record<string, string> = {};
-  for (const provider of PROVIDERS) {
-    if (!provider.pi) continue;
-    const url = urls[provider.id];
-    if (url && !disabled.has(provider.id)) mapped[provider.pi.provider] = url;
+  for (const [id, url] of Object.entries(urls)) {
+    if (!url || disabled.has(id)) continue;
+    const piId = byId.get(id) ?? id;
+    if (piAuth[piId]?.type === "oauth") continue;
+    mapped[piId] = url;
   }
   return mapped;
 }
@@ -282,11 +385,12 @@ function piExtraMap(
   extraModels: Record<string, BuiltInExtraModels>,
   disabled: Set<string>,
 ): Record<string, { api: CustomLanguageApi; models: string[]; modelConfigs?: Record<string, CustomModelConfig> }> {
+  const byId = new Map(PROVIDERS.filter((provider) => provider.pi).map((provider) => [provider.id, provider.pi!]));
   const mapped: Record<string, { api: CustomLanguageApi; models: string[]; modelConfigs?: Record<string, CustomModelConfig> }> = {};
-  for (const provider of PROVIDERS) {
-    if (!provider.pi || disabled.has(provider.id)) continue;
-    const entry = extraModels[provider.id];
-    if (entry?.models.length) mapped[provider.pi.provider] = { api: provider.pi.api, models: entry.models, modelConfigs: entry.modelConfigs };
+  for (const [id, entry] of Object.entries(extraModels)) {
+    if (disabled.has(id) || !entry?.models.length) continue;
+    const spec = byId.get(id);
+    mapped[spec?.provider ?? id] = { api: spec?.api ?? "openai-completions", models: entry.models, modelConfigs: entry.modelConfigs };
   }
   return mapped;
 }
@@ -374,31 +478,142 @@ function describeModelConfig(provider: string, model: string, config?: CustomMod
   return `${provider}/${model}: ${parts.join(", ")}.`;
 }
 
-export function providersModule(): EngineModule {
+function inferCustomApi(info: PiBuiltinProviderInfo): CustomLanguageApi {
+  for (const api of info.apis) {
+    if (CUSTOM_LANGUAGE_APIS.includes(api as CustomLanguageApi)) return api as CustomLanguageApi;
+  }
+  return "openai-completions";
+}
+
+interface ResolvedBuiltInPi {
+  id: string;
+  title: string;
+  pi: string;
+  api: CustomLanguageApi;
+  defaultUrl: string;
+  canBaseUrl: boolean;
+  env?: string;
+}
+
+async function resolveBuiltInPi(id: string): Promise<ResolvedBuiltInPi | undefined> {
+  const spec = PROVIDERS.find((each) => each.id === id && each.pi);
+  if (spec?.pi) {
+    return {
+      id: spec.id,
+      title: spec.title,
+      pi: spec.pi.provider,
+      api: spec.pi.api,
+      defaultUrl: spec.pi.defaultUrl,
+      canBaseUrl: spec.pi.canBaseUrl !== false,
+      env: spec.pi.env,
+    };
+  }
+  const builtins = await getPiBuiltinProviders().catch(() => [] as readonly PiBuiltinProviderInfo[]);
+  const info = builtins.find((each) => each.id === id);
+  if (!info) return undefined;
+  const oauthOnly = info.hasOAuth && !info.hasApiKey;
+  return {
+    id: info.id,
+    title: info.name,
+    pi: info.id,
+    api: inferCustomApi(info),
+    defaultUrl: info.defaultUrl ?? "",
+    canBaseUrl: !oauthOnly && Boolean(info.defaultUrl) && info.urls.length <= 1,
+  };
+}
+
+function piAuthProjection(
+  piInfo: PiBuiltinProviderInfo | undefined,
+  storedAuth: PiStoredCredential | undefined,
+  keySet: boolean,
+): Pick<Listed, "set" | "keySet" | "authType" | "authMethods" | "signedInLabel"> {
+  const authType: ProviderAuthMethodType | undefined = storedAuth?.type ?? (keySet ? "api_key" : undefined);
+  const oauthInfo = piInfo?.authMethods.find((method) => method.type === "oauth");
+  const signedInLabel = authType === "oauth" ? (oauthInfo?.signedInLabel ?? oauthInfo?.label) : undefined;
+  return {
+    set: Boolean(keySet || storedAuth),
+    ...(keySet ? { keySet: true } : {}),
+    ...(authType ? { authType } : {}),
+    ...(piInfo?.authMethods.length ? { authMethods: piInfo.authMethods } : {}),
+    ...(signedInLabel ? { signedInLabel } : {}),
+  };
+}
+
+function summarizeAuthSnapshot(title: string, snapshot: AuthOperationSnapshot): string {
+  const last = snapshot.events.at(-1);
+  if (last?.type === "completed") return `Signed in to ${title}.`;
+  if (last?.type === "cancelled") return `Cancelled ${title} sign-in.`;
+  if (last?.type === "error") return `Couldn't sign in to ${title}: ${last.error}`;
+  const notice = [...snapshot.events].reverse().find((event): event is Extract<ProviderAuthEvent, { type: "notification" }> => event.type === "notification");
+  const noticeLine = notice ? describeNotification(notice.notification) : undefined;
+  if (last?.type === "prompt") {
+    const options = last.prompt.type === "select" ? ` Options: ${last.prompt.options.map((o) => `${o.id} (${o.label})`).join(", ")}.` : "";
+    const promptLine = `${last.prompt.message}${options}\nReply with: omg provider auth-respond ${snapshot.operationId} ${last.promptId} <value>`;
+    const showNotice = notice && (notice.notification.type === "auth_url" || notice.notification.type === "device_code") && noticeLine;
+    return showNotice ? `${noticeLine}\n${promptLine}` : promptLine;
+  }
+  if (noticeLine) return noticeLine;
+  return `Started ${title} authentication (${snapshot.operationId}).`;
+}
+
+export function providersModule(options: ProvidersModuleOptions = {}): EngineModule {
   return ({ home, catalog, log, account, publish }) => {
     const keys = providerKeys(home);
+    const syncShared = (disabled: ReadonlySet<string> = readDisabledProviders(home)) => {
+      syncSharedKeyRefs(home, keys.read(), disabled);
+    };
+    try {
+      syncShared();
+    } catch (cause) {
+      log(`providers: ${cause instanceof Error ? cause.message : String(cause)}`);
+    }
     const saveState = (next: ReturnType<typeof readProvidersState>, dropped: string[] = [], droppedPiUrls: string[] = [], droppedPiExtras: string[] = []) => {
       const disabled = new Set(next.disabled);
       saveProvidersState(home, next, {
         dropped,
-        piUrls: piUrlMap(next.urls, disabled),
+        piUrls: piUrlMap(next.urls, disabled, readPiAuth(home)),
         droppedPiUrls,
         piExtras: piExtraMap(next.extraModels, disabled),
         droppedPiExtras,
       });
+      syncShared(disabled);
     };
     const notify = (provider: string) => {
       keys.changed(provider);
       publish("providers.changed", { provider });
     };
+    const auth = new PiAuthManager({
+      home,
+      publish: (event) => publish("provider.auth", event),
+      getDeviceId: () => ensureProviderDeviceId(home),
+      onCredentialsChanged: (providerId, piProviderId, method) => {
+        // Drop any previously saved API-key proxy Base URL from models.json while OAuth is active.
+        if (method === "oauth") {
+          const state = readProvidersState(home);
+          if (state.urls[providerId]) saveState(state, [], [piProviderId]);
+        }
+        notify(providerId);
+      },
+      createRuntime: options.createPiRuntime,
+    });
     const listed = async (context: CallContext): Promise<Listed[]> => {
-      const bundled = new Set((await bundledPlugins()).map((plugin) => plugin.manifest.name));
+      const [bundledList, piBuiltins] = await Promise.all([bundledPlugins(), getPiBuiltinProviders().catch(() => [] as readonly PiBuiltinProviderInfo[])]);
+      const bundled = new Set(bundledList.map((plugin) => plugin.manifest.name));
+      const piById = new Map(piBuiltins.map((info) => [info.id, info]));
       const set = keys.read();
+      const piAuth = readPiAuth(home);
       const state = readProvidersState(home);
       const disabled = new Set(state.disabled);
       const installed = ((await catalog.get("plugin_list")?.run({}, context))?.data as { plugins?: InstalledPlugin[] } | undefined)?.plugins ?? [];
       // A provider's id is its address (`omg provider key <id>`, its page): a plugin named as another provider isn't one.
-      const taken = new Set([...PROVIDERS.map((provider) => provider.id), ...PROVIDERS.flatMap((provider) => (provider.plugin ? [provider.plugin.name] : [])), ...state.custom.map((provider) => provider.id)]);
+      const knownPiIds = new Set(PROVIDERS.flatMap((provider) => (provider.pi ? [provider.pi.provider] : [])));
+      const dynamicPi = piBuiltins.filter((info) => !knownPiIds.has(info.id) && !PROVIDERS.some((provider) => provider.id === info.id) && !state.custom.some((provider) => provider.id === info.id));
+      const taken = new Set([
+        ...PROVIDERS.map((provider) => provider.id),
+        ...PROVIDERS.flatMap((provider) => (provider.plugin ? [provider.plugin.name] : [])),
+        ...dynamicPi.map((info) => info.id),
+        ...state.custom.map((provider) => provider.id),
+      ]);
       // Installed plugins that make media, besides OhMyGame's own: each is a provider of its own, its key the plugin's.
       const added = installed.flatMap((plugin): Listed[] => {
         if (!plugin.provides?.length || taken.has(plugin.name)) return [];
@@ -423,21 +638,54 @@ export function providersModule(): EngineModule {
         if (!kinds.length) return [];
         const baseUrl = state.urls[provider.id];
         const extra = provider.pi ? state.extraModels[provider.id] : undefined;
+        const piInfo = provider.pi ? piById.get(provider.pi.provider) : undefined;
+        const storedAuth = provider.pi ? piAuth[provider.pi.provider] : undefined;
+        const authFields = piAuthProjection(piInfo, storedAuth, Boolean(set[provider.id]));
         return [
           {
             id: provider.id,
             title: provider.title,
             kinds,
-            keyUrl: provider.keyUrl,
-            set: Boolean(set[provider.id]),
+            ...(provider.keyUrl ? { keyUrl: provider.keyUrl } : {}),
+            ...(provider.gateway ? { gateway: true } : {}),
+            ...authFields,
+            ...(provider.pi?.multiStepApiKey ? { multiStepApiKey: true } : {}),
+            ...(provider.pi?.oauthOnly ? { oauthOnly: true } : {}),
+            ...(provider.pi?.requiresBaseUrl ? { requiresBaseUrl: true } : {}),
             enabled: !disabled.has(provider.id),
             ...(baseUrl ? { baseUrl } : {}),
-            ...(provider.pi ? { canBaseUrl: true, defaultBaseUrl: provider.pi.defaultUrl, pi: provider.pi.provider, piApi: provider.pi.api } : {}),
+            ...(provider.pi
+              ? {
+                  ...(provider.pi.canBaseUrl === false ? {} : { canBaseUrl: true, ...(provider.pi.defaultUrl ? { defaultBaseUrl: provider.pi.defaultUrl } : {}) }),
+                  pi: provider.pi.provider,
+                  piApi: provider.pi.api,
+                }
+              : {}),
             ...(extra?.models.length ? { extraModels: extra } : {}),
             ...(plugin ? { plugin: plugin.name, pluginKey: plugin.secret } : {}),
           },
         ];
       }).concat(
+        dynamicPi.map((info): Listed => {
+          const authFields = piAuthProjection(info, piAuth[info.id], Boolean(set[info.id]));
+          const oauthOnly = info.hasOAuth && !info.hasApiKey;
+          const canBaseUrl = !oauthOnly && Boolean(info.defaultUrl) && info.urls.length <= 1;
+          const baseUrl = state.urls[info.id];
+          const extra = state.extraModels[info.id];
+          return {
+            id: info.id,
+            title: info.name,
+            kinds: ["language"],
+            ...authFields,
+            ...(oauthOnly ? { oauthOnly: true } : info.hasApiKey ? { multiStepApiKey: true } : {}),
+            enabled: !disabled.has(info.id),
+            ...(baseUrl ? { baseUrl } : {}),
+            ...(canBaseUrl ? { canBaseUrl: true, defaultBaseUrl: info.defaultUrl } : {}),
+            pi: info.id,
+            piApi: inferCustomApi(info),
+            ...(extra?.models.length ? { extraModels: extra } : {}),
+          };
+        }),
         added,
         state.custom.map((provider) => ({
           id: provider.id,
@@ -518,15 +766,34 @@ export function providersModule(): EngineModule {
           const provider = (await listed(context)).find((each) => each.id === input.provider);
           if (!provider) throw new EngineError("invalid_input", `No provider ${input.provider}`, { next: "omg provider list" });
           if (input.value === undefined) return { text: `${provider.title}'s key is ${provider.set ? "set" : "not set"}`, data: { set: provider.set } };
+          if (provider.oauthOnly) {
+            throw new EngineError("invalid_input", `${provider.title} signs in with OAuth and does not use an API key.`, { next: `omg provider login ${provider.id}` });
+          }
+          const knownSpec = PROVIDERS.find((each) => each.id === provider.id);
+          if (provider.pi && !knownSpec) {
+            throw new EngineError("invalid_input", `${provider.title} uses interactive login to store its credentials.`, { next: `omg provider login ${provider.id}` });
+          }
           const value = input.value.trim();
           // One a plugin adds keeps its key with the plugin's.
-          if (provider.plugin && !PROVIDERS.some((each) => each.id === provider.id)) {
+          if (provider.plugin && !knownSpec) {
             if (!provider.pluginKey) throw new EngineError("invalid_input", `${provider.title} keeps more than one key; set each with omg plugin config ${provider.plugin} <key> <value>`, { next: `omg plugin config ${provider.plugin}` });
             const result = await catalog.get("plugin_config")!.run({ plugin: provider.plugin, key: provider.pluginKey, value }, context);
             publish("providers.changed", { provider: provider.id });
             return { text: result.text, data: { set: Boolean(value) } };
           }
+          const piId = provider.pi;
+          const storedPiAuth = piId ? readPiAuth(home)[piId] : undefined;
+          // Setting an API key replaces any Pi OAuth/auth.json credential so Pi uses the new key;
+          // clearing also removes Pi-stored API credentials (e.g. Bedrock/Vertex/Cloudflare).
+          if (piId && storedPiAuth && (value || storedPiAuth.type === "api_key")) {
+            await auth.logout(provider.id, piId);
+            if (storedPiAuth.type === "oauth") {
+              const state = readProvidersState(home);
+              if (state.urls[provider.id]) saveState(state);
+            }
+          }
           keys.set(provider.id, value);
+          if (knownSpec?.pi?.sharedEnv) syncShared();
           const lines = [`${value ? "Set" : "Cleared"} ${provider.title}'s key (kept in ${keys.keptIn})`];
           let installed: string | undefined;
           const plugins = (await catalog.get("plugin_list")?.run({}, context))?.data as { plugins?: { name: string }[] } | undefined;
@@ -681,20 +948,20 @@ export function providersModule(): EngineModule {
           const before = readProvidersState(home);
           const foundBefore = before.custom.find((each) => each.id === input.provider);
           if (!foundBefore) {
-            const spec = PROVIDERS.find((each) => each.id === input.provider && each.pi);
+            const spec = await resolveBuiltInPi(input.provider);
             if (!spec) throw new EngineError("not_found", `No custom or built-in language provider ${input.provider}.`, { next: "omg provider list" });
             if (input.models === undefined) throw new EngineError("invalid_input", "Pass --models to update extra models on a built-in provider.");
             const nextModels = [...new Set(input.models.map((each) => each.trim()).filter(Boolean))];
             const currentBefore = before.extraModels[spec.id];
             const added = currentBefore ? nextModels.filter((id) => !currentBefore.models.includes(id)) : nextModels;
-            const catalogConfigs = added.length ? await lookupModelsDev(added, spec.pi!.api, spec.id, context.signal) : {};
+            const catalogConfigs = added.length ? await lookupModelsDev(added, spec.api, spec.id, context.signal) : {};
             const state = readProvidersState(home);
             const current = state.extraModels[spec.id];
             const extraModels = { ...state.extraModels };
             if (nextModels.length) {
               const modelConfigs = mergeModelConfigs(
                 nextModels,
-                spec.pi!.api,
+                spec.api,
                 input.modelConfigs,
                 current?.modelConfigs,
                 current ? new Set(current.models) : undefined,
@@ -704,7 +971,7 @@ export function providersModule(): EngineModule {
             } else {
               delete extraModels[spec.id];
             }
-            saveState({ ...state, extraModels }, [], [], !nextModels.length && current?.models.length ? [spec.pi!.provider] : []);
+            saveState({ ...state, extraModels }, [], [], !nextModels.length && current?.models.length ? [spec.pi] : []);
             notify(spec.id);
             return {
               text: nextModels.length
@@ -775,13 +1042,13 @@ export function providersModule(): EngineModule {
         run: async (input, context) => {
           const before = readProvidersState(home);
           const existing = input.provider ? before.custom.find((each) => each.id === input.provider) : undefined;
-          const builtIn = !existing && input.provider ? PROVIDERS.find((each) => each.id === input.provider && each.pi) : undefined;
+          const builtIn = !existing && input.provider ? await resolveBuiltInPi(input.provider) : undefined;
           if (input.provider && !existing && !builtIn) throw new EngineError("not_found", `No custom or built-in language provider ${input.provider}.`, { next: "omg provider list" });
           if (builtIn && input.refresh) {
-            const prefix = `${builtIn.pi!.provider}/`;
+            const prefix = `${builtIn.pi}/`;
             const prior = ((await catalog.get("chat_models")?.run({ agent: "pi", all: true }, context).catch(() => undefined))?.data as { models?: { id: string }[] } | undefined)?.models ?? [];
             const known = new Set(prior.filter((model) => model.id.startsWith(prefix)).map((model) => model.id.slice(prefix.length)));
-            const refreshed = await refreshPiCatalog(home, builtIn.pi!.provider, context.signal);
+            const refreshed = await refreshPiCatalog(home, builtIn.pi, context.signal);
             const added = refreshed.filter((id) => !known.has(id));
             notify(builtIn.id);
             return {
@@ -789,11 +1056,11 @@ export function providersModule(): EngineModule {
               data: { models: refreshed, added },
             };
           }
-          const builtInUrl = builtIn ? (before.urls[builtIn.id] ?? builtIn.pi!.defaultUrl) : undefined;
+          const builtInUrl = builtIn ? (before.urls[builtIn.id] ?? builtIn.defaultUrl) : undefined;
           const rawUrl = input.url ?? existing?.url ?? builtInUrl;
           if (!rawUrl) throw new EngineError("invalid_input", "Give --provider or --url.");
           const cleanedUrl = cleanBaseUrl(rawUrl);
-          const api = input.api ?? existing?.api ?? builtIn?.pi!.api ?? "openai-completions";
+          const api = input.api ?? existing?.api ?? builtIn?.api ?? "openai-completions";
           if (existing && input.refresh && (cleanedUrl !== existing.url || api !== existing.api)) {
             throw new EngineError("invalid_input", "Refresh requires the provider's saved URL and API. Omit --refresh to preview other settings.");
           }
@@ -802,7 +1069,7 @@ export function providersModule(): EngineModule {
           const key =
             input.key?.trim() ||
             (savedOrigin && sameOrigin(cleanedUrl, savedOrigin)
-              ? (existing ? keys.get(existing.id) : builtIn ? (keys.get(builtIn.id) ?? process.env[builtIn.pi!.env]) : undefined)
+              ? (existing ? keys.get(existing.id) : builtIn ? (keys.get(builtIn.id) ?? (builtIn.env ? process.env[builtIn.env] : undefined)) : undefined)
               : undefined);
           let fetched: Awaited<ReturnType<typeof discoverModels>>;
           try {
@@ -921,10 +1188,10 @@ export function providersModule(): EngineModule {
         run: async (input) => {
           const state = readProvidersState(home);
           const found = state.custom.find((each) => each.id === input.provider);
-          const builtIn = !found ? PROVIDERS.find((each) => each.id === input.provider && each.pi) : undefined;
+          const builtIn = !found ? await resolveBuiltInPi(input.provider) : undefined;
           const builtInExtra = builtIn ? state.extraModels[builtIn.id] : undefined;
           if (!found && !builtIn) throw new EngineError("not_found", `No custom or built-in language provider ${input.provider}.`, { next: "omg provider list" });
-          const providerApi = found ? found.api : builtIn!.pi!.api;
+          const providerApi = found ? found.api : builtIn!.api;
           const providerTitle = found ? found.name : builtIn!.title;
           const providerId = found ? found.id : builtIn!.id;
           const providerModels = found ? found.models : (builtInExtra?.models ?? []);
@@ -1077,8 +1344,10 @@ export function providersModule(): EngineModule {
           url: Type.Optional(Type.String({ description: "Custom Base URL (http(s)://...); empty string restores the default" })),
         }),
         run: async (input) => {
-          const spec = PROVIDERS.find((each) => each.id === input.provider && each.pi);
-          if (!spec) throw new EngineError("invalid_input", `${input.provider} is not a built-in language provider that supports a custom Base URL.`, { next: "omg provider list" });
+          const spec = await resolveBuiltInPi(input.provider);
+          if (!spec || !spec.canBaseUrl) {
+            throw new EngineError("invalid_input", `${input.provider} is not a built-in language provider that supports a custom Base URL.`, { next: "omg provider list" });
+          }
           const state = readProvidersState(home);
           if (input.url === undefined) {
             const current = state.urls[spec.id];
@@ -1090,7 +1359,7 @@ export function providersModule(): EngineModule {
           const hadUrl = Boolean(urls[spec.id]);
           if (cleaned) urls[spec.id] = cleaned;
           else delete urls[spec.id];
-          saveState({ ...state, urls }, [], !cleaned && hadUrl ? [spec.pi!.provider] : []);
+          saveState({ ...state, urls }, [], !cleaned && hadUrl ? [spec.pi] : []);
           notify(spec.id);
           return { text: cleaned ? `Set ${spec.title} Base URL to ${cleaned}.` : `Restored ${spec.title}'s default Base URL.`, data: { provider: spec.id, ...(cleaned ? { url: cleaned } : {}) } };
         },
@@ -1124,9 +1393,8 @@ export function providersModule(): EngineModule {
           const disabled = new Set(state.disabled);
           if (input.enabled) disabled.delete(found.id);
           else disabled.add(found.id);
-          const spec = PROVIDERS.find((each) => each.id === found.id && each.pi);
-          const droppedPiUrls = !input.enabled && spec && state.urls[spec.id] ? [spec.pi!.provider] : [];
-          const droppedPiExtras = !input.enabled && spec && state.extraModels[spec.id]?.models.length ? [spec.pi!.provider] : [];
+          const droppedPiUrls = !input.enabled && found.pi && state.urls[found.id] ? [found.pi] : [];
+          const droppedPiExtras = !input.enabled && found.pi && state.extraModels[found.id]?.models.length ? [found.pi] : [];
           saveState({ ...state, disabled: [...disabled] }, [], droppedPiUrls, droppedPiExtras);
           notify(found.id);
           syncMedia();
@@ -1157,6 +1425,120 @@ export function providersModule(): EngineModule {
         },
       }),
       defineEntry({
+        name: "provider_login",
+        command: ["provider", "login"],
+        agents: false,
+        localOnly: true,
+        summary: "Sign in to a language provider via OAuth or interactive cloud credentials",
+        description:
+          "Starts Pi's sign-in flow for a built-in language provider (browser OAuth, device code, or multi-step cloud setup like Bedrock, Vertex AI, and Cloudflare). Pass --background to return the operation id immediately and follow `provider.auth` events.",
+        risk: "secret",
+        scope: "global",
+        positional: ["provider"],
+        input: Type.Object({
+          provider: Type.String({ minLength: 1, description: "Provider id (see `omg provider list`)" }),
+          method: Type.Optional(Type.Union([Type.Literal("oauth"), Type.Literal("api_key")], { description: "Auth method (defaults to oauth when available, else api_key)" })),
+          background: Type.Optional(Type.Boolean({ default: false, description: "Return immediately after starting instead of waiting for completion" })),
+        }),
+        run: async (input, context) => {
+          const found = (await listed(context)).find((each) => each.id === input.provider);
+          if (!found || !found.pi) {
+            throw new EngineError("not_found", `No built-in language provider ${input.provider}.`, { next: "omg provider list" });
+          }
+          const methods = found.authMethods ?? [];
+          const chosen: ProviderAuthMethodType =
+            input.method ?? (methods.some((method) => method.type === "oauth") ? "oauth" : "api_key");
+          const started = await auth.start({ providerId: found.id, piProviderId: found.pi, method: chosen });
+          const snapshot = input.background
+            ? started
+            : await auth.wait(started.operationId, { signal: context.signal, onProgress: (message) => context.progress(message) });
+          const last = snapshot.events.at(-1);
+          if (!input.background && last?.type === "error") {
+            throw new EngineError("failed", last.error);
+          }
+          const links = snapshot.events.flatMap((event) =>
+            event.type === "notification" && event.notification.type === "auth_url"
+              ? [event.notification.url]
+              : event.type === "notification" && event.notification.type === "device_code"
+                ? [event.notification.verificationUriComplete ?? event.notification.verificationUri]
+                : [],
+          );
+          return {
+            text: summarizeAuthSnapshot(found.title, snapshot),
+            data: snapshot,
+            ...(links.length ? { links: [...new Set(links)] } : {}),
+          };
+        },
+      }),
+      defineEntry({
+        name: "provider_auth_respond",
+        command: ["provider", "auth-respond"],
+        agents: false,
+        localOnly: true,
+        summary: "Answer an active prompt from `omg provider login`",
+        risk: "secret",
+        scope: "global",
+        positional: ["operation", "prompt", "value"],
+        input: Type.Object({
+          operation: Type.String({ minLength: 1, description: "Operation id returned by `omg provider login`" }),
+          prompt: Type.String({ minLength: 1, description: "Prompt id from the active `provider.auth` prompt event" }),
+          value: Type.String({ description: "Selected option id or entered value" }),
+        }),
+        run: async (input) => {
+          const snapshot = await auth.respond(input.operation, input.prompt, input.value);
+          return { text: summarizeAuthSnapshot(snapshot.provider, snapshot), data: snapshot };
+        },
+      }),
+      defineEntry({
+        name: "provider_auth_cancel",
+        command: ["provider", "auth-cancel"],
+        agents: false,
+        localOnly: true,
+        summary: "Cancel an in-progress `omg provider login` operation",
+        risk: "write",
+        scope: "global",
+        positional: ["operation"],
+        input: Type.Object({
+          operation: Type.String({ minLength: 1, description: "Operation id returned by `omg provider login`" }),
+        }),
+        run: async (input) => {
+          const snapshot = auth.cancel(input.operation);
+          return { text: `Cancelled authentication for ${snapshot.provider}.`, data: snapshot };
+        },
+      }),
+      defineEntry({
+        name: "provider_logout",
+        command: ["provider", "logout"],
+        agents: false,
+        localOnly: true,
+        summary: "Sign out of a provider's OAuth or interactive cloud session",
+        risk: "write",
+        scope: "global",
+        positional: ["provider"],
+        input: Type.Object({
+          provider: Type.String({ minLength: 1, description: "Provider id (see `omg provider list`)" }),
+        }),
+        run: async (input, context) => {
+          const found = (await listed(context)).find((each) => each.id === input.provider);
+          if (!found || !found.pi) {
+            throw new EngineError("not_found", `No built-in language provider ${input.provider}.`, { next: "omg provider list" });
+          }
+          const hadOAuth = readPiAuth(home)[found.pi]?.type === "oauth";
+          await auth.logout(found.id, found.pi);
+          if (hadOAuth) {
+            const state = readProvidersState(home);
+            if (state.urls[found.id]) saveState(state);
+          }
+          if (found.multiStepApiKey && keys.get(found.id)) {
+            keys.set(found.id, "");
+            publish("providers.changed", { provider: found.id });
+          } else {
+            notify(found.id);
+          }
+          return { text: `Signed out of ${found.title}.`, data: { provider: found.id, signedOut: true } };
+        },
+      }),
+      defineEntry({
         name: "provider_remove",
         command: ["provider", "remove"],
         agents: false,
@@ -1169,7 +1551,10 @@ export function providersModule(): EngineModule {
         run: async (input) => {
           const state = readProvidersState(home);
           const found = state.custom.find((provider) => provider.id === input.provider);
-          if (!found) throw new EngineError("not_found", PROVIDERS.some((provider) => provider.id === input.provider) ? `${input.provider} comes with OhMyGame; clear its key instead: omg provider key ${input.provider} ""` : `No provider ${input.provider} was added`, { next: "omg provider list" });
+          if (!found) {
+            const builtIn = PROVIDERS.some((provider) => provider.id === input.provider) || Boolean(await resolveBuiltInPi(input.provider));
+            throw new EngineError("not_found", builtIn ? `${input.provider} comes with OhMyGame; clear its key or sign out instead.` : `No provider ${input.provider} was added`, { next: "omg provider list" });
+          }
           saveState(
             {
               ...state,
@@ -1186,6 +1571,10 @@ export function providersModule(): EngineModule {
         },
       }),
     );
-    return { async stop() {} };
+    return {
+      async stop() {
+        auth.stop();
+      },
+    };
   };
 }

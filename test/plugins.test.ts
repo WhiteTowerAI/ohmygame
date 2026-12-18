@@ -615,7 +615,24 @@ describe("providers", () => {
     const begin = async () => (engine = await startEngine({ home, modules: [projectModule(), pluginsModule(), providersModule()] }));
     await begin();
     const openai = async () => ((await client().run("providers")).data as { providers: { id: string }[] }).providers.find((provider) => provider.id === "openai");
-    expect(await openai()).toEqual({ id: "openai", title: "OpenAI", kinds: ["language", "image"], keyUrl: "https://platform.openai.com/api-keys", set: false, enabled: true, canBaseUrl: true, defaultBaseUrl: "https://api.openai.com/v1", pi: "openai", piApi: "openai-responses", plugin: "openai", pluginKey: "apiKey" });
+    expect(await openai()).toEqual({
+      id: "openai",
+      title: "OpenAI",
+      kinds: ["language", "image"],
+      keyUrl: "https://platform.openai.com/api-keys",
+      set: false,
+      enabled: true,
+      canBaseUrl: true,
+      defaultBaseUrl: "https://api.openai.com/v1",
+      pi: "openai",
+      piApi: "openai-responses",
+      plugin: "openai",
+      pluginKey: "apiKey",
+      authMethods: [
+        { type: "oauth", label: "Sign in with ChatGPT" },
+        { type: "api_key", label: "OpenAI API key" },
+      ],
+    });
 
     // Built-in language provider Base URL override writes into Pi's models.json and clears cleanly.
     await client().run("provider_url", { provider: "openai", url: "https://relay.example.test/v1/" });

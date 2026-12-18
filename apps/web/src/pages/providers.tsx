@@ -3,13 +3,14 @@
 // Each opens a page of its own (/settings/providers/<id>): its key, its models and the plugin that makes its media.
 // A model service's plugin page shows the same page as its Settings.
 import { type FormEvent, type ReactNode, useCallback, useEffect, useId, useRef, useState } from "react";
+import type { ProviderAuthEvent, ProviderAuthMethodType, ProviderAuthNotification, ProviderAuthPrompt } from "@omg/protocol";
 import { navigate } from "../app.tsx";
 import { BrandLogo } from "../brand/brand-logo.tsx";
 import { engine, isLocal, onNewEvents, pluginSecretTitle, pluginTitle } from "../engine.ts";
-import { t, type Words, wordsIn } from "../i18n.ts";
+import { type Language, language, t, type Words, wordsIn } from "../i18n.ts";
 import { isComposing } from "../keys.ts";
-import { Ban, ChevronLeft, ChevronRight, CirclePlus, ExternalLink, Pencil, Plus, RefreshCw, Search, SlidersHorizontal } from "../icons.ts";
-import { Alert, Button, Checkbox, Dialog, Empty, IconButton, Input, Loading, SearchInput, Select, Switch, Tabs, Tooltip, useConfirm, useToast } from "../ui/index.ts";
+import { Ban, ChevronLeft, ChevronRight, CirclePlus, Copy, ExternalLink, Pencil, Plus, RefreshCw, Search, SlidersHorizontal } from "../icons.ts";
+import { Alert, Button, Checkbox, Dialog, Disclosure, Empty, Field, IconButton, Input, Loading, SearchInput, Select, Spinner, Switch, Tabs, Tooltip, useConfirm, useToast } from "../ui/index.ts";
 import { openSignIn, useUser } from "./account.tsx";
 import { EditableRow, failure, Group, Row, SettingsMark, useConfig } from "./settings.tsx";
 import { type AgentRow, agentStateOf, setAgentShown } from "./settings-agents.tsx";
@@ -39,6 +40,11 @@ const MEDIA = ["image", "video", "3d", "audio"] as const;
 const KINDS = ["language", "image", "video", "3d", "audio"] as const;
 type Kind = (typeof KINDS)[number];
 type ModelProvider = CustomProviderSummary;
+
+const POPULAR_BY_LANG: Record<Language, readonly string[]> = {
+  en: ["openai", "anthropic", "google", "deepseek", "github-copilot", "meshy", "tripo", "fal", "elevenlabs"],
+  "zh-CN": ["deepseek", "moonshotai-cn", "kimi-coding", "zhipu", "minimax-cn", "qwen-token-plan-cn", "volcengine", "openai", "anthropic", "google"],
+};
 
 const nameOf = (provider: ModelProvider) => (provider.displayName ? wordsIn(provider.displayName) : provider.title);
 const pagePath = (provider: ModelProvider) => `/settings/providers/${encodeURIComponent(provider.id)}`;
@@ -73,6 +79,7 @@ function ProviderList() {
   const [kind, setKind] = useState<"all" | "added" | Kind>("all");
   const [query, setQuery] = useState("");
   const [adding, setAdding] = useState<"custom" | CustomPresetId>();
+  const [moreOpen, setMoreOpen] = useState(false);
   const [own, setOwn] = useState<OwnModels>();
   // Whether Codex Image is on; undefined without Codex.
   const [codexImage, setCodexImage] = useState<boolean>();
@@ -110,7 +117,9 @@ function ProviderList() {
   const shown = kind === "added" && !addedCount ? "all" : kind;
   const words = query.trim().toLowerCase();
   const found = (text: string) => !words || text.toLowerCase().includes(words);
-  const matches = (provider: ModelProvider) => (shown === "all" || shown === "added" || provider.kinds.includes(shown)) && found(`${nameOf(provider)} ${provider.id}`);
+  const matches = (provider: ModelProvider) =>
+    (shown === "all" || shown === "added" || provider.kinds.includes(shown)) &&
+    found(`${nameOf(provider)} ${provider.id} ${provider.gateway ? t("settings.providerGateway") : ""}`);
   const shownAgents = (shown === "added" ? readyAgents : shown === "all" || shown === "language" ? installedAgents : []).filter((agent) =>
     found(`${agent.title} ${agent.name} ${t("settings.providerAgents")} ${t("settings.providerKinds.language")}`),
   );
@@ -124,6 +133,21 @@ function ProviderList() {
       found(`${preset.name} ${preset.preset} ${t("settings.providerLocal")}`),
   );
   const customNames = (providers ?? []).filter((provider) => Boolean(provider.custom)).map((provider) => provider.title);
+  const grouped = !words && (shown === "all" || shown === "language") && rest.length > 10;
+  const gateways = grouped ? rest.filter((provider) => provider.gateway) : [];
+  const lang = language();
+  const popularOrder = POPULAR_BY_LANG[lang];
+  const popularIds = new Set(popularOrder);
+  const popular = grouped
+    ? rest
+        .filter((provider) => !provider.gateway && popularIds.has(provider.id))
+        .sort((a, b) => popularOrder.indexOf(a.id) - popularOrder.indexOf(b.id))
+    : [];
+  const more = grouped
+    ? rest
+        .filter((provider) => !provider.gateway && !popularIds.has(provider.id))
+        .sort((a, b) => nameOf(a).localeCompare(nameOf(b), lang))
+    : [];
   const tabs = [
     { value: "all" as const, label: t("settings.providerFilter.all") },
     ...(addedCount ? [{ value: "added" as const, label: t("settings.providerFilter.added"), count: addedCount }] : []),
@@ -276,7 +300,34 @@ function ProviderList() {
             </section>
           ) : null}
           {added.some(matches) ? <ProviderGroup title={t("settings.providerFilter.added")} providers={added.filter(matches)} onToggle={local ? toggleProvider : undefined} /> : null}
-          {rest.length || localPresets.length ? (
+          {grouped ? (
+            <>
+              {gateways.length ? <ProviderGroup title={t("settings.providersGateways")} providers={gateways} /> : null}
+              {popular.length ? <ProviderGroup title={t("settings.providersPopular")} providers={popular} /> : null}
+              {localPresets.length ? (
+                <ProviderGroup title={t("settings.providersLocal")} providers={[]} localPresets={localPresets} onConnectPreset={(preset) => setAdding(preset)} />
+              ) : null}
+              {more.length ? (
+                <Disclosure
+                  variant="section"
+                  className="provider-more-disclosure"
+                  open={moreOpen}
+                  onOpenChange={setMoreOpen}
+                  summary={
+                    <>
+                      {t("settings.providersMore")} <span className="settings-count">{more.length}</span>
+                    </>
+                  }
+                >
+                  <div className="settings-card">
+                    {more.map((provider) => (
+                      <ProviderRow key={provider.id} provider={provider} />
+                    ))}
+                  </div>
+                </Disclosure>
+              ) : null}
+            </>
+          ) : rest.length || localPresets.length ? (
             <ProviderGroup
               title={added.length ? t("settings.providersMore") : t("settings.providers")}
               providers={rest}
@@ -617,12 +668,17 @@ function ProviderGroup({
   );
 }
 
-/** What a provider makes, as small labels; a custom one says so. */
+/** What a provider makes, as small labels; a custom, local, or gateway one says so. */
 function Kinds({ provider }: { provider: ModelProvider }) {
   const tag = provider.custom?.preset ? t("settings.providerLocal") : provider.custom ? t("settings.providerCustom") : undefined;
+  const labels = [
+    ...(provider.gateway ? [t("settings.providerGateway")] : []),
+    ...provider.kinds.map((kind) => t(`settings.providerKinds.${kind}`)),
+    ...(tag ? [tag] : []),
+  ];
   return (
     <span className="settings-meta">
-      {[...provider.kinds.map((kind) => t(`settings.providerKinds.${kind}`)), ...(tag ? [tag] : [])].map((label) => (
+      {labels.map((label) => (
         <span className="settings-cap" key={label}>
           {label}
         </span>
@@ -647,6 +703,7 @@ function ProviderRow({ provider, onToggle }: { provider: ModelProvider; onToggle
         </strong>
         <span className="settings-meta settings-provider-details">
           <Kinds provider={provider} />
+          {configured && provider.enabled && provider.authType === "oauth" ? <span>{t("settings.providerSignedIn")}</span> : null}
           {configured && !provider.enabled ? <span>{t("settings.providerDisabled")}</span> : null}
         </span>
       </div>
@@ -749,6 +806,9 @@ function ProviderDetail({ id }: { id: string }) {
     truncated?: boolean;
   }>();
   const [refreshing, setRefreshing] = useState(false);
+  const [activeAuth, setActiveAuth] = useState<ProviderAuthMethodType>();
+  const [switchingToKey, setSwitchingToKey] = useState(false);
+  const [signingOut, setSigningOut] = useState(false);
   const loadSeq = useRef(0);
   const load = useCallback(async () => {
     const seq = ++loadSeq.current;
@@ -791,11 +851,29 @@ function ProviderDetail({ id }: { id: string }) {
   if (provider === null) return <Empty title={t("settings.providerMissing")} action={<Button onClick={() => navigate("/settings/providers")}>{t("settings.nav.providers")}</Button>} />;
   const name = nameOf(provider);
   const configured = provider.set || Boolean(provider.custom);
+  const oauthMethod = provider.authMethods?.find((method) => method.type === "oauth");
+  const isOAuth = provider.authType === "oauth";
+  const isMultiStep = Boolean(provider.multiStepApiKey);
+  const hasMediaKinds = provider.kinds.some((kind) => kind !== "language");
   // The provider's own key (a plugin's one key is it), then the plugin's other keys (e.g. second region or speech
   // service; saving one on a bundled provider plugin auto-installs it, matching primary apiKey).
-  const ownKey = !provider.plugin || Boolean(provider.pluginKey);
+  const ownKey = !provider.oauthOnly && !isMultiStep && (!provider.plugin || Boolean(provider.pluginKey));
+  const showOwnKeyRow = ownKey && (!isOAuth || switchingToKey) && (!provider.custom || provider.custom.auth !== "none" || provider.set);
   const pluginKeys = from ? Object.keys(from.keys).filter((key) => key !== provider.pluginKey) : [];
   const hasPluginKey = pluginKeys.some((key) => from?.keys[key]);
+  const signOut = async () => {
+    setSigningOut(true);
+    setFailed(undefined);
+    try {
+      await engine.run("provider_logout", { provider: provider.id });
+      setSwitchingToKey(false);
+      await load();
+    } catch (cause) {
+      setFailed(failure(cause));
+    } finally {
+      setSigningOut(false);
+    }
+  };
   const removeCustom = async () => {
     if (!(await confirm({ title: t("settings.providerRemove"), description: t("settings.providerRemoveHint"), confirmLabel: t("files.delete"), danger: true }))) return;
     try {
@@ -985,28 +1063,110 @@ function ProviderDetail({ id }: { id: string }) {
             </Row>
           </>
         ) : null}
-        {ownKey && (!provider.custom || provider.custom.auth !== "none" || provider.set) ? (
+        {oauthMethod ? (
+          <Row
+            title={t("settings.providerSignIn")}
+            description={isOAuth ? (provider.signedInLabel ?? t("settings.providerSignedIn")) : oauthMethod.label}
+          >
+            {local ? (
+              isOAuth ? (
+                <>
+                  <Button size="sm" variant="ghost" disabled={Boolean(activeAuth) || signingOut} onClick={() => setActiveAuth("oauth")}>
+                    {t("settings.providerReconnect")}
+                  </Button>
+                  {ownKey && !switchingToKey ? (
+                    <Button size="sm" variant="ghost" disabled={Boolean(activeAuth) || signingOut} onClick={() => setSwitchingToKey(true)}>
+                      {t("settings.providerUseApiKey")}
+                    </Button>
+                  ) : null}
+                  <Button size="sm" variant="danger" disabled={Boolean(activeAuth) || signingOut} onClick={() => void signOut()}>
+                    {t("settings.providerSignOut")}
+                  </Button>
+                </>
+              ) : (
+                <Button size="sm" variant={provider.oauthOnly || !configured ? "primary" : "ghost"} disabled={Boolean(activeAuth)} onClick={() => setActiveAuth("oauth")}>
+                  {t("settings.providerSignIn")}
+                </Button>
+              )
+            ) : null}
+          </Row>
+        ) : null}
+        {isMultiStep ? (
+          <Row
+            title={t("settings.providerCredentials")}
+            description={provider.set ? t("settings.providerConnected") : t("settings.providerMultiStepHint")}
+          >
+            {local ? (
+              provider.set ? (
+                <>
+                  <Button size="sm" variant="ghost" disabled={Boolean(activeAuth) || signingOut} onClick={() => setActiveAuth("api_key")}>
+                    {t("settings.providerReconfigure")}
+                  </Button>
+                  <Button size="sm" variant="danger" disabled={Boolean(activeAuth) || signingOut} onClick={() => void signOut()}>
+                    {t("settings.providerSignOut")}
+                  </Button>
+                </>
+              ) : (
+                <Button size="sm" variant="primary" disabled={Boolean(activeAuth)} onClick={() => setActiveAuth("api_key")}>
+                  {t("settings.providerConnect")}
+                </Button>
+              )
+            ) : null}
+          </Row>
+        ) : null}
+        {activeAuth ? (
+          <ProviderAuthFlow
+            provider={provider}
+            method={activeAuth}
+            onClose={() => setActiveAuth(undefined)}
+            onCompleted={async () => {
+              setActiveAuth(undefined);
+              setSwitchingToKey(false);
+              await load();
+            }}
+          />
+        ) : null}
+        {showOwnKeyRow ? (
           <EditableRow
             title={t("settings.providerApiKey")}
-            description={provider.custom && !provider.set ? t("settings.providerKeyOptional") : undefined}
+            description={
+              provider.custom && !provider.set
+                ? t("settings.providerKeyOptional")
+                : isOAuth && switchingToKey
+                  ? hasMediaKinds
+                    ? t("settings.providerReplaceSignInMediaHint")
+                    : t("settings.providerReplaceSignInHint")
+                  : undefined
+            }
             secret
-            set={provider.set}
-            defaultOpen={!provider.set && !provider.custom}
+            set={Boolean(provider.keySet ?? (provider.set && !isOAuth))}
+            defaultOpen={(!provider.set && !provider.custom && !oauthMethod) || switchingToKey}
             editable={local}
             placeholder={t("plugins.keyPlaceholder")}
-            onSave={async (value) => (await engine.run("provider_key", { provider: provider.id, value }), await load())}
+            onSave={async (value) => {
+              await engine.run("provider_key", { provider: provider.id, value });
+              setSwitchingToKey(false);
+              await load();
+            }}
           />
         ) : provider.custom?.auth === "none" ? (
           <Row title={t("settings.providerApiKey")} description={t("settings.providerNoKey")} />
         ) : null}
-        {provider.canBaseUrl ? (
+        {provider.canBaseUrl && !isOAuth ? (
           <EditableRow
             title={t("settings.providerBaseUrl")}
-            description={provider.baseUrl && provider.plugin ? t("settings.providerBaseUrlLanguageOnly") : undefined}
+            description={
+              provider.requiresBaseUrl && !provider.baseUrl
+                ? t("settings.providerAzureBaseUrlHint")
+                : provider.baseUrl && provider.plugin
+                  ? t("settings.providerBaseUrlLanguageOnly")
+                  : undefined
+            }
             value={provider.baseUrl}
             defaultValue={provider.defaultBaseUrl}
+            defaultOpen={Boolean(provider.requiresBaseUrl && !provider.baseUrl)}
             editable={local}
-            placeholder={provider.defaultBaseUrl ?? "https://api.example.com/v1"}
+            placeholder={provider.requiresBaseUrl ? "https://<resource>.openai.azure.com/openai/v1" : (provider.defaultBaseUrl ?? "https://api.example.com/v1")}
             onSave={async (next) => {
               await engine.run("provider_url", { provider: provider.id, url: next });
               await load();
@@ -1030,7 +1190,7 @@ function ProviderDetail({ id }: { id: string }) {
             />
           );
         })}
-        {!ownKey && !pluginKeys.length && !provider.custom ? <Row title={t("settings.providerApiKey")} description={t("settings.providerNoKey")} /> : null}
+        {!ownKey && !oauthMethod && !isMultiStep && !pluginKeys.length && !provider.custom ? <Row title={t("settings.providerApiKey")} description={t("settings.providerNoKey")} /> : null}
       </Group>
       <Group
         title={t("settings.providerModelsTitle")}
@@ -1099,7 +1259,7 @@ function ProviderDetail({ id }: { id: string }) {
         ) : (
           <div className="settings-row">
             <span className="settings-row-text">
-              <span>{configured || hasPluginKey ? t("settings.providerDisabled") : t("settings.providerModelsAfterKey")}</span>
+              <span>{configured || hasPluginKey ? t("settings.providerDisabled") : oauthMethod || isMultiStep ? t("settings.providerModelsAfterConnect") : t("settings.providerModelsAfterKey")}</span>
             </span>
           </div>
         )}
@@ -1291,6 +1451,269 @@ function ModelList({
           </button>
         ) : null}
       </div>
+    </div>
+  );
+}
+
+/** Interactive Pi authentication flow (OAuth browser / device code, or multi-step cloud setup like Bedrock/Vertex/Cloudflare). */
+function ProviderAuthFlow({
+  provider,
+  method,
+  onClose,
+  onCompleted,
+}: {
+  provider: ModelProvider;
+  method: ProviderAuthMethodType;
+  onClose: () => void;
+  onCompleted: () => Promise<void>;
+}) {
+  const toast = useToast();
+  const [operationId, setOperationId] = useState<string>();
+  const [notification, setNotification] = useState<ProviderAuthNotification>();
+  const [prompt, setPrompt] = useState<{ id: string; value: ProviderAuthPrompt }>();
+  const [answer, setAnswer] = useState("");
+  const [responding, setResponding] = useState(false);
+  const [error, setError] = useState<string>();
+  const opRef = useRef<string | undefined>(undefined);
+  const seenSeq = useRef(0);
+  const openedUrl = useRef<string | undefined>(undefined);
+  const callbacks = useRef({ onClose, onCompleted });
+  callbacks.current = { onClose, onCompleted };
+
+  const applyEvent = useCallback((event: ProviderAuthEvent) => {
+    if (event.seq <= seenSeq.current) return;
+    seenSeq.current = event.seq;
+    if (event.type === "notification") {
+      setNotification(event.notification);
+    } else if (event.type === "prompt") {
+      setPrompt({ id: event.promptId, value: event.prompt });
+      setAnswer(event.prompt.type === "select" ? (event.prompt.options[0]?.id ?? "") : "");
+    } else if (event.type === "completed") {
+      opRef.current = undefined;
+      setOperationId(undefined);
+      setPrompt(undefined);
+      void callbacks.current.onCompleted();
+    } else if (event.type === "cancelled") {
+      opRef.current = undefined;
+      setOperationId(undefined);
+      setPrompt(undefined);
+      callbacks.current.onClose();
+    } else if (event.type === "error") {
+      opRef.current = undefined;
+      setOperationId(undefined);
+      setPrompt(undefined);
+      setError(event.error);
+    }
+  }, []);
+
+  useEffect(() => {
+    let active = true;
+    seenSeq.current = 0;
+    openedUrl.current = undefined;
+    setNotification(undefined);
+    setPrompt(undefined);
+    setError(undefined);
+    void engine
+      .run("provider_login", { provider: provider.id, method, background: true })
+      .then((result) => {
+        const snap = result.data as { operationId: string; events: ProviderAuthEvent[]; finished: boolean };
+        if (!active) {
+          if (!snap.finished) void engine.run("provider_auth_cancel", { operation: snap.operationId }).catch(() => undefined);
+          return;
+        }
+        opRef.current = snap.finished ? undefined : snap.operationId;
+        setOperationId(snap.finished ? undefined : snap.operationId);
+        for (const event of snap.events) applyEvent(event);
+      })
+      .catch((cause) => {
+        if (active) setError(failure(cause));
+      });
+    return () => {
+      active = false;
+      const pendingId = opRef.current;
+      opRef.current = undefined;
+      if (pendingId) void engine.run("provider_auth_cancel", { operation: pendingId }).catch(() => undefined);
+    };
+  }, [provider.id, method, applyEvent]);
+
+  useEffect(() => {
+    if (!operationId) return;
+    return onNewEvents((event) => {
+      if (event.type !== "provider.auth") return;
+      const payload = event.data as ProviderAuthEvent | undefined;
+      if (payload?.operationId === operationId) applyEvent(payload);
+    });
+  }, [operationId, applyEvent]);
+
+  const externalUrl =
+    notification?.type === "auth_url"
+      ? notification.url
+      : notification?.type === "device_code"
+        ? (notification.verificationUriComplete ?? notification.verificationUri)
+        : undefined;
+
+  useEffect(() => {
+    if (method !== "oauth" || !externalUrl || openedUrl.current === externalUrl) return;
+    openedUrl.current = externalUrl;
+    window.open(externalUrl, "_blank", "noopener,noreferrer");
+  }, [method, externalUrl]);
+
+  const cancel = async () => {
+    const id = opRef.current;
+    opRef.current = undefined;
+    setOperationId(undefined);
+    if (id) await engine.run("provider_auth_cancel", { operation: id }).catch(() => undefined);
+    onClose();
+  };
+
+  const submitPrompt = async (event: FormEvent) => {
+    event.preventDefault();
+    const id = opRef.current;
+    if (!id || !prompt || responding) return;
+    const value = prompt.value.type === "select" ? (answer || prompt.value.options[0]?.id || "") : answer;
+    setResponding(true);
+    setError(undefined);
+    try {
+      const currentPromptId = prompt.id;
+      const res = await engine.run("provider_auth_respond", { operation: id, prompt: currentPromptId, value });
+      const snap = res.data as { events: ProviderAuthEvent[] };
+      setPrompt((current) => (current?.id === currentPromptId ? undefined : current));
+      for (const next of snap.events) applyEvent(next);
+    } catch (cause) {
+      setError(failure(cause));
+    } finally {
+      setResponding(false);
+    }
+  };
+
+  const copyCode = async (code: string) => {
+    try {
+      await navigator.clipboard.writeText(code);
+      toast({ title: t("settings.providerCopiedCode") });
+    } catch {
+      // Clipboard may be unavailable; code stays selectable in the box.
+    }
+  };
+
+  const browserFallback = prompt?.value.type === "manual_code" && Boolean(externalUrl);
+  const statusCopy =
+    notification?.type === "progress" || notification?.type === "info"
+      ? notification.message
+      : notification?.type === "auth_url" || notification?.type === "device_code"
+        ? (notification.instructions ?? t("settings.providerFinishInBrowser"))
+        : t("settings.providerPreparingAuth");
+
+  return (
+    <div className="provider-auth-box">
+      {error ? <Alert tone="danger" title={error} /> : null}
+      {prompt && !browserFallback ? (
+        <form className="settings-form" onSubmit={(event) => void submitPrompt(event)}>
+          {notification?.type === "info" ? (
+            <p className="settings-detail-hint">
+              {notification.message}
+              {notification.links?.length ? (
+                <span className="provider-auth-links">
+                  {notification.links.map((link) => (
+                    <a key={link.url} className="provider-key-link" href={link.url} target="_blank" rel="noreferrer">
+                      {link.label} <ExternalLink size="xs" />
+                    </a>
+                  ))}
+                </span>
+              ) : null}
+            </p>
+          ) : null}
+          <Field
+            label={prompt.value.message}
+            hint={prompt.value.type !== "select" && prompt.value.optional ? t("settings.providerOptionalField") : undefined}
+          >
+            {(props) =>
+              prompt.value.type === "select" ? (
+                <Select
+                  id={props.id}
+                  size="sm"
+                  label={prompt.value.message}
+                  value={answer || prompt.value.options[0]?.id || ""}
+                  options={prompt.value.options.map((option) => ({ value: option.id, label: option.label }))}
+                  onChange={setAnswer}
+                />
+              ) : (
+                <Input
+                  {...props}
+                  size="sm"
+                  type={prompt.value.type === "secret" ? "password" : "text"}
+                  autoFocus
+                  autoComplete="off"
+                  spellCheck={false}
+                  value={answer}
+                  placeholder={prompt.value.placeholder}
+                  onChange={(event) => setAnswer(event.target.value)}
+                />
+              )
+            }
+          </Field>
+          <div className="provider-auth-actions">
+            <Button size="sm" variant="ghost" disabled={responding} onClick={() => void cancel()}>
+              {t("common.cancel")}
+            </Button>
+            <Button
+              size="sm"
+              variant="primary"
+              type="submit"
+              disabled={responding || (prompt.value.type !== "select" && !prompt.value.optional && !answer.trim())}
+              icon={responding ? <Spinner size={12} /> : undefined}
+            >
+              {t("settings.providerContinue")}
+            </Button>
+          </div>
+        </form>
+      ) : (
+        <>
+          {!error ? (
+            <div className="provider-auth-status">
+              <Spinner size={14} />
+              <span className="provider-auth-status-copy">
+                <strong>{method === "oauth" ? t("settings.providerWaitingSignIn") : t("settings.providerPreparingAuth")}</strong>
+                <small>{statusCopy}</small>
+              </span>
+            </div>
+          ) : null}
+          {notification?.type === "device_code" ? (
+            <div className="settings-device-code">{notification.userCode}</div>
+          ) : null}
+          <div className="provider-auth-actions">
+            <Button size="sm" variant="ghost" onClick={() => void cancel()}>
+              {t("common.cancel")}
+            </Button>
+            {notification?.type === "device_code" ? (
+              <Button size="sm" variant="secondary" icon={<Copy size="sm" />} onClick={() => void copyCode(notification.userCode)}>
+                {t("settings.providerCopyCode")}
+              </Button>
+            ) : null}
+            {externalUrl ? (
+              <Button size="sm" variant="primary" icon={<ExternalLink size="sm" />} onClick={() => window.open(externalUrl, "_blank", "noopener,noreferrer")}>
+                {t("settings.providerOpenBrowser")}
+              </Button>
+            ) : null}
+          </div>
+          {browserFallback && prompt ? (
+            <form className="provider-auth-fallback" onSubmit={(event) => void submitPrompt(event)}>
+              <span className="settings-detail-hint">{t("settings.providerRedirectHint")}</span>
+              <div className="provider-auth-inline">
+                <Input
+                  size="sm"
+                  spellCheck={false}
+                  value={answer}
+                  placeholder={prompt.value.type === "manual_code" ? prompt.value.placeholder : undefined}
+                  onChange={(event) => setAnswer(event.target.value)}
+                />
+                <Button size="sm" variant="secondary" type="submit" disabled={responding || !answer.trim()}>
+                  {t("settings.providerContinue")}
+                </Button>
+              </div>
+            </form>
+          ) : null}
+        </>
+      )}
     </div>
   );
 }
