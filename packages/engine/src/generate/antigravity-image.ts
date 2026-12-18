@@ -48,14 +48,17 @@ function brainRoot(options: AntigravityImageOptions): string {
 }
 
 function buildPrompt(prompt: string, aspectRatio: string | undefined, stagedImages: string[]): string {
+  // Keep argv single-line so Windows cmd.exe wrappers (.cmd shims) never reject line breaks.
+  const clean = prompt.replace(/[\r\n]+/g, " ").trim();
   const rules = [
-    "Generate exactly one image using your built-in `image-generator` subagent (Nano Banana).",
+    "Generate exactly one image using your built-in image-generator subagent (Nano Banana).",
     ...(aspectRatio ? [`Aspect ratio: ${aspectRatio}.`] : []),
     ...(stagedImages.length ? [`Reference images (in order): ${stagedImages.join(", ")}.`] : []),
     "Do not run shell commands, edit files, use external tools, or ask questions.",
-    "Reply only with the saved image file path returned by `image-generator`.",
+    "Reply only with the saved image file path returned by image-generator.",
+    `Prompt: ${clean}`,
   ];
-  return `${rules.join("\n")}\n\nPrompt:\n${prompt}`;
+  return rules.join(" ");
 }
 
 /** Copies verified project reference pictures into the isolated run folder so `agy` never reads the project tree. */

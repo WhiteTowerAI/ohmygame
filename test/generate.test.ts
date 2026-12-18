@@ -1396,7 +1396,7 @@ describe("Antigravity Image", () => {
     process.env.FAKE_AGY_CLEANED = path.join(home, "agy-cleaned.json");
     mkdirSync(path.join(game, "art"));
     await writePicture(path.join(game, "art/hero.png"), sprite());
-    const made = await client().run("gen_image", { prompt: "a sunset rooftop", aspectRatio: "16:9", images: ["art/hero.png"] });
+    const made = await client().run("gen_image", { prompt: "a sunset rooftop\nwith neon signs", aspectRatio: "16:9", images: ["art/hero.png"] });
     expect(made.text).toMatch(/^Drew it with Antigravity Image:\n\.ohmygame\/media\/antigravity\/antigravity-\d{4}-\d\d-\d\d-[0-9a-f]{10}\.png: 64 × 36 PNG, no transparency\.$/);
     expect(made.data).toMatchObject({ model: "antigravity/antigravity-image" });
     expect(await engine!.catalog.get("gen_image")!.cost!({ prompt: "a ship" }, context())).toEqual({ model: "Antigravity Image", free: true });
@@ -1406,6 +1406,7 @@ describe("Antigravity Image", () => {
     expect(runInfo.files).toEqual(["ref-1.png"]);
     expect(runInfo.args).toEqual(expect.arrayContaining(["--effort", "low", "--output-format", "stream-json", "--sandbox", "--disable-slash-commands"]));
     expect(runInfo.args).not.toContain("--dangerously-skip-permissions");
+    expect(runInfo.args.every((arg) => !/[\r\n]/.test(arg))).toBe(true);
     // Ephemeral conversation is cleaned up afterward.
     const cleaned = JSON.parse(readFileSync(path.join(home, "agy-cleaned.json"), "utf8")) as string[];
     expect(cleaned).toHaveLength(1);
