@@ -1,30 +1,27 @@
 //! Native file clipboard and drop helpers (macOS `NSURL` / `NSFilenamesPboardType`, Windows `CF_HDROP`).
-//! WebViews do not expose arbitrary files copied from Finder / Explorer in `clipboardData.files`;
-//! the shell reads regular copied files directly from an active, focused window and enforces strict
-//! count and streaming byte limits while reading from validated file handles.
-//! For OS file drops delivered via Tauri's native `DragDropEvent`, `collect_dropped_entries` classifies
-//! each path (folder vs file) and attaches bounded data-URL previews for small dropped images.
+//! WebViews do not expose arbitrary files or folders copied from Finder / Explorer in `clipboardData.files`;
+//! both OS file drops (`DragDropEvent::Drop`) and clipboard pastes (`read_clipboard_files`, gated on a visible,
+//! focused window) classify real local disk paths via `collect_dropped_entries`, leaving videos, large files and
+//! folders on disk with zero bytes read and attaching bounded data-URL previews only for small regular images.
 
 use std::collections::HashSet;
 use std::fs::{self, File};
 use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::time::UNIX_EPOCH;
 #[cfg(target_os = "macos")]
 use tauri::Manager;
 
-const MAX_FILES: usize = 50;
-const MAX_FILE_BYTES: u64 = 20 * 1024 * 1024;
-const MAX_TOTAL_BYTES: u64 = 50 * 1024 * 1024;
+const MAX_FILES: usize = 1000;
 const MAX_DROP_PREVIEWS: usize = 4;
 const MAX_PREVIEW_BYTES: u64 = 5 * 1024 * 1024;
 const MAX_DIR_SCAN_FILES: usize = 1001;
 const MAX_DIR_SCAN_BYTES: u64 = 200 * 1024 * 1024 + 1;
 const SKIP_IN_FOLDERS: &[&str] = &["node_modules", ".git", ".DS_Store", "__MACOSX", "Thumbs.db"];
 
-/// Reads individual regular files copied in Finder / File Explorer into JSON payloads (`name`, `lastModified`, `base64`).
+/// Classifies files and folders copied in Finder / File Explorer into local disk entries (`path`, `name`, `dir`,
+/// `size`, and optional bounded `preview` data URL for up to 4 small regular images).
 /// Requires the caller's window to be visible and focused (a hidden window cannot silently inspect copied disk files).
-/// Returns an empty array when the clipboard holds text, an image, directories only, or nothing mapping to disk files.
+/// Returns an empty array when the clipboard holds text, an in-memory image, or nothing mapping to disk paths.
 #[tauri::command]
 pub async fn read_clipboard_files(webview: tauri::Webview) -> Result<serde_json::Value, String> {
     crate::require_page(&webview)?;
@@ -46,10 +43,7 @@ pub async fn read_clipboard_files(webview: tauri::Webview) -> Result<serde_json:
         };
         #[cfg(not(target_os = "macos"))]
         let paths = native_clipboard_paths();
-        if paths.is_empty() {
-            return Ok(serde_json::Value::Array(Vec::new()));
-        }
-        collect_clipboard_files(&paths)
+        Ok(serde_json::Value::Array(collect_dropped_entries(&paths)))
     })
     .await
     .map_err(|cause| cause.to_string())?
@@ -111,8 +105,9 @@ fn summarize_dir_bounded(root: &Path) -> (usize, u64) {
     (count, bytes)
 }
 
-/// Classifies paths from a native OS drop (`DragDropEvent::Drop`): folders receive a bounded metadata-only
-/// file count and byte summary while files stay on disk; up to 4 small regular image files also include a `data:` URL preview.
+/// Classifies paths from a native OS drop (`DragDropEvent::Drop`) or file clipboard paste (`read_clipboard_files`):
+/// folders receive a bounded metadata-only file count and byte summary while videos and large files stay on disk
+/// with zero bytes read; up to 4 small regular image files also include a `data:` URL preview for thumbnails.
 pub(crate) fn collect_dropped_entries(paths: &[PathBuf]) -> Vec<serde_json::Value> {
     let mut seen = HashSet::new();
     let mut out = Vec::new();
@@ -128,15 +123,17 @@ pub(crate) fn collect_dropped_entries(paths: &[PathBuf]) -> Vec<serde_json::Valu
         let Some(path_str) = raw.to_str() else {
             continue;
         };
+        let meta = match fs::metadata(raw) {
+            Ok(info) => Some(info),
+            Err(err) if err.kind() == std::io::ErrorKind::PermissionDenied => None,
+            Err(_) => continue,
+        };
         let name = raw
             .file_name()
             .and_then(|each| each.to_str())
             .filter(|each| !each.is_empty())
             .unwrap_or(path_str);
-        let meta = fs::metadata(raw);
-        let dir = meta
-            .as_ref()
-            .map_or_else(|err| err.kind() == std::io::ErrorKind::PermissionDenied, |info| info.is_dir());
+        let dir = meta.as_ref().is_none_or(|info| info.is_dir());
         let (size, count) = if dir {
             let (dir_count, dir_bytes) = summarize_dir_bounded(raw);
             (dir_bytes, Some(dir_count))
@@ -146,7 +143,7 @@ pub(crate) fn collect_dropped_entries(paths: &[PathBuf]) -> Vec<serde_json::Valu
         let mut preview = None;
         if !dir && previews < MAX_DROP_PREVIEWS && size > 0 && size <= MAX_PREVIEW_BYTES {
             if let Some(mime) = preview_mime(raw) {
-                if let Ok(Some((bytes, _))) = read_regular_file_bounded(raw, MAX_PREVIEW_BYTES) {
+                if let Some(bytes) = read_preview_bytes(raw) {
                     preview = Some(format!("data:{mime};base64,{}", encode_base64(&bytes)));
                     previews += 1;
                 }
@@ -169,43 +166,31 @@ pub(crate) fn collect_dropped_entries(paths: &[PathBuf]) -> Vec<serde_json::Valu
     out
 }
 
-fn read_regular_file_bounded(path: &Path, remaining_total: u64) -> Result<Option<(Vec<u8>, u64)>, String> {
-    let link_meta = fs::symlink_metadata(path).map_err(|cause| cause.to_string())?;
+fn read_preview_bytes(path: &Path) -> Option<Vec<u8>> {
+    let link_meta = fs::symlink_metadata(path).ok()?;
     if link_meta.file_type().is_symlink() || !link_meta.is_file() {
-        return Ok(None);
+        return None;
     }
-    let file = open_no_follow(path).map_err(|cause| cause.to_string())?;
-    let meta = file.metadata().map_err(|cause| cause.to_string())?;
-    if !meta.is_file() {
-        return Ok(None);
+    let file = open_no_follow(path).ok()?;
+    let meta = file.metadata().ok()?;
+    if !meta.is_file() || meta.len() > MAX_PREVIEW_BYTES {
+        return None;
     }
     #[cfg(unix)]
     {
         use std::os::unix::fs::MetadataExt;
         if meta.dev() != link_meta.dev() || meta.ino() != link_meta.ino() {
-            return Err("A copied file changed while reading. Copy it again.".to_owned());
+            return None;
         }
     }
-    if meta.len() > MAX_FILE_BYTES {
-        return Err("A pasted file cannot exceed 20 MB.".to_owned());
-    }
-    let limit = MAX_FILE_BYTES.min(remaining_total);
     let mut bytes = Vec::new();
-    file.take(limit.saturating_add(1))
+    file.take(MAX_PREVIEW_BYTES.saturating_add(1))
         .read_to_end(&mut bytes)
-        .map_err(|cause| cause.to_string())?;
-    if bytes.len() as u64 > MAX_FILE_BYTES {
-        return Err("A pasted file cannot exceed 20 MB.".to_owned());
+        .ok()?;
+    if bytes.len() as u64 > MAX_PREVIEW_BYTES {
+        return None;
     }
-    if bytes.len() as u64 > remaining_total {
-        return Err("Pasted files cannot exceed 50 MB in total.".to_owned());
-    }
-    let last_modified = meta
-        .modified()
-        .ok()
-        .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
-        .map_or(0, |duration| duration.as_millis() as u64);
-    Ok(Some((bytes, last_modified)))
+    Some(bytes)
 }
 
 fn open_no_follow(path: &Path) -> std::io::Result<File> {
@@ -223,35 +208,6 @@ fn open_no_follow(path: &Path) -> std::io::Result<File> {
     {
         File::open(path)
     }
-}
-
-fn collect_clipboard_files(paths: &[PathBuf]) -> Result<serde_json::Value, String> {
-    let mut seen = HashSet::new();
-    let mut total_bytes: u64 = 0;
-    let mut out = Vec::new();
-
-    for raw in paths {
-        if !raw.is_absolute() || !seen.insert(raw.clone()) {
-            continue;
-        }
-        let Some(name) = raw.file_name().and_then(|each| each.to_str()) else {
-            continue;
-        };
-        if out.len() >= MAX_FILES {
-            return Err("Paste at most 50 files at a time.".to_owned());
-        }
-        let remaining = MAX_TOTAL_BYTES.saturating_sub(total_bytes);
-        let Some((bytes, last_modified)) = read_regular_file_bounded(raw, remaining)? else {
-            continue;
-        };
-        total_bytes = total_bytes.saturating_add(bytes.len() as u64);
-        out.push(serde_json::json!({
-            "name": name,
-            "lastModified": last_modified,
-            "base64": encode_base64(&bytes),
-        }));
-    }
-    Ok(serde_json::Value::Array(out))
 }
 
 fn encode_base64(input: &[u8]) -> String {
@@ -291,8 +247,8 @@ unsafe fn pasteboard_paths(pasteboard: *mut objc2::runtime::AnyObject) -> Vec<Pa
         let items: *mut AnyObject = msg_send![pasteboard, readObjectsForClasses: classes, options: options];
         if !items.is_null() {
             let count: usize = msg_send![items, count];
-            let mut paths = Vec::with_capacity(count.min(MAX_FILES + 1));
-            for index in 0..count.min(MAX_FILES + 1) {
+            let mut paths = Vec::with_capacity(count.min(MAX_FILES));
+            for index in 0..count.min(MAX_FILES) {
                 let item: *mut AnyObject = msg_send![items, objectAtIndex: index];
                 if item.is_null() {
                     continue;
@@ -339,8 +295,8 @@ unsafe fn pasteboard_paths(pasteboard: *mut objc2::runtime::AnyObject) -> Vec<Pa
         return Vec::new();
     }
     let count: usize = msg_send![list, count];
-    let mut paths = Vec::with_capacity(count.min(MAX_FILES + 1));
-    for index in 0..count.min(MAX_FILES + 1) {
+    let mut paths = Vec::with_capacity(count.min(MAX_FILES));
+    for index in 0..count.min(MAX_FILES) {
         let item: *mut AnyObject = msg_send![list, objectAtIndex: index];
         if item.is_null() {
             continue;
@@ -416,7 +372,7 @@ fn native_clipboard_paths() -> Vec<PathBuf> {
         let mut paths = Vec::new();
         let hdrop = GetClipboardData(CF_HDROP);
         if hdrop != 0 {
-            let count = DragQueryFileW(hdrop, QUERY_COUNT, std::ptr::null_mut(), 0).min((MAX_FILES + 1) as u32);
+            let count = DragQueryFileW(hdrop, QUERY_COUNT, std::ptr::null_mut(), 0).min(MAX_FILES as u32);
             for index in 0..count {
                 let len = DragQueryFileW(hdrop, index, std::ptr::null_mut(), 0);
                 if len == 0 {
@@ -456,42 +412,33 @@ mod tests {
     }
 
     #[test]
-    fn collects_regular_files_and_skips_symlinks_and_directories() {
-        let root = std::env::temp_dir().join(format!("omg-clip-test-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&root);
-        fs::create_dir_all(root.join("folder")).unwrap();
-        fs::write(root.join("hero.png"), b"png-bytes").unwrap();
-        fs::write(root.join("jump.wav"), b"RIFF").unwrap();
-        let mut paths = vec![root.join("hero.png"), root.join("jump.wav"), root.join("folder")];
-        #[cfg(unix)]
-        {
-            std::os::unix::fs::symlink(root.join("hero.png"), root.join("link.png")).unwrap();
-            paths.push(root.join("link.png"));
-        }
-
-        let value = collect_clipboard_files(&paths).unwrap();
-        let list = value.as_array().unwrap();
-        assert_eq!(list.len(), 2);
-        assert_eq!(list[0]["name"], "hero.png");
-        assert_eq!(list[0]["base64"], encode_base64(b"png-bytes"));
-        assert_eq!(list[1]["name"], "jump.wav");
-
-        let _ = fs::remove_dir_all(&root);
-    }
-
-    #[test]
-    fn collect_dropped_entries_classifies_folders_files_and_image_previews() {
+    fn collect_dropped_entries_classifies_folders_large_files_symlinks_and_image_previews() {
         let root = std::env::temp_dir().join(format!("omg-drop-entries-{}", std::process::id()));
         let folder = root.join("机关纪元-web");
         let _ = fs::remove_dir_all(&root);
         fs::create_dir_all(&folder).unwrap();
         let png = root.join("hero.png");
         let txt = root.join("notes.txt");
+        let video = root.join("gameplay.mp4");
+        let missing = root.join("gone.mp4");
         fs::write(&png, b"\x89PNG\r\n\x1a\n").unwrap();
         fs::write(&txt, b"hello").unwrap();
+        // Sparse 25 MB video: exceeds the old 20 MB base64 cap and must pass through as a disk path with zero reads.
+        let video_file = File::create(&video).unwrap();
+        video_file.set_len(25 * 1024 * 1024).unwrap();
+        let mut paths = vec![folder.clone(), folder.clone(), png.clone(), txt.clone(), video.clone(), missing];
+        #[cfg(unix)]
+        {
+            let link = root.join("link.png");
+            std::os::unix::fs::symlink(&png, &link).unwrap();
+            paths.push(link);
+        }
 
-        let entries = collect_dropped_entries(&[folder.clone(), folder.clone(), png.clone(), txt.clone()]);
-        assert_eq!(entries.len(), 3);
+        let entries = collect_dropped_entries(&paths);
+        #[cfg(unix)]
+        assert_eq!(entries.len(), 5);
+        #[cfg(not(unix))]
+        assert_eq!(entries.len(), 4);
         assert_eq!(entries[0]["name"], "机关纪元-web");
         assert_eq!(entries[0]["dir"], true);
         assert_eq!(entries[0]["count"], 0);
@@ -506,6 +453,15 @@ mod tests {
         assert_eq!(entries[2]["size"], 5);
         assert!(entries[2].get("count").is_none());
         assert!(entries[2].get("preview").is_none());
+        assert_eq!(entries[3]["name"], "gameplay.mp4");
+        assert_eq!(entries[3]["dir"], false);
+        assert_eq!(entries[3]["size"], 25 * 1024 * 1024);
+        assert!(entries[3].get("preview").is_none());
+        #[cfg(unix)]
+        {
+            assert_eq!(entries[4]["name"], "link.png");
+            assert!(entries[4].get("preview").is_none());
+        }
 
         let _ = fs::remove_dir_all(&root);
     }

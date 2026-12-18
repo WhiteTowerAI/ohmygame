@@ -1435,19 +1435,26 @@ function Board({ client, root, phone, files, knownFiles, onFocus, onSaveStyle, o
       return true;
     },
     pasteEvent: (event: ClipboardEvent) => {
-      handlePasteFiles(
-        event,
-        (files) => {
+      handlePasteFiles(event, {
+        onFiles: (files) => {
           if (copied) copied.fresh = false;
           void importFiles(files);
         },
-        say,
-        () => {
+        onNative: (entries) => {
+          if (copied) copied.fresh = false;
+          void importFiles(
+            entries.map((entry) => ({ path: entry.path, size: entry.size, dir: entry.dir, count: entry.count })),
+            undefined,
+            true,
+          );
+        },
+        onError: say,
+        onFallback: () => {
           if (!pasteable()) return false;
           paste();
           return true;
         },
-      );
+      });
     },
     duplicate: () => {
       const chosen = nodes.filter((node) => node.selected);

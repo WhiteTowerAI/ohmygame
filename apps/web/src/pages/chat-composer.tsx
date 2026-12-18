@@ -534,7 +534,7 @@ export function Composer({ state, busy, waiting = false, blocked, autoFocus = fa
       }
     },
     onPaste: (event: ClipboardEvent<HTMLElement>) => {
-      handlePasteFiles(event, add, setNotice);
+      handlePasteFiles(event, { onFiles: add, onNative: addNative, onError: setNotice });
     },
   };
 
